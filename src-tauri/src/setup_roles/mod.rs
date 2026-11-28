@@ -58,12 +58,9 @@ fn read_active_credentials() -> Vec<(String, String)> {
 /// Un provider locale non ha una riga in `auth_credentials`: entra solo se il
 /// suo catalogo lo espone, cioe' se il runtime e' effettivamente in funzione.
 /// Non si presume la presenza di Ollama solo perche' l'app e' installata.
-fn connections(catalog: &[catalog::CatalogModel]) -> Vec<Connection> {
-    connections_from(&read_active_credentials(), catalog)
-}
-
-/// Come `connections`, sulle credenziali gia' lette: la parte pura, cosi' i
-/// test non dipendono dallo stato di login della macchina.
+///
+/// `credentials` sono gia' lette dal chiamante: la lettura SQLite e' bloccante
+/// e va fatta in `spawn_blocking`, questa parte resta pura.
 fn connections_from(
     credentials: &[(String, String)],
     catalog: &[catalog::CatalogModel],
@@ -110,7 +107,19 @@ fn without_disabled(connections: Vec<Connection>, disabled: &[String]) -> Vec<Co
 pub async fn setup_propose_roles() -> Result<RoleProposalResponse, String> {
     let catalog = catalog::catalog_for_setup().await;
     let config = get_model_config().await?;
-    let connections = without_disabled(connections(&catalog), &config.disabled_providers);
+    // `open_readonly_db` imposta `busy_timeout = 3000`: con `omp` che scrive
+    // `agent.db` questa lettura puo' bloccare un worker tokio per tre secondi.
+    // Il passo Ruoli si apre subito, quindi la query va sul pool bloccante.
+    let credentials = tokio::task::spawn_blocking(read_active_credentials)
+        .await
+        .map_err(|e| {
+            crate::tr!(
+                format!("Lettura delle credenziali attive: {}", e),
+                format!("Reading active credentials: {}", e)
+            )
+        })?;
+    let connections =
+        without_disabled(connections_from(&credentials, &catalog), &config.disabled_providers);
     let roles: Vec<RoleProposal> = propose(&catalog, &connections, &config.model_roles);
     Ok(RoleProposalResponse { roles })
 }
@@ -406,7 +415,9 @@ mod tests {
             .as_ref()
             .map(|config| &config.model_roles)
             .unwrap_or(&empty_roles);
-        let connections = without_disabled(connections(&catalog), &disabled);
+        let credentials = runtime.block_on(tokio::task::spawn_blocking(read_active_credentials))
+            .unwrap_or_default();
+        let connections = without_disabled(connections_from(&credentials, &catalog), &disabled);
         let connected: Vec<&str> = connections
             .iter()
             .map(|connection| connection.provider.as_str())

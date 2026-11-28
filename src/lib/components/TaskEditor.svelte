@@ -67,7 +67,7 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { roleConfigFromSelector } from './taskRoleConfig';
 	import ScheduleChip from './schedule/ScheduleChip.svelte';
-	import type { MachineChoice } from '#lib/agent/machineChoice.ts';
+	import { choiceMachineId, taskPinnedTo, type MachineChoice } from '#lib/agent/machineChoice.ts';
 	import {
 		IconAttach,
 		IconAt,
@@ -930,15 +930,16 @@
 						<span class="field-label" id="task-machine-label">{m.task_editor_machine_label()}</span>
 						<div class="machine-field" role="radiogroup" aria-labelledby="task-machine-label">
 							{#each machines as machine (machine.id)}
+								{@const pinned = taskPinnedTo(task.machineId, machine)}
 								<button
 									type="button"
 									role="radio"
-									aria-checked={(task.machineId ?? '') === machine.id}
+									aria-checked={pinned}
 									class="machine-choice"
-									class:active={(task.machineId ?? '') === machine.id}
+									class:active={pinned}
 									disabled={!machine.online}
 									title={machine.online ? machine.name : m.machine_indicator_offline()}
-									onclick={() => updateMachine(machine.id)}
+									onclick={() => updateMachine(choiceMachineId(machine))}
 								>{machine.name}</button>
 							{/each}
 							<button

@@ -152,3 +152,11 @@ I limiti dei frame non autorizzano invii parziali: errore esplicito e bozza cons
 ## Correzione del 2026-11-28 (polish di stabilità)
 
 ASK-009, ASK-004: una risposta che porta un `requestId` senza corrispondenza (domanda già chiusa e sostituita da un'altra nella stessa corsia) ora fallisce chiusa in `sessionRegistry.ts` e in `companion.respondUi`, invece di ripiegare sulla corsia e rispondere alla domanda nuova. I payload storici senza `requestId` seguono le regole di prima. `promptBus.ts` pota le richieste chiuse conservando gli id per la regola «la prima risposta vince». Prova: caso E1 in `test/agent-session-recovery.test.ts`, `test/prompt-bus.test.ts`, `test/lanes-routing.test.ts`. Piano: `docs/PLAN.md`, «Polish di stabilità dopo la multi-istanza».
+
+## Correzioni del 2026-11-28 (review completa pre-1.11.0)
+
+Piano: `docs/PLAN.md`, «Correzioni pre-1.11.0». Test scritti prima della correzione e falliti sul codice precedente.
+
+- **ASK-003 (RV-A1):** un modulo `ask` aperto resta visibile dopo un reload della finestra o l'apertura da un'altra macchina: il frame ripetuto si attiva se lo storico ha la tool call `ask` senza risultato, e ogni ricostruzione dello storico sblocca un modulo parcheggiato. Prova: `test/agent-session-recovery.test.ts`, «Modulo ask dopo un reload». Scenario reale con due macchine ancora da eseguire.
+- **ASK-007 (RV-A3):** SVG oltre 4 KB nel modulo arrivano completi; i primi 4 KB servono solo a riconoscerli. Prova: `test/studio-ask-media.test.ts`.
+- **ASK-009 (RV-A4):** una bozza della Companion arrivata dopo la chiusura della domanda non viene più memorizzata. Prova: `test/prompt-bus.test.ts`, «4c».

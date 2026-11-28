@@ -604,6 +604,7 @@
 			<div class="cloning-banner" role="status">
 				<span class="spinner" aria-hidden="true"></span>
 				<span>{m.project_picker_cloning_before()} <strong>{cloningName}</strong> {m.project_picker_cloning_after()}</span>
+				<button type="button" class="clone-cancel" onclick={() => void githubStore.cancelClone()}>{m.project_picker_clone_cancel()}</button>
 			</div>
 		{/if}
 
@@ -830,6 +831,21 @@
 		border-bottom: 1px solid color-mix(in srgb, var(--brand) 30%, transparent);
 		font-size: var(--text-sm);
 		color: var(--ink);
+	}
+
+	.clone-cancel {
+		margin-left: auto;
+		padding: 2px var(--space-2);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-sm, 4px);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.clone-cancel:hover {
+		background: color-mix(in srgb, var(--ink) 8%, transparent);
 	}
 
 	.spinner {

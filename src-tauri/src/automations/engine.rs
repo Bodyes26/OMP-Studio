@@ -285,7 +285,10 @@ impl Engine {
                 if occ.state == "running" {
                     if let AutomationAction::Prompt(pa) = &occ.definition.action {
                         let q_eval = quota::evaluate(&pa.model, &occ.definition.policy.quota);
-                        if !q_eval.allowed {
+                        // `unknown` = dati di consumo assenti, non riserva
+                        // attraversata: avvisare qui era un falso positivo ogni
+                        // volta che la cache scadeva (AUT-078).
+                        if quota::crossed_reserve(&q_eval) {
                             self.send_notification(
                                 &occ.automation_id,
                                 &occ.name,

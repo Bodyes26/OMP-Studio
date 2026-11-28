@@ -76,6 +76,13 @@ export interface CustomProviderDef {
 	apiKey?: string;
 	api?: string;
 	models: CustomModelDef[];
+	/**
+	 * La risposta arriva da un'altra macchina e la chiave e' stata redatta
+	 * (RV-L1, R-MI-09): `apiKey` e' assente per scelta, non perche' manchi.
+	 * Il campo dice solo se una chiave c'e'; il valore non attraversa mai il
+	 * collegamento.
+	 */
+	hasApiKey?: boolean;
 }
 
 export interface CustomProvidersFile {

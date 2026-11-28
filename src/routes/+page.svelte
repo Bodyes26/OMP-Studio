@@ -95,6 +95,7 @@
 	import { machineChoices, type MachineChoice, type MachineCopy } from '#lib/agent/machineChoice.ts';
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
 	import { dispatchOwner, type DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
+	import { autoDispatchGate, runsTaskHere } from '#lib/stores/autoDispatchGate.ts';
 	import { notificationManager } from '#lib/stores/notifications.svelte.ts';
 	import { setupFlow, SETUP_STEPS, type SetupStatus, type SetupStepId, type SetupProgress } from '#lib/stores/setupFlow.svelte.ts';
 	import { headsUpSeen } from '#lib/agent/headsUpSeen.svelte.ts';
@@ -181,6 +182,7 @@
 	import { invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
 	import { onMount, untrack } from 'svelte';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
+	import { recoverPendingRestore } from '#lib/stores/pendingRestore.ts';
 	import { markSwitch } from '#lib/switchDissolve.ts';
 	import { open as openDialog, message as messageDialog } from '@tauri-apps/plugin-dialog';
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -468,6 +470,13 @@
 		})());
 	});
 	$effect(() => copySyncStore.start());
+	// Istantanee rimaste da una pull interrotta (RV-G4, D3): una volta per
+	// progetto locale aperto, anche se il progetto si apre dopo l'avvio.
+	$effect(() => {
+		for (const project of projectStore.localProjects) {
+			if (project.canonicalProjectPath) void recoverPendingRestore(project.canonicalProjectPath);
+		}
+	});
 
 	const automationContext = $derived.by(() => projectStore.ready ? buildAutomationContext() : null);
 	let presenceActivityDigest = '';
@@ -1583,7 +1592,9 @@
 				lastUsed: copy.lastOpened ?? null
 			};
 		});
-		return machineChoices(copies, p.machineId ?? LOCAL_MACHINE);
+		// `selfId`: un task salvato qui deve portare l'id assoluto di questa
+		// macchina, non `local`, che sull'altra vale «io» (RV-F3).
+		return machineChoices(copies, p.machineId ?? LOCAL_MACHINE, linkStore.status.machineId);
 	}
 
 	/**
@@ -2974,6 +2985,22 @@
 	}
 
 	/**
+	 * Gli id con cui questa macchina si chiama: `local` e, quando il
+	 * collegamento lo conosce, il suo id assoluto. La coda replicata puo'
+	 * portare l'uno o l'altro (RV-F3): un task scritto prima di F17 porta
+	 * `local`, uno scritto dopo l'id del collegamento.
+	 */
+	function hereMachineIds(): string[] {
+		const own = linkStore.status.machineId;
+		return own ? [LOCAL_MACHINE, own] : [LOCAL_MACHINE];
+	}
+
+	/** Il task e' assegnato a questa macchina (F17, RV-F3). */
+	function taskRunsHere(machineId: string | undefined): boolean {
+		return runsTaskHere(machineId, hereMachineIds());
+	}
+
+	/**
 	 * Due copie con l'auto-avvio acceso (A4): capita accendendolo su una
 	 * macchina mentre l'altra è spenta, perché il comando che la spegneva non
 	 * arriva. Ogni macchina spegne da sé solo la propria copia, se non è quella
@@ -2992,22 +3019,33 @@
 	});
 
 	function autoDispatchCandidateFor(project: Project): AutoDispatchCandidate | null {
-		// Nessuna coda avviata se l'auto-avvio e' spento ovunque, acceso
-		// altrove, o acceso qui su una copia che il collegamento non raggiunge:
-		// in tutti e tre i casi la coda aspetta (F20).
-		const owner = dispatchOwnerFor(project);
-		if (owner.machineId !== LOCAL_MACHINE || owner.offline) return null;
+		// Chi puo' avviare, deciso in un punto solo (`autoDispatchGate`): una
+		// copia sola segue 1.10.0 (i programmati partono anche con l'auto-avvio
+		// spento, TPR-016, RV-F1), con piu' copie vale F20, e la tessera di un
+		// progetto che vive altrove non avvia mai nulla (RV-F5) — la coda la
+		// avvia l'host, e qui c'e' solo il suo specchio: senza quel presidio lo
+		// stesso task programmato partiva due volte.
+		const gate = autoDispatchGate({
+			remote: projectStore.isRemote(project),
+			copies: projectOrder.copiesOf(project).length + 1,
+			owner: dispatchOwnerFor(project)
+		}, hereMachineIds());
+		if (!gate.scheduled && !gate.queue) return null;
 		// Task programmati (Gate R35): passano per primi, dallo stesso arbitro
-		// (scheduleRunner), e seguono la stessa regola dell'auto-avvio (F20).
-		const scheduled = scheduleRunner.candidateFor(project, scheduleRouteDeps);
-		if (scheduled) return { projectId: project.id, ...scheduled };
-		if (!project.autoDispatch || !project.canonicalProjectPath) return null;
-		const next = nextAutoDispatchTask(taskStore.tasksFor(project.canonicalProjectPath), autoDispatchFailed);
+		// (scheduleRunner), con il filtro della macchina scelta (RV-F3/F5).
+		if (gate.scheduled) {
+			const scheduled = scheduleRunner.candidateFor(project, scheduleRouteDeps);
+			if (scheduled) return { projectId: project.id, ...scheduled };
+		}
+		if (!gate.queue || !project.autoDispatch || !project.canonicalProjectPath) return null;
+		// Un task assegnato a un'altra macchina si salta, non ferma la coda
+		// (RV-F3): prima ogni giro tornava lo stesso task e nulla dietro partiva.
+		const next = nextAutoDispatchTask(
+			taskStore.tasksFor(project.canonicalProjectPath),
+			autoDispatchFailed,
+			taskRunsHere
+		);
 		if (!next) return null;
-		// Un task può chiedere una macchina precisa (F17): se non è questa, non
-		// lo avvia qui. Senza macchina vale la designazione di F20, già
-		// verificata sopra: parte solo dove l'auto-avvio è acceso.
-		if (next.machineId && next.machineId !== LOCAL_MACHINE) return null;
 		const decision = decideAutoDispatch({
 			lanes: laneOrchestrator.laneDispatchSnapshots(project),
 			worktreeCapable: Boolean(project.canonicalProjectPath)
@@ -3027,7 +3065,10 @@
 				lanes: laneOrchestrator.laneDispatchSnapshots(project),
 				worktreeCapable: Boolean(project.canonicalProjectPath)
 			}).kind,
-		laneReady: (projectId: string, laneId: string) => automationGate(projectId, laneId).autoDispatchReady
+		laneReady: (projectId: string, laneId: string) => automationGate(projectId, laneId).autoDispatchReady,
+		// Un task programmato assegnato a un'altra macchina non parte qui e non
+		// blocca quelli dietro (RV-F3, RV-F5).
+		runsHere: taskRunsHere
 	};
 	onMount(() => scheduleRunner.start(() => projectStore.projects));
 
@@ -3837,6 +3878,12 @@
 	async function persistWorkBeforeQuit() {
 		for (const p of projectStore.projects) {
 			if (!p.canonicalProjectPath) continue;
+			// Specchio di un progetto che vive su un'altra macchina (RV-F7): qui
+			// non c'e' un file da scrivere, e `resetDispatchingTasks` passerebbe
+			// da `write_queue` — una rete per progetto, attesa una alla volta.
+			// Con l'host che non risponde l'uscita restava appesa; le modifiche
+			// non inviate sono gia' in `saveGlobal` (R-MI-15).
+			if (projectStore.isRemote(p)) continue;
 			try {
 				await taskStore.resetDispatchingTasks(p.canonicalProjectPath);
 			} catch (error) {
@@ -3891,8 +3938,11 @@
 		}
 
 		if (!isWorking && settingsStore.general.closeWithQueuedTasks === 'discard') {
-			if (project.canonicalProjectPath) void taskStore.clearProject(project.canonicalProjectPath);
-			projectStore.closeProject(projectId);
+			// Prima si svuota la coda, poi si chiude (RV-F8): al contrario
+			// `closeProject` annunciava la chiusura, il watcher veniva fermato, e
+			// `clearProject` → `loadProject` lo riavviava per un progetto che non
+			// c'era piu' (S8-16 annullato per quel percorso).
+			void discardQueueAndClose(project);
 			return;
 		}
 
@@ -3918,12 +3968,22 @@
 		closeConfirmModalState = { open: false };
 	}
 
+	/**
+	 * «Chiudi e scarta la coda»: la coda si svuota **prima** della chiusura
+	 * (RV-F8). `clearProject` legge il file se non e' idratato, e la lettura
+	 * avvia il watcher: chiudendo prima, il watcher tornava vivo su un progetto
+	 * appena uscito dalla barra (S8-16).
+	 */
+	async function discardQueueAndClose(target: { id: string; canonicalProjectPath: string | null }) {
+		if (target.canonicalProjectPath) await taskStore.clearProject(target.canonicalProjectPath);
+		projectStore.closeProject(target.id);
+	}
+
 	async function handleConfirmDiscardClose() {
 		const target = closeConfirmModalState.project;
 		if (!target) return;
 		closeConfirmModalState = { open: false };
-		projectStore.closeProject(target.id);
-		if (target.path) await taskStore.clearProject(target.path);
+		await discardQueueAndClose({ id: target.id, canonicalProjectPath: target.path || null });
 	}
 
 	function handleCancelCloseModal() {

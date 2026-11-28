@@ -273,7 +273,15 @@ pub(crate) fn omp_capture_with_timeout(
     let spawned_at = SystemTime::now();
     let child = cmd.spawn()?;
     let pid = child.id();
-    let output = wait_with_output_deadline(child, timeout);
+    // RV-U5: su Windows `omp` parte come `cmd.exe /c omp ...`, quindi uccidere
+    // alla scadenza il solo figlio lasciava vivo il processo `omp` vero, un
+    // orfano per ogni timeout. Il Job Object li chiude tutti insieme.
+    // L'associazione puo' fallire (processo gia' in un altro job): in quel caso
+    // resta la terminazione dell'albero con `taskkill` fatta da
+    // `kill_process_tree`.
+    #[cfg(target_os = "windows")]
+    let job = crate::process_tree::WindowsJob::create_for_process(pid).ok();
+    let output = wait_with_output_deadline(child, timeout, #[cfg(target_os = "windows")] job.as_ref());
     discard_child_log(pid, spawned_at);
     output
 }
@@ -301,6 +309,7 @@ fn spawn_reader(
 fn wait_with_output_deadline(
     mut child: std::process::Child,
     timeout: Duration,
+    #[cfg(target_os = "windows")] job: Option<&crate::process_tree::WindowsJob>,
 ) -> std::io::Result<std::process::Output> {
     use std::sync::mpsc::channel;
 
@@ -320,6 +329,15 @@ fn wait_with_output_deadline(
             break status;
         }
         if std::time::Instant::now() >= deadline {
+            let pid = child.id();
+            #[cfg(not(target_os = "windows"))]
+            let _ = pid;
+            // Su Unix il figlio e' un `sh -c` che di solito ha gia' fatto
+            // `exec`: `kill` basta. Su Windows `cmd.exe` resta il padre dei
+            // nipoti, quindi si abbatte l'intero albero (RV-U5).
+            #[cfg(target_os = "windows")]
+            crate::process_tree::kill_process_tree(Some(pid), job);
+            #[cfg(not(target_os = "windows"))]
             let _ = child.kill();
             // La raccolta e' obbligatoria: senza `wait` il figlio resta zombie.
             let _ = child.wait();
@@ -2544,22 +2562,46 @@ pub async fn run_omp_update() -> Result<String, String> {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteOmpUpdateStatus {
     pub requested_by: String,
-    /// `starting`, `updating`, `waiting`, `restarting`, `failed`.
+    /// `starting`, `updating`, `waiting`, `restarting`, `failed`, `cancelled`.
     pub phase: String,
     #[serde(default)]
     pub waiting_for: Vec<String>,
     pub error: Option<String>,
+    /// Quando la fase e' cambiata l'ultima volta. Non esce nel JSON: serve
+    /// solo a far scadere una fase rimasta appesa, che altrimenti rifiuterebbe
+    /// ogni richiesta successiva fino al riavvio (RV-U2, R-MI-69).
+    #[serde(skip)]
+    pub changed_at: Option<Instant>,
 }
 
 static REMOTE_OMP_UPDATE: Mutex<Option<RemoteOmpUpdateStatus>> = Mutex::new(None);
+
+/// Oltre questo tempo una fase non terminale non blocca piu' un nuovo avvio.
+/// Lo stato resta appeso se l'evento `omp-update:remote-install` parte senza
+/// ascoltatori (nessuna finestra aperta), se la WebView si ricarica durante
+/// l'aggiornamento o se il riavvio chiesto non avviene entro dieci secondi.
+const REMOTE_OMP_UPDATE_STALE: Duration = Duration::from_secs(15 * 60);
+
+/// Fasi dopo le quali una nuova richiesta e' ammessa: `failed` per un errore,
+/// `cancelled` quando chi doveva aggiornare ha rinunciato.
+fn remote_omp_phase_is_terminal(phase: &str) -> bool {
+    matches!(phase, "failed" | "cancelled")
+}
 
 /// Prende il posto dell'aggiornamento remoto: uno solo per volta, perche' due
 /// `omp update` contemporanei sullo stesso binario si pestano i piedi.
 fn claim_remote_omp_update(
     slot: &mut Option<RemoteOmpUpdateStatus>,
     requested_by: &str,
+    now: Instant,
 ) -> Result<(), String> {
-    if slot.as_ref().is_some_and(|status| status.phase != "failed") {
+    let busy = slot.as_ref().is_some_and(|status| {
+        !remote_omp_phase_is_terminal(&status.phase)
+            && status
+                .changed_at
+                .is_none_or(|changed| now.duration_since(changed) < REMOTE_OMP_UPDATE_STALE)
+    });
+    if busy {
         return Err("An omp update is already in progress on this machine".into());
     }
     *slot = Some(RemoteOmpUpdateStatus {
@@ -2567,6 +2609,7 @@ fn claim_remote_omp_update(
         phase: "starting".into(),
         waiting_for: Vec::new(),
         error: None,
+        changed_at: Some(now),
     });
     Ok(())
 }
@@ -2583,7 +2626,7 @@ pub fn omp_update_remote_start(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
         .ok_or("Remote omp updates can only be requested by another machine")?;
-    claim_remote_omp_update(&mut REMOTE_OMP_UPDATE.lock(), &requested_by)?;
+    claim_remote_omp_update(&mut REMOTE_OMP_UPDATE.lock(), &requested_by, Instant::now())?;
     if let Err(error) = app.emit(
         "omp-update:remote-install",
         serde_json::json!({ "requestedBy": requested_by }),
@@ -2606,6 +2649,7 @@ pub fn omp_update_remote_report(phase: String, waiting_for: Vec<String>, error: 
         status.phase = phase;
         status.waiting_for = waiting_for;
         status.error = error;
+        status.changed_at = Some(Instant::now());
     }
 }
 
@@ -2616,12 +2660,44 @@ mod remote_omp_update_tests {
     #[test]
     fn una_sola_richiesta_remota_per_volta() {
         let mut slot = None;
-        assert!(claim_remote_omp_update(&mut slot, "mac").is_ok());
-        assert!(claim_remote_omp_update(&mut slot, "win").is_err());
+        let now = Instant::now();
+        assert!(claim_remote_omp_update(&mut slot, "mac", now).is_ok());
+        assert!(claim_remote_omp_update(&mut slot, "win", now).is_err());
         assert_eq!(slot.as_ref().map(|s| s.requested_by.as_str()), Some("mac"));
         slot.as_mut().unwrap().phase = "failed".into();
-        assert!(claim_remote_omp_update(&mut slot, "win").is_ok());
+        assert!(claim_remote_omp_update(&mut slot, "win", now).is_ok());
         assert_eq!(slot.as_ref().map(|s| s.requested_by.as_str()), Some("win"));
+    }
+
+    /// RV-U2: una fase rimasta appesa (`starting`, `restarting`) non deve
+    /// rifiutare per sempre un nuovo aggiornamento remoto.
+    #[test]
+    fn una_fase_appesa_scade_e_lascia_ripartire() {
+        let mut slot = None;
+        let start = Instant::now();
+        claim_remote_omp_update(&mut slot, "mac", start).unwrap();
+        slot.as_mut().unwrap().phase = "restarting".into();
+        // Appena prima della scadenza: la richiesta e' ancora in corso.
+        assert!(claim_remote_omp_update(&mut slot, "win", start + REMOTE_OMP_UPDATE_STALE - Duration::from_secs(1)).is_err());
+        // Oltre la scadenza: si riparte, e lo stato e' della nuova macchina.
+        assert!(claim_remote_omp_update(&mut slot, "win", start + REMOTE_OMP_UPDATE_STALE + Duration::from_secs(1)).is_ok());
+        assert_eq!(slot.as_ref().map(|s| s.requested_by.as_str()), Some("win"));
+        assert_eq!(slot.as_ref().map(|s| s.phase.as_str()), Some("starting"));
+    }
+
+    /// `cancelled` e' terminale come `failed`: senza, la rinuncia di chi doveva
+    /// aggiornare restava appesa quindici minuti.
+    #[test]
+    fn le_fasi_terminali_non_bloccano_una_nuova_richiesta() {
+        for phase in ["failed", "cancelled"] {
+            let mut slot = None;
+            let start = Instant::now();
+            claim_remote_omp_update(&mut slot, "mac", start).unwrap();
+            slot.as_mut().unwrap().phase = phase.into();
+            assert!(claim_remote_omp_update(&mut slot, "win", start).is_ok(), "{phase}");
+        }
+        assert!(!remote_omp_phase_is_terminal("starting"));
+        assert!(!remote_omp_phase_is_terminal("restarting"));
     }
 }
 

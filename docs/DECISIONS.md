@@ -2318,3 +2318,12 @@ All'avvio su Windows le copie dello stesso progetto comparivano come due tessere
 ## tao patchato in vendor (Rc->Arc)
 
 Studio usa una copia di tao 0.35.3 in src-tauri/vendor/tao, con EventLoopRunnerShared cambiato da Rc ad Arc, collegata con [patch.crates-io]. Motivo: su Windows AppHandle::clone() sui worker tokio incrementa un Rc non atomico. Il conteggio si corrompe e il runner viene liberato mentre e' in uso: Studio si chiude senza messaggi (0xc0000374, abort per overflow dell'Rc), vedi tauri-apps/tauri#15793. La correzione upstream tauri-apps/tauri#15411 e' unita ma non ancora pubblicata. Scelta dell'utente: patch locale invece del branch git di tauri o dell'attesa. Uscita: togliere vendor/tao e la patch quando una release di tauri-runtime-wry include #15411. [sessione 01a2186b]
+
+## Correzioni pre-1.11.0: fine riga, commit automatici, codice corto
+
+**Data:** 2026-11-28
+**Esito:** APPROVATO dall'utente nel modulo della sessione (decisioni D1, D2, D4 del piano `ricerca/review-1.11/PIANO.md`; sintesi in `PLAN.md`, «Correzioni pre-1.11.0»).
+
+1. **Fine riga: vale la configurazione dell'utente (D1).** Le operazioni git delle copie e dei commit di fine turno non forzano più `core.autocrlf=false`; resta solo `core.filemode=false`. Con l'override, su Windows con `core.autocrlf=true` (il default di Git for Windows, verificato su PIE-CN-LTC13) `git add` salvava i file CRLF così come sono: istantanee sempre «sporche», pull bloccate senza modifiche locali, commit con ogni riga cambiata. Lasciando la normalizzazione a git i blob tornano uguali fra Mac e Windows, che era lo scopo dell'override.
+2. **I commit automatici di Studio saltano hook e firma (D2).** Fine turno e «Allinea tutto» usano `--no-verify` e `commit.gpgsign=false`, con una scadenza. Un hook lento o una firma che chiede conferma bloccavano per sempre la guardia del repository, e con questa anche sincronizzazione e pull. I commit fatti dall'utente non cambiano.
+3. **Il codice corto non è più ricavabile dal relay (D4).** L'indice della mailbox si deriva con Argon2id (64 MiB, un passaggio, sale fisso `omp-studio-mailbox-id-v1`: sotto un secondo nell'interfaccia) e non con SHA-256: con un codice di circa 40 bit, chi legge il database del relay poteva ritrovarlo entro la scadenza di 10 minuti. Il relay resta opaco all'indice. I codici corti fra versioni diverse smettono di funzionare, ma il collegamento richiede già la stessa versione (R-MI-10).

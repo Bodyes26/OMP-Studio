@@ -4,8 +4,8 @@ import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { settingsStore } from './settings.svelte';
 import { taskStore } from './tasks.svelte';
 import { githubStore } from './github.svelte';
-import { groupByRepository, type RepositoryIdentity } from './projectIdentity.ts';
-import { repositoryIdentityOf } from './projectCopyIdentity.ts';
+import type { RepositoryIdentity } from './projectIdentity.ts';
+import { groupByRepositoryPerMachine, repositoryIdentityOf } from './projectCopyIdentity.ts';
 import { copyKeyOf, projectLinks } from './projectLinks.svelte.ts';
 import { tileCopy } from './projectCopies.ts';
 import { copyNeedsAttention } from './projectActivity.ts';
@@ -69,7 +69,14 @@ class ProjectOrder {
 		const projects = this.list;
 		const multiMachine = projects.some((p) => Boolean(p.machineId && p.machineId !== LOCAL_MACHINE));
 		const identities = projects.map((p) => identityOfCopy(p, multiMachine));
-		const groups = groupByRepository(identities);
+		// Un gruppo accoglie solo copie di macchine diverse (RV-F2): due cloni
+		// locali dello stesso `origin`, o un worktree aperto come progetto,
+		// restano due tessere come in 1.10.0.
+		const machines = projects.map((p) => (p.machineId && p.machineId !== LOCAL_MACHINE ? p.machineId : null));
+		const groups = groupByRepositoryPerMachine(identities.map((identity, index) => ({
+			identity,
+			machineId: machines[index]
+		})));
 		const edges: Array<{ a: number; b: number; at: number }> = [];
 		const keys = projects.map(copyKeyOf);
 		for (let a = 0; a < projects.length; a++) {
@@ -77,6 +84,9 @@ class ProjectOrder {
 			if (!root || identities[a].repoSlug) continue;
 			for (let b = a + 1; b < projects.length; b++) {
 				if (identities[b].repoSlug || identities[b].rootCommit !== root) continue;
+				// Lo stesso vincolo vale per l'arco del primo commit: due copie
+				// della stessa macchina non si uniscono nemmeno dopo la conferma.
+				if (machines[a] === machines[b]) continue;
 				const decision = projectLinks.decisionFor(keys[a], keys[b]);
 				if (decision?.same && decision.root === root.toLowerCase()) edges.push({ a, b, at: decision.at });
 			}
@@ -86,7 +96,11 @@ class ProjectOrder {
 		for (const { a, b } of edges) {
 			const left = groups.find((group) => group.includes(a))!;
 			const right = groups.find((group) => group.includes(b))!;
-			if (left === right || left.some((i) => right.some((j) => projectLinks.isRefused(keys[i], keys[j])))) continue;
+			if (left === right) continue;
+			// La fusione non deve ricreare il gruppo che la regola per macchina ha
+			// appena diviso: due copie della stessa macchina restano separate.
+			if (left.some((i) => right.some((j) => machines[i] === machines[j]))) continue;
+			if (left.some((i) => right.some((j) => projectLinks.isRefused(keys[i], keys[j])))) continue;
 			left.push(...right);
 			left.sort((i, j) => i - j);
 			groups.splice(groups.indexOf(right), 1);

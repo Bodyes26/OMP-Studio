@@ -455,6 +455,47 @@ describe('PromptBus: Architettura e Resilienza Input Pendenti', () => {
 		});
 	});
 
+	// ASK-009: la bozza viaggia da una finestra all'altra e puo' arrivare dopo
+	// che la richiesta e' stata risolta. Riscriverla la faceva restare in
+	// `formDrafts` per sempre (fino a ~700 KB con immagini base64), perche'
+	// nessun `closeRequest` sarebbe piu' passato da lei.
+	describe('4c. Bozze che arrivano tardi', () => {
+		it('una bozza dopo la risoluzione non viene memorizzata', async () => {
+			const bus = new PromptBus({ storage, broadcast: channel.broadcast, listen: channel.listen, autoInit: false });
+			await bus.init();
+			bus.registerRequest({
+				requestId: 'req-draft',
+				projectId: 'p1',
+				method: 'form',
+				title: 'Modulo',
+				responder: async () => true
+			});
+			assert.equal(await bus.resolveRequest('req-draft', { action: 'cancel' }), true);
+
+			// Una Companion in ritardo annuncia la bozza che aveva in mano.
+			await channel.broadcast('studio-prompt-draft-updated', {
+				requestId: 'req-draft',
+				draft: { data: { campo: 'valore' }, annotations: [], other: {} }
+			});
+
+			assert.equal(bus.getFormDraft('req-draft'), undefined, 'la bozza di una richiesta chiusa non torna');
+			assert.equal(bus.getRequest('req-draft')?.formDraft, undefined);
+		});
+
+		it('una bozza per una richiesta ancora aperta viene memorizzata', async () => {
+			const bus = new PromptBus({ storage, broadcast: channel.broadcast, listen: channel.listen, autoInit: false });
+			await bus.init();
+			bus.registerRequest({ requestId: 'req-viva', projectId: 'p1', method: 'form', title: 'Modulo' });
+
+			await channel.broadcast('studio-prompt-draft-updated', {
+				requestId: 'req-viva',
+				draft: { data: { campo: 'valore' }, annotations: [], other: {} }
+			});
+
+			assert.deepEqual({ ...bus.getFormDraft('req-viva')?.data }, { campo: 'valore' });
+		});
+	});
+
 	describe('5. Normalizzazione delle risposte utente (normalizePromptAnswer)', () => {
 		it('normalizza formati ad azione esplicita e oggetti primitivi', () => {
 			assert.deepEqual(normalizePromptAnswer({ action: 'select', value: 'Alba' }), {

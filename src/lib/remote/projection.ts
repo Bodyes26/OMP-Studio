@@ -101,6 +101,13 @@ export interface BuildHostStateInput {
 	theme?: RemoteTheme | null;
 	/** Id di questa macchina nel collegamento fra computer (`LinkStatus.machineId`). */
 	linkMachineId?: string | null;
+	/**
+	 * Id delle macchine collegate a questa (`LinkStatus.peers`). La PWA propone
+	 * una macchina per i lavori solo se ogni copia del progetto le pubblica e
+	 * si elencano a vicenda (RV-R6): due macchine abbinate allo stesso relay ma
+	 * non collegate fra loro non possono scambiarsi un lavoro.
+	 */
+	linkPeerIds?: string[];
 	rolesMap?: Readonly<Record<string, string>>;
 	knownSelectors?: ReadonlySet<string>;
 	dispatchConfirmationsForProject?: (projectId: string) => RemoteDispatchConfirmation[] | undefined;
@@ -646,6 +653,10 @@ export function buildHostState(input: BuildHostStateInput): HostState {
 		theme: input.theme ?? null,
 		// Id di questa macchina nel collegamento fra computer (R-REM-19): senza,
 		// la PWA non sa a chi attribuire i lavori e non disegna il glifo.
-		linkMachineId: input.linkMachineId ?? null
+		linkMachineId: input.linkMachineId ?? null,
+		// Macchine collegate a questa (RV-R6): la PWA le confronta fra le copie
+		// prima di proporre una scelta di macchina. Sempre presente, anche
+		// vuoto: la PWA distingue «nessun peer» da «host vecchio, campo assente».
+		linkPeerIds: input.linkPeerIds ?? []
 	};
 }

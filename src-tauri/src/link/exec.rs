@@ -530,7 +530,75 @@ fn prune_host_jobs(app: &tauri::AppHandle) {
         expired.iter().filter_map(|id| jobs.remove(id)).collect()
     };
     for job in expired { let _ = std::fs::remove_dir_all(&job.artifact_dir); }
-    let _ = app;
+    // RV-L4: le cartelle dei job di un avvio precedente non sono in
+    // `HOST_JOBS`, quindi il giro sopra non le vedeva mai. Ogni job puo'
+    // pesare fino a 2 GiB, e la Nightly distribuita ne produce di nuovi a ogni
+    // giro: senza questa passata la cartella dati cresceva senza limite.
+    if let Ok(root) = exec_root(app) {
+        // All'avvio `HOST_JOBS` e' vuoto: ogni cartella rimasta e' di un
+        // processo che non c'e' piu', quindi si toglie subito invece di
+        // aspettare un'ora.
+        prune_orphan_job_dirs(&root.join("jobs"), now, &[], false);
+    }
+}
+
+/// Rimuove le cartelle di `jobs_dir` che nessun job conosce o che sono piu'
+/// vecchie di `KEEP_FINISHED_MS` per data di modifica (RV-L4).
+///
+/// Pura rispetto allo stato in memoria: riceve gli id noti, cosi' si prova
+/// senza Tauri e senza rete. `live` sono i job di questo avvio: la loro
+/// cartella resta finche' il job e' in `HOST_JOBS`.
+///
+/// `only_stale` distingue le due passate: all'avvio ogni cartella ignota e'
+/// orfana, mentre il giro periodico deve lasciare in pace un job di
+/// un'altra sessione ancora in corso (o troppo recente per essere certo).
+fn prune_orphan_job_dirs(jobs_dir: &Path, now: u64, live: &[&str], only_stale: bool) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(jobs_dir) else { return Vec::new() };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if live.contains(&name.as_str()) { continue; }
+        let stale = entry.metadata().ok().and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            // Una data nel futuro (orologio spostato) non deve cancellare
+            // niente: si aspetta il giro successivo.
+            .is_some_and(|modified| now.saturating_sub(modified.as_millis() as u64) > KEEP_FINISHED_MS);
+        if only_stale && !stale { continue; }
+        let dir = entry.path();
+        if std::fs::remove_dir_all(&dir).is_ok() { removed.push(name); }
+    }
+    removed
+}
+
+/// Pulizia periodica delle cartelle orfane: una all'avvio e poi ogni ora,
+/// cosi' un job finito non lascia i suoi 2 GiB fino al riavvio di Studio
+/// (RV-L4). Il timer muore con il processo, come gli altri giri del link.
+pub(crate) fn start_orphan_cleanup(app: tauri::AppHandle) {
+    let Ok(root) = exec_root(&app) else { return };
+    let jobs_dir = root.join("jobs");
+    tauri::async_runtime::spawn(async move {
+        // Prima passata subito: l'avvio senza nessun `exec_start` non passava
+        // mai da `prune_host_jobs`, che era l'unica pulizia.
+        {
+            let live: Vec<String> = HOST_JOBS.lock().keys().cloned().collect();
+            let live: Vec<&str> = live.iter().map(String::as_str).collect();
+            let removed = prune_orphan_job_dirs(&jobs_dir, epoch_ms(), &live, false);
+            if !removed.is_empty() {
+                crate::studio_log::info("link", format!("Artefatti dei job remoti rimossi all'avvio: {}", removed.join(", ")));
+            }
+        }
+        loop {
+            tokio::time::sleep(Duration::from_millis(KEEP_FINISHED_MS)).await;
+            // Gli id vivi si leggono al momento del giro: un job appena
+            // partito non deve perdere la sua cartella.
+            let live: Vec<String> = HOST_JOBS.lock().keys().cloned().collect();
+            let live: Vec<&str> = live.iter().map(String::as_str).collect();
+            let removed = prune_orphan_job_dirs(&jobs_dir, epoch_ms(), &live, true);
+            if !removed.is_empty() {
+                crate::studio_log::info("link", format!("Artefatti dei job remoti rimossi: {}", removed.join(", ")));
+            }
+        }
+    });
 }
 
 #[derive(Serialize)]
@@ -882,9 +950,26 @@ pub(crate) async fn result_local(app: &tauri::AppHandle, id: &str, owner: Option
     Ok(LocalResult { status: status_local(id, owner, None)?, files, finished })
 }
 
+/// Percorso locale di un artefatto (RV-L5): si tiene il percorso relativo
+/// dichiarato dall'host, non il solo nome file. Con il nome solo,
+/// `a/report.xml` e `b/report.xml` finivano nello stesso `report.xml` e il
+/// secondo sostituiva il primo in silenzio.
+///
+/// L'host ha gia' validato il percorso (relativo, senza `..` e senza `:`), ma
+/// il controllo si ripete qui: il valore arriva da rete.
+fn artifact_target(destination: &Path, path: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(path);
+    if path.trim().is_empty()
+        || relative.is_absolute()
+        || relative.components().any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(format!("Invalid artifact name: {path}"));
+    }
+    Ok(destination.join(relative))
+}
+
 async fn download(app: &tauri::AppHandle, job: &LocalJob, index: usize, artifact: &Artifact, destination: &Path) -> Result<PathBuf, String> {
-    let name = Path::new(&artifact.path).file_name().ok_or("Invalid artifact name")?;
-    let target = destination.join(name);
+    let target = artifact_target(destination, &artifact.path)?;
     if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
     let partial = target.with_extension("part");
     let mut file = std::fs::File::create(&partial).map_err(|error| error.to_string())?;
@@ -1002,6 +1087,61 @@ mod tests {
         assert_eq!(next, 1);
         let (_, rest, _) = log.read(next, 10);
         assert_eq!(rest, "è");
+    }
+
+    /// RV-L4: dopo un riavvio le cartelle `exec/jobs/*` non erano piu' in
+    /// `HOST_JOBS` e restavano per sempre, fino a 2 GiB per job.
+    #[test]
+    fn orphan_job_folders_are_removed_at_startup() {
+        let root = std::env::temp_dir().join(format!("omp-exec-prune-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        let jobs = root.join("jobs");
+        std::fs::create_dir_all(jobs.join("vecchio")).unwrap();
+        std::fs::write(jobs.join("vecchio/big.dmg"), b"x").unwrap();
+        std::fs::create_dir_all(jobs.join("vivo")).unwrap();
+        let now = epoch_ms();
+        // All'avvio ogni cartella ignota e' di un processo che non c'e' piu'.
+        let removed = prune_orphan_job_dirs(&jobs, now, &["vivo"], false);
+        assert_eq!(removed, vec!["vecchio".to_string()]);
+        assert!(!jobs.join("vecchio").exists(), "la cartella orfana deve sparire");
+        assert!(jobs.join("vivo").exists(), "il job di questo avvio resta");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Il giro periodico non deve cancellare un job recente che non e' in
+    /// `HOST_JOBS` (un'altra sessione lo sta usando): solo oltre
+    /// `KEEP_FINISHED_MS` per data di modifica.
+    #[test]
+    fn periodic_sweep_keeps_recent_folders_and_removes_old_ones() {
+        let root = std::env::temp_dir().join(format!("omp-exec-prune-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        let jobs = root.join("jobs");
+        std::fs::create_dir_all(jobs.join("recente")).unwrap();
+        std::fs::create_dir_all(jobs.join("scaduto")).unwrap();
+        let now = epoch_ms();
+        let removed = prune_orphan_job_dirs(&jobs, now, &[], true);
+        assert!(removed.is_empty(), "una cartella appena scritta non si tocca: {removed:?}");
+        // Un'ora e mezza dopo, con la stessa data di modifica, e' scaduta.
+        let removed = prune_orphan_job_dirs(&jobs, now + KEEP_FINISHED_MS + 60_000, &[], true);
+        assert_eq!(removed.len(), 2, "{removed:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// RV-L5: due artefatti con lo stesso nome in cartelle diverse non devono
+    /// sovrascriversi; un percorso ostile arriva comunque da rete.
+    #[test]
+    fn artifacts_keep_their_relative_paths() {
+        let destination = Path::new("/tmp/artifacts");
+        let first = artifact_target(destination, "a/report.xml").unwrap();
+        let second = artifact_target(destination, "b/report.xml").unwrap();
+        assert_ne!(first, second, "stesso nome in cartelle diverse: file diversi");
+        assert_eq!(first, destination.join("a").join("report.xml"));
+        assert_eq!(second, destination.join("b").join("report.xml"));
+        #[cfg(windows)]
+        let hostile: &[&str] = &["/etc/passwd", "../escape.dmg", "a/../../b.dmg", "C:/Windows/x.exe", ""];
+        #[cfg(not(windows))]
+        let hostile: &[&str] = &["/etc/passwd", "../escape.dmg", "a/../../b.dmg", ""];
+        for hostile in hostile {
+            assert!(artifact_target(destination, hostile).is_err(), "{hostile}");
+        }
     }
 
     #[test]

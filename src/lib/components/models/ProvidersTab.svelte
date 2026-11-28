@@ -656,13 +656,20 @@
 
 							<label class="form-field">
 								<span class="field-label">{m.providers_tab_api_key_optional()}</span>
-								<input
-									type="password"
-									class="ui-input"
-									value={pDef.apiKey ?? ''}
-									placeholder="sk-..."
-									oninput={(e) => modelSettingsStore.updateDraftCustomProvider(selectedProvider.id, { apiKey: (e.currentTarget as HTMLInputElement).value })}
-								/>
+								{#if pDef.hasApiKey && pDef.apiKey === undefined}
+									<!-- RV-L1: la risposta arriva da un'altra macchina e la
+									     chiave e' stata redatta. Il campo resta nascosto: non
+									     c'e' nulla da mostrare e nulla da riscrivere da qui. -->
+									<span class="field-hint">{m.providers_tab_api_key_redacted()}</span>
+								{:else}
+									<input
+										type="password"
+										class="ui-input"
+										value={pDef.apiKey ?? ''}
+										placeholder="sk-..."
+										oninput={(e) => modelSettingsStore.updateDraftCustomProvider(selectedProvider.id, { apiKey: (e.currentTarget as HTMLInputElement).value })}
+									/>
+								{/if}
 							</label>
 
 							<label class="form-field">
@@ -1415,6 +1422,13 @@
 	.field-label {
 		font-size: var(--text-label);
 		font-weight: 500;
+		color: var(--ink-muted);
+	}
+
+	/* RV-L1: la chiave esiste sull'altra macchina ma non e' stata consegnata. */
+	.field-hint {
+		font-size: var(--text-xs, 11px);
+		line-height: 1.4;
 		color: var(--ink-muted);
 	}
 

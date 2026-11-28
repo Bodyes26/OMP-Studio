@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
-	import { ompPeerUpdate } from '#lib/backend/ompPeerUpdate.svelte.ts';
+	import { isTerminalPhase, ompPeerUpdate } from '#lib/backend/ompPeerUpdate.svelte.ts';
 	import { ompAlignment, type WaitReason } from '#lib/backend/peerUpdateRules.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
 
@@ -32,10 +32,13 @@
 			case 'waiting': return m.omp_peer_update_waiting({ name, reasons: status.waitingFor.map((reason) => reasonLabel[reason]()).join(', ') });
 			case 'restarting': return m.omp_peer_update_restarting({ name });
 			case 'failed': return m.omp_peer_update_failed({ name, error: status.error ?? '' });
+			// Rinuncia di chi doveva aggiornare: la riga torna a proporre
+			// «Aggiorna» invece di restare su un aggiornamento che non c'e' (RV-U2).
+			case 'cancelled': break;
 		}
 		return m.omp_peer_update_version({ version: peerVersion });
 	});
-	const canStart = $derived(behind && (!status || status.phase === 'failed'));
+	const canStart = $derived(behind && (!status || isTerminalPhase(status.phase)));
 </script>
 
 {#if text}

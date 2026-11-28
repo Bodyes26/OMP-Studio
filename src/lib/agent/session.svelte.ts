@@ -1734,7 +1734,6 @@ export class AgentSession {
 				this.restorePendingUiFromPrompt(matching[0]);
 			}
 		}
-
 		const recoveredResume = this.recoveredResume;
 		if (recoveredResume) {
 			this.recoveredResume = null;
@@ -2633,6 +2632,15 @@ export class AgentSession {
 					// Le card ricostruite devono restare aggiornabili dalla diretta:
 					// nella mappa vanno le istanze reattive, prese dopo l'assegnazione.
 					this.indexRunningTools();
+					// Un modulo parcheggiato perche' la UI ha anticipato la sua
+					// `tool_execution_start` si apre qui se lo storico lo conferma:
+					// `Resume::Fresh` non ripete quell'evento, e senza questo
+					// controllo l'agente aspettava senza scadenza (ASK-003).
+					const parked = this.deferredFormUiRequest;
+					if (parked && !this.pendingUi && this.historyAskAwaiting(parked.formRequest.toolCallId)) {
+						this.deferredFormUiRequest = null;
+						this.activateFormUi(parked.id, parked.formRequest);
+					}
 					this.optimisticUser = null;
 					this.visibleCount = RENDER_WINDOW;
 					this.restoreGuidedGoalEntries();
@@ -2729,6 +2737,24 @@ export class AgentSession {
 			machine: this.machineId,
 			title: this.sessionName
 		};
+	}
+
+	/**
+	 * L'`ask` dello storico che aspetta ancora il suo modulo. Dopo un reload o
+	 * un attach remoto `Resume::Fresh` non ripete `tool_execution_start`: la
+	 * card arriva dalla storia con `running: false`, quindi nessuna card viva
+	 * corrisponde al modulo e la richiesta restava parcheggiata in
+	 * `deferredFormUiRequest` per sempre (ASK-003). La corrispondenza e'
+	 * sull'id della tool call e sul risultato assente: nessun altro `ask`
+	 * puo' pretendere il modulo di questa.
+	 */
+	private historyAskAwaiting(toolCallId: string): ToolEntry | undefined {
+		for (let index = this.entries.length - 1; index >= 0; index--) {
+			const entry = this.entries[index];
+			if (entry.kind !== 'tool' || entry.result) continue;
+			if (entry.toolCallId === toolCallId && entry.toolName === 'ask') return entry;
+		}
+		return undefined;
 	}
 
 	/** Le card ancora in corso, nelle istanze reattive, aggiornabili dalla diretta. */
@@ -4772,6 +4798,10 @@ export class AgentSession {
 			}
 			const formRequest = parseAskFormRequest(title, event.prefill);
 			if (formRequest) {
+				// Lo stesso frame puo' arrivare due volte (replay dell'hub piu'
+				// diretta): il modulo gia' aperto per quell'id non si registra
+				// di nuovo sul bus.
+				if (this.pendingUi?.requestId === id) return;
 				const runningAsk = Array.from(this.toolEntries.values())
 					.reverse()
 					.find((t) => t.running && t.toolName === 'ask');
@@ -4804,7 +4834,18 @@ export class AgentSession {
 					return;
 				}
 
-				// 3. Race condition: UI request ha anticipato tool_execution_start.
+				// 3. Reload o attach remoto: `Resume::Fresh` non ripete
+				// `tool_execution_start`, ma il replay dell'hub ripete questo
+				// frame. Se lo storico ha l'`ask` senza risultato, il modulo e'
+				// suo e va aperto adesso: parcheggiarlo lo perdeva per sempre e
+				// l'agente aspettava senza scadenza (ASK-003).
+				const rebuiltAsk = this.historyAskAwaiting(formRequest.toolCallId);
+				if (rebuiltAsk) {
+					this.activateFormUi(id, formRequest, rebuiltAsk);
+					return;
+				}
+
+				// 4. Race condition: UI request ha anticipato tool_execution_start.
 				// Differisce in memoria senza MAI mostrare il JSON grezzo nell'editor.
 				this.deferredFormUiRequest = {
 					id,

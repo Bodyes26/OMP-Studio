@@ -181,6 +181,88 @@ fn unmerged_files(dir: &Path, output: &str) -> Vec<String> {
     files
 }
 
+/// Quanto si concede a un pull o a un fetch di rete (RV-G4). Senza limite un
+/// ssh che chiede la passphrase o una rete morta tenevano il thread e il
+/// `SyncGuard` per sempre, e i giri delle copie rispondevano `busy` a vuoto.
+/// Dieci minuti: oltre, un repository cosi' grande o una linea cosi' lenta non
+/// stanno comunque finendo da soli.
+///
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+// Solo per i test: la scadenza di rete si prova davvero, ma con una durata
+// breve. E' `thread_local` perche' i test girano in parallelo e un valore
+// globale li renderebbe intermittenti.
+#[cfg(test)]
+thread_local! {
+    static NETWORK_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn network_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(override_value) = NETWORK_TIMEOUT_OVERRIDE.with(|value| value.get()) {
+        return override_value;
+    }
+    NETWORK_TIMEOUT
+}
+
+/// Durata in forma breve per i messaggi: «45 secondi», «10 minuti».
+fn human_duration(timeout: Duration) -> String {
+    let secs = timeout.as_secs();
+    if secs >= 60 {
+        crate::tr!(
+            format!("{} minuti", secs / 60),
+            format!("{} minutes", secs / 60)
+        )
+    } else {
+        crate::tr!(
+            format!("{secs} secondi"),
+            format!("{secs} seconds")
+        )
+    }
+}
+
+/// Esegue un git di rete con la scadenza di `network_timeout()`. `Ok(None)`
+/// vuol dire «terminato allo scadere»: il processo e' gia' raccolto.
+fn run_git_network(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutput>, String> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir);
+    cmd.args(args);
+    cmd.env("LC_ALL", "C");
+    cmd.env("LANGUAGE", "C");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = crate::github::auth::capture_with_timeout(&mut cmd, network_timeout())
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    Ok(out.map(|out| GitRawOutput {
+        success: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    }))
+}
+
+/// Messaggio per un'operazione dell'utente in corso (RV-G3).
+fn operation_refusal(dir: &Path) -> Option<String> {
+    let name = crate::github::copies::operation_name(dir)?;
+    let what = match name {
+        "merge" => crate::tr!("un merge", "a merge"),
+        "rebase" => crate::tr!("un rebase", "a rebase"),
+        "cherry-pick" => crate::tr!("un cherry-pick", "a cherry-pick"),
+        _ => crate::tr!("un revert", "a revert"),
+    };
+    Some(
+        crate::tr!(
+            format!(
+                "Pull non eseguito: nel repository c'è già {what} in corso. Completalo o annullalo prima di sincronizzare."
+            ),
+            format!(
+                "Pull not run: {what} is already in progress in the repository. Complete or abort it before syncing."
+            )
+        )
+        .to_string(),
+    )
+}
+
 /// Pull che non lascia mai il repository a meta' (R-MI-71).
 ///
 /// La versione precedente usava `git pull --rebase --autostash`: con un
@@ -196,14 +278,13 @@ fn unmerged_files(dir: &Path, output: &str) -> Vec<String> {
 /// solo il fast-forward, mai un rebase; le modifiche non committate che i
 /// commit in arrivo non toccano restano comunque dove sono.
 fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
-    // Un rebase gia' in corso e' dell'utente: toccarlo butterebbe via i
-    // conflitti che sta risolvendo.
-    if rebase_in_progress(dir) {
-        return Err(crate::tr!(
-            "Pull non eseguito: nel repository c'è già un rebase in corso. Completalo o annullalo prima di sincronizzare.",
-            "Pull not run: a rebase is already in progress in the repository. Complete or abort it before syncing."
-        )
-        .to_string());
+    // RV-G3: qualunque operazione dell'utente in corso ferma la pull subito,
+    // prima di toccare la cartella. Prima si controllava solo il rebase, poi
+    // `clear_worktree` buttava via gli stadi di conflitto e il ramo di errore
+    // eseguiva `merge --abort`: il merge in corso dell'utente spariva, e un
+    // commit successivo perdeva il secondo genitore (R-MI-71).
+    if let Some(refusal) = operation_refusal(dir) {
+        return Err(refusal);
     }
     if run_git_in(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).is_err() {
         return Err(crate::tr!(
@@ -212,14 +293,36 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
         )
         .to_string());
     }
+    // RV-G4/D3: un'istantanea rimasta da una pull interrotta si riapplica prima
+    // di tutto, se la cartella e' pulita. Se non lo e', il lavoro resta al suo
+    // posto e il riferimento pure: la pull non parte sopra due lavori.
+    let leftover = crate::github::restore::recover(dir)?;
+    if !leftover.kept.is_empty() {
+        return Err(crate::tr!(
+            "Pull non eseguito: c'è un'istantanea di modifiche locali da recuperare. Il repository non è stato toccato.",
+            "Pull not run: a snapshot of local changes is still pending recovery. The repository was left untouched."
+        )
+        .to_string());
+    }
     let snapshot = crate::github::copies::local_snapshot(dir)?;
     // Le modifiche locali non viaggiano nello stash: sono gia' nel commit
     // temporaneo, quindi la cartella resta pulita per il rebase. Se lo
     // svuotamento si ferma a meta' il repository torna com'era: da qui in poi
     // ogni uscita passa da `restore_local_snapshot` (R-MI-71).
+    //
+    // Il riferimento `refs/studio/pending-restore/<id>` tiene vivo il commit
+    // mentre la cartella e' vuota (RV-G4): senza, un crash o uno spegnimento
+    // durante la pull lasciavano il lavoro raggiungibile solo da `git fsck`.
+    let mut pending = None;
     if let Some(snapshot) = &snapshot {
+        // Il riferimento si scrive prima dello svuotamento: se cade in mezzo,
+        // all'avvio si trova qualcosa da recuperare.
+        pending = Some(crate::github::restore::begin(dir, snapshot)?);
         if let Err(error) = crate::github::copies::clear_worktree(dir, snapshot) {
             let _ = crate::github::copies::restore_local_snapshot(dir, snapshot);
+            if let Some(marker) = &pending {
+                let _ = crate::github::restore::clear(dir, marker);
+            }
             return Err(error);
         }
     }
@@ -229,20 +332,43 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
     // vale come opzione — qui verrebbe rifiutato. `autoStash=false` impedisce a
     // git di rimettere qualcosa nello stash (il caso del 28/11): la cartella e'
     // gia' pulita, quindi non c'e' niente da mettere da parte.
+    let had_merge = crate::github::copies::git_path(dir, "MERGE_HEAD").is_some_and(|path| path.exists());
+    let had_rebase = rebase_in_progress(dir);
     let mut args = vec!["-c", "rebase.autoStash=false", "-c", "merge.autoStash=false", "-c", "pull.ff=false"];
     args.extend(if ff_only { ["pull", "--ff-only"] } else { ["pull", "--rebase"] });
-    let outcome = run_git_raw(dir, &args);
+    // RV-G4: scadenza di rete. Allo scadere il processo e' gia' terminato e
+    // l'istantanea si ripristina come per qualunque altro errore.
+    let outcome = match run_git_network(dir, &args) {
+        Ok(Some(out)) => Ok(out),
+        Ok(None) => Err(crate::tr!(
+            format!("Pull interrotto dopo {}: la rete o le credenziali non hanno risposto. Il repository è com'era.", human_duration(network_timeout())),
+            format!("Pull stopped after {}: the network or the credentials did not answer. The repository is as it was.", human_duration(network_timeout()))
+        ).to_string()),
+        Err(error) => Err(error),
+    };
     // Unione con conflitti: si annulla prima di riportare la cartella com'era,
     // cosi' non restano ne' marcatori ne' `MERGE_HEAD`. I file in conflitto si
     // leggono prima: dopo `merge --abort` / `rebase --abort` l'informazione
     // non c'e' piu' (R-MI-71).
+    //
+    // RV-G3: si annulla solo quello che ha creato la nostra pull. Uno stato
+    // che c'era gia' prima (ripulito dal controllo in testa) non si tocca; il
+    // confronto e' comunque una cintura in piu' contro una pull concorrente
+    // sfuggita al controllo.
     let failed = match &outcome {
         Ok(out) if out.success => None,
         Ok(out) => {
             let combined = out.combined();
             let conflicts = unmerged_files(dir, &combined);
-            let _ = run_git_raw(dir, &["merge", "--abort"]);
-            let _ = run_git_raw(dir, &["rebase", "--abort"]);
+            let merge_created = !had_merge
+                && crate::github::copies::git_path(dir, "MERGE_HEAD").is_some_and(|path| path.exists());
+            let rebase_created = !had_rebase && rebase_in_progress(dir);
+            if merge_created {
+                let _ = run_git_raw(dir, &["merge", "--abort"]);
+            }
+            if rebase_created {
+                let _ = run_git_raw(dir, &["rebase", "--abort"]);
+            }
             Some((combined, conflicts))
         }
         Err(error) => Some((error.clone(), Vec::new())),
@@ -256,6 +382,17 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
         // In ogni caso il repository torna esattamente com'era (R-MI-71).
         if let Some(snapshot) = &snapshot { let _ = crate::github::copies::restore_local_snapshot(dir, snapshot); }
     }
+    // Il lavoro e' tornato al suo posto (o non era mai stato messo da parte):
+    // il riferimento non serve piu'. Se il ripristino fallisce lo si lascia,
+    // cosi' il recupero all'avvio ha qualcosa da riapplicare.
+    let restored = failed.is_none() && blocking.is_none();
+    if let (Some(marker), Some(snapshot)) = (&pending, &snapshot) {
+        let work_is_back = restored
+            || crate::github::copies::worktree_matches(dir, &snapshot.commit).unwrap_or(false);
+        if work_is_back {
+            let _ = crate::github::restore::clear(dir, marker);
+        }
+    }
     if let Some(files) = blocking {
         if files.is_empty() {
             return Err(crate::tr!(
@@ -263,9 +400,16 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
                 "Pull cancelled: the local changes could not be reapplied. The repository is as it was."
             ).to_string());
         }
-        // Errore strutturato: il frontend lo mostra con i file che bloccano.
+        // RV-G11: messaggio localizzato. Prima qui usciva il token
+        // `blocked_by_local_changes:` che nessuno nel frontend sapeva leggere:
+        // l'utente vedeva una stringa inglese non tradotta, senza sapere cosa
+        // fare. Il ramo dei conflitti qui sotto faceva gia' cosi'.
+        let list = files.join(", ");
         let tail = failed.as_ref().map(|(text, _)| text.as_str()).unwrap_or_default();
-        return Err(format!("blocked_by_local_changes:{}\n{tail}", files.join(",")));
+        return Err(crate::tr!(
+            format!("Pull annullato: le modifiche locali a {list} non si riapplicano. Il repository è com'era.\n{tail}"),
+            format!("Pull cancelled: the local changes to {list} could not be reapplied. The repository is as it was.\n{tail}")
+        ).to_string());
     }
     if let Some((text, conflicts)) = failed {
         // Un conflitto vero fra i due lati non e' «modifiche locali»: il
@@ -825,12 +969,23 @@ pub async fn git_sync_repo(project_path: String, action: String) -> Result<Strin
         } else { None };
         match act.as_str() {
             "fetch" => {
-                run_git_in(path, &["fetch", "--prune"])?;
-                Ok(crate::tr!(
-                    "Fetch completato con successo",
-                    "Fetch completed successfully"
-                )
-                .to_string())
+                // RV-G4: anche il fetch e' rete, quindi ha la sua scadenza.
+                match run_git_network(path, &["fetch", "--prune"])? {
+                    Some(out) if out.success => Ok(crate::tr!(
+                        "Fetch completato con successo",
+                        "Fetch completed successfully"
+                    )
+                    .to_string()),
+                    Some(out) => Err(if out.stderr.trim().is_empty() {
+                        crate::tr!("Fetch non riuscito", "Fetch failed").to_string()
+                    } else {
+                        out.stderr.trim().to_string()
+                    }),
+                    None => Err(crate::tr!(
+                        format!("Fetch interrotto dopo {}: la rete o le credenziali non hanno risposto.", human_duration(network_timeout())),
+                        format!("Fetch stopped after {}: the network or the credentials did not answer.", human_duration(network_timeout()))
+                    ).to_string()),
+                }
             }
             "fetch-background" => run_git_fetch_background(path),
             // R-MI-71: anche «Aggiorna» (solo fast-forward) non lascia mai il
@@ -851,8 +1006,10 @@ pub async fn git_sync_repo(project_path: String, action: String) -> Result<Strin
                 })
             }
             "sync" => {
-                // 1. Fetch
-                let _ = run_git_in(path, &["fetch", "--prune"]);
+                // 1. Fetch (con la scadenza di rete, RV-G4): un errore qui non
+                // ferma la sincronizzazione, la pull dira' se c'e' qualcosa da
+                // scaricare.
+                let _ = run_git_network(path, &["fetch", "--prune"]);
 
                 // 2. Pull che o riesce del tutto o non tocca niente
                 // (R-MI-71): se non e' riuscito non si pubblica nulla.
@@ -1402,9 +1559,12 @@ mod tests {
         let err = git_sync_repo(path_b_str, "pull-ff".to_string())
             .await
             .expect_err("la riapplicazione in conflitto va segnalata");
+        // RV-G11: messaggio localizzato, non piu' il token grezzo. Il file che
+        // blocca resta nominato.
+        assert!(err.contains("initial.txt"), "il file che blocca manca: {err}");
         assert!(
-            err.starts_with("blocked_by_local_changes:initial.txt"),
-            "errore non strutturato: {err}"
+            !err.contains("blocked_by_local_changes"),
+            "il token grezzo non deve arrivare all'utente: {err}"
         );
         assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), head_before, "HEAD torna dov'era");
         assert_eq!(
@@ -1645,9 +1805,11 @@ mod tests {
         let err = git_sync_repo(path_b_str, "pull".to_string())
             .await
             .expect_err("la riapplicazione in conflitto va segnalata");
+        // RV-G11: messaggio localizzato, non piu' il token grezzo.
+        assert!(err.contains("initial.txt"), "il file che blocca manca: {err}");
         assert!(
-            err.starts_with("blocked_by_local_changes:initial.txt"),
-            "errore non strutturato: {err}"
+            !err.contains("blocked_by_local_changes"),
+            "il token grezzo non deve arrivare all'utente: {err}"
         );
         // Repository identico a prima: HEAD, file e indice.
         assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), head_before);
@@ -1823,5 +1985,200 @@ mod tests {
             "true"
         );
         assert_eq!(status.root_commit, None, "un clone shallow non deve esporre la radice come identita'");
+    }
+
+    // ── RV-G1: pull su una cartella Windows pulita ────────────────────────
+
+    /// Il guasto B1 del rapporto: con `core.autocrlf=true` e la cartella
+    /// pulita, ogni file di testo sembrava modificato e la pull falliva con
+    /// «modifiche locali che non si riapplicano» anche senza una sola modifica
+    /// dell'utente.
+    #[tokio::test]
+    async fn test_pull_su_cartella_crlf_pulita_riesce() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        // Come un'installazione Windows di Git, con i file riscritti in CRLF
+        // dal checkout.
+        run_git_test_cmd(&setup.work_b, &["config", "core.autocrlf", "true"]);
+        run_git_test_cmd(&setup.work_b, &["rm", "-q", "--cached", "-r", "."]);
+        run_git_test_cmd(&setup.work_b, &["reset", "--hard", "--quiet"]);
+        let checked = fs::read_to_string(setup.work_b.join("initial.txt")).unwrap();
+        assert!(checked.contains('\r'), "il file doveva essere CRLF: {checked:?}");
+
+        push_remote_change(&setup, "initial.txt", "dal remoto\r\n", "modifica remota");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string())
+            .await
+            .unwrap();
+        let pull = git_sync_repo(path_b_str, "pull-ff".to_string()).await;
+        assert!(pull.is_ok(), "pull su cartella pulita fallita: {pull:?}");
+        let after = fs::read_to_string(setup.work_b.join("initial.txt")).unwrap();
+        assert!(after.contains("dal remoto"), "{after:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run_git_test_cmd(&setup.work_b, &["status", "--porcelain"]).stdout).trim(),
+            "",
+            "dopo la pull la cartella deve restare pulita"
+        );
+    }
+
+    // ── RV-G3: un'operazione dell'utente in corso non si tocca ────────────
+
+    /// Un merge in conflitto aperto: la pull si rifiuta e lascia tutto
+    /// intatto. Prima `clear_worktree` e `merge --abort` cancellavano il merge
+    /// dell'utente, e il commit successivo perdeva il secondo genitore.
+    #[tokio::test]
+    async fn test_pull_durante_un_merge_in_corso_rifiuta_e_lascia_il_merge() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        // Il lato remoto cambia `initial.txt` e lo pubblica.
+        push_remote_change(&setup, "initial.txt", "dal remoto\n", "lato remoto");
+        // Il lato locale fa un commit che tocca la stessa riga, senza unire.
+        fs::write(setup.work_b.join("initial.txt"), "dal locale\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["commit", "-aqm", "lato locale"]);
+        run_git_test_cmd(&setup.work_b, &["fetch", "--quiet"]);
+        // `merge` senza `--abort` lascia MERGE_HEAD e gli stadi di conflitto,
+        // esattamente come l'utente a meta' della risoluzione.
+        let merge = Command::new("git")
+            .current_dir(&setup.work_b)
+            .args(["merge", "origin/main"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "il merge doveva confliggere");
+        let merge_head = setup.work_b.join(".git/MERGE_HEAD");
+        assert!(merge_head.exists());
+        let unmerged_before = run_git_in(&setup.work_b, &["ls-files", "-u"]).unwrap();
+        assert!(!unmerged_before.is_empty());
+        let unmerged_content = fs::read_to_string(setup.work_b.join("initial.txt")).unwrap();
+        assert!(unmerged_content.contains("<<<<<<<"), "{unmerged_content}");
+
+        let error = git_sync_repo(path_b_str.clone(), "pull-ff".to_string())
+            .await
+            .expect_err("la pull deve rifiutarsi");
+        // Il messaggio nomina l'operazione in corso, localizzato o in inglese.
+        assert!(
+            error.contains("merge") || error.contains("Merge"),
+            "messaggio inatteso: {error}"
+        );
+
+        assert!(merge_head.exists(), "MERGE_HEAD cancellato dalla pull");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["ls-files", "-u"]).unwrap(),
+            unmerged_before,
+            "gli stadi di conflitto devono restare intatti"
+        );
+        // I marcatori di conflitto restano: sono il merge dell'utente, che la
+        // pull non deve aver toccato.
+        let after = fs::read_to_string(setup.work_b.join("initial.txt")).unwrap();
+        assert_eq!(after, unmerged_content, "la cartella non si tocca");
+    }
+
+    /// Un cherry-pick in corso ferma la pull allo stesso modo.
+    #[tokio::test]
+    async fn test_pull_durante_un_cherry_pick_rifiuta() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        // Un commit da un'altra branch, applicato con `cherry-pick -n` e
+        // lasciato a meta' (CHERRY_PICK_HEAD scritto a mano: e' quanto basta
+        // per la condizione che qui conta).
+        fs::write(setup.work_b.join(".git/CHERRY_PICK_HEAD"), "0000000000000000000000000000000000000000").unwrap();
+        let error = git_sync_repo(path_b_str, "pull".to_string())
+            .await
+            .expect_err("la pull deve rifiutarsi");
+        assert!(error.contains("cherry-pick"), "messaggio inatteso: {error}");
+        assert!(setup.work_b.join(".git/CHERRY_PICK_HEAD").exists());
+    }
+
+    // ── RV-G4: istantanea con un riferimento, e scadenza ──────────────────
+
+    /// Il riferimento si crea durante la pull e non resta dopo: il lavoro e'
+    /// tornato al suo posto.
+    #[tokio::test]
+    async fn test_la_pull_scrive_e_toglie_il_riferimento_dell_istantanea() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        push_remote_change(&setup, "remote.txt", "dal remoto\n", "remote commit");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        // Una modifica locale che il commit in arrivo non tocca: passa
+        // dall'istantanea e viene riapplicata.
+        fs::write(setup.work_b.join("initial.txt"), "locale\n").unwrap();
+        let res = git_sync_repo(path_b_str, "pull-ff".to_string()).await;
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            "",
+            "nessun riferimento deve restare dopo un pull riuscito"
+        );
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap(),
+            "locale\n"
+        );
+    }
+
+    /// Un remoto che non risponde: la pull scade, il lavoro torna al suo posto
+    /// e il riferimento sparisce. Il remoto e' un `ext::` che dorme, cosi' il
+    /// test non dipende dalla rete.
+    ///
+    /// Test sincrono di proposito: la scadenza ridotta e' `thread_local`, e un
+    /// `#[tokio::test]` puo' riprendere su un altro thread dopo un `await`.
+    #[test]
+    fn test_la_pull_che_non_risponde_scade_e_ripristina() {
+        let setup = setup_test_repos();
+        run_git_test_cmd(&setup.work_b, &["config", "protocol.ext.allow", "always"]);
+        run_git_test_cmd(
+            &setup.work_b,
+            &["remote", "set-url", "origin", "ext::sh -c sleep% 600"],
+        );
+        fs::write(setup.work_b.join("initial.txt"), "lavoro locale\n").unwrap();
+        let head_before = test_rev_parse(&setup.work_b, "HEAD");
+
+        NETWORK_TIMEOUT_OVERRIDE.with(|value| value.set(Some(Duration::from_millis(1500))));
+        let outcome = pull_with_snapshot(&setup.work_b, true);
+        NETWORK_TIMEOUT_OVERRIDE.with(|value| value.set(None));
+
+        let error = outcome.expect_err("la pull appesa deve scadere");
+        assert!(
+            error.contains("Pull interrotto") || error.contains("Pull stopped"),
+            "messaggio inatteso: {error}"
+        );
+        // Il repository e' esattamente com'era, e il riferimento non resta.
+        assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), head_before);
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap(),
+            "lavoro locale\n"
+        );
+        assert_eq!(
+            run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            ""
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_git_test_cmd(&setup.work_b, &["status", "--porcelain"]).stdout).trim(),
+            "M initial.txt"
+        );
+    }
+
+    // ── RV-G11: il messaggio delle modifiche che bloccano ─────────────────
+
+    /// Un file che non si riapplica produce un messaggio localizzato, non il
+    /// token `blocked_by_local_changes:` che il frontend non sapeva leggere.
+    #[tokio::test]
+    async fn test_il_blocco_delle_modifiche_locali_e_localizzato() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        push_remote_change(&setup, "initial.txt", "versione remota\n", "remote edit");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        fs::write(setup.work_b.join("initial.txt"), "modifica locale\n").unwrap();
+        let err = git_sync_repo(path_b_str.clone(), "pull-ff".to_string())
+            .await
+            .expect_err("la riapplicazione confligge");
+        assert!(
+            !err.starts_with("blocked_by_local_changes:"),
+            "token non tradotto: {err}"
+        );
+        // La lingua del backend e' globale e i test girano in parallelo: si
+        // accetta una delle due forme, purche' sia una frase e non il token.
+        assert!(
+            err.contains("Pull annullato") || err.contains("Pull cancelled"),
+            "messaggio non localizzato: {err}"
+        );
+        assert!(err.contains("initial.txt"), "il file che blocca deve comparire: {err}");
     }
 }

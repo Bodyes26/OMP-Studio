@@ -2377,7 +2377,7 @@
   "ui_ts_settings_value1_copia_ebaf": "{value1} (copy)",
   "ui_ts_sessionregistry_si_procedi_d749": "Yes, proceed",
   "ui_ts_sessionregistry_no_annulla_3400": "No, cancel",
-  "ui_ts_session_insediamento_della_sessione_non_completato_value1_bce4": "Session settlement not completed: {value1}",
+  "ui_ts_session_insediamento_della_sessione_non_completato_value1_bce4": "The chat did not finish opening: {value1}",
   "ui_ts_session_la_sessione_value1_non_e_piu_disponibile_49b9": "Session {value1} is no longer available. A new chat has been started.",
   "ui_ts_session_stato_relay_non_valido_ac32": "Invalid Relay state",
   "ui_ts_session_errore_durante_requesttakeover_97f2": "Error during requestTakeover:",
@@ -3032,6 +3032,7 @@
   "providers_tab_endpoint_configuration": "Endpoint configuration",
   "providers_tab_base_url": "Base URL",
   "providers_tab_api_key_optional": "API Key (optional)",
+  "providers_tab_api_key_redacted": "Key set on that other machine: the value never leaves the machine that owns it. To change it, edit it there.",
   "providers_tab_api_format": "API format",
   "providers_tab_defined_models": "Defined models",
   "providers_tab_display_name_placeholder": "Display name",
@@ -3282,6 +3283,10 @@
   "project_picker_search_all_placeholder": "Search local folder or GitHub repository...",
   "project_picker_cloning_before": "Cloning",
   "project_picker_cloning_after": "in progress...",
+  "project_picker_clone_cancel": "Cancel clone",
+  "pending_restore_title": "Local changes to restore",
+  "pending_restore_retry": "Restore",
+  "pending_restore_later": "Later",
   "project_picker_read_failed": "Cannot read {root}: {error}",
   "project_picker_create_named": "Create project “{name}”",
   "project_picker_new_ellipsis": "New project…",
@@ -5074,5 +5079,7 @@
     }
   ],
   "copies_moved_back": "Changes brought back to {machine}",
+  "copies_move_rolled_back": "The chat was not moved and the changes came back to {machine}: {error}",
+  "copies_move_stranded": "The chat was not moved: the changes stayed on {machine} and could not be brought back. Move them by hand. {error}",
   "copies_align_title": "Uncommitted changes on another copy"
 }

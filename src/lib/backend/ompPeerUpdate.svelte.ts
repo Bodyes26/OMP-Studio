@@ -20,7 +20,20 @@ import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
  * sulla macchina indietro, che poi si riavvia del tutto appena e' libera.
  */
 
-export type OmpUpdatePhase = 'starting' | 'updating' | 'waiting' | 'restarting' | 'failed';
+/**
+ * Fasi del backend (`RemoteOmpUpdateStatus`). `cancelled` e' terminale come
+ * `failed`: chi doveva aggiornare ha rinunciato, quindi la richiesta puo'
+ * ripartire altrove (RV-U2).
+ */
+export type OmpUpdatePhase = 'starting' | 'updating' | 'waiting' | 'restarting' | 'failed' | 'cancelled';
+
+/**
+ * Fasi dopo le quali una nuova richiesta e' ammessa (stessa regola di
+ * `remote_omp_phase_is_terminal` in `omp_ops.rs`).
+ */
+export function isTerminalPhase(phase: OmpUpdatePhase): boolean {
+	return phase === 'failed' || phase === 'cancelled';
+}
 
 export interface OmpRemoteStatus {
 	requestedBy: string;
@@ -160,7 +173,7 @@ class OmpPeerUpdateStore {
 	 */
 	private dropObsoleteFailure(machineId: MachineId, version: string | null): void {
 		const status = this.statuses[machineId];
-		if (!status || status.phase !== 'failed') return;
+		if (!status || !isTerminalPhase(status.phase)) return;
 		if (!updateFailureObsolete(ompVersionStore.current, version, compareOmpVersions)) return;
 		const { [machineId]: _done, ...rest } = this.statuses;
 		this.statuses = rest;
@@ -181,7 +194,7 @@ class OmpPeerUpdateStore {
 			const where = ompAlignment(peerVersion, own);
 			if (!where) continue;
 			const status = this.statuses[machine.id];
-			if (status && status.phase !== 'failed') continue;
+			if (status && !isTerminalPhase(status.phase)) continue;
 			const key = ompAskKey(machine.id, peerVersion, own);
 			if (this.asked.has(key)) continue;
 			// Aggiornare questa macchina e' una domanda sola, anche con piu'
@@ -273,7 +286,7 @@ class OmpPeerUpdateStore {
 				}
 			} finally {
 				this.polling.delete(machineId);
-				if (this.statuses[machineId]?.phase !== 'failed') {
+				if (!this.statuses[machineId] || !isTerminalPhase(this.statuses[machineId].phase)) {
 					const { [machineId]: _done, ...rest } = this.statuses;
 					this.statuses = rest;
 				}
@@ -293,7 +306,7 @@ class OmpPeerUpdateStore {
 
 	private async runHere(): Promise<void> {
 		const phase = (value: OmpUpdatePhase, waitingFor: WaitReason[] = [], error: string | null = null) => {
-			this.localPhase = value === 'failed' ? null : value;
+			this.localPhase = isTerminalPhase(value) ? null : value;
 			void invoke('omp_update_remote_report', { phase: value, waitingFor, error }, { machine: LOCAL_MACHINE }).catch(() => {});
 		};
 		// Chi e' davanti a questa macchina deve sapere perche' Studio si riavviera'.
@@ -323,7 +336,15 @@ class OmpPeerUpdateStore {
 				// potrebbe piu' chiedere l'allineamento di omp.
 				setTimeout(() => {
 					studioUpdaterStore.setRemoteNotice(null);
-					if (this.localPhase === 'restarting') this.localPhase = null;
+					if (this.localPhase !== 'restarting') return;
+					this.localPhase = null;
+					// RV-U2: il riavvio non e' avvenuto, e senza dirlo al
+					// backend la fase resta `restarting` finche' non scade (15
+					// minuti) e ogni altra macchina riceve «aggiornamento gia'
+					// in corso». Riportare `cancelled` la chiude subito.
+					void invoke('omp_update_remote_report', {
+						phase: 'cancelled', waitingFor: [], error: null
+					}, { machine: LOCAL_MACHINE }).catch(() => {});
 				}, 10_000);
 			}
 		} catch (reason) {

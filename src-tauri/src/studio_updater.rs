@@ -113,7 +113,11 @@ pub struct StudioUpdaterState {
     pub cancel_flag: Arc<AtomicBool>,
     pub verified_installer: Arc<Mutex<Option<VerifiedInstaller>>>,
     pub current_target_path: Arc<Mutex<Option<PathBuf>>>,
-    pub expected_sha256: Arc<Mutex<Option<String>>>,
+    /// Hash verificato per URL di download (RV-U1): un solo campo globale
+    /// veniva sovrascritto da ogni `check_studio_update`, compreso quello che
+    /// un'altra macchina chiede per una versione diversa, e il download
+    /// locale veniva poi rifiutato per «discrepanza di checksum».
+    pub expected_sha256: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// Installazione in corso: due avvii paralleli lavorerebbero sullo stesso
     /// staging e sullo stesso bundle (S8-05).
     installing: Arc<AtomicBool>,
@@ -137,7 +141,7 @@ impl StudioUpdaterState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             verified_installer: Arc::new(Mutex::new(None)),
             current_target_path: Arc::new(Mutex::new(None)),
-            expected_sha256: Arc::new(Mutex::new(None)),
+            expected_sha256: Arc::new(Mutex::new(std::collections::HashMap::new())),
             installing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -913,6 +917,53 @@ async fn resolve_asset_sha256(
     }
 }
 
+/// Ricorda l'hash verificato dell'asset, per URL (RV-U1).
+///
+/// Un solo campo globale veniva sovrascritto da ogni controllo, compreso
+/// quello che un'altra macchina chiede per una versione diversa: il download
+/// locale veniva poi rifiutato per «discrepanza di checksum».
+fn record_expected_hash(
+    expected: &mut std::collections::HashMap<String, String>,
+    asset: &StudioReleaseAsset,
+) {
+    if let Some(sha256) = asset.sha256.clone() {
+        expected.insert(asset.download_url.clone(), sha256);
+    }
+}
+
+/// Hash atteso per l'URL che si sta scaricando: `None` se nessun controllo ha
+/// verificato proprio quell'asset.
+fn expected_hash_for<'a>(
+    expected: &'a std::collections::HashMap<String, String>,
+    download_url: &str,
+) -> Option<&'a str> {
+    expected.get(download_url).map(String::as_str)
+}
+
+/// Precondizioni di un download (RV-U3): nessuna installazione in corso e un
+/// solo download alla volta.
+fn begin_download(state: &StudioUpdaterState) -> Result<(), String> {
+    if state.installing.load(Ordering::SeqCst) {
+        return Err(crate::tr!(
+            "Un'installazione e' in corso: riprova quando Studio ha finito",
+            "An installation is in progress: retry when Studio has finished"
+        )
+        .to_string());
+    }
+    if state
+        .is_downloading
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(crate::tr!(
+            "Un download e' gia' in corso",
+            "A download is already in progress"
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
 /// Verifica gli aggiornamenti stabili oppure la piu' recente fra stabile e nightly.
 #[tauri::command]
 pub async fn check_studio_update(
@@ -1005,10 +1056,10 @@ pub async fn check_studio_update(
             current_version,
         )
         .await;
-        // Memorizza l'hash atteso verificato nello stato globale dell'updater
-        *state.expected_sha256.lock() = asset.sha256.clone();
-    } else {
-        *state.expected_sha256.lock() = None;
+        // Memorizza l'hash verificato per l'URL di questo asset (RV-U1): la
+        // mappa non viene azzerata, cosi' il controllo di un'altra macchina
+        // per un'altra versione non cancella quello che serve qui.
+        record_expected_hash(&mut state.expected_sha256.lock(), asset);
     }
     let release_name = candidate
         .release
@@ -1040,21 +1091,14 @@ pub async fn start_studio_update_download(
     filename: String,
     expected_sha256: Option<String>,
 ) -> Result<String, String> {
-    // 1. Prevenzione download concorrenti
-    if state
-        .is_downloading
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(crate::tr!(
-            "Un download e' gia' in corso",
-            "A download is already in progress"
-        )
-        .to_string());
-    }
+    // 1. Un'installazione in corso usa l'installer gia' verificato (RV-U3), e
+    // un solo download alla volta.
+    begin_download(&state)?;
 
-    // 2. Risoluzione e validazione obbligatoria dell'hash SHA256
-    let stored_expected = state.expected_sha256.lock().clone();
+    // 2. Risoluzione e validazione obbligatoria dell'hash SHA256, contro la
+    // voce dell'URL che si sta scaricando (RV-U1): un solo hash globale veniva
+    // sovrascritto dai controlli chiesti dall'altra macchina.
+    let stored_expected = expected_hash_for(&state.expected_sha256.lock(), &download_url).map(str::to_owned);
     let verified_expected_hash = match (
         expected_sha256.as_deref().and_then(parse_sha256_digest),
         stored_expected.as_deref().and_then(parse_sha256_digest),
@@ -2429,6 +2473,50 @@ mod tests {
         assert_eq!(mode, 0o755);
         assert!(!dir.join("OMP-Studio.AppImage.new").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RV-U1: due controlli con versioni diverse (uno locale, uno chiesto
+    /// dall'altra macchina) non devono sovrascriversi l'hash a vicenda.
+    #[test]
+    fn expected_hashes_are_kept_per_download_url() {
+        let mut expected = std::collections::HashMap::new();
+        let local = StudioReleaseAsset {
+            name: "OMP.Studio_1.11.0_aarch64.dmg".into(), size: 1,
+            download_url: "https://github.com/x/releases/assets/1".into(),
+            content_type: None, sha256: Some("a".repeat(64)),
+        };
+        let remote = StudioReleaseAsset {
+            name: "OMP.Studio_1.12.0-nightly.7_x64-setup.exe".into(), size: 2,
+            download_url: "https://github.com/x/releases/assets/2".into(),
+            content_type: None, sha256: Some("b".repeat(64)),
+        };
+        record_expected_hash(&mut expected, &local);
+        record_expected_hash(&mut expected, &remote);
+        // Il controllo dell'altra macchina non ha cancellato quello locale.
+        assert_eq!(expected_hash_for(&expected, &local.download_url), Some("a".repeat(64).as_str()));
+        assert_eq!(expected_hash_for(&expected, &remote.download_url), Some("b".repeat(64).as_str()));
+        // Un URL mai controllato non ha un hash: la richiesta non lo inventa.
+        assert_eq!(expected_hash_for(&expected, "https://github.com/x/releases/assets/3"), None);
+        // Un asset senza hash verificato non scrive una voce vuota.
+        let mut unhashed = local.clone();
+        unhashed.sha256 = None;
+        record_expected_hash(&mut expected, &unhashed);
+        assert_eq!(expected.len(), 2);
+    }
+
+    /// RV-U3: un download che parte mentre Studio installa cancellerebbe
+    /// l'installer che l'installazione sta aprendo.
+    #[test]
+    fn a_download_is_refused_while_an_installation_runs() {
+        let state = StudioUpdaterState::new();
+        state.installing.store(true, Ordering::SeqCst);
+        assert!(begin_download(&state).is_err());
+        assert!(!state.is_downloading.load(Ordering::SeqCst), "il download non e' nemmeno partito");
+        state.installing.store(false, Ordering::SeqCst);
+        assert!(begin_download(&state).is_ok());
+        assert!(state.is_downloading.load(Ordering::SeqCst));
+        // Un secondo download mentre il primo gira viene rifiutato.
+        assert!(begin_download(&state).is_err());
     }
 
     #[test]

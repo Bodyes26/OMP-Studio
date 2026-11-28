@@ -346,6 +346,18 @@ Da Impostazioni › Dispositivi › «Aggiungi dispositivo › Telefono» il com
 
 **Accettazione:** dal Mac si genera il codice, il telefono lo inserisce nella PWA e compare fra i dispositivi del Mac; un codice scaduto viene rifiutato.
 
+### Correzioni del 2026-11-28 (review completa pre-1.11.0)
+
+Piano approvato il 2026-11-28 (`docs/PLAN.md`, «Correzioni pre-1.11.0»). Prove: `cd relay && bun test` 178 passati; test scritti prima della correzione e falliti sul codice precedente.
+
+| Voce | Requisito | Difetto | Correzione | Prova |
+|---|---|---|---|---|
+| RV-R1 | R-REM-22 | Lavori rinviati di un telefono revocato consegnati al ritorno della macchina | Revoca cancella i `deferred_commands`; consegna, riepilogo e quota filtrano i dispositivi revocati | `relay/test/multiMachine.test.ts` |
+| RV-R2 | R-REM-22 | «Avvia ora» con macchina spenta: errore a schermo e avvio senza nessuno al ritorno | Il relay rifiuta `deferIfOffline` con `start`; la PWA mette in coda e mostra il rinvio | `relay/test/multiMachine.test.ts` |
+| RV-R3, R4 | R-REM-25 | Codici del telefono di un host revocato ancora validi; README che negava il potere della credenziale host | Pulizia in `deleteHost` e filtro in `consumeDeviceCode`; README IT/EN corretto (D5) | `relay/test/multiMachine.test.ts` |
+| RV-R6 | R-REM-17…23 | Scelta di una macchina non collegata all'altra: «machine unknown» | `HostState.linkPeerIds`; scelta solo fra macchine collegate | `relay/web/test/multiMachine.test.ts`, `test/remote-multimachine.test.ts` |
+| RV-R7 | R-REM-22 | «Annulla» del lavoro rinviato senza esito | Attesa dell'esito con scadenza; consegna at-most-once documentata | `relay/test/multiMachine.test.ts` |
+
 ---
 
 Gli ID restano stabili. Una sostituzione conserva qui il requisito precedente, il successore e la data della conferma; una rimozione conserva motivazione e conferma dedicata dell'utente. Il piano operativo e le note di rilascio che toccano questi comportamenti devono indicare gli ID interessati. Le regole comuni sono in [AGENTS.md](../../AGENTS.md), sezione «Requisiti delle funzioni e tracciabilità».

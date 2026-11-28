@@ -397,7 +397,7 @@ class CopySyncStore {
 		// giro e' a meta' intervallo, poi il ritmo e' quello di sempre.
 		let timer: number | null = window.setTimeout(() => {
 			this.syncAll();
-			timer = setInterval(() => this.syncAll(), SYNC_INTERVAL_MS);
+			timer = window.setInterval(() => this.syncAll(), SYNC_INTERVAL_MS);
 		}, SYNC_INTERVAL_MS / 2);
 		// Visibile si legge ogni dieci secondi; da nascosta basta un tick su sei.
 		let ticks = 0;

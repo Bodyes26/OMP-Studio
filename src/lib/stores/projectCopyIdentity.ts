@@ -13,7 +13,7 @@
  * risposte di `projectLinks`.
  */
 
-import { identityOf, type RepositoryIdentity } from './projectIdentity.ts';
+import { groupByRepository, identityOf, type RepositoryIdentity } from './projectIdentity.ts';
 
 /** Cio' che serve per riconoscere una copia. */
 export interface CopyIdentityInput {
@@ -64,4 +64,53 @@ export function publishedProjectIdentity(
 		return input.confirmedRoot?.(identity.value) ? `root:${identity.value}` : null;
 	}
 	return `origin:${identity.value}`;
+}
+
+/**
+ * Copie in barra: una tessera per progetto, ma solo fra macchine diverse
+ * (RV-F2, R-MI-12, R-MI-45).
+ *
+ * Due cloni locali dello stesso `origin`, o un worktree aperto come progetto,
+ * sono due progetti distinti per chi lavora su una macchina sola: fonderli
+ * faceva sparire la seconda tessera, doppiava «Questo computer» nel popover e
+ * spegneva l'auto-avvio su entrambi (la regola F20 non ha senso fra due copie
+ * della stessa macchina). La stessa macchina non accoglie quindi una seconda
+ * copia nello stesso gruppo.
+ *
+ * Pura come `repositoryIdentityOf`: la usa la barra, che la ricalcola a ogni
+ * disegno.
+ */
+export interface GroupedCopy<T extends RepositoryIdentity> {
+	/** Cosi' com'e' per `groupByRepository`. */
+	identity: T;
+	/** Macchina della copia (`null` = questa). */
+	machineId: string | null;
+}
+
+/**
+ * Divide i gruppi che contengono due copie della stessa macchina: la seconda
+ * resta un progetto a se', nell'ordine in cui compare.
+ */
+export function groupByRepositoryPerMachine<T extends RepositoryIdentity, C extends GroupedCopy<T>>(
+	copies: readonly C[]
+): number[][] {
+	const groups = groupByRepository(copies.map((copy) => copy.identity));
+	const out: number[][] = [];
+	for (const group of groups) {
+		// La prima copia di ogni macchina tiene il gruppo; una seconda copia della
+		// stessa macchina apre un gruppo suo, nell'ordine in cui compare.
+		const primary: number[] = [];
+		const extras: number[][] = [];
+		const seen = new Set<string>();
+		for (const index of group) {
+			const machine = copies[index].machineId ?? '';
+			if (seen.has(machine)) extras.push([index]);
+			else {
+				seen.add(machine);
+				primary.push(index);
+			}
+		}
+		out.push(primary, ...extras);
+	}
+	return out;
 }

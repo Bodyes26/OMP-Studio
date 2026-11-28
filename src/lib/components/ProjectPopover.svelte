@@ -26,6 +26,8 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { provenance, copyDivergence, copyPending, divergenceSummary, pendingSummary, linkCandidates, decidedCopies, originUpdates, machineName, refreshCopiesGit, type LinkCandidate, type MachineCopy, type OriginUpdate } from '#lib/stores/projectMachines.svelte.ts';
 	import { copyKeyOf, projectLinks } from '#lib/stores/projectLinks.svelte.ts';
+	import { applyAutoDispatch } from '#lib/stores/autoDispatchSwitch.ts';
+	import { autoDispatchRow } from '#lib/stores/autoDispatchPlan.ts';
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
 	import { agoParts } from '#lib/stores/machineStatus.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
@@ -347,23 +349,19 @@
 			projectStore.markUsed(copy.project.id);
 		}
 	}
-	/** L'auto-avvio è acceso su una sola copia (F20): accenderlo qui lo spegne altrove. */
-	function setAutoDispatchOn(copy: MachineCopy, enabled: boolean) {
-		if (copy.local) {
-			projectStore.setAutoDispatch(copy.project.id, enabled);
-			return;
-		}
-		projectStore.markRemoteAutoDispatch(copy.project.id, enabled);
-		void linkStore
-			.command(copy.machineId, { kind: 'set_auto_dispatch', projectId: copy.project.hostProjectId ?? '', enabled })
-			.catch((error) => flash(String(error)));
-	}
+	/**
+	 * L'auto-avvio è acceso su una sola copia (F20): accenderlo qui lo spegne
+	 * altrove. La regola, e il comando all'host, vivono in
+	 * `autoDispatchSwitch.ts`: la coda rapida usa la stessa, o per una tessera
+	 * remota l'interruttore cambiava solo la vista.
+	 */
 	function pickAutoDispatch(copy: MachineCopy) {
 		if (!copy.online || copy.project.autoDispatch) return;
-		for (const other of prov.copies) {
-			if (other !== copy && other.project.autoDispatch) setAutoDispatchOn(other, false);
-		}
-		setAutoDispatchOn(copy, true);
+		void applyAutoDispatch(
+			prov.copies.map((candidate) => autoDispatchRow(candidate.project)),
+			copy.project.id,
+			true
+		).catch((error) => flash(String(error)));
 	}
 	/** Toglie le tessere remote solo da questa finestra (R-MI-20). */
 	function hideHere() {

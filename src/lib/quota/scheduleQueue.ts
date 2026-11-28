@@ -9,10 +9,26 @@
 import type { StudioTask } from '../stores/taskSerialization.ts';
 import type { ScheduleState } from './scheduleTarget.ts';
 
-type QueueTask = Pick<StudioTask, 'id' | 'status' | 'position' | 'createdAt' | 'schedule' | 'resume' | 'manualStartOnly'>;
+type QueueTask = Pick<
+	StudioTask,
+	'id' | 'status' | 'position' | 'createdAt' | 'schedule' | 'resume' | 'manualStartOnly' | 'machineId'
+>;
 
 function byQueueOrder(left: QueueTask, right: QueueTask): number {
 	return left.position - right.position || left.createdAt - right.createdAt;
+}
+
+/**
+ * Il task chiede un'altra macchina? `machineId` assente = nessun vincolo.
+ * `runsHere` traduce l'id salvato nel task («qui» puo' essere `local` o l'id
+ * del collegamento) e arriva da chi conosce quella macchina.
+ */
+function pinnedElsewhere<T extends QueueTask>(
+	task: T,
+	runsHere: ((machineId: string | undefined) => boolean) | undefined
+): boolean {
+	if (!runsHere) return false;
+	return !runsHere(task.machineId);
 }
 
 /**
@@ -20,16 +36,33 @@ function byQueueOrder(left: QueueTask, right: QueueTask): number {
  * programmazione. Una voce di ripresa che aspetta il reset ferma l'auto-avvio
  * del progetto: deve tornare per prima nella sua sessione, e un task nuovo su
  * `Principale` partirebbe sulla stessa quota appena esaurita.
+ *
+ * Un task assegnato a un'altra macchina si **salta**, non si restituisce come
+ * testa: prima fermava l'intera coda, perche' ogni giro tornava lo stesso task
+ * e nessuno dietro partiva mai (F17, RV-F3).
  */
 export function nextAutoDispatchTask<T extends QueueTask>(
 	tasks: readonly T[],
-	excluded: ReadonlySet<string>
+	excluded: ReadonlySet<string>,
+	runsHere?: (machineId: string | undefined) => boolean
 ): T | null {
-	if (tasks.some((task) => task.status === 'queued' && task.resume && task.schedule)) return null;
+	// Il blocco vale per le riprese che aspettano qui: quella assegnata a
+	// un'altra macchina e' un lavoro suo e non deve fermare questa coda (RV-F3).
+	if (tasks.some((task) =>
+		task.status === 'queued' &&
+		task.resume &&
+		task.schedule &&
+		!pinnedElsewhere(task, runsHere)
+	)) return null;
 	return (
 		[...tasks]
 			.sort(byQueueOrder)
-			.find((task) => task.status === 'queued' && !task.schedule && task.manualStartOnly !== true && !excluded.has(task.id)) ?? null
+			.find((task) =>
+				task.status === 'queued' &&
+				!task.schedule &&
+				task.manualStartOnly !== true &&
+				!excluded.has(task.id) &&
+				!pinnedElsewhere(task, runsHere)) ?? null
 	);
 }
 
@@ -41,7 +74,8 @@ export function nextAutoDispatchTask<T extends QueueTask>(
 export function nextDueScheduledTask<T extends QueueTask>(
 	tasks: readonly T[],
 	stateOf: (task: T) => ScheduleState,
-	excluded: ReadonlySet<string>
+	excluded: ReadonlySet<string>,
+	runsHere?: (machineId: string | undefined) => boolean
 ): T | null {
 	const due = tasks.filter(
 		(task) =>
@@ -49,7 +83,8 @@ export function nextDueScheduledTask<T extends QueueTask>(
 			task.schedule &&
 			!task.schedule.missed &&
 			!excluded.has(task.id) &&
-			stateOf(task) === 'due'
+			stateOf(task) === 'due' &&
+			!pinnedElsewhere(task, runsHere)
 	);
 	due.sort((left, right) => {
 		const resumeFirst = Number(Boolean(right.resume)) - Number(Boolean(left.resume));

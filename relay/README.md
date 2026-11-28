@@ -91,6 +91,7 @@ Clone the entire repository: the build includes shared `src/lib` components and 
 - Pairing codes are 8 characters, single use, valid for 10 minutes, and pairing attempts are rate-limited. A code issued by a device stops working when that device is revoked.
 - Device sessions are `HttpOnly`, `SameSite=Strict` cookies; every state change checks the request origin.
 - A machine credential can only publish that machine's state and receive its commands: it cannot read other machines or send commands.
+- `POST /v1/host/codes` lets an authenticated machine mint a phone pairing code, and a phone sees and commands every paired machine. A compromised machine credential is therefore worth as much as a paired phone: keep it in the system keychain, and revoke the machine from *Remote control* if you suspect it leaked. Revoking a machine also invalidates the phone codes it minted and the work it left waiting for an offline machine.
 - Rotating `RELAY_ADMIN_TOKEN` (edit `.env`, then `docker compose up -d`) does not unpair anything.
 - There is no end-to-end encryption: the relay sees the state of your projects and the answers you send. Host it on a server you trust.
 - An access layer in front of the relay, such as Cloudflare Access, is optional. If you add one, keep `/v1/host` reachable for Studio, which authenticates with its own credential.

@@ -224,8 +224,11 @@ export async function loadFormImage(
 	if (bytes.byteLength > MAX_FORM_IMAGE_BYTES) throw new Error(tr("Immagine troppo grande", "Image is too large"));
 	const raster = rasterMime(bytes);
 	if (raster) return { bytes, mime: raster };
-	const text = new TextDecoder().decode(bytes.subarray(0, 4096));
-	if (/<svg[\s>]/i.test(text)) return { bytes: new TextEncoder().encode(svgStandalone(text)), mime: SVG_MIME };
+	// I primi 4 KB servono solo a capire che e' un SVG: il markup da
+	// restituire e' tutto il file, altrimenti un disegno piu' grande arrivava
+	// troncato e l'`<img>` mostrava un'immagine rotta (ASK-007).
+	const head = new TextDecoder().decode(bytes.subarray(0, 4096));
+	if (/<svg[\s>]/i.test(head)) return { bytes: new TextEncoder().encode(svgStandalone(new TextDecoder().decode(bytes))), mime: SVG_MIME };
 	throw new Error(tr("Non e' un'immagine PNG, JPEG, GIF, WebP o SVG", "Not a PNG, JPEG, GIF, WebP or SVG image"));
 }
 

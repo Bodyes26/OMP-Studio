@@ -20,7 +20,7 @@
 	 */
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
-	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
+	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { resolveTaskModelBadge } from './taskModelBadge.ts';
 	import { IconGitBranch, IconPencil, IconPlay, IconWarning } from '#lib/icons.ts';
@@ -32,6 +32,8 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import type { DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
+	import { applyAutoDispatch } from '#lib/stores/autoDispatchSwitch.ts';
+	import { autoDispatchRow } from '#lib/stores/autoDispatchPlan.ts';
 
 	interface Props {
 		project: Project;
@@ -103,30 +105,23 @@
 
 	/**
 	 * Accendere qui l'auto-avvio lo spegne sulle altre copie (F20): la
-	 * designazione è l'interruttore, non un'impostazione separata. Le copie
-	 * remote vivono nel loro stato; qui si spegne il locale e si chiede al
-	 * proprietario di spegnere la sua, così due macchine non restano accese.
+	 * designazione è l'interruttore, non un'impostazione separata.
+	 *
+	 * La regola per copia sta in `autoDispatchSwitch.ts`, la stessa del
+	 * popover: per una tessera remota prima si cambiava solo la vista e il
+	 * comando all'host non partiva mai (l'interruttore sembrava acceso e nulla
+	 * partiva), e la copia locale non veniva spenta accendendo la remota.
 	 */
 	function setAutoDispatchExclusive(checked: boolean): void {
-		projectStore.setAutoDispatch(project.id, checked);
-		if (!checked) return;
-		for (const copy of projectOrder.copiesOf(project)) {
-			if (!copy.autoDispatch) continue;
-			// Una copia remota: il comando viaggia e il suo esito arriva con lo
-			// stato successivo; qui si toglie subito dalla vista per non lasciare
-			// due interruttori accesi nel frattempo. Se il comando non arriva
-			// (macchina spenta), al ritorno quella copia si spegne da sé perché
-			// questa accensione è più recente (F20).
-			projectStore.markRemoteAutoDispatch(copy.id, false);
-			void linkStore
-				.command(copy.machineId ?? LOCAL_MACHINE, {
-					kind: 'set_auto_dispatch',
-					projectId: copy.hostProjectId ?? '',
-					enabled: false
-				})
-				.catch(() => undefined);
-		}
+		void applyAutoDispatch(switchRows, project.id, checked).catch((failure) => showError(
+			failure instanceof Error ? failure.message : String(failure)
+		));
 	}
+
+	/** Le copie del progetto nella forma dell'interruttore (questa + gemelle). */
+	const switchRows = $derived(
+		[project, ...projectOrder.copiesOf(project)].map(autoDispatchRow)
+	);
 
 	let inFlight = $state<string[]>([]);
 	let error = $state('');

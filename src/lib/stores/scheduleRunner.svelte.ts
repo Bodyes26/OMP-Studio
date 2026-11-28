@@ -38,6 +38,13 @@ export interface ScheduleRouteDeps {
 	route: (project: Project) => 'wait' | 'main' | 'new-lane';
 	/** `automationGate(...).autoDispatchReady` della corsia. */
 	laneReady: (projectId: string, laneId: string) => boolean;
+	/**
+	 * Il task e' assegnato a questa macchina (F17, RV-F3)? La coda si replica
+	 * fra copie, quindi un task assegnato altrove deve essere **saltato** sia
+	 * qui sia dall'altra parte, o parte nel posto sbagliato o blocca la coda.
+	 * Assente = nessun filtro (le prove che non conoscono le macchine).
+	 */
+	runsHere?: (machineId: string | undefined) => boolean;
 }
 
 /**
@@ -125,7 +132,7 @@ class ScheduleRunner {
 		// Solo task gia' giudicati per il banner: un reset perso non deve
 		// partire nel giro prima di essere marcato.
 		const judgedTasks = tasks.filter((task) => this.seen.has(task.id));
-		const next = nextDueScheduledTask(judgedTasks, this.stateOf, this.failed);
+		const next = nextDueScheduledTask(judgedTasks, this.stateOf, this.failed, deps.runsHere);
 		if (!next) return null;
 		if (next.resume) {
 			const laneId = next.resume.laneId ?? MAIN_LANE_ID;

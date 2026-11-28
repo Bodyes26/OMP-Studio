@@ -39,6 +39,7 @@ import {
 	editTaskCopy,
 	groupForProject,
 	machineOptions,
+	machinesAreLinked,
 	proposedMachine,
 	runTaskCopy
 } from './multiMachine.ts';
@@ -183,8 +184,14 @@ class WorkSheetStore {
 		return group ? machineOptions(group) : [];
 	}
 
-	/** La scelta ha senso solo se il progetto vive su piu' macchine. */
+	/**
+	 * La scelta ha senso solo se il progetto vive su piu' macchine e quelle
+	 * macchine sono collegate fra loro (RV-R6): un `machineId` che Studio non
+	 * riconosce farebbe fallire il lavoro con «machine unknown».
+	 */
 	get canChooseMachine(): boolean {
+		const group = this.group;
+		if (!group || !machinesAreLinked(group)) return false;
 		return this.machines.length > 1;
 	}
 
@@ -629,9 +636,14 @@ class WorkSheetStore {
 			// Progetto solo su una macchina spenta: il relay conserva il lavoro
 			// e lo consegna al ritorno (R-REM-22), invece di un host_offline.
 			const defer = !target.online && this.deferable;
-			await connection.sendCommand(target.hostId, command, { deferIfOffline: defer });
+			const result = (await connection.sendCommand(target.hostId, command, {
+				deferIfOffline: defer
+			})) as { deferred?: boolean } | undefined;
+			// Lo stato mostrato viene dalla risposta del relay, non dalla
+			// deduzione di prima (RV-R2): `frame.deferred` e' ormai esposto.
+			const queued = result?.deferred === true || (defer && result === undefined);
 			this.showToast(
-				defer
+				queued
 					? t('workDeferredToast', { machine: target.hostName })
 					: t('workSavedToast', { project: target.project.name })
 			);
@@ -683,39 +695,35 @@ class WorkSheetStore {
 			if (this.mode === 'new') {
 				// La macchina scelta decide dove parte (R-REM-20).
 				const target = this.createTarget();
+				// RV-R2: «Avvia ora» non si differisce. Un avvio conservato dal
+				// relay partirebbe da solo al ritorno della macchina, senza
+				// nessuno davanti, e un secondo tocco ne creerebbe un altro.
+				// Il lavoro si mette in coda, che e' quanto chiede R-REM-22.
+				if (!target.online && this.deferable) {
+					this.busy = false;
+					await this.queue();
+					return;
+				}
 				if (this.withOptions) {
-					const result = (await connection.sendCommand(
-						target.hostId,
-						{
-							kind: 'create_task',
-							projectId: target.project.id,
-							prompt: this.prompt.trim(),
-							schedule: null,
-							options: this.optionsPayload(),
-							images: this.stagedImages(),
-							start: { destination }
-						},
-						{ deferIfOffline: !target.online && this.deferable }
-					)) as { taskId: string; dispatch?: RemoteDispatchOutcome; deferred?: boolean };
+					const result = (await connection.sendCommand(target.hostId, {
+						kind: 'create_task',
+						projectId: target.project.id,
+						prompt: this.prompt.trim(),
+						schedule: null,
+						options: this.optionsPayload(),
+						images: this.stagedImages(),
+						start: { destination }
+					})) as { taskId: string; dispatch?: RemoteDispatchOutcome };
 					this.taskId = result.taskId ?? null;
 					this.handleOutcome(result.dispatch, target);
 				} else {
 					// Macchina precedente: crea e avvia con le regole che conosce.
-					const created = (await connection.sendCommand(
-						target.hostId,
-						{
-							kind: 'create_task',
-							projectId: target.project.id,
-							prompt: this.prompt.trim(),
-							schedule: null
-						},
-						{ deferIfOffline: !target.online && this.deferable }
-					)) as { taskId: string; deferred?: boolean };
-					if (created.deferred) {
-						this.showToast(t('workDeferredToast', { machine: target.hostName }));
-						this.close();
-						return;
-					}
+					const created = (await connection.sendCommand(target.hostId, {
+						kind: 'create_task',
+						projectId: target.project.id,
+						prompt: this.prompt.trim(),
+						schedule: null
+					})) as { taskId: string };
 					this.taskId = created.taskId;
 					const outcome = (await connection.sendCommand(target.hostId, {
 						kind: 'run_task',

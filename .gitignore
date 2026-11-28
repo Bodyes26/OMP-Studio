@@ -36,6 +36,8 @@ detect_*.stderr.txt
 /staging-nightly-worker/
 /staging-nightly-remote/
 
-# Il progetto usa bun (bun.lock): un package-lock.json generato per errore da npm
-# andrebbe fuori sincrono e non viene usato da CI e build.
+# L'app e il relay usano bun (bun.lock): un package-lock.json generato per errore
+# da npm andrebbe fuori sincrono e non viene usato da CI e build. Fa eccezione
+# site/, che Cloudflare Pages compila con `npm run build`: li' package-lock.json
+# e' il lockfile vero e resta versionato.
 /package-lock.json

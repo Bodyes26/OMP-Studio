@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -310,6 +313,53 @@ pub async fn github_list_remote_repos(limit: Option<u32>) -> Result<Vec<GithubRe
     .to_string())
 }
 
+/// Clone in corso, per poterlo annullare (RV-G9/D7).
+///
+/// La scadenza fissa di 120 secondi non c'e' piu': un repository grande o una
+/// linea lenta venivano uccisi a meta', e la cartella parziale che restava
+/// faceva fallire ogni tentativo successivo con «esiste già». Ora il clone
+/// dura quanto serve e si interrompe solo su richiesta dell'utente; in ogni
+/// caso di errore la cartella che abbiamo creato noi si toglie.
+static CLONE_CANCELS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    LazyLock::new(Default::default);
+
+fn clone_cancel_flag(target: &str) -> Arc<AtomicBool> {
+    let mut map = CLONE_CANCELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(map.entry(target.to_owned()).or_default())
+}
+
+fn forget_clone_cancel(target: &str) {
+    let mut map = CLONE_CANCELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.remove(target);
+}
+
+/// Chiede di fermare il clone verso `target_path`. Se non c'e' nessun clone in
+/// corso la richiesta non fa niente: il pulsante e' comparso per un clone che
+/// nel frattempo e' finito.
+#[tauri::command]
+pub async fn github_cancel_clone(target_path: String) -> Result<(), String> {
+    let map = CLONE_CANCELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(flag) = map.get(&target_path) {
+        flag.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
+/// Attende la fine di `git clone` controllando la richiesta di annullamento.
+/// Nessuna scadenza: il processo e' locale e l'utente ha il pulsante.
+fn wait_clone(child: &mut std::process::Child, cancel: &AtomicBool) -> Option<std::process::ExitStatus> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Clona un repository GitHub remoto in locale.
 #[tauri::command]
 pub async fn github_clone_repo(repo_url: String, target_path: String) -> Result<String, String> {
@@ -322,37 +372,83 @@ pub async fn github_clone_repo(repo_url: String, target_path: String) -> Result<
             ));
         }
 
+        let cancel = clone_cancel_flag(&target_path);
         let mut cmd = Command::new("git");
         // `--` impedisce che un URL che inizia con '-' venga letto come opzione di git.
         cmd.args(["clone", "--progress", "--", &repo_url, &target_path]);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let out = capture_with_timeout(&mut cmd, GIT_GH_TIMEOUT * 6)
-            .map_err(|e| {
-                crate::tr!(
+        let spawned = cmd.spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => {
+                forget_clone_cancel(&target_path);
+                return Err(crate::tr!(
                     format!("Avvio git clone fallito: {e}"),
                     format!("Starting git clone failed: {e}")
-                )
-            })?
-            .ok_or_else(|| {
-                crate::tr!(
-                    format!(
-                        "git clone non ha risposto entro {} secondi",
-                        (GIT_GH_TIMEOUT * 6).as_secs()
-                    ),
-                    format!(
-                        "git clone did not answer within {} seconds",
-                        (GIT_GH_TIMEOUT * 6).as_secs()
-                    )
-                )
-            })?;
+                ));
+            }
+        };
+        // Le pipe si drenano su thread dedicati: un clone molto grande
+        // riempirebbe il buffer e bloccherebbe il figlio.
+        use std::io::Read;
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let stdout_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(pipe) = stdout_pipe.as_mut() { let _ = pipe.read_to_end(&mut buf); }
+            buf
+        });
+        let stderr_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(pipe) = stderr_pipe.as_mut() { let _ = pipe.read_to_end(&mut buf); }
+            buf
+        });
 
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
+        let pid = child.id();
+        #[cfg(target_os = "windows")]
+        let job = crate::process_tree::WindowsJob::create_for_process(pid).ok();
+        let status = wait_clone(&mut child, &cancel);
+        if status.is_none() {
+            // Annullato (o attesa fallita): l'albero si abbatte, non solo git.
+            #[cfg(target_os = "windows")]
+            crate::process_tree::kill_process_tree(Some(pid), job.as_ref());
+            #[cfg(not(target_os = "windows"))]
+            crate::process_tree::kill_process_tree(Some(pid));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let stdout = stdout_reader.join().unwrap_or_default();
+        let stderr = stderr_reader.join().unwrap_or_default();
+        forget_clone_cancel(&target_path);
+
+        // RV-G9: la cartella parziale non deve restare. Era assente prima del
+        // clone (controllato sopra), quindi tutto cio' che c'e' li' e' nostro.
+        let cleanup = |target: &Path| {
+            if target.exists() {
+                let _ = std::fs::remove_dir_all(target);
+            }
+        };
+
+        let Some(status) = status else {
+            cleanup(&target);
             return Err(crate::tr!(
-                format!("Clonazione fallita: {stderr}"),
-                format!("Clone failed: {stderr}")
+                "Clonazione annullata.",
+                "Clone cancelled."
+            )
+            .to_string());
+        };
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
+            cleanup(&target);
+            let text = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(crate::tr!(
+                format!("Clonazione fallita: {text}"),
+                format!("Clone failed: {text}")
             ));
         }
 
@@ -998,5 +1094,103 @@ mod tests {
             GhCreateOutcome::Created(Err(e)) => panic!("dati noti attesi: {e}"),
             GhCreateOutcome::Failed(e) => panic!("create riuscito letto come fallito: {e}"),
         }
+    }
+
+    // ── RV-G9: clone senza scadenza fissa, cartella parziale rimossa ──────
+
+    /// Un clone che fallisce non lascia la cartella: ogni tentativo successivo
+    /// trovava «esiste già» e non ripartiva mai.
+    #[tokio::test]
+    async fn un_clone_fallito_non_lascia_la_cartella() {
+        let root = std::env::temp_dir().join(format!(
+            "studio-clone-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("destinazione");
+        // Un URL che non esiste: git fallisce dopo aver creato la cartella.
+        let error = github_clone_repo(
+            root.join("non-esiste.git").to_string_lossy().to_string(),
+            target.to_string_lossy().to_string(),
+        )
+        .await
+        .expect_err("il clone doveva fallire");
+        // Il messaggio e' localizzato: conta che sia l'errore del clone e non
+        // «la cartella esiste gia'».
+        assert!(
+            error.contains("non-esiste.git"),
+            "errore inatteso: {error}"
+        );
+        assert!(
+            !error.contains("esiste già") && !error.contains("already exists"),
+            "il secondo tentativo non deve fermarsi sulla cartella: {error}"
+        );
+        assert!(
+            !target.exists(),
+            "la cartella parziale e' rimasta: il secondo tentativo fallirebbe"
+        );
+        // Il secondo tentativo parte davvero (arriva di nuovo al clone, non a
+        // «esiste già»).
+        let again = github_clone_repo(
+            root.join("non-esiste.git").to_string_lossy().to_string(),
+            target.to_string_lossy().to_string(),
+        )
+        .await
+        .expect_err("il clone doveva fallire ancora");
+        assert!(again.contains("non-esiste.git"), "il secondo tentativo non ha clonato: {again}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Un clone annullato dall'utente finisce subito, dice «annullata» e non
+    /// lascia la cartella. Nessuna scadenza fissa: l'unica interruzione e'
+    /// questa richiesta.
+    #[tokio::test]
+    async fn un_clone_annullato_pulisce_la_cartella() {
+        let root = std::env::temp_dir().join(format!(
+            "studio-clone-cancel-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        // Sorgente locale vera: cosi' il clone arriva ad aprire la cartella,
+        // che poi deve sparire. La richiesta di annullamento e' gia' alzata
+        // quando parte, quindi l'esito e' deterministico e non dipende dalla
+        // velocita' del disco.
+        let source = root.join("sorgente.git");
+        let target = root.join("destinazione");
+        let target_str = target.to_string_lossy().to_string();
+        let init = Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main", source.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        clone_cancel_flag(&target_str).store(true, Ordering::Release);
+
+        let error = github_clone_repo(
+            source.to_string_lossy().to_string(),
+            target_str.clone(),
+        )
+        .await
+        .expect_err("il clone doveva essere annullato");
+        assert!(
+            error.contains("annullata") || error.contains("cancelled"),
+            "messaggio inatteso: {error}"
+        );
+        assert!(!target.exists(), "la cartella parziale e' rimasta");
+        assert!(
+            !CLONE_CANCELS.lock().unwrap().contains_key(&target_str),
+            "la richiesta di annullamento non deve restare appesa"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `wait_clone` risponde alla richiesta di annullamento: e' l'unica cosa
+    /// che interrompe un clone, non c'e' piu' una scadenza fissa (D7).
+    #[test]
+    fn l_attesa_del_clone_risponde_all_annullamento() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let cancel = AtomicBool::new(true);
+        assert!(wait_clone(&mut child, &cancel).is_none(), "l'annullamento deve interrompere");
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

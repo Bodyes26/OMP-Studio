@@ -20,7 +20,6 @@ use aes_gcm::{
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use sha2::{Digest, Sha256};
 
 /// Alfabeto Crockford, lo stesso dei codici del relay: niente I, L, O, U.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -66,13 +65,33 @@ pub(crate) fn format_short_code(code: &str) -> String {
     format!("{}-{}", &code[..4], &code[4..])
 }
 
-/// Identificativo del deposito: un'impronta del codice, cosi' il relay non
-/// conserva mai il codice in chiaro nemmeno come chiave di riga.
+/// Sale fisso dell'indice: lo stesso su entrambe le macchine e su ogni
+/// versione, altrimenti l'una non ritroverebbe il deposito dell'altra. Non e'
+/// un segreto: serve solo a rendere l'indice un derivato Argon2id del codice,
+/// cosi' chi legge il database del relay non ritrova il codice con 2^40
+/// impronte veloci. La difesa e' il costo per tentativo, non il sale.
+pub(crate) const MAILBOX_ID_SALT: &[u8] = b"omp-studio-mailbox-id-v1";
+
+/// Parametri dell'indice: Argon2id con 64 MiB e un passaggio. Deve restare
+/// sotto il secondo, perche' gira nell'interfaccia sia quando si deposita sia
+/// quando si ritira il codice; 64 MiB per tentativo rendono comunque
+/// proibitivo ricostruire un codice di 40 bit da un database rubato.
+const MAILBOX_ID_MEMORY_KIB: u32 = 64 * 1024;
+const MAILBOX_ID_ITERATIONS: u32 = 1;
+
+/// Identificativo del deposito: derivato dal codice con Argon2id e sale fisso.
+/// Il relay lo tratta come opaco (64 caratteri esadecimali, come prima): la
+/// difesa sta nel costo della derivazione, non nella forma dell'id.
 pub(crate) fn mailbox_id(code: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"omp-studio-mailbox:");
-    hasher.update(code.as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    let params = Params::new(MAILBOX_ID_MEMORY_KIB, MAILBOX_ID_ITERATIONS, 1, Some(32))
+        .expect("parametri Argon2id dell'indice validi");
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut digest = [0u8; 32];
+    // `hash_password_into` fallisce solo con parametri non validi, fissati qui.
+    argon
+        .hash_password_into(code.as_bytes(), MAILBOX_ID_SALT, &mut digest)
+        .expect("derivazione Argon2id dell'indice");
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Chiave AES-256 derivata dal codice corto con Argon2id.
@@ -210,6 +229,42 @@ mod tests {
         assert!(!mailbox_id(&code).contains(&code));
         let other = generate_short_code();
         if other != code { assert_ne!(mailbox_id(&code), mailbox_id(&other)); }
+    }
+
+    /// RV-R5 (D4): l'indice non deve essere ricostruibile con un'impronta
+    /// veloce. Chi legge il database del relay deve pagare Argon2id per ogni
+    /// tentativo, non 2^40 SHA-256 in pochi minuti.
+    #[test]
+    fn the_mailbox_id_is_not_the_fast_sha256_of_the_code() {
+        // Forma del vecchio indice, quella che si vuole abbandonare.
+        fn legacy_id(code: &str) -> String {
+            // SHA-256("omp-studio-mailbox:" || code), 64 esadecimali.
+            use sha2::{Digest as _, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(b"omp-studio-mailbox:");
+            hasher.update(code.as_bytes());
+            hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+        let code = "ABCD1234";
+        // Deterministico fra le due macchine: stesso codice, stesso indice.
+        assert_eq!(mailbox_id(code), mailbox_id(code));
+        assert_ne!(mailbox_id(code), legacy_id(code));
+        // Forma invariata per il relay (`/^[0-9a-f]{64}$/` in `api.ts`).
+        let id = mailbox_id(code);
+        assert_eq!(id.len(), 64);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+    }
+
+    /// RV-R5 (D4): la derivazione gira nell'interfaccia, quando si deposita e
+    /// quando si ritira il codice. Deve restare sotto il secondo, o lo scambio
+    /// fra computer sembra bloccato.
+    #[test]
+    fn deriving_the_mailbox_id_stays_under_a_second() {
+        let code = generate_short_code();
+        let started = std::time::Instant::now();
+        let _ = mailbox_id(&code);
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(1), "indice lento: {elapsed:?}");
     }
 
     #[test]

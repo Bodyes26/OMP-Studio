@@ -132,6 +132,14 @@ describe('istantanea pubblicata con le macchine (R-REM-19)', () => {
 		const state = buildHostState(input);
 		assert.equal(state.projects[0].tasks[0].machineId, 'pc-id');
 	});
+
+	it('RV-R6: pubblica i peer collegati, vuoto senza campo o collegamento', () => {
+		const withoutPeers = buildHostState(build('mac-id'));
+		assert.deepEqual(withoutPeers.linkPeerIds, [], 'campo sempre presente, anche vuoto');
+
+		const withPeers = buildHostState({ ...build('mac-id'), linkPeerIds: ['pc-id'] });
+		assert.deepEqual(withPeers.linkPeerIds, ['pc-id']);
+	});
 });
 
 describe('comandi riservati al collegamento fra computer (R-REM-24)', () => {

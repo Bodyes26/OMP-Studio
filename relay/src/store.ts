@@ -290,6 +290,10 @@ export class RelayStore {
 			this.db.query('DELETE FROM pairing_codes WHERE created_by_device = ? AND used_at IS NULL;').run(id);
 			// Rimuove anche le sottoscrizioni push associate al dispositivo revocato
 			this.db.query('DELETE FROM push_subscriptions WHERE device_id = ?;').run(id);
+			// RV-R1: i lavori rinviati messi in coda dal telefono revocato non
+			// devono partire al ritorno della macchina. Un telefono rubato che
+			// lascia 20 `create_task` diventa altrimenti una shell differita.
+			this.db.query('DELETE FROM deferred_commands WHERE device_id = ?;').run(id);
 			return true;
 		}
 		return false;
@@ -389,6 +393,10 @@ export class RelayStore {
 		// Alla revoca l'outbox non ha piu' destinatario: senza questa pulizia le
 		// righe resterebbero per sempre (R-REM-22).
 		this.db.query('DELETE FROM deferred_commands WHERE host_id = ?;').run(hostId);
+		// RV-R3: i codici telefono che questo host aveva coniato valgono solo
+		// finche' l'host esiste. Consumarli qui evita che una credenziale host
+		// compromessa lasci 10 minuti di sessioni complete dopo la revoca.
+		this.db.query('DELETE FROM pairing_codes WHERE created_by_host = ? AND used_at IS NULL;').run(hostId);
 		return res.changes > 0;
 	}
 
@@ -441,7 +449,11 @@ export class RelayStore {
 		return true;
 	}
 
-	/** Lavori rinviati di una macchina, dal piu' vecchio: l'ordine di consegna. */
+	/**
+	 * Lavori rinviati di una macchina, dal piu' vecchio: l'ordine di consegna.
+	 * RV-R1: si escludono le righe di un dispositivo revocato anche se la
+	 * pulizia alla revoca non le ha toccate (revoca concorrente a un deposito).
+	 */
 	listDeferredForHost(hostId: string): Array<{
 		commandId: string;
 		deviceId: string;
@@ -451,7 +463,9 @@ export class RelayStore {
 		if (this.closed) return [];
 		const rows = this.db
 			.query<RawDeferredRow, [string]>(
-				'SELECT * FROM deferred_commands WHERE host_id = ? ORDER BY created_at ASC, rowid ASC;'
+				`SELECT d.* FROM deferred_commands d
+				 INNER JOIN devices v ON v.id = d.device_id AND v.revoked = 0
+				 WHERE d.host_id = ? ORDER BY d.created_at ASC, d.rowid ASC;`
 			)
 			.all(hostId);
 		const out: Array<{ commandId: string; deviceId: string; kind: string; command: RemoteCommand }> = [];
@@ -473,12 +487,18 @@ export class RelayStore {
 		return out;
 	}
 
-	/** Riepilogo per la PWA: cosa aspetta una macchina spenta. */
+	/**
+	 * Riepilogo per la PWA: cosa aspetta una macchina spenta. RV-R1: stesso
+	 * filtro della consegna, cosi' un lavoro che non partira' mai (telefono
+	 * revocato) non compare come «in attesa».
+	 */
 	listDeferredSummaries(hostId: string): RemoteDeferredTask[] {
 		if (this.closed) return [];
 		const rows = this.db
 			.query<RawDeferredRow, [string]>(
-				'SELECT * FROM deferred_commands WHERE host_id = ? ORDER BY created_at ASC, rowid ASC;'
+				`SELECT d.* FROM deferred_commands d
+				 INNER JOIN devices v ON v.id = d.device_id AND v.revoked = 0
+				 WHERE d.host_id = ? ORDER BY d.created_at ASC, d.rowid ASC;`
 			)
 			.all(hostId);
 		return rows.map((row) => ({
@@ -490,11 +510,14 @@ export class RelayStore {
 		}));
 	}
 
+	/** Righe valide nell'outbox di una macchina: quelle consegnabili (RV-R1). */
 	countDeferredForHost(hostId: string): number {
 		if (this.closed) return 0;
 		const row = this.db
 			.query<{ count: number }, [string]>(
-				'SELECT COUNT(*) as count FROM deferred_commands WHERE host_id = ?;'
+				`SELECT COUNT(*) as count FROM deferred_commands d
+				 INNER JOIN devices v ON v.id = d.device_id AND v.revoked = 0
+				 WHERE d.host_id = ?;`
 			)
 			.get(hostId);
 		return row?.count ?? 0;
@@ -553,7 +576,8 @@ export class RelayStore {
 			.query<{ created_by_host: string | null; created_by_device: string | null }, [string, number]>(
 				`SELECT created_by_host, created_by_device FROM pairing_codes
 				 WHERE code_hash = ? AND kind = 'device' AND used_at IS NULL AND expires_at > ?
-				   AND (created_by_device IS NULL OR created_by_device IN (SELECT id FROM devices WHERE revoked = 0));`
+				   AND (created_by_device IS NULL OR created_by_device IN (SELECT id FROM devices WHERE revoked = 0))
+				   AND (created_by_host IS NULL OR created_by_host IN (SELECT id FROM hosts));`
 			)
 			.get(codeHash, now);
 		if (!row) return null;
@@ -576,11 +600,15 @@ export class RelayStore {
 	}
 
 	/**
-	 * R-MI-55: deposito del codice corto. Il relay conserva solo l'impronta
-	 * dell'indice e il cifrato, mai il codice: `expiresAt` e' l'unico dato che
-	 * gli serve per scartarlo. Un secondo deposito con lo stesso indice
-	 * sostituisce il precedente (chi rigenera il codice corto non lascia
-	 * copie vecchie), e questo non allunga la vita del deposito.
+	 * R-MI-55: deposito del codice corto. Il relay conserva l'indice e il
+	 * cifrato, mai il codice: `expiresAt` e' l'unico altro dato che gli serve
+	 * per scartarlo. L'indice e' un derivato Argon2id del codice con sale fisso
+	 * (RV-R5, D4): chi legge questo database non ritrova il codice con 2^40
+	 * impronte veloci, gli costa una derivazione Argon2id per tentativo. Il
+	 * cifrato resta illeggibile senza il codice, che il relay non ha mai.
+	 * Un secondo deposito con lo stesso indice sostituisce il precedente (chi
+	 * rigenera il codice corto non lascia copie vecchie), e questo non allunga
+	 * la vita del deposito.
 	 */
 	depositMailbox(id: string, payload: string, hostId: string, expiresAt: number): number {
 		this.db
@@ -619,6 +647,9 @@ export class RelayStore {
 			.run(deviceId, hostId);
 		if (res.changes === 0) return false;
 		this.db.query('DELETE FROM push_subscriptions WHERE device_id = ?;').run(deviceId);
+		// RV-R1, stesso motivo di `revokeDevice`: l'outbox del telefono revocato
+		// non deve arrivare alla macchina quando torna.
+		this.db.query('DELETE FROM deferred_commands WHERE device_id = ?;').run(deviceId);
 		return true;
 	}
 

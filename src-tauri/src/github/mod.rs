@@ -3,6 +3,7 @@ pub mod copies;
 pub mod auth;
 pub mod identity;
 pub mod repos;
+pub mod restore;
 pub mod sync;
 pub mod turn_commit;
 

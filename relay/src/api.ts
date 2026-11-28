@@ -747,7 +747,10 @@ function hostFromRequest(req: Request, store: RelayStore): HostRecord | null {
 	return store.getHostByCredentialHash(hashSecret(credential));
 }
 
-/** `mailboxId` e' l'impronta SHA-256 esadecimale del codice corto (64 caratteri). */
+/**
+ * `mailboxId` e' il derivato Argon2id esadecimale del codice corto (64
+ * caratteri): il relay lo tratta come opaco e non lo ricalcola mai (RV-R5, D4).
+ */
 function isMailboxId(value: string): boolean {
 	return /^[0-9a-f]{64}$/.test(value);
 }

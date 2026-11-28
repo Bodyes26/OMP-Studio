@@ -21,7 +21,7 @@ register('./session-svelte-loader.mjs', import.meta.url);
 // L'import statico precederebbe la registrazione del compilatore delle rune.
 const { AgentSession } = await import('../src/lib/agent/session.svelte.ts');
 const { SessionRegistry } = await import('../src/lib/agent/sessionRegistry.ts');
-const { PromptBus } = await import('../src/lib/agent/promptBus.ts');
+const { PromptBus, promptBus } = await import('../src/lib/agent/promptBus.ts');
 const { isExpectedTransportError } = await import('../src/lib/agent/transportErrors.ts');
 
 if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
@@ -331,6 +331,141 @@ describe('Stop esplicito (S4-08, D2)', () => {
 			!session.entries.some((entry) => entry.kind === 'user'),
 			'la bolla ottimistica del prompt perduto deve sparire'
 		);
+	});
+});
+
+/**
+ * ASK-003: dopo un reload o un attach remoto l'hub usa `Resume::Fresh` e non
+ * ripete `tool_execution_start`. Le card arrivano dallo storico con
+ * `running: false`, quindi nessuna card viva corrispondeva al modulo: la
+ * richiesta restava parcheggiata e l'agente aspettava senza scadenza.
+ */
+describe('Modulo ask dopo un reload (ASK-003)', () => {
+	const TOOL_CALL = 'call-ask-1';
+
+	function formRequest(toolCallId: string): { title: string; prefill: string } {
+		return {
+			title: `studio-ask-form:${JSON.stringify({ version: 1, toolCallId })}`,
+			prefill: JSON.stringify({
+				version: 1,
+				toolCallId,
+				title: 'Modulo',
+				html: '<form></form>',
+				form: { sections: [], fields: [], hidden: [], questions: {} },
+				defaults: {}
+			})
+		};
+	}
+
+	/** Storico con la chiamata `ask` e nessun risultato: il modulo e' ancora aperto. */
+	function historyWithAsk(): unknown[] {
+		return [
+			{ role: 'user', content: 'prepara il modulo', timestamp: 1 },
+			{
+				role: 'assistant',
+				timestamp: 2,
+				content: [{ type: 'toolCall', id: TOOL_CALL, name: 'ask', arguments: {} }]
+			}
+		];
+	}
+
+	it('attiva il modulo di un ask dello storico rimasto senza risultato', async () => {
+		const { session, client } = openSession('/tmp/ask-dopo-reload');
+		client.pageResponder = async () => ({ messages: historyWithAsk(), totalMessages: 2 });
+
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && session.entries.some((entry) => entry.kind === 'tool'), 'storico ricostruito');
+		// La card e' quella della storia: nessuna esecuzione viva.
+		assert.equal(session.pendingUi, null);
+
+		// Il replay dell'hub ripete il frame della UI, non la partenza del tool.
+		const request = formRequest(TOOL_CALL);
+		client.emit({ type: 'extension_ui_request', id: 'ui-1', method: 'editor', ...request });
+
+		assert.ok(session.pendingUi, 'il modulo deve aprirsi senza aspettare un evento che non arrivera’');
+		assert.equal(session.pendingUi?.kind, 'ask');
+		assert.equal(session.pendingUi?.requestId, 'ui-1');
+		assert.equal(session.pendingUi?.toolCallId, TOOL_CALL);
+		assert.equal(session.pendingUi?.form?.toolCallId, TOOL_CALL);
+		// Il modulo e' registrato sul bus: Companion e finestra remota lo vedono.
+		assert.equal(promptBus.hasPending('ui-1'), true);
+		await promptBus.cancelRequest('ui-1', undefined, true);
+	});
+
+	it('lo stesso frame ripetuto non riapre ne duplica il modulo', async () => {
+		const { session, client } = openSession('/tmp/ask-replay-doppio');
+		client.pageResponder = async () => ({ messages: historyWithAsk(), totalMessages: 2 });
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && session.entries.some((entry) => entry.kind === 'tool'), 'storico ricostruito');
+
+		const request = formRequest(TOOL_CALL);
+		client.emit({ type: 'extension_ui_request', id: 'ui-2', method: 'editor', ...request });
+		const first = session.pendingUi;
+		client.emit({ type: 'extension_ui_request', id: 'ui-2', method: 'editor', ...request });
+
+		assert.equal(session.pendingUi, first, 'il secondo frame non deve sostituire la richiesta');
+		assert.equal(promptBus.getPendingsForProject('/tmp/ask-replay-doppio').length, 1);
+		await promptBus.cancelRequest('ui-2', undefined, true);
+	});
+
+	it('il frame accodato durante l insediamento trova lo storico gia ricostruito', async () => {
+		const { session, client } = openSession('/tmp/ask-frame-accodato');
+		// La pagina resta appesa finche' il test non la lascia andare: il frame
+		// della UI arriva certo prima dello storico, e finisce nella coda.
+		const page = deferred<{ messages: unknown[] }>();
+		client.pageResponder = () => page.promise;
+		client.emit({ type: 'ready' });
+		await until(() => client.sent.includes('get_messages_page'), 'la ricostruzione deve aver chiesto la pagina');
+
+		const request = formRequest(TOOL_CALL);
+		client.emit({ type: 'extension_ui_request', id: 'ui-4', method: 'editor', ...request });
+		assert.equal(session.pendingUi, null, 'in coda non si apre nulla');
+
+		page.resolve({ messages: historyWithAsk(), totalMessages: 2 });
+		await until(() => session.pendingUi !== null, 'a coda svuotata il modulo si apre');
+		assert.equal(session.pendingUi?.requestId, 'ui-4');
+		assert.equal(session.pendingUi?.form?.toolCallId, TOOL_CALL);
+		await promptBus.cancelRequest('ui-4', undefined, true);
+	});
+
+	it('una ricostruzione che porta l ask nello storico sblocca il modulo parcheggiato', async () => {
+		const { session, client } = openSession('/tmp/ask-ricostruzione');
+		// All'inizio lo storico non ha l'ask: la richiesta viene parcheggiata.
+		client.pageResponder = async () => ({ messages: [{ role: 'user', content: 'ciao', timestamp: 1 }] });
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && userTexts(session).length > 0, 'storico ricostruito');
+		client.emit({ type: 'extension_ui_request', id: 'ui-5', method: 'editor', ...formRequest(TOOL_CALL) });
+		assert.equal(session.pendingUi, null);
+
+		// Una ricostruzione successiva (es. dopo una compattazione) porta la
+		// tool call nell'elenco. `tool_execution_start` non arriva mai: e' il
+		// caso in cui il parcheggio restava per sempre.
+		client.pageResponder = async () => ({ messages: historyWithAsk(), totalMessages: 2 });
+		client.emit({ type: 'auto_compaction_start' } as AgentSessionEvent);
+		client.emit({ type: 'auto_compaction_end' } as AgentSessionEvent);
+
+		await until(() => session.pendingUi !== null, 'la ricostruzione deve sbloccare il modulo');
+		assert.equal(session.pendingUi?.requestId, 'ui-5');
+		assert.equal(promptBus.hasPending('ui-5'), true);
+		await promptBus.cancelRequest('ui-5', undefined, true);
+	});
+
+	it('senza un ask corrispondente nello storico la richiesta resta in attesa della sua tool call', async () => {
+		const { session, client } = openSession('/tmp/ask-senza-storico');
+		client.pageResponder = async () => ({ messages: [{ role: 'user', content: 'ciao', timestamp: 1 }] });
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && userTexts(session).length > 0, 'storico ricostruito');
+
+		const request = formRequest('call-mai-vista');
+		client.emit({ type: 'extension_ui_request', id: 'ui-3', method: 'editor', ...request });
+
+		assert.equal(session.pendingUi, null, 'nessun modulo senza una tool call sua');
+		// La tool call arriva dopo (race condition): il modulo si apre allora.
+		client.emit({ type: 'agent_start' });
+		client.emit({ type: 'tool_execution_start', toolCallId: 'call-mai-vista', toolName: 'ask', args: {} });
+		assert.ok(session.pendingUi, 'la tool call in ritardo sblocca la richiesta parcheggiata');
+		assert.equal(promptBus.hasPending('ui-3'), true);
+		await promptBus.cancelRequest('ui-3', undefined, true);
 	});
 });
 

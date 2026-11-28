@@ -482,6 +482,12 @@ export class SocketHub {
 	 * tornata in linea. Ogni lavoro diventa un comando in attesa come gli
 	 * altri: l'esito va al dispositivo che l'aveva chiesto se e' ancora
 	 * collegato, altrimenti resta solo nel registro.
+	 *
+	 * Semantica «al massimo una volta» (RV-R7): la riga si cancella appena il
+	 * frame e' stato accettato dal socket dell'host. Se il frame non parte la
+	 * riga resta e si ritenta al prossimo hello; se l'host cade dopo averlo
+	 * ricevuto il lavoro non si ripete, perche' ripeterlo vorrebbe dire
+	 * eseguire due volte lo stesso prompt. L'esito lo dice il timeout.
 	 */
 	private deliverDeferredCommands(ws: ServerWebSocket<RelayWsData>, conn: HostWsSession): void {
 		const deferred = this.store.listDeferredForHost(conn.hostId);
@@ -497,11 +503,19 @@ export class SocketHub {
 				device: { id: entry.deviceId, name: this.deviceNameFor(entry.deviceId) },
 				command: entry.command
 			};
+			let sent: number;
 			try {
-				ws.send(JSON.stringify(forwardFrame));
+				// In Bun `send` non lancia su frame scartato: restituisce 0. Il
+				// `try` copre solo un socket gia' chiuso.
+				sent = ws.send(JSON.stringify(forwardFrame));
 			} catch {
 				// Host sparito durante la consegna: la riga resta e si ritenta al
 				// prossimo hello invece di perdere il lavoro.
+				break;
+			}
+			if (sent === 0) {
+				// Frame scartato: l'host non l'ha ricevuto, quindi la riga resta
+				// valida per il prossimo tentativo.
 				break;
 			}
 			// Consegnato: la riga sparisce perche' da ora il lavoro vive come
@@ -894,9 +908,27 @@ export class SocketHub {
 			return;
 		}
 
-		// `deferIfOffline` vale solo per `create_task` (R-REM-22): altrove
-		// sarebbe un comando accettato e mai eseguito.
+		// `deferIfOffline` vale solo per un `create_task` che resta in coda
+		// (R-REM-22): altrove sarebbe un comando accettato e mai eseguito.
+		// Con `start` sarebbe peggio (RV-R2): il lavoro partirebbe da solo al
+		// ritorno della macchina, e un secondo tentativo ne creerebbe un altro.
 		const wantsDefer = msg.deferIfOffline === true;
+		const deferredStart =
+			wantsDefer && command.kind === 'create_task' && command.start !== undefined;
+		if (deferredStart) {
+			this.sendToClient(ws, {
+				type: 'command_result',
+				hostId,
+				commandId,
+				ok: false,
+				error: {
+					code: 'unsupported',
+					message: 'deferIfOffline cannot start work: queue it instead'
+				}
+			});
+			this.store.logCommand(Date.now(), conn.deviceId, hostId, command.kind, 'unsupported');
+			return;
+		}
 		if (wantsDefer && command.kind !== 'create_task') {
 			this.sendToClient(ws, {
 				type: 'command_result',
@@ -1100,6 +1132,10 @@ export class SocketHub {
 			return;
 		}
 
+		// `cancelId` torna indietro: la PWA ha un'attesa aperta solo per
+		// l'annullamento e la distingue dal risultato del comando originale
+		// (RV-R7), che porta lo stesso `commandId`.
+		const cancelId = typeof msg.cancelId === 'string' && msg.cancelId ? msg.cancelId : undefined;
 		const removed = this.store.deleteDeferredCommand(hostId, commandId);
 		if (!removed) {
 			this.sendToClient(ws, {
@@ -1107,12 +1143,13 @@ export class SocketHub {
 				hostId,
 				commandId,
 				ok: false,
-				error: { code: 'not_found', message: 'Deferred command not found' }
+				error: { code: 'not_found', message: 'Deferred command not found' },
+				...(cancelId ? { cancelId } : {})
 			});
 			return;
 		}
 
-		this.sendToClient(ws, { type: 'command_result', hostId, commandId, ok: true });
+		this.sendToClient(ws, { type: 'command_result', hostId, commandId, ok: true, ...(cancelId ? { cancelId } : {}) });
 		this.store.logCommand(Date.now(), conn.deviceId, hostId, removed.kind, 'cancelled');
 		this.broadcastHostSummary(hostId);
 	}

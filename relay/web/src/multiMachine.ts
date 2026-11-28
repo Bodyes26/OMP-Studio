@@ -31,6 +31,12 @@ export interface ProjectCopy {
 	online: boolean;
 	/** Id della macchina nel collegamento fra computer (`HostState.linkMachineId`). */
 	linkMachineId: string | null;
+	/**
+	 * Macchine collegate a questa (`HostState.linkPeerIds`). `null` quando
+	 * l'host e' vecchio e non lo pubblica: la PWA non puo' sapere se le
+	 * macchine si parlano, quindi non propone la scelta (RV-R6).
+	 */
+	linkPeerIds: string[] | null;
 	project: RemoteProject;
 }
 
@@ -90,12 +96,16 @@ export function collectCopies(
 		const snapshot = hostStates[host.id];
 		if (!snapshot?.state?.projects) continue;
 		const linkMachineId = snapshot.state.linkMachineId ?? null;
+		const linkPeerIds = Array.isArray(snapshot.state.linkPeerIds)
+			? snapshot.state.linkPeerIds
+			: null;
 		for (const project of snapshot.state.projects) {
 			copies.push({
 				hostId: host.id,
 				hostName: host.name,
 				online: host.online,
 				linkMachineId,
+				linkPeerIds,
 				project
 			});
 		}
@@ -315,6 +325,37 @@ export function taskMachine(group: ProjectGroup, task: RemoteTask): MachineOptio
 }
 
 /**
+ * Le macchine del gruppo si parlano davvero? (RV-R6)
+ *
+ * La PWA puo' proporre una macchina per un lavoro solo se ogni copia pubblica
+ * `linkMachineId` e ognuna elenca le altre fra i propri peer: il lavoro
+ * viaggia come `machineId` del collegamento fra computer, e Studio rifiuta un
+ * id che non sia il proprio o un peer abbinato («machine unknown»). Due
+ * macchine abbinate allo stesso relay ma non collegate fra loro restano quindi
+ * senza scelta, e il lavoro va dove l'auto-avvio lo prende.
+ *
+ * Un host vecchio non pubblica `linkPeerIds`: vale come «non collegato», che
+ * e' la risposta prudente (la stessa del rilascio precedente, che non offriva
+ * la scelta a chi non aveva il campo).
+ */
+export function machinesAreLinked(group: ProjectGroup): boolean {
+	if (group.copies.length < 2) return true;
+	// Prima si raccolgono gli id: ogni copia deve pubblicarne uno e i peer.
+	const linked: Array<{ id: string; peers: string[] }> = [];
+	for (const copy of group.copies) {
+		if (!copy.linkMachineId || !copy.linkPeerIds) return false;
+		linked.push({ id: copy.linkMachineId, peers: copy.linkPeerIds });
+	}
+	for (const machine of linked) {
+		for (const other of linked) {
+			if (other.id === machine.id) continue;
+			if (!machine.peers.includes(other.id)) return false;
+		}
+	}
+	return true;
+}
+
+/**
  * Macchine su cui il progetto esiste, una voce per macchina (R-REM-20).
  * L'id e' quello del collegamento fra computer; gli host vecchi, che non lo
  * pubblicano, restano distinguibili per hostId del relay.
@@ -357,6 +398,9 @@ export function machineOptions(group: ProjectGroup): MachineOption[] {
  * preferendo una raggiungibile perche' una macchina spenta non puo' partire.
  */
 export function proposedMachine(group: ProjectGroup): MachineOption | null {
+	// RV-R6: senza collegamento fra le macchine non c'e' una scelta da
+	// proporre; il lavoro segue l'auto-avvio, come chiede R-REM-19.
+	if (!machinesAreLinked(group)) return null;
 	const options = machineOptions(group);
 	if (options.length === 0) return null;
 	const ranked = [...options].sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0));

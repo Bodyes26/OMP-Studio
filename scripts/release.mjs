@@ -114,6 +114,37 @@ function section(changelog, heading) {
 	return (end === -1 ? rest : rest.slice(0, end)).join('\n').trim();
 }
 
+/**
+ * Problemi di struttura di una sezione nelle due lingue: categorie `###`
+ * ripetute finirebbero doppie nelle note pubblicate, e categorie o conteggi
+ * diversi fra IT ed EN vogliono dire una traduzione mancante.
+ */
+export function changelogStructureErrors(itBody, enBody) {
+	const shape = (body) => {
+		const categories = [];
+		for (const line of body.split(/\r?\n/)) {
+			if (line.startsWith('### ')) categories.push({ name: line.slice(4).trim(), entries: 0 });
+			else if (line.startsWith('- ') && categories.length) categories[categories.length - 1].entries++;
+		}
+		return categories;
+	};
+	const errors = [];
+	const byLocale = [['CHANGELOG.md', shape(itBody)], ['CHANGELOG.en.md', shape(enBody)]];
+	for (const [file, categories] of byLocale) {
+		const seen = new Set();
+		for (const { name } of categories) {
+			if (seen.has(name)) errors.push(`${file}: categoria «${name}» ripetuta`);
+			seen.add(name);
+		}
+	}
+	const [it, en] = byLocale.map(([, categories]) => categories);
+	const describe = (categories) => categories.map((c) => `${c.name}(${c.entries})`).join(', ');
+	if (describe(it) !== describe(en)) {
+		errors.push(`categorie o voci diverse fra IT [${describe(it)}] ed EN [${describe(en)}]`);
+	}
+	return errors;
+}
+
 /** Note di una versione in entrambe le lingue, gia' impaginate per il tag git. */
 export function bilingualNotes(version) {
 	const blocks = [];
@@ -249,6 +280,12 @@ for (const { path } of CHANGELOG_FILES) {
 	pendingByFile.set(path, pendingSection);
 }
 const pending = pendingByFile.get('CHANGELOG.md');
+const structureErrors = changelogStructureErrors(pending, pendingByFile.get('CHANGELOG.en.md'));
+if (structureErrors.length) {
+	console.error('[Unreleased] non è pronta per le note di rilascio:');
+	for (const error of structureErrors) console.error(`  - ${error}`);
+	process.exit(1);
+}
 
 const today = new Date().toISOString().slice(0, 10);
 

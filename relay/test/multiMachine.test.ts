@@ -417,3 +417,258 @@ describe('R-REM-22: outbox dei lavori per una macchina spenta', () => {
 		client.close();
 	});
 });
+
+describe('RV-R2: «Avvia ora» non si differisce mai', () => {
+	test('create_task con start e deferIfOffline viene rifiutato e non resta in coda', async () => {
+		const cookie = await pairDevice('PhoneR2');
+		const credential = await pairHost(cookie, OFFLINE_HOST_ID, 'MacR2');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, OFFLINE_HOST_ID);
+
+		client.send({
+			type: 'command',
+			commandId: 'start-offline',
+			hostId: OFFLINE_HOST_ID,
+			command: {
+				kind: 'create_task',
+				projectId: 'p1',
+				prompt: 'Parti senza nessuno davanti',
+				schedule: null,
+				start: { destination: 'auto' }
+			},
+			deferIfOffline: true
+		});
+		const rejected = await client.next(
+			(m) => m.type === 'command_result' && m.commandId === 'start-offline'
+		);
+		expect(rejected).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+		expect(rejected.deferred).toBeUndefined();
+
+		// Niente outbox: il lavoro non sarebbe mai partito con qualcuno davanti.
+		const hostsRes = await fetch(`${baseUrl}/v1/hosts`, { headers: { Cookie: cookie } });
+		const { hosts } = (await hostsRes.json()) as { hosts: HostSummary[] };
+		expect(hosts.find((h) => h.id === OFFLINE_HOST_ID)?.deferred ?? []).toHaveLength(0);
+
+		client.close();
+	});
+});
+
+describe('RV-R1: la revoca di un telefono svuota i suoi lavori rinviati', () => {
+	test('i comandi in attesa del telefono revocato non arrivano alla macchina', async () => {
+		const cookie = await pairDevice('PhoneR1');
+		// Un secondo telefono resta abbinato: serve a revocare e a interrogare
+		// dopo che il primo non ha piu' sessione.
+		const keeperCookie = await pairDevice('PhoneR1-keeper');
+		const credential = await pairHost(cookie, HOST_ID, 'MacR1');
+		const client = await connectClient(cookie);
+		const observer = await connectClient(keeperCookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_ID);
+
+		// Il telefono mette in coda due lavori per la macchina spenta.
+		for (const id of ['phone-1', 'phone-2']) {
+			client.send({
+				type: 'command',
+				commandId: id,
+				hostId: HOST_ID,
+				command: { kind: 'create_task', projectId: 'p1', prompt: id, schedule: null },
+				deferIfOffline: true
+			});
+			const accepted = await client.next((m) => m.type === 'command_result' && m.commandId === id);
+			expect(accepted).toMatchObject({ ok: true, deferred: true });
+		}
+		await observer.next(
+			(m) =>
+				m.type === 'host_status' &&
+				(m.host as HostSummary).id === HOST_ID &&
+				((m.host as HostSummary).deferred?.length ?? 0) === 2
+		);
+
+		// Il telefono viene revocato mentre la macchina e' spenta.
+		const devicesRes = await fetch(`${baseUrl}/v1/devices`, { headers: { Cookie: keeperCookie } });
+		const { devices } = (await devicesRes.json()) as {
+			devices: Array<{ id: string; name: string; current: boolean }>;
+		};
+		const phone = devices.find((device) => device.name === 'PhoneR1');
+		expect(phone).toBeDefined();
+		const revokeRes = await fetch(`${baseUrl}/v1/devices/${phone!.id}`, {
+			method: 'DELETE',
+			headers: { Cookie: keeperCookie, Origin: baseUrl }
+		});
+		expect(revokeRes.status).toBe(200);
+
+		// L'outbox del telefono revocato e' sparita prima ancora che la
+		// macchina torni: nessuna consegna al ritorno.
+		const afterRevoke = await fetch(`${baseUrl}/v1/hosts`, { headers: { Cookie: keeperCookie } });
+		const { hosts } = (await afterRevoke.json()) as { hosts: HostSummary[] };
+		expect(hosts.find((h) => h.id === HOST_ID)?.deferred ?? []).toHaveLength(0);
+
+		// La macchina torna: il primo frame che riceve e' un comando legittimo
+		// mandato adesso, non uno dei due lavori del telefono revocato.
+		const host = await connectHost(credential);
+		observer.send({
+			type: 'command',
+			commandId: 'after-revoke',
+			hostId: HOST_ID,
+			command: { kind: 'run_task', projectId: 'p1', taskId: 't1' }
+		});
+		const first = (await host.next((m) => m.type === 'command')) as unknown as {
+			commandId: string;
+			command: RemoteCommand;
+		};
+		expect(first.command.kind).toBe('run_task');
+		host.send({ type: 'command_result', commandId: first.commandId, ok: true });
+		await observer.next((m) => m.type === 'command_result' && m.commandId === 'after-revoke');
+
+		observer.close();
+		host.close();
+	});
+
+	test('la revoca da parte dell host svuota lo stesso i lavori del telefono', async () => {
+		const cookie = await pairDevice('PhoneR1b');
+		const credential = await pairHost(cookie, OFFLINE_HOST_ID, 'MacR1b');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, OFFLINE_HOST_ID);
+
+		// Codice telefono coniato dall'host: il dispositivo che nasce da lui
+		// puo' essere revocato dall'host stesso (R-MI-52) e mette in coda un
+		// lavoro prima di sparire.
+		const codeRes = await fetch(`${baseUrl}/v1/host/codes`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` },
+			body: JSON.stringify({ kind: 'device' })
+		});
+		expect(codeRes.status).toBe(200);
+		const { code } = (await codeRes.json()) as { code: string };
+		const phoneRes = await fetch(`${baseUrl}/v1/pair/device`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ name: 'PhoneR1b2', code })
+		});
+		expect(phoneRes.status).toBe(200);
+		const phoneCookie = phoneRes.headers.get('set-cookie')!.split(';')[0]!;
+		const pairedPhone = (await phoneRes.json()) as { device: { id: string } };
+		const phoneId = pairedPhone.device.id;
+		const phone = await connectClient(phoneCookie);
+		phone.send({
+			type: 'command',
+			commandId: 'host-revoked-phone-work',
+			hostId: OFFLINE_HOST_ID,
+			command: { kind: 'create_task', projectId: 'p1', prompt: 'Lavoro del telefono', schedule: null },
+			deferIfOffline: true
+		});
+		await phone.next(
+			(m) => m.type === 'command_result' && m.commandId === 'host-revoked-phone-work'
+		);
+
+		const revoke = await fetch(`${baseUrl}/v1/host/devices/${phoneId}`, {
+			method: 'DELETE',
+			headers: { Authorization: `Bearer ${credential}` }
+		});
+		expect(revoke.status).toBe(200);
+
+		const hostsRes = await fetch(`${baseUrl}/v1/hosts`, { headers: { Cookie: cookie } });
+		const { hosts } = (await hostsRes.json()) as { hosts: HostSummary[] };
+		expect(hosts.find((h) => h.id === OFFLINE_HOST_ID)?.deferred ?? []).toHaveLength(0);
+
+		client.close();
+	});
+});
+
+describe('RV-R3: i codici di un host revocato non valgono piu', () => {
+	test('codice coniato dall host rifiutato dopo la revoca dell host', async () => {
+		const cookie = await pairDevice('PhoneR3');
+		const credential = await pairHost(cookie, HOST_ID, 'MacR3');
+
+		const codeRes = await fetch(`${baseUrl}/v1/host/codes`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` },
+			body: JSON.stringify({ kind: 'device' })
+		});
+		expect(codeRes.status).toBe(200);
+		const { code } = (await codeRes.json()) as { code: string };
+
+		// Host revocato dalla PWA: con lui cadono i suoi codici telefono.
+		const del = await fetch(`${baseUrl}/v1/hosts/${HOST_ID}`, {
+			method: 'DELETE',
+			headers: { Cookie: cookie, Origin: baseUrl }
+		});
+		expect(del.status).toBe(200);
+
+		const pair = await fetch(`${baseUrl}/v1/pair/device`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ name: 'PhoneR3b', code })
+		});
+		expect(pair.status).toBe(401);
+	});
+});
+
+describe('RV-R7: annullamento con esito', () => {
+	test('cancel_deferred risponde con lo stesso cancelId e dice not_found se il lavoro e partito', async () => {
+		const cookie = await pairDevice('PhoneR7');
+		const credential = await pairHost(cookie, HOST_ID, 'MacR7');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_ID);
+
+		client.send({
+			type: 'command',
+			commandId: 'cancel-me',
+			hostId: HOST_ID,
+			command: { kind: 'create_task', projectId: 'p1', prompt: 'Da annullare', schedule: null },
+			deferIfOffline: true
+		});
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'cancel-me');
+
+		client.send({ type: 'cancel_deferred', hostId: HOST_ID, commandId: 'cancel-me', cancelId: 'c-1' });
+		const cancelled = await client.next(
+			(m) => m.type === 'command_result' && m.commandId === 'cancel-me' && m.cancelId === 'c-1'
+		);
+		expect(cancelled).toMatchObject({ ok: true, cancelId: 'c-1' });
+
+		// Secondo tocco sullo stesso lavoro: non c'e' piu', e chi ha toccato
+		// «Annulla» riceve il motivo invece del silenzio.
+		client.send({ type: 'cancel_deferred', hostId: HOST_ID, commandId: 'cancel-me', cancelId: 'c-2' });
+		const gone = await client.next(
+			(m) => m.type === 'command_result' && m.commandId === 'cancel-me' && m.cancelId === 'c-2'
+		);
+		expect(gone).toMatchObject({ ok: false, error: { code: 'not_found' }, cancelId: 'c-2' });
+
+		client.close();
+	});
+
+	test('consegnato una volta sola: la riga sparisce prima della risposta dell host', async () => {
+		const cookie = await pairDevice('PhoneR7b');
+		const credential = await pairHost(cookie, HOST_ID, 'MacR7b');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_ID);
+
+		client.send({
+			type: 'command',
+			commandId: 'once-only',
+			hostId: HOST_ID,
+			command: { kind: 'create_task', projectId: 'p1', prompt: 'Una volta sola', schedule: null },
+			deferIfOffline: true
+		});
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'once-only');
+
+		// La macchina torna, riceve il lavoro e non risponde: la riga e' gia'
+		// stata tolta, quindi un secondo hello non lo consegna di nuovo.
+		const host = await connectHost(credential);
+		const forwarded = (await host.next((m) => m.type === 'command')) as unknown as {
+			commandId: string;
+		};
+		expect(forwarded.commandId).toBeTruthy();
+
+		const hostsRes = await fetch(`${baseUrl}/v1/hosts`, { headers: { Cookie: cookie } });
+		const { hosts } = (await hostsRes.json()) as { hosts: HostSummary[] };
+		expect(hosts.find((h) => h.id === HOST_ID)?.deferred ?? []).toHaveLength(0);
+
+		client.close();
+		host.close();
+	});
+});

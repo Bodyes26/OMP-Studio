@@ -150,6 +150,7 @@
 							hostName,
 							online: hostOnline,
 							linkMachineId: hostState?.linkMachineId ?? null,
+							linkPeerIds: hostState?.linkPeerIds ?? null,
 							project: viewProject
 						}
 					],
@@ -158,6 +159,7 @@
 						hostName,
 						online: hostOnline,
 						linkMachineId: hostState?.linkMachineId ?? null,
+						linkPeerIds: hostState?.linkPeerIds ?? null,
 						project: viewProject
 					},
 					status: 'idle',

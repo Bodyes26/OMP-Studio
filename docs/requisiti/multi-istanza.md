@@ -939,6 +939,31 @@ Revisione di tutto il codice in 14 fette con i log reali del Mac (24–28/11) e 
 
 Verifiche eseguite il 2026-11-28 sull'intero lavoro, dopo l'ultima modifica al codice: `cargo test --lib` 660 passati (0 falliti), `cargo clippy --lib --tests -- -D warnings` pulito, `npm run check` 0 errori, `npm test` 1817 passati, `npm run check:commands` allineato. Nessuna prova con due macchine reali: restano da eseguire gli scenari di accettazione di R-MI-71…74 e le verifiche di `docs/PLAN.md` («Polish di stabilità dopo la multi-istanza»).
 
+## Correzioni del 2026-11-28 (review completa pre-1.11.0)
+
+Review di `v1.10.0..HEAD` in 7 fette e piano approvato lo stesso giorno («prepara un piano completo per implementare tutti questi fix», decisioni D1–D8 nel modulo della sessione; `ricerca/review-1.11/PIANO.md`, locale; sintesi in `docs/PLAN.md`). Le voci riportano il codice ai requisiti esistenti senza cambiarli; RV-F6 (code per macchina+percorso) è rimandato a 1.11.1 (D6).
+
+| Voce | Requisito | Difetto | Correzione | Prova |
+|---|---|---|---|---|
+| RV-G1, G2 | R-MI-26, R-MI-28, R-MI-47, R-MI-71, R-MI-73 | `core.autocrlf=false` forzato: su Windows con `autocrlf=true` (PIE-CN-LTC13) istantanee sempre sporche, pull bloccate, commit con blob CRLF | Configurazione dell'utente (D1); indice temporaneo copiato da quello vero | test Rust `github::` (CRLF, 7 casi); Windows reale da provare |
+| RV-G3 | R-MI-71 | Pull durante un merge in corso: `merge --abort` cancellava il merge dell'utente | Rifiuto con operazione in corso; abort solo di ciò che crea la pull | `test_pull_durante_un_merge_in_corso_rifiuta_e_lascia_il_merge` |
+| RV-G4 | R-MI-71 | Modifiche solo in un commit senza ref durante la pull; pull senza scadenza | `refs/studio/pending-restore/*`, scadenza 10 min, recupero all'avvio (D3) | test `github::restore`, `test_la_pull_che_non_risponde_scade_e_ripristina` |
+| RV-G5…G7, G12 | R-MI-73, R-MI-74 | `git mv`/`git rm` esclusi; hook e firma senza scadenza; lavoro di un'altra chat nel commit; percorsi letti come glob | Percorsi in HEAD, `--no-verify` senza firma (D2), turno altrui → `busy`, pathspec letterali | test Rust `github::turn_commit` |
+| RV-G8, G10 | R-MI-27, R-MI-28 | Guardia per cartella; WIP senza guardia; impronta del conflitto ferma | Guardia per `git-common-dir`; impronta con dimensione e mtime | `la_guardia_e_per_repository_non_per_cartella` |
+| RV-F2 | R-MI-12, R-MI-45 | Due cloni locali dello stesso origin fusi in una tessera, auto-avvio spento su entrambi | Un gruppo accoglie una sola copia per macchina | `test/frontend-auto-dispatch.test.ts` |
+| RV-F3, F5 | R-MI-13, R-MI-18 | Task assegnato con l'id relativo `local`; programmato avviato due volte dallo specchio | Id assoluto e migrazione; nessun candidato per le tessere remote | `test/frontend-auto-dispatch.test.ts` |
+| RV-F4 | R-MI-13 | Interruttore della coda mai arrivato all'host | Logica per copia condivisa con il popover | `test/frontend-auto-dispatch.test.ts` (unità); due macchine da provare |
+| RV-F7 | R-MI-15 | Uscita in attesa di rete per ogni progetto remoto | Progetti remoti saltati | solo percorso di codice |
+| RV-A2, A5 | R-MI-28, R-MI-62 | Modifiche spostate e chat no quando l'export fallisce (transcript oltre 12 MB); annulla senza controllo della destinazione | Export prevalidato (`checkOnly`); su errore dopo il trasporto modifiche riportate indietro e marker `.moved` tolto; annulla rifiutato con destinazione al lavoro | `test/session-move-safety.test.ts`, `cargo test session_move::` |
+| RV-L1, L3 | R-MI-09 | `get_custom_providers` restituiva le chiavi API a ogni peer; `lab_export` scriveva fuori dai progetti | Scope `agents` e redazione al confine del collegamento; `destination` confinata | test Rust `link::` |
+| RV-L2 | R-MI-54 | Abbinamento LAN chiuso dopo 20 s | `PAIR_TIMEOUT` fuori dal wrapper, pulizia garantita | `a_lan_pairing_answered_after_the_connect_timeout_still_counts`; prova a 60 s da fare |
+| RV-L4, L5 | R-MI-36, R-MI-37 | Artefatti di exec mai potati dopo un riavvio; omonimi sovrascritti | Pulizia all'avvio e oraria; percorso relativo conservato | test Rust `link::exec` |
+| RV-L6, L7 | R-MI-07, R-MI-53 | Iscrizioni vive dopo un reload col mutex occupato; riconnessione con collegamento spento | Slot leggibile senza mutex; niente loop se spento | test Rust `link::` |
+| RV-U1…U3 | R-MI-38, R-MI-68, R-MI-69 | Hash atteso unico sovrascritto da un controllo remoto; aggiornamento omp remoto mai scaduto; download durante l'installazione | Hash per URL; `changed_at` + scadenza; rifiuto con installazione in corso | test Rust `studio_updater`, `omp_ops` |
+| RV-R5 | R-MI-55 | Indice della mailbox ricavabile con SHA-256 | Argon2id (D4) | test Rust `link::depot` |
+
+Verifiche eseguite il 2026-11-28 sull'intero lavoro, dopo l'ultima modifica al codice: `npm run verify:nightly -- --full` verde (versions, icons, commands, setupFlow, types, tests, frontend, clippy, rust); `cd relay && bun test` 178 passati e `bun run check:web` pulito. Precondizione di RV-G1 verificata su PIE-CN-LTC13 (`core.autocrlf=true`, file `i/lf w/crlf`). Nessuna prova con due macchine reali: restano gli scenari di `docs/PLAN.md` («Correzioni pre-1.11.0») e i test `github::` e `omp_ops::` eseguiti su Windows.
+
 ## Strade scartate
 
 Confermate dall'utente il 2026-11-12 (F5):

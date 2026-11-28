@@ -217,6 +217,12 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				// Con la multi-istanza spenta resta vuoto: la PWA non mostra il
 				// glifo della macchina e non attribuisce i lavori.
 				linkMachineId: linkStore.status.machineId || null,
+				// Peer abbinati e presenti nel collegamento (RV-R6): senza questo
+				// elenco la PWA non puo' sapere se due macchine si parlano, e
+				// proporrebbe una scelta che finirebbe in «machine unknown».
+				linkPeerIds: linkStore.status.enabled
+					? linkStore.status.peers.map((peer) => peer.id)
+					: [],
 				rolesMap,
 				knownSelectors,
 				dispatchConfirmationsForProject: (pId) => dispatchConfirmationsStore.getConfirmationsForProject(pId)

@@ -68,6 +68,25 @@ describe('immagini del modulo ask senza i moduli media di OMP', () => {
 		assert.match(markup, /height="20"/);
 	});
 
+	// ASK-007: il markup tornato al form era la sola testa di 4096 byte usata
+	// per riconoscere l'SVG. Un disegno piu' grande arrivava troncato e
+	// l'`<img>` lo mostrava rotto.
+	it('restituisce intero un SVG piu grande del campione usato per riconoscerlo', async () => {
+		const { cwd } = project();
+		const rects = Array.from({ length: 400 }, (_, index) => `<rect x="${index}" y="0" width="1" height="1"/>`).join('');
+		const svg = `<svg viewBox="0 0 400 10">${rects}<text>FINE-DEL-DISEGNO</text></svg>`;
+		assert.ok(Buffer.byteLength(svg) > 4096, 'il caso deve superare i 4 KB');
+		writeFileSync(join(cwd, 'grande.svg'), svg);
+
+		const loaded = await loadFormImage('grande.svg', { cwd });
+		assert.equal(loaded.mime, 'image/svg+xml');
+		const markup = new TextDecoder().decode(loaded.bytes);
+		assert.ok(markup.length > 4096, `il markup deve essere completo: ${markup.length} caratteri`);
+		assert.match(markup, /FINE-DEL-DISEGNO/, 'la coda del disegno non deve mancare');
+		assert.match(markup, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+		assert.equal(markup.match(/<rect/g)?.length, 400, 'nessuna forma deve sparire');
+	});
+
 	it('rifiuta un file che non e un immagine', async () => {
 		const { cwd } = project();
 		writeFileSync(join(cwd, 'notes.txt'), 'solo testo');

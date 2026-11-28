@@ -87,7 +87,12 @@ impl Roots {
                         if resolved.starts_with(root) { return Ok(()); }
                     }
                 }
-                if matches!(key, "sessionFile" | "sessionPath" | "resume")
+                // `session_file` e' la forma snake_case dello stesso argomento:
+                // Tauri la converte in `sessionFile` solo quando la firma Rust
+                // usa il nome snake, e senza questa voce un peer confinato
+                // poteva chiedere il costo di una sessione leggendo un file
+                // arbitrario.
+                if matches!(key, "sessionFile" | "sessionPath" | "session_file" | "resume")
                     || (command == "read_historical_session_messages" && key == "path") {
                     if let Some(root) = crate::omp_ops::agent_dir().and_then(|root| root.join("sessions").canonicalize().ok()) {
                         if resolved.starts_with(root) { return Ok(()); }
@@ -109,9 +114,24 @@ fn lab_root() -> Option<PathBuf> {
         .and_then(|root| root.canonicalize().ok())
 }
 
+/// Chiavi che sembrano percorsi ma non lo sono, o non sono percorsi *di
+/// questa macchina*, quindi non vanno confrontate con le radici dell'host:
+///
+/// - `rel`, `relativePath`, `targetRelPath`: relativi al progetto, risolti
+///   dal comando stesso (che li confina gia' con `projects::resolve_parent_dir`);
+/// - `peerPath`: percorso sull'altra macchina, che qui non esiste;
+/// - `busyPaths`: copie occupate di chi chiama, percorsi della sua macchina;
+/// - `sourcePath` di `session_move_import`: percorso della macchina di
+///   partenza, confrontato con l'intestazione del transcript trasferito.
+const PATH_KEYS_EXEMPT: &[&str] = &["rel", "relativePath", "targetRelPath", "peerPath", "busyPaths", "sourcePath"];
+
 fn path_key(key: &str) -> bool {
-    !matches!(key, "rel" | "relativePath") && (key == "cwd" || key == "path" || key == "paths"
-        || key == "root" || key == "resume" || key == "sessionFile"
+    !PATH_KEYS_EXEMPT.contains(&key) && (key == "cwd" || key == "path" || key == "paths"
+        || key == "root" || key == "resume" || key == "sessionFile" || key == "session_file"
+        // `lab_export` scrive in `destination` (M1): senza questa chiave un
+        // peer con il solo File e Git poteva esportare in qualunque cartella
+        // del disco dell'host.
+        || key == "destination"
         || key.ends_with("Path") || key.ends_with("Paths") || key.ends_with("Dir")
         || key.ends_with("Root") || key.ends_with("Roots"))
 }
@@ -151,6 +171,147 @@ mod tests {
         assert!(roots.authorize("file_write", &serde_json::json!({ "filePath": project.join("new.txt") })).is_ok());
         std::fs::remove_dir_all(temp).unwrap();
     }
+    /// RV-L3: `lab_export` scrive in `destination`, che non era una chiave di
+    /// percorso. Un peer confinato poteva esportare fuori dai progetti.
+    #[test]
+    fn a_confined_peer_cannot_export_outside_the_project_roots() {
+        let temp = std::env::temp_dir().join(format!("studio-access-{}", uuid::Uuid::new_v4()));
+        let project = temp.join("project");
+        let outside = temp.join("outside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let roots = Roots { declared: Vec::new(), canonical: vec![project.canonicalize().unwrap()] };
+        let inside = project.join("export");
+        assert!(roots.authorize("lab_export", &serde_json::json!({ "destination": inside })).is_ok());
+        // La destinazione esterna esiste gia': il rifiuto non deve dipendere
+        // dal percorso mancante.
+        assert!(roots.authorize("lab_export", &serde_json::json!({ "destination": outside })).is_err());
+        // Anche il rifiuto «dentro una sottocartella di un percorso esterno»
+        // resta un rifiuto.
+        assert!(roots.authorize("lab_export", &serde_json::json!({ "destination": outside.join("deep/er") })).is_err());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    /// RV-L3: ogni comando instradato con un argomento che sembra un percorso
+    /// deve essere confinato oppure esentato esplicitamente. Il test enumera
+    /// davvero le firme dei comandi: una chiave nuova come `destination` fa
+    /// fallire il test finche' non entra in `path_key` o in `PATH_KEYS_EXEMPT`.
+    #[test]
+    fn every_routed_command_with_path_like_arguments_is_confined_or_exempt() {
+        let mut offenders: Vec<String> = Vec::new();
+        for path in routed_sources() {
+            for (command, args) in command_path_arguments(&path) {
+                // Un argomento e' coperto se `path_key` lo confina oppure se
+                // la chiave e' esente perche' non e' un percorso dell'host.
+                let uncovered: Vec<String> = args.into_iter()
+                    .filter(|arg| !path_key(arg) && !PATH_KEYS_EXEMPT.contains(&arg.as_str()))
+                    .collect();
+                if uncovered.is_empty() { continue; }
+                offenders.push(format!("{command}: {}", uncovered.join(", ")));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "comandi instradati con argomenti percorso non confinati: {offenders:?} — aggiungi la chiave a `path_key`, oppure a `PATH_KEYS_EXEMPT` se non e' un percorso dell'host"
+        );
+    }
+
+    /// Sorgenti Rust del crate, per l'enumerazione dei comandi instradati.
+    fn routed_sources() -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() { walk(&path, out); }
+                else if path.extension().is_some_and(|ext| ext == "rs") { out.push(path); }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
+        out
+    }
+
+    /// Nomi degli argomenti (in camelCase, come li manda la finestra) di ogni
+    /// comando instradato, per le firme con almeno un argomento che sembra un
+    /// percorso.
+    fn command_path_arguments(file: &Path) -> Vec<(String, Vec<String>)> {
+        let Ok(source) = std::fs::read_to_string(file) else { return Vec::new() };
+        let routed: std::collections::HashMap<String, (String, String)> =
+            serde_json::from_str(include_str!("../../../src/lib/backend/commands.json")).unwrap_or_default();
+        let mut out = Vec::new();
+        for (command, (scope, _)) in &routed {
+            if scope != "routed" { continue; }
+            let Some(params) = command_parameters(&source, command) else { continue };
+            let names: Vec<String> = params.iter().map(|param| camel_case(param)).collect();
+            // Solo i comandi con almeno un argomento di percorso: gli altri
+            // non hanno niente da confinare.
+            let path_like: Vec<String> = names.into_iter().filter(|name| looks_like_path(name)).collect();
+            if !path_like.is_empty() { out.push((command.clone(), path_like)); }
+        }
+        out
+    }
+
+    fn looks_like_path(name: &str) -> bool {
+        name.ends_with("Path") || name.ends_with("Paths") || name.ends_with("Dir")
+            || name.ends_with("Root") || name.ends_with("Roots") || name.ends_with("File")
+            || name.ends_with("Folder")
+            || matches!(name, "cwd" | "path" | "paths" | "root" | "resume" | "destination")
+    }
+
+    fn camel_case(name: &str) -> String {
+        let mut parts = name.split('_');
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() { out.push(first.to_ascii_uppercase()); }
+            out.push_str(chars.as_str());
+        }
+        out
+    }
+
+    /// Elenco degli argomenti della `fn <command>` del sorgente, saltando i
+    /// parametri di Tauri (`app`, `state`, `webview`, `request`, ...) che non
+    /// arrivano dal chiamante.
+    fn command_parameters(source: &str, command: &str) -> Option<Vec<String>> {
+        let needle = format!("fn {command}(");
+        let start = source.find(&needle)?;
+        // Deve essere un comando: l'attributo sta appena sopra.
+        let before = &source[start.saturating_sub(400)..start];
+        if !before.contains("tauri::command") && !before.contains("#[command]") { return None; }
+        let open = start + needle.len() - 1;
+        let mut depth = 0usize;
+        let mut end = open;
+        for (offset, character) in source[open..].char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 { end = open + offset; break; }
+                }
+                _ => {}
+            }
+        }
+        let mut params = Vec::new();
+        let mut current = String::new();
+        let mut nesting = 0usize;
+        for character in source[open + 1..end].chars() {
+            match character {
+                '<' | '(' | '[' => nesting += 1,
+                '>' | ')' | ']' => nesting = nesting.saturating_sub(1),
+                ',' if nesting == 0 => { if !current.trim().is_empty() { params.push(current.trim().to_owned()); } current.clear(); continue; }
+                _ => {}
+            }
+            current.push(character);
+        }
+        if !current.trim().is_empty() { params.push(current.trim().to_owned()); }
+        let owned = ["app", "state", "webview", "request", "window", "manager", "progress", "channel", "on_event"];
+        Some(params.into_iter().filter_map(|param| {
+            let name = param.split(':').next()?.trim().to_owned();
+            let name = name.trim_start_matches("mut ").trim().to_owned();
+            (!owned.contains(&name.as_str())).then_some(name)
+        }).collect())
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinked_roots_cannot_escape_the_granted_projects() {

@@ -126,6 +126,7 @@ class GithubStore {
 
 	cloningRepoUrl = $state<string | null>(null);
 	cloneError = $state<string | null>(null);
+	private cloningTarget: string | null = null;
 
 	upstreamByPath = $state<Record<string, GitUpstreamStatus>>({});
 	isSyncingByPath = $state<Record<string, boolean>>({});
@@ -307,6 +308,9 @@ class GithubStore {
 				const folderName = clean.split('/').pop() || 'cloned-repo';
 				destination = joinProjectPath(projectStore.projectRoot, folderName);
 			}
+			// Il clone non ha scadenza (D7): l'unico modo di fermarlo e'
+			// l'annullamento, che il backend riconosce dalla cartella di arrivo.
+			this.cloningTarget = destination;
 
 			const clonedPath = await invoke<string>('github_clone_repo', {
 				repoUrl,
@@ -322,7 +326,14 @@ class GithubStore {
 			throw e;
 		} finally {
 			this.cloningRepoUrl = null;
+			this.cloningTarget = null;
 		}
+	}
+
+	/** Ferma il clone in corso; la cartella parziale la toglie il backend. */
+	async cancelClone(): Promise<void> {
+		if (!this.cloningTarget) return;
+		await invoke('github_cancel_clone', { targetPath: this.cloningTarget });
 	}
 
 	/** Indica se lo stato upstream per il percorso e' stato aggiornato di recente. */

@@ -131,7 +131,9 @@ pub struct BranchSync {
     pub state: BranchState,
     /// Per `Pending`: `busy` (agente, editor o automazione), `detached` (HEAD
     /// staccato), `conflict:<file>[,<file>…]` (le modifiche locali o l'unione
-    /// non si applicano, R-MI-47/R-MI-61), oppure il messaggio di git. Per
+    /// non si applicano, R-MI-47/R-MI-61), il messaggio di git, oppure il
+    /// testo che dice quale operazione dell'utente e' in corso (RV-G3: un
+    /// merge, rebase, cherry-pick o revert non ancora concluso). Per
     /// `Merged`: `journal` se le modifiche da entrambe le parti stanno solo in
     /// `docs/diario/`, altrimenti `None`. Il vecchio `dirty` non esiste piu':
     /// i file sporchi che i commit in arrivo non toccano non fermano
@@ -163,12 +165,19 @@ pub struct WipSnapshot {
 
 // ── git ────────────────────────────────────────────────────────────────────
 
-/// Esegue git per le operazioni delle copie con configurazione deterministica
-/// fra Windows e macOS (M5): `core.autocrlf=false` e `core.filemode=false`
-/// valgono solo per questo processo, cosi' istantanee e confronti non dipendono
-/// dalla configurazione dell'utente e non la modificano. Le istantanee
-/// devono memorizzare gli stessi blob sulle due macchine, e `git status`
-/// dell'utente resta governato dalla sua configurazione.
+/// Esegue git per le operazioni delle copie. L'unica forzatura e'
+/// `core.filemode=false`: su Windows il bit di esecuzione non esiste, e senza
+/// questa opzione ogni file eseguibile creato sul Mac risulterebbe modificato
+/// qui. Il fine riga invece resta quello configurato dall'utente (RV-G1):
+/// l'override `core.autocrlf=false` di prima faceva leggere i file CRLF del
+/// working tree come byte grezzi, cioe' un blob diverso da quello LF in HEAD,
+/// e su Windows (dove Git nasce con `autocrlf=true`) ogni file di testo
+/// sembrava modificato: istantanea sempre sporca, pull fermata da un falso
+/// conflitto, «Porta qui le modifiche» che trasferiva tutto il repository.
+/// Con la configurazione dell'utente `add` normalizza CRLF in LF, che e'
+/// esattamente lo scopo dichiarato di M5: gli stessi blob sulle due macchine.
+/// L'indice temporaneo parte dall'indice vero (vedi `worktree_tree`), quindi i
+/// file non toccati non vengono nemmeno riletti.
 fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let out = git_output(dir, args, env, stdin)?;
     if !out.status.success() {
@@ -185,7 +194,7 @@ fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>
 fn git_output(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<std::process::Output, String> {
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.autocrlf=false", "-c", "core.filemode=false"])
+    cmd.args(["-c", "core.filemode=false"])
         .current_dir(dir).args(args).envs(env.iter().copied())
         .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0")
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -250,7 +259,7 @@ fn read_only(args: &[&str]) -> bool {
 /// (`merge-tree` coi conflitti): restituisce se e' andata e cosa ha scritto.
 fn git_allow_failure(dir: &Path, args: &[&str]) -> Result<(bool, Vec<u8>), String> {
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.autocrlf=false", "-c", "core.filemode=false"])
+    cmd.args(["-c", "core.filemode=false"])
         .current_dir(dir).args(args)
         .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -556,6 +565,51 @@ fn has_head(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok()
 }
 
+/// Percorso di un file di stato del repository (`MERGE_HEAD`, `rebase-merge`,
+/// …). `--git-path` risolve la gitdir giusta anche nei worktree collegati.
+pub(crate) fn git_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    let raw = git(dir, &["rev-parse", "--git-path", name]).ok()?;
+    let candidate = PathBuf::from(raw.trim());
+    Some(if candidate.is_absolute() { candidate } else { dir.join(candidate) })
+}
+
+/// Merge, rebase, cherry-pick o revert in corso (RV-G3). Un'operazione di
+/// Studio che sposta HEAD o il working tree deve rifiutarsi subito: la
+/// versione precedente di `pull_with_snapshot` controllava solo il rebase, poi
+/// `clear_worktree` buttava via gli stadi di conflitto e il ramo di errore
+/// eseguiva `merge --abort`, cancellando l'unione dell'utente (R-MI-71).
+///
+/// Vive qui e non in `turn_commit.rs` perche' la serve a entrambi: la
+/// decisione e' una sola, e due copie divergerebbero.
+pub(crate) fn operation_in_progress(dir: &Path) -> bool {
+    [
+        "MERGE_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ]
+    .iter()
+    .any(|name| git_path(dir, name).is_some_and(|path| path.exists()))
+}
+
+/// Il nome dell'operazione in corso, per un messaggio che dice all'utente cosa
+/// concludere prima di sincronizzare.
+pub(crate) fn operation_name(dir: &Path) -> Option<&'static str> {
+    let present = |name: &str| git_path(dir, name).is_some_and(|path| path.exists());
+    if present("MERGE_HEAD") {
+        Some("merge")
+    } else if present("rebase-merge") || present("rebase-apply") {
+        Some("rebase")
+    } else if present("CHERRY_PICK_HEAD") {
+        Some("cherry-pick")
+    } else if present("REVERT_HEAD") {
+        Some("revert")
+    } else {
+        None
+    }
+}
+
 /// La cartella non puo' essere toccata da un avanzamento o da un'istantanea
 /// mentre un'automazione o un turno dell'agente ci lavora (A1, A2). Il turno
 /// si legge dalla sessione RPC adesso, dentro la serie serializzata dal
@@ -729,6 +783,23 @@ fn reconcile(dir: &Path, machine: &str, local_id: Option<&str>, peer: &[BranchHe
 /// si avanza e la si riapplica; se la riapplicazione confligge si torna
 /// esattamente allo stato di prima e si dice quale file blocca.
 fn advance(dir: &Path, branch: &str, from: &str, to: &str, worktree: Option<&PathBuf>, has_detached: bool, busy: &[String]) -> Result<(), String> {
+    // RV-G3: un merge, un rebase, un cherry-pick o un revert dell'utente e' in
+    // corso. L'avanzamento fa `read-tree --reset -u`, che butterebbe via gli
+    // stadi di conflitto: si aspetta che l'utente concluda.
+    if let Some(name) = operation_name(dir) {
+        // Messaggio, non token (RV-G3, RV-G11): il frontend mostra `reason`
+        // cosi' com'e'.
+        let what = match name {
+            "merge" => crate::tr!("un merge", "a merge"),
+            "rebase" => crate::tr!("un rebase", "a rebase"),
+            "cherry-pick" => crate::tr!("un cherry-pick", "a cherry-pick"),
+            _ => crate::tr!("un revert", "a revert"),
+        };
+        return Err(crate::tr!(
+            format!("Operazione non eseguita: c'è già {what} in corso. Completalo o annullalo prima di sincronizzare."),
+            format!("Operation not run: {what} is already in progress. Complete or abort it before syncing.")
+        ).to_string());
+    }
     // Il controllo occupato/pulito e il movimento devono essere atomici
     // rispetto al backend: si ricontrolla lo stato proprio qui, dentro la
     // stessa serie di processi git serializzata dal SyncGuard, e non si da'
@@ -794,9 +865,42 @@ static SNAPSHOT_FAILURES: LazyLock<Mutex<HashMap<String, (String, String)>>> = L
 
 /// Impronta dei file sporchi: uno `status --porcelain` intero costa molto meno
 /// di un `add -A` con indice temporaneo, e cambia appena qualcosa si muove.
+///
+/// Lo stato da solo non bastava (RV-G10): modificare di nuovo un file gia'
+/// sporco non cambia la sua riga di `status`, quindi l'esito negativo restava
+/// in cache anche dopo che l'utente aveva sistemato la riga in conflitto. Si
+/// aggiungono dimensione e data di modifica dei file sporchi: costano una
+/// `stat` per file e bastano a distinguere una modifica di contenuto.
 fn dirty_fingerprint(worktree: &Path) -> Result<String, String> {
     let raw = git_raw(worktree, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], &[], None)?;
-    Ok(format!("{:x}", Sha256::digest(&raw)))
+    let mut hasher = Sha256::new();
+    hasher.update(&raw);
+    // Ogni voce di `--porcelain=v1 -z` e' `<XY> <percorso>`: i primi tre
+    // caratteri sono lo stato e lo spazio, il resto e' il percorso.
+    for entry in split_paths(&raw) {
+        let path = entry.get(3..).unwrap_or(entry.as_str());
+        let full = worktree.join(path);
+        hasher.update(b"\0");
+        hasher.update(path.as_bytes());
+        match std::fs::metadata(&full) {
+            Ok(meta) => {
+                hasher.update(meta.len().to_le_bytes());
+                // Il mtime puo' mancare su file appena creati e gia' spariti:
+                // la sua assenza e' comunque un'informazione distinta.
+                match meta.modified().ok().and_then(|time| {
+                    time.duration_since(std::time::UNIX_EPOCH).ok()
+                }) {
+                    Some(delta) => {
+                        hasher.update(delta.as_secs().to_le_bytes());
+                        hasher.update(delta.subsec_nanos().to_le_bytes());
+                    }
+                    None => hasher.update(b"no-mtime"),
+                }
+            }
+            Err(_) => hasher.update(b"absent"),
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Avanzamento con modifiche locali che i commit in arrivo toccano
@@ -1249,14 +1353,50 @@ fn merge_tree_from(dir: &Path, base: Option<&str>, ours: &str, theirs: &str) -> 
 
 /// Albero di cartella e indice cosi' come sono, file nuovi compresi, senza
 /// toccare l'indice vero: si lavora su un indice temporaneo.
+///
+/// L'indice temporaneo parte da una copia dell'indice reale (RV-G1), non da
+/// `read-tree HEAD`: cosi' le voci che l'utente o un agente hanno gia' in
+/// stage restano nel confronto, e soprattutto i file non toccati portano con
+/// se' i propri timestamp e non vengono riletti da `add -A`. Con `read-tree`
+/// il nostro indice non aveva stat, quindi `add -A` rileggeva ogni file: su
+/// Windows con `autocrlf=true` bastava quello perche' i blob CRLF differissero
+/// da HEAD anche a cartella perfettamente pulita.
 fn worktree_tree(dir: &Path) -> Result<String, String> {
-    // Percorso non ancora esistente: un file vuoto sarebbe un indice corrotto.
     let index = TempPath::new(".index");
     let index_path = index.0.to_string_lossy().to_string();
+    let real_index = index_path_of(dir)?;
+    // `--git-path index` risolve la posizione giusta anche nei worktree delle
+    // corsie, dove l'indice non sta nell'omonimo di `.git`.
+    match std::fs::copy(&real_index, &index.0) {
+        Ok(_) => {}
+        // Repository senza indice ancora scritto (clonato e mai toccato):
+        // `read-tree HEAD` e' l'unico modo di partire da una base.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            git_raw(dir, &["read-tree", "HEAD"], &[("GIT_INDEX_FILE", index_path.as_str())], None)?;
+        }
+        Err(error) => return Err(explain_disk_full(format!("copia dell'indice: {error}"))),
+    }
     let env = [("GIT_INDEX_FILE", index_path.as_str())];
-    git_raw(dir, &["read-tree", "HEAD"], &env, None)?;
     git_raw(dir, &["add", "-A"], &env, None)?;
     git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Percorso assoluto dell'indice del repository (quello del worktree, non
+/// quello comune): `--git-path` lo risolve per il worktree giusto.
+fn index_path_of(dir: &Path) -> Result<PathBuf, String> {
+    let raw = git(dir, &["rev-parse", "--git-path", "index"])?;
+    let candidate = PathBuf::from(raw.trim());
+    Ok(if candidate.is_absolute() { candidate } else { dir.join(candidate) })
+}
+
+/// Vero se il working tree coincide con l'albero del commit indicato. Serve al
+/// recupero di un'istantanea rimasta (RV-G4): la si riconosce gia' applicata
+/// senza confrontare indice e HEAD, che dopo un ripristino a meta' non
+/// coincidono.
+pub(crate) fn worktree_matches(dir: &Path, commit: &str) -> Result<bool, String> {
+    let tree = git(dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    let Ok(tree) = tree else { return Ok(false) };
+    Ok(worktree_tree(dir)? == tree)
 }
 
 fn snapshot(dir: &Path) -> Result<WipSnapshot, String> {
@@ -1418,12 +1558,42 @@ const GUARD_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 /// Una serie di git alla volta per repository, condivisa da ogni comando di
 /// Studio che scrive sul repository (R-MI-26, R-MI-71, R-MI-73, R-MI-74): chi
 /// ha bisogno dello stesso diritto la prende da qui, cosi' due `git` non si
-/// contendono `index.lock`. La chiave e' il percorso canonico (M7).
+/// contendono `index.lock`.
+///
+/// La chiave e' `rev-parse --git-common-dir` canonico, non il percorso della
+/// cartella (RV-G8): una corsia e' un worktree dello stesso repository, quindi
+/// condivide indice degli oggetti e refs. Con la chiave per cartella un commit
+/// nella corsia e un `copy_sync` sulla principale correvano in parallelo sullo
+/// stesso repository. `--git-common-dir` risolve la cartella comune anche per
+/// i worktree collegati; se git non risponde si ripiega sul percorso canonico
+/// della cartella, che e' comunque meglio di nessuna serializzazione.
 ///
 /// La usano anche pull, «Sincronizza» e «Aggiorna» di `sync.rs`: R-MI-71
 /// chiede che un'operazione o riesca o lasci il repository com'era, e due giri
 /// intrecciati sullo stesso indice non lo possono garantire.
 pub(crate) struct SyncGuard(String);
+
+/// Chiave della guardia per un repository (RV-G8). La cartella comune di git
+/// e' la stessa per la copia principale e per ogni sua corsia (worktree),
+/// quindi due operazioni su cartelle diverse dello stesso repository si
+/// serializzano davvero. Se il percorso non e' un repository, o git non
+/// risponde, si usa il percorso canonico della cartella: la guardia serve
+/// comunque a escludere due giri sulla stessa cartella.
+fn guard_key(path: &str) -> String {
+    let canonical = crate::projects::canonical_project_base(path).ok();
+    let dir = canonical.clone().unwrap_or_else(|| PathBuf::from(path));
+    if let Ok(common) = git(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        if !common.trim().is_empty() {
+            let common = crate::projects::canonical_project_base(common.trim().trim_end_matches(['/', '\\']))
+                .unwrap_or_else(|_| PathBuf::from(common.trim()));
+            return common.to_string_lossy().to_string();
+        }
+    }
+    canonical
+        .map(|base| base.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_owned())
+}
+
 impl SyncGuard {
     /// Il giro serializzato di un repository: chi deve stare fuori dalla
     /// cartella mentre un'altra operazione git la muove (R-MI-71/R-MI-73)
@@ -1437,12 +1607,7 @@ impl SyncGuard {
     /// si contendono spesso lo stesso `SyncGuard` e rispondono «busy» in modo
     /// strutturato, senza far comparire un errore all'utente (S2-06, C2).
     pub(crate) fn try_acquire(path: &str) -> Result<Option<Self>, String> {
-        // Il percorso canonico distingue i repository anche quando arrivano
-        // con spazi, case o separatori diversi; se la canonizzazione fallisce
-        // si ripiega sulla stringa ricevuta (il comando git fallirebbe comunque).
-        let key = crate::projects::canonical_project_base(path)
-            .map(|base| base.to_string_lossy().to_string())
-            .unwrap_or_else(|_| path.to_owned());
+        let key = guard_key(path);
         let mut set = SYNCING.lock().map_err(|_| "sync lock poisoned")?;
         if !set.insert(key.clone()) { return Ok(None); }
         Ok(Some(Self(key)))
@@ -1640,8 +1805,9 @@ pub struct UpstreamSync {
     pub ahead: u32,
     pub behind: u32,
     pub state: UpstreamState,
-    /// Per `Pending`: `busy`, `detached`, `conflict:<file>[,<file>…]` o il
-    /// messaggio di git; per gli altri stati `None`.
+    /// Per `Pending`: `busy`, `detached`, `conflict:<file>[,<file>…]`, il
+    /// messaggio di git, oppure il testo dell'operazione dell'utente in corso
+    /// (RV-G3); per gli altri stati `None`.
     pub reason: Option<String>,
 }
 
@@ -1741,7 +1907,31 @@ pub async fn git_fast_forward_upstream(project_path: String, busy_paths: Vec<Str
 
 #[tauri::command]
 pub async fn copy_wip_snapshot(project_path: String) -> Result<WipSnapshot, String> {
-    blocking(move || snapshot(Path::new(&project_path))).await
+    // RV-G8: l'istantanea scrive un commit e un ref nel repository, quindi
+    // passa dalla stessa guardia delle altre operazioni che lo muovono. Prima
+    // poteva correre in parallelo con `copy_sync` (o con un commit di fine
+    // turno) e leggere un indice a meta'.
+    let Some(_guard) = SyncGuard::acquire_waiting(&project_path)? else {
+        return Err(crate::tr!(
+            "Operazione Git già in corso per questo progetto: riprova fra un istante.",
+            "Another Git operation is already running for this project: retry in a moment."
+        )
+        .to_string());
+    };
+    blocking(move || {
+        let dir = Path::new(&project_path);
+        // Un agente al lavoro nella cartella: l'istantanea resterebbe a meta'
+        // di una scrittura. Stessa regola di `copy_wip_receive` (A2).
+        if is_busy_in_backend(dir) {
+            return Err(crate::tr!(
+                "La copia è occupata da un agente o un'automazione",
+                "The copy is busy with an agent or an automation"
+            )
+            .to_string());
+        }
+        snapshot(dir)
+    })
+    .await
 }
 
 /// Riceve l'istantanea `id` dalla copia di `machine` e la applica qui
@@ -1781,7 +1971,28 @@ pub async fn copy_wip_receive(app: tauri::AppHandle, project_path: String, machi
 #[tauri::command]
 pub async fn copy_wip_finish(project_path: String, id: String) -> Result<(), String> {
     if !valid_wip_id(&id) { return Err("Invalid snapshot".into()); }
-    blocking(move || finish_snapshot(Path::new(&project_path), &id)).await
+    // RV-G8: `finish_snapshot` confronta il working tree e poi fa un
+    // `read-tree --reset -u` distruttivo. Senza guardia una modifica scritta
+    // fra il confronto e il reset spariva.
+    let Some(_guard) = SyncGuard::acquire_waiting(&project_path)? else {
+        return Err(crate::tr!(
+            "Operazione Git già in corso per questo progetto: riprova fra un istante.",
+            "Another Git operation is already running for this project: retry in a moment."
+        )
+        .to_string());
+    };
+    blocking(move || {
+        let dir = Path::new(&project_path);
+        if is_busy_in_backend(dir) {
+            return Err(crate::tr!(
+                "La copia è occupata da un agente o un'automazione",
+                "The copy is busy with an agent or an automation"
+            )
+            .to_string());
+        }
+        finish_snapshot(dir, &id)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -2902,5 +3113,170 @@ mod tests {
         std::fs::write(mac.join("new.txt"), "123").unwrap();
         std::fs::remove_file(mac.join("gone.txt")).unwrap();
         assert_eq!(estimate_wip(&mac).unwrap(), WipEstimate { files: 3, bytes: 8 });
+    }
+
+    // ── RV-G1: fine riga dell'utente ──────────────────────────────────────
+
+    /// Repository con `core.autocrlf=true` e i file di testo in CRLF sul
+    /// disco, HEAD in LF: e' lo stato di ogni installazione Windows di Git
+    /// dopo un `git checkout`.
+    fn crlf_repo() -> (TempPath, PathBuf) {
+        let root = TempPath::new("");
+        std::fs::create_dir_all(&root.0).unwrap();
+        let dir = root.0.join("win");
+        std::fs::create_dir_all(&dir).unwrap();
+        run(&dir, &["init", "-q", "-b", "main"]);
+        run(&dir, &["config", "core.autocrlf", "true"]);
+        std::fs::write(dir.join("a.txt"), "uno\ndue\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "tre\nquattro\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-q", "-m", "base"]);
+        // Come farebbe `git checkout`: i file sul disco diventano CRLF, HEAD
+        // resta LF.
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        run(&dir, &["checkout", "--", "a.txt", "b.txt"]);
+        assert!(std::fs::read(dir.join("a.txt")).unwrap().contains(&b'\r'));
+        (root, dir)
+    }
+
+    /// Il cuore di RV-G1: una cartella CRLF perfettamente pulita non e' una
+    /// modifica, quindi non produce istantanea.
+    #[test]
+    fn una_cartella_crlf_pulita_non_produce_istantanea() {
+        let (_root, dir) = crlf_repo();
+        assert_eq!(run(&dir, &["status", "--porcelain"]), "", "la cartella e' pulita per l'utente");
+        assert!(
+            local_snapshot(&dir).unwrap().is_none(),
+            "prima l'override autocrlf=false faceva sembrare sporca ogni riga"
+        );
+        // Il valore dell'override: senza, l'albero di lavoro coincide con HEAD.
+        assert_eq!(
+            worktree_tree(&dir).unwrap(),
+            run(&dir, &["rev-parse", "HEAD^{tree}"])
+        );
+    }
+
+    /// Una modifica vera su file CRLF diventa un blob LF: le due macchine
+    /// vedono lo stesso contenuto, che era lo scopo dichiarato di M5.
+    #[test]
+    fn una_modifica_su_crlf_produce_un_blob_lf() {
+        let (_root, dir) = crlf_repo();
+        std::fs::write(dir.join("a.txt"), "uno\r\ndue cambiato\r\n").unwrap();
+        let snapshot = local_snapshot(&dir).unwrap().expect("c'e' una modifica vera");
+        let blob_file = run(&dir, &["show", &format!("{}:a.txt", snapshot.commit)]);
+        assert!(!blob_file.contains('\r'), "blob con CRLF: {blob_file:?}");
+        assert_eq!(blob_file, "uno\ndue cambiato");
+        // E il diff contro HEAD tocca la sola riga cambiata.
+        let diff = run(&dir, &["diff", "--numstat", &format!("HEAD..{}", snapshot.commit)]);
+        assert_eq!(diff, "1\t1\ta.txt", "diff su piu' righe: {diff}");
+    }
+
+    /// Due copie con la stessa configurazione CRLF: nessuna modifica locale e
+    /// l'avanzamento passa, senza falso `conflict:` (il guasto B1 del
+    /// rapporto).
+    #[test]
+    fn una_copia_crlf_pulita_avanza_senza_conflitti() {
+        let (_root, mac, win) = pair();
+        for side in [&mac, &win] {
+            run(side, &["config", "core.autocrlf", "true"]);
+        }
+        // Riscrive i file in CRLF come dopo un checkout su Windows.
+        for side in [&mac, &win] {
+            std::fs::remove_file(side.join("a.txt")).unwrap();
+            run(side, &["checkout", "--", "a.txt"]);
+        }
+        commit(&mac, "b.txt", "b");
+        let report = sync(&win, &mac, &[]);
+        assert_eq!(
+            (report[0].state, report[0].reason.clone()),
+            (BranchState::Advanced, None)
+        );
+        assert!(win.join("b.txt").exists());
+        assert_eq!(run(&win, &["status", "--porcelain"]), "");
+    }
+
+    /// Un merge dell'utente in corso ferma anche l'avanzamento delle copie:
+    /// `read-tree --reset -u` butterebbe via gli stadi di conflitto (RV-G3).
+    #[test]
+    fn un_merge_in_corso_ferma_l_avanzamento_delle_copie() {
+        let (_root, mac, win) = pair();
+        let head = commit(&mac, "b.txt", "b");
+        // Il commit dell'altra copia deve esistere qui: nel giro di rete vero
+        // arriva col pacchetto (`fetch_into` fa la stessa cosa).
+        fetch_into(&win, &mac, "mac");
+        let before = run(&win, &["rev-parse", "HEAD"]);
+        std::fs::write(
+            git_path(&win, "MERGE_HEAD").unwrap(),
+            run(&win, &["rev-parse", "HEAD"]),
+        )
+        .unwrap();
+        let error = advance(&win, "main", &before, &head, Some(&win), false, &[]).unwrap_err();
+        assert!(
+            error.contains("merge") || error.contains("Operazione non eseguita"),
+            "{error}"
+        );
+        assert_eq!(run(&win, &["rev-parse", "HEAD"]), before, "HEAD non si muove");
+        // Tolto il merge, l'avanzamento torna possibile.
+        std::fs::remove_file(git_path(&win, "MERGE_HEAD").unwrap()).unwrap();
+        advance(&win, "main", &before, &head, Some(&win), false, &[]).unwrap();
+        assert_eq!(run(&win, &["rev-parse", "HEAD"]), head);
+    }
+
+    // ── RV-G10: impronta dei file sporchi ─────────────────────────────────
+
+    /// Correggere la riga in conflitto cambia dimensione e data del file:
+    /// l'impronta deve cambiare, altrimenti l'esito negativo resta in cache.
+    #[test]
+    fn l_impronta_cambia_quando_cambia_il_contenuto_di_un_file_gia_sporco() {
+        let (_root, mac, _win) = pair();
+        std::fs::write(mac.join("a.txt"), "prima\n").unwrap();
+        let before = dirty_fingerprint(&mac).unwrap();
+        // Stessa riga di `status`, contenuto diverso: senza la stat dei file
+        // questa era la stessa impronta (RV-G10).
+        std::fs::write(mac.join("a.txt"), "seconda versione\n").unwrap();
+        let after = dirty_fingerprint(&mac).unwrap();
+        assert_ne!(before, after, "l'impronta deve seguire il contenuto");
+        // Un file nuovo cambia l'impronta anche lui.
+        std::fs::write(mac.join("nuovo.txt"), "x").unwrap();
+        assert_ne!(after, dirty_fingerprint(&mac).unwrap());
+    }
+
+    // ── RV-G8: una guardia per repository ─────────────────────────────────
+
+    /// La corsia e' un worktree dello stesso repository: la guardia della
+    /// cartella principale e quella della corsia sono lo stesso diritto.
+    #[test]
+    fn la_guardia_e_per_repository_non_per_cartella() {
+        let (root, mac, _win) = pair();
+        let lane = root.0.join("corsia");
+        run(&mac, &["worktree", "add", "-q", "-b", "corsia", lane.to_str().unwrap()]);
+        let main_guard = SyncGuard::acquire(&mac.to_string_lossy()).unwrap();
+        assert!(
+            SyncGuard::try_acquire(&lane.to_string_lossy()).unwrap().is_none(),
+            "la corsia condivide il repository con la principale"
+        );
+        drop(main_guard);
+        assert!(SyncGuard::try_acquire(&lane.to_string_lossy()).unwrap().is_some());
+        // Due repository diversi restano indipendenti.
+        let other = root.0.join("altro");
+        std::fs::create_dir_all(&other).unwrap();
+        run(&other, &["init", "-q", "-b", "main"]);
+        let _first = SyncGuard::acquire(&mac.to_string_lossy()).unwrap();
+        assert!(SyncGuard::try_acquire(&other.to_string_lossy()).unwrap().is_some());
+    }
+
+    /// L'indice temporaneo parte dall'indice vero: una modifica gia' in stage
+    /// non si perde, e i file non toccati non vengono riletti.
+    #[test]
+    fn l_istantanea_parte_dall_indice_vero_e_tiene_lo_stage() {
+        let (_root, mac, _win) = pair();
+        std::fs::write(mac.join("staged.txt"), "in stage\n").unwrap();
+        run(&mac, &["add", "staged.txt"]);
+        let tree = worktree_tree(&mac).unwrap();
+        let listed = run(&mac, &["ls-tree", "--name-only", &tree]);
+        assert!(listed.contains("staged.txt"), "{listed}");
+        // L'indice vero non e' stato toccato.
+        assert!(run(&mac, &["diff", "--cached", "--name-only"]).contains("staged.txt"));
     }
 }

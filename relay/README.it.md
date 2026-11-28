@@ -91,6 +91,7 @@ Clona l'intero repository: la build include i componenti condivisi di `src/lib` 
 - I codici di abbinamento hanno 8 caratteri, valgono una volta sola per 10 minuti, e i tentativi sono limitati. Un codice emesso da un dispositivo smette di valere quando quel dispositivo viene revocato.
 - Le sessioni dei dispositivi sono cookie `HttpOnly` e `SameSite=Strict`; ogni modifica verifica l'origine della richiesta.
 - La credenziale di una macchina serve solo a pubblicarne lo stato e a riceverne i comandi: non legge le altre macchine e non manda comandi.
+- `POST /v1/host/codes` permette a una macchina autenticata di coniare un codice telefono, e un telefono vede e comanda tutte le macchine abbinate. Una credenziale di macchina compromessa vale quindi quanto un telefono abbinato: tienila nel portachiavi di sistema e, se sospetti una fuga, revoca la macchina da *Controllo remoto*. Revocare una macchina invalida anche i codici telefono che aveva coniato e i lavori che aveva lasciato in attesa per una macchina spenta.
 - Cambiare `RELAY_ADMIN_TOKEN` (modifica `.env`, poi `docker compose up -d`) non toglie nessun abbinamento.
 - Non c'è cifratura end-to-end: il relay vede lo stato dei progetti e le risposte che mandi. Ospitalo su un server di cui ti fidi.
 - Un livello d'accesso davanti al relay, come Cloudflare Access, è facoltativo. Se lo aggiungi, lascia raggiungibile `/v1/host` per Studio, che si autentica con la propria credenziale.

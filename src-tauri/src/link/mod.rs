@@ -105,6 +105,12 @@ pub(crate) fn epoch_ms() -> u64 {
 #[derive(Default)]
 pub(crate) struct LinkManager {
     runtime: tokio::sync::Mutex<Option<Arc<Runtime>>>,
+    /// Lo stesso runtime in uno slot leggibile senza il mutex async (RV-L6,
+    /// C1). `detach_window` gira da `on_page_load`, cioe' mentre un comando
+    /// puo' tenere il mutex dell'inizializzazione: con `try_lock` la
+    /// ricarica della finestra non staccava le sottoscrizioni remote e
+    /// lasciava un consumatore registrato sull'host per sempre.
+    live_runtime: parking_lot::RwLock<Option<Arc<Runtime>>>,
     configuration_gate: tokio::sync::Mutex<()>,
     // Il deposito corto si ritira una volta sola: conserva il codice completo
     // solo mentre la finestra chiede conferma per il cambio di relay.
@@ -142,6 +148,36 @@ struct PendingPair {
     /// non ha un canale e aspetta la risposta dell'altra macchina.
     answer: Option<tokio::sync::oneshot::Sender<bool>>,
     expires: Instant,
+}
+
+/// Toglie la richiesta da `pairs` all'uscita, anche quando la connessione
+/// cade a meta' (RV-L2, R-MI-54).
+///
+/// Prima la rimozione era una riga dopo l'attesa: se il `future` veniva
+/// abbandonato perche' l'altra macchina aveva chiuso il collegamento, la voce
+/// restava per sempre e la finestra continuava a mostrare la conferma per una
+/// richiesta che non poteva piu' rispondere.
+struct PendingPairGuard<'a> {
+    pairs: &'a Mutex<HashMap<String, PendingPair>>,
+    request_id: String,
+}
+
+impl Drop for PendingPairGuard<'_> {
+    fn drop(&mut self) {
+        self.pairs.lock().remove(&self.request_id);
+    }
+}
+
+/// Attesa della risposta dell'utente, con il timeout della conferma a sei
+/// cifre. La scadenza e' un parametro (e non `PAIR_TIMEOUT` letto dentro)
+/// perche' il test possa provarla senza aspettare due minuti: il difetto
+/// RV-L2 era proprio un timeout sbagliato, non la durata.
+async fn await_pair_answer(answer: tokio::sync::oneshot::Receiver<bool>, limit: Duration) -> bool {
+    tokio::time::timeout(limit, answer)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false)
 }
 struct Runtime {
     app: tauri::AppHandle,
@@ -236,8 +272,10 @@ impl LinkManager {
     /// C1). Il `Runtime` esiste solo dopo l'inizializzazione del collegamento:
     /// prima non c'e' nessuna iscrizione da staccare.
     pub(crate) fn detach_window(&self, label: &str) {
-        let Ok(guard) = self.runtime.try_lock() else { return };
-        if let Some(runtime) = guard.as_ref() { runtime.detach_window(label); }
+        // Slot sincrono (RV-L6): leggere il mutex async qui poteva fallire
+        // proprio durante una ricarica, lasciando le superfici remote aperte.
+        let runtime = self.live_runtime.read().clone();
+        if let Some(runtime) = runtime { runtime.detach_window(label); }
     }
 
     async fn runtime(&self, app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {        let mut guard = self.runtime.lock().await;
@@ -300,6 +338,9 @@ impl LinkManager {
             last_persisted_seen: Mutex::new(HashMap::new()),
         });
         *guard = Some(runtime.clone());
+        // Lo slot sincrono vede il runtime prima dell'avvio: `detach_window`
+        // puo' arrivare in qualunque momento e non deve trovarlo vuoto.
+        *self.live_runtime.write() = Some(runtime.clone());
         runtime.listen_host_events();
         runtime.start().await?;
         Ok(runtime)
@@ -403,46 +444,73 @@ impl Runtime {
             while let Some(incoming) = accepting.accept().await {
                 let runtime = runtime.clone();
                 tauri::async_runtime::spawn(async move {
-                    let result = tokio::time::timeout(CONNECT_TIMEOUT, async {
+                    // RV-L2: `CONNECT_TIMEOUT` copre solo l'handshake QUIC e
+                    // ALPN, cioe' quello che una controparte lenta o ostile
+                    // puo' tirare per le lunghe. L'abbinamento in rete locale
+                    // ha bisogno di due minuti (`discovery::PAIR_TIMEOUT`):
+                    // chiuderlo dopo 20 s rendeva inutile la conferma a sei
+                    // cifre, che richiede di camminare fino all'altra macchina.
+                    let handshake = tokio::time::timeout(CONNECT_TIMEOUT, async {
                         let connection = incoming.await.map_err(|error| error.to_string())?;
-                        // L'ALPN dell'abbinamento non porta un token: si accetta
-                        // solo con la scoperta accesa, cioe' mentre l'utente ha
-                        // aperto «Aggiungi dispositivo» (R-MI-54).
-                        if connection.alpn() == discovery::PAIR_ALPN {
-                            return runtime.accept_pair(connection).await;
-                        }
-                        runtime.accept(connection, generation).await
+                        Ok::<_, String>((connection.alpn() == discovery::PAIR_ALPN, connection))
                     }).await;
-                    if let Ok(Err(error)) = result {
+                    let (pairing, connection) = match handshake {
+                        Ok(Ok(handshake)) => handshake,
+                        Ok(Err(error)) => {
+                            crate::studio_log::info("link", format!("Collegamento rifiutato: {error}"));
+                            return;
+                        }
+                        Err(_) => {
+                            // Solo l'handshake e' a tempo: un peer lento o
+                            // ostile non deve tenere aperto un `accept`.
+                            crate::studio_log::info("link", "Collegamento rifiutato: connessione scaduta");
+                            return;
+                        }
+                    };
+                    let outcome = if pairing {
+                        runtime.accept_pair(connection).await
+                    } else {
+                        runtime.accept(connection, generation).await
+                    };
+                    if let Err(error) = outcome {
                         crate::studio_log::info("link", format!("Collegamento rifiutato: {error}"));
                     }
                 });
             }
         });
-        let runtime = self.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                if runtime.generation.load(Ordering::SeqCst) != generation { break; }
-                let own_id = endpoint.id().to_string();
-                let peers: Vec<_> = runtime.config.lock().peers.values().filter(|peer| own_id < peer.address.id).cloned().collect();
-                for peer in peers {
-                    if runtime.live_connection(&peer.address.id).is_some() { continue; }
-                    if !runtime.connecting.lock().insert(peer.address.id.clone()) { continue; }
-                    let runtime = runtime.clone();
-                    let endpoint = endpoint.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = tokio::time::timeout(CONNECT_TIMEOUT, runtime.connect(&endpoint, &peer.address, None, generation)).await;
-                        runtime.connecting.lock().remove(&peer.address.id);
-                    });
+        // RV-L7: con il collegamento spento l'endpoint esiste solo per la
+        // scoperta in rete locale. Il giro di riconnessione continuava invece
+        // a chiamare ogni peer abbinato ogni 5 s: le altre macchine vedevano
+        // questa comparire e sparire, e `authorize_hello` rifiutava ogni volta
+        // con «Instance link is disabled».
+        if enabled {
+            let runtime = self.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if runtime.generation.load(Ordering::SeqCst) != generation { break; }
+                    let own_id = endpoint.id().to_string();
+                    let peers: Vec<_> = runtime.config.lock().peers.values().filter(|peer| own_id < peer.address.id).cloned().collect();
+                    for peer in peers {
+                        if runtime.live_connection(&peer.address.id).is_some() { continue; }
+                        if !runtime.connecting.lock().insert(peer.address.id.clone()) { continue; }
+                        let runtime = runtime.clone();
+                        let endpoint = endpoint.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = tokio::time::timeout(CONNECT_TIMEOUT, runtime.connect(&endpoint, &peer.address, None, generation)).await;
+                            runtime.connecting.lock().remove(&peer.address.id);
+                        });
+                    }
+                    runtime.changed();
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-                runtime.changed();
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        });
+            });
+        }
         // Raggiungibilita' del relay (R-MI-30): un controllo subito all'avvio
         // e poi ogni RELAY_CHECK_INTERVAL. L'esito e' nello stato e la
         // WebView lo legge con `link_status`; cambiamenti intermedi arrivano
-        // con `link:status` da `changed()`.
+        // con `link:status` da `changed()`. Col collegamento spento non c'e'
+        // un relay da verificare (RV-L7): lo stato resta `null`.
+        if !enabled { return Ok(()); }
         let runtime = self.clone();
         tauri::async_runtime::spawn(async move {
             let client = reqwest::Client::new();
@@ -462,7 +530,8 @@ impl Runtime {
         // Battito verso i peer collegati: un Ping ogni HEARTBEAT_INTERVAL,
         // HEARTBEAT_TIMEOUT per la risposta, due fallimenti di fila chiudono
         // la connessione cosi' `link:status` passa offline in pochi secondi
-        // invece di aspettare i timeout di iroh.
+        // invece di aspettare i timeout di iroh. Col collegamento spento non
+        // c'e' nessuna connessione da tenere viva, e si esce prima (RV-L7).
         let runtime = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut failures: HashMap<String, u8> = HashMap::new();
@@ -744,9 +813,11 @@ impl Runtime {
             sas, direction: "incoming",
         };
         let _ = self.app.emit("link:pair_request", &prompt);
-        // Due minuti: oltre, la richiesta non vale piu' e non resta nulla.
-        let accepted = tokio::time::timeout(discovery::PAIR_TIMEOUT, answer_rx).await.ok().and_then(Result::ok).unwrap_or(false);
-        self.pairs.lock().remove(&request_id);
+        // La guardia toglie la richiesta anche se questa funzione viene
+        // abbandonata prima della risposta (connessione caduta, endpoint
+        // fermato): senza, la voce restava per sempre.
+        let _pending = PendingPairGuard { pairs: &self.pairs, request_id: request_id.clone() };
+        let accepted = await_pair_answer(answer_rx, discovery::PAIR_TIMEOUT).await;
         let name = self.config.lock().name.clone();
         send_json(&mut send, &reply(accepted, &name)).await?;
         let _ = send.finish();
@@ -1008,7 +1079,26 @@ impl Runtime {
         });
         if known { Ok(()) } else { Err(format!("Unknown project on this machine: {id}")) }
     }
-    /// Registra un'azione di un peer che cambia qualcosa o esegue
+    /// Toglie da una risposta JSON i campi che non devono uscire verso un'altra
+    /// macchina (RV-L1, R-MI-09).
+    ///
+    /// Serve in aggiunta all'ambito del catalogo: `get_custom_providers` ha
+    /// bisogno di Agenti perche' risponde con le chiavi API dei provider
+    /// scritti a mano in `models.json`, ma Agenti non e' una sandbox: un peer
+    /// con quel permesso le leggerebbe in chiaro. Qui la chiave sparisce e
+    /// resta solo `hasApiKey`, che basta alla finestra per mostrare «chiave
+    /// impostata» senza poterla rubare.
+    fn redact_for_peer(command: &str, value: &mut Value) {
+        if command != "get_custom_providers" { return; }
+        let Some(providers) = value.get_mut("providers").and_then(Value::as_object_mut) else { return };
+        for provider in providers.values_mut() {
+            let Some(provider) = provider.as_object_mut() else { continue };
+            let had_key = provider.remove("apiKey").is_some_and(|key| key.as_str().is_some_and(|key| !key.trim().is_empty()));
+            provider.insert("hasApiKey".into(), Value::Bool(had_key));
+        }
+    }
+
+/// Registra un'azione di un peer che cambia qualcosa o esegue
     /// (R-MI-39). `permission` e' l'ambito del comando: le letture non
     /// entrano nel registro.
     fn audit(&self, machine: &str, permission: &str, action: &str, args: &Value) {
@@ -1142,11 +1232,17 @@ impl Runtime {
                     };
                     InvokeResponse::from(result)
                 } else {
-                    tokio::time::timeout(REQUEST_TIMEOUT, dispatch(&self.app, command, body, headers)).await
+                    tokio::time::timeout(REQUEST_TIMEOUT, dispatch(&self.app, command.clone(), body, headers)).await
                         .map_err(|_| "Host command timed out")??
                 };
                 match response {
-                    InvokeResponse::Ok(InvokeResponseBody::Json(value)) => {
+                    InvokeResponse::Ok(InvokeResponseBody::Json(mut value)) => {
+                        // RV-L1: le credenziali non escono verso un'altra
+                        // macchina, qualunque sia il suo permesso.
+                        if let Ok(mut json) = serde_json::from_str::<Value>(&value) {
+                            Self::redact_for_peer(&command, &mut json);
+                            if let Ok(redacted) = serde_json::to_string(&json) { value = redacted; }
+                        }
                         if value.len() > MAX_BODY { return Err("Link response exceeds limit".into()); }
                         send_json(send, &Reply::Json { len: value.len() }).await?;
                         send.write_all(value.as_bytes()).await.map_err(|error| error.to_string())?;
@@ -1639,6 +1735,14 @@ pub(crate) async fn link_discovery_stop(app: tauri::AppHandle, manager: tauri::S
     let session = runtime.discovery.lock().take();
     if let Some(endpoint) = runtime.endpoint.lock().clone() { discovery::stop(&endpoint); }
     if let Some(session) = session { session.shutdown(); }
+    // RV-L7: se l'endpoint esisteva solo per la scoperta (collegamento
+    // spento), ora non serve piu' a niente e resterebbe acceso fino al
+    // riavvio. Fermarlo e' sicuro: `stop` incrementa la generazione, quindi
+    // accept e battito si chiudono da soli.
+    if !runtime.config.lock().enabled {
+        runtime.stop().await;
+        runtime.changed();
+    }
     let _ = app.emit("link:discovered", &Vec::<discovery::DiscoveredView>::new());
     Ok(())
 }
@@ -1892,6 +1996,11 @@ pub(crate) async fn link_invoke(app: tauri::AppHandle, webview: tauri::Webview, 
 
 pub(crate) fn initialize(app: &tauri::AppHandle) {
     let app = app.clone();
+    // RV-L4: gli artefatti di un job remoto (fino a 2 GiB) restavano per
+    // sempre dopo un riavvio, perche' la sola pulizia era dentro `exec_start`
+    // e guardava solo i job di questo avvio. La prima passata la fa
+    // `exec_start`, questa copre l'avvio senza job e il giro orario.
+    exec::start_orphan_cleanup(app.clone());
     tauri::async_runtime::spawn(async move {
         if let Err(error) = app.state::<LinkManager>().runtime(&app).await {
             crate::studio_log::info("link", format!("Collegamento fra istanze non avviato: {error}"));
@@ -1937,6 +2046,83 @@ mod tests {
         assert!(roots.authorize("host_action:write_queue", &json!({ "projectPath": private })).is_err());
         assert!(roots.authorize("host_action:write_queue", &json!({ "projectPath": project })).is_ok());
         std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    /// RV-L2: la conferma dell'abbinamento in rete locale arriva anche oltre i
+    /// venti secondi dell'handshake. Prima tutto il gestore della connessione
+    /// stava dentro `CONNECT_TIMEOUT` (20 s), quindi una risposta dopo — per
+    /// esempio dopo aver camminato fino all'altra macchina — trovava il
+    /// collegamento chiuso e la voce in `pairs` mai rimossa.
+    #[tokio::test(start_paused = true)]
+    async fn a_lan_pairing_answered_after_the_connect_timeout_still_counts() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // La risposta arriva dopo piu' di `CONNECT_TIMEOUT` ma entro
+        // `PAIR_TIMEOUT`: deve valere.
+        let answer = tokio::spawn(async move {
+            tokio::time::sleep(CONNECT_TIMEOUT + Duration::from_secs(10)).await;
+            let _ = tx.send(true);
+        });
+        assert!(await_pair_answer(rx, discovery::PAIR_TIMEOUT).await,
+            "un si' dopo 30 s deve abbinare: CONNECT_TIMEOUT non vale per la conferma");
+        answer.await.unwrap();
+
+        // Senza risposta si scade al limite della conferma, non a quello
+        // dell'handshake: il test finisce subito grazie al tempo fermo.
+        let (_tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        assert!(!await_pair_answer(rx, discovery::PAIR_TIMEOUT).await);
+        assert!(discovery::PAIR_TIMEOUT > CONNECT_TIMEOUT,
+            "la conferma deve avere piu' tempo dell'handshake: era il difetto");
+    }
+
+    /// RV-L2: una richiesta abbandonata (connessione caduta, endpoint fermato)
+    /// non deve restare in `pairs` per sempre.
+    #[test]
+    fn an_abandoned_pairing_request_is_removed_from_the_map() {
+        let pairs: Mutex<HashMap<String, PendingPair>> = Mutex::new(HashMap::new());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        pairs.lock().insert("r1".into(), PendingPair {
+            answer: Some(tx), expires: Instant::now() + discovery::PAIR_TIMEOUT,
+        });
+        {
+            let _guard = PendingPairGuard { pairs: &pairs, request_id: "r1".into() };
+            assert_eq!(pairs.lock().len(), 1);
+        }
+        assert!(pairs.lock().is_empty(), "la guardia deve togliere la voce all'uscita");
+    }
+
+    /// RV-L1: `get_custom_providers` risponde con le chiavi API in chiaro, e
+    /// lo faceva anche a una macchina abbinata. La chiave non esce mai: resta
+    /// `hasApiKey`, che basta alla finestra per dire «chiave impostata».
+    #[test]
+    fn a_peer_never_receives_custom_provider_api_keys() {
+        let mut response = json!({ "providers": {
+            "mio": { "baseUrl": "https://llm.example/v1", "apiKey": "sk-segreta", "models": [] },
+            "vuoto": { "baseUrl": "https://altro.example/v1", "models": [] },
+            "spazi": { "baseUrl": "https://terzo.example/v1", "apiKey": "   ", "models": [] }
+        }});
+        Runtime::redact_for_peer("get_custom_providers", &mut response);
+        let serialized = serde_json::to_string(&response).unwrap();
+        assert!(!serialized.contains("sk-segreta"), "la chiave non deve uscire: {serialized}");
+        let providers = response.get("providers").and_then(Value::as_object).unwrap();
+        assert_eq!(providers["mio"]["hasApiKey"], json!(true));
+        assert_eq!(providers["vuoto"]["hasApiKey"], json!(false));
+        assert_eq!(providers["spazi"]["hasApiKey"], json!(false), "una chiave di soli spazi non e' una chiave");
+        for provider in providers.values() {
+            assert!(provider.get("apiKey").is_none());
+        }
+        // Ogni altro comando passa intatto.
+        let mut other = json!({ "apiKey": "resta" });
+        Runtime::redact_for_peer("get_model_config", &mut other);
+        assert_eq!(other["apiKey"], json!("resta"));
+    }
+
+    /// RV-L1: il catalogo deve chiedere Agenti, non la Lettura (sempre
+    /// concessa e non revocabile).
+    #[test]
+    fn reading_provider_credentials_requires_the_agents_scope() {
+        assert_eq!(catalog::permission("get_custom_providers"), Some("agents"));
+        let read_only = catalog::Permissions { agents: false, files: false, terminal: false };
+        assert!(read_only.authorize("get_custom_providers").is_err());
     }
 
     #[test]

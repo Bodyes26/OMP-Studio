@@ -2377,7 +2377,7 @@
   "ui_ts_settings_value1_copia_ebaf": "{value1} (copia)",
   "ui_ts_sessionregistry_si_procedi_d749": "Sì, procedi",
   "ui_ts_sessionregistry_no_annulla_3400": "No, annulla",
-  "ui_ts_session_insediamento_della_sessione_non_completato_value1_bce4": "Insediamento della sessione non completato: {value1}",
+  "ui_ts_session_insediamento_della_sessione_non_completato_value1_bce4": "La chat non ha finito di aprirsi: {value1}",
   "ui_ts_session_la_sessione_value1_non_e_piu_disponibile_49b9": "La sessione {value1} non è più disponibile. È stata avviata una nuova chat.",
   "ui_ts_session_stato_relay_non_valido_ac32": "Stato Relay non valido",
   "ui_ts_session_errore_durante_requesttakeover_97f2": "Errore durante requestTakeover:",
@@ -3032,6 +3032,7 @@
   "providers_tab_endpoint_configuration": "Configurazione Endpoint",
   "providers_tab_base_url": "Base URL",
   "providers_tab_api_key_optional": "API Key (opzionale)",
+  "providers_tab_api_key_redacted": "Chiave impostata su quell'altra macchina: il valore non lascia la macchina che la possiede. Per cambiarla, modificala da li'.",
   "providers_tab_api_format": "Formato API",
   "providers_tab_defined_models": "Modelli definiti",
   "providers_tab_display_name_placeholder": "Nome visualizzato",
@@ -3282,6 +3283,10 @@
   "project_picker_search_all_placeholder": "Cerca cartella locale o repository GitHub...",
   "project_picker_cloning_before": "Clonazione di",
   "project_picker_cloning_after": "in corso...",
+  "project_picker_clone_cancel": "Annulla clonazione",
+  "pending_restore_title": "Modifiche locali da ripristinare",
+  "pending_restore_retry": "Ripristina",
+  "pending_restore_later": "Più tardi",
   "project_picker_read_failed": "Impossibile leggere {root}: {error}",
   "project_picker_create_named": "Crea progetto “{name}”",
   "project_picker_new_ellipsis": "Nuovo progetto…",
@@ -5074,5 +5079,7 @@
     }
   ],
   "copies_moved_back": "Modifiche riportate su {machine}",
+  "copies_move_rolled_back": "La chat non e' stata spostata e le modifiche sono tornate su {machine}: {error}",
+  "copies_move_stranded": "La chat non e' stata spostata: le modifiche sono rimaste su {machine} e non e' stato possibile riportarle indietro. Riportale a mano. {error}",
   "copies_align_title": "Modifiche non committate su un'altra copia"
 }

@@ -75,7 +75,7 @@ export class MachineFeedbackStore {
 	 * `live()` non avrebbe chi lo fa rieseguire: la riga resterebbe finche'
 	 * un'altra operazione non cambia `entries`.
 	 */
-	private expiryTimer: number | undefined = undefined;
+	private expiryTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 	/** Istante a cui la sveglia corrente e' armata: serve a non allungarla. */
 	private expiryArmedFor: number | null = null;
 

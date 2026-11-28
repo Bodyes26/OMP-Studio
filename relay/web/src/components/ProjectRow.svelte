@@ -6,9 +6,10 @@
   (R-REM-19) e i lavori in attesa di una macchina spenta (R-REM-22).
 -->
 <script lang="ts">
-	import type { RemoteQuotaProvider } from '../../../src/protocol.ts';
+	import type { CommandError, RemoteQuotaProvider } from '../../../src/protocol.ts';
 	import { t } from '../i18n.ts';
 	import { connection } from '../connection.svelte.ts';
+	import { formatCommandError } from '../errors.ts';
 	import {
 		getLaneSummary,
 		getQuotaLevel,
@@ -53,6 +54,22 @@
 	const lanes = $derived(mergedLanes(group));
 	const tasks = $derived(mergedTasks(group));
 	const deferred = $derived(deferredForGroup(group, connection.hosts));
+	/** Esito dell'annullamento di un lavoro in attesa (RV-R7): il tasto non e' piu' muto. */
+	let cancelError = $state<string | null>(null);
+
+	/**
+	 * Annulla un lavoro rinviato e aspetta l'esito (RV-R7). Se nel frattempo il
+	 * lavoro e' gia' stato consegnato il relay risponde `not_found`: dirlo e'
+	 * meglio che far sparire il tocco nel nulla.
+	 */
+	async function cancel(entry: { hostId: string; commandId: string }): Promise<void> {
+		cancelError = null;
+		try {
+			await connection.cancelDeferred(entry.hostId, entry.commandId);
+		} catch (err) {
+			cancelError = formatCommandError(err as CommandError);
+		}
+	}
 	const machines = $derived(machineOptions(group));
 	const isExpandable = $derived(lanes.length > 1 || tasks.length > 0 || deferred.length > 0);
 	const status = $derived(group.status);
@@ -227,13 +244,16 @@
 							<button
 								type="button"
 								class="deferred-cancel"
-								onclick={() => void connection.cancelDeferred(entry.hostId, entry.commandId)}
+								onclick={() => void cancel(entry)}
 								data-testid={`deferred-cancel-${entry.commandId}`}
 							>
 								{t('deferredCancel')}
 							</button>
 						</div>
 					{/each}
+					{#if cancelError}
+						<p class="deferred-error" role="alert" data-testid="deferred-cancel-error">{cancelError}</p>
+					{/if}
 				</div>
 			{/if}
 
@@ -533,6 +553,12 @@
 		padding: 6px 10px;
 		min-height: 36px;
 		cursor: pointer;
+	}
+
+	.deferred-error {
+		margin: 6px 6px 0;
+		font-size: var(--text-xs);
+		color: var(--danger);
 	}
 
 	.expand-actions {

@@ -731,7 +731,14 @@ fn save_model_config_locked(path: &Path, config: &ModelConfigDto) -> Result<(), 
             model_config_from_mapping(&mapping, path)?;
             mapping
         }
-        None => serde_yaml::Mapping::new(),
+        // File ancora assente: si parte dalle chiavi di `settings.json` legacy,
+        // la stessa base che `omp` userebbe per migrarlo. Crearne uno da un
+        // dizionario vuoto renderebbe inerti `theme.dark`, `shellPath` e il
+        // resto (RV-X1-2).
+        None => path
+            .parent()
+            .and_then(crate::setup::legacy_settings_mapping)
+            .unwrap_or_default(),
     };
 
     let roles = serde_yaml::to_value(&config.model_roles)
@@ -833,7 +840,7 @@ fn save_model_config_locked(path: &Path, config: &ModelConfigDto) -> Result<(), 
     atomic_write(path, serialized.as_bytes())
 }
 
-fn save_model_config_path(path: &Path, config: &ModelConfigDto) -> Result<(), String> {
+pub(crate) fn save_model_config_path(path: &Path, config: &ModelConfigDto) -> Result<(), String> {
     let _guard = mutation_lock()?;
     save_model_config_locked(path, config)
 }
@@ -852,7 +859,10 @@ where
 pub async fn get_model_config() -> Result<ModelConfigDto, String> {
     tokio::task::spawn_blocking(|| {
         let agent = require_agent_dir()?;
-        read_model_config_path(&agent.join("config.yml"))
+        // Leggere sempre `config.yml` ignorerebbe una configurazione che vive
+        // in `config.yaml`: il passo Ruoli vedrebbe ruoli vuoti e ne scriverebbe
+        // un secondo file (RV-X1-2).
+        read_model_config_path(&crate::setup::config_write_path(&agent))
     })
     .await
     .map_err(|e| task_error("get_model_config", e))?
@@ -862,7 +872,7 @@ pub async fn get_model_config() -> Result<ModelConfigDto, String> {
 pub async fn save_model_config(config: ModelConfigDto) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
-        save_model_config_path(&agent.join("config.yml"), &config)
+        save_model_config_path(&crate::setup::config_write_path(&agent), &config)
     })
     .await
     .map_err(|e| task_error("save_model_config", e))?

@@ -5,6 +5,27 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Correzioni pre-1.11.0 dalla review completa (2026-11-28)
+
+**Data:** 2026-11-28. **Stato:** piano approvato dall'utente con il modulo della stessa sessione (perimetro P0+P1+P2, decisioni D1–D8, D6 rimandata a 1.11.1) e implementato lo stesso giorno; `verify:nightly --full` verde, prove su due macchine reali ancora da fare. Piano con le evidenze `file:riga`: `ricerca/review-1.11/PIANO.md` (locale, fuori da git); rapporti per fetta in `ricerca/review-1.11/rapporti/`.
+
+**Richiesta:** «fai una code review completa per valutare primo passaggio per bump versione stabile 1.11», poi «prepara un piano completo per implementare tutti questi fix» (2026-11-28).
+
+**Esito della review:** gate `verify:nightly --full` verdi, ma la release non è pronta: fine riga su Windows nelle istantanee e nei commit automatici, merge dell'utente cancellato da una pull, task programmati fermi a copia unica, cloni locali fusi in una tessera, chiavi dei provider leggibili da una macchina abbinata, comandi rinviati di un telefono revocato.
+
+| Fetta | Contenuto | ID | Requisiti |
+|---|---|---|---|
+| G | Git delle copie: fine riga (D1), operazioni in corso, istantanea con ref e recupero (D3), commit automatici senza hook (D2), guardia per repository, clone (D7) | RV-G1…G12 | R-MI-26, 27, 28, 47, 71, 73, 74 |
+| F | Code, progetti, auto-avvio: programmati a copia unica, cloni locali, macchina assoluta nei task, interruttore remoto, doppio avvio, uscita | RV-F1…F8 (F6 → 1.11.1) | TPR-016, R-MI-12, 13, 15, 18, 45 |
+| A | Chat: ask dopo reload/attach, spostamento chat con export fallito, SVG, bozze tardive | RV-A1…A5 | ASK-003, 007, 009, R-MI-28, 62 |
+| L/U | Link e updater: chiavi dei provider, abbinamento LAN, `lab_export`, artefatti exec, hash dell'updater, aggiornamento omp remoto, patch tao in CI | RV-L1…L7, RV-U1…U5 | R-MI-09, 36, 37, 38, 54, 68, 69 |
+| R | Relay e PWA: revoche, avvio rinviato, mailbox Argon2id (D4), README (D5) | RV-R1…R7 | R-REM-17…25, R-MI-55 |
+| C | Changelog (una sola `### Fixed`, voci esistenti corrette: D8), registro, stringhe | RV-C1…C6 | — |
+| X | Review delle aree non coperte (setup, modelli, automazioni, script nightly, sito) | RV-X1, RV-X2 | — |
+
+**Verifiche da fare sulle due macchine reali:** pull e fine turno su Windows con `core.autocrlf=true`; pull con merge in conflitto aperto; task assegnato a una macchina dall'altra; ask aperto + reload e apertura remota; abbinamento LAN confermato dopo 60 s; revoca di un telefono con comandi rinviati.
+
+---
 ## Polish di stabilità dopo la multi-istanza (2026-11-28)
 
 **Data:** 2026-11-28. **Stato:** piano approvato dall'utente con il modulo della stessa sessione (tutti i flussi W1–W10, decisioni D1–D10) e implementato; attrito git fra le macchine aggiunto dopo (W11, F34, R-MI-71…74). Piano completo con le evidenze `file:riga`: `ricerca/polish-2026-11-28/PIANO.md` (locale, fuori da git), rapporti per fetta in `ricerca/polish-2026-11-28/rapporti/`.

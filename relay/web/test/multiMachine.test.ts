@@ -8,6 +8,7 @@ import {
 	groupGlyph,
 	groupProjects,
 	machineOptions,
+	machinesAreLinked,
 	mergedLanes,
 	mergedTasks,
 	proposedMachine,
@@ -73,8 +74,12 @@ function host(id: string, online: boolean, name = id): HostSummary {
 	};
 }
 
-function state(projects: RemoteProject[], linkMachineId: string | null = null): HostState {
-	return { projects, quota: null, linkMachineId };
+function state(
+	projects: RemoteProject[],
+	linkMachineId: string | null = null,
+	linkPeerIds: string[] = []
+): HostState {
+	return { projects, quota: null, linkMachineId, linkPeerIds };
 }
 
 const hosts = [host('h-mac', true, 'Mac'), host('h-pc', false, 'PC')];
@@ -92,7 +97,8 @@ const hostStates = {
 				}),
 				project({ id: 'only-mac', name: 'Only Mac', lanes: [lane('main')] })
 			],
-			'mac-machine'
+			'mac-machine',
+			['pc-machine']
 		)
 	},
 	'h-pc': {
@@ -107,7 +113,8 @@ const hostStates = {
 					tasks: [task({ id: 't1', updatedAt: 20, machineId: 'pc-machine' })]
 				})
 			],
-			'pc-machine'
+			'pc-machine',
+			['mac-machine']
 		)
 	}
 };
@@ -232,6 +239,72 @@ describe('R-REM-20: macchine proposte per un lavoro nuovo', () => {
 	it('su un progetto di una macchina sola non c’è scelta', () => {
 		const solo = groupProjects(hosts, hostStates).find((group) => !group.isShared)!;
 		expect(machineOptions(solo)).toHaveLength(1);
+	});
+});
+
+describe('RV-R6: macchina proposta solo fra macchine collegate', () => {
+	/** Lo stesso gruppo di prima, con i campi di collegamento scelti dal caso. */
+	function sharedWith(linkPeerIds: {
+		mac?: string[];
+		pc?: string[];
+		macId?: string | null;
+		pcId?: string | null;
+	}) {
+		const next = {
+			'h-mac': {
+				state: {
+					...hostStates['h-mac'].state,
+					linkMachineId:
+						linkPeerIds.macId === undefined ? 'mac-machine' : linkPeerIds.macId,
+					linkPeerIds: linkPeerIds.mac
+				}
+			},
+			'h-pc': {
+				state: {
+					...hostStates['h-pc'].state,
+					linkMachineId: linkPeerIds.pcId === undefined ? 'pc-machine' : linkPeerIds.pcId,
+					linkPeerIds: linkPeerIds.pc
+				}
+			}
+		};
+		return groupProjects(hosts, next).find((group) => group.isShared)!;
+	}
+
+	it('due macchine collegate si propongono a vicenda', () => {
+		const shared = sharedWith({ mac: ['pc-machine'], pc: ['mac-machine'] });
+		expect(machinesAreLinked(shared)).toBe(true);
+		expect(proposedMachine(shared)?.id).toBe('mac-machine');
+	});
+
+	it('due macchine abbinate al relay ma non collegate non offrono la scelta', () => {
+		const shared = sharedWith({ mac: [], pc: [] });
+		expect(machinesAreLinked(shared)).toBe(false);
+		// Il lavoro segue l'auto-avvio: nessun `machineId` che Studio
+		// rifiuterebbe con «machine unknown».
+		expect(proposedMachine(shared)).toBeNull();
+	});
+
+	it('un collegamento solo da un lato non basta', () => {
+		const shared = sharedWith({ mac: ['pc-machine'], pc: [] });
+		expect(machinesAreLinked(shared)).toBe(false);
+		expect(proposedMachine(shared)).toBeNull();
+	});
+
+	it('host vecchio senza il campo dei peer vale come non collegato', () => {
+		// `undefined` qui, come arriva da un host che non pubblica `linkPeerIds`.
+		const shared = sharedWith({ mac: undefined, pc: undefined });
+		expect(machinesAreLinked(shared)).toBe(false);
+		expect(proposedMachine(shared)).toBeNull();
+	});
+
+	it('senza linkMachineId non c’è un id da proporre', () => {
+		const shared = sharedWith({ mac: ['pc-machine'], pc: ['mac-machine'], pcId: null });
+		expect(machinesAreLinked(shared)).toBe(false);
+	});
+
+	it('una copia sola non ha bisogno di collegamento', () => {
+		const solo = groupProjects(hosts, hostStates).find((group) => !group.isShared)!;
+		expect(machinesAreLinked(solo)).toBe(true);
 	});
 });
 

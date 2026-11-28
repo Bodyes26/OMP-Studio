@@ -38,8 +38,12 @@ fn write<T: Serialize>(path: &Path, record: &T) -> Result<(), String> {
 fn marker(session: &str, suffix: &str) -> Result<PathBuf, String> {
     Ok(roots()?.join(format!(".studio-{session}.{suffix}")))
 }
-fn checked_source(session: &str, cwd: &str) -> Result<PathBuf, String> {
-    let root = roots()?.canonicalize().map_err(|e| e.to_string())?;
+/// Il transcript della sessione dentro `root`, se e' trasferibile: dentro la
+/// cartella, sotto `MAX`, e appartenente a `cwd`. Separata da `roots()` perche'
+/// la prevalidatione dello spostamento (`check_only`) fa esattamente queste
+/// verifiche e nessun'altra.
+fn source_in(root: &Path, session: &str, cwd: &str) -> Result<PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
     let path = crate::omp_ops::find_session_file_in(&root, session).ok_or("Session transcript not found")?;
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     if !path.starts_with(&root) || path.metadata().map_err(|e| e.to_string())?.len() > MAX {
@@ -50,6 +54,9 @@ fn checked_source(session: &str, cwd: &str) -> Result<PathBuf, String> {
         return Err("The session does not belong to the workspace".into());
     }
     Ok(path)
+}
+fn checked_source(session: &str, cwd: &str) -> Result<PathBuf, String> {
+    source_in(&roots()?, session, cwd)
 }
 
 pub(crate) fn moved(session: &str) -> Result<Option<Redirect>, String> {
@@ -109,6 +116,18 @@ pub(crate) async fn session_move_recover(project_path: String, session: String) 
 /// Congela la sessione sul mittente (fino a 3 s di attesa dell'uscita di omp,
 /// poi `kill_tree`) e ne restituisce il transcript. Bloccante: sul main thread
 /// congelerebbe la finestra per tutta la durata (S8-01).
+///
+/// `check_only` e' la prevalidatione dello spostamento: le stesse verifiche
+/// (file dentro `~/.omp/agent/sessions`, dimensione sotto `MAX`, sessione del
+/// workspace giusto) senza congelare nulla e senza scrivere il marker. Il
+/// frontend la chiama prima di spostare le modifiche non committate, cosi' un
+/// transcript troppo grande non lascia il lavoro sull'altra macchina
+/// (R-MI-62). Un comando nuovo avrebbe richiesto una voce del catalogo
+/// condiviso; questa e' la stessa operazione, fermata prima.
+///
+/// `clear_marker` chiude uno spostamento fallito dopo l'export: senza, la chat
+/// resta «di sola lettura qui» sul mittente e l'utente non puo' riprenderla.
+/// Cancella solo il marker che nomina davvero questo arrivo.
 #[tauri::command]
 pub(crate) async fn session_move_export(
     manager: State<'_, crate::rpc::RpcManager>,
@@ -116,12 +135,24 @@ pub(crate) async fn session_move_export(
     session: String,
     rpc_id: u64,
     target: Redirect,
+    check_only: Option<bool>,
+    clear_marker: Option<bool>,
 ) -> Result<String, String> {
     let manager = manager.inner().clone();
     tokio::task::spawn_blocking(move || {
         let session = id(&session)?;
         if target.source_path != project_path { return Err("Session transfer belongs to a different workspace".into()); }
+        if clear_marker == Some(true) {
+            let path = marker(&session, "moved")?;
+            if let Some(existing) = read::<Redirect>(&path)? {
+                if existing.machine == target.machine && existing.project_path == target.project_path {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                }
+            }
+            return Ok(String::new());
+        }
         let path = checked_source(&session, &project_path)?;
+        if check_only == Some(true) { return Ok(String::new()); }
         let marker = marker(&session, "moved")?;
         manager.freeze_for_move(rpc_id, &session, &project_path, || {
             if let Some(existing) = read::<Redirect>(&marker)? {
@@ -171,4 +202,105 @@ pub(crate) async fn session_move_import(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// La prevalidatione dello spostamento (R-MI-62) e' esattamente `source_in`
+    /// senza marker ne' congelamento: un transcript oltre il limite deve
+    /// fermarla prima che le modifiche non committate viaggino.
+    #[test]
+    fn una_sessione_troppo_grande_non_supera_la_prevalidazione() {
+        let root = std::env::temp_dir().join(format!("omp-move-big-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("workspace");
+        fs::create_dir_all(&folder).unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let cwd = "/home/dev/app";
+        let header = format!("{{\"type\":\"session\",\"id\":\"{session}\",\"cwd\":\"{cwd}\"}}\n");
+        let mut body = header;
+        // Oltre il limite di 12 MB: il caso reale sono le chat con immagini.
+        body.push_str(&"x".repeat((MAX as usize) + 1));
+        fs::write(folder.join(format!("2026-01-01_{session}.jsonl")), body).unwrap();
+
+        let error = source_in(&root, &session, cwd).unwrap_err();
+        assert!(
+            error.contains("too large"),
+            "un transcript oltre il limite va rifiutato dalla prevalidatione: {error}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn una_sessione_di_un_altro_workspace_non_supera_la_prevalidazione() {
+        let root = std::env::temp_dir().join(format!("omp-move-altro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("workspace");
+        fs::create_dir_all(&folder).unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let header = format!("{{\"type\":\"session\",\"id\":\"{session}\",\"cwd\":\"/home/dev/altro\"}}\n");
+        fs::write(folder.join(format!("2026-01-01_{session}.jsonl")), header).unwrap();
+
+        let error = source_in(&root, &session, "/home/dev/app").unwrap_err();
+        assert!(
+            error.contains("does not belong"),
+            "la prevalidatione controlla la proprieta' del workspace: {error}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Quel che fa `clear_marker`: toglie il marker solo se nomina l'arrivo
+    /// indicato, altrimenti lo spostamento di un altro resta com'e'.
+    #[test]
+    fn il_marker_di_uno_spostamento_fallito_si_toglie_solo_se_e_il_suo() {
+        let root = std::env::temp_dir().join(format!("omp-move-marker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = root.join(format!(".studio-{session}.moved"));
+        let redirect = Redirect {
+            machine: "pc".into(), source_path: "/home/dev/app".into(),
+            target_path: "/home/dev/app".into(), project_path: "/home/dev/app".into(), model: None,
+        };
+        write(&path, &redirect).unwrap();
+
+        // Un arrivo diverso non lo cancella.
+        let altro = Redirect {
+            machine: "mac".into(), source_path: "/home/dev/app".into(),
+            target_path: "/home/dev/altro".into(), project_path: "/home/dev/altro".into(), model: None,
+        };
+        if let Some(existing) = read::<Redirect>(&path).unwrap() {
+            if existing.machine == altro.machine && existing.project_path == altro.project_path {
+                fs::remove_file(&path).unwrap();
+            }
+        }
+        assert!(path.is_file(), "il marker di un altro arrivo resta");
+
+        // Il suo si.
+        let existing = read::<Redirect>(&path).unwrap().unwrap();
+        if existing.machine == redirect.machine && existing.project_path == redirect.project_path {
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(!path.exists(), "il proprio marker sparisce: la chat torna scrivibile");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn una_sessione_del_workspace_giusto_supera_la_prevalidazione() {
+        let root = std::env::temp_dir().join(format!("omp-move-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("workspace");
+        fs::create_dir_all(&folder).unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let cwd = "/home/dev/app";
+        let header = format!("{{\"type\":\"session\",\"id\":\"{session}\",\"cwd\":\"{cwd}\"}}\n");
+        fs::write(folder.join(format!("2026-01-01_{session}.jsonl")), header).unwrap();
+
+        let found = source_in(&root, &session, cwd).expect("la sessione del workspace passa");
+        assert!(found.is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

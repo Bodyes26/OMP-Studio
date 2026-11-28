@@ -29,6 +29,13 @@ pub struct QuotaEvaluation {
 static QUOTA_USAGE_CACHE: LazyLock<Mutex<Option<(Instant, Value)>>> =
     LazyLock::new(|| Mutex::new(None));
 const CACHE_TTL: Duration = Duration::from_secs(60);
+/// Oltre il TTL il rapporto resta utilizzabile come ultimo dato noto finche'
+/// non e' davvero vecchio. L'aggiornamento e' in background e puo' fallire o
+/// tardare: valutare senza dati in quella finestra faceva scattare un falso
+/// `unknown` (avviso AUT-078 e pause ingiustificate delle automazioni su
+/// abbonamento). Oltre questo limite il dato non e' piu' credibile e si torna
+/// a fail-closed come documentato da AUT-032.
+const CACHE_STALE_TTL: Duration = Duration::from_secs(600);
 
 /// Aggiorna manualmente la cache dei report di utilizzo.
 pub fn update_cached_usage(value: Value) {
@@ -99,15 +106,31 @@ fn fetch_usage_report(timeout: Duration) -> Option<Value> {
     serde_json::from_slice::<Value>(&out.stdout).ok()
 }
 
-/// Recupera il report di utilizzo dalla cache interna se valido.
-pub fn get_cached_usage() -> Option<Value> {
+/// Eta' di una voce della cache. Nei test l'eta' si impone: `Instant` e'
+/// opaco e sottrarre un'ora all'orologio di sistema non e' portabile (su una
+/// macchina appena avviata l'istante andrebbe sotto zero).
+#[cfg(test)]
+static TEST_CACHE_AGE: Mutex<Option<Duration>> = Mutex::new(None);
+
+#[cfg(test)]
+fn cached_age(at: Instant) -> Duration {
+    match TEST_CACHE_AGE.lock() {
+        Ok(forced) => forced.unwrap_or_else(|| at.elapsed()),
+        Err(_) => at.elapsed(),
+    }
+}
+
+#[cfg(not(test))]
+fn cached_age(at: Instant) -> Duration {
+    at.elapsed()
+}
+
+/// Ultimo rapporto noto e sua eta'. Chi valuta decide se il dato e' fresco,
+/// scaduto ma ancora credibile, oppure troppo vecchio.
+fn cached_usage() -> Option<(Duration, Value)> {
     let lock = QUOTA_USAGE_CACHE.lock().ok()?;
     let (at, val) = lock.as_ref()?;
-    if at.elapsed() <= CACHE_TTL {
-        Some(val.clone())
-    } else {
-        None
-    }
+    Some((cached_age(*at), val.clone()))
 }
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
@@ -658,10 +681,18 @@ pub fn evaluate_with_usage(
 /// `omp usage` appeso congelerebbe calendario, scadenze e ammissioni (S9-04).
 /// Senza report la valutazione resta quella documentata da AUT-032: i provider
 /// in abbonamento falliscono chiusi, quelli a consumo passano.
+///
+/// Un rapporto scaduto ma non vecchio resta la base della valutazione: il
+/// refresh parte in background e quei secondi non devono valere `unknown`
+/// (AUT-078, nessun avviso ne' pausa senza dati reali).
 pub fn evaluate(model_or_role: &str, policy: &AutomationQuotaPolicy) -> QuotaEvaluation {
-    let reports_json = match get_cached_usage() {
-        Some(val) => val,
-        None => {
+    let reports_json = match cached_usage() {
+        Some((age, val)) if age <= CACHE_TTL => val,
+        Some((age, val)) if age <= CACHE_STALE_TTL => {
+            request_usage_refresh();
+            val
+        }
+        _ => {
             request_usage_refresh();
             Value::Null
         }
@@ -674,4 +705,72 @@ pub fn evaluate(model_or_role: &str, policy: &AutomationQuotaPolicy) -> QuotaEva
         .unwrap_or_default();
 
     evaluate_with_usage(model_or_role, policy, &reports_array)
+}
+
+/// Vero quando l'avviso in-run AUT-078 va mostrato. Con `reason == "unknown"`
+/// mancano i dati di consumo (cache fredda o `omp usage` muto): non e' una
+/// riserva attraversata e un avviso sarebbe un falso positivo.
+pub fn crossed_reserve(evaluation: &QuotaEvaluation) -> bool {
+    !evaluation.allowed && evaluation.reason.as_deref() != Some("unknown")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rapporto_anthropic() -> Value {
+        json!({
+            "reports": [{
+                "provider": "anthropic",
+                "limits": [{
+                    "id": "anthropic:5h",
+                    "label": "5h",
+                    "window": { "id": "5h", "durationMs": 18_000_000.0 },
+                    "amount": { "remainingFraction": 0.8 },
+                    "status": "ok"
+                }]
+            }]
+        })
+    }
+
+    #[test]
+    fn cache_scaduta_conserva_il_rapporto_precedente_e_non_avvisa_senza_dati() {
+        // Un solo test perche' la cache e' un globale: due test in parallelo si
+        // sovrascriverebbero il rapporto a vicenda.
+        update_cached_usage(rapporto_anthropic());
+        // Nessun `omp usage` dai test: la richiesta di refresh non deve
+        // generare processi ne' sovrascrivere la cache a meta' del controllo.
+        USAGE_REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
+
+        // Scaduta da poco: il rapporto precedente resta la base. Prima di
+        // RV-X1-1 qui si valutava senza dati e un abbonamento finiva in
+        // `unknown` con avviso AUT-078 a ogni scadenza.
+        *TEST_CACHE_AGE.lock().unwrap() = Some(CACHE_TTL + Duration::from_secs(30));
+        let evaluation = evaluate(
+            "anthropic/claude-opus-5-5",
+            &AutomationQuotaPolicy::default(),
+        );
+        assert!(
+            evaluation.allowed,
+            "atteso il passaggio con il rapporto precedente: {:?}",
+            evaluation
+        );
+        assert_eq!(evaluation.remaining_pct, Some(80.0));
+        assert!(!crossed_reserve(&evaluation), "nessun avviso con dati validi");
+
+        // Troppo vecchia: il dato non e' piu' credibile, si torna a
+        // fail-closed (AUT-032) ma senza avviso di riserva attraversata.
+        *TEST_CACHE_AGE.lock().unwrap() = Some(CACHE_STALE_TTL + Duration::from_secs(1));
+        let expired = evaluate(
+            "anthropic/claude-opus-5-5",
+            &AutomationQuotaPolicy::default(),
+        );
+        assert!(!expired.allowed);
+        assert_eq!(expired.reason.as_deref(), Some("unknown"));
+        assert!(!crossed_reserve(&expired), "unknown non e' riserva attraversata");
+
+        *TEST_CACHE_AGE.lock().unwrap() = None;
+        USAGE_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
 }

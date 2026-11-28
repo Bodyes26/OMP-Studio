@@ -470,6 +470,15 @@ export interface HostState {
 	 * con la multi-istanza spenta; assente dagli host precedenti.
 	 */
 	linkMachineId?: string | null;
+	/**
+	 * Id delle macchine collegate a questa (`LinkStatus.peers`, R-MI-29). La PWA
+	 * propone una macchina per un lavoro solo se ogni copia del progetto
+	 * pubblica `linkMachineId` e i peer si elencano a vicenda: due macchine
+	 * abbinate allo stesso relay ma non collegate fra loro non possono
+	 * scambiarsi un lavoro, e `machineId` resterebbe «machine unknown»
+	 * (RV-R6). Assente dagli host precedenti, che quindi non offrono la scelta.
+	 */
+	linkPeerIds?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -981,8 +990,13 @@ export type ClientFrame =
 	 * relay conserva il comando e lo consegna al ritorno (R-REM-22).
 	 */
 	| { type: 'command'; commandId: string; hostId: string; command: RemoteCommand; deferIfOffline?: boolean }
-	/** Annulla un lavoro rinviato non ancora consegnato. */
-	| { type: 'cancel_deferred'; hostId: string; commandId: string }
+	/**
+	 * Annulla un lavoro rinviato non ancora consegnato. `cancelId`, se
+	 * presente, torna nel `command_result` con lo stesso `commandId`: cosi' la
+	 * PWA distingue l'esito dell'annullamento da quello del comando originale,
+	 * che usa `commandId` per entrambi (RV-R7).
+	 */
+	| { type: 'cancel_deferred'; hostId: string; commandId: string; cancelId?: string }
 	| { type: 'resync'; hostId: string }
 	/** Inizia o smette di seguire la chat di una corsia (`laneId` `main` per la Principale). */
 	| { type: 'chat_subscribe'; hostId: string; projectId: string; laneId: string }
@@ -1013,6 +1027,8 @@ export type RelayToClientFrame =
 			data?: unknown;
 			/** Comando conservato dal relay per una macchina spenta (`deferIfOffline`). */
 			deferred?: boolean;
+			/** Presente solo nella risposta a un `cancel_deferred` che l'ha mandato. */
+			cancelId?: string;
 	  }
 	| { type: 'chat_event'; hostId: string; projectId: string; laneId: string; event: RemoteChatEvent }
 	| { type: 'ping'; seq: number; t: number };

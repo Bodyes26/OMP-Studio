@@ -60,6 +60,8 @@ class RemoteConnectionManager {
 		}
 	});
 	private pendingMap = new Map<string, PendingCommandState>();
+	/** Annullamenti di lavori rinviati in attesa dell'esito (RV-R7). */
+	private cancelMap = new Map<string, { resolve: () => void; reject: (err: CommandError) => void }>();
 	private backoffTimer: number | null = null;
 	private chatListeners = new Map<string, Set<(event: RemoteChatEvent) => void>>();
 	private activeChatSubscriptions = new Set<string>();
@@ -272,12 +274,26 @@ class RemoteConnectionManager {
 				break;
 			}
 			case 'command_result': {
+				// Un annullamento di lavoro rinviato (RV-R7) ha il suo esito qui:
+				// cosi' un `not_found` perche' il lavoro e' gia' partito arriva a
+				// chi ha toccato «Annulla» invece di sparire.
+				const cancel = frame.cancelId ? this.cancelMap.get(frame.cancelId) : undefined;
+				if (cancel) {
+					this.cancelMap.delete(frame.cancelId!);
+					if (frame.ok) cancel.resolve();
+					else cancel.reject(frame.error || { code: 'failed', message: t('errCommandFailed') });
+					break;
+				}
 				const pending = this.pendingMap.get(frame.commandId);
 				if (pending) {
 					this.pendingMap.delete(frame.commandId);
 					delete this.pendingCommands[frame.commandId];
 					if (frame.ok) {
-						pending.resolve(frame.data);
+						// Un lavoro conservato dal relay non ha `data`: chi chiama
+						// deve poter distinguere «in coda» da «partito» (RV-R2).
+						// `RemoteCommandData` e' un oggetto quando c'e'.
+						const data = typeof frame.data === 'object' && frame.data ? frame.data : {};
+						pending.resolve(frame.deferred ? { ...data, deferred: true } : frame.data);
 					} else {
 						pending.reject(frame.error || { code: 'failed', message: t('errCommandFailed') });
 					}
@@ -353,6 +369,12 @@ class RemoteConnectionManager {
 			pending.reject(err);
 			this.pendingMap.delete(id);
 		}
+		// Anche gli annullamenti aperti (RV-R7) finiscono con la connessione:
+		// senza, il tasto «Annulla» resterebbe in attesa fino alla scadenza.
+		for (const [id, cancel] of this.cancelMap.entries()) {
+			cancel.reject(err);
+			this.cancelMap.delete(id);
+		}
 		this.pendingCommands = {};
 	}
 
@@ -407,13 +429,36 @@ class RemoteConnectionManager {
 		});
 	}
 
-	/** Annulla un lavoro che aspetta il ritorno di una macchina spenta (R-REM-22). */
+	/**
+	 * Annulla un lavoro che aspetta il ritorno di una macchina spenta
+	 * (R-REM-22). RV-R7: si attende l'esito del relay invece di mandare il
+	 * frame e sperare. Se nel frattempo il lavoro e' gia' stato consegnato il
+	 * relay risponde `not_found`, e chi ha toccato «Annulla» lo deve sapere.
+	 */
 	async cancelDeferred(hostId: string, commandId: string): Promise<void> {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
 			throw { code: 'host_offline', message: t('errRelayNotConnected') } as CommandError;
 		}
-		const frame: ClientFrame = { type: 'cancel_deferred', hostId, commandId };
-		this.ws.send(JSON.stringify(frame));
+		const cancelId = crypto.randomUUID();
+		const socket = this.ws;
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		const timeoutTimer = setTimeout(() => {
+			this.cancelMap.delete(cancelId);
+			reject({ code: 'timeout', message: t('errNoResponse') } as CommandError);
+		}, COMMAND_TIMEOUT_MS);
+		this.cancelMap.set(cancelId, {
+			resolve: () => {
+				clearTimeout(timeoutTimer);
+				resolve();
+			},
+			reject: (err) => {
+				clearTimeout(timeoutTimer);
+				reject(err);
+			}
+		});
+		const frame: ClientFrame = { type: 'cancel_deferred', hostId, commandId, cancelId };
+		socket.send(JSON.stringify(frame));
+		return promise;
 	}
 
 	async fetchDevices(): Promise<DeviceListItem[]> {

@@ -752,6 +752,11 @@ export class PromptBus {
 		owner?: string | null
 	): void {
 		if (!requestId || !draft) return;
+		// Una bozza arrivata dopo resolve o cancel non riapre la voce: la
+		// richiesta non esiste piu' e la bozza (fino a ~700 KB con immagini
+		// base64) resterebbe in `formDrafts` per sempre, perche' `closeRequest`
+		// non passa piu' da lei (ASK-009).
+		if (this.isClosed(requestId)) return;
 		const req = this.requests.get(requestId);
 		if (req) {
 			if (owner && req.owner && req.owner !== owner) return;

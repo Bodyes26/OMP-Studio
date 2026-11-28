@@ -41,6 +41,7 @@ import {
 	type RemovedTasks
 } from './queueReplication.ts';
 import { logicalClock } from './logicalClock.ts';
+import { migrateTaskMachine } from './autoDispatchGate.ts';
 
 export type {
 	AgentView,
@@ -53,6 +54,26 @@ export type {
 	TaskResume
 };
 export { parsePersistedState, sanitizeLoadedTasks };
+
+/**
+ * La macchina dei task di una coda scritta da `writerId` (RV-F3). Un `local`
+ * salvato prima del fix valeva «la macchina che ha scritto la coda»: leggendolo
+ * da un'altra macchina indicava quella sbagliata. La migrazione avviene alla
+ * lettura, quindi il file si corregge alla prima scrittura successiva.
+ */
+function migrateQueueMachine(tasks: StudioTask[], writerId: string | null | undefined): StudioTask[] {
+	let changed = false;
+	const next = tasks.map((task) => {
+		const machineId = migrateTaskMachine(task.machineId, writerId);
+		if (machineId === task.machineId) return task;
+		changed = true;
+		const copy = { ...task };
+		if (machineId) copy.machineId = machineId;
+		else delete copy.machineId;
+		return copy;
+	});
+	return changed ? next : tasks;
+}
 
 /**
  * Corsia che esegue un task: viaggia con la spedizione e finisce nel record di
@@ -330,7 +351,13 @@ class TaskStore {
 			}
 			queue.machine = machine;
 			queue.hostPath = entry.hostPath;
-			const host = entry.tasks.map((task) => ({ ...task, projectPath: entry.key }));
+			// Un `local` in una coda scritta dall'host vale «l'host» (RV-F3): senza
+			// la migrazione questo specchio avrebbe mostrato «questa macchina»
+			// selezionata per un task assegnato all'altra.
+			const host = migrateQueueMachine(
+				entry.tasks.map((task) => ({ ...task, projectPath: entry.key })),
+				machine
+			);
 			for (const task of host) logicalClock.observe(task.updatedAt);
 			const local = tasks.filter((task) => task.projectPath === entry.key);
 			const previousEdits = new Set(queue.edits);
@@ -518,7 +545,9 @@ class TaskStore {
 	private async readProject(projectPath: string, key: string): Promise<void> {
 		const content = await invoke<string>('project_tasks_read', { projectPath });
 		if (content && content.trim()) {
-			const fromDisk = parseProjectTasksFile(content, key);
+			// Un `local` salvato prima di RV-F3 valeva «la macchina che ha scritto
+			// la coda»: qui quella macchina e' questa.
+			const fromDisk = migrateQueueMachine(parseProjectTasksFile(content, key), linkStore.status.machineId);
 			for (const task of fromDisk) logicalClock.observe(task.updatedAt);
 			this.lastWritten.set(key, serializeProjectTasksFile(fromDisk));
 			this.tasks = this.mergeProjectTasks(key, fromDisk);

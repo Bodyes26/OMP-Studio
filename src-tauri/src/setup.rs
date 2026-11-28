@@ -220,6 +220,15 @@ fn config_yml_path_in(dir: &Path) -> Option<PathBuf> {
     yaml.exists().then_some(yaml)
 }
 
+/// Percorso da leggere e scrivere per la configurazione di `omp`: quello che
+/// esiste gia' (`.yml` o `.yaml`), altrimenti `config.yml`, il nome canonico
+/// quando si crea. Anche le scritture dei modelli passano di qui: crearne uno
+/// quando esiste gia' l'altro nome lascerebbe il file dell'utente inerte
+/// (RV-X1-2).
+pub(crate) fn config_write_path(dir: &Path) -> PathBuf {
+    config_yml_path_in(dir).unwrap_or_else(|| dir.join("config.yml"))
+}
+
 struct ConfigFacts {
     setup_version: u64,
     default_model: Option<String>,
@@ -2030,7 +2039,7 @@ fn apply_config_in(agent: &Path, patch: &SetupConfigPatch) -> Result<(), String>
 /// `config.yml` che stiamo per creare. Un file illeggibile o non-oggetto non
 /// blocca niente: si parte da un dizionario vuoto, come farebbe `omp`
 /// («ignoring non-object legacy settings.json»).
-fn legacy_settings_mapping(agent: &Path) -> Option<serde_yaml::Mapping> {
+pub(crate) fn legacy_settings_mapping(agent: &Path) -> Option<serde_yaml::Mapping> {
     let text = std::fs::read_to_string(agent.join("settings.json")).ok()?;
     let value: serde_json::Value =
         serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
@@ -2230,6 +2239,7 @@ pub async fn setup_progress_set(app: AppHandle, progress: SetupProgress) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn parse_version_output_legge_stdout_o_stderr() {
@@ -2581,6 +2591,92 @@ update:
         let saved: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(base.join("config.yaml")).unwrap()).unwrap();
         assert_eq!(saved["setupVersion"].as_u64(), Some(CURRENT_SETUP_VERSION));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn config_per_il_test() -> crate::models_ops::ModelConfigDto {
+        crate::models_ops::ModelConfigDto {
+            model_roles: HashMap::from([("default".to_string(), "anthropic/claude-opus-5-5".to_string())]),
+            cycle_order: vec!["default".to_string()],
+            disabled_providers: Vec::new(),
+            fallback_chains: HashMap::new(),
+            fallback_on: Some("any".to_string()),
+            extra_context_files: Some(Vec::new()),
+            default_thinking_level: Some("auto".to_string()),
+            cache_warming: Some("idle".to_string()),
+        }
+    }
+
+    #[test]
+    fn il_passo_ruoli_non_cancella_le_chiavi_legacy_di_settings_json() {
+        // RV-X1-2: i ruoli si salvano prima dell'Aspetto, e il loro
+        // `save_model_config` creava un `config.yml` vuoto che rendeva inerte
+        // `settings.json` e impediva la migrazione di `omp`.
+        let base = unique_dir("ruoli-legacy");
+        std::fs::write(
+            base.join("settings.json"),
+            r#"{"theme": {"dark": "titanium"}, "shellPath": "/opt/homebrew/bin/bash"}"#,
+        )
+        .unwrap();
+
+        let path = config_write_path(&base);
+        crate::models_ops::save_model_config_path(&path, &config_per_il_test()).unwrap();
+        apply_config_in(
+            &base,
+            &SetupConfigPatch {
+                color_blind_mode: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(!base.join("config.yaml").exists());
+        let saved: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["theme"]["dark"], "titanium", "tema legacy conservato");
+        assert_eq!(saved["shellPath"], "/opt/homebrew/bin/bash");
+        assert_eq!(saved["modelRoles"]["default"], "anthropic/claude-opus-5-5");
+        assert_eq!(saved["colorBlindMode"], true);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn il_passo_ruoli_scrive_in_config_yaml_quando_esiste() {
+        // RV-X1-2, scenario B: con solo `config.yaml` il passo Ruoli creava un
+        // `config.yml` che aveva la precedenza e rendeva inerte l'originale.
+        let base = unique_dir("ruoli-yaml");
+        std::fs::write(
+            base.join("config.yaml"),
+            "theme:\n  dark: titanium\nretry:\n  maxRetries: 4\n",
+        )
+        .unwrap();
+
+        let path = config_write_path(&base);
+        assert_eq!(path, base.join("config.yaml"));
+        crate::models_ops::save_model_config_path(&path, &config_per_il_test()).unwrap();
+        apply_config_in(
+            &base,
+            &SetupConfigPatch {
+                update_auto: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(
+            !base.join("config.yml").exists(),
+            "nessun secondo file: il .yml avrebbe la precedenza sul .yaml"
+        );
+        let saved: serde_yaml::Value = serde_yaml::from_str(
+            &std::fs::read_to_string(base.join("config.yaml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["theme"]["dark"], "titanium");
+        assert_eq!(saved["retry"]["maxRetries"].as_u64(), Some(4));
+        assert_eq!(saved["modelRoles"]["default"], "anthropic/claude-opus-5-5");
+        assert_eq!(saved["update"]["auto"], false);
 
         let _ = std::fs::remove_dir_all(&base);
     }

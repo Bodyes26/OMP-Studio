@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::copies::{is_busy_in_backend, SyncGuard};
+use super::copies::{is_busy_in_backend, operation_in_progress, SyncGuard};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -31,6 +31,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// occupato. Con l'attesa sotto sono un paio di secondi.
 const LOCK_ATTEMPTS: u32 = 12;
 const LOCK_WAIT: Duration = Duration::from_millis(200);
+
+/// Oltre questo tempo un git di questo modulo e' appeso (RV-G6). Due minuti:
+/// un commit con hook e' gia' fuori dalla norma, un blocco vero non finisce
+/// da solo.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Identita' dei commit di Studio: le stesse variabili che usa l'unione delle
 /// copie, cosi' un repository senza `user.name` configurato non fa fallire il
@@ -86,6 +91,13 @@ fn git_env(extra: &[(&str, &str)], read: bool) -> Vec<(String, String)> {
         // Mai una richiesta di credenziali a meta' di un commit automatico.
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
     ];
+    // RV-G12: i percorsi di questo modulo sono nomi di file, non glob. Senza
+    // questa variabile `src/routes/[slug]/+page.svelte` e' un modello e
+    // `add`/`commit --only`/`ls-files` possono prendere anche file che
+    // l'agente non ha toccato (o dire «tracciato» per il file sbagliato).
+    // Vale per tutti i comandi del modulo: nessuno passa un percorso che debba
+    // essere interpretato come modello.
+    env.push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
     if read {
         // Le sole letture non devono prendere `index.lock`: altrimenti lo
         // stato letto mentre l'agente scrive blocca il commit che segue.
@@ -106,8 +118,16 @@ fn run_git(
 ) -> Result<Vec<u8>, String> {
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
+    // Nessun override di `core.autocrlf` (RV-G2): forzarlo a `false` faceva
+    // memorizzare i byte CRLF del working tree come blob. Su Windows, dove Git
+    // nasce con `autocrlf=true`, ogni file toccato dall'agente finiva nel
+    // repository con gli a capo CRLF, e il diff mostrava ogni riga come
+    // cambiata. Con la configurazione dell'utente `add` normalizza in LF.
+    // Resta `core.filemode=false`: il bit di esecuzione non esiste su Windows
+    // e senza questa opzione ogni file eseguibile del Mac sembrerebbe
+    // modificato qui.
     cmd.current_dir(dir)
-        .args(["-c", "core.autocrlf=false", "-c", "core.filemode=false"])
+        .args(["-c", "core.filemode=false"])
         .args(args)
         .envs(git_env(extra, read))
         .stdin(if stdin.is_some() {
@@ -119,22 +139,45 @@ fn run_git(
         .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let mut child = cmd
-        .spawn()
-        .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
-    if let Some(input) = stdin {
-        use std::io::Write;
-        // Scrittura su un thread: con molti percorsi git potrebbe riempire
-        // stdout prima di aver finito di leggere stdin.
-        let mut pipe = child.stdin.take().ok_or("git stdin unavailable")?;
-        let input = input.to_vec();
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        });
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|error| error.to_string())?;
+    // Il timeout serve ai commit lanciati dall'utente o dall'agente con hook o
+    // firma (RV-G6): oltre due minuti il commit e' appeso a una richiesta di
+    // credenziali che nessuno vedra' mai, e il `SyncGuard` resta preso. La
+    // scadenza e' oltre qualunque commit reale: quelli automatici non hanno
+    // hook (D2), gli altri li ha chiesti l'utente e non hanno fretta.
+    //
+    // Solo il ramo senza stdin passa da `capture_with_timeout`: quella
+    // funzione forza `stdin` a null, e `hash-object --stdin-paths` ne ha
+    // bisogno. Quel ramo e' una lettura locale che non puo' restare appesa a
+    // una rete.
+    let out = match stdin {
+        None => match crate::github::auth::capture_with_timeout(&mut cmd, GIT_TIMEOUT) {
+            Ok(Some(out)) => out,
+            Ok(None) => {
+                return Err(crate::tr!(
+                    format!("git {} non ha risposto entro {} secondi", args.join(" "), GIT_TIMEOUT.as_secs()),
+                    format!("git {} did not answer within {} seconds", args.join(" "), GIT_TIMEOUT.as_secs())
+                )
+                .to_string())
+            }
+            Err(error) => return Err(format!("git {}: {error}", args.join(" "))),
+        },
+        Some(input) => {
+            let mut child = cmd
+                .spawn()
+                .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+            use std::io::Write;
+            // Scrittura su un thread: con molti percorsi git potrebbe riempire
+            // stdout prima di aver finito di leggere stdin.
+            let mut pipe = child.stdin.take().ok_or("git stdin unavailable")?;
+            let input = input.to_vec();
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(&input);
+            });
+            child
+                .wait_with_output()
+                .map_err(|error| error.to_string())?
+        }
+    };
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -310,28 +353,37 @@ fn snapshot(dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
 
 // ── condizioni che fermano il commit ───────────────────────────────────────
 
-fn git_path(dir: &Path, name: &str) -> Option<PathBuf> {
-    let raw = git(dir, &["rev-parse", "--git-path", name]).ok()?;
-    let candidate = PathBuf::from(raw.trim());
-    Some(if candidate.is_absolute() {
-        candidate
-    } else {
-        dir.join(candidate)
-    })
+// `operation_in_progress` vive in `copies.rs` (RV-G3): la serve anche alla
+// pull, e due copie divergerebbero.
+
+/// Solo per i test: finge un'altra sessione con un turno aperto nella stessa
+/// cartella. Il registro vero vive in `rpc`, che qui non e' costruibile; il
+/// ramo che conta e' pero' questo, e la sua decisione si prova davvero.
+/// E' globale e non `thread_local` perche' il comando gira su
+/// `spawn_blocking`, cioe' su un altro thread: un solo test lo alza.
+#[cfg(test)]
+static OTHER_TURN_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// I test girano in parallelo: chi alza `OTHER_TURN_RUNNING` prende questo
+/// lucchetto, cosi' un altro test non vede il turno finto. E' un mutex
+/// asincrono perche' la guardia attraversa l'`await` del comando.
+#[cfg(test)]
+async fn other_turn_gate() -> tokio::sync::MutexGuard<'static, ()> {
+    static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    GATE.lock().await
 }
 
-/// Merge, rebase, cherry-pick o revert in corso: un commit adesso entrerebbe
-/// in un'operazione dell'utente, che resta sua.
-fn operation_in_progress(dir: &Path) -> bool {
-    [
-        "MERGE_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-    ]
-    .iter()
-    .any(|name| git_path(dir, name).is_some_and(|path| path.exists()))
+/// Vero se un'altra sessione ha un turno aperto nella stessa cartella
+/// (RV-G7). Il turno chiamante e' gia' chiuso quando il commit parte
+/// (`agent_end` prima di `onTurnEnd`), quindi ogni turno che risulta aperto e'
+/// di un'altra chat: non serve escludere la propria sessione.
+fn another_turn_running(dir: &Path) -> bool {
+    #[cfg(test)]
+    if OTHER_TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    is_busy_in_backend(dir)
 }
 
 fn detached_head(dir: &Path) -> bool {
@@ -411,6 +463,13 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
     // Un file nuovo creato e poi cancellato nello stesso turno non e' ne'
     // tracciato ne' sul disco: `git add`/`commit --only` fallirebbero sul
     // pathspec, e non c'e' niente da registrare.
+    //
+    // RV-G5: conta anche cio' che sta in HEAD. Una cancellazione (`git rm`) o
+    // l'origine di una rinomina (`git mv`) non e' nell'indice e non e' sul
+    // disco: senza questo ramo il percorso spariva dall'elenco, e il commit
+    // lasciava il vecchio file dov'era in HEAD con la cancellazione in stage
+    // per sempre. `commit --only` parte da HEAD, quindi registra la
+    // cancellazione se il percorso e' nell'elenco.
     let mut paths: Vec<&str> = Vec::with_capacity(wanted.len());
     let mut untracked: Vec<&str> = Vec::new();
     for path in wanted.iter().map(String::as_str) {
@@ -419,35 +478,41 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
         } else if dir.join(path).exists() {
             paths.push(path);
             untracked.push(path);
+        } else if in_head(dir, path) {
+            paths.push(path);
         }
     }
     if paths.is_empty() {
         return Err("nothing to commit".into());
     }
     if !untracked.is_empty() {
-        let mut add: Vec<&str> = vec!["add", "--"];
-        add.extend(untracked.iter().copied());
-        add_with_lock_retry(dir, &add)?;
+        // Come il commit: i percorsi su stdin, non sulla riga di comando, e
+        // `GIT_LITERAL_PATHSPECS=1` dall'ambiente (RV-G12).
+        add_with_lock_retry(dir, &untracked)?;
     }
-    let mut args: Vec<&str> = vec!["commit", "--only", "-m", message, "--"];
-    args.extend(paths.iter().copied());
-    match commit_with_lock_retry(dir, &args) {
-        Ok(_) => Ok(paths.iter().map(|path| (*path).to_owned()).collect()),
-        Err(error) => {
+    commit_with_lock_retry(dir, paths.as_slice(), message)
+        .map(|_| paths.iter().map(|path| (*path).to_owned()).collect())
+        .map_err(|error| {
             // L'aggiunta appena fatta non deve restare in stage: si toglie solo
             // l'indice dei file nuovi, che restano sul disco.
             if !untracked.is_empty() {
-                let mut reset: Vec<&str> = vec!["rm", "-q", "--cached", "--"];
-                reset.extend(untracked.iter().copied());
-                let _ = git_write(dir, &reset);
+                let mut reset: Vec<String> = vec!["rm".into(), "-q".into(), "--cached".into(), "--".into()];
+                reset.extend(untracked.iter().map(|path| (*path).to_owned()));
+                let _ = git_write(dir, &reset.iter().map(String::as_str).collect::<Vec<_>>());
             }
-            Err(if index_locked(&error) {
+            if index_locked(&error) {
                 "busy".into()
             } else {
                 error
-            })
-        }
-    }
+            }
+        })
+}
+
+/// Vero se il percorso esiste in HEAD: una cancellazione in stage o l'origine
+/// di una rinomina non sono ne' nell'indice ne' sul disco, ma HEAD le ha
+/// ancora.
+fn in_head(dir: &Path, path: &str) -> bool {
+    git(dir, &["cat-file", "-e", &format!("HEAD:{path}")]).is_ok()
 }
 
 /// Ripete un git che scrive finche' l'indice e' di qualcun altro. L'attesa e'
@@ -467,13 +532,48 @@ fn retry_on_lock<T>(mut run: impl FnMut() -> Result<T, String>) -> Result<T, Str
     last
 }
 
-fn add_with_lock_retry(dir: &Path, args: &[&str]) -> Result<String, String> {
-    retry_on_lock(|| git_write(dir, args))
+fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
+    let mut input = Vec::with_capacity(paths.iter().map(|path| path.len() + 1).sum());
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let args = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"];
+    retry_on_lock(|| {
+        run_git(dir, &args, &[], false, Some(&input))
+            .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    })
 }
 
-fn commit_with_lock_retry(dir: &Path, args: &[&str]) -> Result<String, String> {
+/// Committa i soli percorsi indicati. I percorsi vanno su stdin con
+/// `--pathspec-from-file=- --pathspec-file-nul` (RV-G12): migliaia di file
+/// (uno scaffold, «Allinea tutto») supererebbero il limite di circa 32 KB
+/// della riga di comando su Windows, e il commit fallirebbe senza dire perche'.
+/// Il separatore NUL rende innocui anche i nomi con spazi o virgolette.
+///
+/// D2: niente hook ne' firma. Un `pre-commit` di lint-staged o una firma SSH
+/// che apre una finestra di sistema bloccherebbero il turno (e il
+/// `SyncGuard`) per un commit che l'utente non ha chiesto. `--no-verify` salta
+/// gli hook, `commit.gpgsign=false` la firma.
+fn commit_with_lock_retry(dir: &Path, paths: &[&str], message: &str) -> Result<String, String> {
+    let mut input = Vec::with_capacity(paths.iter().map(|path| path.len() + 1).sum());
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let args = [
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--only",
+        "--no-verify",
+        "-m",
+        message,
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
     retry_on_lock(|| {
-        run_git(dir, args, &STUDIO_IDENTITY, false, None)
+        run_git(dir, &args, &STUDIO_IDENTITY, false, Some(&input))
             .map(|out| String::from_utf8_lossy(&out).trim().to_string())
     })
 }
@@ -583,6 +683,19 @@ pub async fn git_turn_commit(
         let Some(_guard) = take_guard(&dir)? else {
             return Ok(skipped("busy"));
         };
+        // RV-G7: un'altra chat sta lavorando nella stessa cartella. Il suo
+        // lavoro a meta' finirebbe in questo commit («cambiato dalla mia
+        // baseline» comprende qualunque file scritto nel frattempo), che e'
+        // esattamente il «commit a metà turno» che R-MI-73 vieta. Si salta:
+        // quando anche l'ultimo turno finisce, la sua baseline non contiene
+        // piu' niente di estraneo e il lavoro viene committato li'.
+        //
+        // Qui il turno chiamante e' gia' chiuso (il commit parte dopo
+        // `agent_end`), quindi la sola sessione che risulta in corso e' quella
+        // di un'altra chat.
+        if another_turn_running(&dir) {
+            return Ok(skipped("busy"));
+        }
         // Lo stato si rilegge sotto la guardia: fra l'istantanea e il commit
         // puo' essere passato del tempo, ma la baseline resta quella del turno.
         let now = snapshot(&dir)?;
@@ -853,7 +966,7 @@ mod tests {
         repo.write("a.txt", "a");
         repo.commit_all("base");
         assert!(!operation_in_progress(&repo.0));
-        std::fs::write(git_path(&repo.0, "MERGE_HEAD").unwrap(), "0000").unwrap();
+        std::fs::write(crate::github::copies::git_path(&repo.0, "MERGE_HEAD").unwrap(), "0000").unwrap();
         assert!(operation_in_progress(&repo.0));
     }
 
@@ -962,6 +1075,296 @@ mod tests {
         tracked.sort();
         assert_eq!(tracked, vec!["a.txt".to_string(), "nuovo.txt".to_string()]);
         assert!(dirty_files(&repo.0).unwrap().is_empty());
+    }
+
+    // ── RV-G2: fine riga dell'utente nei commit ───────────────────────────
+
+    /// Repository Windows: `core.autocrlf=true`, file CRLF sul disco, HEAD in
+    /// LF. Il commit dell'agente deve memorizzare LF, cioe' il diff deve
+    /// toccare solo la riga cambiata.
+    fn crlf_repo() -> TempRepo {
+        let repo = TempRepo::new();
+        repo.run(&["config", "core.autocrlf", "true"]);
+        repo.write("a.txt", "uno\ndue\ntre\n");
+        repo.run(&["add", "-A"]);
+        repo.run(&["commit", "-q", "-m", "base"]);
+        // Come dopo un checkout su Windows: sul disco diventano CRLF.
+        std::fs::remove_file(repo.0.join("a.txt")).unwrap();
+        repo.run(&["checkout", "--", "a.txt"]);
+        assert!(std::fs::read(repo.0.join("a.txt")).unwrap().contains(&b'\r'));
+        repo
+    }
+
+    /// Il cuore di RV-G2: il blob committato e' LF e il diff e' sulla sola
+    /// riga toccata. Prima l'override `autocrlf=false` memorizzava CRLF e ogni
+    /// riga sembrava cambiata.
+    #[test]
+    fn il_commit_di_un_file_crlf_memorizza_un_blob_lf() {
+        let repo = crlf_repo();
+        let baseline = snapshot(&repo.0).unwrap();
+        assert!(baseline.is_empty(), "cartella CRLF pulita: niente da committare");
+        // L'agente cambia la seconda riga; il file resta CRLF sul disco.
+        repo.write("a.txt", "uno\r\ndue cambiato\r\ntre\r\n");
+        let now = snapshot(&repo.0).unwrap();
+        let wanted = changed_since(&baseline, &now);
+        assert_eq!(wanted, vec!["a.txt".to_string()]);
+        commit_paths(&repo.0, &wanted, "Studio · Windows · chat").unwrap();
+
+        let head = head_commit(&repo.0).unwrap();
+        let blob = repo.run(&["cat-file", "-p", &format!("{head}:a.txt")]);
+        assert_eq!(blob, "uno\ndue cambiato\ntre", "blob con CRLF");
+        // Un solo - e un solo +: la riga cambiata.
+        let numstat = repo.run(&["diff", "--numstat", "HEAD~1", "HEAD"]);
+        assert_eq!(numstat, "1\t1\ta.txt", "il diff tocca piu' righe: {numstat}");
+    }
+
+    // ── RV-G5: `git rm` e `git mv` ────────────────────────────────────────
+
+    /// `git mv` dell'agente: il commit porta la rinomina e la cartella resta
+    /// pulita. Prima il percorso di origine veniva scartato (`ls-files` non lo
+    /// trova e non e' sul disco), quindi rimaneva in HEAD con la cancellazione
+    /// in stage per sempre.
+    #[test]
+    fn una_rinomina_in_stage_entra_nel_commit() {
+        let repo = TempRepo::new();
+        repo.write("vecchio.txt", "contenuto");
+        repo.commit_all("base");
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.run(&["mv", "vecchio.txt", "nuovo.txt"]);
+        // La rinomina e' in stage: il working tree e' pulito, il cambiamento
+        // sta nell'indice.
+        let now = snapshot(&repo.0).unwrap();
+        let wanted = changed_since(&baseline, &now);
+        assert!(wanted.contains(&"nuovo.txt".to_string()), "{wanted:?}");
+        commit_paths(&repo.0, &wanted, "Studio · Mac · chat").unwrap();
+        let head = head_commit(&repo.0).unwrap();
+        let files = repo.run(&["ls-tree", "-r", "--name-only", &head]);
+        assert!(files.contains("nuovo.txt"), "{files}");
+        assert!(!files.contains("vecchio.txt"), "il vecchio percorso resta in HEAD: {files}");
+        assert_eq!(repo.run(&["status", "--porcelain"]), "", "la cartella deve restare pulita");
+    }
+
+    /// `git rm` dell'agente: la cancellazione in stage entra nel commit.
+    #[test]
+    fn una_cancellazione_in_stage_entra_nel_commit() {
+        let repo = TempRepo::new();
+        repo.write("gone.txt", "x");
+        repo.write("keep.txt", "k");
+        repo.commit_all("base");
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.run(&["rm", "-q", "gone.txt"]);
+        let now = snapshot(&repo.0).unwrap();
+        let wanted = changed_since(&baseline, &now);
+        assert!(wanted.contains(&"gone.txt".to_string()), "{wanted:?}");
+        commit_paths(&repo.0, &wanted, "Studio · Mac · chat").unwrap();
+        let head = head_commit(&repo.0).unwrap();
+        let files = repo.run(&["ls-tree", "-r", "--name-only", &head]);
+        assert!(!files.contains("gone.txt"), "{files}");
+        assert!(files.contains("keep.txt"));
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
+    }
+
+    // ── RV-G6: hook e firma nei commit automatici ─────────────────────────
+
+    /// Un `pre-commit` che dorme non blocca il commit automatico: `--no-verify`
+    /// lo salta. Il commit finisce subito e la guardia torna libera.
+    #[test]
+    fn un_hook_pre_commit_che_dorme_viene_saltato() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let hook = repo.0.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "cambiato");
+        let started = std::time::Instant::now();
+        let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "il commit ha aspettato l'hook: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            repo.run(&["status", "--porcelain"]),
+            "",
+            "il commit doveva passare"
+        );
+        // La guardia e' tornata libera: nessun thread appeso a un hook.
+        assert!(
+            SyncGuard::try_acquire(&repo.0.to_string_lossy()).unwrap().is_some(),
+            "la guardia del repository e' rimasta presa"
+        );
+    }
+
+    /// Lo stesso con il comando vero: il turno finisce, l'esito e' visibile e
+    /// la guardia e' libera subito.
+    #[tokio::test]
+    async fn un_commit_automatico_lascia_la_guardia_libera() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let hook = repo.0.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "cambiato");
+        let started = std::time::Instant::now();
+        // Il turno finto di un altro test non deve arrivare qui.
+        let _gate = other_turn_gate().await;
+        let result = git_turn_commit(
+            repo.0.to_string_lossy().to_string(),
+            baseline,
+            "Studio · Mac · chat".to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(result.commit.is_some(), "{result:?}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "il comando ha aspettato l'hook: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            SyncGuard::try_acquire(&repo.0.to_string_lossy()).unwrap().is_some(),
+            "la guardia e' rimasta presa dopo il comando"
+        );
+    }
+
+    /// Un `commit.gpgsign=true` senza chiave farebbe fallire o chiedere una
+    /// passphrase: nei commit automatici la firma si spegne.
+    #[test]
+    fn la_firma_non_viene_chiesta() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        repo.run(&["config", "commit.gpgsign", "true"]);
+        // Una chiave inesistente: senza `commit.gpgsign=false` git fallirebbe
+        // (o aprirebbe una finestra di sistema) invece di committare.
+        repo.run(&["config", "user.signingkey", "0000000000000000"]);
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "cambiato");
+        let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
+        assert!(result.is_ok(), "{result:?}");
+        let head = head_commit(&repo.0).unwrap();
+        // Senza firma: il comando `cat-file commit` non deve avere un blocco
+        // `gpgsig`.
+        let raw = repo.run(&["cat-file", "commit", &head]);
+        assert!(!raw.contains("gpgsig"), "il commit e' firmato: {raw}");
+    }
+
+    /// Il piccolo aiuto: prende l'istantanea e committa i cambiamenti come fa
+    /// `git_turn_commit`, senza passare da Tauri.
+    fn blocking_commit(dir: &Path, baseline: &[SnapshotEntry], message: &str) -> Result<usize, String> {
+        let Some(_guard) = take_guard(dir)? else { return Err("busy".into()) };
+        let now = snapshot(dir)?;
+        let wanted = changed_since(baseline, &now);
+        if wanted.is_empty() { return Ok(0); }
+        commit_paths(dir, &wanted, message).map(|committed| committed.len())
+    }
+
+    // ── RV-G12: percorsi letterali ────────────────────────────────────────
+
+    /// Un percorso con parentesi quadre e' un glob per git. Con
+    /// `GIT_LITERAL_PATHSPECS=1` il commit prende il solo file dell'agente e
+    /// non anche quello dell'utente che il modello catturerebbe.
+    #[test]
+    fn un_percorso_con_parentesi_quadre_e_letterale() {
+        let repo = TempRepo::new();
+        repo.write("src/routes/[slug]/+page.svelte", "a");
+        repo.write("src/routes/s/+page.svelte", "b");
+        repo.commit_all("base");
+        // L'utente ha gia' sporco il file omonimo PRIMA del turno: la baseline
+        // lo contiene, quindi non entra in `wanted`. L'agente tocca quello con
+        // le parentesi.
+        repo.write("src/routes/s/+page.svelte", "b, utente");
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("src/routes/[slug]/+page.svelte", "a, agente");
+        let wanted = changed_since(&baseline, &snapshot(&repo.0).unwrap());
+        assert_eq!(wanted, vec!["src/routes/[slug]/+page.svelte".to_string()]);
+
+        commit_paths(&repo.0, &wanted, "Studio · Mac · chat").unwrap();
+        let head = head_commit(&repo.0).unwrap();
+        let files = repo.tracked(&head);
+        assert_eq!(
+            files,
+            vec!["src/routes/[slug]/+page.svelte".to_string()],
+            "il modello ha preso anche il file dell'utente"
+        );
+        // Il file dell'utente resta sporco, com'era.
+        assert_eq!(
+            repo.run(&["status", "--porcelain"]),
+            "M src/routes/s/+page.svelte"
+        );
+    }
+
+    // ── RV-G7: un'altra chat al lavoro ────────────────────────────────────
+
+    /// Un'altra sessione sta lavorando nella stessa cartella: il commit si
+    /// salta, perche' prenderebbe anche il suo lavoro a meta'. Il lavoro resta
+    /// nel working tree e lo committa la sua fine turno.
+    #[tokio::test]
+    async fn un_turno_altrui_in_corso_ferma_il_commit() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        repo.write("a.txt", "lavoro dell'altra chat");
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "lavoro dell'altra chat, ancora in corso");
+        let before = head_commit(&repo.0);
+
+        let _gate = other_turn_gate().await;
+        OTHER_TURN_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = git_turn_commit(
+            repo.0.to_string_lossy().to_string(),
+            baseline.clone(),
+            "Studio · Mac · chat".to_string(),
+        )
+        .await
+        .unwrap();
+        OTHER_TURN_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(result.skipped.as_deref(), Some("busy"));
+        assert!(result.commit.is_none());
+        assert_eq!(head_commit(&repo.0), before, "nessun commit mentre l'altra chat scrive");
+        assert_eq!(
+            repo.run(&["status", "--porcelain"]),
+            "M a.txt",
+            "il lavoro dell'altra chat resta nel working tree"
+        );
+    }
+
+    /// Fine dell'ultimo turno: il lavoro rimasto viene committato li'.
+    #[test]
+    fn all_ultimo_turno_il_lavoro_rimasto_entra_nel_commit() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "lavoro rimasto");
+        assert!(blocking_commit(&repo.0, &baseline, "Studio · Mac · chat").unwrap() > 0);
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
+    }
+
+    // ── RV-G1: l'istantanea non dipende dal fine riga ─────────────────────
+
+    /// Cartella Windows pulita (CRLF sul disco, LF in HEAD): nessuna modifica.
+    #[test]
+    fn una_cartella_crlf_pulita_non_ha_cambiamenti() {
+        let repo = crlf_repo();
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
+        assert!(snapshot(&repo.0).unwrap().is_empty());
     }
 }
 

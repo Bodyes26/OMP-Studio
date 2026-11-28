@@ -373,10 +373,23 @@ function notifyMoved(sessionKey: string, count: number, payload: MovedPayload): 
 export async function undoMovedChanges(sessionKey: string, id: number): Promise<void> {
 	const payload = movedPayloads.get(id);
 	if (!payload) return;
-	movedPayloads.delete(id);
-	// Cartelle occupate della copia di partenza, se e' questa macchina: le
-	// conosce solo la finestra che la possiede.
+	// Cartelle occupate delle due copie, se sono di questa macchina: le
+	// conosce solo la finestra che le possiede. La destinazione conta quanto la
+	// partenza: entro i 30 s dell'avviso l'utente puo' aver scritto li' e
+	// l'agente puo' starci lavorando, e «Annulla» porterebbe via le sue
+	// modifiche fresche mentre gira (R-MI-28).
 	const back = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.fromPath));
+	const forward = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.toPath));
+	const destination = forward ? folderState(forward, payload.toPath) : null;
+	if (destination && (destination.working || destination.question || destination.unsaved.length > 0)) {
+		// L'avviso resta: quando la destinazione si libera l'utente puo' ancora
+		// riportare indietro le modifiche da li'.
+		await message(m.copies_move_busy({ from: machineName(payload.toMachine) }), {
+			title: m.copies_move_title(), kind: 'info'
+		});
+		return;
+	}
+	movedPayloads.delete(id);
 	try {
 		await moveChangesBetween({
 			fromPath: payload.toPath, toPath: payload.fromPath,
@@ -486,6 +499,15 @@ async function perform(
 			targetLane = lane.laneId;
 			targetPath = lane.workspacePath;
 		}
+		const target = { machine: machineTrueId(destination), projectPath: to.canonicalProjectPath ?? '', sourcePath, targetPath, model };
+		// R-MI-62: l'export si prevalidationa prima di toccare le modifiche. Un
+		// transcript oltre i 12 MB (chat con immagini) faceva fallire l'export
+		// dopo il trasporto: il lavoro restava sull'altra macchina e la chat no,
+		// senza avviso ne' annulla. La stessa verifica (dimensione e
+		// appartenenza al workspace) gira senza congelare nulla.
+		await invoke<string>('session_move_export', {
+			projectPath: sourcePath, session: sessionId, rpcId, target, checkOnly: true
+		}, { machine: source });
 		// R-MI-63: le modifiche seguono senza domande; l'istantanea deve partire
 		// dal commit che l'arrivo ricevera'. Se il trasferimento non riesce ci si
 		// ferma qui: la partenza ha ancora le sue modifiche e spostare la chat
@@ -504,10 +526,50 @@ async function perform(
 			}
 			await message(m.copies_move_unfinished({ from: machineName(source), to: machineName(destination), error: error.message }), { title, kind: 'warning' });
 		}
-		const target = { machine: machineTrueId(destination), projectPath: to.canonicalProjectPath ?? '', sourcePath, targetPath, model };
-		const transcript = await invoke<string>('session_move_export', { projectPath: sourcePath, session: sessionId, rpcId, target }, { machine: source });
-		await invoke('session_move_import', { projectPath: targetPath, sourcePath, session: sessionId, transcript }, { machine: destination });
-		await resume({ sessionId, lane: targetLane, model });
+		try {
+			const transcript = await invoke<string>('session_move_export', { projectPath: sourcePath, session: sessionId, rpcId, target }, { machine: source });
+			await invoke('session_move_import', { projectPath: targetPath, sourcePath, session: sessionId, transcript }, { machine: destination });
+			await resume({ sessionId, lane: targetLane, model });
+		} catch (error) {
+			// La chat resta qui, quindi lo spostamento non e' avvenuto: il marker
+			// `.moved` scritto dall'export renderebbe questa sessione di sola
+			// lettura, e l'utente non potrebbe riprenderla (R-MI-62). Si toglie,
+			// e solo se nomina davvero questo arrivo.
+			try {
+				await invoke('session_move_export', {
+					projectPath: sourcePath, session: sessionId, rpcId, target, clearMarker: true
+				}, { machine: source });
+			} catch {
+				// Un marker rimasto si vede come «di sola lettura qui»: il
+				// messaggio del fallimento resta la cosa importante.
+			}
+			// Le modifiche gia' arrivate tornano indietro con lo stesso
+			// procedimento, e se anche il ritorno fallisce si dice dove sono
+			// finite.
+			if (carried === 0) {
+				await message(String(error), { title, kind: 'error' });
+				return 'blocked';
+			}
+			let rolledBack = false;
+			try {
+				await moveChangesBetween({
+					fromPath: targetPath, toPath: sourcePath,
+					fromMachine: to.machineId, toMachine: from.machineId,
+					busyPaths: localBusy(from)
+				});
+				rolledBack = true;
+			} catch {
+				// Il messaggio sotto dice cosa fare: le modifiche restano
+				// sull'arrivo e l'utente sa dove.
+			}
+			await message(
+				rolledBack
+					? m.copies_move_rolled_back({ machine: machineName(source), error: String(error) })
+					: m.copies_move_stranded({ machine: machineName(destination), error: String(error) }),
+				{ title: m.copies_move_title(), kind: 'warning' }
+			);
+			return 'blocked';
+		}
 		// L'avviso si aggancia alla corsia che la copia di arrivo mostra davvero:
 		// con una corsia diversa da quella di partenza la chiave di `to.lane`
 		// non e' montata e l'avviso non si vedeva (S3-19).
