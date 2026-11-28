@@ -12,6 +12,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Fixed
+- The first message of a chat on a project with several copies now appears immediately: the "missing a commit from origin" check runs after the bubble and shows in the chat copy by copy (waiting for GitHub, waiting for the other computer, up to date or behind), then the agent starts. Copies are checked in parallel instead of one after another. (IMP-007)
 - Studio's "Sync" and pulls no longer leave the repository in conflict or changes in the stash: they either succeed or everything goes back exactly as it was, and the message names the file that blocks. (R-MI-71)
 - "Update" on a copy that fell behind no longer stops at local changes that the incoming commits do not touch.
 - Synced copies no longer move a branch that is not in use and lose its local commits when the two histories share no ancestor: the branch stays "diverged". (R-MI-22, R-MI-27)

@@ -12,6 +12,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ## [Unreleased]
 
 ### Fixed
+- Il primo messaggio di una chat su un progetto con più copie compare subito: il controllo «manca un commit da origin» gira dopo la bolla e si vede in chat copia per copia (aspetto GitHub, aspetto l'altro computer, aggiornata o indietro), poi parte l'agente. Le copie si controllano in parallelo e non più una dopo l'altra. (IMP-007)
 - «Sincronizza» e le pull di Studio non lasciano più il repository in conflitto né modifiche nello stash: o riescono, o tutto torna esattamente com'era e il messaggio dice quale file blocca. (R-MI-71)
 - «Aggiorna» di una copia rimasta indietro non si ferma più davanti a modifiche locali che i commit in arrivo non toccano.
 - Le copie sincronizzate non spostano più una branch non in uso perdendo i commit locali quando le due storie non hanno un antenato comune: la branch resta «divergente». (R-MI-22, R-MI-27)

@@ -85,7 +85,7 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
-	import { checkOriginBehind, updateBehindCopies, type OriginCheck } from '#lib/stores/gitPreflight.svelte.ts';
+	import { checkOriginBehind, updateBehindCopies, type OriginCheck, type OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 	import GitPreflightDialog from '#lib/components/machines/GitPreflightDialog.svelte';
 	import type { OutcomeSample } from '#lib/stores/machineAlerts.ts';
 	import type { DesktopHostSnapshot } from '#lib/backend/host.ts';
@@ -937,7 +937,7 @@
 	 * L'avvio automatico della coda è escluso: non c'è nessuno a rispondere a
 	 * una domanda, e le regole della coda restano quelle di R-MI-15.
 	 */
-	async function confirmOrigin(projectId: string, options: RunTaskOptions = {}): Promise<boolean> {
+	async function confirmOrigin(projectId: string, options: RunTaskOptions = {}, onProgress?: OriginProgress): Promise<boolean> {
 		if (options.skipOriginCheck || options.auto) return true;
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		if (!project?.canonicalProjectPath || projectGroup(project).length < 2) return true;
@@ -945,7 +945,7 @@
 		originChecking = true;
 		try {
 			originUpdateError = [];
-			const check = await checkOriginBehind(project).catch(() => null);
+			const check = await checkOriginBehind(project, onProgress).catch(() => null);
 			if (!check || check.behind.length === 0) return true;
 			originPrompt = { projectId, check };
 		} finally {
@@ -5560,7 +5560,7 @@
 									onSwitchToTerminal={lane.kind === 'lab' ? undefined : () => void switchSurface(p.id, 'terminal')}
 									onSlashCommand={(raw) => handleGuiSlashCommand(p.id, lane.laneId, raw)}
 									onNewChat={lane.kind === 'lab' ? undefined : () => void handleNewChat(p.id, lane.laneId)}
-									onBeforeFirstPrompt={lane.kind === 'lab' ? undefined : () => confirmOrigin(p.id)}
+									onBeforeFirstPrompt={lane.kind === 'lab' ? undefined : (report: OriginProgress) => confirmOrigin(p.id, {}, report)}
 									onOpenDiagram={(diagram) => handleChatOpenDiagram(p.id, lane.laneId, diagram)}
 									machineChoices={machineChoicesFor(p)}
 									onPickMachine={(machineId) => pickMachineFor(p, machineId)}
