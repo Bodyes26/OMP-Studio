@@ -53,6 +53,8 @@
 	import PlanTray from './PlanTray.svelte';
 	import PlanApprovalCard from './PlanApprovalCard.svelte';
 	import CompactChoiceCard from './CompactChoiceCard.svelte';
+	import OriginCheckStrip from './OriginCheckStrip.svelte';
+	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 
 	let {
 		session,
@@ -79,7 +81,7 @@
 		onOpenDiagram?: (diagram: { title?: string; mermaid: string }) => void;
 		onSlashCommand?: (raw: string) => boolean;
 		onNewChat?: () => void;
-		onBeforeFirstPrompt?: () => Promise<boolean>;
+		onBeforeFirstPrompt?: (report: OriginProgress) => Promise<boolean>;
 		/** Macchine su cui esiste il progetto, per l'indicatore sotto il composer. */
 		machineChoices?: MachineChoice[];
 		/** Cambio della macchina: attiva la copia gemella del progetto. */
@@ -672,6 +674,9 @@
 			class:readable={settingsStore.general.chatWidth === 'readable'}
 		>
 			<Transcript {session} {visible} />
+			{#if session.originCheck}
+				<OriginCheckStrip check={session.originCheck} />
+			{/if}
 
 			{#if session.streamAsk && !session.pendingUi && session.streamAsk.state.questions.length > 0}
 				<div class="pending-ui-slot" transition:chatReveal={{ duration: 220, blur: 4, distance: 3 }}>

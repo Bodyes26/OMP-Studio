@@ -31,6 +31,8 @@ Per tutte le righe: **approvazione** = questionario del 2026-11-24 e conferma de
 
 **Precisazione del 2026-11-26 (IMP-006):** il riscontro è un cenno, non uno stato. La presa in carico del prompt sparisce appena la destinazione comincia a lavorare (`agent_start`/`turn_start` sulla sessione remota, o un `agent_start` arrivato prima della risposta all'ammissione) e comunque entro dieci secondi; gli altri riscontri (file, sessione, coda, sync Git) restano il minuto di sempre; un errore non scade. Prima nessuna sveglia faceva rieseguire il filtro per tempo, quindi la riga sopra il composer restava finché un'altra operazione non cambiava l'elenco.
 
+**Precisazione del 2026-11-28 (IMP-007):** richiesta dell'utente: «quando premo invio, comunque il messaggio deve partire subito […] in chat scrivere controllo origin con anche gli stati […] aspetto info da GitHub, aspetto info dal computer PIE-CN-LTC13». Il controllo del primo messaggio non precede più la bolla: la bolla compare all'Invio e il composer si svuota, sotto compare «Controllo origin» con un passo per copia (aspetto GitHub / aspetto l'altra macchina, lettura del branch, aggiornata / indietro / non verificata) e l'esito; l'agente parte solo dopo il via libera. Le copie si interrogano in parallelo. Se l'avvio viene annullato, la bolla sparisce e il testo torna nel composer. Avviso e scelta «Aggiorna prima / Avvia comunque» restano invariati. Stato: implementato, verifica sul percorso reale da fare dopo la Nightly.
+
 ## Cutover dell'interfaccia
 
 | Requisiti | Esito | Destinazione |

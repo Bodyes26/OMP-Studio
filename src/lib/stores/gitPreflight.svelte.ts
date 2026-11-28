@@ -38,10 +38,33 @@ export interface OriginCheck {
 	unchecked: Array<{ project: Project; machine: string; machineId: string }>;
 }
 
+/**
+ * Avanzamento di una copia durante il controllo, per la riga in chat:
+ * `fetch` aspetta GitHub (sulla macchina che possiede la copia), `status`
+ * rilegge il branch, gli altri sono esiti.
+ */
+export type OriginStepPhase = 'fetch' | 'status' | 'ok' | 'behind' | 'unchecked';
+
+export interface OriginStep {
+	key: string;
+	machineId: string;
+	machine: string;
+	local: boolean;
+	phase: OriginStepPhase;
+	behind?: number;
+}
+
+export type OriginProgress = (steps: readonly OriginStep[]) => void;
+
 export interface UpdateOutcome {
 	updated: string[];
 	failed: Array<{ machine: string; error: string }>;
 }
+
+type CopyOutcome =
+	| { kind: 'ok' }
+	| { kind: 'behind'; copy: BehindCopy }
+	| { kind: 'unchecked'; machine: string; machineId: string };
 
 /**
  * Rilegge da git tutte le copie in linea, con un fetch vero prima di leggere:
@@ -49,44 +72,74 @@ export interface UpdateOutcome {
  * non si aggiorna da giorni sarebbe la risposta sbagliata. Il fetch è lo stesso
  * `git_sync_repo` delle superfici Git, senza pull: non tocca il checkout.
  * Una copia di cui il fetch non riesce non è dichiarata aggiornata.
+ * Le copie stanno su macchine diverse: si interrogano insieme, così l'attesa
+ * è quella della più lenta e non la somma dei fetch.
  */
-export async function checkOriginBehind(project: Project): Promise<OriginCheck> {
+export async function checkOriginBehind(project: Project, onProgress?: OriginProgress): Promise<OriginCheck> {
+	const copies = projectGroup(project);
+	const steps: OriginStep[] = copies.map((copy) => {
+		const machineId = copy.machineId ?? LOCAL_MACHINE;
+		return {
+			key: `${machineId}:${copy.id}`,
+			machineId,
+			machine: machineName(machineId),
+			local: machineId === LOCAL_MACHINE,
+			phase: 'fetch'
+		};
+	});
+	const advance = (index: number, phase: OriginStepPhase, behind?: number) => {
+		steps[index] = { ...steps[index], phase, behind };
+		onProgress?.([...steps]);
+	};
+	onProgress?.([...steps]);
+
+	const outcomes = await Promise.all(
+		copies.map(async (copy, index): Promise<CopyOutcome> => {
+			const path = copy.canonicalProjectPath;
+			const { machineId, machine } = steps[index];
+			const peer = machineId === LOCAL_MACHINE ? null : linkStore.machineFor(machineId);
+			if (!path || (machineId !== LOCAL_MACHINE && !(peer?.online && peer.compatible))) {
+				advance(index, 'unchecked');
+				return { kind: 'unchecked', machine, machineId };
+			}
+			let fetched = true;
+			try {
+				await invoke<string>('git_sync_repo', { projectPath: path, action: 'fetch' }, { machine: machineId });
+			} catch {
+				fetched = false;
+			}
+			advance(index, 'status');
+			const status = await githubStore.loadUpstreamStatus(path, true, machineId).catch(() => null);
+			if (!status?.isGit) {
+				advance(index, 'unchecked');
+				return { kind: 'unchecked', machine, machineId };
+			}
+			if (status.behind > 0) {
+				advance(index, 'behind', status.behind);
+				return {
+					kind: 'behind',
+					copy: { project: copy, machine, machineId, branch: status.branch, behind: status.behind, upstream: status.upstream }
+				};
+			}
+			// «Aggiornata» si può dire solo dopo un fetch riuscito: senza, i ref di
+			// tracking non provano nulla.
+			if (!fetched) {
+				advance(index, 'unchecked');
+				return { kind: 'unchecked', machine, machineId };
+			}
+			advance(index, 'ok');
+			return { kind: 'ok' };
+		})
+	);
+
 	const behind: BehindCopy[] = [];
 	const unchecked: OriginCheck['unchecked'] = [];
-	for (const copy of projectGroup(project)) {
-		const path = copy.canonicalProjectPath;
-		const machineId = copy.machineId ?? LOCAL_MACHINE;
-		const peer = machineId === LOCAL_MACHINE ? null : linkStore.machineFor(machineId);
-		if (!path || (machineId !== LOCAL_MACHINE && !(peer?.online && peer.compatible))) {
-			unchecked.push({ project: copy, machine: machineName(machineId), machineId });
-			continue;
+	outcomes.forEach((outcome, index) => {
+		if (outcome.kind === 'behind') behind.push(outcome.copy);
+		else if (outcome.kind === 'unchecked') {
+			unchecked.push({ project: copies[index], machine: outcome.machine, machineId: outcome.machineId });
 		}
-		let fetched = true;
-		try {
-			await invoke<string>('git_sync_repo', { projectPath: path, action: 'fetch' }, { machine: machineId });
-		} catch {
-			fetched = false;
-		}
-		const status = await githubStore.loadUpstreamStatus(path, true, machineId).catch(() => null);
-		if (!status?.isGit) {
-			unchecked.push({ project: copy, machine: machineName(machineId), machineId });
-			continue;
-		}
-		if (status.behind > 0) {
-			behind.push({
-				project: copy,
-				machine: machineName(machineId),
-				machineId,
-				branch: status.branch,
-				behind: status.behind,
-				upstream: status.upstream
-			});
-			continue;
-		}
-		// «Aggiornata» si può dire solo dopo un fetch riuscito: senza, i ref di
-		// tracking non provano nulla.
-		if (!fetched) unchecked.push({ project: copy, machine: machineName(machineId), machineId });
-	}
+	});
 	return { behind, unchecked };
 }
 

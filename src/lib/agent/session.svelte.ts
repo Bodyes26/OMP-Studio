@@ -14,6 +14,7 @@ import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { perfMark, perfSpan } from '#lib/perf.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { generateSessionTitle } from '#lib/stores/backgroundJobs.svelte.ts';
+import type { OriginProgress, OriginStep } from '#lib/stores/gitPreflight.svelte.ts';
 import {
 	agentHeadsUp,
 	buildTurnDigest,
@@ -962,6 +963,12 @@ export class AgentSession {
 	private loopResetFor: string | null = null;
 	seededPrompt = $state<SeededPrompt | null>(null);
 	startupPhase = $state<'idle' | 'starting' | 'ready'>('idle');
+	/**
+	 * Controllo «manca un commit da origin» del primo messaggio (IMP-007),
+	 * disegnato in chat sotto la bolla: copia per copia, poi `done` quando
+	 * il controllo ha dato il via. Sparisce quando il run parte davvero.
+	 */
+	originCheck = $state<{ steps: readonly OriginStep[]; done: boolean } | null>(null);
 	exited = $state(false);
 
 	fastModeEnabled = $state(false);
@@ -4266,9 +4273,13 @@ export class AgentSession {
 		if (this.awaitingRun !== next.awaitingRun) this.awaitingRun = next.awaitingRun;
 		if (this.isRetrying !== next.retrying) this.isRetrying = next.retrying;
 		if (next.awaitingRun) this.armAwaitingRunTimer();
-		else if (this.awaitingRunTimer !== null) {
-			clearTimeout(this.awaitingRunTimer);
-			this.awaitingRunTimer = null;
+		else {
+			if (this.awaitingRunTimer !== null) {
+				clearTimeout(this.awaitingRunTimer);
+				this.awaitingRunTimer = null;
+			}
+			// Il run e' partito (o il prompt e' caduto): il controllo ha detto la sua.
+			if (this.originCheck?.done) this.originCheck = null;
 		}
 	}
 
@@ -5643,7 +5654,17 @@ export class AgentSession {
 	async prompt(
 		message: string,
 		images: ImageContent[] = [],
-		behavior: StreamingBehavior = 'steer'
+		behavior: StreamingBehavior = 'steer',
+		options: {
+			/**
+			 * Controllo prima dell'invio (IMP-007): la bolla compare subito e il
+			 * messaggio parte solo se il controllo da' il via; se no il testo
+			 * torna nel composer.
+			 */
+			gate?: (report: OriginProgress) => Promise<boolean>;
+			/** La bolla e' a schermo: il composer puo' svuotarsi. */
+			onShown?: () => void;
+		} = {}
 	): Promise<'sent' | 'deferred' | 'failed' | 'empty'> {
 		const trimmed = message.trim();
 		if (!trimmed && images.length === 0) return 'empty';
@@ -5665,6 +5686,9 @@ export class AgentSession {
 		this.todoReminder = null;
 		this.blockedQuotaState = null;
 		this.suggestions.invalidate();
+		const gated = options.gate ? await this.runPromptGate(message, trimmed, images, options.gate, options.onShown) : null;
+		if (gated === false) return 'failed';
+		const shown = gated ?? null;
 		const isLab = Boolean(this.labConfig);
 		if (isLab && !this.plan.briefApproved) {
 			this.plan.notePlanPrompt(trimmed);
@@ -5681,7 +5705,7 @@ export class AgentSession {
 			? (linkedProjectPath ? attachEditorContext(enriched, linkedProjectPath) : enriched)
 			: attachEditorContext(enriched, this.cwd);
 		const seed = this.seededPrompt;
-		const entryId = seed ? seed.id : this.nextEntryId++;
+		const entryId = shown ? shown.id : seed ? seed.id : this.nextEntryId++;
 		if (seed) {
 			this.seededPrompt = null;
 			this.startupPhase = 'ready';
@@ -5699,12 +5723,13 @@ export class AgentSession {
 
 		// Se OMP e' ancora in fase di avvio, accoda il messaggio e mostra subito l'entry ottimistica
 		if (!this.isReady || !this.isAttached) {
-			const optimistic = this.push({
+			const optimistic = shown ?? (this.push({
 				id: entryId,
 				kind: 'user',
 				content: fullMessage,
 				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType }))
-			}) as UserEntry;
+			}) as UserEntry);
+			optimistic.content = fullMessage;
 			this.pendingStartupPrompts.push({
 				message: fullMessage,
 				images,
@@ -5718,14 +5743,18 @@ export class AgentSession {
 		// comportamento scelto e il suo chip arriva da `queue_update`. Il testo
 		// del transcript resta solo a chi avvia un turno.
 		const streaming = this.isStreaming;
+		// Un run partito durante il controllo: il messaggio va nella coda di omp
+		// e il suo chip prende il posto della bolla disegnata in anticipo.
+		if (shown && streaming) this.removeEntry(shown.id);
 		if (!streaming) {
-			this.optimisticUser = this.push({
+			if (shown) shown.content = fullMessage;
+			this.optimisticUser = shown ?? (this.push({
 				id: entryId,
 				kind: 'user',
 				content: fullMessage,
 				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
 				messageTs: Date.now()
-			}) as UserEntry;
+			}) as UserEntry);
 			const optimisticUserMsg = entryToRemoteMessage(this.optimisticUser, { live: true });
 			if (optimisticUserMsg) {
 				this.emitRemoteChat({
@@ -5766,12 +5795,53 @@ export class AgentSession {
 		} catch (error) {
 			this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
 			this.dropOptimisticUser();
+			// Il composer si era gia' svuotato alla bolla: il testo torna li'.
+			if (shown) this.restoreQueueToComposer([{ text: message, images }]);
 			if (feedback !== null) machineFeedback.fail(feedback, this.reason(error));
 			this.pushNotice('error', messages.l10n_agent_prompt_not_accepted({ error: this.reason(error) }));
 			return 'failed';
 		}
 		if (streaming) void this.reconcile();
 		return 'sent';
+	}
+
+	/**
+	 * Bolla subito, poi il controllo con i suoi passi in chat. `false`: il
+	 * controllo ha fermato l'invio (copie indietro e scelta annullata) e il
+	 * testo e' tornato nel composer; altrimenti la bolla da riusare.
+	 */
+	private async runPromptGate(
+		message: string,
+		trimmed: string,
+		images: ImageContent[],
+		gate: (report: OriginProgress) => Promise<boolean>,
+		onShown?: () => void
+	): Promise<UserEntry | false> {
+		const shown = this.push({
+			id: this.nextEntryId++,
+			kind: 'user',
+			content: trimmed,
+			images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+			messageTs: Date.now()
+		}) as UserEntry;
+		onShown?.();
+		let proceed = false;
+		try {
+			proceed = await gate((steps) => {
+				this.originCheck = { steps, done: false };
+			});
+		} catch (error) {
+			studioLog.warn('session', `controllo origin non riuscito: ${this.reason(error)}`);
+			proceed = false;
+		}
+		if (!proceed) {
+			this.originCheck = null;
+			this.removeEntry(shown.id);
+			this.restoreQueueToComposer([{ text: message, images }]);
+			return false;
+		}
+		if (this.originCheck) this.originCheck = { ...this.originCheck, done: true };
+		return shown;
 	}
 
 	private async flushStartupPrompts() {

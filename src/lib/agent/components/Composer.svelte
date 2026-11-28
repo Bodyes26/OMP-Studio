@@ -118,6 +118,7 @@
 		IconQuote
 	} from '#lib/icons.ts';
 	import { btwQuotePreview, withBtwQuote } from '#lib/agent/btw.ts';
+	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 
 	let {
 		session,
@@ -136,7 +137,8 @@
 		dropTarget?: boolean;
 		onSlashCommand?: (raw: string) => boolean;
 		onNewChat?: () => void;
-		onBeforeFirstPrompt?: () => Promise<boolean>;
+		/** Controllo prima del primo messaggio (IMP-007): riporta i passi alla chat. */
+		onBeforeFirstPrompt?: (report: OriginProgress) => Promise<boolean>;
 		/**
 		 * Sostituisce la sagoma (editor e barra) restando dentro il composer:
 		 * avvisi e riga di stato restano dove sono. Lo usa /loop, che trasforma
@@ -863,9 +865,11 @@
 				currentTrigger = null;
 				return;
 			}
-			if (onBeforeFirstPrompt && !session.entries.some((entry: TranscriptEntry) => entry.kind === 'user')) {
-				if (!(await onBeforeFirstPrompt())) return;
-			}
+			// Il controllo del primo messaggio gira dopo la bolla, non prima:
+			// l'Invio deve vedersi subito e i passi compaiono in chat.
+			const gate = onBeforeFirstPrompt && !session.entries.some((entry: TranscriptEntry) => entry.kind === 'user')
+				? onBeforeFirstPrompt
+				: undefined;
 			const sent = [...attachments];
 			// «Usa nel messaggio»: la citazione della domanda a margine entra
 			// nel contesto solo adesso, in testa al messaggio inviato.
@@ -912,12 +916,16 @@
 			if (isAlt) behavior = behavior === 'steer' ? 'followUp' : 'steer';
 			// In Piano la bolla prende il badge «Piano».
 			if (session.plan.active) session.plan.notePlanPrompt(wireText);
-			const result = await session.prompt(wireText, imagesToSend, behavior);
-			if (result === 'sent' || result === 'deferred') {
+			let cleared = false;
+			const clearSent = () => {
+				if (cleared) return;
+				cleared = true;
 				clearAfterSend(sent);
 				if (quote && session.btw.quote === quote) session.btw.clearQuote();
 				sentNotes?.clear();
-			}
+			};
+			const result = await session.prompt(wireText, imagesToSend, behavior, gate ? { gate, onShown: clearSent } : {});
+			if (result === 'sent' || result === 'deferred') clearSent();
 		} catch (error) {
 			session.flashNotice(
 				'error',
