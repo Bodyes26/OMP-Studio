@@ -232,6 +232,13 @@ mod tests {
             std::fs::create_dir_all(&path).unwrap();
             let repo = Self(path);
             repo.run(&["init", "-q", "-b", "main"]);
+            // Fine riga deterministico (RV-G1): su Windows il gitconfig di
+            // sistema nasce con `core.autocrlf=true`, e dopo D1 il prodotto lo
+            // rispetta — i file del working tree diventano CRLF. Questi test
+            // confrontano i byte ripristinati con quelli scritti, quindi
+            // vogliono un repository senza conversione. Il prodotto non c'entra:
+            // il comportamento CRLF e' corretto ed e' provato altrove.
+            repo.run(&["config", "core.autocrlf", "false"]);
             repo
         }
         fn run(&self, args: &[&str]) -> String {
@@ -295,6 +302,40 @@ mod tests {
         );
         assert_eq!(repo.head(), snapshot.base);
         assert!(leftovers(&repo.0).unwrap().is_empty());
+    }
+
+    /// Con `core.autocrlf=true` (l'impostazione tipica di Windows) il
+    /// contenuto ripristinato ha i CRLF che l'utente si aspetta, e git vede
+    /// solo il file modificato: il recupero non dipende dai byte sul disco.
+    #[test]
+    fn il_recupero_funziona_con_autocrlf() {
+        let repo = TempRepo::new();
+        repo.run(&["config", "core.autocrlf", "true"]);
+        repo.write("a.txt", "uno\ndue\n");
+        repo.run(&["add", "-A"]);
+        repo.run(&["commit", "-q", "-m", "base"]);
+        std::fs::remove_file(repo.0.join("a.txt")).unwrap();
+        repo.run(&["checkout", "--", "a.txt"]);
+        assert!(std::fs::read(repo.0.join("a.txt")).unwrap().contains(&b'\r'));
+        // Nessuna istantanea da una cartella pulita: e' gia' la meta' di RV-G1.
+        assert!(super::super::copies::local_snapshot(&repo.0).unwrap().is_none());
+
+        repo.write("a.txt", "uno\r\ndue cambiato\r\n");
+        let snapshot = super::super::copies::local_snapshot(&repo.0)
+            .unwrap()
+            .expect("la cartella e' sporca");
+        let pending = begin(&repo.0, &snapshot).unwrap();
+        super::super::copies::clear_worktree(&repo.0, &snapshot).unwrap();
+        assert_eq!(repo.run(&["status", "--porcelain"]), "", "cartella vuota");
+
+        let report = recover(&repo.0).unwrap();
+        assert_eq!(report.applied, vec![pending.reference]);
+        assert_eq!(repo.run(&["status", "--porcelain"]), "M a.txt");
+        // La modifica c'e', nella forma del fine riga configurato.
+        let disk = std::fs::read_to_string(repo.0.join("a.txt")).unwrap();
+        assert!(disk.contains("due cambiato"), "{disk:?}");
+        let diff = repo.run(&["diff", "--numstat"]);
+        assert_eq!(diff, "1\t1\ta.txt", "il diff tocca piu' righe: {diff}");
     }
 
     /// Cartella con modifiche nuove: non si riapplica niente, il riferimento

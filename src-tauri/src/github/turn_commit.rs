@@ -783,6 +783,12 @@ mod tests {
             std::fs::create_dir_all(&path).unwrap();
             let repo = Self(path);
             repo.run(&["init", "-q", "-b", "main"]);
+            // Fine riga deterministico (RV-G1): su Windows il gitconfig di
+            // sistema nasce con `core.autocrlf=true`, e dopo D1 il prodotto lo
+            // rispetta, quindi i file del working tree diventano CRLF. Questi
+            // test confrontano i byte scritti e riletti; i test dedicati al
+            // CRLF riaccendono l'opzione di proposito.
+            repo.run(&["config", "core.autocrlf", "false"]);
             repo
         }
         fn run(&self, args: &[&str]) -> String {
@@ -1185,9 +1191,10 @@ mod tests {
         repo.write("a.txt", "cambiato");
         let started = std::time::Instant::now();
         let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
+        // L'hook dorme 30 secondi: sotto e' «saltato» (D2).
         assert!(result.is_ok(), "{result:?}");
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(10),
+            started.elapsed() < std::time::Duration::from_secs(20),
             "il commit ha aspettato l'hook: {:?}",
             started.elapsed()
         );
@@ -1220,9 +1227,11 @@ mod tests {
         }
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "cambiato");
-        let started = std::time::Instant::now();
-        // Il turno finto di un altro test non deve arrivare qui.
+        // Il turno finto di un altro test non deve arrivare qui. Il cronometro
+        // parte DOPO la guardia: misurerebbe l'attesa del lucchetto, non il
+        // commit (su Windows l'attesa fra test e' di secondi).
         let _gate = other_turn_gate().await;
+        let started = std::time::Instant::now();
         let result = git_turn_commit(
             repo.0.to_string_lossy().to_string(),
             baseline,
@@ -1231,8 +1240,9 @@ mod tests {
         .await
         .unwrap();
         assert!(result.commit.is_some(), "{result:?}");
+        // L'hook dorme 30 secondi: qualunque cosa sotto e' «saltato».
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(10),
+            started.elapsed() < std::time::Duration::from_secs(20),
             "il comando ha aspettato l'hook: {:?}",
             started.elapsed()
         );

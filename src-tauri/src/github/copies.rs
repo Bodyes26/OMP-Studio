@@ -2005,6 +2005,18 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    /// Fine riga deterministico nei repository di test (RV-G1).
+    ///
+    /// Su Windows il gitconfig di sistema nasce con `core.autocrlf=true`, e
+    /// dopo D1 Studio rispetta quella configurazione: i file scritti sul disco
+    /// diventano CRLF, ed e' corretto. Questi test pero' confrontano i byte
+    /// letti dopo un ripristino con quelli scritti, quindi vogliono un
+    /// repository senza conversione. I test dedicati al CRLF riaccendono
+    /// l'opzione esplicitamente.
+    fn autocrlf_off(dir: &Path) {
+        run(dir, &["config", "core.autocrlf", "false"]);
+    }
+
     fn commit(dir: &Path, file: &str, content: &str) -> String {
         if let Some(parent) = dir.join(file).parent() { std::fs::create_dir_all(parent).unwrap(); }
         std::fs::write(dir.join(file), content).unwrap();
@@ -2022,8 +2034,13 @@ mod tests {
         let win = root_path.join("win");
         std::fs::create_dir_all(&mac).unwrap();
         run(&mac, &["init", "-q", "-b", "main"]);
+        autocrlf_off(&mac);
         commit(&mac, "a.txt", "a");
-        run(&root_path, &["clone", "-q", mac.to_str().unwrap(), win.to_str().unwrap()]);
+        // `-c core.autocrlf=false` vale gia' per il checkout del clone: senza,
+        // su Windows il working tree uscirebbe in CRLF e la config scritta
+        // dopo lo lascerebbe cosi'.
+        run(&root_path, &["-c", "core.autocrlf=false", "clone", "-q", mac.to_str().unwrap(), win.to_str().unwrap()]);
+        autocrlf_off(&win);
         run(&win, &["remote", "remove", "origin"]);
         (root, mac, win)
     }
@@ -2526,6 +2543,7 @@ mod tests {
         let work = root.0.join("work");
         std::fs::create_dir_all(&work).unwrap();
         run(&work, &["init", "-q", "-b", "main"]);
+        autocrlf_off(&work);
         // Tre righe: una modifica locale e una remota possono stare su righe
         // diverse e unirsi, come in un vero file di codice.
         commit(&work, "a.txt", "l1\nl2\nl3\n");
@@ -2537,7 +2555,9 @@ mod tests {
     /// Un secondo clone, per pubblicare commit come farebbe un'altra persona.
     fn publisher(root: &Path, origin: &Path, name: &str) -> PathBuf {
         let dir = root.join(name);
-        run(root, &["clone", "-q", origin.to_str().unwrap(), dir.to_str().unwrap()]);
+        // Come per `pair`: il checkout del clone segue la config che passiamo.
+        run(root, &["-c", "core.autocrlf=false", "clone", "-q", origin.to_str().unwrap(), dir.to_str().unwrap()]);
+        autocrlf_off(&dir);
         dir
     }
 
@@ -2846,6 +2866,7 @@ mod tests {
         let root = TempPath::new("");
         std::fs::create_dir_all(&root.0).unwrap();
         run(&root.0, &["init", "-q", "-b", "main"]);
+        autocrlf_off(&root.0);
         assert!(!has_head(&root.0));
         assert!(snapshot(&root.0).is_err());
         assert!(create_bundle(&root.0, &["refs/heads/main".into()], &[]).is_err());
@@ -2933,6 +2954,8 @@ mod tests {
         std::fs::create_dir_all(&theirs).unwrap();
         run(&mine, &["init", "-q", "-b", "main"]);
         run(&theirs, &["init", "-q", "-b", "main"]);
+        autocrlf_off(&mine);
+        autocrlf_off(&theirs);
         let local = commit(&mine, "mine.txt", "mio");
         // Anche l'altra macchina ha un commit: `git branch` su un repository
         // senza HEAD non risolve `main`, e questo test parla di storie
@@ -3223,6 +3246,56 @@ mod tests {
         assert_eq!(run(&win, &["rev-parse", "HEAD"]), head);
     }
 
+    /// Il prodotto con `autocrlf=true` non deve vedere modifiche fantasma
+    /// dopo una riapplicazione: la cartella scritta da `read-tree -m -u`
+    /// segue la configurazione dell'utente (CRLF), quindi `git status` deve
+    /// dire solo «questo file e' cambiato» e il diff deve toccare la sola
+    /// riga locale. E' la proprieta' che conta al posto del confronto byte
+    /// per byte dei test deterministici.
+    #[test]
+    fn una_riapplicazione_con_autocrlf_lascia_lo_stato_giusto() {
+        let (_root, mac, win) = pair();
+        // Un file di tre righe: una modifica locale e una remota stanno su
+        // righe diverse e si uniscono davvero.
+        commit(&mac, "o.txt", "l1\nl2\nl3\n");
+        sync(&win, &mac, &[]);
+        for side in [&mac, &win] {
+            run(side, &["config", "core.autocrlf", "true"]);
+            // Riscrive i file come dopo un checkout Windows: CRLF sul disco,
+            // LF in HEAD.
+            std::fs::remove_file(side.join("o.txt")).unwrap();
+            run(side, &["checkout", "--", "o.txt"]);
+            assert!(std::fs::read(side.join("o.txt")).unwrap().contains(&b'\r'));
+        }
+        // Nessuna modifica fantasma: la cartella e' pulita per git, e
+        // l'istantanea non ha niente da mettere da parte (RV-G1).
+        assert_eq!(run(&win, &["status", "--porcelain"]), "");
+        assert!(local_snapshot(&win).unwrap().is_none());
+
+        // L'altra copia cambia la prima riga, qui si cambia la terza.
+        commit(&mac, "o.txt", "remoto\nl2\nl3\n");
+        std::fs::write(win.join("o.txt"), "l1\r\nl2\r\nlocale\r\n").unwrap();
+        let report = sync(&win, &mac, &[]);
+        assert_eq!(
+            (report[0].state, report[0].reason.clone()),
+            (BranchState::Advanced, None),
+            "la modifica locale doveva riapplicarsi"
+        );
+        assert_eq!(
+            run(&win, &["status", "--porcelain"]),
+            "M o.txt",
+            "git deve vedere solo o.txt modificato"
+        );
+        // Il contenuto sul disco e' la fusione, nella forma che l'utente
+        // aspetta, e il diff tocca solo la riga locale.
+        let disk = std::fs::read_to_string(win.join("o.txt")).unwrap();
+        assert!(disk.contains("remoto") && disk.contains("locale"), "{disk:?}");
+        // Una riga locale sostituita: un `+` e un `-`, non l'intero file.
+        let diff = run(&win, &["diff", "--numstat"]);
+        assert_eq!(diff, "1\t1\to.txt", "il diff tocca piu' righe: {diff}");
+        assert_eq!(run(&win, &["diff", "--cached", "--name-only"]), "", "niente in stage");
+    }
+
     // ── RV-G10: impronta dei file sporchi ─────────────────────────────────
 
     /// Correggere la riga in conflitto cambia dimensione e data del file:
@@ -3262,6 +3335,7 @@ mod tests {
         let other = root.0.join("altro");
         std::fs::create_dir_all(&other).unwrap();
         run(&other, &["init", "-q", "-b", "main"]);
+        autocrlf_off(&other);
         let _first = SyncGuard::acquire(&mac.to_string_lossy()).unwrap();
         assert!(SyncGuard::try_acquire(&other.to_string_lossy()).unwrap().is_some());
     }

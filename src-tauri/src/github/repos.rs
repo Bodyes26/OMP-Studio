@@ -1187,7 +1187,16 @@ mod tests {
     /// che interrompe un clone, non c'e' piu' una scadenza fissa (D7).
     #[test]
     fn l_attesa_del_clone_risponde_all_annullamento() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        // Un figlio portabile che resta in attesa leggendo stdin: `git
+        // cat-file --batch` non esce finche' la pipe e' aperta, su ogni
+        // sistema. `sleep` non esiste sotto `cmd`, quindi non andava bene.
+        let mut child = Command::new("git")
+            .args(["cat-file", "--batch"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let cancel = AtomicBool::new(true);
         assert!(wait_clone(&mut child, &cancel).is_none(), "l'annullamento deve interrompere");
         let _ = child.kill();
