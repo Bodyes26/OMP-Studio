@@ -224,14 +224,42 @@ describe('Commit di fine turno (R-MI-73)', () => {
 		// Una copia sola, di questa macchina: niente commit di fine turno.
 		assert.equal(isSharedProject(project(), [undefined], 'local'), false);
 		assert.equal(isSharedProject(project(), ['local'], 'local'), false);
-		// Una copia su un'altra macchina, accesa o spenta che sia: condiviso.
+		// Una sola copia su un'altra macchina (progetto aperto da remoto):
+		// nemmeno lei e' condivisa, non c'e' nessuna gemella da raggiungere.
+		assert.equal(isSharedProject(project({ machineId: 'mac' }), ['mac'], 'local'), false);
+		// La stessa macchina elencata due volte resta una macchina sola.
+		assert.equal(isSharedProject(project(), ['win', 'win'], 'local'), false);
+		assert.equal(isSharedProject(project(), [undefined, 'local'], 'local'), false);
+		// Due macchine distinte, accese o spente che sia: condiviso.
 		assert.equal(isSharedProject(project(), ['local', 'win'], 'local'), true);
-		assert.equal(isSharedProject(project(), ['win'], 'local'), true);
+		assert.equal(isSharedProject(project(), [undefined, 'win'], 'local'), true);
+		assert.equal(isSharedProject(project({ machineId: 'mac' }), ['mac', 'win'], 'local'), true);
 		// Un prototipo del Laboratorio non si committa mai, anche se ha copie.
 		assert.equal(isSharedProject(project({ labDraft: { prototypeId: 'p1' } }), ['win'], 'local'), false);
 		// Senza percorso canonico non c'e' un repository da committare.
 		assert.equal(isSharedProject(project({ canonicalProjectPath: null }), ['win'], 'local'), false);
 		assert.equal(isSharedProject(null, ['win'], 'local'), false);
+	});
+
+	it('un progetto aperto da remoto con una copia sola non prende istantanea ne commit', async () => {
+		const calls: string[] = [];
+		const deps = createTurnCommitDeps({
+			invoke: (async (command: string) => {
+				calls.push(command);
+				return command === 'git_turn_snapshot' ? [] : { committed: [], commit: null, skipped: null };
+			}) as TurnCommitIpc['invoke'],
+			// Il gruppo ha la sola copia del Mac: questa finestra e' Windows.
+			isShared: (target) => isSharedProject(target, ['mac'], 'win'),
+			machineName: () => 'Mac',
+			afterCommit: () => undefined,
+			log: () => undefined
+		});
+		const commit = createTurnTracker(deps);
+		const ctx = context({ machine: 'mac' });
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		assert.deepEqual(calls, [], 'nessun comando git per una copia sola');
+		assert.equal(commit.baselineFor(ctx.sessionKey), null);
 	});
 
 	it('il confine IPC vero manda al backend i comandi e gli argomenti attesi', async () => {

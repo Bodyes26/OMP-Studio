@@ -9,7 +9,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { autoDispatchGate, migrateTaskMachine, runsTaskHere } from '../src/lib/stores/autoDispatchGate.ts';
+import { autoDispatchGate, chooseTaskStart, migrateTaskMachine, runsTaskHere, type StartCopy } from '../src/lib/stores/autoDispatchGate.ts';
 import { autoDispatchPlan, autoDispatchRow } from '../src/lib/stores/autoDispatchPlan.ts';
 import { groupByRepositoryPerMachine } from '../src/lib/stores/projectCopyIdentity.ts';
 import { repositoryIdentityOf } from '../src/lib/stores/projectCopyIdentity.ts';
@@ -162,9 +162,14 @@ describe('RV-F3: la macchina del task salvata in forma assoluta', () => {
 		assert.equal(taskPinnedTo(undefined, here), false, 'nessuna scelta: «auto»');
 	});
 
-	it('`local` e l id proprio valgono «qui»; quello di un altra macchina no', () => {
+	it('`local` vale la macchina che ha scritto la coda, mai quella che legge', () => {
 		assert.equal(runsTaskHere(undefined, HERE), true);
-		assert.equal(runsTaskHere('local', HERE), true);
+		// Coda scritta da questo Mac: `local` e' il Mac.
+		assert.equal(runsTaskHere('local', HERE, 'mac-uuid'), true);
+		// Stessa coda vista dal PC: `local` resta del Mac, non diventa il PC.
+		assert.equal(runsTaskHere('local', THERE, 'mac-uuid'), false);
+		// Senza proprietario noto non si attribuisce a chi legge.
+		assert.equal(runsTaskHere('local', HERE), false);
 		assert.equal(runsTaskHere('mac-uuid', HERE), true);
 		assert.equal(runsTaskHere('pc-uuid', HERE), false);
 	});
@@ -277,5 +282,81 @@ describe('RV-F3: migrazione di `local` gia salvato nelle code', () => {
 	it('gli id assoluti non si toccano', () => {
 		assert.equal(migrateTaskMachine('pc-uuid', 'mac-uuid'), 'pc-uuid');
 		assert.equal(migrateTaskMachine(undefined, 'mac-uuid'), undefined);
+	});
+});
+
+describe('S11-Q2: dove parte un avvio manuale', () => {
+	const copy = (machineId: string, over: Partial<StartCopy> = {}): StartCopy => ({
+		machineId,
+		projectId: `p-${machineId}`,
+		projectPath: `/p/${machineId}`,
+		name: machineId,
+		online: true,
+		autoDispatch: false,
+		enabledAt: null,
+		lastUsed: null,
+		...over
+	});
+	// HERE e' questo Mac (`local` + id assoluto `mac-uuid`): il peer e' `pc-uuid`.
+	const copies = () => [
+		copy('local', { self: true, lastUsed: 10, autoDispatch: true, enabledAt: 5 }),
+		copy('pc-uuid', { lastUsed: 20 })
+	];
+
+	it('macchina assegnata: parte li', () => {
+		const decision = chooseTaskStart(copies(), 'pc-uuid', 'local', HERE);
+		assert.equal(decision?.kind, 'copy');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'assigned');
+	});
+
+	it('l id assoluto di questa macchina vale la copia locale', () => {
+		const decision = chooseTaskStart(copies(), 'mac-uuid', 'local', HERE);
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.self : false, true);
+	});
+
+	it('assegnata ma spenta: stato esplicito, non un avvio altrove', () => {
+		const list = copies();
+		list[1]!.online = false;
+		const decision = chooseTaskStart(list, 'pc-uuid', 'local', HERE);
+		assert.equal(decision?.kind, 'unavailable');
+		assert.equal(decision?.kind === 'unavailable' ? decision.reason : '', 'assigned');
+		assert.equal(decision?.kind === 'unavailable' ? decision.unknown : true, false);
+	});
+
+	it('assegnata a una macchina sparita: stato esplicito', () => {
+		const decision = chooseTaskStart(copies(), 'gone-uuid', 'local', HERE);
+		assert.equal(decision?.kind, 'unavailable');
+		assert.equal(decision?.kind === 'unavailable' ? decision.unknown : false, true);
+	});
+
+	it('senza assegnazione parte dove e acceso l auto-avvio', () => {
+		const decision = chooseTaskStart(copies(), undefined, 'local', HERE);
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'owner');
+	});
+
+	it('auto-avvio spento ovunque: ultima copia usata', () => {
+		const list = copies();
+		list[0]!.autoDispatch = false;
+		const decision = chooseTaskStart(list, null, 'local', HERE);
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'last-used');
+	});
+
+	it('auto-avvio spento ovunque e ultima copia spenta: stato esplicito', () => {
+		const list = copies();
+		list[0]!.autoDispatch = false;
+		list[1]!.online = false;
+		const decision = chooseTaskStart(list, undefined, 'local', HERE);
+		assert.equal(decision?.kind, 'unavailable');
+		assert.equal(decision?.kind === 'unavailable' ? decision.machineId : '', 'pc-uuid');
+	});
+
+	it('un `local` nella coda vale la macchina che l ha scritta', () => {
+		// Coda scritta dal PC: il suo `local` e' il PC, non questo Mac.
+		const decision = chooseTaskStart(copies(), 'local', 'pc-uuid', HERE);
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
 	});
 });

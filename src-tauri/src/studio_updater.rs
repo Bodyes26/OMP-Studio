@@ -49,6 +49,60 @@ pub struct StudioDownloadProgress {
     pub percentage: f64,
     pub speed_bytes_per_sec: u64,
     pub error: Option<String>,
+    /// Operazione che ha prodotto l'evento (S11-U1): chi aspetta il proprio
+    /// pacchetto ignora il progresso di un'altra richiesta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
+impl StudioDownloadProgress {
+    fn new(
+        operation_id: &str,
+        status: &str,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+        speed_bytes_per_sec: u64,
+        error: Option<String>,
+    ) -> Self {
+        let total_bytes = if total_bytes > 0 { total_bytes } else { downloaded_bytes };
+        let percentage = if total_bytes > 0 {
+            ((downloaded_bytes as f64 / total_bytes as f64) * 100.0).min(100.0)
+        } else {
+            0.0
+        };
+        Self {
+            status: status.to_string(),
+            downloaded_bytes,
+            total_bytes,
+            percentage,
+            speed_bytes_per_sec,
+            error,
+            operation_id: Some(operation_id.to_string()),
+        }
+    }
+}
+
+/// Emette il progresso del download per la sola operazione che lo ha chiesto.
+fn emit_download_progress(
+    app: &AppHandle,
+    operation_id: &str,
+    status: &str,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    speed_bytes_per_sec: u64,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "studio_update_progress",
+        StudioDownloadProgress::new(
+            operation_id,
+            status,
+            downloaded_bytes,
+            total_bytes,
+            speed_bytes_per_sec,
+            error,
+        ),
+    );
 }
 
 // GitHub API Models
@@ -102,15 +156,49 @@ pub struct StudioReleaseCandidate {
     pub manifest_sha256: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedInstaller {
     pub path: PathBuf,
     pub sha256: String,
+    /// Operazione che ha verificato il pacchetto (S11-U1): l'installazione
+    /// accetta solo il pacchetto della propria richiesta.
+    pub operation_id: String,
+}
+
+/// Da dove e' partita un'operazione di aggiornamento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateOperationOrigin {
+    /// Download chiesto dalla finestra di questa macchina.
+    Local,
+    /// Aggiornamento chiesto da un'altra macchina (R-MI-38).
+    Remote,
+}
+
+/// L'aggiornamento che possiede questa macchina (S11-U1): richiesta, versione,
+/// pacchetto verificato, eventi e installazione condividono `id`. Una sola
+/// operazione alla volta, in attesa o in corso.
+#[derive(Debug, Clone)]
+pub struct UpdateOperation {
+    pub id: String,
+    pub origin: UpdateOperationOrigin,
+    pub version: Option<String>,
+    /// Ultimo segno di vita di chi segue l'operazione: un'attesa lunga con lo
+    /// stesso lavoro attivo non la fa scadere, un silenzio di
+    /// `UPDATE_OPERATION_STALE` si'.
+    pub touched_at: Instant,
+    /// File finale in preparazione: serve ad annullare anche il `.downloading`.
+    pub target_path: Option<PathBuf>,
 }
 
 pub struct StudioUpdaterState {
     pub is_downloading: Arc<AtomicBool>,
     pub cancel_flag: Arc<AtomicBool>,
+    /// Operazione in corso su questa macchina. Un solo slot: un download
+    /// locale o remoto successivo non sostituisce un pacchetto in attesa.
+    pub active_update: Arc<Mutex<Option<UpdateOperation>>>,
+    /// Pacchetto verificato. Porta con se' l'operazione che lo ha verificato:
+    /// l'installazione accetta solo il pacchetto della propria richiesta.
     pub verified_installer: Arc<Mutex<Option<VerifiedInstaller>>>,
     pub current_target_path: Arc<Mutex<Option<PathBuf>>>,
     /// Hash verificato per URL di download (RV-U1): un solo campo globale
@@ -139,6 +227,7 @@ impl StudioUpdaterState {
         Self {
             is_downloading: Arc::new(AtomicBool::new(false)),
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_update: Arc::new(Mutex::new(None)),
             verified_installer: Arc::new(Mutex::new(None)),
             current_target_path: Arc::new(Mutex::new(None)),
             expected_sha256: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -940,15 +1029,246 @@ fn expected_hash_for<'a>(
     expected.get(download_url).map(String::as_str)
 }
 
-/// Precondizioni di un download (RV-U3): nessuna installazione in corso e un
-/// solo download alla volta.
-fn begin_download(state: &StudioUpdaterState) -> Result<(), String> {
+/// Silenzio oltre il quale un'operazione si considera abbandonata (S11-U1).
+/// Non e' il tempo di attesa: chi segue l'operazione rinnova `touched_at`
+/// mentre la macchina e' occupata, quindi quindici minuti con lo stesso lavoro
+/// attivo non liberano nulla. Libera solo il silenzio o un esito terminale.
+const UPDATE_OPERATION_STALE: Duration = Duration::from_secs(15 * 60);
+
+/// Vero se l'operazione sta ancora usando la macchina: un download o
+/// un'installazione in corso, oppure un segno di vita recente di chi la segue.
+fn operation_is_alive(
+    operation: &UpdateOperation,
+    downloading: bool,
+    installing: bool,
+    now: Instant,
+) -> bool {
+    downloading
+        || installing
+        || now.saturating_duration_since(operation.touched_at) < UPDATE_OPERATION_STALE
+}
+
+/// Perche' una nuova operazione non puo' partire (`None` = puo').
+///
+/// Un pacchetto in attesa appartiene a una richiesta: un download locale o
+/// remoto successivo non lo sostituisce. Un download locale puo' sostituire un
+/// pacchetto locale rimasto li' (finestra ricaricata), mai uno remoto in attesa
+/// (S11-U1).
+fn operation_refusal(
+    active: Option<&UpdateOperation>,
+    operation_id: &str,
+    origin: UpdateOperationOrigin,
+    downloading: bool,
+    installing: bool,
+    package_ready: bool,
+    now: Instant,
+) -> Option<&'static str> {
+    if installing {
+        return Some("installing");
+    }
+    let Some(active) = active else {
+        return if origin == UpdateOperationOrigin::Remote {
+            Some("unknown-remote")
+        } else {
+            None
+        };
+    };
+    if active.id == operation_id {
+        return if package_ready {
+            Some("package-ready")
+        } else {
+            None
+        };
+    }
+    if operation_is_alive(active, downloading, installing, now) {
+        let replaceable = origin == UpdateOperationOrigin::Local
+            && active.origin == UpdateOperationOrigin::Local
+            && package_ready;
+        if !replaceable {
+            return Some("busy");
+        }
+    }
+    // Operazione abbandonata o pacchetto locale sostituibile.
+    None
+}
+
+/// Libera la macchina dall'operazione (download fallito o annullato).
+fn release_operation(
+    active: &Mutex<Option<UpdateOperation>>,
+    is_downloading: &AtomicBool,
+    operation_id: &str,
+) {
+    let mut guard = active.lock();
+    if guard.as_ref().is_some_and(|entry| entry.id == operation_id) {
+        *guard = None;
+    }
+    is_downloading.store(false, Ordering::SeqCst);
+}
+
+/// L'operazione e' finita (installazione avviata o esito terminale remoto):
+/// la macchina torna libera per una richiesta nuova.
+fn complete_operation(active: &Mutex<Option<UpdateOperation>>, operation_id: &str) {
+    let mut guard = active.lock();
+    if guard.as_ref().is_some_and(|entry| entry.id == operation_id) {
+        *guard = None;
+    }
+}
+
+fn set_target_path(active: &Mutex<Option<UpdateOperation>>, operation_id: &str, target: PathBuf) {
+    if let Some(entry) = active.lock().as_mut() {
+        if entry.id == operation_id {
+            entry.target_path = Some(target);
+        }
+    }
+}
+
+/// Registra il pacchetto verificato solo se l'operazione esiste ancora: il
+/// completamento di un download annullato non deve resuscitare un pacchetto.
+fn store_verified_package(
+    active: &Mutex<Option<UpdateOperation>>,
+    verified: &Mutex<Option<VerifiedInstaller>>,
+    operation_id: &str,
+    installer: VerifiedInstaller,
+) -> bool {
+    {
+        let mut guard = active.lock();
+        match guard.as_mut() {
+            Some(entry) if entry.id == operation_id => {
+                entry.target_path = None;
+                entry.touched_at = Instant::now();
+            }
+            _ => return false,
+        }
+    }
+    *verified.lock() = Some(installer);
+    true
+}
+
+/// Il pacchetto da installare per la richiesta che lo chiede. Un pacchetto di
+/// un'altra operazione non si installa mai (S11-U1).
+fn package_for_installation(
+    active: &Mutex<Option<UpdateOperation>>,
+    verified: &Mutex<Option<VerifiedInstaller>>,
+    operation_id: &str,
+) -> Result<VerifiedInstaller, &'static str> {
+    let active = active.lock();
+    match active.as_ref() {
+        Some(entry) if entry.id == operation_id => {}
+        Some(_) => return Err("foreign"),
+        None => return Err("missing"),
+    }
+    let mut verified = verified.lock();
+    match verified.as_mut() {
+        Some(installer) if installer.operation_id == operation_id => Ok(installer.clone()),
+        Some(_) => Err("foreign"),
+        None => Err("not-downloaded"),
+    }
+}
+
+/// Dimentica e cancella il pacchetto di quell'operazione, che non e' piu'
+/// installabile (file sparito, hash cambiato, download rifatto).
+fn discard_package(verified: &Mutex<Option<VerifiedInstaller>>, operation_id: &str) {
+    let mut guard = verified.lock();
+    if guard
+        .as_ref()
+        .is_some_and(|pkg| pkg.operation_id == operation_id)
+    {
+        if let Some(pkg) = guard.take() {
+            let _ = std::fs::remove_file(&pkg.path);
+        }
+    }
+}
+
+/// Installazione rifiutata prima di avviare l'installer: senza pacchetto non
+/// c'e' piu' nulla da installare, quindi la macchina torna libera (S11-U1).
+fn drop_install_package(state: &StudioUpdaterState, operation_id: &str) {
+    discard_package(&state.verified_installer, operation_id);
+    complete_operation(&state.active_update, operation_id);
+}
+
+/// Elimina il file finale e il `.downloading` di un percorso in preparazione.
+fn remove_target_files(target: &Path) {
+    let filename = target.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if !filename.is_empty() {
+        let part = target.with_file_name(format!("{filename}.downloading"));
+        if part.exists() {
+            let _ = std::fs::remove_file(&part);
+        }
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(target);
+    }
+}
+
+/// Precondizioni di un download: nessuna installazione in corso, un solo
+/// download alla volta e nessun altro aggiornamento in attesa (RV-U3,
+/// S11-U1). `Remote` vale solo per una richiesta gia' registrata da un'altra
+/// macchina: un evento tardivo non apre un download nuovo.
+fn begin_download(
+    state: &StudioUpdaterState,
+    operation_id: &str,
+    origin: UpdateOperationOrigin,
+) -> Result<(), String> {
+    let operation_id = operation_id.trim();
+    if operation_id.is_empty() {
+        return Err(crate::tr!(
+            "Richiesta di aggiornamento senza identificativo",
+            "Update request without an identifier"
+        )
+        .to_string());
+    }
     if state.installing.load(Ordering::SeqCst) {
         return Err(crate::tr!(
             "Un'installazione e' in corso: riprova quando Studio ha finito",
             "An installation is in progress: retry when Studio has finished"
         )
         .to_string());
+    }
+    let mut active = state.active_update.lock();
+    let now = Instant::now();
+    let downloading = state.is_downloading.load(Ordering::SeqCst);
+    let package_ready = {
+        let verified = state.verified_installer.lock();
+        active
+            .as_ref()
+            .is_some_and(|entry| verified.as_ref().is_some_and(|pkg| pkg.operation_id == entry.id))
+    };
+    if let Some(reason) = operation_refusal(
+        active.as_ref(),
+        operation_id,
+        origin,
+        downloading,
+        false,
+        package_ready,
+        now,
+    ) {
+        return Err(match reason {
+            "unknown-remote" => crate::tr!(
+                "Questa richiesta di aggiornamento da un'altra macchina non e' piu' attiva",
+                "This remote update request is no longer active"
+            ),
+            "package-ready" => crate::tr!(
+                "Un aggiornamento e' gia' pronto per l'installazione: installalo o annullalo prima di scaricarne un altro",
+                "An update is already ready to install: install or cancel it before downloading another"
+            ),
+            _ => crate::tr!(
+                "Un altro aggiornamento e' gia' in preparazione su questa macchina: attendi che finisca o annullalo",
+                "Another update is already being prepared on this machine: wait for it or cancel it"
+            ),
+        }
+        .to_string());
+    }
+    // Sostituzione ammessa: il pacchetto della vecchia operazione non serve
+    // piu' a nessuno e non deve restare sul disco.
+    if let Some(previous) = active.as_ref() {
+        if previous.id != operation_id {
+            if let Some(verified) = state.verified_installer.lock().take() {
+                let _ = std::fs::remove_file(&verified.path);
+            }
+            if let Some(target) = &previous.target_path {
+                remove_target_files(target);
+            }
+        }
     }
     if state
         .is_downloading
@@ -961,6 +1281,17 @@ fn begin_download(state: &StudioUpdaterState) -> Result<(), String> {
         )
         .to_string());
     }
+    let version = active
+        .as_ref()
+        .filter(|entry| entry.id == operation_id)
+        .and_then(|entry| entry.version.clone());
+    *active = Some(UpdateOperation {
+        id: operation_id.to_string(),
+        origin,
+        version,
+        touched_at: now,
+        target_path: None,
+    });
     Ok(())
 }
 
@@ -1087,13 +1418,17 @@ pub async fn check_studio_update(
 pub async fn start_studio_update_download(
     app: AppHandle,
     state: State<'_, StudioUpdaterState>,
+    operation_id: String,
+    origin: UpdateOperationOrigin,
     download_url: String,
     filename: String,
     expected_sha256: Option<String>,
 ) -> Result<String, String> {
+    let operation_id = operation_id.trim().to_string();
     // 1. Un'installazione in corso usa l'installer gia' verificato (RV-U3), e
-    // un solo download alla volta.
-    begin_download(&state)?;
+    // un solo download alla volta. Un'operazione gia' in attesa non viene
+    // sostituita (S11-U1).
+    begin_download(&state, &operation_id, origin)?;
 
     // 2. Risoluzione e validazione obbligatoria dell'hash SHA256, contro la
     // voce dell'URL che si sta scaricando (RV-U1): un solo hash globale veniva
@@ -1105,7 +1440,7 @@ pub async fn start_studio_update_download(
     ) {
         (Some(param_hash), Some(stored_hash)) => {
             if !param_hash.eq_ignore_ascii_case(&stored_hash) {
-                state.is_downloading.store(false, Ordering::SeqCst);
+                release_operation(&state.active_update, &state.is_downloading, &operation_id);
                 return Err(crate::tr!(
                     "Discrepanza di checksum SHA256 tra richiesta e release verificata: download rifiutato.",
                     "SHA256 checksum mismatch between the request and the verified release: download refused."
@@ -1117,7 +1452,7 @@ pub async fn start_studio_update_download(
         (Some(param_hash), None) => param_hash,
         (None, Some(stored_hash)) => stored_hash,
         (None, None) => {
-            state.is_downloading.store(false, Ordering::SeqCst);
+            release_operation(&state.active_update, &state.is_downloading, &operation_id);
             return Err(crate::tr!(
                 "Checksum SHA256 non disponibile per questa release. Per motivi di sicurezza l'installazione è rifiutata.",
                 "No SHA256 checksum available for this release. Installation is refused for security reasons."
@@ -1128,7 +1463,7 @@ pub async fn start_studio_update_download(
 
     // 3. Confinamento URL di download: solo server GitHub ufficiali
     if !is_trusted_download_url(&download_url) {
-        state.is_downloading.store(false, Ordering::SeqCst);
+        release_operation(&state.active_update, &state.is_downloading, &operation_id);
         return Err(crate::tr!(
             format!(
                 "URL di download non attendibile o non autorizzato: {}",
@@ -1142,7 +1477,7 @@ pub async fn start_studio_update_download(
     let safe_filename = match sanitize_installer_filename(&filename) {
         Ok(f) => f,
         Err(e) => {
-            state.is_downloading.store(false, Ordering::SeqCst);
+            release_operation(&state.active_update, &state.is_downloading, &operation_id);
             return Err(crate::tr!(
                 format!("Nome file installer non sicuro: {}", e),
                 format!("Unsafe installer file name: {}", e)
@@ -1153,7 +1488,7 @@ pub async fn start_studio_update_download(
     let temp_dir = match get_safe_temp_updates_dir() {
         Ok(d) => d,
         Err(e) => {
-            state.is_downloading.store(false, Ordering::SeqCst);
+            release_operation(&state.active_update, &state.is_downloading, &operation_id);
             return Err(e);
         }
     };
@@ -1170,17 +1505,19 @@ pub async fn start_studio_update_download(
     }
 
     state.cancel_flag.store(false, Ordering::SeqCst);
-    *state.verified_installer.lock() = None;
+    discard_package(&state.verified_installer, &operation_id);
+    set_target_path(&state.active_update, &operation_id, target_path.clone());
     *state.current_target_path.lock() = Some(target_path.clone());
 
     let is_downloading = Arc::clone(&state.is_downloading);
     let cancel_flag = Arc::clone(&state.cancel_flag);
+    let active_update = Arc::clone(&state.active_update);
     let verified_installer = Arc::clone(&state.verified_installer);
     let current_target_path = Arc::clone(&state.current_target_path);
+    let operation_id_for_thread = operation_id.clone();
     let app_handle = app.clone();
     let target_path_for_thread = target_path.clone();
     let part_path_for_thread = part_path.clone();
-    let target_path_str = target_path.to_string_lossy().to_string();
     let expected_hash = verified_expected_hash;
 
     tokio::spawn(async move {
@@ -1201,20 +1538,18 @@ pub async fn start_studio_update_download(
             Err(e) => {
                 cleanup_temp_files();
                 *current_target_path.lock() = None;
-                is_downloading.store(false, Ordering::SeqCst);
-                let _ = app_handle.emit(
-                    "studio_update_progress",
-                    StudioDownloadProgress {
-                        status: "error".to_string(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percentage: 0.0,
-                        speed_bytes_per_sec: 0,
-                        error: Some(crate::tr!(
-                            format!("Errore inizializzazione client: {}", e),
-                            format!("Client initialization error: {}", e)
-                        )),
-                    },
+                release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                emit_download_progress(
+                    &app_handle,
+                    &operation_id_for_thread,
+                    "error",
+                    0,
+                    0,
+                    0,
+                    Some(crate::tr!(
+                        format!("Errore inizializzazione client: {}", e),
+                        format!("Client initialization error: {}", e)
+                    )),
                 );
                 return;
             }
@@ -1233,43 +1568,39 @@ pub async fn start_studio_update_download(
             Ok(res) => {
                 cleanup_temp_files();
                 *current_target_path.lock() = None;
-                is_downloading.store(false, Ordering::SeqCst);
-                let _ = app_handle.emit(
-                    "studio_update_progress",
-                    StudioDownloadProgress {
-                        status: "error".to_string(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percentage: 0.0,
-                        speed_bytes_per_sec: 0,
-                        error: Some(crate::tr!(
-                            format!(
-                                "Server di download ha risposto con codice {}",
-                                res.status()
-                            ),
-                            format!("Download server answered with code {}", res.status())
-                        )),
-                    },
+                release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                emit_download_progress(
+                    &app_handle,
+                    &operation_id_for_thread,
+                    "error",
+                    0,
+                    0,
+                    0,
+                    Some(crate::tr!(
+                        format!(
+                            "Server di download ha risposto con codice {}",
+                            res.status()
+                        ),
+                        format!("Download server answered with code {}", res.status())
+                    )),
                 );
                 return;
             }
             Err(e) => {
                 cleanup_temp_files();
                 *current_target_path.lock() = None;
-                is_downloading.store(false, Ordering::SeqCst);
-                let _ = app_handle.emit(
-                    "studio_update_progress",
-                    StudioDownloadProgress {
-                        status: "error".to_string(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percentage: 0.0,
-                        speed_bytes_per_sec: 0,
-                        error: Some(crate::tr!(
-                            format!("Errore connessione durante il download: {}", e),
-                            format!("Connection error during the download: {}", e)
-                        )),
-                    },
+                release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                emit_download_progress(
+                    &app_handle,
+                    &operation_id_for_thread,
+                    "error",
+                    0,
+                    0,
+                    0,
+                    Some(crate::tr!(
+                        format!("Errore connessione durante il download: {}", e),
+                        format!("Connection error during the download: {}", e)
+                    )),
                 );
                 return;
             }
@@ -1283,20 +1614,18 @@ pub async fn start_studio_update_download(
             Err(e) => {
                 cleanup_temp_files();
                 *current_target_path.lock() = None;
-                is_downloading.store(false, Ordering::SeqCst);
-                let _ = app_handle.emit(
-                    "studio_update_progress",
-                    StudioDownloadProgress {
-                        status: "error".to_string(),
-                        downloaded_bytes: 0,
-                        total_bytes: total_size,
-                        percentage: 0.0,
-                        speed_bytes_per_sec: 0,
-                        error: Some(crate::tr!(
-                            format!("Impossibile creare il file temporaneo su disco: {}", e),
-                            format!("Could not create the temporary file on disk: {}", e)
-                        )),
-                    },
+                release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                emit_download_progress(
+                    &app_handle,
+                    &operation_id_for_thread,
+                    "error",
+                    0,
+                    total_size,
+                    0,
+                    Some(crate::tr!(
+                        format!("Impossibile creare il file temporaneo su disco: {}", e),
+                        format!("Could not create the temporary file on disk: {}", e)
+                    )),
                 );
                 return;
             }
@@ -1316,21 +1645,15 @@ pub async fn start_studio_update_download(
                 cleanup_temp_files();
                 *current_target_path.lock() = None;
                 *verified_installer.lock() = None;
-                is_downloading.store(false, Ordering::SeqCst);
-                let _ = app_handle.emit(
-                    "studio_update_progress",
-                    StudioDownloadProgress {
-                        status: "cancelled".to_string(),
-                        downloaded_bytes,
-                        total_bytes: total_size,
-                        percentage: if total_size > 0 {
-                            (downloaded_bytes as f64 / total_size as f64) * 100.0
-                        } else {
-                            0.0
-                        },
-                        speed_bytes_per_sec: 0,
-                        error: None,
-                    },
+                release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                emit_download_progress(
+                    &app_handle,
+                    &operation_id_for_thread,
+                    "cancelled",
+                    downloaded_bytes,
+                    total_size,
+                    0,
+                    None,
                 );
                 return;
             }
@@ -1342,24 +1665,18 @@ pub async fn start_studio_update_download(
                         cleanup_temp_files();
                         *current_target_path.lock() = None;
                         *verified_installer.lock() = None;
-                        is_downloading.store(false, Ordering::SeqCst);
-                        let _ = app_handle.emit(
-                            "studio_update_progress",
-                            StudioDownloadProgress {
-                                status: "error".to_string(),
-                                downloaded_bytes,
-                                total_bytes: total_size,
-                                percentage: if total_size > 0 {
-                                    (downloaded_bytes as f64 / total_size as f64) * 100.0
-                                } else {
-                                    0.0
-                                },
-                                speed_bytes_per_sec: 0,
-                                error: Some(crate::tr!(
-                                    format!("Errore di scrittura su disco: {}", e),
-                                    format!("Disk write error: {}", e)
-                                )),
-                            },
+                        release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                        emit_download_progress(
+                            &app_handle,
+                            &operation_id_for_thread,
+                            "error",
+                            downloaded_bytes,
+                            total_size,
+                            0,
+                            Some(crate::tr!(
+                                format!("Errore di scrittura su disco: {}", e),
+                                format!("Disk write error: {}", e)
+                            )),
                         );
                         return;
                     }
@@ -1382,22 +1699,14 @@ pub async fn start_studio_update_download(
                         bytes_since_last_emit = 0;
                         last_progress_emit = now;
 
-                        let percentage = if total_size > 0 {
-                            ((downloaded_bytes as f64 / total_size as f64) * 100.0).min(100.0)
-                        } else {
-                            0.0
-                        };
-
-                        let _ = app_handle.emit(
-                            "studio_update_progress",
-                            StudioDownloadProgress {
-                                status: "downloading".to_string(),
-                                downloaded_bytes,
-                                total_bytes: total_size,
-                                percentage,
-                                speed_bytes_per_sec: current_speed,
-                                error: None,
-                            },
+                        emit_download_progress(
+                            &app_handle,
+                            &operation_id_for_thread,
+                            "downloading",
+                            downloaded_bytes,
+                            total_size,
+                            current_speed,
+                            None,
                         );
                     }
                 }
@@ -1406,24 +1715,18 @@ pub async fn start_studio_update_download(
                     cleanup_temp_files();
                     *current_target_path.lock() = None;
                     *verified_installer.lock() = None;
-                    is_downloading.store(false, Ordering::SeqCst);
-                    let _ = app_handle.emit(
-                        "studio_update_progress",
-                        StudioDownloadProgress {
-                            status: "error".to_string(),
-                            downloaded_bytes,
-                            total_bytes: total_size,
-                            percentage: if total_size > 0 {
-                                (downloaded_bytes as f64 / total_size as f64) * 100.0
-                            } else {
-                                0.0
-                            },
-                            speed_bytes_per_sec: 0,
-                            error: Some(crate::tr!(
-                                format!("Errore durante la ricezione dati: {}", e),
-                                format!("Error while receiving data: {}", e)
-                            )),
-                        },
+                    release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+                    emit_download_progress(
+                        &app_handle,
+                        &operation_id_for_thread,
+                        "error",
+                        downloaded_bytes,
+                        total_size,
+                        0,
+                        Some(crate::tr!(
+                            format!("Errore durante la ricezione dati: {}", e),
+                            format!("Error while receiving data: {}", e)
+                        )),
                     );
                     return;
                 }
@@ -1435,20 +1738,18 @@ pub async fn start_studio_update_download(
             cleanup_temp_files();
             *current_target_path.lock() = None;
             *verified_installer.lock() = None;
-            is_downloading.store(false, Ordering::SeqCst);
-            let _ = app_handle.emit(
-                "studio_update_progress",
-                StudioDownloadProgress {
-                    status: "error".to_string(),
-                    downloaded_bytes,
-                    total_bytes: total_size,
-                    percentage: 100.0,
-                    speed_bytes_per_sec: 0,
-                    error: Some(crate::tr!(
-                        format!("Errore nel completamento scrittura file: {}", e),
-                        format!("Error while finishing the file write: {}", e)
-                    )),
-                },
+            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+            emit_download_progress(
+                &app_handle,
+                &operation_id_for_thread,
+                "error",
+                downloaded_bytes,
+                total_size,
+                0,
+                Some(crate::tr!(
+                    format!("Errore nel completamento scrittura file: {}", e),
+                    format!("Error while finishing the file write: {}", e)
+                )),
             );
             return;
         }
@@ -1461,7 +1762,7 @@ pub async fn start_studio_update_download(
             cleanup_temp_files();
             *current_target_path.lock() = None;
             *verified_installer.lock() = None;
-            is_downloading.store(false, Ordering::SeqCst);
+            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
 
             let err_msg = crate::tr!(
                 format!(
@@ -1473,20 +1774,14 @@ pub async fn start_studio_update_download(
                     expected_hash, computed_sha256
                 )
             );
-            let _ = app_handle.emit(
-                "studio_update_progress",
-                StudioDownloadProgress {
-                    status: "error".to_string(),
-                    downloaded_bytes,
-                    total_bytes: if total_size > 0 {
-                        total_size
-                    } else {
-                        downloaded_bytes
-                    },
-                    percentage: 100.0,
-                    speed_bytes_per_sec: 0,
-                    error: Some(err_msg),
-                },
+            emit_download_progress(
+                &app_handle,
+                &operation_id_for_thread,
+                "error",
+                downloaded_bytes,
+                total_size,
+                0,
+                Some(err_msg),
             );
             return;
         }
@@ -1496,31 +1791,40 @@ pub async fn start_studio_update_download(
             cleanup_temp_files();
             *current_target_path.lock() = None;
             *verified_installer.lock() = None;
-            is_downloading.store(false, Ordering::SeqCst);
-            let _ = app_handle.emit(
-                "studio_update_progress",
-                StudioDownloadProgress {
-                    status: "error".to_string(),
-                    downloaded_bytes,
-                    total_bytes: total_size,
-                    percentage: 100.0,
-                    speed_bytes_per_sec: 0,
-                    error: Some(crate::tr!(
-                        format!("Impossibile finalizzare il file scaricato: {}", e),
-                        format!("Could not finalize the downloaded file: {}", e)
-                    )),
-                },
+            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+            emit_download_progress(
+                &app_handle,
+                &operation_id_for_thread,
+                "error",
+                downloaded_bytes,
+                total_size,
+                0,
+                Some(crate::tr!(
+                    format!("Impossibile finalizzare il file scaricato: {}", e),
+                    format!("Could not finalize the downloaded file: {}", e)
+                )),
             );
             return;
         }
 
-        // Salva le informazioni del pacchetto verificato
-        *verified_installer.lock() = Some(VerifiedInstaller {
-            path: target_path_for_thread.clone(),
-            sha256: computed_sha256,
-        });
+        // Salva le informazioni del pacchetto verificato, solo se l'operazione
+        // esiste ancora: un download annullato non resuscita un pacchetto.
+        let stored = store_verified_package(
+            &active_update,
+            &verified_installer,
+            &operation_id_for_thread,
+            VerifiedInstaller {
+                path: target_path_for_thread.clone(),
+                sha256: computed_sha256,
+                operation_id: operation_id_for_thread.clone(),
+            },
+        );
         *current_target_path.lock() = None;
         is_downloading.store(false, Ordering::SeqCst);
+        if !stored {
+            cleanup_temp_files();
+            return;
+        }
 
         let total_time = start_time.elapsed().as_secs_f64();
         let avg_speed = if total_time > 0.0 {
@@ -1529,24 +1833,18 @@ pub async fn start_studio_update_download(
             0
         };
 
-        let _ = app_handle.emit(
-            "studio_update_progress",
-            StudioDownloadProgress {
-                status: "finished".to_string(),
-                downloaded_bytes,
-                total_bytes: if total_size > 0 {
-                    total_size
-                } else {
-                    downloaded_bytes
-                },
-                percentage: 100.0,
-                speed_bytes_per_sec: avg_speed,
-                error: None,
-            },
+        emit_download_progress(
+            &app_handle,
+            &operation_id_for_thread,
+            "finished",
+            downloaded_bytes,
+            total_size,
+            avg_speed,
+            None,
         );
     });
 
-    Ok(target_path_str)
+    Ok(operation_id)
 }
 
 /// Aggiornamento chiesto da un'altra macchina (R-MI-38): stato letto da chi
@@ -1556,46 +1854,121 @@ pub async fn start_studio_update_download(
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteUpdateStatus {
+    /// Operazione a cui appartengono questa richiesta, il suo pacchetto e i
+    /// suoi eventi (S11-U1). Un riscontro di un'altra richiesta non tocca
+    /// questo stato.
+    pub operation_id: String,
     pub version: String,
     pub requested_by: String,
     /// `starting`, `downloading`, `waiting`, `installing`, `failed`,
     /// `manual`, `cancelled`. `manual` = l'installazione e' stata avviata ma
     /// Studio resta aperto (pacchetto .deb, uscita non autorizzata): una
     /// richiesta successiva puo' ripartire, e chi l'aveva chiesta smette di
-    /// seguire. `cancelled` = chi doveva installare ha rinunciato.
+    /// seguire. `cancelled` = chi doveva installare ha rinunciato o nessuno
+    /// seguiva piu' l'operazione.
     pub phase: String,
     #[serde(default)]
     pub waiting_for: Vec<String>,
     pub error: Option<String>,
-    /// Quando la fase e' cambiata l'ultima volta. Non esce nel JSON: serve
-    /// solo a far scadere una fase non terminale rimasta appesa (finestra
-    /// chiusa a meta' installazione), che altrimenti rifiuterebbe ogni nuova
-    /// richiesta fino al riavvio.
+    /// Ultimo segno di vita di chi segue l'operazione. Non esce nel JSON:
+    /// serve a distinguere un'attesa lunga (seguita) da un abbandono, senza
+    /// far scadere l'operazione solo perche' sono passati quindici minuti.
     #[serde(skip)]
     pub changed_at: Option<Instant>,
 }
-
-/// Oltre questo tempo una fase non terminale non blocca piu' un nuovo avvio:
-/// un `installing` davvero in corso dura secondi, un riavvio al massimo un
-/// minuto.
-const REMOTE_UPDATE_STALE: Duration = Duration::from_secs(15 * 60);
 
 /// Fasi dopo le quali una nuova richiesta e' ammessa.
 fn remote_phase_is_terminal(phase: &str) -> bool {
     matches!(phase, "failed" | "manual" | "cancelled")
 }
 
+/// Identificativo opaco di un'operazione di aggiornamento.
+fn new_operation_id() -> String {
+    use std::sync::atomic::AtomicU64;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "studio-update-{}-{}-{}",
+        std::process::id(),
+        nanos,
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Vero finche' la richiesta remota e' viva: sta lavorando oppure chi la segue
+/// ha dato un segno di vita da meno di `UPDATE_OPERATION_STALE`. Il solo
+/// passare del tempo non libera un'operazione che aspetta un lavoro vero.
+fn remote_status_is_active(status: &RemoteUpdateStatus, owns_running: bool, now: Instant) -> bool {
+    if remote_phase_is_terminal(&status.phase) {
+        return false;
+    }
+    owns_running
+        || status.changed_at.is_some_and(|changed| {
+            now.saturating_duration_since(changed) < UPDATE_OPERATION_STALE
+        })
+}
+
+/// Perche' una nuova richiesta da un'altra macchina non puo' partire.
+fn remote_request_refusal(
+    status: Option<&RemoteUpdateStatus>,
+    active: Option<&UpdateOperation>,
+    downloading: bool,
+    installing: bool,
+    now: Instant,
+) -> Option<&'static str> {
+    if let Some(status) = status {
+        let owns_running = active.is_some_and(|entry| entry.id == status.operation_id)
+            && (downloading || installing);
+        if remote_status_is_active(status, owns_running, now) {
+            return Some("in-progress");
+        }
+    }
+    if let Some(active) = active {
+        if operation_is_alive(active, downloading, installing, now) {
+            return Some("prepared");
+        }
+    }
+    None
+}
+
+/// Applica un riscontro alla sola richiesta che lo ha prodotto. Un evento
+/// tardivo di un'altra richiesta non cambia lo stato (S11-U1).
+fn apply_remote_report(
+    remote: &mut Option<RemoteUpdateStatus>,
+    operation_id: &str,
+    phase: &str,
+    waiting_for: Vec<String>,
+    error: Option<String>,
+    now: Instant,
+) -> bool {
+    let Some(status) = remote.as_mut() else {
+        return false;
+    };
+    if status.operation_id != operation_id {
+        return false;
+    }
+    status.phase = phase.to_string();
+    status.waiting_for = waiting_for;
+    status.error = error;
+    status.changed_at = Some(now);
+    true
+}
+
 static REMOTE_UPDATE: Mutex<Option<RemoteUpdateStatus>> = Mutex::new(None);
 
 /// Il mittente indica la versione confermata; URL e checksum sono risolti
-/// nuovamente qui dal repository ufficiale.
+/// nuovamente qui dal repository ufficiale. Restituisce l'identificativo
+/// dell'operazione, che l'altra macchina usa per seguirla.
 #[tauri::command]
 pub async fn studio_update_remote_start(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
     version: String,
     state: State<'_, StudioUpdaterState>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let requested_by = request
         .headers()
         .get("x-studio-authenticated-peer")
@@ -1603,59 +1976,185 @@ pub async fn studio_update_remote_start(
         .map(str::to_owned)
         .ok_or("Remote updates can only be requested by another machine")?;
     let channel = if normalize_version(&version).contains("-nightly.") { StudioUpdateChannel::Nightly } else { StudioUpdateChannel::Stable };
-    let info = check_studio_update(state, channel, Some(version.clone())).await?;
+    let info = check_studio_update(state.clone(), channel, Some(version.clone())).await?;
     if !info.has_update || info.latest_version != version {
         return Err("The confirmed update version is no longer available".into());
     }
     let asset = info.asset.filter(|asset| asset.sha256.is_some()).ok_or("The installer has no verified checksum")?;
+    let operation_id = new_operation_id();
     {
-        let mut remote = REMOTE_UPDATE.lock();
-        // Una fase terminale non blocca piu': senza `manual`/`cancelled` un
-        // `installing` che non porta al riavvio (uscita non autorizzata,
-        // pacchetto .deb) rifiutava ogni richiesta successiva fino al
-        // riavvio di Studio (S2-09). Scade anche una fase non terminale
-        // rimasta appesa oltre `REMOTE_UPDATE_STALE`.
-        let busy = remote.as_ref().is_some_and(|status| {
-            !remote_phase_is_terminal(&status.phase)
-                && status
-                    .changed_at
-                    .is_none_or(|changed| changed.elapsed() < REMOTE_UPDATE_STALE)
-        });
-        if busy {
-            return Err("A remote update is already in progress".into());
+        let current_status = REMOTE_UPDATE.lock().clone();
+        let mut active = state.active_update.lock();
+        let now = Instant::now();
+        let downloading = state.is_downloading.load(Ordering::SeqCst);
+        let installing = state.installing.load(Ordering::SeqCst);
+        if let Some(reason) = remote_request_refusal(
+            current_status.as_ref(),
+            active.as_ref(),
+            downloading,
+            installing,
+            now,
+        ) {
+            return Err(match reason {
+                "prepared" => crate::tr!(
+                    "Su questa macchina c'e' gia' un aggiornamento pronto o in preparazione: attendi che finisca o annullalo",
+                    "An update is already ready or being prepared on this machine: wait for it to finish or cancel it"
+                ),
+                _ => "A remote update is already in progress",
+            }
+            .to_string());
         }
-        *remote = Some(RemoteUpdateStatus {
+        // Un'operazione rimasta senza chi la segue non tiene la macchina: la
+        // richiesta nuova la sostituisce e il suo pacchetto non serve piu'.
+        if let Some(previous) = active.take() {
+            if let Some(verified) = state.verified_installer.lock().take() {
+                let _ = std::fs::remove_file(&verified.path);
+            }
+            if let Some(target) = &previous.target_path {
+                remove_target_files(target);
+            }
+            *state.current_target_path.lock() = None;
+        }
+        *active = Some(UpdateOperation {
+            id: operation_id.clone(),
+            origin: UpdateOperationOrigin::Remote,
+            version: Some(version.clone()),
+            touched_at: now,
+            target_path: None,
+        });
+        drop(active);
+        *REMOTE_UPDATE.lock() = Some(RemoteUpdateStatus {
+            operation_id: operation_id.clone(),
             version: version.clone(),
             requested_by: requested_by.clone(),
             phase: "starting".into(),
             waiting_for: Vec::new(),
             error: None,
-            changed_at: Some(Instant::now()),
+            changed_at: Some(now),
         });
     }
     if let Err(error) = app.emit(
         "studio-update:remote-install",
-        serde_json::json!({ "version": version, "asset": asset, "requestedBy": requested_by }),
+        serde_json::json!({
+            "operationId": operation_id.clone(),
+            "version": version,
+            "asset": asset,
+            "requestedBy": requested_by,
+        }),
     ) {
+        release_operation(&state.active_update, &state.is_downloading, &operation_id);
         *REMOTE_UPDATE.lock() = None;
         return Err(error.to_string());
     }
-    Ok(())
+    Ok(operation_id)
 }
 
 #[tauri::command]
-pub fn studio_update_remote_status() -> Option<RemoteUpdateStatus> {
-    REMOTE_UPDATE.lock().clone()
+pub fn studio_update_remote_status(state: State<'_, StudioUpdaterState>) -> Option<RemoteUpdateStatus> {
+    let now = Instant::now();
+    let status = REMOTE_UPDATE.lock().clone()?;
+    if remote_phase_is_terminal(&status.phase) {
+        return Some(status);
+    }
+    let owns_running = {
+        let active = state.active_update.lock();
+        active
+            .as_ref()
+            .is_some_and(|entry| entry.id == status.operation_id)
+    } && (state.is_downloading.load(Ordering::SeqCst) || state.installing.load(Ordering::SeqCst));
+    if remote_status_is_active(&status, owns_running, now) {
+        return Some(status);
+    }
+    // Nessuno segue piu' l'operazione e non sta lavorando nulla: e' un
+    // abbandono verificato. Si chiude come esito terminale, cosi' chi ha
+    // chiesto non resta su «in corso» e la macchina torna libera.
+    let abandoned = RemoteUpdateStatus {
+        operation_id: status.operation_id.clone(),
+        version: status.version.clone(),
+        requested_by: status.requested_by.clone(),
+        phase: "cancelled".into(),
+        waiting_for: Vec::new(),
+        error: Some(
+            crate::tr!(
+                "L'aggiornamento e' stato abbandonato: nessuno lo seguiva piu' da quindici minuti",
+                "The update was abandoned: nobody followed it for fifteen minutes"
+            )
+            .to_string(),
+        ),
+        changed_at: Some(now),
+    };
+    {
+        let mut remote = REMOTE_UPDATE.lock();
+        if let Some(current) = remote.as_ref() {
+            // Nel frattempo e' arrivata un'altra richiesta: si risponde con
+            // quella, non con l'abbandono di un'operazione gia' sostituita.
+            if current.operation_id != status.operation_id {
+                return Some(current.clone());
+            }
+        }
+        *remote = Some(abandoned.clone());
+    }
+    let owns_operation = state
+        .active_update
+        .lock()
+        .as_ref()
+        .is_some_and(|entry| entry.id == status.operation_id);
+    if owns_operation {
+        release_operation(&state.active_update, &state.is_downloading, &status.operation_id);
+        let mut verified = state.verified_installer.lock();
+        if verified
+            .as_ref()
+            .is_some_and(|pkg| pkg.operation_id == status.operation_id)
+        {
+            if let Some(pkg) = verified.take() {
+                let _ = std::fs::remove_file(&pkg.path);
+            }
+        }
+    }
+    Some(abandoned)
 }
 
 /// La finestra riporta la fase dell'aggiornamento chiesto da fuori.
 #[tauri::command]
-pub fn studio_update_remote_report(phase: String, waiting_for: Vec<String>, error: Option<String>) {
-    if let Some(status) = REMOTE_UPDATE.lock().as_mut() {
-        status.phase = phase;
-        status.waiting_for = waiting_for;
-        status.error = error;
-        status.changed_at = Some(Instant::now());
+pub fn studio_update_remote_report(
+    state: State<'_, StudioUpdaterState>,
+    operation_id: String,
+    phase: String,
+    waiting_for: Vec<String>,
+    error: Option<String>,
+) {
+    let operation_id = operation_id.trim().to_string();
+    let now = Instant::now();
+    let terminal = remote_phase_is_terminal(&phase);
+    let applied = {
+        let mut remote = REMOTE_UPDATE.lock();
+        apply_remote_report(&mut remote, &operation_id, &phase, waiting_for, error, now)
+    };
+    if !applied {
+        return;
+    }
+    if terminal {
+        // Esito terminale: l'operazione libera la macchina. Il pacchetto di
+        // `manual` puo' essere ancora in uso dal gestore pacchetti, quindi si
+        // lascia sul disco.
+        complete_operation(&state.active_update, &operation_id);
+        if phase != "manual" {
+            let mut verified = state.verified_installer.lock();
+            if verified
+                .as_ref()
+                .is_some_and(|pkg| pkg.operation_id == operation_id)
+            {
+                if let Some(pkg) = verified.take() {
+                    let _ = std::fs::remove_file(&pkg.path);
+                }
+            }
+        }
+        return;
+    }
+    if let Some(entry) = state.active_update.lock().as_mut() {
+        if entry.id == operation_id {
+            entry.touched_at = now;
+        }
     }
 }
 
@@ -1670,34 +2169,46 @@ pub fn studio_restart(app: AppHandle) {
     app.request_restart();
 }
 
-/// Annulla il download in corso se presente ed elimina ogni file temporaneo.
+/// Annulla il download dell'operazione che lo chiede ed elimina i suoi file
+/// temporanei. L'annullamento tardivo di una richiesta vecchia non tocca il
+/// download di un'altra (S11-U1).
 #[tauri::command]
 pub async fn cancel_studio_update_download(
     state: State<'_, StudioUpdaterState>,
+    operation_id: String,
 ) -> Result<(), String> {
+    let operation_id = operation_id.trim().to_string();
+    let operation = {
+        let mut active = state.active_update.lock();
+        match active.as_ref() {
+            Some(entry) if entry.id == operation_id => active.take(),
+            _ => None,
+        }
+    };
+    let Some(operation) = operation else {
+        return Ok(());
+    };
     state.cancel_flag.store(true, Ordering::SeqCst);
+    // `is_downloading` resta vero finche' il thread del download non esce: un
+    // nuovo download non deve partire mentre quello annullato sta ancora
+    // scrivendo o pulendo i suoi file (S11-U1).
 
     if let Some(target) = state.current_target_path.lock().take() {
-        let filename = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !filename.is_empty() {
-            let temp_dir = target.parent().unwrap_or(&target);
-            let part_path = temp_dir.join(format!("{}.downloading", filename));
-            if part_path.exists() {
-                let _ = std::fs::remove_file(&part_path);
-            }
-        }
-        if target.exists() {
-            let _ = std::fs::remove_file(&target);
-        }
+        remove_target_files(&target);
+    }
+    if let Some(target) = &operation.target_path {
+        remove_target_files(target);
     }
 
-    if let Some(verified) = state.verified_installer.lock().take() {
-        if verified.path.exists() {
-            let _ = std::fs::remove_file(&verified.path);
+    let mut verified = state.verified_installer.lock();
+    if verified
+        .as_ref()
+        .is_some_and(|pkg| pkg.operation_id == operation_id)
+    {
+        if let Some(pkg) = verified.take() {
+            let _ = std::fs::remove_file(&pkg.path);
         }
     }
-
-    state.is_downloading.store(false, Ordering::SeqCst);
     Ok(())
 }
 
@@ -2083,7 +2594,9 @@ exec "$app""#;
 pub async fn install_studio_update_and_restart(
     app: AppHandle,
     state: State<'_, StudioUpdaterState>,
+    operation_id: String,
 ) -> Result<StudioInstallOutcome, String> {
+    let operation_id = operation_id.trim().to_string();
     // Due avvii ravvicinati (clic sulla finestra e richiesta remota) farebbero
     // due attach/ditto/scambio sullo stesso bundle, con il rischio di lasciarlo
     // a meta' (S8-05). La guardia si rilascia da sola su ogni via d'uscita.
@@ -2097,23 +2610,33 @@ pub async fn install_studio_update_and_restart(
             .to_string());
         }
     };
-    let verified = {
-        let guard = state.verified_installer.lock();
-        match guard.as_ref() {
-            Some(v) => v.clone(),
-            None => {
-                return Err(crate::tr!(
-                    "Nessun pacchetto di aggiornamento verificato trovato su disco. Riprova a scaricarlo con verifica di integrità.",
-                    "No verified update package found on disk. Try downloading it again with the integrity check."
-                )
-                .to_string());
-            }
+    // Solo il pacchetto della richiesta che installa: un download successivo
+    // non puo' far installare un altro aggiornamento (S11-U1).
+    let verified = match package_for_installation(
+        &state.active_update,
+        &state.verified_installer,
+        &operation_id,
+    ) {
+        Ok(package) => package,
+        Err("foreign") => {
+            return Err(crate::tr!(
+                "Il pacchetto pronto appartiene a un'altra richiesta di aggiornamento: riprova da quella richiesta.",
+                "The ready package belongs to another update request: retry from that request."
+            )
+            .to_string());
+        }
+        Err(_) => {
+            return Err(crate::tr!(
+                "Nessun pacchetto di aggiornamento verificato trovato su disco. Riprova a scaricarlo con verifica di integrità.",
+                "No verified update package found on disk. Try downloading it again with the integrity check."
+            )
+            .to_string());
         }
     };
 
     let installer_path = verified.path;
     if !installer_path.exists() {
-        *state.verified_installer.lock() = None;
+        drop_install_package(&state, &operation_id);
         return Err(crate::tr!(
             "Il file dell'installer non è più presente su disco. Riprova a scaricarlo.",
             "The installer file is no longer on disk. Try downloading it again."
@@ -2138,7 +2661,7 @@ pub async fn install_studio_update_and_restart(
 
     if !canonical_installer.starts_with(&canonical_temp) {
         let _ = std::fs::remove_file(&installer_path);
-        *state.verified_installer.lock() = None;
+        drop_install_package(&state, &operation_id);
         return Err(crate::tr!(
             "Violazione di sicurezza: il file dell'installer è situato fuori dalla directory temporanea autorizzata.",
             "Security violation: the installer file is outside the authorized temporary directory."
@@ -2153,7 +2676,7 @@ pub async fn install_studio_update_and_restart(
         Ok(Ok(hash)) => hash,
         Ok(Err(e)) => {
             let _ = std::fs::remove_file(&installer_path);
-            *state.verified_installer.lock() = None;
+            drop_install_package(&state, &operation_id);
             return Err(crate::tr!(
                 format!(
                     "Impossibile validare l'hash del file prima dell'installazione: {}",
@@ -2164,7 +2687,7 @@ pub async fn install_studio_update_and_restart(
         }
         Err(e) => {
             let _ = std::fs::remove_file(&installer_path);
-            *state.verified_installer.lock() = None;
+            drop_install_package(&state, &operation_id);
             return Err(crate::tr!(
                 format!("Validazione dell'hash interrotta: {}", e),
                 format!("Hash validation was interrupted: {}", e)
@@ -2174,7 +2697,7 @@ pub async fn install_studio_update_and_restart(
 
     if !disk_sha256.eq_ignore_ascii_case(&verified.sha256) {
         let _ = std::fs::remove_file(&installer_path);
-        *state.verified_installer.lock() = None;
+        drop_install_package(&state, &operation_id);
         return Err(crate::tr!(
             format!(
                 "Validazione integrità pre-installazione fallita: checksum su disco modificato (atteso: {}, trovato: {}). File eliminato per sicurezza.",
@@ -2222,7 +2745,7 @@ pub async fn install_studio_update_and_restart(
 
         if contains_shell_meta(&installer_str) || contains_shell_meta(&current_exe_str) {
             let _ = std::fs::remove_file(&installer_path);
-            *state.verified_installer.lock() = None;
+            drop_install_package(&state, &operation_id);
             return Err(crate::tr!(
                 "Caratteri non consentiti nei percorsi di installazione",
                 "Disallowed characters in the installation paths"
@@ -2261,6 +2784,7 @@ pub async fn install_studio_update_and_restart(
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         // Chiude l'applicazione per rilasciare i file lock di OMP Studio.exe
+        complete_operation(&state.active_update, &operation_id);
         app.exit(0);
         return Ok(StudioInstallOutcome::restarting());
     }
@@ -2288,6 +2812,7 @@ pub async fn install_studio_update_and_restart(
                     });
             match installed {
                 Ok(()) => {
+                    complete_operation(&state.active_update, &operation_id);
                     app.exit(0);
                     return Ok(StudioInstallOutcome::restarting());
                 }
@@ -2319,6 +2844,7 @@ pub async fn install_studio_update_and_restart(
         }
 
         tokio::time::sleep(Duration::from_millis(300)).await;
+        complete_operation(&state.active_update, &operation_id);
         app.exit(0);
         return Ok(StudioInstallOutcome::restarting());
     }
@@ -2356,7 +2882,7 @@ pub async fn install_studio_update_and_restart(
                             ));
                         }
                     }
-                    *state.verified_installer.lock() = None;
+                    drop_install_package(&state, &operation_id);
                     if let Err(e) =
                         spawn_linux_relaunch_after_exit(&target, &[canonical_installer.as_path()])
                     {
@@ -2399,6 +2925,7 @@ pub async fn install_studio_update_and_restart(
                 }
             };
             tokio::time::sleep(Duration::from_millis(300)).await;
+            complete_operation(&state.active_update, &operation_id);
             app.exit(0);
             return Ok(StudioInstallOutcome {
                 manual_completion_required: false,
@@ -2419,6 +2946,7 @@ pub async fn install_studio_update_and_restart(
                     format!("Could not open the package: {}", e)
                 )
             })?;
+        complete_operation(&state.active_update, &operation_id);
         return Ok(StudioInstallOutcome {
             manual_completion_required: true,
             message: Some(
@@ -2430,7 +2958,6 @@ pub async fn install_studio_update_and_restart(
             ),
         });
     }
-
     #[allow(unreachable_code)]
     Err(crate::tr!(
         format!("Installazione automatica non supportata su {}", _os),
@@ -2504,19 +3031,244 @@ mod tests {
         assert_eq!(expected.len(), 2);
     }
 
-    /// RV-U3: un download che parte mentre Studio installa cancellerebbe
-    /// l'installer che l'installazione sta aprendo.
+    /// Operazione di prova con un segno di vita recente.
+    fn test_operation(id: &str, origin: UpdateOperationOrigin) -> UpdateOperation {
+        UpdateOperation {
+            id: id.to_string(),
+            origin,
+            version: Some("1.11.0".to_string()),
+            touched_at: Instant::now(),
+            target_path: None,
+        }
+    }
+
+    fn test_package(operation_id: &str) -> VerifiedInstaller {
+        VerifiedInstaller {
+            path: std::env::temp_dir().join(format!("omp-studio-test-{operation_id}.bin")),
+            sha256: "a".repeat(64),
+            operation_id: operation_id.to_string(),
+        }
+    }
+
     #[test]
     fn a_download_is_refused_while_an_installation_runs() {
         let state = StudioUpdaterState::new();
         state.installing.store(true, Ordering::SeqCst);
-        assert!(begin_download(&state).is_err());
+        assert!(begin_download(&state, "local-1", UpdateOperationOrigin::Local).is_err());
         assert!(!state.is_downloading.load(Ordering::SeqCst), "il download non e' nemmeno partito");
         state.installing.store(false, Ordering::SeqCst);
-        assert!(begin_download(&state).is_ok());
+        assert!(begin_download(&state, "local-1", UpdateOperationOrigin::Local).is_ok());
         assert!(state.is_downloading.load(Ordering::SeqCst));
         // Un secondo download mentre il primo gira viene rifiutato.
-        assert!(begin_download(&state).is_err());
+        assert!(begin_download(&state, "local-2", UpdateOperationOrigin::Local).is_err());
+    }
+
+    /// S11-U1: il pacchetto di un aggiornamento in attesa appartiene a quella
+    /// richiesta. Un download locale o remoto successivo non lo sostituisce e
+    /// non si installa al posto suo.
+    #[test]
+    fn un_pacchetto_in_attesa_appartiene_alla_sua_richiesta() {
+        let state = StudioUpdaterState::new();
+        *state.active_update.lock() =
+            Some(test_operation("A", UpdateOperationOrigin::Remote));
+        *state.verified_installer.lock() = Some(test_package("A"));
+
+        assert!(
+            begin_download(&state, "B", UpdateOperationOrigin::Local).is_err(),
+            "un download locale non prende il posto di A"
+        );
+        assert!(
+            begin_download(&state, "B", UpdateOperationOrigin::Remote).is_err(),
+            "nemmeno una seconda richiesta remota"
+        );
+        assert_eq!(state.active_update.lock().as_ref().map(|op| op.id.as_str()), Some("A"));
+        assert_eq!(
+            state.verified_installer.lock().as_ref().map(|pkg| pkg.operation_id.as_str()),
+            Some("A"),
+            "il pacchetto verificato resta quello di A"
+        );
+        assert!(!state.is_downloading.load(Ordering::SeqCst));
+
+        // Un evento tardivo di una richiesta mai registrata non apre nulla.
+        *state.active_update.lock() = None;
+        *state.verified_installer.lock() = None;
+        assert!(begin_download(&state, "vecchia", UpdateOperationOrigin::Remote).is_err());
+
+        // La richiesta remota registrata invece scarica con il proprio id.
+        *state.active_update.lock() = Some(test_operation("A", UpdateOperationOrigin::Remote));
+        assert!(begin_download(&state, "A", UpdateOperationOrigin::Remote).is_ok());
+        assert!(state.is_downloading.load(Ordering::SeqCst));
+    }
+
+    /// S11-U1: solo l'installazione della richiesta a cui appartiene il
+    /// pacchetto puo' usarlo.
+    #[test]
+    fn nessun_pacchetto_di_un_altra_richiesta_si_installa() {
+        let state = StudioUpdaterState::new();
+        assert_eq!(package_for_installation(&state.active_update, &state.verified_installer, "A"), Err("missing"));
+
+        *state.active_update.lock() = Some(test_operation("A", UpdateOperationOrigin::Local));
+        *state.verified_installer.lock() = Some(test_package("A"));
+        assert!(package_for_installation(&state.active_update, &state.verified_installer, "A").is_ok());
+        assert_eq!(
+            package_for_installation(&state.active_update, &state.verified_installer, "B"),
+            Err("foreign")
+        );
+
+        *state.verified_installer.lock() = Some(test_package("B"));
+        assert_eq!(
+            package_for_installation(&state.active_update, &state.verified_installer, "A"),
+            Err("foreign"),
+            "l'id dell'operazione nel pacchetto conta, non solo quello attivo"
+        );
+    }
+
+    /// S11-U1: quindici minuti con lo stesso lavoro attivo non liberano
+    /// l'operazione; la libera solo il silenzio o un esito terminale.
+    #[test]
+    fn un_attesa_lunga_non_libera_l_operazione() {
+        let now = Instant::now();
+        let mut old = test_operation("A", UpdateOperationOrigin::Remote);
+        old.touched_at = now - Duration::from_secs(20 * 60);
+
+        assert!(operation_is_alive(&old, true, false, now), "download in corso");
+        assert!(operation_is_alive(&old, false, true, now), "installazione in corso");
+        assert!(!operation_is_alive(&old, false, false, now), "senza nessuno che la segue");
+
+        let stale_status = RemoteUpdateStatus {
+            operation_id: "A".into(),
+            version: "1.11.0".into(),
+            requested_by: "w".into(),
+            phase: "waiting".into(),
+            waiting_for: vec!["agents".into()],
+            error: None,
+            changed_at: Some(now - Duration::from_secs(20 * 60)),
+        };
+        assert!(remote_status_is_active(&stale_status, true, now), "sta ancora lavorando");
+        assert!(!remote_status_is_active(&stale_status, false, now), "abbandono");
+        // Il segno di vita di chi segue rinnova lo stato: oltre i quindici
+        // minuti l'attesa continua e non scade.
+        let mut heartbeat = stale_status.clone();
+        heartbeat.changed_at = Some(now - Duration::from_secs(5));
+        assert!(remote_status_is_active(&heartbeat, false, now));
+
+        // Una richiesta nuova aspetta se A sta installando, anche se il suo
+        // riscontro e' vecchio.
+        let active = test_operation("A", UpdateOperationOrigin::Remote);
+        assert_eq!(
+            remote_request_refusal(Some(&stale_status), Some(&active), false, true, now),
+            Some("in-progress")
+        );
+        // Un pacchetto locale pronto blocca la richiesta remota.
+        let local = test_operation("L", UpdateOperationOrigin::Local);
+        assert_eq!(
+            remote_request_refusal(None, Some(&local), false, false, now),
+            Some("prepared")
+        );
+        // Operazione silenziosa e nessun pacchetto: la nuova richiesta passa.
+        assert_eq!(remote_request_refusal(None, Some(&old), false, false, now), None);
+    }
+
+    /// S11-U1: il riscontro di un'altra richiesta non cambia lo stato.
+    #[test]
+    fn un_report_tardivo_di_un_altra_richiesta_non_cambia_lo_stato() {
+        let now = Instant::now();
+        let mut remote = Some(RemoteUpdateStatus {
+            operation_id: "A".into(),
+            version: "1.11.0".into(),
+            requested_by: "w".into(),
+            phase: "waiting".into(),
+            waiting_for: vec!["agents".into()],
+            error: None,
+            changed_at: Some(now),
+        });
+        let before = remote.clone();
+
+        assert!(!apply_remote_report(
+            &mut remote,
+            "B",
+            "failed",
+            Vec::new(),
+            Some("errore di B".into()),
+            now + Duration::from_secs(1),
+        ));
+        assert_eq!(remote, before, "lo stato di A non e' cambiato");
+
+        assert!(apply_remote_report(
+            &mut remote,
+            "A",
+            "installing",
+            Vec::new(),
+            None,
+            now + Duration::from_secs(2),
+        ));
+        assert_eq!(remote.as_ref().map(|status| status.phase.as_str()), Some("installing"));
+    }
+
+    /// S11-U1: il completamento di un download annullato, o l'annullamento di
+    /// un'altra richiesta, non resuscita un pacchetto ne' libera l'operazione.
+    #[test]
+    fn il_completamento_tardivo_non_resuscita_il_pacchetto() {
+        let state = StudioUpdaterState::new();
+        *state.active_update.lock() = Some(test_operation("A", UpdateOperationOrigin::Remote));
+        *state.verified_installer.lock() = Some(test_package("A"));
+
+        assert!(!store_verified_package(
+            &state.active_update,
+            &state.verified_installer,
+            "B",
+            test_package("B"),
+        ));
+        assert_eq!(
+            state.verified_installer.lock().as_ref().map(|pkg| pkg.operation_id.as_str()),
+            Some("A"),
+            "il pacchetto di A resta quello di A"
+        );
+
+        release_operation(&state.active_update, &state.is_downloading, "B");
+        assert_eq!(
+            state.active_update.lock().as_ref().map(|op| op.id.as_str()),
+            Some("A"),
+            "un annullamento vecchio non libera A"
+        );
+
+        complete_operation(&state.active_update, "A");
+        assert!(state.active_update.lock().is_none(), "l'esito di A libera la macchina");
+    }
+
+    /// S11-U1: una finestra ricaricata puo' rifare il proprio download locale,
+    /// ma non tocca un pacchetto remoto in attesa.
+    #[test]
+    fn un_download_locale_sostituisce_solo_il_proprio_pacchetto() {
+        let state = StudioUpdaterState::new();
+        *state.active_update.lock() = Some(test_operation("L1", UpdateOperationOrigin::Local));
+        *state.verified_installer.lock() = Some(test_package("L1"));
+
+        assert!(begin_download(&state, "L2", UpdateOperationOrigin::Local).is_ok());
+        assert_eq!(state.active_update.lock().as_ref().map(|op| op.id.as_str()), Some("L2"));
+        assert!(state.verified_installer.lock().is_none(), "il pacchetto vecchio non resta");
+    }
+
+    /// S11-U1: gli eventi di progresso portano l'operazione che li ha
+    /// prodotti, cosi' chi aspetta il proprio pacchetto ignora gli altri.
+    #[test]
+    fn il_progresso_dichiara_l_operazione() {
+        let progress = StudioDownloadProgress::new(
+            "A",
+            "downloading",
+            50,
+            100,
+            10,
+            None,
+        );
+        let json = serde_json::to_value(&progress).unwrap();
+        assert_eq!(json["operation_id"], "A");
+        assert_eq!(json["percentage"], 50.0);
+        assert_eq!(progress.total_bytes, 100);
+        // Un totale sconosciuto non divide per zero.
+        let unknown = StudioDownloadProgress::new("A", "error", 7, 0, 0, Some("x".into()));
+        assert_eq!(unknown.total_bytes, 7);
+        assert_eq!(unknown.percentage, 100.0);
     }
 
     #[test]

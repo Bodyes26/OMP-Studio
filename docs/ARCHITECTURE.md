@@ -267,7 +267,9 @@ file_write(project_path: String, rel: String, content: String) -> Result<(), Str
 preview_file(project_path: String, rel: String) -> Result<PreviewFileContent, String>;
 resolve_project_file(project_path: String, file_name: String) -> Result<Option<String>, String>;
 file_git_head(project_path: String, rel: String) -> Result<GitHeadContent, String>;
-file_git_rev(project_path: String, rel: String, rev: String) -> Result<GitHeadContent, String>;
+/// `rev`: HEAD, nome breve di branch locale o oid completo raggiungibile.
+/// `parent`: il primo genitore di quella revisione (root commit = assente).
+file_git_rev(project_path: String, rel: String, rev: String, parent: Option<bool>) -> Result<GitRevContent, String>;
 project_git_status(project_path: String) -> Result<FileGitStatus, String>;
 git_last_commit(project_path: String) -> Result<Option<GitCommitInfo>, String>;
 git_recent_commits(project_path: String, limit: u32) -> Result<Vec<GitCommitInfo>, String>;

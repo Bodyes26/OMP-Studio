@@ -2327,3 +2327,31 @@ Studio usa una copia di tao 0.35.3 in src-tauri/vendor/tao, con EventLoopRunnerS
 1. **Fine riga: vale la configurazione dell'utente (D1).** Le operazioni git delle copie e dei commit di fine turno non forzano più `core.autocrlf=false`; resta solo `core.filemode=false`. Con l'override, su Windows con `core.autocrlf=true` (il default di Git for Windows, verificato su PIE-CN-LTC13) `git add` salvava i file CRLF così come sono: istantanee sempre «sporche», pull bloccate senza modifiche locali, commit con ogni riga cambiata. Lasciando la normalizzazione a git i blob tornano uguali fra Mac e Windows, che era lo scopo dell'override.
 2. **I commit automatici di Studio saltano hook e firma (D2).** Fine turno e «Allinea tutto» usano `--no-verify` e `commit.gpgsign=false`, con una scadenza. Un hook lento o una firma che chiede conferma bloccavano per sempre la guardia del repository, e con questa anche sincronizzazione e pull. I commit fatti dall'utente non cambiano.
 3. **Il codice corto non è più ricavabile dal relay (D4).** L'indice della mailbox si deriva con Argon2id (64 MiB, un passaggio, sale fisso `omp-studio-mailbox-id-v1`: sotto un secondo nell'interfaccia) e non con SHA-256: con un codice di circa 40 bit, chi legge il database del relay poteva ritrovarlo entro la scadenza di 10 minuti. Il relay resta opaco all'indice. I codici corti fra versioni diverse smettono di funzionare, ma il collegamento richiede già la stessa versione (R-MI-10).
+
+## Candidati stabili compilati senza pubblicare (S11-R1)
+
+**Data:** 2026-11-30
+**Esito:** richiesto dall'utente («implementa il piano completo»), limitato alla verifica: nessuna pubblicazione autorizzata.
+
+Il workflow `release.yml` accetta `workflow_dispatch` con l'input booleano `build_only`. In quella modalità compila il commit selezionato con la stessa matrice, lo stesso gate e la stessa firma della release stabile, conserva gli installer e i relativi `SHA256SUMS.txt` come artefatti di Actions e **non** crea né modifica una release GitHub: il job `publish` non parte. Il tag non serve, quindi un candidato si prova prima del bump e del tag.
+
+Per un tag vero il job di risoluzione verifica che il tag identifichi il commit e che `package.json` dichiari la versione del tag: non si può pubblicare un artefatto costruito da un altro stato. Il controllo dei nomi attende esattamente un installer per piattaforma e versione (`*_x64-setup.exe`, `*_universal.dmg`, `*_amd64.deb`, `*_amd64.AppImage`): un file mancante o doppio blocca la build.
+
+Sul repository ufficiale una build stabile (o un candidato `build_only`) richiede un certificato macOS con Team ID: il job fallisce se manca, invece di pubblicare una firma ad-hoc che farebbe chiedere di nuovo i permessi e il portachiavi a ogni aggiornamento (R-MI-66). I fork restano senza il requisito. La firma non è la notarizzazione: senza `APPLE_ID` il DMG resta non notarizzato e il workflow lo dice.
+
+## Soglia omp 19.2.0 per le domande HTML (S11-O1)
+
+**Data:** 2026-11-30
+
+Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp 19.2 e non ha più il ripiego su `pi-tui` che faceva sparire l'estensione su 19.3. La versione minima dichiarata diventa quindi `19.2.0`: sotto quella soglia il chip e il passo Motore propongono «Aggiorna omp», mentre la chat continua a funzionare. Una soglia più alta bloccherebbe l'app per una funzione sola; una più bassa lascerebbe l'utente davanti a un errore alla prima domanda. La soglia resta non bloccante (SET-021): non apre il setup da sola.
+
+## Transazione Git delle copie, consegna attestata e coda per campo (S11, 2026-11-30)
+
+**Data:** 2026-11-30
+**Esito:** implementazione del piano approvato (`PLAN.md`, «Piano di stabilizzazione 1.11.0 — seconda review»).
+
+1. **Indice e working tree sono due stati, non uno.** Le istantanee conservano l'albero dello stage e quello del disco separatamente; rollback e riapplicazione verificano entrambi e, se uno dei due non torna al suo posto, riportano tutto allo stato iniziale. Il recupero persistente registra worktree, base e operazione prima della prima scrittura e si consuma solo a stato verificato; un riferimento di un altro worktree non viene mai applicato per deduzione. La stessa precondizione (merge, rebase, cherry-pick, revert in corso) vale sul worktree effettivo, corsia compresa.
+2. **I commit automatici non eseguono hook in nessuna forma.** `--no-verify` non copre `post-commit`: il processo del commit di turno punta `core.hooksPath` a una cartella inesistente, disattiva la firma e ha una scadenza anche quando alimenta Git via stdin. I commit chiesti dall'utente non passano da questo percorso.
+3. **La consegna di un lavoro rinviato è attestata dalla macchina.** Il relay conserva la riga dell'outbox finché l'host non conferma di aver salvato il task; l'identità di consegna è stabile fra i tentativi e il task nasce con l'orario scaduto già marcato `missed`, così non parte da solo. La funzione è negoziata (`task_delivery`): host e relay precedenti mantengono il comportamento «al massimo una volta».
+4. **La coda si fonde per campi.** Ogni gruppo modificabile ha il proprio istante logico con spareggio stabile; `updatedAt` resta la sintesi per ordinamento e proiezione, mentre ricevute di consegna e transizioni di vita (`stateAt`, tombstone) sono conservate dagli scrittori desktop, Companion ed estensione di omp. Un lettore che non conosce i metadati ricade sull'intero record.
+5. **Un aggiornamento è un'operazione con identità.** Richiesta, download, pacchetto verificato, eventi, riscontro remoto e installazione condividono un identificativo; un secondo download non sostituisce il pacchetto di un'altra operazione e solo un esito terminale o un silenzio verificato la liberano.

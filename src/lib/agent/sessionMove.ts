@@ -14,6 +14,12 @@
  *
  * Le modifiche non committate seguono il cambio senza chiedere (R-MI-63): un
  * avviso con «Annulla» le riporta indietro con lo stesso procedimento.
+ *
+ * S11-S2: il JSONL viaggia com'è e lo stato vive nei marker del backend. Un
+ * errore di trasporto non è un rifiuto: l'import si ripete con lo stesso
+ * transcript (stessa versione) e, se resta incerto, la partenza resta
+ * protetta finché non è la destinazione a confermare — mai due scrittori.
+ * «Annulla» della prenotazione resta finché la prenotazione vale (S11-S3).
  */
 
 import { ask, message } from '@tauri-apps/plugin-dialog';
@@ -125,20 +131,31 @@ export function subscribeMachineSwitch(listener: () => void): () => void {
 }
 
 export function machineSwitchNotice(sessionKey: string): MachineSwitchNotice | null {
-	return notices.get(sessionKey) ?? null;
+	const notice = notices.get(sessionKey);
+	if (!notice) return null;
+	// La prenotazione esiste finché c'è: annullata, partita o sostituita non
+	// deve lasciare sotto il composer un «Annulla» che non fa più nulla
+	// (S11-S3, R-MI-62).
+	if (notice.kind === 'deferred' && !pendingSwitches.has(sessionKey)) return null;
+	return notice;
 }
 
 function setNotice(sessionKey: string, notice: MachineSwitchNotice): void {
 	notices.set(sessionKey, notice);
-	// Ogni avviso scade da solo: uno «prenotato» che resta sotto il composer
-	// dopo che lo spostamento e' partito mostra un «Annulla» che non fa piu'
-	// nulla, e un «Portate N modifiche» fuori tempo confonde (S3-19).
-	const existing = noticeTimers.get(sessionKey);
-	if (existing !== undefined) clearTimeout(existing);
-	noticeTimers.set(sessionKey, setTimeout(() => {
-		noticeTimers.delete(sessionKey);
-		clearNotice(sessionKey, notice.id);
-	}, notice.kind === 'moved-back' ? 5_000 : NOTICE_TTL_MS));
+	clearTimeout(noticeTimers.get(sessionKey));
+	noticeTimers.delete(sessionKey);
+	// Gli avvisi di esito scadono da soli: un «Portate N modifiche» fuori tempo
+	// confonde (S3-19). La prenotazione no: il comando «Annulla» è legato alla
+	// prenotazione, non al timer, e resta finché la prenotazione è valida —
+	// cioè finché l'utente non annulla, il trasferimento parte o la corsia
+	// riprende un'altra chat. Con la scadenza di 30 s un turno lungo nascondeva
+	// «Annulla» e lo spostamento partiva lo stesso (S11-S3).
+	if (notice.kind !== 'deferred') {
+		noticeTimers.set(sessionKey, setTimeout(() => {
+			noticeTimers.delete(sessionKey);
+			clearNotice(sessionKey, notice.id);
+		}, notice.kind === 'moved-back' ? 5_000 : NOTICE_TTL_MS));
+	}
 	for (const listener of listeners) listener();
 }
 
@@ -425,6 +442,78 @@ async function carryChanges(
 	return snapshot.files;
 }
 
+/**
+ * Marker interno di un rifiuto *certo* dell'import: la destinazione non ha
+ * scritto nulla, quindi la partenza può tornare scrivibile. Un errore senza
+ * marker è un esito incerto (collegamento caduto, scrittura interrotta): la
+ * partenza resta protetta e si riprende dallo stesso trasferimento (S11-S2).
+ */
+const MOVE_REFUSED = 'session-move-refused:';
+
+/** Testo mostrabile di un errore di spostamento, senza il marker interno. */
+export function moveErrorText(error: unknown): string {
+	const text = error instanceof Error ? error.message : String(error);
+	const index = text.indexOf(MOVE_REFUSED);
+	if (index < 0) return text;
+	return (text.slice(0, index) + text.slice(index + MOVE_REFUSED.length)).trim();
+}
+
+/** Rifiuto certo dell'import: nulla è arrivato alla destinazione. */
+class RefusedTransfer extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'RefusedTransfer';
+	}
+}
+
+function refusalOf(error: unknown): RefusedTransfer | null {
+	const text = error instanceof Error ? error.message : String(error);
+	return text.includes(MOVE_REFUSED) ? new RefusedTransfer(moveErrorText(text)) : null;
+}
+
+function delay(ms: number): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	setTimeout(resolve, ms);
+	return promise;
+}
+
+/** Pause fra i tentativi dell'import, quando il collegamento vacilla. */
+const IMPORT_RETRY_DELAYS_MS = [1_000, 3_000];
+
+interface ImportReport {
+	reused: boolean;
+	version: string;
+}
+
+/**
+ * Importa il transcript nella copia di arrivo. Un nuovo tentativo rimanda lo
+ * *stesso* transcript — quindi la stessa versione — mai uno riletto da un'altra
+ * parte: sotto la guardia di apertura il backend riusa un import solo se la
+ * versione coincide e non sovrascrive due storie divergenti (S11-S2). Un
+ * rifiuto certo si ferma subito; un errore di trasporto si ritenta con il
+ * medesimo payload, così un import già avvenuto converge invece di duplicare.
+ */
+async function importTranscript(
+	machine: string, projectPath: string, sourcePath: string, sessionId: string, transcript: string
+): Promise<ImportReport> {
+	let lastError: unknown;
+	for (let attempt = 0; attempt <= IMPORT_RETRY_DELAYS_MS.length; attempt++) {
+		try {
+			return await invoke<ImportReport>('session_move_import', {
+				projectPath, sourcePath, session: sessionId, transcript
+			}, { machine });
+		} catch (error) {
+			lastError = error;
+			const refused = refusalOf(error);
+			if (refused) throw refused;
+			const wait = IMPORT_RETRY_DELAYS_MS[attempt];
+			if (wait === undefined) break;
+			await delay(wait);
+		}
+	}
+	throw lastError;
+}
+
 async function perform(
 	from: Project,
 	to: Project,
@@ -526,15 +615,13 @@ async function perform(
 			}
 			await message(m.copies_move_unfinished({ from: machineName(source), to: machineName(destination), error: error.message }), { title, kind: 'warning' });
 		}
-		try {
-			const transcript = await invoke<string>('session_move_export', { projectPath: sourcePath, session: sessionId, rpcId, target }, { machine: source });
-			await invoke('session_move_import', { projectPath: targetPath, sourcePath, session: sessionId, transcript }, { machine: destination });
-			await resume({ sessionId, lane: targetLane, model });
-		} catch (error) {
-			// La chat resta qui, quindi lo spostamento non e' avvenuto: il marker
-			// `.moved` scritto dall'export renderebbe questa sessione di sola
-			// lettura, e l'utente non potrebbe riprenderla (R-MI-62). Si toglie,
-			// e solo se nomina davvero questo arrivo.
+		// La chat resta qui se lo spostamento non e' avvenuto: il marker
+		// `.moved` scritto dall'export renderebbe questa sessione di sola
+		// lettura, e l'utente non potrebbe riprenderla (R-MI-62). Si toglie, e
+		// solo se nomina davvero questo arrivo; le modifiche gia' arrivate
+		// tornano indietro con lo stesso procedimento. Se anche il ritorno
+		// fallisce si dice dove sono finite.
+		const unwind = async (error: unknown): Promise<void> => {
 			try {
 				await invoke('session_move_export', {
 					projectPath: sourcePath, session: sessionId, rpcId, target, clearMarker: true
@@ -543,12 +630,9 @@ async function perform(
 				// Un marker rimasto si vede come «di sola lettura qui»: il
 				// messaggio del fallimento resta la cosa importante.
 			}
-			// Le modifiche gia' arrivate tornano indietro con lo stesso
-			// procedimento, e se anche il ritorno fallisce si dice dove sono
-			// finite.
 			if (carried === 0) {
-				await message(String(error), { title, kind: 'error' });
-				return 'blocked';
+				await message(moveErrorText(error), { title, kind: 'error' });
+				return;
 			}
 			let rolledBack = false;
 			try {
@@ -564,10 +648,43 @@ async function perform(
 			}
 			await message(
 				rolledBack
-					? m.copies_move_rolled_back({ machine: machineName(source), error: String(error) })
-					: m.copies_move_stranded({ machine: machineName(destination), error: String(error) }),
+					? m.copies_move_rolled_back({ machine: machineName(source), error: moveErrorText(error) })
+					: m.copies_move_stranded({ machine: machineName(destination), error: moveErrorText(error) }),
 				{ title: m.copies_move_title(), kind: 'warning' }
 			);
+		};
+		// La partenza si congela e consegna il transcript: da qui in poi resta
+		// protetta finché la destinazione non conferma (S11-S2).
+		let transcript: string;
+		try {
+			transcript = await invoke<string>('session_move_export', { projectPath: sourcePath, session: sessionId, rpcId, target }, { machine: source });
+		} catch (error) {
+			await unwind(error);
+			return 'blocked';
+		}
+		// L'import si ripete con lo *stesso* transcript: un nuovo tentativo non
+		// cambia versione, e il backend lo riusa solo se coincide (S11-S2).
+		try {
+			await importTranscript(destination, targetPath, sourcePath, sessionId, transcript);
+		} catch (error) {
+			if (!(error instanceof RefusedTransfer)) {
+				// Esito incerto: non si sa se la destinazione ha scritto. La
+				// partenza resta protetta e le modifiche restano dove sono; si
+				// riprende dallo stesso trasferimento, senza aprire due
+				// scrittori (S11-S2).
+				await message(m.session_move_readonly({ machine: machineName(destination) }), { title, kind: 'warning' });
+				return 'blocked';
+			}
+			// Rifiuto certo: la destinazione non ha ricevuto nulla.
+			await unwind(error);
+			return 'blocked';
+		}
+		try {
+			await resume({ sessionId, lane: targetLane, model });
+		} catch {
+			// La chat è arrivata e non si riapre qui: resta lì e si riprova
+			// senza un secondo export (S11-S2).
+			await message(m.session_move_resume_failed(), { title, kind: 'warning' });
 			return 'blocked';
 		}
 		// L'avviso si aggancia alla corsia che la copia di arrivo mostra davvero:

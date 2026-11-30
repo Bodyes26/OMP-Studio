@@ -3287,6 +3287,7 @@
   "pending_restore_title": "Local changes to restore",
   "pending_restore_retry": "Restore",
   "pending_restore_later": "Later",
+  "pending_restore_elsewhere": "A snapshot of local changes is still here after an interrupted git operation. Restore it only if you have not resumed work in this folder: the pending changes go back in place and the reference is removed.",
   "project_picker_read_failed": "Cannot read {root}: {error}",
   "project_picker_create_named": "Create project “{name}”",
   "project_picker_new_ellipsis": "New project…",

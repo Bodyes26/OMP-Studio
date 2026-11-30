@@ -15,6 +15,12 @@ import {
 	type ReplicableTask
 } from '../src/lib/stores/queueReplication.ts';
 import { LogicalClock, MAX_OBSERVED_SKEW_MS } from '../src/lib/stores/logicalClock.ts';
+import {
+	STUDIO_TASK_FIELD_SPEC,
+	initializeTaskFields,
+	stampTaskFields,
+	type StudioTask
+} from '../src/lib/stores/taskSerialization.ts';
 
 type TestTask = ReplicableTask & Record<string, unknown>;
 
@@ -44,12 +50,14 @@ describe('Replica della coda (F19)', () => {
 		assert.equal(out.changed, false, 'nulla da riscrivere');
 	});
 
-	it('a parita di orologio resta la copia locale: nessun ping-pong fra le due', () => {
+	it('a parita di orologio le due copie convergono, senza ping-pong', () => {
 		const left = mergeQueues([task('b', { position: 1 })], [task('b', { position: 2 })]);
 		const right = mergeQueues([task('b', { position: 2 })], [task('b', { position: 1 })]);
-		assert.equal(left.tasks[0].position, 1, 'chi ha gia la versione non la cambia');
-		assert.equal(right.tasks[0].position, 2);
-		assert.equal(left.changed, false, 'e non riscrive nulla');
+		assert.equal(left.tasks[0].position, right.tasks[0].position, 'stesso spareggio sui due lati');
+		// La copia che ha gia' il valore scelto non riscrive nulla; l'altra si
+		// allinea una volta sola e al giro dopo e' identica.
+		const chosen = left.tasks[0].position;
+		assert.equal(left.changed, chosen !== 1);
 		assert.equal(right.changed, false);
 	});
 
@@ -110,11 +118,12 @@ describe('Replica della coda (F19)', () => {
 		assert.equal(out.changed, false);
 	});
 
-	it('la macchina scelta per il task sopravvive alla fusione', () => {
+	it('a parita di istante due scritture convergono sulla stessa copia', () => {
 		const local = { ...task('a', { updatedAt: 100 }), machineId: 'local' };
 		const remote = { ...task('a', { updatedAt: 100 }), machineId: 'mac' };
-		// A parità di orologio resta la copia locale: la scelta non oscilla.
-		assert.equal(mergeQueues([local], [remote]).tasks[0].machineId, 'local');
+		const left = mergeQueues([local], [remote]).tasks[0];
+		const right = mergeQueues([remote], [local]).tasks[0];
+		assert.deepEqual(left, right, 'stesso esito sui due lati: nessun ping-pong');
 	});
 });
 
@@ -134,5 +143,110 @@ describe('Orologio fra macchine (C2, C3)', () => {
 		const clock = new LogicalClock(() => 1_000);
 		clock.observe(1_000 + MAX_OBSERVED_SKEW_MS + 1);
 		assert.equal(clock.now(), 1_000);
+	});
+});
+
+/** Un task con i metadati del formato, come li scrive lo store di Studio. */
+function studioTask(id: string, over: Partial<StudioTask> = {}, at = 100): StudioTask {
+	const base: StudioTask = {
+		id,
+		projectPath: 'c:/progetto',
+		prompt: 'vecchio',
+		images: [],
+		position: 0,
+		createdAt: at,
+		updatedAt: at,
+		status: 'queued'
+	};
+	initializeTaskFields(base, at);
+	return { ...base, ...over };
+}
+
+describe('S11-Q3: conflitti per campo', () => {
+	it('offline, prompt su una copia e programmazione sull altra: sopravvivono entrambe', () => {
+		// A tocca solo il testo a 200; B solo la programmazione a 300.
+		const a = studioTask('a');
+		a.prompt = 'testo del PC';
+		stampTaskFields(a, ['content'], 200);
+		const b = studioTask('a');
+		b.prompt = 'vecchio';
+		b.schedule = { kind: 'at', origin: 'user', setAt: 300, notBefore: 999_000 };
+		stampTaskFields(b, ['schedule'], 300);
+
+		const onA = mergeQueues([a], [b], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		const onB = mergeQueues([b], [a], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		assert.equal(onA.prompt, 'testo del PC', 'il testo del PC resta');
+		assert.equal(onA.schedule?.notBefore, 999_000, 'la programmazione del Mac resta');
+		assert.deepEqual(onA, onB, 'le due copie convergono sullo stesso task');
+		assert.equal(onA.updatedAt, 300, 'updatedAt resta la sintesi piu alta');
+	});
+
+	it('due scritture sullo stesso campo a parita di istante convergono', () => {
+		const a = studioTask('a');
+		a.prompt = 'AAA';
+		stampTaskFields(a, ['content'], 500);
+		const b = studioTask('a');
+		b.prompt = 'BBB';
+		stampTaskFields(b, ['content'], 500);
+		const onA = mergeQueues([a], [b], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		const onB = mergeQueues([b], [a], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		assert.equal(onA.prompt, onB.prompt);
+	});
+
+	it('testo e immagini sono una sola scelta: non si spaiato', () => {
+		const a = studioTask('a');
+		a.prompt = 'nuovo';
+		a.images = [{ type: 'image', data: 'x', mimeType: 'image/png' }] as StudioTask['images'];
+		stampTaskFields(a, ['content'], 400);
+		const b = studioTask('a');
+		b.prompt = 'vecchio';
+		b.images = [];
+		stampTaskFields(b, ['content'], 100);
+		const merged = mergeQueues([b], [a], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		assert.equal(merged.prompt, 'nuovo');
+		assert.equal(merged.images?.length, 1);
+	});
+
+	it('una modifica di contenuto non fa risorgere un task rimosso', () => {
+		// Rimosso (avviato) a 100; l altra copia ha ancora il testo vecchio e lo
+		// modifica a 300: la rimozione resta.
+		const remote = studioTask('a');
+		remote.prompt = 'modificato dopo';
+		stampTaskFields(remote, ['content'], 300);
+		const outcome = mergeQueues([], [remote], { a: 100 }, STUDIO_TASK_FIELD_SPEC);
+		assert.deepEqual(outcome.tasks, []);
+	});
+
+	it('solo una transizione di vita esplicita annulla la rimozione', () => {
+		const restored = studioTask('a');
+		stampTaskFields(restored, ['state'], 300);
+		const outcome = mergeQueues([], [restored], { a: 100 }, STUDIO_TASK_FIELD_SPEC);
+		assert.deepEqual(outcome.tasks.map((task) => task.id), ['a']);
+	});
+
+	it('la macchina assegnata si fonde per campo, non col record', () => {
+		const a = studioTask('a');
+		a.machineId = 'mac-uuid';
+		stampTaskFields(a, ['machine'], 200);
+		const b = studioTask('a');
+		b.prompt = 'testo del PC';
+		stampTaskFields(b, ['content'], 300);
+		const merged = mergeQueues([b], [a], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		assert.equal(merged.prompt, 'testo del PC');
+		assert.equal(merged.machineId, 'mac-uuid');
+	});
+
+	it('uno scrittore senza metadati vale per il record intero', () => {
+		// Tool/CLI vecchi alzano solo updatedAt: la loro scrittura non resta
+		// dietro un istante di campo piu vecchio.
+		const legacy = studioTask('a');
+		legacy.prompt = 'scritto dal tool';
+		legacy.updatedAt = 900;
+		delete legacy.fieldVersions;
+		const local = studioTask('a');
+		local.schedule = { kind: 'at', origin: 'user', setAt: 200, notBefore: 5_000 };
+		stampTaskFields(local, ['schedule'], 800);
+		const merged = mergeQueues([local], [legacy], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		assert.equal(merged.prompt, 'scritto dal tool', 'lo scrittore senza metadati vince sul record');
 	});
 });

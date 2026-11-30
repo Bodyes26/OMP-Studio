@@ -12,7 +12,8 @@ import type {
 	RemotePromptImage,
 	RemoteTaskDetail,
 	RemoteTaskImage,
-	RemoteTaskSchedule
+	RemoteTaskSchedule,
+	RemoteTaskDelivery
 } from '$remote-protocol';
 import { TASK_DETAIL_MAX_BYTES } from '$remote-protocol';
 import { RemoteCommandFailure, type RemoteTaskPatch } from './commands';
@@ -67,6 +68,23 @@ export interface TaskCommandDeps {
 	 */
 	machines?: () => { selfId: string | null; peers: readonly { id: string; name?: string }[] };
 	now?: () => number;
+	/**
+	 * Inserimento durevole di un lavoro rinviato (S11-Q1), fornito dallo
+	 * store: `deliveryId` e' l'identita' stabile del tentativo, un secondo
+	 * invio con lo stesso id riusa il task gia' creato, e un orario `at` gia'
+	 * passato viene salvato marcato `missed` prima di essere visibile allo
+	 * scheduler. `await` di questa promessa e' la conferma di salvataggio che
+	 * il relay aspetta per togliere la voce dall'outbox.
+	 */
+	deliverQueuedTask: (input: {
+		projectPath: string;
+		deliveryId: string;
+		prompt: string;
+		images?: ImageContent[];
+		options?: StudioTaskOptions;
+		schedule?: TaskSchedule;
+		machineId?: string;
+	}) => Promise<{ taskId: string; created: boolean }>;
 }
 
 const defaultDeps: TaskCommandDeps = {
@@ -86,6 +104,7 @@ const defaultDeps: TaskCommandDeps = {
 	moveTaskToIndex: (taskId: string, toIndex: number) => taskStore.moveTaskToIndex(taskId, toIndex),
 	buildResetSchedule: () => null,
 	requestTaskTitle: (taskId: string) => requestTaskTitle(taskId),
+	deliverQueuedTask: (input) => taskStore.deliverQueuedTask(input),
 	now: () => Date.now()
 };
 
@@ -109,17 +128,27 @@ function validatePrompt(prompt: unknown): string {
 	return prompt;
 }
 
-function validateAtSchedule(notBefore: unknown, now: number): number {
+/**
+ * Forma e distanza di un orario `at`, senza giudicare se e' gia' passato:
+ * serve anche alla consegna attestata, dove un orario scaduto e' un lavoro
+ * `missed` da salvare, non un comando invalido (S11-Q1).
+ */
+function validateAtScheduleWindow(notBefore: unknown, now: number): number {
 	if (typeof notBefore !== 'number' || !Number.isFinite(notBefore)) {
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_schedule_invalid());
-	}
-	if (notBefore < now - SKEW_TOLERANCE_MS) {
-		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_schedule_past());
 	}
 	if (notBefore > now + MAX_FUTURE_SCHEDULE_MS) {
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_schedule_too_far());
 	}
 	return notBefore;
+}
+
+function validateAtSchedule(notBefore: unknown, now: number): number {
+	const value = validateAtScheduleWindow(notBefore, now);
+	if (value < now - SKEW_TOLERANCE_MS) {
+		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_schedule_past());
+	}
+	return value;
 }
 
 function resolveSchedule(
@@ -146,6 +175,31 @@ function resolveSchedule(
 		return buildAtSchedule(validNotBefore, currentNow);
 	}
 
+	throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_schedule_kind_unknown());
+}
+
+/**
+ * Programma di un lavoro consegnato dall'outbox del relay (S11-Q1). L'orario
+ * `at` puo' essere gia' passato: lo store lo salva marcato `missed` prima di
+ * renderlo visibile, cosi' non parte con l'auto-avvio ordinario. Forma e
+ * distanza restano validate: una data assurda non diventa un task.
+ */
+function resolveDeliveredSchedule(
+	choice: RemoteScheduleChoice,
+	options: StudioTaskOptions | undefined,
+	deps: TaskCommandDeps,
+	now: number
+): TaskSchedule {
+	if (choice.kind === 'reset') {
+		const resolved = deps.buildResetSchedule({ options: options ?? {} });
+		if (!resolved) {
+			throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_quota_provider_missing());
+		}
+		return resolved;
+	}
+	if (choice.kind === 'at') {
+		return buildAtSchedule(validateAtScheduleWindow(choice.notBefore, now), now);
+	}
 	throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_schedule_kind_unknown());
 }
 
@@ -180,11 +234,12 @@ export async function resolvePromptImages(images: RemotePromptImage[]): Promise<
 }
 
 /**
- * Macchina scelta per il lavoro (R-REM-19), con le stesse regole del
+ * Macchina scelta per il lavoro (R-REM-19, S11-Q2), con le stesse regole del
  * TaskEditor: `null` toglie la scelta (parte dove e' acceso l'auto-avvio), un
- * id deve essere questa macchina o una collegata. Sul canale l'id del
- * collegamento e' quello che l'utente vede; nel task questa macchina si
- * chiama `local`, come la scrive il TaskEditor e come la legge l'auto-avvio.
+ * id deve essere questa macchina o una collegata. Si scrive sempre l'id
+ * assoluto del collegamento, anche per questa macchina: un `local` vale «chi
+ * legge la coda», quindi in una coda replicata indicava la macchina sbagliata.
+ * I `local` gia' salvati restano leggibili e li converte `migrateTaskMachine`.
  */
 function resolveTaskMachine(deps: TaskCommandDeps, machineId: string | null): string | undefined {
 	if (machineId === null) return undefined;
@@ -199,7 +254,7 @@ function resolveTaskMachine(deps: TaskCommandDeps, machineId: string | null): st
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_machine_unknown({ machine: wanted }));
 	}
 	const self = machines.selfId?.trim();
-	if (self && wanted === self) return 'local';
+	if (self && wanted === self) return self;
 	if (machines.peers.some((peer) => peer.id === wanted)) return wanted;
 	throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_machine_unknown({ machine: wanted }));
 }
@@ -347,12 +402,15 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 			prompt: string,
 			schedule: RemoteScheduleChoice | null,
 			options?: RemoteTaskOptions,
-			images?: RemotePromptImage[]
-		): Promise<{ taskId: string }> => {
+			images?: RemotePromptImage[],
+			delivery?: RemoteTaskDelivery
+		): Promise<{ taskId: string; created: boolean }> => {
 			const validPrompt = validatePrompt(prompt);
 			const currentNow = deps.now ? deps.now() : Date.now();
 
-			if (schedule && schedule.kind === 'at') {
+			// Comando nuovo: un orario gia' passato e' un errore, non un lavoro
+			// da consegnare. La consegna attestata (sotto) lo ammette.
+			if (schedule && schedule.kind === 'at' && !delivery) {
 				validateAtSchedule(schedule.notBefore, currentNow);
 			}
 
@@ -369,6 +427,31 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 			await deps.loadProject(project.canonicalProjectPath);
 
 			const resolvedImages = images && images.length > 0 ? await resolvePromptImages(images) : undefined;
+
+			if (delivery) {
+				// S11-Q1: lavoro tornato dall'outbox. Va scritto una volta sola e
+				// in modo durevole, con la programmazione possibilmente `missed`
+				// gia' impostata: la risposta al relay e' la conferma di quel
+				// salvataggio, non la scrittura sul socket.
+				const studioOptions = options
+					? validateAndNormalizeOptions(deps, options, resolveRoleDefault(project))
+					: undefined;
+				const resolvedSchedule = schedule
+					? resolveDeliveredSchedule(schedule, studioOptions, deps, currentNow)
+					: undefined;
+				const delivered = await deps.deliverQueuedTask({
+					projectPath: project.canonicalProjectPath,
+					deliveryId: delivery.commandId,
+					prompt: validPrompt,
+					images: resolvedImages,
+					options: studioOptions,
+					schedule: resolvedSchedule,
+					machineId: machine
+				});
+				if (delivered.created) deps.requestTaskTitle?.(delivered.taskId);
+				return delivered;
+			}
+
 			const task = deps.createTask(project.canonicalProjectPath);
 			try {
 				// Senza opzioni il lavoro tiene le impostazioni predefinite del progetto,
@@ -393,7 +476,7 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 					}
 				}
 
-				return { taskId: task.id };
+				return { taskId: task.id, created: true };
 			} catch (err) {
 				deps.deleteTask(task.id);
 				throw err;

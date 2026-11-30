@@ -18,6 +18,14 @@ import {
 	updateFailureObsolete,
 	waitReasons
 } from '../src/lib/backend/peerUpdateRules.ts';
+import {
+	MachineOperationBook,
+	SingleOperationGate,
+	newUpdateOperationId,
+	phaseIsTerminal,
+	progressBelongsTo,
+	statusBelongsTo
+} from '../src/lib/backend/peerUpdateOperation.ts';
 
 const idle = { workingAgents: 0, pendingQuestions: 0, activeJobs: 0, incomingJobs: 0, unsavedProjects: 0 };
 
@@ -128,5 +136,72 @@ describe('Aggiornamento di un\'altra macchina (R-MI-38, R-MI-64)', () => {
 			waitReasons({ workingAgents: 1, pendingQuestions: 1, activeJobs: 0, incomingJobs: 1, unsavedProjects: 3 }),
 			['agents', 'questions', 'jobs', 'unsaved']
 		);
+	});
+});
+
+describe('Un aggiornamento mantiene la propria identita (S11-U1)', () => {
+	it('un evento di progresso riguarda solo la propria operazione', () => {
+		assert.equal(progressBelongsTo('A', 'A'), true);
+		assert.equal(progressBelongsTo('A', 'B'), false, 'il download di un altra richiesta non completa questa');
+		assert.equal(progressBelongsTo(null, 'A'), false, 'senza operazione non si adotta un evento altrui');
+		assert.equal(progressBelongsTo('A', null), true, 'un backend precedente non dichiara l id');
+		assert.equal(progressBelongsTo('A', undefined), true);
+		assert.equal(progressBelongsTo(null, null), false);
+	});
+
+	it('un riscontro remoto appartiene alla richiesta che lo ha chiesto', () => {
+		assert.equal(statusBelongsTo('A', { operationId: 'A' }), true);
+		assert.equal(statusBelongsTo('A', { operationId: 'B' }), false, 'evento tardivo di un altra richiesta');
+		assert.equal(statusBelongsTo('A', { operationId: null }), true, 'macchina piu vecchia: stato senza identita');
+		assert.equal(statusBelongsTo('A', {}), true);
+		assert.equal(statusBelongsTo('A', null), false);
+	});
+
+	it('solo un esito terminale libera l operazione', () => {
+		assert.equal(phaseIsTerminal('failed'), true);
+		assert.equal(phaseIsTerminal('manual'), true);
+		assert.equal(phaseIsTerminal('cancelled'), true);
+		assert.equal(phaseIsTerminal('starting'), false);
+		assert.equal(phaseIsTerminal('downloading'), false);
+		assert.equal(phaseIsTerminal('waiting'), false, 'un attesa lunga non e un esito');
+		assert.equal(phaseIsTerminal('installing'), false);
+		assert.equal(phaseIsTerminal(null), false);
+	});
+
+	it('una seconda richiesta sulla stessa macchina riceve uno stato esplicito', () => {
+		const book = new MachineOperationBook();
+		assert.equal(book.begin('mac', 'A'), 'started');
+		assert.equal(book.begin('mac', 'B'), 'busy', 'non sostituisce A');
+		assert.equal(book.begin('mac', 'A'), 'started', 'lo stesso evento ripetuto e innocuo');
+		assert.equal(book.isCurrent('mac', 'A'), true);
+		assert.equal(book.isCurrent('mac', 'B'), false);
+		assert.equal(book.begin('other', 'B'), 'started', 'macchine diverse sono indipendenti');
+
+		// Un riscontro tardivo di B non libera l operazione di A.
+		book.end('mac', 'B');
+		assert.equal(book.isCurrent('mac', 'A'), true);
+		// L esito di A libera la macchina.
+		book.end('mac', 'A');
+		assert.equal(book.has('mac'), false);
+		assert.equal(book.begin('mac', 'B'), 'started');
+	});
+
+	it('un solo download remoto alla volta su questa macchina', () => {
+		const gate = new SingleOperationGate();
+		assert.equal(gate.claim('A'), 'claimed');
+		assert.equal(gate.claim('B'), 'busy', 'un evento tardivo non apre un secondo download');
+		assert.equal(gate.claim('A'), 'same', 'lo stesso evento non riparte');
+		assert.equal(gate.operationId, 'A');
+		gate.release('B');
+		assert.equal(gate.operationId, 'A', 'liberare un altra richiesta non tocca questa');
+		gate.release('A');
+		assert.equal(gate.operationId, null);
+		assert.equal(gate.claim('B'), 'claimed');
+	});
+
+	it('ogni operazione ha un identificativo proprio', () => {
+		const ids = new Set(Array.from({ length: 20 }, () => newUpdateOperationId()));
+		assert.equal(ids.size, 20);
+		for (const id of ids) assert.ok(id.length > 0);
 	});
 });

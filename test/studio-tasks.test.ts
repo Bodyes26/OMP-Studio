@@ -269,6 +269,46 @@ describe('Estensione studio-tasks: I/O atomico e gestione task', () => {
 		}
 	});
 
+	it('conserva ricevute di consegna e metadati per campo riscrivendo la coda (S11-Q2/Q3)', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'omp-studio-tasks-metadata-'));
+		try {
+			ensureProjectOmpDir(dir);
+			writeFileSync(
+				join(dir, '.omp', 'tasks.json'),
+				JSON.stringify({
+					version: 1,
+					tasks: [
+						{
+							id: 't-studio',
+							prompt: 'testo',
+							position: 0,
+							status: 'queued',
+							createdAt: 1000,
+							updatedAt: 1000,
+							machineId: 'mac-uuid',
+							stateAt: 1000,
+							fieldVersions: { meta: 1000, content: 1000, schedule: 1000, machine: 1000 }
+						}
+					],
+					receipts: { 'delivery-1': { taskId: 't-studio', at: 1000 } }
+				}),
+				'utf8'
+			);
+
+			const loaded = loadProjectTasks(dir);
+			loaded[0]!.prompt = 'modificato dal tool';
+			saveProjectTasks(dir, loaded);
+
+			const saved = JSON.parse(readFileSync(join(dir, '.omp', 'tasks.json'), 'utf8'));
+			assert.deepEqual(saved.receipts['delivery-1'], { taskId: 't-studio', at: 1000 }, 'un lavoro consegnato non torna');
+			assert.equal(saved.tasks[0].machineId, 'mac-uuid', 'assegnazione assoluta conservata');
+			assert.equal(saved.tasks[0].fieldVersions.machine, 1000, 'istanti per campo conservati');
+			assert.equal(saved.tasks[0].stateAt, 1000);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('le opzioni con soli campi di Studio non vengono scartate dalla normalizzazione', () => {
 		const normalized = normalizeTaskOptions({ modelSelector: 'anthropic/claude-x', includeEditorContext: false });
 		assert.equal(normalized?.modelSelector, 'anthropic/claude-x');

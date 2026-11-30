@@ -14,6 +14,14 @@
 //! divergenti senza conflitti, chiunque costruisce lo stesso commit di unione
 //! — genitori nell'ordine degli id delle macchine, date dei genitori,
 //! messaggio fisso — e la branch avanza su quello (R-MI-61).
+//!
+//! Ogni operazione che deve svuotare il working tree (pull di `sync`, un
+//! avanzamento o un'unione di questo modulo) tiene indice e working tree come
+//! due stati distinti e li registra in un backup persistente prima della prima
+//! scrittura (S11-G1, S11-G2, vedi `restore.rs`): un file puo' avere una
+//! versione in stage e una diversa su disco, e il ripristino restituisce
+//! entrambe. Il riferimento si consuma solo a stato verificato; un'operazione
+//! git dell'utente in corso non viene mai annullata (S11-G3).
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -237,8 +245,19 @@ fn explain_disk_full(error: String) -> String {
     ).to_string()
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_raw(dir, args, &[], None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Come `git`, ma un esito diverso da zero e' `Ok(None)`: serve alle letture
+/// che devono distinguere «non c'e'» da un guasto (un riferimento assente, un
+/// `HEAD` non ancora nato).
+pub(crate) fn git_optional(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let out = git_output(dir, args, &[], None)?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 
 /// Comandi git che leggono soltanto. Con `GIT_OPTIONAL_LOCKS=0` non prendono
@@ -270,7 +289,7 @@ fn git_allow_failure(dir: &Path, args: &[&str]) -> Result<(bool, Vec<u8>), Strin
     Ok((out.status.success(), out.stdout))
 }
 
-fn has_commit(dir: &Path, commit: &str) -> bool {
+pub(crate) fn has_commit(dir: &Path, commit: &str) -> bool {
     git(dir, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
 }
 
@@ -610,6 +629,36 @@ pub(crate) fn operation_name(dir: &Path) -> Option<&'static str> {
     }
 }
 
+/// Precondizione di mutazione condivisa da pull, avanzamenti, unioni
+/// automatiche e recupero (S11-G3): se nel worktree effettivo c'e' gia' un
+/// merge, rebase, cherry-pick o revert, l'operazione non parte e non annulla
+/// niente — quello e' lavoro dell'utente.
+///
+/// Chi chiama deve passare il worktree che l'operazione andrebbe davvero a
+/// toccare: per una branch in uso e' la cartella della corsia, non la copia
+/// principale. Il controllo e' sugli stessi marcatori di `operation_name`,
+/// cosi' le due strade non possono divergere.
+pub(crate) fn mutation_refusal(worktree: &Path) -> Option<String> {
+    let name = operation_name(worktree)?;
+    let what = match name {
+        "merge" => crate::tr!("un merge", "a merge"),
+        "rebase" => crate::tr!("un rebase", "a rebase"),
+        "cherry-pick" => crate::tr!("un cherry-pick", "a cherry-pick"),
+        _ => crate::tr!("un revert", "a revert"),
+    };
+    Some(
+        crate::tr!(
+            format!(
+                "Operazione non eseguita: c'è già {what} in corso. Completalo o annullalo prima di sincronizzare."
+            ),
+            format!(
+                "Operation not run: {what} is already in progress. Complete or abort it before syncing."
+            )
+        )
+        .to_string(),
+    )
+}
+
 /// La cartella non puo' essere toccata da un avanzamento o da un'istantanea
 /// mentre un'automazione o un turno dell'agente ci lavora (A1, A2). Il turno
 /// si legge dalla sessione RPC adesso, dentro la serie serializzata dal
@@ -783,22 +832,16 @@ fn reconcile(dir: &Path, machine: &str, local_id: Option<&str>, peer: &[BranchHe
 /// si avanza e la si riapplica; se la riapplicazione confligge si torna
 /// esattamente allo stato di prima e si dice quale file blocca.
 fn advance(dir: &Path, branch: &str, from: &str, to: &str, worktree: Option<&PathBuf>, has_detached: bool, busy: &[String]) -> Result<(), String> {
-    // RV-G3: un merge, un rebase, un cherry-pick o un revert dell'utente e' in
-    // corso. L'avanzamento fa `read-tree --reset -u`, che butterebbe via gli
-    // stadi di conflitto: si aspetta che l'utente concluda.
-    if let Some(name) = operation_name(dir) {
-        // Messaggio, non token (RV-G3, RV-G11): il frontend mostra `reason`
-        // cosi' com'e'.
-        let what = match name {
-            "merge" => crate::tr!("un merge", "a merge"),
-            "rebase" => crate::tr!("un rebase", "a rebase"),
-            "cherry-pick" => crate::tr!("un cherry-pick", "a cherry-pick"),
-            _ => crate::tr!("un revert", "a revert"),
-        };
-        return Err(crate::tr!(
-            format!("Operazione non eseguita: c'è già {what} in corso. Completalo o annullalo prima di sincronizzare."),
-            format!("Operation not run: {what} is already in progress. Complete or abort it before syncing.")
-        ).to_string());
+    // RV-G3/S11-G3: la precondizione si controlla nel worktree che si andrebbe
+    // davvero a toccare. Per una branch in uso e' la cartella della corsia, non
+    // la copia principale: un merge aperto nella corsia non deve farsi
+    // cancellare da un avanzamento che guardava altrove.
+    if let Some(worktree) = worktree {
+        if let Some(refusal) = mutation_refusal(worktree) {
+            // Messaggio, non token (RV-G3, RV-G11): il frontend mostra
+            // `reason` cosi' com'e'.
+            return Err(refusal);
+        }
     }
     // Il controllo occupato/pulito e il movimento devono essere atomici
     // rispetto al backend: si ricontrolla lo stato proprio qui, dentro la
@@ -910,8 +953,8 @@ fn dirty_fingerprint(worktree: &Path) -> Result<String, String> {
 ///
 /// Se la fusione anticipata confligge non si tocca niente: HEAD e file
 /// restano esattamente com'erano. Quando invece si arriva in fondo, le
-/// modifiche locali sono di nuovo nel working tree ma non in stage:
-/// l'avanzamento ha riportato l'indice su HEAD, come dopo un `git pull`.
+/// modifiche locali tornano nel working tree e, se l'utente ne aveva in
+/// stage, restano in stage: le due versioni non si accorpano (S11-G1).
 fn advance_with_snapshot(worktree: &Path, branch: &str, from: &str, to: &str) -> Result<(), String> {
     // R-MI-59: questa e' una fusione a tre vie vera, quindi il diario deve
     // avere l'unione per righe prima di provarla.
@@ -926,7 +969,7 @@ fn advance_with_snapshot(worktree: &Path, branch: &str, from: &str, to: &str) ->
     if let Some((seen, reason)) = SNAPSHOT_FAILURES.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
         if seen == fingerprint { return Err(reason); }
     }
-    let outcome = snapshot_advance(worktree, branch, from, to);
+    let outcome = snapshot_advance(worktree, to);
     match &outcome {
         Ok(()) => { if let Ok(mut cache) = SNAPSHOT_FAILURES.lock() { cache.remove(&key); } }
         Err(reason) => {
@@ -944,116 +987,218 @@ fn advance_with_snapshot(worktree: &Path, branch: &str, from: &str, to: &str) ->
 
 /// Il corpo di `advance_with_snapshot`, separato perche' il chiamante decide
 /// se ricordare l'esito negativo (S2-05).
-fn snapshot_advance(worktree: &Path, branch: &str, from: &str, to: &str) -> Result<(), String> {
-    // Stessa istantanea di R-MI-28, ma senza lasciare un ref: serve solo qui
-    // per riportare indietro il lavoro se la riapplicazione non riesce.
-    let tree = worktree_tree(worktree)?;
-    let message = "OMP Studio: modifiche locali durante l'avanzamento";
-    let snapshot = String::from_utf8_lossy(
-        &git_raw(worktree, &["commit-tree", &tree, "-p", from, "-m", message], &STUDIO_IDENTITY, None)?
-    ).trim().to_string();
-    // La fusione si prova prima, senza indice e senza working tree: se
-    // confligge si esce senza aver toccato ne' HEAD ne' i file.
-    let merged = merge_tree(worktree, to, &snapshot)?;
-    let outcome = (|| -> Result<(), String> {
-        // Cartella pulita rispetto a `from`: l'istantanea e' gia' nel commit
-        // temporaneo, quindi si possono togliere anche i file nuovi.
-        git(worktree, &["read-tree", "--reset", "-u", from])?;
-        for name in added_files(worktree, from, &snapshot)? {
-            let _ = std::fs::remove_file(worktree.join(name));
+///
+/// S11-G1/G2: prima della prima scrittura il backup si registra in un
+/// riferimento persistente (`restore::begin`), che porta base, indice e
+/// working tree separati e il worktree a cui appartengono. Il riferimento si
+/// consuma solo quando lo stato e' stato verificato; se la riapplicazione o il
+/// ritorno indietro falliscono resta li', e l'errore dice dove si trova il
+/// lavoro.
+fn snapshot_advance(worktree: &Path, to: &str) -> Result<(), String> {
+    let Some(snapshot) = local_snapshot_for(worktree, "advance")? else {
+        // Tra il controllo dei file sporchi e qui l'utente ha rimesso a posto
+        // tutto: non c'e' niente da mettere da parte.
+        return git(worktree, &["merge", "--ff-only", "--quiet", to]).map(|_| ());
+    };
+    let pending = super::restore::begin(worktree, &snapshot)?;
+    // Le due versioni si uniscono separatamente (stage e disco) e prima di
+    // qualunque scrittura: se una confligge non si tocca niente.
+    let merged = (|| -> Result<(String, String), String> {
+        let index_commit = commit_tree(
+            worktree,
+            &snapshot.index_tree,
+            &snapshot.base,
+            "OMP Studio: indice delle modifiche locali",
+        )?;
+        let disk = merge_tree_from(worktree, Some(&snapshot.base), to, &snapshot.commit)?;
+        let staged = merge_tree_from(worktree, Some(&snapshot.base), to, &index_commit)?;
+        Ok((disk, staged))
+    })();
+    let (merged_disk, merged_index) = match merged {
+        Ok(merged) => merged,
+        Err(error) => {
+            // Nessuna scrittura: il riferimento si consuma solo se lo stato e'
+            // ancora esattamente quello registrato (S11-G2).
+            let untouched = state_matches(worktree, &snapshot.index_tree, &snapshot.worktree_tree);
+            let hint = super::restore::settle(worktree, &pending, untouched);
+            return Err(match hint { Some(hint) => format!("{error}\n{hint}"), None => error });
         }
+    };
+    let outcome = (|| -> Result<(), String> {
+        // Cartella pulita rispetto a `from`: l'istantanea e' gia' nei commit
+        // temporanei, quindi si possono togliere anche i file nuovi.
+        clear_worktree(worktree, &snapshot)?;
         git(worktree, &["merge", "--ff-only", "--quiet", to])?;
         // `read-tree -m -u` scrive nel working tree il risultato della fusione
-        // e lo mette nell'indice; il `--reset` finale riporta l'indice a HEAD,
-        // cosi' le modifiche restano non in stage come prima.
-        git(worktree, &["read-tree", "-m", "-u", to, &merged])?;
-        git(worktree, &["read-tree", "--reset", to])?;
+        // del disco; il `read-tree` finale mette in stage la sua versione,
+        // senza accorpare le due (S11-G1).
+        git(worktree, &["read-tree", "-m", "-u", to, &merged_disk])?;
+        git(worktree, &["read-tree", &merged_index])?;
         Ok(())
     })();
-    if let Err(error) = outcome {
-        rollback_advance(worktree, branch, from, to, &snapshot);
-        return Err(error);
-    }
-    Ok(())
+    let failure = match outcome {
+        Ok(()) if state_matches(worktree, &merged_index, &merged_disk) => {
+            // Successo verificato: il backup non serve piu'.
+            let _ = super::restore::settle(worktree, &pending, true);
+            return Ok(());
+        }
+        Ok(()) => crate::tr!(
+            "L'avanzamento non ha riapplicato le modifiche locali come previsto: la copia è stata riportata com'era",
+            "The advance did not reapply the local changes as expected: the copy was rolled back"
+        )
+        .to_string(),
+        Err(error) => error,
+    };
+    // Fallimento: si torna esattamente allo stato di prima. Il riferimento si
+    // consuma solo se la verifica riesce (S11-G2).
+    let back = restore_local_snapshot(worktree, &snapshot).is_ok();
+    let hint = super::restore::settle(worktree, &pending, back);
+    Err(match hint { Some(hint) => format!("{failure}\n{hint}"), None => failure })
 }
 
-/// Stato delle modifiche non committate di una cartella: commit temporaneo
-/// dell'albero (indice temporaneo, nessun ref) e impronta dei file sporchi.
-/// Serve a R-MI-71: chi opera sul repository mette da parte le modifiche
-/// locali con questo meccanismo, non con uno stash di git.
+/// Stato delle modifiche non committate di una cartella (R-MI-71, S11-G1).
+/// L'indice e il working tree sono due stati distinti: un file puo' avere la
+/// versione A in stage e la versione B su disco, e chi ripristina deve
+/// restituire entrambe senza accorparle.
+///
+/// `commit` e' un commit il cui albero e' il working tree (file nuovi
+/// compresi) e il cui primo genitore e' `base`; porta nel messaggio i
+/// metadati del backup (`restore::snapshot_message`), cosi' il riferimento che
+/// lo tiene vivo racconta anche a chi appartiene.
 pub(crate) struct LocalSnapshot {
     pub commit: String,
     pub base: String,
+    /// Albero dell'indice: le modifiche in stage.
+    pub index_tree: String,
+    /// Albero del working tree: quello che c'e' su disco.
+    pub worktree_tree: String,
 }
 
 /// Cartella del diario (R-MI-48): l'unione automatica vale solo per i file
 /// che stanno qui, senza eccezioni.
 const JOURNAL_DIR: &str = "docs/diario/";
 
+/// Come `local_snapshot_for`, con l'operazione generica: la usano i test e le
+/// prove del crate, che non hanno un'operazione da raccontare.
+#[cfg(test)]
+pub(crate) fn local_snapshot(dir: &Path) -> Result<Option<LocalSnapshot>, String> {
+    local_snapshot_for(dir, "snapshot")
+}
+
 /// Modifiche non committate come commit temporaneo; `None` se la cartella e'
-/// pulita rispetto a HEAD.
+/// pulita rispetto a HEAD, sia nell'indice sia su disco (S11-G1).
 ///
 /// Senza commit (`rev-parse HEAD` fallisce) non c'e' una base a cui ancorare
-/// l'istantanea: si risponde `None` e il pull prosegue come prima, perche' un
-/// repository cosi' non ha niente in arrivo da unire.
-pub(crate) fn local_snapshot(dir: &Path) -> Result<Option<LocalSnapshot>, String> {
+/// l'istantanea: si risponde `None` e la pull prosegue come prima, perche' un
+/// repository cosi' non ha niente in arrivo da unire. Un errore di git invece
+/// non si nasconde: non e' «cartella pulita» (S11-S1).
+pub(crate) fn local_snapshot_for(
+    dir: &Path,
+    operation: &str,
+) -> Result<Option<LocalSnapshot>, String> {
     let Ok(base) = git(dir, &["rev-parse", "HEAD"]) else { return Ok(None) };
-    let tree = worktree_tree(dir)?;
-    if tree == git(dir, &["rev-parse", "HEAD^{tree}"])? { return Ok(None); }
-    let message = "OMP Studio: modifiche locali messe da parte";
-    let commit = String::from_utf8_lossy(
-        &git_raw(dir, &["commit-tree", &tree, "-p", &base, "-m", message], &STUDIO_IDENTITY, None)?
-    ).trim().to_string();
-    Ok(Some(LocalSnapshot { commit, base }))
+    let base_tree = git(dir, &["rev-parse", "HEAD^{tree}"])?;
+    // Due alberi distinti: l'indice (stage) e il working tree (disco).
+    let index_tree = index_tree(dir)?;
+    let worktree_tree = worktree_tree(dir)?;
+    if index_tree == base_tree && worktree_tree == base_tree {
+        return Ok(None);
+    }
+    let message = super::restore::snapshot_message(dir, &base, &index_tree, &worktree_tree, operation)?;
+    let commit = commit_tree(dir, &worktree_tree, &base, &message)?;
+    Ok(Some(LocalSnapshot {
+        commit,
+        base,
+        index_tree,
+        worktree_tree,
+    }))
 }
 
 /// Riporta il repository esattamente allo stato dell'istantanea: branch e HEAD
-/// a `base`, working tree e indice come prima. Usata per annullare
-/// un'operazione git che non e' riuscita (R-MI-71).
+/// a `base`, indice e working tree come prima, ognuno per conto suo (S11-G1).
+/// Usata per annullare un'operazione git che non e' riuscita (R-MI-71).
 ///
-/// Se il pull era riuscito HEAD e' gia' sul commit nuovo: va riportato a
+/// Se l'operazione era riuscita HEAD e' gia' sul commit nuovo: va riportato a
 /// `base` anche il riferimento, altrimenti la cartella sembrerebbe un
 /// `revert` di tutto (i file di `base` su una cima che non lo e' piu').
+/// Torna `Ok` solo se lo stato e' stato verificato: chi consuma il backup lo
+/// fa su questa risposta (S11-G2).
 pub(crate) fn restore_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
     let moved = git(dir, &["rev-parse", "HEAD"]).ok().filter(|head| head != &snapshot.base);
     if let Some(moved) = moved {
-        // Toglie anche i file portati dal commit nuovo: `reset --hard` non
-        // tocca i file non tracciati, e questi lo diventerebbero.
+        // `reset --hard` riporta branch, indice e disco alla base e toglie i
+        // file che il commit nuovo aveva aggiunto (sono tracciati in lui).
+        git(dir, &["reset", "--hard", "--quiet", &snapshot.base])?;
+        // Difesa in piu' per un indice rimasto a meta': i file del commit
+        // nuovo che il reset non ha visto vengono tolti qui.
         for name in added_files(dir, &snapshot.base, &moved).unwrap_or_default() {
             let _ = std::fs::remove_file(dir.join(name));
         }
-        git(dir, &["reset", "--hard", "--quiet", &snapshot.base])?;
     }
-    for name in added_files(dir, &snapshot.base, &snapshot.commit)? {
-        let _ = std::fs::remove_file(dir.join(name));
+    write_snapshot_state(dir, snapshot)?;
+    if !state_matches(dir, &snapshot.index_tree, &snapshot.worktree_tree) {
+        return Err(crate::tr!(
+            "Il ripristino non ha riportato indice e file allo stato di prima",
+            "The restore did not bring index and files back to the previous state"
+        )
+        .to_string());
     }
-    git(dir, &["read-tree", "-m", "-u", &snapshot.base, &snapshot.commit])?;
-    git(dir, &["read-tree", "--reset", &snapshot.base])?;
     Ok(())
 }
 
-/// Riapplica l'istantanea sopra il nuovo HEAD con una fusione a tre vie.
-/// Restituisce i file che bloccano, se ci sono: il chiamante allora riporta
-/// tutto com'era.
+/// Scrive indice e working tree come li descrive l'istantanea, con HEAD fermo
+/// a `snapshot.base` (S11-G1). L'indice e il disco restano due stati: il
+/// contenuto in stage non si accorpa a quello su disco.
+///
+/// Il file nuovo dell'istantanea che fosse rimasto non tracciato si toglie
+/// solo se il suo contenuto e' esattamente quello registrato: un file diverso
+/// non e' dell'istantanea e git lo protegge rifiutandosi di sovrascriverlo.
+pub(crate) fn write_snapshot_state(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
+    git(dir, &["read-tree", "--reset", "-u", &snapshot.base])?;
+    remove_snapshot_additions(dir, &snapshot.base, &snapshot.commit)?;
+    git(dir, &["read-tree", "-m", "-u", &snapshot.base, &snapshot.commit])?;
+    // Solo l'indice: il working tree resta quello appena scritto.
+    git(dir, &["read-tree", &snapshot.index_tree])?;
+    Ok(())
+}
+
+/// Riapplica l'istantanea sopra il nuovo HEAD con due fusioni a tre vie, una
+/// per l'indice e una per il disco (S11-G1). Restituisce i file che bloccano,
+/// se ci sono: il chiamante allora riporta tutto com'era.
 ///
 /// La base e' `snapshot.base`, dichiarata e non dedotta: dopo un rebase il
 /// genitore comune che git troverebbe da solo sarebbe il padre di `base`, e
 /// ogni file toccato in entrambi i lati sembrerebbe in conflitto.
 pub(crate) fn reapply_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), Vec<String>> {
     let head = match git(dir, &["rev-parse", "HEAD"]) { Ok(head) => head, Err(_) => return Err(Vec::new()) };
-    match merge_tree_from(dir, Some(&snapshot.base), &head, &snapshot.commit) {
-        Ok(merged) => {
-            if git(dir, &["read-tree", "-m", "-u", &head, &merged]).is_err() {
-                return Err(Vec::new());
-            }
-            // Le modifiche restano non in stage, come dopo un `git pull`.
-            let _ = git(dir, &["read-tree", "--reset", &head]);
-            Ok(())
-        }
-        Err(reason) if reason.starts_with("conflict:") => Err(reason.trim_start_matches("conflict:")
-            .split(',').map(str::to_owned).collect()),
-        Err(_) => Err(Vec::new()),
+    // Le due versioni si uniscono separatamente: quella in stage e quella su
+    // disco. Se una delle due non si riapplica si esce senza aver scritto.
+    let disk = match merge_tree_from(dir, Some(&snapshot.base), &head, &snapshot.commit) {
+        Ok(merged) => merged,
+        Err(reason) if reason.starts_with("conflict:") => return Err(conflict_files(&reason)),
+        Err(_) => return Err(Vec::new()),
+    };
+    let Some(index_commit) = commit_tree(dir, &snapshot.index_tree, &snapshot.base, "OMP Studio: indice delle modifiche locali").ok() else {
+        return Err(Vec::new());
+    };
+    let staged = match merge_tree_from(dir, Some(&snapshot.base), &head, &index_commit) {
+        Ok(merged) => merged,
+        Err(reason) if reason.starts_with("conflict:") => return Err(conflict_files(&reason)),
+        Err(_) => return Err(Vec::new()),
+    };
+    // Materializza il disco e poi imposta l'indice: le modifiche su disco
+    // restano non in stage e quelle in stage restano in stage, come prima
+    // dell'operazione.
+    if git(dir, &["read-tree", "-m", "-u", &head, &disk]).is_err() {
+        return Err(Vec::new());
     }
+    if git(dir, &["read-tree", &staged]).is_err() {
+        return Err(Vec::new());
+    }
+    if !state_matches(dir, &staged, &disk) {
+        return Err(Vec::new());
+    }
+    Ok(())
 }
 
 /// Svuota la cartella rispetto alla sua HEAD senza toccare l'istantanea: le
@@ -1061,10 +1206,35 @@ pub(crate) fn reapply_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Re
 /// i file nuovi (R-MI-71).
 pub(crate) fn clear_worktree(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
     git(dir, &["read-tree", "--reset", "-u", &snapshot.base])?;
-    for name in added_files(dir, &snapshot.base, &snapshot.commit)? {
-        let _ = std::fs::remove_file(dir.join(name));
-    }
+    remove_snapshot_additions(dir, &snapshot.base, &snapshot.commit)?;
     Ok(())
+}
+
+/// Date le due versioni registrate, dice se indice e working tree sono
+/// esattamente quelle (S11-G1, S11-G2). E' la verifica che precede il
+/// consumo di un backup.
+pub(crate) fn state_matches(dir: &Path, index: &str, worktree: &str) -> bool {
+    index_tree(dir).map(|tree| tree == index).unwrap_or(false)
+        && worktree_tree(dir).map(|tree| tree == worktree).unwrap_or(false)
+}
+
+/// Albero di un commit.
+pub(crate) fn tree_of(dir: &Path, commit: &str) -> Result<String, String> {
+    git(dir, &["rev-parse", &format!("{commit}^{{tree}}")])
+}
+
+/// Commit con un albero e un primo genitore, identita' di Studio fissa: e'
+/// l'involucro che permette di unire a tre vie un albero che non e' un commit
+/// (`merge-tree` accetta solo commit).
+pub(crate) fn commit_tree(dir: &Path, tree: &str, parent: &str, message: &str) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(
+        &git_raw(dir, &["commit-tree", tree, "-p", parent, "-m", message], &STUDIO_IDENTITY, None)?
+    ).trim().to_string())
+}
+
+/// File elencati in un motivo `conflict:...`.
+fn conflict_files(reason: &str) -> Vec<String> {
+    reason.trim_start_matches("conflict:").split(',').filter(|file| !file.is_empty()).map(str::to_owned).collect()
 }
 
 /// File che crescono da soli e si uniscono per righe (R-MI-59, R-MI-72): gli
@@ -1187,8 +1357,15 @@ fn merge_branches(dir: &Path, branch: &str, local_id: Option<&str>, peer_id: &st
     // oggetti orfani.
     match worktree {
         None => if has_detached { return Err("detached".into()); },
-        // Ricontrolla occupazione e backend subito prima di muovere la branch.
-        Some(worktree) => ensure_free(worktree, busy)?,
+        // S11-G3: la precondizione guarda il worktree che l'unione toccherebbe
+        // — la corsia, se la branch e' in uso li'. Un merge aperto li' non si
+        // annulla per un'unione automatica.
+        Some(worktree) => {
+            if let Some(refusal) = mutation_refusal(worktree) {
+                return Err(refusal);
+            }
+            ensure_free(worktree, busy)?;
+        }
     }
     let union = merge_commit(dir, ours, theirs)?;
     match worktree {
@@ -1289,21 +1466,6 @@ fn merge_commit(dir: &Path, ours: &str, theirs: &str) -> Result<String, String> 
     Ok(commit)
 }
 
-/// Rimette la copia com'era prima di `advance_with_snapshot`: branch a `from`,
-/// file uguali all'istantanea. Ogni passo ignora l'errore: si tenta di
-/// ripristinare tutto anche se un passaggio non riesce.
-fn rollback_advance(worktree: &Path, branch: &str, from: &str, to: &str, snapshot: &str) {
-    let _ = git(worktree, &["update-ref", &format!("refs/heads/{branch}"), from, to]);
-    let _ = git(worktree, &["read-tree", "--reset", "-u", from]);
-    for commit in [to, snapshot] {
-        for name in added_files(worktree, from, commit).unwrap_or_default() {
-            let _ = std::fs::remove_file(worktree.join(name));
-        }
-    }
-    let _ = git(worktree, &["read-tree", "-m", "-u", from, snapshot]);
-    let _ = git(worktree, &["read-tree", "--reset", from]);
-}
-
 /// Albero della fusione a tre vie fra `ours` e `theirs` (base implicita: il
 /// loro genitore comune), senza toccare indice, HEAD o working tree.
 ///
@@ -1381,6 +1543,71 @@ fn worktree_tree(dir: &Path) -> Result<String, String> {
     git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// Albero dell'indice vero, letto su una copia (S11-G1): sono le modifiche in
+/// stage, che il working tree da solo non racconta.
+///
+/// La copia serve per non toccare l'indice dell'utente e per avere lo stesso
+/// ripiego di `worktree_tree` quando l'indice non e' ancora stato scritto
+/// (repository appena clonato): in quel caso la base e' `HEAD`. Un indice con
+/// voci non risolte (conflitto aperto) fa fallire `write-tree` con un errore
+/// vero: non e' «cartella pulita» (S11-S1).
+fn index_tree(dir: &Path) -> Result<String, String> {
+    let index = TempPath::new(".index");
+    let index_path = index.0.to_string_lossy().to_string();
+    let real_index = index_path_of(dir)?;
+    match std::fs::copy(&real_index, &index.0) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            git_raw(dir, &["read-tree", "HEAD"], &[("GIT_INDEX_FILE", index_path.as_str())], None)?;
+        }
+        Err(error) => return Err(explain_disk_full(format!("copia dell'indice: {error}"))),
+    }
+    let env = [("GIT_INDEX_FILE", index_path.as_str())];
+    git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Toglie dal disco i file nuovi dell'istantanea che sono rimasti non
+/// tracciati, ma solo se il contenuto e' esattamente quello registrato: un
+/// file diverso non e' dell'istantanea e va lasciato a git, che rifiutera' di
+/// sovrascriverlo invece di perderlo.
+fn remove_snapshot_additions(dir: &Path, base: &str, commit: &str) -> Result<(), String> {
+    for name in added_files(dir, base, commit)? {
+        let full = dir.join(&name);
+        if !full.is_file() {
+            continue;
+        }
+        if disk_matches_blob(dir, &name, commit) {
+            let _ = std::fs::remove_file(&full);
+        }
+    }
+    Ok(())
+}
+
+/// Vero se il file sul disco e' il blob dell'istantanea, filtri di fine riga
+/// compresi (`hash-object --path` usa la stessa conversione di `add`).
+fn disk_matches_blob(dir: &Path, name: &str, commit: &str) -> bool {
+    let Ok(blob) = git(dir, &["rev-parse", &format!("{commit}:{name}")]) else { return false };
+    if blob.is_empty() {
+        return false;
+    }
+    let full = dir.join(name);
+    let path_flag = format!("--path={name}");
+    let full_text = full.to_string_lossy().to_string();
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "core.filemode=false", "hash-object", &path_flag, "--", &full_text])
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output();
+    match out {
+        Ok(out) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).trim() == blob
+        }
+        _ => false,
+    }
+}
+
 /// Percorso assoluto dell'indice del repository (quello del worktree, non
 /// quello comune): `--git-path` lo risolve per il worktree giusto.
 fn index_path_of(dir: &Path) -> Result<PathBuf, String> {
@@ -1389,22 +1616,22 @@ fn index_path_of(dir: &Path) -> Result<PathBuf, String> {
     Ok(if candidate.is_absolute() { candidate } else { dir.join(candidate) })
 }
 
-/// Vero se il working tree coincide con l'albero del commit indicato. Serve al
-/// recupero di un'istantanea rimasta (RV-G4): la si riconosce gia' applicata
-/// senza confrontare indice e HEAD, che dopo un ripristino a meta' non
-/// coincidono.
-pub(crate) fn worktree_matches(dir: &Path, commit: &str) -> Result<bool, String> {
-    let tree = git(dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
-    let Ok(tree) = tree else { return Ok(false) };
-    Ok(worktree_tree(dir)? == tree)
-}
-
-fn snapshot(dir: &Path) -> Result<WipSnapshot, String> {
+/// Istantanea WIP da trasferire (R-MI-28). `None` vuol dire «la cartella e'
+/// pulita»: non e' un errore (S11-S1). Un guasto di git, un indice con
+/// conflitti aperti o un repository senza commit restano errori veri, cosi'
+/// nessuno scambia un problema per «niente da portare».
+fn snapshot(dir: &Path) -> Result<Option<WipSnapshot>, String> {
     if !has_head(dir) {
         return Err(crate::tr!(
             "Il repository non ha ancora commit: niente da portare",
             "The repository has no commits yet: nothing to move"
         ).to_string());
+    }
+    // RV-G3/S11-G3: con un merge, rebase, cherry-pick o revert in corso
+    // l'istantanea non avrebbe un significato unico (l'indice ha stadi di
+    // conflitto); si dice cosa concludere invece di spedire uno stato rotto.
+    if let Some(refusal) = mutation_refusal(dir) {
+        return Err(refusal);
     }
     let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| crate::tr!(
         "La copia non è su una branch: niente da portare",
@@ -1412,15 +1639,21 @@ fn snapshot(dir: &Path) -> Result<WipSnapshot, String> {
     ).to_string())?;
     let base = git(dir, &["rev-parse", "HEAD"])?;
     let tree = worktree_tree(dir)?;
+    // Il trasferimento WIP porta il working tree: se il disco coincide con
+    // HEAD non c'e' niente da muovere, e `None` lo dice (S11-S1). Le
+    // modifiche solo in stage non viaggiano con questo meccanismo — non sono
+    // un errore, e la partenza non le perde: `finish_snapshot` non viene
+    // chiamata senza istantanea. Un indice con conflitti aperti invece resta
+    // un errore vero (lo intercetta la precondizione qui sopra).
     if tree == git(dir, &["rev-parse", "HEAD^{tree}"])? {
-        return Err(crate::tr!("Nessuna modifica da portare", "No changes to move").to_string());
+        return Ok(None);
     }
-    let files = git(dir, &["diff-tree", "-r", "--name-only", &base, &tree])?.lines().count() as u32;
+    let files = git(dir, &["diff-tree", "-r", "--name-only", "--no-renames", &base, &tree])?.lines().count() as u32;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let message = format!("OMP Studio: modifiche non committate ({id})");
-    let commit = String::from_utf8_lossy(&git_raw(dir, &["commit-tree", &tree, "-p", &base, "-m", &message], &STUDIO_IDENTITY, None)?).trim().to_string();
+    let commit = commit_tree(dir, &tree, &base, &message)?;
     git(dir, &["update-ref", &format!("refs/studio/wip/{id}"), &commit])?;
-    Ok(WipSnapshot { id, commit, base, branch, files })
+    Ok(Some(WipSnapshot { id, commit, base, branch, files }))
 }
 
 /// Applica l'istantanea sulla copia di arrivo, che deve essere sul commit di
@@ -1436,6 +1669,11 @@ fn apply_snapshot(dir: &Path, base: &str, commit: &str) -> Result<(), String> {
             "La copia di arrivo è occupata da un agente o un'automazione",
             "The target copy is busy with an agent or an automation"
         ).to_string());
+    }
+    // S11-G3: un'operazione git in corso nella cartella di arrivo non si
+    // annulla per applicarci sopra un'istantanea.
+    if let Some(refusal) = mutation_refusal(dir) {
+        return Err(refusal);
     }
     if git(dir, &["rev-parse", "HEAD"])? != base {
         return Err(crate::tr!(
@@ -1905,8 +2143,11 @@ pub async fn git_fast_forward_upstream(project_path: String, busy_paths: Vec<Str
         .map(|branches| FastForwardReport { branches, skipped: None })).await
 }
 
+/// Crea l'istantanea WIP da spostare. `None` significa «cartella pulita:
+/// niente da portare», non un errore (S11-S1): il chiamante prosegue senza
+/// istantanea. Un errore di git resta un errore.
 #[tauri::command]
-pub async fn copy_wip_snapshot(project_path: String) -> Result<WipSnapshot, String> {
+pub async fn copy_wip_snapshot(project_path: String) -> Result<Option<WipSnapshot>, String> {
     // RV-G8: l'istantanea scrive un commit e un ref nel repository, quindi
     // passa dalla stessa guardia delle altre operazioni che lo muovono. Prima
     // poteva correre in parallelo con `copy_sync` (o con un commit di fine
@@ -1989,6 +2230,11 @@ pub async fn copy_wip_finish(project_path: String, id: String) -> Result<(), Str
                 "The copy is busy with an agent or an automation"
             )
             .to_string());
+        }
+        // S11-G3: lo svuotamento finale non si sovrappone a un merge, rebase,
+        // cherry-pick o revert dell'utente.
+        if let Some(refusal) = mutation_refusal(dir) {
+            return Err(refusal);
         }
         finish_snapshot(dir, &id)
     })
@@ -2167,6 +2413,153 @@ mod tests {
         assert_eq!(run(&win, &["diff", "--cached", "--name-only"]), "", "modifica non in stage");
         // Nessun file di appoggio lasciato indietro dalla fusione.
         assert_eq!(run(&win, &["ls-files", "-u"]), "");
+        // S11-G2: nessuna scrittura, quindi il backup non resta in piedi.
+        assert_eq!(run(&win, &["for-each-ref", "refs/studio/pending-restore"]), "");
+    }
+
+    /// S11-G1: un file con la versione A in stage e la versione B su disco,
+    /// piu' un file nuovo in stage. L'avanzamento riapplica entrambe le
+    /// versioni sul nuovo HEAD senza accorparle, e il backup persistente si
+    /// consuma solo a stato verificato.
+    #[test]
+    fn an_advance_keeps_staged_and_unstaged_apart_and_consumes_its_backup() {
+        let (_root, mac, win) = pair();
+        // Sei righe: le tre modifiche (arrivo, stage, disco) restano separate
+        // da righe intatte, come in un file di codice vero.
+        commit(&mac, "o.txt", "l1\nl2\nl3\nl4\nl5\nl6\n");
+        sync(&win, &mac, &[]);
+        commit(&mac, "o.txt", "l1\nl2\nrem\nl4\nl5\nl6\n");
+        std::fs::write(win.join("o.txt"), "in stage\nl2\nl3\nl4\nl5\nl6\n").unwrap();
+        run(&win, &["add", "o.txt"]);
+        std::fs::write(win.join("o.txt"), "l1\nl2\nl3\nl4\nl5\nsu disco\n").unwrap();
+        std::fs::write(win.join("nuovo.txt"), "nuovo\n").unwrap();
+        run(&win, &["add", "nuovo.txt"]);
+        let staged_before = run(&win, &["diff", "--cached", "--name-only"]);
+        assert_eq!(staged_before, "nuovo.txt\no.txt");
+
+        let report = sync(&win, &mac, &[]);
+        assert_eq!(report[0].state, BranchState::Advanced, "{:?}", report[0].reason);
+        assert_eq!(
+            run(&win, &["for-each-ref", "refs/studio/pending-restore"]),
+            "",
+            "il backup si consuma a stato verificato"
+        );
+        // Le due versioni restano distinte: in stage quella dell'utente, su
+        // disco la sua.
+        assert_eq!(run(&win, &["diff", "--cached", "--name-only"]), "nuovo.txt\no.txt");
+        assert_eq!(run(&win, &["show", ":o.txt"]), "in stage\nl2\nrem\nl4\nl5\nl6");
+        assert_eq!(run(&win, &["show", ":nuovo.txt"]), "nuovo");
+        assert_eq!(
+            std::fs::read_to_string(win.join("o.txt")).unwrap(),
+            "l1\nl2\nrem\nl4\nl5\nsu disco\n"
+        );
+        assert_eq!(std::fs::read_to_string(win.join("nuovo.txt")).unwrap(), "nuovo\n");
+    }
+
+    /// S11-G1: se la versione in stage non si riapplica, si torna
+    /// esattamente allo stato iniziale (HEAD, stage, disco, contenuti) e il
+    /// riferimento del backup non resta in piedi.
+    #[test]
+    fn an_advance_that_cannot_reapply_the_staged_version_rolls_back() {
+        let (_root, mac, win) = pair();
+        pair_with_shared_file(&mac, &win);
+        // Il commit in arrivo tocca la prima riga, la stessa della versione in
+        // stage: l'indice non si riapplica.
+        commit(&mac, "o.txt", "rem\nl2\nl3\n");
+        std::fs::write(win.join("o.txt"), "in stage\nl2\nl3\n").unwrap();
+        run(&win, &["add", "o.txt"]);
+        std::fs::write(win.join("o.txt"), "l1\nl2\nsu disco\n").unwrap();
+        let head_before = run(&win, &["rev-parse", "HEAD"]);
+        let staged_before = run(&win, &["diff", "--cached", "--name-only"]);
+
+        let report = sync(&win, &mac, &[]);
+        assert_eq!(report[0].state, BranchState::Pending);
+        assert_eq!(report[0].reason.as_deref(), Some("conflict:o.txt"));
+        assert_eq!(run(&win, &["rev-parse", "HEAD"]), head_before, "HEAD torna indietro");
+        assert_eq!(run(&win, &["diff", "--cached", "--name-only"]), staged_before);
+        assert_eq!(run(&win, &["diff", "--name-only"]), "o.txt");
+        assert_eq!(run(&win, &["show", ":o.txt"]), "in stage\nl2\nl3");
+        assert_eq!(
+            std::fs::read_to_string(win.join("o.txt")).unwrap(),
+            "l1\nl2\nsu disco\n"
+        );
+        assert_eq!(run(&win, &["for-each-ref", "refs/studio/pending-restore"]), "");
+    }
+
+    /// S11-G3: la principale e' libera, ma nella corsia c'e' un'unione ferma.
+    /// Il fast-forward della corsia si ferma e non tocca ne' indice ne' file.
+    #[test]
+    fn a_merge_in_a_lane_stops_the_fast_forward_there() {
+        let (root, mac, win) = pair();
+        run(&mac, &["branch", "lane"]);
+        let lane = root.0.join("win-lane");
+        run(&win, &["worktree", "add", "-q", "-b", "lane", lane.to_str().unwrap()]);
+        run(&mac, &["checkout", "-q", "lane"]);
+        commit(&mac, "peer.txt", "peer");
+        // Il riferimento dell'altra macchina arriva nella copia principale,
+        // che resta libera.
+        fetch_into(&win, &mac, "mac");
+        // Nella corsia: unione ferma prima del commit, come l'utente a meta'.
+        run(&lane, &["merge", "--no-ff", "--no-commit", "refs/studio/mac/heads/lane"]);
+        assert!(git(&lane, &["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok());
+        let head_before = run(&lane, &["rev-parse", "HEAD"]);
+        let index_before = run(&lane, &["ls-files", "-s"]);
+        let files_before = run(&lane, &["status", "--porcelain"]);
+        assert_eq!(run(&win, &["status", "--porcelain"]), "", "la principale è libera");
+
+        let report = sync(&win, &mac, &[]);
+        let lane_sync = report.iter().find(|branch| branch.name == "lane").unwrap();
+        assert_eq!(lane_sync.state, BranchState::Pending, "{:?}", lane_sync.reason);
+        let reason = lane_sync.reason.clone().unwrap_or_default();
+        assert!(reason.to_lowercase().contains("merge"), "la corsia che blocca: {reason}");
+        assert_eq!(run(&lane, &["rev-parse", "HEAD"]), head_before);
+        assert!(git(&lane, &["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok(), "MERGE_HEAD intatto");
+        assert_eq!(run(&lane, &["ls-files", "-s"]), index_before);
+        assert_eq!(run(&lane, &["status", "--porcelain"]), files_before);
+        run(&lane, &["merge", "--abort"]);
+    }
+
+    /// S11-G3: con una divergenza e file sovrapposti nella corsia, l'unione
+    /// automatica non annulla il merge in conflitto dell'utente.
+    #[test]
+    fn a_merge_in_a_lane_blocks_the_automatic_union() {
+        let (root, mac, win) = pair();
+        run(&mac, &["branch", "lane"]);
+        let lane = root.0.join("win-lane");
+        run(&win, &["worktree", "add", "-q", "-b", "lane", lane.to_str().unwrap()]);
+        run(&mac, &["checkout", "-q", "lane"]);
+        // Il commit da unire tocca la stessa riga del commit locale.
+        commit(&mac, "shared.txt", "peer\n");
+        fetch_into(&win, &mac, "mac");
+        let local = commit(&lane, "shared.txt", "local\n");
+        // Merge in conflitto lasciato aperto nella corsia.
+        let merge = Command::new("git")
+            .current_dir(&lane)
+            .args(["merge", "refs/studio/mac/heads/lane"])
+            .envs(STUDIO_IDENTITY)
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "il merge doveva confliggere");
+        assert!(git(&lane, &["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok());
+        let unmerged_before = run(&lane, &["ls-files", "-u"]);
+        let markers_before = std::fs::read_to_string(lane.join("shared.txt")).unwrap();
+        assert!(markers_before.contains("<<<<<<<"), "{markers_before}");
+
+        let report = sync(&win, &mac, &[]);
+        let lane_sync = report.iter().find(|branch| branch.name == "lane").unwrap();
+        assert_eq!(lane_sync.state, BranchState::Pending, "{:?}", lane_sync.reason);
+        let reason = lane_sync.reason.clone().unwrap_or_default();
+        assert!(reason.to_lowercase().contains("merge"), "{reason}");
+        assert_eq!(run(&lane, &["rev-parse", "HEAD"]), local);
+        assert_eq!(run(&lane, &["ls-files", "-u"]), unmerged_before);
+        assert_eq!(
+            std::fs::read_to_string(lane.join("shared.txt")).unwrap(),
+            markers_before
+        );
+        // L'unione non ha creato un commit di unione: nessun riferimento
+        // spostato e nessun oggetto orfano usato.
+        assert_eq!(run(&lane, &["rev-parse", "refs/heads/lane"]), local);
+        run(&lane, &["merge", "--abort"]);
     }
 
     #[test]
@@ -2749,7 +3142,7 @@ mod tests {
         std::fs::write(mac.join("new.txt"), "new").unwrap();
         std::fs::remove_file(mac.join("gone.txt")).unwrap();
 
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         assert_eq!((snap.branch.as_str(), snap.files), ("main", 3));
         let reference = format!("refs/studio/wip/{}", snap.id);
         // Il pacchetto WIP esce solo dal comando dedicato (A6).
@@ -2772,7 +3165,7 @@ mod tests {
     fn the_source_is_not_cleaned_if_it_changed_after_the_snapshot() {
         let (_root, mac, _win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         std::fs::write(mac.join("a.txt"), "changed again").unwrap();
         assert!(finish_snapshot(&mac, &snap.id).is_err());
         assert_eq!(std::fs::read_to_string(mac.join("a.txt")).unwrap(), "changed again");
@@ -2782,7 +3175,7 @@ mod tests {
     fn a_snapshot_never_lands_on_a_copy_with_other_changes_or_another_commit() {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         let reference = format!("refs/studio/wip/{}", snap.id);
         let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
         fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
@@ -2797,7 +3190,7 @@ mod tests {
     fn a_snapshot_that_cannot_start_leaves_the_users_files_alone() {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("new.txt"), "new").unwrap();
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         let reference = format!("refs/studio/wip/{}", snap.id);
         let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
         fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
@@ -2831,7 +3224,7 @@ mod tests {
         assert!(create_wip_bundle(&mac, &["refs/heads/main".into()], &[]).is_err());
         let snap = {
             std::fs::write(mac.join("a.txt"), "changed").unwrap();
-            snapshot(&mac).unwrap()
+            snapshot(&mac).unwrap().expect("c'e' una modifica da portare")
         };
         let reference = format!("refs/studio/wip/{}", snap.id);
         assert!(create_wip_bundle(&mac, &[reference], &[]).is_ok());
@@ -2859,6 +3252,34 @@ mod tests {
         let state = sync(&win, &mac, &[]).iter().find(|branch| branch.name == "feature")
             .map(|branch| branch.state).unwrap();
         assert_eq!(state, BranchState::Advanced);
+    }
+
+    /// S11-S1: «nessuna modifica» e' `None`, non un errore. Il trasferimento
+    /// WIP porta il working tree: con il solo stage cambiato non c'e' niente
+    /// da muovere, e la partenza non perde il suo stage perche' senza
+    /// istantanea non viene svuotata.
+    #[test]
+    fn a_clean_copy_has_no_snapshot_and_a_disk_change_does() {
+        let (_root, mac, _win) = pair();
+        assert!(
+            snapshot(&mac).unwrap().is_none(),
+            "cartella pulita: nessuna istantanea, nessun errore"
+        );
+        // Solo lo stage cambia: il disco torna al contenuto di HEAD.
+        std::fs::write(mac.join("a.txt"), "in stage").unwrap();
+        run(&mac, &["add", "a.txt"]);
+        std::fs::write(mac.join("a.txt"), "a").unwrap();
+        assert_eq!(run(&mac, &["diff", "HEAD", "--name-only"]), "", "disco come HEAD");
+        assert_eq!(run(&mac, &["diff", "--cached", "--name-only"]), "a.txt");
+        assert!(
+            snapshot(&mac).unwrap().is_none(),
+            "il disco è pulito: niente da portare, e lo stage resta dov'è"
+        );
+        // Una modifica su disco invece si porta.
+        std::fs::write(mac.join("a.txt"), "su disco").unwrap();
+        let snap = snapshot(&mac).unwrap().expect("il working tree ha una modifica");
+        assert_eq!(snap.files, 1);
+        assert_eq!(snap.base, run(&mac, &["rev-parse", "HEAD"]));
     }
 
     #[test]
@@ -3018,7 +3439,7 @@ mod tests {
     fn receive_snapshot_is_idempotent() {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         let reference = format!("refs/studio/wip/{}", snap.id);
         let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
         fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
@@ -3037,7 +3458,7 @@ mod tests {
         // fallire sulla copia «sporca».
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         let reference = format!("refs/studio/wip/{}", snap.id);
         let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
         fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
@@ -3106,7 +3527,7 @@ mod tests {
         // giusto non legge un pacchetto di modifiche non committate (A6).
         let (_root, mac, _win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
-        let snap = snapshot(&mac).unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         let ticket = create_wip_bundle(&mac, &[format!("refs/studio/wip/{}", snap.id)], &[]).unwrap();
         assert!(read_bundle_chunk(&ticket.id, 0, false).is_err());
         assert!(read_bundle_chunk(&ticket.id, 0, true).is_ok());

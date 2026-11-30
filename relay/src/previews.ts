@@ -29,10 +29,26 @@ interface PreviewEntry {
 export class PreviewStore {
 	// La Map conserva l'ordine d'inserimento: la prima voce e' la piu' vecchia.
 	private readonly entries = new Map<string, PreviewEntry>();
+	/**
+	 * Generazione di revoca per dispositivo: cresce a ogni invalidazione.
+	 * Una pubblicazione in corso ha gia' letto la generazione e la ripete al
+	 * momento di scrivere; se e' cambiata, il documento non entra (S11-L2).
+	 */
+	private readonly revocations = new Map<string, number>();
 	private totalBytes = 0;
 
+	/**
+	 * Generazione corrente della revoca. Si cattura prima di leggere il corpo
+	 * della richiesta e si passa a `put`: cosi' una revoca arrivata mentre la
+	 * risposta era in volo non lascia un URL servibile.
+	 */
+	revocationEpoch(deviceId: string): number {
+		return this.revocations.get(deviceId) ?? 0;
+	}
+
 	/** Pubblica `html` per il dispositivo e restituisce l'id, oppure `null` se oltre il tetto. */
-	put(deviceId: string, html: string, now: number): string | null {
+	put(deviceId: string, html: string, now: number, expectedEpoch?: number): string | null {
+		if (expectedEpoch !== undefined && this.revocationEpoch(deviceId) !== expectedEpoch) return null;
 		const bytes = Buffer.byteLength(html, 'utf8');
 		if (bytes === 0 || bytes > PREVIEW_MAX_HTML_BYTES) return null;
 		this.prune(now);
@@ -62,6 +78,7 @@ export class PreviewStore {
 
 	/** Toglie le anteprime di un dispositivo (revoca o logout). */
 	removeForDevice(deviceId: string): void {
+		this.revocations.set(deviceId, this.revocationEpoch(deviceId) + 1);
 		for (const [id, entry] of this.entries) {
 			if (entry.deviceId === deviceId) this.remove(id);
 		}

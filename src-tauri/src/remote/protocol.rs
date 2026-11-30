@@ -30,6 +30,7 @@ pub const FEATURES: &[&str] = &[
     "task_options",
     "dispatch_confirm",
     "quota_refresh",
+    "task_delivery",
 ];
 
 /// Tetto di un frame JSON (`MAX_FRAME_BYTES` in `protocol.ts`): oltre, il relay chiude la connessione.
@@ -123,6 +124,11 @@ pub struct RemoteCommandEvent {
     pub command_id: String,
     pub device: DeviceInfo,
     pub command: serde_json::Value,
+    /// Consegna rinviata attestata dal relay (`RemoteTaskDelivery` in
+    /// `protocol.ts`, S11-Q1): c'e' solo per un `create_task` che torna
+    /// dall'outbox di una macchina spenta. Rust la inoltra senza leggerla.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<serde_json::Value>,
 }
 
 /// Riferimento a una corsia di un progetto (`RemoteLaneRef` in `protocol.ts`).
@@ -229,6 +235,8 @@ pub enum RelayToHostFrame {
         command_id: String,
         device: DeviceInfo,
         command: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<serde_json::Value>,
     },
     #[serde(rename = "ping")]
     Ping {

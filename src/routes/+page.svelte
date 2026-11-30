@@ -46,7 +46,7 @@
 	import MovedSessionDialog from '#lib/agent/components/MovedSessionDialog.svelte';
 	import { closePreviews } from '#lib/backend/remotePreview.svelte.ts';
 	import { ompSync } from '#lib/backend/ompSync.svelte.ts';
-	import { continueSessionOn } from '#lib/agent/sessionMove.ts';
+	import { continueSessionOn, moveErrorText } from '#lib/agent/sessionMove.ts';
 	import AutomationsView from '#lib/components/automations/AutomationsView.svelte';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { presenceStore } from '#lib/automations/presence.svelte.ts';
@@ -95,7 +95,7 @@
 	import { machineChoices, type MachineChoice, type MachineCopy } from '#lib/agent/machineChoice.ts';
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
 	import { dispatchOwner, type DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
-	import { autoDispatchGate, runsTaskHere } from '#lib/stores/autoDispatchGate.ts';
+	import { autoDispatchGate, chooseTaskStart, runsTaskHere, type StartCopy, type TaskStartDecision } from '#lib/stores/autoDispatchGate.ts';
 	import { notificationManager } from '#lib/stores/notifications.svelte.ts';
 	import { setupFlow, SETUP_STEPS, type SetupStatus, type SetupStepId, type SetupProgress } from '#lib/stores/setupFlow.svelte.ts';
 	import { headsUpSeen } from '#lib/agent/headsUpSeen.svelte.ts';
@@ -115,6 +115,7 @@
 	import { PANEL_SPLIT as SPLIT, DEFAULT_COLUMN_ORDER, panelScope, panelMetrics, resizePanel, panelKeyValue, panelPlacement, filesOnRight, type PanelGeometry, type SplitterAxis } from '#lib/panelGeometry.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type TaskRunLaneContext } from '#lib/stores/tasks.svelte.ts';
 	import { parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
+	import type { RemoteDispatchOutcome } from '$remote-protocol';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { nextAutoDispatchTask } from '#lib/quota/scheduleQueue.ts';
 	import { parkSessionUntilReset, scheduleRunner } from '#lib/stores/scheduleRunner.svelte.ts';
@@ -470,11 +471,25 @@
 		})());
 	});
 	$effect(() => copySyncStore.start());
-	// Istantanee rimaste da una pull interrotta (RV-G4, D3): una volta per
-	// progetto locale aperto, anche se il progetto si apre dopo l'avvio.
+	// Istantanee rimaste da un'operazione git interrotta (RV-G4, S11-G2): una
+	// volta per worktree locale aperto, principale o corsia, anche se si apre
+	// dopo l'avvio. Ogni cartella recupera solo i propri riferimenti.
 	$effect(() => {
+		const seen = new Set<string>();
 		for (const project of projectStore.localProjects) {
-			if (project.canonicalProjectPath) void recoverPendingRestore(project.canonicalProjectPath);
+			if (project.canonicalProjectPath) {
+				seen.add(project.canonicalProjectPath);
+				void recoverPendingRestore(project.canonicalProjectPath);
+			}
+		}
+		for (const project of projectStore.localProjects) {
+			for (const lane of laneStore.lanesFor(project.id)) {
+				if (lane.kind !== 'git' || lane.status === 'closed' || !lane.workspacePath) continue;
+				const path = lane.workspacePath as string;
+				if (seen.has(path)) continue;
+				seen.add(path);
+				void recoverPendingRestore(path);
+			}
 		}
 	});
 
@@ -1508,7 +1523,8 @@
 					projectPath: copy.canonicalProjectPath
 				});
 				const queue = parseReplicatedQueue<StudioTask>(raw);
-				await taskStore.adoptRemoteQueue(localPath, queue.tasks, queue.removed);
+				// `local` nella coda vale la macchina che l'ha scritta: questa copia.
+				await taskStore.adoptRemoteQueue(localPath, queue.tasks, queue.removed, copy.machineId);
 			} catch {
 				// Una copia che non risponde non deve impedire l'apertura.
 			}
@@ -1538,7 +1554,7 @@
 					copy.machineId && linkStore.machineFor(copy.machineId)?.online
 				);
 				if (copies.length === 0) return;
-				const payload = JSON.stringify({ tasks, removed });
+				const payload = JSON.stringify({ tasks, removed, writer: linkStore.status.machineId || LOCAL_MACHINE });
 				for (const copy of copies) {
 					void linkStore
 						.command(copy.machineId!, {
@@ -2138,10 +2154,14 @@
 					// Coda arrivata dall'altra macchina (F19): si fonde per task,
 					// così i task creati qui nel frattempo non spariscono.
 					readQueue: async (projectPath: string) =>
-						JSON.stringify({ tasks: taskStore.tasksFor(projectPath), removed: taskStore.removedFor(projectPath) }),
+						JSON.stringify({
+							tasks: taskStore.tasksFor(projectPath),
+							removed: taskStore.removedFor(projectPath),
+							writer: linkStore.status.machineId || LOCAL_MACHINE
+						}),
 					writeQueue: async (projectPath: string, tasksJson: string) => {
 						const queue = parseReplicatedQueue<StudioTask>(tasksJson);
-						await taskStore.adoptRemoteQueue(projectPath, queue.tasks, queue.removed);
+						await taskStore.adoptRemoteQueue(projectPath, queue.tasks, queue.removed, queue.writer);
 					},
 					createProject: createRemoteProject,
 					composerCatalog: remoteLaneConfig.getRemoteComposerCatalog,
@@ -2502,12 +2522,56 @@
 	 */
 	async function handleRunTask(projectId: string, taskId: string, options: RunTaskOptions = {}): Promise<RunTaskOutcome> {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
-		const task = taskStore.taskById(taskId);
+		// Nella copia giusta: la stessa id puo' vivere nella coda locale e nello
+		// specchio di un'altra macchina, e avviare quella sbagliata toglierebbe il
+		// lavoro dalla coda di chi non lo esegue (S11-Q2).
+		const scoped = project?.canonicalProjectPath
+			? taskStore.tasksFor(project.canonicalProjectPath).find((candidate) => candidate.id === taskId)
+			: undefined;
+		const task = scoped ?? taskStore.taskById(taskId);
 		if (!project?.canonicalProjectPath || !task) {
+			return { kind: 'failed', message: m.l10n_state_run_task_not_found() };
+		}
+		if (!scoped && !projectStore.isRemote(project)) {
 			return { kind: 'failed', message: m.l10n_state_run_task_not_found() };
 		}
 		if (automationsStore.projectIsReserved(project.canonicalProjectPath)) {
 			return { kind: 'failed', message: automationText('host_locked_detail') };
+		}
+		// Avvio manuale: stessa decisione della PWA (S11-Q2, R-MI-13, R-REM-19).
+		// Macchina assegnata; se assente il titolare dell'auto-avvio; altrimenti
+		// l'ultima copia usata. Una macchina spenta o sparita e' uno stato
+		// esplicito, non un via libera a partire qui. Le riprese restano dove
+		// vive la sessione, e l'auto-avvio resta locale (F20).
+		if (!task.resume && !project.external) {
+			const decision = startDecisionFor(project, task);
+			if (decision?.kind === 'unavailable') {
+				return { kind: 'blocked', reason: startUnavailableMessage(decision) };
+			}
+			if (decision?.kind === 'copy') {
+				if (decision.copy.self) {
+					// La copia scelta e' questa, ma la tessera aperta e' quella
+					// dell'altra macchina: si prosegue sulla copia locale.
+					if (projectStore.isRemote(project)) {
+						const localCopy = [project, ...projectOrder.copiesOf(project)].find(
+							(copy) => !copy.machineId || copy.machineId === LOCAL_MACHINE
+						);
+						if (!localCopy?.canonicalProjectPath) {
+							return {
+								kind: 'blocked',
+								reason: m.l10n_lab_remote_task_other_machine({ machine: m.machine_indicator_this_device() })
+							};
+						}
+						return handleRunTask(localCopy.id, taskId, options);
+					}
+				} else if (options.auto) {
+					// L'auto-avvio non parte su un'altra macchina: e' il criterio
+					// esclusivo di F20 a decidere chi avvia, qui.
+					return { kind: 'blocked', reason: m.l10n_state_automation_blocked() };
+				} else {
+					return startTaskOnCopy(project, task, decision.copy, options);
+				}
+			}
 		}
 		// Prima di avviare: nessuna copia deve restare indietro rispetto a origin,
 		// non solo quella che eseguirà il lavoro (IMP-007). L'utente decide.
@@ -2995,9 +3059,146 @@
 		return own ? [LOCAL_MACHINE, own] : [LOCAL_MACHINE];
 	}
 
-	/** Il task e' assegnato a questa macchina (F17, RV-F3). */
-	function taskRunsHere(machineId: string | undefined): boolean {
-		return runsTaskHere(machineId, hereMachineIds());
+	/** Il task e' assegnato a questa macchina (F17, RV-F3, S11-Q2). */
+	function taskRunsHere(machineId: string | undefined, writerMachineId?: string | null): boolean {
+		return runsTaskHere(machineId, hereMachineIds(), writerMachineId);
+	}
+
+	/**
+	 * Le copie del progetto su cui un avvio manuale puo' cadere (S11-Q2),
+	 * nella forma della decisione condivisa con la PWA. La copia di questa
+	 * finestra risponde sia a `local` sia all'id assoluto del collegamento.
+	 */
+	function startCopiesFor(project: Project): StartCopy[] {
+		return [project, ...projectOrder.copiesOf(project)].map((copy) => {
+			const remote = Boolean(copy.machineId && copy.machineId !== LOCAL_MACHINE);
+			const machine = remote && copy.machineId ? linkStore.machineFor(copy.machineId) : undefined;
+			return {
+				machineId: copy.machineId ?? LOCAL_MACHINE,
+				projectId: copy.hostProjectId ?? copy.id,
+				projectPath: copy.canonicalProjectPath ?? '',
+				name: remote
+					? (machine?.name ?? copy.machineId!)
+					: (linkStore.status.name || m.machine_indicator_this_device()),
+				online: remote ? Boolean(machine?.online && machine.compatible) : true,
+				autoDispatch: copy.autoDispatch,
+				enabledAt: copy.autoDispatchAt ?? null,
+				lastUsed: copy.lastOpened ?? null,
+				self: !remote
+			};
+		});
+	}
+
+	/**
+	 * La macchina che scrive la coda in cui vive il task (S11-Q2): l'host per
+	 * una tessera remota, questa macchina — col suo id assoluto — per una coda
+	 * locale. `local` da solo non direbbe chi l'ha scritta a chi la riceve.
+	 */
+	function queueWriterFor(project: Project): string {
+		return project.machineId ?? (linkStore.status.machineId || LOCAL_MACHINE);
+	}
+
+	/** Stessa decisione per l'avvio manuale da desktop e PWA (R-MI-13, R-REM-19). */
+	function startDecisionFor(project: Project, task: StudioTask): TaskStartDecision | null {
+		return chooseTaskStart(startCopiesFor(project), task.machineId, queueWriterFor(project), hereMachineIds());
+	}
+
+	function startUnavailableMessage(decision: Extract<TaskStartDecision, { kind: 'unavailable' }>): string {
+		const machine = decision.name ?? decision.machineId;
+		const assigned = m.l10n_lab_remote_task_other_machine({ machine });
+		if (decision.unknown) return assigned;
+		return `${assigned} · ${m.machine_indicator_offline()}`;
+	}
+
+	/**
+	 * La coda di un'altra copia, letta col suo formato. Serve prima di un
+	 * avvio: un `run_task` per un task che quel host non ha ancora non deve
+	 * partire (S11-Q2, R-MI-15).
+	 */
+	async function queueOfCopy(machine: string, projectPath: string): Promise<StudioTask[]> {
+		const raw = await linkStore.command<string>(machine, { kind: 'read_queue', projectPath });
+		return parseReplicatedQueue<StudioTask>(raw).tasks;
+	}
+
+	/**
+	 * Assicura che la copia scelta abbia il task prima di avviarlo: si prova a
+	 * leggere la sua coda, altrimenti le si manda la nostra (che fonde per
+	 * task). Ritorna `false` se resta irreperibile, senza aver avviato nulla.
+	 */
+	async function ensureTaskOnCopy(
+		machine: string,
+		projectPath: string,
+		taskId: string,
+		writer: string
+	): Promise<boolean> {
+		const check = async (): Promise<boolean> =>
+			(await queueOfCopy(machine, projectPath)).some((task) => task.id === taskId);
+		try {
+			if (await check()) return true;
+		} catch {
+			// Host che non pubblica la coda: si prova a mandarla noi.
+		}
+		const payload = JSON.stringify({
+			tasks: taskStore.tasksFor(projectPath),
+			removed: taskStore.removedFor(projectPath),
+			writer
+		});
+		try {
+			await linkStore.command(machine, { kind: 'write_queue', projectPath, tasks: payload });
+			return await check();
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Avvio su un'altra copia (S11-Q2): stesso esito dell'avvio locale, con
+	 * destinazione e conferma del caso. `run_task` sul collegamento fra
+	 * computer rifiuta a sua volta un task assegnato a terzi.
+	 */
+	async function startTaskOnCopy(
+		project: Project,
+		task: StudioTask,
+		target: StartCopy,
+		options: RunTaskOptions
+	): Promise<RunTaskOutcome> {
+		// La coda si legge sul percorso di quella copia, non su quello aperto qui;
+		// il `writer` e' chi possiede le voci che le mandiamo (S11-Q2).
+		const projectPath = target.projectPath ?? project.canonicalProjectPath ?? '';
+		const writer = queueWriterFor(project);
+		if (!(await ensureTaskOnCopy(target.machineId, projectPath, task.id, writer))) {
+			return { kind: 'blocked', reason: m.l10n_lab_remote_task_not_found({ task: task.id }) };
+		}
+		const destination = options.newLane === true || options.shiftKey === true || options.destination === 'new_lane'
+			? 'new_lane'
+			: 'auto';
+		try {
+			const data = await linkStore.command<RemoteDispatchOutcome | undefined>(target.machineId, {
+				kind: 'run_task',
+				projectId: target.projectId,
+				taskId: task.id,
+				destination
+			});
+			if (data?.status === 'started') {
+				// `follow`: il fuoco va alla copia che ora esegue il lavoro.
+				if (options.follow) {
+					const copy = [project, ...projectOrder.copiesOf(project)].find(
+						(candidate) => (candidate.machineId ?? LOCAL_MACHINE) === target.machineId
+					);
+					projectStore.setActive(copy?.id ?? project.id);
+				}
+				return { kind: 'started', laneId: data.laneId };
+			}
+			if (data?.status === 'confirm') {
+				return { kind: 'needs_confirmation', confirmationId: data.confirmationId };
+			}
+			return { kind: 'failed', message: m.l10n_state_run_task_main_failed() };
+		} catch (failure) {
+			return {
+				kind: 'failed',
+				message: failure instanceof Error ? failure.message : String(failure)
+			};
+		}
 	}
 
 	/**
@@ -3043,7 +3244,7 @@
 		const next = nextAutoDispatchTask(
 			taskStore.tasksFor(project.canonicalProjectPath),
 			autoDispatchFailed,
-			taskRunsHere
+			(machineId) => taskRunsHere(machineId, queueWriterFor(project))
 		);
 		if (!next) return null;
 		const decision = decideAutoDispatch({
@@ -3067,8 +3268,10 @@
 			}).kind,
 		laneReady: (projectId: string, laneId: string) => automationGate(projectId, laneId).autoDispatchReady,
 		// Un task programmato assegnato a un'altra macchina non parte qui e non
-		// blocca quelli dietro (RV-F3, RV-F5).
-		runsHere: taskRunsHere
+		// blocca quelli dietro (RV-F3, RV-F5). Il `local` e' quello della coda
+		// locale, cioe' questa macchina (S11-Q2).
+		runsHere: (machineId: string | undefined) =>
+			taskRunsHere(machineId, linkStore.status.machineId || LOCAL_MACHINE)
 	};
 	onMount(() => scheduleRunner.start(() => projectStore.projects));
 
@@ -3243,7 +3446,9 @@
 							await laneOrchestrator.switchLane(target.id as ProjectId, next.laneId);
 							movedChat = null;
 						} catch (error) {
-							await messageDialog(String(error), { title, kind: 'error' });
+							// `session-move-refused:` e' il segno che la destinazione non ha
+							// ricevuto nulla: l'utente vede il motivo, non il token.
+							await messageDialog(moveErrorText(error), { title, kind: 'error' });
 						}
 					})();
 				} : undefined };

@@ -15,6 +15,8 @@
  * qui costa un lavoro doppio o una coda ferma.
  */
 
+import { dispatchOwner } from './autoDispatchOwner.ts';
+
 /** Esito di `dispatchOwner` ridotto a cio' che serve al cancello. */
 export interface GateOwner {
 	/** La macchina che ha l'auto-avvio acceso, se qualcuna ce l'ha. */
@@ -56,12 +58,25 @@ export function autoDispatchGate(input: AutoDispatchGateInput, here: readonly st
 
 /**
  * Il task ha una macchina diversa da questa? `machineId` assente = nessun
- * vincolo (parte dove l'auto-avvio e' acceso). Un `local` scritto prima di F17
- * vale ancora «questa macchina»: la coda sta qui, quindi l'ha scritta questa.
+ * vincolo (parte dove l'auto-avvio e' acceso).
+ *
+ * Un `local` si risolve con `writerId`, la macchina che ha scritto la coda in
+ * cui il task vive (questa per il file locale, l'host per lo specchio): mai con
+ * chi legge (S11-Q2). Senza un proprietario noto non si attribuisce a questa
+ * macchina.
  */
-export function runsTaskHere(machineId: string | undefined, here: readonly string[]): boolean {
+export function runsTaskHere(
+	machineId: string | undefined,
+	here: readonly string[],
+	writerId?: string | null
+): boolean {
 	const asked = machineId?.trim();
-	return !asked || here.includes(asked);
+	if (!asked) return true;
+	if (asked === 'local') {
+		const writer = (writerId ?? '').trim();
+		return Boolean(writer) && here.includes(writer);
+	}
+	return here.includes(asked);
 }
 
 /**
@@ -83,4 +98,89 @@ export function migrateTaskMachine(
 	if (asked !== 'local') return asked;
 	const writer = (writerId ?? '').trim();
 	return writer || undefined;
+}
+
+/** Una copia del progetto su cui un lavoro puo' partire (R-MI-13, R-REM-19). */
+export interface StartCopy {
+	/** Id assoluto della macchina; `local` per la copia di questa finestra. */
+	machineId: string;
+	/** Id del progetto su quella macchina (quello che il suo host conosce). */
+	projectId: string;
+	/** Cartella del progetto su quella macchina: la coda si legge li'. */
+	projectPath?: string;
+	name?: string;
+	online: boolean;
+	autoDispatch: boolean;
+	/** Istante dell'accensione dell'auto-avvio: decide il titolare (F20). */
+	enabledAt: number | null;
+	/** Ultima volta che quella copia e' stata usata (F18). */
+	lastUsed: number | null;
+	/** La copia di questa finestra: `local` e l'id assoluto sono la stessa cosa. */
+	self?: boolean;
+}
+
+export type TaskStartReason = 'assigned' | 'owner' | 'last-used';
+
+export type TaskStartDecision =
+	| { kind: 'copy'; copy: StartCopy; reason: TaskStartReason }
+	| {
+			kind: 'unavailable';
+			machineId: string;
+			name?: string;
+			reason: TaskStartReason;
+			/** L'id non corrisponde a nessuna copia del progetto. */
+			unknown: boolean;
+	  };
+
+/**
+ * Dove parte un avvio manuale (S11-Q2, R-MI-13, R-REM-19/20): la macchina
+ * assegnata; se il task non ne ha una, il titolare dell'auto-avvio (F20);
+ * altrimenti l'ultima copia usata. Una macchina assegnata ma spenta — o non
+ * piu' presente — e' uno stato esplicito, non un via libera a partire altrove.
+ *
+ * Puro: lo usano `+page.svelte` per l'avvio da desktop e la PWA per «Avvia»,
+ * cosi' le due superfici non possono decidere due macchine diverse.
+ */
+export function chooseTaskStart(
+	copies: readonly StartCopy[],
+	assignment: string | null | undefined,
+	writerMachineId?: string | null,
+	hereIds: readonly string[] = []
+): TaskStartDecision | null {
+	if (copies.length === 0) return null;
+	const wanted = migrateTaskMachine(assignment ?? undefined, writerMachineId);
+	if (wanted) {
+		// La copia di questa finestra risponde sia a `local` sia all'id assoluto.
+		const copy = copies.find(
+			(candidate) => candidate.machineId === wanted || (Boolean(candidate.self) && hereIds.includes(wanted))
+		);
+		if (!copy) return { kind: 'unavailable', machineId: wanted, reason: 'assigned', unknown: true };
+		if (!copy.online) {
+			return { kind: 'unavailable', machineId: copy.machineId, name: copy.name, reason: 'assigned', unknown: false };
+		}
+		return { kind: 'copy', copy, reason: 'assigned' };
+	}
+	// Il titolare e' lo stesso che decide l'auto-avvio (F20): una regola sola.
+	const owner = dispatchOwner(copies.map((copy) => ({
+		machineId: copy.machineId,
+		name: copy.name ?? copy.machineId,
+		online: copy.online,
+		autoDispatch: copy.autoDispatch,
+		enabledAt: copy.enabledAt,
+		lastUsed: copy.lastUsed
+	})));
+	if (owner.machineId) {
+		const copy = copies.find((candidate) => candidate.machineId === owner.machineId)!;
+		if (!copy.online) {
+			return { kind: 'unavailable', machineId: copy.machineId, name: copy.name, reason: 'owner', unknown: false };
+		}
+		return { kind: 'copy', copy, reason: 'owner' };
+	}
+	const last = [...copies].sort(
+		(a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0) || a.machineId.localeCompare(b.machineId)
+	)[0]!;
+	if (!last.online) {
+		return { kind: 'unavailable', machineId: last.machineId, name: last.name, reason: 'last-used', unknown: false };
+	}
+	return { kind: 'copy', copy: last, reason: 'last-used' };
 }

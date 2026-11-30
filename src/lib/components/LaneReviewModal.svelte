@@ -314,7 +314,8 @@
 					const origRes = await invoke<{ content: string; exists: boolean }>('file_git_rev', {
 						projectPath: project.canonicalProjectPath,
 						rel: filePath,
-						rev: inspection!.targetBranch
+						rev: inspection!.targetBranch,
+						parent: false
 					}, { machine: project.machineId });
 					original = origRes.exists ? origRes.content : '';
 					modified = '';
@@ -323,7 +324,8 @@
 					const origRes = await invoke<{ content: string; exists: boolean }>('file_git_rev', {
 						projectPath: project.canonicalProjectPath,
 						rel: filePath,
-						rev: inspection!.targetBranch
+						rev: inspection!.targetBranch,
+						parent: false
 					}, { machine: project.machineId });
 					original = origRes.exists ? origRes.content : '';
 

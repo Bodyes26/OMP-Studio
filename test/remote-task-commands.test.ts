@@ -36,6 +36,8 @@ describe('remote task commands (R5)', () => {
 		let deletedId: string | null = null;
 		let movedTo: { id: string; toIndex: number } | null = null;
 		let requestedTitleId: string | null = null;
+		const deliveredInputs: Array<Parameters<TaskCommandDeps['deliverQueuedTask']>[0]> = [];
+		const deliveryCreates = new Set<string>();
 		const fixedNow = 1_700_000_000_000;
 
 		const deps: TaskCommandDeps = {
@@ -93,6 +95,21 @@ describe('remote task commands (R5)', () => {
 			requestTaskTitle: (id) => {
 				requestedTitleId = id;
 			},
+			deliverQueuedTask: async (input) => {
+				deliveredInputs.push(input);
+				if (deliveryCreates.has(input.deliveryId)) {
+					return { taskId: `delivered-${input.deliveryId}`, created: false };
+				}
+				deliveryCreates.add(input.deliveryId);
+				const task = createMockTask({
+					id: `delivered-${input.deliveryId}`,
+					projectPath: input.projectPath,
+					prompt: input.prompt,
+					schedule: input.schedule
+				});
+				tasks.set(task.id, task);
+				return { taskId: task.id, created: true };
+			},
 			now: () => fixedNow,
 			...overrides
 		};
@@ -104,6 +121,7 @@ describe('remote task commands (R5)', () => {
 			getDeletedId: () => deletedId,
 			getMovedTo: () => movedTo,
 			getRequestedTitleId: () => requestedTitleId,
+			getDeliveredInputs: () => deliveredInputs,
 			fixedNow
 		};
 	}
@@ -195,6 +213,104 @@ describe('remote task commands (R5)', () => {
 					),
 				/too far in the future/
 			);
+		});
+
+		it('consegna attestata: un orario gia passato entra come programmazione da salvare (S11-Q1)', async () => {
+			const { commands, getDeliveredInputs, fixedNow } = createMockDeps();
+			const pastTime = fixedNow - 3 * 3600_000;
+			const result = await commands.createRemoteTask(
+				'p1',
+				'Lavoro di ieri',
+				{ kind: 'at', notBefore: pastTime },
+				undefined,
+				undefined,
+				{ commandId: 'delivery-1', queuedAt: pastTime }
+			);
+
+			assert.equal(result.created, true);
+			const inputs = getDeliveredInputs();
+			assert.equal(inputs.length, 1);
+			assert.equal(inputs[0]!.deliveryId, 'delivery-1');
+			assert.equal(inputs[0]!.schedule?.kind, 'at');
+			assert.equal(inputs[0]!.schedule?.notBefore, pastTime);
+		});
+
+		it('consegna attestata con orario futuro mantiene la programmazione', async () => {
+			const { commands, getDeliveredInputs, fixedNow } = createMockDeps();
+			const futureTime = fixedNow + 2 * 3600_000;
+			await commands.createRemoteTask(
+				'p1',
+				'Lavoro di domani',
+				{ kind: 'at', notBefore: futureTime },
+				undefined,
+				undefined,
+				{ commandId: 'delivery-future', queuedAt: fixedNow - 60_000 }
+			);
+
+			const inputs = getDeliveredInputs();
+			assert.equal(inputs[0]!.schedule?.kind, 'at');
+			assert.equal(inputs[0]!.schedule?.notBefore, futureTime);
+			assert.notEqual(inputs[0]!.schedule?.missed, true);
+		});
+
+		it('la risposta al relay arriva solo dopo la scrittura durevole', async () => {
+			const saved = Promise.withResolvers<{ taskId: string; created: boolean }>();
+			const { commands } = createMockDeps({ deliverQueuedTask: () => saved.promise });
+			let resolved = false;
+			const pending = commands
+				.createRemoteTask('p1', 'Attesa del salvataggio', null, undefined, undefined, {
+					commandId: 'delivery-slow',
+					queuedAt: 0
+				})
+				.then((value) => {
+					resolved = true;
+					return value;
+				});
+
+			// Gira le microattese interne (lettura progetto, immagini) senza
+			// dipendere da un'attesa reale: la promessa dello store resta aperta.
+			for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+			assert.equal(resolved, false, 'nessuna conferma prima che lo store abbia scritto');
+
+			saved.resolve({ taskId: 't-saved', created: true });
+			assert.deepEqual(await pending, { taskId: 't-saved', created: true });
+		});
+
+		it('un secondo tentativo con la stessa identita non crea un doppione', async () => {
+			const { commands, getDeliveredInputs } = createMockDeps();
+			const first = await commands.createRemoteTask('p1', 'Una volta sola', null, undefined, undefined, {
+				commandId: 'delivery-2',
+				queuedAt: 0
+			});
+			const second = await commands.createRemoteTask('p1', 'Una volta sola', null, undefined, undefined, {
+				commandId: 'delivery-2',
+				queuedAt: 0
+			});
+
+			assert.equal(first.created, true);
+			assert.equal(second.created, false);
+			assert.equal(first.taskId, second.taskId);
+			assert.deepEqual(
+				getDeliveredInputs().map((input) => input.deliveryId),
+				['delivery-2', 'delivery-2']
+			);
+		});
+
+		it('la consegna attestata non ammette una data assurda', async () => {
+			const { commands, getDeliveredInputs, fixedNow } = createMockDeps();
+			await assert.rejects(
+				() =>
+					commands.createRemoteTask(
+						'p1',
+						'Data assurda',
+						{ kind: 'at', notBefore: fixedNow + 400 * 24 * 3600 * 1000 },
+						undefined,
+						undefined,
+						{ commandId: 'delivery-3', queuedAt: 0 }
+					),
+				/too far in the future/
+			);
+			assert.equal(getDeliveredInputs().length, 0);
 		});
 
 		it('creates task with reset schedule', async () => {
@@ -382,6 +498,47 @@ describe('remote task commands (R5)', () => {
 			assert.equal(results[0].ok, true);
 			assert.equal(createdPrompt, 'New task prompt');
 			assert.deepEqual(results[0].data, { taskId: 't-new' });
+		});
+
+		it('passa delivery a create_task e riporta il tentativo riusato', async () => {
+			let seenDelivery: unknown = null;
+			const executor: Partial<RemoteCommandExecutor> = {
+				runTask: async () => {},
+				waitQuotaReset: async () => {},
+				dismissQuotaBlocked: async () => {},
+				createTask: async (_pId, _prompt, _schedule, _options, _images, delivery) => {
+					seenDelivery = delivery;
+					return { taskId: 't-delivered', created: false };
+				}
+			};
+
+			const results: Array<{ commandId: string; ok: boolean; data?: unknown }> = [];
+			const ctx: CommandContext = {
+				isEnabled: () => true,
+				findProject: () => ({ id: 'p1', name: 'Proj 1', canonicalProjectPath: '/dev/p1' }),
+				findTask: () => undefined,
+				executor: executor as RemoteCommandExecutor,
+				reportResult: async (commandId, ok, _err, data) => {
+					results.push({ commandId, ok, data });
+				}
+			};
+
+			await handleRemoteCommand(
+				{
+					commandId: 'cmd-delivery',
+					device: dummyDevice,
+					command: { kind: 'create_task', projectId: 'p1', prompt: 'Ritorno', schedule: null },
+					delivery: { commandId: 'cmd-delivery', queuedAt: 1000 }
+				},
+				ctx
+			);
+
+			assert.deepEqual(seenDelivery, { commandId: 'cmd-delivery', queuedAt: 1000 });
+			assert.equal(results[0]!.ok, true);
+			assert.deepEqual(results[0]!.data, {
+				taskId: 't-delivered',
+				delivery: { commandId: 'cmd-delivery', duplicate: true }
+			});
 		});
 
 		it('handles move_task through handleRemoteCommand with queued validation', async () => {

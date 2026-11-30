@@ -340,7 +340,7 @@ describe('API Sottoscrizioni Push e Autorizzazione', () => {
 			expect(store.getPushSubscriptionsForDevice(dev.id).length).toBe(4);
 
 			// Revoca del dispositivo rimuove tutte le sue sottoscrizioni
-			store.revokeDevice(dev.id);
+			store.invalidateDevice(dev.id);
 			expect(store.getPushSubscriptionsForDevice(dev.id).length).toBe(0);
 
 			socketHub.stop();

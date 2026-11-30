@@ -12,8 +12,8 @@
  * proprio disco, nel percorso dell'altra macchina: i task non arrivavano mai.
  */
 
-import type { RemovedTasks, ReplicableTask } from './queueReplication.ts';
-import { sortQueue } from './queueReplication.ts';
+import type { FieldMergeSpec, RemovedTasks, ReplicableTask } from './queueReplication.ts';
+import { mergeTaskPair, sortQueue } from './queueReplication.ts';
 
 export interface HostMergeOutcome<T> {
 	tasks: T[];
@@ -21,12 +21,28 @@ export interface HostMergeOutcome<T> {
 	edits: Set<string>;
 }
 
+/** Il contenuto dei gruppi del formato, senza metadati: dice se l'host ci ha coperto. */
+function contentOf<T>(task: T, spec: FieldMergeSpec<T>): string {
+	// Le chiavi dei gruppi sono nomi dinamici decisi dal formato: qui serve una
+	// vista a record, non un accesso a una forma inventata.
+	const fields = task as unknown as Record<string, unknown>;
+	const record: Record<string, unknown> = {};
+	for (const group of spec.groups) {
+		const keys = [...(spec.keys[group] ?? [])].sort();
+		for (const key of keys) record[`${group}:${key}`] = fields[key];
+	}
+	return JSON.stringify(record);
+}
+
 /**
  * Fonde il riepilogo dell'host nello specchio.
  *
  * - Per un task non modificato qui vale la versione dell'host.
- * - Un task modificato qui resta come qui finché l'host non ne pubblica una
- *   versione almeno altrettanto recente: allora la modifica è arrivata.
+ * - Un task con campi più recenti qui resta come qui finché l'host non ne
+ *   pubblica una versione che li copre: allora la modifica è arrivata.
+ * - Con una `spec` per campo, la copertura è per gruppo (S11-Q3): una
+ *   programmazione cambiata qui e un testo cambiato sull'host sopravvivono
+ *   entrambi, e resta in attesa solo ciò che l'host non ha ancora.
  * - Un task che l'host non ha più e che qui non è stato toccato è stato tolto
  *   sull'host (cancellato o avviato): sparisce anche qui.
  * - Un task tolto qui (in `removed`) resta fuori finché l'host non lo toglie.
@@ -35,29 +51,37 @@ export function mergeHostQueue<T extends ReplicableTask>(
 	local: readonly T[],
 	host: readonly T[],
 	edits: ReadonlySet<string>,
-	removed: RemovedTasks
+	removed: RemovedTasks,
+	spec?: FieldMergeSpec<T>
 ): HostMergeOutcome<T> {
 	const localById = new Map(local.map((task) => [task.id, task]));
-	const nextEdits = new Set(edits);
+	const nextEdits = new Set<string>();
 	const result: T[] = [];
 	const seen = new Set<string>();
 	for (const hostTask of host) {
 		seen.add(hostTask.id);
 		const removedAt = removed[hostTask.id];
-		if (typeof removedAt === 'number' && removedAt >= hostTask.updatedAt) continue;
+		const lifecycle = spec ? spec.lifecycleAt(hostTask) : (hostTask.createdAt ?? hostTask.updatedAt);
+		if (typeof removedAt === 'number' && removedAt >= lifecycle) continue;
 		const mine = localById.get(hostTask.id);
-		if (mine && nextEdits.has(hostTask.id) && mine.updatedAt > hostTask.updatedAt) {
-			result.push(mine);
+		if (!mine) {
+			result.push(hostTask);
 			continue;
 		}
-		nextEdits.delete(hostTask.id);
-		result.push(hostTask);
+		const merged = mergeTaskPair(mine, hostTask, spec);
+		result.push(merged);
+		// Coperto: l'host ha già questi campi, o non c'era una modifica locale.
+		if (!edits.has(mine.id)) continue;
+		const pending = spec
+			? contentOf(merged, spec) !== contentOf(hostTask, spec)
+			: mine.updatedAt > hostTask.updatedAt;
+		if (pending) nextEdits.add(hostTask.id);
 	}
 	for (const task of local) {
-		if (!seen.has(task.id) && nextEdits.has(task.id)) result.push(task);
-	}
-	for (const id of [...nextEdits]) {
-		if (!result.some((task) => task.id === id)) nextEdits.delete(id);
+		if (seen.has(task.id)) continue;
+		if (!edits.has(task.id)) continue;
+		result.push(task);
+		nextEdits.add(task.id);
 	}
 	return { tasks: sortQueue(result), edits: nextEdits };
 }

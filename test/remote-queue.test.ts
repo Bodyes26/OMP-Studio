@@ -16,6 +16,12 @@ import {
 	samePathLoose,
 	type SchedulableTask
 } from '../src/lib/stores/remoteQueue.ts';
+import {
+	STUDIO_TASK_FIELD_SPEC,
+	initializeTaskFields,
+	stampTaskFields,
+	type StudioTask
+} from '../src/lib/stores/taskSerialization.ts';
 
 const task = (id: string, over: Partial<SchedulableTask> & Record<string, unknown> = {}): SchedulableTask & Record<string, unknown> => ({
 	id,
@@ -95,5 +101,47 @@ describe('Coda di un progetto remoto (R-MI-15)', () => {
 	it('riconosce lo stesso percorso scritto da Windows o dal Mac', () => {
 		assert.equal(samePathLoose('C:\\Users\\Maurizio\\Sito\\', 'c:/users/maurizio/sito'), true);
 		assert.equal(samePathLoose('/Users/maurizio/sito', '/Users/maurizio/altro'), false);
+	});
+});
+
+describe('S11-Q3: lo specchio fonde per campo', () => {
+	function studioTask(id: string, over: Partial<StudioTask> = {}, at = 100): StudioTask {
+		const base: StudioTask = {
+			id,
+			projectPath: 'c:/progetto',
+			prompt: 'vecchio',
+			images: [],
+			position: 0,
+			createdAt: at,
+			updatedAt: at,
+			status: 'queued'
+		};
+		initializeTaskFields(base, at);
+		return { ...base, ...over };
+	}
+
+	it('programmazione cambiata qui e testo cambiato sull host sopravvivono', () => {
+		const mine = studioTask('a');
+		mine.schedule = { kind: 'at', origin: 'user', setAt: 200, notBefore: 9_000 };
+		stampTaskFields(mine, ['schedule'], 200);
+		const host = studioTask('a');
+		host.prompt = 'testo dell host';
+		stampTaskFields(host, ['content'], 300);
+		const out = mergeHostQueue([mine], [host], new Set(['a']), {}, STUDIO_TASK_FIELD_SPEC);
+		assert.equal(out.tasks[0]!.prompt, 'testo dell host');
+		assert.equal(out.tasks[0]!.schedule?.notBefore, 9_000);
+		assert.ok(out.edits.has('a'), 'la programmazione non e ancora confermata dall host');
+	});
+
+	it('l host che pubblica la programmazione ricevuta chiude l attesa', () => {
+		const mine = studioTask('a');
+		mine.schedule = { kind: 'at', origin: 'user', setAt: 200, notBefore: 9_000 };
+		stampTaskFields(mine, ['schedule'], 200);
+		const host = studioTask('a');
+		host.schedule = { kind: 'at', origin: 'user', setAt: 200, notBefore: 9_000 };
+		stampTaskFields(host, ['schedule'], 200);
+		const out = mergeHostQueue([mine], [host], new Set(['a']), {}, STUDIO_TASK_FIELD_SPEC);
+		assert.equal(out.edits.size, 0);
+		assert.equal(out.tasks[0]!.schedule?.notBefore, 9_000);
 	});
 });

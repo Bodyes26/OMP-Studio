@@ -5,7 +5,8 @@ import type {
 	HostState,
 	RemoteChatEvent,
 	RemoteCommand,
-	RemoteLaneRef
+	RemoteLaneRef,
+	RemoteTaskDelivery
 } from '$remote-protocol';
 
 /**
@@ -61,6 +62,13 @@ export interface RemoteCommandEvent {
 	commandId: string;
 	device: DeviceInfo;
 	command: RemoteCommand;
+	/**
+	 * Consegna di un lavoro rinviato, attestata dal relay (S11-Q1). C'e' solo
+	 * per un `create_task` che torna dall'outbox di una macchina spenta a una
+	 * macchina con `task_delivery`: `commandId` e' l'identita' stabile del
+	 * tentativo e la risposta va data solo dopo aver salvato il task.
+	 */
+	delivery?: RemoteTaskDelivery;
 }
 
 const REMOTE_STATUS_EVENT = 'remote://status';

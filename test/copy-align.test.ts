@@ -15,6 +15,7 @@ import {
 	CopyAlign,
 	alignPhaseText,
 	alignWaitingText,
+	copyKey,
 	copyStripAction,
 	conflictFilesIn,
 	conflictsFrom,
@@ -22,6 +23,7 @@ import {
 	type AlignCopy,
 	type AlignDeps,
 	type AlignIpc,
+	type AlignSyncRound,
 	type SyncReportLike
 } from '../src/lib/stores/copyAlign.svelte.ts';
 import type { Project } from '../src/lib/stores/projects.svelte.ts';
@@ -53,6 +55,8 @@ function align(options: {
 	/** La copia resta occupata anche dopo le attese: si nomina e si va avanti. */
 	stayBusy?: boolean;
 	reports?: SyncReportLike[];
+	/** Esiti espliciti del giro, compresi i confronti non avvenuti. */
+	rounds?: AlignSyncRound[];
 } = {}): { align: CopyAlign; recorded: Recorded } {
 	const recorded: Recorded = { committed: [], agents: [], sleeps: 0, logs: [] };
 	const copies = options.copies ?? [copy('local'), copy('win')];
@@ -66,7 +70,14 @@ function align(options: {
 			recorded.committed.push({ path: entry.path, message });
 			return { commit: 'abc1234', skipped: null };
 		},
-		sync: async () => options.reports ?? [],
+		sync: async () =>
+			options.rounds ??
+			(options.reports ?? []).map((report) => ({
+				machine: report.machine,
+				path: `/work/${report.machine}`,
+				report,
+				skipped: null
+			})),
 		startAgent: async (project, conflicts) => {
 			recorded.agents.push({ project, conflicts });
 		},
@@ -192,11 +203,110 @@ describe('Allinea tutto (R-MI-74)', () => {
 	});
 
 	it('non consegna all agente una branch solo indietro', () => {
-		const reports: SyncReportLike[] = [
-			{ machine: 'win', branches: [{ name: 'main', state: 'pending', reason: 'busy' }] },
-			{ machine: 'mac', branches: [{ name: 'main', state: 'pending', reason: 'conflict:src/a.ts' }] }
+		const rounds: AlignSyncRound[] = [
+			{
+				machine: 'win',
+				path: '/work/win',
+				report: { machine: 'win', branches: [{ name: 'main', state: 'pending', reason: 'busy' }] },
+				skipped: null
+			},
+			{
+				machine: 'mac',
+				path: '/work/mac',
+				report: { machine: 'mac', branches: [{ name: 'main', state: 'pending', reason: 'conflict:src/a.ts' }] },
+				skipped: null
+			}
 		];
-		assert.deepEqual(conflictsFrom(reports), [{ branch: 'main', machine: 'mac', files: ['src/a.ts'] }]);
+		assert.deepEqual(conflictsFrom(rounds), [{ branch: 'main', machine: 'mac', files: ['src/a.ts'] }]);
+	});
+
+	it('un confronto non avvenuto non dichiara conflitti ne copie controllate', async () => {
+		// `busy` (o giro saltato): nessun rapporto del giro corrente. Non vale
+		// un rapporto vecchio, e la macchina si nomina invece di sparire.
+		const { align: run, recorded } = align({
+			copies: [copy('local'), copy('win'), copy('mac')],
+			rounds: [
+				{ machine: 'win', path: '/work/win', report: null, skipped: 'busy' },
+				{
+					machine: 'mac',
+					path: '/work/mac',
+					report: { machine: 'mac', branches: [{ name: 'main', state: 'diverged', reason: 'conflict:src/a.ts' }] },
+					skipped: null
+				}
+			]
+		});
+		await run.allinea(PROJECT);
+		assert.deepEqual(run.waiting, ['win']);
+		// Il conflitto della copia controllata si consegna lo stesso.
+		assert.deepEqual(recorded.agents[0].conflicts, [{ branch: 'main', machine: 'mac', files: ['src/a.ts'] }]);
+		assert.equal(run.phase, 'done');
+		assert.deepEqual(conflictsFrom([{ machine: 'win', path: '/work/win', report: null, skipped: 'busy' }]), []);
+	});
+
+	it('due copie con lo stesso percorso testuale sono due copie e committano entrambe', async () => {
+		// Stesso percorso sui due computer: identificare la copia col solo
+		// percorso ne faceva committare una sola e lasciava l'altra fuori.
+		const { align: run, recorded } = align({
+			copies: [copy('local', { path: '/work/app' }), copy('win', { path: '/work/app' })],
+			pending: { '/work/app': 1 }
+		});
+		await run.allinea(PROJECT);
+		assert.deepEqual(recorded.committed.map((entry) => entry.path), ['/work/app', '/work/app']);
+		assert.deepEqual(recorded.committed.map((entry) => entry.message), [
+			m.copies_align_commit_message({ machine: 'Questo computer' }),
+			m.copies_align_commit_message({ machine: 'Windows' })
+		]);
+		assert.deepEqual(run.waiting, []);
+		assert.equal(copyKey({ machine: 'local', path: '/work/app' }), 'local|/work/app');
+		assert.notEqual(copyKey({ machine: 'local', path: '/work/app' }), copyKey({ machine: 'win', path: '/work/app' }));
+	});
+
+	it('con tre copie e due conflitti il compito dell agente li contiene entrambi', async () => {
+		const { align: run, recorded } = align({
+			copies: [copy('local'), copy('win'), copy('mac')],
+			rounds: [
+				{
+					machine: 'win',
+					path: '/work/win',
+					report: { machine: 'win', branches: [{ name: 'main', state: 'diverged', reason: 'conflict:src/a.ts' }] },
+					skipped: null
+				},
+				{
+					machine: 'mac',
+					path: '/work/mac',
+					report: { machine: 'mac', branches: [{ name: 'feature', state: 'pending', reason: 'conflict:src/b.ts' }] },
+					skipped: null
+				}
+			]
+		});
+		await run.allinea(PROJECT);
+		assert.equal(recorded.agents.length, 1);
+		assert.deepEqual(recorded.agents[0].conflicts, [
+			{ branch: 'main', machine: 'win', files: ['src/a.ts'] },
+			{ branch: 'feature', machine: 'mac', files: ['src/b.ts'] }
+		]);
+	});
+
+	it('una copia non committata per un motivo vero viene nominata', async () => {
+		const copies = [copy('local'), copy('win')];
+		const run = new CopyAlign({
+			copies: async () => copies,
+			pendingFiles: async () => 1,
+			// Un'unione in corso sulla copia: non e' «niente da fare» e non e'
+			// un successo, la copia si aspetta e si nomina.
+			commitPending: async (entry) =>
+				entry.path === '/work/win'
+					? { commit: null, skipped: 'merging' }
+					: { commit: 'abc', skipped: null },
+			sync: async () => [],
+			startAgent: async () => undefined,
+			machineName: (machine) => machine,
+			sleep: async () => undefined,
+			log: () => undefined
+		});
+		await run.allinea(PROJECT);
+		assert.deepEqual(run.waiting, ['win']);
+		assert.equal(run.phase, 'done');
 	});
 
 	it('il messaggio del commit di allineamento nomina la macchina', () => {
@@ -280,7 +390,9 @@ describe('Allinea tutto (R-MI-74)', () => {
 		assert.deepEqual(committed, ['/work/local']);
 		assert.ok(logs.some((line) => line.includes('remote unreachable')));
 		assert.equal(run.phase, 'done');
-		assert.deepEqual(run.waiting, []);
+		// La copia in errore non e' stata committata: si nomina, non si
+		// dichiara allineata (S11-G5).
+		assert.deepEqual(run.waiting, ['win']);
 	});
 
 	it('un giro senza copie con percorso non tocca niente', async () => {

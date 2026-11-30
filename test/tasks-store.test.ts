@@ -9,6 +9,13 @@ import {
 	serializeTaskState,
 	parseProjectTasksFile,
 	serializeProjectTasksFile,
+	parseProjectTaskFile,
+	parseDeliveryReceipts,
+	deliveryTaskId,
+	initializeTaskFields,
+	stampTaskFields,
+	taskFieldVersion,
+	taskLifecycleAt,
 	rankFrequentTaskModelConfigurations,
 	rankFrequentTaskModels,
 	pruneOrigins,
@@ -727,5 +734,93 @@ describe('mergeReloadedTasks: rilettura autoritativa da disco', () => {
 		const result = mergeReloadedTasks(inMemory, key, fromDisk);
 		assert.equal(result.some((t) => t.id === 'other-1' && t.projectPath === 'c:\\projects\\other'), true);
 		assert.deepEqual(result.filter((t) => t.projectPath === key).map((t) => t.id), ['t1', 't2']);
+	});
+});
+
+describe('S11-Q2/Q3: formato della coda con metadati e ricevute', () => {
+	const base = (over: Partial<StudioTask> = {}): StudioTask => ({
+		id: 't-1',
+		projectPath: 'c:/p',
+		prompt: 'testo',
+		images: [],
+		position: 0,
+		createdAt: 100,
+		updatedAt: 100,
+		status: 'queued',
+		...over
+	});
+
+	it('ricevute e task si leggono e si scrivono insieme', () => {
+		const task = base({ deliveryId: 'delivery-1' });
+		initializeTaskFields(task, 100);
+		const raw = serializeProjectTasksFile([task], {
+			'delivery-1': { taskId: 't-1', at: 100 }
+		});
+		const parsed = parseProjectTaskFile(raw);
+		assert.deepEqual(parsed.receipts, { 'delivery-1': { taskId: 't-1', at: 100 } });
+		assert.equal(parsed.tasks.length, 1);
+		assert.equal(parsed.tasks[0]!.deliveryId, 'delivery-1');
+	});
+
+	it('un file vecchio (solo array) resta valido e senza ricevute', () => {
+		const parsed = parseProjectTaskFile(JSON.stringify([base()]));
+		assert.equal(parsed.tasks.length, 1);
+		assert.deepEqual(parsed.receipts, {});
+	});
+
+	it('una ricevuta malformata si scarta, le altre restano', () => {
+		assert.deepEqual(
+			parseDeliveryReceipts({ good: { taskId: 't', at: 5 }, bad: { at: 1 }, also: 'x' }),
+			{ good: { taskId: 't', at: 5 } }
+		);
+	});
+
+	it('metadati malformati si scartano, il task resta', () => {
+		const loaded = sanitizeLoadedTasks([
+			{
+				...base(),
+				fieldVersions: { content: 50, meta: 'x', schedule: Number.NaN },
+				stateAt: 'prima',
+				deliveryId: 7
+			} as unknown as StudioTask
+		]);
+		assert.equal(loaded.length, 1);
+		assert.deepEqual(loaded[0]!.fieldVersions, { content: 50 });
+		assert.equal(loaded[0]!.stateAt, undefined);
+		assert.equal(loaded[0]!.deliveryId, undefined);
+	});
+
+	it('una modifica al testo non muove l istante della programmazione', () => {
+		const task = base();
+		initializeTaskFields(task, 100);
+		task.schedule = { kind: 'at', origin: 'user', setAt: 200, notBefore: 5000 };
+		stampTaskFields(task, ['schedule'], 200);
+		task.prompt = 'nuovo';
+		stampTaskFields(task, ['content'], 300);
+		assert.equal(taskFieldVersion(task, 'schedule'), 200);
+		assert.equal(taskFieldVersion(task, 'content'), 300);
+		assert.equal(task.updatedAt, 300, 'la sintesi cresce');
+	});
+
+	it('la vita del task non cresce con il contenuto, solo con una transizione', () => {
+		const task = base({ createdAt: 100 });
+		initializeTaskFields(task, 100);
+		task.prompt = 'modificato';
+		stampTaskFields(task, ['content'], 400);
+		assert.equal(taskLifecycleAt(task), 100, 'una modifica non annulla una rimozione');
+		stampTaskFields(task, ['state'], 500);
+		assert.equal(taskLifecycleAt(task), 500, 'una ripresa esplicita si');
+	});
+
+	it('lo scrittore senza metadati vale per il record intero', () => {
+		const task = base({ updatedAt: 900 });
+		assert.equal(taskFieldVersion(task, 'content'), 900);
+		assert.equal(taskFieldVersion(task, 'schedule'), 900);
+	});
+
+	it('l id di una consegna e stabile e diverso per identita diverse', () => {
+		assert.equal(deliveryTaskId('delivery-1'), deliveryTaskId('delivery-1'));
+		assert.notEqual(deliveryTaskId('delivery-1'), deliveryTaskId('delivery-2'));
+		assert.match(deliveryTaskId('delivery-1'), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
 	});
 });

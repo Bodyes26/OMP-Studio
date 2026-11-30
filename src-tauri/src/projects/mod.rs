@@ -2194,41 +2194,265 @@ pub async fn git_working_numstat(project_path: String) -> Result<HashMap<String,
         .map_err(|e| task_error("git_working_numstat", e))?
 }
 
-fn file_git_rev_sync(project_path: &str, rel: &str, rev: &str) -> Result<GitRevContent, String> {
-    if rel.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err(crate::tr!("Percorso non valido", "Invalid path").to_string());
+/// Percorso relativo di un file dentro un albero Git. Il confinamento e'
+/// grammaticale: `<commit>:<path>` legge l'albero, mai il filesystem, ma un
+/// percorso assoluto o con `..` non deve nemmeno arrivare a Git.
+fn normalize_git_blob_path(rel: &str) -> Result<String, String> {
+    let invalid = || crate::tr!("Percorso non valido", "Invalid path").to_string();
+    let rel = rel.replace('\\', "/");
+    if rel.trim().is_empty() || rel.contains('\0') {
+        return Err(invalid());
     }
-    let rel_norm = rel.replace('\\', "/");
-    let spec = format!("{rev}:{rel_norm}");
+    // `/etc/passwd` o `C:/Windows/...`: percorsi della macchina, non del repository.
+    if rel.starts_with('/') {
+        return Err(invalid());
+    }
+    let bytes = rel.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(invalid());
+    }
+    let mut segments = Vec::new();
+    for segment in rel.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => return Err(invalid()),
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return Err(invalid());
+    }
+    Ok(segments.join("/"))
+}
+
+/// Revisione richiesta dall'editor, ridotta a tre forme: `HEAD`, un oid
+/// completo o il nome breve di un branch locale. Niente `~`, `^`, `@{...}`,
+/// `stash`, prefissi `refs/` o altri riferimenti interni: il genitore per il
+/// diff dei commit lo risolve l'host, non la stringa del chiamante (che puo'
+/// arrivare da un peer).
+#[derive(Debug, PartialEq)]
+enum GitRevision {
+    Head,
+    Branch(String),
+    Commit(String),
+}
+
+fn is_full_git_oid(value: &str) -> bool {
+    (value.len() == 40 || value.len() == 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn revision_not_allowed() -> String {
+    crate::tr!(
+        "Revisione non ammessa: usa un branch locale, un commit della sua storia o HEAD",
+        "Revision not allowed: use a local branch, a commit from its history, or HEAD"
+    )
+    .to_string()
+}
+
+/// Nome breve di branch: i caratteri che Git usa come operatori di revisione
+/// (`~ ^ : ? * [ \`) e le sequenze speciali (`..`, `@{`, `.lock`) restano
+/// fuori, cosi' il nome non puo' diventare un'espressione.
+fn is_short_branch_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 || name == "@" || name == "HEAD" {
+        return false;
+    }
+    if name.starts_with('-') || name.starts_with('.') || name.starts_with('/') || name.starts_with("refs/") {
+        return false;
+    }
+    if name.ends_with('/') || name.ends_with('.') || name.contains("..") || name.contains("@{") {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|character| character.is_control() || matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | ' '))
+    {
+        return false;
+    }
+    name.split('/')
+        .all(|segment| !segment.is_empty() && !segment.starts_with('.') && !segment.ends_with(".lock"))
+}
+
+fn parse_git_revision(value: &str) -> Result<GitRevision, String> {
+    let value = value.trim();
+    if value == "HEAD" {
+        return Ok(GitRevision::Head);
+    }
+    if is_full_git_oid(value) {
+        return Ok(GitRevision::Commit(value.to_ascii_lowercase()));
+    }
+    if is_short_branch_name(value) {
+        return Ok(GitRevision::Branch(value.to_string()));
+    }
+    Err(revision_not_allowed())
+}
+
+/// Git con finestra nascosta su Windows. A differenza di `run_git`, un
+/// fallimento resta un errore: qui "assente" e "non autorizzato" non devono
+/// confondersi.
+fn run_git_checked(project_path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
     cmd.current_dir(project_path);
-    cmd.args(["show", &spec]);
+    cmd.args(args);
     #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
-    match cmd.output() {
-        Ok(output) if output.status.success() => Ok(GitRevContent {
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let output = cmd.output().map_err(|error| {
+        crate::tr!(
+            format!("Git non disponibile: {error}"),
+            format!("Git is not available: {error}")
+        )
+    })?;
+    if !output.status.success() {
+        crate::studio_log::info(
+            "git",
+            format!(
+                "file_git_rev: git {} -> {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        );
+        return Err(crate::tr!(
+            "Git non ha concluso l'operazione",
+            "Git did not complete the operation"
+        )
+        .to_string());
+    }
+    Ok(output.stdout)
+}
+
+/// Il commit deve stare nella storia permessa: `refs/heads` o HEAD. Le
+/// istantanee WIP in `refs/studio` non compaiono e restano fuori dal permesso
+/// Lettura (A6, R-MI-26).
+fn git_commit_is_reachable(project_path: &str, commit: &str) -> Result<bool, String> {
+    let out = run_git_checked(
+        project_path,
+        &["rev-list", "--max-count=1", commit, "--not", "--branches", "HEAD"],
+    )?;
+    Ok(String::from_utf8_lossy(&out).trim().is_empty())
+}
+
+fn resolve_git_commit(project_path: &str, revision: &GitRevision) -> Result<String, String> {
+    let spec = match revision {
+        GitRevision::Head => "HEAD^{commit}".to_string(),
+        GitRevision::Branch(name) => format!("refs/heads/{name}^{{commit}}"),
+        GitRevision::Commit(oid) => format!("{oid}^{{commit}}"),
+    };
+    let commit = match run_git_checked(project_path, &["rev-parse", "--verify", &spec]) {
+        Ok(stdout) => String::from_utf8_lossy(&stdout).trim().to_ascii_lowercase(),
+        Err(_) => {
+            return Err(match revision {
+                GitRevision::Branch(name) => crate::tr!(
+                    format!("Il branch locale '{name}' non esiste o non contiene commit"),
+                    format!("The local branch '{name}' does not exist or has no commits")
+                )
+                .to_string(),
+                _ => revision_not_allowed(),
+            });
+        }
+    };
+    if !is_full_git_oid(&commit) {
+        return Err(revision_not_allowed());
+    }
+    if matches!(revision, GitRevision::Commit(_)) && !git_commit_is_reachable(project_path, &commit)? {
+        return Err(revision_not_allowed());
+    }
+    Ok(commit)
+}
+
+/// Primo genitore di un commit gia' verificato. `None` solo per il root
+/// commit: nel diff e' un'assenza legittima, non un errore di autorita'. Un
+/// errore di Git resta un errore.
+fn git_first_parent(project_path: &str, commit: &str) -> Result<Option<String>, String> {
+    let out = run_git_checked(
+        project_path,
+        &["rev-list", "--no-walk", "--parents", "--max-count=1", commit],
+    )?;
+    let line = String::from_utf8_lossy(&out);
+    let mut fields = line.split_whitespace();
+    if fields.next().is_none() {
+        return Err(revision_not_allowed());
+    }
+    Ok(fields
+        .next()
+        .map(|parent| parent.to_ascii_lowercase())
+        .filter(|parent| is_full_git_oid(parent)))
+}
+
+/// Contenuto del blob. Solo un blob davvero assente (o una cartella) diventa
+/// `exists: false`: la revisione e' gia' stata autorizzata, quindi un errore
+/// di lettura non si maschera da file mancante.
+fn read_git_blob(project_path: &str, commit: &str, rel: &str) -> Result<GitRevContent, String> {
+    let spec = format!("{commit}:{rel}");
+    // `cat-file blob` invece di `show`: una cartella non deve produrre i byte
+    // dell'albero come se fosse il contenuto di un file.
+    let args = ["cat-file", "blob", spec.as_str()];
+    let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
+    let mut cmd = Command::new("git");
+    cmd.current_dir(project_path);
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let output = cmd.output().map_err(|error| {
+        crate::tr!(
+            format!("Git non disponibile: {error}"),
+            format!("Git is not available: {error}")
+        )
+    })?;
+    if output.status.success() {
+        return Ok(GitRevContent {
             content: String::from_utf8_lossy(&output.stdout).to_string(),
             exists: true,
-        }),
-        _ => Ok(GitRevContent {
+        });
+    }
+    let kind = run_git_checked(project_path, &["cat-file", "-t", spec.as_str()])
+        .ok()
+        .map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string());
+    match kind.as_deref() {
+        None | Some("tree") | Some("commit") => Ok(GitRevContent {
             content: String::new(),
             exists: false,
         }),
+        Some(_) => Err(crate::tr!(
+            format!("Impossibile leggere '{rel}' nella revisione richiesta"),
+            format!("Cannot read '{rel}' at the requested revision")
+        )
+        .to_string()),
     }
 }
 
-/// Contenuto di un file a una revisione arbitraria ("HEAD~1", hash, ...).
-/// Serve al diff dei commit: l'originale e' `<hash>~1`, il modificato e'
-/// `<hash>`. Il blocco `..` e' una difesa in piu' rispetto a `file_git_head`.
+/// Contenuto di un file a una revisione ammessa. Percorso, selezione della
+/// revisione e lettura del blob sono passaggi separati: un riferimento privato
+/// o fuori dalla storia permessa resta un errore, anche se il file non esiste.
+/// Con `parent` l'host risolve il primo genitore del commit, che per il root
+/// commit e' un'assenza e non un errore.
 #[command]
 pub async fn file_git_rev(
     project_path: String,
     rel: String,
     rev: String,
+    parent: Option<bool>,
 ) -> Result<GitRevContent, String> {
-    tokio::task::spawn_blocking(move || file_git_rev_sync(&project_path, &rel, &rev))
-        .await
-        .map_err(|e| task_error("file_git_rev", e))?
+    tokio::task::spawn_blocking(move || {
+        let rel = normalize_git_blob_path(&rel)?;
+        let revision = parse_git_revision(&rev)?;
+        let commit = resolve_git_commit(&project_path, &revision)?;
+        let commit = if parent.unwrap_or(false) {
+            match git_first_parent(&project_path, &commit)? {
+                Some(parent) => parent,
+                None => {
+                    return Ok(GitRevContent {
+                        content: String::new(),
+                        exists: false,
+                    })
+                }
+            }
+        } else {
+            commit
+        };
+        read_git_blob(&project_path, &commit, &rel)
+    })
+    .await
+    .map_err(|e| task_error("file_git_rev", e))?
 }
 
 #[derive(Serialize)]
@@ -3176,18 +3400,153 @@ mod tests {
         assert_eq!(first.iter().map(|c| &c.hash).collect::<Vec<_>>(), [&commits[0].hash]);
     }
 
+    /// Git dentro una fixture, per preparare rev e riferimenti privati senza
+    /// toccare repository reali.
+    fn git_fixture(dir: &std::path::Path, args: &[&str]) -> String {
+        let mut command = std::process::Command::new("git");
+        command.current_dir(dir);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// S11-L1: solo HEAD, branch locali e commit della storia permessa; il
+    /// genitore del diff dei commit lo risolve l'host e il root commit resta
+    /// un'assenza legittima.
     #[test]
-    fn file_git_rev_legge_head_e_rifiuta_traversal() {
+    fn file_git_rev_legge_revisioni_ammesse_e_risolve_il_genitore() {
         let repo = history_repository("revision");
-        let path = repo.0.to_string_lossy().into_owned();
+        let root_dir = repo.0.clone();
+        let path = root_dir.to_string_lossy().into_owned();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let head = rt.block_on(file_git_rev(path.clone(), "fixture.txt".into(), "HEAD".into())).unwrap();
-        let previous = rt.block_on(file_git_rev(path.clone(), "fixture.txt".into(), "HEAD~1".into())).unwrap();
-        assert!(head.exists);
-        assert!(previous.exists);
+
+        let head = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), "HEAD".into(), None))
+            .unwrap();
+        let branch = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), "main".into(), None))
+            .unwrap();
+        let branch_parent = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), "main".into(), Some(true)))
+            .unwrap();
+        assert!(head.exists && branch.exists && branch_parent.exists);
         assert_eq!(head.content, "versione 3\n");
-        assert_eq!(previous.content, "versione 2\n");
-        assert!(rt.block_on(file_git_rev(path, "../fuori.toml".into(), "HEAD".into())).is_err());
+        assert_eq!(branch.content, "versione 3\n");
+        assert_eq!(branch_parent.content, "versione 2\n");
+
+        // Un branch locale diverso da quello corrente resta storia permessa.
+        git_fixture(&root_dir, &["branch", "altra", "HEAD^"]);
+        let other = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), "altra".into(), None))
+            .unwrap();
+        assert_eq!(other.content, "versione 2\n");
+
+        // Oid completo: l'originale del diff e' il genitore, risolto qui.
+        let older = git_fixture(&root_dir, &["rev-parse", "HEAD^"]);
+        let older_file = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), older.clone(), None))
+            .unwrap();
+        assert_eq!(older_file.content, "versione 2\n");
+        let older_parent = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), older, Some(true)))
+            .unwrap();
+        assert_eq!(older_parent.content, "versione 1\n");
+
+        // Root commit: nessun genitore, assenza legittima e non un errore.
+        let root_commit = git_fixture(&root_dir, &["rev-list", "--max-parents=0", "HEAD"]);
+        let root_file = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), root_commit.clone(), None))
+            .unwrap();
+        assert_eq!(root_file.content, "versione 1\n");
+        let root_parent = rt
+            .block_on(file_git_rev(path.clone(), "fixture.txt".into(), root_commit, Some(true)))
+            .unwrap();
+        assert!(!root_parent.exists);
+        assert_eq!(root_parent.content, "");
+
+        // File assente a una revisione ammessa: assenza, non errore.
+        let missing = rt
+            .block_on(file_git_rev(path.clone(), "assente.txt".into(), "HEAD".into(), None))
+            .unwrap();
+        assert!(!missing.exists);
+        assert_eq!(missing.content, "");
+    }
+
+    /// S11-L1: riferimenti privati e grammatica estesa vengono rifiutati, e un
+    /// percorso assente non trasforma il rifiuto in `exists: false`.
+    #[test]
+    fn file_git_rev_rifiuta_riferimenti_privati_e_grammatica_estesa() {
+        let repo = history_repository("revision-negata");
+        let root_dir = repo.0.clone();
+        let path = root_dir.to_string_lossy().into_owned();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        // Istantanea WIP come quelle protette dal permesso File e Git (A6): un
+        // commit figlio di HEAD, raggiungibile solo da `refs/studio`.
+        let tree = git_fixture(&root_dir, &["rev-parse", "HEAD^{tree}"]);
+        let wip = git_fixture(
+            &root_dir,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit-tree",
+                tree.as_str(),
+                "-p",
+                "HEAD",
+                "-m",
+                "wip",
+            ],
+        );
+        git_fixture(&root_dir, &["update-ref", "refs/studio/fixture/heads/main", wip.as_str()]);
+        // Fixture positiva: quel blob esiste davvero e `git show` lo legge.
+        let wip_spec = format!("{wip}:fixture.txt");
+        assert_eq!(git_fixture(&root_dir, &["show", wip_spec.as_str()]), "versione 3");
+
+        let short = wip[..7].to_string();
+        for rev in [
+            wip.as_str(),
+            short.as_str(),
+            "refs/studio/fixture/heads/main",
+            "refs/heads/main",
+            "HEAD~1",
+            "HEAD^",
+            "@{0}",
+            "stash@{0}",
+            "--no-pager",
+        ] {
+            assert!(
+                rt.block_on(file_git_rev(path.clone(), "fixture.txt".into(), rev.to_string(), None))
+                    .is_err(),
+                "revisione non ammessa accettata: {rev}"
+            );
+        }
+        // Il file assente non nasconde il rifiuto della revisione.
+        assert!(rt
+            .block_on(file_git_rev(path.clone(), "assente.txt".into(), wip.clone(), None))
+            .is_err());
+
+        for rel in [
+            "../fuori.toml",
+            "/etc/passwd",
+            "C:/Windows/win.ini",
+            "a/../../b",
+            "",
+            ".",
+            "\\..\\fuori.toml",
+        ] {
+            assert!(
+                rt.block_on(file_git_rev(path.clone(), rel.to_string(), "HEAD".into(), None))
+                    .is_err(),
+                "percorso fuori progetto accettato: {rel}"
+            );
+        }
     }
 
     #[test]

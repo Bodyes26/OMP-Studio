@@ -59,7 +59,12 @@ export interface ProtocolId {
  *   immagini in `create_task`/`update_task`, avvio con destinazione;
  * - `dispatch_confirm`: conferme di avvio in un nuovo worktree pubblicate in
  *   `RemoteProject.dispatchConfirmations` e risolte con `respond_dispatch`;
- * - `quota_refresh`: aggiornamento delle quote dal dispositivo.
+ * - `quota_refresh`: aggiornamento delle quote dal dispositivo;
+ * - `task_delivery`: la macchina riceve i `create_task` rinviati con
+ *   `delivery` (identita' stabile del tentativo) e risponde solo dopo averli
+ *   salvati; il relay tiene la riga nell'outbox finche' non arriva
+ *   l'esito. Senza questa funzione resta la consegna «al massimo una volta»
+ *   alla sola scrittura sul socket, come nelle build precedenti (S11-Q1).
  */
 export const FEATURES = [
 	'respond_ui',
@@ -75,7 +80,8 @@ export const FEATURES = [
 	'artifacts',
 	'task_options',
 	'dispatch_confirm',
-	'quota_refresh'
+	'quota_refresh',
+	'task_delivery'
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
@@ -138,6 +144,18 @@ export interface HostSummary {
 	 * (R-REM-22): il relay li consegna al ritorno. Assente dai relay precedenti.
 	 */
 	deferred?: RemoteDeferredTask[];
+}
+
+/**
+ * Lavoro rinviato attestato dal relay (S11-Q1). `commandId` non cambia fra i
+ * ritentativi: la macchina lo usa come identita' di consegna e un secondo
+ * invio con lo stesso id non deve creare un doppione.
+ */
+export interface RemoteTaskDelivery {
+	/** Id scelto dal telefono e conservato con il lavoro nell'outbox. */
+	commandId: string;
+	/** Quando il telefono ha messo il lavoro in coda (ms epoch). */
+	queuedAt: number;
 }
 
 /** Lavoro in attesa nel relay per una macchina spenta (`create_task` rinviato). */
@@ -888,8 +906,16 @@ export interface RemoteComposerCatalog {
 
 /** Dati restituiti in `command_result.data` dai comandi che ne hanno. */
 export interface RemoteCommandData {
-	/** `dispatch` solo con `start`. */
-	create_task: { taskId: string; dispatch?: RemoteDispatchOutcome };
+	/**
+	 * `dispatch` solo con `start`. `delivery` c'e' solo per un lavoro arrivato
+	 * dall'outbox a una macchina con `task_delivery`: dice che il task e' stato
+	 * salvato e se questo tentativo ha riusato il lavoro gia' consegnato.
+	 */
+	create_task: {
+		taskId: string;
+		dispatch?: RemoteDispatchOutcome;
+		delivery?: { commandId: string; duplicate: boolean };
+	};
 	/** Dagli host senza `task_options` nessun dato. */
 	run_task: RemoteDispatchOutcome;
 	get_task: RemoteTaskDetail;
@@ -963,7 +989,14 @@ export type RelayToHostFrame =
 	  }
 	/** Dispositivi collegati in questo momento: alimentano l'indicatore di Studio. */
 	| { type: 'clients'; clients: DeviceInfo[] }
-	| { type: 'command'; commandId: string; device: DeviceInfo; command: RemoteCommand }
+	/**
+	 * `delivery` c'e' solo per un `create_task` che viene dall'outbox di una
+	 * macchina spenta e che la macchina ha dichiarato di saper ricevere con
+	 * `task_delivery` (S11-Q1). `commandId` resta quello del telefono a ogni
+	 * ritentativo: la macchina risponde solo dopo aver salvato e un secondo
+	 * invio con lo stesso id riusa il lavoro gia' consegnato.
+	 */
+	| { type: 'command'; commandId: string; device: DeviceInfo; command: RemoteCommand; delivery?: RemoteTaskDelivery }
 	/**
 	 * Corsie che almeno un dispositivo segue adesso; sostituisce l'elenco precedente.
 	 * Lo ricevono solo le macchine con `chat`: le altre non conoscono il frame.
@@ -987,7 +1020,9 @@ export type ClientFrame =
 	/**
 	 * `commandId` lo genera il client (UUID) e torna nel risultato.
 	 * `deferIfOffline` vale solo per `create_task`: con la macchina spenta il
-	 * relay conserva il comando e lo consegna al ritorno (R-REM-22).
+	 * relay conserva il comando e lo consegna al ritorno (R-REM-22). Per un
+	 * lavoro rinviato verso una macchina con `task_delivery` lo stesso
+	 * `commandId` resta valido anche nei ritentativi, che non creano doppioni.
 	 */
 	| { type: 'command'; commandId: string; hostId: string; command: RemoteCommand; deferIfOffline?: boolean }
 	/**

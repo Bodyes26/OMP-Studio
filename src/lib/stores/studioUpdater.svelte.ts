@@ -4,6 +4,7 @@ import { openExternalUrl } from '#lib/utils/openExternal.ts';
 import { formatVersion, type FormatVersionOptions } from '#lib/utils/version.ts';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { installOutcomeKeepsRunning, installOutcomeNotice } from './studioInstallOutcome';
+import { newUpdateOperationId, progressBelongsTo } from '#lib/backend/peerUpdateOperation.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { presenceStore } from '#lib/automations/presence.svelte.ts';
 
@@ -48,6 +49,8 @@ export interface StudioDownloadProgress {
 	percentage: number;
 	speed_bytes_per_sec: number;
 	error?: string | null;
+	/** Operazione che ha prodotto l'evento (S11-U1). */
+	operation_id?: string | null;
 }
 
 export function formatBytes(bytes: number, decimals = 1): string {
@@ -99,6 +102,13 @@ class StudioUpdaterStore {
 		return this.remoteNotice !== null ? 'info' : this.normalBadgeType;
 	}
 	downloadProgress = $state<StudioDownloadProgress | null>(null);
+	/**
+	 * Operazione a cui appartengono il download in corso, il pacchetto
+	 * verificato e l'installazione (S11-U1). Nasce con `startDownload` e
+	 * sopravvive al download finito: senza, l'installazione non sa quale
+	 * pacchetto sta installando.
+	 */
+	operationId = $state<string | null>(null);
 	errorMessage = $state<string | null>(null);
 	/** Esito informativo dell'installazione quando Studio resta aperto (pacchetti .deb). */
 	installNotice = $state<string | null>(null);
@@ -133,6 +143,9 @@ class StudioUpdaterStore {
 		try {
 			this.unlistenProgress = await listen<StudioDownloadProgress>('studio_update_progress', (event) => {
 				const data = event.payload;
+				// Il progresso di un'altra richiesta (un'altra macchina, o una
+				// finestra ricaricata) non cambia lo stato di questa (S11-U1).
+				if (!progressBelongsTo(this.operationId, data.operation_id)) return;
 				this.downloadProgress = data;
 
 				if (data.status === 'downloading') {
@@ -143,10 +156,12 @@ class StudioUpdaterStore {
 					this.setBadge(msg.studio_update_badge_downloaded(), 'success', 6000);
 				} else if (data.status === 'error') {
 					this.isDownloading = false;
+					this.operationId = null;
 					this.errorMessage = data.error || msg.ui_ts_studioupdater_errore_sconosciuto_durante_il_download_dc0e();
 					this.setBadge(msg.ui_ts_studioupdater_errore_download_ca1b(), 'error', 5000);
 				} else if (data.status === 'cancelled') {
 					this.isDownloading = false;
+					this.operationId = null;
 					this.downloadProgress = null;
 					this.setBadge(null);
 				}
@@ -263,6 +278,8 @@ class StudioUpdaterStore {
 			return;
 		}
 
+		const operationId = newUpdateOperationId();
+		this.operationId = operationId;
 		this.isDownloading = true;
 		this.errorMessage = null;
 		this.downloadProgress = {
@@ -271,17 +288,21 @@ class StudioUpdaterStore {
 			total_bytes: this.updateInfo.asset.size || 0,
 			percentage: 0,
 			speed_bytes_per_sec: 0,
-			error: null
+			error: null,
+			operation_id: operationId
 		};
 
 		try {
 			await invoke('start_studio_update_download', {
+				operationId,
+				origin: 'local',
 				downloadUrl: this.updateInfo.asset.download_url,
 				filename: this.updateInfo.asset.name,
 				expectedSha256: this.updateInfo.asset.sha256
 			});
 		} catch (e: unknown) {
 			this.isDownloading = false;
+			this.operationId = null;
 			const errStr = extractErrorMessage(e);
 			this.errorMessage = errStr;
 			this.downloadProgress = null;
@@ -290,16 +311,25 @@ class StudioUpdaterStore {
 	}
 
 	async cancelDownload() {
+		const operationId = this.operationId;
+		if (!operationId) return;
 		try {
-			await invoke('cancel_studio_update_download');
+			await invoke('cancel_studio_update_download', { operationId });
 		} catch (e) {
 			console.error(msg.ui_ts_studioupdater_errore_durante_cancellazione_download_7725(), e);
 		}
+		this.operationId = null;
 		this.isDownloading = false;
 		this.downloadProgress = null;
 		this.setBadge(null);
 	}
-	async installAndRestart(): Promise<InstallOutcome> {
+	async installAndRestart(operationId: string | null = this.operationId): Promise<InstallOutcome> {
+		if (!operationId) {
+			// Nessuna operazione: non si installa un pacchetto di un'altra
+			// richiesta, ne' uno rimasto da una finestra precedente (S11-U1).
+			this.errorMessage = msg.ui_ts_studioupdater_errore_imprevisto_0405();
+			return 'failed';
+		}
 		this.isInstalling = true;
 		this.errorMessage = null;
 		this.installNotice = null;
@@ -309,12 +339,14 @@ class StudioUpdaterStore {
 				this.isInstalling = false;
 				return 'declined';
 			}
-			const outcome = await invoke<unknown>('install_studio_update_and_restart');
+			const outcome = await invoke<unknown>('install_studio_update_and_restart', { operationId });
 			if (installOutcomeKeepsRunning(outcome)) {
 				await presenceStore.revokeExitAuthorization();
 				// Studio resta aperto (es. .deb affidato al gestore pacchetti):
 				// si mostra cosa resta da fare invece di attendere una chiusura.
 				this.isInstalling = false;
+				this.operationId = null;
+				this.downloadProgress = null;
 				this.installNotice = installOutcomeNotice(outcome) ?? msg.studio_update_install_pending_default();
 				return 'keeps-running';
 			}
@@ -331,6 +363,11 @@ class StudioUpdaterStore {
 			const errStr = extractErrorMessage(e);
 			studioLog.warn('update', `installazione non riuscita: ${errStr}`);
 			this.errorMessage = errStr;
+			// L'installazione non e' piu' legata a quel pacchetto: si torna a
+			// poter scaricare, invece di riprovare a installare un pacchetto che
+			// il backend ha potuto eliminare (S11-U1).
+			this.operationId = null;
+			this.downloadProgress = null;
 			return 'failed';
 		}
 	}

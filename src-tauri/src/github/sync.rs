@@ -242,6 +242,13 @@ fn run_git_network(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutput>, St
 }
 
 /// Messaggio per un'operazione dell'utente in corso (RV-G3).
+///
+/// S11-G3: la precondizione e' una sola per pull, avanzamenti, unioni
+/// automatiche e recupero — `copies::mutation_refusal` legge gli stessi
+/// marcatori (`MERGE_HEAD`, `rebase-*`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`)
+/// tramite `copies::operation_name`, e nessuno annulla l'operazione. Qui il
+/// testo dice che a fermarsi e' la pull, perche' e' quello che l'utente ha
+/// chiesto.
 fn operation_refusal(dir: &Path) -> Option<String> {
     let name = crate::github::copies::operation_name(dir)?;
     let what = match name {
@@ -304,26 +311,31 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
         )
         .to_string());
     }
-    let snapshot = crate::github::copies::local_snapshot(dir)?;
+    let snapshot = crate::github::copies::local_snapshot_for(dir, "pull")?;
     // Le modifiche locali non viaggiano nello stash: sono gia' nel commit
     // temporaneo, quindi la cartella resta pulita per il rebase. Se lo
     // svuotamento si ferma a meta' il repository torna com'era: da qui in poi
     // ogni uscita passa da `restore_local_snapshot` (R-MI-71).
     //
     // Il riferimento `refs/studio/pending-restore/<id>` tiene vivo il commit
-    // mentre la cartella e' vuota (RV-G4): senza, un crash o uno spegnimento
-    // durante la pull lasciavano il lavoro raggiungibile solo da `git fsck`.
-    let mut pending = None;
-    if let Some(snapshot) = &snapshot {
+    // mentre la cartella e' vuota (RV-G4, S11-G2): senza, un crash o uno
+    // spegnimento durante la pull lasciavano il lavoro raggiungibile solo da
+    // `git fsck`. Il suo commit dichiara base, indice, working tree e worktree.
+    let pending = match &snapshot {
         // Il riferimento si scrive prima dello svuotamento: se cade in mezzo,
         // all'avvio si trova qualcosa da recuperare.
-        pending = Some(crate::github::restore::begin(dir, snapshot)?);
+        Some(snapshot) => Some(crate::github::restore::begin(dir, snapshot)?),
+        None => None,
+    };
+    if let Some(snapshot) = &snapshot {
         if let Err(error) = crate::github::copies::clear_worktree(dir, snapshot) {
-            let _ = crate::github::copies::restore_local_snapshot(dir, snapshot);
-            if let Some(marker) = &pending {
-                let _ = crate::github::restore::clear(dir, marker);
-            }
-            return Err(error);
+            // Lo svuotamento si e' fermato a meta': si riporta il repository
+            // com'era e si consuma il riferimento solo se la verifica riesce.
+            let verified = crate::github::copies::restore_local_snapshot(dir, snapshot).is_ok();
+            let hint = pending
+                .as_ref()
+                .and_then(|marker| crate::github::restore::settle(dir, marker, verified));
+            return Err(match hint { Some(hint) => format!("{error}\n{hint}"), None => error });
         }
     }
     // La scelta e' esplicita: `pull.ff` e `pull.rebase` dell'utente non
@@ -373,32 +385,40 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
         }
         Err(error) => Some((error.clone(), Vec::new())),
     };
-    // Sul pull riuscito si riapplica l'istantanea sul nuovo HEAD.
+    // Sul pull riuscito si riapplicano entrambe le versioni (indice e disco)
+    // sul nuovo HEAD (S11-G1); se una delle due confligge il repository torna
+    // com'era.
     let blocking = match (&failed, &snapshot) {
         (None, Some(snapshot)) => crate::github::copies::reapply_local_snapshot(dir, snapshot).err(),
         _ => None,
     };
-    if failed.is_some() || blocking.is_some() {
-        // In ogni caso il repository torna esattamente com'era (R-MI-71).
-        if let Some(snapshot) = &snapshot { let _ = crate::github::copies::restore_local_snapshot(dir, snapshot); }
-    }
-    // Il lavoro e' tornato al suo posto (o non era mai stato messo da parte):
-    // il riferimento non serve piu'. Se il ripristino fallisce lo si lascia,
-    // cosi' il recupero all'avvio ha qualcosa da riapplicare.
-    let restored = failed.is_none() && blocking.is_none();
-    if let (Some(marker), Some(snapshot)) = (&pending, &snapshot) {
-        let work_is_back = restored
-            || crate::github::copies::worktree_matches(dir, &snapshot.commit).unwrap_or(false);
-        if work_is_back {
-            let _ = crate::github::restore::clear(dir, marker);
+    let work_back = failed.is_none() && blocking.is_none();
+    // `restore_local_snapshot` verifica indice, working tree e HEAD: torna Ok
+    // solo se lo stato e' esattamente quello di prima (S11-G2).
+    let rolled_back = if work_back {
+        true
+    } else {
+        match &snapshot {
+            Some(snapshot) => crate::github::copies::restore_local_snapshot(dir, snapshot).is_ok(),
+            None => true,
         }
-    }
+    };
+    // Il lavoro e' tornato al suo posto (o non era mai stato messo da parte):
+    // il riferimento si consuma solo a stato verificato. Se il ripristino o la
+    // verifica falliscono resta li', e l'errore dice dove si trova il lavoro.
+    let hint = pending
+        .as_ref()
+        .and_then(|marker| crate::github::restore::settle(dir, marker, work_back || rolled_back));
+    let with_hint = |error: String| match &hint {
+        Some(hint) => format!("{error}\n{hint}"),
+        None => error,
+    };
     if let Some(files) = blocking {
         if files.is_empty() {
-            return Err(crate::tr!(
+            return Err(with_hint(crate::tr!(
                 "Pull annullato: le modifiche locali non si riapplicano. Il repository è com'era.",
                 "Pull cancelled: the local changes could not be reapplied. The repository is as it was."
-            ).to_string());
+            ).to_string()));
         }
         // RV-G11: messaggio localizzato. Prima qui usciva il token
         // `blocked_by_local_changes:` che nessuno nel frontend sapeva leggere:
@@ -406,10 +426,10 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
         // fare. Il ramo dei conflitti qui sotto faceva gia' cosi'.
         let list = files.join(", ");
         let tail = failed.as_ref().map(|(text, _)| text.as_str()).unwrap_or_default();
-        return Err(crate::tr!(
+        return Err(with_hint(crate::tr!(
             format!("Pull annullato: le modifiche locali a {list} non si riapplicano. Il repository è com'era.\n{tail}"),
             format!("Pull cancelled: the local changes to {list} could not be reapplied. The repository is as it was.\n{tail}")
-        ).to_string());
+        ).to_string()));
     }
     if let Some((text, conflicts)) = failed {
         // Un conflitto vero fra i due lati non e' «modifiche locali»: il
@@ -417,12 +437,12 @@ fn pull_with_snapshot(dir: &Path, ff_only: bool) -> Result<String, String> {
         // l'elenco dei file che bloccano in una riga sola.
         if !conflicts.is_empty() {
             let files = conflicts.join(", ");
-            return Err(crate::tr!(
+            return Err(with_hint(crate::tr!(
                 format!("Pull annullato: conflitto su {files}. Il repository è com'era.\n{text}"),
                 format!("Pull cancelled: conflict on {files}. The repository is as it was.\n{text}")
-            ).to_string());
+            ).to_string()));
         }
-        return Err(if text.trim().is_empty() { crate::tr!("Pull non riuscito", "Pull failed").to_string() } else { text });
+        return Err(with_hint(if text.trim().is_empty() { crate::tr!("Pull non riuscito", "Pull failed").to_string() } else { text }));
     }
     let out = outcome.expect("esito del pull");
     let stdout = out.stdout.trim();
@@ -2153,6 +2173,175 @@ mod tests {
             String::from_utf8_lossy(&run_git_test_cmd(&setup.work_b, &["status", "--porcelain"]).stdout).trim(),
             "M initial.txt"
         );
+    }
+
+    // ── S11-G1: indice e working tree restano due stati ───────────────────
+
+    /// Stesso file con la versione A in stage e la versione B su disco, piu'
+    /// un file nuovo in stage. La pull riapplica entrambe sul nuovo HEAD senza
+    /// accorparle.
+    #[tokio::test]
+    async fn test_la_pull_tiene_distinti_stage_e_disco() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        push_remote_change(&setup, "remote.txt", "dal remoto\n", "commit remoto");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        let head_before = test_rev_parse(&setup.work_b, "HEAD");
+        // A in stage, B diverso su disco, e un file nuovo in stage.
+        fs::write(setup.work_b.join("initial.txt"), "in stage\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["add", "initial.txt"]);
+        fs::write(setup.work_b.join("initial.txt"), "su disco\n").unwrap();
+        fs::write(setup.work_b.join("nuovo.txt"), "nuovo\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["add", "nuovo.txt"]);
+
+        let res = git_sync_repo(path_b_str, "pull-ff".to_string()).await;
+        assert!(res.is_ok(), "pull con modifiche locali: {res:?}");
+        assert_ne!(test_rev_parse(&setup.work_b, "HEAD"), head_before, "HEAD avanza");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["diff", "--cached", "--name-only"]).unwrap(),
+            "initial.txt\nnuovo.txt",
+            "lo stage resta quello dell'utente"
+        );
+        assert_eq!(
+            run_git_in(&setup.work_b, &["diff", "--name-only"]).unwrap(),
+            "initial.txt",
+            "su disco resta la sua versione"
+        );
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap(),
+            "su disco\n"
+        );
+        assert_eq!(run_git_in(&setup.work_b, &["show", ":initial.txt"]).unwrap(), "in stage");
+        assert_eq!(run_git_in(&setup.work_b, &["show", ":nuovo.txt"]).unwrap(), "nuovo");
+        // Il backup si consuma solo a stato verificato (S11-G2).
+        assert_eq!(
+            run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            ""
+        );
+    }
+
+    /// Se una delle due versioni non si riapplica, la pull torna esattamente
+    /// allo stato iniziale: HEAD, diff in stage, diff su disco e contenuti.
+    #[tokio::test]
+    async fn test_la_pull_in_conflitto_riporta_stage_e_disco_come_prima() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        // Il remoto tocca la stessa riga che qui e' in stage e su disco.
+        push_remote_change(&setup, "initial.txt", "dal remoto\n", "remoto");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        fs::write(setup.work_b.join("initial.txt"), "in stage\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["add", "initial.txt"]);
+        fs::write(setup.work_b.join("initial.txt"), "su disco\n").unwrap();
+        fs::write(setup.work_b.join("nuovo.txt"), "nuovo\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["add", "nuovo.txt"]);
+        let head_before = test_rev_parse(&setup.work_b, "HEAD");
+
+        let error = git_sync_repo(path_b_str, "pull-ff".to_string())
+            .await
+            .expect_err("la riapplicazione confligge");
+        assert!(
+            error.contains("Pull annullato") || error.contains("Pull cancelled"),
+            "messaggio inatteso: {error}"
+        );
+        assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), head_before, "HEAD torna indietro");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["diff", "--cached", "--name-only"]).unwrap(),
+            "initial.txt\nnuovo.txt"
+        );
+        assert_eq!(run_git_in(&setup.work_b, &["diff", "--name-only"]).unwrap(), "initial.txt");
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap(),
+            "su disco\n"
+        );
+        assert_eq!(run_git_in(&setup.work_b, &["show", ":initial.txt"]).unwrap(), "in stage");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["show", ":nuovo.txt"]).unwrap(),
+            "nuovo",
+            "il file nuovo in stage resta in stage"
+        );
+        assert_eq!(
+            run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            "",
+            "a stato verificato il backup non resta"
+        );
+    }
+
+    /// Windows con `core.autocrlf=true`: la versione in stage e quella su
+    /// disco restano distinte e il fine riga non diventa una modifica finta.
+    #[tokio::test]
+    async fn test_la_pull_su_windows_crlf_tiene_stage_e_disco() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        run_git_test_cmd(&setup.work_b, &["config", "core.autocrlf", "true"]);
+        run_git_test_cmd(&setup.work_b, &["rm", "-q", "--cached", "-r", "."]);
+        run_git_test_cmd(&setup.work_b, &["reset", "--hard", "--quiet"]);
+        assert!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap().contains('\r'),
+            "il checkout Windows deve produrre CRLF"
+        );
+        // Il commit remoto tocca un altro file, con le righe LF del repository:
+        // la prova riguarda il fine riga locale, non un blob misto.
+        push_remote_change(&setup, "remote.txt", "dal remoto\n", "commit remoto");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        fs::write(setup.work_b.join("initial.txt"), "in stage\r\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["add", "initial.txt"]);
+        fs::write(setup.work_b.join("initial.txt"), "su disco\r\n").unwrap();
+        fs::write(setup.work_b.join("nuovo.txt"), "nuovo\r\n").unwrap();
+        run_git_test_cmd(&setup.work_b, &["add", "nuovo.txt"]);
+
+        let res = git_sync_repo(path_b_str, "pull-ff".to_string()).await;
+        assert!(res.is_ok(), "pull con CRLF: {res:?}");
+        let disk = fs::read_to_string(setup.work_b.join("initial.txt")).unwrap();
+        assert_eq!(disk, "su disco\r\n", "il file torna con il fine riga di Windows");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["diff", "--cached", "--name-only"]).unwrap(),
+            "initial.txt\nnuovo.txt"
+        );
+        assert_eq!(
+            run_git_in(&setup.work_b, &["diff", "--numstat"]).unwrap(),
+            "1\t1\tinitial.txt",
+            "solo la riga cambiata, nessuna conversione raccontata come modifica"
+        );
+    }
+
+    /// L'accettazione chiede la stessa prova in un worktree di corsia: la pull
+    /// gira nella cartella della corsia, indice e disco restano distinti e la
+    /// copia principale non si muove.
+    #[tokio::test]
+    async fn test_la_pull_in_una_corsia_tiene_distinti_stage_e_disco() {
+        let setup = setup_test_repos();
+        let lane = setup.container.join("lane");
+        run_git_test_cmd(
+            &setup.work_b,
+            &["worktree", "add", "-q", "-b", "lane", lane.to_str().unwrap()],
+        );
+        run_git_test_cmd(&lane, &["branch", "--set-upstream-to=origin/main", "lane"]);
+        let lane_str = lane.to_str().unwrap().to_string();
+        let main_before = test_rev_parse(&setup.work_b, "HEAD");
+        push_remote_change(&setup, "remote.txt", "dal remoto\n", "commit remoto");
+        let head_before = test_rev_parse(&lane, "HEAD");
+        fs::write(lane.join("initial.txt"), "in stage\n").unwrap();
+        run_git_test_cmd(&lane, &["add", "initial.txt"]);
+        fs::write(lane.join("initial.txt"), "su disco\n").unwrap();
+        fs::write(lane.join("nuovo.txt"), "nuovo\n").unwrap();
+        run_git_test_cmd(&lane, &["add", "nuovo.txt"]);
+
+        let res = git_sync_repo(lane_str, "pull-ff".to_string()).await;
+        assert!(res.is_ok(), "pull nella corsia: {res:?}");
+        assert_ne!(test_rev_parse(&lane, "HEAD"), head_before, "la corsia avanza");
+        assert_eq!(
+            run_git_in(&lane, &["diff", "--cached", "--name-only"]).unwrap(),
+            "initial.txt\nnuovo.txt"
+        );
+        assert_eq!(run_git_in(&lane, &["diff", "--name-only"]).unwrap(), "initial.txt");
+        assert_eq!(fs::read_to_string(lane.join("initial.txt")).unwrap(), "su disco\n");
+        assert_eq!(
+            run_git_in(&lane, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            ""
+        );
+        // La copia principale non e' stata toccata.
+        assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), main_before);
+        assert_eq!(run_git_in(&setup.work_b, &["status", "--porcelain"]).unwrap(), "");
     }
 
     // ── RV-G11: il messaggio delle modifiche che bloccano ─────────────────

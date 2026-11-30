@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::copies::{is_busy_in_backend, operation_in_progress, SyncGuard};
 
@@ -145,38 +145,15 @@ fn run_git(
     // scadenza e' oltre qualunque commit reale: quelli automatici non hanno
     // hook (D2), gli altri li ha chiesti l'utente e non hanno fretta.
     //
-    // Solo il ramo senza stdin passa da `capture_with_timeout`: quella
-    // funzione forza `stdin` a null, e `hash-object --stdin-paths` ne ha
-    // bisogno. Quel ramo e' una lettura locale che non puo' restare appesa a
-    // una rete.
-    let out = match stdin {
-        None => match crate::github::auth::capture_with_timeout(&mut cmd, GIT_TIMEOUT) {
-            Ok(Some(out)) => out,
-            Ok(None) => {
-                return Err(crate::tr!(
-                    format!("git {} non ha risposto entro {} secondi", args.join(" "), GIT_TIMEOUT.as_secs()),
-                    format!("git {} did not answer within {} seconds", args.join(" "), GIT_TIMEOUT.as_secs())
-                )
-                .to_string())
-            }
-            Err(error) => return Err(format!("git {}: {error}", args.join(" "))),
-        },
-        Some(input) => {
-            let mut child = cmd
-                .spawn()
-                .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
-            use std::io::Write;
-            // Scrittura su un thread: con molti percorsi git potrebbe riempire
-            // stdout prima di aver finito di leggere stdin.
-            let mut pipe = child.stdin.take().ok_or("git stdin unavailable")?;
-            let input = input.to_vec();
-            std::thread::spawn(move || {
-                let _ = pipe.write_all(&input);
-            });
-            child
-                .wait_with_output()
-                .map_err(|error| error.to_string())?
-        }
+    // La scadenza vale anche per il ramo con stdin (S11-G4): `hash-object
+    // --stdin-paths`, `add` e `commit` passano i percorsi da li'. Prima quel
+    // ramo aspettava `wait_with_output` senza limite, e un git appeso teneva
+    // la guardia del repository per sempre.
+    let timeout = git_timeout(dir);
+    let out = match capture_git_with_timeout(&mut cmd, stdin, timeout) {
+        Ok(Some(out)) => out,
+        Ok(None) => return Err(timeout_error(args, timeout)),
+        Err(error) => return Err(format!("git {}: {error}", args.join(" "))),
     };
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -191,6 +168,162 @@ fn run_git(
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git(dir, args, &[], true, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// La scadenza dei git di questo modulo. In produzione e' `GIT_TIMEOUT`; i
+/// test la abbassano per una sola cartella, cosi' provano il ramo della
+/// scadenza senza aspettare due minuti e senza accorciare i git degli altri
+/// test che girano in parallelo.
+fn git_timeout(dir: &Path) -> Duration {
+    #[cfg(test)]
+    if let Ok(configured) = TEST_TIMEOUT.lock() {
+        if let Some((path, timeout)) = configured.as_ref() {
+            if dir.starts_with(path) {
+                return *timeout;
+            }
+        }
+    }
+    let _ = dir;
+    GIT_TIMEOUT
+}
+
+#[cfg(test)]
+static TEST_TIMEOUT: std::sync::Mutex<Option<(PathBuf, Duration)>> = std::sync::Mutex::new(None);
+
+/// Messaggio di una git che non ha risposto entro la scadenza (RV-G6).
+fn timeout_error(args: &[&str], timeout: Duration) -> String {
+    crate::tr!(
+        format!("git {} non ha risposto entro {} secondi", args.join(" "), timeout.as_secs()),
+        format!("git {} did not answer within {} seconds", args.join(" "), timeout.as_secs())
+    )
+    .to_string()
+}
+
+/// Aspetta la fine del processo fino alla scadenza. `None` significa scadenza
+/// (o `try_wait` fallito): l'albero e' gia' stato abbattuto e raccolto, cosi'
+/// nessun processo resta vivo quando il chiamante lascia la guardia.
+#[cfg(target_os = "windows")]
+fn wait_with_deadline(
+    child: &mut std::process::Child,
+    deadline: Instant,
+    job: Option<&crate::process_tree::WindowsJob>,
+) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) | Err(_) => {
+                if let Some(job) = job {
+                    job.terminate();
+                }
+                crate::process_tree::kill_process_tree(Some(child.id()), job);
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Come sopra, senza Job Object: su Unix si abbatte il process group creato
+/// con `process_group(0)`.
+#[cfg(not(target_os = "windows"))]
+fn wait_with_deadline(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) | Err(_) => {
+                crate::process_tree::kill_process_tree(Some(child.id()));
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Esegue `cmd` con pipe drenate e una scadenza che vale anche per la
+/// scrittura di stdin e per la chiusura dell'albero (RV-G6, S11-G4).
+///
+/// `input` alimenta stdin (`None` = stdin chiuso, come una lettura). Alla
+/// scadenza l'albero viene abbattuto (Job Object su Windows, process group su
+/// Unix) e solo dopo l'uscita si raccolgono stdin, stdout e stderr: al ritorno
+/// non resta nessun processo ne' thread, quindi la guardia del repository si
+/// libera davvero. `hash-object --stdin-paths`, `add` e `commit` passano i
+/// percorsi su stdin; senza questa scadenza un git bloccato teneva presa la
+/// `SyncGuard`.
+fn capture_git_with_timeout(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::io::{Read, Write};
+
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn()?;
+    #[cfg(target_os = "windows")]
+    let job = crate::process_tree::WindowsJob::create_for_process(child.id()).ok();
+
+    // stdin si scrive su un thread: un git che smette di leggerlo non blocca
+    // la scadenza. La chiusura della pipe (drop) e' l'EOF che git aspetta.
+    let writer = child.stdin.take().map(|mut pipe| {
+        let input = input.unwrap_or_default().to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        })
+    });
+
+    // Le pipe si drenano su thread dedicati: riempiendosi bloccherebbero il
+    // figlio prima ancora che la scadenza potesse scattare.
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = stdout_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = stderr_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    #[cfg(target_os = "windows")]
+    let status = wait_with_deadline(&mut child, deadline, job.as_ref());
+    #[cfg(not(target_os = "windows"))]
+    let status = wait_with_deadline(&mut child, deadline);
+
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(status.map(|status| std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 fn git_write(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -545,6 +678,13 @@ fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
     })
 }
 
+/// `core.hooksPath` di un processo git che non deve eseguire hook: una cartella
+/// dentro `.git` che non esiste (in un worktree collegato `.git` e' un file,
+/// quindi anche li' il percorso non esiste).
+fn no_hooks_path(dir: &Path) -> String {
+    format!("core.hooksPath={}", dir.join(".git/omp-no-hooks").display())
+}
+
 /// Committa i soli percorsi indicati. I percorsi vanno su stdin con
 /// `--pathspec-from-file=- --pathspec-file-nul` (RV-G12): migliaia di file
 /// (uno scaffold, «Allinea tutto») supererebbero il limite di circa 32 KB
@@ -554,16 +694,22 @@ fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
 /// D2: niente hook ne' firma. Un `pre-commit` di lint-staged o una firma SSH
 /// che apre una finestra di sistema bloccherebbero il turno (e il
 /// `SyncGuard`) per un commit che l'utente non ha chiesto. `--no-verify` salta
-/// gli hook, `commit.gpgsign=false` la firma.
+/// gli hook, `commit.gpgsign=false` la firma; `--no-verify` pero' non salta
+/// `post-commit`, quindi il processo punta `core.hooksPath` a una cartella che
+/// non esiste (S11-G4). Vale solo per questo processo: i commit espliciti
+/// dell'utente conservano hook e firma.
 fn commit_with_lock_retry(dir: &Path, paths: &[&str], message: &str) -> Result<String, String> {
     let mut input = Vec::with_capacity(paths.iter().map(|path| path.len() + 1).sum());
     for path in paths {
         input.extend_from_slice(path.as_bytes());
         input.push(0);
     }
+    let hooks = no_hooks_path(dir);
     let args = [
         "-c",
         "commit.gpgsign=false",
+        "-c",
+        hooks.as_str(),
         "commit",
         "--only",
         "--no-verify",
@@ -929,6 +1075,36 @@ mod tests {
         assert!(dirty_files(&repo.0).unwrap().is_empty());
     }
 
+    /// Il lavoro dell'utente gia' in stage non entra nel commit del turno e
+    /// resta in stage: `commit --only` registra i soli percorsi indicati, non
+    /// l'indice intero (S11-G4, R-MI-73).
+    #[test]
+    fn un_file_in_stage_estraneo_resta_in_stage() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.write("b.txt", "b");
+        repo.commit_all("base");
+        // L'utente mette in stage una modifica prima del turno.
+        repo.write("b.txt", "b, utente in stage");
+        repo.run(&["add", "b.txt"]);
+        let baseline = snapshot(&repo.0).unwrap();
+
+        repo.write("a.txt", "a, agente");
+        let wanted = changed_since(&baseline, &snapshot(&repo.0).unwrap());
+        assert_eq!(wanted, vec!["a.txt".to_string()]);
+        commit_paths(&repo.0, &wanted, "Studio · Mac · chat").unwrap();
+
+        let head = head_commit(&repo.0).unwrap();
+        assert_eq!(repo.tracked(&head), vec!["a.txt".to_string()]);
+        // Lo stage dell'utente e' ancora li', non consumato ne' perso.
+        assert_eq!(
+            repo.run(&["diff", "--cached", "--name-only"]),
+            "b.txt",
+            "lo stage estraneo e' stato toccato"
+        );
+        assert_eq!(repo.run(&["status", "--porcelain"]), "M  b.txt");
+    }
+
     /// La guardia del repository e' una sola anche quando arriva con una
     /// grafia diversa del percorso: due commit in parallelo sullo stesso
     /// indice non devono correre.
@@ -1205,6 +1381,184 @@ mod tests {
             SyncGuard::try_acquire(&repo.0.to_string_lossy()).unwrap().is_some(),
             "la guardia del repository e' rimasta presa"
         );
+    }
+
+    /// `--no-verify` non salta `post-commit`: senza `core.hooksPath` vuoto
+    /// l'hook partirebbe, e un commit automatico eseguirebbe codice scelto dal
+    /// progetto (S11-G4). Vale per tutti gli hook, non solo per i due che
+    /// `--no-verify` conosce.
+    #[test]
+    fn un_hook_post_commit_non_parte() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let hooks = repo.0.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for name in ["pre-commit", "post-commit"] {
+            let hook = hooks.join(name);
+            std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "cambiato");
+        let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            !repo.0.join(".git/hook-ran").exists(),
+            "un hook e' stato eseguito dal commit automatico"
+        );
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
+    }
+
+    /// I commit espliciti dell'utente non passano da questo modulo: hook e
+    /// firma restano quelli configurati (S11-G4). La prova non tocca le
+    /// impostazioni git: un commit normale con lo stesso hook deve eseguirlo.
+    #[test]
+    fn un_commit_esplicito_esegue_ancora_gli_hook() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let hook = repo.0.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        repo.write("a.txt", "cambiato");
+        repo.run(&["add", "a.txt"]);
+        let out = Command::new("git")
+            .current_dir(&repo.0)
+            .args(["commit", "-m", "commit dell'utente"])
+            .envs(STUDIO_IDENTITY)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "l'hook doveva fermare il commit dell'utente");
+        assert!(
+            repo.0.join(".git/hook-ran").exists(),
+            "l'hook dell'utente non e' stato eseguito"
+        );
+    }
+
+    /// Un processo che legge stdin e poi resta fermo deve scadere anche sul
+    /// ramo con stdin (S11-G4), e al ritorno non resta niente di vivo: senza
+    /// questa scadenza un `add` o un `commit` appeso teneva la `SyncGuard` per
+    /// sempre. Il processo e' scelto per sistema invece di usare git: qui si
+    /// prova il meccanismo, non un comando git particolare.
+    #[test]
+    fn un_processo_bloccato_scade_anche_con_stdin() {
+        let repo = TempRepo::new();
+        let guard = take_guard(&repo.0).unwrap().expect("guardia libera");
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            // `more` legge stdin fino all'EOF, poi `ping` tiene vivo il figlio.
+            cmd.args(["/C", "more >NUL & ping -n 60 127.0.0.1 >NUL"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "cat >/dev/null; sleep 60"]);
+            cmd
+        };
+        let started = Instant::now();
+        let result = capture_git_with_timeout(&mut cmd, Some(b"percorso.txt\n"), Duration::from_millis(500));
+        let timed_out = matches!(&result, Ok(None));
+        assert!(timed_out, "atteso un timeout, ottenuto {result:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "la scadenza non e' scattata: {:?}",
+            started.elapsed()
+        );
+        // Uscita del processo raccolta: la guardia e' di nuovo prendibile.
+        drop(guard);
+        assert!(
+            SyncGuard::try_acquire(&repo.0.to_string_lossy()).unwrap().is_some(),
+            "la guardia e' rimasta presa dopo la scadenza"
+        );
+    }
+
+    /// La scadenza vera di un comando git (S11-G4): `core.fsmonitor` e' un
+    /// hook che `git status` esegue, e qui dorme oltre la scadenza del giro.
+    /// Il comando deve tornare in errore senza tenere presa la guardia, e il
+    /// commit successivo deve poter passare.
+    #[tokio::test]
+    async fn un_git_bloccato_scade_e_la_guardia_torna_libera() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("a.txt", "cambiato");
+        let monitor = repo.0.join("blocca-status.sh");
+        std::fs::write(&monitor, "#!/bin/sh\nsleep 45\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Percorso con barre in avanti: git su Windows lo esegue lo stesso, e
+        // il valore di configurazione non dipende dal separatore della shell.
+        let monitor_path = monitor.to_string_lossy().replace('\\', "/");
+        repo.run(&["config", "core.fsmonitor", &monitor_path]);
+        // Il comando canonicalizza la cartella prima di eseguire git (su
+        // Windows `\\?\C:\...`): anche il percorso della scadenza va
+        // canonicalizzato, altrimenti il confronto non lo riconosce.
+        // Cinque secondi: i git di contorno (rev-parse, symbolic-ref) sotto
+        // carico possono superare il secondo, e un falso timeout darebbe
+        // `noCommit`; il solo `status` resta bloccato oltre.
+        *TEST_TIMEOUT.lock().unwrap() =
+            Some((canonical_or_self(&repo.0), Duration::from_secs(5)));
+        let _gate = other_turn_gate().await;
+        let started = Instant::now();
+        let out = git_turn_commit(
+            repo.0.to_string_lossy().to_string(),
+            baseline.clone(),
+            "Studio · Mac · chat".to_string(),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        *TEST_TIMEOUT.lock().unwrap() = None;
+        let error = out.expect_err("la scadenza doveva fermare git status");
+        assert!(error.contains("git status"), "{error}");
+        // L'abbattimento e' completo: i lettori non restano appesi al figlio
+        // dell'hook (che dorme 45 s). Senza teardown il comando tornava solo
+        // alla fine del sonno.
+        assert!(
+            elapsed < Duration::from_secs(40),
+            "la scadenza non ha liberato in fretta: {elapsed:?}"
+        );
+
+        // Lo stesso comando, senza il monitor lento: la guardia non e' rimasta
+        // presa dal processo abbattuto.
+        repo.run(&["config", "--unset", "core.fsmonitor"]);
+        let committed = git_turn_commit(
+            repo.0.to_string_lossy().to_string(),
+            baseline,
+            "Studio · Mac · chat".to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(committed.commit.is_some(), "{committed:?}");
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
+    }
+
+    /// Un comando con stdin che finisce subito non deve perdere il suo input:
+    /// la variante con scadenza legge i percorsi come prima.
+    #[test]
+    fn la_scadenza_con_stdin_non_taglia_un_comando_veloce() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&repo.0).args(["hash-object", "--stdin-paths"]);
+        let out = capture_git_with_timeout(&mut cmd, Some(b"a.txt\n"), Duration::from_secs(30))
+            .unwrap()
+            .expect("nessun timeout");
+        assert!(out.status.success());
+        assert!(!out.stdout.is_empty());
     }
 
     /// Lo stesso con il comando vero: il turno finisce, l'esito e' visibile e

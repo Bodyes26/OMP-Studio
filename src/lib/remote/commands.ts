@@ -25,7 +25,8 @@ import type {
 	RemoteDispatchOutcome,
 	RemoteDispatchDestination,
 	RemoteLaneAction,
-	RemoteCommandData
+	RemoteCommandData,
+	RemoteTaskDelivery
 } from '$remote-protocol';
 import { PEER_ONLY_COMMANDS } from '$remote-protocol';
 import { remoteBridge, type RemoteCommandEvent } from './bridge';
@@ -38,6 +39,7 @@ import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { migrateTaskMachine } from '#lib/stores/autoDispatchGate.ts';
 import { isAskFormSubmission } from '#lib/agent/askForm.ts';
 /** Esito strutturato dell'avvio di un task condiviso tra GUI, Companion e Controllo Remoto. */
 export type RunTaskOutcome =
@@ -85,8 +87,10 @@ export interface RemoteCommandExecutor {
 		prompt: string,
 		schedule: RemoteScheduleChoice | null,
 		options?: RemoteTaskOptions,
-		images?: RemotePromptImage[]
-	) => Promise<{ taskId: string }>;
+		images?: RemotePromptImage[],
+		/** Presente solo per un lavoro rinviato attestato dal relay (S11-Q1). */
+		delivery?: RemoteTaskDelivery
+	) => Promise<{ taskId: string; created?: boolean }>;
 	updateTask: (projectId: string, taskId: string, patch: RemoteTaskPatch) => Promise<void>;
 	deleteTask: (projectId: string, taskId: string) => Promise<void>;
 	moveTask: (projectId: string, taskId: string, toIndex: number) => Promise<void>;
@@ -144,8 +148,11 @@ export interface RemoteCommandExecutor {
 	/**
 	 * Coda arrivata da un'altra macchina (F19): si fonde per task, non si
 	 * sovrascrive il file — i task creati qui nel frattempo restano.
+	 * `writer` e' il peer autenticato dal collegamento (l'id del dispositivo
+	 * nel frame), mai il `writer` scritto nel payload: quello decide come
+	 * migrare i `local` e la macchina mittente non deve poterlo imporre.
 	 */
-	writeQueue: (projectPath: string, tasksJson: string) => Promise<void>;
+	writeQueue: (projectPath: string, tasksJson: string, writer?: string) => Promise<void>;
 	/** Coda di questo progetto, come JSON: la chiede un'altra copia (F19). */
 	readQueue: (projectPath: string) => Promise<string>;
 	/**
@@ -363,14 +370,39 @@ export function toDispatchOutcome(outcome: RunTaskOutcome | void): RemoteDispatc
  * davvero, sulla macchina sbagliata: meglio rifiutare e dire dove va.
  */
 function refuseForeignMachine(machineId: string | null | undefined, ctx: CommandContext): void {
-	// Nel task questa macchina si chiama `local`; una coda replicata puo'
-	// portare il suo id di collegamento, che vale lo stesso.
-	const target = machineId?.trim();
-	if (!target || target === 'local' || target === ctx.selfMachineId?.()) return;
+	// Il task arriva dalla coda di questa macchina (o da una coda replicata, gia'
+	// migrata alla lettura col suo scrittore): un `local` vale lo scrittore,
+	// cioe' questa macchina, mai «chi riceve» un comando di terzi (S11-Q2).
+	const self = ctx.selfMachineId?.() ?? null;
+	const target = migrateTaskMachine(machineId ?? undefined, self ?? 'local');
+	if (!target || target === 'local' || target === self) return;
 	throw new RemoteCommandFailure(
 		'rejected',
 		m.l10n_lab_remote_task_other_machine({ machine: ctx.machineName?.(target) ?? target })
 	);
+}
+
+/**
+ * Coda replicata in arrivo dal collegamento fra computer (F19, S11-Q2).
+ *
+ * Il writer e' il peer autenticato (`event.device.id`), non il campo `writer`
+ * del payload: lo scrive la macchina mittente, e un valore sbagliato o
+ * falsificato cambierebbe la migrazione dei `local` (un task assegnato al Mac
+ * finirebbe attribuito al PC). L'id si passa anche all'esecutore e si
+ * sostituisce nel payload; senza id autenticato il payload resta com'e'.
+ */
+function withAuthenticatedWriter(tasksJson: string, writerId: string | undefined): string {
+	const writer = writerId?.trim();
+	if (!writer) return tasksJson;
+	try {
+		const parsed: unknown = JSON.parse(tasksJson);
+		if (Array.isArray(parsed)) return JSON.stringify({ tasks: parsed, writer });
+		if (!parsed || typeof parsed !== 'object') return tasksJson;
+		return JSON.stringify({ ...(parsed as Record<string, unknown>), writer });
+	} catch {
+		// Payload illeggibile: lo stesso errore lo dara' chi lo interpreta.
+		return tasksJson;
+	}
 }
 
 /**
@@ -426,7 +458,15 @@ export async function handleRemoteCommand(
 				return;
 			}
 			case 'write_queue': {
-				await ctx.executor.writeQueue(command.projectPath, command.tasks);
+				// Il peer che ha aperto il collegamento e' il writer della coda:
+				// il `writer` dentro il payload non decide la migrazione dei
+				// `local` (S11-Q2). Vuoto solo per un contesto senza id.
+				const writer = event.device.id.trim() || undefined;
+				await ctx.executor.writeQueue(
+					command.projectPath,
+					withAuthenticatedWriter(command.tasks, writer),
+					writer
+				);
 				await ctx.reportResult(commandId, true);
 				return;
 			}
@@ -550,7 +590,8 @@ export async function handleRemoteCommand(
 					command.prompt,
 					command.schedule,
 					command.options,
-					command.images
+					command.images,
+					event.delivery
 				);
 				// Il lavoro e' gia' salvato: se l'avvio viene rifiutato resta in coda.
 				if (command.start) {
@@ -558,9 +599,20 @@ export async function handleRemoteCommand(
 						follow: false,
 						destination: command.start.destination
 					});
-					data = { taskId: result.taskId, dispatch: toDispatchOutcome(outcome) };
+					data = {
+						taskId: result.taskId,
+						dispatch: toDispatchOutcome(outcome),
+						...(event.delivery
+							? { delivery: { commandId: event.delivery.commandId, duplicate: result.created === false } }
+							: {})
+					};
 				} else {
-					data = { taskId: result.taskId };
+					data = {
+						taskId: result.taskId,
+						...(event.delivery
+							? { delivery: { commandId: event.delivery.commandId, duplicate: result.created === false } }
+							: {})
+					};
 				}
 				break;
 			}
