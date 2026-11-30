@@ -96,12 +96,14 @@ type ResizeImage = (
 ) => Promise<ResizedImage>;
 
 /**
- * Il parser e le regole di validazione sono quelli canonici di OMP, ma il loro
- * percorso cambia: fino a 19.1 stavano in `@oh-my-pi/pi-tui/html-form/*`, da
- * 19.2 in `@oh-my-pi/pi-coding-agent/tools/html-form/*`. L'import non puo'
- * essere statico (vedi commento in testa al file): un modulo mancante fa
- * fallire l'intero caricamento dell'estensione. Il piu' recente ha la
- * precedenza; `resizeImage` e' rimasto in `utils/image-resize`.
+ * Il parser e le regole di validazione sono quelli canonici di OMP, in
+ * `@oh-my-pi/pi-coding-agent/tools/html-form/*` da 19.2. Niente ripiego sul
+ * vecchio percorso `@oh-my-pi/pi-tui/html-form/*` (fino a 19.1): da 19.3 il
+ * loader rifiuta l'intera estensione se un suo specificatore letterale nomina
+ * un sottopercorso di pi-tui che non esiste piu', anche dentro un import
+ * dinamico mai eseguito. Su omp 19.1 o precedenti `ask` risponde con l'errore
+ * qui sotto invece di far sparire l'estensione. L'import non puo' essere
+ * statico (vedi commento in testa al file); `resizeImage` e' in `utils/image-resize`.
  */
 let formModules: Promise<FormModules> | undefined;
 function loadFormModules(): Promise<FormModules> {
@@ -117,16 +119,7 @@ function loadFormModules(): Promise<FormModules> {
 				]);
 				return { parseHtmlForm: parse.parseHtmlForm, ...data };
 			} catch {
-				// Fino a 19.1 gli stessi moduli vivevano in pi-tui.
-			}
-			try {
-				const [parse, data] = await Promise.all([
-					import("@oh-my-pi/pi-tui/html-form/parse") as Promise<{ parseHtmlForm: FormModules["parseHtmlForm"] }>,
-					import("@oh-my-pi/pi-tui/html-form/data") as Promise<Omit<FormModules, "parseHtmlForm">>
-				]);
-				return { parseHtmlForm: parse.parseHtmlForm, ...data };
-			} catch {
-				throw new Error(tr("Parser HTML di OMP non disponibile", "OMP HTML parser is not available"));
+				throw new Error(tr("Parser HTML di OMP non disponibile (serve omp 19.2 o successivo)", "OMP HTML parser is not available (requires omp 19.2 or later)"));
 			}
 		})();
 	}

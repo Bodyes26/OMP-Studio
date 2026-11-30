@@ -192,7 +192,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 			{ zone: 'statusLine', form: 'icon' }
 		],
 		defaultPlacement: { zone: 'statusLine', form: 'chip' },
-		argsHint: '[on|ultra|off|status]',
+		argsHint: '[on|off|ultra]',
 		text: {
 			it: {
 				title: 'Modalità veloce',
@@ -213,7 +213,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 						note: 'Richiede il livello Ultrafast con throughput massimizzato per i modelli che lo supportano'
 					},
 					{
-						command: '/fast status',
+						command: '/session info',
 						note: 'Verifica se la corsia prioritaria è attiva, in pausa o non supportata dal modello'
 					}
 				],
@@ -239,7 +239,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 						note: 'Request maximum throughput Ultrafast tier where supported by the provider'
 					},
 					{
-						command: '/fast status',
+						command: '/session info',
 						note: 'Check whether priority tier is active, paused, or unsupported by active model'
 					}
 				],
@@ -456,7 +456,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 			{ zone: 'statusLine', form: 'icon' }
 		],
 		defaultPlacement: null,
-		argsHint: '[on|off|status]',
+		argsHint: '[on|off]',
 		text: {
 			it: {
 				title: 'Automazione desktop (Computer use)',
@@ -476,7 +476,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 						note: 'Abilita l’automazione desktop per testare o interagire con app native'
 					},
 					{
-						command: '/computer status',
+						command: '/session info',
 						note: 'Verifica lo stato del preludio e i permessi del sistema operativo'
 					}
 				],
@@ -501,7 +501,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 						note: 'Enable desktop automation to interact with native GUI applications'
 					},
 					{
-						command: '/computer status',
+						command: '/session info',
 						note: 'Check current computer use status and OS accessibility permissions'
 					}
 				],

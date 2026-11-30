@@ -123,6 +123,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Chiarimento sul Browser Studio annunciato nella 1.5.0: con l'`omp` pubblico la pagina dal vivo, la presa di controllo e la modalità privata non sono disponibili, perché la parte del runtime su cui si basavano non è mai stata pubblicata. Studio continua a mostrare riepilogo e screenshot delle azioni del tool `browser`; la versione dal vivo è in riprogettazione.
 
 ### Fixed
+- Con omp 19.3 le domande dell'agente (tool `ask`) tornano a comparire in Studio: l'estensione che le mostra non si caricava più e l'agente restava in attesa senza domanda. Su omp 19.1 o precedenti la domanda ora fallisce con un errore che chiede di aggiornare omp.
+- Nel catalogo comandi, `/fast` e `/computer` mostrano gli argomenti accettati da omp 19.3 (`on`, `off`; `ultra` per `/fast`) e rimandano a `/session info` per vederne lo stato, al posto di `status` che omp non accetta più.
 - Il primo messaggio di una chat su un progetto con più copie compare subito: il controllo «manca un commit da origin» gira dopo la bolla e si vede in chat copia per copia (aspetto GitHub, aspetto l'altro computer, aggiornata o indietro), poi parte l'agente. Le copie si controllano in parallelo e non più una dopo l'altra. (IMP-007)
 - «Sincronizza» e le pull di Studio non lasciano più il repository in conflitto né modifiche nello stash: o riescono, o tutto torna esattamente com'era e il messaggio dice quale file blocca. Se Studio si chiude a metà di una pull, al riavvio le modifiche locali tornano al loro posto, oppure Studio chiede di ripristinarle quando la cartella è libera. (R-MI-71)
 - «Aggiorna» di una copia rimasta indietro non si ferma più davanti a modifiche locali che i commit in arrivo non toccano.
