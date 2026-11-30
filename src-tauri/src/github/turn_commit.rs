@@ -1492,7 +1492,10 @@ mod tests {
         repo.commit_all("base");
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "cambiato");
-        let monitor = repo.0.join("blocca-status.sh");
+        // Lo script sta in `.git`, fuori dal working tree: dentro diventerebbe
+        // un file del turno, committato con `core.filemode=false` come 100644,
+        // e su Unix lo `status` finale vedrebbe il bit di esecuzione cambiato.
+        let monitor = repo.0.join(".git/blocca-status.sh");
         std::fs::write(&monitor, "#!/bin/sh\nsleep 45\nexit 1\n").unwrap();
         #[cfg(unix)]
         {
