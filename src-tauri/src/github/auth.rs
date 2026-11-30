@@ -222,6 +222,7 @@ pub(crate) const GIT_GH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// L'installazione della CLI (winget/brew) puo' durare minuti: il limite serve
 /// solo a non tenere un thread per sempre se il gestore di pacchetti si blocca.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Esegue un processo esterno con un limite di tempo e ne abbatte l'albero allo

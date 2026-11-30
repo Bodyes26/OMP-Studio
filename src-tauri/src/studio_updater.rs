@@ -2473,6 +2473,8 @@ pub struct StudioInstallOutcome {
 }
 
 impl StudioInstallOutcome {
+    // Su Linux l'installazione si completa sempre a mano: nessuno la usa.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn restarting() -> Self {
         Self {
             manual_completion_required: false,
