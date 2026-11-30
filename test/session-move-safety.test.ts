@@ -90,7 +90,9 @@ const HEAD = 'a'.repeat(40);
 
 function project(id: string, machineId: string | undefined, path: string, laneId = 'main') {
 	const pid = projectId(id);
-	const canonical = canonicalProjectPath(path);
+	// Percorsi POSIX anche su Windows: senza `false` la normalizzazione della
+	// piattaforma li riscrive con `\` e non combaciano piu' con `session.cwd`.
+	const canonical = canonicalProjectPath(path, false);
 	const lane = { ...createMainLane(pid, canonical, 'gui'), laneId: laneId as never };
 	return {
 		id: pid,

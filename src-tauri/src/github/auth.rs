@@ -251,7 +251,7 @@ pub(crate) fn capture_with_timeout(
     // Su Windows l'appartenenza al Job Object e' cio' che permette di abbattere
     // anche i nipoti quando il figlio e' un launcher.
     #[cfg(target_os = "windows")]
-    let job = crate::process_tree::WindowsJob::create_for_process(pid).ok();
+    let _job = crate::process_tree::WindowsJob::create_for_process(pid).ok();
 
     // Le pipe si drenano su thread dedicati: riempiendosi bloccherebbero il
     // figlio prima ancora che la scadenza potesse scattare.

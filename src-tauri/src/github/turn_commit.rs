@@ -1170,18 +1170,21 @@ mod tests {
         assert_eq!(repo.run(&["status", "--porcelain"]), "");
     }
 
+    /// Lascia un segno in `.git` e rifiuta il commit: se gira, il test lo vede.
+    const HOOK_CHE_FALLISCE: &str = "#!/bin/sh\ntouch .git/hook-ran\nexit 1\n";
+
     // ── RV-G6: hook e firma nei commit automatici ─────────────────────────
 
-    /// Un `pre-commit` che dorme non blocca il commit automatico: `--no-verify`
-    /// lo salta. Il commit finisce subito e la guardia torna libera.
+    /// Un `pre-commit` che fallirebbe non blocca il commit automatico:
+    /// `--no-verify` lo salta. Il commit passa e la guardia torna libera.
     #[test]
-    fn un_hook_pre_commit_che_dorme_viene_saltato() {
+    fn un_hook_pre_commit_viene_saltato() {
         let repo = TempRepo::new();
         repo.write("a.txt", "a");
         repo.commit_all("base");
         let hook = repo.0.join(".git/hooks/pre-commit");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1189,15 +1192,9 @@ mod tests {
         }
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "cambiato");
-        let started = std::time::Instant::now();
         let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
-        // L'hook dorme 30 secondi: sotto e' «saltato» (D2).
         assert!(result.is_ok(), "{result:?}");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "il commit ha aspettato l'hook: {:?}",
-            started.elapsed()
-        );
+        assert!(!repo.0.join(".git/hook-ran").exists(), "l'hook e' stato eseguito");
         assert_eq!(
             repo.run(&["status", "--porcelain"]),
             "",
@@ -1219,7 +1216,7 @@ mod tests {
         repo.commit_all("base");
         let hook = repo.0.join(".git/hooks/pre-commit");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1227,11 +1224,8 @@ mod tests {
         }
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "cambiato");
-        // Il turno finto di un altro test non deve arrivare qui. Il cronometro
-        // parte DOPO la guardia: misurerebbe l'attesa del lucchetto, non il
-        // commit (su Windows l'attesa fra test e' di secondi).
+        // Il turno finto di un altro test non deve arrivare qui.
         let _gate = other_turn_gate().await;
-        let started = std::time::Instant::now();
         let result = git_turn_commit(
             repo.0.to_string_lossy().to_string(),
             baseline,
@@ -1239,13 +1233,11 @@ mod tests {
         )
         .await
         .unwrap();
+        // L'hook fallisce sempre e lascia un segno: commit fatto e nessun
+        // segno vogliono dire «saltato», senza cronometri che sotto il carico
+        // della suite su Windows superavano i 20 s.
         assert!(result.commit.is_some(), "{result:?}");
-        // L'hook dorme 30 secondi: qualunque cosa sotto e' «saltato».
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "il comando ha aspettato l'hook: {:?}",
-            started.elapsed()
-        );
+        assert!(!repo.0.join(".git/hook-ran").exists(), "l'hook e' stato eseguito");
         assert!(
             SyncGuard::try_acquire(&repo.0.to_string_lossy()).unwrap().is_some(),
             "la guardia e' rimasta presa dopo il comando"

@@ -138,6 +138,7 @@ fn cmd_arg(s: &str) -> String {
 }
 
 /// Cita un argomento per la riga di comando POSIX shell (single-quoted).
+#[cfg(not(target_os = "windows"))]
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }

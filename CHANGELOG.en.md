@@ -12,6 +12,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Added
+- The command catalog includes omp 19.3's `/ultrafast`, which toggles the Ultrafast tier on compatible OpenAI models; it can be pinned to the composer status line.
 - Each subagent shows, under its name and activity, the provider and model in use, reasoning level, context usage and cost; it flags fallback models and automatic retries after an error. This applies to the tray above the composer, the chat trace and the transcript drawer, where the name is now the subagent's own and the agent type moves into the details. (VSUB-001…VSUB-008)
 - In projects present on several linked machines the agent's work becomes a commit at the end of the turn, with only the files the agent changed and the message "Studio · ‹machine› · ‹chat›": it reaches the other machine on its own and merges automatically. Changes made by hand stay uncommitted. These automatic commits skip git hooks and do not ask for a signature. (R-MI-73)
 - "Align all" in the copies strip: when copies cannot align on their own, Studio commits the pending changes of every free copy, exchanges them and, if git cannot merge them, hands the merge to an agent that resolves, verifies and commits. (R-MI-74)

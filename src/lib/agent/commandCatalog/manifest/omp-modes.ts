@@ -249,6 +249,69 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 		}
 	},
 	{
+		id: 'ultrafast',
+		origin: 'omp',
+		category: 'modes',
+		icon: 'IconFastMode',
+		control: 'toggle',
+		supported: [
+			{ zone: 'statusLine', form: 'chip' },
+			{ zone: 'statusLine', form: 'icon' }
+		],
+		defaultPlacement: null,
+		argsHint: '[on|off]',
+		text: {
+			it: {
+				title: 'Modalità Ultrafast',
+				summary: 'Attiva o disattiva il tier di servizio Ultrafast sui modelli della famiglia OpenAI che lo supportano.',
+				benefits: [
+					'Massimizza la velocità di generazione sui modelli OpenAI compatibili.',
+					'Si attiva con un solo comando, senza passare da /fast ultra.'
+				],
+				examples: [
+					{
+						command: '/ultrafast',
+						note: 'Alterna la modalità Ultrafast per la sessione'
+					},
+					{
+						command: '/ultrafast off',
+						note: 'Torna al tier di servizio normale'
+					},
+					{
+						command: '/session info',
+						note: 'Verifica se Ultrafast è attiva o non disponibile per il modello corrente'
+					}
+				],
+				whenToUse:
+					'Quando lavori con un modello OpenAI che offre Ultrafast e vuoi le risposte più rapide possibili, accettandone il costo.'
+			},
+			en: {
+				title: 'Ultrafast mode',
+				summary: 'Toggles the Ultrafast service tier on supported OpenAI-family models.',
+				benefits: [
+					'Maximizes generation speed on compatible OpenAI models.',
+					'One command, without going through /fast ultra.'
+				],
+				examples: [
+					{
+						command: '/ultrafast',
+						note: 'Toggle Ultrafast mode for this session'
+					},
+					{
+						command: '/ultrafast off',
+						note: 'Go back to the normal service tier'
+					},
+					{
+						command: '/session info',
+						note: 'Check whether Ultrafast is active or unavailable for the current model'
+					}
+				],
+				whenToUse:
+					'When working with an OpenAI model that offers Ultrafast and you want the fastest possible responses, accepting the cost.'
+			}
+		}
+	},
+	{
 		id: 'slow',
 		origin: 'omp',
 		category: 'modes',
