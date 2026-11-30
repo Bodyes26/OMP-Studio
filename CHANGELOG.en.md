@@ -124,6 +124,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Clarification on the Browser Studio announced in 1.5.0: with the public `omp`, the live page, takeover and private mode are not available, because the runtime part they relied on was never published. Studio keeps showing the summary and screenshots of the `browser` tool's actions; the live version is being redesigned.
 
 ### Fixed
+- The initial setup now has separate OpenCode Zen and OpenCode Go tiles: the single "OpenCode" tile always connected Zen and offered no way to add Go.
 - With omp 19.3, agent questions (the `ask` tool) show up in Studio again: the extension that displays them no longer loaded, and the agent waited with no question on screen. On omp 19.1 or earlier the question now fails with an error asking to update omp.
 - In the command catalog, `/fast` and `/computer` show the arguments omp 19.3 accepts (`on`, `off`; `ultra` for `/fast`) and point to `/session info` for their state, instead of `status`, which omp no longer accepts.
 - The first message of a chat on a project with several copies now appears immediately: the "missing a commit from origin" check runs after the bubble and shows in the chat copy by copy (waiting for GitHub, waiting for the other computer, up to date or behind), then the agent starts. Copies are checked in parallel instead of one after another. (IMP-007)

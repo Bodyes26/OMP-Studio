@@ -124,6 +124,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Chiarimento sul Browser Studio annunciato nella 1.5.0: con l'`omp` pubblico la pagina dal vivo, la presa di controllo e la modalità privata non sono disponibili, perché la parte del runtime su cui si basavano non è mai stata pubblicata. Studio continua a mostrare riepilogo e screenshot delle azioni del tool `browser`; la versione dal vivo è in riprogettazione.
 
 ### Fixed
+- Nel setup iniziale OpenCode Zen e OpenCode Go hanno ora due tessere distinte: prima la tessera unica «OpenCode» collegava sempre Zen e non permetteva di aggiungere Go.
 - Con omp 19.3 le domande dell'agente (tool `ask`) tornano a comparire in Studio: l'estensione che le mostra non si caricava più e l'agente restava in attesa senza domanda. Su omp 19.1 o precedenti la domanda ora fallisce con un errore che chiede di aggiornare omp.
 - Nel catalogo comandi, `/fast` e `/computer` mostrano gli argomenti accettati da omp 19.3 (`on`, `off`; `ultra` per `/fast`) e rimandano a `/session info` per vederne lo stato, al posto di `status` che omp non accetta più.
 - Il primo messaggio di una chat su un progetto con più copie compare subito: il controllo «manca un commit da origin» gira dopo la bolla e si vede in chat copia per copia (aspetto GitHub, aspetto l'altro computer, aggiornata o indietro), poi parte l'agente. Le copie si controllano in parallelo e non più una dopo l'altra. (IMP-007)

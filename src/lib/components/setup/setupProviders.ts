@@ -5,10 +5,12 @@
  * `get_login_providers`: `anthropic`, `openai-codex`, `antigravity-cli`,
  * `google-gemini-cli`, `github-copilot`, `cursor`, `opencode-zen`,
  * `opencode-go`, `openrouter`, `xai`, `zai`, `deepseek`, `ollama`). Quando omp
- * espone più id per lo stesso marchio (OpenCode Zen e Go, Antigravity via ACP e
- * il vecchio `google-antigravity`, messo in pausa da omp 18.20.1) la tessera
- * tiene una lista in ordine di preferenza e usa il primo che il processo
- * elenca: così la griglia in evidenza non cambia se uno dei due sparisce.
+ * espone più id per lo stesso account (Antigravity via ACP e il vecchio
+ * `google-antigravity`, messo in pausa da omp 18.20.1) la tessera tiene una
+ * lista in ordine di preferenza e usa il primo che il processo elenca: così la
+ * griglia in evidenza non cambia se uno dei due sparisce. OpenCode Zen e Go
+ * invece sono abbonamenti distinti con chiavi distinte: due tessere separate,
+ * altrimenti la tessera unica collegava sempre Zen e Go restava irraggiungibile.
  *
  * Il nome è il marchio e resta com'è in ogni lingua; il piano/abbonamento sotto
  * il nome è testo d'interfaccia e passa da Paraglide.
@@ -93,11 +95,19 @@ export const FEATURED_PROVIDERS: SetupProviderDef[] = [
 		auth: 'browser'
 	},
 	{
-		key: 'opencode',
-		ids: ['opencode-zen', 'opencode-go'],
+		key: 'opencode-zen',
+		ids: ['opencode-zen'],
 		logo: 'opencode-zen',
-		name: 'OpenCode',
-		plan: () => m.setup2_prov_plan_opencode(),
+		name: 'OpenCode Zen',
+		plan: () => m.setup2_prov_plan_opencode_zen(),
+		auth: 'key'
+	},
+	{
+		key: 'opencode-go',
+		ids: ['opencode-go'],
+		logo: 'opencode-go',
+		name: 'OpenCode Go',
+		plan: () => m.setup2_prov_plan_opencode_go(),
 		auth: 'key'
 	},
 	{
