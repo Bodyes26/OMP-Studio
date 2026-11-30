@@ -50,13 +50,28 @@ export interface SyncReportLike {
 	branches: SyncBranchLike[];
 }
 
+/**
+ * Un confronto del giro corrente, uno per copia gemella. `report` c'e' solo
+ * se il confronto e' avvenuto adesso: una risposta `busy`, un giro gia' in
+ * corso o un errore lasciano `null`, e quella copia non e' controllata
+ * (S11-G5). Un rapporto vecchio non vale: descrive un'altra fotografia.
+ */
+export interface AlignSyncRound {
+	machine: string;
+	/** Radice canonica della copia su quella macchina. */
+	path: string;
+	report: SyncReportLike | null;
+	/** Perche' il confronto non e' avvenuto, quando `report` manca. */
+	skipped: string | null;
+}
+
 export interface AlignDeps {
 	copies(project: Project): AlignCopy[] | Promise<AlignCopy[]>;
 	/** Quanti file in sospeso ha la copia (0 = niente da committare). */
 	pendingFiles(copy: AlignCopy): Promise<number>;
 	commitPending(copy: AlignCopy, message: string): Promise<{ commit: string | null; skipped: string | null }>;
-	/** Giro di sincronizzazione: un rapporto per gemella raggiungibile. */
-	sync(project: Project): Promise<SyncReportLike[]>;
+	/** Giro di sincronizzazione: un esito per gemella, del giro appena fatto. */
+	sync(project: Project): Promise<readonly AlignSyncRound[]>;
 	startAgent(project: Project, conflicts: CopyAlignConflict[]): Promise<unknown>;
 	/** Nome leggibile della macchina, per il messaggio fisso del commit. */
 	machineName(machine: string): string | Promise<string>;
@@ -82,8 +97,8 @@ const BUSY_WAIT_MS = 2_000;
 export interface AlignIpc {
 	invoke<T>(command: 'copy_wip_estimate' | 'copy_commit_pending', args: Record<string, unknown>, machine: string): Promise<T>;
 	copies(project: Project): AlignCopy[];
-	/** Giro di sincronizzazione della copia locale: un rapporto per gemella. */
-	sync(project: Project): Promise<SyncReportLike[]>;
+	/** Giro di sincronizzazione della copia locale: un esito per gemella. */
+	sync(project: Project): Promise<readonly AlignSyncRound[]>;
 	/** Il compito all'agente di questa macchina. */
 	startAgent(project: Project, conflicts: CopyAlignConflict[]): Promise<unknown>;
 	machineName(machine: string): string;
@@ -154,22 +169,39 @@ export function conflictFilesIn(reason: string | null): string[] {
 }
 
 /**
+ * Identita' di una copia: macchina e percorso DI QUELLA macchina (S11-G5).
+ * Due copie possono avere lo stesso percorso testuale su macchine diverse: il
+ * solo percorso le confonderebbe, e una committata al posto dell'altra
+ * resterebbe fuori dal giro.
+ */
+export function copyKey(copy: Pick<AlignCopy, 'machine' | 'path'>): string {
+	return `${copy.machine}|${copy.path}`;
+}
+
+/**
  * Conflitti veri da consegnare all'agente: le branch divergenti che git non
  * unisce e quelle ferme perche' le modifiche locali non si riapplicano. Una
  * branch solo indietro o avanti non e' un conflitto e non serve un agente.
+ *
+ * Contano solo gli esiti del giro corrente (S11-G5): un confronto non
+ * avvenuto (`report === null`, cioe' `busy`, giro saltato o errore) non
+ * dichiara conflitti e non si spaccia per una copia controllata. L'identita'
+ * del conflitto e' macchina + percorso + branch, cosi' due copie sullo stesso
+ * percorso testuale restano due conflitti distinti.
  */
-export function conflictsFrom(reports: readonly SyncReportLike[]): CopyAlignConflict[] {
+export function conflictsFrom(rounds: readonly AlignSyncRound[]): CopyAlignConflict[] {
 	const result: CopyAlignConflict[] = [];
 	const seen = new Set<string>();
-	for (const report of reports) {
-		for (const branch of report.branches) {
+	for (const round of rounds) {
+		if (!round.report) continue;
+		for (const branch of round.report.branches) {
 			if (branch.state !== 'diverged' && branch.state !== 'pending') continue;
 			const files = conflictFilesIn(branch.reason);
 			if (files.length === 0) continue;
-			const key = `${report.machine}|${branch.name}`;
+			const key = `${round.machine}|${round.path}|${branch.name}`;
 			if (seen.has(key)) continue;
 			seen.add(key);
-			result.push({ branch: branch.name, machine: report.machine, files });
+			result.push({ branch: branch.name, machine: round.machine, files });
 		}
 	}
 	return result;
@@ -229,11 +261,20 @@ export class CopyAlign {
 		try {
 			const copies = (await this.deps.copies(project)).filter((copy) => Boolean(copy.path));
 			this.phase = 'committing';
-			this.waiting = await this.commitPendingCopies(copies);
+			const commitWaiting = await this.commitPendingCopies(copies);
 
 			this.phase = 'syncing';
-			const reports = await this.deps.sync(project);
-			const conflicts = conflictsFrom(reports);
+			const rounds = await this.deps.sync(project);
+			const conflicts = conflictsFrom(rounds);
+			// Una copia senza rapporto del giro corrente (occupata, spenta,
+			// errore) si nomina: non e' controllata e non si dichiara allineata
+			// (S11-G5). Il rapporto vecchio non si rilegge di proposito: la
+			// fotografia sarebbe di un altro giro.
+			const names = new Map(copies.map((copy) => [copyKey(copy), copy.name] as const));
+			const unchecked = rounds
+				.filter((round) => round.report === null)
+				.map((round) => names.get(copyKey(round)) ?? (round.machine || round.path));
+			this.waiting = [...new Set([...commitWaiting, ...unchecked])];
 			if (conflicts.length > 0) {
 				this.phase = 'agent';
 				await this.deps.startAgent(project, conflicts);
@@ -252,20 +293,26 @@ export class CopyAlign {
 
 	/**
 	 * Committa le copie con qualcosa in sospeso, riprovando quelle occupate.
-	 * Restituisce i nomi delle macchine che restano in attesa: una copia con
-	 * un agente al lavoro non si forza, si nomina.
+	 * Restituisce i nomi delle macchine che restano in attesa o che non si sono
+	 * potute committare: una copia occupata o in errore non si forza e non si
+	 * dichiara allineata, si nomina (S11-G5).
 	 */
 	private async commitPendingCopies(copies: readonly AlignCopy[]): Promise<string[]> {
+		// La chiave e' macchina + percorso: due copie con lo stesso percorso
+		// testuale su macchine diverse sono due copie.
 		const pending = new Map<string, number>();
 		for (const copy of copies) {
 			if (!copy.online) continue;
-			pending.set(copy.path, await this.pendingFiles(copy));
+			pending.set(copyKey(copy), await this.pendingFiles(copy));
 		}
 		// Solo le copie in linea con qualcosa in sospeso: le spente restano
 		// fuori e chi le nomina e' il riepilogo in fondo.
 		const remaining = new Set(
-			copies.filter((copy) => copy.online && (pending.get(copy.path) ?? 0) > 0).map((copy) => copy.path)
+			copies.filter((copy) => copy.online && (pending.get(copyKey(copy)) ?? 0) > 0).map(copyKey)
 		);
+		// Copie che non si sono potute committare per un motivo vero: non e'
+		// «niente da fare», quindi entrano nelle attese nominate.
+		const blocked = new Set<string>();
 		for (let attempt = 0; attempt < BUSY_ATTEMPTS && remaining.size > 0; attempt++) {
 			if (attempt > 0) {
 				// L'attesa e' breve e ha un tetto (BUSY_ATTEMPTS): le copie ancora
@@ -273,27 +320,35 @@ export class CopyAlign {
 				await this.deps.sleep(BUSY_WAIT_MS);
 			}
 			for (const copy of copies) {
-				if (!remaining.has(copy.path)) continue;
+				const key = copyKey(copy);
+				if (!remaining.has(key)) continue;
 				const message = m.copies_align_commit_message({ machine: await this.deps.machineName(copy.machine) });
 				try {
 					const result = await this.deps.commitPending(copy, message);
 					// Occupata: un agente sta lavorando li', si riprova fra poco.
 					if (result.skipped === 'busy') continue;
-					remaining.delete(copy.path);
+					remaining.delete(key);
 					if (result.commit) {
 						this.deps.log('info', `allineamento: commit ${result.commit.slice(0, 8)} sulla copia di ${copy.name}`);
+					} else if (result.skipped && result.skipped !== 'nothing') {
+						// `merging`, `detached`, `notGit`, `lab`, `noCommit`: la copia
+						// non e' stata committata. Non si tratta come un successo.
+						blocked.add(key);
+						this.deps.log('warn', `allineamento: ${copy.name} non committata (${result.skipped})`);
 					}
 				} catch (error) {
-					// Un errore su una copia non ferma le altre: il giro di
-					// sincronizzazione dira' se quella copia blocca qualcosa.
-					remaining.delete(copy.path);
+					// Un errore su una copia non ferma le altre, ma la copia si
+					// nomina: non si sa se le sue modifiche sono partite.
+					remaining.delete(key);
+					blocked.add(key);
 					this.deps.log('warn', `allineamento: commit non riuscito sulla copia di ${copy.name}: ${String(error)}`);
 				}
 			}
 		}
-		// Copie spente e copie rimaste occupate: nominate, mai toccate.
+		// Copie spente, copie rimaste occupate e fallimenti: nominate, mai
+		// toccate e mai date per allineate.
 		const waiting = copies
-			.filter((copy) => (!copy.online && !copy.local) || remaining.has(copy.path))
+			.filter((copy) => (!copy.online && !copy.local) || remaining.has(copyKey(copy)) || blocked.has(copyKey(copy)))
 			.map((copy) => copy.name);
 		return [...new Set(waiting)];
 	}

@@ -932,9 +932,19 @@ pub(crate) async fn run_single_session(
                                             ctx.emit_status_update();
                                         }
                                     }
-                                    Ok(RelayToHostFrame::Command { command_id, device, command }) => {
+                                    Ok(RelayToHostFrame::Command {
+                                        command_id,
+                                        device,
+                                        command,
+                                        delivery,
+                                    }) => {
                                         if ctx.is_session_current(session_id) {
-                                            let event = RemoteCommandEvent { command_id, device, command };
+                                            let event = RemoteCommandEvent {
+                                                command_id,
+                                                device,
+                                                command,
+                                                delivery,
+                                            };
                                             ctx.emit_command_event(event);
                                         }
                                     }

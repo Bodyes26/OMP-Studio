@@ -1,0 +1,100 @@
+/**
+ * Identita' delle operazioni di aggiornamento lato interfaccia (S11-U1).
+ *
+ * Una richiesta di aggiornamento, il suo pacchetto verificato, i suoi eventi e
+ * la sua installazione sono la stessa operazione. Queste regole, tenute fuori
+ * dai negozi, impediscono che un download o un evento successivo si sostituisca
+ * a quello che sta aspettando.
+ */
+
+/** Fasi dopo le quali l'operazione ha un esito e libera la macchina. */
+export function phaseIsTerminal(phase: string | null | undefined): boolean {
+	return phase === 'failed' || phase === 'manual' || phase === 'cancelled';
+}
+
+/**
+ * Gli eventi di un'operazione riguardano solo chi la segue. Un evento senza
+ * identificativo viene da un backend precedente: si accetta solo quando
+ * un'operazione e' davvero in corso.
+ */
+export function progressBelongsTo(ownOperationId: string | null, eventOperationId: string | null | undefined): boolean {
+	if (!ownOperationId) return false;
+	if (!eventOperationId) return true;
+	return eventOperationId === ownOperationId;
+}
+
+/** Un riscontro remoto appartiene all'operazione che lo ha chiesto. */
+export function statusBelongsTo(
+	operationId: string,
+	status: { operationId?: string | null } | null | undefined
+): boolean {
+	// Una macchina con una versione precedente non dichiara l'operazione: il
+	// suo stato resta valido, altrimenti non si potrebbe piu' aggiornarla.
+	if (!status) return false;
+	if (!status.operationId) return true;
+	return status.operationId === operationId;
+}
+
+/** Identificativo opaco per una nuova operazione chiesta da questa finestra. */
+export function newUpdateOperationId(): string {
+	const random = globalThis.crypto?.randomUUID?.();
+	if (random) return random;
+	return `studio-update-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/**
+ * Una sola operazione seguita per macchina. Una seconda richiesta riceve
+ * `busy` invece di sostituire quella gia' in corso; si libera solo con
+ * l'esito della propria operazione, non con un evento qualsiasi.
+ */
+export class MachineOperationBook {
+	private following = new Map<string, string>();
+
+	begin(machineId: string, operationId: string): 'started' | 'busy' {
+		const current = this.following.get(machineId);
+		if (current && current !== operationId) return 'busy';
+		this.following.set(machineId, operationId);
+		return 'started';
+	}
+
+	has(machineId: string): boolean {
+		return this.following.has(machineId);
+	}
+
+	current(machineId: string): string | null {
+		return this.following.get(machineId) ?? null;
+	}
+
+	isCurrent(machineId: string, operationId: string): boolean {
+		return this.following.get(machineId) === operationId;
+	}
+
+	/** Toglie solo l'operazione che lo chiede: un riscontro tardivo non libera
+	 * quella di un'altra richiesta. */
+	end(machineId: string, operationId: string): void {
+		if (this.following.get(machineId) === operationId) this.following.delete(machineId);
+	}
+}
+
+/**
+ * Un solo download remoto alla volta su questa macchina: un evento tardivo di
+ * un'altra richiesta non ne apre un secondo ne' tocca il primo.
+ */
+export class SingleOperationGate {
+	private current: string | null = null;
+
+	claim(operationId: string): 'claimed' | 'same' | 'busy' {
+		if (this.current === operationId) return 'same';
+		if (this.current !== null) return 'busy';
+		this.current = operationId;
+		return 'claimed';
+	}
+
+	release(operationId: string): void {
+		if (this.current === operationId) this.current = null;
+	}
+
+	get operationId(): string | null {
+		return this.current;
+	}
+}

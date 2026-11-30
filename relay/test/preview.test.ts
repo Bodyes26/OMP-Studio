@@ -41,13 +41,13 @@ function harness() {
 	const call = (path: string, init: RequestInit = {}) =>
 		handleRequest(new Request(`${ORIGIN}${path}`, init), dummyServer, config, store, new RateLimiter(), hub, previews);
 	// Sul filo `Content-Length` lo aggiunge il browser; una Request costruita a mano no.
-	const publish = (html: string, headers: Record<string, string> = {}) => {
+	const publishAs = (sessionToken: string, html: string, headers: Record<string, string> = {}) => {
 		const body = JSON.stringify({ html });
 		return call(API.preview, {
 			method: 'POST',
 			headers: {
 				origin: ORIGIN,
-				cookie: `${SESSION_COOKIE}=${token}`,
+				cookie: `${SESSION_COOKIE}=${sessionToken}`,
 				'content-type': 'application/json',
 				'content-length': String(Buffer.byteLength(body)),
 				...headers
@@ -55,11 +55,13 @@ function harness() {
 			body
 		});
 	};
+	const publish = (html: string, headers: Record<string, string> = {}) =>
+		publishAs(token, html, headers);
 	const cleanup = () => {
 		hub.stop();
 		rmSync(dir, { recursive: true, force: true });
 	};
-	return { call, publish, previews, device, cleanup };
+	return { call, publish, publishAs, previews, device, store, config, hub, token, cleanup };
 }
 
 describe('PreviewStore', () => {
@@ -148,6 +150,148 @@ describe('API anteprime dei prototipi', () => {
 		try {
 			expect((await h.call(`/p/${'a'.repeat(32)}/`)).status).toBe(404);
 			expect((await h.call(`/p/${'a'.repeat(32)}/`, { method: 'POST' })).status).toBe(405);
+		} finally {
+			h.cleanup();
+		}
+	});
+});
+
+describe('S11-L2: revoca e logout passano dallo stesso percorso', () => {
+	const HOST_ID = '99999999-1111-4222-8333-444444444444';
+	const HOST_CREDENTIAL = 'h'.repeat(48);
+	const HOST_ORIGIN = 'http://127.0.0.1:8787';
+
+	/** Host abbinato e un telefono che nasce da un suo codice: solo lui puo' revocarlo. */
+	function withHost(h: ReturnType<typeof harness>) {
+		h.store.upsertHost(HOST_ID, 'Mac', 'macos', '1.0.0', hashSecret(HOST_CREDENTIAL), Date.now());
+		const phoneToken = 'host-owned-phone-token-0123456789abcdef';
+		const phone = h.store.createDevice('iPhone di Studio', hashSecret(phoneToken), Date.now(), HOST_ID);
+		return { phoneToken, phone };
+	}
+
+	it('la revoca da Studio toglie anteprima e sessione del telefono', async () => {
+		const h = harness();
+		try {
+			const { phoneToken, phone } = withHost(h);
+			const published = await h.publishAs(phoneToken, '<p>prototipo del telefono</p>');
+			expect(published.status).toBe(200);
+			const { url } = (await published.json()) as { url: string };
+			expect((await h.call(url)).status).toBe(200);
+
+			const revoke = await h.call(`${API.hostDevices}${phone.id}`, {
+				method: 'DELETE',
+				headers: { authorization: `Bearer ${HOST_CREDENTIAL}` }
+			});
+			expect(revoke.status).toBe(200);
+
+			expect((await h.call(url)).status).toBe(404);
+			const session = await h.call(API.session, {
+				headers: { cookie: `${SESSION_COOKIE}=${phoneToken}` }
+			});
+			expect(session.status).toBe(401);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it('un altro telefono resta connesso e conserva la propria anteprima', async () => {
+		const h = harness();
+		try {
+			const { phoneToken, phone } = withHost(h);
+			const keeperToken = 'other-phone-token-0123456789abcdef';
+			const keeper = h.store.createDevice('Altro telefono', hashSecret(keeperToken), Date.now(), HOST_ID);
+			const kept = (await (await h.publishAs(keeperToken, '<p>resta</p>')).json()) as { url: string };
+			const mine = (await (await h.publishAs(phoneToken, '<p>sparisce</p>')).json()) as { url: string };
+
+			await h.call(`${API.hostDevices}${phone.id}`, {
+				method: 'DELETE',
+				headers: { authorization: `Bearer ${HOST_CREDENTIAL}` }
+			});
+
+			expect((await h.call(mine.url)).status).toBe(404);
+			expect((await h.call(kept.url)).status).toBe(200);
+			const keeperSession = await h.call(API.session, {
+				headers: { cookie: `${SESSION_COOKIE}=${keeperToken}` }
+			});
+			expect(keeperSession.status).toBe(200);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it('una pubblicazione in volo non ricrea l anteprima dopo la revoca', async () => {
+		const h = harness();
+		try {
+			const { phoneToken, phone } = withHost(h);
+			const encoder = new TextEncoder();
+			const gate = Promise.withResolvers<void>();
+			const release = gate.resolve;
+			const body = new ReadableStream<Uint8Array>({
+				async start(controller) {
+					await gate.promise;
+					controller.enqueue(encoder.encode(JSON.stringify({ html: '<p>troppo tardi</p>' })));
+					controller.close();
+				}
+			});
+			const pending = handleRequest(
+				new Request(`${HOST_ORIGIN}${API.preview}`, {
+					method: 'POST',
+					headers: {
+						origin: HOST_ORIGIN,
+						cookie: `${SESSION_COOKIE}=${phoneToken}`,
+						'content-type': 'application/json'
+					},
+					body,
+					// `duplex` serve al runtime di Bun per un corpo in streaming.
+					duplex: 'half'
+				} as RequestInit),
+				dummyServer,
+				h.config,
+				h.store,
+				new RateLimiter(),
+				h.hub,
+				h.previews
+			);
+
+			// La revoca arriva mentre il corpo della risposta e' ancora in volo.
+			const revoke = await h.call(`${API.hostDevices}${phone.id}`, {
+				method: 'DELETE',
+				headers: { authorization: `Bearer ${HOST_CREDENTIAL}` }
+			});
+			expect(revoke.status).toBe(200);
+			release();
+
+			const response = await pending;
+			expect(response.status).toBe(401);
+			expect(await response.json()).toMatchObject({ error: { code: 'unauthorized' } });
+			expect(h.previews.revocationEpoch(phone.id)).toBe(1);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it('il logout invalida subito anteprime e sessione dello stesso telefono', async () => {
+		const h = harness();
+		try {
+			const published = await h.publish('<p>prima del logout</p>');
+			expect(published.status).toBe(200);
+			const { url } = (await published.json()) as { url: string };
+
+			const logout = await h.call(API.logout, {
+				method: 'POST',
+				headers: { origin: ORIGIN, cookie: `${SESSION_COOKIE}=${h.token}` }
+			});
+			expect(logout.status).toBe(200);
+
+			expect((await h.call(url)).status).toBe(404);
+			expect(
+				(
+					await h.call(API.session, {
+						headers: { cookie: `${SESSION_COOKIE}=${h.token}` }
+					})
+				).status
+			).toBe(401);
+			expect(h.store.invalidateDevice(h.device.id)).toBe(true);
 		} finally {
 			h.cleanup();
 		}

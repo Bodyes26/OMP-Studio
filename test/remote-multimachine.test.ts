@@ -22,6 +22,8 @@ import {
 import { createTaskCommands, type TaskCommandDeps } from '../src/lib/remote/taskCommands.ts';
 import type { RemoteCommandEvent } from '../src/lib/remote/bridge.ts';
 import type { StudioTask } from '../src/lib/stores/tasks.svelte.ts';
+import { parseReplicatedQueue } from '../src/lib/stores/queueReplication.ts';
+import { migrateTaskMachine } from '../src/lib/stores/autoDispatchGate.ts';
 
 describe('identita pubblicata delle copie (R-REM-17)', () => {
 	it('due copie con lo stesso origin pubblicano la stessa chiave, in minuscolo', () => {
@@ -230,6 +232,85 @@ describe('comandi riservati al collegamento fra computer (R-REM-24)', () => {
 	});
 });
 
+describe('coda replicata scritta dal peer autenticato (F19, S11-Q2)', () => {
+	function createWriteContext() {
+		const calls: Array<{ projectPath: string; tasksJson: string; writer?: string }> = [];
+		const results: boolean[] = [];
+		const executor = {
+			writeQueue: async (projectPath: string, tasksJson: string, writer?: string) => {
+				calls.push({ projectPath, tasksJson, writer });
+			}
+		} as unknown as RemoteCommandExecutor;
+		const ctx: CommandContext = {
+			isEnabled: () => true,
+			findProject: () => undefined,
+			findTask: () => undefined,
+			channel: 'desktop',
+			executor,
+			reportResult: async (_commandId, ok) => {
+				results.push(ok);
+			}
+		};
+		return { ctx, calls, results };
+	}
+
+	const queuePayload = (writer: string) =>
+		JSON.stringify({
+			tasks: [
+				{
+					id: 'task-local',
+					projectPath: '/dev/p1',
+					prompt: 'lavoro scritto qui',
+					position: 0,
+					createdAt: 1,
+					updatedAt: 1,
+					status: 'queued',
+					machineId: 'local'
+				}
+			],
+			removed: { 'task-old': 5 },
+			writer
+		});
+
+	it('usa l id del peer e ignora il writer falsificato del payload', async () => {
+		const { ctx, calls, results } = createWriteContext();
+		await handleRemoteCommand(
+			{
+				commandId: 'wq-forged',
+				device: { id: 'pc-id', name: 'PC' },
+				command: { kind: 'write_queue', projectPath: '/dev/p1', tasks: queuePayload('mac-id') }
+			},
+			ctx
+		);
+
+		assert.deepEqual(results, [true]);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.writer, 'pc-id');
+		const queue = parseReplicatedQueue<StudioTask>(calls[0]!.tasksJson);
+		assert.equal(queue.writer, 'pc-id');
+		assert.deepEqual(queue.removed, { 'task-old': 5 });
+		// Un `local` nella coda migra verso la macchina che l'ha scritta davvero.
+		assert.equal(migrateTaskMachine(queue.tasks[0]!.machineId, queue.writer), 'pc-id');
+		assert.notEqual(migrateTaskMachine(queue.tasks[0]!.machineId, queue.writer), 'mac-id');
+	});
+
+	it('senza id autenticato lascia il writer del payload', async () => {
+		const { ctx, calls } = createWriteContext();
+		await handleRemoteCommand(
+			{
+				commandId: 'wq-no-peer',
+				device: { id: '  ', name: 'locale' },
+				command: { kind: 'write_queue', projectPath: '/dev/p1', tasks: queuePayload('mac-id') }
+			},
+			ctx
+		);
+
+		assert.equal(calls[0]!.writer, undefined);
+		const queue = parseReplicatedQueue<StudioTask>(calls[0]!.tasksJson);
+		assert.equal(queue.writer, 'mac-id');
+	});
+});
+
 describe('macchina scelta nei comandi dei lavori (R-REM-19)', () => {
 	const now = 1_700_000_000_000;
 
@@ -288,11 +369,11 @@ describe('macchina scelta nei comandi dei lavori (R-REM-19)', () => {
 		return { deps, tasks, created };
 	}
 
-	it('create_task salva questa macchina come local', async () => {
+	it('create_task salva questa macchina con il suo id assoluto, non local (S11-Q2)', async () => {
 		const { deps, tasks } = createDeps();
 		const commands = createTaskCommands(deps);
 		const result = await commands.createRemoteTask('p1', 'ciao', null, { machineId: 'mac-id' });
-		assert.equal(tasks.get(result.taskId)?.machineId, 'local');
+		assert.equal(tasks.get(result.taskId)?.machineId, 'mac-id');
 	});
 
 	it('create_task salva una macchina collegata con il suo id', async () => {
@@ -311,6 +392,13 @@ describe('macchina scelta nei comandi dei lavori (R-REM-19)', () => {
 		);
 		assert.equal(created.length, 0, 'nessun task creato per un id invalido');
 		assert.equal([...tasks.values()].filter((task) => task.prompt === 'ciao').length, 0);
+	});
+
+	it('update_task salva questa macchina con il suo id assoluto (S11-Q2)', async () => {
+		const { deps, tasks } = createDeps();
+		const commands = createTaskCommands(deps);
+		await commands.updateRemoteTask('p1', 'task-1', { options: { machineId: 'mac-id' } });
+		assert.equal(tasks.get('task-1')?.machineId, 'mac-id');
 	});
 
 	it('update_task azzera la macchina con null e la cambia con un peer', async () => {

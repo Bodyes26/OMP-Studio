@@ -424,8 +424,9 @@
 	 * l'auto-avvio è acceso (F20). Si salva subito, come le altre opzioni.
 	 */
 	function updateMachine(machineId: string | null) {
-		task.machineId = machineId ?? undefined;
-		saveTask();
+		// Passa dallo store: e' li' che `local` diventa l'id assoluto della
+		// macchina e che il campo prende il proprio istante (S11-Q2/Q3).
+		taskStore.setTaskMachine(task.id, machineId);
 	}
 
 	function selectRole(roleId: string) {

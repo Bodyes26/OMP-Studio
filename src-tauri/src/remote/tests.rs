@@ -267,6 +267,40 @@ fn test_frame_json_shapes() {
     assert!(cmd_json.get("error").is_none());
     assert!(cmd_json.get("data").is_none());
 
+    // 3b. Consegna rinviata attestata (S11-Q1): `delivery` viaggia con il
+    // comando e un relay precedente che non lo manda resta valido.
+    assert!(FEATURES.contains(&"task_delivery"));
+    let deferred_command_raw = serde_json::json!({
+        "type": "command",
+        "commandId": "cmd-deferred-1",
+        "device": { "id": "dev-1", "name": "Phone" },
+        "command": { "kind": "create_task", "projectId": "p1", "prompt": "ieri", "schedule": null },
+        "delivery": { "commandId": "cmd-deferred-1", "queuedAt": 1000 }
+    });
+    match serde_json::from_value::<RelayToHostFrame>(deferred_command_raw).unwrap() {
+        RelayToHostFrame::Command {
+            command_id,
+            delivery,
+            ..
+        } => {
+            assert_eq!(command_id, "cmd-deferred-1");
+            let delivery = delivery.expect("delivery presente");
+            assert_eq!(delivery["commandId"], "cmd-deferred-1");
+            assert_eq!(delivery["queuedAt"], 1000);
+        }
+        _ => panic!("Atteso frame Command"),
+    }
+    let legacy_command_raw = serde_json::json!({
+        "type": "command",
+        "commandId": "cmd-2",
+        "device": { "id": "dev-1", "name": "Phone" },
+        "command": { "kind": "run_task", "projectId": "p1", "taskId": "t1" }
+    });
+    match serde_json::from_value::<RelayToHostFrame>(legacy_command_raw).unwrap() {
+        RelayToHostFrame::Command { delivery, .. } => assert!(delivery.is_none()),
+        _ => panic!("Atteso frame Command"),
+    }
+
     // 4. RelayToHostFrame::Welcome
     let welcome_raw = serde_json::json!({
         "type": "welcome",

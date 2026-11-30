@@ -119,7 +119,7 @@ function loadFormModules(): Promise<FormModules> {
 				]);
 				return { parseHtmlForm: parse.parseHtmlForm, ...data };
 			} catch {
-				throw new Error(tr("Parser HTML di OMP non disponibile (serve omp 19.2 o successivo)", "OMP HTML parser is not available (requires omp 19.2 or later)"));
+				throw new Error(tr("Parser HTML di OMP non disponibile (aggiorna omp alla versione 19.2.0 o successiva)", "OMP HTML parser is not available (update omp to 19.2.0 or later)"));
 			}
 		})();
 	}
@@ -432,7 +432,7 @@ export default function studioAskExtension(pi: StudioApi): void {
 		parameters: pi.zod.object({ html: pi.zod.string().describe("One semantic HTML <form> with named controls") }),
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			if (!ctx.hasUI || ctx.agent?.kind === "sub" || !ctx.invokeTool) {
-				throw new Error(tr("Il modulo richiede la sessione interattiva principale e OMP 18.18.3 o successivo.", "The form requires the main interactive session and OMP 18.18.3 or later."));
+				throw new Error(tr("Il modulo richiede la sessione interattiva principale e omp 19.2.0 o successivo.", "The form requires the main interactive session and omp 19.2.0 or later."));
 			}
 			if (active) throw new Error(tr("Una domanda e' gia' aperta: attendi la risposta.", "A question is already open: wait for its answer."));
 			active = true;

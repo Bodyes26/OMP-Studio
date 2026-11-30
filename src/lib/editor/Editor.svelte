@@ -122,7 +122,8 @@
 	let pendingDiffFile: string | null = null;
 	let handledEditorDiffRequest = 0;
 	// Contenuto "prima" e "dopo" del diff attivo: working = HEAD vs disco,
-	// commit = hash~1 vs hash. Null quando il diff non e' di tipo commit.
+	// commit = genitore del commit vs commit. Null quando il diff non e' di
+	// tipo commit.
 	let diffOriginalOverride: string | null = null;
 	let diffModifiedOverride: string | null = null;
 	let loading = $state(false);
@@ -744,9 +745,16 @@
 		pendingDiffFile = path;
 		if (path !== filePath) selectFile(path);
 		try {
-			const rev = (r: string) =>
-				invoke<{ content: string; exists: boolean }>('file_git_rev', { projectPath, rel: path, rev: r });
-			const [oldRes, newRes] = await Promise.all([rev(`${hash}~1`), rev(hash)]);
+			// Il genitore lo risolve l'host: `hash~1` non viaggia piu' come
+			// espressione di revisione verso il comando.
+			const rev = (r: string, parent = false) =>
+				invoke<{ content: string; exists: boolean }>('file_git_rev', {
+					projectPath,
+					rel: path,
+					rev: r,
+					parent
+				});
+			const [oldRes, newRes] = await Promise.all([rev(hash, true), rev(hash)]);
 			diffOriginalOverride = oldRes.exists ? oldRes.content : '';
 			diffModifiedOverride = newRes.exists ? newRes.content : '';
 			if (pendingDiffFile === path && path === filePath) {

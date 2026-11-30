@@ -88,14 +88,17 @@ export function turnCommitMessage(machine: string, title: string | null): string
 }
 
 /**
- * R-MI-73 vale solo per i progetti che hanno almeno un'altra copia su
- * un'altra macchina: su un progetto che vive qui e basta il commit di fine
- * turno non serve e non si fa (nessuna istantanea, nessun commit).
+ * R-MI-73 vale solo per i progetti che vivono su piu' macchine: su un
+ * progetto che esiste su una macchina sola il commit di fine turno non serve
+ * e non si fa (nessuna istantanea, nessun commit).
  *
  * `machines` sono le macchine delle copie del gruppo del progetto, questa
- * compresa; `localMachine` e' l'identificativo di questa. Basta che una copia
- * nomini un'altra macchina, accesa o spenta: il commit e' proprio quello che
- * la gemella trova al suo ritorno (R-MI-26).
+ * compresa; `localMachine` e' l'identificativo di questa finestra, che vale
+ * anche per le copie senza `machineId` (`undefined` = questa macchina). Si
+ * contano le identita' DISTINTE (S11-G4): una copia sola aperta da remoto —
+ * macchina diversa da questa, ma nessuna gemella — non e' un progetto
+ * condiviso e non deve ricevere commit. Accese o spente non cambia: il commit
+ * e' proprio quello che la gemella trova al suo ritorno (R-MI-26).
  */
 export function isSharedProject(
 	project: Project | null,
@@ -106,7 +109,8 @@ export function isSharedProject(
 	// I prototipi del Laboratorio hanno le revisioni del Laboratorio, non
 	// commit sul repository dell'utente.
 	if (project.labDraft || !project.canonicalProjectPath) return false;
-	return machines.some((machine) => Boolean(machine) && machine !== localMachine);
+	const identities = new Set(machines.map((machine) => machine || localMachine));
+	return identities.size > 1;
 }
 
 /** Il turno merita il commit solo se e' finito per davvero (R-MI-73). */

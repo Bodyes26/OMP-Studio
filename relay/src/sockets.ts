@@ -82,8 +82,13 @@ interface PendingCommand {
 	kind: RemoteCommand['kind'];
 	/** `null` per un lavoro rinviato il cui dispositivo non e' piu' collegato: l'esito si registra e basta. */
 	clientWs: ServerWebSocket<RelayWsData> | null;
-	timer: Timer;
-	/** Veniva dall'outbox (`deferIfOffline`): alla risposta la riga va rimossa (R-REM-22). */
+	/** Assente per una consegna rinviata in attesa di conferma: non scade da sola. */
+	timer?: Timer;
+	/**
+	 * Veniva dall'outbox (`deferIfOffline`): alla risposta la riga va rimossa
+	 * (R-REM-22). Con `task_delivery` la riga resta finche' l'esito non arriva
+	 * (S11-Q1), cosi' un host che cade dopo la scrittura la riceve al ritorno.
+	 */
 	deferred?: boolean;
 }
 
@@ -108,6 +113,14 @@ export class SocketHub {
 	private readonly activeHosts = new Map<string, ServerWebSocket<RelayWsData>>();
 	private readonly activeClients = new Set<ServerWebSocket<RelayWsData>>();
 	private readonly pendingCommands = new Map<string, PendingCommand>();
+	/**
+	 * Consegne rinvii gia' scritte sul socket di una macchina che ha
+	 * dichiarato `task_delivery`, in attesa della conferma di salvataggio
+	 * (S11-Q1). La chiave lega host e identita' del telefono: finche' c'e',
+	 * l'annullamento non tocca la riga, che serve a ritentare la stessa
+	 * consegna dopo una disconnessione.
+	 */
+	private readonly deferredInFlight = new Set<string>();
 	private readonly clientSubscriptions = new Map<ServerWebSocket<RelayWsData>, Set<string>>();
 	private readonly chatWatchers = new Map<string, Set<ServerWebSocket<RelayWsData>>>();
 	private diagSessions = 0;
@@ -139,6 +152,7 @@ export class SocketHub {
 			clearTimeout(pending.timer);
 		}
 		this.pendingCommands.clear();
+		this.deferredInFlight.clear();
 		this.clientSubscriptions.clear();
 		this.chatWatchers.clear();
 
@@ -288,6 +302,15 @@ export class SocketHub {
 					if (pending.hostId === data.hostId) {
 						clearTimeout(pending.timer);
 						this.pendingCommands.delete(relayCommandId);
+						if (pending.deferred) {
+							// La macchina non ha confermato il salvataggio (S11-Q1):
+							// la riga resta nell'outbox e al prossimo hello si
+							// ritenta con la stessa identita'. Nessun errore al
+							// telefono: il lavoro non e' perso.
+							this.deferredInFlight.delete(this.deferredKey(data.hostId, pending.clientCommandId));
+							this.store.logCommand(Date.now(), pending.deviceId, data.hostId, pending.kind, 'retry');
+							continue;
+						}
 						this.sendToClient(pending.clientWs, {
 							type: 'command_result',
 							hostId: data.hostId,
@@ -483,25 +506,41 @@ export class SocketHub {
 	 * altri: l'esito va al dispositivo che l'aveva chiesto se e' ancora
 	 * collegato, altrimenti resta solo nel registro.
 	 *
-	 * Semantica «al massimo una volta» (RV-R7): la riga si cancella appena il
-	 * frame e' stato accettato dal socket dell'host. Se il frame non parte la
-	 * riga resta e si ritenta al prossimo hello; se l'host cade dopo averlo
-	 * ricevuto il lavoro non si ripete, perche' ripeterlo vorrebbe dire
-	 * eseguire due volte lo stesso prompt. L'esito lo dice il timeout.
+	 * Due semantiche, negoziate con `task_delivery` (S11-Q1):
+	 * - macchina con la funzione: il frame porta `delivery` con l'identita'
+	 *   scelta dal telefono e la riga resta nell'outbox finche' non arriva
+	 *   l'esito, che la macchina manda solo dopo aver salvato il task. Se la
+	 *   connessione cade prima, il prossimo hello ritenta con lo stesso id:
+	 *   la macchina riusa il lavoro gia' consegnato invece di duplicarlo.
+	 * - macchina senza la funzione (build precedenti): resta «al massimo una
+	 *   volta» (RV-R7), la riga si cancella appena il frame e' scritto sul
+	 *   socket e l'esito lo dice il timeout.
 	 */
 	private deliverDeferredCommands(ws: ServerWebSocket<RelayWsData>, conn: HostWsSession): void {
 		const deferred = this.store.listDeferredForHost(conn.hostId);
 		if (deferred.length === 0) return;
 
+		const acknowledges = conn.features.includes('task_delivery');
 		const commandTimeout = this.config.commandTimeoutMs ?? COMMAND_TIMEOUT_MS;
 		for (const entry of deferred) {
+			if (acknowledges && this.deferredInFlight.has(this.deferredKey(conn.hostId, entry.commandId))) {
+				// Gia' scritto su questa connessione: si aspetta l'esito, non si ripete.
+				continue;
+			}
+			if (this.pendingCommands.size >= MAX_GLOBAL_PENDING_COMMANDS) {
+				// Niente posto per seguire l'esito: la riga resta e si ritenta.
+				break;
+			}
 			const clientWs = this.findDeviceSocket(entry.deviceId);
-			const relayCommandId = randomUUID();
+			const relayCommandId = acknowledges ? entry.commandId : randomUUID();
 			const forwardFrame: RelayToHostFrame = {
 				type: 'command',
 				commandId: relayCommandId,
 				device: { id: entry.deviceId, name: this.deviceNameFor(entry.deviceId) },
-				command: entry.command
+				command: entry.command,
+				...(acknowledges
+					? { delivery: { commandId: entry.commandId, queuedAt: entry.createdAt } }
+					: {})
 			};
 			let sent: number;
 			try {
@@ -518,6 +557,24 @@ export class SocketHub {
 				// valida per il prossimo tentativo.
 				break;
 			}
+
+			if (acknowledges) {
+				// La macchina conferma solo dopo il salvataggio: fino ad allora la
+				// riga resta la copia persistita del lavoro da consegnare.
+				const pendingDeferred: PendingCommand = {
+					relayCommandId,
+					clientCommandId: entry.commandId,
+					hostId: conn.hostId,
+					deviceId: entry.deviceId,
+					kind: entry.command.kind,
+					clientWs,
+					deferred: true
+				};
+				this.deferredInFlight.add(this.deferredKey(conn.hostId, entry.commandId));
+				this.pendingCommands.set(relayCommandId, pendingDeferred);
+				continue;
+			}
+
 			// Consegnato: la riga sparisce perche' da ora il lavoro vive come
 			// comando in volo, e se l'host non risponde scade come gli altri.
 			this.store.deleteDeferredCommand(conn.hostId, entry.commandId);
@@ -561,6 +618,11 @@ export class SocketHub {
 		}
 
 		this.broadcastHostSummary(conn.hostId);
+	}
+
+	/** Chiave di una consegna rinviata in volo: host e identita' del telefono. */
+	private deferredKey(hostId: string, commandId: string): string {
+		return `${hostId}\u0000${commandId}`;
 	}
 
 	/** Il socket di un dispositivo collegato, se ne ha uno; `null` altrimenti. */
@@ -640,6 +702,17 @@ export class SocketHub {
 		if (typeof msg.commandId !== 'string' || typeof msg.ok !== 'boolean') {
 			ws.close(CloseCode.protocolError, 'invalid command_result frame');
 			return;
+		}
+
+		// Un lavoro rinviato resta nell'outbox finche' la macchina non risponde
+		// (S11-Q1): il risultato e' la conferma di salvataggio. La riga si toglie
+		// anche quando il relay non ha piu' il comando in memoria (riavvio del
+		// processo, telefono staccato), perche' senza questa conferma resterebbe
+		// per sempre. Per le build senza `task_delivery` la riga non c'e' gia'
+		// piu': qui non cambia nulla.
+		if (this.store.deleteDeferredCommand(conn.hostId, msg.commandId)) {
+			this.deferredInFlight.delete(this.deferredKey(conn.hostId, msg.commandId));
+			this.broadcastHostSummary(conn.hostId);
 		}
 
 		const pending = this.pendingCommands.get(msg.commandId);
@@ -1136,6 +1209,20 @@ export class SocketHub {
 		// l'annullamento e la distingue dal risultato del comando originale
 		// (RV-R7), che porta lo stesso `commandId`.
 		const cancelId = typeof msg.cancelId === 'string' && msg.cancelId ? msg.cancelId : undefined;
+		if (this.deferredInFlight.has(this.deferredKey(hostId, commandId))) {
+			// Gia' scritto alla macchina e in attesa di conferma (S11-Q1): la
+			// riga deve restare perche' serve al ritentativo, e il lavoro non e'
+			// piu' annullabile. Stessa risposta di prima per la PWA (RV-R7).
+			this.sendToClient(ws, {
+				type: 'command_result',
+				hostId,
+				commandId,
+				ok: false,
+				error: { code: 'not_found', message: 'Deferred command already delivered' },
+				...(cancelId ? { cancelId } : {})
+			});
+			return;
+		}
 		const removed = this.store.deleteDeferredCommand(hostId, commandId);
 		if (!removed) {
 			this.sendToClient(ws, {
@@ -1558,6 +1645,15 @@ export class SocketHub {
 
 	/** Chiude tutti i socket di un dispositivo revocato. */
 	revokeDeviceSockets(deviceId: string): void {
+		// Le consegne rinvii in volo per questo telefono non hanno piu' un
+		// destinatario: si smette di attenderle. La riga nell'outbox l'ha gia'
+		// tolta l'invalidazione dello store (S11-L2).
+		for (const [relayCommandId, pending] of Array.from(this.pendingCommands.entries())) {
+			if (pending.deferred && pending.deviceId === deviceId) {
+				this.pendingCommands.delete(relayCommandId);
+				this.deferredInFlight.delete(this.deferredKey(pending.hostId, pending.clientCommandId));
+			}
+		}
 		for (const ws of this.activeClients) {
 			const data = ws.data as ClientWsSession;
 			if (data.deviceId === deviceId) {

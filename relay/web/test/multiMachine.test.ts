@@ -13,7 +13,8 @@ import {
 	mergedTasks,
 	proposedMachine,
 	reachableCopies,
-	runTaskCopy
+	runTaskCopy,
+	runTaskTarget
 } from '../src/multiMachine.ts';
 
 function project(patch: Partial<RemoteProject> & { id: string }): RemoteProject {
@@ -326,5 +327,62 @@ describe('R-REM-21/R-REM-22: storico e macchina spenta', () => {
 	it('trova il gruppo che contiene una copia', () => {
 		const group = groupForProject(hosts, hostStates, 'h-pc', 'shared-pc');
 		expect(group?.identity).toBe('origin:acme/widgets');
+	});
+});
+
+describe('S11-Q2: «Avvia» usa l’assegnazione appena confermata', () => {
+	const both = [host('h-mac', true, 'Mac'), host('h-pc', true, 'PC')];
+
+	it('una macchina assegnata e in linea vince sull’auto-avvio', () => {
+		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
+		const withAuto = {
+			...shared,
+			copies: shared.copies.map((copy) =>
+				copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
+			)
+		};
+		const target = runTaskTarget(withAuto, { ...task({ id: 't1' }), machineId: 'pc-machine' });
+		expect(target.kind).toBe('copy');
+		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-pc');
+	});
+
+	it('l’assegnazione del foglio batte quella ancora vecchia nello snapshot', () => {
+		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
+		const stale = { ...task({ id: 't1' }), machineId: 'pc-machine' };
+		const target = runTaskTarget(shared, stale, 'mac-machine');
+		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-mac');
+	});
+
+	it('una macchina assegnata ma spenta è uno stato esplicito, non un avvio altrove', () => {
+		const shared = groupProjects(hosts, hostStates).find((group) => group.isShared)!;
+		const target = runTaskTarget(shared, { ...task({ id: 't1' }), machineId: 'pc-machine' });
+		expect(target.kind).toBe('unavailable');
+		expect(target.kind === 'unavailable' ? target.machineId : '').toBe('pc-machine');
+		expect(target.kind === 'unavailable' ? target.unknown : true).toBe(false);
+	});
+
+	it('una macchina assegnata sparita è uno stato esplicito', () => {
+		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
+		const target = runTaskTarget(shared, { ...task({ id: 't1' }), machineId: 'gone-machine' });
+		expect(target.kind).toBe('unavailable');
+		expect(target.kind === 'unavailable' ? target.unknown : false).toBe(true);
+	});
+
+	it('senza assegnazione parte dove è acceso l’auto-avvio', () => {
+		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
+		const withAuto = {
+			...shared,
+			copies: shared.copies.map((copy) =>
+				copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
+			)
+		};
+		const target = runTaskTarget(withAuto, { ...task({ id: 't1' }), machineId: null });
+		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-mac');
+	});
+
+	it('senza auto-avvio parte sull’ultima copia usata', () => {
+		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
+		const target = runTaskTarget(shared, { ...task({ id: 't1' }), machineId: null });
+		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-pc');
 	});
 });

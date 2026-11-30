@@ -82,6 +82,30 @@ export function apiError(code: string, message: string, status: number): Respons
 	);
 }
 
+/**
+ * Unico percorso di invalidazione di un telefono nel relay (S11-L2): revoca
+ * da Studio, revoca dalla PWA e logout passano tutti da qui, cosi' sessioni,
+ * push, lavori rinviati e anteprime cadono insieme.
+ *
+ * La titolarita' della revoca resta dove era (chi puo' revocare chi lo decide
+ * il chiamante con le stesse guardie di prima); qui si spegne tutto cio' che
+ * vive nel relay. `false` solo se il dispositivo non esiste.
+ */
+function invalidateDevice(
+	deviceId: string,
+	store: RelayStore,
+	socketHub: SocketHub,
+	previews: PreviewStore
+): boolean {
+	if (!store.invalidateDevice(deviceId)) return false;
+	// Prima le anteprime: la generazione di revoca cambia subito, quindi una
+	// pubblicazione ancora in volo non entra e nessun URL resta servibile.
+	previews.removeForDevice(deviceId);
+	// Poi i socket: chi era collegato riceve `revoked` e non parla piu'.
+	socketHub.revokeDeviceSockets(deviceId);
+	return true;
+}
+
 function getRelayOrigin(req: Request): string {
 	const url = new URL(req.url);
 	const forwardedProto = req.headers.get('x-forwarded-proto')?.trim();
@@ -397,9 +421,7 @@ export async function handleRequest(
 		const device = authenticateDevice(req, store);
 		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
 
-		store.revokeDevice(device.id);
-		previews.removeForDevice(device.id);
-		socketHub.revokeDeviceSockets(device.id);
+		invalidateDevice(device.id, store, socketHub, previews);
 
 		const isHttps = isRequestHttps(req);
 		let cookie = `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
@@ -510,8 +532,7 @@ export async function handleRequest(
 			// Un dispositivo altrui non si tocca: per questo host «non esiste».
 			return apiError('not_found', 'Device not found for this host', 404);
 		}
-		store.revokeDeviceForHost(deviceId, host.id);
-		socketHub.revokeDeviceSockets(deviceId);
+		invalidateDevice(deviceId, store, socketHub, previews);
 		return Response.json({ ok: true }, { headers: BASE_HEADERS });
 	}
 
@@ -566,11 +587,9 @@ export async function handleRequest(
 		if (!currentDevice) return apiError('unauthorized', 'Unauthorized session', 401);
 
 		const targetId = pathname.slice('/v1/devices/'.length);
-		const revoked = store.revokeDevice(targetId);
-		previews.removeForDevice(targetId);
-		if (!revoked) return apiError('not_found', 'Device not found', 404);
-
-		socketHub.revokeDeviceSockets(targetId);
+		if (!invalidateDevice(targetId, store, socketHub, previews)) {
+			return apiError('not_found', 'Device not found', 404);
+		}
 		return Response.json({ ok: true }, { headers: BASE_HEADERS });
 	}
 
@@ -676,6 +695,11 @@ export async function handleRequest(
 		const device = authenticateDevice(req, store);
 		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
 
+		// S11-L2: la generazione si legge prima del corpo. Se il telefono viene
+		// revocato mentre la risposta e' in volo, `put` la trova cambiata e non
+		// pubblica: nessun URL nuovo sopravvive alla revoca.
+		const epoch = previews.revocationEpoch(device.id);
+
 		// HTTP/2 e proxy possono omettere Content-Length: il limite si applica
 		// ai byte letti, non a un'intestazione controllata dal chiamante.
 		const maxBodyBytes = PREVIEW_MAX_HTML_BYTES * 6 + 1024;
@@ -710,8 +734,15 @@ export async function handleRequest(
 		if (!body || typeof body.html !== 'string' || body.html.length === 0) {
 			return apiError('bad_request', 'html required', 400);
 		}
-		const id = previews.put(device.id, body.html, Date.now());
-		if (!id) return apiError('payload_too_large', 'Preview too large', 413);
+		const id = previews.put(device.id, body.html, Date.now(), epoch);
+		if (!id) {
+			// Revoca arrivata durante la lettura: il telefono non deve ricevere
+			// un URL che il relay non serve piu'.
+			if (previews.revocationEpoch(device.id) !== epoch) {
+				return apiError('unauthorized', 'Session revoked', 401);
+			}
+			return apiError('payload_too_large', 'Preview too large', 413);
+		}
 
 		const resBody: PublishPreviewResponse = { url: `${PREVIEW_PATH_PREFIX}${id}/` };
 		return Response.json(resBody, { headers: BASE_HEADERS });

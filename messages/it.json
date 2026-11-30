@@ -3287,6 +3287,7 @@
   "pending_restore_title": "Modifiche locali da ripristinare",
   "pending_restore_retry": "Ripristina",
   "pending_restore_later": "Più tardi",
+  "pending_restore_elsewhere": "Un'istantanea di modifiche locali è rimasta in questa cartella da un'operazione git interrotta. Ripristinala solo se non hai già ripreso a lavorare qui: le modifiche in sospeso tornano al loro posto e il riferimento viene tolto.",
   "project_picker_read_failed": "Impossibile leggere {root}: {error}",
   "project_picker_create_named": "Crea progetto “{name}”",
   "project_picker_new_ellipsis": "Nuovo progetto…",

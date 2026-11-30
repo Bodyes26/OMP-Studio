@@ -18,6 +18,14 @@ import {
 	waitReasons,
 	type WaitReason
 } from './peerUpdateRules.ts';
+import {
+	MachineOperationBook,
+	SingleOperationGate,
+	newUpdateOperationId,
+	phaseIsTerminal,
+	progressBelongsTo,
+	statusBelongsTo
+} from './peerUpdateOperation.ts';
 
 export {
 	channelOf,
@@ -47,6 +55,12 @@ export {
  */
 
 export interface RemoteUpdateStatus {
+	/**
+	 * Operazione a cui appartengono richiesta, pacchetto, eventi e
+	 * installazione. Mancava nelle versioni precedenti: una macchina piu'
+	 * vecchia resta aggiornabile e il suo stato vale come prima.
+	 */
+	operationId?: string;
 	version: string;
 	requestedBy: string;
 	/**
@@ -83,6 +97,8 @@ export async function currentWaitReasons(): Promise<WaitReason[]> {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Oltre questo tempo si smette di seguire: la riga non resta «in corso» per sempre. */
 const FOLLOW_LIMIT_MS = 30 * 60_000;
+/** Un solo download remoto alla volta su questa macchina (S11-U1). */
+const remoteInstallGate = new SingleOperationGate();
 
 class PeerUpdateStore {
 	/** Stato dell'aggiornamento in corso su ogni altra macchina. */
@@ -92,7 +108,8 @@ class PeerUpdateStore {
 	error = $state<string | null>(null);
 	/** «Aggiorna entrambe» a fine Nightly distribuita (R-MI-37). */
 	bothProposal = $state<{ version: string; machineIds: MachineId[] } | null>(null);
-	private polling = new Set<MachineId>();
+	/** Operazioni seguite, una per macchina (S11-U1). */
+	private operations = new MachineOperationBook();
 	/** Gia' chieste da sole, per (macchina, versione di questa) (R-MI-64). */
 	private asked = new Set<string>();
 	private started = false;
@@ -101,8 +118,17 @@ class PeerUpdateStore {
 	start(): void {
 		if (this.started || !isTauri()) return;
 		this.started = true;
-		void listen<{ version: string; asset: StudioReleaseAsset; requestedBy: string }>('studio-update:remote-install', (event) => {
-			void installWhenIdle(event.payload.asset, report);
+		void listen<{ operationId: string; version: string; asset: StudioReleaseAsset; requestedBy: string }>('studio-update:remote-install', (event) => {
+			const { operationId, asset } = event.payload;
+			// Un evento senza identita' non apre un download: non si saprebbe a
+			// quale richiesta appartiene ne' a chi riportarne l'esito (S11-U1).
+			if (!operationId) return;
+			void installWhenIdle(asset, {
+				operationId,
+				origin: 'remote',
+				notice: true,
+				onPhase: report
+			});
 		});
 		void listen<{ version: string; machines: MachineId[] }>('link:update-both', (event) => {
 			this.bothProposal = { version: event.payload.version, machineIds: event.payload.machines };
@@ -202,16 +228,48 @@ class PeerUpdateStore {
 	}
 
 	private async startOn(machineId: MachineId, info: StudioUpdateInfo): Promise<void> {
+		// Una richiesta alla volta per macchina: la seconda riceve uno stato
+		// esplicito invece di sostituire la prima (S11-U1).
+		if (this.operations.has(machineId)) {
+			this.error = 'Un aggiornamento è già in corso su questa macchina';
+			await this.adoptRemoteStatus(machineId);
+			return;
+		}
 		try {
-			await invoke('studio_update_remote_start', { version: info.latest_version }, { machine: machineId });
+			const started = await invoke<string | null>('studio_update_remote_start', { version: info.latest_version }, { machine: machineId });
+			// Una macchina con una versione precedente non restituisce
+			// l'identificativo: si usa un segnaposto locale, perche' il suo stato
+			// non ne dichiara uno e va seguito come prima.
+			const operationId = started || newUpdateOperationId();
+			if (this.operations.begin(machineId, operationId) === 'busy') {
+				await this.adoptRemoteStatus(machineId);
+				return;
+			}
 			this.statuses = { ...this.statuses, [machineId]: {
+				operationId,
 				version: info.latest_version, requestedBy: linkStore.status.machineId,
 				phase: 'starting', waitingFor: [], error: null
 			} };
-			this.follow(machineId, info.latest_version);
+			this.follow(machineId, info.latest_version, operationId);
 		} catch (reason) {
 			this.error = routeErrorText(reason);
+			// La macchina sta gia' aggiornando con un'altra richiesta: si mostra
+			// quella, senza seguirla da qui (la segue chi l'ha chiesta).
+			await this.adoptRemoteStatus(machineId);
 		}
+	}
+
+	/** Mostra l'operazione che la macchina ha gia' in corso e la segue, se c'e'. */
+	private async adoptRemoteStatus(machineId: MachineId): Promise<void> {
+		const status = await invoke<RemoteUpdateStatus | null>('studio_update_remote_status', {}, { machine: machineId }).catch(() => null);
+		if (!status) return;
+		this.statuses = { ...this.statuses, [machineId]: status };
+		// Dopo una ricarica o su una seconda richiesta la riga non deve restare
+		// «in corso» per sempre: si riprende a leggere l'operazione che sta gia'
+		// andando, senza avviarne un'altra (S11-U1).
+		if (this.operations.current(machineId)) return;
+		if (phaseIsTerminal(status.phase)) return;
+		this.follow(machineId, status.version, status.operationId ?? newUpdateOperationId());
 	}
 
 	/**
@@ -228,7 +286,11 @@ class PeerUpdateStore {
 			if (info?.has_update && info.asset && info.latest_version === proposal.version) await this.startOn(machineId, info);
 		}
 		const local = await invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: LOCAL_MACHINE }).catch(() => null);
-		if (local?.has_update && local.asset && local.latest_version === proposal.version) void installWhenIdle(local.asset, () => {});
+		if (local?.has_update && local.asset && local.latest_version === proposal.version) {
+			const operationId = newUpdateOperationId();
+			studioUpdaterStore.operationId = operationId;
+			void installWhenIdle(local.asset, { operationId, origin: 'local', notice: false });
+		}
 	}
 
 	/**
@@ -236,18 +298,21 @@ class PeerUpdateStore {
 	 * versione, con un tetto: senza, una macchina che torna in linea senza
 	 * essersi aggiornata lasciava la riga «in corso» per sempre (nessuno la
 	 * sostituiva e il ciclo non usciva mai).
+	 *
+	 * Segue la sola operazione che ha avviato: un riscontro di un'altra
+	 * richiesta non cambia lo stato ne' chiude questa (S11-U1).
 	 */
-	private follow(machineId: MachineId, version: string): void {
-		if (this.polling.has(machineId)) return;
-		this.polling.add(machineId);
+	private follow(machineId: MachineId, version: string, operationId: string): void {
+		if (this.operations.begin(machineId, operationId) === 'busy') return;
 		const startedAt = Date.now();
 		void (async () => {
 			try {
-				while (Date.now() - startedAt < FOLLOW_LIMIT_MS) {
+				while (this.operations.isCurrent(machineId, operationId) && Date.now() - startedAt < FOLLOW_LIMIT_MS) {
 					const machine = linkStore.machineFor(machineId);
 					if (!machine || (machine.online && machine.version === version)) break;
 					if (machine?.online) {
 						const status = await invoke<RemoteUpdateStatus | null>('studio_update_remote_status', {}, { machine: machineId }).catch(() => null);
+						if (status && !statusBelongsTo(operationId, status)) break;
 						if (status) this.statuses = { ...this.statuses, [machineId]: status };
 						// `manual` e `cancelled` sono terminali quanto `failed`: si
 						// smette di seguire, invece di restare 30 minuti su una riga
@@ -258,10 +323,13 @@ class PeerUpdateStore {
 					await sleep(3000);
 				}
 			} finally {
-				this.polling.delete(machineId);
-				const phase = this.statuses[machineId]?.phase;
-				const terminal = phase === 'failed' || phase === 'manual' || phase === 'cancelled';
-				if (!terminal) {
+				this.operations.end(machineId, operationId);
+				const current = this.statuses[machineId];
+				if (!current) return;
+				// Una macchina piu' vecchia non dichiara l'operazione: la riga
+				// resta la sua e va chiusa come prima.
+				if (!statusBelongsTo(operationId, current)) return;
+				if (!phaseIsTerminal(current.phase)) {
 					const { [machineId]: _done, ...rest } = this.statuses;
 					this.statuses = rest;
 				}
@@ -270,8 +338,17 @@ class PeerUpdateStore {
 	}
 }
 
-function report(phase: RemoteUpdateStatus['phase'], waitingFor: WaitReason[] = [], error: string | null = null): void {
-	void invoke('studio_update_remote_report', { phase, waitingFor, error }, { machine: LOCAL_MACHINE }).catch(() => {});
+function report(operationId: string, phase: RemoteUpdateStatus['phase'], waitingFor: WaitReason[] = [], error: string | null = null): void {
+	void invoke('studio_update_remote_report', { operationId, phase, waitingFor, error }, { machine: LOCAL_MACHINE }).catch(() => {});
+}
+
+interface InstallWhenIdleOptions {
+	operationId: string;
+	origin: 'local' | 'remote';
+	/** Avviso locale «un'altra macchina aggiorna Studio qui». */
+	notice: boolean;
+	/** Riscontro verso la macchina che ha chiesto; assente per un download locale. */
+	onPhase?: typeof report;
 }
 
 /**
@@ -280,53 +357,72 @@ function report(phase: RemoteUpdateStatus['phase'], waitingFor: WaitReason[] = [
  * l'avanzamento come per un aggiornamento chiesto da qui. Non chiede conferma:
  * la richiesta arriva da un'altra macchina che ha gia' deciso, e lo stato
  * (`studio_update_remote_report`) e' il riscontro che quella finestra mostra.
+ *
+ * Tutto appartiene a `operationId` (S11-U1): un secondo evento remoto non
+ * apre un altro download, il progresso di un'altra richiesta non completa
+ * questa, e l'installazione usa solo il pacchetto di questa operazione.
  */
-async function installWhenIdle(asset: StudioReleaseAsset, onPhase: typeof report): Promise<void> {
-	onPhase('downloading');
+async function installWhenIdle(asset: StudioReleaseAsset, options: InstallWhenIdleOptions): Promise<void> {
+	const { operationId, origin, notice, onPhase } = options;
+	if (origin === 'remote') {
+		const claim = remoteInstallGate.claim(operationId);
+		if (claim === 'same') return;
+		if (claim === 'busy') {
+			onPhase?.(operationId, 'failed', [], 'Un altro aggiornamento è già in corso su questa macchina');
+			return;
+		}
+	}
+	onPhase?.(operationId, 'downloading');
 	// Avviso locale: chi e' davanti a questa macchina deve sapere perche' Studio
 	// si riavviera' da solo appena e' libero. Vive in uno spazio suo, che il
 	// controllo in background e il download non cancellano (S3-link-front-13).
-	studioUpdaterStore.setRemoteNotice(m.peer_update_remote_incoming());
+	if (notice) studioUpdaterStore.setRemoteNotice(m.peer_update_remote_incoming());
 	try {
 		// In ascolto prima di avviare: l'esito non deve arrivare prima del listener.
 		const { promise: downloaded, resolve: complete, reject: fail } = Promise.withResolvers<void>();
 		void downloaded.catch(() => {});
-		const off = await listen<{ status: string; error?: string | null }>('studio_update_progress', (event) => {
+		const off = await listen<{ status: string; error?: string | null; operation_id?: string | null }>('studio_update_progress', (event) => {
 			const { status, error } = event.payload;
+			// Un download di un'altra richiesta non completa questa (S11-U1).
+			if (!progressBelongsTo(operationId, event.payload.operation_id)) return;
 			if (status === 'finished') complete();
 			else if (status === 'error' || status === 'cancelled') fail(new Error(error ?? status));
 		});
 		try {
 			await invoke('start_studio_update_download', {
+				operationId,
+				origin,
 				downloadUrl: asset.download_url,
 				filename: asset.name,
 				expectedSha256: asset.sha256
 			}, { machine: LOCAL_MACHINE });
 			await downloaded;
 		} finally { off(); }
-		let previous = '';
 		for (;;) {
 			const reasons = await currentWaitReasons();
 			if (reasons.length === 0) break;
-			const key = reasons.join(',');
-			if (key !== previous) { onPhase('waiting', reasons); previous = key; }
+			// Ogni giro e' un segno di vita: l'attesa lunga di una macchina
+			// occupata non fa scadere l'operazione (S11-U1).
+			onPhase?.(operationId, 'waiting', reasons);
 			await sleep(5000);
 		}
-		onPhase('installing');
-		const outcome = await studioUpdaterStore.installAndRestart();
+		onPhase?.(operationId, 'installing');
+		const outcome = await studioUpdaterStore.installAndRestart(operationId);
 		// L'avviso «installa e riavvia appena libera» vale finche' l'installazione
 		// non ha un esito: se Studio resta aperto (pacchetto .deb, uscita negata)
 		// non e' piu' vero. Se il riavvio parte davvero l'avviso sparisce con l'app.
-		studioUpdaterStore.setRemoteNotice(null);
+		if (notice) studioUpdaterStore.setRemoteNotice(null);
 		// La fase remota deve finire comunque (S2-09): senza un esito terminale
 		// chi l'ha chiesta restava su «installazione in corso» per sempre, e le
 		// richieste successive venivano rifiutate.
-		if (outcome === 'failed') onPhase('failed', [], studioUpdaterStore.errorMessage);
-		else if (outcome === 'keeps-running') onPhase('manual', [], studioUpdaterStore.installNotice);
-		else if (outcome === 'declined') onPhase('cancelled', [], null);
+		if (outcome === 'failed') onPhase?.(operationId, 'failed', [], studioUpdaterStore.errorMessage);
+		else if (outcome === 'keeps-running') onPhase?.(operationId, 'manual', [], studioUpdaterStore.installNotice);
+		else if (outcome === 'declined') onPhase?.(operationId, 'cancelled', [], null);
 	} catch (reason) {
-		studioUpdaterStore.setRemoteNotice(null);
-		onPhase('failed', [], routeErrorText(reason));
+		if (notice) studioUpdaterStore.setRemoteNotice(null);
+		onPhase?.(operationId, 'failed', [], routeErrorText(reason));
+	} finally {
+		if (origin === 'remote') remoteInstallGate.release(operationId);
 	}
 }
 

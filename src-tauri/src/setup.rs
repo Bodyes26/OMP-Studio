@@ -35,11 +35,9 @@ const OMP_REPO: &str = "can1357/oh-my-pi";
 /// tornera' a proporre le scene nuove: `wizard_pending` lo riflette da solo.
 const CURRENT_SETUP_VERSION: u64 = 3;
 
-/// Versione minima di `omp` con cui Studio funziona per intero: dalla 18.18.3
-/// il contesto delle estensioni espone `invokeTool`, senza il quale il modulo
-/// di `ask` della GUI (`extensions/studio-ask.ts`) non puo' partire. Sotto
-/// questa soglia Studio propone l'aggiornamento invece di guastarsi in silenzio.
-const MIN_OMP_VERSION: &str = "18.18.3";
+/// Il modulo Ask HTML usa il parser di `omp` 19.2. Sotto questa soglia il
+/// passo Motore propone l'aggiornamento senza bloccare il resto della chat.
+const MIN_OMP_VERSION: &str = "19.2.0";
 
 /// Font incluso nel binario, come l'estensione-ponte dei diagrammi: una sola
 /// verita' nel repo, nessuna risorsa Tauri da configurare. E' lo stesso font
@@ -2310,11 +2308,10 @@ mod tests {
 
     #[test]
     fn versione_minima_di_omp() {
-        assert!(version_below_minimum("18.18.2"));
-        assert!(version_below_minimum("17.9.9"));
-        assert!(!version_below_minimum(MIN_OMP_VERSION));
-        assert!(!version_below_minimum("18.18.8"));
-        assert!(!version_below_minimum("19.0.0"));
+        assert!(version_below_minimum("18.18.3"));
+        assert!(version_below_minimum("19.1.9"));
+        assert!(!version_below_minimum("19.2.0"));
+        assert!(!version_below_minimum("19.3.0"));
         // Illeggibile non vuol dire vecchia.
         assert!(!version_below_minimum("unknown"));
     }

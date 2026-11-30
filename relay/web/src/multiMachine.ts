@@ -22,6 +22,7 @@ import {
 	getProjectPriority,
 	type ProjectStatus
 } from './projectHelpers.ts';
+import { chooseTaskStart, type StartCopy } from '#lib/stores/autoDispatchGate.ts';
 
 /** Una copia di un progetto su una macchina del relay. */
 export interface ProjectCopy {
@@ -415,20 +416,77 @@ export function copyForMachine(group: ProjectGroup, machineId: string | null): P
 }
 
 /**
- * Dove mandare «Avvia» (R-REM-19): la macchina del lavoro; senza macchina
- * quella con l'auto-avvio acceso; altrimenti l'ultima usata.
+ * Dove mandare «Avvia» (R-REM-19, S11-Q2): la decisione è la stessa del
+ * desktop — macchina assegnata; se assente il titolare dell'auto-avvio;
+ * altrimenti l'ultima usata. Una macchina assegnata ma spenta o sparita è uno
+ * stato esplicito, non un via libera a partire altrove.
+ *
+ * `machineId` è l'assegnazione appena confermata dal foglio (R-REM-19): dopo
+ * un cambio di macchina è quella, non la copia ancora in ritardo nello
+ * snapshot.
  */
-export function runTaskCopy(group: ProjectGroup, task: RemoteTask): ProjectCopy {
-	const machine = taskMachine(group, task);
-	if (machine) return machine.copy;
-	const auto = group.copies.find((copy) => copy.project.autoDispatch && copy.online);
-	if (auto) return auto;
-	const autoAny = group.copies.find((copy) => copy.project.autoDispatch);
-	if (autoAny) return autoAny;
-	// Ultima usata (F18), anche spenta: il requisito chiede quella, e l'errore
-	// «macchina offline» dice all'utente cosa fare invece di partire altrove.
-	const ranked = [...group.copies].sort((a, b) => lastUsed(b) - lastUsed(a));
-	return ranked[0]!;
+export type TaskRunTarget =
+	| { kind: 'copy'; copy: ProjectCopy }
+	| {
+			kind: 'unavailable';
+			machineId: string;
+			name?: string;
+			reason: 'assigned' | 'owner' | 'last-used';
+			unknown: boolean;
+	  };
+
+export function runTaskTarget(
+	group: ProjectGroup,
+	task: RemoteTask,
+	machineId?: string | null
+): TaskRunTarget {
+	const options = machineOptions(group);
+	const copies: StartCopy[] = options.map((option) => ({
+		machineId: option.id,
+		projectId: option.copy.project.id,
+		name: option.name,
+		online: option.online,
+		autoDispatch: option.copy.project.autoDispatch === true,
+		// La PWA non riceve l'istante dell'accensione (protocollo invariato):
+		// a parità resta l'ordine stabile per macchina.
+		enabledAt: null,
+		lastUsed: option.lastUsedAt
+	}));
+	const assignment = machineId !== undefined ? machineId : task.machineId;
+	const decision = chooseTaskStart(copies, assignment ?? null, null);
+	if (!decision) {
+		return { kind: 'unavailable', machineId: assignment ?? '', reason: 'assigned', unknown: true };
+	}
+	if (decision.kind === 'unavailable') {
+		return {
+			kind: 'unavailable',
+			machineId: decision.machineId,
+			name: decision.name,
+			reason: decision.reason,
+			unknown: decision.unknown
+		};
+	}
+	const option = options.find((candidate) => candidate.id === decision.copy.machineId);
+	if (!option) {
+		return { kind: 'unavailable', machineId: decision.copy.machineId, reason: decision.reason, unknown: true };
+	}
+	return { kind: 'copy', copy: option.copy };
+}
+
+/**
+ * La copia di «Avvia» quando la macchina è raggiungibile. Resta per i
+ * chiamanti che vogliono solo la copia: la decisione esplicita è
+ * `runTaskTarget`, che sa dire anche «spenta».
+ */
+export function runTaskCopy(group: ProjectGroup, task: RemoteTask, machineId?: string | null): ProjectCopy {
+	const target = runTaskTarget(group, task, machineId);
+	if (target.kind === 'copy') return target.copy;
+	// Macchina non disponibile: si tiene la sua copia, cosi' il comando
+	// fallisce in modo esplicito invece di partire su un'altra macchina.
+	return (
+		group.copies.find((copy) => (copy.linkMachineId ?? copy.hostId) === target.machineId) ??
+		group.primary
+	);
 }
 
 /**

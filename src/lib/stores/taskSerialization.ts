@@ -5,6 +5,7 @@
  */
 
 import type { ImageContent } from '../agent/wire';
+import type { FieldMergeSpec } from './queueReplication.ts';
 import {
 	type TaskDirectiveSnapshot,
 	createDirectiveSnapshot,
@@ -104,8 +105,141 @@ export interface StudioTask {
 	 * Macchina su cui il task deve partire (F17, F19). Assente = quella con
 	 * l'auto-avvio acceso. Non è la macchina che ha creato il task: il task è
 	 * di tutte le copie, e questa è una scelta esplicita, modificabile.
+	 * Si scrive l'id assoluto del collegamento; `local` resta solo per le voci
+	 * scritte prima di RV-F3 e si converte alla lettura con la macchina che le
+	 * ha scritte (mai con quella che le riceve).
 	 */
 	machineId?: string;
+	/**
+	 * Istanti logici per gruppo di campi (S11-Q3): due copie offline che
+	 * toccano campi diversi non si sovrascrivono alla riconnessione.
+	 *
+	 * `meta` è l'istante dell'ultima scrittura fatta da chi conosce questo
+	 * formato. Uno scrittore che non lo conosce (tool o CLI vecchi) alza solo
+	 * `updatedAt`: allora `updatedAt` vale per l'intero record, che è il
+	 * ripiego compatibile. `updatedAt` resta la sintesi per ordinamento,
+	 * rimozioni e proiezioni (relay/PWA).
+	 */
+	fieldVersions?: TaskFieldVersions;
+	/**
+	 * Istante logico dell'ultima transizione di vita del task (creazione,
+	 * ripresa esplicita). Una modifica di contenuto non lo muove: una rimozione
+	 * o un avvio non vengono annullati da una copia che aveva ancora il testo
+	 * vecchio (S11-Q3).
+	 */
+	stateAt?: number;
+	/** Consegna idempotente da cui nasce la voce (R-MI-15, R-REM-22). */
+	deliveryId?: string;
+}
+
+/** I gruppi di campi che si modificano insieme, come una sola scelta (S11-Q3). */
+export const TASK_FIELD_GROUPS = ['content', 'options', 'schedule', 'machine', 'position', 'state'] as const;
+export type TaskFieldGroup = (typeof TASK_FIELD_GROUPS)[number];
+
+export interface TaskFieldVersions {
+	/** Ultima scrittura consapevole del formato: sotto questa soglia vale `updatedAt`. */
+	meta?: number;
+	content?: number;
+	options?: number;
+	schedule?: number;
+	machine?: number;
+	position?: number;
+	state?: number;
+}
+
+/**
+ * Campi che formano una sola scelta. Testo, immagini e titolo sono un gruppo:
+ * il titolo descrive quel testo e non va spaiato (S11-Q3). Programmazione e
+ * ripresa viaggiano insieme perché `/retry` nasce già programmato.
+ */
+export const TASK_FIELD_KEYS: Readonly<Record<TaskFieldGroup, readonly string[]>> = {
+	content: ['prompt', 'images', 'title', 'titleHash', 'manualStartOnly'],
+	options: ['options'],
+	schedule: ['schedule', 'resume'],
+	machine: ['machineId'],
+	position: ['position'],
+	state: ['status']
+};
+
+/**
+ * Istante di un gruppo: quello registrato, altrimenti il record.
+ *
+ * Uno scrittore senza metadati (`updatedAt` più recente di `meta`) ha scritto
+ * l'intero record: per lui ogni gruppo vale `updatedAt`. Così un tool vecchio
+ * non lascia una modifica dietro un istante di campo più vecchio.
+ */
+export function taskFieldVersion(task: StudioTask, group: TaskFieldGroup): number {
+	const versions = task.fieldVersions;
+	const record = task.updatedAt;
+	if (!versions || typeof versions.meta !== 'number' || record > versions.meta) return record;
+	const explicit = versions[group];
+	if (typeof explicit === 'number' && Number.isFinite(explicit)) return explicit;
+	if (group === 'state' && typeof task.stateAt === 'number') return task.stateAt;
+	return record;
+}
+
+/**
+ * Istante della vita del task per le transizioni (rimozione, avvio): non
+ * cresce con il contenuto. Per una voce senza `stateAt` (scritta prima del
+ * formato) vale la creazione, che è il ripiego compatibile.
+ */
+export function taskLifecycleAt(task: StudioTask): number {
+	if (typeof task.stateAt === 'number' && Number.isFinite(task.stateAt)) return task.stateAt;
+	if (typeof task.createdAt === 'number' && Number.isFinite(task.createdAt)) return task.createdAt;
+	return task.updatedAt;
+}
+
+/**
+ * Registra una modifica ai `groups`: quei gruppi prendono `at`, gli altri
+ * conservano il proprio istante (anche se `updatedAt` cresce). I gruppi mai
+ * registrati partono dall'istante attuale del record, così una voce vecchia
+ * non guadagna una vittoria su un campo che nessuno ha toccato.
+ */
+export function stampTaskFields(task: StudioTask, groups: readonly TaskFieldGroup[], at: number): void {
+	const previous = task.updatedAt;
+	const versions: TaskFieldVersions = { ...(task.fieldVersions ?? {}) };
+	for (const group of TASK_FIELD_GROUPS) {
+		if (typeof versions[group] === 'number') continue;
+		versions[group] = group === 'state' ? (task.stateAt ?? previous) : previous;
+	}
+	for (const group of groups) versions[group] = at;
+	versions.meta = Math.max(at, typeof versions.meta === 'number' ? versions.meta : 0);
+	task.fieldVersions = versions;
+	task.updatedAt = Math.max(at, previous);
+	if (groups.includes('state')) task.stateAt = at;
+}
+
+/** Voce nuova: ogni gruppo parte da `at`, così il primo confronto è simmetrico. */
+export function initializeTaskFields(task: StudioTask, at: number): void {
+	const versions: TaskFieldVersions = { meta: at, state: at };
+	for (const group of TASK_FIELD_GROUPS) versions[group] = at;
+	task.fieldVersions = versions;
+	task.stateAt = at;
+	task.updatedAt = Math.max(task.updatedAt, at);
+}
+
+/** Gli istanti di un task, per `logicalClock.observe`. */
+export function taskFieldInstants(task: StudioTask): number[] {
+	const values: number[] = [task.updatedAt, task.createdAt];
+	if (typeof task.stateAt === 'number') values.push(task.stateAt);
+	if (task.fieldVersions) {
+		for (const value of Object.values(task.fieldVersions)) {
+			if (typeof value === 'number') values.push(value);
+		}
+	}
+	return values;
+}
+
+/** Ripiego per gli scrittori che non conoscono il formato: valida i metadati. */
+function parseFieldVersions(value: unknown): TaskFieldVersions | undefined {
+	if (!value || typeof value !== 'object') return undefined;
+	const raw = value as Record<string, unknown>;
+	const versions: TaskFieldVersions = {};
+	for (const key of ['meta', ...TASK_FIELD_GROUPS] as const) {
+		const at = raw[key];
+		if (typeof at === 'number' && Number.isFinite(at) && at >= 0) versions[key] = at;
+	}
+	return Object.keys(versions).length > 0 ? versions : undefined;
 }
 
 /**
@@ -146,7 +280,28 @@ export function normalizeTaskResume(value: unknown): TaskResume | undefined {
 export interface ProjectTaskFile {
 	version: 1;
 	tasks: StudioTask[];
+	/**
+	 * Ricevute di consegna idempotente (R-MI-15, R-REM-22): `deliveryId` del
+	 * relay → task creato. Stanno nello stesso file dei task e si scrivono con
+	 * lo stesso rename atomico, quindi una consegna c'è per intero o non c'è:
+	 * un task mai scritto non può risultare consegnato.
+	 */
+	receipts?: TaskDeliveryReceipts;
 }
+
+export interface TaskDeliveryReceipt {
+	taskId: string;
+	/** Istante logico della consegna, per la potatura. */
+	at: number;
+}
+
+export type TaskDeliveryReceipts = Record<string, TaskDeliveryReceipt>;
+
+/**
+ * Per quanto si ricorda una consegna. Come per le rimozioni, una macchina
+ * spenta più a lungo non deve poter ricreare un lavoro già consegnato.
+ */
+export const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Lo storico machine-local di un lancio (il `TaskRun` del Gate R27): lega il
@@ -199,6 +354,18 @@ export interface PersistedTaskState {
 	 * ancora consegnate (vedi `remoteQueue.ts`, R-MI-15).
 	 */
 	remoteQueues?: Record<string, { machine: string; hostPath: string; tasks: StudioTask[]; edits: string[]; dirty?: boolean }>;
+	/**
+	 * Specchio delle ricevute di consegna (R-MI-15): il file di progetto è la
+	 * fonte, questo copre gli scrittori vecchi che riscrivono `.omp/tasks.json`
+	 * senza conservare `receipts`. Chiave `progetto::deliveryId`.
+	 */
+	deliveries?: Record<string, PersistedDelivery>;
+}
+
+export interface PersistedDelivery {
+	projectPath: string;
+	taskId: string;
+	at: number;
 }
 
 /**
@@ -411,7 +578,22 @@ export function parsePersistedState(value: unknown): PersistedTaskState | null {
 		}
 	}
 
-	return { tasks, origins, views, removed, remoteQueues };
+	// Specchio delle consegne (R-MI-15): sezione propria dello store globale.
+	const deliveries: NonNullable<PersistedTaskState['deliveries']> = {};
+	if (record.deliveries && typeof record.deliveries === 'object') {
+		for (const [deliveryKey, value] of Object.entries(record.deliveries as Record<string, unknown>)) {
+			if (!deliveryKey.trim() || !value || typeof value !== 'object') continue;
+			const saved = value as Record<string, unknown>;
+			if (typeof saved.projectPath !== 'string' || typeof saved.taskId !== 'string') continue;
+			deliveries[deliveryKey] = {
+				projectPath: saved.projectPath,
+				taskId: saved.taskId,
+				at: typeof saved.at === 'number' && Number.isFinite(saved.at) ? saved.at : 0
+			};
+		}
+	}
+
+	return { tasks, origins, views, removed, remoteQueues, deliveries };
 }
 
 /**
@@ -476,7 +658,16 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 			// `machineId` (F19) arriva dal file scritto anche altrove: una stringa
 			// vuota o non stringa è rumore, e un task con macchina invalida non
 			// partirebbe mai.
-			const { schedule: rawSchedule, resume: rawResume, manualStartOnly, machineId: rawMachine, ...rest } = task;
+			const {
+				schedule: rawSchedule,
+				resume: rawResume,
+				manualStartOnly,
+				machineId: rawMachine,
+				fieldVersions: rawVersions,
+				stateAt: rawStateAt,
+				deliveryId: rawDelivery,
+				...rest
+			} = task;
 			const sanitized: StudioTask = {
 				...rest,
 				options,
@@ -495,6 +686,14 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 			if (resume) sanitized.resume = resume;
 			if (manualStartOnly === true) sanitized.manualStartOnly = true;
 			if (typeof rawMachine === 'string' && rawMachine.trim()) sanitized.machineId = rawMachine.trim();
+			// Metadati del formato per campo (S11-Q3): una voce scritta da un tool
+			// che non li conosce non li ha, e vale il suo `updatedAt`.
+			const versions = parseFieldVersions(rawVersions);
+			if (versions) sanitized.fieldVersions = versions;
+			if (typeof rawStateAt === 'number' && Number.isFinite(rawStateAt) && rawStateAt >= 0) {
+				sanitized.stateAt = rawStateAt;
+			}
+			if (typeof rawDelivery === 'string' && rawDelivery.trim()) sanitized.deliveryId = rawDelivery.trim();
 			return sanitized;
 		});
 }
@@ -503,10 +702,22 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
  * Parsing e validazione di un file `.omp/tasks.json`.
  */
 export function parseProjectTasksFile(raw: string, defaultProjectPath?: string): StudioTask[] {
-	if (!raw || !raw.trim()) return [];
+	return parseProjectTaskFile(raw, defaultProjectPath).tasks;
+}
+
+/**
+ * File completo: task e ricevute di consegna (S11-Q1/Q2). Le ricevute sono
+ * metadati del file, non task: un file vecchio non ne ha e resta valido.
+ */
+export function parseProjectTaskFile(
+	raw: string,
+	defaultProjectPath?: string
+): { tasks: StudioTask[]; receipts: TaskDeliveryReceipts } {
+	if (!raw || !raw.trim()) return { tasks: [], receipts: {} };
 	try {
 		const parsed = JSON.parse(raw) as unknown;
 		let candidateTasks: unknown[] = [];
+		let receipts: TaskDeliveryReceipts = {};
 		if (Array.isArray(parsed)) {
 			candidateTasks = parsed;
 		} else if (parsed && typeof parsed === 'object') {
@@ -514,25 +725,48 @@ export function parseProjectTasksFile(raw: string, defaultProjectPath?: string):
 			if (Array.isArray(record.tasks)) {
 				candidateTasks = record.tasks;
 			}
+			receipts = parseDeliveryReceipts(record.receipts);
 		}
 		const valid = candidateTasks.filter(isStudioTask);
-		return sanitizeLoadedTasks(valid, defaultProjectPath);
+		return { tasks: sanitizeLoadedTasks(valid, defaultProjectPath), receipts };
 	} catch {
-		return [];
+		return { tasks: [], receipts: {} };
 	}
+}
+
+/** Valida le ricevute: una voce malformata si scarta, le altre restano. */
+export function parseDeliveryReceipts(value: unknown): TaskDeliveryReceipts {
+	const receipts: TaskDeliveryReceipts = {};
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return receipts;
+	for (const [deliveryId, entry] of Object.entries(value as Record<string, unknown>)) {
+		if (!deliveryId.trim() || !entry || typeof entry !== 'object') continue;
+		const raw = entry as Record<string, unknown>;
+		if (typeof raw.taskId !== 'string' || !raw.taskId.trim()) continue;
+		const at = typeof raw.at === 'number' && Number.isFinite(raw.at) && raw.at >= 0 ? raw.at : 0;
+		receipts[deliveryId] = { taskId: raw.taskId.trim(), at };
+	}
+	return receipts;
 }
 
 /**
  * Serializzazione per il file `.omp/tasks.json` di un progetto.
  */
-export function serializeProjectTasksFile(tasks: StudioTask[]): string {
+export function serializeProjectTasksFile(
+	tasks: StudioTask[],
+	receipts?: TaskDeliveryReceipts
+): string {
+	const clean: TaskDeliveryReceipts = {};
+	for (const [deliveryId, entry] of Object.entries(receipts ?? {})) {
+		if (entry && typeof entry.taskId === 'string' && entry.taskId.trim()) clean[deliveryId] = entry;
+	}
 	const payload: ProjectTaskFile = {
 		version: 1,
 		tasks: tasks.map((task) => ({
 			...task,
 			// Assicuriamo che 'dispatching' non venga mai persistito come tale
 			status: task.status === 'dispatching' ? 'queued' : task.status
-		}))
+		})),
+		...(Object.keys(clean).length > 0 ? { receipts: clean } : {})
 	};
 	return JSON.stringify(payload, null, 2);
 }
@@ -631,4 +865,68 @@ export function applyTaskModeDirectives(prompt: string, options?: StudioTaskOpti
 		if (d) legacySnapshots.push(createDirectiveSnapshot(d));
 	}
 	return applyTaskDirectives(prompt, legacySnapshots.length > 0 ? legacySnapshots : undefined);
+}
+
+/**
+ * Metadati della fusione (S11-Q3): massimo per gruppo, così la fusione è
+ * idempotente e simmetrica. `updatedAt` resta la sintesi più alta.
+ */
+export function mergeTaskMetadata(local: StudioTask, remote: StudioTask, merged: StudioTask): StudioTask {
+	const versions: TaskFieldVersions = { ...(local.fieldVersions ?? {}) };
+	for (const [key, value] of Object.entries(remote.fieldVersions ?? {})) {
+		if (typeof value !== 'number') continue;
+		const current = versions[key as keyof TaskFieldVersions];
+		if (typeof current !== 'number' || value > current) versions[key as keyof TaskFieldVersions] = value;
+	}
+	let summary = Math.max(local.updatedAt, remote.updatedAt, merged.updatedAt);
+	for (const value of Object.values(versions)) {
+		if (typeof value === 'number' && value > summary) summary = value;
+	}
+	// Una voce scritta prima del formato non guadagna un `{}` di metadati solo
+	// per essere stata fusa: il file resta com'era.
+	const hasVersions = Boolean(local.fieldVersions || remote.fieldVersions);
+	const next: StudioTask = {
+		...merged,
+		updatedAt: summary,
+		...(hasVersions ? { fieldVersions: versions } : {})
+	};
+	const stateAt = Math.max(
+		typeof local.stateAt === 'number' ? local.stateAt : 0,
+		typeof remote.stateAt === 'number' ? remote.stateAt : 0
+	);
+	if (stateAt > 0) next.stateAt = stateAt;
+	if (!next.createdAt && remote.createdAt) next.createdAt = remote.createdAt;
+	if (!next.deliveryId && remote.deliveryId) next.deliveryId = remote.deliveryId;
+	return next;
+}
+
+/** Il formato dei task, nella forma che serve a `mergeQueues`/`mergeHostQueue`. */
+export const STUDIO_TASK_FIELD_SPEC: FieldMergeSpec<StudioTask> = {
+	groups: TASK_FIELD_GROUPS,
+	keys: TASK_FIELD_KEYS,
+	version: (task, group) => taskFieldVersion(task, group as TaskFieldGroup),
+	lifecycleAt: taskLifecycleAt,
+	mergeMeta: mergeTaskMetadata
+};
+
+/**
+ * Id deterministico di una consegna (R-MI-15, R-REM-22): un nuovo tentativo
+ * con la stessa identità non può creare una seconda voce, nemmeno se la
+ * ricevuta è andata persa con un file riscritto da un tool vecchio.
+ */
+export function deliveryTaskId(deliveryId: string): string {
+	const hash = (seed: number): string => {
+		let h1 = 0xdeadbeef ^ seed;
+		let h2 = 0x41c6ce57 ^ seed;
+		for (let index = 0; index < deliveryId.length; index += 1) {
+			const code = deliveryId.charCodeAt(index);
+			h1 = Math.imul(h1 ^ code, 2654435761);
+			h2 = Math.imul(h2 ^ code, 1597334677);
+		}
+		h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+		h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+		return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+	};
+	const hex = hash(0x9e3779b9) + hash(0x85ebca6b);
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }

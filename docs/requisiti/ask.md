@@ -160,3 +160,7 @@ Piano: `docs/PLAN.md`, «Correzioni pre-1.11.0». Test scritti prima della corre
 - **ASK-003 (RV-A1):** un modulo `ask` aperto resta visibile dopo un reload della finestra o l'apertura da un'altra macchina: il frame ripetuto si attiva se lo storico ha la tool call `ask` senza risultato, e ogni ricostruzione dello storico sblocca un modulo parcheggiato. Prova: `test/agent-session-recovery.test.ts`, «Modulo ask dopo un reload». Scenario reale con due macchine ancora da eseguire.
 - **ASK-007 (RV-A3):** SVG oltre 4 KB nel modulo arrivano completi; i primi 4 KB servono solo a riconoscerli. Prova: `test/studio-ask-media.test.ts`.
 - **ASK-009 (RV-A4):** una bozza della Companion arrivata dopo la chiusura della domanda non viene più memorizzata. Prova: `test/prompt-bus.test.ts`, «4c».
+
+## Versione minima per il parser HTML (S11-O1, 2026-11-30)
+
+ASK-001 e ASK-004 richiedono `omp 19.2.0` o successivo: il parser `tools/html-form/*` esiste da quella versione e il ripiego su `pi-tui/html-form` è stato tolto perché su omp 19.3 faceva rifiutare l'intera estensione. Sotto la soglia la domanda fallisce con un errore esplicito che chiede di aggiornare omp; Studio intanto propone l'aggiornamento dal chip e dal passo Motore (SET-010, SET-021). Prova automatica: `setup::tests::versione_minima_di_omp`, `test/studio-ask-media.test.ts`; scenario reale su 19.1, 19.2 e 19.3 da eseguire.

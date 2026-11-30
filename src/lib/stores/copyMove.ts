@@ -90,11 +90,18 @@ async function retrying<T>(step: () => Promise<T>): Promise<T> {
  * Istantanea delle modifiche non committate della partenza, oppure `null` se
  * la cartella è pulita. La partenza deve essere sul commit che l'arrivo
  * riceverà: altrimenti l'applicazione avverrebbe su un albero sbagliato.
+ *
+ * «Nessuna modifica» e un errore non si confondono (S11-S1): un worktree
+ * pulito arriva come JSON `null` — non come un errore Git, che resta
+ * un'eccezione — e un cambio di base si controlla *prima* di dichiarare
+ * pulito, così non passa per «niente da portare».
  */
 export async function snapshotChanges(move: Pick<WipMove, 'fromPath' | 'fromMachine'>, commit: string): Promise<WipSnapshot | null> {
-	const snapshot = await invoke<WipSnapshot>('copy_wip_snapshot', { projectPath: move.fromPath }, { machine: move.fromMachine ?? LOCAL_MACHINE });
-	if (!snapshot.files) return null;
+	const snapshot = await invoke<WipSnapshot | null>('copy_wip_snapshot', { projectPath: move.fromPath }, { machine: move.fromMachine ?? LOCAL_MACHINE });
+	// `null` (o assente) è il contratto per il worktree pulito.
+	if (snapshot === null || snapshot === undefined) return null;
 	if (snapshot.base !== commit) throw new Error('copy_wip_base');
+	if (!snapshot.files) return null;
 	return snapshot;
 }
 

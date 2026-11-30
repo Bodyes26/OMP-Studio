@@ -86,6 +86,10 @@ export interface ProjectTask {
 	options?: TaskOptions;
 	schedule?: TaskSchedule;
 	resume?: TaskResume;
+	/** Metadati di Studio per campo (S11-Q3): conservati e aggiornati, mai reinterpretati. */
+	fieldVersions?: Record<string, number>;
+	stateAt?: number;
+	deliveryId?: string;
 	// Campi di Studio (immagini, titolo generato, ...): conservati cosi' come sono.
 	[extra: string]: unknown;
 }
@@ -93,6 +97,58 @@ export interface ProjectTask {
 export interface ProjectTaskPayload {
 	version: 1;
 	tasks: ProjectTask[];
+	/** Ricevute di consegna di Studio (R-MI-15): si conservano, non si interpretano. */
+	receipts?: Record<string, unknown>;
+}
+
+/**
+ * Metadati per campo scritti da Studio (S11-Q3). Il tool li conserva e li
+ * aggiorna quando modifica un campo: senza, una sua modifica sembrerebbe del
+ * record intero e cancellerebbe quella di un campo diverso fatta altrove.
+ */
+export const TASK_FIELD_GROUPS = ["content", "options", "schedule", "machine", "position", "state"] as const;
+export type TaskFieldGroup = (typeof TASK_FIELD_GROUPS)[number];
+
+function taskInstant(task: ProjectTask): number {
+	let max = Math.max(task.updatedAt || 0, task.createdAt || 0, task.stateAt || 0);
+	for (const value of Object.values(task.fieldVersions ?? {})) {
+		if (typeof value === "number" && value > max) max = value;
+	}
+	return max;
+}
+
+/**
+ * Istante logico del file: maggiore di ogni istante gia' scritto e di
+ * `Date.now()`. Gli orologi di due macchine non si confrontano; una scrittura
+ * fatta dopo aver visto il file lo supera sempre.
+ */
+function nextInstant(tasks: readonly ProjectTask[]): number {
+	let max = 0;
+	for (const task of tasks) max = Math.max(max, taskInstant(task));
+	return Math.max(Date.now(), max + 1);
+}
+
+function stampFields(task: ProjectTask, groups: readonly TaskFieldGroup[], at: number): void {
+	const previous = task.updatedAt;
+	const versions: Record<string, number> = { ...(task.fieldVersions ?? {}) };
+	for (const group of TASK_FIELD_GROUPS) {
+		if (typeof versions[group] === "number") continue;
+		versions[group] = group === "state" ? (task.stateAt ?? previous) : previous;
+	}
+	for (const group of groups) versions[group] = at;
+	versions.meta = Math.max(at, typeof versions.meta === "number" ? versions.meta : 0);
+	task.fieldVersions = versions;
+	task.updatedAt = Math.max(at, previous);
+	if (groups.includes("state")) task.stateAt = at;
+}
+
+/** Voce nuova: ogni gruppo parte dallo stesso istante, come fa lo store di Studio. */
+function initializeFields(task: ProjectTask, at: number): void {
+	const versions: Record<string, number> = { meta: at, state: at };
+	for (const group of TASK_FIELD_GROUPS) versions[group] = at;
+	task.fieldVersions = versions;
+	task.stateAt = at;
+	task.updatedAt = Math.max(task.updatedAt, at);
 }
 
 export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
@@ -392,19 +448,34 @@ export function ensureProjectOmpDir(cwd: string): string {
  * illeggibile) viene propagato: trattarlo come coda vuota farebbe cancellare
  * la coda al primo salvataggio successivo.
  */
+export interface ProjectTaskFile {
+	tasks: ProjectTask[];
+	receipts: Record<string, unknown>;
+}
+
 export function loadProjectTasks(cwd: string): ProjectTask[] {
+	return loadProjectTaskFile(cwd).tasks;
+}
+
+/** File completo: i task e le ricevute di consegna che Studio scrive insieme. */
+export function loadProjectTaskFile(cwd: string): ProjectTaskFile {
 	const filePath = join(cwd, ".omp", "tasks.json");
 	try {
 		const raw = readFileSync(filePath, "utf8");
-		if (!raw.trim()) return [];
+		if (!raw.trim()) return { tasks: [], receipts: {} };
 		const parsed = JSON.parse(raw);
+		const payload = parsed && !Array.isArray(parsed) && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
 		const list: unknown[] = Array.isArray(parsed)
 			? parsed
-			: parsed && typeof parsed === "object" && Array.isArray(parsed.tasks)
-				? parsed.tasks
+			: payload && Array.isArray(payload.tasks)
+				? payload.tasks
 				: [];
+		const receipts =
+			payload && payload.receipts && typeof payload.receipts === "object" && !Array.isArray(payload.receipts)
+				? (payload.receipts as Record<string, unknown>)
+				: {};
 
-		return list
+		const tasks = list
 			.filter((t): t is ProjectTask => {
 				if (!t || typeof t !== "object") return false;
 				const cand = t as Record<string, unknown>;
@@ -437,8 +508,9 @@ export function loadProjectTasks(cwd: string): ProjectTask[] {
 				return rest as ProjectTask;
 			})
 			.sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
+		return { tasks, receipts };
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { tasks: [], receipts: {} };
 		throw err;
 	}
 }
@@ -446,18 +518,22 @@ export function loadProjectTasks(cwd: string): ProjectTask[] {
 /**
  * Salva i task in `.omp/tasks.json` in modo atomico.
  */
-export function saveProjectTasks(cwd: string, tasks: ProjectTask[]): void {
+export function saveProjectTasks(cwd: string, tasks: ProjectTask[], receipts?: Record<string, unknown>): void {
 	const ompDir = ensureProjectOmpDir(cwd);
 	const targetPath = join(ompDir, "tasks.json");
 	const tempPath = join(ompDir, `tasks.json.tmp.${process.pid}.${Date.now()}`);
 
+	// Le ricevute le scrive Studio: questo tool non le interpreta e non deve
+	// cancellarle riscrivendo la coda (un lavoro gia' consegnato tornerebbe).
+	const kept = receipts ?? loadProjectTaskFile(cwd).receipts;
 	const payload: ProjectTaskPayload = {
 		version: 1,
 		tasks: tasks.map((t, idx) => ({
 			...t,
 			position: idx,
 			options: normalizeTaskOptions(t.options)
-		}))
+		})),
+		...(Object.keys(kept).length > 0 ? { receipts: kept } : {})
 	};
 
 	const content = JSON.stringify(payload, null, 2);
@@ -673,14 +749,16 @@ class TasksTuiOverlay {
 				// Salva nuovo task
 				const prompt = this.newPromptBuffer.trim();
 				if (prompt) {
+					const at = nextInstant(this.tasks);
 					const newTask: ProjectTask = {
 						id: randomUUID(),
 						prompt,
 						position: this.tasks.length,
 						status: "queued",
-						createdAt: Date.now(),
-						updatedAt: Date.now()
+						createdAt: at,
+						updatedAt: at
 					};
+					initializeFields(newTask, at);
 					this.tasks.push(newTask);
 					this.selectedIndex = this.tasks.length - 1;
 					this.statusMessage = tr("Task aggiunto con successo!", "Task added successfully!");
@@ -741,7 +819,7 @@ class TasksTuiOverlay {
 					abandoned: "queued"
 				};
 				current.status = nextStatus[current.status] || "queued";
-				current.updatedAt = Date.now();
+				stampFields(current, ["state"], nextInstant(this.tasks));
 				this.statusMessage = tr(`Stato aggiornato a: ${current.status}`, `Status changed to: ${current.status}`);
 				this.saveAndRefresh();
 			}
@@ -799,10 +877,10 @@ class TasksTuiOverlay {
 			const task = this.tasks[this.selectedIndex];
 			if (task) {
 				task.status = "in_progress";
-				task.updatedAt = Date.now();
 				// Invio e' il gesto esplicito: scavalca e toglie la programmazione,
 				// altrimenti Studio lo rilancerebbe al reset.
 				delete task.schedule;
+				stampFields(task, ["state", "schedule"], nextInstant(this.tasks));
 				saveProjectTasks(this.cwd, this.tasks);
 
 				// Invia il prompt a OMP applicando le direttive
@@ -1047,16 +1125,18 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 					const schedule = scheduleFromParams(params);
 					if (typeof schedule === "string") return errorResult(schedule);
 
+					const at = nextInstant(tasks);
 					const newTask: ProjectTask = {
 						id: randomUUID(),
 						prompt,
 						position: tasks.length,
 						status: params.status || "queued",
-						createdAt: Date.now(),
-						updatedAt: Date.now(),
+						createdAt: at,
+						updatedAt: at,
 						options
 					};
 					if (schedule) newTask.schedule = schedule;
+					initializeFields(newTask, at);
 
 					tasks.push(newTask);
 					saveProjectTasks(cwd, tasks);
@@ -1075,6 +1155,12 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 
 					const schedule = scheduleFromParams(params);
 					if (typeof schedule === "string") return errorResult(schedule);
+					const before = {
+						prompt: task.prompt,
+						status: task.status,
+						schedule: JSON.stringify(task.schedule ?? null),
+						options: JSON.stringify(task.options ?? null)
+					};
 					if (params.prompt !== undefined) task.prompt = String(params.prompt);
 					if (params.status !== undefined) task.status = params.status;
 					if (schedule === null) delete task.schedule;
@@ -1114,6 +1200,14 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 							prewalk: updatedPrewalk
 						});
 					}
+					// Solo i campi cambiati prendono un istante proprio (S11-Q3): le
+					// modifiche fatte altrove nel frattempo restano valide.
+					const groups: TaskFieldGroup[] = [];
+					if (task.prompt !== before.prompt) groups.push("content");
+					if (task.status !== before.status) groups.push("state");
+					if (JSON.stringify(task.schedule ?? null) !== before.schedule) groups.push("schedule");
+					if (JSON.stringify(task.options ?? null) !== before.options) groups.push("options");
+					if (groups.length > 0) stampFields(task, groups, nextInstant(tasks));
 					saveProjectTasks(cwd, tasks);
 
 					return textResult(`Task '${id}' updated successfully (status: ${task.status}).`, { task });

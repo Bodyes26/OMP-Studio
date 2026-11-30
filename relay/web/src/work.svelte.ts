@@ -41,7 +41,8 @@ import {
 	machineOptions,
 	machinesAreLinked,
 	proposedMachine,
-	runTaskCopy
+	runTaskTarget,
+	type TaskRunTarget
 } from './multiMachine.ts';
 import { t } from './i18n.ts';
 
@@ -441,7 +442,10 @@ class WorkSheetStore {
 		const task = this.task;
 		if (!group) throw { code: 'not_found', message: t('errUnknown') } as CommandError;
 		const fallback = group.copies.find((copy) => copy.hostId === this.hostId);
-		return task ? editTaskCopy(group, task, fallback) : createTaskCopy(group, this.machineId);
+		// La macchina del foglio, non quella dello snapshot: una modifica fatta
+		// insieme al cambio di assegnazione va dove l'utente l'ha assegnata.
+		const current = task && this.withOptions ? { ...task, machineId: this.machineId ?? undefined } : task;
+		return current ? editTaskCopy(group, current, fallback) : createTaskCopy(group, this.machineId);
 	}
 
 	/** Un ruolo nuovo porta con se' modello e ragionamento, come in Studio. */
@@ -695,13 +699,25 @@ class WorkSheetStore {
 			if (this.mode === 'new') {
 				// La macchina scelta decide dove parte (R-REM-20).
 				const target = this.createTarget();
+				// Macchina scelta ma spenta: il lavoro si mette in coda con la sua
+				// assegnazione (R-REM-22), invece di partire su un'altra copia o
+				// di farsi rifiutare l'avvio dall'host.
+				const assignedName = this.machineId
+					? this.machines.find((machine) => machine.id === this.machineId)?.name
+					: undefined;
+				const assignedOffline = Boolean(this.machineId) && !this.machines.some(
+					(machine) => machine.id === this.machineId && machine.online
+				);
 				// RV-R2: «Avvia ora» non si differisce. Un avvio conservato dal
 				// relay partirebbe da solo al ritorno della macchina, senza
 				// nessuno davanti, e un secondo tocco ne creerebbe un altro.
 				// Il lavoro si mette in coda, che e' quanto chiede R-REM-22.
-				if (!target.online && this.deferable) {
+				if ((!target.online && this.deferable) || assignedOffline) {
 					this.busy = false;
 					await this.queue();
+					if (assignedOffline && assignedName) {
+						this.showToast(t('workDeferredToast', { machine: assignedName }));
+					}
 					return;
 				}
 				if (this.withOptions) {
@@ -734,12 +750,38 @@ class WorkSheetStore {
 				}
 			} else if (this.taskId) {
 				// «Avvia» va alla macchina del lavoro, poi all'auto-avvio, poi
-				// all'ultima usata (R-REM-19).
+				// all'ultima usata (R-REM-19). L'assegnazione e' quella appena
+				// confermata dal foglio (S11-Q2): dopo un cambio di macchina non si
+				// usa la copia ancora in ritardo nello snapshot.
 				const group = this.group;
 				const task = this.task;
-				const target = group && task ? runTaskCopy(group, task) : this.editTarget();
+				if (!group || !task) {
+					this.error = t('errUnknown');
+					return;
+				}
+				const assignment = this.withOptions ? this.machineId : (this.machineId ?? task.machineId ?? null);
+				const decision = runTaskTarget(group, task, assignment);
+				if (decision.kind === 'unavailable') {
+					// La scelta si salva comunque su una copia raggiungibile; l'avvio
+					// no: una macchina spenta e' uno stato esplicito (R-REM-22).
+					const update = this.updateCommand();
+					if (update) {
+						try {
+							const fallback = this.editTarget();
+							await connection.sendCommand(fallback.hostId, { ...update, projectId: fallback.project.id });
+							this.captureBaseline();
+						} catch {
+							// Il salvataggio non cambia l'esito dell'avvio.
+						}
+					}
+					this.error = this.unavailableText(decision);
+					return;
+				}
+				const target: ProjectCopy = decision.copy;
 				const update = this.updateCommand();
 				if (update) {
+					// Aggiornamento e avvio sulla stessa copia: l'host che avvia ha
+					// gia' l'assegnazione confermata.
 					await connection.sendCommand(target.hostId, { ...update, projectId: target.project.id });
 					this.captureBaseline();
 				}
@@ -756,6 +798,12 @@ class WorkSheetStore {
 		} finally {
 			this.busy = false;
 		}
+	}
+
+	/** Macchina non disponibile: dice quale, invece di avviare altrove (S11-Q2). */
+	private unavailableText(target: Extract<TaskRunTarget, { kind: 'unavailable' }>): string {
+		const machine = target.name ?? target.machineId;
+		return `${t('workOnMachine', { machine })}: ${t('errHostOffline')}`;
 	}
 
 	/** Programmazione di un lavoro in coda: si applica subito, come in Studio. */

@@ -79,9 +79,10 @@ Object.assign(globalThis, { window: win, localStorage: win.localStorage, documen
 const { projectStore } = await import('../src/lib/stores/projects.svelte.ts');
 const { laneStore } = await import('../src/lib/stores/lanes.svelte.ts');
 const { sessionRegistry } = await import('../src/lib/agent/sessionRegistry.ts');
-const { continueSessionOn, machineSwitchNotice, undoMovedChanges } = await import(
+const { continueSessionOn, machineSwitchNotice, undoMovedChanges, cancelMachineSwitch } = await import(
 	'../src/lib/agent/sessionMove.ts'
 );
+const { snapshotChanges } = await import('../src/lib/stores/copyMove.ts');
 const { createMainLane, canonicalProjectPath, projectId } = await import('../src/lib/types/lanes.ts');
 
 const SOURCE_PATH = '/Users/me/dev/app';
@@ -326,5 +327,228 @@ describe('Annulla dello spostamento: la destinazione conta (R-MI-28)', () => {
 		const snapshots = calls.filter((call) => call.command === 'copy_wip_snapshot').map((call) => call.args.projectPath);
 		assert.deepEqual(snapshots, [DEST_PATH], 'il trasporto parte dalla destinazione');
 		assert.equal(machineSwitchNotice('lane:dest:main')?.kind, 'moved-back');
+	});
+});
+
+/** La corsia di arrivo che il flusso trova già aperta (nessun worktree da creare). */
+function laneRecord(ownerId: string, id: string, branch: string, path: string) {
+	return {
+		projectId: ownerId, laneId: id, title: 'corsia', workspacePath: path,
+		branch, baseCommit: HEAD, headCommit: HEAD, targetBranch: null, createdAt: 0,
+		status: 'active', origin: 'local', sessionId: null, openFiles: [], activeFile: null,
+		surface: 'gui', kind: 'git', recoveryState: 'none', archiveReason: null,
+		archivedAt: null, recoveredAt: null, closedAt: null
+	} as never;
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('Chat fra copie pulite (S11-S1)', () => {
+	it('una chat non vuota passa senza istantanea WIP e senza ripulire la partenza', async () => {
+		backend = standardBackend({
+			// Il contratto nuovo: worktree pulito = JSON null, non un errore.
+			copy_wip_snapshot: () => null,
+			session_move_export: () => '{"type":"session"}'
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		let resumed = 0;
+
+		const result = await continueSessionOn(source, dest, session(), async () => {
+			resumed++;
+		});
+
+		assert.equal(result, 'moved');
+		assert.equal(resumed, 1, 'la chat arriva lo stesso');
+		assert.ok(!commands().includes('copy_wip_receive'), 'niente da ricevere');
+		assert.ok(!commands().includes('copy_wip_finish'), 'la partenza era già pulita');
+		assert.deepEqual(
+			dialogs.filter((entry) => entry.kind === 'warning' || entry.kind === 'error'),
+			[],
+			'nessun errore: «nessuna modifica» non è un guasto'
+		);
+	});
+
+	it('la stessa chat pulita si sposta da una corsia', async () => {
+		const LANE_PATH = '/Users/me/dev/app-lane';
+		backend = standardBackend({
+			copy_wip_snapshot: () => null,
+			copy_receive_lane_branch: () => 'omp/continued-1',
+			session_move_export: () => '{"type":"session"}'
+		});
+		const dest = projectStore.projects[1];
+		laneStore.lanes = [laneRecord(String(dest.id), 'lane-9', 'omp/continued-1', LANE_PATH)];
+		const source = projectStore.projects[0];
+		const laneSource = {
+			...source,
+			lane: { ...source.lane, laneId: 'lane-1' as never, branch: 'omp/feature', workspacePath: SOURCE_PATH }
+		};
+		projectStore.projects = [laneSource, dest] as never;
+		let resumed = 0;
+
+		const result = await continueSessionOn(laneSource as never, dest, session(), async () => {
+			resumed++;
+		});
+
+		assert.equal(result, 'moved', dialogs.map((entry) => entry.message).join('\n'));
+		assert.equal(resumed, 1);
+		assert.ok(!commands().includes('copy_wip_finish'), 'la partenza della corsia era pulita');
+	});
+
+	it('un cambio di base non viene scambiato per «pulito»', async () => {
+		// L'istantanea è di un altro commit: applicarla su questo albero
+		// sarebbe sbagliato. Deve fermarsi, non sparire come «niente da portare».
+		backend = standardBackend({
+			copy_wip_snapshot: () => ({ id: 'wip-1', commit: HEAD, base: 'b'.repeat(40), branch: 'main', files: 0 })
+		});
+		await assert.rejects(
+			snapshotChanges({ fromPath: SOURCE_PATH }, HEAD),
+			/copy_wip_base/,
+			'un cambio di base è un errore vero'
+		);
+	});
+});
+
+describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
+	it('un errore di trasporto ritenta con lo stesso transcript', async () => {
+		let attempts = 0;
+		const transcripts: string[] = [];
+		backend = standardBackend({
+			session_move_export: () => '{"type":"session"}',
+			session_move_import: (call) => {
+				attempts++;
+				transcripts.push(String(call.args.transcript));
+				if (attempts === 1) throw new Error('connection lost');
+				return { reused: false, version: 'v1' };
+			}
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const result = await continueSessionOn(source, dest, session(), async () => {});
+
+		assert.equal(result, 'moved');
+		assert.equal(attempts, 2, 'il tentativo si ripete');
+		assert.equal(new Set(transcripts).size, 1, 'sempre la stessa versione, mai un transcript riletto');
+	});
+
+	it('un esito incerto lascia la partenza protetta e le modifiche dove sono', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		let imports = 0;
+		backend = standardBackend({
+			session_move_export: () => '{"type":"session"}',
+			session_move_import: () => {
+				imports++;
+				throw new Error('connection lost');
+			}
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		const running = continueSessionOn(source, dest, session(), async () => {
+			throw new Error('non deve riaprire');
+		});
+		for (let step = 0; step < 8; step++) {
+			await flush();
+			t.mock.timers.tick(5_000);
+		}
+		const result = await running;
+
+		assert.equal(result, 'blocked');
+		assert.equal(imports, 3, 'i tentativi si esauriscono con lo stesso payload');
+		assert.ok(
+			!calls.some((call) => call.command === 'session_move_export' && call.args.clearMarker === true),
+			'la partenza resta protetta: non si sa se la destinazione ha scritto'
+		);
+		assert.ok(
+			!calls.some((call) => call.command === 'copy_wip_snapshot' && call.args.projectPath === DEST_PATH),
+			'le modifiche non tornano indietro'
+		);
+		const text = dialogs.map((entry) => entry.message).join('\n');
+		assert.match(text, /read-only here/, `si dice che prosegue sull'altra macchina: ${text}`);
+		assert.ok(!text.includes('session-move-refused'), 'nessun marker interno a schermo');
+	});
+
+	it('un rifiuto certo riporta indietro chat e modifiche, una volta sola', async () => {
+		let imports = 0;
+		backend = standardBackend({
+			session_move_export: () => '{"type":"session"}',
+			session_move_import: () => {
+				imports++;
+				throw new Error('session-move-refused:The destination already has a different version of this session');
+			}
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const result = await continueSessionOn(source, dest, session(), async () => {});
+
+		assert.equal(result, 'blocked');
+		assert.equal(imports, 1, 'un rifiuto certo non si ritenta');
+		assert.equal(
+			calls.filter((call) => call.command === 'session_move_export' && call.args.clearMarker === true).length,
+			1,
+			'la chat torna scrivibile qui'
+		);
+		const snapshots = calls
+			.filter((call) => call.command === 'copy_wip_snapshot')
+			.map((call) => call.args.projectPath);
+		assert.deepEqual(snapshots, [SOURCE_PATH, DEST_PATH], 'le modifiche tornano alla partenza');
+		const text = dialogs.map((entry) => entry.message).join('\n');
+		assert.match(text, /different version/);
+		assert.ok(!text.includes('session-move-refused'), 'il marker interno non arriva all utente');
+	});
+
+	it('se la riapertura fallisce la chat resta all arrivo e non torna indietro', async () => {
+		backend = standardBackend({ session_move_export: () => '{"type":"session"}' });
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const result = await continueSessionOn(source, dest, session(), async () => {
+			throw new Error('reopen failed');
+		});
+
+		assert.equal(result, 'blocked');
+		assert.ok(
+			!calls.some((call) => call.command === 'session_move_export' && call.args.clearMarker === true),
+			'la partenza resta protetta: la storia è arrivata'
+		);
+		assert.ok(
+			!calls.some((call) => call.command === 'copy_wip_snapshot' && call.args.projectPath === DEST_PATH),
+			'le modifiche non tornano indietro'
+		);
+		assert.match(dialogs.map((entry) => entry.message).join('\n'), /reopen the session/);
+	});
+});
+
+describe('«Annulla» della prenotazione (S11-S3)', () => {
+	it('resta oltre i 30 secondi e annullarla ferma davvero lo spostamento', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		// Un job in background tiene il turno aperto: lo spostamento si prenota.
+		const active = { ...session(), settle: { running: true, settled: false } } as never;
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const result = await continueSessionOn(source, dest, active, async () => {});
+		assert.equal(result, 'deferred');
+		assert.equal(machineSwitchNotice('lane:source:main')?.kind, 'deferred');
+
+		t.mock.timers.tick(31_000);
+		await flush();
+		assert.equal(
+			machineSwitchNotice('lane:source:main')?.kind,
+			'deferred',
+			'la prenotazione non scade con l avviso informativo: «Annulla» resta'
+		);
+
+		cancelMachineSwitch('lane:source:main');
+		assert.equal(machineSwitchNotice('lane:source:main'), null, 'annullato: il comando sparisce');
+
+		calls = [];
+		(active as unknown as { settle: { running: boolean; settled: boolean } }).settle = { running: false, settled: true };
+		for (let step = 0; step < 4; step++) {
+			t.mock.timers.tick(1_000);
+			await flush();
+		}
+		assert.ok(!commands().includes('session_move_export'), 'nessun trasferimento dopo l annullamento');
 	});
 });

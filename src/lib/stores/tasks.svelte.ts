@@ -18,11 +18,21 @@ import {
 	parsePersistedState,
 	sanitizeLoadedTasks,
 	applyTaskModeDirectives,
+	parseProjectTaskFile,
 	parseProjectTasksFile,
 	serializeProjectTasksFile,
 	pruneOrigins,
 	mergeOriginRecords,
-	taskRunFromOrigin
+	taskRunFromOrigin,
+	initializeTaskFields,
+	stampTaskFields,
+	taskFieldInstants,
+	STUDIO_TASK_FIELD_SPEC,
+	deliveryTaskId,
+	DELIVERY_RETENTION_MS,
+	type PersistedDelivery,
+	type TaskDeliveryReceipts,
+	type TaskFieldGroup
 } from './taskSerialization';
 import type { TaskRunRecord } from '#lib/types/lanes.ts';
 import { QueueHydration, mergeHydratedTasks, mergeReloadedTasks } from './taskHydration';
@@ -170,6 +180,16 @@ class TaskStore {
 	 * confronta con l'istante in cui la modifica è partita.
 	 */
 	deliveredAcks = $state<Record<string, number>>({});
+	/**
+	 * Ricevute di consegna per progetto (R-MI-15, R-REM-22): stanno nel file
+	 * `.omp/tasks.json` insieme ai task, così task e ricevuta si scrivono con lo
+	 * stesso rename. Qui ne vive la copia in memoria.
+	 */
+	private readonly receipts = new Map<string, TaskDeliveryReceipts>();
+	/** Specchio globale delle consegne, per gli scrittori che perdono le ricevute. */
+	private deliveries = new Map<string, PersistedDelivery>();
+	/** Consegne in corso per chiave: due ricevute dello stesso lavoro non creano due task. */
+	private readonly deliveryLocks = new Map<string, Promise<{ taskId: string; created: boolean }>>();
 
 	constructor() {
 		void this.init();
@@ -187,6 +207,49 @@ class TaskStore {
 
 	private get isTauri(): boolean {
 		return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+	}
+
+	/** Come questa macchina si chiama in una coda: id assoluto, o `local` se non c'e'. */
+	private ownMachineId(): string {
+		return linkStore.status.machineId?.trim() || LOCAL_MACHINE;
+	}
+
+	/**
+	 * L'id da salvare per una macchina scelta qui (S11-Q2): l'id assoluto del
+	 * collegamento, cosi' la prima replica non porta un `local` che altrove
+	 * vale «io». Senza collegamento resta `local`, che la lettura converte con
+	 * la macchina che ha scritto la coda.
+	 */
+	private absoluteMachine(machineId: string | null | undefined): string | undefined {
+		const asked = machineId?.trim();
+		if (!asked) return undefined;
+		if (asked === LOCAL_MACHINE) return this.ownMachineId();
+		return asked;
+	}
+
+	/** Contenuto del file di progetto, ricevute comprese (si scrivono insieme). */
+	private fileContent(key: string, tasks: readonly StudioTask[]): string {
+		return serializeProjectTasksFile(tasks as StudioTask[], this.receipts.get(key));
+	}
+
+	/**
+	 * Unisce le ricevute lette dal disco a quelle in memoria. Non si sostituisce
+	 * la mappa: una consegna appena scritta e non ancora riletta non deve
+	 * sparire e far ricreare il lavoro.
+	 */
+	private absorbReceipts(key: string, projectPath: string, receipts: TaskDeliveryReceipts): void {
+		const current: TaskDeliveryReceipts = { ...(this.receipts.get(key) ?? {}) };
+		for (const [deliveryId, entry] of Object.entries(receipts)) {
+			const known = current[deliveryId];
+			if (!known || entry.at >= known.at) current[deliveryId] = entry;
+			this.deliveries.set(this.deliveryKey(key, deliveryId), {
+				projectPath,
+				taskId: entry.taskId,
+				at: entry.at
+			});
+			logicalClock.observe(entry.at);
+		}
+		this.receipts.set(key, current);
 	}
 
 	private async init() {
@@ -212,6 +275,12 @@ class TaskStore {
 			for (const ids of Object.values(this.removed)) {
 				for (const at of Object.values(ids)) logicalClock.observe(at);
 			}
+			// Consegne gia' fatte: lo specchio globale copre gli scrittori che
+			// riscrivono il file di progetto senza conservarne le ricevute.
+			for (const [deliveryKey, entry] of Object.entries(persisted.deliveries ?? {})) {
+				this.deliveries.set(deliveryKey, entry);
+				logicalClock.observe(entry.at);
+			}
 			// Code dei progetti remoti con le modifiche non ancora consegnate:
 			// restano dopo un riavvio anche se l'altra macchina è spenta (R-MI-15).
 			for (const [key, saved] of Object.entries(persisted.remoteQueues ?? {})) {
@@ -230,7 +299,9 @@ class TaskStore {
 					// lo accerta e, se ha chiuso il progetto, ferma i tentativi.
 					orphaned: false
 				});
-				for (const task of restored) logicalClock.observe(task.updatedAt);
+				for (const task of restored) {
+					for (const at of taskFieldInstants(task)) logicalClock.observe(at);
+				}
 				this.tasks = [...this.tasks.filter((task) => task.projectPath !== key), ...restored];
 			}
 			this.refreshAwaitingDelivery();
@@ -358,10 +429,12 @@ class TaskStore {
 				entry.tasks.map((task) => ({ ...task, projectPath: entry.key })),
 				machine
 			);
-			for (const task of host) logicalClock.observe(task.updatedAt);
+			for (const task of host) {
+				for (const at of taskFieldInstants(task)) logicalClock.observe(at);
+			}
 			const local = tasks.filter((task) => task.projectPath === entry.key);
 			const previousEdits = new Set(queue.edits);
-			const outcome = mergeHostQueue(local, host, queue.edits, this.removed[entry.key] ?? {});
+			const outcome = mergeHostQueue(local, host, queue.edits, this.removed[entry.key] ?? {}, STUDIO_TASK_FIELD_SPEC);
 			const edits = outcome.edits;
 			queue.edits = edits;
 			// L'host ha pubblicato un task che qui era ancora in attesa: è la
@@ -470,10 +543,24 @@ class TaskStore {
 			// Consegna in ritardo (F12): un orario già passato non parte da solo.
 			const held = holdOverdueSchedules(current, queue.edits, Date.now());
 			if (held.some((task, index) => task !== current[index])) {
+				// `missed` viaggia con la programmazione (S11-Q1/Q3): la marca ha
+				// un istante piu' recente dell'orario, o l'host la scarterebbe e
+				// il task ripartirebbe da solo appena consegnato.
+				const at = logicalClock.now();
+				for (const task of held) {
+					if (!task.schedule?.missed) continue;
+					stampTaskFields(task, ['schedule'], at);
+				}
 				const byId = new Map(held.map((task) => [task.id, task]));
 				this.tasks = this.tasks.map((task) => task.projectPath === key ? byId.get(task.id) ?? task : task);
 			}
-			const payload = JSON.stringify({ tasks: $state.snapshot(held), removed: this.removedFor(key) });
+			// Il `local` di questa coda specchiata vale l'host che la possiede: e'
+			// lui il proprietario delle voci, non chi guarda (S11-Q2).
+			const payload = JSON.stringify({
+				tasks: $state.snapshot(held),
+				removed: this.removedFor(key),
+				writer: queue.machine
+			});
 			try {
 				await bridge.send(queue.machine, queue.hostPath, payload);
 				queue.attempts = 0;
@@ -546,16 +633,21 @@ class TaskStore {
 		const content = await invoke<string>('project_tasks_read', { projectPath });
 		if (content && content.trim()) {
 			// Un `local` salvato prima di RV-F3 valeva «la macchina che ha scritto
-			// la coda»: qui quella macchina e' questa.
-			const fromDisk = migrateQueueMachine(parseProjectTasksFile(content, key), linkStore.status.machineId);
-			for (const task of fromDisk) logicalClock.observe(task.updatedAt);
-			this.lastWritten.set(key, serializeProjectTasksFile(fromDisk));
+			// la coda»: qui quella macchina e' questa, anche quando il collegamento
+			// non ha ancora un id (`local` resta se stesso, non diventa altro).
+			const parsed = parseProjectTaskFile(content, key);
+			const fromDisk = migrateQueueMachine(parsed.tasks, this.ownMachineId());
+			for (const task of fromDisk) {
+				for (const at of taskFieldInstants(task)) logicalClock.observe(at);
+			}
+			this.absorbReceipts(key, projectPath, parsed.receipts);
+			this.lastWritten.set(key, this.fileContent(key, fromDisk));
 			this.tasks = this.mergeProjectTasks(key, fromDisk);
 		} else {
 			// File assente o vuoto: la memoria e' l'unica copia della coda.
 			const inMemory = this.tasks.filter((task) => task.projectPath === key);
 			if (inMemory.length > 0) {
-				const toWrite = serializeProjectTasksFile(inMemory);
+				const toWrite = this.fileContent(key, inMemory);
 				await invoke('project_tasks_write', { projectPath, content: toWrite });
 				this.lastWritten.set(key, toWrite);
 			}
@@ -619,13 +711,23 @@ class TaskStore {
 	async adoptRemoteQueue(
 		projectPath: string,
 		remote: readonly StudioTask[],
-		remoteRemoved: RemovedTasks = {}
+		remoteRemoved: RemovedTasks = {},
+		writerId?: string | null
 	): Promise<void> {
 		if (!projectPath) return;
 		if (remote.length === 0 && Object.keys(remoteRemoved).length === 0) return;
 		await this.loadProject(projectPath);
 		const key = projectKey(projectPath);
-		for (const task of remote) logicalClock.observe(task.updatedAt);
+		// Un `local` nella coda arrivata vale la macchina che l'ha scritta
+		// (S11-Q2): se il payload non la dichiara, l'assegnazione non si puo'
+		// attribuire e si scarta invece di attribuirla a chi riceve.
+		const incoming = migrateQueueMachine(
+			remote.map((task) => ({ ...task, projectPath: key })),
+			writerId ?? undefined
+		);
+		for (const task of incoming) {
+			for (const at of taskFieldInstants(task)) logicalClock.observe(at);
+		}
 		for (const at of Object.values(remoteRemoved)) logicalClock.observe(at);
 		const knownRemoved = this.removed[key] ?? {};
 		const removed = mergeRemoved(knownRemoved, remoteRemoved);
@@ -635,7 +737,7 @@ class TaskStore {
 			this.saveGlobal();
 		}
 		const local = this.tasksFor(projectPath);
-		const outcome = mergeQueues(local, remote.map((task) => ({ ...task, projectPath: key })), removed);
+		const outcome = mergeQueues(local, incoming, removed, STUDIO_TASK_FIELD_SPEC);
 		if (!outcome.changed) return;
 		const resequenced = resequence(outcome.tasks) as StudioTask[];
 		const others = this.tasks.filter((task) => task.projectPath !== key);
@@ -660,19 +762,40 @@ class TaskStore {
 
 	/** Registra la rimozione di task dalla coda: vedi `removed`. */
 	private noteRemoved(projectPath: string, ids: readonly string[]): void {
-		if (ids.length === 0) return;
 		const key = projectKey(projectPath);
 		const at = logicalClock.now();
-		const next = pruneRemoved({ ...(this.removed[key] ?? {}) }, at);
-		for (const id of ids) next[id] = at;
-		this.removed[key] = next;
+		if (ids.length > 0) {
+			const next = pruneRemoved({ ...(this.removed[key] ?? {}) }, at);
+			for (const id of ids) next[id] = at;
+			this.removed[key] = next;
+		}
+		this.pruneDeliveries(at);
 		this.saveGlobal();
 	}
 
-	/** Una modifica dell'utente da replicare: vince sulle versioni gia' viste. */
-	private touch(tasks: readonly StudioTask[]): void {
+	/** Le consegne scadono come le rimozioni: l'elenco non cresce senza fine. */
+	private pruneDeliveries(now: number): void {
+		const cutoff = now - DELIVERY_RETENTION_MS;
+		for (const [deliveryKey, entry] of this.deliveries) {
+			if (entry.at < cutoff) this.deliveries.delete(deliveryKey);
+		}
+		for (const [project, receipts] of this.receipts) {
+			const next: TaskDeliveryReceipts = {};
+			for (const [deliveryId, entry] of Object.entries(receipts)) {
+				if (entry.at >= cutoff) next[deliveryId] = entry;
+			}
+			this.receipts.set(project, next);
+		}
+	}
+
+	/**
+	 * Una modifica dell'utente da replicare (S11-Q3): muove solo i gruppi toccati,
+	 * cosi' una modifica al testo non cancella una programmazione cambiata
+	 * altrove nello stesso periodo offline.
+	 */
+	private touch(tasks: readonly StudioTask[], groups: readonly TaskFieldGroup[] = ['content']): void {
 		const at = logicalClock.now();
-		for (const task of tasks) task.updatedAt = at;
+		for (const task of tasks) stampTaskFields(task, groups, at);
 	}
 
 	/** Rilettura forzata: il file e' cambiato da fuori (TUI, tool, altro omp). */
@@ -683,8 +806,14 @@ class TaskStore {
 		let gone: string[] = [];
 		await this.hydration.ensure(key, async () => {
 			const content = await invoke<string>('project_tasks_read', { projectPath });
-			const fromDisk = parseProjectTasksFile(content ?? '', key);
-			for (const task of fromDisk) logicalClock.observe(task.updatedAt);
+			const parsed = parseProjectTaskFile(content ?? '', key);
+			const fromDisk = parsed.tasks;
+			for (const task of fromDisk) {
+				for (const at of taskFieldInstants(task)) logicalClock.observe(at);
+			}
+			// Le ricevute del disco si uniscono a quelle in memoria: uno scrittore
+			// vecchio puo' averle perse, non puo' averne inventate di nuove.
+			this.absorbReceipts(key, projectPath, parsed.receipts);
 			// Un task tolto dal file da fuori (tool di omp, TUI, Companion) e'
 			// una rimozione come le altre: senza il segno le altre copie lo
 			// rimetterebbero in coda. Conta solo cio' che era sul disco: un task
@@ -693,7 +822,7 @@ class TaskStore {
 			const wasOnDisk = previous ? parseProjectTasksFile(previous, key).map((task) => task.id) : [];
 			const onDisk = new Set(fromDisk.map((task) => task.id));
 			gone = wasOnDisk.filter((id) => !onDisk.has(id));
-			this.lastWritten.set(key, serializeProjectTasksFile(fromDisk));
+			this.lastWritten.set(key, this.fileContent(key, fromDisk));
 			this.tasks = mergeReloadedTasks(this.tasks, key, fromDisk);
 			if (gone.length > 0) this.noteRemoved(projectPath, gone);
 		});
@@ -707,6 +836,7 @@ class TaskStore {
 			origins: $state.snapshot(this.origins),
 			views: $state.snapshot(this.views),
 			removed: this.removed,
+			deliveries: Object.fromEntries(this.deliveries),
 			remoteQueues: Object.fromEntries([...this.remoteQueues].map(([key, queue]) => [key, {
 				machine: queue.machine,
 				hostPath: queue.hostPath,
@@ -728,6 +858,152 @@ class TaskStore {
 	 */
 	async flushGlobal(): Promise<void> {
 		await this.saveGlobal.flush();
+	}
+
+	/** Chiave dello specchio globale: progetto e identita' della consegna. */
+	private deliveryKey(key: string, deliveryId: string): string {
+		return `${key}::${deliveryId}`;
+	}
+
+	private receiptFor(key: string, deliveryId: string): { taskId: string; at: number } | undefined {
+		const receipt = this.receipts.get(key)?.[deliveryId];
+		if (receipt) return receipt;
+		return this.deliveries.get(this.deliveryKey(key, deliveryId));
+	}
+
+	/**
+	 * Consegna idempotente di un lavoro rinviato (R-MI-15, R-REM-22).
+	 *
+	 * Un nuovo tentativo con la stessa `deliveryId` non crea una seconda voce:
+	 * né mentre la prima scrittura e' in corso, né dopo che il task e' uscito
+	 * dalla coda (avviato o cancellato). Task e ricevuta si scrivono nello
+	 * stesso file con lo stesso rename atomico, e si risponde «consegnato» solo
+	 * dopo che la scrittura e' riuscita: un task mai scritto non risulta
+	 * consegnato. Un orario gia' passato viene marcato `missed` **prima** che
+	 * lo scheduler veda il task (S11-Q1).
+	 */
+	async deliverQueuedTask(input: {
+		projectPath: string;
+		deliveryId: string;
+		prompt: string;
+		images?: ImageContent[];
+		options?: StudioTaskOptions;
+		schedule?: TaskSchedule;
+		machineId?: string;
+	}): Promise<{ taskId: string; created: boolean }> {
+		const key = projectKey(input.projectPath);
+		const deliveryId = input.deliveryId?.trim();
+		if (!key || !deliveryId) throw new Error('Consegna senza progetto o identita');
+		const lockKey = this.deliveryKey(key, deliveryId);
+		const known = this.receiptFor(key, deliveryId);
+		if (known) return { taskId: known.taskId, created: false };
+		const running = this.deliveryLocks.get(lockKey);
+		if (running) {
+			try {
+				await running;
+			} catch {
+				// Il primo tentativo e' fallito: si riprova qui sotto.
+			}
+			const after = this.receiptFor(key, deliveryId);
+			if (after) return { taskId: after.taskId, created: false };
+		}
+		const job = this.performDelivery(input, key, deliveryId);
+		this.deliveryLocks.set(lockKey, job);
+		try {
+			return await job;
+		} finally {
+			this.deliveryLocks.delete(lockKey);
+		}
+	}
+
+	private async performDelivery(
+		input: {
+			projectPath: string;
+			deliveryId: string;
+			prompt: string;
+			images?: ImageContent[];
+			options?: StudioTaskOptions;
+			schedule?: TaskSchedule;
+			machineId?: string;
+		},
+		key: string,
+		deliveryId: string
+	): Promise<{ taskId: string; created: boolean }> {
+		if (!this.isTauri) throw new Error('La consegna richiede lo store desktop');
+		if (this.isRemoteKey(key)) {
+			// La coda vera sta sull'host: consegnare qui creerebbe un task che
+			// non appartiene a questa macchina.
+			throw new Error('La coda del progetto vive su un altra macchina');
+		}
+		const loaded = await this.loadProject(input.projectPath);
+		if (!loaded) throw new Error(`Coda non letta da disco: ${input.projectPath}`);
+		const receipt = this.receiptFor(key, deliveryId);
+		if (receipt) return { taskId: receipt.taskId, created: false };
+
+		const taskId = deliveryTaskId(deliveryId);
+		const onDisk = this.lastWritten.get(key)
+			? parseProjectTasksFile(this.lastWritten.get(key)!, key).map((task) => task.id)
+			: [];
+		const existed = this.tasks.some((task) => task.projectPath === key && task.id === taskId);
+		const at = logicalClock.now();
+		const current = this.tasksFor(input.projectPath);
+		let task: StudioTask;
+		if (existed) {
+			task = current.find((candidate) => candidate.id === taskId)!;
+		} else {
+			task = {
+				id: taskId,
+				projectPath: key,
+				prompt: input.prompt,
+				images: input.images ? [...input.images] : [],
+				options: input.options ? { ...input.options } : undefined,
+				position: current.length,
+				createdAt: at,
+				updatedAt: at,
+				status: 'queued',
+				deliveryId
+			};
+			const machineId = this.absoluteMachine(input.machineId);
+			if (machineId) task.machineId = machineId;
+			const schedule = this.deliverySchedule(input.schedule, Date.now());
+			if (schedule) task.schedule = schedule;
+			initializeTaskFields(task, at);
+		}
+		const tasks = current.filter((candidate) => candidate.id !== taskId).concat(task);
+		const receipts: TaskDeliveryReceipts = {
+			...(this.receipts.get(key) ?? {}),
+			[deliveryId]: { taskId, at }
+		};
+		const content = serializeProjectTasksFile(tasks, receipts);
+		// Unico punto in cui la consegna diventa visibile: il file prima, poi la
+		// memoria. Se la scrittura fallisce il chiamante vede l'errore e ritenta.
+		await invoke('project_tasks_write', { projectPath: input.projectPath, content });
+		this.receipts.set(key, receipts);
+		this.lastWritten.set(key, content);
+		this.tasks = [...this.tasks.filter((candidate) => candidate.projectPath !== key), ...tasks];
+		this.deliveries.set(this.deliveryKey(key, deliveryId), {
+			projectPath: input.projectPath,
+			taskId,
+			at
+		});
+		this.saveGlobal();
+		await emit('project-tasks-changed', { projectPath: input.projectPath, source: windowLabel });
+		void this.replication?.publish(
+			input.projectPath,
+			this.tasksFor(input.projectPath),
+			this.removedFor(input.projectPath)
+		);
+		return { taskId, created: !existed || !onDisk.includes(taskId) };
+	}
+
+	/** Un orario gia' passato si salva gia' fermo: lo scheduler non lo vede mai armato. */
+	private deliverySchedule(schedule: TaskSchedule | undefined, now: number): TaskSchedule | undefined {
+		if (!schedule) return undefined;
+		const copy: TaskSchedule = { ...schedule };
+		if (copy.kind === 'at' && typeof copy.notBefore === 'number' && copy.notBefore <= now) {
+			copy.missed = true;
+		}
+		return copy;
 	}
 
 	async saveProjectImmediate(projectPath: string): Promise<void> {
@@ -753,7 +1029,7 @@ class TaskStore {
 			return;
 		}
 		try {
-			const content = serializeProjectTasksFile(this.tasksFor(projectPath));
+			const content = this.fileContent(key, this.tasksFor(projectPath));
 			if (this.lastWritten.get(key) === content) return;
 			await invoke('project_tasks_write', { projectPath, content });
 			this.lastWritten.set(key, content);
@@ -814,6 +1090,7 @@ class TaskStore {
 			updatedAt: now,
 			status: 'queued'
 		};
+		initializeTaskFields(task, now);
 		this.tasks.push(task);
 		this.saveProject(task.projectPath);
 		return task;
@@ -888,20 +1165,27 @@ class TaskStore {
 	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions) {
 		const task = this.taskById(id);
 		if (!task) return;
+		// Nessuna modifica: nessun istante nuovo. Altrimenti ogni salvataggio a
+		// vuoto (l'editor lo fa a ogni input) batterebbe le modifiche altrui.
+		if (task.prompt === prompt && images === undefined && options === undefined) return;
+		const groups: TaskFieldGroup[] = [];
 		if (task.prompt !== prompt) {
 			// Il titolo descriveva il prompt di prima: meglio l'euristica che
 			// un'etichetta sbagliata finche' il modello non risponde di nuovo.
 			task.title = undefined;
 			task.titleHash = undefined;
 		}
+		if (task.prompt !== prompt || images !== undefined) groups.push('content');
 		task.prompt = prompt;
 		if (images !== undefined) {
 			task.images = images;
 		}
 		if (options !== undefined) {
 			task.options = options;
+			groups.push('options');
 		}
-		task.updatedAt = logicalClock.now();
+		if (groups.length === 0) groups.push('content');
+		this.touch([task], groups);
 		this.saveProject(task.projectPath);
 	}
 	updatePrompt(id: string, prompt: string) {
@@ -917,11 +1201,13 @@ class TaskStore {
 	setTaskMachine(id: string, machineId: string | null) {
 		const task = this.taskById(id);
 		if (!task) return;
-		const next = machineId?.trim() || undefined;
+		// L'id assoluto del collegamento, non `local` (S11-Q2): la prima replica
+		// non deve portare un id che sull'altra macchina vale «io».
+		const next = this.absoluteMachine(machineId);
 		if (task.machineId === next) return;
 		if (next) task.machineId = next;
 		else delete task.machineId;
-		task.updatedAt = logicalClock.now();
+		this.touch([task], ['machine']);
 		this.saveProject(task.projectPath);
 	}
 
@@ -947,7 +1233,7 @@ class TaskStore {
 		if (!task) return;
 		if (schedule) task.schedule = { ...schedule };
 		else delete task.schedule;
-		this.touch([task]);
+		this.touch([task], ['schedule']);
 		this.saveProject(task.projectPath);
 	}
 
@@ -958,11 +1244,15 @@ class TaskStore {
 	 */
 	setScheduleMissed(ids: readonly string[], missed: boolean) {
 		const paths = new Set<string>();
+		const at = logicalClock.now();
 		for (const id of ids) {
 			const task = this.taskById(id);
 			if (!task?.schedule) continue;
 			if (missed) task.schedule.missed = true;
 			else delete task.schedule.missed;
+			// Il segno viaggia con la programmazione: la copia che ha ancora
+			// l'orario non lo rimette in moto alla riconnessione (S11-Q1/Q3).
+			stampTaskFields(task, ['schedule'], at);
 			paths.add(task.projectPath);
 		}
 		for (const path of paths) this.saveProject(path);
@@ -974,7 +1264,7 @@ class TaskStore {
 			const task = this.taskById(id);
 			if (!task?.schedule) continue;
 			delete task.schedule;
-			this.touch([task]);
+			this.touch([task], ['schedule']);
 			paths.add(task.projectPath);
 		}
 		for (const path of paths) this.saveProject(path);
@@ -999,7 +1289,7 @@ class TaskStore {
 		if (existing) {
 			existing.schedule = { ...schedule };
 			existing.resume = { ...resume };
-			this.touch([existing]);
+			this.touch([existing], ['schedule']);
 			this.saveProject(existing.projectPath);
 			return existing;
 		}
@@ -1022,6 +1312,7 @@ class TaskStore {
 			schedule: { ...schedule },
 			resume: { ...resume }
 		};
+		initializeTaskFields(task, now);
 		this.tasks.push(task);
 		this.reindex(key);
 		this.saveProject(key);
@@ -1069,7 +1360,7 @@ class TaskStore {
 		const [moved] = ordered.splice(from, 1);
 		ordered.splice(to, 0, moved);
 		ordered.forEach((task, index) => task.position = index);
-		this.touch(ordered);
+		this.touch(ordered, ['position']);
 		this.saveProject(source.projectPath);
 	}
 
@@ -1093,7 +1384,7 @@ class TaskStore {
 		const [moved] = ordered.splice(from, 1);
 		ordered.splice(clamped, 0, moved);
 		ordered.forEach((task, index) => (task.position = index));
-		this.touch(ordered);
+		this.touch(ordered, ['position']);
 		this.saveProject(source.projectPath);
 	}
 
@@ -1101,6 +1392,9 @@ class TaskStore {
 		const task = this.taskById(id);
 		if (!task) return;
 		task.status = 'dispatching';
+		// Lo stato e' una transizione (S11-Q3): una copia che ha ancora la voce
+		// «in coda» non deve rimetterla in coda mentre sta partendo.
+		stampTaskFields(task, ['state'], logicalClock.now());
 		this.saveProject(task.projectPath);
 	}
 
@@ -1108,6 +1402,7 @@ class TaskStore {
 		const task = this.taskById(id);
 		if (!task) return;
 		task.status = 'queued';
+		stampTaskFields(task, ['state'], logicalClock.now());
 		this.rollbackSeq[id] = (this.rollbackSeq[id] ?? 0) + 1;
 		this.saveProject(task.projectPath);
 	}
@@ -1229,10 +1524,13 @@ class TaskStore {
 		// La coda su disco va letta prima di riscriverla: altrimenti il
 		// salvataggio finale la sostituirebbe con la memoria parziale.
 		await this.loadProject(projectPath);
+		const at = logicalClock.now();
 		for (const task of this.tasks) {
 			if (task.projectPath !== key || task.status !== 'dispatching') continue;
 			task.status = 'queued';
-			task.updatedAt = logicalClock.now();
+			// Lo stato e' una transizione di vita (S11-Q3): nessuna modifica di
+			// contenuto deve riportare la voce a «in spedizione».
+			stampTaskFields(task, ['state'], at);
 			this.rollbackSeq[task.id] = (this.rollbackSeq[task.id] ?? 0) + 1;
 		}
 		this.reindex(projectPath);
@@ -1254,9 +1552,10 @@ class TaskStore {
 		const restored = resolveDroppedTask(this.inFlight.get(key), sessionId, queuedIds);
 		if (restored) {
 			this.inFlight.delete(key);
-			// L'avvio aveva segnato il task come rimosso: tornando in coda deve
-			// essere piu' recente del segno, o le altre copie lo toglierebbero.
-			restored.updatedAt = logicalClock.now();
+			// L'avvio aveva segnato il task come rimosso: la ripresa e' una
+			// transizione di vita esplicita, non una modifica di contenuto, ed
+			// e' l'unica che puo' annullare la rimozione (S11-Q3).
+			stampTaskFields(restored, ['state'], logicalClock.now());
 			this.tasks.unshift(restored);
 			this.rollbackSeq[restored.id] = (this.rollbackSeq[restored.id] ?? 0) + 1;
 		}

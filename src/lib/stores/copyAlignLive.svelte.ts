@@ -12,7 +12,7 @@ import { invoke, LOCAL_MACHINE, routeErrorText } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { requestCopyAlignResolution } from './copyConflictTask.ts';
-import { CopyAlign, createAlignDeps, type AlignCopy, type AlignIpc } from './copyAlign.svelte.ts';
+import { CopyAlign, createAlignDeps, type AlignCopy, type AlignIpc, type AlignSyncRound } from './copyAlign.svelte.ts';
 import { copySyncStore } from './copySync.svelte.ts';
 import { machineName, provenance } from './projectMachines.svelte.ts';
 import type { Project } from './projects.svelte';
@@ -48,13 +48,32 @@ const ipc: AlignIpc = {
 	async sync(project) {
 		const local = localCopy(project);
 		const pairs = copySyncStore.pairs().filter((pair) => pair.local.id === local.id);
-		await Promise.all(pairs.map((pair) => copySyncStore.sync(pair)));
-		// I rapporti si rileggono dallo store: un giro che ha gia' trovato la
-		// guardia occupata torna `null`, e senza questa lettura un conflitto
-		// gia' noto dal giro precedente sembrerebbe sparito.
-		return pairs
-			.map((pair) => (pair.remote.machineId ? copySyncStore.reportFor(pair.local.id, pair.remote.machineId) : null))
-			.filter((report): report is NonNullable<typeof report> => report !== null);
+		// Un confronto alla volta (S11-G5): le coppie della stessa copia locale
+		// condividono la guardia del repository, e due `copy_sync` in parallelo
+		// si toglierebbero il giro a vicenda (`busy`). Si usa il rapporto che
+		// il giro appena concluso restituisce, non quello vecchio dello store:
+		// un `busy` non e' una copia controllata.
+		const rounds: AlignSyncRound[] = [];
+		for (const pair of pairs) {
+			const machine = pair.remote.machineId ?? '';
+			const path = pair.remote.canonicalProjectPath ?? '';
+			const report = await copySyncStore.sync(pair);
+			rounds.push({ machine, path, report, skipped: report ? null : 'busy' });
+		}
+		// Le copie del gruppo senza un confronto in questo giro (spente, non
+		// raggiungibili, senza coppia locale) restano nominate: non si
+		// dichiarano allineate solo perche' non le si e' potute guardare.
+		for (const copy of copiesOf(project)) {
+			if (copy.local || !copy.path) continue;
+			if (rounds.some((round) => round.machine === copy.machine && round.path === copy.path)) continue;
+			rounds.push({
+				machine: copy.machine,
+				path: copy.path,
+				report: null,
+				skipped: copy.online ? 'noPair' : 'offline'
+			});
+		}
+		return rounds;
 	},
 	async startAgent(project, conflicts) {
 		// L'unione la fa un agente DI QUESTA MACCHINA: il compito va alla copia

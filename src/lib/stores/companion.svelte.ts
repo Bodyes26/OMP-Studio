@@ -3,7 +3,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { projectStore, type Project } from './projects.svelte';
 import { settingsStore } from './settings.svelte';
 import { modelSettingsStore, STANDARD_ROLES, splitModelSelector } from './modelSettings.svelte';
-import { parseProjectTasksFile, serializeProjectTasksFile, type StudioTask, type StudioTaskOptions } from './taskSerialization';
+import {
+	parseProjectTaskFile,
+	serializeProjectTasksFile,
+	initializeTaskFields,
+	type TaskDeliveryReceipts,
+	type StudioTask,
+	type StudioTaskOptions
+} from './taskSerialization';
 import { createDirectiveSnapshot, directiveDisplayName, directiveDisplayDescription } from './taskDirectives';
 import { removeAttentionRequest, upsertAttentionRequest } from './companionAttention';
 import { broadcastToWindows, listenFromWindows } from './windowBridge';
@@ -790,10 +797,16 @@ class CompanionStore {
 			// Il file assente torna stringa vuota: un errore vero, invece, non
 			// vale coda vuota, perche' la scrittura seguente la cancellerebbe.
 			let existingTasks: StudioTask[] = [];
+			// Le ricevute di consegna sono metadati del file: si riscrive il file
+			// per intero, quindi vanno rilette e rimesse (R-MI-15). Un errore di
+			// lettura non vale coda vuota: la scrittura seguente la cancellerebbe.
+			let receipts: TaskDeliveryReceipts = {};
 			try {
 				const raw = await invoke<string>('project_tasks_read', { projectPath: parsed.projectPath });
 				if (raw && raw.trim()) {
-					existingTasks = parseProjectTasksFile(raw, parsed.projectPath.toLowerCase());
+					const file = parseProjectTaskFile(raw, parsed.projectPath.toLowerCase());
+					existingTasks = file.tasks;
+					receipts = file.receipts;
 				}
 			} catch (err) {
 				const detail = err instanceof Error ? err.message : String(err);
@@ -846,11 +859,16 @@ class CompanionStore {
 				status: 'queued',
 				manualStartOnly: true
 			};
+			// Metadati per campo (S11-Q3): senza, la prima replica confronterebbe
+			// il record intero e la cattura potrebbe cancellare modifiche fatte
+			// altrove su programmazione o macchina.
+			initializeTaskFields(newTask, now);
 
 			existingTasks.push(newTask);
 
-			// Scrivi file su disco
-			const content = serializeProjectTasksFile(existingTasks);
+			// Scrivi file su disco, ricevute comprese: sono nello stesso payload
+			// e nello stesso rename atomico dei task.
+			const content = serializeProjectTasksFile(existingTasks, receipts);
 			await invoke('project_tasks_write', { projectPath: parsed.projectPath, content });
 
 			// Notifica il cambio a tutti i watcher

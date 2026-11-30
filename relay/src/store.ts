@@ -282,21 +282,29 @@ export class RelayStore {
 		this.db.query('UPDATE devices SET last_seen_at = ? WHERE id = ?;').run(now, id);
 	}
 
-	/** Revoca un dispositivo impedendo future autenticazioni. */
-	revokeDevice(id: string): boolean {
-		const res = this.db.query('UPDATE devices SET revoked = 1 WHERE id = ? AND revoked = 0;').run(id);
-		if (res.changes > 0) {
-			// Invalida e rimuove immediatamente i codici non utilizzati emessi dal dispositivo revocato
-			this.db.query('DELETE FROM pairing_codes WHERE created_by_device = ? AND used_at IS NULL;').run(id);
-			// Rimuove anche le sottoscrizioni push associate al dispositivo revocato
-			this.db.query('DELETE FROM push_subscriptions WHERE device_id = ?;').run(id);
-			// RV-R1: i lavori rinviati messi in coda dal telefono revocato non
-			// devono partire al ritorno della macchina. Un telefono rubato che
-			// lascia 20 `create_task` diventa altrimenti una shell differita.
-			this.db.query('DELETE FROM deferred_commands WHERE device_id = ?;').run(id);
-			return true;
-		}
-		return false;
+	/**
+	 * Unica invalidazione di un dispositivo (S11-L2): revoca la sessione e
+	 * toglie insieme codici non usati, sottoscrizioni push e lavori rinviati.
+	 * Le anteprime e i socket li chiude `invalidateDevice` in `api.ts`, cosi'
+	 * revoca da Studio, revoca dalla PWA e logout seguono lo stesso percorso.
+	 *
+	 * Idempotente: ripeterla su un dispositivo gia' revocato rifinisce le
+	 * pulizie, senza dire di no a chi ripete la revoca. `false` solo se il
+	 * dispositivo non esiste.
+	 */
+	invalidateDevice(id: string): boolean {
+		const row = this.db.query<{ id: string }, [string]>('SELECT id FROM devices WHERE id = ? LIMIT 1;').get(id);
+		if (!row) return false;
+		this.db.query('UPDATE devices SET revoked = 1 WHERE id = ?;').run(id);
+		// Invalida e rimuove immediatamente i codici non utilizzati emessi dal dispositivo revocato
+		this.db.query('DELETE FROM pairing_codes WHERE created_by_device = ? AND used_at IS NULL;').run(id);
+		// Rimuove anche le sottoscrizioni push associate al dispositivo revocato
+		this.db.query('DELETE FROM push_subscriptions WHERE device_id = ?;').run(id);
+		// RV-R1: i lavori rinviati messi in coda dal telefono revocato non
+		// devono partire al ritorno della macchina. Un telefono rubato che
+		// lascia 20 `create_task` diventa altrimenti una shell differita.
+		this.db.query('DELETE FROM deferred_commands WHERE device_id = ?;').run(id);
+		return true;
 	}
 
 	/** Elenca tutti i dispositivi non revocati. */
@@ -459,6 +467,8 @@ export class RelayStore {
 		deviceId: string;
 		kind: string;
 		command: RemoteCommand;
+		/** Quando il telefono ha messo in coda il lavoro: `delivery.queuedAt`. */
+		createdAt: number;
 	}> {
 		if (this.closed) return [];
 		const rows = this.db
@@ -468,14 +478,21 @@ export class RelayStore {
 				 WHERE d.host_id = ? ORDER BY d.created_at ASC, d.rowid ASC;`
 			)
 			.all(hostId);
-		const out: Array<{ commandId: string; deviceId: string; kind: string; command: RemoteCommand }> = [];
+		const out: Array<{
+			commandId: string;
+			deviceId: string;
+			kind: string;
+			command: RemoteCommand;
+			createdAt: number;
+		}> = [];
 		for (const row of rows) {
 			try {
 				out.push({
 					commandId: row.command_id,
 					deviceId: row.device_id,
 					kind: row.kind,
-					command: JSON.parse(row.command) as RemoteCommand
+					command: JSON.parse(row.command) as RemoteCommand,
+					createdAt: row.created_at
 				});
 			} catch {
 				// Riga illeggibile: la si scarta invece di bloccare la consegna delle altre.
@@ -633,24 +650,6 @@ export class RelayStore {
 	/** Pulizia dei depositi scaduti, insieme ai codici. */
 	pruneMailbox(now: number): number {
 		return this.db.query('DELETE FROM mailbox WHERE expires_at <= ?;').run(now).changes;
-	}
-
-	/**
-	 * R-MI-52: un host revoca un telefono che ha abbinato lui. Nessun altro
-	 * host puo' revocare un dispositivo di un altro: la condizione su
-	 * `host_id` lo impedisce, e il chiamante distingue «non trovato» da
-	 * «non tuo» con `deviceBelongsToHost`.
-	 */
-	revokeDeviceForHost(deviceId: string, hostId: string): boolean {
-		const res = this.db
-			.query('UPDATE devices SET revoked = 1 WHERE id = ? AND host_id = ? AND revoked = 0;')
-			.run(deviceId, hostId);
-		if (res.changes === 0) return false;
-		this.db.query('DELETE FROM push_subscriptions WHERE device_id = ?;').run(deviceId);
-		// RV-R1, stesso motivo di `revokeDevice`: l'outbox del telefono revocato
-		// non deve arrivare alla macchina quando torna.
-		this.db.query('DELETE FROM deferred_commands WHERE device_id = ?;').run(deviceId);
-		return true;
 	}
 
 	/** Il dispositivo esiste ed e' stato abbinato da questo host? */
