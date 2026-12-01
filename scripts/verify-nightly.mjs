@@ -57,6 +57,7 @@ import {
 } from './release.mjs';
 
 import { prepareFrontend } from './prepare-frontend.mjs';
+import { getTargetDir, printPruneSummary, pruneTarget } from './prune-target.mjs';
 
 export { acquireNightlyLock, releaseNightlyLock, withNightlyLock };
 
@@ -176,6 +177,10 @@ export async function verifyNightly(options = {}) {
 			{ signal: externalSignal }
 		);
 	}
+
+	// Prima delle compilazioni: sotto lock nessun'altra build scrive in target.
+	const pruned = pruneTarget({ targetDir: getTargetDir(root) });
+	if (stdio === 'inherit') printPruneSummary(pruned);
 
 	const overallStart = performance.now();
 	const cache = readNightlyCache(root);

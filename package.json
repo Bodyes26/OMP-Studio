@@ -26,7 +26,8 @@
     "test:smoke": "node scripts/run-smoke-tests.mjs",
     "release": "node scripts/release.mjs",
     "nightly": "node scripts/publish-nightly.mjs",
-    "verify:nightly": "node scripts/verify-nightly.mjs"
+    "verify:nightly": "node scripts/verify-nightly.mjs",
+    "prune:target": "node scripts/prune-target.mjs"
   },
   "license": "MIT",
   "dependencies": {
