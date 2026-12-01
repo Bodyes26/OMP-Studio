@@ -322,6 +322,8 @@ Le copie di una macchina spenta restano nell'elenco con l'ultimo stato noto al r
 **Accettazione:** con il PC spento: il progetto solo sul PC resta in elenco come non raggiungibile; un lavoro messo in coda lì compare «in attesa del PC» e arriva nella coda del PC alla riaccensione; un lavoro per il PC su un progetto condiviso finisce nella coda replicata con il glifo del PC.
 **Errore da evitare:** progetti che spariscono; lavori persi; avvii doppi alla consegna.
 
+**Correzioni del 2026-12-01 (T11-Q2, T11-Q3).** Il relay toglieva la riga del lavoro rinviato con qualunque `command_result`, anche d'errore: un progetto non ancora caricato all'avvio o una coda non scrivibile (Windows con il file occupato) facevano perdere il lavoro, che è la cosa che questo requisito vieta. Ora la riga sparisce solo con esito positivo o con un errore definitivo (`rejected`, `unsupported`); un errore transitorio libera la consegna e la ritenta con attesa crescente da 2 a 60 secondi, e un host che non manda alcun codice mantiene il comportamento precedente. Una consegna rimasta in volo non blocca più il lavoro per sempre: scade e viene ritentata senza perdere la riga, la pulizia avviene per socket anche quando viene sostituito, la chiusura della PWA libera la consegna, e lato macchina i comandi restano in buffer finché l'interfaccia non dichiara di essere in ascolto (`remote_frontend_ready`), così un avvio a freddo non perde l'evento. Prove: `relay/test/task-delivery.test.ts` (transitorio riconsegnato, definitivo con avviso, scadenza, socket sostituito, PWA chiusa), Rust «commands buffered until frontend ready». Resta da provare sul percorso reale con il PC spento e poi riacceso.
+
 ## R-REM-23 — Quote per macchina
 
 **Fonti:** F12, R-REM-08.

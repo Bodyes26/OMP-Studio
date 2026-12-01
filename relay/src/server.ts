@@ -39,6 +39,7 @@ export function startRelay(config: RelayConfigInput): RelayServer {
 		webDir,
 		version,
 		commandTimeoutMs: config.commandTimeoutMs,
+		deferredRetryBaseMs: config.deferredRetryBaseMs,
 		irohRelay: config.irohRelay ?? null
 	};
 

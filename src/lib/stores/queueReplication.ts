@@ -31,6 +31,12 @@ export interface ReplicableTask {
 	position: number;
 	/** Creazione, ripiego per la transizione di vita delle voci senza metadati. */
 	createdAt?: number;
+	/**
+	 * Metadati del formato 1.11. Con `updatedAt` oltre `meta` la voce e' stata
+	 * riscritta da una versione che non li conosce (1.10.0): vale per il record
+	 * intero, ripresa compresa (S11-Q3).
+	 */
+	fieldVersions?: { meta?: number };
 }
 
 /**
@@ -102,6 +108,19 @@ function asTask<T extends object>(fields: Record<string, unknown>): T {
 }
 
 /**
+ * Transizione di vita senza la specifica del formato (chiamanti storici):
+ * creazione, salvo una voce con metadati riscritta da una versione che non li
+ * conosce (1.10.0). In quel caso `updatedAt` e' l'unico istante che la ripresa
+ * ha mosso, e senza usarlo la rimozione piu' vecchia la cancella sulle copie
+ * 1.11 mentre resta viva la' (R-MI-12, S11-Q3).
+ */
+export function lifecycleWithoutSpec(task: ReplicableTask): number {
+	const meta = task.fieldVersions?.meta;
+	if (typeof meta === 'number' && task.updatedAt > meta) return task.updatedAt;
+	return task.createdAt ?? task.updatedAt;
+}
+
+/**
  * Fonde la coda remota in quella locale.
  *
  * Regole:
@@ -124,7 +143,7 @@ export function mergeQueues<T extends ReplicableTask>(
 	removed: RemovedTasks = {},
 	spec?: FieldMergeSpec<T>
 ): MergeOutcome<T> {
-	const lifecycle = (task: T) => (spec ? spec.lifecycleAt(task) : (task.createdAt ?? task.updatedAt));
+	const lifecycle = (task: T) => (spec ? spec.lifecycleAt(task) : lifecycleWithoutSpec(task));
 	const isRemoved = (task: T) => {
 		const at = removed[task.id];
 		return typeof at === 'number' && at >= lifecycle(task);

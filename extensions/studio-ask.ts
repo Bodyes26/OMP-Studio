@@ -12,12 +12,12 @@ import { fileURLToPath } from "node:url";
 // sparirebbe dalla GUI. Tutto passa da import dinamici con cache (sotto).
 // La copia estratta e' autonoma: questa busta JSON coincide con askForm.ts,
 // mentre struttura dei campi e validazione rimangono quelle canoniche OMP.
-type AskFormValue = string | number | string[];
+type AskFormValue = string | number | boolean | string[];
 type AskFormData = Record<string, AskFormValue>;
 
-// Modello del form come lo espone il parser OMP (invariato da 18.18.3 a
-// 19.2.x): tipi locali minimi, cosi' il file non dipende dai `.d.ts` del
-// pacchetto installato, che non e' presente nel repo.
+// Modello del form come lo espone il parser OMP. I campi sono quelli da
+// 18.18.3; da 19.2 arriva `fieldset`, da 19.4 il blocco `mermaid` e le carte
+// `<booldeck>` (risposta booleana per nome, campo `cards`).
 interface FormSpan { text: string; style?: "code" | "strong" | "em" }
 interface ChoiceOption { value: string; label: FormSpan[]; checked: boolean; disabled: boolean }
 interface ChoiceField {
@@ -37,11 +37,14 @@ type FormBlock =
 	| { kind: "table"; rows: FormSpan[][][]; headerRows: number }
 	| { kind: "image"; src: string; alt: string }
 	| { kind: "svg"; markup: string; alt: string }
+	| { kind: "mermaid"; source: string }
 	| { kind: "field"; field: FormField; optionsEnd?: number };
 // `fieldset` esiste da 19.2: opzionale perche' il parser di 18/19.0 non lo manda.
 interface FormSection { title: FormSpan[]; blocks: FormBlock[]; fieldset?: boolean }
-/** Un form interpretato: cosa disegnare, i campi in ordine e gli `<input type="hidden">`. */
-interface HtmlForm { sections: FormSection[]; fields: FormField[]; hidden: [name: string, value: string][] }
+/** Una carta `<booldeck>` di 19.4: contenuto, etichette si'/no e nome della risposta. */
+interface SwipeCard { name: string; blocks: FormBlock[]; yes: string; no: string }
+/** Un form interpretato: sezioni, campi, carte e `<input type="hidden">`. */
+interface HtmlForm { sections: FormSection[]; fields: FormField[]; cards?: SwipeCard[]; hidden: [name: string, value: string][] }
 
 /** Import OMP risolti a runtime (percorso e firma cambiano fra le versioni). */
 interface FormModules {
@@ -264,6 +267,38 @@ function object(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** I blocchi che il modello di `askForm.ts` sa disegnare (piu' i campi). */
+const KNOWN_BLOCKS: Record<string, true> = {
+	text: true, list: true, pre: true, table: true, image: true, svg: true, mermaid: true, field: true
+};
+
+/**
+ * Un blocco che questa versione di Studio non sa disegnare non deve mai aprire
+ * il modulo: la GUI scarterebbe la busta e mostrerebbe l'editor JSON grezzo.
+ * Meglio un errore esplicito per l'agente, che puo' ripetere `ask` con HTML
+ * supportato (omp piu' nuovo di Studio puo' aggiungere blocchi nuovi).
+ */
+export function formBlockProblem(form: { sections: { blocks: FormBlock[] }[]; cards?: { blocks: FormBlock[] }[] }): string | undefined {
+	const cards = form.cards ?? [];
+	for (const block of [...form.sections.flatMap((section) => section.blocks), ...cards.flatMap((card) => card.blocks)]) {
+		const kind: unknown = object(block) ? block.kind : undefined;
+		if (typeof kind === "string" && Object.hasOwn(KNOWN_BLOCKS, kind)) continue;
+		return tr(
+			`Il modulo usa un blocco «${String(kind)}» che questa versione di Studio non conosce. Ripeti ask con testo, elenchi, tabelle, codice, immagini, SVG o un diagramma Mermaid; se serve, aggiorna Studio.`,
+			`The form uses a "${String(kind)}" block this Studio version does not know. Repeat ask with text, lists, tables, code, images, SVG or a Mermaid diagram; if needed, update Studio.`
+		);
+	}
+	// Le carte contengono solo contenuto: un controllo dentro una carta non
+	// verrebbe disegnato e la risposta non avrebbe un campo.
+	if (cards.some((card) => card.blocks.some((block) => block.kind === "field"))) {
+		return tr(
+			"Il modulo mette un campo dentro una carta <booldeck>: il campo non sarebbe rispondibile. Sposta i campi fuori dalle carte.",
+			"The form puts a field inside a <booldeck> card: the field could not be answered. Move fields out of the cards."
+		);
+	}
+	return undefined;
+}
+
 /** I file del modello non possono espandere il perimetro del progetto via symlink. */
 export function imageSource(src: string, cwd: string): string {
 	if (/^data:/i.test(src)) return src;
@@ -284,18 +319,22 @@ export function imageSource(src: string, cwd: string): string {
 
 /** Le immagini arrivano ai client come dati, mai come percorsi del computer host. */
 async function prepareForm(form: HtmlForm, cwd: string, signal?: AbortSignal): Promise<void> {
-	const count = form.sections.reduce((total, section) => total + section.blocks.filter((block) => block.kind === "image").length, 0);
+	// Le carte `<booldeck>` possono contenere immagini: vanno caricate come
+	// quelle delle sezioni, altrimenti il client mostra un `<img src="...">`
+	// con un percorso che non puo' leggere.
+	const lists = [...form.sections.map((section) => section.blocks), ...(form.cards ?? []).map((card) => card.blocks)];
+	const count = lists.reduce((total, blocks) => total + blocks.filter((block) => block.kind === "image").length, 0);
 	if (!count) return;
 	let remaining = FORM_MEDIA_BYTES;
-	for (const section of form.sections) {
-		for (let index = 0; index < section.blocks.length; index++) {
-			const block = section.blocks[index];
+	for (const blocks of lists) {
+		for (let index = 0; index < blocks.length; index++) {
+			const block = blocks[index];
 			if (block.kind !== "image") continue;
 			try {
 				if (signal?.aborted) throw signal.reason;
 				const loaded = await loadFormImage(block.src, { cwd, signal });
 				if (loaded.mime === "image/svg+xml") {
-					section.blocks[index] = { kind: "svg", markup: new TextDecoder().decode(loaded.bytes), alt: block.alt };
+					blocks[index] = { kind: "svg", markup: new TextDecoder().decode(loaded.bytes), alt: block.alt };
 					continue;
 				}
 				const maxBytes = Math.max(1024, Math.min(remaining, Math.floor(FORM_MEDIA_BYTES / Math.max(1, count))));
@@ -311,7 +350,7 @@ async function prepareForm(form: HtmlForm, cwd: string, signal?: AbortSignal): P
 				block.src = `data:${picture.mimeType};base64,${picture.data}`;
 			} catch (error) {
 				if (signal?.aborted) throw error;
-				section.blocks[index] = {
+				blocks[index] = {
 					kind: "text", heading: false,
 					spans: [{ text: `${block.alt || tr("Immagine", "Image")}: ${error instanceof Error ? error.message : tr("non disponibile", "unavailable")}` }]
 				};
@@ -323,7 +362,7 @@ async function prepareForm(form: HtmlForm, cwd: string, signal?: AbortSignal): P
 interface ParsedSubmission { submission: AskFormSubmission; other: AskFormDraft["other"] }
 
 /** La busta non puo' inserire file, valori o associazioni estranei al form. */
-function readSubmission(
+export function readSubmission(
 	raw: string,
 	form: HtmlForm,
 	modules: FormModules,
@@ -333,12 +372,18 @@ function readSubmission(
 	if (!object(value) || (value.action !== "submit" && value.action !== "delegate") || !object(value.data) || !Array.isArray(value.annotations)) {
 		throw new Error(tr("Risposta al modulo non valida", "Invalid form response"));
 	}
-	const names = new Set(form.fields.map((field) => field.name).filter(Boolean));
+	const fieldNames = new Set(form.fields.map((field) => field.name).filter(Boolean));
+	const cards = form.cards ?? [];
+	const cardNames = new Set(cards.map((card) => card.name).filter(Boolean));
 	const hidden = new Set(form.hidden.map(([name]) => name));
+	const names = new Set([...fieldNames, ...cardNames]);
 	const data: AskFormData = Object.create(null);
 	for (const [name, input] of Object.entries(value.data)) {
 		if (!names.has(name) && !hidden.has(name)) throw new Error(tr("La risposta contiene un campo estraneo", "The response contains an unknown field"));
-		if (!(typeof input === "string" || (typeof input === "number" && Number.isFinite(input)) ||
+		// Un booleano e' la risposta di una carta; un campo non lo accetta.
+		if (typeof input === "boolean") {
+			if (!cardNames.has(name) || fieldNames.has(name)) throw new Error(tr("Valore del campo non valido", "Invalid field value"));
+		} else if (!(typeof input === "string" || (typeof input === "number" && Number.isFinite(input)) ||
 			(Array.isArray(input) && input.every((entry) => typeof entry === "string")))) throw new Error(tr("Valore del campo non valido", "Invalid field value"));
 		data[name] = input;
 	}
@@ -349,7 +394,7 @@ function readSubmission(
 	let imageLength = 0;
 	const seen = new Set<string>();
 	for (const entry of value.annotations) {
-		if (!object(entry) || typeof entry.field !== "string" || !names.has(entry.field) || seen.has(entry.field) ||
+		if (!object(entry) || typeof entry.field !== "string" || !fieldNames.has(entry.field) || seen.has(entry.field) ||
 			typeof entry.note !== "string" || !Array.isArray(entry.images)) throw new Error(tr("Annotazione del modulo non valida", "Invalid form annotation"));
 		seen.add(entry.field);
 		const images: ImagePart[] = [];
@@ -385,6 +430,15 @@ function readSubmission(
 		}
 	}
 	const draftData: AskFormData = { ...data };
+	for (const card of cards) {
+		if (!card.name) continue;
+		const input = data[card.name];
+		// Una carta saltata resta fuori; un `<input type="hidden">` con lo
+		// stesso nome e' l'unico valore non booleano ammesso.
+		if (input !== undefined && typeof input !== "boolean" && !form.hidden.some(([name, fallback]) => name === card.name && fallback === input)) {
+			throw new Error(tr("Risposta della carta non valida", "Invalid card answer"));
+		}
+	}
 	for (const field of form.fields) {
 		if (field.kind !== "choice" || !other[field.name]?.enabled) continue;
 		const input = draftData[field.name];
@@ -450,6 +504,13 @@ export default function studioAskExtension(pi: StudioApi): void {
 					// ricade da solo sulla propria superficie e l'errore e' esplicito.
 					const modules = await loadFormModules();
 					const form = modules.parseHtmlForm(html);
+					// Un blocco che il frontend non sa disegnare non deve arrivare
+					// alla GUI: la busta verrebbe scartata e l'agente resterebbe
+					// con un editor JSON al posto del modulo.
+					const problem = formBlockProblem(form);
+					if (problem) throw new Error(problem);
+					// omp 19.2/19.3 non manda `cards`: il modello del frontend le vuole.
+					form.cards = form.cards ?? [];
 					const questions = Object.fromEntries([...modules.fieldQuestions(form)].map(([field, question]) => [field.name, question]));
 					await prepareForm(form, ctx.cwd || process.cwd(), options?.signal ?? signal);
 					const request: AskFormRequest = {

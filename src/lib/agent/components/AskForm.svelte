@@ -7,7 +7,7 @@
 	// invio esplicito o delega "Decidi tu". Non importa AgentSession per consentire
 	// il riuso su Desktop, Companion e Remote.
 	import { m } from '#lib/paraglide/messages.js';
-	import { untrack } from 'svelte';
+	import { untrack, type Component } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		IconAsk,
@@ -37,12 +37,18 @@
 		type AskFormRequest,
 		type AskFormSubmission,
 		type FormBlock,
+		type FormCard,
 		type FormChoiceField,
 		type FormField,
 		type FormSpan,
 		type FormTextField
 	} from '../askForm';
 	import type { ImageContent } from '../wire';
+
+	// Il disegnatore Mermaid arriva dal contenitore: Desktop e Companion usano
+	// `MermaidDiagram.svelte`, la PWA il proprio, cosi' questo modulo resta
+	// utilizzabile anche dove `#lib/mermaidSvg.ts` non e' disponibile.
+	type MermaidRenderer = Component<{ source: string; error?: string | null; ready?: boolean }, {}, 'error' | 'ready'>;
 
 	let {
 		form,
@@ -53,7 +59,8 @@
 		onMinimize,
 		supportsImages = true,
 		compact = false,
-		imageBudget = ASK_FORM_IMAGE_BUDGET
+		imageBudget = ASK_FORM_IMAGE_BUDGET,
+		mermaid: Mermaid = undefined
 	}: {
 		form: AskFormRequest;
 		draft: AskFormDraft;
@@ -64,6 +71,7 @@
 		supportsImages?: boolean;
 		compact?: boolean;
 		imageBudget?: number;
+		mermaid?: MermaidRenderer;
 	} = $props();
 
 	const hooks = agentUiHooks();
@@ -106,6 +114,9 @@
 	let isSubmitting = $state(false);
 	let activeNoteFields = new SvelteSet<string>();
 	let inFlightUploads = 0;
+	// Errore per singolo diagramma: quando la sorgente non compila si mostra
+	// il codice Mermaid, cosi' il modulo resta leggibile.
+	let mermaidErrors = $state<Record<string, string | null>>({});
 
 	// Sincronizzazione stato media dalla bozza locale per conservazione cross-minimize
 	const mediaState = $derived(localDraft.media ?? { pending: 0, errors: createEmptyErrors() });
@@ -293,6 +304,49 @@
 		const cloned = copyAskFormDraft(localDraft);
 		cloned.data[name] = value;
 		commitDraft(cloned);
+	}
+
+	// Le carte salvano booleani nello stesso record dei campi: un input
+	// testuale deve ricevere solo i valori che puo' mostrare.
+	function fieldText(name: string): string {
+		const value = localDraft.data[name];
+		return typeof value === 'string' ? value : '';
+	}
+
+	/** Domanda di una carta: il primo testo, come fa `cardQuestion` di omp. */
+	function cardQuestion(card: FormCard): string {
+		const title = card.blocks.find((block) => block.kind === 'text');
+		if (title?.kind === 'text') return plain(title.spans);
+		for (const block of card.blocks) {
+			if ((block.kind === 'image' || block.kind === 'svg') && block.alt) return block.alt;
+		}
+		return card.name;
+	}
+
+	function cardAnswer(name: string): boolean | undefined {
+		const value = localDraft.data[name];
+		return typeof value === 'boolean' ? value : undefined;
+	}
+
+	function setCardAnswer(name: string, value: boolean) {
+		const cloned = copyAskFormDraft(localDraft);
+		cloned.data[name] = value;
+		commitDraft(cloned);
+	}
+
+	// Saltare una carta la toglie dai dati: omp la registra come non risposta,
+	// distinta da un no esplicito.
+	function skipCard(name: string) {
+		const cloned = copyAskFormDraft(localDraft);
+		delete cloned.data[name];
+		commitDraft(cloned);
+	}
+
+	// Il contenitore del modulo intercetta Enter per non inviare mentre si
+	// scrive: sui pulsanti delle carte deve restare l'attivazione nativa.
+	function keepButtonKeys(e: KeyboardEvent) {
+		if (e.ctrlKey || e.metaKey) return;
+		if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
 	}
 
 	function selectRadio(name: string, value: string) {
@@ -719,6 +773,94 @@
 	</label>
 {/snippet}
 
+<!-- Blocchi di contenuto condivisi da sezioni e carte `<booldeck>` -->
+{#snippet contentBlock(block: FormBlock, key: string)}
+	{#if block.kind === 'text'}
+		{#if block.heading}
+			<h4 class="block-heading">{@render renderSpans(block.spans)}</h4>
+		{:else if recommendationBody(block.spans)}
+			<div class="block-rec">
+				<p class="block-rec-kicker">{m.ask_form_recommendation()}</p>
+				<p>{@render renderSpans(recommendationBody(block.spans) ?? [])}</p>
+			</div>
+		{:else}
+			<p class="block-text">{@render renderSpans(block.spans)}</p>
+		{/if}
+	{:else if block.kind === 'list'}
+		{#if block.ordered}
+			<ol class="block-list">
+				{#each block.items as item, iIdx (iIdx)}
+					<li>{@render renderSpans(item)}</li>
+				{/each}
+			</ol>
+		{:else}
+			<ul class="block-list">
+				{#each block.items as item, iIdx (iIdx)}
+					<li>{@render renderSpans(item)}</li>
+				{/each}
+			</ul>
+		{/if}
+	{:else if block.kind === 'pre'}
+		<pre class="block-pre"><code>{block.text}</code></pre>
+	{:else if block.kind === 'table'}
+		<div class="block-table-wrapper">
+			<table class="block-table">
+				{#if block.headerRows > 0}
+					<thead>
+						{#each block.rows.slice(0, block.headerRows) as hRow, rIdx (rIdx)}
+							<tr>
+								{#each hRow as cell, cIdx (cIdx)}
+									<th>{@render renderSpans(cell)}</th>
+								{/each}
+							</tr>
+						{/each}
+					</thead>
+				{/if}
+				<tbody>
+					{#each block.rows.slice(block.headerRows) as bRow, rIdx (rIdx)}
+						<tr>
+							{#each bRow as cell, cIdx (cIdx)}
+								<td>{@render renderSpans(cell)}</td>
+							{/each}
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{:else if block.kind === 'image'}
+		{#if isValidRasterDataUrl(block.src)}
+			<div class="block-image-wrap">
+				<img src={block.src} alt={block.alt} class="block-image" />
+			</div>
+		{:else}
+			<div class="block-media-error" role="alert">
+				<IconWarning aria-hidden="true" />
+				<span>{m.ask_form_invalid_media()}</span>
+			</div>
+		{/if}
+	{:else if block.kind === 'svg'}
+		<div class="block-svg-wrap">
+			<img
+				src={`data:image/svg+xml;utf8,${encodeURIComponent(sanitizeSvg(block.markup))}`}
+				alt={block.alt}
+				class="block-svg-img"
+			/>
+		</div>
+	{:else if block.kind === 'mermaid'}
+		<div class="block-mermaid">
+			{#if Mermaid}
+				<Mermaid source={block.source} bind:error={mermaidErrors[key]} />
+			{/if}
+			{#if !Mermaid || mermaidErrors[key]}
+				{#if mermaidErrors[key]}
+					<p class="block-mermaid-error" role="alert">{mermaidErrors[key]}</p>
+				{/if}
+				<pre class="block-pre block-mermaid-source"><code>{block.source}</code></pre>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
+
 <!-- Componente AskForm principale -->
 <div
 	class="ask-form-card"
@@ -808,78 +950,7 @@
 				<!-- Blocchi di contenuto e campi della sezione -->
 				<div class="section-blocks">
 					{#each section.blocks as block, bIdx (bIdx)}
-						{#if block.kind === 'text'}
-							{#if block.heading}
-								<h4 class="block-heading">{@render renderSpans(block.spans)}</h4>
-							{:else if recommendationBody(block.spans)}
-								<div class="block-rec">
-									<p class="block-rec-kicker">{m.ask_form_recommendation()}</p>
-									<p>{@render renderSpans(recommendationBody(block.spans) ?? [])}</p>
-								</div>
-							{:else}
-								<p class="block-text">{@render renderSpans(block.spans)}</p>
-							{/if}
-						{:else if block.kind === 'list'}
-							{#if block.ordered}
-								<ol class="block-list">
-									{#each block.items as item, iIdx (iIdx)}
-										<li>{@render renderSpans(item)}</li>
-									{/each}
-								</ol>
-							{:else}
-								<ul class="block-list">
-									{#each block.items as item, iIdx (iIdx)}
-										<li>{@render renderSpans(item)}</li>
-									{/each}
-								</ul>
-							{/if}
-						{:else if block.kind === 'pre'}
-							<pre class="block-pre"><code>{block.text}</code></pre>
-						{:else if block.kind === 'table'}
-							<div class="block-table-wrapper">
-								<table class="block-table">
-									{#if block.headerRows > 0}
-										<thead>
-											{#each block.rows.slice(0, block.headerRows) as hRow, rIdx (rIdx)}
-												<tr>
-													{#each hRow as cell, cIdx (cIdx)}
-														<th>{@render renderSpans(cell)}</th>
-													{/each}
-												</tr>
-											{/each}
-										</thead>
-									{/if}
-									<tbody>
-										{#each block.rows.slice(block.headerRows) as bRow, rIdx (rIdx)}
-											<tr>
-												{#each bRow as cell, cIdx (cIdx)}
-													<td>{@render renderSpans(cell)}</td>
-												{/each}
-											</tr>
-										{/each}
-									</tbody>
-								</table>
-							</div>
-						{:else if block.kind === 'image'}
-							{#if isValidRasterDataUrl(block.src)}
-								<div class="block-image-wrap">
-									<img src={block.src} alt={block.alt} class="block-image" />
-								</div>
-							{:else}
-								<div class="block-media-error" role="alert">
-									<IconWarning aria-hidden="true" />
-									<span>{m.ask_form_invalid_media()}</span>
-								</div>
-							{/if}
-						{:else if block.kind === 'svg'}
-							<div class="block-svg-wrap">
-								<img
-									src={`data:image/svg+xml;utf8,${encodeURIComponent(sanitizeSvg(block.markup))}`}
-									alt={block.alt}
-									class="block-svg-img"
-								/>
-							</div>
-						{:else if block.kind === 'field'}
+						{#if block.kind === 'field'}
 							{@const field = block.field}
 							<div class="field-item">
 								<label
@@ -986,7 +1057,7 @@
 											required={field.required}
 											minlength={field.minLength}
 											maxlength={field.maxLength}
-											value={localDraft.data[field.name] ?? ''}
+											value={fieldText(field.name)}
 											oninput={(e) => setTextValue(field.name, e.currentTarget.value)}
 										></textarea>
 									{:else if field.type === 'date'}
@@ -1032,12 +1103,14 @@
 											minlength={field.minLength}
 											maxlength={field.maxLength}
 											pattern={field.pattern}
-											value={localDraft.data[field.name] ?? ''}
+											value={fieldText(field.name)}
 											oninput={(e) => setTextValue(field.name, e.currentTarget.value)}
 										/>
 									{/if}
 								{/if}
 							</div>
+						{:else}
+							{@render contentBlock(block, `s${sIdx}-${bIdx}`)}
 						{/if}
 					{/each}
 				</div>
@@ -1136,6 +1209,55 @@
 						{/if}
 					</div>
 				{/if}
+			</section>
+		{/each}
+
+		<!-- Carte `<booldeck>` di omp 19.4: contenuto e risposta si'/no per carta;
+		     una carta non toccata resta saltata e non entra nei dati. -->
+		{#each form.form.cards ?? [] as card, cIdx (cIdx)}
+			{@const question = cardQuestion(card)}
+			{@const answer = cardAnswer(card.name)}
+			<section class="form-section card-section" role="group" aria-label={question || card.name}>
+				<div class="section-blocks">
+					{#each card.blocks as block, bIdx (bIdx)}
+						{@render contentBlock(block, `c${cIdx}-${bIdx}`)}
+					{/each}
+				</div>
+				<div class="card-actions">
+					<button
+						type="button"
+						class="card-btn card-yes"
+						class:on={answer === true}
+						aria-pressed={answer === true}
+						aria-label={`${question || card.name}: ${card.yes}`}
+						onkeydown={keepButtonKeys}
+						onclick={() => setCardAnswer(card.name, true)}
+					>
+						<span class="card-mark" aria-hidden="true"><IconCheck /></span>
+						<span>{card.yes}</span>
+					</button>
+					<button
+						type="button"
+						class="card-btn card-no"
+						class:on={answer === false}
+						aria-pressed={answer === false}
+						aria-label={`${question || card.name}: ${card.no}`}
+						onkeydown={keepButtonKeys}
+						onclick={() => setCardAnswer(card.name, false)}
+					>
+						<span class="card-mark" aria-hidden="true"><IconClose /></span>
+						<span>{card.no}</span>
+					</button>
+					<button
+						type="button"
+						class="card-skip"
+						disabled={answer === undefined}
+						onkeydown={keepButtonKeys}
+						onclick={() => skipCard(card.name)}
+					>
+						{m.t11w6_ask_form_card_skip()}
+					</button>
+				</div>
 			</section>
 		{/each}
 	</form>
@@ -1495,6 +1617,90 @@
 		max-width: 100%;
 		height: auto;
 		display: block;
+	}
+	.block-mermaid {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: 8px;
+		background: var(--bg-sunken);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		max-width: 100%;
+		overflow: hidden;
+	}
+	.block-mermaid-error {
+		margin: 0;
+		font-size: var(--text-caption);
+		color: var(--danger);
+	}
+	.block-mermaid-source {
+		background: var(--bg-raised);
+	}
+
+	.card-section {
+		gap: var(--space-3);
+	}
+	.card-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.card-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 36px;
+		padding: 6px 14px;
+		background: var(--bg-raised);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-md);
+		color: var(--ink);
+		font: inherit;
+		font-size: var(--text-body);
+		cursor: pointer;
+		transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+	}
+	.card-btn:hover {
+		background: var(--bg-overlay);
+	}
+	.card-btn:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 2px;
+	}
+	.card-btn .card-mark {
+		display: inline-flex;
+		--icon-size: 14px;
+	}
+	.card-yes.on {
+		background: color-mix(in oklab, var(--success) 16%, var(--bg-raised));
+		border-color: var(--success);
+		color: var(--success);
+	}
+	.card-no.on {
+		background: color-mix(in oklab, var(--danger) 14%, var(--bg-raised));
+		border-color: var(--danger);
+		color: var(--danger);
+	}
+	.card-skip {
+		background: none;
+		border: none;
+		padding: 6px 4px;
+		color: var(--ink-muted);
+		font: inherit;
+		font-size: var(--text-caption);
+		cursor: pointer;
+		text-decoration: underline;
+	}
+	.card-skip:disabled {
+		opacity: 0.45;
+		cursor: default;
+		text-decoration: none;
+	}
+	.card-skip:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 2px;
 	}
 
 	.field-item {

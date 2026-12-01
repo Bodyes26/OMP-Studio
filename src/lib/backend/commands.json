@@ -290,6 +290,7 @@
 	"desktop_presence_get_active_jobs": ["local", "local"],
 	"desktop_presence_set_locale": ["local", "local"],
 
+	"remote_frontend_ready": ["local", "local"],
 	"remote_get_status": ["local", "local"],
 	"remote_pair": ["local", "local"],
 	"remote_set_enabled": ["local", "local"],

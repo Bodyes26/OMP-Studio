@@ -70,6 +70,18 @@ mod tests {
         }
     }
     #[test]
+    fn read_only_peer_can_read_a_file_revision_on_the_host() {
+        // T11-Q8: un peer «Lettura» consulta il contenuto di un file a una
+        // revisione (`file_git_rev`). Il comando e' `routed`+`read`: non deve
+        // richiedere File o Git, altrimenti il revisore non riesce a guardare
+        // il lavoro delle corsie sul disco dell'altra macchina.
+        let permissions = Permissions { agents: false, files: false, terminal: false };
+        assert_eq!(permissions.authorize("file_git_rev").unwrap(), "routed");
+        assert_eq!(permission("file_git_rev"), Some("read"));
+        assert!(permissions.confines_paths(), "un percorso fuori dai progetti resta rifiutato");
+    }
+
+    #[test]
     fn revoking_one_scope_leaves_other_scopes_available() {
         let permissions = Permissions { files: false, ..Permissions::default() };
         assert!(permissions.authorize("file_write").is_err());

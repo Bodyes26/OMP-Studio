@@ -10,7 +10,7 @@
 //! - Backoff progressivo con jitter (1, 2, 5, 10, 30, 60 s + fino al 20% di jitter).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -180,6 +180,10 @@ pub struct PendingChatEvent {
     pub event: serde_json::Value,
 }
 
+/// Tetto ai comandi trattenuti finche' la finestra non dichiara i suoi listener:
+/// oltre, si scarta il piu' vecchio (il relay lo ritenta con la stessa identita').
+pub const PENDING_COMMAND_BUFFER_CAP: usize = 64;
+
 /// Hook di test per catturare gli eventi in memoria senza WebView.
 pub type CommandHook = Arc<dyn Fn(RemoteCommandEvent) + Send + Sync>;
 pub type StatusHook = Arc<dyn Fn(RemoteStatus) + Send + Sync>;
@@ -202,6 +206,13 @@ pub struct ConnectionContext {
     pub command_hook: Mutex<Option<CommandHook>>,
     pub status_hook: Mutex<Option<StatusHook>>,
     pub chat_watch_hook: Mutex<Option<ChatWatchHook>>,
+    /**
+     * La WebView ha registrato i listener dei comandi (T11-Q3). Prima di quel
+     * momento `emit_to` non ha buffer e il comando andrebbe perso: si trattiene
+     * qui finche' la finestra non dichiara di essere pronta.
+     */
+    pub frontend_ready: AtomicBool,
+    pub pending_commands: Mutex<VecDeque<RemoteCommandEvent>>,
     pub chat_events: Mutex<VecDeque<PendingChatEvent>>,
     pub chat_event_notify: Arc<Notify>,
     pub http_client: reqwest::Client,
@@ -250,6 +261,8 @@ impl ConnectionContext {
             command_hook: Mutex::new(None),
             status_hook: Mutex::new(None),
             chat_watch_hook: Mutex::new(None),
+            frontend_ready: AtomicBool::new(false),
+            pending_commands: Mutex::new(VecDeque::with_capacity(PENDING_COMMAND_BUFFER_CAP)),
             chat_events: Mutex::new(VecDeque::with_capacity(64)),
             chat_event_notify: Arc::new(Notify::new()),
             http_client: reqwest::Client::builder()
@@ -286,13 +299,57 @@ impl ConnectionContext {
     }
 
     /// Emette un comando remoto verso la finestra principale.
+    ///
+    /// Fino a `mark_frontend_ready` la finestra non ha ancora registrato il
+    /// listener di `remote://command` e `emit_to` non bufferizza: il comando si
+    /// trattiene qui e si consegna appena la finestra lo dichiara, una volta
+    /// sola (T11-Q3). Senza questo, il comando consegnato al primo hello dopo
+    /// l'avvio a freddo andava perso e il lavoro rinviato restava fermo.
     pub fn emit_command_event(&self, event: RemoteCommandEvent) {
+        if !self.frontend_ready.load(Ordering::SeqCst) {
+            let mut queue = self.pending_commands.lock();
+            // La finestra puo' essersi dichiarata pronta fra il controllo e il
+            // lock: in quel caso il comando va consegnato subito, non messo
+            // dietro a quelli gia' in consegna.
+            if self.frontend_ready.load(Ordering::SeqCst) {
+                drop(queue);
+                self.deliver_command_event(event);
+                return;
+            }
+            if queue.len() >= PENDING_COMMAND_BUFFER_CAP {
+                if let Some(dropped) = queue.pop_front() {
+                    eprintln!(
+                        "[remote] Buffer comandi pieno ({}): scartato comando {}",
+                        PENDING_COMMAND_BUFFER_CAP, dropped.command_id
+                    );
+                }
+            }
+            queue.push_back(event);
+            return;
+        }
+        self.deliver_command_event(event);
+    }
+
+    fn deliver_command_event(&self, event: RemoteCommandEvent) {
         if let Some(app) = &self.app {
             let _ = app.emit_to("main", "remote://command", &event);
         }
         if let Some(hook) = self.command_hook.lock().as_ref() {
             hook(event);
         }
+    }
+
+    /// La finestra ha registrato i listener: si consegnano i comandi trattenuti,
+    /// nell'ordine di arrivo, poi si passa alla consegna diretta.
+    pub fn mark_frontend_ready(&self) {
+        // Segnale e consegna del buffer sotto lo stesso lock: un comando che
+        // arriva nel frattempo aspetta qui e viene consegnato dopo quelli
+        // trattenuti. Fuori dal lock l'ordine non sarebbe garantito.
+        let mut queue = self.pending_commands.lock();
+        while let Some(event) = queue.pop_front() {
+            self.deliver_command_event(event);
+        }
+        self.frontend_ready.store(true, Ordering::SeqCst);
     }
 
     /// Emette l'evento `remote://chat_watch` verso la finestra principale.

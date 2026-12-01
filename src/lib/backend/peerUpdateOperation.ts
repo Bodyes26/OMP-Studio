@@ -7,6 +7,43 @@
  * a quello che sta aspettando.
  */
 
+import { m } from '#lib/paraglide/messages.js';
+
+/** Prefisso dei codici d'errore restituiti dal backend (T11-U3). */
+const UPDATE_ERROR_PREFIX = 'update-error:';
+
+/**
+ * Gli errori dell'updater viaggiano come codici: il testo per l'utente vive
+ * nelle chiavi di traduzione del frontend, cosi' segue la lingua scelta qui e
+ * non quella del backend. `null` per un errore che non e' un codice.
+ */
+export function updateErrorCode(error: unknown): string | null {
+	const text = typeof error === 'string'
+		? error
+		: error instanceof Error
+			? error.message
+			: '';
+	if (!text.startsWith(UPDATE_ERROR_PREFIX)) return null;
+	return text.slice(UPDATE_ERROR_PREFIX.length) || null;
+}
+
+/** Testo localizzato di un codice d'errore dell'updater; `null` se non lo e'. */
+export function updateErrorText(error: unknown): string | null {
+	switch (updateErrorCode(error)) {
+		case 'installing': return m.t11w5_update_error_installing();
+		case 'busy': return m.t11w5_update_error_busy();
+		case 'package-ready': return m.t11w5_update_error_package_ready();
+		case 'unknown-remote': return m.t11w5_update_error_unknown_remote();
+		case 'download-busy': return m.t11w5_update_error_download_busy();
+		case 'prepared': return m.t11w5_update_error_prepared();
+		case 'in-progress': return m.t11w5_update_error_in_progress();
+		case 'version-unavailable': return m.t11w5_update_error_version_unavailable();
+		case 'no-checksum': return m.t11w5_update_error_no_checksum();
+		case 'unauthorized': return m.t11w5_update_error_unauthorized();
+	}
+	return null;
+}
+
 /** Fasi dopo le quali l'operazione ha un esito e libera la macchina. */
 export function phaseIsTerminal(phase: string | null | undefined): boolean {
 	return phase === 'failed' || phase === 'manual' || phase === 'cancelled';

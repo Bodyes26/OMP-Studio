@@ -236,6 +236,26 @@ describe('S11-Q3: conflitti per campo', () => {
 		assert.equal(merged.machineId, 'mac-uuid');
 	});
 
+	it('una ripresa fatta da una 1.10.0 non resta rimossa sulle copie 1.11', () => {
+		// La 1.10.0 riprende un task rimosso alzando solo `updatedAt`: senza
+		// considerarlo transizione di vita, la rimozione a 200 lo cancellerebbe
+		// qui mentre sull'altra macchina e' tornato in coda (R-MI-12).
+		const restored = studioTask('a', {}, 100);
+		restored.updatedAt = 300;
+		const outcome = mergeQueues([], [restored], { a: 200 }, STUDIO_TASK_FIELD_SPEC);
+		assert.deepEqual(outcome.tasks.map((task) => task.id), ['a']);
+	});
+
+	it('senza la specifica del formato vale lo stesso ripiego per lo scrittore vecchio', () => {
+		const restored = task('a', {
+			createdAt: 50,
+			updatedAt: 300,
+			fieldVersions: { meta: 100 }
+		});
+		const outcome = mergeQueues([], [restored], { a: 200 });
+		assert.deepEqual(outcome.tasks.map((entry) => entry.id), ['a']);
+	});
+
 	it('uno scrittore senza metadati vale per il record intero', () => {
 		// Tool/CLI vecchi alzano solo updatedAt: la loro scrittura non resta
 		// dietro un istante di campo piu vecchio.

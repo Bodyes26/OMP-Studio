@@ -82,6 +82,7 @@ const { sessionRegistry } = await import('../src/lib/agent/sessionRegistry.ts');
 const { continueSessionOn, machineSwitchNotice, undoMovedChanges, cancelMachineSwitch } = await import(
 	'../src/lib/agent/sessionMove.ts'
 );
+const { BackendRouteError } = await import('../src/lib/backend/ipc.ts');
 const { snapshotChanges } = await import('../src/lib/stores/copyMove.ts');
 const { createMainLane, canonicalProjectPath, projectId } = await import('../src/lib/types/lanes.ts');
 
@@ -142,6 +143,9 @@ function standardBackend(overrides: Record<string, (call: Call) => unknown> = {}
 				return { modelRoles: { default: 'prov/model' }, cycleOrder: [], disabledProviders: [], fallbackChains: {} };
 			case 'get_models_catalog':
 				return [];
+			case 'session_move_manifest':
+				// Comando locale della partenza (S3): origine e identita' del trasferimento.
+				return { originPath: SOURCE_PATH, transferId: 'transfer-1' };
 			case 'copy_sync':
 				return {
 					machine: 'local',
@@ -164,6 +168,11 @@ function standardBackend(overrides: Record<string, (call: Call) => unknown> = {}
 	};
 }
 
+/** Risposta dell'export: il transcript, com'e' per un peer con Studio precedente. */
+function exported(transcript = '{"type":"session"}') {
+	return transcript;
+}
+
 beforeEach(() => {
 	calls = [];
 	dialogs = [];
@@ -183,7 +192,7 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 				if (call.args.checkOnly === true) {
 					throw new Error('Session transcript is outside its folder or too large to transfer');
 				}
-				return '{"type":"session"}';
+				return exported();
 			}
 		});
 		const source = projectStore.projects[0];
@@ -260,7 +269,7 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 	});
 
 	it('il percorso felice sposta la chat e mostra l avviso con l annulla', async () => {
-		backend = standardBackend({ session_move_export: () => '{"type":"session"}' });
+		backend = standardBackend({ session_move_export: () => exported() });
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 		let resumed = 0;
@@ -285,7 +294,7 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 
 describe('Annulla dello spostamento: la destinazione conta (R-MI-28)', () => {
 	async function movedNoticeId(): Promise<number> {
-		backend = standardBackend({ session_move_export: () => '{"type":"session"}' });
+		backend = standardBackend({ session_move_export: () => exported() });
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 		await continueSessionOn(source, dest, session(), async () => {});
@@ -348,7 +357,7 @@ describe('Chat fra copie pulite (S11-S1)', () => {
 		backend = standardBackend({
 			// Il contratto nuovo: worktree pulito = JSON null, non un errore.
 			copy_wip_snapshot: () => null,
-			session_move_export: () => '{"type":"session"}'
+			session_move_export: () => exported()
 		});
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
@@ -374,7 +383,7 @@ describe('Chat fra copie pulite (S11-S1)', () => {
 		backend = standardBackend({
 			copy_wip_snapshot: () => null,
 			copy_receive_lane_branch: () => 'omp/continued-1',
-			session_move_export: () => '{"type":"session"}'
+			session_move_export: () => exported()
 		});
 		const dest = projectStore.projects[1];
 		laneStore.lanes = [laneRecord(String(dest.id), 'lane-9', 'omp/continued-1', LANE_PATH)];
@@ -414,7 +423,7 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		let attempts = 0;
 		const transcripts: string[] = [];
 		backend = standardBackend({
-			session_move_export: () => '{"type":"session"}',
+			session_move_export: () => exported(),
 			session_move_import: (call) => {
 				attempts++;
 				transcripts.push(String(call.args.transcript));
@@ -436,7 +445,7 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		t.mock.timers.enable({ apis: ['setTimeout'] });
 		let imports = 0;
 		backend = standardBackend({
-			session_move_export: () => '{"type":"session"}',
+			session_move_export: () => exported(),
 			session_move_import: () => {
 				imports++;
 				throw new Error('connection lost');
@@ -471,7 +480,7 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 	it('un rifiuto certo riporta indietro chat e modifiche, una volta sola', async () => {
 		let imports = 0;
 		backend = standardBackend({
-			session_move_export: () => '{"type":"session"}',
+			session_move_export: () => exported(),
 			session_move_import: () => {
 				imports++;
 				throw new Error('session-move-refused:The destination already has a different version of this session');
@@ -499,7 +508,7 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 	});
 
 	it('se la riapertura fallisce la chat resta all arrivo e non torna indietro', async () => {
-		backend = standardBackend({ session_move_export: () => '{"type":"session"}' });
+		backend = standardBackend({ session_move_export: () => exported() });
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
@@ -550,5 +559,126 @@ describe('«Annulla» della prenotazione (S11-S3)', () => {
 			await flush();
 		}
 		assert.ok(!commands().includes('session_move_export'), 'nessun trasferimento dopo l annullamento');
+	});
+});
+
+describe('Destinazione gia avanti (T11-S1)', () => {
+	it('un riuso dell import non sblocca la partenza e dichiara origine e trasferimento', async () => {
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			// La destinazione ha gia' questa storia con altri turni: il backend
+			// risponde «riuso», mai un rifiuto (S1/F1).
+			session_move_import: () => ({ reused: true, version: 'v2' })
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		let resumed = 0;
+
+		const result = await continueSessionOn(source, dest, session(), async () => {
+			resumed++;
+		});
+
+		assert.equal(result, 'moved');
+		assert.equal(resumed, 1, 'la chat e gia li: si riapre quella');
+		assert.ok(
+			!calls.some((call) => call.command === 'session_move_export' && call.args.clearMarker === true),
+			'la partenza resta congelata: la destinazione e gia lo scrittore'
+		);
+		assert.ok(
+			!calls.some((call) => call.command === 'copy_wip_snapshot' && call.args.projectPath === DEST_PATH),
+			'le modifiche non tornano indietro'
+		);
+		const imported = calls.find((call) => call.command === 'session_move_import');
+		assert.equal(imported?.args.origin, SOURCE_PATH, 'la partenza dichiara l origine verificata dell intestazione');
+		assert.equal(imported?.args.transferId, 'transfer-1', 'e l identita del trasferimento, per riconoscere il nuovo tentativo');
+	});
+});
+
+describe('Manifest della partenza (T11-S3)', () => {
+	it('se il manifest manca si prosegue senza origine, come prima', async () => {
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			// Un peer piu' vecchio non ha il comando locale: non e' un guasto.
+			session_move_manifest: () => {
+				throw new Error('command session_move_manifest not found');
+			}
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		let resumed = 0;
+
+		const result = await continueSessionOn(source, dest, session(), async () => {
+			resumed++;
+		});
+
+		assert.equal(result, 'moved');
+		assert.equal(resumed, 1);
+		const imported = calls.find((call) => call.command === 'session_move_import');
+		assert.equal(imported?.args.origin, '', 'senza manifest non si dichiara un origine');
+		assert.equal(imported?.args.transferId, '', 'ne un identita: comportamento 1.11-pre');
+		assert.deepEqual(
+			dialogs.filter((entry) => entry.kind === 'warning' || entry.kind === 'error'),
+			[],
+			'l assenza del manifest non e un errore per l utente'
+		);
+	});
+});
+
+describe('Nessun tentativo partito (T11-S4)', () => {
+	it('una destinazione spenta prima dell invio sblocca la partenza', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		let imports = 0;
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			session_move_import: () => {
+				imports++;
+				// Rifiuto di instradamento: nasce prima di inviare qualsiasi cosa.
+				throw new BackendRouteError('session_move_import', 'pc-1', 'machine_unreachable');
+			}
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const running = continueSessionOn(source, dest, session(), async () => {});
+		for (let step = 0; step < 8; step++) {
+			await flush();
+			t.mock.timers.tick(5_000);
+		}
+		const result = await running;
+
+		assert.equal(result, 'blocked');
+		assert.equal(imports, 3, 'i tentativi si esauriscono senza aver inviato nulla');
+		assert.equal(
+			calls.filter((call) => call.command === 'session_move_export' && call.args.clearMarker === true).length,
+			1,
+			'la destinazione non ha nulla: la partenza torna scrivibile'
+		);
+		const text = dialogs.map((entry) => entry.message).join('\n');
+		assert.ok(!text.includes('read-only here'), `non e un esito incerto: ${text}`);
+		assert.match(text, /unreachable/, `si dice perche: ${text}`);
+	});
+});
+
+describe('«Annulla» legato alla chat prenotata (T11-S5)', () => {
+	it('sparisce quando la corsia riprende un altra chat', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const active = { ...session(), settle: { running: true, settled: false } } as never;
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const result = await continueSessionOn(source, dest, active, async () => {});
+		assert.equal(result, 'deferred');
+		assert.ok(machineSwitchNotice('lane:source:main'), 'la prenotazione mostra il suo annulla');
+
+		// La stessa corsia riprende un'altra chat: la prenotazione non vale piu'.
+		sessionRegistry.setLaneSession('source', 'main', {
+			cwd: SOURCE_PATH, projectKey: 'source', sessionKey: 'lane:source:main', laneId: 'main',
+			sessionId: 'session-2', agentState: 'idle', pendingUi: null, isStreaming: false
+		} as never);
+		assert.equal(
+			machineSwitchNotice('lane:source:main'),
+			null,
+			'l annulla di una chat che non e piu quella sotto il composer non si mostra'
+		);
 	});
 });

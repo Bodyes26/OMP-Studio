@@ -868,6 +868,9 @@ export async function setupRemoteCommands(
 		for (const subscription of subscriptions) if (subscription.status === 'fulfilled') subscription.value();
 		throw failed.reason;
 	}
+	// Da qui in poi Rust consegna subito i comandi: prima il listener non
+	// esisteva e un comando arrivato all'avvio a freddo andava perso (T11-Q3).
+	await remoteBridge.frontendReady();
 	return () => {
 		for (const subscription of subscriptions) if (subscription.status === 'fulfilled') subscription.value();
 	};

@@ -31,7 +31,7 @@
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { copyDivergence, copyPending, dirtyCopiesElsewhere, divergenceSummary, pendingReasonText, provenance, refreshCopiesGit, machineName } from '#lib/stores/projectMachines.svelte.ts';
 	import { requestCopyConflictResolution } from '#lib/stores/copyConflictTask.ts';
-	import { copyStripAction, alignPhaseText, alignWaitingText } from '#lib/stores/copyAlign.svelte.ts';
+	import { copyStripAction, alignPhaseText, alignStatusVisible, alignWaitingText } from '#lib/stores/copyAlign.svelte.ts';
 	import { copyAlign } from '#lib/stores/copyAlignLive.svelte.ts';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 
@@ -74,7 +74,13 @@
 		...pending.map((branch) => `${branch.name}@${branch.behind}`).sort(),
 		...dirtyElsewhere.map((entry) => `${entry.name}:${entry.count}`).sort()
 	].join('|'));
-	const shown = $derived(stripVisible && dismissed[projectId] !== signature);
+	/**
+	 * Lo stato del giro tiene la striscia a schermo anche quando le copie
+	 * tornano pulite: l'esito «In attesa di …» deve arrivare all'utente
+	 * (S11-G5, F3), non sparire insieme alla divergenza che l'ha aperta.
+	 */
+	const alignVisible = $derived(copyAlign.projectId === projectId && alignStatusVisible(copyAlign));
+	const shown = $derived((stripVisible || alignVisible) && dismissed[projectId] !== signature);
 	/**
 	 * Righe che raccontano perche' la striscia c'e': la divergenza, e le copie
 	 * ferme che aspettano la cartella libera (R-MI-27).
@@ -86,16 +92,20 @@
 		// aggiunge qui chi spiega perche' «Allinea tutto» serve (R-MI-74).
 		...(divergence ? [] : dirtyElsewhere.map((entry) => m.copies_diverged_uncommitted({ machine: entry.name, count: entry.count })))
 	]);
-	/** Fase del giro solo mentre serve: in corso qui, o l'esito se andato male. */
+	/**
+	 * Fase del giro: in corso qui, l'esito se andato male, e — a giro concluso —
+	 * le copie che restano in attesa (S11-G5, F3): senza, l'elenco si vedeva
+	 * solo per pochi istanti e le copie spente o occupate non arrivavano mai
+	 * all'utente.
+	 */
 	const alignPhase = $derived.by(() => {
-		if (copyAlign.running || copyAlign.phase === 'error') {
-			// Il giro appartiene a una tessera: la striscia di un'altra non lo racconta.
-			if (copyAlign.projectId !== null && copyAlign.projectId !== projectId) return null;
-			return alignPhaseText(copyAlign);
-		}
-		return null;
+		// Il giro appartiene a una tessera: la striscia di un'altra non lo racconta.
+		if (copyAlign.projectId !== null && copyAlign.projectId !== projectId) return null;
+		return alignStatusVisible(copyAlign) ? alignPhaseText(copyAlign) : null;
 	});
-	const alignWaiting = $derived(copyAlign.running ? alignWaitingText(copyAlign.waiting) : null);
+	const alignWaiting = $derived(
+		alignStatusVisible(copyAlign) ? alignWaitingText(copyAlign.waiting) : null
+	);
 
 	// La barra rilegge git solo per la tessera attiva: qui servono tutte le
 	// copie, altrimenti l'avviso resterebbe fermo su uno stato vecchio. Una

@@ -203,8 +203,9 @@ describe('R-REM-19: coda unica con la macchina del lavoro', () => {
 		expect(runTaskCopy(shared, pcTask).hostId).toBe('h-pc');
 
 		const noMachine: RemoteTask = { ...pcTask, machineId: null };
-		// Nessuna copia ha l'auto-avvio: vince l'ultima usata, il PC.
-		expect(runTaskCopy(shared, noMachine).hostId).toBe('h-pc');
+		// Nessuna copia ha l'auto-avvio e l'ultima usata (il PC) e' spenta:
+		// D-T1 manda il lavoro non assegnato sulla copia in linea.
+		expect(runTaskCopy(shared, noMachine).hostId).toBe('h-mac');
 
 		const withAuto = {
 			...shared,
@@ -384,5 +385,40 @@ describe('S11-Q2: «Avvia» usa l’assegnazione appena confermata', () => {
 		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
 		const target = runTaskTarget(shared, { ...task({ id: 't1' }), machineId: null });
 		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-pc');
+	});
+
+	it('ultima copia usata spenta: parte sulla copia in linea (D-T1)', () => {
+		const shared = groupProjects(hosts, hostStates).find((group) => group.isShared)!;
+		// Nel fixture il PC e' spento ed e' l'ultimo usato, il Mac e' in linea.
+		const target = runTaskTarget(shared, { ...task({ id: 't1' }), machineId: null });
+		expect(target.kind).toBe('copy');
+		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-mac');
+	});
+
+	it('titolare dell’auto-avvio spento: parte sulla copia in linea (D-T1)', () => {
+		const offlineOwners: Record<string, { state: HostState }> = {
+			...hostStates,
+			'h-pc': {
+				state: state(
+					[
+						project({
+							id: 'shared-pc',
+							name: 'Shared repo',
+							identity: 'origin:acme/widgets',
+							lastUsedAt: 900,
+							autoDispatch: true,
+							lanes: [lane('main')],
+							tasks: [task({ id: 't1', updatedAt: 20, machineId: 'pc-machine' })]
+						})
+					],
+					'pc-machine',
+					['mac-machine']
+				)
+			}
+		};
+		const shared = groupProjects(hosts, offlineOwners).find((group) => group.isShared)!;
+		const target = runTaskTarget(shared, { ...task({ id: 't1' }), machineId: null });
+		expect(target.kind).toBe('copy');
+		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-mac');
 	});
 });

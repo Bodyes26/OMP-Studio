@@ -72,7 +72,8 @@ import type { AskFormRequest, AskFormDraft, AskFormSubmission } from './askForm'
 import {
 	parseAskFormRequest,
 	createAskFormDraft,
-	ASK_FORM_IMAGE_BUDGET
+	ASK_FORM_IMAGE_BUDGET,
+	ASK_FORM_TITLE_PREFIX
 } from './askForm';
 import { AskStreamTracker, type StreamAskState } from './askStream';
 import { queueChips } from './queueRestore';
@@ -4852,6 +4853,19 @@ export class AgentSession {
 					formRequest,
 					timeout: typeof event.timeout === 'number' ? Date.now() + event.timeout : undefined
 				};
+				return;
+			}
+			// Titolo del modulo ask ma busta illeggibile (blocco che questa
+			// versione non conosce): mai l'editor JSON grezzo al suo posto.
+			// L'estensione rifiuta gia' il modulo; qui si annulla per sicurezza.
+			if (typeof title === 'string' && title.startsWith(ASK_FORM_TITLE_PREFIX)) {
+				this.clearStreamAsk();
+				void this.client.respondUi({ type: 'extension_ui_response', id, cancelled: true });
+				this.pushNotice(
+					'warning',
+					messages.chat_v2_ask_form_unsupported(),
+					messages.l10n_agent_notice_source_questions()
+				);
 				return;
 			}
 		}

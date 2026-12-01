@@ -24,8 +24,12 @@ import {
 	newUpdateOperationId,
 	phaseIsTerminal,
 	progressBelongsTo,
-	statusBelongsTo
+	statusBelongsTo,
+	updateErrorCode,
+	updateErrorText
 } from '../src/lib/backend/peerUpdateOperation.ts';
+import { installWhenIdle, type InstallWhenIdlePorts } from '../src/lib/backend/peerUpdate.svelte.ts';
+import { useLocale } from './locale.ts';
 
 const idle = { workingAgents: 0, pendingQuestions: 0, activeJobs: 0, incomingJobs: 0, unsavedProjects: 0 };
 
@@ -203,5 +207,73 @@ describe('Un aggiornamento mantiene la propria identita (S11-U1)', () => {
 		const ids = new Set(Array.from({ length: 20 }, () => newUpdateOperationId()));
 		assert.equal(ids.size, 20);
 		for (const id of ids) assert.ok(id.length > 0);
+	});
+});
+
+describe('Un aggiornamento chiesto da un altra macchina (T11-U2, T11-U3)', () => {
+	useLocale('it');
+
+	it('lega la propria operazione al negozio, cosi qui tornano barra e annulla', async () => {
+		const notices: (string | null)[] = [];
+		let installedWith: string | null = null;
+		let startedArgs: Record<string, unknown> | null = null;
+		type ProgressHandler = (event: { payload: { status: string; error?: string | null; operation_id?: string | null } }) => void;
+		let progress: ProgressHandler | null = null;
+		const store = {
+			operationId: null as string | null,
+			errorMessage: null as string | null,
+			installNotice: null as string | null,
+			setRemoteNotice(text: string | null) {
+				notices.push(text);
+			},
+			async installAndRestart(operationId: string | null) {
+				installedWith = operationId;
+				return 'restarting' as const;
+			}
+		};
+		const ports: InstallWhenIdlePorts = {
+			store,
+			async invoke(command, args) {
+				assert.equal(command, 'start_studio_update_download');
+				startedArgs = args;
+				progress?.({ payload: { status: 'finished', operation_id: 'remote-1' } });
+				return null;
+			},
+			async listen(_event, handler) {
+				progress = handler;
+				return () => {};
+			},
+			async waitReasons() {
+				return [];
+			},
+			async sleep() {},
+			errorText: (error) => String(error),
+			incomingNotice: () => 'in arrivo',
+			claim: () => 'claimed' as const,
+			release: () => {}
+		};
+
+		await installWhenIdle(
+			{ name: 'OMP-Studio.dmg', size: 10, download_url: 'https://github.com/x/y', sha256: 'a'.repeat(64) },
+			{ operationId: 'remote-1', origin: 'remote', notice: true },
+			ports
+		);
+
+		// Senza questa legatura gli eventi remoti venivano scartati: qui non si
+		// vedeva il download, non si poteva annullarlo e «Scarica» restava attivo.
+		assert.equal(store.operationId, 'remote-1', 'progresso, annulla e pulsante seguono la richiesta');
+		assert.equal(startedArgs?.operationId, 'remote-1', 'il download parte con l identificativo giusto');
+		assert.equal(installedWith, 'remote-1', 'si installa il pacchetto di questa richiesta');
+		assert.deepEqual(notices, ['in arrivo', null], 'avviso mostrato e poi tolto');
+	});
+
+	it('traduce i codici del backend e lascia intatto il resto (T11-U3)', () => {
+		assert.equal(updateErrorCode('update-error:busy'), 'busy');
+		assert.equal(updateErrorCode(new Error('update-error:installing')), 'installing');
+		assert.equal(updateErrorCode('Rete assente'), null);
+		assert.equal(updateErrorCode(null), null);
+		assert.ok(updateErrorText('update-error:prepared'));
+		assert.notEqual(updateErrorText('update-error:prepared'), 'update-error:prepared');
+		assert.equal(updateErrorText('Rete assente'), null);
 	});
 });

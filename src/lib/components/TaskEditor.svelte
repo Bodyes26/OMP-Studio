@@ -19,7 +19,7 @@
 		type TaskDirective,
 		type TaskDirectiveSnapshot
 	} from '#lib/stores/taskDirectives.ts';
-	import { rankFrequentTaskModelConfigurations } from '#lib/stores/taskSerialization.ts';
+	import { rankFrequentTaskModelConfigurations, sameFieldValue } from '#lib/stores/taskSerialization.ts';
 	import { freshGeneratedTitle } from '#lib/stores/taskTitle.ts';
 	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
@@ -110,6 +110,11 @@
 	let prompt = $state('');
 	let attachedImages = $state<ImageContent[]>([]);
 	let options = $state<StudioTaskOptions>({ ...DEFAULT_OPTIONS });
+	// Cio' che l'editor ha caricato dal task: il confronto dice se l'utente ha
+	// cambiato davvero immagini e opzioni, o se sono solo i valori di partenza
+	// rimandati a ogni tasto (S11-Q3).
+	let baselineImages: ImageContent[] = [];
+	let baselineOptions: StudioTaskOptions = { ...DEFAULT_OPTIONS };
 
 	let lastTaskId = '';
 	// Durante il caricamento della bozza l'editor emette input: non sono modifiche.
@@ -292,6 +297,8 @@
 		lastTaskId = task.id;
 		attachedImages = task.images ? [...task.images] : [];
 		options = task.options ? { ...task.options } : { ...DEFAULT_OPTIONS };
+		baselineImages = [...attachedImages];
+		baselineOptions = { ...options };
 		deleteArmed = false;
 		currentTrigger = null;
 		activeMenu = null;
@@ -303,7 +310,19 @@
 	});
 
 	function saveTask() {
-		taskStore.updateTask(task.id, prompt, attachedImages, options);
+		// L'editor rimanda anche immagini e opzioni a ogni tasto: al gruppo si
+		// dice solo cio' che l'utente ha davvero cambiato, altrimenti un
+		// salvataggio a vuoto batterebbe la modifica fatta altrove sullo stesso
+		// lavoro (S11-Q3). Il confronto e' lo stesso dello store, che copre
+		// anche i comandi remoti.
+		const imagesChanged = !sameFieldValue(baselineImages, attachedImages);
+		const optionsChanged = !sameFieldValue(baselineOptions, options);
+		taskStore.updateTask(
+			task.id,
+			prompt,
+			imagesChanged ? attachedImages : undefined,
+			optionsChanged ? options : undefined
+		);
 		requestTaskTitle(task.id);
 	}
 

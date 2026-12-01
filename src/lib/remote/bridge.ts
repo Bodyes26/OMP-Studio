@@ -92,6 +92,11 @@ export const remoteBridge = {
 		listen<RemoteStatus>(REMOTE_STATUS_EVENT, (event) => handler(event.payload)),
 	onCommand: (handler: (event: RemoteCommandEvent) => void): Promise<UnlistenFn> =>
 		listen<RemoteCommandEvent>(REMOTE_COMMAND_EVENT, (event) => handler(event.payload)),
+	/**
+	 * Dichiara che i listener sono registrati: Rust consegna i comandi
+	 * trattenuti dall'avvio a freddo solo da qui in poi (T11-Q3).
+	 */
+	frontendReady: () => invoke<void>('remote_frontend_ready'),
 	publishChatEvent: (projectId: string, laneId: string, event: RemoteChatEvent) =>
 		invoke<void>('remote_publish_chat_event', { projectId, laneId, event }),
 	onChatWatch: (handler: (event: { lanes: RemoteLaneRef[] }) => void): Promise<UnlistenFn> =>

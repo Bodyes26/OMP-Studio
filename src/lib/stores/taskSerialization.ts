@@ -132,6 +132,33 @@ export interface StudioTask {
 	deliveryId?: string;
 }
 
+/**
+ * Uguaglianza di contenuto per i campi che un editor rimanda anche quando non
+ * sono cambiati (S11-Q3). Confronta le chiavi senza dipendere dall'ordine e
+ * tratta `undefined` come chiave assente: le opzioni arrivano da serializzatori
+ * diversi e un JSON identico byte per byte non e' garantito. Serve a decidere
+ * se un gruppo di campi va timbrato davvero, non a serializzare.
+ */
+export function sameFieldValue(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (left === null || right === null) return false;
+	if (typeof left !== 'object' || typeof right !== 'object') return false;
+	const leftArray = Array.isArray(left);
+	if (leftArray !== Array.isArray(right)) return false;
+	if (leftArray) {
+		const a = left as unknown[];
+		const b = right as unknown[];
+		return a.length === b.length && a.every((item, index) => sameFieldValue(item, b[index]));
+	}
+	const a = left as Record<string, unknown>;
+	const b = right as Record<string, unknown>;
+	const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+	for (const key of keys) {
+		if (!sameFieldValue(a[key], b[key])) return false;
+	}
+	return true;
+}
+
 /** I gruppi di campi che si modificano insieme, come una sola scelta (S11-Q3). */
 export const TASK_FIELD_GROUPS = ['content', 'options', 'schedule', 'machine', 'position', 'state'] as const;
 export type TaskFieldGroup = (typeof TASK_FIELD_GROUPS)[number];
@@ -184,6 +211,12 @@ export function taskFieldVersion(task: StudioTask, group: TaskFieldGroup): numbe
  * formato) vale la creazione, che è il ripiego compatibile.
  */
 export function taskLifecycleAt(task: StudioTask): number {
+	const meta = task.fieldVersions?.meta;
+	// Una versione senza metadati (1.10.0) riscrive il record intero alzando
+	// solo `updatedAt`: una ripresa fatta cosi' deve contare come transizione
+	// di vita, altrimenti la rimozione piu' vecchia la cancella sulle copie
+	// 1.11 mentre resta viva sulla macchina aggiornata (R-MI-12, S11-Q3).
+	if (typeof meta === 'number' && task.updatedAt > meta) return task.updatedAt;
 	if (typeof task.stateAt === 'number' && Number.isFinite(task.stateAt)) return task.stateAt;
 	if (typeof task.createdAt === 'number' && Number.isFinite(task.createdAt)) return task.createdAt;
 	return task.updatedAt;

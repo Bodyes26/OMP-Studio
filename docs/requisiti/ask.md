@@ -164,3 +164,13 @@ Piano: `docs/PLAN.md`, «Correzioni pre-1.11.0». Test scritti prima della corre
 ## Versione minima per il parser HTML (S11-O1, 2026-11-30)
 
 ASK-001 e ASK-004 richiedono `omp 19.2.0` o successivo: il parser `tools/html-form/*` esiste da quella versione e il ripiego su `pi-tui/html-form` è stato tolto perché su omp 19.3 faceva rifiutare l'intera estensione. Sotto la soglia la domanda fallisce con un errore esplicito che chiede di aggiornare omp; Studio intanto propone l'aggiornamento dal chip e dal passo Motore (SET-010, SET-021). Prova automatica: `setup::tests::versione_minima_di_omp`, `test/studio-ask-media.test.ts`; scenario reale su 19.1, 19.2 e 19.3 da eseguire.
+
+## Blocchi di omp 19.4 nel modulo (T11-O2, T11-O3, 2026-12-01)
+
+omp 19.4 aggiunge al parser HTML due forme che Studio non conosceva, e per entrambe il difetto era visibile all'utente.
+
+- **Diagrammi Mermaid (T11-O2, ASK-001, ASK-004).** `<pre class="mermaid">` e `<pre><code class="language-mermaid">` diventano un blocco `{kind:'mermaid'}`: non riconosciuto, `parseAskFormRequest` restituiva `null` e Studio apriva un editor con la busta JSON del modulo, dove ogni invio veniva rifiutato. Ora il blocco è nel modello, `AskForm.svelte` lo disegna con un renderer passato dal contenitore (desktop, Companion e PWA riusano `MermaidDiagram.svelte`) e mostra sorgente ed errore se il diagramma non compila. Un blocco che Studio continua a non conoscere viene rifiutato da `studio-ask.ts` con un errore esplicito per l'agente, prima di aprire il modulo: la busta illeggibile non arriva più all'editor generico.
+- **Carte sì/no (T11-O3, decisione D-T2).** `<booldeck><card name=…>` produceva un modulo senza domande e l'invio contava tutte le carte come saltate. Ora `askForm.ts` porta `FormCard`, `AskForm.svelte` disegna un sì/no per carta con «Salta questa carta», e la risposta torna `{nome: true|false}`: le carte non risposte restano fuori. omp 19.4 rifiuta da sé i moduli che mescolano campi e carte, quindi il misto è coperto dal modello ma non nasce dal parser.
+- **Nessun subagente annidato (T11-O4).** In rpc omp 19.4 imposta `task.maxRecursionDepth = 1`. Piano, Laboratorio, corsie e «Allinea tutto» chiedono subagenti solo all'agente principale e i loro prompt non ne chiedono altri: nessuna modifica necessaria.
+
+Prove automatiche: `test/ask-form-blocks.test.ts`, `test/studio-ask-form.test.ts`, `test/ask-form-session.test.ts`, `test/ask-tool.test.ts`, `test/studio-ask-media.test.ts`; `npm run check` senza errori. Scenario reale con diagramma e con carte su desktop, Companion e Studio Remote ancora da eseguire.

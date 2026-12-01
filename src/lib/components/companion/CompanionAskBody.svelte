@@ -35,6 +35,7 @@
 	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import AskForm from '#lib/agent/components/AskForm.svelte';
+	import MermaidDiagram from '#lib/agent/components/MermaidDiagram.svelte';
 	import {
 		createAskFormDraft,
 		copyAskFormDraft,
@@ -278,6 +279,7 @@
 			onCancel={handleFormCancel}
 			supportsImages={supportsImages}
 			compact={true}
+			mermaid={MermaidDiagram}
 		/>
 	</div>
 {:else}

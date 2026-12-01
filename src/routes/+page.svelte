@@ -46,7 +46,7 @@
 	import MovedSessionDialog from '#lib/agent/components/MovedSessionDialog.svelte';
 	import { closePreviews } from '#lib/backend/remotePreview.svelte.ts';
 	import { ompSync } from '#lib/backend/ompSync.svelte.ts';
-	import { continueSessionOn, moveErrorText } from '#lib/agent/sessionMove.ts';
+	import { continueSessionOn, moveErrorText, sessionMoveManifest } from '#lib/agent/sessionMove.ts';
 	import AutomationsView from '#lib/components/automations/AutomationsView.svelte';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { presenceStore } from '#lib/automations/presence.svelte.ts';
@@ -84,12 +84,13 @@
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
+	import { notifyTaskStartBlocked } from '#lib/stores/taskStartNotice.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 	import { checkOriginBehind, updateBehindCopies, type OriginCheck, type OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 	import GitPreflightDialog from '#lib/components/machines/GitPreflightDialog.svelte';
 	import type { OutcomeSample } from '#lib/stores/machineAlerts.ts';
 	import type { DesktopHostSnapshot } from '#lib/backend/host.ts';
-	import { samePathLoose } from '#lib/stores/remoteQueue.ts';
+	import { ensureTaskOnCopy, samePathLoose } from '#lib/stores/remoteQueue.ts';
 	import { loadCachedHosts, saveCachedHosts } from '#lib/stores/remoteHostCache.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { machineChoices, type MachineChoice, type MachineCopy } from '#lib/agent/machineChoice.ts';
@@ -1992,7 +1993,11 @@
 
 		register(listen<{ projectId: string; taskId: string; follow?: boolean }>('studio-run-task', (event) => {
 			const { projectId, taskId, follow } = event.payload;
-			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true });
+			// L'esito non si butta (T11-A1): un avvio `blocked` non e' partito e
+			// va detto, altrimenti il compito resta in coda senza spiegazione.
+			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true }).then((outcome) => {
+				if (outcome.kind === 'blocked') notifyTaskStartBlocked(taskStore.taskById(taskId), outcome.reason);
+			});
 		}));
 
 		// La companion chiede di portare qui il fuoco su un progetto: e' la
@@ -3111,47 +3116,6 @@
 	}
 
 	/**
-	 * La coda di un'altra copia, letta col suo formato. Serve prima di un
-	 * avvio: un `run_task` per un task che quel host non ha ancora non deve
-	 * partire (S11-Q2, R-MI-15).
-	 */
-	async function queueOfCopy(machine: string, projectPath: string): Promise<StudioTask[]> {
-		const raw = await linkStore.command<string>(machine, { kind: 'read_queue', projectPath });
-		return parseReplicatedQueue<StudioTask>(raw).tasks;
-	}
-
-	/**
-	 * Assicura che la copia scelta abbia il task prima di avviarlo: si prova a
-	 * leggere la sua coda, altrimenti le si manda la nostra (che fonde per
-	 * task). Ritorna `false` se resta irreperibile, senza aver avviato nulla.
-	 */
-	async function ensureTaskOnCopy(
-		machine: string,
-		projectPath: string,
-		taskId: string,
-		writer: string
-	): Promise<boolean> {
-		const check = async (): Promise<boolean> =>
-			(await queueOfCopy(machine, projectPath)).some((task) => task.id === taskId);
-		try {
-			if (await check()) return true;
-		} catch {
-			// Host che non pubblica la coda: si prova a mandarla noi.
-		}
-		const payload = JSON.stringify({
-			tasks: taskStore.tasksFor(projectPath),
-			removed: taskStore.removedFor(projectPath),
-			writer
-		});
-		try {
-			await linkStore.command(machine, { kind: 'write_queue', projectPath, tasks: payload });
-			return await check();
-		} catch {
-			return false;
-		}
-	}
-
-	/**
 	 * Avvio su un'altra copia (S11-Q2): stesso esito dell'avvio locale, con
 	 * destinazione e conferma del caso. `run_task` sul collegamento fra
 	 * computer rifiuta a sua volta un task assegnato a terzi.
@@ -3166,7 +3130,28 @@
 		// il `writer` e' chi possiede le voci che le mandiamo (S11-Q2).
 		const projectPath = target.projectPath ?? project.canonicalProjectPath ?? '';
 		const writer = queueWriterFor(project);
-		if (!(await ensureTaskOnCopy(target.machineId, projectPath, task.id, writer))) {
+		// La coda da mandare e' quella della tessera da cui parte l'avvio, non
+		// lo specchio della copia remota (S11-Q2, R-MI-13).
+		const sourcePath = project.canonicalProjectPath ?? projectPath;
+		const ensured = await ensureTaskOnCopy(
+			{
+				read: async (machine, path) =>
+					parseReplicatedQueue<StudioTask>(
+						await linkStore.command<string>(machine, { kind: 'read_queue', projectPath: path })
+					).tasks,
+				write: async (machine, path, payload) => {
+					await linkStore.command(machine, { kind: 'write_queue', projectPath: path, tasks: payload });
+				},
+				tasksFor: (path) => taskStore.tasksFor(path),
+				removedFor: (path) => taskStore.removedFor(path)
+			},
+			target.machineId,
+			projectPath,
+			sourcePath,
+			task.id,
+			writer
+		);
+		if (!ensured) {
 			return { kind: 'blocked', reason: m.l10n_lab_remote_task_not_found({ task: task.id }) };
 		}
 		const destination = options.newLane === true || options.shiftKey === true || options.destination === 'new_lane'
@@ -3433,6 +3418,11 @@
 			const title = m.session_move_title({ machine: name });
 			try {
 				const transcript = await invoke<string>('session_move_recover', { projectPath: redirect.sourcePath, session: sessionId }, { machine: project.machineId });
+				// Origine e identità del trasferimento (T11-S3): sono un comando
+				// locale della macchina di partenza, quindi ci sono solo se il
+				// trasferimento è partito da qui; altrimenti restano vuote e la
+				// destinazione ricade sul comportamento precedente.
+				const manifest = await sessionMoveManifest(project.machineId, redirect.sourcePath, sessionId);
 				movedChat = { machine: name, transcript, onContinue: target ? () => {
 					void (async () => {
 						try {
@@ -3440,7 +3430,10 @@
 							if (redirect.targetPath !== redirect.projectPath && !row) throw new Error(m.session_move_commit());
 							const next = laneOf(target, row?.laneId ?? MAIN_LANE_ID);
 							if (!next || !canAutomate(target.id)) throw new Error(m.session_move_resume_failed());
-							await invoke('session_move_import', { projectPath: redirect.targetPath, sourcePath: redirect.sourcePath, session: sessionId, transcript }, { machine });
+							await invoke('session_move_import', {
+								projectPath: redirect.targetPath, sourcePath: redirect.sourcePath, session: sessionId, transcript,
+								origin: manifest.originPath || null, transferId: manifest.transferId || null
+							}, { machine });
 							await agentSessionFor(target, next).reopen(sessionId, { modelOverride: redirect.model });
 							projectStore.setActive(target.id);
 							await laneOrchestrator.switchLane(target.id as ProjectId, next.laneId);

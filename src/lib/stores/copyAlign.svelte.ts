@@ -160,6 +160,18 @@ export function alignWaitingText(waiting: readonly string[]): string | null {
 }
 
 /**
+ * La striscia mostra la fase mentre il giro va e, a giro concluso, anche
+ * l'esito «In attesa di …» quando resta qualcuno (S11-G5). Prima l'esito
+ * finale spariva subito: le copie spente, occupate o non confrontate si
+ * calcolavano ma non arrivavano all'utente (F3).
+ */
+export function alignStatusVisible(state: { running: boolean; phase: AlignPhase; waiting: readonly string[] }): boolean {
+	if (state.running) return true;
+	if (state.phase === 'error') return true;
+	return state.phase === 'done' && state.waiting.length > 0;
+}
+
+/**
  * File nominati in un motivo di conflitto (`conflict:a.ts,b.ts`): sono quelli
  * che l'agente deve aprire. `[]` quando il motivo non e' un conflitto.
  */
@@ -262,6 +274,11 @@ export class CopyAlign {
 			const copies = (await this.deps.copies(project)).filter((copy) => Boolean(copy.path));
 			this.phase = 'committing';
 			const commitWaiting = await this.commitPendingCopies(copies);
+			// Le copie che restano fuori dal commit si vedono gia' durante lo
+			// scambio: assegnare solo alla fine le rendeva invisibili, perche'
+			// la striscia smette di mostrare le attese appena il giro finisce
+			// (S11-G5, F3).
+			this.waiting = commitWaiting;
 
 			this.phase = 'syncing';
 			const rounds = await this.deps.sync(project);

@@ -115,9 +115,20 @@ function section(changelog, heading) {
 }
 
 /**
- * Problemi di struttura di una sezione nelle due lingue: categorie `###`
- * ripetute finirebbero doppie nelle note pubblicate, e categorie o conteggi
- * diversi fra IT ed EN vogliono dire una traduzione mancante.
+ * Limite di GitHub per il corpo di una release, in caratteri: oltre,
+ * `gh release create` fallisce dopo che tag e installer sono gia' pronti.
+ */
+export const RELEASE_NOTES_LIMIT = 125_000;
+
+function formatBilingualNotes(itBody, enBody) {
+	return `## Italiano\n\n${itBody}\n\n## English\n\n${enBody}`;
+}
+
+/**
+ * Problemi che impediscono di pubblicare una sezione nelle due lingue:
+ * categorie `###` ripetute finirebbero doppie nelle note pubblicate,
+ * categorie o conteggi diversi fra IT ed EN vogliono dire una traduzione
+ * mancante, e note oltre il limite di GitHub fermerebbero la release.
  */
 export function changelogStructureErrors(itBody, enBody) {
 	const shape = (body) => {
@@ -142,18 +153,19 @@ export function changelogStructureErrors(itBody, enBody) {
 	if (describe(it) !== describe(en)) {
 		errors.push(`categorie o voci diverse fra IT [${describe(it)}] ed EN [${describe(en)}]`);
 	}
+	// `length` conta unita' UTF-16, mai meno dei caratteri contati da GitHub.
+	const length = formatBilingualNotes(itBody, enBody).length;
+	if (length > RELEASE_NOTES_LIMIT) {
+		errors.push(`note bilingui di ${length} caratteri: GitHub ne accetta al massimo ${RELEASE_NOTES_LIMIT}`);
+	}
 	return errors;
 }
 
 /** Note di una versione in entrambe le lingue, gia' impaginate per il tag git. */
 export function bilingualNotes(version) {
-	const blocks = [];
-	for (const { locale, path } of CHANGELOG_FILES) {
-		const body = section(read(path), version);
-		if (!body) return null;
-		blocks.push(`## ${locale === 'it' ? 'Italiano' : 'English'}\n\n${body}`);
-	}
-	return blocks.join('\n\n');
+	const [itBody, enBody] = CHANGELOG_FILES.map(({ path }) => section(read(path), version));
+	if (!itBody || !enBody) return null;
+	return formatBilingualNotes(itBody, enBody);
 }
 
 function latestVersion(changelog) {

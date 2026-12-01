@@ -21,6 +21,7 @@
 	import StatusMark from './StatusMark.svelte';
 	import { accordionFold } from '../motion.ts';
 	import AskForm from '#lib/agent/components/AskForm.svelte';
+	import MermaidDiagram from '#lib/agent/components/MermaidDiagram.svelte';
 	import {
 		createAskFormDraft,
 		copyAskFormDraft,
@@ -449,6 +450,7 @@
 					supportsImages={supportsImages}
 					imageBudget={320_000}
 					compact={true}
+					mermaid={MermaidDiagram}
 				/>
 			</div>
 

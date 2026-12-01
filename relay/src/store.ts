@@ -540,6 +540,29 @@ export class RelayStore {
 		return row?.count ?? 0;
 	}
 
+	/** Un lavoro rinviato senza toglierlo: chi lo ha chiesto e che cosa contiene. */
+	getDeferredCommand(
+		hostId: string,
+		commandId: string
+	): { deviceId: string; kind: string; command: RemoteCommand } | null {
+		if (this.closed) return null;
+		const row = this.db
+			.query<RawDeferredRow, [string, string]>(
+				'SELECT * FROM deferred_commands WHERE host_id = ? AND command_id = ? LIMIT 1;'
+			)
+			.get(hostId, commandId);
+		if (!row) return null;
+		try {
+			return {
+				deviceId: row.device_id,
+				kind: row.kind,
+				command: JSON.parse(row.command) as RemoteCommand
+			};
+		} catch {
+			return null;
+		}
+	}
+
 	/** Rimuove un lavoro rinviato: consegnato o annullato dal telefono. */
 	deleteDeferredCommand(hostId: string, commandId: string): RemoteCommand | null {
 		if (this.closed) return null;

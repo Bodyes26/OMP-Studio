@@ -43,16 +43,26 @@ export type FormBlock =
 	| { kind: 'table'; rows: FormSpan[][][]; headerRows: number }
 	| { kind: 'image'; src: string; alt: string }
 	| { kind: 'svg'; markup: string; alt: string }
+	| { kind: 'mermaid'; source: string }
 	| { kind: 'field'; field: FormField };
+
+/** Una carta `<booldeck>` di omp 19.4: contenuto e risposta si'/no, senza campi. */
+export interface FormCard {
+	name: string;
+	blocks: FormBlock[];
+	yes: string;
+	no: string;
+}
 
 export interface AskFormModel {
 	sections: { title: FormSpan[]; blocks: FormBlock[] }[];
 	fields: FormField[];
+	cards: FormCard[];
 	hidden: [string, string][];
 	questions: Record<string, string>;
 }
 
-export type AskFormValue = string | number | string[];
+export type AskFormValue = string | number | boolean | string[];
 export type AskFormData = Record<string, AskFormValue>;
 
 export interface AskFormAnnotation {
@@ -122,13 +132,19 @@ function block(value: unknown): value is FormBlock {
 		case 'image': return typeof value.src === 'string' && typeof value.alt === 'string' &&
 			/^data:image\/(?:png|jpeg|webp|gif);base64,[a-z\d+/=\r\n]*$/i.test(value.src);
 		case 'svg': return typeof value.markup === 'string' && typeof value.alt === 'string';
+		case 'mermaid': return typeof value.source === 'string';
 		case 'field': return field(value.field);
 		default: return false;
 	}
 }
 
+function card(value: unknown): value is FormCard {
+	return record(value) && typeof value.name === 'string' && Array.isArray(value.blocks) && value.blocks.every(block) &&
+		typeof value.yes === 'string' && typeof value.no === 'string';
+}
+
 function data(value: unknown): value is AskFormData {
-	return record(value) && Object.values(value).every((entry) => typeof entry === 'string' ||
+	return record(value) && Object.values(value).every((entry) => typeof entry === 'string' || typeof entry === 'boolean' ||
 		(typeof entry === 'number' && Number.isFinite(entry)) ||
 		(Array.isArray(entry) && entry.every((item) => typeof item === 'string')));
 }
@@ -175,12 +191,16 @@ export function parseAskFormRequest(title: unknown, prefill: unknown): AskFormRe
 			value.version !== 1 || value.toolCallId !== meta.toolCallId || !value.toolCallId ||
 			typeof value.title !== 'string' || typeof value.html !== 'string' || !data(value.defaults) || !record(value.form)) return null;
 		const form = value.form;
+		const cards = form.cards ?? [];
 		if (!Array.isArray(form.fields) || !form.fields.every(field) || !Array.isArray(form.sections) ||
 			!form.sections.every((section) => record(section) && spans(section.title) && Array.isArray(section.blocks) && section.blocks.every(block)) ||
+			!Array.isArray(cards) || !cards.every(card) ||
 			!Array.isArray(form.hidden) || !form.hidden.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === 'string')) ||
 			!record(form.questions) || !Object.values(form.questions).every((question) => typeof question === 'string') ||
 			(value.draft !== undefined && !isAskFormDraft(value.draft)) ||
 			(value.error !== undefined && typeof value.error !== 'string')) return null;
+		// Le buste di omp 19.2/19.3 non hanno carte: il modello le vuole sempre presenti.
+		form.cards = cards;
 		return value as unknown as AskFormRequest;
 	} catch {
 		return null;
@@ -230,6 +250,12 @@ export function buildAskFormSubmission(model: AskFormModel, draft: AskFormDraft,
 		if (current.kind === 'text' && (current.type === 'number' || current.type === 'range') &&
 			typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) value = Number(value);
 		values[current.name] = Array.isArray(value) ? [...value] : value;
+	}
+	// Una carta senza risposta resta fuori dai dati: omp la registra come saltata.
+	for (const current of model.cards ?? []) {
+		if (!current.name) continue;
+		const value = draft.data[current.name];
+		if (typeof value === 'boolean') values[current.name] = value;
 	}
 	const names = new Set(model.fields.map((current) => current.name).filter(Boolean));
 	return {

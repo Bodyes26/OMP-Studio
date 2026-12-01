@@ -431,7 +431,7 @@ export type TaskRunTarget =
 			kind: 'unavailable';
 			machineId: string;
 			name?: string;
-			reason: 'assigned' | 'owner' | 'last-used';
+			reason: 'assigned' | 'owner' | 'last-used' | 'fallback';
 			unknown: boolean;
 	  };
 

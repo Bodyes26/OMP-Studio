@@ -15,12 +15,13 @@
  * una risposta il task resta in coda invece di interromperlo (R-MI-15).
  */
 
-import { emit } from '#lib/backend/ipc.ts';
+import { emit, LOCAL_MACHINE, routeErrorText } from '#lib/backend/ipc.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { MAIN_LANE_ID } from '#lib/types/lanes.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { machineName } from './projectMachines.svelte.ts';
 import type { Project } from './projects.svelte';
+import { notifyTaskStartBlocked } from './taskStartNotice.ts';
 import { taskStore } from './tasks.svelte.ts';
 
 export interface CopyConflictRequest {
@@ -76,11 +77,23 @@ async function enqueueTask(project: Project, prompt: string): Promise<string | n
 	await taskStore.loadProject(root).catch(() => false);
 	const task = taskStore.createTask(root);
 	taskStore.updateTask(task.id, prompt);
+	// Il compito nasce DI QUESTA MACCHINA (T11-A1, R-MI-61, R-MI-74): senza
+	// assegnazione `chooseTaskStart` lo manderebbe al titolare dell'auto-avvio,
+	// che puo' essere un'altra copia — e i ref `refs/studio/...` citati nel
+	// prompt esistono solo qui (F2). La forma e' quella di S11-Q2: l'id
+	// assoluto del collegamento, non un `local` che altrove vale «io».
+	if (!project.machineId || project.machineId === LOCAL_MACHINE) {
+		taskStore.setTaskMachine(task.id, LOCAL_MACHINE);
+	}
 	const busy = laneOrchestrator.laneAgentState(project, MAIN_LANE_ID);
 	if (busy === 'working' || busy === 'attention') return task.id;
 	// Lo stesso percorso del click sulla coda: eventuali conferme restano a
-	// carico del dispatcher, che sa aprire il dialogo giusto.
-	await emit('studio-run-task', { projectId: project.id, taskId: task.id, follow: false }).catch(() => undefined);
+	// carico del dispatcher, che sa aprire il dialogo giusto. Un avvio non
+	// partito lo dice il listener di `studio-run-task` (T11-A1); qui resta
+	// l'errore dell'invio, che prima si buttava via con `.catch(() => …)`.
+	await emit('studio-run-task', { projectId: project.id, taskId: task.id, follow: false }).catch((error) => {
+		notifyTaskStartBlocked(task, routeErrorText(error));
+	});
 	return task.id;
 }
 

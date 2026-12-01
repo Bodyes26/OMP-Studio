@@ -20,10 +20,17 @@
  * transcript (stessa versione) e, se resta incerto, la partenza resta
  * protetta finché non è la destinazione a confermare — mai due scrittori.
  * «Annulla» della prenotazione resta finché la prenotazione vale (S11-S3).
+ *
+ * T11-S1: una destinazione già avanti è un arrivo riuscito, non un rifiuto
+ * che riaprirebbe la partenza. T11-S3: la partenza dichiara l'origine del
+ * proprio arrivo e l'identità del trasferimento, che la destinazione verifica.
+ * T11-S4: se nessun tentativo è partito davvero (macchina spenta prima
+ * dell'invio) l'esito è un rifiuto certo e la partenza torna scrivibile.
  */
 
+import { invoke as localInvoke } from '@tauri-apps/api/core';
 import { ask, message } from '@tauri-apps/plugin-dialog';
-import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+import { invoke, LOCAL_MACHINE, BackendRouteError, routeErrorText } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { laneSessionKey, sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { getDirtyEditorPaths } from '#lib/editor/editorActivity.svelte.ts';
@@ -136,7 +143,15 @@ export function machineSwitchNotice(sessionKey: string): MachineSwitchNotice | n
 	// La prenotazione esiste finché c'è: annullata, partita o sostituita non
 	// deve lasciare sotto il composer un «Annulla» che non fa più nulla
 	// (S11-S3, R-MI-62).
-	if (notice.kind === 'deferred' && !pendingSwitches.has(sessionKey)) return null;
+	if (notice.kind === 'deferred') {
+		const deferred = pendingSwitches.get(sessionKey);
+		if (!deferred) return null;
+		// La prenotazione vale per *quella* chat: se la corsia ne ha ripresa
+		// un'altra, «Annulla» fermerebbe uno spostamento che non parte più
+		// (T11-S5). La sessione corrente la conosce il registro delle corsie.
+		const current = sessionRegistry.findSessionByKey(sessionKey)?.sessionId;
+		if (deferred.sessionId && current !== undefined && current !== deferred.sessionId) return null;
+	}
 	return notice;
 }
 
@@ -485,6 +500,38 @@ interface ImportReport {
 	version: string;
 }
 
+/** Dati della partenza che la destinazione verifica (S3). */
+export interface MoveManifest {
+	/** Radice nominata dall'intestazione del JSONL (il file non si riscrive). */
+	originPath: string;
+	/** Identita' del trasferimento: la stessa in ogni nuovo tentativo. */
+	transferId: string;
+}
+
+const NO_MANIFEST: MoveManifest = { originPath: '', transferId: '' };
+
+/**
+ * Origine verificata e identità del trasferimento di una partenza (S3).
+ *
+ * `session_move_export` è instradato e la sua risposta resta il transcript,
+ * come per una macchina con Studio precedente: questi due dati arrivano da
+ * `session_move_manifest`, un comando **locale** (non instradato), quindi lo si
+ * legge solo quando la partenza è questa macchina. Se non c'è — partenza
+ * remota o comando assente — si prosegue senza: la destinazione ricade sul
+ * comportamento di prima.
+ */
+export async function sessionMoveManifest(
+	machine: string | undefined, projectPath: string, sessionId: string
+): Promise<MoveManifest> {
+	if ((machine ?? LOCAL_MACHINE) !== LOCAL_MACHINE) return NO_MANIFEST;
+	try {
+		const manifest = await localInvoke<MoveManifest>('session_move_manifest', { projectPath, session: sessionId });
+		return { originPath: manifest?.originPath ?? '', transferId: manifest?.transferId ?? '' };
+	} catch {
+		return NO_MANIFEST;
+	}
+}
+
 /**
  * Importa il transcript nella copia di arrivo. Un nuovo tentativo rimanda lo
  * *stesso* transcript — quindi la stessa versione — mai uno riletto da un'altra
@@ -492,25 +539,43 @@ interface ImportReport {
  * versione coincide e non sovrascrive due storie divergenti (S11-S2). Un
  * rifiuto certo si ferma subito; un errore di trasporto si ritenta con il
  * medesimo payload, così un import già avvenuto converge invece di duplicare.
+ *
+ * `origin` e `transferId` arrivano dall'export della partenza (S3): il primo
+ * è la radice dell'intestazione, che la destinazione accetta solo se coincide;
+ * il secondo le fa riconoscere un nuovo tentativo dello stesso trasferimento.
+ * Un peer più vecchio non li manda e vale il comportamento di prima.
  */
 async function importTranscript(
-	machine: string, projectPath: string, sourcePath: string, sessionId: string, transcript: string
+	machine: string,
+	projectPath: string,
+	sourcePath: string,
+	sessionId: string,
+	transcript: string,
+	origin: string,
+	transferId: string
 ): Promise<ImportReport> {
 	let lastError: unknown;
+	// Un `BackendRouteError` nasce prima dell'invio (macchina spenta o non
+	// compatibile): se *nessun* tentativo è partito davvero, la destinazione
+	// non ha nulla e l'esito è un rifiuto certo, non un'incertezza che
+	// lascerebbe la partenza in sola lettura per sempre (T11-S4).
+	let sent = false;
 	for (let attempt = 0; attempt <= IMPORT_RETRY_DELAYS_MS.length; attempt++) {
 		try {
 			return await invoke<ImportReport>('session_move_import', {
-				projectPath, sourcePath, session: sessionId, transcript
+				projectPath, sourcePath, session: sessionId, transcript, origin, transferId
 			}, { machine });
 		} catch (error) {
 			lastError = error;
 			const refused = refusalOf(error);
 			if (refused) throw refused;
+			if (!(error instanceof BackendRouteError)) sent = true;
 			const wait = IMPORT_RETRY_DELAYS_MS[attempt];
 			if (wait === undefined) break;
 			await delay(wait);
 		}
 	}
+	if (!sent) throw new RefusedTransfer(routeErrorText(lastError));
 	throw lastError;
 }
 
@@ -594,7 +659,7 @@ async function perform(
 		// dopo il trasporto: il lavoro restava sull'altra macchina e la chat no,
 		// senza avviso ne' annulla. La stessa verifica (dimensione e
 		// appartenenza al workspace) gira senza congelare nulla.
-		await invoke<string>('session_move_export', {
+		await invoke('session_move_export', {
 			projectPath: sourcePath, session: sessionId, rpcId, target, checkOnly: true
 		}, { machine: source });
 		// R-MI-63: le modifiche seguono senza domande; l'istantanea deve partire
@@ -662,10 +727,16 @@ async function perform(
 			await unwind(error);
 			return 'blocked';
 		}
+		// L'origine e l'identità del trasferimento le verifica la destinazione
+		// (S3); il manifest è locale, quindi c'è solo se la partenza è qui.
+		const manifest = await sessionMoveManifest(source, sourcePath, sessionId);
 		// L'import si ripete con lo *stesso* transcript: un nuovo tentativo non
 		// cambia versione, e il backend lo riusa solo se coincide (S11-S2).
 		try {
-			await importTranscript(destination, targetPath, sourcePath, sessionId, transcript);
+			await importTranscript(
+				destination, targetPath, sourcePath, sessionId,
+				transcript, manifest.originPath, manifest.transferId
+			);
 		} catch (error) {
 			if (!(error instanceof RefusedTransfer)) {
 				// Esito incerto: non si sa se la destinazione ha scritto. La

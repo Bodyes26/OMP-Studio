@@ -386,6 +386,7 @@ identifier = "allow-remote"
 description = "Controllo remoto: stato, abbinamento, credenziali, pubblicazione dello stato della macchina e gestione comandi"
 commands.allow = [
     "remote_get_status",
+    "remote_frontend_ready",
     "remote_pair",
     "remote_set_enabled",
     "remote_set_machine_name",
@@ -482,6 +483,7 @@ commands.allow = [
     "omp_sync_apply",
     "session_move_export",
     "session_move_import",
+    "session_move_manifest",
     "session_move_redirect",
     "session_move_recover",
     "copy_receive_lane_branch",

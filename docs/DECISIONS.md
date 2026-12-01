@@ -300,6 +300,7 @@ scritto a mano riporta i default, non una GUI rotta.
 
 **Data:** 2026-08-26
 **Esito:** SUPERATO
+**Stato (2026-12-01):** superato da S11-R1. `release.yml` ricompila sempre il commit del tag e non promuove artefatti di una candidate; una prova prima del tag passa dalla modalità «Solo build» (sezione «Candidati stabili compilati senza pubblicare»).
 **Decisione:** la release stabile non ricompila più da zero il codice se esiste una Release Candidate testata; promuove direttamente gli stessi file binari (installer `.exe` e `.dmg`) controllando in modo bloccante che il commit del tag stabile coincida con quello della candidate. Lo script `scripts/release.mjs` valida preventivamente l'allineamento perfetto dei 4 file di versione (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`).
 
 **Il problema risolto.** Ricompilando da zero durante la release stabile, c'era il rischio concreto che discrepanze nell'ambiente runner, risoluzione di pacchetti o tempistiche producessero binari differenti da quelli effettivamente testati durante la fase di candidate.
@@ -2355,3 +2356,15 @@ Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp
 3. **La consegna di un lavoro rinviato è attestata dalla macchina.** Il relay conserva la riga dell'outbox finché l'host non conferma di aver salvato il task; l'identità di consegna è stabile fra i tentativi e il task nasce con l'orario scaduto già marcato `missed`, così non parte da solo. La funzione è negoziata (`task_delivery`): host e relay precedenti mantengono il comportamento «al massimo una volta».
 4. **La coda si fonde per campi.** Ogni gruppo modificabile ha il proprio istante logico con spareggio stabile; `updatedAt` resta la sintesi per ordinamento e proiezione, mentre ricevute di consegna e transizioni di vita (`stateAt`, tombstone) sono conservate dagli scrittori desktop, Companion ed estensione di omp. Un lettore che non conosce i metadati ricade sull'intero record.
 5. **Un aggiornamento è un'operazione con identità.** Richiesta, download, pacchetto verificato, eventi, riscontro remoto e installazione condividono un identificativo; un secondo download non sostituisce il pacchetto di un'altra operazione e solo un esito terminale o un silenzio verificato la liberano.
+
+## Terza review 1.11.0 e allineamento a omp 19.4 (T11, 2026-12-01)
+
+**Data:** 2026-12-01
+**Esito:** APPROVATO dall'utente nel modulo della sessione `01a22e36` (piano in `PLAN.md`, «terza review e omp 19.4»).
+
+1. **Avvio manuale senza assegnazione (D-T1).** Un task senza macchina assegnata parte sulla copia in linea più recente, preferendo questa macchina, se il titolare dell'auto-avvio o l'ultima copia usata è spenta. Lo stato esplicito «macchina spenta» resta solo per un task assegnato: bloccare un task che non ha chiesto una macchina era una regressione rispetto alla 1.10.0.
+2. **Moduli `ask` di omp 19.4 (D-T2, D-T3).** Studio disegna i diagrammi Mermaid e le carte sì/no (`<booldeck>`) introdotti dal parser di omp 19.4, invece di rifiutarli: il prompt di omp li suggerisce all'agente e un modulo che Studio non sa mostrare finiva nell'editor JSON o veniva consegnato vuoto. Un blocco che Studio non conosce viene rifiutato con un errore per l'agente.
+3. **Secret di firma macOS (D-T4).** Li imposta l'utente con la procedura preparata dall'agente: il .p12 e la sua password non passano dalla sessione.
+4. **Niente moduli `ask` sotto omp 19.2.0 (D-T5).** Riduzione confermata con domanda dedicata (AGENTS §7): sotto la soglia la chat resta utilizzabile, con avviso e «Aggiorna omp».
+5. **Note di rilascio (D-T6).** Le voci `Fixed` che correggono funzioni nate dopo la 1.10.0 confluiscono nelle voci `Added`: chi aggiorna non ha mai visto quei difetti. `release.mjs` rifiuta il bump se le note bilingui superano i 125.000 caratteri accettati da GitHub.
+6. **Test a cronometro fuori dalla suite (D-T7).** La misura della derivazione Argon2id resta come test ignorato da lanciare a mano: sui runner condivisi il carico bastava a far fallire un rilascio.

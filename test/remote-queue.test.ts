@@ -10,6 +10,7 @@ import {
 	DELIVERY_RETRY_BASE_MS,
 	DELIVERY_RETRY_MAX_MS,
 	deliveryRetryDelay,
+	ensureTaskOnCopy,
 	holdOverdueSchedules,
 	mergeHostQueue,
 	queueIsOrphaned,
@@ -143,5 +144,67 @@ describe('S11-Q3: lo specchio fonde per campo', () => {
 		const out = mergeHostQueue([mine], [host], new Set(['a']), {}, STUDIO_TASK_FIELD_SPEC);
 		assert.equal(out.edits.size, 0);
 		assert.equal(out.tasks[0]!.schedule?.notBefore, 9_000);
+	});
+});
+
+describe('S11-Q2: la coda mandata a un altra copia (R-MI-13)', () => {
+	it('manda la coda della tessera di partenza, non lo specchio della destinazione', async () => {
+		// Il task e' appena nato sulla coda locale; il percorso della copia
+		// remota indica lo specchio dell'host, che non lo conosce ancora.
+		const local: StudioTask[] = [
+			{
+				id: 't-appena-creato',
+				projectPath: 'c:/progetti/app',
+				prompt: 'nuovo',
+				images: [],
+				position: 0,
+				createdAt: 10,
+				updatedAt: 10,
+				status: 'queued'
+			}
+		];
+		const onHost: StudioTask[] = [];
+		const written: string[] = [];
+		const ok = await ensureTaskOnCopy(
+			{
+				read: async () => onHost,
+				write: async (_machine, _path, payload) => {
+					written.push(payload);
+					// L'host fonde per task: dopo la scrittura il task c'e'.
+					const parsed = JSON.parse(payload) as { tasks: StudioTask[] };
+					onHost.splice(0, onHost.length, ...parsed.tasks);
+				},
+				tasksFor: (path) => (path === 'c:/progetti/app' ? local : []),
+				removedFor: () => ({})
+			},
+			'pc-uuid',
+			'c:/progetti-altra/app',
+			'c:/progetti/app',
+			't-appena-creato',
+			'mac-uuid'
+		);
+		assert.equal(ok, true, 'il task arriva alla copia scelta');
+		const payload = JSON.parse(written[0]!) as { tasks: StudioTask[]; writer: string };
+		assert.deepEqual(payload.tasks.map((task) => task.id), ['t-appena-creato']);
+		assert.equal(payload.writer, 'mac-uuid');
+	});
+
+	it('se la copia resta senza il task risponde false, senza avviare nulla', async () => {
+		const ok = await ensureTaskOnCopy(
+			{
+				read: async () => [],
+				write: async () => {
+					throw new Error('macchina spenta');
+				},
+				tasksFor: () => [],
+				removedFor: () => ({})
+			},
+			'pc-uuid',
+			'c:/progetti-altra/app',
+			'c:/progetti/app',
+			't-mai-arrivato',
+			'mac-uuid'
+		);
+		assert.equal(ok, false);
 	});
 });

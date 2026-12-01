@@ -6,7 +6,8 @@
 //! ha ricevuto la sessione da `sourcePath`; `originPath` e' la radice nominata
 //! dal JSONL, che non si riscrive) e `.transfer` (l'identita' del
 //! trasferimento, la stessa per ogni nuovo tentativo finche' il target non
-//! cambia).
+//! cambia). L'identita' viaggia con l'import e la destinazione la usa per
+//! riconoscere un nuovo tentativo dello stesso trasferimento (T11-S3).
 //!
 //! Un import e' idempotente per versione del transcript (sha256): ripetere lo
 //! stesso trasferimento riusa l'import, e se la macchina d'origine e'
@@ -48,6 +49,10 @@ struct Arrival {
     /// Identita' della versione importata del transcript (sha256).
     #[serde(default)]
     version: String,
+    /// Trasferimento che ha portato questa copia (S3): un nuovo tentativo
+    /// dello stesso si riconosce da qui. Vuota nei marker scritti prima.
+    #[serde(default)]
+    transfer_id: String,
 }
 
 /// Identita' del trasferimento, separata dal JSONL e dai marker di sola
@@ -71,6 +76,21 @@ struct Transfer {
 pub(crate) struct ImportReport {
     pub reused: bool,
     pub version: String,
+}
+
+/// Dati della partenza che la destinazione verifica (S3): la radice nominata
+/// dall'intestazione (il JSONL non si riscrive) e l'identita' del
+/// trasferimento, la stessa nei nuovi tentativi.
+///
+/// Viaggiano in un comando a parte e **locale** perche' `session_move_export`
+/// e' instradato: la sua risposta non puo' cambiare forma senza rompere lo
+/// spostamento verso una macchina con Studio precedente durante un
+/// aggiornamento scaglionato.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MoveManifest {
+    pub origin_path: String,
+    pub transfer_id: String,
 }
 
 fn roots() -> Result<PathBuf, String> {
@@ -257,6 +277,32 @@ pub(crate) fn allow_implicit_resume(cwd: &str) -> bool {
     })
 }
 
+/// Nota d'arrivo per l'agente (S11-S2, S2). Il JSONL non si riscrive: dopo
+/// un trasferimento nomina ancora il workspace d'origine dell'*intestazione*,
+/// mentre i turni fatti nell'ultimo tratto usano i percorsi della macchina di
+/// provenienza. In un ritorno i due coincidono con la cartella corrente, in
+/// una catena no: ogni radice diversa da `cwd` va mappata, nell'ordine
+/// provenienza → origine, cosi' nessun percorso resta senza traduzione.
+fn arrival_notice(note: &Arrival, cwd: &str) -> String {
+    let mut roots: Vec<&str> = Vec::new();
+    for path in [note.source_path.as_str(), note.origin_path.as_str()] {
+        if path.trim().is_empty() || normalize(path) == normalize(cwd) {
+            continue;
+        }
+        if !roots.iter().any(|known| normalize(known) == normalize(path)) {
+            roots.push(path);
+        }
+    }
+    let mapping = match roots.as_slice() {
+        [] => String::new(),
+        [only] => format!(" Paths under {only:?} in the transcript now refer to the corresponding paths under {cwd:?}."),
+        [first, second, ..] => format!(
+            " Paths under {first:?} or {second:?} in the transcript now refer to the corresponding paths under {cwd:?}."
+        ),
+    };
+    format!("The previous messages describe another machine. This workspace now runs on {}.{mapping} Use the current operating system and root for all tool calls.", std::env::consts::OS)
+}
+
 pub(crate) fn moved_notice(session: &str, cwd: &str) -> Result<Option<String>, String> {
     let Ok(session) = id(session) else { return Ok(None); };
     if let Some(target) = moved(&session)? { return Err(format!("This session is read-only here. Continue on {}", target.machine)); }
@@ -265,8 +311,7 @@ pub(crate) fn moved_notice(session: &str, cwd: &str) -> Result<Option<String>, S
     if normalize(&note.target_path) != normalize(cwd) {
         return Err("Resume this session from its destination workspace".into());
     }
-    let origin = if note.origin_path.is_empty() { note.source_path.as_str() } else { note.origin_path.as_str() };
-    Ok(Some(format!("The previous messages describe another machine. This workspace now runs on {}. Paths under {:?} in the transcript now refer to the corresponding paths under {:?}. Use the current operating system and root for all tool calls.", std::env::consts::OS, origin, cwd)))
+    Ok(Some(arrival_notice(&note, cwd)))
 }
 
 pub(crate) fn arrival_path(session: &str) -> Option<String> {
@@ -314,41 +359,103 @@ fn provenance(root: &Path, session: &str, source_path: &str, project_path: &str)
 /// la guardia di apertura del chiamante (S11-S2):
 ///
 /// - verifica l'appartenenza del transcript anche quando la destinazione ne
-///   ha gia' uno importato (stessa sessione e provenienza nota);
+///   ha gia' uno importato (stessa sessione e provenienza nota); l'origine che
+///   la partenza dichiara vale solo se e' quella dell'intestazione (S3);
 /// - riusa l'import solo se la versione coincide, altrimenti aggiorna la copia
 ///   inattiva soltanto se e' un predecessore verificato (prefisso esatto);
-/// - due storie divergenti non si sovrascrivono: rifiuto, nulla scritto;
+/// - se la destinazione e' *avanti* (ha gia' questa storia con altri turni) o
+///   se la copia e' proseguita per conto suo nello stesso trasferimento, non
+///   risponde un rifiuto certo: la destinazione e' gia' uno scrittore e la
+///   partenza deve restare congelata (S1). Due storie divergenti di
+///   trasferimenti diversi restano un rifiuto certo: nessuna ha scritto qui;
 /// - dopo la scrittura registra l'arrivo e toglie i marker di uno spostamento
 ///   precedente da questa macchina (andata e ritorno). Da li' in poi un errore
 ///   e' incerto, non un rifiuto.
-fn import_into(root: &Path, project_path: &str, source_path: &str, session: &str, bytes: &[u8]) -> Result<ImportReport, String> {
+///
+/// `origin` e `transfer` sono i campi della partenza 1.11: un peer piu'
+/// vecchio non li manda e il comportamento resta quello di prima.
+fn import_into(
+    root: &Path,
+    project_path: &str,
+    source_path: &str,
+    session: &str,
+    bytes: &[u8],
+    origin: Option<&str>,
+    transfer: Option<&str>,
+) -> Result<ImportReport, String> {
     if bytes.len() as u64 > MAX || !Path::new(project_path).is_dir() {
         return Err(refused("Invalid destination or transcript size"));
     }
-    let Some((header_session, origin)) = header_of_bytes(bytes) else {
+    let Some((header_session, declared)) = header_of_bytes(bytes) else {
         return Err(refused("Empty transcript"));
     };
     if header_session != session {
         return Err(refused("Transcript metadata does not match the transfer"));
     }
-    let known = provenance(root, session, source_path, project_path);
-    if !known.contains(&normalize(&origin)) {
+    // L'origine dichiarata dalla partenza non e' un percorso di questa
+    // macchina: si accetta solo se coincide con l'intestazione del transcript
+    // (mai riscritta), altrimenti entrerebbe una provenienza arbitraria (S3).
+    let declared_origin = origin.filter(|value| !value.trim().is_empty());
+    if declared_origin.is_some_and(|claimed| normalize(claimed) != normalize(&declared)) {
         return Err(refused("Transcript metadata does not match the transfer"));
     }
-    let version = version(bytes);
+    let mut known = provenance(root, session, source_path, project_path);
+    if declared_origin.is_some() {
+        // La catena a tre copie (W→M→L): l'intestazione nomina W, che la
+        // destinazione non conosce. La partenza l'ha verificato sul proprio
+        // arrivo, e qui coincide con l'intestazione (F3).
+        known.push(normalize(&declared));
+        known.sort();
+        known.dedup();
+    }
+    if !known.contains(&normalize(&declared)) {
+        return Err(refused("Transcript metadata does not match the transfer"));
+    }
+    let digest = version(bytes);
+    let arrival = read::<Arrival>(&marker_in(root, session, "arrival")).ok().flatten()
+        .filter(|note| normalize(&note.target_path) == normalize(project_path));
+    // Nuovo tentativo dello stesso trasferimento: la destinazione lo
+    // riconosce dall'identita' che la partenza conserva fra i tentativi (S3).
+    let retry = transfer.filter(|value| !value.trim().is_empty()).is_some_and(|id| {
+        arrival.as_ref().is_some_and(|note| !note.transfer_id.is_empty() && note.transfer_id == id)
+    });
     let mut reused = false;
     let target = match find_transcript(root, session) {
         Some(existing) => {
-            let Some((found, declared)) = header_of(&existing) else {
+            let Some((found, there_declared)) = header_of(&existing) else {
                 return Err(refused("The destination already has a different version of this session"));
             };
-            if found != session || !known.contains(&normalize(&declared)) {
+            if found != session || !known.contains(&normalize(&there_declared)) {
                 return Err(refused("The destination already has this session from another workspace"));
             }
             let there = std::fs::read(&existing).map_err(|error| refused(error.to_string()))?;
             if there == bytes {
                 reused = true;
             } else if !bytes.starts_with(&there) {
+                if there.starts_with(bytes) {
+                    // La destinazione e' avanti: questa chiamata non ha
+                    // scritto nulla, ma non e' un rifiuto certo perche' la
+                    // destinazione e' gia' lo scrittore del trasferimento. La
+                    // partenza resta congelata (S1/F1). Se la copia e' andata
+                    // oltre, i suoi marker restano: non si risveglia qui.
+                    if !marker_in(root, session, "moved").exists() {
+                        write(&marker_in(root, session, "arrival"), &Arrival {
+                            source_path: source_path.to_owned(),
+                            target_path: project_path.to_owned(),
+                            origin_path: declared.clone(),
+                            version: version(&there),
+                            transfer_id: transfer.unwrap_or_default().to_owned(),
+                        })
+                        .map_err(uncertain)?;
+                    }
+                    return Ok(ImportReport { reused: true, version: version(&there) });
+                }
+                if retry {
+                    // Il trasferimento e' lo stesso ma la copia e' proseguita
+                    // per conto proprio: esito incerto, mai un rifiuto che
+                    // riaprirebbe la partenza su due scrittori (S1).
+                    return Err(uncertain("The destination already has this session and has written more of it"));
+                }
                 return Err(refused("The destination already has a different version of this session"));
             }
             existing
@@ -365,8 +472,9 @@ fn import_into(root: &Path, project_path: &str, source_path: &str, session: &str
     write(&marker_in(root, session, "arrival"), &Arrival {
         source_path: source_path.to_owned(),
         target_path: project_path.to_owned(),
-        origin_path: origin,
-        version: version.clone(),
+        origin_path: declared,
+        version: digest.clone(),
+        transfer_id: transfer.unwrap_or_default().to_owned(),
     })
     .map_err(uncertain)?;
     // La sede corrente e' qui: i marker di uno spostamento precedente da
@@ -380,7 +488,7 @@ fn import_into(root: &Path, project_path: &str, source_path: &str, session: &str
             Err(error) => return Err(uncertain(error)),
         }
     }
-    Ok(ImportReport { reused, version })
+    Ok(ImportReport { reused, version: digest })
 }
 
 /// Scrive i marker della partenza: sola lettura qui e identita' del
@@ -487,10 +595,41 @@ pub(crate) async fn session_move_export(
     .map_err(|e| e.to_string())?
 }
 
+/// Origine verificata e identita' del trasferimento di una partenza da questa
+/// macchina (S3). Non congela nulla e non scrive marker: legge l'intestazione
+/// del transcript (gia' verificata da `source_in`) e il marker `.transfer`.
+/// Locale per scelta: la risposta dell'export resta identica per i peer con
+/// una versione precedente.
+fn manifest_of(root: &Path, project_path: &str, session: &str) -> Result<MoveManifest, String> {
+    let path = source_in(root, session, project_path)?;
+    Ok(MoveManifest {
+        origin_path: header_of(&path).map(|(_, cwd)| cwd).unwrap_or_default(),
+        transfer_id: read::<Transfer>(&marker_in(root, session, "transfer"))?
+            .map(|record| record.id)
+            .unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn session_move_manifest(project_path: String, session: String) -> Result<MoveManifest, String> {
+    tokio::task::spawn_blocking(move || {
+        let session = id(&session)?;
+        manifest_of(&roots()?, &project_path, &session)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Scrive il transcript nella cartella della sessione di destinazione (fino a
 /// 12 MB) sotto il gate di apertura: lavoro bloccante e main thread libero
 /// (S8-01). Il gate impedisce che una sessione venga aperta mentre il file si
 /// scrive: due scrittori sulla stessa storia non esistono (S11-S2).
+///
+/// `origin` e `transfer_id` arrivano dalla partenza 1.11 (S3). `origin` non e'
+/// usato come percorso: si confronta con l'intestazione del transcript, quindi
+/// non e' una chiave `*Path` e non passa dal controllo dei percorsi remoti
+/// (che `sourcePath` esenta gia' per lo stesso motivo). Un peer piu' vecchio
+/// non li manda e il comportamento resta quello di prima.
 #[tauri::command]
 pub(crate) async fn session_move_import(
     manager: State<'_, crate::rpc::RpcManager>,
@@ -498,12 +637,24 @@ pub(crate) async fn session_move_import(
     session: String,
     source_path: String,
     transcript: String,
+    origin: Option<String>,
+    transfer_id: Option<String>,
 ) -> Result<ImportReport, String> {
     let manager = manager.inner().clone();
     tokio::task::spawn_blocking(move || {
         let session = id(&session)?;
         let root = roots()?;
-        manager.with_open_gate(|| import_into(&root, &project_path, &source_path, &session, transcript.as_bytes()))
+        manager.with_open_gate(|| {
+            import_into(
+                &root,
+                &project_path,
+                &source_path,
+                &session,
+                transcript.as_bytes(),
+                origin.as_deref(),
+                transfer_id.as_deref(),
+            )
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -602,13 +753,13 @@ mod tests {
         assert!(source_in(&root, &session, cwd).is_err(), "senza marker il workspace non risulta suo");
 
         write(&marker_in(&root, &session, "arrival"), &Arrival {
-            source_path: "/home/dev/mac".into(), target_path: cwd.into(), origin_path: origin.into(), version: "v1".into(),
+            source_path: "/home/dev/mac".into(), target_path: cwd.into(), origin_path: origin.into(), version: "v1".into(), transfer_id: String::new(),
         }).unwrap();
         assert!(source_in(&root, &session, cwd).is_ok(), "il marker d'arrivo autorizza la provenienza registrata");
 
         // Un marker per un altro workspace non autorizza nulla.
         write(&marker_in(&root, &session, "arrival"), &Arrival {
-            source_path: "/home/dev/mac".into(), target_path: "/home/dev/altro".into(), origin_path: origin.into(), version: "v1".into(),
+            source_path: "/home/dev/mac".into(), target_path: "/home/dev/altro".into(), origin_path: origin.into(), version: "v1".into(), transfer_id: String::new(),
         }).unwrap();
         assert!(source_in(&root, &session, cwd).is_err(), "l'arrivo vale solo nel workspace che l'ha ricevuto");
         let _ = fs::remove_dir_all(&root);
@@ -631,7 +782,7 @@ mod tests {
         }).unwrap();
         let bytes = transcript(&session, source, "{\"type\":\"message\"}\n");
 
-        let report = import_into(&sessions_root, &destination, source, &session, bytes.as_bytes()).unwrap();
+        let report = import_into(&sessions_root, &destination, source, &session, bytes.as_bytes(), None, None).unwrap();
 
         assert!(!report.reused);
         let found = find_transcript(&sessions_root, &session).expect("il transcript e' nella destinazione");
@@ -655,9 +806,9 @@ mod tests {
         let session = uuid::Uuid::new_v4().to_string();
         let bytes = transcript(&session, source, "{\"type\":\"message\"}\n");
 
-        let first = import_into(&sessions_root, &destination, source, &session, bytes.as_bytes()).unwrap();
+        let first = import_into(&sessions_root, &destination, source, &session, bytes.as_bytes(), None, None).unwrap();
         let found = find_transcript(&sessions_root, &session).unwrap();
-        let second = import_into(&sessions_root, &destination, source, &session, bytes.as_bytes()).unwrap();
+        let second = import_into(&sessions_root, &destination, source, &session, bytes.as_bytes(), None, None).unwrap();
 
         assert!(!first.reused);
         assert!(second.reused, "stessa versione: si riusa l'import");
@@ -679,9 +830,9 @@ mod tests {
         let first = transcript(&session, source, "{\"type\":\"message\"}\n");
         let second = format!("{first}{{\"type\":\"message\",\"n\":2}}\n");
 
-        import_into(&sessions_root, &destination, source, &session, first.as_bytes()).unwrap();
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, None).unwrap();
         let path = find_transcript(&sessions_root, &session).unwrap();
-        let report = import_into(&sessions_root, &destination, source, &session, second.as_bytes()).unwrap();
+        let report = import_into(&sessions_root, &destination, source, &session, second.as_bytes(), None, None).unwrap();
 
         assert!(!report.reused, "la storia e' proseguita");
         assert_eq!(find_transcript(&sessions_root, &session).unwrap(), path, "stesso file, aggiornato in place");
@@ -703,9 +854,9 @@ mod tests {
         let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
         let other = transcript(&session, source, "{\"type\":\"message\",\"n\":9}\n");
 
-        import_into(&sessions_root, &destination, source, &session, first.as_bytes()).unwrap();
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, None).unwrap();
         let path = find_transcript(&sessions_root, &session).unwrap();
-        let error = import_into(&sessions_root, &destination, source, &session, other.as_bytes()).unwrap_err();
+        let error = import_into(&sessions_root, &destination, source, &session, other.as_bytes(), None, None).unwrap_err();
 
         assert!(error.starts_with(REFUSED), "un rifiuto certo e' riconoscibile: {error}");
         assert!(error.contains("different version"), "{error}");
@@ -724,7 +875,7 @@ mod tests {
         write_transcript(&sessions_root, "legacy", &session, "/somewhere/else", "");
         let incoming = transcript(&session, "/Users/me/dev/app", "");
 
-        let error = import_into(&sessions_root, &destination, "/Users/me/dev/app", &session, incoming.as_bytes()).unwrap_err();
+        let error = import_into(&sessions_root, &destination, "/Users/me/dev/app", &session, incoming.as_bytes(), None, None).unwrap_err();
         assert!(error.starts_with(REFUSED), "{error}");
         assert!(error.contains("another workspace"), "{error}");
         let _ = fs::remove_dir_all(&root);
@@ -740,7 +891,7 @@ mod tests {
         let session = uuid::Uuid::new_v4().to_string();
         let incoming = transcript(&session, "/somewhere/else", "");
 
-        let error = import_into(&sessions_root, &destination, "/Users/me/dev/app", &session, incoming.as_bytes()).unwrap_err();
+        let error = import_into(&sessions_root, &destination, "/Users/me/dev/app", &session, incoming.as_bytes(), None, None).unwrap_err();
         assert!(error.starts_with(REFUSED), "{error}");
         assert!(error.contains("does not match"), "{error}");
         assert!(find_transcript(&sessions_root, &session).is_none(), "nulla e' stato scritto");
@@ -810,6 +961,190 @@ mod tests {
             fs::remove_file(&path).unwrap();
         }
         assert!(!path.exists(), "il proprio marker sparisce: la chat torna scrivibile");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// S1/F1: la destinazione ha gia' questa storia **piu' lunga** (l'utente
+    /// l'ha ripresa li' e ha aggiunto turni). Il nuovo tentativo dalla
+    /// partenza congelata non deve rispondere un rifiuto certo, altrimenti il
+    /// frontend riapre la partenza e ci sono due scrittori.
+    #[test]
+    fn la_destinazione_gia_avanti_non_risponde_un_rifiuto_certo() {
+        let root = scratch("avanti");
+        let sessions_root = sessions(&root);
+        let destination = workspace(&root, "dest");
+        let source = "/Users/me/dev/app";
+        let session = uuid::Uuid::new_v4().to_string();
+        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
+        let path = find_transcript(&sessions_root, &session).unwrap();
+        // La destinazione riprende la chat e scrive: la sua copia e' avanti.
+        let ahead = format!("{first}{{\"type\":\"message\",\"n\":2}}\n");
+        fs::write(&path, ahead.as_bytes()).unwrap();
+
+        let report = import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1"))
+            .expect("una destinazione avanti non e' un rifiuto certo");
+        assert!(report.reused, "nulla e' stato scritto: e' un riuso");
+        assert_eq!(report.version, version(ahead.as_bytes()), "la versione registrata e' quella avanti");
+        assert_eq!(fs::read(&path).unwrap(), ahead.as_bytes(), "la copia avanti non si riscrive");
+        let note = read::<Arrival>(&marker_in(&sessions_root, &session, "arrival")).unwrap().unwrap();
+        assert_eq!(note.version, version(ahead.as_bytes()));
+        assert_eq!(note.transfer_id, "t-1");
+
+        // Se la copia e' andata oltre, i suoi marker di sola lettura restano:
+        // non si risveglia il workspace sbagliato.
+        write(&marker_in(&sessions_root, &session, "moved"), &Redirect {
+            machine: "linux".into(), source_path: destination.clone(), target_path: "/home/dev/app".into(),
+            project_path: "/home/dev/app".into(), model: None,
+        }).unwrap();
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1"))
+            .expect("resta un riuso");
+        assert!(marker_in(&sessions_root, &session, "moved").exists(), "i marker della seconda partenza restano");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// S1/S3: la copia e' proseguita per conto proprio nello **stesso**
+    /// trasferimento: esito incerto (mai un rifiuto che riaprirebbe la
+    /// partenza), perche' la destinazione e' gia' uno scrittore.
+    #[test]
+    fn un_nuovo_tentativo_sulla_copia_proseguita_e_un_esito_incerto() {
+        let root = scratch("proseguita");
+        let sessions_root = sessions(&root);
+        let destination = workspace(&root, "dest");
+        let source = "/Users/me/dev/app";
+        let session = uuid::Uuid::new_v4().to_string();
+        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
+        let path = find_transcript(&sessions_root, &session).unwrap();
+        let diverged = transcript(&session, source, "{\"type\":\"message\",\"n\":9}\n");
+        fs::write(&path, diverged.as_bytes()).unwrap();
+
+        let error = import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1"))
+            .unwrap_err();
+        assert!(!error.starts_with(REFUSED), "con lo stesso trasferimento la partenza resta congelata: {error}");
+        assert_eq!(fs::read(&path).unwrap(), diverged.as_bytes(), "nulla e' stato scritto");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// S3: l'identita' distingue il nuovo tentativo. Un trasferimento diverso
+    /// sulla stessa copia divergente resta un rifiuto certo, come per un peer
+    /// che non manda l'identita'.
+    #[test]
+    fn un_trasferimento_diverso_sulla_copia_divergente_e_un_rifiuto_certo() {
+        let root = scratch("identita-diversa");
+        let sessions_root = sessions(&root);
+        let destination = workspace(&root, "dest");
+        let source = "/Users/me/dev/app";
+        let session = uuid::Uuid::new_v4().to_string();
+        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
+        let path = find_transcript(&sessions_root, &session).unwrap();
+        let diverged = transcript(&session, source, "{\"type\":\"message\",\"n\":9}\n");
+        fs::write(&path, diverged.as_bytes()).unwrap();
+
+        let error = import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-2"))
+            .unwrap_err();
+        assert!(error.starts_with(REFUSED), "un altro trasferimento non riapre la partenza: {error}");
+        assert!(error.contains("different version"), "{error}");
+
+        let error = import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, None)
+            .unwrap_err();
+        assert!(error.starts_with(REFUSED), "un peer senza identita' resta sul comportamento di prima: {error}");
+        assert_eq!(fs::read(&path).unwrap(), diverged.as_bytes(), "nulla e' stato scritto");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// S3/F3: la catena a tre copie (W→M→L). L'intestazione nomina W, che la
+    /// destinazione non conosce: la partenza manda l'origine del proprio
+    /// arrivo verificato e L la accetta solo se coincide con l'intestazione.
+    #[test]
+    fn la_catena_a_tre_copie_accetta_solo_l_origine_dell_intestazione() {
+        let root = scratch("catena");
+        let sessions_root = sessions(&root);
+        let destination = workspace(&root, "terza");
+        let origin = "/Users/me/dev/windows";
+        let mac = "/Users/me/dev/mac";
+        let session = uuid::Uuid::new_v4().to_string();
+        let bytes = transcript(&session, origin, "{\"type\":\"message\"}\n");
+
+        // Un'origine diversa dall'intestazione non entra: la provenienza non
+        // si sceglie a piacere.
+        let error = import_into(&sessions_root, &destination, mac, &session, bytes.as_bytes(), Some("/somewhere/else"), Some("t-1"))
+            .unwrap_err();
+        assert!(error.starts_with(REFUSED), "{error}");
+        assert!(error.contains("does not match"), "{error}");
+        assert!(find_transcript(&sessions_root, &session).is_none(), "nulla e' stato scritto");
+
+        // Senza il campo (peer 1.10/prima 1.11) resta il rifiuto di prima.
+        let error = import_into(&sessions_root, &destination, mac, &session, bytes.as_bytes(), None, None)
+            .unwrap_err();
+        assert!(error.starts_with(REFUSED), "un peer vecchio non guadagna la catena: {error}");
+        assert!(error.contains("does not match"), "{error}");
+
+        // Con l'origine verificata la terza copia accetta.
+        let report = import_into(&sessions_root, &destination, mac, &session, bytes.as_bytes(), Some(origin), Some("t-1"))
+            .expect("la catena a tre copie e' supportata");
+        assert!(!report.reused);
+        let note = read::<Arrival>(&marker_in(&sessions_root, &session, "arrival")).unwrap().unwrap();
+        assert_eq!(note.source_path, mac);
+        assert_eq!(note.origin_path, origin, "l'origine del JSONL resta separata dalla provenienza");
+        assert_eq!(note.transfer_id, "t-1");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// S2/F2: nel ritorno la nota deve citare la provenienza (i percorsi
+    /// dell'ultimo tratto) e non mappare l'origine su se stessa; in una
+    /// catena cita entrambe le radici diverse dalla cartella corrente.
+    #[test]
+    fn la_nota_del_ritorno_mappa_provenienza_e_origine() {
+        let cwd = "/home/dev/app";
+        let back = Arrival {
+            source_path: "/Users/me/dev/mac".into(), target_path: cwd.into(),
+            origin_path: cwd.into(), version: String::new(), transfer_id: String::new(),
+        };
+        let note = arrival_notice(&back, cwd);
+        assert!(note.contains("\"/Users/me/dev/mac\""), "i percorsi Mac dell'ultimo tratto si mappano: {note}");
+        assert!(
+            !note.contains(&format!("Paths under {:?}", cwd)),
+            "l'origine uguale alla cartella corrente non si cita: {note}"
+        );
+
+        let chain = Arrival {
+            source_path: "/Users/me/dev/mac".into(), target_path: cwd.into(),
+            origin_path: "/Users/me/dev/windows".into(), version: String::new(), transfer_id: String::new(),
+        };
+        let note = arrival_notice(&chain, cwd);
+        assert!(
+            note.contains(&format!(
+                "Paths under \"/Users/me/dev/mac\" or \"/Users/me/dev/windows\" in the transcript now refer to the corresponding paths under {cwd:?}."
+            )),
+            "provenienza e origine si citano entrambe: {note}"
+        );
+    }
+
+    /// S3: il manifest della partenza riporta l'origine dell'intestazione e
+    /// l'identita' del trasferimento, e non espone una sessione di un altro
+    /// workspace.
+    #[test]
+    fn il_manifest_di_partenza_riporta_origine_e_identita() {
+        let root = scratch("manifest");
+        let sessions_root = sessions(&root);
+        let source = "/Users/me/dev/source";
+        let session = uuid::Uuid::new_v4().to_string();
+        write_transcript(&sessions_root, "workspace", &session, source, "{\"type\":\"message\"}\n");
+        let target = Redirect {
+            machine: "mac".into(), source_path: source.into(), target_path: "/Users/me/dev/app".into(),
+            project_path: "/Users/me/dev/app".into(), model: None,
+        };
+        mark_export(&sessions_root, &session, &target).unwrap();
+        let identity = read::<Transfer>(&marker_in(&sessions_root, &session, "transfer")).unwrap().unwrap();
+
+        let manifest = manifest_of(&sessions_root, source, &session).unwrap();
+        assert_eq!(manifest.origin_path, source, "l'origine e' quella dell'intestazione");
+        assert_eq!(manifest.transfer_id, identity.id, "l'identita' e' quella del trasferimento in corso");
+        assert!(!manifest.transfer_id.is_empty());
+
+        assert!(manifest_of(&sessions_root, "/home/dev/altro", &session).is_err(), "un altro workspace non vede la sessione");
         let _ = fs::remove_dir_all(&root);
     }
 }

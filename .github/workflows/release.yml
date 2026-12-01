@@ -92,7 +92,9 @@ jobs:
             artifact_dir: src-tauri/target/release/bundle/nsis
           - name: macOS universal
             os: macos-15
-            build_args: --bundles dmg --target universal-apple-darwin
+            # `app` tiene `OMP Studio.app` accanto al DMG: senza, Tauri lo cancella
+            # e la verifica della firma qui sotto non trova il bundle (come nightly.yml).
+            build_args: --bundles app,dmg --target universal-apple-darwin
             artifact_name: macos-universal
             artifact_dir: src-tauri/target/universal-apple-darwin/release/bundle/dmg
           - name: Linux x64

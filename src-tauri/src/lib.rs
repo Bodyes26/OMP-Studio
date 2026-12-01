@@ -167,9 +167,9 @@ use chat_attachments::{
 };
 pub mod remote;
 use remote::{
-    remote_command_result, remote_get_status, remote_open_machines_window, remote_pair,
-    remote_publish_chat_event, remote_publish_state, remote_set_enabled, remote_set_machine_name,
-    remote_unpair,
+    remote_command_result, remote_frontend_ready, remote_get_status, remote_open_machines_window,
+    remote_pair, remote_publish_chat_event, remote_publish_state, remote_set_enabled,
+    remote_set_machine_name, remote_unpair,
 };
 
 use tauri::Manager;
@@ -340,6 +340,7 @@ pub fn run() {
             link::omp_settings::omp_sync_apply,
             session_move::session_move_export,
             session_move::session_move_import,
+            session_move::session_move_manifest,
             session_move::session_move_redirect,
             session_move::session_move_recover,
             github::copies::copy_receive_lane_branch,
@@ -568,6 +569,7 @@ pub fn run() {
             cleanup_chat_attachments,
             chat_attachment_read_image,
             remote_get_status,
+            remote_frontend_ready,
             remote_pair,
             remote_set_enabled,
             remote_set_machine_name,

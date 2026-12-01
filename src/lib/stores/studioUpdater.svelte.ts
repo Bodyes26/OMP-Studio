@@ -4,7 +4,7 @@ import { openExternalUrl } from '#lib/utils/openExternal.ts';
 import { formatVersion, type FormatVersionOptions } from '#lib/utils/version.ts';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { installOutcomeKeepsRunning, installOutcomeNotice } from './studioInstallOutcome';
-import { newUpdateOperationId, progressBelongsTo } from '#lib/backend/peerUpdateOperation.ts';
+import { newUpdateOperationId, progressBelongsTo, updateErrorText } from '#lib/backend/peerUpdateOperation.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { presenceStore } from '#lib/automations/presence.svelte.ts';
 
@@ -303,8 +303,7 @@ class StudioUpdaterStore {
 		} catch (e: unknown) {
 			this.isDownloading = false;
 			this.operationId = null;
-			const errStr = extractErrorMessage(e);
-			this.errorMessage = errStr;
+			this.errorMessage = updateErrorText(e) ?? extractErrorMessage(e);
 			this.downloadProgress = null;
 			this.setBadge(msg.ui_ts_studioupdater_errore_5fe4(), 'error', 4000);
 		}

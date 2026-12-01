@@ -345,13 +345,42 @@ describe('S11-Q2: dove parte un avvio manuale', () => {
 		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'last-used');
 	});
 
-	it('auto-avvio spento ovunque e ultima copia spenta: stato esplicito', () => {
+	it('auto-avvio spento ovunque e ultima copia spenta: parte sulla copia in linea (D-T1)', () => {
 		const list = copies();
 		list[0]!.autoDispatch = false;
 		list[1]!.online = false;
 		const decision = chooseTaskStart(list, undefined, 'local', HERE);
-		assert.equal(decision?.kind, 'unavailable');
-		assert.equal(decision?.kind === 'unavailable' ? decision.machineId : '', 'pc-uuid');
+		assert.equal(decision?.kind, 'copy');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'fallback');
+	});
+
+	it('titolare dell auto-avvio spento ma lavoro non assegnato: parte qui (D-T1)', () => {
+		// L'auto-avvio e' acceso sul PC, che e' spento: un lavoro non assegnato
+		// non deve fermarsi. La macchina assegnata spenta resta uno stato
+		// esplicito (test sopra).
+		const list = copies();
+		list[0]!.autoDispatch = false;
+		list[1]!.autoDispatch = true;
+		list[1]!.online = false;
+		const decision = chooseTaskStart(list, undefined, 'local', HERE);
+		assert.equal(decision?.kind, 'copy');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'fallback');
+	});
+
+	it('ripiego: se questa macchina e spenta vince la copia in linea piu recente', () => {
+		const list = copies();
+		list[0]!.online = false;
+		list[1]!.online = true;
+		// Senza auto-avvio e senza ultima copia usata: l'unica in linea.
+		list[0]!.autoDispatch = false;
+		list[0]!.lastUsed = null;
+		list[1]!.lastUsed = null;
+		const decision = chooseTaskStart(list, undefined, 'local', HERE);
+		assert.equal(decision?.kind, 'copy');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'fallback');
 	});
 
 	it('un `local` nella coda vale la macchina che l ha scritta', () => {

@@ -26,6 +26,7 @@ import {
 	taskRunFromOrigin,
 	initializeTaskFields,
 	stampTaskFields,
+	sameFieldValue,
 	taskFieldInstants,
 	STUDIO_TASK_FIELD_SPEC,
 	deliveryTaskId,
@@ -114,7 +115,6 @@ function projectKey(path: string): string {
 	return normalizeProjectPath(path).toLowerCase();
 }
 
-
 class TaskStore {
 	tasks = $state<StudioTask[]>([]);
 	origins = $state<TaskSessionOrigin[]>([]);
@@ -190,6 +190,13 @@ class TaskStore {
 	private deliveries = new Map<string, PersistedDelivery>();
 	/** Consegne in corso per chiave: due ricevute dello stesso lavoro non creano due task. */
 	private readonly deliveryLocks = new Map<string, Promise<{ taskId: string; created: boolean }>>();
+	/**
+	 * Coda delle consegne per progetto (S11-Q1). Il lock qui sopra vale per il
+	 * singolo lavoro: due consegne diverse allo stesso progetto leggerebbero la
+	 * stessa coda prima che l'altra l'abbia scritta, e l'ultima scrittura
+	 * cancellerebbe task e ricevuta della prima.
+	 */
+	private readonly deliveryChains = new Map<string, Promise<void>>();
 
 	constructor() {
 		void this.init();
@@ -865,6 +872,28 @@ class TaskStore {
 		return `${key}::${deliveryId}`;
 	}
 
+	/**
+	 * Esegue `job` una consegna alla volta per progetto, nell'ordine di arrivo
+	 * (S11-Q1). Dentro la sezione critica `performDelivery` rilegge coda e
+	 * ricevute: il calcolo non puo' piu' basarsi su uno stato che l'altra
+	 * consegna sta per sostituire.
+	 */
+	private withDeliveryLock<T>(key: string, job: () => Promise<T>): Promise<T> {
+		const previous = this.deliveryChains.get(key) ?? Promise.resolve();
+		const run = previous.catch(() => {}).then(job);
+		// La coda non si spegne su un errore: il prossimo lavoro deve comunque
+		// partire dopo questo, non restare appeso a una promessa rifiutata.
+		const tail = run.then(
+			() => {},
+			() => {}
+		);
+		this.deliveryChains.set(key, tail);
+		void tail.then(() => {
+			if (this.deliveryChains.get(key) === tail) this.deliveryChains.delete(key);
+		});
+		return run;
+	}
+
 	private receiptFor(key: string, deliveryId: string): { taskId: string; at: number } | undefined {
 		const receipt = this.receipts.get(key)?.[deliveryId];
 		if (receipt) return receipt;
@@ -907,7 +936,7 @@ class TaskStore {
 			const after = this.receiptFor(key, deliveryId);
 			if (after) return { taskId: after.taskId, created: false };
 		}
-		const job = this.performDelivery(input, key, deliveryId);
+		const job = this.withDeliveryLock(key, () => this.performDelivery(input, key, deliveryId));
 		this.deliveryLocks.set(lockKey, job);
 		try {
 			return await job;
@@ -1165,26 +1194,32 @@ class TaskStore {
 	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions) {
 		const task = this.taskById(id);
 		if (!task) return;
+		const promptChanged = task.prompt !== prompt;
+		// L'editor passa sempre immagini e opzioni: senza il confronto ogni
+		// tasto timbrerebbe anche i gruppi che l'utente non ha toccato, e la
+		// modifica fatta altrove sullo stesso lavoro perderebbe la fusione per
+		// campo (S11-Q3).
+		const imagesChanged = images !== undefined && !sameFieldValue(task.images ?? [], images);
+		const optionsChanged = options !== undefined && !sameFieldValue(task.options, options);
 		// Nessuna modifica: nessun istante nuovo. Altrimenti ogni salvataggio a
 		// vuoto (l'editor lo fa a ogni input) batterebbe le modifiche altrui.
-		if (task.prompt === prompt && images === undefined && options === undefined) return;
+		if (!promptChanged && !imagesChanged && !optionsChanged) return;
 		const groups: TaskFieldGroup[] = [];
-		if (task.prompt !== prompt) {
+		if (promptChanged) {
 			// Il titolo descriveva il prompt di prima: meglio l'euristica che
 			// un'etichetta sbagliata finche' il modello non risponde di nuovo.
 			task.title = undefined;
 			task.titleHash = undefined;
 		}
-		if (task.prompt !== prompt || images !== undefined) groups.push('content');
+		if (promptChanged || imagesChanged) groups.push('content');
 		task.prompt = prompt;
 		if (images !== undefined) {
 			task.images = images;
 		}
 		if (options !== undefined) {
 			task.options = options;
-			groups.push('options');
 		}
-		if (groups.length === 0) groups.push('content');
+		if (optionsChanged) groups.push('options');
 		this.touch([task], groups);
 		this.saveProject(task.projectPath);
 	}

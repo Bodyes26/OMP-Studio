@@ -30,6 +30,7 @@
 
 	import AskCard from './AskCard.svelte';
 	import AskForm from './AskForm.svelte';
+	import MermaidDiagram from './MermaidDiagram.svelte';
 	import { promptBus } from '../promptBus';
 	import { createAskFormDraft, type AskFormDraft } from '../askForm';
 	import AskStreamPreview from './AskStreamPreview.svelte';
@@ -786,6 +787,7 @@
 						onCancel={() => session.cancelPendingUi()}
 						onMinimize={minimizeAsk}
 						supportsImages={modelSupportsImages(session.model)}
+						mermaid={MermaidDiagram}
 					/>
 				{:else}
 					{@const cardKey = `${session.pendingUi.toolCallId ?? session.pendingUi.requestId}:${session.pendingUi.questions?.length ?? 0}:${session.pendingUi.questionIndex ?? 0}`}

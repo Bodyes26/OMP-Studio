@@ -6,6 +6,7 @@ import { getDirtyEditorPaths } from '#lib/editor/editorActivity.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import {
 	studioUpdaterStore,
+	type InstallOutcome,
 	type StudioReleaseAsset,
 	type StudioUpdateInfo
 } from '#lib/stores/studioUpdater.svelte.ts';
@@ -24,7 +25,8 @@ import {
 	newUpdateOperationId,
 	phaseIsTerminal,
 	progressBelongsTo,
-	statusBelongsTo
+	statusBelongsTo,
+	updateErrorText
 } from './peerUpdateOperation.ts';
 
 export {
@@ -94,7 +96,7 @@ export async function currentWaitReasons(): Promise<WaitReason[]> {
 	});
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** Oltre questo tempo si smette di seguire: la riga non resta «in corso» per sempre. */
 const FOLLOW_LIMIT_MS = 30 * 60_000;
 /** Un solo download remoto alla volta su questa macchina (S11-U1). */
@@ -231,7 +233,7 @@ class PeerUpdateStore {
 		// Una richiesta alla volta per macchina: la seconda riceve uno stato
 		// esplicito invece di sostituire la prima (S11-U1).
 		if (this.operations.has(machineId)) {
-			this.error = 'Un aggiornamento è già in corso su questa macchina';
+			this.error = m.t11w5_update_error_already_here();
 			await this.adoptRemoteStatus(machineId);
 			return;
 		}
@@ -252,7 +254,7 @@ class PeerUpdateStore {
 			} };
 			this.follow(machineId, info.latest_version, operationId);
 		} catch (reason) {
-			this.error = routeErrorText(reason);
+			this.error = updateErrorText(reason) ?? routeErrorText(reason);
 			// La macchina sta gia' aggiornando con un'altra richiesta: si mostra
 			// quella, senza seguirla da qui (la segue chi l'ha chiesta).
 			await this.adoptRemoteStatus(machineId);
@@ -289,7 +291,7 @@ class PeerUpdateStore {
 		if (local?.has_update && local.asset && local.latest_version === proposal.version) {
 			const operationId = newUpdateOperationId();
 			studioUpdaterStore.operationId = operationId;
-			void installWhenIdle(local.asset, { operationId, origin: 'local', notice: false });
+			void installWhenIdle(local.asset, { operationId, origin: 'local', notice: false, onPhase: report });
 		}
 	}
 
@@ -351,6 +353,50 @@ interface InstallWhenIdleOptions {
 	onPhase?: typeof report;
 }
 
+/** Evento di progresso del download, come arriva dal backend. */
+interface UpdateProgressPayload {
+	status: string;
+	error?: string | null;
+	operation_id?: string | null;
+}
+
+/**
+ * Porte di `installWhenIdle`: il percorso reale usa il collegamento Tauri e il
+ * negozio dell'updater, le prove sostituiscono le stesse porte. Serve a
+ * verificare che un aggiornamento chiesto da fuori leghi la propria operazione
+ * al negozio invece di restare invisibile (T11-U2).
+ */
+export interface InstallWhenIdlePorts {
+	/** Il negozio: barra, «Annulla download» e pulsante «Scarica». */
+	store: {
+		operationId: string | null;
+		errorMessage: string | null;
+		installNotice: string | null;
+		setRemoteNotice(text: string | null): void;
+		installAndRestart(operationId: string | null): Promise<InstallOutcome>;
+	};
+	invoke(command: string, args: Record<string, unknown>, options?: { machine: MachineId }): Promise<unknown>;
+	listen(event: string, handler: (event: { payload: UpdateProgressPayload }) => void): Promise<() => void>;
+	waitReasons(): Promise<WaitReason[]>;
+	sleep(ms: number): Promise<void>;
+	errorText(error: unknown): string;
+	incomingNotice(): string;
+	claim(operationId: string): 'claimed' | 'busy' | 'same';
+	release(operationId: string): void;
+}
+
+const liveInstallPorts: InstallWhenIdlePorts = {
+	store: studioUpdaterStore,
+	invoke: (command, args, options) => invoke(command as never, args as never, options as never),
+	listen: (event, handler) => listen(event, handler),
+	waitReasons: currentWaitReasons,
+	sleep,
+	errorText: routeErrorText,
+	incomingNotice: () => m.peer_update_remote_incoming(),
+	claim: (operationId) => remoteInstallGate.claim(operationId),
+	release: (operationId) => remoteInstallGate.release(operationId)
+};
+
 /**
  * Scarica subito e installa appena la macchina e' libera (R-MI-38, R-MI-64).
  * Passa dal negozio dell'updater, cosi' la finestra di questa macchina mostra
@@ -362,26 +408,34 @@ interface InstallWhenIdleOptions {
  * apre un altro download, il progresso di un'altra richiesta non completa
  * questa, e l'installazione usa solo il pacchetto di questa operazione.
  */
-async function installWhenIdle(asset: StudioReleaseAsset, options: InstallWhenIdleOptions): Promise<void> {
+export async function installWhenIdle(
+	asset: StudioReleaseAsset,
+	options: InstallWhenIdleOptions,
+	ports: InstallWhenIdlePorts = liveInstallPorts
+): Promise<void> {
 	const { operationId, origin, notice, onPhase } = options;
 	if (origin === 'remote') {
-		const claim = remoteInstallGate.claim(operationId);
+		const claim = ports.claim(operationId);
 		if (claim === 'same') return;
 		if (claim === 'busy') {
-			onPhase?.(operationId, 'failed', [], 'Un altro aggiornamento è già in corso su questa macchina');
+			onPhase?.(operationId, 'failed', [], m.t11w5_update_error_busy_here());
 			return;
 		}
+		// La barra, «Annulla download» e il pulsante «Scarica» seguono questa
+		// operazione anche se la richiesta e' arrivata da un'altra macchina
+		// (T11-U2): senza, qui si vedeva solo il badge.
+		ports.store.operationId = operationId;
 	}
 	onPhase?.(operationId, 'downloading');
 	// Avviso locale: chi e' davanti a questa macchina deve sapere perche' Studio
 	// si riavviera' da solo appena e' libero. Vive in uno spazio suo, che il
 	// controllo in background e il download non cancellano (S3-link-front-13).
-	if (notice) studioUpdaterStore.setRemoteNotice(m.peer_update_remote_incoming());
+	if (notice) ports.store.setRemoteNotice(ports.incomingNotice());
 	try {
 		// In ascolto prima di avviare: l'esito non deve arrivare prima del listener.
 		const { promise: downloaded, resolve: complete, reject: fail } = Promise.withResolvers<void>();
 		void downloaded.catch(() => {});
-		const off = await listen<{ status: string; error?: string | null; operation_id?: string | null }>('studio_update_progress', (event) => {
+		const off = await ports.listen('studio_update_progress', (event) => {
 			const { status, error } = event.payload;
 			// Un download di un'altra richiesta non completa questa (S11-U1).
 			if (!progressBelongsTo(operationId, event.payload.operation_id)) return;
@@ -389,7 +443,7 @@ async function installWhenIdle(asset: StudioReleaseAsset, options: InstallWhenId
 			else if (status === 'error' || status === 'cancelled') fail(new Error(error ?? status));
 		});
 		try {
-			await invoke('start_studio_update_download', {
+			await ports.invoke('start_studio_update_download', {
 				operationId,
 				origin,
 				downloadUrl: asset.download_url,
@@ -399,30 +453,30 @@ async function installWhenIdle(asset: StudioReleaseAsset, options: InstallWhenId
 			await downloaded;
 		} finally { off(); }
 		for (;;) {
-			const reasons = await currentWaitReasons();
+			const reasons = await ports.waitReasons();
 			if (reasons.length === 0) break;
-			// Ogni giro e' un segno di vita: l'attesa lunga di una macchina
-			// occupata non fa scadere l'operazione (S11-U1).
+			// Ogni giro e' un segno di vita, e vale anche per l'attesa locale
+			// (T11-U1): l'operazione non scade mentre la macchina lavora.
 			onPhase?.(operationId, 'waiting', reasons);
-			await sleep(5000);
+			await ports.sleep(5000);
 		}
 		onPhase?.(operationId, 'installing');
-		const outcome = await studioUpdaterStore.installAndRestart(operationId);
+		const outcome = await ports.store.installAndRestart(operationId);
 		// L'avviso «installa e riavvia appena libera» vale finche' l'installazione
 		// non ha un esito: se Studio resta aperto (pacchetto .deb, uscita negata)
 		// non e' piu' vero. Se il riavvio parte davvero l'avviso sparisce con l'app.
-		if (notice) studioUpdaterStore.setRemoteNotice(null);
+		if (notice) ports.store.setRemoteNotice(null);
 		// La fase remota deve finire comunque (S2-09): senza un esito terminale
 		// chi l'ha chiesta restava su «installazione in corso» per sempre, e le
 		// richieste successive venivano rifiutate.
-		if (outcome === 'failed') onPhase?.(operationId, 'failed', [], studioUpdaterStore.errorMessage);
-		else if (outcome === 'keeps-running') onPhase?.(operationId, 'manual', [], studioUpdaterStore.installNotice);
+		if (outcome === 'failed') onPhase?.(operationId, 'failed', [], ports.store.errorMessage);
+		else if (outcome === 'keeps-running') onPhase?.(operationId, 'manual', [], ports.store.installNotice);
 		else if (outcome === 'declined') onPhase?.(operationId, 'cancelled', [], null);
 	} catch (reason) {
-		if (notice) studioUpdaterStore.setRemoteNotice(null);
-		onPhase?.(operationId, 'failed', [], routeErrorText(reason));
+		if (notice) ports.store.setRemoteNotice(null);
+		onPhase?.(operationId, 'failed', [], ports.errorText(reason));
 	} finally {
-		if (origin === 'remote') remoteInstallGate.release(operationId);
+		if (origin === 'remote') ports.release(operationId);
 	}
 }
 

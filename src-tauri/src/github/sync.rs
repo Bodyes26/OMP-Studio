@@ -1212,6 +1212,34 @@ mod tests {
         );
     }
 
+    /// Crea un link, o risponde `false` se il sistema non lo permette
+    /// (Windows senza privilegi): il test che lo usa si salta, invece di
+    /// fallire per l'ambiente.
+    fn make_symlink(target: &Path, link: &Path, to_dir: bool) -> bool {
+        #[cfg(unix)]
+        {
+            let _ = to_dir;
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if to_dir {
+                std::os::windows::fs::symlink_dir(target, link).is_ok()
+            } else {
+                std::os::windows::fs::symlink_file(target, link).is_ok()
+            }
+        }
+    }
+
+    /// Il bersaglio del link: quello vero o, su Windows con `core.symlinks`
+    /// spento, il testo che git scrive al suo posto.
+    fn link_text(path: &Path) -> String {
+        match std::fs::read_link(path) {
+            Ok(target) => target.to_string_lossy().to_string(),
+            Err(_) => std::fs::read_to_string(path).unwrap_or_default(),
+        }
+    }
+
     fn run_git_test_cmd(cwd: &Path, args: &[&str]) -> std::process::Output {
         let mut command = Command::new("git");
         command.current_dir(cwd).args(args);
@@ -2342,6 +2370,78 @@ mod tests {
         // La copia principale non e' stata toccata.
         assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), main_before);
         assert_eq!(run_git_in(&setup.work_b, &["status", "--porcelain"]).unwrap(), "");
+    }
+
+    /// F1: un link nuovo non tracciato (verso un file e verso una cartella)
+    /// non impedisce la pull. Il confronto per tipo di voce lo riconosce,
+    /// svuota la cartella e la riapplicazione lo rimette al suo posto.
+    #[tokio::test]
+    async fn test_la_pull_con_un_symlink_non_tracciato_riesce() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        push_remote_change(&setup, "remote.txt", "dal remoto\n", "commit remoto");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        fs::create_dir_all(setup.work_b.join("cartella")).unwrap();
+        fs::write(setup.work_b.join("cartella/x.txt"), "x\n").unwrap();
+        let link_file = setup.work_b.join("link-file");
+        let link_dir = setup.work_b.join("link-cartella");
+        if !make_symlink(Path::new("initial.txt"), &link_file, false) {
+            return;
+        }
+        if !make_symlink(Path::new("cartella"), &link_dir, true) {
+            return;
+        }
+        fs::write(setup.work_b.join("initial.txt"), "lavoro locale\n").unwrap();
+        let res = git_sync_repo(path_b_str, "pull-ff".to_string()).await;
+        assert!(res.is_ok(), "pull con symlink: {res:?}");
+        assert_eq!(link_text(&link_file), "initial.txt", "il link al file e' rimasto");
+        assert_eq!(link_text(&link_dir), "cartella", "il link alla cartella e' rimasto");
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap(),
+            "lavoro locale\n"
+        );
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("remote.txt")).unwrap(),
+            "dal remoto\n"
+        );
+        assert_eq!(
+            run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            ""
+        );
+    }
+
+    /// F1: con un conflitto la pull torna esattamente allo stato iniziale,
+    /// link compresi: il rollback deve rimetterli sul disco.
+    #[tokio::test]
+    async fn test_la_pull_in_conflitto_ripristina_anche_i_symlink() {
+        let setup = setup_test_repos();
+        let path_b_str = setup.work_b.to_str().unwrap().to_string();
+        push_remote_change(&setup, "initial.txt", "versione remota\n", "remote edit");
+        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
+        let link_file = setup.work_b.join("link-file");
+        if !make_symlink(Path::new("initial.txt"), &link_file, false) {
+            return;
+        }
+        fs::write(setup.work_b.join("initial.txt"), "modifica locale\n").unwrap();
+        let head_before = test_rev_parse(&setup.work_b, "HEAD");
+        let error = git_sync_repo(path_b_str, "pull-ff".to_string())
+            .await
+            .expect_err("la riapplicazione confligge");
+        assert!(
+            error.contains("Pull annullato") || error.contains("Pull cancelled"),
+            "messaggio inatteso: {error}"
+        );
+        assert_eq!(test_rev_parse(&setup.work_b, "HEAD"), head_before, "HEAD torna indietro");
+        assert_eq!(link_text(&link_file), "initial.txt", "il link torna al suo posto");
+        assert_eq!(
+            fs::read_to_string(setup.work_b.join("initial.txt")).unwrap(),
+            "modifica locale\n"
+        );
+        assert_eq!(run_git_in(&setup.work_b, &["diff", "--name-only"]).unwrap(), "initial.txt");
+        assert_eq!(
+            run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
+            ""
+        );
     }
 
     // ── RV-G11: il messaggio delle modifiche che bloccano ─────────────────

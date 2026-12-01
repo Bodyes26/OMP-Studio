@@ -14,6 +14,7 @@ import { m } from '../src/lib/paraglide/messages.js';
 import {
 	CopyAlign,
 	alignPhaseText,
+	alignStatusVisible,
 	alignWaitingText,
 	copyKey,
 	copyStripAction,
@@ -148,6 +149,36 @@ describe('Allinea tutto (R-MI-74)', () => {
 		assert.deepEqual(recorded.committed, []);
 		assert.deepEqual(run.waiting, ['win']);
 		assert.equal(run.phase, 'done');
+	});
+
+	it('nomina le copie spente e occupate gia durante lo scambio, e a giro finito', async () => {
+		// F3: l'elenco si assegnava solo dopo lo scambio e la striscia smetteva
+		// di mostrarlo a giro finito, quindi quelle copie non arrivavano mai
+		// all'utente. Ora si scrive prima dello scambio e resta visibile.
+		const copies = [copy('local'), copy('win', { online: false }), copy('mac')];
+		let duringSync: string[] = [];
+		const run = new CopyAlign({
+			copies: async () => copies,
+			pendingFiles: async (entry) => (entry.path === '/work/mac' ? 2 : 0),
+			// La copia del Mac resta occupata per tutte le riprove.
+			commitPending: async () => ({ commit: null, skipped: 'busy' }),
+			sync: async () => {
+				duringSync = [...run.waiting];
+				return [];
+			},
+			startAgent: async () => undefined,
+			machineName: (machine) => machine,
+			sleep: async () => undefined,
+			log: () => undefined
+		});
+		await run.allinea(PROJECT);
+		assert.deepEqual(duringSync, ['win', 'mac'], 'lo scambio vede gia chi manca');
+		assert.equal(run.phase, 'done');
+		assert.deepEqual(run.waiting, ['win', 'mac']);
+		assert.equal(alignStatusVisible(run), true, 'a giro finito l esito resta leggibile');
+		overwriteGetLocale(() => 'it');
+		assert.equal(alignPhaseText(run), 'Allineamento fatto');
+		assert.equal(alignWaitingText(run.waiting), 'In attesa di win, mac');
 	});
 
 	it('l agente parte solo su un conflitto vero', async () => {
@@ -336,6 +367,13 @@ describe('Allinea tutto (R-MI-74)', () => {
 		assert.equal(alignPhaseText({ phase: 'error', waiting: [], error: 'rete' }), 'Allineamento non riuscito: rete');
 		assert.equal(alignWaitingText([]), null);
 		assert.equal(alignWaitingText(['Windows', 'Mac']), 'In attesa di Windows, Mac');
+		// La fase si vede mentre il giro va; l'esito finale solo se resta
+		// qualcuno in attesa (S11-G5, F3).
+		assert.equal(alignStatusVisible({ running: true, phase: 'syncing', waiting: [] }), true);
+		assert.equal(alignStatusVisible({ running: false, phase: 'done', waiting: [] }), false);
+		assert.equal(alignStatusVisible({ running: false, phase: 'done', waiting: ['Windows'] }), true);
+		assert.equal(alignStatusVisible({ running: false, phase: 'error', waiting: [] }), true);
+		assert.equal(alignStatusVisible({ running: false, phase: 'idle', waiting: [] }), false);
 	});
 
 	it('le attese hanno un tetto: una copia occupata non tiene fermo il giro per sempre', async () => {

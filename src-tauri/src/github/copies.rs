@@ -60,6 +60,10 @@ const MAX_HAVES: usize = 2000;
 /// (l'ufficio misurava ~50 Mbit/s, ma i relay condivisi scendono molto sotto)
 /// i 300 s generici delle chiamate non bastavano (B3).
 const BUNDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
+/// Tempo concesso alle letture in blocco dell'istantanea (F5): `ls-tree` e
+/// `hash-object --stdin-paths` leggono migliaia di file in un solo processo,
+/// ma non devono restare appesi tenendo la `SyncGuard`.
+const SNAPSHOT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const STUDIO_IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "OMP Studio"),
     ("GIT_AUTHOR_EMAIL", "studio@omp.local"),
@@ -646,13 +650,16 @@ pub(crate) fn mutation_refusal(worktree: &Path) -> Option<String> {
         "cherry-pick" => crate::tr!("un cherry-pick", "a cherry-pick"),
         _ => crate::tr!("un revert", "a revert"),
     };
+    // La cartella fa parte del messaggio: per una branch in uso e' la corsia,
+    // e senza il suo nome l'utente non sa dove concludere l'operazione (G3).
+    let folder = worktree.to_string_lossy();
     Some(
         crate::tr!(
             format!(
-                "Operazione non eseguita: c'è già {what} in corso. Completalo o annullalo prima di sincronizzare."
+                "Operazione non eseguita: c'è già {what} in corso nella cartella {folder}. Completalo o annullalo prima di sincronizzare."
             ),
             format!(
-                "Operation not run: {what} is already in progress. Complete or abort it before syncing."
+                "Operation not run: {what} is already in progress in the folder {folder}. Complete or abort it before syncing."
             )
         )
         .to_string(),
@@ -1021,7 +1028,7 @@ fn snapshot_advance(worktree: &Path, to: &str) -> Result<(), String> {
             // ancora esattamente quello registrato (S11-G2).
             let untouched = state_matches(worktree, &snapshot.index_tree, &snapshot.worktree_tree);
             let hint = super::restore::settle(worktree, &pending, untouched);
-            return Err(match hint { Some(hint) => format!("{error}\n{hint}"), None => error });
+            return Err(reason_with_hint(error, hint));
         }
     };
     let outcome = (|| -> Result<(), String> {
@@ -1053,7 +1060,7 @@ fn snapshot_advance(worktree: &Path, to: &str) -> Result<(), String> {
     // consuma solo se la verifica riesce (S11-G2).
     let back = restore_local_snapshot(worktree, &snapshot).is_ok();
     let hint = super::restore::settle(worktree, &pending, back);
-    Err(match hint { Some(hint) => format!("{failure}\n{hint}"), None => failure })
+    Err(reason_with_hint(failure, hint))
 }
 
 /// Stato delle modifiche non committate di una cartella (R-MI-71, S11-G1).
@@ -1233,8 +1240,32 @@ pub(crate) fn commit_tree(dir: &Path, tree: &str, parent: &str, message: &str) -
 }
 
 /// File elencati in un motivo `conflict:...`.
+///
+/// Si legge la sola prima riga: l'avviso del backup puo' essere accodato al
+/// motivo e la UI spezza il testo per virgole, quindi senza questo taglio
+/// diventerebbe un «file» in conflitto (G3).
 fn conflict_files(reason: &str) -> Vec<String> {
-    reason.trim_start_matches("conflict:").split(',').filter(|file| !file.is_empty()).map(str::to_owned).collect()
+    reason
+        .trim_start_matches("conflict:")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .filter(|file| !file.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Motivo da restituire all'utente, con l'avviso del backup quando c'e'.
+///
+/// Un motivo `conflict:` e' un elenco di file che la UI spezza: l'avviso non
+/// si accoda li' (G3). Il riferimento resta comunque visibile al recupero
+/// successivo, che lo nomina nella lista delle istantanee da ripristinare.
+fn reason_with_hint(failure: String, hint: Option<String>) -> String {
+    match hint {
+        Some(hint) if !failure.starts_with("conflict:") => format!("{failure}\n{hint}"),
+        _ => failure,
+    }
 }
 
 /// File che crescono da soli e si uniscono per righe (R-MI-59, R-MI-72): gli
@@ -1419,7 +1450,7 @@ fn merge_base(dir: &Path, a: &str, b: &str) -> Result<MergeBase, String> {
 /// `git merge-base --is-ancestor from to`: vero se `to` contiene `from`, cioe'
 /// se spostare il riferimento e' un fast-forward. Un codice diverso da 0 e 1
 /// e' un errore: avanzare senza risposta perderebbe commit (S2-01).
-fn is_ancestor(dir: &Path, from: &str, to: &str) -> Result<bool, String> {
+pub(crate) fn is_ancestor(dir: &Path, from: &str, to: &str) -> Result<bool, String> {
     let args = ["merge-base", "--is-ancestor", from, to];
     let out = git_output(dir, &args, &[], None)?;
     match out.status.code() {
@@ -1566,45 +1597,185 @@ fn index_tree(dir: &Path) -> Result<String, String> {
     git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
-/// Toglie dal disco i file nuovi dell'istantanea che sono rimasti non
-/// tracciati, ma solo se il contenuto e' esattamente quello registrato: un
-/// file diverso non e' dell'istantanea e va lasciato a git, che rifiutera' di
-/// sovrascriverlo invece di perderlo.
-fn remove_snapshot_additions(dir: &Path, base: &str, commit: &str) -> Result<(), String> {
-    for name in added_files(dir, base, commit)? {
-        let full = dir.join(&name);
-        if !full.is_file() {
-            continue;
-        }
-        if disk_matches_blob(dir, &name, commit) {
-            let _ = std::fs::remove_file(&full);
-        }
-    }
-    Ok(())
+/// Voce di un albero git, come la stampa `ls-tree -r -z`.
+struct TreeEntry {
+    mode: String,
+    oid: String,
 }
 
-/// Vero se il file sul disco e' il blob dell'istantanea, filtri di fine riga
-/// compresi (`hash-object --path` usa la stessa conversione di `add`).
-fn disk_matches_blob(dir: &Path, name: &str, commit: &str) -> bool {
-    let Ok(blob) = git(dir, &["rev-parse", &format!("{commit}:{name}")]) else { return false };
-    if blob.is_empty() {
-        return false;
+/// Tutte le voci dell'albero in una sola lettura (F5): il confronto per file
+/// non lancia piu' un processo per capire modo e blob.
+fn tree_entries(dir: &Path, commit: &str) -> Result<HashMap<String, TreeEntry>, String> {
+    let raw = git_bulk(dir, &["ls-tree", "-r", "-z", "--full-tree", commit], None)?;
+    let mut entries = HashMap::new();
+    for record in raw.split(|byte| *byte == 0).filter(|record| !record.is_empty()) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else { continue };
+        let (meta, path) = (&record[..tab], &record[tab + 1..]);
+        let meta = String::from_utf8_lossy(meta);
+        let mut parts = meta.split(' ');
+        let (Some(mode), Some(_kind), Some(oid)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        entries.insert(
+            String::from_utf8_lossy(path).to_string(),
+            TreeEntry { mode: mode.to_owned(), oid: oid.to_owned() },
+        );
     }
-    let full = dir.join(name);
-    let path_flag = format!("--path={name}");
-    let full_text = full.to_string_lossy().to_string();
-    let out = Command::new("git")
+    Ok(entries)
+}
+
+/// Testo dei blob indicati, letto in un solo processo (F5). Serve ai link:
+/// il loro contenuto e' il bersaglio, non il file che il link nomina.
+fn blob_texts(dir: &Path, oids: &[String]) -> Option<HashMap<String, Vec<u8>>> {
+    let mut input = Vec::new();
+    for oid in oids {
+        input.extend_from_slice(oid.as_bytes());
+        input.push(b'\n');
+    }
+    let raw = git_bulk(dir, &["cat-file", "--batch"], Some(&input)).ok()?;
+    let mut texts = HashMap::new();
+    let mut cursor = 0;
+    while cursor < raw.len() {
+        let line_end = cursor + raw[cursor..].iter().position(|byte| *byte == b'\n')?;
+        let header = String::from_utf8_lossy(&raw[cursor..line_end]).to_string();
+        cursor = line_end + 1;
+        // `<oid> <tipo> <dimensione>`; un oggetto mancante e' `<oid> missing`.
+        let mut parts = header.split(' ');
+        let oid = parts.next()?.to_owned();
+        let kind = parts.next()?;
+        let size: usize = parts.next()?.parse().ok()?;
+        let end = cursor.checked_add(size)?;
+        if end > raw.len() { return None; }
+        if kind == "blob" {
+            texts.insert(oid, raw[cursor..end].to_vec());
+        }
+        // Dopo il contenuto `cat-file --batch` scrive un a capo.
+        cursor = end + 1;
+    }
+    Some(texts)
+}
+
+/// `git` che legge molti percorsi da stdin, con scadenza (F5): un solo
+/// processo al posto di due per file, e la guardia del repository non resta
+/// presa per sempre se git si blocca.
+fn git_bulk(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.filemode=false"])
         .current_dir(dir)
-        .args(["-c", "core.filemode=false", "hash-object", &path_flag, "--", &full_text])
+        .args(args)
         .env("LC_ALL", "C")
         .env("LANGUAGE", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output();
-    match out {
-        Ok(out) if out.status.success() => {
-            String::from_utf8_lossy(&out.stdout).trim() == blob
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match super::turn_commit::capture_git_with_timeout(&mut cmd, input, SNAPSHOT_READ_TIMEOUT) {
+        Ok(Some(out)) if out.status.success() => Ok(out.stdout),
+        Ok(Some(out)) => Err(git_failure(args, &out)),
+        Ok(None) => Err(crate::tr!(
+            format!(
+                "git {} non ha risposto entro {} secondi",
+                args.join(" "),
+                SNAPSHOT_READ_TIMEOUT.as_secs()
+            ),
+            format!(
+                "git {} did not answer within {} seconds",
+                args.join(" "),
+                SNAPSHOT_READ_TIMEOUT.as_secs()
+            )
+        )
+        .to_string()),
+        Err(error) => Err(format!("git {}: {error}", args.join(" "))),
+    }
+}
+
+/// Toglie dal disco i file nuovi dell'istantanea che sono rimasti non
+/// tracciati, ma solo se sono esattamente quelli registrati: un file diverso
+/// non e' dell'istantanea e va lasciato a git, che rifiutera' di
+/// sovrascriverlo invece di perderlo.
+///
+/// Il confronto segue il tipo della voce (F1): per un link (modo 120000) si
+/// confronta il bersaglio con il testo del blob, anche quando punta a una
+/// cartella; `hash-object` invece leggerebbe il file nominato dal link, quindi
+/// un link nuovo non combaciava mai e restava a bloccare l'avanzamento. Per i
+/// file regolari resta l'hash, che applica gli stessi filtri di fine riga di
+/// `add`.
+fn remove_snapshot_additions(dir: &Path, base: &str, commit: &str) -> Result<(), String> {
+    let added = added_files(dir, base, commit)?;
+    if added.is_empty() {
+        return Ok(());
+    }
+    let entries = tree_entries(dir, commit)?;
+    let mut links: Vec<(String, String)> = Vec::new();
+    let mut regular: Vec<String> = Vec::new();
+    for name in added {
+        let Some(entry) = entries.get(&name) else { continue };
+        let Ok(metadata) = std::fs::symlink_metadata(dir.join(&name)) else { continue };
+        if entry.mode == "120000" {
+            if metadata.file_type().is_symlink() {
+                links.push((name, entry.oid.clone()));
+            }
+        } else if entry.mode.starts_with("100") && metadata.is_file() {
+            regular.push(name);
         }
-        _ => false,
+    }
+    remove_matching_links(dir, &links);
+    remove_matching_blobs(dir, &regular, &entries);
+    Ok(())
+}
+
+/// Toglie i link che puntano esattamente al bersaglio registrato (F1).
+fn remove_matching_links(dir: &Path, links: &[(String, String)]) {
+    if links.is_empty() {
+        return;
+    }
+    let oids: Vec<String> = links.iter().map(|(_, oid)| oid.clone()).collect();
+    let Some(texts) = blob_texts(dir, &oids) else { return };
+    for (name, oid) in links {
+        let Some(expected) = texts.get(oid) else { continue };
+        let Ok(target) = std::fs::read_link(dir.join(name)) else { continue };
+        if target.to_string_lossy().as_bytes() == expected.as_slice() {
+            remove_symlink(dir.join(name));
+        }
+    }
+}
+
+/// Un link si toglie con `remove_file`; su Windows un link a una cartella
+/// vuole `remove_dir`.
+fn remove_symlink(path: PathBuf) {
+    if std::fs::remove_file(&path).is_err() {
+        let _ = std::fs::remove_dir(&path);
+    }
+}
+
+/// Toglie i file regolari il cui hash coincide con il blob registrato, con un
+/// solo `hash-object --stdin-paths` (F5). Se git non risponde, o un file e'
+/// sparito fra la `stat` e l'hash, non si toglie niente: lasciarlo a git e'
+/// meglio che cancellare il file sbagliato.
+fn remove_matching_blobs(dir: &Path, names: &[String], entries: &HashMap<String, TreeEntry>) {
+    let mut hashed: Vec<&String> = Vec::new();
+    let mut input = Vec::new();
+    for name in names {
+        // `--stdin-paths` legge un percorso per riga: un nome con un a capo
+        // non ci sta e resta al suo posto.
+        if name.contains('\n') || name.contains('\r') {
+            continue;
+        }
+        hashed.push(name);
+        input.extend_from_slice(name.as_bytes());
+        input.push(b'\n');
+    }
+    if hashed.is_empty() {
+        return;
+    }
+    let Ok(raw) = git_bulk(dir, &["hash-object", "--stdin-paths"], Some(&input)) else { return };
+    let output = String::from_utf8_lossy(&raw);
+    let oids: Vec<&str> = output.lines().map(str::trim).filter(|oid| !oid.is_empty()).collect();
+    if oids.len() != hashed.len() {
+        return;
+    }
+    for (name, oid) in hashed.iter().zip(oids) {
+        if entries.get(*name).is_some_and(|entry| entry.oid == oid) {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
     }
 }
 
@@ -2271,6 +2442,34 @@ mod tests {
         run(dir, &["rev-parse", "HEAD"])
     }
 
+    /// Crea un link, o risponde `false` se il sistema non lo permette
+    /// (Windows senza privilegi): il test che lo usa si salta, invece di
+    /// fallire per l'ambiente.
+    fn make_symlink(target: &Path, link: &Path, to_dir: bool) -> bool {
+        #[cfg(unix)]
+        {
+            let _ = to_dir;
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if to_dir {
+                std::os::windows::fs::symlink_dir(target, link).is_ok()
+            } else {
+                std::os::windows::fs::symlink_file(target, link).is_ok()
+            }
+        }
+    }
+
+    /// Il bersaglio del link: quello vero o, su Windows con `core.symlinks`
+    /// spento, il testo che git scrive al suo posto.
+    fn link_text(path: &Path) -> String {
+        match std::fs::read_link(path) {
+            Ok(target) => target.to_string_lossy().to_string(),
+            Err(_) => std::fs::read_to_string(path).unwrap_or_default(),
+        }
+    }
+
     /// Due copie dello stesso repository, senza origin: come due macchine.
     fn pair() -> (TempPath, PathBuf, PathBuf) {
         let root = TempPath::new("");
@@ -2415,6 +2614,84 @@ mod tests {
         assert_eq!(run(&win, &["ls-files", "-u"]), "");
         // S11-G2: nessuna scrittura, quindi il backup non resta in piedi.
         assert_eq!(run(&win, &["for-each-ref", "refs/studio/pending-restore"]), "");
+    }
+
+    /// F1: un link nuovo non tracciato non impedisce l'avanzamento. Il
+    /// confronto per tipo di voce lo riconosce e lo toglie prima di svuotare
+    /// la cartella, poi la riapplicazione lo rimette al suo posto.
+    #[test]
+    fn un_symlink_non_tracciato_non_impedisce_l_avanzamento() {
+        let (_root, mac, win) = pair();
+        pair_with_shared_file(&mac, &win);
+        std::fs::create_dir_all(win.join("cartella")).unwrap();
+        std::fs::write(win.join("cartella/x.txt"), "x\n").unwrap();
+        let link_file = win.join("link-file");
+        let link_dir = win.join("link-cartella");
+        if !make_symlink(Path::new("o.txt"), &link_file, false) {
+            return;
+        }
+        if !make_symlink(Path::new("cartella"), &link_dir, true) {
+            return;
+        }
+        // L'altra macchina tocca `o.txt`, che qui e' modificato: si passa
+        // dall'istantanea (il caso in cui il link spariva dalle modifiche).
+        commit(&mac, "o.txt", "rem\nl2\nl3\n");
+        std::fs::write(win.join("o.txt"), "l1\nl2\nloc\n").unwrap();
+        let report = sync(&win, &mac, &[]);
+        assert_eq!(report[0].state, BranchState::Advanced, "{:?}", report[0].reason);
+        assert_eq!(link_text(&link_file), "o.txt", "il link al file e' rimasto");
+        assert_eq!(link_text(&link_dir), "cartella", "il link alla cartella e' rimasto");
+        assert_eq!(std::fs::read_to_string(win.join("o.txt")).unwrap(), "rem\nl2\nloc\n");
+        assert_eq!(run(&win, &["for-each-ref", "refs/studio/pending-restore"]), "");
+    }
+
+    /// F1: un link che non combacia con l'istantanea non viene toccato. Git
+    /// proteggera' il percorso, ma il file dell'utente resta.
+    #[test]
+    fn un_link_diverso_dall_istantanea_non_viene_tolto() {
+        let (_root, _mac, win) = pair();
+        std::fs::write(win.join("bersaglio.txt"), "b\n").unwrap();
+        let link = win.join("link");
+        if !make_symlink(Path::new("bersaglio.txt"), &link, false) {
+            return;
+        }
+        let snapshot = local_snapshot(&win).unwrap().expect("cartella sporca");
+        // L'utente cambia il bersaglio del link dopo l'istantanea.
+        std::fs::remove_file(&link).unwrap();
+        assert!(make_symlink(Path::new("a.txt"), &link, false));
+        clear_worktree(&win, &snapshot).unwrap();
+        assert_eq!(link_text(&link), "a.txt", "il link cambiato resta dov'e'");
+    }
+
+    /// G3: l'avviso del backup accodato a un motivo non diventa un file in
+    /// conflitto, e un motivo di conflitto resta un elenco di soli file.
+    #[test]
+    fn un_avviso_del_backup_non_diventa_un_file_in_conflitto() {
+        let files = conflict_files(
+            "conflict:a.txt,b.txt\nLe modifiche restano nel riferimento refs/studio/pending-restore/x: ripristinale quando la cartella è libera.",
+        );
+        assert_eq!(files, vec!["a.txt".to_string(), "b.txt".to_string()]);
+        assert_eq!(
+            reason_with_hint("conflict:a.txt".to_string(), Some("avviso".to_string())),
+            "conflict:a.txt",
+            "un motivo di conflitto resta un elenco di file"
+        );
+        let other = reason_with_hint("git merge fallito".to_string(), Some("avviso".to_string()));
+        assert!(other.contains("avviso"), "{other}");
+    }
+
+    /// G3: il rifiuto per un'operazione in corso nomina la cartella che la
+    /// blocca, cosi' per una branch in uso si riconosce la corsia.
+    #[test]
+    fn il_rifiuto_nomina_la_cartella_della_corsia() {
+        let (_root, _mac, win) = pair();
+        let head = run(&win, &["rev-parse", "HEAD"]);
+        std::fs::write(win.join(".git/MERGE_HEAD"), format!("{head}\n")).unwrap();
+        let refusal = mutation_refusal(&win).expect("un merge in corso ferma l'operazione");
+        assert!(
+            refusal.contains(&win.to_string_lossy().to_string()),
+            "la cartella non compare nel messaggio: {refusal}"
+        );
     }
 
     /// S11-G1: un file con la versione A in stage e la versione B su disco,

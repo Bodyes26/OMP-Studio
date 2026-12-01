@@ -16,6 +16,7 @@ import {
 	stampTaskFields,
 	taskFieldVersion,
 	taskLifecycleAt,
+	STUDIO_TASK_FIELD_SPEC,
 	rankFrequentTaskModelConfigurations,
 	rankFrequentTaskModels,
 	pruneOrigins,
@@ -34,6 +35,9 @@ import {
 	applyTaskDirectives
 } from '../src/lib/stores/taskDirectives.ts';
 import { QueueHydration, mergeHydratedTasks, mergeReloadedTasks } from '../src/lib/stores/taskHydration.ts';
+import { mergeQueues } from '../src/lib/stores/queueReplication.ts';
+import { normalizeProjectPath } from '../src/lib/stores/projects.svelte.ts';
+import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
 
 describe('Store tasks.json: validazione e parsing', () => {
 	const validTask: StudioTask = {
@@ -818,9 +822,216 @@ describe('S11-Q2/Q3: formato della coda con metadati e ricevute', () => {
 		assert.equal(taskFieldVersion(task, 'schedule'), 900);
 	});
 
+	it('una ripresa fatta da una 1.10.0 e una transizione di vita', () => {
+		const task = base({ createdAt: 100 });
+		initializeTaskFields(task, 100);
+		// La 1.10.0 non scrive `fieldVersions`: alza solo `updatedAt`.
+		task.updatedAt = 300;
+		assert.equal(taskLifecycleAt(task), 300, 'una rimozione a 200 non deve cancellarla');
+	});
+
 	it('l id di una consegna e stabile e diverso per identita diverse', () => {
 		assert.equal(deliveryTaskId('delivery-1'), deliveryTaskId('delivery-1'));
 		assert.notEqual(deliveryTaskId('delivery-1'), deliveryTaskId('delivery-2'));
 		assert.match(deliveryTaskId('delivery-1'), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+	});
+});
+
+
+/**
+ * T11-Q1/Q4/Q8: lo store vero, con l'IPC finto. `deliverQueuedTask` scrive
+ * task e ricevute nello stesso file: qui si verifica la sezione critica per
+ * progetto, la marca `missed`, la scrittura fallita e il formato di una 1.10.0.
+ */
+interface FakeTauri {
+	files: Map<string, string>;
+	writes: string[];
+	failNextWrites: number;
+	writeDelayMs: number;
+}
+
+function installFakeTauri(tauri: FakeTauri): () => void {
+	const globals = globalThis as unknown as { window?: unknown };
+	const previous = globals.window;
+	globals.window = {
+		__TAURI_INTERNALS__: {
+			invoke: async (command: string, args: Record<string, unknown>) => {
+				if (command === 'project_tasks_read') return tauri.files.get(String(args.projectPath)) ?? '';
+				if (command === 'project_tasks_write') {
+					if (tauri.writeDelayMs > 0) {
+						await new Promise((resolve) => setTimeout(resolve, tauri.writeDelayMs));
+					}
+					if (tauri.failNextWrites > 0) {
+						tauri.failNextWrites -= 1;
+						throw new Error('rename atomico fallito');
+					}
+					tauri.files.set(String(args.projectPath), String(args.content));
+					tauri.writes.push(String(args.content));
+				}
+				// `project_tasks_watch`, eventi della finestra: nessun effetto qui.
+				return null;
+			}
+		}
+	};
+	return () => {
+		if (previous === undefined) delete globals.window;
+		else globals.window = previous;
+	};
+}
+
+function fakeTauri(over: Partial<FakeTauri> = {}): FakeTauri {
+	return { files: new Map(), writes: [], failNextWrites: 0, writeDelayMs: 0, ...over };
+}
+
+describe('T11-Q1/Q8: consegne rinvii nello store vero', () => {
+	it('due consegne simultanee allo stesso progetto restano entrambe in coda e su disco', async () => {
+		const ipc = fakeTauri({ writeDelayMs: 20 });
+		const restore = installFakeTauri(ipc);
+		const projectPath = 'C:/progetti/omp-consegne-simultanee';
+		try {
+			const [first, second] = await Promise.all([
+				taskStore.deliverQueuedTask({
+					projectPath,
+					deliveryId: 'consegna-a',
+					prompt: 'primo lavoro'
+				}),
+				taskStore.deliverQueuedTask({
+					projectPath,
+					deliveryId: 'consegna-b',
+					prompt: 'secondo lavoro'
+				})
+			]);
+			assert.notEqual(first.taskId, second.taskId);
+			const written = parseProjectTaskFile(ipc.writes.at(-1)!, projectPath);
+			assert.deepEqual(
+				written.tasks.map((task) => task.deliveryId).sort(),
+				['consegna-a', 'consegna-b'],
+				'la seconda scrittura non cancella il primo lavoro'
+			);
+			assert.deepEqual(Object.keys(written.receipts).sort(), ['consegna-a', 'consegna-b']);
+			assert.equal(taskStore.tasksFor(projectPath).length, 2);
+		} finally {
+			restore();
+		}
+	});
+
+	it('un orario gia passato si salva gia fermo (missed)', async () => {
+		const ipc = fakeTauri();
+		const restore = installFakeTauri(ipc);
+		const projectPath = 'C:/progetti/omp-consegne-missed';
+		try {
+			await taskStore.deliverQueuedTask({
+				projectPath,
+				deliveryId: 'consegna-missed',
+				prompt: 'lavoro di ieri',
+				schedule: {
+					kind: 'at',
+					origin: 'user',
+					setAt: Date.now() - 7_200_000,
+					notBefore: Date.now() - 3_600_000
+				}
+			});
+			const written = parseProjectTaskFile(ipc.writes.at(-1)!, projectPath);
+			assert.equal(written.tasks[0]?.schedule?.missed, true);
+			assert.equal(taskStore.tasksFor(projectPath)[0]?.schedule?.missed, true);
+		} finally {
+			restore();
+		}
+	});
+
+	it('una scrittura fallita non lascia una ricevuta e il nuovo tentativo la crea', async () => {
+		const ipc = fakeTauri({ failNextWrites: 1 });
+		const restore = installFakeTauri(ipc);
+		const projectPath = 'C:/progetti/omp-consegne-scrittura';
+		try {
+			await assert.rejects(
+				taskStore.deliverQueuedTask({
+					projectPath,
+					deliveryId: 'consegna-fallita',
+					prompt: 'scrittura negata'
+				}),
+				/rename atomico fallito/
+			);
+			assert.equal(taskStore.tasksFor(projectPath).length, 0, 'nessun task in memoria senza file');
+
+			const retry = await taskStore.deliverQueuedTask({
+				projectPath,
+				deliveryId: 'consegna-fallita',
+				prompt: 'scrittura negata'
+			});
+			assert.equal(retry.created, true);
+			const written = parseProjectTaskFile(ipc.writes.at(-1)!, projectPath);
+			assert.equal(written.tasks.length, 1);
+			assert.equal(written.receipts['consegna-fallita']?.taskId, retry.taskId);
+		} finally {
+			restore();
+		}
+	});
+
+	it('una 1.10.0 perde le ricevute ma conserva deliveryId: nessun doppione', async () => {
+		const ipc = fakeTauri();
+		const projectPath = 'C:/progetti/omp-consegne-vecchio';
+		const legacyTask: StudioTask = {
+			id: deliveryTaskId('consegna-vecchia'),
+			projectPath: normalizeProjectPath(projectPath).toLowerCase(),
+			prompt: 'gia consegnato',
+			images: [],
+			position: 0,
+			createdAt: 100,
+			updatedAt: 100,
+			status: 'queued',
+			deliveryId: 'consegna-vecchia'
+		};
+		// La 1.10.0 non scrive il blocco `receipts`: il file e' un array semplice.
+		ipc.files.set(projectPath, JSON.stringify([legacyTask]));
+		const restore = installFakeTauri(ipc);
+		try {
+			const result = await taskStore.deliverQueuedTask({
+				projectPath,
+				deliveryId: 'consegna-vecchia',
+				prompt: 'gia consegnato'
+			});
+			assert.equal(result.created, false, 'il task consegnato non si duplica');
+			assert.equal(taskStore.tasksFor(projectPath).length, 1);
+			const written = parseProjectTaskFile(ipc.writes.at(-1)!, projectPath);
+			assert.equal(written.tasks.length, 1);
+			assert.equal(written.receipts['consegna-vecchia']?.taskId, result.taskId);
+		} finally {
+			restore();
+		}
+	});
+});
+
+describe('T11-Q4: si timbra solo il gruppo che cambia davvero', () => {
+	it('offline il telefono cambia il modello e il PC il testo: alla fusione restano entrambe', () => {
+		const task: StudioTask = {
+			id: 't-fusione',
+			projectPath: 'c:/progetti/fusione',
+			prompt: 'testo originale',
+			images: [],
+			options: { modelSelector: 'modello-iniziale' },
+			position: 0,
+			createdAt: 100,
+			updatedAt: 100,
+			status: 'queued'
+		};
+		initializeTaskFields(task, 100);
+		taskStore.tasks = [task];
+
+		// Il telefono (un'altra copia) cambia il modello a 200.
+		const phone = structuredClone(task);
+		phone.options = { modelSelector: 'scelto-dal-telefono' };
+		stampTaskFields(phone, ['options'], 200);
+
+		// Il PC corregge il testo passando anche immagini e opzioni, com'e'
+		// l'editor: identiche, quindi non devono essere timbrate.
+		taskStore.updateTask(task.id, 'testo corretto sul PC', [...(task.images ?? [])], { ...(task.options ?? {}) });
+		const pc = taskStore.taskById(task.id)!;
+		assert.equal(taskFieldVersion(pc, 'options'), 100, 'le opzioni non toccate restano ferme');
+		assert.ok(taskFieldVersion(pc, 'content') > 200, 'il testo corretto vince');
+
+		const merged = mergeQueues([pc], [phone], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
+		assert.equal(merged.prompt, 'testo corretto sul PC');
+		assert.equal(merged.options?.modelSelector, 'scelto-dal-telefono');
 	});
 });

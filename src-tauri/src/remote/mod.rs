@@ -383,6 +383,21 @@ pub async fn remote_unpair(app: AppHandle) -> Result<RemoteStatus, String> {
 }
 
 #[tauri::command]
+pub async fn remote_frontend_ready(app: AppHandle) -> Result<(), String> {
+    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
+        crate::tr!(
+            "Modulo di controllo remoto non inizializzato",
+            "Remote control module not initialized"
+        )
+        .to_string()
+    })?;
+    // Il modulo puo' non essere inizializzato (config non leggibile): in quel
+    // caso non arrivera' mai un comando e non c'e' nulla da consegnare.
+    manager.ctx.mark_frontend_ready();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn remote_publish_state(app: AppHandle, state: serde_json::Value) -> Result<(), String> {
     let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
         crate::tr!(

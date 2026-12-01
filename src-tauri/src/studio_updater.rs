@@ -1035,16 +1035,30 @@ fn expected_hash_for<'a>(
 /// attivo non liberano nulla. Libera solo il silenzio o un esito terminale.
 const UPDATE_OPERATION_STALE: Duration = Duration::from_secs(15 * 60);
 
+/// Codice d'errore dell'updater per l'interfaccia. Il testo vive nelle chiavi
+/// di traduzione del frontend, cosi' segue la lingua di chi lo legge invece
+/// della lingua scelta dal backend (T11-U3).
+fn operation_error(code: &str) -> String {
+    format!("update-error:{code}")
+}
+
 /// Vero se l'operazione sta ancora usando la macchina: un download o
-/// un'installazione in corso, oppure un segno di vita recente di chi la segue.
+/// un'installazione in corso, un segno di vita recente di chi la segue, oppure
+/// un pacchetto scaricato qui e lasciato su «Piu' tardi».
+///
+/// Un pacchetto locale pronto aspetta una decisione dell'utente, non un lavoro
+/// altrui: finche' la finestra vive non scade. Senza, dopo quindici minuti una
+/// richiesta remota lo sostituiva e cancellava il download gia' fatto (T11-U1).
 fn operation_is_alive(
     operation: &UpdateOperation,
     downloading: bool,
     installing: bool,
+    package_ready: bool,
     now: Instant,
 ) -> bool {
     downloading
         || installing
+        || (package_ready && operation.origin == UpdateOperationOrigin::Local)
         || now.saturating_duration_since(operation.touched_at) < UPDATE_OPERATION_STALE
 }
 
@@ -1080,7 +1094,7 @@ fn operation_refusal(
             None
         };
     }
-    if operation_is_alive(active, downloading, installing, now) {
+    if operation_is_alive(active, downloading, installing, package_ready, now) {
         let replaceable = origin == UpdateOperationOrigin::Local
             && active.origin == UpdateOperationOrigin::Local
             && package_ready;
@@ -1218,21 +1232,12 @@ fn begin_download(
         .to_string());
     }
     if state.installing.load(Ordering::SeqCst) {
-        return Err(crate::tr!(
-            "Un'installazione e' in corso: riprova quando Studio ha finito",
-            "An installation is in progress: retry when Studio has finished"
-        )
-        .to_string());
+        return Err(operation_error("installing"));
     }
     let mut active = state.active_update.lock();
     let now = Instant::now();
     let downloading = state.is_downloading.load(Ordering::SeqCst);
-    let package_ready = {
-        let verified = state.verified_installer.lock();
-        active
-            .as_ref()
-            .is_some_and(|entry| verified.as_ref().is_some_and(|pkg| pkg.operation_id == entry.id))
-    };
+    let package_ready = active_package_is_ready(state, active.as_ref());
     if let Some(reason) = operation_refusal(
         active.as_ref(),
         operation_id,
@@ -1242,21 +1247,7 @@ fn begin_download(
         package_ready,
         now,
     ) {
-        return Err(match reason {
-            "unknown-remote" => crate::tr!(
-                "Questa richiesta di aggiornamento da un'altra macchina non e' piu' attiva",
-                "This remote update request is no longer active"
-            ),
-            "package-ready" => crate::tr!(
-                "Un aggiornamento e' gia' pronto per l'installazione: installalo o annullalo prima di scaricarne un altro",
-                "An update is already ready to install: install or cancel it before downloading another"
-            ),
-            _ => crate::tr!(
-                "Un altro aggiornamento e' gia' in preparazione su questa macchina: attendi che finisca o annullalo",
-                "Another update is already being prepared on this machine: wait for it or cancel it"
-            ),
-        }
-        .to_string());
+        return Err(operation_error(reason));
     }
     // Sostituzione ammessa: il pacchetto della vecchia operazione non serve
     // piu' a nessuno e non deve restare sul disco.
@@ -1275,11 +1266,7 @@ fn begin_download(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Err(crate::tr!(
-            "Un download e' gia' in corso",
-            "A download is already in progress"
-        )
-        .to_string());
+        return Err(operation_error("download-busy"));
     }
     let version = active
         .as_ref()
@@ -1917,6 +1904,7 @@ fn remote_request_refusal(
     active: Option<&UpdateOperation>,
     downloading: bool,
     installing: bool,
+    package_ready: bool,
     now: Instant,
 ) -> Option<&'static str> {
     if let Some(status) = status {
@@ -1927,11 +1915,86 @@ fn remote_request_refusal(
         }
     }
     if let Some(active) = active {
-        if operation_is_alive(active, downloading, installing, now) {
+        if operation_is_alive(active, downloading, installing, package_ready, now) {
             return Some("prepared");
         }
     }
     None
+}
+
+/// Vero se c'e' un pacchetto verificato dell'operazione attiva: e' quello che
+/// aspetta solo una decisione dell'utente (installa o annulla).
+fn active_package_is_ready(state: &StudioUpdaterState, active: Option<&UpdateOperation>) -> bool {
+    let verified = state.verified_installer.lock();
+    active.is_some_and(|entry| verified.as_ref().is_some_and(|pkg| pkg.operation_id == entry.id))
+}
+
+/// Il segno di vita di chi segue l'operazione. Vale anche per un'attesa locale,
+/// che non ha uno stato remoto da aggiornare: senza, un lavoro lungo piu' di
+/// quindici minuti faceva scadere l'operazione (T11-U1).
+fn touch_operation(active: &Mutex<Option<UpdateOperation>>, operation_id: &str, now: Instant) {
+    if let Some(entry) = active.lock().as_mut() {
+        if entry.id == operation_id {
+            entry.touched_at = now;
+        }
+    }
+}
+
+/// Prende la macchina per una richiesta remota, se e' libera. Il pacchetto di
+/// un'operazione rimasta senza chi la segue si cancella insieme all'operazione;
+/// quello di un'attesa ancora viva resta suo (T11-U1).
+fn begin_remote_update(
+    state: &StudioUpdaterState,
+    remote: &Mutex<Option<RemoteUpdateStatus>>,
+    operation_id: &str,
+    version: &str,
+    requested_by: &str,
+    now: Instant,
+) -> Result<(), &'static str> {
+    let downloading = state.is_downloading.load(Ordering::SeqCst);
+    let installing = state.installing.load(Ordering::SeqCst);
+    let current_status = remote.lock().clone();
+    let mut active = state.active_update.lock();
+    let package_ready = active_package_is_ready(state, active.as_ref());
+    if let Some(reason) = remote_request_refusal(
+        current_status.as_ref(),
+        active.as_ref(),
+        downloading,
+        installing,
+        package_ready,
+        now,
+    ) {
+        return Err(reason);
+    }
+    // Un'operazione rimasta senza chi la segue non tiene la macchina: la
+    // richiesta nuova la sostituisce e il suo pacchetto non serve piu'.
+    if let Some(previous) = active.take() {
+        if let Some(verified) = state.verified_installer.lock().take() {
+            let _ = std::fs::remove_file(&verified.path);
+        }
+        if let Some(target) = &previous.target_path {
+            remove_target_files(target);
+        }
+        *state.current_target_path.lock() = None;
+    }
+    *active = Some(UpdateOperation {
+        id: operation_id.to_string(),
+        origin: UpdateOperationOrigin::Remote,
+        version: Some(version.to_string()),
+        touched_at: now,
+        target_path: None,
+    });
+    drop(active);
+    *remote.lock() = Some(RemoteUpdateStatus {
+        operation_id: operation_id.to_string(),
+        version: version.to_string(),
+        requested_by: requested_by.to_string(),
+        phase: "starting".into(),
+        waiting_for: Vec::new(),
+        error: None,
+        changed_at: Some(now),
+    });
+    Ok(())
 }
 
 /// Applica un riscontro alla sola richiesta che lo ha prodotto. Un evento
@@ -1974,65 +2037,26 @@ pub async fn studio_update_remote_start(
         .get("x-studio-authenticated-peer")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
-        .ok_or("Remote updates can only be requested by another machine")?;
+        .ok_or_else(|| operation_error("unauthorized"))?;
     let channel = if normalize_version(&version).contains("-nightly.") { StudioUpdateChannel::Nightly } else { StudioUpdateChannel::Stable };
     let info = check_studio_update(state.clone(), channel, Some(version.clone())).await?;
     if !info.has_update || info.latest_version != version {
-        return Err("The confirmed update version is no longer available".into());
+        return Err(operation_error("version-unavailable"));
     }
-    let asset = info.asset.filter(|asset| asset.sha256.is_some()).ok_or("The installer has no verified checksum")?;
+    let asset = info
+        .asset
+        .filter(|asset| asset.sha256.is_some())
+        .ok_or_else(|| operation_error("no-checksum"))?;
     let operation_id = new_operation_id();
-    {
-        let current_status = REMOTE_UPDATE.lock().clone();
-        let mut active = state.active_update.lock();
-        let now = Instant::now();
-        let downloading = state.is_downloading.load(Ordering::SeqCst);
-        let installing = state.installing.load(Ordering::SeqCst);
-        if let Some(reason) = remote_request_refusal(
-            current_status.as_ref(),
-            active.as_ref(),
-            downloading,
-            installing,
-            now,
-        ) {
-            return Err(match reason {
-                "prepared" => crate::tr!(
-                    "Su questa macchina c'e' gia' un aggiornamento pronto o in preparazione: attendi che finisca o annullalo",
-                    "An update is already ready or being prepared on this machine: wait for it to finish or cancel it"
-                ),
-                _ => "A remote update is already in progress",
-            }
-            .to_string());
-        }
-        // Un'operazione rimasta senza chi la segue non tiene la macchina: la
-        // richiesta nuova la sostituisce e il suo pacchetto non serve piu'.
-        if let Some(previous) = active.take() {
-            if let Some(verified) = state.verified_installer.lock().take() {
-                let _ = std::fs::remove_file(&verified.path);
-            }
-            if let Some(target) = &previous.target_path {
-                remove_target_files(target);
-            }
-            *state.current_target_path.lock() = None;
-        }
-        *active = Some(UpdateOperation {
-            id: operation_id.clone(),
-            origin: UpdateOperationOrigin::Remote,
-            version: Some(version.clone()),
-            touched_at: now,
-            target_path: None,
-        });
-        drop(active);
-        *REMOTE_UPDATE.lock() = Some(RemoteUpdateStatus {
-            operation_id: operation_id.clone(),
-            version: version.clone(),
-            requested_by: requested_by.clone(),
-            phase: "starting".into(),
-            waiting_for: Vec::new(),
-            error: None,
-            changed_at: Some(now),
-        });
-    }
+    begin_remote_update(
+        &state,
+        &REMOTE_UPDATE,
+        &operation_id,
+        &version,
+        &requested_by,
+        Instant::now(),
+    )
+    .map_err(operation_error)?;
     if let Err(error) = app.emit(
         "studio-update:remote-install",
         serde_json::json!({
@@ -2114,7 +2138,7 @@ pub fn studio_update_remote_status(state: State<'_, StudioUpdaterState>) -> Opti
     Some(abandoned)
 }
 
-/// La finestra riporta la fase dell'aggiornamento chiesto da fuori.
+/// La finestra riporta la fase dell'aggiornamento che segue, remoto o locale.
 #[tauri::command]
 pub fn studio_update_remote_report(
     state: State<'_, StudioUpdaterState>,
@@ -2130,6 +2154,10 @@ pub fn studio_update_remote_report(
         let mut remote = REMOTE_UPDATE.lock();
         apply_remote_report(&mut remote, &operation_id, &phase, waiting_for, error, now)
     };
+    // Ogni riscontro e' un segno di vita, anche l'attesa locale di questa
+    // finestra (T11-U1): senza, un lavoro lungo piu' di quindici minuti faceva
+    // scadere l'operazione e un'altra macchina poteva sostituirla.
+    touch_operation(&state.active_update, &operation_id, now);
     if !applied {
         return;
     }
@@ -2148,12 +2176,6 @@ pub fn studio_update_remote_report(
                     let _ = std::fs::remove_file(&pkg.path);
                 }
             }
-        }
-        return;
-    }
-    if let Some(entry) = state.active_update.lock().as_mut() {
-        if entry.id == operation_id {
-            entry.touched_at = now;
         }
     }
 }
@@ -3133,9 +3155,9 @@ mod tests {
         let mut old = test_operation("A", UpdateOperationOrigin::Remote);
         old.touched_at = now - Duration::from_secs(20 * 60);
 
-        assert!(operation_is_alive(&old, true, false, now), "download in corso");
-        assert!(operation_is_alive(&old, false, true, now), "installazione in corso");
-        assert!(!operation_is_alive(&old, false, false, now), "senza nessuno che la segue");
+        assert!(operation_is_alive(&old, true, false, false, now), "download in corso");
+        assert!(operation_is_alive(&old, false, true, false, now), "installazione in corso");
+        assert!(!operation_is_alive(&old, false, false, false, now), "senza nessuno che la segue");
 
         let stale_status = RemoteUpdateStatus {
             operation_id: "A".into(),
@@ -3158,17 +3180,88 @@ mod tests {
         // riscontro e' vecchio.
         let active = test_operation("A", UpdateOperationOrigin::Remote);
         assert_eq!(
-            remote_request_refusal(Some(&stale_status), Some(&active), false, true, now),
+            remote_request_refusal(Some(&stale_status), Some(&active), false, true, false, now),
             Some("in-progress")
         );
-        // Un pacchetto locale pronto blocca la richiesta remota.
-        let local = test_operation("L", UpdateOperationOrigin::Local);
+        // Un pacchetto locale pronto blocca la richiesta remota anche dopo i
+        // quindici minuti: aspetta una decisione dell'utente, non un lavoro.
+        let mut local = test_operation("L", UpdateOperationOrigin::Local);
+        local.touched_at = now - Duration::from_secs(20 * 60);
         assert_eq!(
-            remote_request_refusal(None, Some(&local), false, false, now),
+            remote_request_refusal(None, Some(&local), false, false, true, now),
             Some("prepared")
         );
+        // Lo stesso pacchetto senza il file pronto segue la regola del silenzio.
+        assert_eq!(
+            remote_request_refusal(None, Some(&local), false, false, false, now),
+            None
+        );
         // Operazione silenziosa e nessun pacchetto: la nuova richiesta passa.
-        assert_eq!(remote_request_refusal(None, Some(&old), false, false, now), None);
+        assert_eq!(
+            remote_request_refusal(None, Some(&old), false, false, false, now),
+            None
+        );
+    }
+
+    /// T11-U1: un pacchetto scaricato qui e lasciato su «Piu' tardi» aspetta
+    /// una decisione dell'utente. Dopo quindici minuti la macchina non si
+    /// libera da sola: una richiesta remota riceve uno stato esplicito e non
+    /// sostituisce l'operazione ne' cancella il pacchetto gia' verificato.
+    #[test]
+    fn un_pacchetto_locale_pronto_non_scade_e_non_si_sostituisce() {
+        let now = Instant::now();
+        let state = StudioUpdaterState::new();
+        let mut local = test_operation("L", UpdateOperationOrigin::Local);
+        local.touched_at = now - Duration::from_secs(20 * 60);
+        *state.active_update.lock() = Some(local);
+        *state.verified_installer.lock() = Some(test_package("L"));
+        let remote = Mutex::new(None);
+
+        assert_eq!(
+            begin_remote_update(&state, &remote, "R", "1.11.0", "pc", now),
+            Err("prepared"),
+            "la richiesta remota dice che c'e' gia' un aggiornamento in preparazione"
+        );
+        assert_eq!(
+            state.active_update.lock().as_ref().map(|op| op.id.as_str()),
+            Some("L"),
+            "l'operazione locale non e' stata sostituita"
+        );
+        assert_eq!(
+            state.verified_installer.lock().as_ref().map(|pkg| pkg.operation_id.as_str()),
+            Some("L"),
+            "il pacchetto scaricato qui resta suo"
+        );
+        assert!(remote.lock().is_none(), "nessuna richiesta remota registrata");
+
+        // Il segno di vita dell'attesa locale rinnova la stessa operazione:
+        // resta viva anche senza un pacchetto ancora pronto.
+        complete_operation(&state.active_update, "L");
+        let mut waiting = test_operation("W", UpdateOperationOrigin::Local);
+        waiting.touched_at = now - Duration::from_secs(20 * 60);
+        *state.active_update.lock() = Some(waiting);
+        touch_operation(&state.active_update, "W", now);
+        assert!(
+            operation_is_alive(state.active_update.lock().as_ref().unwrap(), false, false, false, now),
+            "l'attesa locale che manda il battito non scade"
+        );
+
+        // Annullato il pacchetto, la macchina torna libera per la richiesta
+        // remota, che ora prende il posto dell'attesa silenziosa.
+        *state.active_update.lock() = None;
+        *state.verified_installer.lock() = None;
+        let mut silent = test_operation("S", UpdateOperationOrigin::Local);
+        silent.touched_at = now - Duration::from_secs(20 * 60);
+        *state.active_update.lock() = Some(silent);
+        assert_eq!(begin_remote_update(&state, &remote, "R", "1.11.0", "pc", now), Ok(()));
+        assert_eq!(
+            state.active_update.lock().as_ref().map(|op| op.id.as_str()),
+            Some("R")
+        );
+        assert_eq!(
+            remote.lock().as_ref().map(|status| status.operation_id.as_str()),
+            Some("R")
+        );
     }
 
     /// S11-U1: il riscontro di un'altra richiesta non cambia lo stato.

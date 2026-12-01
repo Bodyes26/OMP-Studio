@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "package": "@oh-my-pi/pi-coding-agent",
-  "ompVersion": "19.3.0",
-  "packageVersion": "19.3.0",
+  "ompVersion": "19.4.0",
+  "packageVersion": "19.4.0",
   "setupVersion": 3,
   "scenes": [
     {
@@ -49,7 +49,7 @@
     "src/ui/setup/scenes/composer.tsx": "44608e46c8462b8df8915d432cc235c568a91354b0233c9b4410d6ffdf2e3a7a",
     "src/ui/setup/scenes/glyph.tsx": "91ddb8006e9c23027892b212cafb12063a12651dc51ab996724f99ec47fb45f2",
     "src/ui/setup/scenes/model.tsx": "7903476f053a087dbe3b5a8d7bd3bd3a31484a47bbdbf5a72231c57b264d8b09",
-    "src/ui/setup/scenes/sign-in.tsx": "e23149488ed67c30c305a13bfd720fa88bdb36be7d0145b686e8a766a1f2154c",
+    "src/ui/setup/scenes/sign-in.tsx": "fa4d484bac73a6cf6e43cb68e322a644662854c7cd560efa5c4705dfebed4bea",
     "src/ui/setup/scenes/theme.tsx": "167479a26943c6ae0f7f560a66b4ddb1979100f18ba8b4a7f6d9860a6668311b",
     "src/ui/setup/scenes/updates.tsx": "74a595d8ff976ecba38a41dfdba4752b0939a043309a68e414a2b12a648258a1",
     "src/ui/setup/splash.tsx": "bda618427bcb77b965fa75454ac1a428bda5a0f2e0a8cfa807b57f129e310bd0",

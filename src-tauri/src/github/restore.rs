@@ -28,6 +28,11 @@ use super::copies::{self, LocalSnapshot, SyncGuard};
 /// Prefisso dei riferimenti che tengono vivo un backup.
 const REFERENCE_PREFIX: &str = "refs/studio/pending-restore/";
 
+/// Prefisso con cui si segnala al frontend una cartella di destinazione
+/// scomparsa: il recupero esplicito riprova nella cartella attuale del
+/// progetto invece di fermarsi (G3).
+pub(crate) const MISSING_DESTINATION: &str = "missing-destination:";
+
 /// Riga dei metadati dentro il commit del backup. La riconosce anche una
 /// versione futura: quello che non si capisce si tratta come «proprietario
 /// sconosciuto» e non si applica da solo.
@@ -398,6 +403,20 @@ fn worktree_clean(dir: &Path) -> Result<bool, String> {
     .is_empty())
 }
 
+/// Vero se HEAD e' sulla stessa branch registrata nel backup (G2).
+///
+/// Un backup senza branch (HEAD staccato al momento dell'istantanea) non si
+/// riapplica da solo: senza un nome non c'e' niente da confrontare.
+fn same_snapshot_branch(dir: &Path, meta: &BackupMeta) -> bool {
+    let Some(expected) = meta.branch.as_deref().filter(|branch| !branch.is_empty()) else {
+        return false;
+    };
+    copies::git_optional(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .ok()
+        .flatten()
+        .is_some_and(|branch| branch == expected)
+}
+
 /// Ripristina un riferimento rimasto, se le condizioni lo permettono
 /// (S11-G2). Non applica mai un backup di un altro worktree, ne' sopra una
 /// cartella con modifiche proprie, ne' con un'operazione di git in corso.
@@ -448,7 +467,17 @@ fn recover_one(dir: &Path, key: &str, reference: &str) -> Result<Outcome, String
     if !worktree_clean(dir)? {
         return Ok(Outcome::Kept(info));
     }
+    // G2: in automatico si riapplica solo dove il lavoro e' nato — stessa
+    // branch e base ancora nella storia di HEAD. Su `feature`, o sopra una
+    // cima che non discende dalla base, il lavoro di `main` finirebbe nella
+    // storia sbagliata: il riferimento resta e l'utente sceglie.
+    if !same_snapshot_branch(dir, &meta) {
+        return Ok(Outcome::Kept(info));
+    }
     let head = copies::git(dir, &["rev-parse", "HEAD"])?;
+    if head != snapshot.base && !copies::is_ancestor(dir, &snapshot.base, &head).unwrap_or(false) {
+        return Ok(Outcome::Kept(info));
+    }
     let applied = if head == snapshot.base {
         // L'operazione si e' fermata prima o durante lo svuotamento: si
         // riporta indice e working tree allo stato registrato.
@@ -567,11 +596,16 @@ fn explicit_restore(
     let destination = destination.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(project_path);
     let target = PathBuf::from(destination);
     if !target.exists() {
-        return Err(crate::tr!(
-            format!("La cartella di destinazione '{destination}' non esiste"),
-            format!("The destination folder '{destination}' does not exist")
-        )
-        .to_string());
+        // Il prefisso rende classificabile l'errore: il frontend riprova
+        // nella cartella attuale del progetto quando la cartella registrata
+        // dal backup non esiste piu' (G3), poi mostra il resto cosi' com'e'.
+        return Err(format!(
+            "{MISSING_DESTINATION}{}",
+            crate::tr!(
+                format!("La cartella di destinazione '{destination}' non esiste"),
+                format!("The destination folder '{destination}' does not exist")
+            )
+        ));
     }
     let Some(_guard) = SyncGuard::acquire_waiting(destination)? else {
         return Err(crate::tr!(
@@ -609,7 +643,11 @@ fn explicit_restore(
         None => legacy_snapshot(&target, &commit)?,
     };
     let advanced = head != snapshot.base;
-    if advanced && !same_worktree {
+    // Un riferimento del vecchio formato non registra il worktree: non si
+    // puo' dire se la cartella e' la sua, quindi si riapplica a tre vie su un
+    // HEAD pulito, con la base dichiarata dal commit. Il vincolo «HEAD sulla
+    // base» resta per i backup con metadati diretti a un'altra cartella.
+    if advanced && !same_worktree && meta.is_some() {
         return Err(crate::tr!(
             format!(
                 "La cartella di destinazione non è sul commit di partenza dell'istantanea ({}): il ripristino esplicito vuole una cartella pulita su quel commit. Il riferimento resta.",
@@ -1099,6 +1137,111 @@ mod tests {
             "vecchio lavoro\n"
         );
         assert!(leftovers(&repo.0).unwrap().is_empty());
+    }
+
+    /// G2: un backup scritto su `main` non si riapplica da solo dopo un
+    /// passaggio a `feature`: il riferimento resta e il dialogo lo propone.
+    #[test]
+    fn un_backup_di_main_non_si_riapplica_su_un_altra_branch() {
+        let repo = TempRepo::new();
+        repo.base_commit();
+        repo.write("a.txt", "lavoro di main\n");
+        let snapshot = super::super::copies::local_snapshot(&repo.0).unwrap().unwrap();
+        let pending = begin(&repo.0, &snapshot).unwrap();
+        super::super::copies::clear_worktree(&repo.0, &snapshot).unwrap();
+        repo.run(&["checkout", "-q", "-b", "feature"]);
+        let report = recover(&repo.0).unwrap();
+        assert!(report.applied.is_empty());
+        assert_eq!(report.kept, vec![pending.reference.clone()]);
+        assert_eq!(report.pending.len(), 1, "il dialogo ha qualcosa da proporre");
+        assert_eq!(report.pending[0].branch.as_deref(), Some("main"));
+        assert_eq!(std::fs::read_to_string(repo.0.join("a.txt")).unwrap(), "a\n");
+        assert_eq!(repo.status(), "", "il recupero automatico non tocca niente");
+        assert_eq!(leftovers(&repo.0).unwrap(), vec![pending.reference]);
+    }
+
+    /// G2: nemmeno sulla stessa branch quando la storia non discende piu'
+    /// dalla base (riscrittura): riapplicare indovinerebbe.
+    #[test]
+    fn un_backup_non_si_riapplica_sopra_una_storia_che_non_discende_dalla_base() {
+        let repo = TempRepo::new();
+        repo.base_commit();
+        repo.write("a.txt", "lavoro\n");
+        let snapshot = super::super::copies::local_snapshot(&repo.0).unwrap().unwrap();
+        let pending = begin(&repo.0, &snapshot).unwrap();
+        super::super::copies::clear_worktree(&repo.0, &snapshot).unwrap();
+        // Storia riscritta: `main` punta a una radice che non contiene la base.
+        repo.run(&["checkout", "-q", "--orphan", "riscritta"]);
+        repo.run(&["rm", "-q", "-r", "--cached", "."]);
+        std::fs::remove_file(repo.0.join("a.txt")).unwrap();
+        repo.write("b.txt", "altra storia\n");
+        repo.run(&["add", "-A"]);
+        repo.run(&["commit", "-q", "-m", "storia nuova"]);
+        let rewritten = repo.head();
+        repo.run(&["branch", "-f", "main", &rewritten]);
+        repo.run(&["checkout", "-q", "main"]);
+        assert!(
+            !super::super::copies::is_ancestor(&repo.0, &snapshot.base, &rewritten).unwrap(),
+            "la prova deve avere una base che non e' antenata"
+        );
+        let report = recover(&repo.0).unwrap();
+        assert!(report.applied.is_empty());
+        assert_eq!(report.kept, vec![pending.reference.clone()]);
+        assert_eq!(repo.status(), "", "la cartella resta pulita");
+        assert_eq!(std::fs::read_to_string(repo.0.join("b.txt")).unwrap(), "altra storia\n");
+        assert!(!repo.0.join("a.txt").exists(), "il lavoro di main non entra qui");
+        assert_eq!(leftovers(&repo.0).unwrap(), vec![pending.reference]);
+    }
+
+    /// G3: un backup del vecchio formato non registra il worktree e si
+    /// ripristina a tre vie su una HEAD pulita gia' avanti, senza pretendere
+    /// HEAD sulla base.
+    #[test]
+    fn un_backup_del_vecchio_formato_si_riapplica_su_un_head_avanzato() {
+        let repo = TempRepo::new();
+        repo.base_commit();
+        repo.write("locale.txt", "vecchio lavoro\n");
+        let reference = legacy_reference(&repo, "OMP Studio: modifiche locali messe da parte");
+        std::fs::remove_file(repo.0.join("locale.txt")).unwrap();
+        assert_eq!(repo.status(), "");
+        repo.write("b.txt", "dal remoto\n");
+        repo.run(&["add", "-A"]);
+        repo.run(&["commit", "-q", "-m", "avanzamento"]);
+        let advanced = repo.head();
+        let report = explicit_restore(
+            repo.0.to_str().unwrap(),
+            &reference,
+            Some(repo.0.to_str().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(report.applied, vec![reference.clone()]);
+        assert_eq!(repo.head(), advanced, "HEAD resta quello avanzato");
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("locale.txt")).unwrap(),
+            "vecchio lavoro\n"
+        );
+        assert_eq!(repo.status(), "?? locale.txt");
+        assert!(leftovers(&repo.0).unwrap().is_empty());
+    }
+
+    /// G3: una destinazione sparita si segnala con un prefisso stabile, cosi'
+    /// il frontend riprova nella cartella attuale del progetto.
+    #[test]
+    fn il_ripristino_esplicito_segnala_la_cartella_mancante() {
+        let repo = TempRepo::new();
+        repo.base_commit();
+        repo.write("a.txt", "istantanea\n");
+        let snapshot = super::super::copies::local_snapshot(&repo.0).unwrap().unwrap();
+        let pending = begin(&repo.0, &snapshot).unwrap();
+        let missing = repo.0.join("cartella-spostata");
+        let error = explicit_restore(
+            repo.0.to_str().unwrap(),
+            &pending.reference,
+            Some(missing.to_str().unwrap()),
+        )
+        .expect_err("la cartella non esiste");
+        assert!(error.starts_with(MISSING_DESTINATION), "{error}");
+        assert_eq!(leftovers(&repo.0).unwrap(), vec![pending.reference]);
     }
 
     /// S11-G3: un'operazione git in corso nella cartella non si annulla per

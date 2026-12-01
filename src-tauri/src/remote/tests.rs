@@ -10,7 +10,7 @@
 #![allow(clippy::result_large_err)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -31,7 +31,7 @@ use crate::remote::connection::{
     stop_connection_task, CloseOutcome, ConnectionContext,
 };
 use crate::remote::protocol::{
-    close_code, HealthResponse, HostFrame, HostInfo, ProtocolId, RelayToHostFrame,
+    close_code, DeviceInfo, HealthResponse, HostFrame, HostInfo, ProtocolId, RelayToHostFrame,
     RemoteCommandEvent, RemoteConnection, RemoteLaneRef, RemoteStatus, FEATURES, PROTOCOL_NAME,
     PROTOCOL_VERSION,
 };
@@ -604,6 +604,9 @@ async fn test_in_process_local_relay_integration() {
     *ctx.command_hook.lock() = Some(Arc::new(move |cmd_event| {
         let _ = received_cmd_tx.try_send(cmd_event);
     }));
+    // La finestra ha registrato il listener: da qui i comandi si consegnano
+    // subito e non restano nel buffer dell'avvio a freddo (T11-Q3).
+    ctx.mark_frontend_ready();
 
     // Avvia la connessione client
     let handle = start_connection_task(ctx.clone());
@@ -1073,6 +1076,7 @@ async fn test_command_reaches_test_hook_exactly_once() {
         cmd_counter_clone.fetch_add(1, Ordering::SeqCst);
         let _ = cmd_tx.send(());
     }));
+    ctx.mark_frontend_ready();
 
     start_connection_task(ctx.clone());
     connected_rx.await.expect("connesso");
@@ -1291,4 +1295,50 @@ fn test_remote_status_relay_features_lifecycle() {
         serialized["relayFeatures"],
         serde_json::json!(["respond_ui", "chat_rich"])
     );
+}
+
+/// T11-Q3: all'avvio a freddo il relay consegna il comando appena Rust si
+/// collega, ma la WebView non ha ancora registrato `remote://command` e
+/// `emit_to` non bufferizza. Il comando deve restare in attesa del segnale di
+/// finestra pronta ed essere eseguito una volta sola, non perso.
+#[test]
+fn test_commands_are_buffered_until_the_frontend_is_ready() {
+    let config = RemoteConfig {
+        enabled: true,
+        relay_url: None,
+        machine_name: "TestMachine".to_string(),
+        host_id: "host-buffer".to_string(),
+        credential: None,
+    };
+    let ctx = ConnectionContext::new(None, config);
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_hook = seen.clone();
+    *ctx.command_hook.lock() = Some(Arc::new(move |event| {
+        seen_hook.lock().unwrap().push(event.command_id);
+    }));
+
+    let command = |id: &str| RemoteCommandEvent {
+        command_id: id.to_string(),
+        device: DeviceInfo {
+            id: "dev-1".to_string(),
+            name: "Phone".to_string(),
+        },
+        command: serde_json::json!({ "kind": "ping" }),
+        delivery: None,
+    };
+
+    ctx.emit_command_event(command("primo"));
+    ctx.emit_command_event(command("secondo"));
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "senza listener registrato nessun comando deve andare perduto nella WebView"
+    );
+
+    ctx.mark_frontend_ready();
+    assert_eq!(*seen.lock().unwrap(), vec!["primo".to_string(), "secondo".to_string()]);
+
+    // Dopo il segnale la consegna e' immediata e il buffer non si riapre.
+    ctx.emit_command_event(command("terzo"));
+    assert_eq!(seen.lock().unwrap().len(), 3);
 }

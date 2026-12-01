@@ -256,7 +256,7 @@ fn wait_with_deadline(
 /// libera davvero. `hash-object --stdin-paths`, `add` e `commit` passano i
 /// percorsi su stdin; senza questa scadenza un git bloccato teneva presa la
 /// `SyncGuard`.
-fn capture_git_with_timeout(
+pub(crate) fn capture_git_with_timeout(
     cmd: &mut Command,
     input: Option<&[u8]>,
     timeout: Duration,
@@ -671,7 +671,12 @@ fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
         input.extend_from_slice(path.as_bytes());
         input.push(0);
     }
-    let args = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"];
+    // Anche `git add` esegue un hook (`post-index-change`): un progetto puo'
+    // metterci codice che legge o muove file mentre il turno sta ancora
+    // lavorando, quindi il processo punta `core.hooksPath` a una cartella che
+    // non esiste pure qui, non solo nel commit (G3).
+    let hooks = no_hooks_path(dir);
+    let args = ["-c", hooks.as_str(), "add", "--pathspec-from-file=-", "--pathspec-file-nul"];
     retry_on_lock(|| {
         run_git(dir, &args, &[], false, Some(&input))
             .map(|out| String::from_utf8_lossy(&out).trim().to_string())
@@ -1443,6 +1448,33 @@ mod tests {
             repo.0.join(".git/hook-ran").exists(),
             "l'hook dell'utente non e' stato eseguito"
         );
+    }
+
+    /// G3: `git add` del turno esegue `post-index-change`. Il processo punta
+    /// `core.hooksPath` a una cartella inesistente anche per l'aggiunta, non
+    /// solo per il commit, quindi l'hook non parte.
+    #[test]
+    fn un_hook_post_index_change_non_parte_dal_git_add_del_turno() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        let hook = repo.0.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let baseline = snapshot(&repo.0).unwrap();
+        repo.write("nuovo.txt", "nuovo");
+        let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            !repo.0.join(".git/hook-ran").exists(),
+            "post-index-change e' stato eseguito dal git add del turno"
+        );
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
     }
 
     /// Un processo che legge stdin e poi resta fermo deve scadere anche sul

@@ -134,7 +134,12 @@ async function deferredFor(cookie: string, hostId: string) {
 	return hosts.find((h) => h.id === hostId)?.deferred ?? [];
 }
 
-function createTaskCommand(prompt: string, notBefore?: number, commandId = ''): Record<string, unknown> {
+function createTaskCommand(
+	prompt: string,
+	notBefore?: number,
+	commandId = '',
+	hostId = HOST_ID
+): Record<string, unknown> {
 	const command: RemoteCommand = {
 		kind: 'create_task',
 		projectId: 'p1',
@@ -144,7 +149,7 @@ function createTaskCommand(prompt: string, notBefore?: number, commandId = ''): 
 	return {
 		type: 'command',
 		commandId,
-		hostId: HOST_ID,
+		hostId,
 		command,
 		deferIfOffline: true
 	};
@@ -163,7 +168,11 @@ beforeAll(() => {
 		dataDir: tempDir,
 		webDir,
 		authTimeoutMs: 5_000,
-		heartbeatMs: 25_000
+		heartbeatMs: 25_000,
+		// Attese corte ma non nulle: i test di T11-Q2/Q3 devono vedere la
+		// riconsegna dopo un errore transitorio e dopo una scadenza in volo.
+		commandTimeoutMs: 2_000,
+		deferredRetryBaseMs: 100
 	});
 
 	baseUrl = `http://127.0.0.1:${server.port}`;
@@ -416,5 +425,174 @@ describe('S11-Q1: consegna attestata dei lavori scaduti', () => {
 
 		host.close();
 		keeper.close();
+	});
+});
+
+describe('T11-Q2/Q3: esiti transitori, scadenze e pulizia per socket', () => {
+	const HOST_Q2 = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+
+	test('un errore transitorio non cancella la riga e la riconsegna', async () => {
+		const cookie = await pairDevice('PhoneQ2transient');
+		const credential = await pairHost(cookie, HOST_Q2, 'MacQ2transient');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_Q2);
+
+		client.send(createTaskCommand('Progetto non caricato', undefined, 'transient-1', HOST_Q2));
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'transient-1');
+		const host = await connectHost(credential);
+		const first = await host.next((m) => m.type === 'command');
+		expect(first.commandId).toBe('transient-1');
+
+		// Errore transitorio: il progetto non e' ancora caricato all'avvio.
+		host.send({
+			type: 'command_result',
+			commandId: 'transient-1',
+			ok: false,
+			error: { code: 'not_found', message: 'Project not loaded yet' }
+		});
+		// La riga resta nell'outbox e viene riconsegnata con la stessa identita'.
+		const again = await host.next((m) => m.type === 'command' && m.commandId === 'transient-1');
+		expect(again.delivery).toMatchObject({ commandId: 'transient-1' });
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(1);
+
+		host.send({ type: 'command_result', commandId: 'transient-1', ok: true, data: { taskId: 'q2-t' } });
+		const result = await client.next((m) => m.type === 'command_result' && m.commandId === 'transient-1' && m.ok !== undefined);
+		expect(result).toMatchObject({ ok: true });
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+
+		client.close();
+		host.close();
+	});
+
+	test('un rifiuto definitivo toglie la riga e avvisa il telefono', async () => {
+		const cookie = await pairDevice('PhoneQ2definitive');
+		const credential = await pairHost(cookie, HOST_Q2, 'MacQ2definitive');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_Q2);
+
+		client.send(createTaskCommand('Rifiutato', undefined, 'definitive-1', HOST_Q2));
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'definitive-1');
+		const host = await connectHost(credential);
+		const forwarded = await host.next(
+			(m) => m.type === 'command' && m.commandId === 'definitive-1'
+		);
+		expect(forwarded).toBeTruthy();
+
+		host.send({
+			type: 'command_result',
+			commandId: 'definitive-1',
+			ok: false,
+			error: { code: 'rejected', message: 'Prompt rifiutato' }
+		});
+		const result = await client.next(
+			(m) => m.type === 'command_result' && m.commandId === 'definitive-1' && m.ok === false
+		);
+		expect(result.error).toMatchObject({ code: 'rejected' });
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+
+		client.close();
+		host.close();
+	});
+
+	test('senza codice classificabile vale il comportamento di prima: riga tolta', async () => {
+		const cookie = await pairDevice('PhoneQ2uncoded');
+		const credential = await pairHost(cookie, HOST_Q2, 'MacQ2uncoded');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_Q2);
+
+		client.send(createTaskCommand('Senza codice', undefined, 'uncoded-1', HOST_Q2));
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'uncoded-1');
+		const host = await connectHost(credential);
+		expect((await host.next((m) => m.type === 'command' && m.commandId === 'uncoded-1')).commandId).toBe('uncoded-1');
+
+		host.send({ type: 'command_result', commandId: 'uncoded-1', ok: false });
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'uncoded-1' && m.ok === false);
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+
+		client.close();
+		host.close();
+	});
+
+	test('la consegna in volo scade, libera la chiave e si riconsegna', async () => {
+		const cookie = await pairDevice('PhoneQ3timeout');
+		const credential = await pairHost(cookie, HOST_Q2, 'MacQ3timeout');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_Q2);
+
+		client.send(createTaskCommand('Nessuna risposta', undefined, 'timeout-1', HOST_Q2));
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'timeout-1');
+		const host = await connectHost(credential);
+		expect((await host.next((m) => m.type === 'command' && m.commandId === 'timeout-1')).commandId).toBe('timeout-1');
+
+		// La macchina non risponde: scaduta l'attesa il lavoro torna in coda.
+		const again = await host.next((m) => m.type === 'command' && m.commandId === 'timeout-1');
+		expect(again.delivery).toMatchObject({ commandId: 'timeout-1' });
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(1);
+
+		host.send({ type: 'command_result', commandId: 'timeout-1', ok: true, data: { taskId: 'q3-t' } });
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'timeout-1' && m.ok === true);
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+
+		client.close();
+		host.close();
+	});
+
+	test('un socket host sostituito non lascia la consegna ferma', async () => {
+		const cookie = await pairDevice('PhoneQ3replaced');
+		const credential = await pairHost(cookie, HOST_Q2, 'MacQ3replaced');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_Q2);
+
+		client.send(createTaskCommand('Socket sostituito', undefined, 'replaced-1', HOST_Q2));
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'replaced-1');
+		const oldHost = await connectHost(credential);
+		expect((await oldHost.next((m) => m.type === 'command' && m.commandId === 'replaced-1')).commandId).toBe('replaced-1');
+
+		// Il vecchio socket resta aperto (half-open): la nuova connessione
+		// deve ricevere lo stesso lavoro invece di saltarlo come «in volo».
+		const newHost = await connectHost(credential);
+		const again = await newHost.next((m) => m.type === 'command' && m.commandId === 'replaced-1');
+		expect(again.delivery).toMatchObject({ commandId: 'replaced-1' });
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(1);
+
+		newHost.send({ type: 'command_result', commandId: 'replaced-1', ok: true, data: { taskId: 'q3-r' } });
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'replaced-1' && m.ok === true);
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+
+		client.close();
+		oldHost.close();
+		newHost.close();
+	});
+
+	test('chiusura della PWA durante la consegna e host caduto: si ritenta al ritorno', async () => {
+		const cookie = await pairDevice('PhoneQ3closed');
+		const credential = await pairHost(cookie, HOST_Q2, 'MacQ3closed');
+		const client = await connectClient(cookie);
+		const firstHost = await connectHost(credential);
+		await closeHostAndWaitOffline(firstHost, client, HOST_Q2);
+
+		client.send(createTaskCommand('PWA chiusa e host caduto', undefined, 'closed-1', HOST_Q2));
+		await client.next((m) => m.type === 'command_result' && m.commandId === 'closed-1');
+		const host = await connectHost(credential);
+		expect((await host.next((m) => m.type === 'command' && m.commandId === 'closed-1')).commandId).toBe('closed-1');
+
+		// La PWA si chiude, poi la macchina cade senza rispondere.
+		client.close();
+		host.close();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(1);
+
+		const back = await connectHost(credential);
+		const again = await back.next((m) => m.type === 'command' && m.commandId === 'closed-1');
+		expect(again.delivery).toMatchObject({ commandId: 'closed-1' });
+		back.send({ type: 'command_result', commandId: 'closed-1', ok: true, data: { taskId: 'q3-c' } });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+		back.close();
 	});
 });

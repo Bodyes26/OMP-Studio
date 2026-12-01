@@ -13,7 +13,7 @@
  */
 
 import type { FieldMergeSpec, RemovedTasks, ReplicableTask } from './queueReplication.ts';
-import { mergeTaskPair, sortQueue } from './queueReplication.ts';
+import { lifecycleWithoutSpec, mergeTaskPair, sortQueue } from './queueReplication.ts';
 
 export interface HostMergeOutcome<T> {
 	tasks: T[];
@@ -61,7 +61,7 @@ export function mergeHostQueue<T extends ReplicableTask>(
 	for (const hostTask of host) {
 		seen.add(hostTask.id);
 		const removedAt = removed[hostTask.id];
-		const lifecycle = spec ? spec.lifecycleAt(hostTask) : (hostTask.createdAt ?? hostTask.updatedAt);
+		const lifecycle = spec ? spec.lifecycleAt(hostTask) : lifecycleWithoutSpec(hostTask);
 		if (typeof removedAt === 'number' && removedAt >= lifecycle) continue;
 		const mine = localById.get(hostTask.id);
 		if (!mine) {
@@ -157,4 +157,57 @@ export function queueIsOrphaned(host: HostPublishing | null, hostProjectId: stri
 export function samePathLoose(a: string | null | undefined, b: string | null | undefined): boolean {
 	const simplify = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 	return Boolean(a && b) && simplify(a!) === simplify(b!);
+}
+
+/**
+ * IO della consegna di un task a un'altra copia (S11-Q2, R-MI-13).
+ *
+ * `read`/`write` parlano con la macchina scelta; `tasksFor`/`removedFor`
+ * leggono la coda **della tessera da cui parte l'avvio**, che per una tessera
+ * locale e' il file vero e per una remota lo specchio del suo host.
+ */
+export interface CopyQueueIo<T extends { id: string }> {
+	read: (machine: string, projectPath: string) => Promise<readonly T[]>;
+	write: (machine: string, projectPath: string, payload: string) => Promise<void>;
+	tasksFor: (projectPath: string) => readonly T[];
+	removedFor: (projectPath: string) => RemovedTasks;
+}
+
+/**
+ * Assicura che la copia scelta abbia il task prima di avviarlo: si prova a
+ * leggere la sua coda, altrimenti le si manda quella della tessera di partenza
+ * (che sull'host si fonde per task). `false` se resta irreperibile.
+ *
+ * La coda da mandare non e' quella del percorso della copia di destinazione:
+ * per una copia remota quel percorso indica lo specchio dell'altra macchina,
+ * non la coda locale dove vive il task appena creato. Con la chiave sbagliata
+ * il ripiego scriveva una coda senza il task e l'avvio finiva in «task non
+ * trovato» (S11-Q2, R-MI-13).
+ */
+export async function ensureTaskOnCopy<T extends { id: string }>(
+	io: CopyQueueIo<T>,
+	machine: string,
+	projectPath: string,
+	sourcePath: string,
+	taskId: string,
+	writer: string
+): Promise<boolean> {
+	const check = async (): Promise<boolean> =>
+		(await io.read(machine, projectPath)).some((task) => task.id === taskId);
+	try {
+		if (await check()) return true;
+	} catch {
+		// Host che non pubblica la coda: si prova a mandarla noi.
+	}
+	const payload = JSON.stringify({
+		tasks: io.tasksFor(sourcePath),
+		removed: io.removedFor(sourcePath),
+		writer
+	});
+	try {
+		await io.write(machine, projectPath, payload);
+		return await check();
+	} catch {
+		return false;
+	}
 }

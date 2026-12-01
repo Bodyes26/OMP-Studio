@@ -119,7 +119,7 @@ export interface StartCopy {
 	self?: boolean;
 }
 
-export type TaskStartReason = 'assigned' | 'owner' | 'last-used';
+export type TaskStartReason = 'assigned' | 'owner' | 'last-used' | 'fallback';
 
 export type TaskStartDecision =
 	| { kind: 'copy'; copy: StartCopy; reason: TaskStartReason }
@@ -137,6 +137,9 @@ export type TaskStartDecision =
  * assegnata; se il task non ne ha una, il titolare dell'auto-avvio (F20);
  * altrimenti l'ultima copia usata. Una macchina assegnata ma spenta — o non
  * piu' presente — e' uno stato esplicito, non un via libera a partire altrove.
+ * Per un lavoro **non assegnato** con titolare o ultima copia spenti si parte
+ * invece dalla copia in linea piu' recente, preferendo questa macchina (D-T1):
+ * e' il comportamento della 1.10.0 e non blocca un lavoro che potrebbe girare.
  *
  * Puro: lo usano `+page.svelte` per l'avvio da desktop e la PWA per «Avvia»,
  * cosi' le due superfici non possono decidere due macchine diverse.
@@ -160,6 +163,15 @@ export function chooseTaskStart(
 		}
 		return { kind: 'copy', copy, reason: 'assigned' };
 	}
+	/** La copia in linea piu' recente, preferendo questa macchina (D-T1). */
+	const fallbackOnline = (): StartCopy | undefined => {
+		const online = copies.filter((copy) => copy.online);
+		const self = online.find((copy) => copy.self);
+		if (self) return self;
+		return [...online].sort(
+			(a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0) || a.machineId.localeCompare(b.machineId)
+		)[0];
+	};
 	// Il titolare e' lo stesso che decide l'auto-avvio (F20): una regola sola.
 	const owner = dispatchOwner(copies.map((copy) => ({
 		machineId: copy.machineId,
@@ -171,16 +183,19 @@ export function chooseTaskStart(
 	})));
 	if (owner.machineId) {
 		const copy = copies.find((candidate) => candidate.machineId === owner.machineId)!;
-		if (!copy.online) {
-			return { kind: 'unavailable', machineId: copy.machineId, name: copy.name, reason: 'owner', unknown: false };
-		}
-		return { kind: 'copy', copy, reason: 'owner' };
+		if (copy.online) return { kind: 'copy', copy, reason: 'owner' };
+		// D-T1: un lavoro non assegnato non si blocca perche' il titolare
+		// dell'auto-avvio e' spento. Lo stato esplicito resta alla macchina
+		// assegnata; qui si riparte dalla copia in linea piu' recente.
+		const fallback = fallbackOnline();
+		if (fallback) return { kind: 'copy', copy: fallback, reason: 'fallback' };
+		return { kind: 'unavailable', machineId: copy.machineId, name: copy.name, reason: 'owner', unknown: false };
 	}
 	const last = [...copies].sort(
 		(a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0) || a.machineId.localeCompare(b.machineId)
 	)[0]!;
-	if (!last.online) {
-		return { kind: 'unavailable', machineId: last.machineId, name: last.name, reason: 'last-used', unknown: false };
-	}
-	return { kind: 'copy', copy: last, reason: 'last-used' };
+	if (last.online) return { kind: 'copy', copy: last, reason: 'last-used' };
+	const fallback = fallbackOnline();
+	if (fallback) return { kind: 'copy', copy: fallback, reason: 'fallback' };
+	return { kind: 'unavailable', machineId: last.machineId, name: last.name, reason: 'last-used', unknown: false };
 }

@@ -201,7 +201,7 @@ Lo script `scripts/check-setup-flow.mjs`:
 3. Estrae `CURRENT_SETUP_VERSION` da `src/config/setup-version.ts`, l'elenco ordinato delle scene da `ALL_SCENES` in `src/ui/setup/wizard.tsx` (con `id` e `minVersion` per ciascuna) e il `sha256` di ogni file letto.
 4. Confronta il risultato con il lock.
 
-Impronta attualmente registrata: omp `19.3.0`, setup `v3`, 6 scene (`providers`, `model`, `glyph-mode`, `composer-shape`, `theme`, `auto-update`) e 12 file fra `src/ui/setup/**` e `src/config/setup-version.ts`.
+Impronta attualmente registrata: omp `19.4.0`, setup `v3`, 6 scene (`providers`, `model`, `glyph-mode`, `composer-shape`, `theme`, `auto-update`) e 12 file fra `src/ui/setup/**` e `src/config/setup-version.ts`.
 
 > Da omp 19.2.0 il wizard non e' piu' in `@oh-my-pi/pi-tui`: e' stato riscritto come UI JSX dentro il pacchetto dell'agente (`src/ui/setup/*.tsx`, scene in `src/ui/setup/scenes/*.tsx`). `setup-version.ts` resta fuori da quella cartella perche' il gate di avvio a freddo di omp la legge senza importare il wizard: il nostro gate la impronta come file singolo. Fino alla 19.1.x i percorsi erano `@oh-my-pi/pi-tui` + `package/src/setup/**`.
 

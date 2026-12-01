@@ -22,6 +22,11 @@ export interface RelayConfig {
 	/** Timeout di risposta ai comandi in millisecondi (default 30_000). */
 	commandTimeoutMs?: number;
 	/**
+	 * Prima attesa prima di riconsegnare un lavoro rinviato rifiutato per un
+	 * errore transitorio (default 2_000). Le attese raddoppiano fino a un minuto.
+	 */
+	deferredRetryBaseMs?: number;
+	/**
 	 * R-MI-56: indirizzo del relay iroh che questo server dichiara agli host
 	 * autenticati su `GET /v1/host/info`. `null` se non configurato: la UI
 	 * mostra allora «Avanzate».

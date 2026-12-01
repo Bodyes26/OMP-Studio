@@ -102,7 +102,7 @@
 		{#if engine.phase === 'outdated'}
 			<div class="action">
 				<button type="button" class="ui-button ui-button-primary" onclick={() => void setupFlow.runEngineJob('update')}>
-					{m.setup2_engine_update({ version: status?.minOmpVersion ?? '' })}
+					{m.setup2_engine_update()}
 				</button>
 			</div>
 		{/if}

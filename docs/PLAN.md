@@ -5,6 +5,139 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Piano di stabilizzazione 1.11.0 — terza review e omp 19.4 (2026-12-01)
+
+**Stato:** approvato il 2026-12-01 con il modulo della sessione `01a22e36`, in corso di implementazione. Decisioni: **D-T1** avvio manuale di un task non assegnato con titolare spento → copia in linea più recente, preferendo questa macchina; **D-T2** carte `<booldeck>` supportate; **D-T3** Mermaid disegnato nel modulo ask, sorgente come ripiego; **D-T4** secret macOS impostati dall'utente con la procedura preparata dall'agente; **D-T5** riduzione confermata: niente moduli ask sotto omp 19.2.0; **D-T6** voci Fixed di funzioni nuove unite alle Added e limite di 125.000 caratteri in `release.mjs`; **D-T7** prova Argon2id funzionale nella suite, misura del tempo ignorata. **Fonte:** review di `5ddc92bf..ad5957dd` con cinque reviewer (sessione `01a22e36`); rapporti con evidenze `file:riga` in `ricerca/review-1.11/terza/` (locale, fuori da git). Richiesta: «prepara un piano completo per risolvere tutti i punti, non solo P0 e P1, così allineiamo anche omp 19.4» (2026-12-01).
+
+**Punto di partenza:** su Mac `verify:nightly --full` passa tutti i gate tranne `setupFlow` (impronta ferma a omp 19.3.0, installato 19.4.0); su Windows `bun install --frozen-lockfile && npm test && cargo test --lib` è verde (736 test Rust); relay `bun test` 195 e `check:web` puliti. I difetti sotto non sono coperti da test.
+
+**Perimetro:** tutti i punti P0…P3 della terza review e l'allineamento a omp 19.4. Requisiti esistenti mantenuti; RV-F6 resta alla 1.11.1. Nessuna rimozione senza la domanda dedicata di AGENTS §7. Nessun bump, tag, push o modifica dei secret senza autorizzazione separata.
+
+### 1. Pipeline di rilascio e firma
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-P1 · P0 | S11-R1, IWN | `release.yml:95`: `--bundles app,dmg --target universal-apple-darwin`, come `nightly.yml:123`. Lo staging continua a copiare solo `*.dmg`. | «Release multipiattaforma» in **Solo build**: il job macOS arriva a `codesign --verify` sull'`.app` e produce il DMG. |
+| T11-P2 · P0 | R-MI-66, S11-R1 | Secret `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` con il certificato Apple Development del Team `XTU68E98BM` al posto del self-signed (D-T4). Nightly cloud e locale firmano così con la stessa identità. | Log della build: `TeamIdentifier=XTU68E98BM`; il controllo `release.yml:211-215` passa. |
+| T11-P3 · P2 | — | `link/depot.rs:262-267`: separare la prova funzionale dell'indice Argon2id dal limite di tempo (D-T7). | Nessun test a cronometro nei job `cargo test` di `release.yml` e `nightly.yml`. |
+| T11-P4 · P3 | Sito | Verificare se `CLOUDFLARE_PAGES_DEPLOY_HOOK` esiste a livello di organizzazione; se manca, chiederlo all'utente. | Il passo di rebuild del sito non viene saltato in silenzio. |
+| T11-P5 · P3 | — | `DECISIONS.md`: segnare il Gate R13 (promozione RC→stabile) come superato da S11-R1, perché `release.yml` ricompila sempre. | Nessuna decisione attiva descrive una pipeline che non esiste. |
+
+**Stato dell'integrazione (2026-12-01).** T11-P1, P3 e P5 sono applicati. T11-P4: `Bodyes26` è un account utente, non un'organizzazione, e fra i secret del repository `CLOUDFLARE_PAGES_DEPLOY_HOOK` non c'è, quindi oggi una stabile non ricompila il sito. Per T11-P2, `scripts/ci-import-macos-cert.sh` importa anche l'intermedio Apple WWDR G3 che emette il certificato Apple Development: il `.p12` esportato dal portachiavi porta solo la foglia.
+
+**Procedura per l'utente (T11-P2, T11-P4).** Da eseguire sul Mac, nella cartella del repository:
+
+1. Accesso Portachiavi → Portachiavi «login» → Certificati personali → «Apple Development: apple@maurizioactis.it (PRF667R7JB)» (Team `XTU68E98BM`, scade il 2027-04-18) → clic destro → Esporta → formato `.p12` in `ricerca/firma-macos/apple-development.p12`, con una password nuova.
+2. Caricare i secret; la password e il file non passano dalla chat:
+   ```bash
+   base64 -i ricerca/firma-macos/apple-development.p12 | gh secret set APPLE_CERTIFICATE
+   gh secret set APPLE_CERTIFICATE_PASSWORD          # chiede la password del .p12
+   gh secret set APPLE_SIGNING_IDENTITY --body "Apple Development: apple@maurizioactis.it (PRF667R7JB)"
+   ```
+3. Sito: Cloudflare → Workers & Pages → progetto del sito → Impostazioni → Build → Deploy hooks → nuovo hook sul branch di produzione; poi `gh secret set CLOUDFLARE_PAGES_DEPLOY_HOOK` incollando l'URL.
+4. Dirlo all'agente: avvia la «Solo build» e controlla nel log `TeamIdentifier=XTU68E98BM`.
+
+### 2. omp 19.4
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-O1 · P0 | SET-043 | Il setup upstream cambia solo per lo spostamento di `findNode` in `src/ui/node-tree.ts`. `npm run check:setup-flow -- --update`; riga di verifica SET-043 in `docs/requisiti/setup.md`; `docs/COMMANDS.md:204` → 19.4.0. Nessuna modifica a `src/lib/components/setup/`. | `npm run check:setup-flow` verde con omp 19.4.0. |
+| T11-O2 · P1 | ASK-001…, D-T3 | Il parser 19.4 produce il blocco `mermaid`. Aggiungerlo a `FormBlock` (`extensions/studio-ask.ts`), al modello e a `block()` di `src/lib/agent/askForm.ts`, e disegnarlo in `AskForm.svelte` con un renderer passato dal contenitore (desktop `MermaidDiagram.svelte`, PWA il suo) e il sorgente come ripiego se il diagramma non compila. Un blocco sconosciuto non deve più cadere nell'editor JSON generico (`session.svelte.ts:4937`): `studio-ask.ts` lo rifiuta prima di aprire il modulo con un errore esplicito per l'agente. | Test: una richiesta con `<pre class="mermaid">` e con `<pre><code class="language-mermaid">` diventa un modulo; un blocco ignoto produce un errore leggibile, non l'editor. Prova reale su desktop, Companion e Studio Remote. |
+| T11-O3 · P2 | ASK, D-T2 | `<booldeck><card name=…>`: oggi il modulo arriva vuoto e conta tutte le carte come saltate. Supportare le carte in `askForm.ts`, nelle bozze e in `AskForm.svelte` (sì/no per carta, tastiera, risposta booleana per nome), oppure rifiutarle in `studio-ask.ts`, secondo D-T2. | Test: un modulo con sole carte restituisce `{nome: true/false}`; un modulo misto mantiene campi e carte; nessun «tutte saltate» se l'utente ha risposto. |
+| T11-O4 · P3 | — | omp 19.4 imposta `task.maxRecursionDepth = 1` in rpc. Verificare che corsie, Laboratorio, Piano e «Allinea tutto» non chiedano subagenti annidati; se qualcuno li chiede, adeguare il prompt o documentare il limite. | Ricerca nei prompt e nelle estensioni di Studio registrata nel registro `ask.md` o `setup.md`. |
+| T11-O5 · P3 | SET-010 | Il passo Motore mostra «Update to 19.2.0» ma installa l'ultima versione: etichetta «Aggiorna omp». Commenti fermi a 18.18.3 (`notices.ts:77`, `studio-ask.ts:18`) aggiornati. | Testo IT/EN coerente con l'azione. |
+
+### 3. Integrità Git
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-G1 · P1 | R-MI-47, R-MI-71 | `copies.rs:1573-1612` (`remove_snapshot_additions`, `disk_matches_blob`): confrontare per tipo di voce. Per la modalità 120000 confrontare `read_link` con il testo del blob, anche per link a cartelle; per i file regolari usare l'hash. Un'unica lettura `ls-tree -r -z` dell'istantanea e un unico `hash-object --stdin-paths` per tutti i percorsi, con scadenza (copre anche il costo P2 di migliaia di processi). | Test con symlink non tracciato verso file e verso cartella, più una modifica tracciata: pull e avanzamento riescono; con conflitto il rollback lascia disco e indice come prima. Su Windows il test si salta se il sistema non permette di creare symlink. |
+| T11-G2 · P2 | R-MI-61, R-MI-71 | `restore.rs:451-461`: riapplicare da solo un backup solo se la branch corrente coincide con `meta.branch` e la base è antenata di HEAD. Altrimenti tenere il riferimento e proporre il recupero esplicito. | Test: backup di `main`, utente passato a `feature` o con commit nuovi; il recupero automatico non tocca niente e il dialogo propone il ripristino. |
+| T11-G3 · P3 | R-MI-71 | Raccolta: `mutation_refusal` nomina la cartella della corsia; un errore del ripristino esplicito si mostra nel dialogo e usa il percorso attuale del progetto se la cartella registrata non esiste più (`pendingRestore.ts:84-94`); l'avviso del backup non finisce nell'elenco dei file in conflitto; il `git add` del commit di fine turno disattiva anche gli hook (`post-index-change`); un backup del vecchio formato si ripristina con un'unione a tre vie su HEAD pulito, senza pretendere HEAD sulla base. | Un test per punto nei moduli `github::{copies,restore,turn_commit}` e in `test/` per `pendingRestore`. |
+
+### 4. «Allinea tutto» e «Risolvi»
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-A1 · P1 | R-MI-61, R-MI-74 | `copyConflictTask.ts:77-83`: il task di unione nasce assegnato a questa macchina (id assoluto), così `chooseTaskStart` non lo manda al titolare dell'auto-avvio. L'esito `blocked` non si perde più in `emit(...).catch`: l'utente vede perché non è partito. | Test: auto-avvio acceso su un'altra macchina, il task di unione parte qui. Prova reale con Mac e PC. |
+| T11-A2 · P2 | S11-G5 | `copyAlign.svelte.ts:264-282`: scrivere l'elenco delle copie in attesa prima della fase di scambio; `CopyDivergenceStrip.svelte` mostra anche l'esito finale «In attesa di …» quando l'elenco non è vuoto. | Test: copia spenta e copia occupata nominate a giro concluso. |
+
+### 5. Coda e consegna dei task rinviati
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-Q1 · P1 | R-MI-15, R-REM-22 | `tasks.svelte.ts:919-1006`: serializzare per progetto la lettura-modifica-scrittura delle consegne, ricalcolando coda e ricevute dentro la sezione critica. | Test sullo store reale: due consegne simultanee allo stesso progetto; entrambe in coda, su disco e nelle ricevute. |
+| T11-Q2 · P1 | R-MI-15, S11-Q1 | `relay/src/sockets.ts:713`: togliere la riga solo con `ok:true` o con un errore definitivo (rifiuto, validazione). Con un errore transitorio (progetto non ancora caricato, `disabled`, I/O) liberare la consegna in volo e ritentare con attesa crescente. L'host manda un codice d'errore classificabile. | Test relay: `ok:false` transitorio → la riga resta e viene riconsegnata; errore definitivo → riga tolta e telefono avvisato. |
+| T11-Q3 · P1 | R-MI-15, S11-Q1 | Consegne in volo con scadenza che le libera senza cancellare la riga (`sockets.ts:558-575`); pulizia per socket e non solo per l'host attivo (`:297`); chiusura della PWA che libera la chiave (`:339`). Lato host, nessun comando prima che il listener del frontend sia registrato: Rust trattiene i comandi finché la finestra non dichiara di essere pronta (`remote/mod.rs:275`, `remote/commands.ts:861`). | Test relay per scadenza, socket sostituito e PWA chiusa; test Rust/TS per l'avvio a freddo: il comando arrivato prima del listener viene eseguito una volta. |
+| T11-Q4 · P2 | S11-Q3 | `TaskEditor.svelte:306`, `tasks.svelte.ts:1178-1185`, `taskCommands.ts:538`: timbrare `content` e `options` solo se cambiano davvero. | Test: offline il telefono cambia il modello e il PC corregge il testo; alla riconnessione restano entrambe le modifiche. |
+| T11-Q5 · P2 | R-MI-13 | `+page.svelte:3142` (`ensureTaskOnCopy`): mandare la coda della tessera da cui parte l'avvio, non lo specchio della copia remota. | Test: task appena creato e avviato subito su un'altra copia; nessun «task non trovato». |
+| T11-Q6 · P2 | R-MI-13, F20, D-T1 | `autoDispatchGate.ts:174,182`: comportamento dell'avvio manuale di un task **non assegnato** quando il titolare dell'auto-avvio o l'ultima copia usata è spenta, secondo D-T1. Lo stato esplicito resta per la macchina assegnata spenta. | Test aggiornato secondo la decisione; desktop e PWA decidono allo stesso modo. |
+| T11-Q7 · P2 | R-MI-12 | `queueReplication.ts:128`, `taskSerialization.ts:186`: per una voce scritta da una versione senza metadati (`updatedAt` più recente di `fieldVersions.meta`) usare `updatedAt` come istante di vita, così una ripresa fatta da una 1.10.0 non resta rimossa sulle copie 1.11. | Test con una 1.10.0 che riprende un task rimosso. |
+| T11-Q8 · P3 | S11-L1 | Lacune di test: `deliverQueuedTask` con marca `missed`, scrittura fallita, ricevuta persa da uno scrittore vecchio; test sul collegamento con un peer «Lettura» che chiama `file_git_rev`. | Test presenti e verdi. |
+
+### 6. Spostamento della chat («Continua su…»)
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-S1 · P1 | R-MI-14, R-MI-62 | `session_move.rs:343-353`: se la destinazione ha già una versione più lunga della stessa chat o un arrivo attivo, non rispondere con un rifiuto certo; la partenza resta congelata (`sessionMove.ts:678-680`). | Test Rust «destinazione avanti» e test TS: nessun `clearMarker`, la partenza resta in sola lettura. |
+| T11-S2 · P2 | R-MI-14 | `session_move.rs:268`: nel ritorno la nota d'arrivo cita sia la provenienza sia l'origine quando differiscono dalla cartella attuale. | Test W→M→W: la nota mappa i percorsi Mac sulla cartella Windows. |
+| T11-S3 · P2 | R-MI-14 | `session_move.rs:298-337`: la partenza invia l'origine del proprio arrivo già verificato; la destinazione la accetta solo se coincide con l'intestazione del transcript. Insieme, l'identità `.transfer` oggi scritta e mai letta viene trasmessa e verificata dalla destinazione per riconoscere un nuovo tentativo dello stesso trasferimento. | Test W→M→L e test di nuovo tentativo con stessa e diversa identità. |
+| T11-S4 · P2 | R-MI-62 | `sessionMove.ts:498-518`: se nessun tentativo è partito (tutti `BackendRouteError` prima dell'invio), l'esito è un rifiuto e la partenza torna scrivibile. | Test: destinazione spenta durante il congelamento → la chat si sblocca. |
+| T11-S5 · P3 | R-MI-62 | `sessionMove.ts:133-140`: «Annulla» sparisce quando la corsia passa a un'altra chat. | Test con cambio di sessione nella stessa corsia. |
+
+### 7. Aggiornamenti di Studio
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| T11-U1 · P2 | R-MI-38, R-MI-64 | `studio_updater.rs:1043-1049`, `peerUpdate.svelte.ts:292,403-407`: segno di vita anche per l'attesa locale di `installWhenIdle` e per un pacchetto lasciato su «Più tardi» finché la finestra è viva; un'operazione locale con pacchetto pronto non scade dopo 15 minuti. | Test Rust: attesa locale oltre 15 minuti, poi richiesta remota → stato esplicito «già in preparazione», nessuna sostituzione. |
+| T11-U2 · P2 | R-MI-38 | `studioUpdater.svelte.ts:148`, `peerUpdate.svelte.ts:126-131`: un aggiornamento chiesto da un'altra macchina imposta l'operazione nello store, così qui tornano barra, «Annulla download» e il pulsante «Scarica» disattivato. | Test TS sull'integrazione di `installWhenIdle` remoto. |
+| T11-U3 · P3 | — | Errori dell'updater in IT/EN da chiavi di traduzione (`peerUpdate.svelte.ts:232,371`) e codici dal backend invece di testi fissi. | Nessun testo fisso nei rami d'errore. |
+
+### 8. Changelog, registri e documenti
+
+- **T11-C1 · P1 — Voci superate.** In `CHANGELOG.md` e `CHANGELOG.en.md` riscrivere le voci che i fix S11 hanno reso false: push e merge automatici (riga 53), «Porta qui le modifiche» senza domande (54), unione per campo invece di «vince l'ultima modifica» (57), «Dispositivi» invece di «Altre istanze» (63, 222), controllo completo dell'altra istanza già disponibile (109), portachiavi macOS (121, scritta solo dopo la prova di T11-P2), ask con soglia 19.2.0 (223), «allineato a omp 19.4» (86). Togliere la 108, che parla di CI. Aggiungere i limiti noti: copie con lo stesso percorso testuale (RV-F6, 1.11.1) e modifiche solo in stage che non viaggiano con «Porta qui le modifiche».
+- **T11-C2 · P2 — Dimensione delle note (D-T6).** Oggi 114.710 caratteri su 125.000. Le voci `Fixed` che correggono funzioni nate dopo la 1.10.0 confluiscono nelle relative voci `Added`, perché chi aggiorna dalla 1.10.0 non ha mai visto quei difetti. `release.mjs` rifiuta il bump se le note bilingui superano 125.000 caratteri.
+- **T11-C3 — Conferma della riduzione (AGENTS §7, D-T5).** Le domande HTML non funzionano più su omp precedenti alla 19.2.0: la chat resta utilizzabile, compaiono l'avviso e «Aggiorna omp». Serve la conferma dedicata prima di pubblicare la voce.
+- **T11-C4 — Registri.** Righe T11 in `docs/requisiti/{multi-istanza,ask,setup,remote-mobile,installer-windows}.md` con data, scenario ed esito; decisioni D-T1…D-T7 in `DECISIONS.md`; `docs/progetto` aggiornato a fine lavoro.
+
+### 9. Fette di lavoro e proprietà dei file
+
+| Fetta | ID | File di sua proprietà |
+|---|---|---|
+| W1 Git | T11-G1…G3 | `src-tauri/src/github/{copies,restore,sync,turn_commit}.rs`, `src/lib/stores/pendingRestore.ts` e il suo dialogo |
+| W2 Allinea | T11-A1, A2 | `src/lib/stores/{copyConflictTask.ts,copyAlign.svelte.ts}`, `CopyDivergenceStrip.svelte`, `test/copy-align.test.ts` |
+| W3 Coda | T11-Q1…Q8 | `relay/src/**`, `relay/test/**`, `src/lib/stores/{tasks.svelte.ts,queueReplication.ts,taskSerialization.ts,autoDispatchGate.ts}`, `src/lib/remote/{commands,taskCommands}.ts`, `src-tauri/src/remote/**`, `TaskEditor.svelte`, `+page.svelte` (solo `ensureTaskOnCopy`), `src-tauri/src/projects/mod.rs` (solo test di `file_git_rev`) |
+| W4 Chat | T11-S1…S5 | `src-tauri/src/session_move.rs`, `src/lib/agent/sessionMove.ts`, `test/session-move-safety.test.ts` |
+| W5 Updater | T11-U1…U3, O5 | `src-tauri/src/studio_updater.rs`, `src/lib/backend/peerUpdate*.ts`, `src/lib/stores/studioUpdater.svelte.ts`, `EngineStep.svelte` |
+| W6 omp 19.4 | T11-O1…O4 | `extensions/studio-ask.ts`, `src/lib/agent/{askForm.ts,session.svelte.ts}` (solo ramo ask), `AskForm.svelte`, `relay/web/src/components/AttentionCard.svelte`, `scripts/omp-setup-flow.lock.json`, `notices.ts` |
+| Integrazione | P1…P5, C1…C4 | `.github/workflows/*`, `link/depot.rs`, `messages/{it,en}.json` (le fette mandano le chiavi), changelog, registri, `PLAN.md`, `DECISIONS.md`, `COMMANDS.md` |
+
+W1…W6 sono indipendenti e partono insieme. W3 e W6 toccano entrambe `relay/`: W6 solo `relay/web/src/components/AttentionCard.svelte`, W3 nient'altro in `relay/web`.
+
+**Esito dell'implementazione (2026-12-01).** Tutti i T11 sono nel working tree, con i test elencati nei registri (`docs/requisiti/{multi-istanza,ask,remote-mobile,setup}.md`). Fette chiuse: W1 (symlink e recupero), W2 (Allinea tutto e avviso di avvio bloccato), W3 (consegna rinviata, avvio e coda per campo), W4 (spostamento chat, export invariato sul filo più `session_move_manifest` locale), W5 (identità dell'aggiornamento, errori IT/EN, etichetta del Motore), W6 (Mermaid e carte sì/no di omp 19.4). Integrazione: `release.yml` con `app,dmg`, intermedio WWDR G3 nell'import del certificato, misura Argon2id ignorata, impronta del setup a omp 19.4, limite di 125.000 caratteri in `release.mjs`, changelog riscritto (Added 62, Changed 44, Fixed 51, Removed 1, note bilingui 79.380 caratteri), decisioni D-T1…D-T7 in `DECISIONS.md`.
+
+**Verifiche eseguite:** `npm run verify:nightly -- --full` verde su Mac (versions, icons, commands, setupFlow, preparation, types, clippy, tests, frontend, rust: 773 test Rust, 0 falliti, 3 ignorati) dopo aver tolto un `return` superfluo in `studio_updater.rs` che clippy segnalava; `cd relay && bun test` 203 passati, `bun run check:web` 0 errori, `bun run check` pulito; test JS mirati delle sei fette verdi (`copy-align`, `copy-task-start`, `session-move-safety`, `peer-update`, `pending-restore`, `tasks-store`, `queue-replication`, `remote-queue`, `remote-multimachine`, `frontend-auto-dispatch`, `ask-form-*`, `studio-ask-*`, `release-changelog`, `acl-coverage`). Su Windows `bun install --frozen-lockfile && npm test && cargo test --lib` è la prova di accettazione finale. **Nota del 2026-12-01:** il primo giro su PIE-CN-LTC13 è verde (736 test Rust, exit 0) ma copre il commit `ad5957dd`, perché `macchina_esegui` sposta la copia all'ultimo commit e non porta le modifiche non committate: il codice T11 va riprovato su Windows dopo il commit. Sul Mac i 773 test Rust sono quelli con il codice T11.
+
+### 10. Ordine e criteri di uscita
+
+1. **Correzioni:** W1…W6 in parallelo, con i test mirati della fetta dopo l'ultima modifica. Intanto l'integrazione fa T11-P1, P3, P5, O1 e prepara T11-C1…C3.
+2. **Gate sul candidato:** `npm run verify:nightly -- --full` su Mac, setupFlow compreso; `cd relay && bun test && bun run check:web`; su Windows `bun install --frozen-lockfile && npm test && cargo test --manifest-path src-tauri/Cargo.toml --lib` con `macchina_esegui`.
+3. **Nightly** (con autorizzazione) per avere su Mac e PC la build delle prove reali.
+4. **Firma:** T11-P2 con l'utente, poi «Release multipiattaforma» in **Solo build** sul commit candidato; registrare SHA, versione e checksum degli installer.
+5. **Prove reali** (utente, Mac + PC + telefono), con esito nei registri:
+   - pull e fine turno su Windows con CRLF; symlink non tracciato più una modifica (T11-G1);
+   - merge aperto in una corsia; tre copie con conflitti; «Allinea tutto» con l'auto-avvio acceso sull'altra macchina (T11-A1);
+   - task assegnato all'altra macchina; due lavori rinviati allo stesso PC spento, poi acceso a freddo (T11-Q1, Q3);
+   - chat Windows→Mac→Windows e nuovo tentativo dopo una riapertura fallita (T11-S1);
+   - `ask` con diagramma Mermaid e con carte (T11-O2, O3), con reload e da Studio Remote; soglia su omp 19.1/19.2/19.4;
+   - abbinamento in rete locale dopo 60 s; revoca di un telefono con lavori rinviati;
+   - aggiornamento chiesto dall'altra macchina mentre qui lavora un agente (T11-U1, U2);
+   - installer Windows: installazione pulita, upgrade da 1.10.0 (`/S`, interfaccia, `install-windows.cmd`);
+   - due build macOS firmate di fila con «Consenti sempre» che resta valido (R-MI-66).
+6. **Pubblicazione:** note IT/EN allineate ai comportamenti provati e sotto il limite; poi la domanda di pubblicazione. Senza risposta niente bump né tag.
+
+---
+
 ## Piano di stabilizzazione 1.11.0 — seconda review (2026-11-30)
 
 **Stato:** implementato il 2026-11-30 (sette fette parallele, un responsabile per la transazione Git e per il formato della coda); verifica automatica e prove reali sotto «Ordine e criteri di uscita». Nessuna pubblicazione autorizzata. **Fonte:** review statica `v1.10.0...5ddc92bf` ([diario](diario/2026-11.md), sessione `01a22cc8`), poi richiesta «prepara un piano per risolvere tutti i problemi che hai individuato». La Nightly di `11bd6ad` non verifica quel candidato.
