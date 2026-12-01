@@ -220,7 +220,7 @@ class ScheduledMessages {
 	}
 
 	private arm(): void {
-		if (this.timer !== undefined) clearTimeout(this.timer);
+		clearTimeout(this.timer);
 		this.timer = undefined;
 		const now = Date.now();
 		let delay: number | null = null;
