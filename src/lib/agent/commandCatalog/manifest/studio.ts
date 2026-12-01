@@ -15,6 +15,53 @@ import type { CommandManifestEntry } from '../types';
 
 export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 	{
+		id: 'schedule',
+		origin: 'studio',
+		category: 'session',
+		icon: 'IconSchedule',
+		control: 'action',
+		supported: [
+			{ zone: 'toolbar', form: 'chip' },
+			{ zone: 'toolbar', form: 'icon' },
+			{ zone: 'statusLine', form: 'chip' },
+			{ zone: 'statusLine', form: 'icon' }
+		],
+		defaultPlacement: null,
+		argsHint: '[2h30m|14:05|reset] [messaggio]',
+		text: {
+			it: {
+				title: 'Programma messaggio',
+				summary: 'Parcheggia un messaggio della chat e lo invia piu\' tardi, dopo un intervallo, a un orario o al reset della finestra.',
+				benefits: [
+					'Il messaggio parte nella stessa chat, non come un task nuovo.',
+					'Se la finestra del provider e\' finita puoi aspettare il reset invece di cadere sui ripieghi.',
+					'Si aggiunge al composer solo se lo fissi da Impostazioni, Comandi.'
+				],
+				examples: [
+					{ command: '/schedule', note: 'Apre il pannello sopra il composer' },
+					{ command: '/schedule 2h30m riprendi i test', note: 'Compila il pannello con durata e testo' },
+					{ command: '/schedule reset', note: 'Propone l\'invio al prossimo reset della finestra' }
+				],
+				whenToUse: 'Quando il messaggio va scritto ora ma deve partire piu\' tardi, o quando la quota del modello e\' finita.'
+			},
+			en: {
+				title: 'Schedule message',
+				summary: 'Parks a chat message and sends it later, after a delay, at a clock time, or when the usage window resets.',
+				benefits: [
+					'The message is sent in the same chat, not as a new task.',
+					'When the provider window is used up you can wait for the reset instead of falling through to fallbacks.',
+					'It shows on the composer only if you pin it from Settings, Commands.'
+				],
+				examples: [
+					{ command: '/schedule', note: 'Opens the panel above the composer' },
+					{ command: '/schedule 2h30m resume the tests', note: 'Fills the panel with the delay and the text' },
+					{ command: '/schedule reset', note: 'Offers to send at the next window reset' }
+				],
+				whenToUse: 'When the message should be written now but sent later, or when the model quota is used up.'
+			}
+		}
+	},
+	{
 		id: 'guided-goal',
 		origin: 'studio',
 		category: 'modes',

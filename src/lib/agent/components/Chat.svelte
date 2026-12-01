@@ -43,6 +43,8 @@
 	import type { MachineChoice } from '../machineChoice.ts';
 	import ComposerTray from './ComposerTray.svelte';
 	import LoopComposer from './LoopComposer.svelte';
+	import SchedulePopover from './SchedulePopover.svelte';
+	import { scheduledMessages } from '../scheduledMessages.svelte';
 	import GoalBanner from './GoalBanner.svelte';
 	import GuidedGoalAskCard from './GuidedGoalAskCard.svelte';
 	import GuidedGoalStrip from './GuidedGoalStrip.svelte';
@@ -260,6 +262,13 @@
 		}
 	}
 	let quotaSwitching = $state(false);
+	// La quota che arriva risveglia i messaggi parcheggiati «al reset».
+	$effect(() => {
+		void quotaStore.reports;
+		void quotaStore.status;
+		scheduledMessages.start();
+		scheduledMessages.pump();
+	});
 	const quotaInfo = $derived.by(() => {
 		const bq = session.blockedQuotaState;
 		if (!bq || bq.dismissed) return undefined;
@@ -808,6 +817,12 @@
 				{#if !readOnly}
 					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
 					<CopyDivergenceStrip projectId={session.projectKey} {visible} />
+					<SchedulePopover
+						{session}
+						onClose={() => {
+							if (visible && document.hasFocus()) void svelteTick().then(() => composerRef?.focus());
+						}}
+					/>
 				{/if}
 				<Composer
 					bind:this={composerRef}

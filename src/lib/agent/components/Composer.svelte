@@ -61,6 +61,9 @@
 	} from '#lib/agent/chatDrop.ts';
 	import { untrack, type Snippet } from 'svelte';
 	import { routeComposerSubmit, remainingAfterSend } from '#lib/agent/composerSubmit.ts';
+	import { limitsForModel, usageWindow } from '#lib/agent/scheduledMessage.ts';
+	import { scheduledMessages } from '#lib/agent/scheduledMessages.svelte.ts';
+	import { quotaStore } from '#lib/stores/quota.svelte.ts';
 	import { TwoStepStop } from '#lib/agent/twoStepStop.ts';
 	import { composerChord, isPlanToggleChord, yieldsToShellShortcut } from '#lib/agent/composerShortcuts.ts';
 	import { IS_MAC } from '#lib/utils/platform.ts';
@@ -848,6 +851,30 @@
 
 	// Invio del messaggio: la bozza rimane intatta finche' omp o la coda locale accettano.
 	let submitting = false;
+	let skipQuotaGate = false;
+	let quotaHold = $state<{ resetsAt?: number } | null>(null);
+
+	function waitForWindowReset() {
+		const text = editorRef?.getWireText(isSkillCommand) ?? '';
+		const result = scheduledMessages.park({
+			sessionId: session.sessionId,
+			text,
+			draft: { mode: 'reset', custom: '', clock: '', text, invalid: '' },
+			provider: session.model?.provider ?? '',
+			modelId: session.model?.id ?? ''
+		});
+		quotaHold = null;
+		if (!result.ok) {
+			session.flashNotice(
+				'warning',
+				result.error === 'no-session' ? m.schedmsg_need_session() : m.schedmsg_need_text()
+			);
+			return;
+		}
+		if (attachments.length > 0) session.flashNotice('info', m.schedmsg_attachments_stay());
+		editorRef?.clear();
+	}
+
 	async function handleSubmit(isAlt = false) {
 		if (!editorRef || submitting || isDraftEmpty()) return;
 		submitting = true;
@@ -863,7 +890,21 @@
 				// il prossimo messaggio invece di sparire senza essere mai partiti.
 				if (editorRef) editorRef.clear();
 				currentTrigger = null;
+				quotaHold = null;
 				return;
+			}
+			// Finestra del provider finita: non mandare in silenzio sui fallback.
+			if (!skipQuotaGate) {
+				const provider = session.model?.provider;
+				const window = provider
+					? usageWindow(limitsForModel(quotaStore.reports, provider, session.model?.id ?? ''), Date.now())
+					: null;
+				if (window?.exhausted) {
+					quotaHold = { resetsAt: window.resetsAt };
+					return;
+				}
+			} else {
+				skipQuotaGate = false;
 			}
 			// Il controllo del primo messaggio gira dopo la bolla, non prima:
 			// l'Invio deve vedersi subito e i passi compaiono in chat.
@@ -1064,6 +1105,32 @@
 		<PrewalkCard {session} models={availableModels} {roleAssignments} />
 	{/if}
 	<ExtensionWidgets widgets={session.extensionWidgets} placement="aboveEditor" />
+
+	{#if quotaHold}
+		<div class="quota-hold" role="status">
+			<p class="quota-hold-title">{m.schedmsg_quota_title()}</p>
+			<p class="quota-hold-body">
+				{quotaHold.resetsAt
+					? m.schedmsg_quota_body({ when: new Date(quotaHold.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+					: m.schedmsg_quota_body_unknown()}
+			</p>
+			<div class="quota-hold-actions">
+				<button type="button" class="ui-button ui-button-primary" onclick={waitForWindowReset}>{m.schedmsg_quota_wait()}</button>
+				<button
+					type="button"
+					class="ui-button ui-button-secondary"
+					onclick={() => {
+						skipQuotaGate = true;
+						quotaHold = null;
+						void handleSubmit(false);
+					}}
+				>
+					{m.schedmsg_quota_send()}
+				</button>
+				<button type="button" class="ui-button ui-button-ghost" onclick={() => (quotaHold = null)}>{m.schedmsg_quota_dismiss()}</button>
+			</div>
+		</div>
+	{/if}
 
 	{#if shellOverride}
 		{@render shellOverride()}
@@ -1869,6 +1936,28 @@
 		animation: state-pulse 1.2s ease-in-out infinite;
 	}
 
+	.quota-hold {
+		margin: 0 0 8px;
+		padding: 10px 12px;
+		background: var(--bg-raised);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-lg);
+	}
+	.quota-hold-title {
+		margin: 0;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.quota-hold-body {
+		margin: 4px 0 8px;
+		color: var(--ink-muted);
+		font-size: 12.5px;
+	}
+	.quota-hold-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
 	.btw-quote-row {
 		display: flex;
 		padding: 8px 14px 0;

@@ -826,6 +826,13 @@ Lo stato vivo del turno, agganciato sopra il composer.
 - **Avanzamento dei todo:** anello da 18 px `--ink` su `--line-strong`; a lista completata resta `--ink` chiuso, mai verde.
 - **Annunci:** una sola regione `aria-live="polite"` per sezione che riassume, mai un annuncio per riga.
 
+### Messaggio programmato (`/schedule`)
+
+- **Pannello:** in flusso sopra il composer, `--bg-raised`, bordo `--line`, `--radius-lg`. Pillole per «Fra 30 min», «Fra 2 ore», «A un orario», «Al reset», «Durata»; textarea del messaggio; «Programma» primario. Esc chiude.
+- **Striscia:** a pannello chiuso, se c'è almeno un messaggio, una riga con l'orario e «Apri». Un messaggio scaduto a Studio chiuso dice che è passato e nel pannello ha «Invia ora».
+- **Finestra esaurita:** scheda sopra il composer, stesso fondo, con «Aspetta il reset», «Invia ora» e «Non ora». Nessun colore d'allarme: è una scelta, non un errore.
+- **Pin:** non è in barra di fabbrica. Si aggiunge da Impostazioni › Comandi, come chip o icona.
+
 ### Riquadro «A margine» (BtwPopover, `/btw`)
 
 - **Posizione:** galleggia sopra vassoio e composer, ancorato al piede della chat (8 px sopra, sporge di 4 px per lato rispetto al composer); `--bg-overlay`, bordo `--line-strong`, `--radius-2xl`, `--shadow-overlay`, altezza massima `min(58vh, 520px)`, entrata `rv-lift` 220 ms.

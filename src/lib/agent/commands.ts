@@ -190,6 +190,16 @@ export const STUDIO_SLASH_COMMANDS: AvailableCommand[] = [
 		input: { hint: "[N|10m] [--until|--while 'cmd'] [prompt]" }
 	},
 	{
+		name: 'schedule',
+		get description() { return msg.schedmsg_cmd_description(); },
+		source: 'studio',
+		input: { hint: '[2h30m|14:05|reset] [messaggio]' },
+		subcommands: [
+			{ name: 'list', get description() { return msg.schedmsg_cmd_list(); } },
+			{ name: 'cancel', get description() { return msg.schedmsg_cmd_cancel(); } }
+		]
+	},
+	{
 		name: 'guided-goal',
 		get description() { return msg.commands_guided_goal_desc(); },
 		source: 'studio',

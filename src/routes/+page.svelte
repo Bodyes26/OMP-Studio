@@ -12,6 +12,8 @@
 	import { AgentSession } from '#lib/agent/session.svelte.ts';
 	import { laneSessionKey, sessionRegistry, type UiResponsePayload } from '#lib/agent/sessionRegistry.ts';
 	import { routeBtwSlash, routeGoalSlash, routePlanSlash, routeSessionSlash, type GoalSlashAction } from '#lib/agent/slashRouter.ts';
+	import { routeScheduleSlash } from '#lib/agent/scheduledMessage.ts';
+	import { emptyScheduleDraft, scheduledMessages, type ScheduleDraft } from '#lib/agent/scheduledMessages.svelte.ts';
 	import { setPlanHost } from '#lib/agent/planController.svelte.ts';
 	import { goalTitle } from '#lib/agent/guidedGoal.ts';
 	import type { RpcCommand, ThinkingLevel } from '#lib/agent/wire.ts';
@@ -3683,6 +3685,41 @@
 		}
 		// Obiettivo (goal mode): `/guided-goal` e `/goal` in omp esistono solo nel
 		// terminale; qui li serve Studio con l'intervista e l'RPC `goal`.
+		const scheduled = routeScheduleSlash(trimmed);
+		if (scheduled) {
+			const key = session.sessionKey;
+			if (scheduled.kind === 'cancel') {
+				if (!session.sessionId) session.flashNotice('warning', m.schedmsg_need_session());
+				else {
+					const removed = scheduledMessages.cancel(session.sessionId, scheduled.target);
+					session.flashNotice(
+						'info',
+						removed > 0 ? m.schedmsg_cancelled({ count: removed }) : m.schedmsg_cancel_missing()
+					);
+				}
+			} else if (scheduled.kind === 'invalid') {
+				scheduledMessages.open(key, {
+					...emptyScheduleDraft(scheduled.text),
+					mode: 'custom',
+					custom: scheduled.token,
+					invalid: scheduled.token
+				});
+			} else if (scheduled.kind === 'draft') {
+				const base: ScheduleDraft = { ...emptyScheduleDraft(scheduled.text), invalid: '' };
+				const when = scheduled.when;
+				if (when.kind === 'reset') scheduledMessages.open(key, { ...base, mode: 'reset' });
+				else if (when.kind === 'duration' && when.ms === 30 * 60_000) scheduledMessages.open(key, { ...base, mode: '30m' });
+				else if (when.kind === 'duration' && when.ms === 2 * 3_600_000) scheduledMessages.open(key, { ...base, mode: '2h' });
+				else if (when.kind === 'duration') scheduledMessages.open(key, { ...base, mode: 'custom', custom: scheduled.token });
+				else {
+					const clock = `${String(when.hour).padStart(2, '0')}:${String(when.minute).padStart(2, '0')}`;
+					scheduledMessages.open(key, { ...base, mode: 'clock', clock });
+				}
+			} else {
+				scheduledMessages.open(key);
+			}
+			return true;
+		}
 		const goalAction = routeGoalSlash(trimmed);
 		if (goalAction) {
 			handleGoalSlash(session, goalAction);
