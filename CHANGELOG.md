@@ -77,6 +77,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Se l'installazione di `omp` è rotta (per esempio un collegamento che punta a una cartella cancellata), Studio lo dice e offre «Ripara», invece di ripartire come su un computer nuovo. Quando manca un pezzo indispensabile il setup riapre direttamente su quel passo, senza l'ingresso animato. (SET-010, SET-020)
 
 ### Changed
+- Dopo ogni aggiornamento di Studio scaricato, la cartella temporanea degli installer tiene solo quello nuovo e quello della versione in uso, per poter tornare indietro; gli installer più vecchi vengono eliminati invece di accumularsi a ogni Nightly.
 - Changelog e documenti di progetto (`docs/progetto`) si uniscono per righe come il diario, in tutti i progetti: due macchine che aggiungono una voce nello stesso punto ottengono entrambe le voci invece di un conflitto. (R-MI-72)
 - Gli errori attesi (sessione chiusa, collegamento perso, macchina spenta, comandi di contorno scaduti) non compaiono più come avvisi gialli nella chat: vanno nel log di Studio, con un nuovo tentativo silenzioso.
 - Gli errori verso un'altra macchina dicono, per esempio, «Windows non raggiungibile» invece del testo tecnico con l'identificativo della macchina.

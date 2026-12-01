@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, State};
 
 const GITHUB_REPO: &str = "Bodyes26/OMP-Studio";
@@ -431,6 +431,55 @@ pub fn get_safe_temp_updates_dir() -> Result<PathBuf, String> {
         })?;
     }
     Ok(temp_dir)
+}
+
+/// Nomi dei file da eliminare dalla cartella degli update dopo un download
+/// riuscito. Restano solo l'installer appena scaricato e uno precedente, per
+/// poter tornare indietro: quello della versione in uso se c'e', altrimenti il
+/// piu' recente. Senza questo la cartella cresce di un installer a ogni nightly.
+fn installers_to_prune(
+    files: &[(String, SystemTime)],
+    keep: &str,
+    current_version: &str,
+) -> Vec<String> {
+    let others: Vec<&(String, SystemTime)> =
+        files.iter().filter(|(name, _)| name != keep).collect();
+    let current_marker = format!("_{}_", current_version);
+    let previous = others
+        .iter()
+        .find(|(name, _)| name.contains(&current_marker))
+        .or_else(|| others.iter().max_by_key(|(_, modified)| *modified))
+        .map(|(name, _)| name.as_str());
+    others
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| Some(name.as_str()) != previous)
+        .cloned()
+        .collect()
+}
+
+/// Applica `installers_to_prune` alla cartella degli update. Tocca solo i
+/// file: la sottocartella di lavoro dell'installazione macOS resta.
+fn prune_old_installers(dir: &Path, keep: &Path) {
+    let Some(keep_name) = keep.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let files: Vec<(String, SystemTime)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((entry.file_name().into_string().ok()?, meta.modified().ok()?))
+        })
+        .collect();
+    for name in installers_to_prune(&files, keep_name, env!("CARGO_PKG_VERSION")) {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
 }
 
 /// Calcola l'hash SHA256 di un file su disco in modo sicuro con buffer.
@@ -1811,6 +1860,9 @@ pub async fn start_studio_update_download(
         if !stored {
             cleanup_temp_files();
             return;
+        }
+        if let Some(dir) = target_path_for_thread.parent() {
+            prune_old_installers(dir, &target_path_for_thread);
         }
 
         let total_time = start_time.elapsed().as_secs_f64();
@@ -3730,6 +3782,45 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
         let temp_dir = get_safe_temp_updates_dir().unwrap();
         assert!(temp_dir.exists());
         assert!(temp_dir.ends_with("omp-studio-updates"));
+    }
+
+    #[test]
+    fn pulizia_update_tiene_nuovo_e_installer_della_versione_in_uso() {
+        let t = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let files = vec![
+            ("OMP.Studio_1.9.0_x64-setup.exe".to_string(), t(1)),
+            ("OMP.Studio_1.10.0_x64-setup.exe".to_string(), t(2)),
+            ("OMP.Studio_1.10.1-nightly.5_x64-setup.exe".to_string(), t(3)),
+            ("OMP.Studio_1.10.1-nightly.6_x64-setup.exe".to_string(), t(4)),
+            ("vecchio.exe.downloading".to_string(), t(5)),
+        ];
+        let mut pruned = installers_to_prune(
+            &files,
+            "OMP.Studio_1.10.1-nightly.6_x64-setup.exe",
+            "1.10.0",
+        );
+        pruned.sort();
+        assert_eq!(
+            pruned,
+            vec![
+                "OMP.Studio_1.10.1-nightly.5_x64-setup.exe",
+                "OMP.Studio_1.9.0_x64-setup.exe",
+                "vecchio.exe.downloading",
+            ]
+        );
+    }
+
+    #[test]
+    fn pulizia_update_senza_versione_in_uso_tiene_il_piu_recente() {
+        let t = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let files = vec![
+            ("OMP.Studio_1.8.0_x64-setup.exe".to_string(), t(1)),
+            ("OMP.Studio_1.9.0_x64-setup.exe".to_string(), t(2)),
+            ("OMP.Studio_2.0.0_x64-setup.exe".to_string(), t(3)),
+        ];
+        let pruned = installers_to_prune(&files, "OMP.Studio_2.0.0_x64-setup.exe", "1.0.0");
+        assert_eq!(pruned, vec!["OMP.Studio_1.8.0_x64-setup.exe"]);
+        assert!(installers_to_prune(&files[2..], "OMP.Studio_2.0.0_x64-setup.exe", "1.0.0").is_empty());
     }
 
     #[test]

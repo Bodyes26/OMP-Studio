@@ -77,6 +77,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - When the `omp` installation is broken (for example a link pointing to a deleted folder), Studio says so and offers "Repair" instead of starting over as on a new computer. When an essential piece is missing, the setup reopens directly on that step, without the animated intro. (SET-010, SET-020)
 
 ### Changed
+- After each Studio update download, the temporary installer folder keeps only the new installer and the one for the version in use, so you can roll back; older installers are deleted instead of piling up with every Nightly.
 - The changelog and project documents (`docs/progetto`) merge line by line like the journal, in every project: two machines adding an entry at the same spot get both entries instead of a conflict. (R-MI-72)
 - Expected errors (session closed, link lost, machine off, side commands timing out) no longer show up as yellow notices in the chat: they go to Studio's log, with a silent retry.
 - Errors towards another machine now say, for example, "Windows unreachable" instead of the technical text with the machine identifier.
