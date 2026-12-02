@@ -124,6 +124,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Clarification on the Browser Studio announced in 1.5.0: with the public `omp`, the live page, takeover and private mode are not available, because the runtime part they relied on was never published. Studio keeps showing the summary and screenshots of the `browser` tool's actions; the live version is being redesigned.
 
 ### Fixed
+- A task queued by an agent or from the terminal now reaches the queue of the project's other linked copies right away, instead of only showing up after the other machine reconnected.
 - A resumed chat always shows its history even when omp is slow to answer side commands: no more empty chat with "The chat did not finish opening".
 - Reopening or switching chat while the history loads no longer mixes two conversations.
 - An automatic compaction in the middle of an answer no longer makes the incoming text disappear.

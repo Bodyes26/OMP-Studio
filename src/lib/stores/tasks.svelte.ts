@@ -811,6 +811,7 @@ class TaskStore {
 		const key = projectKey(projectPath);
 		this.hydration.forget(key);
 		let gone: string[] = [];
+		let changed = false;
 		await this.hydration.ensure(key, async () => {
 			const content = await invoke<string>('project_tasks_read', { projectPath });
 			const parsed = parseProjectTaskFile(content ?? '', key);
@@ -829,11 +830,17 @@ class TaskStore {
 			const wasOnDisk = previous ? parseProjectTasksFile(previous, key).map((task) => task.id) : [];
 			const onDisk = new Set(fromDisk.map((task) => task.id));
 			gone = wasOnDisk.filter((id) => !onDisk.has(id));
-			this.lastWritten.set(key, this.fileContent(key, fromDisk));
+			const written = this.fileContent(key, fromDisk);
+			changed = previous !== written;
+			this.lastWritten.set(key, written);
 			this.tasks = mergeReloadedTasks(this.tasks, key, fromDisk);
 			if (gone.length > 0) this.noteRemoved(projectPath, gone);
 		});
-		if (gone.length > 0) this.republish(projectPath);
+		// Replica (F19): anche un task aggiunto o modificato da fuori (tool di
+		// omp, TUI) va alle altre copie. Prima partivano solo le rimozioni, e un
+		// task messo in coda da un agente restava su questa macchina finche'
+		// l'altra copia non si ricollegava.
+		if (changed) this.republish(projectPath);
 	}
 
 	private saveGlobal = debounce(async () => {

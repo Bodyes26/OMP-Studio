@@ -124,6 +124,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Chiarimento sul Browser Studio annunciato nella 1.5.0: con l'`omp` pubblico la pagina dal vivo, la presa di controllo e la modalità privata non sono disponibili, perché la parte del runtime su cui si basavano non è mai stata pubblicata. Studio continua a mostrare riepilogo e screenshot delle azioni del tool `browser`; la versione dal vivo è in riprogettazione.
 
 ### Fixed
+- Un task messo in coda da un agente o dal terminale arriva subito anche nella coda delle altre copie del progetto collegate, invece di comparire solo dopo che l'altra macchina si ricollegava.
 - La chat ripresa mostra sempre lo storico anche quando omp è lento a rispondere ai comandi di contorno: niente più chat vuota con «La chat non ha finito di aprirsi».
 - Riaprire o cambiare chat mentre lo storico si carica non mescola più due conversazioni.
 - Una compattazione automatica a metà risposta non fa più sparire il testo in arrivo.
