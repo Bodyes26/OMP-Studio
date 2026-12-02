@@ -119,7 +119,12 @@ export async function chooseWorker({ bridge, localPlatform, signal, log = consol
 export async function startWorker({ bridge, machine, buildId, commit, signal, write = (line) => process.stdout.write(line), fetchImpl = bridgeFetch, pollMs = 1000 }) {
 	// Dipendenze come in CI (`bun install --frozen-lockfile`, nightly.yml): il
 	// progetto usa bun.lock, e la cartella di lavoro riusata le tiene calde.
-	const command = `bun install --frozen-lockfile && npm run nightly -- --worker --build-id ${buildId}`;
+	// Su macOS/Linux il job gira in una shell di login, che legge .zprofile ma
+	// non .zshrc: l'installer di bun mette ~/.bun/bin nel PATH solo li', e il
+	// worker falliva con «bun: command not found». Su Windows bun e' nel PATH
+	// utente e cmd.exe non capirebbe la sintassi.
+	const bunPath = machine.platform === 'windows' ? '' : 'export PATH="$HOME/.bun/bin:$PATH" && ';
+	const command = `${bunPath}bun install --frozen-lockfile && npm run nightly -- --worker --build-id ${buildId}`;
 	const started = await call(bridge, 'esegui', {
 		macchina: machine.id,
 		commit,
