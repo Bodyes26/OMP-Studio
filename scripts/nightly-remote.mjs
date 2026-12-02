@@ -159,7 +159,7 @@ export async function startWorker({ bridge, machine, buildId, commit, signal, wr
 			rmSync(destination, { recursive: true, force: true });
 			mkdirSync(destination, { recursive: true });
 			const result = await call(bridge, 'risultato', { job, destinazione: destination, attesaSecondi: 600 }, signal, fetchImpl);
-			const manifest = readWorkerManifest(destination, result.details?.files ?? []);
+			const manifest = readWorkerManifest(result.details?.files ?? []);
 			if (manifest.platform !== machine.platform) throw new Error('Piattaforma del worker inattesa');
 			for (const installer of manifest.installers) {
 				const hash = createHash('sha256');
@@ -182,10 +182,15 @@ export async function proposeUpdateBoth({ bridge, version, machineIds, fetchImpl
 	await call(bridge, 'aggiorna', { versione: version, macchine: machineIds }, undefined, fetchImpl).catch(() => {});
 }
 
-/** Manifest e installer riportati dal worker; il manifest deve esserci. */
-export function readWorkerManifest(destination, files) {
-	const manifestPath = join(destination, WORKER_MANIFEST);
-	if (!files.some((file) => basename(file) === WORKER_MANIFEST)) throw new Error('Manifest remoto mancante');
+/**
+ * Manifest e installer riportati dal worker; il manifest deve esserci. I
+ * percorsi sono quelli scaricati da Studio: gli artefatti conservano la loro
+ * cartella relativa (`staging-nightly-worker/…`), non stanno nella radice.
+ */
+export function readWorkerManifest(files) {
+	const byName = new Map(files.map((file) => [basename(file), file]));
+	const manifestPath = byName.get(WORKER_MANIFEST);
+	if (!manifestPath) throw new Error('Manifest remoto mancante');
 	if (!existsSync(manifestPath)) throw new Error('La build remota non ha prodotto worker.json');
 	const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 	if (!Array.isArray(manifest.installers) || manifest.installers.length === 0) throw new Error('Nessun installer remoto');
@@ -193,9 +198,9 @@ export function readWorkerManifest(destination, files) {
 	for (const installer of manifest.installers) {
 		if (typeof installer.name !== 'string' || !/^[\w.-]+$/u.test(installer.name) ||
 			installer.name === '.' || installer.name === '..' || names.has(installer.name) ||
-			!files.some((file) => basename(file) === installer.name)) throw new Error('Nome installer remoto non valido');
+			!byName.has(installer.name)) throw new Error('Nome installer remoto non valido');
 		names.add(installer.name);
-		installer.path = join(destination, installer.name);
+		installer.path = byName.get(installer.name);
 		if (!existsSync(installer.path)) throw new Error(`Installer remoto mancante: ${installer.name}`);
 	}
 	return manifest;

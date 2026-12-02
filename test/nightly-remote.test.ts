@@ -108,15 +108,16 @@ describe('Build Nightly distribuita (R-MI-37)', () => {
 	it('unisce gli installer remoti solo con la stessa versione e lo stesso commit', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'omp-nightly-remote-'));
 		try {
-			const remote = join(dir, 'remote');
+			// Studio scarica gli artefatti con la loro cartella relativa.
+			const remote = join(dir, 'remote', 'staging-nightly-worker');
 			const staging = join(dir, 'staging');
-			mkdirSync(remote);
+			mkdirSync(remote, { recursive: true });
 			mkdirSync(staging);
 			writeFileSync(join(remote, 'OMP.Studio_1.0.0-nightly.5_x64-setup.exe'), 'exe');
 			const manifest = { platform: 'windows', version: '1.0.0-nightly.5', commit: 'abc',
 				installers: [{ name: 'OMP.Studio_1.0.0-nightly.5_x64-setup.exe', size: 3, sha256: 'ff' }] };
 			writeFileSync(join(remote, 'worker.json'), JSON.stringify(manifest));
-			const read = readWorkerManifest(remote, [join(remote, 'worker.json'), join(remote, manifest.installers[0].name)]);
+			const read = readWorkerManifest([join(remote, 'worker.json'), join(remote, manifest.installers[0].name)]);
 			const staged: { name: string }[] = [{ name: 'OMP.Studio_1.0.0-nightly.5_universal.dmg' }];
 			const checksums: Record<string, string> = { 'OMP.Studio_1.0.0-nightly.5_universal.dmg': 'aa' };
 			const sha256Lines: string[] = ['aa  OMP.Studio_1.0.0-nightly.5_universal.dmg'];

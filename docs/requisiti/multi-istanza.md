@@ -542,6 +542,8 @@ Uno script avviato da Studio (attraverso il bridge locale che Studio passa ad ag
 
 **Precisazione 2026-11-23:** «diceva che il macbook air non è online anche se lo è». Una macchina raggiungibile ma non pronta mostra il motivo del controllo fallito; «Attendi» registra i cambi di stato senza ripetere lo stesso errore. Prova in Chromium: il vero dialogo, con evento IPC di prova, mostra MacBook Air in linea e il blocco di firma e restituisce `scelta: cloud` dopo l'attivazione da tastiera. La build distribuita su due macchine resta da esercitare.
 
+**Verifica del 2026-12-01 (percorso reale, Mac coordinatore + PIE-CN-LTC13):** `npm run nightly` sul commit `4137361f`. Il PC ha compilato e riportato installer e `worker.json`, ma il coordinatore li ha scartati («La build remota non ha prodotto worker.json») e Windows è passato al cloud: Studio scarica gli artefatti conservando la cartella relativa (`staging-nightly-worker/…`, correzione RV-L5) mentre `readWorkerManifest` li cercava nella radice. Corretto risolvendo manifest e installer dai percorsi restituiti da `risultato`; test `test/nightly-remote.test.ts` con la cartella reale. **Esito: non superata**; accettazione da ripetere con la prossima Nightly.
+
 ## R-MI-38 — Aggiornare l'altra macchina con un clic
 
 **Fonti:** F28. Precisa R-MI-10 e completa la riga R-MI-10 della tabella (indicazione e aggiornamento comandato).
