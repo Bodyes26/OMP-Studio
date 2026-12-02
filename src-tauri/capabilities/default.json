@@ -19,7 +19,6 @@
     "core:window:allow-destroy",
     "opener:default",
     "store:default",
-    "dialog:default",
     "notification:default",
     "core:window:allow-set-focus",
     "core:window:allow-request-user-attention",

@@ -8,18 +8,20 @@ import {
 	Importance,
 	Visibility
 } from '@tauri-apps/plugin-notification';
-import { projectStore } from './projects.svelte';
+import { projectStore, type Project } from './projects.svelte';
 import { settingsStore } from './settings.svelte';
 import { m } from '#lib/paraglide/messages.js';
 import { IS_WINDOWS } from '#lib/utils/platform.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
-import { notifiesHere, type PresenceSample } from './notificationPresence.ts';
+import { usedLast } from './notificationPresence.ts';
+import { projectOrder } from './projectOrder.svelte';
+import { copyNeedsAttention, groupAgentState, notificationGroupKey } from './projectActivity.ts';
 
-/** Attesa massima della risposta di un'altra macchina prima di notificare comunque. */
+/** Attesa massima della risposta di un'altra macchina prima di decidere comunque. */
 const PRESENCE_TIMEOUT_MS = 1500;
 
 /** Secondi di inattività di una macchina, o `null` se non risponde in tempo. */
-async function idleSecondsOn(machine?: string): Promise<number | null> {
+export async function idleSecondsOn(machine?: string): Promise<number | null> {
 	const { promise, resolve } = Promise.withResolvers<number | null>();
 	const timer = setTimeout(() => resolve(null), PRESENCE_TIMEOUT_MS);
 	invoke<number | null>('system_idle_seconds', undefined, machine ? { machine } : undefined)
@@ -31,18 +33,16 @@ async function idleSecondsOn(machine?: string): Promise<number | null> {
 }
 
 /**
- * Solo la macchina usata per ultima notifica (R-MI-31). Senza altre macchine
- * in linea non c'è nulla da chiedere: si notifica come sempre.
+ * Solo la macchina usata per ultima notifica (R-MI-31), e per la stessa regola
+ * apre anteprime e diagrammi (R-MI-77, D-C2). La misura vive qui perché sa
+ * invocare `system_idle_seconds`; la decisione è in `notificationPresence.ts`.
  */
 async function shouldNotifyHere(): Promise<boolean> {
-	const peers = linkStore.status.peers.filter((peer) => peer.online && peer.compatible);
-	if (peers.length === 0) return true;
-	const [here, ...others] = await Promise.all([
-		idleSecondsOn(),
-		...peers.map((peer) => idleSecondsOn(peer.id))
-	]);
-	const samples: PresenceSample[] = peers.map((peer, index) => ({ machineId: peer.id, idleSeconds: others[index] }));
-	return notifiesHere({ machineId: linkStore.status.machineId, idleSeconds: here }, samples);
+	return usedLast({
+		machineId: linkStore.status.machineId,
+		peers: linkStore.status.peers,
+		idleSeconds: idleSecondsOn
+	});
 }
 
 class NotificationManager {
@@ -89,6 +89,19 @@ class NotificationManager {
 		}
 	}
 
+	/** Le copie della tessera unificata a cui appartiene un progetto (F8). */
+	private groupOf(projectId: string): Project[] {
+		const group = projectOrder.groups.find((members) => members.some((copy) => copy.id === projectId));
+		if (group) return group;
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		return project ? [project] : [];
+	}
+
+	private keyOf(projectId: string): string {
+		const group = this.groupOf(projectId);
+		return group.length > 0 ? notificationGroupKey(group) : projectId;
+	}
+
 	/** Imposta o aggiorna il messaggio dell'Ask per un progetto in modalita' GUI. */
 	setProjectAskMessage(projectId: string, message: string) {
 		this.askMessages.set(projectId, message);
@@ -100,53 +113,60 @@ class NotificationManager {
 	}
 
 	/**
-	 * Conta i progetti attualmente in stato `attention` che non sono ancora
-	 * stati messi a fuoco dall'utente.
+	 * Conta le tessere unificate in stato `attention` non ancora viste:
+	 * una sola per gruppo, altrimenti due copie dello stesso progetto
+	 * contavano due volte (F8).
 	 */
 	get unacknowledgedAttentionCount(): number {
-		const attentionProjects = projectStore.projects.filter(
-			(p) => p.lane.agentState === 'attention'
-		);
-		return attentionProjects.filter((p) => !this.acknowledgedIds.has(p.id)).length;
+		let count = 0;
+		for (const group of projectOrder.groups) {
+			if (groupAgentState(group) !== 'attention') continue;
+			if (this.acknowledgedIds.has(notificationGroupKey(group))) continue;
+			count += 1;
+		}
+		return count;
 	}
 
 	/**
-	 * Elabora un cambiamento di stato di un progetto.
+	 * Elabora il cambio di stato di una tessera unificata (F8): la chiave e'
+	 * il gruppo di copie, cosi' una domanda sul Mac e una su Windows sono un
+	 * avviso solo e un ack spegne tutte le copie.
 	 */
-	async onProjectStateChanged(projectId: string, newState: string) {
-		const project = projectStore.projects.find((p) => p.id === projectId);
-		if (!project) return;
+	async onProjectStateChanged(group: readonly Project[]) {
+		if (group.length === 0) return;
+		const key = notificationGroupKey(group);
+		const newState = groupAgentState(group);
 
-		const prev = this.previousStates.get(projectId) ?? 'unknown';
+		const prev = this.previousStates.get(key) ?? 'unknown';
 		if (prev === newState) return;
-		this.previousStates.set(projectId, newState);
+		this.previousStates.set(key, newState);
 
 		if (newState !== 'attention') {
-			this.acknowledgedIds.delete(projectId);
-			this.lastNotifiedTimestamps.delete(projectId);
-			this.askMessages.delete(projectId);
+			this.acknowledgedIds.delete(key);
+			this.lastNotifiedTimestamps.delete(key);
+			for (const copy of group) this.askMessages.delete(String(copy.id));
 			await this.syncNativeAttention(false);
 			return;
 		}
 
-		// Transizione a 'attention': verifichiamo se l'utente e' gia' a fuoco su questo progetto
+		// Transizione a 'attention': conta la copia in primo piano della tessera.
 		const isAppFocused = typeof document !== 'undefined' && document.hasFocus();
-		const isViewingProject = projectStore.activeId === projectId;
+		const isViewingGroup = group.some((project) => project.id === projectStore.activeId);
 
-		if (isAppFocused && isViewingProject) {
+		if (isAppFocused && isViewingGroup) {
 			// L'utente e' gia' davanti alla schermata di questo progetto: presa visione immediata
-			this.acknowledgedIds.add(projectId);
+			this.acknowledgedIds.add(key);
 			await this.syncNativeAttention(false);
 			return;
 		}
 
 		// L'app e' in background/minimizzata OPPURE l'utente e' su un altro progetto
-		this.acknowledgedIds.delete(projectId);
+		this.acknowledgedIds.delete(key);
 
 		// Notifica OS e lampeggio dell'icona solo sulla macchina usata per
 		// ultima (R-MI-31); il conteggio sul badge resta, perché è stato.
 		const here = await shouldNotifyHere();
-		if (here) await this.dispatchOsNotification(project);
+		if (here) await this.dispatchOsNotification(group);
 		await this.syncNativeAttention(here);
 	}
 
@@ -161,11 +181,13 @@ class NotificationManager {
 
 	/**
 	 * Quando l'utente seleziona un progetto o l'app riprende il focus,
-	 * azzera l'alert per quel progetto.
+	 * azzera l'alert per la tessera unificata: una sola presa visione vale
+	 * per tutte le copie (F8).
 	 */
 	acknowledge(projectId: string) {
-		if (!this.acknowledgedIds.has(projectId)) {
-			this.acknowledgedIds.add(projectId);
+		const key = this.keyOf(projectId);
+		if (!this.acknowledgedIds.has(key)) {
+			this.acknowledgedIds.add(key);
 			void this.syncNativeAttention(false);
 		}
 	}
@@ -182,11 +204,15 @@ class NotificationManager {
 
 		const activeId = projectStore.activeId;
 		if (!activeId) return;
-		// Anche Git e heads-up vanno ritirati, non solo le richieste in attention.
-		void this.dismissProjectNotifications(activeId);
+		const group = this.groupOf(activeId);
+		// Anche Git e heads-up vanno ritirati, non solo le richieste in attention:
+		// la notifica e' una, ma il tag e' della copia che l'ha generata.
+		for (const copy of group.length > 0 ? group : [{ id: activeId }]) {
+			void this.dismissProjectNotifications(copy.id);
+		}
 
 		const activeProject = projectStore.projects.find((p) => p.id === activeId);
-		if (activeProject && activeProject.lane.agentState === 'attention') {
+		if (group.length > 0 && groupAgentState(group) === 'attention') {
 			this.acknowledge(activeId);
 		}
 		if (activeProject?.lane.surface === 'terminal') {
@@ -256,16 +282,24 @@ class NotificationManager {
 
 	/**
 	 * Invia la notifica toast del sistema operativo (se abilitata nelle impostazioni).
+	 * Il tag e' la copia che aspetta una risposta: aprire l'avviso apre il
+	 * lavoro giusto della tessera unificata (R-MI-24).
 	 */
-	private async dispatchOsNotification(project: { id: string; name: string }) {
+	private async dispatchOsNotification(group: readonly Project[]) {
 		if (!settingsStore.notifications.enabled) return;
 		if (this.isAppFocused()) return;
 
+		const target = group.find(copyNeedsAttention)
+			?? group.find((copy) => copy.id === projectStore.activeId)
+			?? group[0];
+		if (!target) return;
+		const key = notificationGroupKey(group);
+
 		// Evita notifiche duplicate a raffica (minimo 5 secondi tra notifiche per lo stesso progetto)
 		const now = Date.now();
-		const last = this.lastNotifiedTimestamps.get(project.id) ?? 0;
+		const last = this.lastNotifiedTimestamps.get(key) ?? 0;
 		if (now - last < 5000) return;
-		this.lastNotifiedTimestamps.set(project.id, now);
+		this.lastNotifiedTimestamps.set(key, now);
 
 		try {
 			let granted = await isPermissionGranted();
@@ -276,19 +310,21 @@ class NotificationManager {
 			if (!granted) return;
 
 			const isDetailed = settingsStore.notifications.style === 'detailed';
-			const askMsg = this.askMessages.get(project.id)?.trim();
+			const askMsg = group
+				.map((copy) => this.askMessages.get(String(copy.id))?.trim())
+				.find((text) => Boolean(text)) ?? null;
 
 			let title: string;
 			let body: string;
 
 			if (isDetailed) {
-				title = `OMP Studio · ${project.name}`;
-				body = askMsg || m.l10n_state_needs_you_body({ project: project.name });
+				title = `OMP Studio · ${target.name}`;
+				body = askMsg || m.l10n_state_needs_you_body({ project: target.name });
 			} else {
 				title = 'OMP Studio';
-				body = m.l10n_state_needs_you_body({ project: project.name });
+				body = m.l10n_state_needs_you_body({ project: target.name });
 			}
-			await this.sendProjectNotification(project.id, title, body);
+			await this.sendProjectNotification(target.id, title, body);
 		} catch (err) {
 			console.warn('Invio notifica OS non riuscito:', err);
 		}

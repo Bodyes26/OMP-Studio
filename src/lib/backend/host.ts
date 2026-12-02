@@ -26,6 +26,23 @@ export interface OpenItemsProject {
 	lanes: OpenItemsLane[];
 }
 
+/**
+ * Riepilogo di una corsia dentro lo snapshot desktop (F9): quello che il
+ * viewer non puo' ricavare da solo, perche' una `Session` esiste solo dove il
+ * lavoro gira. Bastano badge e heads-up; il resto arriva gia' con `lanes`.
+ */
+export interface LaneStateSummary {
+	projectId: string;
+	laneId: string;
+	agentState: LaneRecord['agentState'];
+	/** La corsia aspetta una risposta (domanda pendente o attenzione dedotta). */
+	attention: boolean;
+	/** Frase di fine turno gia' definitiva; assente finche' il turno non chiude. */
+	headsUp: string | null;
+	/** Turno dell'host: distingue la stessa frase ripetuta in un turno nuovo. */
+	turn: number | null;
+}
+
 /** Solo lo stato della macchina proprietaria, mai le copie osservate da altri host. */
 export interface DesktopHostSnapshot {
 	version: 1;
@@ -35,6 +52,11 @@ export interface DesktopHostSnapshot {
 	lanes: LaneRecord[];
 	tasks: StudioTask[];
 	sessions: Array<{ projectId: string; laneId: string; rpcId: number | null; sessionId: string | null }>;
+	/**
+	 * Corsie con uno stato utile (F9): solo quelle che hanno qualcosa da
+	 * mostrare, cosi' lo snapshot non cresce con tutte le corsie ferme.
+	 */
+	laneStates?: LaneStateSummary[];
 	/** Assente nello snapshot ricostruito da uno ridotto, che non porta stato operativo. */
 	state?: HostState;
 	/**

@@ -927,7 +927,9 @@ export class LaneLandingService {
 		if (!refreshed || refreshed.lane.laneId !== laneId) return;
 
 		if (refreshed.lane.surface !== 'gui') {
-			await laneOrchestrator.switchSurface(project.id, 'gui');
+			// La richiesta dell'utente e' gia' stata registrata: qui serve la GUI
+			// per consegnare il prompt, non una seconda conferma (COM-004).
+			await laneOrchestrator.switchSurface(project.id, 'gui', { confirmed: true });
 			refreshed = projectStore.projects.find((p) => p.id === project.id);
 		}
 		if (

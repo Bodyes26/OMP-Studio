@@ -389,3 +389,85 @@ describe('S11-Q2: dove parte un avvio manuale', () => {
 		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
 	});
 });
+
+describe('D-C1 / MI-1: avvio manuale di un lavoro non assegnato', () => {
+	const copy = (machineId: string, over: Partial<StartCopy> = {}): StartCopy => ({
+		machineId,
+		projectId: `p-${machineId}`,
+		projectPath: `/p/${machineId}`,
+		name: machineId,
+		online: true,
+		autoDispatch: false,
+		enabledAt: null,
+		lastUsed: null,
+		...over
+	});
+	/**
+	 * Ultimo uso incrociato (F3): il peer e' l'ultima copia usata e il titolare
+	 * dell'auto-avvio, questa finestra e' quella da cui si clicca.
+	 */
+	const crossed = () => [
+		copy('local', { self: true, lastUsed: 10 }),
+		copy('pc-uuid', { lastUsed: 20, autoDispatch: true, enabledAt: 5 })
+	];
+
+	it('copia scelta sotto il composer e in linea: parte li (D-C1)', () => {
+		const decision = chooseTaskStart(crossed(), undefined, 'local', HERE, 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'selected');
+	});
+
+	it('copia scelta sull altra macchina e in linea: parte la', () => {
+		const decision = chooseTaskStart(crossed(), null, 'local', HERE, 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'selected');
+	});
+
+	it('copia scelta spenta: vale D-T1, il lavoro non si blocca', () => {
+		const list = crossed();
+		list[1]!.online = false;
+		list[1]!.autoDispatch = false;
+		const decision = chooseTaskStart(list, undefined, 'local', HERE, 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+	});
+
+	it('copia scelta incompatibile: non e un via libera, vale D-T1 (F13)', () => {
+		const list = crossed();
+		list[1]!.compatible = false;
+		const decision = chooseTaskStart(list, undefined, 'local', HERE, 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+	});
+
+	it('l assegnazione esplicita resta autoritativa (R-MI-75)', () => {
+		const decision = chooseTaskStart(crossed(), 'pc-uuid', 'local', HERE, 'local');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.reason : '', 'assigned');
+	});
+
+	it('assegnata ma incompatibile: stato esplicito, non «spenta» (F13)', () => {
+		const list = crossed();
+		list[1]!.compatible = false;
+		const decision = chooseTaskStart(list, 'pc-uuid', 'local', HERE);
+		assert.equal(decision?.kind, 'unavailable');
+		assert.equal(decision?.kind === 'unavailable' ? decision.incompatible : false, true);
+		assert.equal(decision?.kind === 'unavailable' ? decision.reason : '', 'assigned');
+	});
+
+	it('avvio ancorato: il ricevente esegue su di se, senza un secondo run_task', () => {
+		// Il ricevente di un `run_task` (anchorHere) non rivaluta fra le copie:
+		// questa prova fissa la regola che lo sostituisce — il suo id vale la
+		// sua copia anche quando l'altra e' l'ultima usata e il titolare, quindi
+		// non nasce nessun comando verso il peer.
+		const decision = chooseTaskStart(crossed(), null, 'local', HERE, HERE[1]);
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'local');
+		assert.equal(decision?.kind === 'copy' ? Boolean(decision.copy.self) : false, true);
+	});
+
+	it('ricevente senza copia propria: la copia scelta non trova posto, valgono le regole di sempre', () => {
+		// Ancorare non inventa una copia: senza la tessera locale l'id scelto
+		// non risolve e restano titolare, ultima usata e ripiego.
+		const list = [copy('pc-uuid', { lastUsed: 20 })];
+		const decision = chooseTaskStart(list, null, 'mac-uuid', HERE, 'mac-uuid');
+		assert.equal(decision?.kind === 'copy' ? decision.copy.machineId : '', 'pc-uuid');
+	});
+});

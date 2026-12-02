@@ -5,6 +5,106 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Piano — Comunicazioni dentro Studio e attrito multi-istanza (2026-12-02)
+
+**Stato:** approvato il 2026-12-02 con il modulo della sessione corrente; **implementato il 2026-12-02** (fasi 1–5 e pulizia C-13: plugin dialog tolto da Studio, resta solo nell'installer Windows separato `src-tauri/installer`, fuori perimetro). Verifica statica e unitaria fatta (`npm run check` 0 errori, `npm test` verde, `cargo test --lib` 804 superati); restano la prova d'interfaccia e la sessione a due macchine della fase 6. **Fonte:** richiesta dell'utente del 2026-12-02, proposta interattiva `proto/native-dialogs.html` (17 casi) approvata con la correzione del caso 1; indagini dei subagenti `RemoteTaskLaunch` (avvio di un task da Windows al Mac) e `MultiInstanceFriction` (audit multi-istanza, F1…F18), con rapporti completi in locale in `ricerca/multi-istanza/2026-12-02-*.md`.
+
+**Requisiti:** `docs/requisiti/comunicazioni.md` (COM-001…COM-018); `docs/requisiti/multi-istanza.md` (R-MI-06, 07, 09, 10, 13, 24, 31 già attivi; R-MI-75…79 approvati il 2026-12-02, F35).
+
+**Perimetro:** togliere ogni finestra del sistema operativo usata per chiedere, confermare, avvisare o scegliere file, con una soluzione per caso (COM-001); chiudere gli attriti multi-istanza P0 e P1 dell'audit; P2 come coda dello stesso piano. Nessuna rimozione di requisiti. Le notifiche di sistema restano (COM-018).
+
+**Ordine:** prima i P0 multi-istanza (oggi l'avvio remoto e le anteprime sono rotti), poi le primitive comuni, poi le comunicazioni caso per caso, poi P1 e P2. Due corsie parallele possibili dopo la fase 1: **A** comunicazioni (frontend), **B** multi-istanza (link, `+page.svelte`, Rust). File condivisi fra le due: `src/routes/+page.svelte` e `src/lib/agent/sessionMove.ts`; B integra per prima, A si riallinea.
+
+### Decisioni (approvate il 2026-12-02)
+
+| ID | Domanda | Decisione |
+|---|---|---|
+| D-C1 | Avvio manuale di un task **non assegnato**: dove parte? | Sulla macchina scelta nel selettore sotto il composer per quel progetto (utente: «il computer che ho selezionato sotto il composer nella gui»), cioè la copia attiva della tessera; se è spenta vale D-T1. Precisa D-T1 e T11-Q6. La PWA (`relay/web/src/multiMachine.ts`) si allinea dove ha lo stesso concetto. |
+| D-C2 | Anteprime e diagrammi prodotti su una macchina: dove si aprono? | Sulla macchina usata per ultima (regola di `notificationPresence.ts`), nel dubbio su entrambe; l'ack resta sempre della macchina che esegue. |
+| D-C3 | Automazioni su un progetto dell'altra macchina | Instradate alla macchina del progetto, come i modelli. |
+| D-C4 | Bozze libere del Laboratorio dell'altra macchina | Restano escluse; l'esclusione si registra in R-MI-06. |
+| D-C5 | Sfogliatore di cartelle su una macchina abbinata fuori dalle radici dei progetti | Solo con il permesso File del collegamento e solo cartelle; senza permesso solo le radici dei progetti. |
+| D-C6 | `Ctrl+O` e upload del browser: collegamento «Sfoglia nel sistema…»? | No; resta il trascinamento dal file manager. |
+
+### Requisiti multi-istanza (approvati il 2026-12-02)
+
+| ID | Requisito | Frizioni |
+|---|---|---|
+| R-MI-75 | Un avvio remoto esegue dove arriva: un `run_task` ricevuto da un peer non viene rivalutato né rimbalzato; l'assegnazione esplicita resta autoritativa. | F3 |
+| R-MI-76 | Esiti e attese degli avvii remoti sempre visibili: blocco, errore, conferma e scadenza hanno una frase con il nome della macchina; nessuna attesa muta oltre il minuto. | F4, F14 |
+| R-MI-77 | Anteprime e diagrammi dell'agente si aprono nella finestra in uso, con gli id rimappati sulla copia giusta; mai in un progetto locale omonimo. | F1, F2, F16, F17 |
+| R-MI-78 | Le conferme di avvio si vedono e si rispondono da qualunque macchina desktop, come dalla PWA. | F5 |
+| R-MI-79 | Errori del collegamento con codici stabili e frasi tradotte (permessi, versione, revoca, scadenza, percorso fuori radice); lo stato del collegamento non resta in un campo mai mostrato. | F12, F13 |
+
+### Fase 1 — Multi-istanza P0 (corsia B)
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| MI-1 · P0 | R-MI-75, D-C1, R-MI-13 | `+page.svelte`: `RunTaskOptions.anchorHere`; l'executor del collegamento (`runTask`, ~2062) e `respondDispatch` (~2101) lo passano; `handleRunTask` salta la decisione fra copie quando è impostato e rifiuta un `anchorHere` su una tessera remota. Il flag si conserva nelle conferme (`confirmLaneDispatch`, `confirmLaneProfile`). `chooseTaskStart` (`autoDispatchGate.ts:147-207`) riceve la copia cliccata secondo D-C1. | `test/frontend-auto-dispatch.test.ts`: copie con ultimo uso incrociato → nessun secondo `run_task`; assegnazione ad altra macchina → rifiuto; copia cliccata in linea → parte lì. |
+| MI-2 · P0 | R-MI-76 | Esiti segnalati **dentro** `handleRunTask` con `notifyTaskStartBlocked` (blocked, failed, needs_confirmation), salvo `quiet` per TopBar/ProjectQueueView che già li mostrano e per l'executor remoto. Su avvio remoto riuscito: «Avviato su ‹macchina› · ‹corsia›» via `machineFeedback`. Stato «in corso» anche nel cassetto e nella colonna Agente (`QueueDrawer.svelte`, `AgentPanel.svelte`). | `test/copy-task-start.test.ts` esteso; nessun avviso doppio dal popover della tessera. |
+| MI-3 · P0 | R-MI-06, R-MI-13 | Cancello della coda per le copie remote: funzione pura `remoteAutomationGate` in `automationGate.ts` (offline, incompatibile, permesso Agenti spento, altrimenti pronto con «Parte su ‹macchina›»), usata da `QueueDrawer` e `AgentPanel` al posto della sessione locale. | `test/automation-gate.test.ts` esteso. |
+| MI-4 · P0 | R-MI-77, D-C2 | Anteprime e diagrammi attraverso il collegamento: `preview://new` in `HOST_EVENTS` (`link/host.rs:6`) con validazione delle radici; evento `link:surface-event`; helper puro `src/lib/remote/surfaceEvents.ts` che rimappa `project_id` in `‹macchina›::‹id›` solo se la copia è nota (altrimenti scarta); contesto di instradamento con le corsie remote (`+page.svelte:906-926`); `DiagramViewer.svelte:256-265` senza il confronto per id host; apertura secondo D-C2. Allowlist eventi unica o confrontata da un test (F18). `previews.rs:140-158` emette tutti i file nuovi del debounce. | Test Rust in `link/host.rs` e `previews.rs`; nuovo `test/remote-surface-events.test.ts` (un solo progetto locale con `main` non cattura l'evento remoto); `test/lanes-surfaces.test.ts` con corsie remote. |
+
+### Fase 2 — Primitive comuni (corsia A)
+
+Motori condivisi, ciascuno ospitato dalla superficie che lo usa (COM-001 esclude una finestra unica). Tutti seguono `DESIGN.md` (rv-lift, tray-in/out, `--radius-lg`, fuoco su Annulla nelle azioni distruttive) e `anchoredPopover`.
+
+| ID | Intervento | Prova |
+|---|---|---|
+| C-P1 | `src/lib/ui/AnchoredConfirm.svelte`: popover di conferma ancorato a un elemento (titolo, testo, azione primaria o distruttiva, stato «in corso», esito d'errore con Riprova nello stesso popover). | Usato da COM-003, COM-004, COM-010. |
+| C-P2 | `src/lib/ui/OutcomeRow.svelte`: riga d'esito persistente (info, ambra, rosso, con testo e azioni), archiviabile. | Usato da COM-008 e dai blocchi di avvio remoto (MI-2). |
+| C-P3 | Sfogliatore `src/lib/ui/PathBrowser.svelte` + store: macchina, percorso digitabile con completamento, briciole, cartelle e file, selezione multipla, repository git segnati. Backend: comando instradato `fs_browse(path, kind)` limitato alle radici (D-C5), con permesso del collegamento e test Rust su traversal e link simbolici. Sostituisce anche i `tree_read` ad hoc di `ProjectPicker.svelte:308` e `ProjectsStep.svelte:40`. | Test Rust `fs_browse` (fuori radice rifiutato, `..` e symlink); test TS dello store (navigazione, selezione). |
+| C-P4 | Messaggi IT/EN in `messages/it.json` e `messages/en.json` per tutte le nuove frasi; testi esistenti riusati dove già giusti. | `npm run check`. |
+
+### Fase 3 — Comunicazioni caso per caso (corsia A)
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| C-1 | COM-002 | `QueueTaskItem.svelte:167`: conferma nella riga (stato `confirming` nel componente, `Canc` sulla riga, `Esc`/clic fuori), anche nella vista card e nel cassetto globale della coda. | Agente → Coda: menu → Elimina mostra la domanda nella riga; Elimina la piega; un task in esecuzione non offre Elimina. |
+| C-2 | COM-003 | `TopBar.svelte:183` + `laneActions.ts:290`: popover C-P1 sulla scheda del prototipo, con conteggio revisioni e file; errore nello stesso popover. | Eliminazione con file bloccato: errore nel popover, Riprova. |
+| C-3 | COM-004 | `laneOrchestrator.svelte.ts:529`: la richiesta passa alla testata, che apre C-P1 sotto lo switch con il nome del lavoro vivo (`hasLiveSessionOrProcess` restituisce cosa gira). | Processo vivo: popover; nessun processo: cambio immediato. |
+| C-4 | COM-005, COM-007 | `sessionMove.ts`: `continueSessionOn` non chiama più `ask`/`message`; restituisce una richiesta di decisione e i blocchi come dati (`SwitchBlocked`, macchina assente, modello assente), resi da una scheda decisione al posto del composer (`MoveDecisionCard.svelte`, sagoma di `AskCard`). Attesa dell'agente al lavoro con «Annulla attesa». `+page.svelte:1665` usa la stessa scheda. | `test/session-move-safety.test.ts`: le asserzioni su `plugin:dialog|message` diventano asserzioni sugli esiti restituiti; scenario a due macchine 15. |
+| C-5 | COM-008, COM-009 | Esiti dello spostamento (`sessionMove.ts:419, 434, 676, 681, 699, 714, 746, 758, 770, 831, 842`, `+page.svelte:1680`) come C-P2 nella chat di destinazione o di origine secondo il caso; riquadro della chat spostata (`+page.svelte:3446, 3451`) con l'errore sotto il pulsante. | Test degli esiti in `session-move-safety.test.ts`; scenario 16. |
+| C-6 | COM-006 | `pendingRestore.ts`: le porte `ask` diventano uno stato osservabile per progetto, reso come avviso nella colonna Git (punto ambra con «Più tardi»), errore nello stesso avviso. | `test/pending-restore.test.ts` aggiornato sulle nuove porte. |
+| C-7 | COM-010 | `laneActions.ts:340, 363`: scheda in creazione nella riga corsie; errore come scheda rossa con C-P1 (Riprova, Scarta). | Errore simulato in test dello store delle corsie. |
+| C-8 | COM-011 | `Composer.svelte:595`: palette con C-P3 sulla macchina della sessione, selezione multipla, allegati come oggi da percorso. | Allegato da Download; sessione remota: disco della macchina remota. |
+| C-9 | COM-012 | `+page.svelte:5068`: palette di apertura rapida sui file del progetto (indice già usato dalla palette `@`), percorso assoluto → C-P3. | `Ctrl+O`, «totals», Invio apre il file. |
+| C-10 | COM-013, COM-014, COM-015 | `ProjectPicker.svelte:438`, `GeneralSection.svelte:22`, `ProjectsStep.svelte:31`: C-P3 nel popover, sotto il campo, dentro il passo. | Apertura di un progetto del PC abbinato dal selettore. |
+| C-11 | COM-016 | `LabPreview.svelte:483`: destinazione precompilata e ricordata per progetto; esito con «Mostra nel Finder / Esplora risorse» (`opener`, già ammesso). | Seconda esportazione senza scelte. |
+| C-12 | COM-017 | `browser_live.rs:758`: il comando non apre più il selettore; emette la richiesta (origine, accept, multiple) al frontend, che mostra il pannello C-P3 in fondo a `BrowserViewer.svelte` e risponde con i percorsi scelti o vuoto. Restano invariati i controlli che fanno entrare un percorso solo dalla scelta dell'utente. | Test Rust della risposta (vuota, multipla, fuori radice rifiutata); pagina con `<input type=file accept=.pdf>`. |
+| C-13 | COM-001 | Pulizia: tolti `@tauri-apps/plugin-dialog` (`package.json`), `tauri-plugin-dialog` (`Cargo.toml`, registrazione del plugin) e `dialog:default` (`capabilities/default.json`). | `npm run check`, `cargo check`, `rg plugin-dialog src src-tauri` vuoto. |
+
+### Fase 4 — Multi-istanza P1 (corsia B)
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| MI-5 · P1 | R-MI-78 | Conferme remote sul desktop: store derivato da `linkStore.hosts[m].state.projects[].dispatchConfirmations`; `LaneDispatchDialog`/`LaneProfileDialog` con il nome della macchina; risposta con `respond_dispatch`; chip «Conferma su ‹macchina›» nella riga della coda. | Nuovo `test/remote-confirmations.test.ts`; `test/remote-multimachine.test.ts`. |
+| MI-6 · P1 | R-MI-13 | Dove parte il task: funzione pura `startTargetFor` usata per il chip «Su ‹macchina›» nelle righe della coda e per «Auto → partirà su …» nel Task Editor; coda unificata per repository in `QueueDrawer` (`projectOrder.groups`, task fusi per id) e badge della tessera che conta tutte le copie. | Nuovo `test/task-start-target.test.ts`; `test/remote-queue.test.ts`. |
+| MI-7 · P1 | R-MI-24, R-MI-31 | Notifiche per gruppo di copie con `groupAgentState` e ack di gruppo; corsie remote non principali incluse. | `test/notification-presence.test.ts`. |
+| MI-8 · P1 | R-MI-06 | `studio_headsup` delle corsie remote in background: riepilogo per corsia (`headsUp`, `agentState`, attenzione) nel `DesktopHostSnapshot`, usato da badge e notifiche. | Test della proiezione; scenario 12. |
+| MI-9 · P1 | R-MI-79, R-MI-10 | Codici d'errore stabili dal backend del collegamento e `linkErrorText(error, machine)`; `linkStore.error` mostrato in Dispositivi e come avviso; macchina incompatibile distinta da spenta (`+page.svelte:3090, 3113-3117`). | Nuovo `test/link-errors.test.ts`; test Rust sui codici. |
+
+### Fase 5 — Multi-istanza P2
+
+| ID | Intervento |
+|---|---|
+| MI-10 | Automazioni secondo D-C3. |
+| MI-11 | Bozze Lab secondo D-C4 (registro o proiezione). |
+| MI-12 | Scadenze per tipo di comando (`run_task` 30–60 s invece di 300 s) e attesa visibile con `machineFeedback`; «esito non noto» alla scadenza. |
+| MI-13 | `RemoteOpenItems.svelte:38, 50`: errori delle aperture remote mostrati. |
+| MI-14 | `PreviewViewer.svelte` ricarica anche su `studio://file-changed` e resync. |
+
+### Fase 6 — Verifica
+
+1. Statica e unitaria, dopo ogni fase: `npm run check`, i test elencati sopra, `cargo test` dei moduli toccati; a fine piano `npm run verify:nightly -- --full`.
+2. Interfaccia: ogni caso COM provato nella superficie reale con Vite (`npm run dev`) dove possibile, su macOS e Windows; i casi a due macchine nella sessione del punto 3.
+3. **Sessione a due macchine** (Windows e Mac, build Nightly uguale): scenari 1–14 dell'audit `MultiInstanceFriction` (anteprima, diagramma, progetto non aperto, avvio remoto non assegnato e assegnato, ping-pong, auto-avvio, conferme, coda unificata, permessi, macchina spenta e incompatibile, notifiche e heads-up, automazioni e Lab, nessuna regressione locale) più: 15 spostamento della chat bloccato per ciascun motivo di COM-007; 16 esiti di COM-008 forzati; 17 sfogliatore sulla macchina abbinata con e senza permesso File.
+4. **Secondo lavoro in parallelo durante la sessione a due macchine:** un subagente in sola lettura raccoglie gli attriti multi-istanza ancora presenti (log `studio.log` delle due macchine, eventi `link`, esiti scartati, attese) e propone come toglierli; i risultati entrano come nuove righe MI di questo piano, non come correzioni fuori piano.
+5. Registro: righe di verifica in `docs/requisiti/comunicazioni.md` e `docs/requisiti/multi-istanza.md` con data, scenario, esito e prova.
+
+**Rilascio:** cambio di comportamento visibile → minor. Voci di changelog IT/EN per fase, con gli ID COM e R-MI.
+
+---
 ## Piano di stabilizzazione 1.11.0 — terza review e omp 19.4 (2026-12-01)
 
 **Stato:** approvato il 2026-12-01 con il modulo della sessione `01a22e36`, in corso di implementazione. Decisioni: **D-T1** avvio manuale di un task non assegnato con titolare spento → copia in linea più recente, preferendo questa macchina; **D-T2** carte `<booldeck>` supportate; **D-T3** Mermaid disegnato nel modulo ask, sorgente come ripiego; **D-T4** secret macOS impostati dall'utente con la procedura preparata dall'agente; **D-T5** riduzione confermata: niente moduli ask sotto omp 19.2.0; **D-T6** voci Fixed di funzioni nuove unite alle Added e limite di 125.000 caratteri in `release.mjs`; **D-T7** prova Argon2id funzionale nella suite, misura del tempo ignorata. **Fonte:** review di `5ddc92bf..ad5957dd` con cinque reviewer (sessione `01a22e36`); rapporti con evidenze `file:riga` in `ricerca/review-1.11/terza/` (locale, fuori da git). Richiesta: «prepara un piano completo per risolvere tutti i punti, non solo P0 e P1, così allineiamo anche omp 19.4» (2026-12-01).

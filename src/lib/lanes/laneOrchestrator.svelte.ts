@@ -30,8 +30,6 @@ import {
 	createMainLane
 } from '#lib/types/lanes.ts';
 import type { TerminalSession } from '#lib/terminal/terminal.ts';
-import { ask } from '@tauri-apps/plugin-dialog';
-import * as m from '#lib/paraglide/messages.js';
 
 export interface TerminalMetaEntry {
 	inputPending: boolean;
@@ -41,6 +39,23 @@ export interface TerminalMetaEntry {
 	/** Barra di avanzamento OSC 9;4 di omp attiva. */
 	progressActive?: boolean;
 }
+
+/** Cio' che si perderebbe cambiando superficie con lavoro vivo (COM-004). */
+export interface SurfaceSwitchWork {
+	/** Superficie che si lascerebbe. */
+	surface: AgentSurface;
+	/** Lavoro in corso dichiarato dall'agente, quando lo si conosce. */
+	activity: string | null;
+}
+
+/**
+ * Esito del cambio superficie. Con lavoro vivo il cambio non parte: la testata
+ * apre la conferma ancorata e ripete la richiesta con `confirmed: true`.
+ */
+export type SurfaceSwitchOutcome =
+	| { kind: 'switched' }
+	| { kind: 'skipped' }
+	| { kind: 'needs_confirmation'; work: SurfaceSwitchWork };
 
 export class LaneOrchestrator {
 	terminalMeta = $state<Record<string, TerminalMetaEntry>>({});
@@ -485,37 +500,69 @@ export class LaneOrchestrator {
 	}
 
 	/**
-	 * Verifica se la superficie corrente della corsia ospita una sessione o un
-	 * processo omp vivo. Al primo avvio o su una corsia senza processi non c'e'
-	 * nulla da interrompere ne' stato da perdere, quindi non serve dialogo.
+	 * Cosa si interromperebbe cambiando superficie: `null` se non c'e' nulla da
+	 * perdere. Al primo avvio o su una corsia senza processi il cambio resta
+	 * immediato; con una sessione aperta o un processo vivo serve conferma.
 	 */
-	private hasLiveSessionOrProcess(project: Project, laneId: string): boolean {
+	private liveSurfaceWork(project: Project, laneId: string): SurfaceSwitchWork | null {
 		const key = this.runtimeKey(project.id, laneId);
-		if (this.terminalBusy[key] || this.laneBusy(project, project.lane)) return true;
-		if (project.lane.surface === 'gui') {
+		const surface = project.lane.surface;
+		const busy = Boolean(this.terminalBusy[key] || this.laneBusy(project, project.lane));
+		if (surface === 'gui') {
 			const session = this.getLaneSession(project.id, laneId);
-			return Boolean(session?.isOpen || session?.isOpening || session?.isStreaming || session?.isCompacting);
+			const open = Boolean(
+				session?.isOpen || session?.isOpening || session?.isStreaming || session?.isCompacting
+			);
+			if (!busy && !open) return null;
+			// La riga di attivita' resta anche a turno finito: va nominata solo
+			// mentre qualcosa gira davvero, altrimenti la conferma direbbe
+			// «lavoro in corso» su una sessione ferma.
+			const running = Boolean(
+				busy || session?.isStreaming || session?.isCompacting ||
+					session?.settle.running || session?.awaitingRun
+			);
+			return { surface, activity: running ? (session?.activityLine?.text ?? null) : null };
 		}
 		const meta = this.terminalMeta[key];
-		return Boolean(this.getTerminalSession(key)?.hasProcess ||
-			meta?.inputPending || meta?.awaitingStart || meta?.progressActive);
+		const live = Boolean(
+			this.getTerminalSession(key)?.hasProcess ||
+				meta?.inputPending || meta?.awaitingStart || meta?.progressActive
+		);
+		if (!busy && !live) return null;
+		return { surface, activity: null };
 	}
 
 	/**
 	 * Commuta la superficie di input tra 'terminal' e 'gui' per la corsia attiva.
+	 *
+	 * Con lavoro vivo il cambio non parte: restituisce
+	 * `kind: 'needs_confirmation'` con cio' che si interromperebbe, e la testata
+	 * apre il popover ancorato allo switch (COM-004). Chi ha gia' deciso —
+	 * spostamento della chat, scorciatoia, ripresa dopo un errore — passa
+	 * `confirmed: true`.
 	 */
-	async switchSurface(projectId: string, target: 'terminal' | 'gui'): Promise<void> {
+	async switchSurface(
+		projectId: string,
+		target: 'terminal' | 'gui',
+		options: { confirmed?: boolean } = {}
+	): Promise<SurfaceSwitchOutcome> {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
-		if (!project || project.lane.surface === target) return;
+		if (!project || project.lane.surface === target) return { kind: 'skipped' };
 		if (project.lane.kind === 'lab' && target === 'terminal') {
 			// Le corsie Lab sono esclusivamente GUI (contratto §7)
-			return;
+			return { kind: 'skipped' };
 		}
 
 		const initialLaneId = project.lane.laneId;
 		const initialSurface = project.lane.surface;
+		// Un cambio gia' in corso non apre una seconda domanda: lo switch resta
+		// fermo finche' il primo non ha finito.
 		const key = this.runtimeKey(project.id, initialLaneId);
-		if (this.switchingSurface[key]) return;
+		if (this.switchingSurface[key]) return { kind: 'skipped' };
+
+		const work = this.liveSurfaceWork(project, initialLaneId);
+		if (work && !options.confirmed) return { kind: 'needs_confirmation', work };
+
 		this.switchingSurface[key] = true;
 		const initialLane = project.lane;
 		const initialRpc = this.getLaneSession(project.id, initialLaneId);
@@ -525,32 +572,19 @@ export class LaneOrchestrator {
 		const initialMetaId = this.terminalMeta[key]?.sessionId;
 
 		try {
-			if (this.hasLiveSessionOrProcess(project, initialLaneId)) {
-				const confirmed = await ask(m.switch_surface_confirm_message(), {
-					title: m.switch_surface_confirm_title(),
-					kind: 'warning',
-					okLabel: m.switch_surface_confirm_ok(),
-					cancelLabel: m.switch_surface_confirm_cancel()
-				});
-
-				if (!confirmed) {
-					return;
-				}
-			}
-
-			// Ri-validazione proprietaria post-await: se mentre il dialogo era aperto
-			// il progetto e' stato chiuso, la corsia e' cambiata o la superficie e' gia'
+			// Ri-validazione proprietaria: se fra la richiesta e questo punto il
+			// progetto e' stato chiuso, la corsia e' cambiata o la superficie e' gia'
 			// quella richiesta, non tocchiamo ne' chiudiamo la nuova sessione.
 			const currentProject = projectStore.projects.find((candidate) => candidate.id === projectId);
-			if (currentProject !== project || currentProject.lane !== initialLane) return;
+			if (currentProject !== project || currentProject.lane !== initialLane) return { kind: 'skipped' };
 			if (this.getLaneSession(project.id, initialLaneId) !== initialRpc ||
 				this.getTerminalSession(key) !== initialTerminal ||
 				initialRpc?.sessionId !== initialRpcId ||
 				initialTerminal?.currentSessionInfo?.sessionId !== initialTerminalId ||
-				this.terminalMeta[key]?.sessionId !== initialMetaId) return;
-			if (currentProject.lane.surface !== initialSurface || currentProject.lane.surface === target) return;
+				this.terminalMeta[key]?.sessionId !== initialMetaId) return { kind: 'skipped' };
+			if (currentProject.lane.surface !== initialSurface || currentProject.lane.surface === target) return { kind: 'skipped' };
 			if (currentProject.lane.kind === 'lab' && target === 'terminal') {
-				return;
+				return { kind: 'skipped' };
 			}
 
 			const currentSessionId =
@@ -574,7 +608,7 @@ export class LaneOrchestrator {
 				await this.getTerminalSession(key)?.release();
 			}
 
-			if (!projectStore.projects.includes(project) || project.lane !== initialLane) return;
+			if (!projectStore.projects.includes(project) || project.lane !== initialLane) return { kind: 'skipped' };
 
 			this.updateTerminalMeta(key, { sessionId: currentSessionId });
 			// La chat GUI in memoria e' rimasta a prima del terminale: va tolta
@@ -591,8 +625,10 @@ export class LaneOrchestrator {
 				const session = this.getOrCreateAgentSession(currentProject, currentProject.lane);
 				await session.open(currentSessionId);
 			}
+			return { kind: 'switched' };
 		} catch (error) {
 			this.agentErrors[key] = error instanceof Error ? error.message : String(error);
+			return { kind: 'skipped' };
 		} finally {
 			this.switchingSurface[key] = false;
 		}

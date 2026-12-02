@@ -2,7 +2,8 @@
 	import { untrack, onDestroy } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
-	import { invoke as invokeLocal } from '#lib/backend/ipc.ts';
+	import { invoke as invokeLocal, LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
+	import { joinProjectPath, pathKey } from '#lib/stores/projects.svelte.ts';
 	import { wrapPrototypeCode } from '#lib/prototype/wrapper.ts';
 	import { previewShortcuts } from '#lib/shortcuts/previewShortcuts.ts';
 	import { buildSandboxedSvgDocument, isSvgFileName, isSvgContent } from '#lib/editor/svgSandbox.ts';
@@ -14,7 +15,8 @@
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
 	import { loadPreview } from './previewLoad';
 	import PreviewFrameStatus from './PreviewFrameStatus.svelte';
-	const { invoke } = useProjectBackend();
+	const backend = useProjectBackend();
+	const { invoke, listen } = backend;
 
 	let {
 		projectPath,
@@ -247,6 +249,55 @@
 			onClose?.();
 		}
 	}
+	/**
+	 * Il file del prototipo cambia anche senza un nuovo `studio_preview`
+	 * (`studio_preview` riscrive lo stesso file, l'agente lo modifica, l'altra
+	 * macchina lo tocca). Stessa regola dell'editor (`Editor.svelte`), filtrata
+	 * su questo file: si ricarica da soli invece di mostrare una copia ferma
+	 * (F16, MI-14).
+	 */
+	function handleFileChanged(changedPath: string) {
+		const target = joinProjectPath(projectPath, filePath);
+		if (pathKey(changedPath) !== pathKey(target)) return;
+		scheduleAutoRefresh();
+	}
+
+	$effect(() => {
+		if (!projectPath || !filePath) return;
+		let active = true;
+		let unlisten: UnlistenFn | null = null;
+		void listen<{ path: string }>('studio://file-changed', (event) => {
+			if (!active) return;
+			const changed = event.payload?.path;
+			if (changed) handleFileChanged(changed);
+		}).then((stop) => {
+			if (active) unlisten = stop;
+			else stop();
+		});
+		return () => {
+			active = false;
+			unlisten?.();
+		};
+	});
+
+	$effect(() => {
+		if (!projectPath || !filePath || backend.machine === LOCAL_MACHINE) return;
+		let active = true;
+		let unlisten: UnlistenFn | null = null;
+		// Il link ha perso qualche evento (ripresa): si rilegge il file invece
+		// di restare su una versione che l'altra macchina ha gia' cambiato.
+		void backend.listenResync(() => {
+			if (active) scheduleAutoRefresh();
+		}).then((stop) => {
+			if (active) unlisten = stop;
+			else stop();
+		});
+		return () => {
+			active = false;
+			unlisten?.();
+		};
+	});
+
 	$effect(() => {
 		const pPath = projectPath;
 		const fPath = filePath;

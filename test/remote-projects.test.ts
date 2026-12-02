@@ -54,6 +54,7 @@ describe('Progetti remoti in barra (R-MI-03/MI-04)', () => {
 	beforeEach(() => {
 		projectStore.projects = [];
 		projectStore.activeId = null;
+		projectStore.remoteLaneStates = {};
 	});
 
 	it('materializza i progetti dell altra macchina con machineId e id dell host', () => {
@@ -158,6 +159,47 @@ describe('Progetti remoti in barra (R-MI-03/MI-04)', () => {
 		assert.equal(after.lane.laneId, 'wt-1');
 		assert.equal(after.lane.workspacePath, '/Users/other/dev/repo-wt-1');
 		assert.equal(after.lane.agentState, 'working');
+	});
+
+	/**
+	 * F9/R-MI-06: lo stato di una corsia non principale vive nella sessione
+	 * dell'host, non nel record salvato. Il riepilogo per corsia lo porta al
+	 * viewer, che altrimenti non vedrebbe ne' badge ne' heads-up.
+	 */
+	it('riceve dall host lo stato e il heads-up di una corsia non principale', () => {
+		const host = snapshot();
+		const main = { ...host.projects[0].lane };
+		host.lanes = [main, { ...main, laneId: 'wt-2', title: 'Worktree 2', workspacePath: '/Users/other/dev/repo-wt-2', agentState: 'idle' }];
+		host.laneStates = [{
+			projectId: 'host-project', laneId: 'wt-2',
+			agentState: 'finished', attention: false, headsUp: 'Ho aggiornato i test', turn: 7
+		}];
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', host);
+		const remote = projectStore.projects[0];
+		const lane = projectStore.remoteLanes[remote.id].find((candidate) => candidate.laneId === 'wt-2');
+		assert.equal(lane?.agentState, 'finished', 'il record salvato diceva idle');
+		assert.deepEqual(projectStore.remoteLaneStates[remote.id], [{
+			projectId: remote.id, laneId: 'wt-2',
+			agentState: 'finished', attention: false, headsUp: 'Ho aggiornato i test', turn: 7
+		}]);
+	});
+
+	it('dimentica il riepilogo per corsia quando l host non lo manda piu e a macchina spenta', () => {
+		const host = snapshot();
+		host.laneStates = [{
+			projectId: 'host-project', laneId: MAIN_LANE_ID,
+			agentState: 'working', attention: false, headsUp: null, turn: 1
+		}];
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', host);
+		const remote = projectStore.projects[0];
+		assert.equal(projectStore.remoteLaneStates[remote.id].length, 1);
+
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', snapshot());
+		assert.equal(projectStore.remoteLaneStates[remote.id], undefined);
+
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', host);
+		projectStore.markRemoteMachineOffline('mac-1');
+		assert.equal(projectStore.remoteLaneStates[remote.id], undefined);
 	});
 
 	it('a macchina irraggiungibile la tessera non resta al lavoro', () => {

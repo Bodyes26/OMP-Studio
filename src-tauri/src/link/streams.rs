@@ -407,7 +407,7 @@ impl Runtime {
     /// e' ripartito e quell'id non identifica piu' la sessione da seguire
     /// (S1-rpc-03).
     async fn start_subscription(&self, subscription: &Subscription, args: &Value, after: Option<u64>, by_identity: bool) -> Result<OpenedStream, ResumeError> {
-        let connection = self.live_connection(&subscription.machine).ok_or_else(|| ResumeError::Unreachable("Machine is unreachable".into()))?;
+        let connection = self.live_connection(&subscription.machine).ok_or_else(|| ResumeError::Unreachable(super::MACHINE_UNREACHABLE.into()))?;
         let token = uuid::Uuid::new_v4().to_string();
         let (mut send, mut recv) = connection.open_bi().await.map_err(|error| ResumeError::Unreachable(error.to_string()))?;
         let id = if by_identity { subscription.id.load(Ordering::SeqCst) } else { 0 };

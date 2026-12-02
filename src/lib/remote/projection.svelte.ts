@@ -7,7 +7,8 @@
  * lo stato aggiornato a Rust tramite remoteBridge.publishState.
  */
 
-import { buildHostState } from './projection';
+import { buildHostState, buildLaneStates, type LaneStateInput } from './projection';
+import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { remoteStore } from './remoteStore.svelte';
 import { remoteBridge } from './bridge';
 import { normalizeProjectPath, projectStore } from '#lib/stores/projects.svelte.ts';
@@ -34,6 +35,31 @@ import { collectLocalOpenItems } from '#lib/stores/openItemsSnapshot.ts';
 
 export interface RemoteProjectionOptions {
 	getCandidateTaskId?: (projectId: string) => string | null;
+}
+
+/**
+ * Una riga del riepilogo per corsia (F9): stato e attesa vengono dalla
+ * sessione viva, che il viewer non ha; l'heads-up solo a turno chiuso e senza
+ * una domanda pendente, la stessa regola della chat locale.
+ */
+function laneStateRow(
+	projectId: string,
+	laneId: string,
+	recordState: string | null | undefined,
+	session: AgentSession | undefined
+): LaneStateInput {
+	const settled = Boolean(
+		session && !session.isStreaming && !session.suggestions.isAnalyzing
+			&& !session.pendingUi && !session.inferredAttention
+	);
+	return {
+		projectId,
+		laneId,
+		agentState: session?.agentState ?? recordState,
+		attention: Boolean(session?.pendingUi || session?.inferredAttention),
+		headsUp: settled ? session?.headsUp?.text ?? null : null,
+		turn: session?.runEndSeq ?? null
+	};
 }
 
 /** Attesa massima della pubblicazione: oltre, lo stato parte comunque (S3-link-front-10). */
@@ -241,6 +267,33 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			// macchina le vede senza rifare l'apertura. Viaggiano i percorsi
 			// relativi, non il contenuto dei file.
 			const openItems = collectLocalOpenItems(projects);
+			// Stato per corsia (F9): le sessioni delle corsie non principali non
+			// arrivano al viewer per altra via, quindi badge e heads-up delle
+			// corsie remote in background si reggono su questo riepilogo. Si parte
+			// dalle sessioni per coprire anche una corsia appena aperta, che il
+			// registro su disco non ha ancora.
+			const laneStates = buildLaneStates(projects.flatMap((project) => {
+				const rows = new Map<string, LaneStateInput>();
+				const note = (laneId: string, recordState: string | null | undefined) => {
+					if (rows.has(laneId)) return;
+					rows.set(laneId, laneStateRow(
+						project.id,
+						laneId,
+						recordState,
+						sessionRegistry.getLaneSession(project.id, laneId)
+					));
+				};
+				for (const session of sessionRegistry.getSessionsForProject(project.id)) {
+					note(session.laneId ?? 'main', undefined);
+				}
+				note(project.lane.laneId, project.lane.agentState);
+				for (const lane of lanes) {
+					if (lane.projectId !== project.id) continue;
+					if (lane.status === 'archived' || lane.status === 'closed') continue;
+					note(lane.laneId, lane.agentState);
+				}
+				return [...rows.values()];
+			}));
 			const desktopState: DesktopHostSnapshot = {
 				version: 1,
 				platform: linkStore.status.platform,
@@ -252,6 +305,7 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 					projectId: project.id, laneId: session.laneId ?? 'main',
 					rpcId: session.client.id, sessionId: session.sessionId
 				}))),
+				laneStates,
 				state: hostState,
 				// Decisioni «stesso progetto / diversi» per le altre macchine (R-MI-44).
 				linkDecisions: projectLinks.shared(),

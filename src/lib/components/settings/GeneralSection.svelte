@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import {
 		settingsStore,
 		type DefaultSurface,
@@ -12,17 +11,70 @@
 		type CacheWarmingMode,
 		type LanguagePreference
 	} from '#lib/stores/settings.svelte.ts';
+	import { invoke } from '#lib/backend/ipc.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import { browseCompletions, browseParentPath, type BrowseEntry, type BrowseListing } from '#lib/stores/pathBrowser.ts';
 	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
+	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 
-	async function browseProjectRoot() {
-		const sel = await openDialog({ directory: true, defaultPath: projectStore.projectRoot });
-		if (typeof sel === 'string') {
-			projectStore.setProjectRoot(sel);
+	/**
+	 * Cartella dei progetti (COM-014): la riga mostra una bozza scrivibile con
+	 * completamento, «Sfoglia» piega lo sfogliatore sotto la riga e il valore
+	 * entra nello store solo con «Usa questa cartella». Nessun dialogo del
+	 * sistema, e nessun salvataggio a ogni tasto.
+	 */
+	let rootDraft = $state(projectStore.projectRoot);
+	let isRootBrowserOpen = $state(false);
+	let completionBase = $state(projectStore.projectRoot);
+	let completionEntries = $state<BrowseEntry[]>([]);
+	let completionRequest = 0;
+
+	// Il completamento guarda la cartella in cui si sta scrivendo, non solo la
+	// radice salvata: chi cambia cartella scrive un percorso nuovo.
+	const rootCompletions = $derived(
+		browseCompletions(rootDraft, completionBase, completionEntries)
+	);
+
+	$effect(() => {
+		const saved = projectStore.projectRoot;
+		rootDraft = saved;
+	});
+
+	$effect(() => {
+		const draft = rootDraft.trim();
+		// Solo percorsi assoluti: un testo relativo non ha una cartella da leggere.
+		if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(draft)) return;
+		const parent = browseParentPath(draft) ?? projectStore.projectRoot;
+		if (!parent) return;
+		const token = ++completionRequest;
+		// Un tasto per volta non deve accodare una lettura per ogni carattere.
+		const timer = window.setTimeout(() => {
+			void loadCompletions(parent, token);
+		}, 150);
+		return () => window.clearTimeout(timer);
+	});
+
+	async function loadCompletions(path: string, token: number): Promise<void> {
+		try {
+			const listing = await invoke<BrowseListing>('fs_browse', { path, mode: 'folders' });
+			if (token !== completionRequest) return;
+			completionBase = listing.path;
+			completionEntries = listing.entries;
+		} catch {
+			if (token !== completionRequest) return;
+			completionBase = path;
+			completionEntries = [];
 		}
+	}
+
+	function useRoot(path: string): void {
+		const next = path.trim();
+		if (!next) return;
+		projectStore.setProjectRoot(next);
+		isRootBrowserOpen = false;
 	}
 </script>
 
@@ -177,12 +229,80 @@
 			<div class="form-row-copy">
 				<span class="form-row-label">{m.settings_general_project_folder_title()}</span>
 				<span class="form-row-desc">{m.settings_general_project_folder_desc()}</span>
-				<span class="form-row-path" title={projectStore.projectRoot}>{projectStore.projectRoot}</span>
 			</div>
-			<div class="form-row-control">
-				<button type="button" class="ui-button ui-button-secondary" onclick={browseProjectRoot}>{m.settings_general_change_folder()}</button>
+			<div class="form-row-control root-control">
+				<input
+					class="ui-input root-input"
+					type="text"
+					spellcheck="false"
+					autocomplete="off"
+					aria-label={m.settings_general_project_folder_title()}
+					bind:value={rootDraft}
+				/>
+				<button
+					type="button"
+					class="ui-button ui-button-secondary"
+					aria-expanded={isRootBrowserOpen}
+					onclick={() => (isRootBrowserOpen = !isRootBrowserOpen)}
+				>
+					{m.settings_general_browse_folder()}
+				</button>
 			</div>
 		</div>
+
+		{#if rootCompletions.length > 0 || rootDraft.trim() !== projectStore.projectRoot}
+			<div class="root-assist">
+				{#each rootCompletions as completion (completion)}
+					<button
+						type="button"
+						class="root-completion"
+						onclick={() => (rootDraft = `${completion}/`)}
+					>
+						{completion}
+					</button>
+				{/each}
+				{#if rootDraft.trim() !== projectStore.projectRoot}
+					<div class="root-actions">
+						<button
+							type="button"
+							class="ui-button ui-button-primary"
+							disabled={!rootDraft.trim()}
+							onclick={() => useRoot(rootDraft)}
+						>
+							{m.settings_general_use_folder()}
+						</button>
+						<button
+							type="button"
+							class="ui-button ui-button-ghost"
+							onclick={() => (rootDraft = projectStore.projectRoot)}
+						>
+							{m.common_cancel()}
+						</button>
+					</div>
+				{/if}
+			</div>
+		{/if}
+
+		{#if isRootBrowserOpen}
+			<div class="tray-in">
+				<div class="tray-fold-inner">
+					<div class="root-browser">
+						<PathBrowser
+							mode="folders"
+							showMachine={false}
+							startPath={projectStore.projectRoot}
+							actionLabel={m.settings_general_use_folder()}
+							height={240}
+							onSelect={(selection) => {
+								const path = selection.paths[0];
+								if (path) useRoot(path);
+							}}
+							onCancel={() => (isRootBrowserOpen = false)}
+						/>
+					</div>
+				</div>
+			</div>
+		{/if}
 	</div>
 
 	<div class="section-group">
@@ -377,15 +497,58 @@
 		line-height: 1.4;
 	}
 
-	.form-row-path {
+	.root-control {
+		flex: 0 1 400px;
+		min-width: 0;
+		justify-content: flex-end;
+	}
+
+	.root-input {
+		flex: 1 1 auto;
+		min-width: 140px;
+		width: auto;
+		height: 28px;
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		margin-top: 2px;
+	}
+
+	.root-assist {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 0 var(--space-3) var(--space-3);
+	}
+
+	.root-completion {
+		align-self: flex-start;
+		max-width: 100%;
+		padding: 4px 8px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--ink-muted);
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		text-align: left;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 420px;
+		cursor: pointer;
+	}
+
+	.root-completion:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.root-actions {
+		display: flex;
+		gap: var(--space-2);
+		margin-top: 2px;
+	}
+
+	.root-browser {
+		padding: 0 var(--space-3) var(--space-3);
 	}
 
 	.form-row-control {
@@ -393,6 +556,10 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
+	}
+
+	.form-row-control.root-control {
+		flex-shrink: 1;
 	}
 
 	.form-row-control select {

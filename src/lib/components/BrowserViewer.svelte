@@ -25,6 +25,7 @@
 		type BrowserDialogState,
 		type BrowserDownloadState,
 		type BrowserFileChooserState,
+		type BrowserUploadRequest,
 		type BrowserCapabilityState,
 		type BrowserCapability,
 		type BrowserCapabilityDecision,
@@ -36,6 +37,9 @@
 	import { untrack } from 'svelte';
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import type { BrowseEntry, PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
+	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import {
 		IconArrowLeft,
 		IconArrowRight,
@@ -153,11 +157,18 @@
 	let dialogs = $state<BrowserDialogState[]>([]);
 	let downloads = $state<BrowserDownloadState[]>([]);
 	let fileChoosers = $state<BrowserFileChooserState[]>([]);
+	/** Richiesta del backend: origine e tipi accettati per il pannello di upload. */
+	let uploadRequest = $state<BrowserUploadRequest | null>(null);
+	/** Canale che ha ricevuto la richiesta: una tab diversa non la annulla. */
+	let uploadRequestKey = $state<string | null>(null);
+	/** Chooser gia' risposto: il pannello si chiude senza aspettare il server. */
+	let answeredChooserId = $state<string | null>(null);
 	let capabilities = $state<BrowserCapabilityState[]>([]);
 	let recording = $state<BrowserRecordingState | null>(null);
 	let promptAnswer = $state('');
 	let isCapabilityMenuOpen = $state(false);
 	let uploadBusy = $state(false);
+	let uploadError = $state<string | null>(null);
 	let relayPickerOpen = $state(false);
 	let relayBusy = $state(false);
 	let relayTargets = $state<BrowserRelayTarget[]>([]);
@@ -179,6 +190,69 @@
 		notifications: m.browser_cap_notifications()
 	};
 
+	interface UploadPrompt {
+		chooserId: string;
+		origin: string;
+		accept: string[];
+		multiple: boolean;
+	}
+
+	/** MIME noti: `accept` puo' dichiarare un tipo invece di un'estensione. */
+	const UPLOAD_MIME_EXTENSIONS: Record<string, readonly string[]> = {
+		'application/pdf': ['.pdf'],
+		'application/json': ['.json'],
+		'application/zip': ['.zip'],
+		'text/plain': ['.txt'],
+		'text/csv': ['.csv'],
+		'text/markdown': ['.md'],
+		'text/html': ['.html', '.htm'],
+		'image/png': ['.png'],
+		'image/jpeg': ['.jpg', '.jpeg'],
+		'image/gif': ['.gif'],
+		'image/webp': ['.webp'],
+		'image/svg+xml': ['.svg'],
+		'video/mp4': ['.mp4'],
+		'audio/mpeg': ['.mp3'],
+		'audio/wav': ['.wav'],
+		'application/msword': ['.doc'],
+		'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+		'application/vnd.ms-excel': ['.xls'],
+		'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx']
+	};
+
+	/** Estensioni accettate dalla pagina; `null` quando non filtra nulla. */
+	function uploadExtensions(accept: readonly string[]): Set<string> | null {
+		const extensions = new Set<string>();
+		for (const raw of accept) {
+			const token = raw.trim().toLowerCase();
+			if (!token) continue;
+			if (token === '*/*' || token === '*') return null;
+			if (token.startsWith('*.')) {
+				extensions.add(token.slice(1));
+				continue;
+			}
+			if (token.startsWith('.')) {
+				extensions.add(token);
+				continue;
+			}
+			if (token.endsWith('/*')) {
+				const family = `${token.slice(0, -2)}/`;
+				for (const [mime, list] of Object.entries(UPLOAD_MIME_EXTENSIONS)) {
+					if (mime.startsWith(family)) for (const extension of list) extensions.add(extension);
+				}
+				continue;
+			}
+			for (const extension of UPLOAD_MIME_EXTENSIONS[token] ?? []) extensions.add(extension);
+		}
+		return extensions.size > 0 ? extensions : null;
+	}
+
+	function isUploadTypeAllowed(entry: BrowseEntry, extensions: Set<string>): boolean {
+		const dot = entry.name.lastIndexOf('.');
+		if (dot <= 0) return false;
+		return extensions.has(entry.name.slice(dot).toLowerCase());
+	}
+
 	/** Un solo dialogo per volta puo' essere aperto: la pagina resta bloccata. */
 	const openDialog = $derived(dialogs.find((d) => d.status === 'open') ?? null);
 	const pendingDownloads = $derived(downloads.filter((d) => d.status === 'pending-consent'));
@@ -186,7 +260,34 @@
 	const finishedDownloads = $derived(
 		downloads.filter((d) => d.status === 'completed' || d.status === 'denied' || d.status === 'failed')
 	);
-	const pendingChooser = $derived(fileChoosers.find((c) => c.status === 'pending-choice') ?? null);
+	/**
+	 * Il pannello vive sulla richiesta del backend: lo stato del chooser serve
+	 * solo a chiuderlo quando la pagina ha gia' risolto da sola.
+	 */
+	const uploadPrompt = $derived.by<UploadPrompt | null>(() => {
+		const request = uploadRequest;
+		if (!request || request.chooserId === answeredChooserId) return null;
+		const chooser = fileChoosers.find((entry) => entry.chooserId === request.chooserId);
+		if (chooser && chooser.status !== 'pending-choice') return null;
+		const pageUrl = activeTab?.url ?? '';
+		const originSource = request.origin || pageUrl;
+		return {
+			chooserId: request.chooserId,
+			origin: extractOrigin(originSource) || originSource,
+			accept: request.accept,
+			multiple: request.multiple || chooser?.mode === 'multiple'
+		};
+	});
+	const uploadAcceptLabel = $derived.by(() => {
+		const accept = uploadPrompt?.accept ?? [];
+		if (accept.length === 0) return '';
+		return accept.length > 3 ? `${accept.slice(0, 3).join(', ')}…` : accept.join(', ');
+	});
+	const uploadAcceptedExtensions = $derived(uploadExtensions(uploadPrompt?.accept ?? []));
+	const uploadFilter = $derived.by(() => {
+		const extensions = uploadAcceptedExtensions;
+		return extensions ? (entry: BrowseEntry) => isUploadTypeAllowed(entry, extensions) : undefined;
+	});
 	const isRecording = $derived(recording?.status === 'recording' || recording?.status === 'stopping');
 	const isRecordingActive = $derived(recording?.status === 'recording');
 	let recordingDotEl = $state<HTMLElement | null>(null);
@@ -270,29 +371,75 @@
 		if (!sent) showNotice(m.ui_browserviewer_canale_live_non_disponibile_riprova_f377());
 	}
 
-	async function chooseUploadFiles() {
-		const chooser = pendingChooser;
-		if (!chooser || !activeTab || !session || uploadBusy) return;
+	/** Chiude la richiesta: elenco vuoto vale come Annulla per la pagina. */
+	async function answerUpload(chooserId: string, paths: string[]) {
+		const tab = activeTab;
+		const s = session;
+		if (!tab || !s || uploadBusy) return;
 		uploadBusy = true;
+		uploadError = null;
 		try {
-			const count = await session.pickUploadFiles(activeTab, chooser.chooserId, chooser.mode === 'multiple');
-			showNotice(count > 0 ? m.ui_browserviewer_value1_file_autorizzati_per_il_caricamento_1e76({ value1: count }) : m.ui_browserviewer_selezione_file_annullata_5351());
+			const count = await s.completeUploadFiles(tab, chooserId, paths);
+			answeredChooserId = chooserId;
+			if (uploadRequest?.chooserId === chooserId) uploadRequest = null;
+			if (paths.length === 0) {
+				showNotice(m.ui_browserviewer_selezione_file_annullata_5351());
+			} else if (count === 0) {
+				showNotice(m.ui_browserviewer_canale_live_non_disponibile_riprova_f377());
+			} else {
+				showNotice(m.ui_browserviewer_value1_file_autorizzati_per_il_caricamento_1e76({ value1: count }));
+			}
 		} catch (err) {
-			showNotice(m.browser_notice_file_picker_unavailable({ error: String(err) }));
+			uploadError = m.browser_upload_failed({ error: String(err) });
 		} finally {
 			uploadBusy = false;
 		}
 	}
 
-	async function cancelChooser() {
-		const chooser = pendingChooser;
-		if (!chooser || !activeTab || !session) return;
-		const sent = await session.sendLiveMessage(activeTab, {
-			type: 'cancel_file_chooser',
-			chooserId: chooser.chooserId
-		});
-		if (!sent) showNotice(m.ui_browserviewer_canale_live_non_disponibile_riprova_f377());
+	function confirmUpload(selection: PathBrowserSelection) {
+		const prompt = uploadPrompt;
+		if (!prompt) return;
+		void answerUpload(prompt.chooserId, selection.paths);
 	}
+
+	function cancelUpload() {
+		const prompt = uploadPrompt;
+		if (!prompt) return;
+		void answerUpload(prompt.chooserId, []);
+	}
+
+	/**
+	 * Navigazione: il backend annulla gia' la richiesta sul cambio di URL. La
+	 * risposta vuota resta comunque il contratto, ma un rifiuto ("richiesta
+	 * gia' chiusa") non deve diventare un errore visibile.
+	 */
+	async function cancelUploadForNavigation(chooserId: string) {
+		const tab = activeTab;
+		const s = session;
+		if (!tab || !s) return;
+		try {
+			await s.completeUploadFiles(tab, chooserId, []);
+		} catch {
+			// Il backend l'ha gia' annullata con la navigazione.
+		}
+	}
+
+	/**
+	 * Una navigazione nella stessa tab chiude la richiesta: la pagina che l'ha
+	 * aperta non c'e' piu', quindi il chooser va annullato invece di restare
+	 * appeso nel backend.
+	 */
+	let lastUploadUrl = '';
+	$effect(() => {
+		const url = activeTab?.url ?? '';
+		if (url === lastUploadUrl) return;
+		lastUploadUrl = url;
+		const pending = untrack(() => uploadRequest);
+		if (!pending || uploadRequestKey !== liveKey) return;
+		uploadRequest = null;
+		answeredChooserId = pending.chooserId;
+		void cancelUploadForNavigation(pending.chooserId);
+	});
 
 	async function changeCapability(capability: BrowserCapability, decision: BrowserCapabilityDecision) {
 		if (!activeTab || !session) return;
@@ -395,6 +542,11 @@
 		dialogs = [];
 		downloads = [];
 		fileChoosers = [];
+		uploadRequest = null;
+		uploadRequestKey = null;
+		answeredChooserId = null;
+		uploadError = null;
+		uploadBusy = false;
 		capabilities = [];
 		recording = null;
 		promptAnswer = '';
@@ -502,6 +654,21 @@
 							downloads = upsertBounded(downloads, event.download, (d) => d.downloadId, 100);
 						} else if (event.type === 'file_chooser_state') {
 							fileChoosers = upsertBounded(fileChoosers, event.chooser, (c) => c.chooserId, 16);
+							if (event.chooser.status !== 'pending-choice' && uploadRequest?.chooserId === event.chooser.chooserId) {
+								uploadRequest = null;
+								uploadError = null;
+							}
+						} else if (event.type === 'upload_request') {
+							uploadRequest = {
+								sessionId: event.sessionId,
+								chooserId: event.chooserId,
+								origin: event.origin,
+								accept: event.accept,
+								multiple: event.multiple
+							};
+							uploadRequestKey = liveKey;
+							answeredChooserId = null;
+							uploadError = null;
 						} else if (event.type === 'capability_state') {
 							capabilities = upsertBounded(capabilities, event.capability, (c) => c.capability, BROWSER_CAPABILITIES.length);
 						} else if (event.type === 'recording_state') {
@@ -1551,28 +1718,6 @@
 				</div>
 			</div>
 		{/if}
-		<!-- Selettore file intercettato: solo dal dialogo nativo (S45) -->
-		{#if pendingChooser}
-			<div class="origin-consent-banner" role="alert">
-				<div class="origin-consent-info">
-					<span class="origin-consent-icon" aria-hidden="true"><IconWarning /></span>
-					<div class="origin-consent-text">
-						<p class="origin-consent-title">
-							{pendingChooser.mode === 'multiple' ? m.browser_consent_file_multiple() : m.browser_consent_file_single()}
-						</p>
-						<p class="origin-consent-desc">
-							{m.browser_consent_file_desc()}
-						</p>
-					</div>
-				</div>
-				<div class="origin-consent-actions">
-					<button type="button" class="btn-consent-grant" disabled={uploadBusy} onclick={chooseUploadFiles}>
-						{uploadBusy ? m.browser_consent_choose_file_busy() : m.browser_consent_choose_file()}
-					</button>
-					<button type="button" class="btn-consent-deny" onclick={cancelChooser}>{m.common_cancel()}</button>
-				</div>
-			</div>
-		{/if}
 
 		<!-- Download in attesa di consenso su origine remota (S45) -->
 		{#each pendingDownloads as download (download.downloadId)}
@@ -1598,6 +1743,37 @@
 			</div>
 		{/each}
 		</div>
+
+		<!-- Upload chiesto da una pagina: pannello agganciato, mai il selettore di sistema (COM-017) -->
+		{#if uploadPrompt}
+			<section class="upload-dock" aria-label={m.browser_upload_panel_label()}>
+				<header class="upload-dock-head">
+					<span class="upload-dock-origin">{uploadPrompt.origin}</span>
+					<span class="upload-dock-question">
+						{uploadPrompt.multiple ? m.browser_upload_request_multiple() : m.browser_upload_request_single()}
+						{#if uploadAcceptLabel}<span class="upload-dock-accept"> · {m.browser_upload_accept({ types: uploadAcceptLabel })}</span>{/if}
+					</span>
+				</header>
+				{#key uploadPrompt.chooserId}
+					<PathBrowser
+						mode="files"
+						multiple={uploadPrompt.multiple}
+						machine={LOCAL_MACHINE}
+						showMachine={false}
+						startPath={projectPath}
+						height={240}
+						actionLabel={m.browser_upload_submit()}
+						filter={uploadFilter}
+						onSelect={confirmUpload}
+						onCancel={cancelUpload}
+					/>
+				{/key}
+				{#if uploadError}
+					<p class="upload-dock-error" role="alert"><IconWarning /> {uploadError}</p>
+				{/if}
+			</section>
+		{/if}
+
 		{#if openDialog}
 			<Dialog
 				open={true}
@@ -2786,6 +2962,82 @@
 
 	.consent-stack > :global(*) {
 		pointer-events: auto;
+	}
+
+	/* Upload chiesto da una pagina: resta in fondo alla vista, non sopra tutto. */
+	.upload-dock {
+		position: absolute;
+		left: 12px;
+		right: 12px;
+		bottom: 12px;
+		z-index: var(--z-overlay);
+		display: flex;
+		flex-direction: column;
+		max-width: 720px;
+		margin: 0 auto;
+		background: var(--bg-raised);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-overlay);
+		overflow: hidden;
+		animation: upload-dock-in var(--dur-slow) var(--ease-reveal);
+	}
+
+	@keyframes upload-dock-in {
+		from {
+			transform: translateY(8px);
+			opacity: 0;
+		}
+		to {
+			transform: translateY(0);
+			opacity: 1;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.upload-dock {
+			animation: none;
+		}
+	}
+
+	.upload-dock-head {
+		display: flex;
+		align-items: baseline;
+		gap: 6px;
+		min-width: 0;
+		padding: 8px 10px;
+		border-bottom: 1px solid var(--line);
+		font-size: var(--text-caption);
+	}
+
+	.upload-dock-origin {
+		flex: none;
+		max-width: 45%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--ink);
+		font-family: var(--font-mono);
+	}
+
+	.upload-dock-question {
+		min-width: 0;
+		color: var(--ink-muted);
+	}
+
+	.upload-dock-accept {
+		color: var(--ink-faint);
+	}
+
+	.upload-dock-error {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		padding: 6px 10px;
+		border-top: 1px solid var(--line);
+		color: var(--danger);
+		font-size: var(--text-caption);
 	}
 
 	/* S44 — Inspector mirato, Element Picker e Dock */

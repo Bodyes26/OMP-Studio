@@ -1,8 +1,14 @@
+<script module lang="ts">
+	// Chiave della conferma per istanza: lo stesso task puo' comparire insieme
+	// nel pannello Agente e nel cassetto globale, ma conferma una riga sola.
+	let confirmKeySeq = 0;
+</script>
+
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { ask } from '@tauri-apps/plugin-dialog';
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
+	import { queueDeleteConfirm } from '#lib/stores/queueDeleteConfirm.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { splitTaskText, taskLabel } from '#lib/stores/taskTitle.ts';
 	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
@@ -18,7 +24,8 @@
 		IconGrip,
 		IconPencil,
 		IconPlay,
-		IconTrash
+		IconTrash,
+		IconWarning
 	} from '#lib/icons.ts';
 	import Markdown from '#lib/agent/components/Markdown.svelte';
 	import { lexMarkdownWithMentions } from '#lib/agent/markdown.ts';
@@ -29,6 +36,7 @@
 	import ProviderLogo from './models/ProviderLogo.svelte';
 	import { resolveTaskModelBadge } from './taskModelBadge.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
+	import type { StartTarget } from '#lib/stores/autoDispatchGate.ts';
 
 	/**
 	 * Un task della coda, condiviso da pannello Agente e cassetto globale.
@@ -47,9 +55,12 @@
 		explainOpen = false,
 		reorderable = false,
 		maxDirectives = 2,
+		startTarget = null,
+		remoteConfirmation = null,
 		onLaunch,
 		onEdit,
-		onOpenFile
+		onOpenFile,
+		onOpenRemoteConfirmation
 	}: {
 		task: StudioTask;
 		/** Il cancello non instrada: "Avvia" spiega il blocco invece di partire. */
@@ -62,20 +73,33 @@
 		/** Maniglia con riordino da tastiera (Alt+freccia): solo nel pannello. */
 		reorderable?: boolean;
 		maxDirectives?: number;
+		/** Dove partirebbe «Avvia» (R-MI-13, F7): solo con piu' copie del progetto. */
+		startTarget?: StartTarget | null;
+		/** Una conferma di avvio in sospeso sull'altra macchina (R-MI-78). */
+		remoteConfirmation?: { machineName: string } | null;
 		onLaunch: (options: { shiftKey: boolean; ctrlKey: boolean }) => void;
 		onEdit: () => void;
 		onOpenFile?: (path: string) => void;
+		/** Apre il dialogo della conferma remota (MI-5). */
+		onOpenRemoteConfirmation?: () => void;
 	} = $props();
 
 	let expanded = $state(false);
 	let overflowing = $state(false);
 	let bodyEl = $state<HTMLElement | null>(null);
+	let rowEl = $state<HTMLElement | null>(null);
+	let cancelBtn = $state<HTMLButtonElement | null>(null);
+	const confirmKey = `queue-task-confirm-${++confirmKeySeq}`;
+	/** Una sola riga conferma per volta: lo stato vive nello store condiviso. */
+	const confirming = $derived(queueDeleteConfirm.isOpen(confirmKey));
 	const isCards = $derived((settingsStore.appearance.queueView ?? 'compact') === 'cards');
 	const text = $derived(splitTaskText(task));
 	const label = $derived(taskLabel(task) || m.queue_drawer_title_new_task());
 	const imageCount = $derived(task.images?.length ?? 0);
 	const launchDisabled = $derived(!task.prompt.trim() && imageCount === 0);
 	const isQueued = $derived(task.status === 'queued');
+	// COM-002: un task in esecuzione non offre Elimina, la riga sparirebbe sotto l'agente.
+	const deletable = $derived(task.status !== 'in_progress');
 	/**
 	 * Modificato qui per un progetto di un'altra macchina che ora non risponde
 	 * (R-MI-15): parte solo quando quella macchina lo riceve. Con la macchina
@@ -105,6 +129,19 @@
 		return m.agent_panel_empty_prompt();
 	});
 	const tokens = $derived(lexMarkdownWithMentions(promptContent));
+	/**
+	 * La macchina dell'avvio, con lo stato raggiungibile: F13 vuole che
+	 * «incompatibile» non si legga come «spenta».
+	 */
+	const remoteConfirmMachine = $derived(remoteConfirmation?.machineName ?? '');
+	const startTargetText = $derived.by(() => {
+		if (!startTarget) return '';
+		const machine = startTarget.name ?? startTarget.machineId;
+		const base = m.queue_start_target({ machine });
+		if (startTarget.unknown) return base;
+		if (startTarget.incompatible) return `${base} · ${m.queue_start_target_incompatible()}`;
+		return startTarget.offline ? `${base} · ${m.machine_indicator_offline()}` : base;
+	});
 
 
 	// Rendering = task visibile: e' qui che parte il recupero dei titoli
@@ -147,6 +184,47 @@
 		}
 	});
 
+	// Nelle azioni distruttive il fuoco parte da Annulla (DESIGN.md).
+	$effect(() => {
+		if (!confirming) return;
+		untrack(() => cancelBtn?.focus());
+	});
+
+	// Se il task parte mentre la domanda e' aperta, Elimina non e' piu' offerto.
+	$effect(() => {
+		if (deletable || !confirming) return;
+		queueDeleteConfirm.close(confirmKey);
+	});
+
+	// Se la riga sparisce mentre conferma (chiusura del cassetto, filtro), la
+	// chiave condivisa non deve restare occupata.
+	$effect(() => {
+		return () => queueDeleteConfirm.close(confirmKey);
+	});
+
+	// Esc e clic fuori annullano; solo la riga che conferma tiene gli ascolti,
+	// perche' una sola conferma e' aperta alla volta in tutta l'app.
+	$effect(() => {
+		if (!confirming) return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (rowEl?.contains(event.target as Node)) return;
+			cancelConfirm({ focusRow: false });
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape') return;
+			// Esc chiude solo la conferma, non anche il cassetto che la ospita.
+			event.preventDefault();
+			event.stopPropagation();
+			cancelConfirm();
+		};
+		window.addEventListener('pointerdown', onPointerDown, true);
+		window.addEventListener('keydown', onKeyDown, true);
+		return () => {
+			window.removeEventListener('pointerdown', onPointerDown, true);
+			window.removeEventListener('keydown', onKeyDown, true);
+		};
+	});
+
 	function handlePromptClick(event: MouseEvent) {
 		if (event.button !== 0) return;
 		// Menzioni, pulsanti e link hanno la propria azione.
@@ -163,18 +241,48 @@
 		taskStore.moveTaskBy(task.id, event.key === 'ArrowUp' ? -1 : 1);
 	}
 
-	async function confirmDelete() {
-		const confirmed = await ask(m.queue_task_delete_confirm_message({ title: label }), {
-			title: m.queue_task_delete_confirm_title(),
-			kind: 'warning',
-			okLabel: m.queue_task_delete_confirm_ok(),
-			cancelLabel: m.common_cancel()
-		});
-		if (confirmed) taskStore.deleteTask(task.id);
+	function openConfirm() {
+		if (!deletable) return;
+		queueDeleteConfirm.open(confirmKey);
+	}
+
+	function cancelConfirm(options: { focusRow?: boolean } = {}) {
+		if (!queueDeleteConfirm.isOpen(confirmKey)) return;
+		queueDeleteConfirm.close(confirmKey);
+		if (options.focusRow !== false) rowEl?.focus();
+	}
+
+	function deleteNow() {
+		queueDeleteConfirm.close(confirmKey);
+		taskStore.deleteTask(task.id);
+	}
+
+	function handleRowKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape') {
+			if (!confirming) return;
+			event.preventDefault();
+			event.stopPropagation();
+			cancelConfirm();
+			return;
+		}
+		if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		const target = event.target as HTMLElement | null;
+		// Mentre si scrive, Canc cancella il testo e non il task.
+		if (target?.closest('input, textarea, [contenteditable="true"]')) return;
+		if (confirming) return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!deletable) return;
+		openConfirm();
 	}
 
 	function openMenu(event: MouseEvent) {
 		event.stopPropagation();
+		if (confirming) {
+			event.preventDefault();
+			return;
+		}
 		const siblings = taskStore.tasksFor(task.projectPath).filter((t) => t.status !== 'dispatching');
 		const index = siblings.findIndex((t) => t.id === task.id);
 		const items: ContextMenuEntry[] = [
@@ -217,10 +325,21 @@
 				shortcut: 'Alt+↓',
 				disabled: index < 0 || index >= siblings.length - 1,
 				run: () => taskStore.moveTaskBy(task.id, 1)
-			},
-			{ kind: 'separator' },
-			{ kind: 'item', label: m.queue_task_menu_delete(), icon: IconTrash, danger: true, run: confirmDelete }
+			}
 		];
+		if (deletable) {
+			items.push(
+				{ kind: 'separator' },
+				{
+					kind: 'item',
+					label: m.queue_task_menu_delete(),
+					icon: IconTrash,
+					shortcut: m.queue_task_menu_delete_shortcut(),
+					danger: true,
+					run: openConfirm
+				}
+			);
+		}
 		contextMenu.open(event, {
 			label: m.queue_task_menu_label({ title: label }),
 			items,
@@ -229,12 +348,17 @@
 	}
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
 <div
 	class="queue-task"
-	role="group"
-	aria-label={label}
 	class:cards={isCards}
 	class:blocked={blocked && isQueued}
+	class:confirming
+	role="group"
+	aria-label={label}
+	tabindex="0"
+	bind:this={rowEl}
+	onkeydown={handleRowKeydown}
 	oncontextmenu={openMenu}
 >
 	<div class="side-left">
@@ -338,6 +462,22 @@
 				</span>
 			{/if}
 			{#if isQueued && task.schedule}<ScheduleChip {task} />{/if}
+			{#if remoteConfirmation && onOpenRemoteConfirmation}
+				<button
+					type="button"
+					class="chip remote-confirm"
+					title={m.remote_confirm_chip({ machine: remoteConfirmMachine })}
+					onclick={() => onOpenRemoteConfirmation?.()}
+				>
+					<IconWarning />
+					<span>{m.remote_confirm_chip({ machine: remoteConfirmMachine })}</span>
+				</button>
+			{/if}
+			{#if startTarget}
+				<span class="chip target" class:unreachable={startTarget.offline || startTarget.incompatible}>
+					<span>{startTargetText}</span>
+				</span>
+			{/if}
 			{#if awaitingMachine}
 				<span class="chip status awaiting">
 					<StatusMark status="pending" />
@@ -399,6 +539,39 @@
 			</div>
 		{/if}
 	</div>
+
+	<!-- COM-002: la domanda prende il posto della riga, che resta alta uguale
+	     perche' il contenuto sotto resta nel flusso ma invisibile. -->
+	{#if confirming}
+		<div
+			class="confirm"
+			role="group"
+			aria-labelledby={`${confirmKey}-question`}
+		>
+			<span class="confirm-icon" aria-hidden="true"><IconTrash /></span>
+			<div class="confirm-main">
+				<span id={`${confirmKey}-question`} class="confirm-question">
+					{m.queue_task_delete_confirm_title()}
+				</span>
+				<span class="confirm-title" title={label}>
+					{m.queue_task_delete_inline_title({ title: label })}
+				</span>
+				<div class="confirm-actions">
+					<button
+						type="button"
+						class="ui-button ui-button-ghost"
+						bind:this={cancelBtn}
+						onclick={() => cancelConfirm()}
+					>
+						{m.common_cancel()}
+					</button>
+					<button type="button" class="ui-button ui-button-danger" onclick={deleteNow}>
+						{m.queue_task_delete_confirm_ok()}
+					</button>
+				</div>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -430,6 +603,77 @@
 	.queue-task.cards:focus-within {
 		border-color: var(--line-strong);
 		background: var(--queue-task-hover);
+	}
+
+	.queue-task:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+
+	/* Il contenuto resta nel flusso (altezza invariata) ma non e' ne' visibile
+	   ne' raggiungibile da tastiera mentre la riga conferma. */
+	.queue-task.confirming .side-left,
+	.queue-task.confirming .content {
+		visibility: hidden;
+	}
+
+	.confirm {
+		--blur: 4px;
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		display: grid;
+		grid-template-columns: 24px minmax(0, 1fr);
+		gap: var(--space-2);
+		align-items: center;
+		padding: 6px var(--space-2);
+		border-radius: inherit;
+		background: color-mix(in oklch, var(--danger) 9%, var(--queue-task-surface, var(--bg-base)));
+		animation: rv-blur-in var(--dur-row) var(--ease-reveal) backwards;
+	}
+
+	.confirm-icon {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 24px;
+		height: 22px;
+		color: var(--danger);
+		--icon-size: 14px;
+	}
+
+	.confirm-main {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	.confirm-question {
+		color: var(--ink);
+		font-size: var(--text-label);
+		font-weight: 600;
+		line-height: 1.35;
+	}
+
+	.confirm-title {
+		overflow: hidden;
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		line-height: 1.35;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.confirm-actions {
+		display: flex;
+		gap: var(--space-1);
+	}
+
+	.confirm-actions .ui-button {
+		height: 22px;
+		padding: 0 var(--space-2);
+		font-size: var(--text-caption);
 	}
 
 	.grip,
@@ -726,6 +970,38 @@
 		border: 1px solid var(--line);
 	}
 
+	.chip.target {
+		border: 1px solid var(--line);
+		color: var(--ink-muted);
+	}
+
+	.chip.target.unreachable {
+		color: var(--warn);
+		border-color: color-mix(in oklch, var(--warn) 40%, var(--line));
+	}
+
+	.chip.remote-confirm {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		padding: 1px 5px;
+		border: 1px solid color-mix(in oklch, var(--warn) 45%, var(--line));
+		background: color-mix(in oklch, var(--warn) 10%, transparent);
+		color: var(--warn);
+		font-family: inherit;
+		cursor: pointer;
+		--icon-size: 11px;
+	}
+
+	.chip.remote-confirm:hover {
+		background: color-mix(in oklch, var(--warn) 18%, transparent);
+	}
+
+	.chip.remote-confirm:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 1px;
+	}
+
 	.chip.img {
 		color: var(--ink-faint);
 	}
@@ -839,9 +1115,17 @@
 		.body {
 			transition: none;
 		}
+
+		.confirm {
+			animation: none;
+		}
 	}
 
 	:root[data-animations="false"] .body {
 		transition: none;
+	}
+
+	:root[data-animations="false"] .confirm {
+		animation: none;
 	}
 </style>

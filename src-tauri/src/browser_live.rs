@@ -95,12 +95,190 @@ pub enum BrowserLiveEvent {
     DownloadState { download: serde_json::Value },
     #[serde(rename = "file_chooser_state")]
     FileChooserState { chooser: serde_json::Value },
+    /// Richiesta nata da un `<input type=file>`: la finestra mostra il pannello
+    /// con lo sfogliatore di Studio invece del selettore del sistema.
+    #[serde(rename = "upload_request")]
+    #[serde(rename_all = "camelCase")]
+    UploadRequest {
+        session_id: u64,
+        chooser_id: String,
+        /// Origine della pagina che ha chiesto il file (credenziali rimosse).
+        origin: String,
+        /// Tipi accettati dichiarati dalla pagina; vuoto quando non li dice.
+        accept: Vec<String>,
+        multiple: bool,
+    },
     #[serde(rename = "capability_state")]
     CapabilityState { capability: serde_json::Value },
     #[serde(rename = "recording_state")]
     RecordingState { recording: serde_json::Value },
     #[serde(rename = "disconnected")]
     Disconnected,
+}
+
+/// Richiesta di caricamento in attesa di risposta per una vista del browser.
+///
+/// Il percorso del filesystem entra nel canale live soltanto da qui: la pagina
+/// apre il file input, il backend registra la richiesta, l'utente sceglie nello
+/// sfogliatore di Studio e la risposta costruisce `authorize_upload`. Nessun
+/// comando concede accesso generico al filesystem al browser gestito.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadRequest {
+    pub session_id: u64,
+    pub chooser_id: String,
+    pub origin: String,
+    pub accept: Vec<String>,
+    pub multiple: bool,
+}
+
+/// Una sola richiesta per vista: una navigazione o un nuovo file input
+/// sostituiscono quella precedente, che viene annullata verso la pagina.
+#[derive(Default)]
+pub struct UploadRegistry {
+    pending: Mutex<HashMap<u64, UploadRequest>>,
+}
+
+impl UploadRegistry {
+    /// Registra la richiesta e restituisce quella che occupava lo stesso posto.
+    pub fn insert(&self, request: UploadRequest) -> Option<UploadRequest> {
+        self.pending.lock().insert(request.session_id, request)
+    }
+
+    /// Ritira la richiesta solo se appartiene davvero a quella vista e a quel
+    /// chooser: un id sconosciuto o la vista sbagliata non chiudono nulla.
+    pub fn take(&self, session_id: u64, chooser_id: &str) -> Result<UploadRequest, String> {
+        let mut pending = self.pending.lock();
+        let Some(request) = pending.remove(&session_id) else {
+            return Err(crate::tr!(
+                "Nessuna richiesta di caricamento in attesa per questa vista",
+                "No upload request is pending for this view"
+            )
+            .to_string());
+        };
+        if request.chooser_id != chooser_id {
+            pending.insert(session_id, request);
+            return Err(crate::tr!(
+                format!(
+                    "Il chooser '{}' non appartiene a questa richiesta",
+                    chooser_id
+                ),
+                format!("Chooser '{}' does not belong to this request", chooser_id)
+            )
+            .to_string());
+        }
+        Ok(request)
+    }
+
+    /// Scarta la richiesta quando la pagina l'ha chiusa da sola.
+    pub fn drop_chooser(&self, session_id: u64, chooser_id: &str) {
+        let mut pending = self.pending.lock();
+        if pending
+            .get(&session_id)
+            .map(|request| request.chooser_id == chooser_id)
+            .unwrap_or(false)
+        {
+            pending.remove(&session_id);
+        }
+    }
+
+    pub fn remove(&self, session_id: u64) -> Option<UploadRequest> {
+        self.pending.lock().remove(&session_id)
+    }
+}
+
+/// Tipi accettati dichiarati dalla pagina, gia' ripuliti per la finestra.
+pub fn chooser_accept(chooser: &serde_json::Value) -> Vec<String> {
+    for key in ["accept", "acceptTypes", "acceptedTypes"] {
+        let list: Vec<String> = match chooser.get(key) {
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::to_owned)
+                .collect(),
+            Some(serde_json::Value::String(text)) => text
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !list.is_empty() {
+            return list
+                .into_iter()
+                .take(16)
+                .map(|value| {
+                    let trimmed: String = value.chars().take(200).collect();
+                    redact_sensitive_string(&trimmed)
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Origine della pagina che ha chiesto il file, con le credenziali tolte.
+pub fn chooser_origin(chooser: &serde_json::Value) -> Option<String> {
+    for key in ["origin", "url"] {
+        if let Some(text) = chooser.get(key).and_then(|value| value.as_str()) {
+            if !text.trim().is_empty() {
+                return Some(redact_sensitive_string(&redact_url_credentials(text)));
+            }
+        }
+    }
+    None
+}
+
+fn tab_state_url(state: &serde_json::Value) -> Option<String> {
+    state
+        .get("url")
+        .and_then(|url| url.as_str())
+        .filter(|url| !url.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Messaggio che chiude il chooser: elenco vuoto = annullamento, altrimenti
+/// autorizzazione dei soli percorsi assoluti scelti dall'utente.
+pub fn upload_reply(
+    request: &UploadRequest,
+    paths: Vec<String>,
+) -> Result<(serde_json::Value, usize), String> {
+    let paths: Vec<String> = paths
+        .into_iter()
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return Ok((
+            serde_json::json!({ "type": "cancel_file_chooser", "chooserId": request.chooser_id }),
+            0,
+        ));
+    }
+    if paths.len() > 1 && !request.multiple {
+        return Err(crate::tr!(
+            "La pagina accetta un solo file",
+            "The page accepts a single file"
+        )
+        .to_string());
+    }
+    for path in &paths {
+        if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
+            return Err(crate::tr!(
+                format!("Percorso non assoluto rifiutato: {}", path),
+                format!("Non-absolute path refused: {}", path)
+            )
+            .to_string());
+        }
+    }
+    let count = paths.len();
+    Ok((
+        serde_json::json!({
+            "type": "authorize_upload",
+            "chooserId": request.chooser_id,
+            "paths": paths,
+        }),
+        count,
+    ))
 }
 
 /// Decodifica un messaggio binario WebSocket nel formato BLF1.
@@ -357,6 +535,7 @@ pub fn sanitize_download_state(download: &mut serde_json::Value) {
 
 /// Sanitizza lo stato di un selettore file: restano solo i nomi base.
 pub fn sanitize_file_chooser_state(chooser: &mut serde_json::Value) {
+    redact_fields(chooser, &["origin", "url"], true);
     redact_fields(chooser, &["error"], false);
 }
 
@@ -403,6 +582,7 @@ struct ActiveSession {
 pub struct BrowserLiveManager {
     sessions: Arc<Mutex<HashMap<u64, ActiveSession>>>,
     next_id: AtomicU64,
+    uploads: Arc<UploadRegistry>,
 }
 
 impl Default for BrowserLiveManager {
@@ -416,6 +596,7 @@ impl BrowserLiveManager {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
+            uploads: Arc::new(UploadRegistry::default()),
         }
     }
 
@@ -450,6 +631,7 @@ impl BrowserLiveManager {
             if let Some(session) = lock.remove(id) {
                 let _ = session.stop_tx.send(());
             }
+            self.uploads.remove(*id);
         }
         ids.len()
     }
@@ -493,8 +675,12 @@ pub async fn browser_live_connect(
 
     let identity_clone = identity.clone();
     let sessions_map = manager.sessions.clone();
+    let uploads_map = manager.uploads.clone();
 
     tokio::spawn(async move {
+        // Ultima URL vista sul canale: l'origine della richiesta di caricamento
+        // la usa quando il chooser non la dichiara da solo.
+        let mut current_url = String::new();
         let connect_result = connect_async(&endpoint).await;
         let (mut ws_stream, _) = match connect_result {
             Ok(pair) => pair,
@@ -595,6 +781,9 @@ pub async fn browser_live_connect(
                                                 .unwrap_or_else(|| identity_clone.clone());
                                             let mut state_val = val.get("state").cloned().unwrap_or(serde_json::Value::Null);
                                             sanitize_tab_state(&mut state_val);
+                                            if let Some(url) = tab_state_url(&state_val) {
+                                                current_url = url;
+                                            }
                                             let _ = on_event.send(BrowserLiveEvent::Connected {
                                                 identity: identity_val,
                                                 state: state_val,
@@ -603,6 +792,23 @@ pub async fn browser_live_connect(
                                         "tab_state" => {
                                             if let Some(mut state) = val.get("state").cloned() {
                                                 sanitize_tab_state(&mut state);
+                                                if let Some(url) = tab_state_url(&state) {
+                                                    // Navigare altrove chiude la richiesta: la
+                                                    // pagina che ha aperto il file input non c'e'
+                                                    // piu', quindi il chooser va annullato.
+                                                    if !current_url.is_empty() && url != current_url {
+                                                        if let Some(pending) = uploads_map.remove(session_id) {
+                                                            let cancel = serde_json::json!({
+                                                                "type": "cancel_file_chooser",
+                                                                "chooserId": pending.chooser_id,
+                                                            });
+                                                            let _ = ws_stream
+                                                                .send(Message::Text(cancel.to_string().into()))
+                                                                .await;
+                                                        }
+                                                    }
+                                                    current_url = url;
+                                                }
                                                 let _ = on_event.send(BrowserLiveEvent::TabState { state });
                                             }
                                         }
@@ -674,6 +880,58 @@ pub async fn browser_live_connect(
                                         "file_chooser_state" => {
                                             if let Some(mut chooser) = val.get("chooser").cloned() {
                                                 sanitize_file_chooser_state(&mut chooser);
+                                                let chooser_id = chooser
+                                                    .get("chooserId")
+                                                    .and_then(|id| id.as_str())
+                                                    .unwrap_or_default()
+                                                    .to_string();
+                                                let status = chooser
+                                                    .get("status")
+                                                    .and_then(|status| status.as_str())
+                                                    .unwrap_or_default();
+                                                if !chooser_id.is_empty() && status == "pending-choice" {
+                                                    let request = UploadRequest {
+                                                        session_id,
+                                                        origin: chooser_origin(&chooser)
+                                                            .unwrap_or_else(|| current_url.clone()),
+                                                        accept: chooser_accept(&chooser),
+                                                        multiple: chooser
+                                                            .get("mode")
+                                                            .and_then(|mode| mode.as_str())
+                                                            == Some("multiple"),
+                                                        chooser_id: chooser_id.clone(),
+                                                    };
+                                                    // La vista tiene una sola richiesta: la
+                                                    // precedente, se diversa, si annulla.
+                                                    let previous = uploads_map.insert(request.clone());
+                                                    let replaced = previous
+                                                        .as_ref()
+                                                        .filter(|old| old.chooser_id != request.chooser_id);
+                                                    if let Some(old) = replaced {
+                                                        let cancel = serde_json::json!({
+                                                            "type": "cancel_file_chooser",
+                                                            "chooserId": old.chooser_id,
+                                                        });
+                                                        let _ = ws_stream
+                                                            .send(Message::Text(cancel.to_string().into()))
+                                                            .await;
+                                                    }
+                                                    if previous
+                                                        .as_ref()
+                                                        .map(|old| old.chooser_id != request.chooser_id)
+                                                        .unwrap_or(true)
+                                                    {
+                                                        let _ = on_event.send(BrowserLiveEvent::UploadRequest {
+                                                            session_id: request.session_id,
+                                                            chooser_id: request.chooser_id,
+                                                            origin: request.origin,
+                                                            accept: request.accept,
+                                                            multiple: request.multiple,
+                                                        });
+                                                    }
+                                                } else if !chooser_id.is_empty() {
+                                                    uploads_map.drop_chooser(session_id, &chooser_id);
+                                                }
                                                 let _ = on_event.send(BrowserLiveEvent::FileChooserState { chooser });
                                             }
                                         }
@@ -705,6 +963,7 @@ pub async fn browser_live_connect(
         }
 
         sessions_map.lock().remove(&session_id);
+        uploads_map.remove(session_id);
         let _ = on_event.send(BrowserLiveEvent::Disconnected);
     });
 
@@ -714,8 +973,9 @@ pub async fn browser_live_connect(
 /// Messaggi che possono nascere solo qui nel backend, mai nel webview.
 ///
 /// `authorize_upload` porta percorsi del filesystem: l'unico produttore
-/// legittimo e' `browser_live_pick_upload_files`, dopo la scelta dell'utente nel
-/// dialogo di sistema. Accettarlo dal webview renderebbe falsa quella garanzia.
+/// legittimo e' `browser_live_pick_upload_files`, dopo che l'utente ha scelto
+/// nello sfogliatore agganciato alla vista browser. Accettarlo dal webview
+/// renderebbe falsa quella garanzia.
 const BACKEND_ONLY_MESSAGE_TYPES: &[&str] = &["authorize_upload"];
 
 /// Invia un messaggio di controllo JSON al server live (takeover, input, return_control, set_privacy, etc.).
@@ -728,73 +988,40 @@ pub async fn browser_live_send_message(
     if let Some(kind) = message.get("type").and_then(|t| t.as_str()) {
         if BACKEND_ONLY_MESSAGE_TYPES.contains(&kind) {
             return Err(crate::tr!(
-                format!(
-                    "Messaggio '{kind}' consentito solo al selettore file nativo"
-                ),
-                format!("Message '{kind}' is only allowed from the native file picker")
+                format!("Messaggio '{kind}' consentito solo allo sfogliatore di Studio"),
+                format!("Message '{kind}' is only allowed from the Studio file browser")
             ));
         }
     }
     manager.send_message(session_id, Message::Text(message.to_string().into()))
 }
 
-/// Apre il selettore file nativo e autorizza i percorsi scelti per un file input.
+/// Chiude la richiesta di caricamento con i percorsi scelti nello sfogliatore.
 ///
-/// Il webview non puo' fornire percorsi: il messaggio `authorize_upload` nasce
-/// qui, dopo che l'utente ha scelto nel dialogo di sistema. E' l'unico punto in
-/// cui un percorso del filesystem entra nel canale live, e non esiste alcun
-/// comando che conceda accesso generico al filesystem al browser gestito.
+/// Il selettore del sistema non si apre piu': la finestra mostra il pannello
+/// agganciato alla vista browser, e qui arrivano solo i percorsi che l'utente
+/// ha scelto. Il messaggio `authorize_upload` nasce in questo comando, quindi
+/// l'unico punto in cui un percorso del filesystem entra nel canale live resta
+/// la scelta esplicita dell'utente; nessun comando concede accesso generico al
+/// filesystem al browser gestito. Elenco vuoto = Annulla: il chooser della
+/// pagina si chiude con zero file invece di restare pendente.
 #[tauri::command]
-pub async fn browser_live_pick_upload_files(
-    app: AppHandle,
+pub fn browser_live_pick_upload_files(
     session_id: u64,
     chooser_id: String,
-    multiple: bool,
+    paths: Vec<String>,
     manager: State<'_, BrowserLiveManager>,
 ) -> Result<usize, String> {
-    use tauri_plugin_dialog::DialogExt;
-
-    let (tx, rx) = oneshot::channel::<Vec<String>>();
-    let builder = app.dialog().file().set_title(crate::tr!(
-        "Scegli i file da caricare",
-        "Choose the files to upload"
-    ));
-    if multiple {
-        builder.pick_files(move |paths| {
-            let chosen = paths
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|p| p.into_path().ok())
-                .map(|p| p.to_string_lossy().to_string())
-                .collect();
-            let _ = tx.send(chosen);
-        });
-    } else {
-        builder.pick_file(move |path| {
-            let chosen = path
-                .and_then(|p| p.into_path().ok())
-                .map(|p| vec![p.to_string_lossy().to_string()])
-                .unwrap_or_default();
-            let _ = tx.send(chosen);
-        });
-    }
-
-    let paths = rx.await.map_err(|_| {
-        crate::tr!("Selezione file annullata", "File selection cancelled").to_string()
-    })?;
-    if paths.is_empty() {
-        // Annullamento esplicito: il chooser della pagina va chiuso, non lasciato pendente.
-        let cancel = serde_json::json!({ "type": "cancel_file_chooser", "chooserId": chooser_id });
-        manager.send_message(session_id, Message::Text(cancel.to_string().into()))?;
-        return Ok(0);
-    }
-    let count = paths.len();
-    let authorize = serde_json::json!({
-        "type": "authorize_upload",
-        "chooserId": chooser_id,
-        "paths": paths
-    });
-    manager.send_message(session_id, Message::Text(authorize.to_string().into()))?;
+    let request = manager.uploads.take(session_id, &chooser_id)?;
+    let (message, count) = match upload_reply(&request, paths) {
+        Ok(reply) => reply,
+        Err(error) => {
+            // Risposta rifiutata: la richiesta resta aperta per riprovare.
+            manager.uploads.insert(request);
+            return Err(error);
+        }
+    };
+    manager.send_message(session_id, Message::Text(message.to_string().into()))?;
     Ok(count)
 }
 
@@ -807,6 +1034,7 @@ pub async fn browser_live_disconnect(
     if let Some(session) = manager.sessions.lock().remove(&session_id) {
         let _ = session.stop_tx.send(());
     }
+    manager.uploads.remove(session_id);
     Ok(())
 }
 #[cfg(test)]
@@ -890,6 +1118,127 @@ mod tests {
         assert_eq!(manager.detach_window("main"), 1);
         assert_eq!(manager.detach_window("main"), 0);
         assert!(manager.send_message(1, Message::Text("{}".into())).is_err());
+    }
+
+    fn pending_upload(session_id: u64, chooser_id: &str, multiple: bool) -> UploadRequest {
+        UploadRequest {
+            session_id,
+            chooser_id: chooser_id.to_string(),
+            origin: "http://localhost:5173".to_string(),
+            accept: vec![".pdf".to_string()],
+            multiple,
+        }
+    }
+
+    fn absolute_path(name: &str) -> String {
+        std::env::temp_dir()
+            .join(name)
+            .to_string_lossy()
+            .to_string()
+    }
+
+    #[test]
+    fn upload_empty_answer_completes_chooser_with_no_files() {
+        let registry = UploadRegistry::default();
+        registry.insert(pending_upload(7, "chooser-1", false));
+        let request = registry.take(7, "chooser-1").expect("richiesta in attesa");
+
+        let (message, count) = upload_reply(&request, Vec::new()).expect("risposta valida");
+        assert_eq!(count, 0);
+        assert_eq!(message["type"], "cancel_file_chooser");
+        assert_eq!(message["chooserId"], "chooser-1");
+
+        // Una seconda risposta non trova piu' nulla: il chooser e' gia' chiuso.
+        assert!(registry.take(7, "chooser-1").is_err());
+    }
+
+    #[test]
+    fn upload_multiple_answer_authorizes_every_chosen_path() {
+        let registry = UploadRegistry::default();
+        registry.insert(pending_upload(7, "chooser-2", true));
+        let request = registry.take(7, "chooser-2").expect("richiesta in attesa");
+        let paths = vec![absolute_path("fattura.pdf"), absolute_path("logo.pdf")];
+
+        let (message, count) = upload_reply(&request, paths.clone()).expect("risposta valida");
+        assert_eq!(count, 2);
+        assert_eq!(message["type"], "authorize_upload");
+        assert_eq!(message["chooserId"], "chooser-2");
+        assert_eq!(message["paths"], serde_json::json!(paths));
+    }
+
+    #[test]
+    fn upload_single_chooser_refuses_more_than_one_path() {
+        let request = pending_upload(7, "chooser-3", false);
+        let paths = vec![absolute_path("a.pdf"), absolute_path("b.pdf")];
+        assert!(upload_reply(&request, paths).is_err());
+    }
+
+    #[test]
+    fn upload_unknown_chooser_id_is_rejected() {
+        let registry = UploadRegistry::default();
+        registry.insert(pending_upload(7, "chooser-4", false));
+
+        assert!(registry.take(7, "chooser-unknown").is_err());
+        // Il rifiuto non consuma la richiesta vera.
+        assert!(registry.take(7, "chooser-4").is_ok());
+    }
+
+    #[test]
+    fn upload_answer_for_another_session_is_rejected() {
+        let registry = UploadRegistry::default();
+        registry.insert(pending_upload(7, "chooser-5", false));
+
+        assert!(registry.take(8, "chooser-5").is_err());
+        // La vista giusta conserva la sua richiesta.
+        assert!(registry.take(7, "chooser-5").is_ok());
+    }
+
+    #[test]
+    fn upload_registry_keeps_one_request_per_view() {
+        let registry = UploadRegistry::default();
+        assert!(registry.insert(pending_upload(7, "first", false)).is_none());
+        let previous = registry.insert(pending_upload(7, "second", true));
+        assert_eq!(
+            previous.map(|request| request.chooser_id),
+            Some("first".into())
+        );
+        assert!(registry.take(7, "first").is_err());
+        assert!(registry.take(7, "second").is_ok());
+    }
+
+    #[test]
+    fn upload_chooser_origin_and_accept_are_sanitized() {
+        let chooser = serde_json::json!({
+            "origin": "https://user:SuperSecretPassword@example.com/api?token=1",
+            "accept": [".pdf", "image/*"],
+        });
+        let origin = chooser_origin(&chooser).expect("origine presente");
+        assert!(!origin.contains("SuperSecretPassword"));
+        assert!(origin.contains("example.com"));
+        assert_eq!(chooser_accept(&chooser), vec![".pdf", "image/*"]);
+    }
+
+    #[test]
+    fn upload_relative_path_is_rejected() {
+        let request = pending_upload(7, "chooser-6", true);
+        assert!(upload_reply(&request, vec!["documenti/fattura.pdf".to_string()]).is_err());
+    }
+
+    #[test]
+    fn upload_request_event_ids_are_camel_case() {
+        let event = BrowserLiveEvent::UploadRequest {
+            session_id: 3,
+            chooser_id: "chooser-7".to_string(),
+            origin: "http://localhost:5173".to_string(),
+            accept: vec![".pdf".to_string()],
+            multiple: false,
+        };
+        let value = serde_json::to_value(&event).expect("evento serializzabile");
+        assert_eq!(value["type"], "upload_request");
+        assert_eq!(value["sessionId"], 3);
+        assert_eq!(value["chooserId"], "chooser-7");
+        assert_eq!(value["accept"], serde_json::json!([".pdf"]));
+        assert_eq!(value["multiple"], false);
     }
 
     #[test]

@@ -20,12 +20,15 @@
 		open = false,
 		detection = null,
 		candidates = [],
+		/** La domanda arriva da un'altra macchina (R-MI-78): il suo nome va detto. */
+		machine = null,
 		onConfirm,
 		onCancel
 	}: {
 		open?: boolean;
 		detection?: StackDetection | null;
 		candidates?: UntrackedCandidate[];
+		machine?: string | null;
 		/** Riceve i percorsi selezionati (eventualmente vuoti) e quelli mostrati. */
 		onConfirm: (accepted: string[]) => void;
 		onCancel: () => void;
@@ -128,6 +131,9 @@
 
 	{#snippet body()}
 		<p class="dialog-subtitle">{m.laneprofile_subtitle({ count: candidates.length })}</p>
+		{#if machine}
+			<p class="machine-line">{m.remote_confirm_machine({ machine })}</p>
+		{/if}
 
 		<div class="profile-box">
 			<span class="label">{m.laneprofile_stack_label()}</span>
@@ -221,6 +227,13 @@
 		line-height: 1.4;
 		color: var(--ink-muted);
 		font-variant-numeric: tabular-nums;
+	}
+
+	.machine-line {
+		margin: 0;
+		font-size: var(--text-label);
+		font-weight: 500;
+		color: var(--ink);
 	}
 
 	.label {

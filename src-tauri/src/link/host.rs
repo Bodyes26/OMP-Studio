@@ -3,11 +3,36 @@ use super::*;
 use tauri::ipc::InvokeResponseBody;
 use tauri::Listener;
 
-const HOST_EVENTS: [&str; 3] = ["studio://file-changed", "lab://changed", "diagram://new"];
+/*
+ * L'allowlist degli eventi che attraversano il link. Deve restare identica a
+ * `REMOTE_EVENTS` in `src/lib/backend/projectScope.ts`: un evento aggiunto da
+ * un lato solo sparisce in silenzio dall'altra macchina, che e' esattamente il
+ * difetto di R-MI-77 (anteprime e diagrammi mai arrivati). Il test
+ * `the_remote_event_allowlist_matches_the_frontend` confronta i due elenchi.
+ */
+const HOST_EVENTS: [&str; 4] = ["studio://file-changed", "lab://changed", "diagram://new", "preview://new"];
+
+/*
+ * Gli eventi che aprono un pannello nella corsia (anteprima, whiteboard).
+ * Oltre a `link:event:<macchina>:<evento>` ricevono `link:surface-event`, che
+ * porta con se' la macchina: senza quel nome il frontend non puo' rimappare
+ * `project_id` sull'id della copia e aprirebbe il progetto locale omonimo
+ * (R-MI-77). Gli altri eventi non lo ricevono per non duplicare il traffico.
+ */
+const SURFACE_EVENTS: [&str; 2] = ["preview://new", "diagram://new"];
 
 pub(super) struct HostEvent {
     name: &'static str,
     payload: String,
+}
+
+/// Il prototipo di un diagramma e' testo: un evento senza sorgente
+/// aprirebbe una whiteboard vuota sull'altra macchina.
+fn require_text(value: &Value, keys: &[&str]) -> Result<(), String> {
+    let found = keys.iter().any(|key| {
+        value.get(*key).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())
+    });
+    if found { Ok(()) } else { Err(format!("Missing {}", keys.join("/"))) }
 }
 
 fn shared_event(name: &'static str, payload: &str, roots: &super::access::Roots) -> Result<HostEvent, String> {
@@ -18,8 +43,38 @@ fn shared_event(name: &'static str, payload: &str, roots: &super::access::Roots)
         let value: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
         if value.get("path").and_then(Value::as_str).is_none() { return Err("Missing changed file path".into()); }
         roots.authorize("host_event", &value)?;
+    } else if name == "preview://new" {
+        let value: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+        require_text(&value, &["file_path", "filePath"])?;
+        // `cwd` e' la radice della corsia che ha prodotto il prototipo: come
+        // per ogni altro comando deve stare dentro le radici di questa
+        // macchina. `file_path` e' relativo a quella radice, ma se arrivasse
+        // assoluto lo si confina allo stesso modo.
+        if let Some(file) = value.get("file_path").or_else(|| value.get("filePath")).and_then(Value::as_str) {
+            if std::path::Path::new(file).is_absolute() { roots.authorize("host_event", &json!({ "path": file }))?; }
+        }
+        roots.authorize("host_event", &value)?;
+    } else if name == "diagram://new" {
+        let value: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+        require_text(&value, &["mermaid"])?;
+        roots.authorize("host_event", &value)?;
     }
     Ok(HostEvent { name, payload: payload.to_owned() })
+}
+
+/// Involucro di `link:surface-event`: macchina, nome dell'evento e payload.
+/// Il payload e' gia' JSON validato e si incorpora come valore (non come
+/// stringa), cosi' la finestra non deve riparsarlo.
+fn surface_event_json(machine: &str, event: &str, payload: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(payload.len() + machine.len() + 48);
+    out.push_str("{\"machine\":");
+    out.push_str(&serde_json::to_string(machine).map_err(|error| error.to_string())?);
+    out.push_str(",\"event\":");
+    out.push_str(&serde_json::to_string(event).map_err(|error| error.to_string())?);
+    out.push_str(",\"payload\":");
+    out.push_str(payload);
+    out.push('}');
+    Ok(out)
 }
 
 type ActionResult = Result<Value, Value>;
@@ -75,10 +130,10 @@ impl Runtime {
         let kind = command.get("kind").and_then(Value::as_str).ok_or("Missing host action kind")?;
         let scope = action_permission(kind)?;
         let config = self.config.lock();
-        if !config.enabled { return Err("Instance link is disabled".into()); }
-        let peer = config.peers.get(peer).ok_or("Device pairing was revoked")?;
+        if !config.enabled { return Err(LINK_DISABLED.into()); }
+        let peer = config.peers.get(peer).ok_or(PAIRING_REVOKED)?;
         let allowed = match scope { "read" => true, "agents" => peer.permissions.agents, "files" => peer.permissions.files, _ => false };
-        if allowed { Ok(()) } else { Err(format!("Permission denied: {scope}")) }
+        if allowed { Ok(()) } else { Err(permission_denied(scope)) }
     }
 
     async fn host_action(&self, peer: Option<String>, command: Value) -> ActionResult {
@@ -86,7 +141,7 @@ impl Runtime {
         let permission = action_permission(kind).map_err(Value::String)?;
         let name = if let Some(id) = &peer {
             self.authorize_action(id, &command).map_err(Value::String)?;
-            self.config.lock().peers.get(id).ok_or_else(|| json!("Device pairing was revoked"))?.name.clone()
+            self.config.lock().peers.get(id).ok_or_else(|| json!(PAIRING_REVOKED))?.name.clone()
         } else { self.config.lock().name.clone() };
         // Stessa regola di `serve_request`: una riga INFO per le azioni, un
         // conteggio per le letture (S2-07).
@@ -95,14 +150,18 @@ impl Runtime {
         let command_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.actions.lock().insert(command_id.clone(), PendingAction { result: tx });
+        // MI-12: la scadenza si decide prima di cedere il comando all'evento.
+        let timeout = command_timeout(kind);
         let event = json!({ "commandId": command_id, "device": { "id": peer.as_deref().unwrap_or(&self.id), "name": name }, "command": command });
         if let Err(error) = self.app.emit_to("main", "link:command", &event) {
             self.actions.lock().remove(&command_id);
             return Err(json!(error.to_string()));
         }
-        let result = tokio::time::timeout(REQUEST_TIMEOUT, rx).await;
+        // Un avvio o una conferma scadono prima e dicono che l'esito non e'
+        // noto; le azioni lunghe tengono il tetto di sempre.
+        let result = tokio::time::timeout(timeout, rx).await;
         self.actions.lock().remove(&command_id);
-        result.map_err(|_| json!("Host action timed out; its outcome may be unknown"))?
+        result.map_err(|_| json!(TIMEOUT_UNKNOWN_OUTCOME))?
             .map_err(|_| json!("Host action response was interrupted"))?
     }
 }
@@ -294,6 +353,14 @@ impl Runtime {
                     let bytes = read_body(&mut recv, len).await?;
                     let payload = String::from_utf8(bytes).map_err(|error| error.to_string())?;
                     validate_json(&payload)?;
+                    if SURFACE_EVENTS.contains(&event.as_ref()) {
+                        // R-MI-77: la finestra riceve il nome della macchina
+                        // insieme al payload e rimappa `project_id` sulla copia
+                        // giusta prima di instradare l'apertura.
+                        let surface = surface_event_json(&peer, event.as_ref(), &payload)?;
+                        self.app.emit_str_to("main", "link:surface-event", surface)
+                            .map_err(|error| error.to_string())?;
+                    }
                     self.app.emit_str_to("main", &format!("link:event:{peer}:{event}"), payload)
                         .map_err(|error| error.to_string())?;
                     continue;
@@ -375,6 +442,85 @@ mod tests {
         assert!(shared_event("auth:secret", &changed, &roots).is_err());
         assert!(shared_event("lab://changed", "{}); alert(1)", &roots).is_err());
         std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn a_shared_preview_stays_inside_the_project_roots() {
+        let temp = std::env::temp_dir().join(format!("studio-preview-event-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut roots = super::super::access::Roots::default();
+        roots.update(&json!({ "projectRoot": temp, "projects": [], "lanes": [] }).to_string()).unwrap();
+        // R-MI-77: senza `preview://new` nell'allowlist l'anteprima prodotta
+        // sull'altra macchina non arrivava mai alla finestra in uso.
+        let accepted = json!({
+            "id": "prev-1",
+            "file_path": "proto/card.html",
+            "cwd": temp.to_string_lossy(),
+            "session_id": "sess-1",
+            "project_id": "p1"
+        }).to_string();
+        assert_eq!(shared_event("preview://new", &accepted, &roots).unwrap().payload, accepted);
+        // La cartella della corsia che esegue e' un percorso come gli altri:
+        // fuori dalle radici il peer non puo' far leggere file alla finestra.
+        let outside = json!({
+            "id": "prev-2",
+            "file_path": "proto/card.html",
+            "cwd": temp.parent().unwrap().to_string_lossy()
+        }).to_string();
+        assert!(shared_event("preview://new", &outside, &roots).is_err());
+        let absolute = json!({
+            "id": "prev-3",
+            "file_path": temp.parent().unwrap().join("private.html").to_string_lossy(),
+            "cwd": temp.to_string_lossy()
+        }).to_string();
+        assert!(shared_event("preview://new", &absolute, &roots).is_err());
+        let no_file = json!({ "id": "prev-4", "cwd": temp.to_string_lossy() }).to_string();
+        assert!(shared_event("preview://new", &no_file, &roots).is_err());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn a_surface_event_carries_the_machine_and_the_payload_as_a_value() {
+        let payload = json!({ "id": "prev-1", "project_id": "p1", "lane_id": "main" }).to_string();
+        let wrapped = surface_event_json("macbook", "preview://new", &payload).unwrap();
+        let value: Value = serde_json::from_str(&wrapped).unwrap();
+        assert_eq!(value.get("machine"), Some(&json!("macbook")));
+        assert_eq!(value.get("event"), Some(&json!("preview://new")));
+        // Il payload resta un oggetto: la finestra lo instrada senza riparsarlo
+        // da una stringa (e senza fidarsi di una stringa costruita a mano).
+        assert_eq!(value.get("payload").and_then(|p| p.get("project_id")), Some(&json!("p1")));
+    }
+
+    #[test]
+    fn the_remote_event_allowlist_matches_the_frontend() {
+        // F18: l'allowlist vive qui e in `REMOTE_EVENTS`. Se una delle due
+        // cresce da sola, l'evento sparisce in silenzio dall'altra macchina.
+        let frontend = include_str!("../../../src/lib/backend/projectScope.ts");
+        let mut declared: Vec<&str> = frontend
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('\''))
+            .filter_map(|rest| rest.split_once("': true").map(|(name, _)| name))
+            .collect();
+        let mut rust: Vec<&str> = HOST_EVENTS.to_vec();
+        declared.sort_unstable();
+        rust.sort_unstable();
+        assert_eq!(declared, rust, "REMOTE_EVENTS e HOST_EVENTS devono coincidere");
+
+        // Lo stesso per il sottoinsieme degli eventi che aprono un pannello:
+        // `SURFACE_EVENTS` decide cosa riceve `link:surface-event`.
+        let surfaces = include_str!("../../../src/lib/remote/surfaceEvents.ts");
+        let declared_surface = surfaces
+            .lines()
+            .find(|line| line.trim_start().starts_with("export const SURFACE_EVENTS"))
+            .expect("SURFACE_EVENTS non trovato in remote/surfaceEvents.ts");
+        let mut frontend_surface: Vec<&str> = declared_surface.split('\'').skip(1).step_by(2).collect();
+        let mut rust_surface: Vec<&str> = SURFACE_EVENTS.to_vec();
+        frontend_surface.sort_unstable();
+        rust_surface.sort_unstable();
+        assert_eq!(frontend_surface, rust_surface, "SURFACE_EVENTS deve coincidere col frontend");
+        for name in SURFACE_EVENTS {
+            assert!(HOST_EVENTS.contains(&name), "{name} apre un pannello e deve attraversare il link");
+        }
     }
 
     #[test]

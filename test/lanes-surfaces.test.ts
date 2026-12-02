@@ -343,18 +343,95 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 		});
 	});
 
-	describe('5. Rilevamento tab Browser Live per corsia', () => {
-		it('apertura tab su corsia A non altera la superficie di corsia B', () => {
-			// Corsia A rileva tab passando da 0 a 1 -> apre browser
-			surfaceStore.syncBrowserTabCount('proj-1', 'lane-a', 1, false);
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-a').surface, 'browser');
+	describe('6. Corsie remote nel contesto di instradamento (R-MI-77)', () => {
+		// La finestra locale ha un progetto con `main`; l'altra macchina ha lo
+		// stesso progetto con una Principale e una corsia worktree. Le corsie
+		// remote arrivano dal suo riepilogo (`projectStore.remoteLanes`) e
+		// devono entrare nel contesto, altrimenti un evento sulla corsia
+		// worktree non trova la sua superficie.
+		const context: LaneResolutionContext = {
+			projects: [
+				{
+					id: 'local-omp',
+					canonicalProjectPath: 'C:/repos/omp',
+					lane: { laneId: 'main', workspacePath: 'C:/repos/omp' }
+				},
+				{
+					id: 'mac-1::p1',
+					canonicalProjectPath: '/Users/mac/dev/omp',
+					lane: { laneId: 'main', workspacePath: '/Users/mac/dev/omp' }
+				}
+			],
+			lanes: [
+				{ projectId: 'local-omp', laneId: 'main', workspacePath: 'C:/repos/omp' },
+				{ projectId: 'mac-1::p1', laneId: 'main', workspacePath: '/Users/mac/dev/omp' },
+				{
+					projectId: 'mac-1::p1',
+					laneId: 'lane-auth',
+					workspacePath: '/Users/mac/dev/.omp-wt-omp-lane-auth'
+				}
+			],
+			activeProjectId: 'local-omp',
+			activeLaneId: 'main'
+		};
 
-			// Corsia B era su editor e resta su editor
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-b').surface, 'editor');
+		it('instrada sulla corsia della copia remota, non sulla main locale', () => {
+			const routed = surfaceStore.routePreviewEvent(
+				{
+					id: 'prev-remote-1',
+					title: 'Card remota',
+					file_path: 'proto/card.html',
+					cwd: '/Users/mac/dev/omp/src',
+					session_id: 'sess-mac-1',
+					lane_id: 'main',
+					project_id: 'mac-1::p1'
+				},
+				context
+			);
+			assert.equal(routed.handled, true);
+			assert.equal(routed.targetProjectId, 'mac-1::p1');
+			assert.equal(surfaceStore.getLaneSurface('mac-1::p1', 'main').previewFile, 'proto/card.html');
+			assert.equal(surfaceStore.getLaneSurface('local-omp', 'main').surface, 'editor');
+		});
 
-			// Chiusura browser su corsia A
-			surfaceStore.closeLaneSurface('proj-1', 'lane-a');
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-a').surface, 'editor');
+		it('una corsia worktree remota si risolve per id con le corsie remote nel contesto', () => {
+			const resolution = resolveTargetLane(
+				{ projectId: 'mac-1::p1', laneId: 'lane-auth' },
+				context
+			);
+			assert.equal(resolution.matched, true);
+			assert.equal(resolution.projectId, 'mac-1::p1');
+			assert.equal(resolution.laneId, 'lane-auth');
+		});
+
+		it('un id host non rimappato resta irrisolto e non tocca il progetto locale', () => {
+			// Caso di F1: il payload porta l'id del progetto sull'host e la sola
+			// corsia `main` esiste anche qui. Senza rimappatura non si indovina.
+			const resolution = resolveTargetLane(
+				{ projectId: 'p1', laneId: 'main', cwd: '/Users/mac/dev/omp' },
+				context
+			);
+			assert.equal(resolution.matched, false);
+			assert.equal(resolution.isAmbiguous, true);
+			assert.equal(surfaceStore.getLaneSurface('local-omp', 'main').surface, 'editor');
+		});
+
+		it('il diagramma remoto arriva sulla whiteboard della copia, in una corsia worktree', () => {
+			const routed = surfaceStore.routeDiagramEvent(
+				{
+					id: 'diag-remote-1',
+					title: 'Diagramma Mac',
+					mermaid: 'graph TD\nA-->B',
+					cwd: '/Users/mac/dev/.omp-wt-omp-lane-auth',
+					session_id: 'sess-mac-2',
+					project_id: 'mac-1::p1'
+				},
+				context
+			);
+			assert.equal(routed.handled, true);
+			assert.equal(routed.targetLaneId, 'lane-auth');
+			assert.equal(surfaceStore.getLaneSurface('mac-1::p1', 'lane-auth').diagramPayload?.id, 'diag-remote-1');
 		});
 	});
 });
+

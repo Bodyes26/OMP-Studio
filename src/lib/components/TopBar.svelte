@@ -3,6 +3,7 @@
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
+	import { countQueuedAcrossCopies } from '#lib/stores/remoteQueue.ts';
 	import { settingsStore, type ProjectBarOrder, type SettingsSection } from '#lib/stores/settings.svelte.ts';
 	import { filesOnRight } from '#lib/panelGeometry.ts';
 	import { themeStore } from '#lib/stores/theme.svelte.ts';
@@ -65,9 +66,9 @@
 	import { projectJumpLabel } from '#lib/shortcuts/shortcutMatch.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import { labApi } from '#lib/lab/api.ts';
-	import { openLabEntry, reportLabDeleteFailure } from '#lib/lanes/laneActions.ts';
+	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import { deleteLabPrototype } from '#lib/lanes/laneLifecycle.ts';
-	import { ask } from '@tauri-apps/plugin-dialog';
+	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
 	import { createAdaptivePoller } from '#lib/utils/windowActivity.svelte.ts';
 
 	let {
@@ -124,6 +125,7 @@
 	async function handleGhostButtonClick(event: MouseEvent) {
 		event.preventDefault();
 		event.stopPropagation();
+		ghostMenuAnchor = event.currentTarget as HTMLElement;
 		const drafts = await labApi.listIndex(null).catch(() => []);
 		const items: ContextMenuEntry[] = [
 			{
@@ -177,19 +179,84 @@
 		});
 	}
 
-	// Il menu contestuale non ha una vista di conferma: per un'azione irreversibile
-	// basta il dialogo nativo, che resta leggibile anche con il menu gia' chiuso.
-	async function requestDeleteDraft(prototypeId: string, title: string) {
-		const confirmed = await ask(m.lab_delete_dialog_message({ name: title }), {
-			title: m.lab_delete_dialog_title(),
-			kind: 'warning',
-			okLabel: m.lanestrip_delete_dialog_confirm(),
-			cancelLabel: m.lanestrip_delete_dialog_cancel()
-		});
-		if (!confirmed) return;
-		const outcome = await deleteLabPrototype(null, prototypeId);
-		if (outcome.kind === 'failed') await reportLabDeleteFailure(outcome.message);
+	/** Dove si aggancia la conferma: il pulsante del menu delle bozze, quando la
+	 *  bozza non ha una tessera aperta nella barra. */
+	let ghostMenuAnchor = $state<HTMLElement | null>(null);
+
+	/** Cio' che si perde, letto dal workspace solo all'apertura della conferma. */
+	let draftDelete = $state<{
+		prototypeId: string;
+		title: string;
+		anchor: HTMLElement | null;
+		revisions: number | null;
+		files: number | null;
+	} | null>(null);
+
+	/** La tessera del prototipo aperto, se c'e': la conferma sta sotto la scheda
+	 *  che sparira', non al centro dello schermo. */
+	function draftTabAnchor(prototypeId: string): HTMLElement | null {
+		const draftProject = projectStore.projects.find(
+			(project) => project.labDraft?.prototypeId === prototypeId
+		);
+		if (!draftProject) return null;
+		return (
+			tabsTrackEl?.querySelector<HTMLElement>(
+				`[data-tab-id="${CSS.escape(draftProject.id)}"] button.tab`
+			) ?? null
+		);
 	}
+
+	function requestDeleteDraft(prototypeId: string, title: string) {
+		draftDelete = {
+			prototypeId,
+			title,
+			anchor: draftTabAnchor(prototypeId) ?? ghostMenuAnchor,
+			revisions: null,
+			files: null
+		};
+		// Due letture del workspace (Git e file) per dire quanto si perde: il
+		// popover si apre subito e i numeri arrivano quando ci sono.
+		void labApi
+			.listIndex(null)
+			.then((entries) => entries.find((entry) => entry.id === prototypeId))
+			.then(async (entry) => {
+				if (!entry?.workspacePath) return;
+				const [log, files] = await Promise.all([
+					labApi.log(entry.workspacePath, 100).catch(() => null),
+					labApi.snapshot(entry.workspacePath).catch(() => null)
+				]);
+				const current = draftDelete;
+				if (!current || current.prototypeId !== prototypeId) return;
+				draftDelete = {
+					...current,
+					revisions: log?.length ?? null,
+					files: files?.length ?? null
+				};
+			})
+			.catch(() => undefined);
+	}
+
+	/** L'eliminazione gira dentro il popover: se fallisce, l'errore ci resta
+	 *  con «Riprova» invece di aprire una seconda finestra (COM-003). */
+	async function confirmDeleteDraft() {
+		const target = draftDelete;
+		if (!target) return;
+		const outcome = await deleteLabPrototype(null, target.prototypeId);
+		if (outcome.kind === 'failed') throw new Error(outcome.message);
+		draftDelete = null;
+	}
+
+	const draftDeleteBody = $derived.by(() => {
+		const target = draftDelete;
+		if (!target) return '';
+		return target.revisions === null || target.files === null
+			? m.lab_delete_dialog_message({ name: target.title })
+			: m.lab_delete_loss_counts({
+					name: target.title,
+					revisions: target.revisions,
+					files: target.files
+				});
+	});
 
 	const PROJECT_BAR_ORDER_OPTIONS = $derived.by((): { value: ProjectBarOrder; label: string }[] => [
 		{ value: 'fixed', label: m.topbar_order_fixed() },
@@ -922,7 +989,11 @@
 			     niente sarebbe peggio dell'assenza. -->
 			<div class="tabs" role="tablist" aria-orientation="horizontal" aria-label={m.topbar_open_projects()}>
 		{#each projectOrder.unified as p, tileIndex (p.id)}
-			{@const queued = p.canonicalProjectPath ? taskStore.queuedCountFor(p.canonicalProjectPath) : 0}
+			{@const otherCopies = projectOrder.copiesOf(p)}
+			<!-- Il badge conta le code di tutte le copie, una volta per id
+			     (R-MI-13, F7): il lavoro replicato non vale doppio. -->
+			{@const queued = countQueuedAcrossCopies([p, ...otherCopies].map((copy) =>
+				copy.canonicalProjectPath ? taskStore.tasksFor(copy.canonicalProjectPath) : []))}
 			{@const ready = canRunTask?.(p.id) ?? false}
 			{@const isActive = projectStore.activeId === p.id}
 			{@const showName = isActive || settingsStore.projectBar.label === 'name'}
@@ -934,7 +1005,6 @@
 				? (upstream.behind > 0 ? m.topbar_upstream_behind_aria({ count: upstream.behind }) : '') +
 				  (upstream.ahead > 0 ? m.topbar_upstream_ahead_aria({ count: upstream.ahead }) : '')
 				: ''}
-			{@const otherCopies = projectOrder.copiesOf(p)}
 			{@const aggState = groupAgentState([p, ...otherCopies])}
 			{@const jumpLabel = projectJumpHints.visible ? projectJumpLabel(tileIndex, projectOrder.unified.length) : null}
 			{@const prov = provenance(p)}
@@ -1351,6 +1421,21 @@
 		{/if}
 	</div>
 </header>
+
+<!-- Eliminazione di una bozza del Laboratorio: la conferma sta sotto la
+     scheda che sparira' e l'errore resta nello stesso popover (COM-003). -->
+<AnchoredConfirm
+	open={draftDelete !== null}
+	anchor={draftDelete?.anchor ?? null}
+	title={m.lab_delete_dialog_title()}
+	body={draftDeleteBody}
+	confirmLabel={m.lanestrip_delete_dialog_confirm()}
+	cancelLabel={m.lanestrip_delete_dialog_cancel()}
+	errorTitle={m.lab_delete_failed_title()}
+	tone="danger"
+	onConfirm={confirmDeleteDraft}
+	onCancel={() => (draftDelete = null)}
+/>
 
 {#if panel && panelProject}
 	<ProjectPopover

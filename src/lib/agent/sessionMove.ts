@@ -29,11 +29,10 @@
  */
 
 import { invoke as localInvoke } from '@tauri-apps/api/core';
-import { ask, message } from '@tauri-apps/plugin-dialog';
 import { invoke, LOCAL_MACHINE, BackendRouteError, routeErrorText } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { laneSessionKey, sessionRegistry } from '#lib/agent/sessionRegistry.ts';
-import { getDirtyEditorPaths } from '#lib/editor/editorActivity.svelte.ts';
+import { getDirtyEditorPaths, getDirtyFilesForProject, saveEditorFiles } from '#lib/editor/editorActivity.svelte.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { busyPaths, type CopySyncReport } from '#lib/stores/copySync.svelte.ts';
@@ -196,8 +195,277 @@ export function cancelMachineSwitch(sessionKey: string): void {
 		deferred.cancelled = true;
 		pendingSwitches.delete(sessionKey);
 	}
+	// La scheda decisione dell'attesa si chiude con lo stesso comando: il
+	// composer nascosto non e' l'unico posto da cui si annulla (COM-007).
+	const entry = decisions.get(sessionKey);
+	if (entry) {
+		entry.cancelled = true;
+		const resolve = entry.answer;
+		entry.answer = null;
+		resolve?.({ kind: 'cancel' });
+		closeDecision(entry);
+	}
 	clearNotice(sessionKey);
 }
+
+// ---------------------------------------------------------------------------
+// Scheda decisione dello spostamento (COM-005, COM-007).
+//
+// Il flusso non apre finestre: pubblica una richiesta e aspetta la risposta
+// della scheda che prende il posto del composer. Blocchi e passi sono campi
+// della stessa richiesta, cosi' la scheda cambia stato senza spostarsi:
+// decisione, motivo con l'azione che lo risolve, passi in corso.
+//
+// Lo stato vive fuori dalle rune, come gli avvisi sotto il composer: lo
+// scrive il flusso e lo legge la chat della corsia con un ascoltatore.
+// ---------------------------------------------------------------------------
+
+export type MoveDecisionStepKey = 'align' | 'transfer' | 'resume';
+
+/** Passo dello spostamento: la scheda lo mostra mentre gira. */
+export interface MoveDecisionStep {
+	key: MoveDecisionStepKey;
+	state: 'pending' | 'active' | 'done' | 'failed';
+}
+
+/** Perche' lo spostamento non parte, con l'azione che lo risolve. */
+export type MoveBlock =
+	| { reason: 'agent' | 'question'; machine: string; detail: string }
+	| { reason: 'unsaved'; machine: string; files: string[]; projectId: ProjectId; folder: string; error?: string }
+	| { reason: 'conflict'; machine: string; files: string[]; projectId: ProjectId }
+	| { reason: 'align'; machine: string; detail: string }
+	| { reason: 'offline'; machine: string }
+	| { reason: 'model'; machine: string; model: string };
+
+export interface MoveDecisionRequest {
+	id: number;
+	/** La corsia (chat) che ha chiesto lo spostamento. */
+	sessionKey: string;
+	fromMachine: string;
+	toMachine: string;
+	fromProjectId: ProjectId;
+	toProjectId: ProjectId;
+	/** File modificati che viaggiano: zero quando non c'e' nulla da portare. */
+	files: number;
+	/** Modello della sessione assente sulla destinazione: predefinito e alternative. */
+	model: { requested: string; fallback: string; choices: string[] } | null;
+	/** Blocco attuale, oppure `null` quando si puo' procedere. */
+	block: MoveBlock | null;
+	/** Da quando si aspetta un blocco che si libera da solo (ms epoch). */
+	waitingSince: number | null;
+	/** Passi gia' avviati: vuoto finche' si decide. */
+	steps: MoveDecisionStep[];
+	/** `ask` = si decide o si aspetta; `running` = i passi girano. */
+	phase: 'ask' | 'running';
+}
+
+/** Risposta della scheda: continuare col modello scelto, o annullare. */
+export type MoveAnswer = { kind: 'continue'; model: string | null } | { kind: 'cancel' };
+
+interface MoveDecisionEntry {
+	request: MoveDecisionRequest;
+	/** Sessione che ha chiesto lo spostamento: se la corsia ne riprende un'altra la scheda sparisce. */
+	sessionId: string;
+	/** Risposta attesa dal flusso. */
+	answer: ((answer: MoveAnswer) => void) | null;
+	/** «Annulla» arrivato mentre il flusso aspetta un blocco che si libera. */
+	cancelled: boolean;
+}
+
+const decisions = new Map<string, MoveDecisionEntry>();
+const decisionById = new Map<number, MoveDecisionEntry>();
+const decisionListeners = new Set<() => void>();
+let decisionSeq = 0;
+
+/** La chat di una corsia si iscrive e rilegge `moveDecisionFor`. */
+export function subscribeMoveDecision(listener: () => void): () => void {
+	decisionListeners.add(listener);
+	return () => {
+		decisionListeners.delete(listener);
+	};
+}
+
+/**
+ * La richiesta viva per una corsia. Come per la prenotazione, la scheda vale
+ * per *quella* chat: se la corsia ne ha ripresa un'altra non si mostra piu'
+ * (T11-S5).
+ */
+export function moveDecisionFor(sessionKey: string): MoveDecisionRequest | null {
+	const entry = decisions.get(sessionKey);
+	if (!entry) return null;
+	const current = sessionRegistry.findSessionByKey(sessionKey)?.sessionId;
+	if (entry.sessionId && current !== undefined && current !== entry.sessionId) return null;
+	return entry.request;
+}
+
+function openDecision(request: MoveDecisionRequest, sessionId: string): MoveDecisionEntry {
+	const entry: MoveDecisionEntry = { request, sessionId, answer: null, cancelled: false };
+	decisions.set(request.sessionKey, entry);
+	decisionById.set(request.id, entry);
+	for (const listener of decisionListeners) listener();
+	return entry;
+}
+
+function closeDecision(entry: MoveDecisionEntry): void {
+	if (decisionById.get(entry.request.id) !== entry) return;
+	decisionById.delete(entry.request.id);
+	if (decisions.get(entry.request.sessionKey) === entry) decisions.delete(entry.request.sessionKey);
+	for (const listener of decisionListeners) listener();
+}
+
+function updateDecision(entry: MoveDecisionEntry, patch: Partial<MoveDecisionRequest>): void {
+	entry.request = { ...entry.request, ...patch };
+	for (const listener of decisionListeners) listener();
+}
+
+function setMoveStep(entry: MoveDecisionEntry, key: MoveDecisionStepKey, state: MoveDecisionStep['state']): void {
+	updateDecision(entry, {
+		steps: entry.request.steps.map((step) => (step.key === key ? { ...step, state } : step))
+	});
+}
+
+/** Aspetta la risposta dell'utente alla scheda. */
+function waitForMoveAnswer(entry: MoveDecisionEntry): Promise<MoveAnswer> {
+	const { promise, resolve } = Promise.withResolvers<MoveAnswer>();
+	entry.answer = resolve;
+	return promise;
+}
+
+/**
+ * «Continua»/«Riprova» o «Annulla» dalla scheda. Se il flusso sta aspettando
+ * che un blocco si liberi da solo, «Annulla attesa» interrompe l'attesa.
+ */
+export function answerMoveDecision(id: number, answer: MoveAnswer): void {
+	const entry = decisionById.get(id);
+	if (!entry) return;
+	const resolve = entry.answer;
+	entry.answer = null;
+	if (resolve) resolve(answer);
+	else if (answer.kind === 'cancel') {
+		entry.cancelled = true;
+		closeDecision(entry);
+	}
+}
+
+/** «Annulla»/«Annulla attesa»: la stessa cosa per il flusso. */
+export function cancelMoveDecision(id: number): void {
+	answerMoveDecision(id, { kind: 'cancel' });
+}
+
+/**
+ * «Salva tutto e continua» (COM-007): salva solo i file elencati nel blocco
+ * con l'editor che li ha aperti, poi fa riprovare il flusso. Un salvataggio
+ * che non riesce resta nel blocco con il suo errore: lo spostamento non parte.
+ */
+export async function saveFilesAndContinue(id: number): Promise<void> {
+	const entry = decisionById.get(id);
+	const block = entry?.request.block;
+	if (!entry || !block || block.reason !== 'unsaved') return;
+	try {
+		await saveEditorFiles(block.folder, block.files);
+	} catch (error) {
+		updateDecision(entry, { block: { ...block, error: moveErrorText(error) } });
+		return;
+	}
+	answerMoveDecision(id, { kind: 'continue', model: entry.request.model?.fallback ?? null });
+}
+
+/** «Apri in Git» di un blocco: attiva la copia e apre la colonna Git. */
+export function openMoveBlockGit(id: number): void {
+	const entry = decisionById.get(id);
+	const block = entry?.request.block;
+	if (!entry || !block || block.reason !== 'conflict') return;
+	openGitOn(block.projectId);
+}
+
+// ---------------------------------------------------------------------------
+// Esiti dello spostamento che chiedono un intervento dopo (COM-008).
+//
+// Una finestra «OK» si chiude e il compito sparisce: qui l'esito resta nella
+// chat dove e' successo, con l'azione concreta, finche' non lo si archivia.
+// ---------------------------------------------------------------------------
+
+export type MoveOutcomeTone = 'info' | 'warn' | 'error';
+
+export interface MoveOutcomeAction {
+	label: string;
+	run: () => unknown;
+	primary?: boolean;
+}
+
+export interface MoveOutcome {
+	id: number;
+	/** Lo stesso caso sostituisce la riga precedente: un nuovo tentativo non ne lascia due. */
+	key: string;
+	tone: MoveOutcomeTone;
+	title: string;
+	body?: string;
+	actions: MoveOutcomeAction[];
+}
+
+const moveOutcomes = new Map<string, MoveOutcome[]>();
+const outcomeListeners = new Set<() => void>();
+let outcomeSeq = 0;
+
+/** Il transcript della chat si iscrive e rilegge `moveOutcomesFor`. */
+export function subscribeMoveOutcome(listener: () => void): () => void {
+	outcomeListeners.add(listener);
+	return () => {
+		outcomeListeners.delete(listener);
+	};
+}
+
+export function moveOutcomesFor(sessionKey: string): MoveOutcome[] {
+	return moveOutcomes.get(sessionKey) ?? [];
+}
+
+/** Archivia una riga d'esito. */
+export function dismissMoveOutcome(sessionKey: string, id: number): void {
+	const list = moveOutcomes.get(sessionKey);
+	if (!list) return;
+	moveOutcomes.set(sessionKey, list.filter((row) => row.id !== id));
+	for (const listener of outcomeListeners) listener();
+}
+
+export interface MoveOutcomeInput {
+	key: string;
+	tone: MoveOutcomeTone;
+	title: string;
+	body?: string;
+	actions?: MoveOutcomeAction[];
+}
+
+/** Scrive (o sostituisce) una riga d'esito nella chat indicata. */
+export function noteMoveOutcome(sessionKey: string, outcome: MoveOutcomeInput): void {
+	const list = moveOutcomes.get(sessionKey) ?? [];
+	const existing = list.find((row) => row.key === outcome.key);
+	const row: MoveOutcome = { id: existing?.id ?? ++outcomeSeq, actions: [], ...outcome };
+	moveOutcomes.set(sessionKey, existing ? list.map((item) => (item.key === outcome.key ? row : item)) : [...list, row]);
+	for (const listener of outcomeListeners) listener();
+}
+
+/** Il problema e' sparito da solo (un nuovo tentativo riuscito): la riga va via. */
+function clearMoveOutcome(sessionKey: string, ...keys: string[]): void {
+	const list = moveOutcomes.get(sessionKey);
+	if (!list?.some((row) => keys.includes(row.key))) return;
+	moveOutcomes.set(sessionKey, list.filter((row) => !keys.includes(row.key)));
+	for (const listener of outcomeListeners) listener();
+}
+
+/** «Apri Git su {machine}»: la copia indicata diventa attiva e si apre Git. */
+function openGitOn(projectId: ProjectId): void {
+	const copy = projectStore.projects.find((candidate) => candidate.id === projectId);
+	if (!copy) return;
+	projectStore.setActive(copy.id);
+	window.dispatchEvent(new CustomEvent('studio-show-git'));
+}
+
+/** «Vai su {machine}» / «Apri su {machine}»: si attiva quella copia. */
+function goToCopy(projectId: ProjectId): void {
+	const copy = projectStore.projects.find((candidate) => candidate.id === projectId);
+	if (copy) projectStore.setActive(copy.id);
+}
+
 
 // ---------------------------------------------------------------------------
 // Chi occupa davvero una cartella (D1, D2).
@@ -216,7 +484,9 @@ function folderState(copy: Project, folder: string): CopyOccupation {
 	// I file non salvati li conosce solo la finestra che li ha aperti.
 	if ((copy.machineId ?? LOCAL_MACHINE) === LOCAL_MACHINE) {
 		for (const dirty of getDirtyEditorPaths()) {
-			if (samePathLoose(dirty, folder)) unsaved.push(dirty);
+			// `getDirtyEditorPaths` elenca le cartelle dei progetti con buffer
+			// sporchi: il blocco mostra i file, non la cartella (COM-007).
+			if (samePathLoose(dirty, folder)) unsaved.push(...getDirtyFilesForProject(dirty));
 		}
 	}
 	const lanes: Array<AgentLaneLike> = [copy.lane, ...laneStore.lanesFor(copy.id)];
@@ -354,12 +624,107 @@ async function alignCopies(from: Project, to: Project, fromPath: string, toPath:
 	return alignUntilSettled(round);
 }
 
-/** Traduce l'esito dell'allineamento in un messaggio; `null` se si puo' procedere. */
-function alignBlockedText(verdict: SettledVerdict): string | null {
+/**
+ * L'esito dell'allineamento come blocco della scheda; `null` se si puo'
+ * procedere. Il conflitto porta l'azione che lo risolve (aprire Git sulla
+ * copia dove git non ha unito), il resto la frase del backend.
+ */
+function alignBlock(verdict: SettledVerdict, to: Project): MoveBlock | null {
 	if (verdict === 'aligned') return null;
-	if (verdict.blocked === 'conflict') return m.session_switch_blocked_conflict({ machine: verdict.machine, files: verdict.files.join(', ') });
-	if (verdict.blocked === 'pending') return m.session_switch_blocked_pending({ machine: verdict.machine, detail: verdict.detail });
-	return m.session_move_commit();
+	if (verdict.blocked === 'conflict') {
+		return { reason: 'conflict', machine: verdict.machine, files: verdict.files, projectId: to.id };
+	}
+	if (verdict.blocked === 'pending') return { reason: 'align', machine: verdict.machine, detail: verdict.detail };
+	return { reason: 'align', machine: machineName(to.machineId), detail: m.session_move_commit() };
+}
+
+// ---------------------------------------------------------------------------
+// Dalla regola pura alla scheda (COM-005, COM-007).
+// ---------------------------------------------------------------------------
+
+/**
+ * Quale copia nomina un blocco. Con lo stesso nome su entrambe (due copie
+ * della stessa macchina) conta dove il lavoro c'e' davvero, con lo stesso
+ * ordine di `decideSwitch`: prima la partenza.
+ */
+function blockSide(state: SwitchBlocked, from: Project, to: Project, session: AgentSession): 'from' | 'to' {
+	if (state.machine !== machineName(to.machineId)) return 'from';
+	if (state.machine !== machineName(from.machineId)) return 'to';
+	const here = folderState(from, session.cwd);
+	if (state.blocked === 'agent') return here.working ? 'from' : 'to';
+	if (state.blocked === 'question') return here.question ? 'from' : 'to';
+	return here.unsaved.length > 0 ? 'from' : 'to';
+}
+
+/**
+ * Il blocco come dato per la scheda: motivo, dove, e i file che servono
+ * all'azione che lo risolve. Le frasi le compone la scheda, cosi' il flusso
+ * resta senza testi.
+ */
+function blockedCard(state: SwitchBlocked, from: Project, to: Project, session: AgentSession): MoveBlock {
+	const side = blockSide(state, from, to, session);
+	const copy = side === 'from' ? from : to;
+	const folder = side === 'from' ? session.cwd : to.canonicalProjectPath ?? '';
+	switch (state.blocked) {
+		case 'agent':
+		case 'question':
+			return { reason: state.blocked, machine: state.machine, detail: state.files[0] ?? folder };
+		case 'unsaved': {
+			// La cartella giusta e' quella registrata dall'editor, che puo'
+			// differire dalla radice del progetto (corsia con worktree).
+			const dirty = getDirtyEditorPaths().find((path) => samePathLoose(path, folder)) ?? folder;
+			return { reason: 'unsaved', machine: state.machine, files: state.files, projectId: copy.id, folder: dirty };
+		}
+		case 'conflict':
+			return { reason: 'conflict', machine: state.machine, files: state.files, projectId: copy.id };
+	}
+}
+
+interface MovePlanRead {
+	/** File modificati che viaggiano; zero quando non si sa o non ce ne sono. */
+	files: number;
+	/** Modello chiesto assente: predefinito e alternative della destinazione. */
+	model: MoveDecisionRequest['model'];
+	/** Macchina non raggiungibile o modello mancante senza predefinito. */
+	block: MoveBlock | null;
+}
+
+/** Preventivo delle modifiche: non ferma la scheda, se non si sa si tace il numero. */
+async function filesInFlight(from: Project, session: AgentSession): Promise<number> {
+	const source = from.machineId ?? LOCAL_MACHINE;
+	try {
+		return (await invoke<{ files: number }>('copy_wip_estimate', { projectPath: session.cwd }, { machine: source })).files;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * Cosa sa la scheda prima di chiedere: quanti file viaggiano, se il modello
+ * della sessione esiste sulla destinazione e con quale sostituto, se la
+ * destinazione risponde. Un collegamento caduto e' un blocco della scheda,
+ * non un errore da finestra (COM-007).
+ */
+async function readMovePlan(from: Project, to: Project, session: AgentSession): Promise<MovePlanRead> {
+	const destination = to.machineId ?? LOCAL_MACHINE;
+	const toMachine = machineName(to.machineId);
+	try {
+		await modelSettingsStore.ensureMachineModels(destination);
+	} catch {
+		// Offline: lo dice il config assente qui sotto.
+	}
+	const config = modelSettingsStore.configFor(destination);
+	const requestedModel = session.model ? `${session.model.provider}/${session.model.id}` : '';
+	const known = modelSettingsStore.knownSelectorsFor(destination);
+	const fallback = config?.modelRoles.default ?? '';
+	const missing = Boolean(requestedModel && !known.has(requestedModel));
+	const model = missing && fallback ? { requested: requestedModel, fallback, choices: [...known].sort() } : null;
+	const block: MoveBlock | null = !config
+		? { reason: 'offline', machine: toMachine }
+		: missing && !fallback
+			? { reason: 'model', machine: toMachine, model: requestedModel }
+			: null;
+	return { files: await filesInFlight(from, session), model, block };
 }
 
 // ---------------------------------------------------------------------------
@@ -410,29 +775,43 @@ export async function undoMovedChanges(sessionKey: string, id: number): Promise<
 	// partenza: entro i 30 s dell'avviso l'utente puo' aver scritto li' e
 	// l'agente puo' starci lavorando, e «Annulla» porterebbe via le sue
 	// modifiche fresche mentre gira (R-MI-28).
-	const back = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.fromPath));
 	const forward = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.toPath));
 	const destination = forward ? folderState(forward, payload.toPath) : null;
 	if (destination && (destination.working || destination.question || destination.unsaved.length > 0)) {
 		// L'avviso resta: quando la destinazione si libera l'utente puo' ancora
-		// riportare indietro le modifiche da li'.
-		await message(m.copies_move_busy({ from: machineName(payload.toMachine) }), {
-			title: m.copies_move_title(), kind: 'info'
+		// riportare indietro le modifiche da li'. L'esito e' una riga, non una
+		// finestra che si chiude (COM-008).
+		noteMoveOutcome(sessionKey, {
+			key: 'undo-busy',
+			tone: 'info',
+			title: m.move_outcome_busy_title({ machine: machineName(payload.toMachine) }),
+			body: m.copies_move_busy({ from: machineName(payload.toMachine) })
 		});
 		return;
 	}
 	movedPayloads.delete(id);
+	await bringChangesBack(sessionKey, id, payload);
+}
+
+/** Il ritorno delle modifiche, riprovabile dalla riga d'esito. */
+async function bringChangesBack(sessionKey: string, id: number, payload: MovedPayload): Promise<void> {
+	const back = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.fromPath));
 	try {
 		await moveChangesBetween({
 			fromPath: payload.toPath, toPath: payload.fromPath,
 			fromMachine: payload.toMachine, toMachine: payload.fromMachine,
 			busyPaths: back ? localBusy(back) : []
 		});
+		clearMoveOutcome(sessionKey, 'undo-busy', 'undo-failed');
 		setNotice(sessionKey, { id, kind: 'moved-back', machine: machineName(payload.fromMachine), count: 0 });
 	} catch (error) {
 		clearNotice(sessionKey, id);
-		await message(m.copies_move_failed({ from: machineName(payload.fromMachine), error: String(error) }), {
-			title: m.copies_move_title(), kind: 'error'
+		noteMoveOutcome(sessionKey, {
+			key: 'undo-failed',
+			tone: 'error',
+			title: m.move_outcome_undo_failed_title(),
+			body: m.copies_move_failed({ from: machineName(payload.fromMachine), error: String(error) }),
+			actions: [{ label: m.move_outcome_retry(), run: () => bringChangesBack(sessionKey, id, payload), primary: true }]
 		});
 	}
 }
@@ -579,12 +958,63 @@ async function importTranscript(
 	throw lastError;
 }
 
-async function perform(
-	from: Project,
-	to: Project,
-	session: AgentSession,
-	resume: (result: SessionMoveResume) => Promise<void>
-): Promise<SwitchResult> {
+interface MoveRun {
+	entry: MoveDecisionEntry;
+	from: Project;
+	to: Project;
+	session: AgentSession;
+	resume: (result: SessionMoveResume) => Promise<void>;
+	/** Modello scelto nella scheda: il sostituto sulla destinazione, o `null`. */
+	model: string | null;
+}
+
+function cancelledMove(entry: MoveDecisionEntry): SwitchResult {
+	closeDecision(entry);
+	return 'cancelled';
+}
+
+/** Aspetta che un blocco che si libera da solo sparisca; `false` se si annulla. */
+async function waitUntilFree(entry: MoveDecisionEntry, free: () => boolean): Promise<boolean> {
+	for (;;) {
+		if (entry.cancelled) return false;
+		if (free()) return true;
+		await delay(IDLE_POLL_MS);
+	}
+}
+
+/**
+ * Aspetta che la strada sia libera. L'agente al lavoro e la domanda in attesa
+ * si aspettano e poi lo spostamento parte da solo («Annulla attesa»); gli
+ * altri blocchi restano nella scheda con l'azione che li risolve.
+ * `null` quando si puo' procedere, altrimenti l'esito da restituire.
+ */
+async function waitUnblocked(run: MoveRun): Promise<SwitchResult | null> {
+	const { entry, from, to, session } = run;
+	for (;;) {
+		const state = decision(from, to, session);
+		if (!isBlocked(state)) {
+			updateDecision(entry, { block: null, waitingSince: null });
+			return null;
+		}
+		const block = blockedCard(state, from, to, session);
+		updateDecision(entry, { block, waitingSince: state.blocked === 'agent' || state.blocked === 'question' ? Date.now() : null });
+		if (block.reason === 'agent' || block.reason === 'question') {
+			if (!await waitUntilFree(entry, () => !isBlocked(decision(from, to, session)))) return 'cancelled';
+			continue;
+		}
+		const answer = await waitForMoveAnswer(entry);
+		if (answer.kind === 'cancel') return 'cancelled';
+		run.model = answer.model ?? run.model;
+	}
+}
+
+/**
+ * Lo spostamento vero, dopo la decisione. I passi (allinea, trasferisce,
+ * riapre) si vedono nella scheda; gli esiti che chiedono un intervento dopo
+ * diventano righe nel transcript della chat dove sono successi (COM-008).
+ */
+async function runMove(run: MoveRun): Promise<SwitchResult> {
+	const { entry, from, to, session, resume } = run;
 	const sessionId = session.sessionId;
 	const rpcId = session.client.id;
 	if (!sessionId) return 'blocked';
@@ -592,52 +1022,44 @@ async function perform(
 	const laneKey = laneSessionKey(from.id, from.lane.laneId);
 	if (running.has(laneKey)) return 'pending';
 	running.add(laneKey);
-	const title = m.session_move_title({ machine: machineName(to.machineId) });
+	// Gli esiti senza spostamento restano nella chat di partenza: e' li' che
+	// l'utente e' rimasto (COM-008).
+	const originKey = entry.request.sessionKey;
 	try {
 		const source = from.machineId ?? LOCAL_MACHINE;
 		const destination = to.machineId ?? LOCAL_MACHINE;
 		const sourcePath = session.cwd;
 		let targetPath: string = to.canonicalProjectPath ?? '';
 		const laneMove = isLaneMove(from);
-		// F29: il modello della sessione esiste la'? Si dice prima di spostare.
-		const requestedModel = session.model ? `${session.model.provider}/${session.model.id}` : '';
-		await modelSettingsStore.ensureMachineModels(destination);
-		const config = modelSettingsStore.configFor(destination);
-		if (!config) {
-			await message(m.lane_machine_unavailable({ machine: machineName(destination) }), { title, kind: 'info' });
-			return 'blocked';
-		}
-		const missing = Boolean(requestedModel && !modelSettingsStore.knownSelectorsFor(destination).has(requestedModel));
-		const model = missing ? config.modelRoles.default ?? null : null;
-		if (missing && !model) {
-			await message(m.session_move_no_model({ model: requestedModel }), { title, kind: 'info' });
-			return 'blocked';
-		}
-		// R-MI-62: si allinea prima di chiedere, cosi' davanti a un conflitto
-		// arriva il nome dei file invece di una conferma inutile.
+		const model = run.model;
+		// 1. Blocchi locali (agente, domanda, file non salvati, conflitto):
+		// prima si liberano o si risolvono, poi si tocca qualcosa.
+		if (await waitUnblocked(run)) return 'cancelled';
+		// 2. I passi si vedono nella scheda al posto del composer.
+		updateDecision(entry, {
+			block: null,
+			waitingSince: null,
+			phase: 'running',
+			steps: laneMove
+				? [{ key: 'transfer', state: 'pending' }, { key: 'resume', state: 'pending' }]
+				: [{ key: 'align', state: 'active' }, { key: 'transfer', state: 'pending' }, { key: 'resume', state: 'pending' }]
+		});
+		// R-MI-62: si allinea prima di trasportare. Un conflitto vero resta
+		// nella scheda con l'azione che lo risolve; «Riprova» rigira il giro.
 		if (!laneMove) {
-			const blocked = alignBlockedText(await alignCopies(from, to, sourcePath, targetPath));
-			if (blocked) {
-				await message(blocked, { title, kind: 'info' });
-				return 'blocked';
+			for (;;) {
+				const block = alignBlock(await alignCopies(from, to, sourcePath, targetPath), to);
+				if (!block) break;
+				setMoveStep(entry, 'align', 'failed');
+				updateDecision(entry, { block });
+				if ((await waitForMoveAnswer(entry)).kind === 'cancel') return 'cancelled';
+				setMoveStep(entry, 'align', 'active');
+				updateDecision(entry, { block: null });
 			}
+			setMoveStep(entry, 'align', 'done');
 		}
-		const before = decision(from, to, session);
-		if (isBlocked(before)) {
-			await message(switchBlockText(before), { title, kind: 'info' });
-			return 'blocked';
-		}
-		// R-MI-14 / F29: cosa viaggia e cosa resta. Le modifiche non si chiedono
-		// piu': seguono il cambio da sole (R-MI-63).
-		const explanation = m.session_move_description()
-			+ (missing ? '\n\n' + m.session_move_model({ model: requestedModel, fallback: model ?? '' }) : '');
-		if (!await ask(explanation, { title, okLabel: title, cancelLabel: m.common_cancel() })) return 'cancelled';
-		// Fra la domanda e la risposta l'agente puo' essere ripartito.
-		const after = decision(from, to, session);
-		if (isBlocked(after)) {
-			await message(switchBlockText(after), { title, kind: 'info' });
-			return 'blocked';
-		}
+		// Fra la decisione e il trasferimento l'agente puo' essere ripartito.
+		if (await waitUnblocked(run)) return 'cancelled';
 		const commit = await headOf(sourcePath, source);
 		if (!commit) throw new Error(m.session_move_commit());
 		let targetLane = MAIN_LANE_ID as LaneId;
@@ -667,18 +1089,38 @@ async function perform(
 		// ferma qui: la partenza ha ancora le sue modifiche e spostare la chat
 		// le lascerebbe indietro.
 		let carried = 0;
+		setMoveStep(entry, 'transfer', 'active');
 		try {
 			carried = await carryChanges(from, to, sourcePath, targetPath, commit, !laneMove);
+			setMoveStep(entry, 'transfer', 'done');
 		} catch (error) {
 			// Arrivate ma non ripulite alla partenza: il lavoro e' gia'
 			// sull'arrivo, quindi si passa li' e si dice cosa resta da fare.
 			if (!(error instanceof MoveNotFinishedError)) {
-				await message(m.copies_move_failed({ from: machineName(source), error: String(error) }), {
-					title: m.copies_move_title(), kind: 'warning'
+				setMoveStep(entry, 'transfer', 'failed');
+				noteMoveOutcome(originKey, {
+					key: 'move-failed',
+					tone: 'error',
+					title: m.move_outcome_failed_title(),
+					body: m.copies_move_failed({ from: machineName(source), error: String(error) }),
+					actions: [retryMoveAction(from, to, session, resume)]
 				});
 				return 'blocked';
 			}
-			await message(m.copies_move_unfinished({ from: machineName(source), to: machineName(destination), error: error.message }), { title, kind: 'warning' });
+			setMoveStep(entry, 'transfer', 'done');
+			// Le modifiche sono su entrambe le copie: la riga resta nella chat
+			// di arrivo, dove l'utente prosegue, con Git della partenza (COM-008).
+			noteMoveOutcome(arrivalLaneKey(to, targetLane), {
+				key: 'move-unfinished',
+				tone: 'warn',
+				title: m.move_outcome_unfinished_title(),
+				body: m.copies_move_unfinished({ from: machineName(source), to: machineName(destination), error: error.message }),
+				actions: [{
+					label: m.move_outcome_open_git({ machine: machineName(source) }),
+					run: () => openGitOn(from.id),
+					primary: true
+				}]
+			});
 		}
 		// La chat resta qui se lo spostamento non e' avvenuto: il marker
 		// `.moved` scritto dall'export renderebbe questa sessione di sola
@@ -692,11 +1134,17 @@ async function perform(
 					projectPath: sourcePath, session: sessionId, rpcId, target, clearMarker: true
 				}, { machine: source });
 			} catch {
-				// Un marker rimasto si vede come «di sola lettura qui»: il
-				// messaggio del fallimento resta la cosa importante.
+				// Un marker rimasto si vede come «di sola lettura qui»: la riga
+				// del fallimento resta la cosa importante.
 			}
 			if (carried === 0) {
-				await message(moveErrorText(error), { title, kind: 'error' });
+				noteMoveOutcome(originKey, {
+					key: 'move-failed',
+					tone: 'error',
+					title: m.move_outcome_failed_title(),
+					body: moveErrorText(error),
+					actions: [retryMoveAction(from, to, session, resume)]
+				});
 				return;
 			}
 			let rolledBack = false;
@@ -708,15 +1156,30 @@ async function perform(
 				});
 				rolledBack = true;
 			} catch {
-				// Il messaggio sotto dice cosa fare: le modifiche restano
-				// sull'arrivo e l'utente sa dove.
+				// La riga sotto dice cosa fare: le modifiche restano sull'arrivo.
 			}
-			await message(
-				rolledBack
-					? m.copies_move_rolled_back({ machine: machineName(source), error: moveErrorText(error) })
-					: m.copies_move_stranded({ machine: machineName(destination), error: moveErrorText(error) }),
-				{ title: m.copies_move_title(), kind: 'warning' }
-			);
+			noteMoveOutcome(originKey, rolledBack
+				? {
+					key: 'move-rolled-back',
+					tone: 'info',
+					title: m.move_outcome_rolled_title(),
+					body: m.copies_move_rolled_back({ machine: machineName(source), error: moveErrorText(error) }),
+					actions: [retryMoveAction(from, to, session, resume)]
+				}
+				: {
+					key: 'move-stranded',
+					tone: 'error',
+					title: m.move_outcome_stranded_title(),
+					body: m.copies_move_stranded({ machine: machineName(destination), error: moveErrorText(error) }),
+					actions: [
+						{
+							label: m.move_outcome_open_git({ machine: machineName(destination) }),
+							run: () => openGitOn(to.id),
+							primary: true
+						},
+						retryMoveAction(from, to, session, resume)
+					]
+				});
 		};
 		// La partenza si congela e consegna il transcript: da qui in poi resta
 		// protetta finché la destinazione non conferma (S11-S2).
@@ -743,21 +1206,45 @@ async function perform(
 				// partenza resta protetta e le modifiche restano dove sono; si
 				// riprende dallo stesso trasferimento, senza aprire due
 				// scrittori (S11-S2).
-				await message(m.session_move_readonly({ machine: machineName(destination) }), { title, kind: 'warning' });
+				noteMoveOutcome(originKey, {
+					key: 'move-readonly',
+					tone: 'warn',
+					title: m.move_outcome_readonly_title(),
+					body: m.session_move_readonly({ machine: machineName(destination) }),
+					actions: [{
+						label: m.move_outcome_go_machine({ machine: machineName(destination) }),
+						run: () => goToCopy(to.id),
+						primary: true
+					}]
+				});
 				return 'blocked';
 			}
 			// Rifiuto certo: la destinazione non ha ricevuto nulla.
 			await unwind(error);
 			return 'blocked';
 		}
+		setMoveStep(entry, 'resume', 'active');
 		try {
 			await resume({ sessionId, lane: targetLane, model });
 		} catch {
 			// La chat è arrivata e non si riapre qui: resta lì e si riprova
-			// senza un secondo export (S11-S2).
-			await message(m.session_move_resume_failed(), { title, kind: 'warning' });
+			// senza un secondo export (S11-S2). La riga vive nella chat di
+			// arrivo, dove la sessione non ha ripreso (COM-008).
+			setMoveStep(entry, 'resume', 'failed');
+			noteMoveOutcome(arrivalLaneKey(to, targetLane), {
+				key: 'move-resume-failed',
+				tone: 'error',
+				title: m.move_outcome_resume_title({ machine: machineName(destination) }),
+				body: m.session_move_resume_failed(),
+				actions: [{
+					label: m.move_outcome_open_machine({ machine: machineName(destination) }),
+					run: () => goToCopy(to.id),
+					primary: true
+				}]
+			});
 			return 'blocked';
 		}
+		setMoveStep(entry, 'resume', 'done');
 		// L'avviso si aggancia alla corsia che la copia di arrivo mostra davvero:
 		// con una corsia diversa da quella di partenza la chiave di `to.lane`
 		// non e' montata e l'avviso non si vedeva (S3-19).
@@ -765,13 +1252,33 @@ async function perform(
 			fromMachine: from.machineId, fromPath: sourcePath,
 			toMachine: to.machineId, toPath: targetPath
 		});
+		// Lo spostamento e' riuscito: le righe dei tentativi falliti precedenti
+		// non sono piu' un problema da sistemare.
+		clearMoveOutcome(originKey, 'move-failed', 'move-rolled-back', 'move-stranded', 'move-readonly');
 		return 'moved';
 	} catch (error) {
-		await message(String(error), { title, kind: 'error' });
+		noteMoveOutcome(originKey, {
+			key: 'move-failed',
+			tone: 'error',
+			title: m.move_outcome_failed_title(),
+			body: moveErrorText(error),
+			actions: [retryMoveAction(from, to, session, resume)]
+		});
 		return 'blocked';
 	} finally {
+		closeDecision(entry);
 		running.delete(laneKey);
 	}
+}
+
+/** «Riprova» di una riga d'esito: la scheda riapre con la stessa richiesta. */
+function retryMoveAction(
+	from: Project,
+	to: Project,
+	session: AgentSession,
+	resume: (result: SessionMoveResume) => Promise<void>
+): MoveOutcomeAction {
+	return { label: m.move_outcome_retry(), run: () => continueSessionOn(from, to, session, resume) };
 }
 
 /** Lo spostamento si prenota e parte da solo a turno finito (R-MI-62). */
@@ -782,23 +1289,126 @@ function deferSwitch(
 	sessionKey: string,
 	resume: (result: SessionMoveResume) => Promise<void>
 ): void {
-	const id = ++noticeSeq;
+	// La scheda prende il posto del composer con l'attesa gia' in corso: il
+	// timer si vede e «Annulla attesa» ferma la prenotazione (COM-007).
+	const entry = openDecision({
+		id: ++decisionSeq,
+		sessionKey,
+		fromMachine: machineName(from.machineId),
+		toMachine: machineName(to.machineId),
+		fromProjectId: from.id,
+		toProjectId: to.id,
+		files: 0,
+		model: null,
+		block: { reason: session.pendingUi ? 'question' : 'agent', machine: machineName(from.machineId), detail: session.cwd },
+		waitingSince: Date.now(),
+		steps: [],
+		phase: 'ask'
+	}, session.sessionId ?? '');
 	const deferred: DeferredSwitch = { cancelled: false, sessionId: session.sessionId ?? '' };
+	const noticeId = ++noticeSeq;
 	pendingSwitches.set(sessionKey, deferred);
-	setNotice(sessionKey, { id, kind: 'deferred', machine: machineName(to.machineId), count: 0 });
+	setNotice(sessionKey, { id: noticeId, kind: 'deferred', machine: machineName(to.machineId), count: 0 });
+	// Il conteggio dei file arriva appena il preventivo risponde: la scheda
+	// intanto mostra gia' che l'attesa e' in corso.
+	void filesInFlight(from, session).then((files) => updateDecision(entry, { files }));
 	void (async () => {
-		if (!await waitForTurnEnd(session, () => deferred.cancelled)) return;
+		if (!await waitForTurnEnd(session, () => deferred.cancelled || entry.cancelled)) {
+			closeDecision(entry);
+			return;
+		}
 		pendingSwitches.delete(sessionKey);
-		clearNotice(sessionKey, id);
+		clearNotice(sessionKey, noticeId);
 		// La corsia puo' aver ripreso un'altra chat nel frattempo: spostare
 		// quella nuova significherebbe portare via un lavoro che l'utente non
 		// ha prenotato (S4-14).
 		if (deferred.sessionId && session.sessionId !== deferred.sessionId) {
 			studioLog.info('session', `spostamento prenotato annullato: la corsia ha ripreso ${session.sessionId ?? 'nessuna chat'}`);
+			closeDecision(entry);
 			return;
 		}
-		await perform(from, to, session, resume);
+		updateDecision(entry, { block: null, waitingSince: null });
+		await planAndRun(from, to, session, sessionKey, resume, entry, true);
 	})();
+}
+
+/**
+ * Il blocco che la scheda mostra prima ancora di partire: file non salvati e
+ * conflitto chiedono una decisione o un'azione, quindi si vedono subito. Un
+ * agente al lavoro o una domanda in attesa li aspetta il flusso, col timer
+ * nella scheda («Annulla attesa»), appena si preme «Continua».
+ */
+function blockingPlan(from: Project, to: Project, session: AgentSession): MoveBlock | null {
+	const state = decision(from, to, session);
+	if (!isBlocked(state)) return null;
+	if (state.blocked === 'agent' || state.blocked === 'question') return null;
+	return blockedCard(state, from, to, session);
+}
+
+/**
+ * Preflight e decisione (COM-005, COM-007): la scheda mostra cosa viaggia, il
+ * modello sostitutivo e il blocco eventuale; «Continua» fa partire i passi.
+ * `existing` e' la scheda gia' aperta per un'attesa prenotata; `autoStart` fa
+ * partire senza una seconda conferma appena la prenotazione e' matura.
+ */
+async function planAndRun(
+	from: Project,
+	to: Project,
+	session: AgentSession,
+	sessionKey: string,
+	resume: (result: SessionMoveResume) => Promise<void>,
+	existing?: MoveDecisionEntry,
+	autoStart = false
+): Promise<SwitchResult> {
+	const toMachine = machineName(to.machineId);
+	// Il piano si legge prima di aprire la scheda: la prima cosa che l'utente
+	// vede dice gia' quanti file viaggiano e se il modello manca.
+	const plan = await readMovePlan(from, to, session);
+	const initialBlock = plan.block ?? blockingPlan(from, to, session);
+	const entry = existing ?? openDecision({
+		id: ++decisionSeq,
+		sessionKey,
+		fromMachine: machineName(from.machineId),
+		toMachine,
+		fromProjectId: from.id,
+		toProjectId: to.id,
+		files: plan.files,
+		model: plan.model,
+		block: initialBlock,
+		waitingSince: null,
+		steps: [],
+		phase: 'ask'
+	}, session.sessionId ?? '');
+	if (existing) {
+		updateDecision(entry, { files: plan.files, model: plan.model, block: initialBlock, waitingSince: null });
+		if (entry.cancelled) return cancelledMove(entry);
+	}
+	// Prenotato a fine turno: se la strada e' libera si parte. Altrimenti si
+	// aspetta la scheda, come per una richiesta esplicita.
+	let answer: MoveAnswer | null = autoStart && !initialBlock
+		? { kind: 'continue', model: plan.model?.fallback ?? null }
+		: null;
+	for (;;) {
+		if (!answer) answer = await waitForMoveAnswer(entry);
+		if (answer.kind === 'cancel') return cancelledMove(entry);
+		// Ogni risposta rilegge macchina e modelli: un collegamento tornato in
+		// linea o un modello impostato nel frattempo sbloccano la scheda.
+		const next = await readMovePlan(from, to, session);
+		const block = next.block ?? blockingPlan(from, to, session);
+		updateDecision(entry, { files: next.files, model: next.model, block });
+		if (block) {
+			answer = null;
+			continue;
+		}
+		return runMove({
+			entry,
+			from,
+			to,
+			session,
+			resume,
+			model: answer.model ?? next.model?.fallback ?? null
+		});
+	}
 }
 
 /**
@@ -808,9 +1418,14 @@ function deferSwitch(
  * L'avviso va sulla corsia di arrivo, che è quella che l'utente vedrà.
  */
 async function instantSwitch(from: Project, to: Project, session: AgentSession | undefined): Promise<SwitchResult> {
+	const originKey = session?.sessionKey ?? laneSessionKey(from.id, from.lane.laneId);
 	// La copia di questa finestra risponde sempre; una gemella spenta no.
 	if (to.machineId && to.machineId !== LOCAL_MACHINE && !linkStore.machineFor(to.machineId)?.online) {
-		await message(m.lane_machine_unavailable({ machine: machineName(to.machineId) }), { kind: 'info' });
+		noteMoveOutcome(originKey, {
+			key: 'instant-offline',
+			tone: 'warn',
+			title: m.lane_machine_unavailable({ machine: machineName(to.machineId) })
+		});
 		return 'blocked';
 	}
 	const source = from.machineId ?? LOCAL_MACHINE;
@@ -828,9 +1443,15 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 			const occupied = pending > 0 && [folderState(from, sourcePath), folderState(to, targetPath)]
 				.some((state) => state.working || state.question || state.unsaved.length > 0);
 			if (occupied) {
-				await message(m.copies_move_busy({ from: machineName(from.machineId) }), { title: m.copies_move_title(), kind: 'info' });
+				noteMoveOutcome(originKey, {
+					key: 'instant-busy',
+					tone: 'info',
+					title: m.move_outcome_busy_title({ machine: machineName(from.machineId) }),
+					body: m.copies_move_busy({ from: machineName(from.machineId) })
+				});
 			} else if (commit && pending > 0) {
 				const carried = await carryChanges(from, to, sourcePath, targetPath, commit);
+				clearMoveOutcome(originKey, 'instant-busy', 'instant-failed');
 				// L'avviso si aggancia alla corsia che la copia di arrivo
 				// attiverà: è lì che l'utente si troverà dopo il cambio.
 				notifyMoved(laneSessionKey(to.id, to.lane.laneId), carried, {
@@ -839,8 +1460,11 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 				});
 			}
 		} catch (error) {
-			await message(m.copies_move_failed({ from: machineName(source), error: String(error) }), {
-				title: m.copies_move_title(), kind: 'warning'
+			noteMoveOutcome(originKey, {
+				key: 'instant-failed',
+				tone: 'error',
+				title: m.move_outcome_failed_title(),
+				body: m.copies_move_failed({ from: machineName(source), error: String(error) })
 			});
 		}
 	}
@@ -865,17 +1489,14 @@ export async function continueSessionOn(
 	// scelto di nuovo, magari per un'altra macchina.
 	cancelMachineSwitch(sessionKey);
 	if (isEmptyChat(session)) return instantSwitch(from, to, session);
-	// Da qui in poi la sessione c'e' e ha una conversazione: `decision` e
-	// `perform` la ricevono sempre come parametro.
+	// Da qui in poi la sessione c'e' e ha una conversazione: la scheda e il
+	// flusso la ricevono sempre come parametro.
 	const active = session!;
 	const result = decision(from, to, active);
 	if (result === 'defer') {
 		deferSwitch(from, to, active, sessionKey, resume);
 		return 'deferred';
 	}
-	if (isBlocked(result)) {
-		await message(switchBlockText(result), { title: m.session_move_title({ machine: machineName(to.machineId) }), kind: 'info' });
-		return 'blocked';
-	}
-	return perform(from, to, active, resume);
+	// Blocchi e rifiuti non aprono finestre: sono stati della scheda (COM-007).
+	return planAndRun(from, to, active, sessionKey, resume);
 }

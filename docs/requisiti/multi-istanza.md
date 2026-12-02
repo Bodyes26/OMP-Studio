@@ -149,6 +149,11 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-72 | 2 | Attivo, approvato il 2026-11-28 (F34); estende R-MI-59 | 2026-11-28: `UNION_ATTRIBUTES` (`docs/diario/**`, `CHANGELOG*.md`, `docs/progetto/*.md`) in `<git-common-dir>/info/attributes` da `ensure_journal_union` (anche in pull e `fetch-background`); `is_growing_file` per il motivo `journal` | 2026-11-28: test Rust `github::copies` (due righe in `[Unreleased]` unite, unione di codice non classificata come diario) |
 | R-MI-73 | 2 | Attivo, approvato il 2026-11-28 (F34); precisa R-MI-46 e R-MI-60 | 2026-11-28: `github/turn_commit.rs` (`git_turn_snapshot`, `git_turn_commit`, sulla `SyncGuard` delle copie, `commit --only` dei soli file cambiati nel turno), `stores/turnCommit.ts` + `turnCommitLive.ts` (baseline ad `agent_start`, commit a fine turno normale o Stop, nome del dispositivo e titolo della chat, sincronizzazione immediata delle copie), aggancio in `session.svelte.ts` | 2026-11-28: test Rust `github::turn_commit` (sporco prima e non toccato resta fuori, rinomina, ignorati, unione in corso, repository nudo), `test/turn-commit.test.ts`; scenario reale da provare |
 | R-MI-74 | 2 | Attivo, approvato il 2026-11-28 (F34); estende «Risolvi» di R-MI-61 | 2026-11-28: comando instradato `copy_commit_pending`; `stores/copyAlign.svelte.ts` + `copyAlignLive.svelte.ts` (fasi, copie occupate o spente nominate e attese), compito dell'agente in `copyConflictTask.ts`, pulsante «Allinea tutto» in `CopyDivergenceStrip.svelte` | 2026-11-28: `test/copy-align.test.ts`; scenario con due macchine da provare |
+| R-MI-75 | 2 | Attivo, approvato il 2026-12-02 (F35) | Piano 2026-12-02, MI-1 | — |
+| R-MI-76 | 2 | Attivo, approvato il 2026-12-02 (F35) | Piano 2026-12-02, MI-2, MI-12 | — |
+| R-MI-77 | 2 | Attivo, approvato il 2026-12-02 (F35) | Piano 2026-12-02, MI-4, MI-14 | — |
+| R-MI-78 | 2 | Attivo, approvato il 2026-12-02 (F35) | Piano 2026-12-02, MI-5 | — |
+| R-MI-79 | 2 | Attivo, approvato il 2026-12-02 (F35) | Piano 2026-12-02, MI-9 | — |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -206,6 +211,7 @@ Alla creazione o all'aggiunta di un progetto si sceglie su quale macchina vive. 
 Su un progetto remoto funzionano tutte le funzioni di progetto di Studio, con lo stesso aspetto e lo stesso comportamento: chat GUI e terminale sulla stessa sessione, albero dei file ed editor, Git, corsie e worktree, coda dei task con avvio e programmazione, domande e conferme, storico delle sessioni, diario e documenti di progetto, Laboratorio, anteprime e diagrammi, quote dei provider di M, impostazioni di omp di M (modelli, ruoli). Gli aggiornamenti di omp e di Studio di M devono essere comandabili da W (F16).
 
 Restano della macchina da cui si guarda, per loro natura: finestra, tema e preferenze dell'interfaccia, Companion e presenza sul desktop, notifiche. Eccezioni approvate il 2026-11-16 (F16): «Apri nell'editor esterno» e «Mostra nella cartella» non disponibili sui progetti remoti; Browser Studio dal vivo escluso dalla parità remota. Nessun'altra eccezione è approvata: prima del rilascio ogni ulteriore esclusione richiede una conferma dedicata.
+**Eccezione approvata il 2026-12-02 (F35, decisione D-C4 di `docs/PLAN.md`):** le bozze libere del Laboratorio (prototipi senza progetto) restano della macchina su cui sono nate e non compaiono nel selettore delle altre macchine; il Laboratorio dentro un progetto resta in parità. Le automazioni seguono invece la macchina del progetto (D-C3).
 
 **Accettazione:** per ogni voce dell'elenco, eseguire su un progetto remoto lo stesso gesto che si fa in locale e ottenere lo stesso risultato; l'elenco delle eccezioni approvate coincide con ciò che l'app non offre da remoto.
 **Errore da evitare:** una funzione che da remoto manca, è disattivata o si comporta diversamente senza essere fra le eccezioni approvate.
@@ -879,6 +885,21 @@ Quando la copia di questa macchina non può avanzare o unirsi da sola (conflitto
 
 **Accettazione:** Mac e Windows con modifiche non committate sullo stesso file e un commit ciascuno: dopo «Allinea tutto» e la fine del lavoro dell'agente, tutte e due le copie hanno la stessa cima, che contiene tutte le modifiche, e la cartella pulita.
 **Errore da evitare:** modifiche non committate di un'altra macchina perse o sovrascritte; allineamento mentre un agente lavora in una delle cartelle.
+
+## R-MI-75…79 — Attriti fra Windows e Mac (F35)
+
+**Fonti:** F35, utente il 2026-12-02: «non riesco a far partire un task da windows a mac, ho impostato mac sul selettore sotto il composer, tutto fermo, premo avvia sul task in coda e non succede nulla»; «hai fatto l'anteprima ma non me l'ha aperta di default su windows sono dovuto andare dal popover del progetto ad aprire l'anteprima, in generale manca ancora tanto polish sulla questione multi-istanza». Requisiti approvati con il modulo del 2026-12-02, insieme alle decisioni D-C1…D-C6 di `docs/PLAN.md`. Indagine: `ricerca/multi-istanza/2026-12-02-*.md` (locale).
+
+- **R-MI-75 — Un avvio remoto esegue dove arriva.** Un `run_task` ricevuto da un'altra macchina parte su quella macchina: non si rivaluta e non rimbalza. L'assegnazione esplicita resta autoritativa. Un task non assegnato avviato a mano parte sulla macchina scelta nel selettore sotto il composer per quel progetto (D-C1, utente: «il computer che ho selezionato sotto il composer nella gui»); se è spenta vale D-T1.
+  **Accettazione:** da Windows, con Mac nel selettore, Avvia su un task non assegnato: parte una volta sul Mac entro pochi secondi. **Errore da evitare:** il task rimbalza fra le macchine fino alla scadenza.
+- **R-MI-76 — Esiti e attese sempre visibili.** Blocco, errore, conferma e scadenza di un avvio hanno una frase con il nome della macchina, in ogni superficie della coda; nessuna attesa muta oltre il minuto.
+  **Accettazione:** Mac spento durante l'avvio: Windows lo dice entro un minuto e il task resta in coda.
+- **R-MI-77 — Anteprime e diagrammi nella finestra in uso.** `studio_preview` e `studio_diagram` eseguiti su una macchina si aprono nella finestra della macchina usata per ultima (nel dubbio su entrambe), sulla copia giusta del progetto, mai in un progetto locale con la stessa corsia (D-C2).
+  **Accettazione:** progetto del Mac guardato da Windows: l'anteprima si apre da sola su Windows.
+- **R-MI-78 — Conferme di avvio da qualunque macchina.** Le conferme di avvio (corsie occupate, file locali) pubblicate da una macchina si vedono e si rispondono dalle altre finestre desktop.
+  **Accettazione:** Principale del Mac occupata, Avvia da Windows: su Windows compare la conferma con il nome del Mac.
+- **R-MI-79 — Errori del collegamento tradotti.** Permessi, versione, revoca, scadenza e percorso fuori radice hanno codici stabili e frasi IT/EN con il nome della macchina; una macchina incompatibile non si presenta come spenta.
+  **Accettazione:** permesso Agenti spento sul Mac, Avvia da Windows: «Sul Mac il permesso Agenti è spento», non `Permission denied: agents`.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 

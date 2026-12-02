@@ -328,6 +328,19 @@ export interface BrowserFileChooserState {
 	error?: string;
 }
 
+/**
+ * Richiesta di caricamento emessa dal backend quando una pagina apre un file
+ * input: la finestra mostra lo sfogliatore dentro la vista browser e risponde
+ * con i percorsi scelti (o nessuno, per Annulla).
+ */
+export interface BrowserUploadRequest {
+	sessionId: number;
+	chooserId: string;
+	origin: string;
+	accept: string[];
+	multiple: boolean;
+}
+
 export type BrowserCapability = 'clipboard-read' | 'clipboard-write' | 'geolocation' | 'notifications';
 
 export const BROWSER_CAPABILITIES: readonly BrowserCapability[] = [
@@ -1215,6 +1228,7 @@ export type BrowserLiveEvent =
 	| { type: 'dialog_state'; dialog: BrowserDialogState }
 	| { type: 'download_state'; download: BrowserDownloadState }
 	| { type: 'file_chooser_state'; chooser: BrowserFileChooserState }
+	| ({ type: 'upload_request' } & BrowserUploadRequest)
 	| { type: 'capability_state'; capability: BrowserCapabilityState }
 	| { type: 'recording_state'; recording: BrowserRecordingState }
 	| { type: 'disconnected' };
@@ -1232,13 +1246,13 @@ export type BrowserLiveStreamHandle = (() => void) & {
 	clearBuffer: (target: 'console' | 'network' | 'actions' | 'all') => Promise<void>;
 	sendMessage: (msg: BrowserLiveClientMessage) => Promise<void>;
 	/**
-	 * Apre il selettore file nativo del sistema e autorizza i percorsi scelti.
+	 * Chiude il chooser con i percorsi scelti nello sfogliatore di Studio.
 	 *
 	 * Non passa dal webview di proposito: il messaggio `authorize_upload` viene
-	 * costruito e spedito dal backend Rust, quindi la UI non puo' inventare un
-	 * percorso ne' concedere accesso libero al filesystem.
+	 * costruito e spedito dal backend Rust, quindi la pagina non puo' inventare
+	 * un percorso ne' concedere accesso libero al filesystem.
 	 */
-	pickUploadFiles: (chooserId: string, multiple: boolean) => Promise<number>;
+	completeUploadFiles: (chooserId: string, paths: string[]) => Promise<number>;
 };
 
 /**
@@ -1300,6 +1314,16 @@ export function normalizeBrowserLiveEvent(event: BrowserLiveEvent): BrowserLiveE
 		case 'file_chooser_state': {
 			const chooser = parseBrowserFileChooserState(event.chooser);
 			return chooser ? { type: 'file_chooser_state', chooser } : null;
+		}
+		case 'upload_request': {
+			const chooserId = nonEmpty(event.chooserId);
+			const origin = typeof event.origin === 'string' ? event.origin : '';
+			const sessionId = typeof event.sessionId === 'number' && Number.isFinite(event.sessionId) ? event.sessionId : null;
+			if (!chooserId || sessionId === null) return null;
+			const accept = Array.isArray(event.accept)
+				? event.accept.filter((value): value is string => typeof value === 'string')
+				: [];
+			return { type: 'upload_request', sessionId, chooserId, origin, accept, multiple: event.multiple === true };
 		}
 		case 'capability_state': {
 			const capability = parseBrowserCapabilityState(event.capability);
@@ -1391,8 +1415,8 @@ export async function startBrowserLiveTauriStream(
 		requestNetworkBody,
 		clearBuffer,
 		sendMessage,
-		pickUploadFiles: async (chooserId: string, multiple: boolean): Promise<number> =>
-			await invoke<number>('browser_live_pick_upload_files', { sessionId, chooserId, multiple })
+		completeUploadFiles: async (chooserId: string, paths: string[]): Promise<number> =>
+			await invoke<number>('browser_live_pick_upload_files', { sessionId, chooserId, paths })
 	});
 	return handle;
 }
@@ -1563,9 +1587,9 @@ export async function startBrowserLiveWebSocketStream(
 		requestNetworkBody,
 		clearBuffer,
 		sendMessage,
-		// Nessun selettore nativo fuori da Tauri: senza dialogo di sistema non
-		// esiste un percorso che l'utente abbia davvero scelto.
-		pickUploadFiles: async (): Promise<number> => {
+		// Fuori da Tauri non c'e' un backend che possa autorizzare i percorsi:
+		// lo sfogliatore di Studio vive nella finestra nativa.
+		completeUploadFiles: async (): Promise<number> => {
 			throw new Error(msg.l10n_agent_native_file_picker_requires_tauri());
 		}
 	});

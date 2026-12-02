@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import * as monaco from 'monaco-editor';
 	import {
 		disposeFileModel,
@@ -41,7 +41,7 @@
 	import { IS_MAC, REVEAL_LABEL } from '#lib/utils/platform.ts';
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
-	import { registerEditorDirty } from './editorActivity.svelte.ts';
+	import { registerEditorDirty, registerEditorSaveAll } from './editorActivity.svelte.ts';
 	import {
 		IconChevronLeft,
 		IconChevronRight,
@@ -1012,6 +1012,21 @@
 		if (!filePath || activeFileError) return;
 		await saveFileByPath(filePath);
 	}
+
+	// COM-007: «Salva tutto e continua» della scheda che sposta la chat salva
+	// solo i file elencati nel blocco, che sono i buffer aperti qui. Quando uno
+	// resta sporco (scrittura fallita, file rifiutato) si rifiuta: la scheda
+	// mostra l'errore e non sposta la chat lasciando il file indietro.
+	onMount(() => {
+		const ownPath = projectPath;
+		registerEditorSaveAll(ownPath, async (files) => {
+			if (readOnly) throw new Error(m.ui_editor_file_in_sola_lettura_63b0());
+			for (const file of files) await saveFileByPath(file);
+			const remaining = files.filter((file) => dirtyFiles[fileKey(ownPath, file)] === true);
+			if (remaining.length > 0) throw new Error(remaining.join(', '));
+		});
+		return () => registerEditorSaveAll(ownPath, null);
+	});
 
 	function selectFile(path: string) {
 		if (projectStore.activeId) projectStore.openFile(projectStore.activeId, path);

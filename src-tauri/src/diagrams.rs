@@ -88,29 +88,39 @@ fn read_diagram(path: &std::path::Path) -> Option<DiagramPayload> {
 }
 
 pub struct DiagramWatcherState {
-    /// Ultimo file gia' notificato: evita doppioni quando il watcher riceve
-    /// piu' eventi per la stessa scrittura (create + modify sono tipici).
-    last_seen: Mutex<Option<(PathBuf, u64)>>,
+    seen: Mutex<DiagramSeen>,
+}
+
+/// Cosa il watcher ha gia' inoltrato.
+///
+/// Basta la data piu' recente gia' vista, ma non basta da sola: due diagrammi
+/// prodotti nello stesso millisecondo hanno la stessa data e, tenendo solo la
+/// data, il secondo risultava «gia' visto» senza esserlo mai stato. Qui si
+/// ricordano anche i file con quella data (F18).
+#[derive(Default)]
+struct DiagramSeen {
+    stamp: u64,
+    paths: Vec<PathBuf>,
 }
 
 impl DiagramWatcherState {
     pub fn new() -> Self {
         Self {
-            last_seen: Mutex::new(None),
+            seen: Mutex::new(DiagramSeen::default()),
         }
     }
 }
 
-fn scan_and_emit(app: &AppHandle, state: &DiagramWatcherState) {
-    let started = std::time::Instant::now();
-    let Some(dir) = diagrams_dir() else { return };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
+/// Tutti i JSON di diagramma della cartella, in ordine di scrittura. Non solo
+/// il piu' recente: un debounce di 150 ms puo' raccogliere due `studio_diagram`
+/// e il primo non e' mai piu' il «newest» del giro dopo (F18).
+fn list_diagrams(dir: &std::path::Path) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
     };
-
     // Solo file .json: la cartella cresce nel tempo, ma ogni giro scandisce
     // solo l'elenco dei nomi (pochi file, lettura economica).
-    let mut newest: Option<(PathBuf, u64)> = None;
+    let mut diagrams = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -124,25 +134,71 @@ fn scan_and_emit(app: &AppHandle, state: &DiagramWatcherState) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        if newest.as_ref().map(|(_, t)| stamp > *t).unwrap_or(true) {
-            newest = Some((path, stamp));
-        }
+        diagrams.push((path, stamp));
     }
+    diagrams.sort_by(|(left_path, left_stamp), (right_path, right_stamp)| {
+        left_stamp.cmp(right_stamp).then_with(|| left_path.cmp(right_path))
+    });
+    diagrams
+}
 
-    let Some((path, stamp)) = newest else { return };
-    {
-        let guard = state.last_seen.lock();
-        if let Some((last_path, last_stamp)) = guard.as_ref() {
-            if *last_path == path && *last_stamp >= stamp {
-                return;
-            }
-        }
+fn already_seen(seen: &DiagramSeen, path: &std::path::Path, stamp: u64) -> bool {
+    stamp < seen.stamp || (stamp == seen.stamp && seen.paths.iter().any(|known| known == path))
+}
+
+fn mark_seen(seen: &mut DiagramSeen, path: &std::path::Path, stamp: u64) {
+    if stamp > seen.stamp {
+        seen.stamp = stamp;
+        seen.paths.clear();
     }
+    if !seen.paths.iter().any(|known| known == path) {
+        seen.paths.push(path.to_owned());
+    }
+}
 
-    if let Some(payload) = read_diagram(&path) {
-        // Il frontend filtra per progetto attivo usando `cwd`.
-        let _ = app.emit("diagram://new", &payload);
-        *state.last_seen.lock() = Some((path, stamp));
+/// Segna come gia' visti i diagrammi rimasti da sessioni precedenti: non vanno
+/// riproposti a ogni avvio della finestra, puntano spesso a progetti che non
+/// esistono piu' e aprirebbero la whiteboard da soli. Allineato al watcher
+/// delle anteprime.
+fn seed_diagrams(state: &DiagramWatcherState, dir: &std::path::Path) {
+    let mut seen = state.seen.lock();
+    for (path, stamp) in list_diagrams(dir) {
+        mark_seen(&mut seen, &path, stamp);
+    }
+}
+
+/// Inoltra i diagrammi non ancora visti e restituisce quanti ne ha emessi.
+/// `emit` e' iniettabile per provare il caso di due diagrammi nello stesso
+/// debounce senza una finestra Tauri.
+fn emit_pending(
+    state: &DiagramWatcherState,
+    dir: &std::path::Path,
+    mut emit: impl FnMut(&DiagramPayload),
+) -> usize {
+    let mut emitted = 0;
+    for (path, stamp) in list_diagrams(dir) {
+        if already_seen(&state.seen.lock(), &path, stamp) {
+            continue;
+        }
+        // Il file illeggibile non si segna come visto (se resta il piu'
+        // recente si riprova al giro dopo) e non ferma i diagrammi successivi:
+        // uno solo corrotto non deve bloccare la coda della whiteboard.
+        let Some(payload) = read_diagram(&path) else { continue };
+        // Il frontend instrada per `project_id`/`cwd`: il payload va com'e'.
+        emit(&payload);
+        mark_seen(&mut state.seen.lock(), &path, stamp);
+        emitted += 1;
+    }
+    emitted
+}
+
+fn scan_and_emit(app: &AppHandle, state: &DiagramWatcherState) {
+    let started = std::time::Instant::now();
+    let Some(dir) = diagrams_dir() else { return };
+    let emitted = emit_pending(state, &dir, |payload| {
+        let _ = app.emit("diagram://new", payload);
+    });
+    if emitted > 0 {
         crate::perf_trace::record("watch", "diagrams scan", started.elapsed());
     }
 }
@@ -158,7 +214,7 @@ fn setup_diagrams_watcher(
     };
 
     // Se la cartella `diagrams` esiste, la osserviamo direttamente in modalita' non ricorsiva:
-    // `scan_and_emit` legge solo i file .json diretti senza scendere in sottocartelle (PERF-14).
+    // `list_diagrams` legge solo i file .json diretti senza scendere in sottocartelle (PERF-14).
     if dir.exists() && watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
         return (Some(watcher), true);
     }
@@ -188,10 +244,16 @@ pub fn spawn_watcher(app: AppHandle) {
         let Some(dir) = diagrams_dir() else { return };
         let _ = std::fs::create_dir_all(&dir);
 
+        // I JSON rimasti da sessioni precedenti non vanno riproposti a ogni
+        // avvio: puntano spesso a progetti chiusi e aprirebbero la whiteboard
+        // da soli. Si mostrano solo i diagrammi prodotti dopo l'avvio.
+        seed_diagrams(&state, &dir);
+
         let (tx, rx) = std::sync::mpsc::channel();
         let (mut watcher, mut watching_target) = setup_diagrams_watcher(&dir, tx.clone());
 
-        // Prima scansione iniziale per raccogliere eventuali diagrammi gia' pronti
+        // Prima scansione iniziale: raccoglie subito cio' che e' arrivato tra
+        // il seed e la registrazione del watcher.
         scan_and_emit(&app, &state);
 
         loop {
@@ -301,6 +363,101 @@ mod tests {
         let payload = read_diagram(&path).expect("lettura diagramma legacy fallita");
         assert_eq!(payload.lane_id, None);
         assert_eq!(payload.project_id, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Scrive un diagramma datandolo: i test non possono aspettare il mtime reale.
+    fn write_diagram(path: &std::path::Path, content: &str, stamp: std::time::SystemTime) {
+        std::fs::write(path, content).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_startup_seed_skips_old_diagrams_but_emits_new_ones() {
+        let dir = std::env::temp_dir().join(format!("omp-test-diag-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::SystemTime::now() - Duration::from_secs(60);
+        let old = dir.join("old.json");
+        write_diagram(&old, r#"{"id":"diag-old","mermaid":"graph TD\nA-->B"}"#, base);
+
+        // Stato come dopo l'avvio: il diagramma preesistente non va riemesso,
+        // altrimenti la whiteboard si aprirebbe da sola su un progetto vecchio.
+        let state = DiagramWatcherState::new();
+        seed_diagrams(&state, &dir);
+        let mut emitted: Vec<String> = Vec::new();
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 0);
+
+        let new = dir.join("new.json");
+        write_diagram(
+            &new,
+            r#"{"id":"diag-new","mermaid":"sequenceDiagram\nA->>B: Ping"}"#,
+            base + Duration::from_secs(30)
+        );
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 1);
+        assert_eq!(emitted, vec!["diag-new"]);
+        // Un secondo giro non lo ripete: il watcher riceve piu' eventi per la
+        // stessa scrittura e il diagramma non deve riaprirsi da solo.
+        assert_eq!(emit_pending(&state, &dir, |_| {}), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_two_diagrams_in_the_same_debounce_are_both_emitted() {
+        // F18: con il confronto sul solo file piu' recente il primo diagramma
+        // di un debounce non veniva mai inoltrato.
+        let dir = std::env::temp_dir().join(format!("omp-test-diag-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::SystemTime::now() - Duration::from_secs(30);
+        write_diagram(
+            &dir.join("a.json"),
+            r#"{"id":"diag-a","mermaid":"graph TD\nA-->B"}"#,
+            base + Duration::from_millis(10)
+        );
+        // Stessa data al millisecondo: il caso che «solo la data» perdeva.
+        write_diagram(
+            &dir.join("b.json"),
+            r#"{"id":"diag-b","mermaid":"graph TD\nB-->C"}"#,
+            base + Duration::from_millis(10)
+        );
+
+        let state = DiagramWatcherState::new();
+        let mut emitted: Vec<String> = Vec::new();
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 2);
+        assert_eq!(emitted, vec!["diag-a", "diag-b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_a_broken_diagram_does_not_block_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("omp-test-diag-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::SystemTime::now() - Duration::from_secs(20);
+        write_diagram(&dir.join("broken.json"), "not json", base + Duration::from_millis(5));
+        // Una sorgente Mermaid vuota non e' un diagramma: si scarta come un
+        // file illeggibile, senza fermare quello valido che segue.
+        write_diagram(
+            &dir.join("empty.json"),
+            r#"{"id":"diag-empty","mermaid":"  "}"#,
+            base + Duration::from_millis(7)
+        );
+        write_diagram(
+            &dir.join("good.json"),
+            r#"{"id":"diag-good","mermaid":"graph TD\nA-->B"}"#,
+            base + Duration::from_millis(10)
+        );
+
+        let state = DiagramWatcherState::new();
+        let mut emitted: Vec<String> = Vec::new();
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 1);
+        assert_eq!(emitted, vec!["diag-good"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

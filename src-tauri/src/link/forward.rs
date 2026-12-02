@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::json;
 use tauri::Manager;
 use tokio::{net::{TcpListener, TcpStream}, task::JoinSet};
-use super::{LinkManager, Runtime};
+use super::{LinkManager, Runtime, MACHINE_UNREACHABLE};
 use super::protocol::{Operation, Reply, read_json, send_json};
 
 const CONNECT: Duration = Duration::from_secs(10);
@@ -100,7 +100,7 @@ fn close(app: &tauri::AppHandle, ids: Vec<String>) {
 pub(crate) async fn link_forward_open(app: tauri::AppHandle, machine: String, port: u16,
     project: String, owner: String, manager: tauri::State<'_, LinkManager>) -> Result<ForwardInfo, String> {
     let runtime = manager.runtime(&app).await?;
-    let connection = runtime.live_connection(&machine).ok_or("Machine is unreachable")?;
+    let connection = runtime.live_connection(&machine).ok_or(MACHINE_UNREACHABLE)?;
     open_stream(&connection, port, &project, true).await?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|error| error.to_string())?;
     let local_port = listener.local_addr().map_err(|error| error.to_string())?.port();

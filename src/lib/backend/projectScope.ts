@@ -8,7 +8,11 @@ const PROJECT_BACKEND = Symbol('studio-project-backend');
 const REMOTE_EVENTS: Record<string, true> = {
 	'studio://file-changed': true,
 	'lab://changed': true,
-	'diagram://new': true
+	'diagram://new': true,
+	// R-MI-77: e' lo stesso elenco di `HOST_EVENTS` in `src-tauri/src/link/host.rs`,
+	// confrontato dal test Rust `the_remote_event_allowlist_matches_the_frontend`:
+	// un evento aggiunto da un lato solo sparisce in silenzio dall'altro.
+	'preview://new': true
 };
 
 export interface ProjectBackend {

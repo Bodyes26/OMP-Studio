@@ -58,3 +58,39 @@ export function isProjectEditorDirty(projectPath: string): boolean {
 	const files = dirtyProjectsMap.get(projectPath);
 	return Boolean(files && files.size > 0);
 }
+
+// ---------------------------------------------------------------------------
+// Salvataggio in blocco chiesto da una scheda (COM-007).
+//
+// Una scheda diversa dall'editor (lo spostamento della chat) non puo' salvare
+// i buffer: i contenuti vivono in Monaco, nell'istanza montata per quel
+// progetto. L'editor registra qui il proprio salvatore, e chi chiede il
+// salvataggio elenca solo i file che gli servono davvero.
+// ---------------------------------------------------------------------------
+
+/** Salva i file elencati; rifiuta con i percorsi rimasti non salvati. */
+export type EditorSaveAll = (files: readonly string[]) => Promise<void>;
+
+const saveAllByProject = new Map<string, EditorSaveAll>();
+
+/** La stessa forma di percorso che usano gli store: `\` e `/` equivalgono. */
+function saveAllKey(projectPath: string): string {
+	return projectPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** `null` alla smontatura dell'editor: un salvataggio non resta appeso. */
+export function registerEditorSaveAll(projectPath: string, saveAll: EditorSaveAll | null): void {
+	const key = saveAllKey(projectPath);
+	if (saveAll) saveAllByProject.set(key, saveAll);
+	else saveAllByProject.delete(key);
+}
+
+/**
+ * Salva i file elencati nell'editor di `projectPath`. Senza editor montato il
+ * salvataggio non esiste: si dice, invece di far credere che sia avvenuto.
+ */
+export async function saveEditorFiles(projectPath: string, files: readonly string[]): Promise<void> {
+	const saveAll = saveAllByProject.get(saveAllKey(projectPath));
+	if (!saveAll) throw new Error('editor-not-mounted');
+	await saveAll(files);
+}

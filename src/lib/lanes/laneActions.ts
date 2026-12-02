@@ -21,7 +21,7 @@ import type { ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 import { IconGitBranch, IconLab, IconTrash } from '#lib/icons.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { getLocale } from '#lib/paraglide/runtime.js';
-import { message } from '@tauri-apps/plugin-dialog';
+import { laneCreations } from './laneCreations.svelte';
 import { provenance } from '#lib/stores/projectMachines.svelte.ts';
 import { listClosedLanes, reopenLane, type ClosedLaneEntry } from './laneLifecycle';
 export {
@@ -284,14 +284,6 @@ export async function associateDraftToProject(
 	projectStore.setActive(targetProject.id);
 }
 
-/** Segnala un'eliminazione di prototipo fallita: il menu o il popover che l'ha
- *  avviata e' gia' chiuso, quindi serve un avviso che non dipenda da loro. */
-export async function reportLabDeleteFailure(error: string): Promise<void> {
-	await message(m.lab_delete_failed({ error }), { kind: 'error' }).catch(() => {
-		console.error('Eliminazione prototipo fallita:', error);
-	});
-}
-
 /**
  * Restituisce le azioni corsia mostrate nel popover di progetto e nel menu `+ ▾`
  * della LaneStrip (contratto §7).
@@ -332,13 +324,19 @@ export async function projectLaneActions(
 				label: m.lane_start_on_machine({ machine: copy.name }),
 				icon: IconGitBranch,
 				disabled: !copy.online,
-				run: async () => {
-					try {
-						await laneOrchestrator.createNewLane(copy.project);
-						projectStore.setActive(copy.project.id);
-					} catch (error) {
-						await message(String(error), { kind: 'error' });
-					}
+				run: () => {
+					laneCreations.start({
+						projectId: copy.project.id,
+						kind: 'lane',
+						label: m.lane_start_on_machine({ machine: copy.name }),
+						// La scheda in attesa vive nella riga corsie della copia:
+						// la si mostra subito, cosi' il clic ha un riscontro anche
+						// se la creazione gira sull'altra macchina.
+						run: async () => {
+							projectStore.setActive(copy.project.id);
+							await laneOrchestrator.createNewLane(copy.project);
+						}
+					});
 				}
 			});
 		}
@@ -346,6 +344,10 @@ export async function projectLaneActions(
 
 	// 2. Nuovo prototipo
 	if (project.canonicalProjectPath) {
+		const canonicalProjectPath = project.canonicalProjectPath;
+		// Se la creazione riesce e solo l'apertura fallisce, «Riprova» riapre lo
+		// stesso prototipo invece di crearne un secondo.
+		let createdEntry: LabIndexEntry | null = null;
 		items.push({
 			kind: 'item',
 			label: m.lanestrip_new_prototype(),
@@ -355,13 +357,17 @@ export async function projectLaneActions(
 					await options.onCreatePrototype();
 					return;
 				}
-				try {
-					const entry = await labApiFor(project).createPrototype(project.canonicalProjectPath);
-					await openLabEntry(project.id, entry);
-				} catch (err) {
-					console.error('Creazione prototipo Lab fallita:', err);
-					await message(m.project_tabs_lanes_create_failed({ error: err instanceof Error ? err.message : String(err) }), { kind: 'error' }).catch(() => undefined);
-				}
+				laneCreations.start({
+					projectId: project.id,
+					kind: 'prototype',
+					label: m.lanestrip_new_prototype(),
+					run: async () => {
+						if (!createdEntry) {
+							createdEntry = await labApiFor(project).createPrototype(canonicalProjectPath);
+						}
+						await openLabEntry(project.id, createdEntry);
+					}
+				});
 			}
 		});
 	}

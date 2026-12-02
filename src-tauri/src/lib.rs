@@ -60,7 +60,7 @@ use projects::{
     path_create_file, path_rename, path_trash, preview_file, project_content_search,
     project_files_list, project_files_search, project_git_ignored, project_git_status,
     project_tasks_read, project_tasks_unwatch, project_tasks_watch, project_tasks_write,
-    project_canonicalize_child_dir, resolve_project_file, tree_read, worktree_apply_allowlist, worktree_create,
+    project_canonicalize_child_dir, resolve_project_file, tree_read, fs_browse, worktree_apply_allowlist, worktree_create,
     worktree_delete_lane_branch,
     worktree_inspect, worktree_land, worktree_list, worktree_profile_scan, worktree_remove,
     worktree_review_inspect, worktree_undo_land,
@@ -295,7 +295,6 @@ pub fn run() {
                 .with_denylist(&["companion"])
                 .build(),
         )
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -375,6 +374,7 @@ pub fn run() {
             browser_live_disconnect,
             browser_live_pick_upload_files,
             tree_read,
+            fs_browse,
             project_files_list,
             project_files_search,
             project_content_search,

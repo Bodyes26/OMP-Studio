@@ -21,6 +21,7 @@
 	import AddDevice from './AddDevice.svelte';
 	import KeyMissing from './KeyMissing.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import OutcomeRow from '#lib/ui/OutcomeRow.svelte';
 	import ConnectionMap from './ConnectionMap.svelte';
 
 	let view = $state<'list' | 'detail' | 'add'>('list');
@@ -158,6 +159,16 @@
 		<ThisComputer />
 
 		<KeyMissing />
+
+		<!-- R-MI-79: un guasto del collegamento non resta in un campo che
+		     nessuno legge; si archivia qui quando e' risolto. -->
+		{#if linkStore.error}
+			<OutcomeRow
+				tone="error"
+				title={linkStore.error}
+				onDismiss={() => linkStore.clearError()}
+			/>
+		{/if}
 
 		<section class="device-group" aria-labelledby="devices-computers-title">
 			<h5 id="devices-computers-title">{m.devices_computers()}</h5>

@@ -33,6 +33,7 @@ import type { StudioTask } from '#lib/stores/tasks.svelte.ts';
 import type { QuotaReport, QuotaLimit } from '#lib/stores/quota.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import type { AskFormRequest } from '#lib/agent/askForm.ts';
+import type { LaneStateSummary } from '#lib/backend/host.ts';
 
 export interface ProjectInput {
 	id: string;
@@ -57,6 +58,53 @@ export interface LaneInput {
 	surface?: 'gui' | 'terminal';
 	kind?: 'main' | 'worktree' | 'lab' | 'git';
 	agentState?: RemoteAgentState | string;
+}
+
+/** Una corsia letta dall'host prima del filtro: qui arrivano sessione e record. */
+export interface LaneStateInput {
+	projectId: string;
+	laneId: string;
+	agentState?: string | null;
+	attention?: boolean;
+	headsUp?: string | null;
+	turn?: number | null;
+}
+
+const SUMMARY_AGENT_STATES: Record<string, true> = {
+	idle: true,
+	working: true,
+	attention: true,
+	finished: true,
+	unknown: true
+};
+
+/**
+ * Riepilogo per corsia dello snapshot desktop (F9, R-MI-06): solo le corsie
+ * che hanno qualcosa da mostrare. Una corsia ferma e senza frase non serve al
+ * viewer e allarga lo snapshot per niente; una con un heads-up si' anche se
+ * non sta lavorando, perche' la frase e' il motivo stesso del riepilogo.
+ */
+export function buildLaneStates(rows: readonly LaneStateInput[]): LaneStateSummary[] {
+	const out = new Map<string, LaneStateSummary>();
+	for (const row of rows) {
+		if (!row.projectId || !row.laneId) continue;
+		const agentState = (SUMMARY_AGENT_STATES[row.agentState ?? '']
+			? row.agentState
+			: 'unknown') as LaneStateSummary['agentState'];
+		const attention = Boolean(row.attention) || agentState === 'attention';
+		const headsUp = row.headsUp?.trim() || null;
+		const worth = attention || headsUp !== null || agentState === 'working' || agentState === 'finished';
+		if (!worth) continue;
+		out.set(`${row.projectId}\n${row.laneId}`, {
+			projectId: row.projectId,
+			laneId: row.laneId,
+			agentState,
+			attention,
+			headsUp,
+			turn: row.turn ?? null
+		});
+	}
+	return [...out.values()];
 }
 
 export interface SessionInput {

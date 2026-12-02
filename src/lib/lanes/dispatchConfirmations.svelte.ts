@@ -20,6 +20,11 @@ export interface ConcurrencyPrompt {
 	activeLanes: Array<{ laneId: string; title: string; modelLabel: string | null; state: RemoteAgentState }>;
 	forceLane: { laneId: string; title: string } | null;
 	follow: boolean;
+	/**
+	 * L'avvio che ha aperto la conferma arriva dal collegamento (R-MI-75): la
+	 * risposta deve restare ancorata qui, o la conferma rimbalza al peer.
+	 */
+	anchorHere?: boolean;
 }
 
 export interface ProfilePrompt {
@@ -29,6 +34,8 @@ export interface ProfilePrompt {
 	taskTitle: string;
 	review: ProjectProfileReview;
 	follow: boolean;
+	/** Come `ConcurrencyPrompt.anchorHere` (R-MI-75). */
+	anchorHere?: boolean;
 }
 
 class DispatchConfirmationsStore {

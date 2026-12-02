@@ -24,6 +24,8 @@
 		laneTitle = '',
 		processes = [],
 		forceLaneTitle = '',
+		/** La domanda arriva da un'altra macchina (R-MI-78): il suo nome va detto. */
+		machine = null,
 		onConfirm,
 		onForce,
 		onCancel
@@ -36,6 +38,7 @@
 		processes?: LaneProcessInfo[];
 		/** Corsia aperta a schermo, bersaglio dell'avvio forzato. */
 		forceLaneTitle?: string;
+		machine?: string | null;
 		onConfirm: () => void;
 		/** Presente solo quando l'avvio forzato ha senso (`busy-main`). */
 		onForce?: () => void;
@@ -92,6 +95,10 @@
 				{m.lane_dispatch_concurrency_question({ count: (warning?.activeAgents ?? 0) + 1 })}
 			{/if}
 		</p>
+
+		{#if machine}
+			<p class="machine-line">{m.remote_confirm_machine({ machine })}</p>
+		{/if}
 
 		{#if taskTitle}
 			<div class="task-row">
@@ -194,6 +201,13 @@
 		line-height: 1.4;
 		color: var(--ink-muted);
 		font-variant-numeric: tabular-nums;
+	}
+
+	.machine-line {
+		margin: 0;
+		font-size: var(--text-label);
+		font-weight: 500;
+		color: var(--ink);
 	}
 
 	.task-row {

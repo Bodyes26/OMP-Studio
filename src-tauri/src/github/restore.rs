@@ -77,6 +77,8 @@ pub struct PendingSnapshotInfo {
     pub base: String,
     /// File toccati dall'istantanea.
     pub files: u32,
+    /// Percorsi dei file toccati, per elencarli nell'avviso.
+    pub paths: Vec<String>,
     /// Operazione interrotta (`pull`, `advance`, `merge`).
     pub operation: Option<String>,
     pub branch: Option<String>,
@@ -386,6 +388,7 @@ fn describe(
         commit: commit.to_owned(),
         base,
         files,
+        paths,
         operation,
         branch,
         worktree,

@@ -17,11 +17,13 @@
 	import { chatReveal } from '#lib/agent/motion.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import PendingRestoreNotice from './PendingRestoreNotice.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { perfSpan } from '#lib/perf.ts';
 	import { notifyGitStatusRefresh, type GitStatusRefreshDetail } from '#lib/stores/gitDiff.svelte.ts';
+	import { pendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
 	import { openUrl } from '@tauri-apps/plugin-opener';
@@ -90,6 +92,9 @@
 	}
 
 	const normalizedKey = $derived(normalizeProjectPath(projectPath).toLowerCase());
+	// Avviso delle istantanee rimaste (COM-006): lo store lo accende dopo il
+	// recupero automatico; «Più tardi» lo riduce al punto sulla scheda Git.
+	const restoreState = $derived(pendingRestore.forPath(projectPath));
 	const upstream = $derived(githubStore.upstreamByPath[normalizedKey] ?? null);
 	const isSyncing = $derived(githubStore.isSyncingByPath[normalizedKey] ?? false);
 	const actionsRuns = $derived(githubStore.actionsByPath[normalizedKey] ?? []);
@@ -112,6 +117,15 @@
 		} catch (e) {
 			actionError = String(e);
 		}
+	}
+
+	// Dopo un ripristino riuscito i file tornano nel working tree: la colonna
+	// deve mostrarli subito, senza aspettare il giro del poller.
+	async function restoreAndRefresh() {
+		await pendingRestore.restore(projectPath);
+		if (pendingRestore.forPath(projectPath)?.status === 'error') return;
+		await refresh('manual', true);
+		notifyGitStatusRefresh(projectPath);
 	}
 
 	async function requestPush() {
@@ -338,6 +352,13 @@
 </script>
 
 <div class="git-panel" bind:this={panelEl}>
+	{#if restoreState && !restoreState.collapsed}
+		<PendingRestoreNotice
+			state={restoreState}
+			onRestore={() => void restoreAndRefresh()}
+			onLater={() => pendingRestore.later(projectPath)}
+		/>
+	{/if}
 	{#if notRepo}
 		<div class="empty">{m.git_no_repo()}</div>
 	{:else if refreshError}

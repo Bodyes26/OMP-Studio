@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
-	 * Menu a tendina per l'aggiunta di file e cartelle nel composer: il
-	 * selettore nativo restituisce percorsi, che diventano menzioni `@`.
+	 * Menu a tendina per l'aggiunta di file e cartelle nel composer: le due voci
+	 * aprono lo sfogliatore di Studio, i cui percorsi diventano menzioni `@`.
 	 */
 	import { IconAttach, IconFolder } from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';

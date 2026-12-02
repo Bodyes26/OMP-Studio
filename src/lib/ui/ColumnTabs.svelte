@@ -8,12 +8,16 @@
 		disabled?: boolean;
 		/** Descrizione al passaggio e al fuoco (D8), es. la scorciatoia; l'etichetta resta il nome. */
 		tooltip?: string;
+		/** Punto ambra accanto all'etichetta, con la frase da mostrare al passaggio. */
+		attention?: string;
 	}
 
 	interface ColumnTabsProps {
 		tabs: ColumnTabItem[];
 		selected: string;
 		onChange?: (id: string) => void;
+		/** Clic o Invio sulla scheda anche quando e' gia' selezionata (es. riaprire un avviso ridotto). */
+		onSelect?: (id: string) => void;
 		ariaLabel?: string;
 		tabIdPrefix?: string;
 		panelIdPrefix?: string;
@@ -24,6 +28,7 @@
 		tabs = [],
 		selected,
 		onChange,
+		onSelect,
 		ariaLabel,
 		tabIdPrefix = 'tab-',
 		panelIdPrefix = 'panel-',
@@ -56,6 +61,7 @@
 		const tab = tabs.find((t) => t.id === id);
 		if (!tab || tab.disabled) return;
 		rovingId = id;
+		onSelect?.(id);
 		if (id !== selected) {
 			onChange?.(id);
 		}
@@ -148,6 +154,9 @@
 		onkeydown={(e) => handleKeyDown(e, i)}
 	>
 		<span class="column-tab-label">{tab.label}</span>
+		{#if tab.attention}
+			<span class="column-tab-dot" title={tab.attention} aria-hidden="true"></span>
+		{/if}
 	</button>
 {/snippet}
 
@@ -209,6 +218,17 @@
 	.column-tab-btn.selected {
 		color: var(--ink);
 		border-bottom-color: var(--brand);
+	}
+
+	/* Ambra dei segni grafici, non il testo: lo stato resta leggibile anche
+	   quando la scheda e' quella selezionata. */
+	.column-tab-dot {
+		flex-shrink: 0;
+		width: 5px;
+		height: 5px;
+		margin-left: 4px;
+		border-radius: var(--radius-full);
+		background: var(--warn-glyph);
 	}
 
 	.indicator-top .column-tab-btn.selected {

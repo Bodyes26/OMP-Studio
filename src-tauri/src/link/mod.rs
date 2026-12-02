@@ -28,6 +28,56 @@ use protocol::{Hello, Operation, Reply, ALPN, PROTOCOL, MAX_BODY, read_body, rea
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// Scadenza breve per gli avvii che l'utente sta guardando partire (MI-12,
+/// R-MI-76): un `run_task` o una conferma non possono tenere la finestra
+/// cinque minuti senza dire nulla. Git, aggiornamenti e nightly, che possono
+/// davvero durare, restano su `REQUEST_TIMEOUT`.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Codici stabili degli errori del collegamento (R-MI-79). La finestra li
+/// traduce con `linkErrorText` e ci mette il nome della macchina: il testo
+/// inglese del backend non deve arrivare all'utente. Il codice resta nel log
+/// e sul filo, dove dice esattamente che cosa e' successo.
+pub(crate) const LINK_DISABLED: &str = "link_disabled";
+pub(crate) const PAIRING_REVOKED: &str = "pairing_revoked";
+pub(crate) const VERSION_INCOMPATIBLE: &str = "version_incompatible";
+pub(crate) const TIMEOUT_UNKNOWN_OUTCOME: &str = "timeout_unknown_outcome";
+pub(crate) const MACHINE_UNREACHABLE: &str = "machine_unreachable";
+
+/// Permesso mancante, con l'ambito (`agents`, `files`, `terminal`, `read`):
+/// la finestra sa dire quale accendere e in che scheda.
+pub(crate) fn permission_denied(scope: &str) -> String {
+    format!("permission_denied:{scope}")
+}
+
+/// Percorso fuori dalle radici, con la chiave che lo ha portato: il dettaglio
+/// serve a chi legge il log, non all'utente, che riceve una frase tradotta.
+pub(crate) fn path_outside_roots(key: &str) -> String {
+    format!("path_outside_roots:{key}")
+}
+
+/// Scadenza di un comando remoto per tipo (MI-12): breve per gli avvii,
+/// lunga per tutto il resto.
+fn command_timeout(command: &str) -> Duration {
+    match command {
+        "run_task" | "respond_dispatch" => ACTION_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
+}
+
+/// Scadenza di un `link_invoke`: per `link_host_action` il comando vero e'
+/// dentro il corpo (`command.kind`), quindi la scelta guarda li'. Senza corpo
+/// leggibile resta la scadenza lunga, che non interrompe un trasferimento.
+fn invoke_timeout(command: &str, body: &[u8]) -> Duration {
+    if command == "link_host_action" {
+        if let Ok(value) = serde_json::from_slice::<Value>(body) {
+            let kind = value.get("command").unwrap_or(&value).get("kind").and_then(Value::as_str);
+            if let Some(kind) = kind { return command_timeout(kind); }
+        }
+    }
+    command_timeout(command)
+}
+
 /// Giro del battito che tiene accese le connessioni e chiude i peer morti.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 /// Oltre questo tempo un Ping senza risposta conta come fallito. Largo: su un
@@ -278,6 +328,27 @@ impl LinkManager {
         if let Some(runtime) = runtime { runtime.detach_window(label); }
     }
 
+    /// Radici dei progetti pubblicate dalla finestra, per lo sfogliatore
+    /// (`fs_browse`). Non avvia il collegamento: senza runtime non c'e' uno
+    /// snapshot pubblicato, quindi nemmeno una scorciatoia da mostrare.
+    pub(crate) fn browse_roots(&self) -> Vec<std::path::PathBuf> {
+        let runtime = self.live_runtime.read().clone();
+        runtime.map(|runtime| runtime.roots.read().canonical()).unwrap_or_default()
+    }
+
+    /// Permesso File del peer e radici per lo sfogliatore (D-C5). Il comando
+    /// arriva solo dal runtime del collegamento: senza runtime o senza peer
+    /// abbinato non c'e' una macchina da servire.
+    pub(crate) fn browse_access(&self, peer: &str) -> Result<(bool, Vec<std::path::PathBuf>), String> {
+        let runtime = self.live_runtime.read().clone().ok_or("Session link is not ready")?;
+        let files = {
+            let config = runtime.config.lock();
+            config.peers.get(peer).ok_or(PAIRING_REVOKED)?.permissions.files
+        };
+        let roots = runtime.roots.read().canonical();
+        Ok((files, roots))
+    }
+
     async fn runtime(&self, app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {        let mut guard = self.runtime.lock().await;
         if let Some(runtime) = guard.as_ref() { return Ok(runtime.clone()); }
         let path = config::path(app)?;
@@ -482,7 +553,7 @@ impl Runtime {
         // scoperta in rete locale. Il giro di riconnessione continuava invece
         // a chiamare ogni peer abbinato ogni 5 s: le altre macchine vedevano
         // questa comparire e sparire, e `authorize_hello` rifiutava ogni volta
-        // con «Instance link is disabled».
+        // con `link_disabled`.
         if enabled {
             let runtime = self.clone();
             tauri::async_runtime::spawn(async move {
@@ -596,7 +667,7 @@ impl Runtime {
     }
 
     fn hello(&self, pairing: Option<String>) -> Result<Hello, String> {
-        let endpoint = self.endpoint.lock().clone().ok_or("Instance link is disabled")?;
+        let endpoint = self.endpoint.lock().clone().ok_or(LINK_DISABLED)?;
         let config = self.config.lock();
         Ok(Hello { protocol: PROTOCOL, version: VERSION.into(), name: config.name.clone(),
             address: Address::from_endpoint(endpoint.addr(), &config.relay_url), pairing })
@@ -604,12 +675,12 @@ impl Runtime {
 
     fn authorize_hello(&self, connection: &Connection, hello: &Hello, generation: u64, initiated_pairing: bool) -> Result<(), String> {
         if generation != self.generation.load(Ordering::SeqCst) { return Err("Obsolete connection".into()); }
-        if hello.protocol != PROTOCOL { return Err("Incompatible Studio link protocol".into()); }
+        if hello.protocol != PROTOCOL { return Err(VERSION_INCOMPATIBLE.into()); }
         let id = connection.remote_id().to_string();
         if hello.address.id != id { return Err("Endpoint identity mismatch".into()); }
         let now = epoch_ms();
         let mut config = self.config.lock();
-        if !config.enabled { return Err("Instance link is disabled".into()); }
+        if !config.enabled { return Err(LINK_DISABLED.into()); }
         hello.address.endpoint(&config.relay_url)?;
         let mut updated = None;
         if !config.peers.contains_key(&id) {
@@ -620,7 +691,7 @@ impl Runtime {
                 if !valid { return Err("Device is not paired, or pairing code expired".into()); }
                 invitation.take();
             }
-            if !versions_compatible(&hello.version, VERSION) { return Err(format!("Update Studio before pairing: {VERSION} / {}", hello.version)); }
+            if !versions_compatible(&hello.version, VERSION) { return Err(VERSION_INCOMPATIBLE.into()); }
             let mut next = config.clone();
             next.peers.insert(id.clone(), Peer { name: hello.name.clone(), address: hello.address.clone(), permissions: catalog::Permissions::default(), last_seen: Some(now) });
             *config = next.clone();
@@ -795,8 +866,8 @@ impl Runtime {
             send_json(&mut send, &reply(false, &name)).await?;
             let _ = send.finish();
             return Err(match refused {
-                LanAdmission::Incompatible if request.protocol != PROTOCOL => "Incompatible Studio link protocol".into(),
-                LanAdmission::Incompatible => format!("Update Studio before pairing: {VERSION} / {}", request.version),
+                LanAdmission::Incompatible if request.protocol != PROTOCOL => VERSION_INCOMPATIBLE.into(),
+                LanAdmission::Incompatible => VERSION_INCOMPATIBLE.to_string(),
                 LanAdmission::IdentityMismatch => "Endpoint identity mismatch".into(),
                 LanAdmission::SelfPair => "Cannot pair Studio with itself".into(),
                 LanAdmission::ConfirmationMismatch => "Pairing confirmation does not match".into(),
@@ -863,7 +934,7 @@ impl Runtime {
             let reply: discovery::PairReply = read_json(&mut recv).await?;
             if !reply.accept { return Err(crate::tr!("L'altra macchina ha rifiutato l'abbinamento", "The other machine declined the pairing").to_string()); }
             if !versions_compatible(&reply.version, VERSION) {
-                return Err(format!("Update Studio before pairing: {VERSION} / {}", reply.version));
+                return Err(VERSION_INCOMPATIBLE.into());
             }
             let name = if reply.name.trim().is_empty() { discovered.name.clone() } else { reply.name.clone() };
             self.add_peer(Peer {
@@ -970,8 +1041,8 @@ impl Runtime {
     /// di una macchina da aggiornare (R-MI-10).
     fn authorize_scope(&self, id: &str, command: &str) -> Result<&'static str, String> {
         let config = self.config.lock();
-        if !config.enabled { return Err("Instance link is disabled".into()); }
-        let peer = config.peers.get(id).ok_or("Device pairing was revoked")?;
+        if !config.enabled { return Err(LINK_DISABLED.into()); }
+        let peer = config.peers.get(id).ok_or(PAIRING_REVOKED)?;
         peer.permissions.authorize(command)
     }
 
@@ -980,8 +1051,7 @@ impl Runtime {
         let scope = self.authorize_scope(id, command)?;
         let compatible = self.connections.lock().get(id).is_some_and(|entry| versions_compatible(&entry.version, VERSION));
         if !compatible && !UPDATE_COMMANDS.contains(&command) {
-            let name = self.config.lock().peers.get(id).map(|peer| peer.name.clone()).unwrap_or_default();
-            return Err(format!("Update Studio on {name}: incompatible version"));
+            return Err(VERSION_INCOMPATIBLE.into());
         }
         Ok(scope)
     }
@@ -1174,7 +1244,7 @@ impl Runtime {
                 // ne' Terminale, e allora per ogni comando (vedi
                 // `Permissions::confines_paths`).
                 let confined = self.config.lock().peers.get(&machine)
-                    .ok_or("Device pairing was revoked")?.permissions.confines_paths();
+                    .ok_or(PAIRING_REVOKED)?.permissions.confines_paths();
                 if confined {
                     if let InvokeBody::Json(args) = &body {
                         self.roots.read().authorize(&command, args)?;
@@ -1196,7 +1266,7 @@ impl Runtime {
                 // solo per i comandi compatibili (R-MI-10).
                 let permission = self.authorize(&machine, &command, generation).map(|_| catalog::permission(&command).unwrap_or("read"))?;
                 headers.insert("x-studio-authenticated-peer".into(), machine.clone());
-                let name = self.config.lock().peers.get(&machine).ok_or("Device pairing was revoked")?.name.clone();
+                let name = self.config.lock().peers.get(&machine).ok_or(PAIRING_REVOKED)?.name.clone();
                 // Una riga per comando che cambia qualcosa; le letture (che
                 // sono la grande maggioranza: `get_omp_version`,
                 // `git_upstream_status`, ...) vanno contate e riassunte ogni
@@ -1232,8 +1302,8 @@ impl Runtime {
                     };
                     InvokeResponse::from(result)
                 } else {
-                    tokio::time::timeout(REQUEST_TIMEOUT, dispatch(&self.app, command.clone(), body, headers)).await
-                        .map_err(|_| "Host command timed out")??
+                    tokio::time::timeout(command_timeout(&command), dispatch(&self.app, command.clone(), body, headers)).await
+                        .map_err(|_| TIMEOUT_UNKNOWN_OUTCOME.to_string())??
                 };
                 match response {
                     InvokeResponse::Ok(InvokeResponseBody::Json(mut value)) => {
@@ -1278,7 +1348,7 @@ impl Runtime {
             if command != "pty_resize" { subscription.close(); }
             Some(token)
         } else { None };
-        let connection = self.live_connection(machine).ok_or_else(|| json!("Machine is unreachable"))?;
+        let connection = self.live_connection(machine).ok_or_else(|| json!(MACHINE_UNREACHABLE))?;
         let (mut send, mut recv) = connection.open_bi().await.map_err(|error| json!(error.to_string()))?;
         send_json(&mut send, &Operation::Invoke { command, headers, body_len: body.len(), raw, consumer }).await.map_err(Value::String)?;
         send.write_all(&body).await.map_err(|error| json!(error.to_string()))?;
@@ -1318,7 +1388,7 @@ pub(crate) async fn call_peer_with_timeout(app: &tauri::AppHandle, machine: &str
     let body = serde_json::to_vec(args).map_err(|error| error.to_string())?;
     if body.len() > MAX_BODY { return Err("Link body exceeds limit".into()); }
     let request = async {
-        let connection = runtime.live_connection(machine).ok_or("Machine is unreachable")?;
+        let connection = runtime.live_connection(machine).ok_or(MACHINE_UNREACHABLE)?;
         let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
         send_json(&mut send, &Operation::Invoke {
             command: command.to_owned(), headers: HashMap::new(), body_len: body.len(), raw: false, consumer: None,
@@ -1333,7 +1403,7 @@ pub(crate) async fn call_peer_with_timeout(app: &tauri::AppHandle, machine: &str
             _ => Err("Unexpected remote command response".to_string()),
         }
     };
-    tokio::time::timeout(timeout, request).await.map_err(|_| "Remote command timed out".to_string())?
+    tokio::time::timeout(timeout, request).await.map_err(|_| TIMEOUT_UNKNOWN_OUTCOME.to_string())?
 }
 
 async fn dispatch(app: &tauri::AppHandle, command: String, body: InvokeBody, headers: HashMap<String, String>) -> Result<InvokeResponse, String> {
@@ -1990,8 +2060,11 @@ pub(crate) async fn link_invoke(app: tauri::AppHandle, webview: tauri::Webview, 
         }
     };
     let runtime = manager.runtime(&app).await.map_err(Value::String)?;
-    tokio::time::timeout(REQUEST_TIMEOUT, runtime.invoke(&machine, webview.label(), command, body, raw, headers)).await
-        .map_err(|_| json!("Remote command timed out"))?
+    // MI-12: la scadenza dipende dal comando, non da un tetto unico. Per
+    // `link_host_action` il comando vero e' `command.kind` nel corpo.
+    let timeout = invoke_timeout(&command, &body);
+    tokio::time::timeout(timeout, runtime.invoke(&machine, webview.label(), command, body, raw, headers)).await
+        .map_err(|_| json!(TIMEOUT_UNKNOWN_OUTCOME))?
 }
 
 pub(crate) fn initialize(app: &tauri::AppHandle) {
@@ -2024,6 +2097,43 @@ mod tests {
         assert!(!versions_compatible("2.0.0-nightly.1", "1.10.0-nightly.1"));
     }
 
+    /// R-MI-79: i codici del collegamento sono stabili e portano con se' il
+    /// dettaglio che serve alla finestra (ambito del permesso, chiave del
+    /// percorso) senza testo inglese da mostrare.
+    #[test]
+    fn link_errors_expose_stable_codes() {
+        assert_eq!(permission_denied("agents"), "permission_denied:agents");
+        assert_eq!(permission_denied("files"), "permission_denied:files");
+        assert_eq!(path_outside_roots("filePath"), "path_outside_roots:filePath");
+        assert_eq!(LINK_DISABLED, "link_disabled");
+        assert_eq!(PAIRING_REVOKED, "pairing_revoked");
+        assert_eq!(VERSION_INCOMPATIBLE, "version_incompatible");
+        assert_eq!(TIMEOUT_UNKNOWN_OUTCOME, "timeout_unknown_outcome");
+        assert_eq!(MACHINE_UNREACHABLE, "machine_unreachable");
+    }
+
+    /// MI-12: gli avvii che l'utente guarda scadono entro un minuto; git,
+    /// aggiornamenti e nightly restano sul tetto lungo. La scelta guarda il
+    /// comando vero anche quando arriva dentro `link_host_action`.
+    #[test]
+    fn action_timeouts_are_short_only_for_observed_starts() {
+        assert_eq!(command_timeout("run_task"), ACTION_TIMEOUT);
+        assert_eq!(command_timeout("respond_dispatch"), ACTION_TIMEOUT);
+        assert_eq!(command_timeout("git_sync_repo"), REQUEST_TIMEOUT);
+        assert_eq!(command_timeout("exec_nightly_ready"), REQUEST_TIMEOUT);
+        assert_eq!(command_timeout("studio_update_remote_start"), REQUEST_TIMEOUT);
+        assert_eq!(ACTION_TIMEOUT.as_secs(), 60);
+
+        let start = br#"{"command":{"kind":"run_task","projectId":"p1","taskId":"t1"}}"#;
+        let dispatch = br#"{"command":{"kind":"respond_dispatch"}}"#;
+        let git = br#"{"command":{"kind":"git_sync_repo"}}"#;
+        assert_eq!(invoke_timeout("link_host_action", start), ACTION_TIMEOUT);
+        assert_eq!(invoke_timeout("link_host_action", dispatch), ACTION_TIMEOUT);
+        assert_eq!(invoke_timeout("link_host_action", git), REQUEST_TIMEOUT);
+        // Un corpo illeggibile non accorcia un trasferimento.
+        assert_eq!(invoke_timeout("link_host_action", b"not json"), REQUEST_TIMEOUT);
+    }
+
     #[test]
     fn stable_version_strips_only_the_prerelease_suffix() {
         assert_eq!(stable_version("1.10.1-nightly.1794865373032"), "1.10.1");
@@ -2043,7 +2153,8 @@ mod tests {
         std::fs::create_dir_all(&private).unwrap();
         let mut roots = access::Roots::default();
         roots.update(&json!({ "projectRoot": project, "projects": [], "lanes": [] }).to_string()).unwrap();
-        assert!(roots.authorize("host_action:write_queue", &json!({ "projectPath": private })).is_err());
+        let refused = roots.authorize("host_action:write_queue", &json!({ "projectPath": private })).unwrap_err();
+        assert!(refused.starts_with("path_outside_roots:"), "{refused}");
         assert!(roots.authorize("host_action:write_queue", &json!({ "projectPath": project })).is_ok());
         std::fs::remove_dir_all(temp).unwrap();
     }

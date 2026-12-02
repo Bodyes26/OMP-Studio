@@ -89,22 +89,43 @@ export function resolveTargetLane(
 	event: LaneEventTarget,
 	context: LaneResolutionContext
 ): LaneResolutionResult {
+	// Un payload che nomina il progetto non puo' finire nella corsia omonima
+	// di un altro progetto (R-MI-77): la sola corsia resta un indizio utile
+	// soltanto quando il progetto non e' dichiarato.
+	const namedProject = Boolean(event.projectId && event.projectId.trim());
+
 	// 1. Target esplicito con projectId e laneId
-	if (event.projectId && event.laneId) {
+	if (event.projectId) {
 		const targetProj = event.projectId.trim();
-		const targetLane = event.laneId.trim();
-		const exists = context.lanes.some(
-			(l) => l.projectId === targetProj && l.laneId === targetLane
-		) || context.projects.some(
-			(p) => p.id === targetProj && (!p.lane || p.lane.laneId === targetLane)
-		);
-		if (exists || context.lanes.length === 0) {
-			return { matched: true, projectId: targetProj, laneId: targetLane };
+		const targetLane = event.laneId?.trim() || null;
+		const project = context.projects.find((p) => p.id === targetProj);
+		const projectLanes = context.lanes.filter((l) => l.projectId === targetProj);
+		const knownProject = Boolean(project) || projectLanes.length > 0;
+		// Un `projectId` che questa finestra non conosce non deve risolversi con
+		// le regole successive: finirebbe nella corsia con lo stesso nome di un
+		// altro progetto, cioe' l'anteprima di una macchina dentro il progetto
+		// locale omonimo (R-MI-77). Gli eventi remoti arrivano qui con l'id
+		// della copia (`<macchina>::<id>`, remote/surfaceEvents.ts); se la copia
+		// non e' in barra l'evento resta irrisolto.
+		if (!knownProject && (context.projects.length > 0 || context.lanes.length > 0)) {
+			return {
+				matched: false,
+				isAmbiguous: true,
+				reason: msg.l10n_agent_lane_reason_ambiguous_target()
+			};
+		}
+		if (targetLane) {
+			const laneExists = projectLanes.some((l) => l.laneId === targetLane)
+				|| (project && (!project.lane || project.lane.laneId === targetLane))
+				|| context.lanes.length === 0;
+			if (laneExists) {
+				return { matched: true, projectId: targetProj, laneId: targetLane };
+			}
 		}
 	}
 
 	// 2. Target esplicito con solo laneId
-	if (event.laneId) {
+	if (!namedProject && event.laneId) {
 		const targetLane = event.laneId.trim();
 		const matchingLanes = context.lanes.filter((l) => l.laneId === targetLane);
 		if (matchingLanes.length === 1) {

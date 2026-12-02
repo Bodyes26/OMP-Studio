@@ -53,7 +53,8 @@
 		suggestKeyAction
 	} from '#lib/agent/suggestItems.ts';
 	import { rvLift } from '#lib/agent/motion.ts';
-	import { projectStore, pathKey } from '#lib/stores/projects.svelte.ts';
+	import { projectStore, pathKey, type Project } from '#lib/stores/projects.svelte.ts';
+	import { startTargetForProject } from '#lib/stores/startTargets.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
 	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
@@ -87,7 +88,8 @@
 		onClose,
 		onRunTask,
 		onOpenImage,
-		machines = []
+		machines = [],
+		project = null
 	}: {
 		task: StudioTask;
 		session?: AgentSession | null;
@@ -101,6 +103,8 @@
 		 * partire. Vuoto o una sola voce: nessuna scelta, la domanda non si pone.
 		 */
 		machines?: MachineChoice[];
+		/** Progetto del task: dice dove partirebbe «Auto» (R-MI-13, F7). */
+		project?: Project | null;
 	} = $props();
 
 	type RoleChoice = 'default' | 'smol' | 'plan' | 'slow' | 'custom';
@@ -447,6 +451,22 @@
 		// macchina e che il campo prende il proprio istante (S11-Q2/Q3).
 		taskStore.setTaskMachine(task.id, machineId);
 	}
+
+	/**
+	 * Con «Auto» e piu' copie, l'utente deve sapere dove finira' il lavoro
+	 * prima di avviarlo (R-MI-13, F7): la regola e' quella dell'avvio, non
+	 * una seconda. Vuoto quando la domanda non si pone.
+	 */
+	const autoTargetHint = $derived.by(() => {
+		if (!project || task.machineId || machines.length <= 1) return '';
+		const target = startTargetForProject(project, task);
+		if (!target) return '';
+		const machine = target.name ?? target.machineId;
+		const base = m.task_editor_auto_target({ machine });
+		if (target.unknown) return base;
+		if (target.incompatible) return `${base} · ${m.queue_start_target_incompatible()}`;
+		return target.offline ? `${base} · ${m.machine_indicator_offline()}` : base;
+	});
 
 	function selectRole(roleId: string) {
 		options.role = roleId;
@@ -971,6 +991,9 @@
 								onclick={() => updateMachine(null)}
 							>{m.task_editor_machine_auto()}</button>
 						</div>
+						{#if autoTargetHint}
+							<p class="machine-hint" role="note">{autoTargetHint}</p>
+						{/if}
 					</div>
 				{/if}
 
@@ -1135,6 +1158,12 @@
 		flex-wrap: wrap;
 		gap: 6px;
 		padding: 2px 0;
+	}
+	.machine-hint {
+		margin: 0;
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
 	}
 	.machine-choice {
 		padding: 4px 10px;

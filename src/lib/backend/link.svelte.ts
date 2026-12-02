@@ -1,6 +1,9 @@
 import { Channel } from '@tauri-apps/api/core';
-import { invoke, isTauri, listen, updateLinkedMachines, routeErrorText, LOCAL_MACHINE, type UnlistenFn } from './ipc.ts';
+import { invoke, isTauri, listen, updateLinkedMachines, LOCAL_MACHINE, type UnlistenFn } from './ipc.ts';
 import type { RemoteCommand } from '$remote-protocol';
+import { linkErrorText } from '#lib/remote/linkErrors.ts';
+import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
+import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 import { expandReducedSnapshot, isReducedHostSnapshot, type DesktopHostSnapshot } from './host.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import {
@@ -144,6 +147,7 @@ class LinkStore {
 		.join('|'));
 	loading = $state(false);
 	busy = $state(false);
+	/** Ultimo guasto del collegamento, gia' tradotto: Dispositivi lo mostra e l'avviso lo annuncia (R-MI-79). */
 	error = $state<string | null>(null);
 	private respondWaiters: Array<{ machine: string; resolve: () => void }> = [];
 	/** Macchine in rete locale: piene solo fra startDiscovery e stopDiscovery (R-MI-54). */
@@ -296,7 +300,7 @@ class LinkStore {
 		}
 		if (!state || typeof state !== 'object' || state.version !== 1 || !Array.isArray(state.projects) || !Array.isArray(state.lanes) ||
 			!Array.isArray(state.tasks) || typeof state.projectRoot !== 'string') {
-			this.error = `Invalid host snapshot from ${machine}`;
+			this.setError('invalid_host_snapshot', machine);
 			return;
 		}
 		this.hosts[machine] = state;
@@ -308,8 +312,55 @@ class LinkStore {
 		projectStore.syncRemoteProjects(machine, this.status.peers.find((peer) => peer.id === machine)?.name ?? machine, state);
 	}
 
+	/** Toglie l'errore dalla sezione Dispositivi (e' una riga d'esito archiviabile). */
+	clearError(): void {
+		this.error = null;
+	}
+
+	/**
+	 * Guasto del collegamento: la frase e' tradotta (R-MI-79), resta in
+	 * Dispositivi finche' non la si archivia e si annuncia una volta sola.
+	 */
+	private setError(error: unknown, machineId?: string): void {
+		const text = linkErrorText(error, machineId ? this.machineFor(machineId)?.name : undefined);
+		if (this.error === text) return;
+		this.error = text;
+		machineAlertFeed.announce(text, 'error');
+	}
+
+	/**
+	 * Comando eseguito su un'altra macchina. Gli avvii mostrano l'attesa nel
+	 * riscontro delle macchine (R-MI-76): il backend li chiude entro un minuto
+	 * (`ACTION_TIMEOUT`), quindi non restano muti (MI-12).
+	 */
 	command<T>(machine: string, command: RemoteCommand): Promise<T> {
-		return invoke<T>('link_host_action', { command }, { machine });
+		// L'id del progetto qui e' quello dell'host: il riscontro della corsia
+		// parla l'id della copia locale, quando c'e' (R-MI-76).
+		let projectId: string | null = null;
+		if (command.kind === 'run_task' || command.kind === 'respond_dispatch') {
+			const hostProjectId = command.projectId;
+			const local = projectStore.projects.find(
+				(project) => project.machineId === machine && project.hostProjectId === hostProjectId
+			);
+			projectId = local?.id ?? hostProjectId;
+		}
+		const feedback = command.kind === 'run_task'
+			? machineFeedback.begin({ kind: 'session', machineId: machine, projectId })
+			: command.kind === 'respond_dispatch'
+				? machineFeedback.begin({ kind: 'queue', machineId: machine, projectId })
+				: null;
+		const name = this.machineFor(machine)?.name;
+		return invoke<T>('link_host_action', { command }, { machine }).then(
+			(result) => {
+				if (feedback !== null) machineFeedback.confirm(feedback);
+				return result;
+			},
+			(error: unknown) => {
+				if (feedback !== null) machineFeedback.fail(feedback, linkErrorText(error, name));
+				// R-MI-79: chi mostra l'errore non deve conoscere i codici.
+				throw new Error(linkErrorText(error, name));
+			}
+		);
 	}
 
 	machineFor(machineId: string | undefined): LinkedMachine | undefined {
@@ -346,9 +397,9 @@ class LinkStore {
 				if (!received.has(machine)) this.applyHost(machine, state);
 			}
 		} catch (error) {
-			// Un rifiuto di instradamento nomina la macchina (C5); il resto
-			// resta il suo messaggio.
-			this.error = routeErrorText(error);
+			// Un rifiuto di instradamento o un codice del collegamento nomina
+			// la macchina (C5, R-MI-79); il resto resta il suo messaggio.
+			this.setError(error);
 		} finally {
 			this.loading = false;
 		}
@@ -366,8 +417,9 @@ class LinkStore {
 		try {
 			return await run();
 		} catch (error) {
-			// Rifiuto di instradamento o guasto: la frase e' quella comune (C5).
-			this.error = routeErrorText(error);
+			// Rifiuto di instradamento o guasto: la frase e' quella comune
+			// (C5, R-MI-79).
+			this.setError(error);
 			throw error;
 		} finally {
 			this.busy = false;

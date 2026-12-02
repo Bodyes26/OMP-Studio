@@ -935,6 +935,18 @@ Architettura modale nativa e accessibile per dialoghi e conferme (`src/lib/ui/Di
 - **Aggiornamento Studio:** una sola superficie, quella di `Dialog`. Versione disponibile e stato precedono versione installata e data, rese come metadati senza badge pieni. Le note usano il renderer Markdown condiviso e lo scorrimento del corpo, senza riquadro interno; nome installer e checksum stanno in un `details` nativo. Il canale Stabile/Nightly usa radio compatti senza tessere. Un solo ricontrollo nella testata; nel piede link GitHub discreto, uscita secondaria e azione primaria con dimensione del download. Progresso, esito ed errori sono righe, non card. Tutti i colori restano token del tema.
 - **Eccezione documentata: Setup.** Il setup di primo avvio (SET-001…SET-021) è una superficie propria con gli stessi token (`--bg-overlay`, `--line-strong`, 10 px, titolo 16/550) sopra uno sfondo che non è il velo dell'app ma la rovina del sito in caratteri ASCII, con grana e vignettatura: al primo avvio dietro non c'è niente da mostrare. Non usa `<dialog>`: l'Esc lì è la richiesta di conferma d'uscita (SET-041), non la chiusura del browser. L'ingresso lungo (~2,8 s, saltabile) muove solo lo sfondo e la finestra, mai la viewport del terminale: la TUI di `omp setup` si apre in una finestra semplice separata, senza animazione (Still-Room Rule). Classi e animazioni della superficie vivono in `src/lib/components/setup/setup.css`, coi token del guscio.
 
+### Conferma ancorata (AnchoredConfirm)
+
+Conferma che nasce da un oggetto preciso e resta attaccata a quell'oggetto (`src/lib/ui/AnchoredConfirm.svelte`): la scheda di un prototipo, lo switch TERMINALE/GUI, la scheda di una corsia in creazione. Sostituisce le finestre di conferma del sistema operativo senza una finestra unica: la domanda sta dove sta l'oggetto che sparirà o cambierà.
+
+- **Superficie e posizione:** top layer nativo (`popover="manual"`) tramite `anchoredPopover`, a 8 px dall'ancora con ribaltamento automatico; 320 px di larghezza, `--bg-raised`, bordo `--line-strong`, `--radius-lg`, `--shadow-overlay`, ingresso `rv-lift` a `--dur-menu` (150 ms) con blur 3 px. Stessa superficie di `MenuButton` e `ContextMenu`.
+- **Contenuto:** titolo 14/550 `--ink` con `text-wrap: pretty`; corpo 13/450 `--ink-muted`, testo semplice (`body`) o snippet ricco (`children`); azioni nel piede allineate a destra con `.ui-button`.
+- **Tono e fuoco:** `tone="primary"` porta il fuoco sulla conferma (`.ui-button-primary`); `tone="danger"` colora la conferma di `--danger` (`.ui-button-danger`), dichiara `role="alertdialog"` e porta il fuoco su Annulla (`role="dialog"` nell'altro caso). Annulla resta fantasma, con etichetta dal chiamante.
+- **Stato «in corso»:** se `onConfirm` restituisce una promessa, i due pulsanti restano disabili, il popover dichiara `aria-busy` e la conferma mostra lo spinner nel pulsante. `Esc` e clic fuori annullano solo quando l'operazione non sta girando: mentre gira il popover non si chiude.
+- **Errore nello stesso popover:** il rifiuto della promessa sostituisce titolo e corpo con «Operazione non riuscita» (`errorTitle` quando il caso ha una frase propria, come «Prototipo non creato»), il messaggio tecnico in mono e due azioni: «Riprova» (ripete `onConfirm`) e «Chiudi» (`errorCancelLabel`, «Scarta» quando l'oggetto si abbandona). Il fuoco va su Riprova. Nessuna seconda finestra da ritrovare.
+- **Accessibilità e chiusura:** `aria-labelledby` sul titolo e `aria-describedby` sul corpo o sull'errore; `trapFocus` tiene Tab dentro il popover e consuma `Esc`; alla chiusura il fuoco torna all'ancora se è ancora nella pagina.
+- **Consumatori (fase comunicazioni):** eliminazione di un prototipo (COM-003), cambio Terminale ↔ GUI con lavoro vivo (COM-004), creazione di corsia o prototipo non riuscita (COM-010).
+
 ### Controlli form nativi opt-in (ui-input, ui-select, ui-button)
 
 Classi CSS opt-in definite a livello globale in `src/app.css` per i controlli dell'officina:
@@ -1142,6 +1154,18 @@ Superficie condivisa per segnalazioni di sistema, configurazione e diagnostica (
 La scheda d'integrazione della corsia (`LaneLandingCard`) è una superficie neutra: bordo
 `--line`, `--radius-lg`, nessuna ombra né vetro. L'esito colora solo icona e testo di stato;
 le azioni usano `.ui-button-primary` (`--on-brand` su `--brand`) e `.ui-button-secondary`.
+
+### Riga di esito persistente (OutcomeRow)
+
+L'esito di un'operazione che chiede un intervento **dopo** — modifiche rimaste su una copia, chat non spostata, sessione non riaperta — non è una finestra da chiudere: è una riga che resta nel racconto dove è successa (`src/lib/ui/OutcomeRow.svelte`). Una finestra «OK» porta via il contesto; la riga sopravvive finché non la si archivia o il problema sparisce.
+
+- **Superficie:** riga `--bg-base`, bordo 1 px `--line`, `--radius-lg`, padding `10px 12px`, ingresso `chatReveal` (`--dur-row`, 210 ms, blur 4 px, 2 px di corsa).
+- **Segno e toni:** cerchio da 16 px con icona da 10 px a sinistra, sempre accompagnato dal testo: `info` su `--bg-active` con `--ink`; `warn` su `--warn` con `--bg-sunken`; `error` su `--danger-dim` con `--danger`, la stessa coppia dello `StatusMark` fallito. Il colore non è mai l'unica informazione.
+- **Testo:** tipografia di traccia (`--text-trace`, 12,5/1,5). Titolo in peso 550 `--ink`; corpo `--ink-muted` (testo semplice con `body`, contenuto ricco con `children`), messaggi tecnici in mono dentro il corpo.
+- **Azioni:** `.ui-button` compatte nel piede della riga. L'azione `primary` resta bordata (`.ui-button-secondary`), le altre sono fantasma (`.ui-button-ghost`); nessun fondo brand, l'esito appartiene alla riga e non è una card d'azione. Azioni asincrone: l'eventuale rifiuto va nel registro di Studio, la riga non si rompe.
+- **Archiviazione:** «Archivia» (`.ui-button-ghost`) compare solo se il chiamante passa `onDismiss`; la rimozione segue `chatReveal`.
+- **Accessibilità:** `role="status"` per `info` e `warn`, `role="alert"` per `error` (l'annuncio è parte dell'esito); le icone sono `aria-hidden`, il testo è il messaggio.
+- **Consumatori (fase comunicazioni):** esiti dello spostamento della chat (COM-008) e blocchi dell'avvio remoto di un task (MI-2/R-MI-76).
 
 ### Ragionamento e piè di turno
 

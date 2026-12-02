@@ -15,7 +15,7 @@ import { linkStore } from '../src/lib/backend/link.svelte.ts';
 import { chooseTaskStart, type StartCopy } from '../src/lib/stores/autoDispatchGate.ts';
 import { requestCopyConflictResolution } from '../src/lib/stores/copyConflictTask.ts';
 import { machineAlertFeed } from '../src/lib/stores/machineAlertFeed.svelte.ts';
-import { notifyTaskStartBlocked } from '../src/lib/stores/taskStartNotice.ts';
+import { notifyTaskStartBlocked, notifyTaskStartOutcome, taskStartNotice } from '../src/lib/stores/taskStartNotice.ts';
 import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
 import { MAIN_LANE_ID } from '../src/lib/types/lanes.ts';
 import type { Project } from '../src/lib/stores/projects.svelte.ts';
@@ -93,5 +93,54 @@ describe('Avvio del compito di unione (T11-A1)', () => {
 		assert.match(notice.text, /Risolvi i conflitti di main/);
 		assert.match(notice.text, /Principale al lavoro/);
 		while (machineAlertFeed.current) machineAlertFeed.dismiss();
+	});
+});
+
+describe('esiti di un avvio segnalati dentro handleRunTask (MI-2, R-MI-76)', () => {
+	const task = { prompt: 'Risolvi i conflitti di main', title: null, titleHash: null };
+
+	it('un blocco dice nome del task e motivo', () => {
+		overwriteGetLocale(() => 'it');
+		const notice = taskStartNotice({ kind: 'blocked', reason: 'Principale al lavoro' }, task);
+		assert.ok(notice);
+		assert.equal(notice.tone, 'error');
+		assert.match(notice.text, /Risolvi i conflitti di main/);
+		assert.match(notice.text, /Principale al lavoro/);
+	});
+
+	it('un errore porta il messaggio della destinazione, non un testo generico', () => {
+		overwriteGetLocale(() => 'it');
+		const notice = taskStartNotice({ kind: 'failed', message: 'PIE-CN-LTC13 non e raggiungibile' }, task);
+		assert.ok(notice);
+		assert.equal(notice.tone, 'error');
+		assert.match(notice.text, /PIE-CN-LTC13 non e raggiungibile/);
+	});
+
+	it('una conferma in attesa e un avviso, con la frase della macchina', () => {
+		overwriteGetLocale(() => 'it');
+		const notice = taskStartNotice({
+			kind: 'needs_confirmation',
+			message: 'Conferma concorrenza agenti richiesta sulla macchina'
+		}, task);
+		assert.ok(notice);
+		assert.equal(notice.tone, 'info');
+		assert.match(notice.text, /Risolvi i conflitti di main/);
+		assert.match(notice.text, /Conferma concorrenza agenti/);
+	});
+
+	it('senza messaggio la conferma parla comunque', () => {
+		overwriteGetLocale(() => 'it');
+		const notice = taskStartNotice({ kind: 'needs_confirmation' }, task);
+		assert.ok(notice);
+		assert.ok(notice.text.length > 0);
+	});
+
+	it('un avvio riuscito non aggiunge un secondo avviso', () => {
+		// La superficie che ha cliccato lo dice gia' (ProjectQueueView) e per
+		// una copia remota lo dice `startTaskOnCopy` con la macchina di arrivo.
+		while (machineAlertFeed.current) machineAlertFeed.dismiss();
+		assert.equal(taskStartNotice({ kind: 'started' }, task), null);
+		notifyTaskStartOutcome({ kind: 'started' }, task);
+		assert.equal(machineAlertFeed.current, null);
 	});
 });

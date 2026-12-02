@@ -35,7 +35,13 @@ export type AutomationBlock =
 	| 'compacting'
 	| 'background'
 	| 'terminal-input'
-	| 'terminal-unknown';
+	| 'terminal-unknown'
+	/** Macchina dell'altra copia spenta (F6). */
+	| 'offline'
+	/** Macchina in linea ma con una versione incompatibile: non e' spenta (F13). */
+	| 'incompatible'
+	/** Permesso Agenti spento sul collegamento verso quella macchina (F6). */
+	| 'forbidden';
 
 export interface AutomationGate {
 	/** Vero solo quando un task puo' partire adesso. */
@@ -301,4 +307,57 @@ export function resolveAutomationGate(input: AutomationGateInput): AutomationGat
 		note: inferred ? m.gate_note_inferred_question({ question: excerpt(inferred) }) : null,
 		pauseAutoDispatch: session.inferencePending || Boolean(inferred)
 	});
+}
+
+/** Stato del collegamento verso la macchina di un'altra copia (F6, MI-3). */
+export interface RemoteGateInput {
+	/** Nome mostrato della macchina. */
+	machine: string;
+	/** Il collegamento la raggiunge adesso. */
+	online: boolean;
+	/** La versione di Studio la' parla la stessa lingua di questa. */
+	compatible: boolean;
+	/** Il permesso Agenti del collegamento e' acceso. */
+	agentsAllowed: boolean;
+}
+
+/**
+ * Cancello della coda per una copia che vive su un'altra macchina (F6, MI-3).
+ *
+ * Lo stato della sessione locale non dice nulla su di la': una copia remota
+ * senza chat aperta qui non ha una `Session` registrata e finiva in «Nessuna
+ * sessione», un blocco che non esiste. Quello che si sa davvero e' lo stato
+ * del collegamento: spenta, incompatibile, permesso Agenti spento. Il resto
+ * lo decide l'host quando riceve `run_task`, e il suo esito arriva come
+ * blocco o errore (MI-2). Una macchina incompatibile non si legge come
+ * spenta: sono due rimedi diversi (F13).
+ */
+export function remoteAutomationGate(input: RemoteGateInput): AutomationGate {
+	if (!input.online) {
+		return gate(
+			'offline',
+			m.machines_state_offline(),
+			m.machines_error_unreachable({ machine: input.machine }),
+			''
+		);
+	}
+	if (!input.compatible) {
+		return gate(
+			'incompatible',
+			m.machines_state_incompatible(),
+			m.machines_error_incompatible({ machine: input.machine }),
+			''
+		);
+	}
+	if (!input.agentsAllowed) {
+		return gate(
+			'forbidden',
+			m.machines_permission_agents_off(),
+			m.machines_permission_agents_detail({ machine: input.machine }),
+			m.machines_permission_agents_hint()
+		);
+	}
+	// Pronto: il lavoro parte di la', e la riga della coda lo dice prima del
+	// click invece di lasciarlo scoprire dall'esito.
+	return gate('ready', m.machines_start_on({ machine: input.machine }), '', '');
 }

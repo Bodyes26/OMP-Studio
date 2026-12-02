@@ -44,7 +44,16 @@ import { isAskFormSubmission } from '#lib/agent/askForm.ts';
 /** Esito strutturato dell'avvio di un task condiviso tra GUI, Companion e Controllo Remoto. */
 export type RunTaskOutcome =
 	| { kind: 'started'; laneId?: string }
-	| { kind: 'blocked'; reason: string }
+	| {
+			kind: 'blocked';
+			reason: string;
+			/**
+			 * Annullato dall'utente (dialogo di origin), non un blocco: la
+			 * superficie lo mostra dove serve ma non lo annuncia come esito
+			 * (MI-2), altrimenti ogni «Annulla» diventa un errore.
+			 */
+			cancelled?: true;
+	  }
 	| { kind: 'needs_confirmation'; confirmationId?: string; message?: string }
 	| { kind: 'failed'; message: string };
 

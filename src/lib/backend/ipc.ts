@@ -16,6 +16,7 @@ import { emit, listen, type Event, type EventCallback, type UnlistenFn } from '@
 import { commandScope, type BackendCommand } from './commands.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
+import { linkErrorText } from '#lib/remote/linkErrors.ts';
 
 export { Channel, emit, isTauri, listen };
 export type { BackendCommand, Event, EventCallback, InvokeArgs, UnlistenFn };
@@ -73,8 +74,9 @@ export class BackendRouteError extends Error {
 /**
  * Testo per le superfici d'errore di un errore qualunque (S3-link-front-08,
  * contratto C5): un rifiuto di instradamento diventa una frase con il nome
- * della macchina, il resto resta il messaggio dell'errore. L'id della macchina
- * non arriva mai all'utente.
+ * della macchina, un codice del collegamento (R-MI-79) diventa la sua frase
+ * tradotta, il resto resta il messaggio dell'errore. L'id della macchina non
+ * arriva mai all'utente.
  *
  * Il rifiuto va nel registro a INFO, non sulla console come errore: o la
  * macchina e' spenta (l'utente lo vede gia' nel chip e nel popover), o il
@@ -94,7 +96,9 @@ export function routeErrorText(error: unknown): string {
 			case 'local_only': return m.machines_error_local_only({ machine: name });
 		}
 	}
-	return error instanceof Error ? error.message : String(error);
+	// R-MI-79: il backend del collegamento parla per codici; qui diventano una
+	// frase nella lingua attiva. Un errore sconosciuto resta il suo testo.
+	return linkErrorText(error);
 }
 
 /** Decide dove gira `command` chiesto per `machine`; puro, non apre collegamenti. */

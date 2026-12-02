@@ -110,6 +110,12 @@ export interface StartCopy {
 	projectPath?: string;
 	name?: string;
 	online: boolean;
+	/**
+	 * La versione di Studio la' parla la stessa lingua di questa (F13). Una
+	 * macchina in linea ma incompatibile non e' ne' spenta ne' utilizzabile:
+	 * due stati diversi, due frasi diverse.
+	 */
+	compatible?: boolean;
 	autoDispatch: boolean;
 	/** Istante dell'accensione dell'auto-avvio: decide il titolare (F20). */
 	enabledAt: number | null;
@@ -119,7 +125,28 @@ export interface StartCopy {
 	self?: boolean;
 }
 
-export type TaskStartReason = 'assigned' | 'owner' | 'last-used' | 'fallback';
+export type TaskStartReason = 'assigned' | 'selected' | 'owner' | 'last-used' | 'fallback';
+
+/**
+ * Dove parte un avvio manuale, nella forma che serve ai chip della coda e al
+ * suggerimento del Task Editor (R-MI-13, F7): la decisione resta di
+ * `chooseTaskStart`, qui si dice anche *perche*' e se la macchina risponde.
+ */
+export interface StartTarget {
+	/** La macchina che eseguira' il lavoro. */
+	machineId: string;
+	/** Nome mostrato, quando la copia lo conosce. */
+	name: string | null;
+	reason: TaskStartReason;
+	/** Il lavoro resta su questa finestra. */
+	self: boolean;
+	/** Assegnata ma non risponde: non e' «incompatibile» (F13). */
+	offline: boolean;
+	/** Risponde ma con una versione che non parla la stessa lingua (F13). */
+	incompatible: boolean;
+	/** L'id assegnato non ha una copia del progetto in barra. */
+	unknown: boolean;
+}
 
 export type TaskStartDecision =
 	| { kind: 'copy'; copy: StartCopy; reason: TaskStartReason }
@@ -130,6 +157,8 @@ export type TaskStartDecision =
 			reason: TaskStartReason;
 			/** L'id non corrisponde a nessuna copia del progetto. */
 			unknown: boolean;
+			/** In linea ma con una versione incompatibile: non e' «spenta» (F13). */
+			incompatible?: boolean;
 	  };
 
 /**
@@ -141,61 +170,139 @@ export type TaskStartDecision =
  * invece dalla copia in linea piu' recente, preferendo questa macchina (D-T1):
  * e' il comportamento della 1.10.0 e non blocca un lavoro che potrebbe girare.
  *
+ * Un lavoro **non assegnato** avviato a mano parte invece sulla copia scelta
+ * dall'utente per quel progetto (D-C1): il selettore sotto il composer attiva
+ * la copia che si sta guardando, quindi e' quella cliccata. Solo se quella
+ * copia e' spenta o incompatibile valgono le regole di prima (titolare
+ * dell'auto-avvio, poi ultima usata, poi la piu' recente in linea, D-T1).
+ *
  * Puro: lo usano `+page.svelte` per l'avvio da desktop e la PWA per «Avvia»,
  * cosi' le due superfici non possono decidere due macchine diverse.
+ *
+ * `preferredMachineId`: la copia scelta a mano (D-C1). `undefined` lascia le
+ * regole storiche, che restano quelle dell'auto-avvio e dei programmati.
  */
 export function chooseTaskStart(
 	copies: readonly StartCopy[],
 	assignment: string | null | undefined,
 	writerMachineId?: string | null,
-	hereIds: readonly string[] = []
+	hereIds: readonly string[] = [],
+	preferredMachineId?: string | null
 ): TaskStartDecision | null {
 	if (copies.length === 0) return null;
+	/** Una copia che puo' davvero eseguire: in linea e compatibile (F13). */
+	const usable = (copy: StartCopy): boolean => copy.online && copy.compatible !== false;
+	const resolve = (machineId: string): StartCopy | undefined => copies.find(
+		(candidate) => candidate.machineId === machineId || (Boolean(candidate.self) && hereIds.includes(machineId))
+	);
 	const wanted = migrateTaskMachine(assignment ?? undefined, writerMachineId);
 	if (wanted) {
 		// La copia di questa finestra risponde sia a `local` sia all'id assoluto.
-		const copy = copies.find(
-			(candidate) => candidate.machineId === wanted || (Boolean(candidate.self) && hereIds.includes(wanted))
-		);
+		const copy = resolve(wanted);
 		if (!copy) return { kind: 'unavailable', machineId: wanted, reason: 'assigned', unknown: true };
-		if (!copy.online) {
-			return { kind: 'unavailable', machineId: copy.machineId, name: copy.name, reason: 'assigned', unknown: false };
+		if (!usable(copy)) {
+			return {
+				kind: 'unavailable',
+				machineId: copy.machineId,
+				name: copy.name,
+				reason: 'assigned',
+				unknown: false,
+				...(copy.online ? { incompatible: true } : {})
+			};
 		}
 		return { kind: 'copy', copy, reason: 'assigned' };
 	}
-	/** La copia in linea piu' recente, preferendo questa macchina (D-T1). */
+	/** La copia utilizzabile piu' recente, preferendo questa macchina (D-T1). */
 	const fallbackOnline = (): StartCopy | undefined => {
-		const online = copies.filter((copy) => copy.online);
-		const self = online.find((copy) => copy.self);
+		const available = copies.filter(usable);
+		const self = available.find((copy) => copy.self);
 		if (self) return self;
-		return [...online].sort(
+		return [...available].sort(
 			(a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0) || a.machineId.localeCompare(b.machineId)
 		)[0];
 	};
+	// D-C1: la copia che l'utente ha scelto per questo progetto, se puo'
+	// eseguire. Se e' spenta o incompatibile si ricade su D-T1, senza bloccare
+	// un lavoro non assegnato.
+	if (preferredMachineId) {
+		const preferred = resolve(preferredMachineId);
+		if (preferred && usable(preferred)) return { kind: 'copy', copy: preferred, reason: 'selected' };
+	}
 	// Il titolare e' lo stesso che decide l'auto-avvio (F20): una regola sola.
 	const owner = dispatchOwner(copies.map((copy) => ({
 		machineId: copy.machineId,
 		name: copy.name ?? copy.machineId,
-		online: copy.online,
+		online: usable(copy),
 		autoDispatch: copy.autoDispatch,
 		enabledAt: copy.enabledAt,
 		lastUsed: copy.lastUsed
 	})));
 	if (owner.machineId) {
 		const copy = copies.find((candidate) => candidate.machineId === owner.machineId)!;
-		if (copy.online) return { kind: 'copy', copy, reason: 'owner' };
+		if (usable(copy)) return { kind: 'copy', copy, reason: 'owner' };
 		// D-T1: un lavoro non assegnato non si blocca perche' il titolare
 		// dell'auto-avvio e' spento. Lo stato esplicito resta alla macchina
 		// assegnata; qui si riparte dalla copia in linea piu' recente.
 		const fallback = fallbackOnline();
 		if (fallback) return { kind: 'copy', copy: fallback, reason: 'fallback' };
-		return { kind: 'unavailable', machineId: copy.machineId, name: copy.name, reason: 'owner', unknown: false };
+		return {
+			kind: 'unavailable',
+			machineId: copy.machineId,
+			name: copy.name,
+			reason: 'owner',
+			unknown: false,
+			...(copy.online ? { incompatible: true } : {})
+		};
 	}
 	const last = [...copies].sort(
 		(a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0) || a.machineId.localeCompare(b.machineId)
 	)[0]!;
-	if (last.online) return { kind: 'copy', copy: last, reason: 'last-used' };
+	if (usable(last)) return { kind: 'copy', copy: last, reason: 'last-used' };
 	const fallback = fallbackOnline();
 	if (fallback) return { kind: 'copy', copy: fallback, reason: 'fallback' };
-	return { kind: 'unavailable', machineId: last.machineId, name: last.name, reason: 'last-used', unknown: false };
+	return {
+		kind: 'unavailable',
+		machineId: last.machineId,
+		name: last.name,
+		reason: 'last-used',
+		unknown: false,
+		...(last.online ? { incompatible: true } : {})
+	};
+}
+
+/**
+ * `startTargetFor` = `chooseTaskStart` ridotta a cio' che una riga della coda
+ * deve dire: quale macchina, con che motivo, se e' raggiungibile. Stessi
+ * argomenti della decisione vera, cosi' le due non possono divergere.
+ */
+export function startTargetFor(
+	copies: readonly StartCopy[],
+	assignment: string | null | undefined,
+	writerMachineId?: string | null,
+	hereIds: readonly string[] = [],
+	preferredMachineId?: string | null
+): StartTarget | null {
+	const decision = chooseTaskStart(copies, assignment, writerMachineId, hereIds, preferredMachineId);
+	if (!decision) return null;
+	if (decision.kind === 'copy') {
+		return {
+			machineId: decision.copy.machineId,
+			name: decision.copy.name ?? null,
+			reason: decision.reason,
+			self: Boolean(decision.copy.self),
+			offline: false,
+			incompatible: false,
+			unknown: false
+		};
+	}
+	return {
+		machineId: decision.machineId,
+		name: decision.name ?? null,
+		reason: decision.reason,
+		self: hereIds.includes(decision.machineId),
+		// Un id senza copie non dice se la macchina e' accesa: non si finge ne' spenta ne' incompatibile.
+		offline: !decision.unknown && !decision.incompatible,
+		incompatible: Boolean(decision.incompatible),
+		unknown: decision.unknown
+	};
 }

@@ -2,17 +2,18 @@
   ProjectsStep.svelte — passo Progetti (SET-015).
 
   Chiede solo la cartella predefinita dei progetti: le cartelle dove l'utente
-  tiene già i repository, più «Sfoglia…». Non apre progetti (lo fa lo stato
-  vuoto di Studio, SET-018); il conteggio dice se la cartella contiene qualcosa
-  di riconoscibile come repository.
+  tiene già i repository, scelte dall'elenco o dallo sfogliatore incorporato
+  nel passo (COM-015). Non apre progetti (lo fa lo stato vuoto di Studio,
+  SET-018); il conteggio dice se la cartella contiene repository.
 -->
 <script lang="ts">
 	import { invoke } from '#lib/backend/ipc.ts';
-	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconFolderOpen, IconFolderPlus } from '#lib/icons.ts';
+	import { IconFolderOpen } from '#lib/icons.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import type { BrowseListing } from '#lib/stores/pathBrowser.ts';
 	import { setupFlow, type RootCandidate } from '#lib/stores/setupFlow.svelte.ts';
+	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 
 	let { onBrowseState }: { onBrowseState?: (busy: boolean) => void } = $props();
 
@@ -25,30 +26,27 @@
 		return [...list, { path: chosen, repoCount: 0, exists: true }];
 	});
 
-	async function browse() {
+	/**
+	 * La cartella arriva dallo sfogliatore. Il conteggio dei repository non si
+	 * indovina: lo fornisce lo stesso elenco che ha appena mostrato i repository
+	 * segnati, senza una lettura ad hoc della cartella.
+	 */
+	async function choose(path: string | undefined): Promise<void> {
+		if (!path) return;
 		onBrowseState?.(true);
 		try {
-			const picked = await openDialog({
-				directory: true,
-				defaultPath: chosen || projectStore.projectRoot
-			});
-			if (typeof picked !== 'string') return;
-			// Il conteggio dei repository della cartella scelta a mano non si
-			// indovina: si chiede al backend, che già sa leggere una cartella.
 			let repoCount = 0;
 			try {
-				const entries = await invoke<{ name: string; is_dir: boolean }[]>('tree_read', {
-					projectPath: picked,
-					rel: ''
-				});
-				repoCount = entries.filter((e) => e.is_dir && !e.name.startsWith('.')).length;
+				const listing = await invoke<BrowseListing>('fs_browse', { path, mode: 'folders' });
+				repoCount = listing.entries.filter((entry) => entry.isDir && entry.isGitRepo).length;
 			} catch {
 				repoCount = 0;
 			}
-			setupFlow.projectRoots = [...setupFlow.projectRoots.filter((f) => f.path !== picked), { path: picked, repoCount, exists: true }];
-			await setupFlow.setProjectFolder(picked);
-		} catch (e) {
-			console.error('Scelta della cartella dei progetti', e);
+			setupFlow.projectRoots = [
+				...setupFlow.projectRoots.filter((f) => f.path !== path),
+				{ path, repoCount, exists: true }
+			];
+			await setupFlow.setProjectFolder(path);
 		} finally {
 			onBrowseState?.(false);
 		}
@@ -79,9 +77,18 @@
 		<p class="su-label empty">{m.setup2_projects_none()}</p>
 	{/if}
 
-	<button type="button" class="ui-button ui-button-secondary browse" onclick={() => void browse()}>
-		<IconFolderPlus /> {m.setup2_projects_browse()}
-	</button>
+	<div class="browser">
+		{#key chosen}
+			<PathBrowser
+				mode="folders"
+				showMachine={false}
+				startPath={chosen || projectStore.projectRoot}
+				actionLabel={m.setup2_projects_use_folder()}
+				height={240}
+				onSelect={(selection) => void choose(selection.paths[0])}
+			/>
+		{/key}
+	</div>
 </div>
 
 <style>
@@ -140,7 +147,10 @@
 		color: var(--ink-muted);
 	}
 
-	.browse {
-		align-self: flex-start;
+	.browser {
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		overflow: hidden;
+		background: var(--bg-base);
 	}
 </style>

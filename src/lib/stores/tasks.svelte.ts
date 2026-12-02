@@ -522,8 +522,8 @@ class TaskStore {
 		// dell'host, che `applyHostQueues` fa arrivare (R-MI-15).
 		if (!queue || !bridge?.online(queue.machine)) return;
 		// L'host pubblica solo i progetti aperti nella sua barra: se ha chiuso
-		// questo, ogni tentativo verrebbe rifiutato («Remote path is outside the
-		// host's project roots») e l'avviso si ripeterebbe (S3-06). La coda
+		// questo, ogni tentativo verrebbe rifiutato (`path_outside_roots`) e
+		// l'avviso si ripeterebbe (S3-06). La coda
 		// smette di provare e lo dice; il task non si perde e non parte.
 		const snapshot = linkStore.hosts[queue.machine];
 		const host = snapshot

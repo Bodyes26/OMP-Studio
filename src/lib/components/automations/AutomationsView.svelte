@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { m } from '#lib/paraglide/messages.js';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { machineName } from '#lib/stores/projectMachines.svelte.ts';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { t, formatDateTime } from '#lib/automations/i18n.ts';
 	import type { AutomationDefinition, AutomationState } from '#lib/automations/types.ts';
@@ -35,7 +37,9 @@
 	let activeMainTab = $state<'personal' | 'titles'>('personal');
 	let searchQuery = $state('');
 	let statusFilter = $state<string>('all');
-	let projectFilter = $state<string>(untrack(() => initialFilter || automationsStore.projectFilter || ''));
+	// Il filtro vive nello store: cambiando macchina (o progetto aperto) la
+	// vista deve seguirla, non restare sul percorso letto al primo disegno.
+	const projectFilter = $derived<string>(automationsStore.projectFilter ?? initialFilter ?? '');
 
 	let showSettingsModal = $state(false);
 	let showIoModal = $state(false);
@@ -48,15 +52,12 @@
 		}
 	});
 
-	// Sync projectFilter with store if changed
-	$effect(() => {
-		if (initialFilter && initialFilter !== projectFilter) {
-			projectFilter = initialFilter;
-			automationsStore.projectFilter = initialFilter;
-		}
-	});
-
 	const snapshot = $derived(automationsStore.snapshot);
+	// Le regole mostrate sono quelle della macchina del progetto (D-C3): se non
+	// e' questa, la testata lo dice, altrimenti sembrerebbero le sue.
+	const machineLabel = $derived(
+		automationsStore.machine === LOCAL_MACHINE ? '' : machineName(automationsStore.machine)
+	);
 	const allDefinitions = $derived(snapshot?.definitions || []);
 	const projects = $derived(snapshot?.projects || []);
 	const nextRuns = $derived(snapshot?.nextRuns || {});
@@ -163,12 +164,15 @@
 							<button
 								type="button"
 								class="clear-chip-btn"
-								onclick={() => { projectFilter = ''; automationsStore.projectFilter = ''; }}
+								onclick={() => { automationsStore.projectFilter = null; }}
 								aria-label={t('view_clear_project_filter')}
 							>
 								<IconClose />
 							</button>
 						</span>
+					{/if}
+					{#if machineLabel}
+						<span class="machine-chip text-xs">{m.automations_on_machine({ machine: machineLabel })}</span>
 					{/if}
 				</div>
 				<p class="view-subtitle text-xs">{t('view_subtitle')}</p>
@@ -296,8 +300,8 @@
 				<div class="filters-row">
 					<select
 						class="filter-select text-xs"
-						bind:value={projectFilter}
-						onchange={() => { automationsStore.projectFilter = projectFilter; }}
+						value={projectFilter}
+						onchange={(event) => { automationsStore.projectFilter = event.currentTarget.value || null; }}
 					>
 						<option value="">{t('filter_all_projects')}</option>
 						{#each projects as proj}
@@ -522,6 +526,17 @@
 		background: color-mix(in srgb, var(--brand) 16%, transparent);
 		color: var(--brand-ink);
 		border: 1px solid color-mix(in srgb, var(--brand) 30%, transparent);
+	}
+
+	.machine-chip {
+		display: inline-flex;
+		align-items: center;
+		padding: 2px 8px;
+		border-radius: var(--radius-full);
+		background: var(--bg-sunken);
+		color: var(--ink-muted);
+		border: 1px solid var(--line);
+		white-space: nowrap;
 	}
 
 	.clear-chip-btn {

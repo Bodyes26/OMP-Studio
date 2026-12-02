@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tauri::command;
 use tauri::ipc::Response;
 
+pub mod browse;
+pub use browse::*;
 pub mod tasks;
 pub use tasks::*;
 pub mod worktrees;

@@ -12,7 +12,7 @@
  * 7. Factory `createAutomationAgent` con reale confinamento sola lettura per l'assistente (WizardAssistant).
  */
 
-import { invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
+import { invoke, listen, LOCAL_MACHINE, type MachineId, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { AgentSession } from '#lib/agent/session.svelte.ts';
 import type { AgentSessionEvent } from '#lib/agent/wire.ts';
 import type {
@@ -156,7 +156,7 @@ class AutomationRuntimeManager {
 	 * dal sessionId persistito leggendo i messaggi tramite read_historical_session_messages
 	 * SENZA avviare alcun processo omp o chiamare il modello.
 	 */
-	async loadSession(executionId: string): Promise<AgentSession | undefined> {
+	async loadSession(executionId: string, machine: MachineId = LOCAL_MACHINE): Promise<AgentSession | undefined> {
 		const active = this.activeSessions.get(executionId);
 		if (active) return active;
 
@@ -164,7 +164,10 @@ class AutomationRuntimeManager {
 		if (cached) return cached;
 
 		try {
-			const snapshot = await invoke<AutomationSnapshot>('automations_snapshot');
+			// La corsia automatica vive sulla macchina che ha eseguito la regola
+			// (D-C3): snapshot e storico si leggono la', anche se questa finestra
+			// ha il progetto aperto solo come copia.
+			const snapshot = await invoke<AutomationSnapshot>('automations_snapshot', undefined, { machine });
 			let targetExec: AutomationExecution | undefined;
 			let targetOcc: AutomationOccurrence | undefined;
 
@@ -192,7 +195,8 @@ class AutomationRuntimeManager {
 					projectPath,
 					sessionId: targetExec.sessionId,
 					knownWorktreePaths: []
-				}
+				},
+				{ machine }
 			);
 
 			const entries = rawMessagesToTranscriptEntries(rawMessages);
@@ -602,8 +606,8 @@ export function getAutomationSession(executionId: string): AgentSession | undefi
 /**
  * Carica la sessione per un'esecuzione (live se presente o reidratata dallo storico persistito).
  */
-export async function loadAutomationSession(executionId: string): Promise<AgentSession | undefined> {
-	return await runtimeInstance.loadSession(executionId);
+export async function loadAutomationSession(executionId: string, machine: MachineId = LOCAL_MACHINE): Promise<AgentSession | undefined> {
+	return await runtimeInstance.loadSession(executionId, machine);
 }
 
 /**

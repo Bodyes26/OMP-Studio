@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
-use super::{epoch_ms, LinkManager, PeerBody};
+use super::{epoch_ms, LinkManager, PeerBody, PAIRING_REVOKED};
 
 /// Coda del log tenuta in memoria per job: i log di una build Rust superano
 /// facilmente qualche MB e chi guarda vuole la fine, non l'inizio.
@@ -236,7 +236,7 @@ pub(crate) async fn exec_start(app: tauri::AppHandle, request: tauri::ipc::Reque
         return Err("Invalid commit".into());
     }
     let runtime = manager.runtime(&app).await?;
-    let peer_name = runtime.config.lock().peers.get(&peer).map(|peer| peer.name.clone()).ok_or("Device pairing was revoked")?;
+    let peer_name = runtime.config.lock().peers.get(&peer).map(|peer| peer.name.clone()).ok_or(PAIRING_REVOKED)?;
     let snapshot = runtime.snapshot.borrow().clone();
     let (slug, root) = (job.repo_slug.clone(), job.root_commit.clone());
     let (project_path, project_name) = tokio::task::spawn_blocking(move || {

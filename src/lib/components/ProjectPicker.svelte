@@ -2,8 +2,9 @@
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { invoke } from '#lib/backend/ipc.ts';
-	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { projectStore, joinProjectPath, normalizeProjectPath, type ProjectColorMode } from '#lib/stores/projects.svelte.ts';
+	import type { BrowseListing } from '#lib/stores/pathBrowser.ts';
+	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
 	import { githubStore, type GithubRemoteRepo, type DetectedGithubRemote } from '#lib/stores/github.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
@@ -25,6 +26,7 @@
 		type PickerSource
 	} from '#lib/stores/pickerEntries.ts';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
+	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 
 	let { open = false, onClose } = $props<{ open?: boolean; onClose?: () => void }>();
 
@@ -53,8 +55,9 @@
 	let cloningName = $state<string | null>(null);
 	let cloneError = $state<string | null>(null);
 
-	// Seconda schermata dello stesso palette: creazione di un progetto vuoto
-	let view = $state<'list' | 'new'>('list');
+	// Seconda e terza schermata dello stesso palette: creazione di un progetto
+	// vuoto e sfoglio della cartella da aprire (COM-013).
+	let view = $state<'list' | 'new' | 'browse'>('list');
 	type NewVisibility = 'local' | 'public' | 'private';
 	let newName = $state('');
 	let newVisibility = $state<NewVisibility>('local');
@@ -303,12 +306,15 @@
 
 	async function loadCandidates() {
 		error = null;
+		if (!projectStore.projectRoot) {
+			candidates = [];
+			return;
+		}
 		try {
-			const [entries, remotes] = await Promise.all([
-				invoke<{ name: string; path: string; is_dir: boolean }[]>('tree_read', {
-					projectPath: projectStore.projectRoot,
-					rel: ''
-				}),
+			const [listing, remotes] = await Promise.all([
+				// Lo stesso elenco dello sfogliatore: niente lettura ad hoc della
+				// cartella, cosi' le voci chiuse e il browse vedono le stesse cose.
+				invoke<BrowseListing>('fs_browse', { path: projectStore.projectRoot, mode: 'folders' }),
 				githubStore.detectLocalRemotes(projectStore.projectRoot)
 			]);
 
@@ -317,10 +323,10 @@
 				remotesByPath.set(r.path.toLowerCase().replace(/\\/g, '/'), r);
 			}
 
-			candidates = entries
-				.filter((e) => e.is_dir && !e.name.startsWith('.'))
+			candidates = listing.entries
+				.filter((e) => e.isDir && !e.hidden)
 				.map((e) => {
-					const fullPath = joinProjectPath(projectStore.projectRoot, e.name);
+					const fullPath = e.path;
 					const normalizedKey = fullPath.toLowerCase().replace(/\\/g, '/');
 					const meta = projectStore.getProjectMetadata(fullPath);
 					return {
@@ -412,7 +418,7 @@
 		} else if (item.type === 'remote') {
 			await handleCloneAndOpen(item.repo);
 		} else if (item.type === 'browse') {
-			await browse();
+			openBrowser();
 		}
 	}
 
@@ -434,12 +440,25 @@
 		}
 	}
 
-	async function browse() {
-		const sel = await openDialog({ directory: true, defaultPath: projectStore.projectRoot });
-		if (typeof sel === 'string') {
-			projectStore.openProject(sel);
+	function openBrowser() {
+		error = null;
+		view = 'browse';
+	}
+
+	/**
+	 * La scelta arriva dallo sfogliatore incorporato: una cartella di questa
+	 * macchina si apre come sempre, una del PC abbinato passa dal comando
+	 * instradato `open_project` del collegamento (COM-013).
+	 */
+	async function openBrowsed(selection: PathBrowserSelection) {
+		const path = selection.paths[0];
+		if (!path) return;
+		if (selection.machine === LOCAL_MACHINE) {
+			projectStore.openProject(path);
 			onClose?.();
+			return;
 		}
+		await openRemoteFolder(selection.machine, path);
 	}
 
 	function onKeydown(e: KeyboardEvent) {
@@ -496,7 +515,12 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label={m.project_picker_dialog_aria()}
-		use:trapFocus={{ onEscape: () => (view === 'new' && !isCreating ? (view = 'list') : onClose?.()) }}
+		use:trapFocus={{ onEscape: () =>
+			view === 'new' && !isCreating
+				? (view = 'list')
+				: view === 'browse'
+					? (view = 'list')
+					: onClose?.() }}
 	>
 		{#if view === 'new'}
 			<div class="new-form">
@@ -586,6 +610,25 @@
 						{isCreating ? m.project_picker_creating() : m.project_picker_create()}
 					</button>
 				</div>
+			</div>
+		{:else if view === 'browse'}
+			<div class="browse-view">
+				<div class="browse-head">
+					<button type="button" class="browse-back" onclick={() => (view = 'list')}>
+						<IconArrowLeft /> {m.project_picker_back_recent()}
+					</button>
+				</div>
+				{#if error}
+					<div class="error" role="alert">{error}</div>
+				{/if}
+				<PathBrowser
+					mode="folders"
+					startPath={projectStore.projectRoot}
+					actionLabel={m.project_picker_open_as_project()}
+					height={320}
+					onSelect={(selection) => void openBrowsed(selection)}
+					onCancel={() => (view = 'list')}
+				/>
 			</div>
 		{:else}
 		<div class="search-head">
@@ -1121,6 +1164,36 @@
 	}
 
 	.back-btn:hover:not(:disabled) {
+		color: var(--ink);
+	}
+
+	.browse-view {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+	}
+
+	.browse-head {
+		display: flex;
+		align-items: center;
+		padding: var(--space-2) var(--space-3) 0;
+	}
+
+	.browse-back {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 8px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--ink-muted);
+		font: 500 var(--text-sm)/1 var(--font-ui);
+		cursor: pointer;
+	}
+
+	.browse-back:hover {
+		background: var(--bg-hover);
 		color: var(--ink);
 	}
 

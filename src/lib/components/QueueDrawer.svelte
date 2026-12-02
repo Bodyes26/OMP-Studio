@@ -14,6 +14,11 @@
 	import StatusMark, { type StatusMarkType } from '#lib/ui/StatusMark.svelte';
 	import QueueTaskItem from './QueueTaskItem.svelte';
 	import MissedScheduleBanner from './schedule/MissedScheduleBanner.svelte';
+	import { startTargetForProject } from '#lib/stores/startTargets.ts';
+	import { mergeCopyQueues } from '#lib/stores/remoteQueue.ts';
+	import type { StartTarget } from '#lib/stores/autoDispatchGate.ts';
+	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
+	import type { RemoteConfirmationEntry } from '#lib/remote/remoteConfirmations.ts';
 
 	let {
 		open = false,
@@ -28,11 +33,12 @@
 		open?: boolean;
 		anchor?: HTMLElement | null;
 		onClose?: () => void;
+		/** `Promise`: il cassetto sa quando l'avvio e' finito (MI-2). */
 		onRunTask?: (
 			projectId: string,
 			taskId: string,
 			options: { follow: boolean; shiftKey: boolean }
-		) => void;
+		) => Promise<unknown> | void;
 		onEditTask?: (projectId: string, taskId: string) => void;
 		onOpenProject?: (projectId: string) => void;
 		gateFor: (projectId: string) => AutomationGate;
@@ -40,6 +46,12 @@
 	}>();
 
 	let explainedProjectId = $state<string | null>(null);
+	/**
+	 * Avvii in corso, per chiave `progetto:task` (MI-2). Non si azzerano alla
+	 * chiusura del cassetto: l'operazione resta in volo e, se lo si riapre,
+	 * deve ritrovare la riga che dice cosa sta succedendo.
+	 */
+	let inFlight = $state<string[]>([]);
 	let drawerEl = $state<HTMLElement | null>(null);
 	let previouslyFocused = $state<HTMLElement | null>(null);
 
@@ -72,19 +84,58 @@
 		}
 	});
 
-	// Un gruppo per progetto reale (gli scratchpad hanno path vuoto e non
-	// hanno coda) con almeno un task in attesa. L'ordine segue projectOrder,
-	// cosi' il drawer rispetta la stessa disposizione scelta dall'utente
-	// per la barra in alto.
-	const groups = $derived(
-		projectOrder.list
-			.flatMap((p: Project) =>
-				p.canonicalProjectPath
-					? [{ project: p, tasks: taskStore.tasksFor(p.canonicalProjectPath).filter((t) => t.status !== 'dispatching') }]
-					: []
-			)
-			.filter((g: { project: Project; tasks: StudioTask[] }) => g.tasks.length > 0)
-	);
+	/**
+	 * Una riga della coda con la copia che la possiede: con la tessera
+	 * unificata lo stesso repository ha piu' code, e ogni task deve partire
+	 * sulla sua (R-MI-13, F7).
+	 */
+	interface QueueRow {
+		task: StudioTask;
+		project: Project;
+		/** Dove partirebbe «Avvia»; `null` con una copia sola, la domanda non si pone. */
+		target: StartTarget | null;
+		/** Conferma di avvio in sospeso su un'altra macchina (R-MI-78). */
+		remote: RemoteConfirmationEntry | null;
+	}
+
+	interface QueueGroup {
+		/** La copia mostrata dalla tessera unificata: nome, tinta e cancello. */
+		project: Project;
+		members: Project[];
+		rows: QueueRow[];
+	}
+
+	// Un gruppo per repository (le copie dello stesso progetto), con i task
+	// delle sue code fusi per id: la replica usa gli stessi id, quindi la
+	// stessa voce vista da due copie non compare due volte. L'ordine segue
+	// `projectOrder`, cosi' il cassetto rispetta la barra in alto.
+	const groups = $derived.by((): QueueGroup[] => {
+		const tiles = projectOrder.unified;
+		const merged: QueueGroup[] = [];
+		projectOrder.groups.forEach((members, index) => {
+			const confirmations = new Map<string, RemoteConfirmationEntry>();
+			for (const entry of remoteConfirmations.entries) {
+				if (!members.some((member) => member.machineId === entry.machineId)) continue;
+				if (!confirmations.has(entry.confirmation.taskId)) confirmations.set(entry.confirmation.taskId, entry);
+			}
+			const queues = members.map((project) => project.canonicalProjectPath
+				? taskStore.tasksFor(project.canonicalProjectPath).filter((task) => task.status !== 'dispatching')
+				: []);
+			const rows: QueueRow[] = mergeCopyQueues(queues).map(({ task, copy }) => {
+				const project = members[copy];
+				return {
+					task,
+					project,
+					// Con una copia sola il chip sarebbe rumore: la domanda non esiste.
+					target: members.length > 1 ? startTargetForProject(project, task) : null,
+					remote: confirmations.get(task.id) ?? null
+				};
+			});
+			if (rows.length === 0) return;
+			merged.push({ project: tiles[index] ?? members[0], members, rows });
+		});
+		return merged;
+	});
 	// Stessa vista scelta in Aspetto per la Coda: compatta di default,
 	// card ariose come opt-in. La riga e' la stessa `QueueTaskItem` del pannello.
 	const isCardView = $derived((settingsStore.appearance.queueView ?? 'compact') === 'cards');
@@ -117,7 +168,7 @@
 	// sparire dentro un <button disabled>, che per contratto non emette eventi.
 	// Un agente semplicemente occupato non e' un blocco: il routing della coda
 	// decide se il task va in `Principale` o in una nuova corsia.
-	function runTask(
+	async function runTask(
 		projectId: string,
 		taskId: string,
 		gate: AutomationGate,
@@ -127,7 +178,21 @@
 			explainedProjectId = projectId;
 			return;
 		}
-		onRunTask?.(projectId, taskId, { follow: keys.ctrlKey, shiftKey: keys.shiftKey });
+		const key = `${projectId}:${taskId}`;
+		// Un secondo click mentre il primo avvio e' in volo aprirebbe un doppione.
+		if (inFlight.includes(key)) return;
+		inFlight = [...inFlight, key];
+		try {
+			await onRunTask?.(projectId, taskId, { follow: keys.ctrlKey, shiftKey: keys.shiftKey });
+		} finally {
+			inFlight = inFlight.filter((entry) => entry !== key);
+		}
+	}
+
+	/** Il task di questa coda che si sta avviando adesso, per la riga di stato. */
+	function launchingOf(rows: QueueRow[]): string {
+		const running = rows.find((row) => inFlight.includes(`${row.project.id}:${row.task.id}`));
+		return running ? firstTaskLabel(running.task) : '';
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
@@ -189,9 +254,14 @@
 				<div class="empty-row">{m.queue_drawer_empty_state()}</div>
 			{:else}
 				{#each groups as group (group.project.id)}
-					{@const gate = gateFor(group.project.id)}
+					{@const first = group.rows[0]}
+					{@const gate = gateFor(first.project.id)}
 					{@const blocked = !isLaneRoutable(gate)}
 					{@const attention = gate.block === 'question' || gate.block === 'quota'}
+					{@const launching = launchingOf(group.rows)}
+					{@const explaining = group.members.some((member) => member.id === explainedProjectId)}
+					{@const explainGate = explaining ? gateFor(explainedProjectId ?? first.project.id) : gate}
+					{@const noticeOpen = explaining && !isLaneRoutable(explainGate)}
 					<div class="group" role="listitem">
 						<div class="group-header">
 							<span
@@ -206,19 +276,19 @@
 							<div class="group-info">
 								<div class="group-title-row">
 									<span class="group-name" title={group.project.name}>{group.project.name}</span>
-									<span class="group-count">{group.tasks.length}</span>
+									<span class="group-count">{group.rows.length}</span>
 								</div>
 								<div class="group-sub">
 									{#if blocked}
 										<button
 											type="button"
 											class="group-reason blocked"
-											aria-expanded={explainedProjectId === group.project.id}
+											aria-expanded={noticeOpen}
 											aria-controls={`queue-gate-${group.project.id}`}
 											aria-label={m.gate_state_aria({ label: gate.label })}
 											class:attention
 											title={`${gate.detail} ${gate.hint}`.trim()}
-											onclick={() => (explainedProjectId = explainedProjectId === group.project.id ? null : group.project.id)}
+											onclick={() => (explainedProjectId = explaining ? null : first.project.id)}
 										>
 											<StatusMark status={gateStatus(gate)} active={open} visible={open} />
 											<span>{gate.label}</span>
@@ -234,34 +304,37 @@
 										class="ui-button ui-button-secondary run-first"
 										class:blocked
 										class:attention
-										aria-expanded={blocked ? explainedProjectId === group.project.id : undefined}
+										aria-expanded={blocked ? noticeOpen : undefined}
 										aria-controls={blocked ? `queue-gate-${group.project.id}` : undefined}
-										title={blocked ? `${gate.detail} ${gate.hint}`.trim() : m.queue_drawer_run_first_title({ title: firstTaskLabel(group.tasks[0]) })}
+										title={blocked ? `${gate.detail} ${gate.hint}`.trim() : m.queue_drawer_run_first_title({ title: firstTaskLabel(first.task) })}
 										aria-label={blocked
 											? m.gate_explain_first_aria({ project: group.project.name })
 											: m.queue_drawer_run_first_aria({ project: group.project.name })}
-										onclick={(event) => runTask(group.project.id, group.tasks[0].id, gate, { shiftKey: event.shiftKey, ctrlKey: event.ctrlKey })}
+										onclick={(event) => runTask(first.project.id, first.task.id, gate, { shiftKey: event.shiftKey, ctrlKey: event.ctrlKey })}
 									>
 										{m.queue_drawer_run_first_btn()}
 									</button>
 								</div>
 							</div>
 						</div>
-						{#if blocked && explainedProjectId === group.project.id}
-							<div id={`queue-gate-${group.project.id}`} class="gate-notice" class:attention role="status" aria-live="polite">
+						{#if launching}
+							<div class="gate-note" role="status">{m.project_tabs_queue_starting({ task: launching })}</div>
+						{/if}
+						{#if noticeOpen}
+							<div id={`queue-gate-${group.project.id}`} class="gate-notice" class:attention={explainGate.block === 'question' || explainGate.block === 'quota'} role="status" aria-live="polite">
 								<div class="gate-notice-header">
-									{#if attention}
+									{#if explainGate.block === 'question' || explainGate.block === 'quota'}
 										<span class="gate-icon" aria-hidden="true"><IconWarning /></span>
 									{/if}
 									<strong class="gate-title">{m.gate_notice_title()}</strong>
 								</div>
-								<span>{gate.detail}</span>
-								{#if gate.hint}<span class="gate-hint">{gate.hint}</span>{/if}
+								<span>{explainGate.detail}</span>
+								{#if explainGate.hint}<span class="gate-hint">{explainGate.hint}</span>{/if}
 								<div class="gate-actions">
 									<button
 										type="button"
 										class="ui-button ui-button-secondary"
-										onclick={() => onOpenProject?.(group.project.id)}
+										onclick={() => onOpenProject?.(explainedProjectId ?? group.project.id)}
 									>
 										{m.gate_notice_open_project()}
 									</button>
@@ -277,21 +350,26 @@
 						{:else if gate.note}
 							<div class="gate-note" role="status">{gate.note}</div>
 						{/if}
-						<MissedScheduleBanner tasks={group.tasks} />
+						<MissedScheduleBanner tasks={group.rows.map((row) => row.task)} />
 						<div class="task-list" class:queue-cards={isCardView} role="list" aria-label={m.queue_drawer_project_tasks_aria({ project: group.project.name })}>
-							{#each group.tasks as task (task.id)}
+							{#each group.rows as row (row.task.id)}
+								{@const rowGate = gateFor(row.project.id)}
+								{@const rowBlocked = !isLaneRoutable(rowGate)}
 								<div class="task-row" role="listitem">
 									<QueueTaskItem
-										{task}
-										{blocked}
-										{attention}
-										blockedTitle={`${gate.detail} ${gate.hint}`.trim()}
+										task={row.task}
+										blocked={rowBlocked}
+										attention={rowGate.block === 'question' || rowGate.block === 'quota'}
+										blockedTitle={`${rowGate.detail} ${rowGate.hint}`.trim()}
 										explainId={`queue-gate-${group.project.id}`}
-										explainOpen={explainedProjectId === group.project.id}
+										explainOpen={explainedProjectId === row.project.id}
+										startTarget={row.target}
+										remoteConfirmation={row.remote}
 										maxDirectives={3}
-										onLaunch={(keys) => runTask(group.project.id, task.id, gate, keys)}
-										onEdit={() => onEditTask?.(group.project.id, task.id)}
-										onOpenFile={(path) => onOpenFile?.(group.project.id, path)}
+										onLaunch={(keys) => runTask(row.project.id, row.task.id, rowGate, keys)}
+										onEdit={() => onEditTask?.(row.project.id, row.task.id)}
+										onOpenFile={(path) => onOpenFile?.(row.project.id, path)}
+										onOpenRemoteConfirmation={() => row.remote && remoteConfirmations.open(row.remote)}
 									/>
 								</div>
 							{/each}

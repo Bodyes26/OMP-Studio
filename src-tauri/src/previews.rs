@@ -97,21 +97,37 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
 }
 
 pub struct PreviewWatcherState {
-    last_seen: Mutex<Option<(PathBuf, u64)>>,
+    seen: Mutex<PreviewSeen>,
+}
+
+/// Cosa il watcher ha gia' inoltrato.
+///
+/// Basta la data piu' recente gia' vista, ma non basta da sola: due prototipi
+/// prodotti nello stesso millisecondo hanno la stessa data e, tenendo solo la
+/// data, il secondo risultava «gia' visto» senza esserlo mai stato. Qui si
+/// ricordano anche i file con quella data (F18).
+#[derive(Default)]
+struct PreviewSeen {
+    stamp: u64,
+    paths: Vec<PathBuf>,
 }
 
 impl PreviewWatcherState {
     pub fn new() -> Self {
         Self {
-            last_seen: Mutex::new(None),
+            seen: Mutex::new(PreviewSeen::default()),
         }
     }
 }
 
-/// JSON di anteprima piu' recente nella cartella di scambio, con il suo mtime in ms.
-fn newest_preview(dir: &std::path::Path) -> Option<(PathBuf, u64)> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut newest: Option<(PathBuf, u64)> = None;
+/// Tutti i JSON di anteprima della cartella, in ordine di scrittura. Non solo
+/// il piu' recente: un debounce di 150 ms puo' raccogliere due prototipi e il
+/// primo non e' mai piu' il «newest» del giro dopo (F18).
+fn list_previews(dir: &std::path::Path) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut previews = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -129,33 +145,68 @@ fn newest_preview(dir: &std::path::Path) -> Option<(PathBuf, u64)> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        if newest.as_ref().map(|(_, t)| stamp > *t).unwrap_or(true) {
-            newest = Some((path, stamp));
-        }
+        previews.push((path, stamp));
     }
-    newest
+    previews.sort_by(|(left_path, left_stamp), (right_path, right_stamp)| {
+        left_stamp.cmp(right_stamp).then_with(|| left_path.cmp(right_path))
+    });
+    previews
 }
 
-/// Anteprima da inoltrare: la piu' recente, se non e' gia' stata vista.
-fn pending_preview(state: &PreviewWatcherState, dir: &std::path::Path) -> Option<(PathBuf, u64)> {
-    let (path, stamp) = newest_preview(dir)?;
-    if let Some((last_path, last_stamp)) = state.last_seen.lock().as_ref() {
-        if *last_path == path && *last_stamp >= stamp {
-            return None;
-        }
+fn already_seen(seen: &PreviewSeen, path: &std::path::Path, stamp: u64) -> bool {
+    stamp < seen.stamp || (stamp == seen.stamp && seen.paths.iter().any(|known| known == path))
+}
+
+fn mark_seen(seen: &mut PreviewSeen, path: &std::path::Path, stamp: u64) {
+    if stamp > seen.stamp {
+        seen.stamp = stamp;
+        seen.paths.clear();
     }
-    Some((path, stamp))
+    if !seen.paths.iter().any(|known| known == path) {
+        seen.paths.push(path.to_owned());
+    }
+}
+
+/// Segna come gia' visti i prototipi rimasti da sessioni precedenti: non vanno
+/// riproposti all'avvio, puntano spesso a file spariti.
+fn seed_previews(state: &PreviewWatcherState, dir: &std::path::Path) {
+    let mut seen = state.seen.lock();
+    for (path, stamp) in list_previews(dir) {
+        mark_seen(&mut seen, &path, stamp);
+    }
+}
+
+/// Inoltra i prototipi non ancora visti e restituisce quanti ne ha emessi.
+/// `emit` e' iniettabile per provare il caso di due prototipi nello stesso
+/// debounce senza una finestra Tauri.
+fn emit_pending(
+    state: &PreviewWatcherState,
+    dir: &std::path::Path,
+    mut emit: impl FnMut(&PreviewPayload),
+) -> usize {
+    let mut emitted = 0;
+    for (path, stamp) in list_previews(dir) {
+        if already_seen(&state.seen.lock(), &path, stamp) {
+            continue;
+        }
+        // Il file illeggibile non si segna come visto (se resta il piu'
+        // recente si riprova al giro dopo) e non ferma i prototipi successivi:
+        // uno solo corrotto non deve bloccare la coda delle anteprime.
+        let Some(payload) = read_preview(&path) else { continue };
+        emit(&payload);
+        mark_seen(&mut state.seen.lock(), &path, stamp);
+        emitted += 1;
+    }
+    emitted
 }
 
 fn scan_and_emit(app: &AppHandle, state: &PreviewWatcherState) {
     let started = std::time::Instant::now();
     let Some(dir) = previews_dir() else { return };
-    let Some((path, stamp)) = pending_preview(state, &dir) else {
-        return;
-    };
-    if let Some(payload) = read_preview(&path) {
-        let _ = app.emit("preview://new", &payload);
-        *state.last_seen.lock() = Some((path, stamp));
+    let emitted = emit_pending(state, &dir, |payload| {
+        let _ = app.emit("preview://new", payload);
+    });
+    if emitted > 0 {
         crate::perf_trace::record("watch", "previews scan", started.elapsed());
     }
 }
@@ -171,7 +222,7 @@ fn setup_previews_watcher(
     };
 
     // Se la cartella `previews` esiste, la osserviamo direttamente in modalita' non ricorsiva:
-    // `newest_preview` legge solo i file diretti senza scendere in sottocartelle (PERF-14).
+    // `list_previews` legge solo i file diretti senza scendere in sottocartelle (PERF-14).
     if dir.exists() && watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
         return (Some(watcher), true);
     }
@@ -205,7 +256,7 @@ pub fn spawn_watcher(app: AppHandle) {
         // avvio: puntano spesso a file ormai spariti e riaprirebbero
         // un'anteprima vuota che l'utente ha gia' chiuso. Si mostrano solo
         // le anteprime prodotte dopo l'avvio.
-        *state.last_seen.lock() = newest_preview(&dir);
+        seed_previews(&state, &dir);
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (mut watcher, mut watching_target) = setup_previews_watcher(&dir, tx.clone());
@@ -440,30 +491,72 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let base = std::time::SystemTime::now() - Duration::from_secs(60);
         let old = dir.join("old.json");
-        std::fs::write(&old, "{}").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&old)
-            .unwrap()
-            .set_modified(base)
-            .unwrap();
+        write_preview(&old, "{}", base);
 
         // Stato come dopo l'avvio: l'anteprima preesistente non va riemessa.
         let state = PreviewWatcherState::new();
-        *state.last_seen.lock() = newest_preview(&dir);
-        assert!(pending_preview(&state, &dir).is_none());
+        seed_previews(&state, &dir);
+        let mut emitted: Vec<String> = Vec::new();
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 0);
 
         // Un'anteprima prodotta dopo l'avvio va invece inoltrata.
         let new = dir.join("new.json");
-        std::fs::write(&new, "{}").unwrap();
+        write_preview(&new, r#"{"id":"prev-new","file_path":"proto/new.html"}"#, base + Duration::from_secs(30));
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 1);
+        assert_eq!(emitted, vec!["prev-new"]);
+        // Un secondo giro non la ripete: il watcher riceve piu' eventi per la
+        // stessa scrittura e il prototipo non deve riaprirsi da solo.
+        assert_eq!(emit_pending(&state, &dir, |_| {}), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_two_previews_in_the_same_debounce_are_both_emitted() {
+        // F18: con il confronto sul solo file piu' recente il primo prototipo
+        // di un debounce non veniva mai inoltrato.
+        let dir = std::env::temp_dir().join(format!("omp-test-prev-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::SystemTime::now() - Duration::from_secs(30);
+        write_preview(&dir.join("a.json"), r#"{"id":"prev-a","file_path":"proto/a.html"}"#, base + Duration::from_millis(10));
+        // Stessa data al millisecondo: il caso che «solo la data» perdeva.
+        write_preview(&dir.join("b.json"), r#"{"id":"prev-b","file_path":"proto/b.html"}"#, base + Duration::from_millis(10));
+
+        let state = PreviewWatcherState::new();
+        let mut emitted: Vec<String> = Vec::new();
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 2);
+        assert_eq!(emitted, vec!["prev-a", "prev-b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Scrive un prototipo datandolo: i test non possono aspettare il mtime reale.
+    fn write_preview(path: &std::path::Path, content: &str, stamp: std::time::SystemTime) {
+        std::fs::write(path, content).unwrap();
         std::fs::File::options()
             .write(true)
-            .open(&new)
+            .open(path)
             .unwrap()
-            .set_modified(base + Duration::from_secs(30))
+            .set_modified(stamp)
             .unwrap();
-        let (path, _) = pending_preview(&state, &dir).expect("nuova anteprima non rilevata");
-        assert_eq!(path, new);
+    }
+
+    #[test]
+    fn test_a_broken_preview_does_not_block_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("omp-test-prev-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::SystemTime::now() - Duration::from_secs(20);
+        write_preview(&dir.join("broken.json"), "not json", base + Duration::from_millis(5));
+        write_preview(
+            &dir.join("good.json"),
+            r#"{"id":"prev-good","file_path":"proto/good.html"}"#,
+            base + Duration::from_millis(10)
+        );
+
+        let state = PreviewWatcherState::new();
+        let mut emitted: Vec<String> = Vec::new();
+        assert_eq!(emit_pending(&state, &dir, |payload| emitted.push(payload.id.clone())), 1);
+        assert_eq!(emitted, vec!["prev-good"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -487,19 +580,21 @@ mod tests {
     }
 
     #[test]
-    fn test_newest_preview_ignores_ack_and_hidden_files() {
+    fn test_preview_listing_ignores_ack_and_hidden_files() {
         let dir = std::env::temp_dir().join(format!("omp-test-prev-ack-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let ack_file = dir.join("test1.ack.json");
         std::fs::write(&ack_file, "{}").unwrap();
         let tmp_file = dir.join(".tmp_preview.json");
         std::fs::write(&tmp_file, "{}").unwrap();
-        assert!(newest_preview(&dir).is_none());
+        assert!(list_previews(&dir).is_empty());
 
         let valid = dir.join("real.json");
         std::fs::write(&valid, "{}").unwrap();
-        let (path, _) = newest_preview(&dir).expect("real.json deve essere trovato");
-        assert_eq!(path, valid);
+        let listed = list_previews(&dir);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, valid);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

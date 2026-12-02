@@ -142,7 +142,7 @@ export interface HostPublishing {
  *
  * Le radici pubblicate dall'host sono i progetti aperti nella sua barra: una
  * coda registrata dalla cache, o di un progetto chiuso la', veniva rifiutata a
- * ogni tentativo («Remote path is outside the host's project roots») con un
+ * ogni tentativo (`path_outside_roots`) con un
  * avviso ripetuto. R-MI-15 resta: il task aspetta, non si perde e non parte.
  * Si fermano soltanto i tentativi, e la coda lo dice con il nome della macchina.
  */
@@ -210,4 +210,41 @@ export async function ensureTaskOnCopy<T extends { id: string }>(
 	} catch {
 		return false;
 	}
+}
+
+/** Un task di coda con l'indice della copia che lo espone (R-MI-13, F7). */
+export interface CopyQueueEntry<T> {
+	task: T;
+	copy: number;
+}
+
+/**
+ * Fonde le code delle copie di un progetto per id (R-MI-13, F7): la replica
+ * usa gli stessi id (`mergeQueues`), quindi lo stesso lavoro visto da due
+ * copie non compare due volte nella coda unificata. Vince la prima copia che
+ * lo espone, cioe' l'ordine della barra.
+ */
+export function mergeCopyQueues<T extends { id: string }>(
+	queues: readonly (readonly T[])[]
+): CopyQueueEntry<T>[] {
+	const seen = new Set<string>();
+	const merged: CopyQueueEntry<T>[] = [];
+	queues.forEach((queue, copy) => {
+		for (const task of queue) {
+			if (seen.has(task.id)) continue;
+			seen.add(task.id);
+			merged.push({ task, copy });
+		}
+	});
+	return merged;
+}
+
+/**
+ * Badge della tessera unificata: i task in coda di tutte le copie, contando
+ * una volta sola quelli replicati su piu' code (R-MI-13, F7).
+ */
+export function countQueuedAcrossCopies(
+	queues: readonly (readonly { id: string; status: string }[])[]
+): number {
+	return mergeCopyQueues(queues).filter((entry) => entry.task.status === 'queued').length;
 }

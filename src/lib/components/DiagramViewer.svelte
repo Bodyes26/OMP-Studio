@@ -1,21 +1,21 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { onMount } from 'svelte';
-	import type { UnlistenFn } from '#lib/backend/ipc.ts';
-	import { useProjectBackend } from '#lib/backend/projectScope.ts';
-	const { listen } = useProjectBackend();
 	import { renderMermaidSvg } from '#lib/mermaidSvg.ts';
-	import { normalizeRoutingPath } from '#lib/agent/laneRouting.ts';
 	import { IconClose, IconZoomIn, IconZoomOut, IconDownload, IconFileImage, IconCheck } from '#lib/icons.ts';
 	import { onThemeChange } from '#lib/theme.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 
+	// Il diagramma arriva gia' instradato nella superficie della corsia
+	// (`initialDiagram`, laneSurfaces.ts): questo componente non ascolta piu'
+	// `diagram://new`. L'ascolto diretto confrontava l'id del progetto host con
+	// l'id della copia (`<macchina>::<id>`) e scartava sempre i diagrammi
+	// remoti; ora l'instradamento decide, con la macchina usata per ultima
+	// (F2, R-MI-77, D-C2). `projectPath`, `laneId` e `projectId` restano nella
+	// firma finche' il contenitore li passa.
 	let {
-		projectPath,
 		initialDiagram = null,
-		laneId = null,
-		projectId = null,
 		onClose
 	}: {
 		projectPath: string;
@@ -49,8 +49,6 @@
 	let containerEl = $state<HTMLElement>();
 	let pointerOver = $state(false);
 	let copiedPng = $state(false);
-
-	let unlisten: UnlistenFn | null = null;
 
 	const MIN_SCALE = 0.2;
 	const MAX_SCALE = 4;
@@ -247,35 +245,13 @@
 	}
 
 	onMount(() => {
-		let disposed = false;
 		// I colori sono cotti nell'SVG al momento del render: al cambio di
 		// tema il diagramma va ridisegnato con i nuovi esadecimali.
 		const offTheme = onThemeChange(() => {
 			if (diagram) void render(diagram.mermaid);
 		});
-		void listen<DiagramPayload>('diagram://new', (event) => {
-			const payload = event.payload;
-			// Se il diagramma e' destinato a un'altra corsia o progetto, ignoralo
-			if (laneId && payload.lane_id && payload.lane_id !== laneId) return;
-			if (projectId && payload.project_id && payload.project_id !== projectId) return;
-
-			// Normalizzazione percorsi: verifica appartenenza alla radice di questa corsia
-			// senza assumere che i worktree stiano dentro la cartella del progetto.
-			if (payload.cwd && projectPath) {
-				const active = normalizeRoutingPath(projectPath);
-				const from = normalizeRoutingPath(payload.cwd);
-				if (from && active && from !== active && !from.startsWith(`${active}/`)) return;
-			}
-			diagram = payload;
-			// Il render parte automaticamente dall'$effect su svgHost e diagram.mermaid
-		}).then((fn) => {
-			if (disposed) fn();
-			else unlisten = fn;
-		});
 		return () => {
-			disposed = true;
 			offTheme();
-			unlisten?.();
 		};
 	});
 </script>

@@ -40,7 +40,7 @@ impl Permissions {
             "terminal" => self.terminal,
             _ => false,
         };
-        if !allowed { return Err(format!("Permission denied: {permission}")); }
+        if !allowed { return Err(super::permission_denied(permission.as_str())); }
         Ok(scope.as_str())
     }
 
@@ -84,7 +84,9 @@ mod tests {
     #[test]
     fn revoking_one_scope_leaves_other_scopes_available() {
         let permissions = Permissions { files: false, ..Permissions::default() };
-        assert!(permissions.authorize("file_write").is_err());
+        // R-MI-79: il rifiuto e' un codice stabile con l'ambito, non una
+        // frase inglese da mostrare all'utente.
+        assert_eq!(permissions.authorize("file_write").unwrap_err(), "permission_denied:files");
         assert!(permissions.authorize("rpc_open").is_ok());
         assert!(permissions.authorize("pty_open").is_ok());
         assert!(permissions.authorize("file_read").is_ok());

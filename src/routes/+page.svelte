@@ -24,6 +24,7 @@
 	import type EditorSurface from '#lib/editor/Editor.svelte';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
 	import ColumnTabs from '#lib/ui/ColumnTabs.svelte';
+	import SurfaceSwitch from '#lib/components/SurfaceSwitch.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import SurfaceBoundary from '#lib/ui/SurfaceBoundary.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
@@ -48,7 +49,7 @@
 	import MovedSessionDialog from '#lib/agent/components/MovedSessionDialog.svelte';
 	import { closePreviews } from '#lib/backend/remotePreview.svelte.ts';
 	import { ompSync } from '#lib/backend/ompSync.svelte.ts';
-	import { continueSessionOn, moveErrorText, sessionMoveManifest } from '#lib/agent/sessionMove.ts';
+	import { continueSessionOn, moveErrorText, noteMoveOutcome, sessionMoveManifest } from '#lib/agent/sessionMove.ts';
 	import AutomationsView from '#lib/components/automations/AutomationsView.svelte';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { presenceStore } from '#lib/automations/presence.svelte.ts';
@@ -62,6 +63,7 @@
 	import type { AutomationContext, AutomationProjectRequest } from '#lib/automations/types.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import CloseConfirmModal, { type ProjectCloseTarget } from '#lib/components/CloseConfirmModal.svelte';
+	import QuickOpen from '#lib/components/QuickOpen.svelte';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import type QueueDrawerSurface from '#lib/components/QueueDrawer.svelte';
 	import type SetupExperienceSurface from '#lib/components/setup/SetupExperience.svelte';
@@ -86,7 +88,7 @@
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
-	import { notifyTaskStartBlocked } from '#lib/stores/taskStartNotice.ts';
+	import { notifyTaskStartOutcome } from '#lib/stores/taskStartNotice.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 	import { checkOriginBehind, updateBehindCopies, type OriginCheck, type OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 	import GitPreflightDialog from '#lib/components/machines/GitPreflightDialog.svelte';
@@ -99,7 +101,15 @@
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
 	import { dispatchOwner, type DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
 	import { autoDispatchGate, chooseTaskStart, runsTaskHere, type StartCopy, type TaskStartDecision } from '#lib/stores/autoDispatchGate.ts';
-	import { notificationManager } from '#lib/stores/notifications.svelte.ts';
+	import { notificationManager, idleSecondsOn } from '#lib/stores/notifications.svelte.ts';
+	import { remoteHeadsUpCandidates } from '#lib/stores/projectActivity.ts';
+	import { usedLast } from '#lib/stores/notificationPresence.ts';
+	import {
+		mapRemoteSurfaceEvent,
+		parseRemoteSurfaceEvent,
+		type SurfaceEventName,
+		type SurfacePayload
+	} from '#lib/remote/surfaceEvents.ts';
 	import { setupFlow, SETUP_STEPS, type SetupStatus, type SetupStepId, type SetupProgress } from '#lib/stores/setupFlow.svelte.ts';
 	import { headsUpSeen } from '#lib/agent/headsUpSeen.svelte.ts';
 	import { companionStore, type CompanionProjectRuntime } from '#lib/stores/companion.svelte.ts';
@@ -107,7 +117,7 @@
 	import { resolveLatestAssistantReference, setupCompanionConversationHost } from '#lib/companion/hostConversation.ts';
 	import { askQuestionText } from '#lib/agent/askTitle.ts';
 	import { activeQuotaStore } from '#lib/stores/activeQuota.svelte.ts';
-	import { resolveAutomationGate, type AutomationGate } from '#lib/agent/automationGate.ts';
+	import { remoteAutomationGate, resolveAutomationGate, type AutomationGate } from '#lib/agent/automationGate.ts';
 	import { quotaStore } from '#lib/stores/quota.svelte.ts';
 	import { providersMatch } from '#lib/quota/providers.ts';
 	import { onDestroy } from 'svelte';
@@ -118,7 +128,7 @@
 	import { PANEL_SPLIT as SPLIT, DEFAULT_COLUMN_ORDER, panelScope, panelMetrics, resizePanel, panelKeyValue, panelPlacement, filesOnRight, type PanelGeometry, type SplitterAxis } from '#lib/panelGeometry.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type TaskRunLaneContext } from '#lib/stores/tasks.svelte.ts';
 	import { parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
-	import type { RemoteDispatchOutcome } from '$remote-protocol';
+	import type { RemoteDispatchAnswer, RemoteDispatchOutcome } from '$remote-protocol';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { nextAutoDispatchTask } from '#lib/quota/scheduleQueue.ts';
 	import { parkSessionUntilReset, scheduleRunner } from '#lib/stores/scheduleRunner.svelte.ts';
@@ -135,9 +145,16 @@
 	import { listRemoteSessions, remoteSessionHistory } from '#lib/remote/historicalCommands.ts';
 	import { markRemoteSessionSeen } from '#lib/remote/completion.svelte.ts';
 	import { dispatchConfirmationsStore } from '#lib/lanes/dispatchConfirmations.svelte.ts';
+	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
+	import { concurrencyWarningOf, profileCandidatesOf } from '#lib/remote/remoteConfirmations.ts';
+	import { startCopiesForProject } from '#lib/stores/startTargets.ts';
 	import { applyRoleToSession, RoleApplyError } from '#lib/agent/laneRole.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
-	import { laneOrchestrator, type TerminalMetaEntry } from '#lib/lanes/laneOrchestrator.svelte.ts';
+	import {
+		laneOrchestrator,
+		type SurfaceSwitchOutcome,
+		type TerminalMetaEntry
+	} from '#lib/lanes/laneOrchestrator.svelte.ts';
 	import { describeLaneProcess } from '#lib/lanes/processSupervisor.ts';
 	import { laneBranchDeleteArgs } from '#lib/lanes/laneCleanup.ts';
 	import {
@@ -186,15 +203,16 @@
 	import { invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
 	import { onMount, untrack } from 'svelte';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
-	import { recoverPendingRestore } from '#lib/stores/pendingRestore.ts';
+	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { markSwitch } from '#lib/switchDissolve.ts';
-	import { open as openDialog, message as messageDialog } from '@tauri-apps/plugin-dialog';
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
 	import { openPaths, externalOpenState } from '#lib/externalOpen.svelte.ts';
 	import ExternalFilesPanel from '#lib/components/ExternalFilesPanel.svelte';
 	import { physicalToCssPoint } from '#lib/agent/chatDrop.ts';
 
 	let automationSessionId = $state<string | null>(null);
+	/** Macchina che esegue la corsia automatica aperta: lo storico e' di la'. */
+	let automationSessionMachine = $state<string>(LOCAL_MACHINE);
 	let automationSession = $state<AgentSession | null>(null);
 	let automationSessionLoading = $state(false);
 	let automationSessionError = $state<string | null>(null);
@@ -202,10 +220,13 @@
 	let closingAutomationProject = $state(false);
 	const automationWorkspaceOpen = $derived(automationsStore.opened || automationSessionId !== null);
 	const viewedAutomationExecution = $derived(
-		automationsStore.snapshot?.runs.flatMap((run) => run.executions).find((execution) => execution.sessionId === automationSessionId)
+		automationsStore.snapshotFor(automationSessionMachine)?.runs.flatMap((run) => run.executions).find((execution) => execution.sessionId === automationSessionId)
 	);
 	const automationSessionReadOnly = $derived(
-		viewedAutomationExecution?.state !== 'running' && viewedAutomationExecution?.state !== 'needsInput'
+		// La corsia di un'altra macchina e' viva di la': qui se ne mostra solo
+		// lo storico, e rispondere da questa finestra non arriverebbe all'agente.
+		automationSessionMachine !== LOCAL_MACHINE
+		|| (viewedAutomationExecution?.state !== 'running' && viewedAutomationExecution?.state !== 'needsInput')
 	);
 
 	function closeAutomations() {
@@ -215,22 +236,31 @@
 		automationsStore.close();
 	}
 
-	function openAutomations(runId?: string) {
+	/**
+	 * Apre l'elenco delle automazioni. `machine` e' quella della vista da cui
+	 * si torna (una corsia automatica remota non deve riportare qui l'elenco
+	 * locale); dal tray e dalla barra resta questa macchina (D-C3).
+	 */
+	function openAutomations(runId?: string, machine: string = LOCAL_MACHINE) {
 		automationSessionId = null;
 		automationSession = null;
-		automationsStore.open();
+		automationsStore.open(undefined, machine);
 		if (runId) automationsStore.selectedRunId = runId;
 	}
 
-	async function openAutomationSession(sessionId: string) {
-		const execution = automationsStore.snapshot?.runs.flatMap((run) => run.executions).find((item) => item.sessionId === sessionId);
+	async function openAutomationSession(sessionId: string, machine: string = automationsStore.machine) {
+		// La corsia vive sulla macchina che l'ha eseguita: lo storico va letto
+		// la', non sul disco di questa (D-C3). L'indicatore passa questa
+		// macchina anche quando la vista e' aperta su un'altra.
+		automationSessionMachine = machine;
+		const execution = automationsStore.snapshotFor(machine)?.runs.flatMap((run) => run.executions).find((item) => item.sessionId === sessionId);
 		automationSessionId = sessionId;
 		automationSession = null;
 		automationSessionError = null;
 		automationSessionLoading = true;
 		automationsStore.close();
 		try {
-			const loaded = execution ? await loadAutomationSession(execution.id) : undefined;
+			const loaded = execution ? await loadAutomationSession(execution.id, machine) : undefined;
 			if (automationSessionId !== sessionId) return;
 			automationSession = loaded ?? null;
 			if (!loaded) automationSessionError = automationText('host_session_unavailable');
@@ -505,7 +535,10 @@
 	});
 
 	$effect(() => {
-		const snapshot = automationsStore.snapshot;
+		// Presenza desktop e notifiche di questa finestra raccontano le
+		// automazioni eseguite qui: la vista puo' mostrare quelle di un progetto
+		// remoto, che non devono accendere l'attenzione di questa macchina.
+		const snapshot = automationsStore.snapshotFor(LOCAL_MACHINE);
 		if (!snapshot) return;
 		const attention = snapshot.runs.some(occurrenceNeedsAttention);
 		const active = snapshot.runs.filter((run) => run.executions.some((execution) =>
@@ -906,23 +939,80 @@
 		function buildResolutionContext() {
 			return {
 				projects: projectStore.projects,
-				lanes: laneStore.lanes,
+				// Le corsie dei progetti dell'altra macchina non stanno in
+				// `laneStore.lanes`: senza di loro un evento remoto non trova la
+				// corsia worktree che lo ha prodotto (F1, R-MI-77).
+				lanes: [...laneStore.lanes, ...Object.values(projectStore.remoteLanes).flat()],
 				sessions: sessionRegistry.getAllSessions(),
 				activeProjectId: projectStore.activeId,
 				activeLaneId: projectStore.activeProject?.lane.laneId ?? 'main'
 			};
 		}
 
-		const unlistenDiagram = listen<LaneDiagramPayload>('diagram://new', (e) => {
-			if (!e.payload) return;
+		function routeSurface(event: SurfaceEventName, payload: SurfacePayload) {
 			const context = buildResolutionContext();
-			laneSurfaceStore.routeDiagramEvent(e.payload, context);
+			const common = {
+				id: payload.id,
+				title: payload.title ?? '',
+				cwd: payload.cwd ?? '',
+				session_id: payload.session_id ?? '',
+				lane_id: payload.lane_id,
+				project_id: payload.project_id
+			};
+			if (event === 'diagram://new') {
+				laneSurfaceStore.routeDiagramEvent({ ...common, mermaid: payload.mermaid ?? '' }, context);
+			} else {
+				laneSurfaceStore.routePreviewEvent(
+					{ ...common, file_path: payload.file_path ?? '', snapshot: payload.snapshot },
+					context
+				);
+			}
+		}
+
+		/**
+		 * D-C2: anteprime e diagrammi si aprono sulla macchina usata per ultima,
+		 * nel dubbio su entrambe (stessa regola delle notifiche, R-MI-31). L'ack
+		 * del prototipo resta della macchina che esegue (`PreviewRenderHost`):
+		 * qui si decide solo dove si guarda.
+		 */
+		function openSurfaceWhenUsedLast(open: () => void) {
+			void usedLast({
+				machineId: linkStore.status.machineId,
+				peers: linkStore.status.peers,
+				idleSeconds: idleSecondsOn
+			})
+				.then((here) => {
+					if (here) open();
+				})
+				.catch(() => open());
+		}
+
+		const unlistenDiagram = listen<LaneDiagramPayload>('diagram://new', (e) => {
+			const payload = e.payload;
+			if (!payload) return;
+			openSurfaceWhenUsedLast(() => routeSurface('diagram://new', payload));
 		});
 
 		const unlistenPreview = listen<LanePreviewPayload>('preview://new', (e) => {
-			if (!e.payload) return;
-			const context = buildResolutionContext();
-			laneSurfaceStore.routePreviewEvent(e.payload, context);
+			const payload = e.payload;
+			if (!payload) return;
+			openSurfaceWhenUsedLast(() => routeSurface('preview://new', payload));
+		});
+
+		// R-MI-77: la macchina che esegue manda il suo payload con il nome della
+		// macchina. `project_id` va rimappato sulla copia di questa finestra e un
+		// progetto che non e' in barra si scarta: aprire la corsia `main` di un
+		// progetto locale omonimo sarebbe peggio che non aprire nulla.
+		const unlistenSurface = listen<unknown>('link:surface-event', (e) => {
+			const incoming = parseRemoteSurfaceEvent(e.payload);
+			if (!incoming) return;
+			const mapped = mapRemoteSurfaceEvent(
+				incoming.machine,
+				incoming.payload,
+				new Set(projectStore.projects.map((project) => project.id))
+			);
+			if (!mapped) return;
+			openSurfaceWhenUsedLast(() => routeSurface(incoming.event, mapped));
 		});
 		const unlistenBridge = listen<CorsieBridgePayload>('lane-bridge://request', (e) => {
 			if (!e.payload) return;
@@ -932,6 +1022,7 @@
 		return () => {
 			void unlistenDiagram.then((un) => un());
 			void unlistenPreview.then((un) => un());
+			void unlistenSurface.then((un) => un());
 			void unlistenBridge.then((un) => un());
 			laneLanding.dispose();
 			agentLanes.setHost(null);
@@ -941,6 +1032,8 @@
 	let usageOpen = $state(false);
 	let usageAnchor = $state<HTMLElement | null>(null);
 	let pickerOpen = $state(false);
+	/** Ctrl+O: palette di apertura rapida (C-9, COM-012). */
+	let quickOpenOpen = $state(false);
 	// Vista aggregata delle code: serve a vedere in un posto solo su quali
 	// progetti c'e' lavoro in attesa, senza aprirli uno a uno.
 	let queueOpen = $state(false);
@@ -1095,7 +1188,7 @@
 	let viewingImage = $state<{ data: string; mimeType: string } | null>(null);
 	let taskEditorId = $state<string | null>(null);
 	let reviewingLane = $state<AgentLane | LaneRecord | null>(null);
-	let movedChat = $state<{ machine: string; transcript: string; onContinue?: () => void } | null>(null);
+	let movedChat = $state<{ machine: string; transcript: string; onContinue?: () => Promise<void> } | null>(null);
 
 	/**
 	 * `corsia_integra` con conflitti consegna la corsia all'utente: la revisione
@@ -1642,7 +1735,8 @@
 		await laneOrchestrator.switchLane(project.id as ProjectId, laneId);
 		let target = projectStore.projects.find((copy) => copy.id === project.id);
 		if (target?.lane.surface === 'terminal') {
-			await laneOrchestrator.switchSurface(target.id, 'gui');
+			// Lo spostamento della chat ha gia' deciso la superficie di arrivo.
+			await laneOrchestrator.switchSurface(target.id, 'gui', { confirmed: true });
 			target = projectStore.projects.find((copy) => copy.id === project.id);
 		}
 		const lane = target && laneOf(target, laneId);
@@ -1662,12 +1756,19 @@
 		if (from.lane.surface === 'terminal' && terminalSessionFor(from)?.currentSessionInfo?.sessionId) {
 			const agent = registeredSessionFor(from);
 			if (agent && (agent.isStreaming || agent.agentState === 'working')) {
-				await messageDialog(m.session_switch_blocked_agent({
-					machine: machineName(from.machineId), folder: from.lane.workspacePath ?? from.canonicalProjectPath ?? ''
-				}), { kind: 'info' });
+				// Nessuna finestra: il motivo resta nella chat della corsia, con
+				// la macchina e la cartella (COM-007, COM-001).
+				noteMoveOutcome(agent.sessionKey, {
+					key: 'terminal-agent',
+					tone: 'warn',
+					title: m.session_switch_blocked_agent({
+						machine: machineName(from.machineId),
+						folder: from.lane.workspacePath ?? from.canonicalProjectPath ?? ''
+					})
+				});
 				return;
 			}
-			await laneOrchestrator.switchSurface(from.id, 'gui');
+			await laneOrchestrator.switchSurface(from.id, 'gui', { confirmed: true });
 			switchedFromTerminal = true;
 			const updated = projectStore.projects.find((copy) => copy.id === from.id);
 			if (!updated || updated.lane.surface !== 'gui') {
@@ -1677,7 +1778,11 @@
 			from = updated;
 			const ready = registeredSessionFor(from);
 			if (!ready || !await ready.waitUntilReady(15_000)) {
-				await messageDialog(m.session_move_resume_failed(), { kind: 'error' });
+				noteMoveOutcome(ready?.sessionKey ?? laneSessionKey(from.id, from.lane.laneId), {
+					key: 'terminal-not-ready',
+					tone: 'error',
+					title: m.session_move_resume_failed()
+				});
 				await restoreTerminalSurface(from);
 				return;
 			}
@@ -1703,7 +1808,8 @@
 		const current = projectStore.projects.find((copy) => copy.id === project.id);
 		if (!current || current.lane.surface === 'terminal') return;
 		try {
-			await laneOrchestrator.switchSurface(current.id, 'terminal');
+			// Ripristino deciso dal flusso di spostamento, non dall'utente ora.
+			await laneOrchestrator.switchSurface(current.id, 'terminal', { confirmed: true });
 		} catch (error) {
 			studioLog.warn('project', `ripristino terminale non riuscito: ${String(error)}`);
 		}
@@ -1995,11 +2101,9 @@
 
 		register(listen<{ projectId: string; taskId: string; follow?: boolean }>('studio-run-task', (event) => {
 			const { projectId, taskId, follow } = event.payload;
-			// L'esito non si butta (T11-A1): un avvio `blocked` non e' partito e
-			// va detto, altrimenti il compito resta in coda senza spiegazione.
-			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true }).then((outcome) => {
-				if (outcome.kind === 'blocked') notifyTaskStartBlocked(taskStore.taskById(taskId), outcome.reason);
-			});
+			// L'esito non si butta (T11-A1): lo annuncia `handleRunTask` da solo
+			// (MI-2), quindi qui non si ripete.
+			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true });
 		}));
 
 		// La companion chiede di portare qui il fuoco su un progetto: e' la
@@ -2059,7 +2163,15 @@
 			setupRemoteCommands(
 				{
 					// Controllo remoto: nessuna finestra a cui chiedere (IMP-007), si avvia.
-					runTask: (pId, tId, opts) => handleRunTask(pId, tId, { ...opts, skipOriginCheck: true }),
+					// R-MI-75: un `run_task` che arriva dal collegamento esegue qui,
+					// senza rivalutare fra le copie. `quiet`: l'esito torna a chi
+					// ha chiesto, e la cassa qui resterebbe muta comunque.
+					runTask: (pId, tId, opts) => handleRunTask(pId, tId, {
+						...opts,
+						skipOriginCheck: true,
+						anchorHere: true,
+						quiet: true
+					}),
 					waitQuotaReset: handleWaitQuotaReset,
 					dismissQuotaBlocked: handleDismissQuotaBlocked,
 					createTask: remoteTasks.createRemoteTask,
@@ -2097,8 +2209,16 @@
 							}
 						}
 						// Il worktree puo' chiedere a sua volta il consenso sui file: l'esito lo porta.
+						// `anchorHere` viaggia con la conferma (R-MI-75): la risposta
+						// non deve rimandare al peer un avvio nato dal collegamento.
 						return toDispatchOutcome(
-							await handleRunTask(projectId, found.prompt.taskId, { newLane: true, follow: false, skipOriginCheck: true })
+							await handleRunTask(projectId, found.prompt.taskId, {
+								newLane: true,
+								follow: false,
+								skipOriginCheck: true,
+								anchorHere: found.prompt.anchorHere === true,
+								quiet: true
+							})
 						);
 					},
 					refreshQuota: async () => {
@@ -2300,10 +2420,37 @@
 		}
 	});
 
-	// Notifiche di sistema e allerta sull'icona dell'app (Dock / Taskbar)
+	// Heads-up delle corsie remote in background (F9, R-MI-06): di la' non
+	// esiste una Session in questa finestra, quindi la frase arriva dal
+	// riepilogo per corsia dell'host. Una per turno, come per le locali.
 	$effect(() => {
 		for (const p of projectStore.projects) {
-			void notificationManager.onProjectStateChanged(p.id, p.lane.agentState);
+			if (!projectStore.isRemote(p)) continue;
+			const summaries = projectStore.remoteLaneStates[p.id];
+			if (!summaries || summaries.length === 0) continue;
+			const candidates = remoteHeadsUpCandidates(
+				summaries,
+				(sessionKey, text) => untrack(() => headsUpSeen.isSeen(sessionKey, text))
+			).filter((candidate) => !sessionRegistry.getLaneSession(p.id, candidate.laneId));
+			for (const candidate of candidates) {
+				const turnKey = `${p.id}|${candidate.laneId}|${candidate.turn ?? candidate.text}`;
+				if (notifiedHeadsUpTurns.has(turnKey)) continue;
+				notifiedHeadsUpTurns.add(turnKey);
+				void notificationManager.notifyHeadsUp(
+					{ id: p.id, name: p.label?.trim() || p.name },
+					candidate.text
+				);
+			}
+		}
+	});
+
+	// Notifiche di sistema e allerta sull'icona dell'app (Dock / Taskbar).
+	// Una per tessera unificata (F8): lo stato e' quello di tutte le copie e
+	// l'ack spegne tutte, altrimenti la copia che non si guarda continua a
+	// notificare mentre l'utente ha gia' visto il lavoro.
+	$effect(() => {
+		for (const group of projectOrder.groups) {
+			void notificationManager.onProjectStateChanged(group);
 		}
 	});
 
@@ -2383,7 +2530,10 @@
 	function automationGate(projectId: string, targetLaneId?: string, includeReservation = true): AutomationGate {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		if (!project) return resolveAutomationGate({ surface: 'terminal', busy: false, inputPending: false, agentState: 'unknown' });
-		if (includeReservation && project.canonicalProjectPath && automationsStore.projectIsReserved(project.canonicalProjectPath)) {
+		// La prenotazione e' di chi esegue il progetto: per una copia remota si
+		// guarda la macchina che la possiede, non questo disco (D-C3).
+		if (includeReservation && project.canonicalProjectPath
+			&& automationsStore.projectIsReserved(project.canonicalProjectPath, project.machineId ?? LOCAL_MACHINE)) {
 			return {
 				ready: false, autoDispatchReady: false, block: 'busy',
 				label: automationText('host_locked_label'), detail: automationText('host_locked_detail'),
@@ -2416,6 +2566,28 @@
 
 	function automationReason(projectId: string) {
 		return automationGate(projectId).label;
+	}
+
+	/**
+	 * Cancello della coda per le superfici che possono avviare su un'altra
+	 * macchina (F6, MI-3). Per una copia remota lo stato della sessione qui
+	 * non dice nulla — senza chat aperta non c'e' nessuna `Session` e la riga
+	 * finiva in «Nessuna sessione», un blocco che non esiste. Decide il
+	 * collegamento: spenta, incompatibile, permesso Agenti spento; il resto lo
+	 * applica l'host quando riceve `run_task`, e il suo esito si vede (MI-2).
+	 */
+	function queueGateFor(projectId: string): AutomationGate {
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		if (!project || !projectStore.isRemote(project) || !project.machineId) {
+			return automationGate(projectId, MAIN_LANE_ID);
+		}
+		const machine = linkStore.machineFor(project.machineId);
+		return remoteAutomationGate({
+			machine: machine?.name ?? project.machineId,
+			online: machine?.online === true,
+			compatible: machine?.compatible === true,
+			agentsAllowed: machine?.permissions.agents === true
+		});
 	}
 
 	function canAutomate(projectId: string) {
@@ -2488,6 +2660,20 @@
 		 * e ha scelto di partire comunque.
 		 */
 		skipOriginCheck?: boolean;
+		/**
+		 * L'avvio arriva dal collegamento: esegue qui e basta (R-MI-75, F3).
+		 * Non si rivaluta fra le copie e non si rimbalza al peer — l'altro lato
+		 * farebbe lo stesso, e il lavoro farebbe ping-pong fino ai timeout.
+		 * L'assegnazione esplicita resta autoritativa: un task assegnato a una
+		 * terza macchina lo rifiuta gia' il comando.
+		 */
+		anchorHere?: boolean;
+		/**
+		 * Nessun avviso dall'esito (MI-2): lo mostrano gia' la superficie che
+		 * ha cliccato (TopBar/`ProjectQueueView`) o il destinatario del comando
+		 * remoto. Il resto della coda parla con `notifyTaskStartOutcome`.
+		 */
+		quiet?: boolean;
 	}
 
 	function taskTitleOf(task: StudioTask): string {
@@ -2521,13 +2707,28 @@
 	}
 
 	/**
+	 * Avvio di un task con l'esito sempre visibile (MI-2, R-MI-76).
+	 *
+	 * Le superfici della coda non devono ricordarsi di mostrare l'esito: lo fa
+	 * questo punto unico, che sia blocco, errore o conferma in attesa. Chi ha
+	 * gia' un suo posto dove dirlo (TopBar/`ProjectQueueView` inline, il
+	 * destinatario di un comando remoto) passa `quiet`.
+	 */
+	async function handleRunTask(projectId: string, taskId: string, options: RunTaskOptions = {}): Promise<RunTaskOutcome> {
+		const outcome = await startTaskFlow(projectId, taskId, options);
+		const cancelled = outcome.kind === 'blocked' && outcome.cancelled === true;
+		if (!options.quiet && !cancelled) notifyTaskStartOutcome(outcome, taskStore.taskById(taskId));
+		return outcome;
+	}
+
+	/**
 	 * Routing deterministico della coda (Gate R27 / PLAN W09).
 	 *
 	 * Il bersaglio non e' mai la corsia semplicemente visibile: o `Principale`
 	 * (se libera), o una corsia creata apposta per quel task. `Shift` + click
 	 * salta il dialog; il dialog compare solo quando `Principale` lavora.
 	 */
-	async function handleRunTask(projectId: string, taskId: string, options: RunTaskOptions = {}): Promise<RunTaskOutcome> {
+	async function startTaskFlow(projectId: string, taskId: string, options: RunTaskOptions = {}): Promise<RunTaskOutcome> {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		// Nella copia giusta: la stessa id puo' vivere nella coda locale e nello
 		// specchio di un'altra macchina, e avviare quella sbagliata toglierebbe il
@@ -2542,48 +2743,65 @@
 		if (!scoped && !projectStore.isRemote(project)) {
 			return { kind: 'failed', message: m.l10n_state_run_task_not_found() };
 		}
-		if (automationsStore.projectIsReserved(project.canonicalProjectPath)) {
+		if (automationsStore.projectIsReserved(project.canonicalProjectPath, project.machineId ?? LOCAL_MACHINE)) {
 			return { kind: 'failed', message: automationText('host_locked_detail') };
 		}
 		// Avvio manuale: stessa decisione della PWA (S11-Q2, R-MI-13, R-REM-19).
-		// Macchina assegnata; se assente il titolare dell'auto-avvio; altrimenti
-		// l'ultima copia usata. Una macchina spenta o sparita e' uno stato
-		// esplicito, non un via libera a partire qui. Le riprese restano dove
-		// vive la sessione, e l'auto-avvio resta locale (F20).
+		// Macchina assegnata; se assente la copia scelta sotto il composer
+		// (D-C1); poi il titolare dell'auto-avvio; altrimenti l'ultima copia
+		// usata. Una macchina spenta o sparita e' uno stato esplicito, non un
+		// via libera a partire qui. Le riprese restano dove vive la sessione, e
+		// l'auto-avvio resta locale (F20).
 		if (!task.resume && !project.external) {
-			const decision = startDecisionFor(project, task);
-			if (decision?.kind === 'unavailable') {
-				return { kind: 'blocked', reason: startUnavailableMessage(decision) };
-			}
-			if (decision?.kind === 'copy') {
-				if (decision.copy.self) {
-					// La copia scelta e' questa, ma la tessera aperta e' quella
-					// dell'altra macchina: si prosegue sulla copia locale.
-					if (projectStore.isRemote(project)) {
-						const localCopy = [project, ...projectOrder.copiesOf(project)].find(
-							(copy) => !copy.machineId || copy.machineId === LOCAL_MACHINE
-						);
-						if (!localCopy?.canonicalProjectPath) {
-							return {
-								kind: 'blocked',
-								reason: m.l10n_lab_remote_task_other_machine({ machine: m.machine_indicator_this_device() })
-							};
+			if (options.anchorHere) {
+				// R-MI-75: un `run_task` ricevuto dal collegamento esegue dove
+				// arriva. Rivalutare le copie qui e' proprio il ping-pong di F3 —
+				// nessuno dei due lati si considera quello giusto e i due si
+				// rimandano il lavoro fino ai timeout da 300 s.
+				if (projectStore.isRemote(project)) {
+					return {
+						kind: 'failed',
+						message: m.task_start_anchor_other_copy({
+							machine: linkStore.machineFor(project.machineId)?.name ?? project.machineId ?? ''
+						})
+					};
+				}
+			} else {
+				const decision = startDecisionFor(project, task, options);
+				if (decision?.kind === 'unavailable') {
+					return { kind: 'blocked', reason: startUnavailableMessage(decision) };
+				}
+				if (decision?.kind === 'copy') {
+					if (decision.copy.self) {
+						// La copia scelta e' questa, ma la tessera aperta e' quella
+						// dell'altra macchina: si prosegue sulla copia locale.
+						if (projectStore.isRemote(project)) {
+							const localCopy = [project, ...projectOrder.copiesOf(project)].find(
+								(copy) => !copy.machineId || copy.machineId === LOCAL_MACHINE
+							);
+							if (!localCopy?.canonicalProjectPath) {
+								return {
+									kind: 'blocked',
+									reason: m.l10n_lab_remote_task_other_machine({ machine: m.machine_indicator_this_device() })
+								};
+							}
+							return startTaskFlow(localCopy.id, taskId, options);
 						}
-						return handleRunTask(localCopy.id, taskId, options);
+					} else if (options.auto) {
+						// L'auto-avvio non parte su un'altra macchina: e' il criterio
+						// esclusivo di F20 a decidere chi avvia, qui.
+						return { kind: 'blocked', reason: m.l10n_state_automation_blocked() };
+					} else {
+						return startTaskOnCopy(project, task, decision.copy, options);
 					}
-				} else if (options.auto) {
-					// L'auto-avvio non parte su un'altra macchina: e' il criterio
-					// esclusivo di F20 a decidere chi avvia, qui.
-					return { kind: 'blocked', reason: m.l10n_state_automation_blocked() };
-				} else {
-					return startTaskOnCopy(project, task, decision.copy, options);
 				}
 			}
 		}
 		// Prima di avviare: nessuna copia deve restare indietro rispetto a origin,
 		// non solo quella che eseguirà il lavoro (IMP-007). L'utente decide.
 		if (!(await confirmOrigin(projectId, options))) {
-			return { kind: 'blocked', reason: m.git_preflight_cancelled() };
+			// Annullato: e' una scelta, non un blocco da annunciare (MI-2).
+			return { kind: 'blocked', reason: m.git_preflight_cancelled(), cancelled: true };
 		}
 
 		// Voce di ripresa (Gate R35): torna nella sua sessione.
@@ -2681,6 +2899,7 @@
 			warning: route.confirmConcurrency ? buildConcurrencyWarning(lanes) : null,
 			activeLanes: activeLaneSummaries,
 			follow: options.follow === true,
+			anchorHere: options.anchorHere === true,
 			forceLane:
 				route.kind === 'prompt'
 					? { laneId: project.lane.laneId, title: project.lane.title }
@@ -2719,7 +2938,8 @@
 					taskId: task.id,
 					taskTitle: taskTitleOf(task),
 					review,
-					follow: options.follow === true
+					follow: options.follow === true,
+					anchorHere: options.anchorHere === true
 				});
 				return { kind: 'awaiting-consent', confirmationId };
 			}
@@ -2960,7 +3180,9 @@
 		void handleRunTask(request.projectId, request.taskId, {
 			newLane: true,
 			follow: request.follow,
-			skipOriginCheck: true
+			skipOriginCheck: true,
+			// R-MI-75: la conferma nata da un avvio del collegamento resta qui.
+			anchorHere: request.anchorHere === true
 		});
 	}
 
@@ -2973,7 +3195,8 @@
 			laneId: request.forceLane.laneId,
 			force: true,
 			follow: request.follow,
-			skipOriginCheck: true
+			skipOriginCheck: true,
+			anchorHere: request.anchorHere === true
 		});
 	}
 
@@ -2998,8 +3221,44 @@
 		await handleRunTask(request.projectId, request.taskId, {
 			newLane: true,
 			follow: request.follow,
-			skipOriginCheck: true
+			skipOriginCheck: true,
+			anchorHere: request.anchorHere === true
 		});
+	}
+
+	/**
+	 * MI-5 (R-MI-78): le conferme di avvio pubblicate da un'altra macchina si
+	 * vedono e si rispondono qui, con `respond_dispatch`. Una seconda domanda
+	 * (i file locali del worktree) arriva dallo stesso canale e si apre da
+	 * sola: lo store tiene l'id, non la voce.
+	 */
+	const remoteConcurrencyConfirmation = $derived.by(() => {
+		const active = remoteConfirmations.active;
+		return active && active.confirmation.kind === 'concurrency' ? active.confirmation : null;
+	});
+	const remoteProfileConfirmation = $derived.by(() => {
+		const active = remoteConfirmations.active;
+		return active && active.confirmation.kind === 'local_files' ? active.confirmation : null;
+	});
+	const remoteConfirmationMachine = $derived(remoteConfirmations.active?.machineName ?? '');
+
+	async function answerRemoteConfirmation(answer: RemoteDispatchAnswer): Promise<void> {
+		const entry = remoteConfirmations.active;
+		if (!entry) return;
+		const machine = entry.machineName;
+		try {
+			const outcome = await remoteConfirmations.respond(answer);
+			if (outcome?.status !== 'started') return;
+			machineAlertFeed.announce(m.task_start_remote_started({
+				machine,
+				lane: outcome.laneId === MAIN_LANE_ID
+					? m.lanestrip_tab_main()
+					: (entry.confirmation.taskTitle || m.queue_drawer_title_new_task())
+			}));
+		} catch (error) {
+			// La domanda resta aperta per riprovare, e la frase nomina la macchina.
+			machineAlertFeed.announce(`${machine}: ${routeErrorText(error)}`, 'error');
+		}
 	}
 
 	/**
@@ -3072,31 +3331,6 @@
 	}
 
 	/**
-	 * Le copie del progetto su cui un avvio manuale puo' cadere (S11-Q2),
-	 * nella forma della decisione condivisa con la PWA. La copia di questa
-	 * finestra risponde sia a `local` sia all'id assoluto del collegamento.
-	 */
-	function startCopiesFor(project: Project): StartCopy[] {
-		return [project, ...projectOrder.copiesOf(project)].map((copy) => {
-			const remote = Boolean(copy.machineId && copy.machineId !== LOCAL_MACHINE);
-			const machine = remote && copy.machineId ? linkStore.machineFor(copy.machineId) : undefined;
-			return {
-				machineId: copy.machineId ?? LOCAL_MACHINE,
-				projectId: copy.hostProjectId ?? copy.id,
-				projectPath: copy.canonicalProjectPath ?? '',
-				name: remote
-					? (machine?.name ?? copy.machineId!)
-					: (linkStore.status.name || m.machine_indicator_this_device()),
-				online: remote ? Boolean(machine?.online && machine.compatible) : true,
-				autoDispatch: copy.autoDispatch,
-				enabledAt: copy.autoDispatchAt ?? null,
-				lastUsed: copy.lastOpened ?? null,
-				self: !remote
-			};
-		});
-	}
-
-	/**
 	 * La macchina che scrive la coda in cui vive il task (S11-Q2): l'host per
 	 * una tessera remota, questa macchina — col suo id assoluto — per una coda
 	 * locale. `local` da solo non direbbe chi l'ha scritta a chi la riceve.
@@ -3105,15 +3339,32 @@
 		return project.machineId ?? (linkStore.status.machineId || LOCAL_MACHINE);
 	}
 
-	/** Stessa decisione per l'avvio manuale da desktop e PWA (R-MI-13, R-REM-19). */
-	function startDecisionFor(project: Project, task: StudioTask): TaskStartDecision | null {
-		return chooseTaskStart(startCopiesFor(project), task.machineId, queueWriterFor(project), hereMachineIds());
+	/**
+	 * Stessa decisione per l'avvio manuale da desktop e PWA (R-MI-13, R-REM-19).
+	 *
+	 * D-C1: un lavoro non assegnato avviato a mano parte sulla copia scelta
+	 * per quel progetto — il selettore sotto il composer attiva la copia che
+	 * si sta guardando, quindi e' quella da cui si e' cliccato. L'auto-avvio
+	 * non la riceve: chi avvia la coda lo decide F20, non il selettore.
+	 */
+	function startDecisionFor(project: Project, task: StudioTask, options: RunTaskOptions = {}): TaskStartDecision | null {
+		const preferred = options.auto ? undefined : (project.machineId ?? LOCAL_MACHINE);
+		// La regola vive in `startTargets.ts`: la usano anche i chip della coda e
+		// il Task Editor (R-MI-13), e non deve esistere in due copie.
+		return chooseTaskStart(
+			startCopiesForProject(project),
+			task.machineId,
+			queueWriterFor(project),
+			hereMachineIds(),
+			preferred
+		);
 	}
 
 	function startUnavailableMessage(decision: Extract<TaskStartDecision, { kind: 'unavailable' }>): string {
 		const machine = decision.name ?? decision.machineId;
 		const assigned = m.l10n_lab_remote_task_other_machine({ machine });
 		if (decision.unknown) return assigned;
+		if (decision.incompatible) return `${assigned} · ${m.machines_error_incompatible({ machine })}`;
 		return `${assigned} · ${m.machine_indicator_offline()}`;
 	}
 
@@ -3154,7 +3405,14 @@
 			writer
 		);
 		if (!ensured) {
-			return { kind: 'blocked', reason: m.l10n_lab_remote_task_not_found({ task: task.id }) };
+			// R-MI-76: il motivo dice su quale macchina il lavoro non c'e'.
+			return {
+				kind: 'blocked',
+				reason: m.task_start_copy_missing({
+					machine: target.name ?? target.machineId,
+					task: taskLabel(task) || task.id
+				})
+			};
 		}
 		const destination = options.newLane === true || options.shiftKey === true || options.destination === 'new_lane'
 			? 'new_lane'
@@ -3174,12 +3432,31 @@
 					);
 					projectStore.setActive(copy?.id ?? project.id);
 				}
+				// R-MI-76: il lavoro e' partito di la', e va detto qui — la
+				// cassetta della coda resta muta finche' non arriva un evento
+				// dell'altra macchina.
+				if (!options.quiet) {
+					machineAlertFeed.announce(m.task_start_remote_started({
+						machine: target.name ?? target.machineId,
+						lane: data.laneId === MAIN_LANE_ID
+							? m.lanestrip_tab_main()
+							: taskLabel(task) || m.queue_drawer_title_new_task()
+					}));
+				}
 				return { kind: 'started', laneId: data.laneId };
 			}
 			if (data?.status === 'confirm') {
-				return { kind: 'needs_confirmation', confirmationId: data.confirmationId };
+				// R-MI-78: la domanda vive nella snapshot dell'host; si apre da
+				// sola appena arriva, col nome della macchina, e il motivo lo
+				// dice anche l'avviso della coda.
+				remoteConfirmations.openById(data.confirmationId);
+				return {
+					kind: 'needs_confirmation',
+					confirmationId: data.confirmationId,
+					message: m.task_start_needs_confirmation_machine({ machine: target.name ?? target.machineId })
+				};
 			}
-			return { kind: 'failed', message: m.l10n_state_run_task_main_failed() };
+			return { kind: 'failed', message: m.task_start_remote_failed({ machine: target.name ?? target.machineId }) };
 		} catch (failure) {
 			return {
 				kind: 'failed',
@@ -3425,30 +3702,29 @@
 				// trasferimento è partito da qui; altrimenti restano vuote e la
 				// destinazione ricade sul comportamento precedente.
 				const manifest = await sessionMoveManifest(project.machineId, redirect.sourcePath, sessionId);
-				movedChat = { machine: name, transcript, onContinue: target ? () => {
-					void (async () => {
-						try {
-							const row = laneStore.lanesFor(target.id as ProjectId).find((item) => item.workspacePath === redirect.targetPath);
-							if (redirect.targetPath !== redirect.projectPath && !row) throw new Error(m.session_move_commit());
-							const next = laneOf(target, row?.laneId ?? MAIN_LANE_ID);
-							if (!next || !canAutomate(target.id)) throw new Error(m.session_move_resume_failed());
-							await invoke('session_move_import', {
-								projectPath: redirect.targetPath, sourcePath: redirect.sourcePath, session: sessionId, transcript,
-								origin: manifest.originPath || null, transferId: manifest.transferId || null
-							}, { machine });
-							await agentSessionFor(target, next).reopen(sessionId, { modelOverride: redirect.model });
-							projectStore.setActive(target.id);
-							await laneOrchestrator.switchLane(target.id as ProjectId, next.laneId);
-							movedChat = null;
-						} catch (error) {
-							// `session-move-refused:` e' il segno che la destinazione non ha
-							// ricevuto nulla: l'utente vede il motivo, non il token.
-							await messageDialog(moveErrorText(error), { title, kind: 'error' });
-						}
-					})();
+				movedChat = { machine: name, transcript, onContinue: target ? async () => {
+					const row = laneStore.lanesFor(target.id as ProjectId).find((item) => item.workspacePath === redirect.targetPath);
+					if (redirect.targetPath !== redirect.projectPath && !row) throw new Error(m.session_move_commit());
+					const next = laneOf(target, row?.laneId ?? MAIN_LANE_ID);
+					if (!next || !canAutomate(target.id)) throw new Error(m.session_move_resume_failed());
+					await invoke('session_move_import', {
+						projectPath: redirect.targetPath, sourcePath: redirect.sourcePath, session: sessionId, transcript,
+						origin: manifest.originPath || null, transferId: manifest.transferId || null
+					}, { machine });
+					await agentSessionFor(target, next).reopen(sessionId, { modelOverride: redirect.model });
+					projectStore.setActive(target.id);
+					await laneOrchestrator.switchLane(target.id as ProjectId, next.laneId);
+					movedChat = null;
 				} : undefined };
 			} catch (error) {
-				await messageDialog(String(error), { title, kind: 'error' });
+				// Nessuna finestra: il motivo resta nella chat della corsia che
+				// l'utente sta guardando (COM-009).
+				noteMoveOutcome(registeredSessionFor(project, lane.laneId)?.sessionKey ?? laneSessionKey(project.id, project.lane.laneId), {
+					key: 'move-recover-failed',
+					tone: 'error',
+					title: m.move_outcome_failed_title(),
+					body: moveErrorText(error)
+				});
 			}
 			return;
 		}
@@ -3516,10 +3792,27 @@
 	 * La sessione passa da una superficie all'altra con `--resume <sessionId>`
 	 * in entrambi i versi: verso la GUI lo riceve `rpc_open`, verso il
 	 * terminale lo riceve il PTY tramite la prop `resumeSessionId`.
+	 *
+	 * Chi chiama questo wrapper ha gia' scelto la superficie (scorciatoia,
+	 * azione della chat, ripresa dopo un errore): la conferma con lavoro vivo
+	 * appartiene allo switch della testata, che passa da
+	 * `switchSurfaceFromHeader` (COM-004).
 	 */
 	async function switchSurface(projectId: string, target: 'terminal' | 'gui') {
 		if (target === 'terminal') void loadTerminal();
-		await laneOrchestrator.switchSurface(projectId, target);
+		await laneOrchestrator.switchSurface(projectId, target, { confirmed: true });
+	}
+
+	/** Cambio chiesto dallo switch TERMINALE/GUI: la prima volta puo' fermarsi
+	 *  in `needs_confirmation`, che il componente mostra sotto lo switch. */
+	async function switchSurfaceFromHeader(
+		projectId: string,
+		target: 'terminal' | 'gui',
+		confirmed: boolean
+	): Promise<SurfaceSwitchOutcome> {
+		if (target === 'terminal') void loadTerminal();
+		if (!projectId) return { kind: 'skipped' };
+		return await laneOrchestrator.switchSurface(projectId, target, { confirmed });
 	}
 
 	async function handleResolveQuotaBlocked(
@@ -4146,7 +4439,11 @@
 	function handleRequestCloseProject(projectId: string, automationReviewed = false) {
 		const project = projectStore.projects.find((p) => p.id === projectId);
 		if (!project) return;
-		if (!automationReviewed && project.canonicalProjectPath && automationsStore.activeRunsFor(project.canonicalProjectPath).length > 0) {
+		// Chiudere la tessera di un progetto remoto non ferma l'automazione,
+		// che vive di la': nessuna conferma da chiedere ne' prenotazione da
+		// leggere sul disco di questa.
+		if (!automationReviewed && !projectStore.isRemote(project) && project.canonicalProjectPath
+			&& automationsStore.activeRunsFor(project.canonicalProjectPath).length > 0) {
 			pendingAutomationClose = {
 				id: project.id, name: project.label?.trim() || project.name, path: project.canonicalProjectPath
 			};
@@ -4826,10 +5123,26 @@
 		gitDiffStore.forPath(projectStore.activeProject.lane.workspacePath ?? '').isRepo
 	);
 
+	const sidebarGitAttention = $derived.by(() => {
+		const path = projectStore.activeProject?.lane.workspacePath;
+		return isGitAvailable && path && pendingRestore.isCollapsed(path)
+			? m.pending_restore_title()
+			: undefined;
+	});
+
 	const sidebarTabs = $derived([
 		{ id: 'files', label: m.page_tabs_files_panel(), ariaLabel: m.page_tabs_files_panel_label() },
 		...(isGitAvailable
-			? [{ id: 'git', label: m.page_tabs_git_panel(), ariaLabel: m.page_tabs_git_panel_label() }]
+			? [
+					{
+						id: 'git',
+						label: m.page_tabs_git_panel(),
+						ariaLabel: sidebarGitAttention
+							? `${m.page_tabs_git_panel_label()} · ${sidebarGitAttention}`
+							: m.page_tabs_git_panel_label(),
+						attention: sidebarGitAttention
+					}
+				]
 			: []),
 		...(activeLaneKind !== 'lab'
 			? [{ id: 'agent', label: m.page_tabs_agent_panel(), ariaLabel: m.page_tabs_agent_panel_label() }]
@@ -5060,19 +5373,36 @@
 			originPrompt !== null ||
 			dispatchConfirmationsStore.concurrencyPrompt !== null ||
 			dispatchConfirmationsStore.profilePrompt !== null ||
-			pendingAutomationClose !== null;
+			pendingAutomationClose !== null ||
+			quickOpenOpen;
 	}
 
-	async function handleOpenFiles() {
-		try {
-			const selected = await openDialog({ multiple: true, directory: false });
-			if (selected) {
-				const paths = Array.isArray(selected) ? selected : [selected];
-				await openPaths(paths);
-			}
-		} catch (err) {
-			console.warn('Selezione file annullata o non riuscita:', err);
+	/**
+	 * Radice e macchina della palette rapida: i file del progetto attivo, sul
+	 * disco che li contiene. Senza progetto restano solo i percorsi digitati.
+	 */
+	const quickOpenRoot = $derived(
+		projectStore.activeProject?.lane.workspacePath ??
+			projectStore.activeProject?.canonicalProjectPath ??
+			''
+	);
+	const quickOpenMachine = $derived(projectStore.activeProject?.machineId ?? LOCAL_MACHINE);
+	/** Tab aperti dal piu' recente: l'ultimo aperto e' gia' l'MRU del progetto. */
+	const quickOpenRecent = $derived([...(projectStore.activeProject?.lane.openFiles ?? [])].reverse());
+
+	/**
+	 * La scelta passa dall'ingresso comune `openPaths`, che sa aprire sul
+	 * progetto o creare quello esterno. Una copia remota fa eccezione: il suo
+	 * file si apre per percorso relativo, perche' li' l'editor legge dal disco
+	 * dell'altra macchina.
+	 */
+	function openQuickOpenPath(selection: { path: string; rel: string | null }): void {
+		const active = projectStore.activeProject;
+		if (selection.rel !== null && active && active.machineId && active.machineId !== LOCAL_MACHINE) {
+			projectStore.openFile(active.id, selection.rel);
+			return;
 		}
+		void openPaths([selection.path]);
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -5117,13 +5447,13 @@
 			return;
 		}
 
-		// Ctrl+O / Cmd+O: apri file di sistema (EXT-002). Nel terminale resta
-		// alla TUI di omp, che lo usa per espandere l'output degli strumenti.
+		// Ctrl+O / Cmd+O: palette di apertura rapida (EXT-002, C-9). Nel
+		// terminale resta alla TUI di omp, che lo usa per espandere l'output.
 		const inTerminal = e.target instanceof Element && e.target.closest('.xterm') !== null;
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o' && !inTerminal) {
 			if (shellModalOpen()) return;
 			e.preventDefault();
-			void handleOpenFiles();
+			quickOpenOpen = true;
 			return;
 		}
 
@@ -5236,15 +5566,17 @@
 
 		{setupIncomplete}
 		onRunTask={async (projectId, taskId, follow, newWorktree) => {
-			const outcome = await handleRunTask(projectId, taskId, { follow, newLane: newWorktree });
+			// `quiet`: la coda del popover mostra l'esito nella sua riga di
+			// stato, un avviso in piu' sarebbe lo stesso fatto detto due volte.
+			const outcome = await handleRunTask(projectId, taskId, { follow, newLane: newWorktree, quiet: true });
 			if (outcome.kind === 'failed') throw new Error(outcome.message);
 			if (outcome.kind === 'blocked') throw new Error(outcome.reason);
 			return outcome.kind === 'started';
 		}}
 		onEditTask={openTaskOfProject}
 		onNewTask={openNewTaskOfProject}
-		canRunTask={(projectId) => automationGate(projectId, MAIN_LANE_ID).ready}
-		runReason={(projectId) => automationGate(projectId, MAIN_LANE_ID).label}
+		canRunTask={(projectId) => queueGateFor(projectId).ready}
+		runReason={(projectId) => queueGateFor(projectId).label}
 		onRequestCloseProject={handleRequestCloseProject}
 		onReviewLane={(projectId, lane) => {
 			projectStore.setActive(projectId);
@@ -5256,6 +5588,18 @@
 	{/if}
 	{#if SetupExperienceComponent && setupFlow.open}
 		<SetupExperienceComponent onClose={closeSetup} />
+	{/if}
+	{#if quickOpenOpen}
+		<QuickOpen
+			machine={quickOpenMachine}
+			projectRoot={quickOpenRoot}
+			recent={quickOpenRecent}
+			onOpen={(selection) => {
+				quickOpenOpen = false;
+				openQuickOpenPath(selection);
+			}}
+			onClose={() => (quickOpenOpen = false)}
+		/>
 	{/if}
 	<UsagePopover
 		open={usageOpen}
@@ -5313,6 +5657,26 @@
 		onConfirm={(accepted) => void confirmLaneProfile(accepted)}
 		onCancel={() => dispatchConfirmationsStore.clearProfile()}
 	/>
+	<!-- MI-5 (R-MI-78): le stesse domande quando arrivano dall'altra macchina,
+	     con il suo nome. Spariscono da sole se la snapshot le ritira, cioe' se
+	     qualcuno ha gia' risposto altrove. -->
+	<LaneDispatchDialog
+		open={remoteConcurrencyConfirmation !== null}
+		mode="concurrency"
+		machine={remoteConfirmationMachine}
+		taskTitle={remoteConcurrencyConfirmation?.taskTitle ?? ''}
+		warning={remoteConcurrencyConfirmation ? concurrencyWarningOf(remoteConcurrencyConfirmation) : null}
+		onConfirm={() => void answerRemoteConfirmation({ action: 'confirm' })}
+		onCancel={() => void answerRemoteConfirmation({ action: 'cancel' })}
+	/>
+	<LaneProfileDialog
+		open={remoteProfileConfirmation !== null}
+		machine={remoteConfirmationMachine}
+		detection={null}
+		candidates={remoteProfileConfirmation ? profileCandidatesOf(remoteProfileConfirmation) : []}
+		onConfirm={(accepted) => void answerRemoteConfirmation({ action: 'files', accepted })}
+		onCancel={() => void answerRemoteConfirmation({ action: 'cancel' })}
+	/>
 	{#if projectStore.activeProject}
 		<LaneReviewModal
 			open={reviewingLane !== null}
@@ -5327,10 +5691,10 @@
 			open={queueOpen}
 			anchor={queueAnchor}
 			onClose={() => queueOpen = false}
-			onRunTask={(projectId, taskId, options) => void handleRunTask(projectId, taskId, options)}
+			onRunTask={(projectId, taskId, options) => handleRunTask(projectId, taskId, options)}
 			onEditTask={openTaskOfProject}
 			onOpenProject={openProjectFromQueue}
-			gateFor={(projectId: string) => automationGate(projectId, MAIN_LANE_ID)}
+			gateFor={queueGateFor}
 			onOpenFile={openMentionedFile}
 		/>
 	{/if}
@@ -5516,6 +5880,13 @@
 						tabs={sidebarTabs}
 						selected={leftSection}
 						onChange={(id) => (leftSection = id as typeof leftSection)}
+						onSelect={(id) => {
+							// Il punto ambra sulla scheda Git si riapre anche quando
+							// Git e' gia' la scheda attiva (COM-006).
+							if (id !== 'git') return;
+							const path = projectStore.activeProject?.lane.workspacePath;
+							if (path) pendingRestore.reopen(path);
+						}}
 						ariaLabel={m.page_tabs_sidebar_panels()}
 						tabIdPrefix="sidebar-tab-"
 						panelIdPrefix="sidebar-panel-"
@@ -5578,11 +5949,11 @@
 					{:else if proj.canonicalProjectPath}
 						<AgentPanel
 							projectPath={proj.canonicalProjectPath}
-							gate={automationGate(proj.id)}
+							gate={queueGateFor(proj.id)}
 							actionError={agentErrors[runtimeKey(proj)] ?? null}
 							currentSessionId={terminalMeta[runtimeKey(proj)]?.sessionId ?? null}
 							onCreateTask={() => openNewTask(proj.canonicalProjectPath!)}
-							onRunTask={(taskId, shiftKey) => void handleRunTask(proj.id, taskId, { shiftKey })}
+							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey })}
 							onEditTask={(taskId) => openTask(taskId)}
 							sessionCopies={sessionCopiesFor(proj)}
 							onResumeSession={(sessionId, machineId) => {
@@ -5662,11 +6033,11 @@
 					aria-labelledby={isLabLane ? 'lab-view-tab-editor' : undefined}
 				>
 				{#if automationsStore.opened}
-					<AutomationsView onClose={closeAutomations} onOpenSession={(id) => void openAutomationSession(id)} />
+					<AutomationsView onClose={closeAutomations} onOpenSession={(id) => void openAutomationSession(id, automationsStore.machine)} />
 				{:else if automationSessionId !== null}
 					<div class="automation-session">
 						<div class="automation-session-header">
-							<button type="button" class="ui-button ui-button-ghost" onclick={() => openAutomations()}>
+							<button type="button" class="ui-button ui-button-ghost" onclick={() => openAutomations(undefined, automationSessionMachine)}>
 								{automationText('host_back')}
 							</button>
 						</div>
@@ -5677,6 +6048,10 @@
 									readOnly={automationSessionReadOnly}
 									onOpenFile={(path, line) => {
 										if (!automationSession) return;
+										// Il percorso della corsia di un'altra macchina non
+										// esiste qui: aprirlo creerebbe una tessera locale
+										// con un percorso che su questa non c'e'.
+										if (automationSessionMachine !== LOCAL_MACHINE) return;
 										const id = projectStore.openProject(automationSession.cwd);
 										if (id) {
 											closeAutomations();
@@ -5703,6 +6078,7 @@
 							onRunTask={(taskId: string, { newLane }) => void handleRunTask(projectStore.activeProject!.id, taskId, { shiftKey: newLane })}
 							onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
 							machines={projectStore.activeProject ? machineChoicesFor(projectStore.activeProject) : []}
+							project={projectStore.activeProject ?? null}
 						/>
 					{:else if diagramOpen}
 						<DiagramViewer
@@ -5731,7 +6107,7 @@
 								projectPath={projectStore.activeProject.lane.workspacePath ?? ''}
 								filePaths={projectStore.activeProject.lane.openFiles}
 								filePath={projectStore.activeProject.lane.activeFile}
-								readOnly={Boolean(projectStore.activeProject.canonicalProjectPath && automationsStore.projectIsReserved(projectStore.activeProject.canonicalProjectPath))}
+								readOnly={Boolean(projectStore.activeProject.canonicalProjectPath && automationsStore.projectIsReserved(projectStore.activeProject.canonicalProjectPath, projectStore.activeProject.machineId ?? LOCAL_MACHINE))}
 								openFileRequest={terminalOpenRequest?.projectId === projectStore.activeProject.id ? terminalOpenRequest : null}
 								editorDiffRequest={editorDiffRequest}
 								onDirtyFilesChange={(paths: string[]) => (activeDirtyFiles = paths)}
@@ -5809,10 +6185,11 @@
 		<section class="col-right" style:grid-column={placement.agent.column} style:grid-row={placement.agent.row}>
 			<div class="col-header tabs-header">
 				{#if projectStore.activeProject?.lane.kind !== 'lab'}
-					<ColumnTabs
+					<SurfaceSwitch
 						tabs={surfaceTabs}
 						selected={activeSurface}
-						onChange={(id) => projectStore.activeProject && void switchSurface(projectStore.activeProject.id, id as 'terminal' | 'gui')}
+						projectId={projectStore.activeProject?.id ?? ''}
+						onSwitch={switchSurfaceFromHeader}
 						ariaLabel={m.page_tabs_surfaces_group()}
 						tabIdPrefix="surface-tab-"
 						panelIdPrefix="surface-panel-"
@@ -5896,7 +6273,7 @@
 
 	<footer class="statusbar">
 		<div class="statusbar-left">
-			<AutomationIndicator onOpenView={() => openAutomations()} onOpenSession={(id) => void openAutomationSession(id)} />
+			<AutomationIndicator onOpenView={() => openAutomations()} onOpenSession={(id) => void openAutomationSession(id, LOCAL_MACHINE)} />
 			<StatusBarChips
 				onQueueClick={(anchor) => { queueAnchor = anchor; queueOpen = !queueOpen; }}
 			/>

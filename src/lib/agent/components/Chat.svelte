@@ -57,6 +57,15 @@
 	import PlanApprovalCard from './PlanApprovalCard.svelte';
 	import CompactChoiceCard from './CompactChoiceCard.svelte';
 	import OriginCheckStrip from './OriginCheckStrip.svelte';
+	import MoveDecisionCard from './MoveDecisionCard.svelte';
+	import OutcomeRow from '#lib/ui/OutcomeRow.svelte';
+	import {
+		dismissMoveOutcome,
+		moveDecisionFor,
+		moveOutcomesFor,
+		subscribeMoveDecision,
+		subscribeMoveOutcome
+	} from '../sessionMove.ts';
 	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 
 	let {
@@ -192,6 +201,22 @@
 		askMinimizedRequestId = null;
 	}
 	let currentFormDraft = $state<AskFormDraft | null>(null);
+
+	// Spostamento della chat (COM-005, COM-007, COM-008): la scheda decisione
+	// prende il posto del composer, gli esiti restano nel transcript. Lo stato
+	// vive in `sessionMove`; qui la revisione riletta e' l'unico segnale.
+	let decisionRevision = $state(0);
+	$effect(() => subscribeMoveDecision(() => (decisionRevision += 1)));
+	const moveDecision = $derived.by(() => {
+		void decisionRevision;
+		return moveDecisionFor(session.sessionKey);
+	});
+	let outcomeRevision = $state(0);
+	$effect(() => subscribeMoveOutcome(() => (outcomeRevision += 1)));
+	const moveOutcomes = $derived.by(() => {
+		void outcomeRevision;
+		return moveOutcomesFor(session.sessionKey);
+	});
 
 	$effect(() => {
 		const reqId = session.pendingUi?.requestId;
@@ -687,6 +712,17 @@
 			{#if session.originCheck}
 				<OriginCheckStrip check={session.originCheck} />
 			{/if}
+			<!-- Esiti dello spostamento della chat: restano dove sono successi,
+			     con l'azione concreta, finche' non si archiviano (COM-008). -->
+			{#each moveOutcomes as outcome (outcome.id)}
+				<OutcomeRow
+					tone={outcome.tone}
+					title={outcome.title}
+					body={outcome.body}
+					actions={outcome.actions}
+					onDismiss={() => dismissMoveOutcome(session.sessionKey, outcome.id)}
+				/>
+			{/each}
 
 			{#if session.streamAsk && !session.pendingUi && session.streamAsk.state.questions.length > 0}
 				<div class="pending-ui-slot" transition:chatReveal={{ duration: 220, blur: 4, distance: 3 }}>
@@ -776,6 +812,10 @@
 						}
 					: undefined}
 			/>
+			{#if moveDecision}
+				<!-- Spostamento della chat: la scheda decisione prende il posto del composer. -->
+				<MoveDecisionCard decision={moveDecision} {visible} />
+			{/if}
 			{#if session.plan.approvalOpen}
 				<!-- Revisione del Piano: la scheda prende il posto del composer. -->
 				<PlanApprovalCard {session} {visible} />
@@ -812,7 +852,7 @@
 				<GuidedGoalAskCard {session} interview={session.guidedGoal} {visible} />
 			{/if}
 			<div
-				class:composer-under-ask={(session.pendingUi !== null && !askMinimized) || session.plan.approvalOpen || session.plan.handingOff || guidedAsking}
+				class:composer-under-ask={(session.pendingUi !== null && !askMinimized) || session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null}
 			>
 				{#if !readOnly}
 					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
@@ -827,7 +867,7 @@
 				<Composer
 					bind:this={composerRef}
 					{session}
-					visible={visible && (session.pendingUi === null || askMinimized) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
+					visible={visible && moveDecision === null && (session.pendingUi === null || askMinimized) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
 					dropTarget={isDraggingColumn}
 					onSlashCommand={(cmd: string) => (onSlashCommand ? onSlashCommand(cmd) : false)}
 					{onNewChat}

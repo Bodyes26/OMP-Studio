@@ -23,7 +23,8 @@
 		IconTrash
 	} from '#lib/icons.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
-	import { projectLaneActions, reportLabDeleteFailure } from '#lib/lanes/laneActions.ts';
+	import { projectLaneActions } from '#lib/lanes/laneActions.ts';
+	import { laneCreations, type LaneCreation } from '#lib/lanes/laneCreations.svelte.ts';
 	import {
 		closeLane,
 		deleteLabPrototype,
@@ -40,6 +41,7 @@
 	import LaneDispatchDialog from './LaneDispatchDialog.svelte';
 	import LaneProfileDialog from './LaneProfileDialog.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
 	import {
 		recordAllowlistDecision,
 		reviewProjectProfile,
@@ -93,6 +95,20 @@
 	} | null>(null);
 	/** Ultimo cleanup fallito per lock o rifiuto di Git, per corsia. */
 	let cleanupPending = $state<Record<string, string>>({});
+	/** Errore dell'ultima eliminazione definitiva: resta dentro lo stesso dialogo. */
+	let deleteError = $state<string | null>(null);
+	/** Creazione fallita il cui popover ancorato e' aperto (COM-010). */
+	let creationError = $state<{
+		id: string;
+		kind: 'lane' | 'prototype';
+		anchor: HTMLElement;
+	} | null>(null);
+	/** La voce che il popover d'errore mostra: lo store puo' averla gia' tolta
+	 *  (per esempio quando «Riprova» riesce mentre il popover sta chiudendo). */
+	const creationFailure = $derived.by(() => {
+		const target = creationError;
+		return target ? laneCreations.items.find((item) => item.id === target.id) ?? null : null;
+	});
 
 	/** Stato di rinomina in linea col doppio click. */
 	let renamingLaneId = $state<string | null>(null);
@@ -186,6 +202,7 @@
 		adopted?: boolean
 	) {
 		const loss = await inspectUnintegratedWork(project.id as ProjectId, targetLaneId);
+		deleteError = null;
 		deleteConfirmTarget = {
 			laneId: targetLaneId,
 			title,
@@ -196,6 +213,7 @@
 	}
 
 	function requestDeletePrototype(targetLaneId: LaneId, title: string, prototypeId: string) {
+		deleteError = null;
 		deleteConfirmTarget = { laneId: targetLaneId, title, prototypeId };
 	}
 
@@ -219,11 +237,17 @@
 	async function executeDelete() {
 		const target = deleteConfirmTarget;
 		deleteConfirmTarget = null;
+		deleteError = null;
 		if (!target) return;
 
 		if (target.prototypeId) {
 			const outcome = await deleteLabPrototype(project.id as ProjectId, target.prototypeId);
-			if (outcome.kind === 'failed') await reportLabDeleteFailure(outcome.message);
+			if (outcome.kind === 'failed') {
+				// Il dialogo si riapre con il motivo e «Riprova»: l'errore
+				// appartiene alla conferma che l'ha provocato (COM-003).
+				deleteError = outcome.message;
+				deleteConfirmTarget = target;
+			}
 			return;
 		}
 
@@ -517,9 +541,36 @@
 		}
 	}
 
+	/**
+	 * Apre l'errore della creazione fallita sotto la sua scheda: «Riprova» ripete
+	 * lo stesso tentativo e «Scarta» toglie la scheda (COM-010).
+	 */
+	function openCreationError(creation: LaneCreation, anchor: HTMLElement) {
+		if (creation.status !== 'error') return;
+		creationError = { id: creation.id, kind: creation.kind, anchor };
+	}
+
+	async function retryCreation() {
+		const target = creationError;
+		if (!target) return;
+		// Se fallisce di nuovo `AnchoredConfirm` mostra l'esito dentro di se'.
+		await laneCreations.retry(target.id);
+		creationError = null;
+	}
+
+	function discardCreation() {
+		const target = creationError;
+		creationError = null;
+		if (target) laneCreations.discard(target.id);
+	}
+
 	function handleTablistKeydown(event: KeyboardEvent) {
 		if (!tablistEl) return;
-		const tabs = Array.from(tablistEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
+		// Le schede di creazione non hanno una corsia da raggiungere: restano
+		// fuori dal giro delle frecce finche' non diventano una corsia vera.
+		const tabs = Array.from(
+			tablistEl.querySelectorAll<HTMLButtonElement>('button[role="tab"][data-lane-id]')
+		);
 		if (tabs.length === 0) return;
 
 		const currentIndex = tabs.findIndex((el) => el.getAttribute('data-lane-id') === rovingLaneId);
@@ -727,6 +778,43 @@
 					</div>
 				</div>
 			{/each}
+			<!-- Creazioni in corso o non riuscite: la scheda nasce gia' nella riga
+			     corsie, cosi' il clic ha un posto dove mostrare l'esito (COM-010). -->
+			{#each laneCreations.forProject(project.id) as creation (creation.id)}
+				<div class="lane-tab-item" class:creation-error={creation.status === 'error'}>
+					<button
+						type="button"
+						role="tab"
+						class="lane-tab"
+						aria-selected="false"
+						aria-disabled={creation.status === 'pending'}
+						tabindex="-1"
+						title={creation.status === 'error'
+							? (creation.kind === 'prototype'
+								? m.lane_creation_prototype_failed()
+								: m.lane_creation_lane_failed())
+							: m.lane_creation_in_progress({ label: creation.label })}
+						aria-label={creation.status === 'error'
+							? (creation.kind === 'prototype'
+								? m.lane_creation_prototype_failed()
+								: m.lane_creation_lane_failed())
+							: m.lane_creation_in_progress({ label: creation.label })}
+						onclick={(event) => openCreationError(creation, event.currentTarget)}
+					>
+						<span class="lane-type-icon" aria-hidden="true">
+							{#if creation.status === 'pending'}
+								<span class="lane-creation-spinner"></span>
+							{:else}
+								<IconWarning />
+							{/if}
+						</span>
+						<span class="lane-title">{creation.label}</span>
+						{#if creation.status === 'error'}
+							<span class="lane-creation-failed">· {m.lane_creation_failed()}</span>
+						{/if}
+					</button>
+				</div>
+			{/each}
 			{#each siblings as { copy, lane, key } (key)}
 				<div class="lane-tab-item">
 					<button type="button" role="tab" class="lane-tab" aria-selected="false"
@@ -802,6 +890,11 @@
 					</span>
 				</p>
 			{/if}
+			{#if deleteError}
+				<p class="lane-dialog-desc lane-dialog-error" role="alert">
+					{m.project_tabs_lanes_delete_failed({ error: deleteError })}
+				</p>
+			{/if}
 		{/if}
 	{/snippet}
 	{#snippet footer()}
@@ -817,11 +910,35 @@
 			class="ui-button ui-button-danger"
 			onclick={() => void executeDelete()}
 		>
-			{deleteConfirmTarget?.adopted ? m.l10n_cmp_lane_discard_confirm() : m.lanestrip_delete_dialog_confirm()}
+			{deleteError
+				? m.surface_error_retry()
+				: deleteConfirmTarget?.adopted
+					? m.l10n_cmp_lane_discard_confirm()
+					: m.lanestrip_delete_dialog_confirm()}
 		</button>
 	{/snippet}
 </Dialog>
 
+<!-- Errore di creazione ancorato alla scheda fallita: «Riprova» ripete lo
+     stesso tentativo, «Scarta» toglie la scheda (COM-010). -->
+<AnchoredConfirm
+	open={creationError !== null}
+	anchor={creationError?.anchor ?? null}
+	title={creationError?.kind === 'prototype'
+		? m.lane_creation_prototype_failed()
+		: m.lane_creation_lane_failed()}
+	body={creationFailure?.error
+		? m.project_tabs_lanes_create_failed({ error: creationFailure.error })
+		: m.ui_confirm_error_unknown()}
+	confirmLabel={m.surface_error_retry()}
+	cancelLabel={m.l10n_cmp_lane_discard_confirm()}
+	errorTitle={creationError?.kind === 'prototype'
+		? m.lane_creation_prototype_failed()
+		: m.lane_creation_lane_failed()}
+	errorCancelLabel={m.l10n_cmp_lane_discard_confirm()}
+	onConfirm={retryCreation}
+	onCancel={discardCreation}
+/>
 
 <LaneDispatchDialog
 	open={processBlock !== null}
@@ -1207,6 +1324,42 @@
 	.lane-dialog-loss :global(svg) {
 		flex-shrink: 0;
 		margin-top: 2px;
+	}
+	/* L'errore appartiene alla conferma che l'ha provocato: stesso dialogo,
+	   con «Riprova» come azione principale. */
+	.lane-dialog-error {
+		margin-top: var(--space-2);
+		color: var(--danger);
+		font-family: var(--font-mono);
+		font-size: var(--text-meta);
+	}
+
+	/* Scheda di una creazione in corso o fallita (COM-010): resta nella riga
+	   corsie, col motivo a un clic. */
+	.lane-tab-item.creation-error {
+		color: var(--danger);
+	}
+	.lane-creation-failed {
+		margin-left: 2px;
+		font-size: var(--text-meta);
+		color: var(--danger);
+	}
+	.lane-creation-spinner {
+		box-sizing: border-box;
+		width: 12px;
+		height: 12px;
+		border-radius: var(--radius-full);
+		border: 1.5px solid var(--line-strong);
+		border-top-color: var(--ink);
+		animation: spin 0.9s linear infinite;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.lane-creation-spinner {
+			animation: none;
+		}
+	}
+	:global(:root[data-animations="false"]) .lane-creation-spinner {
+		animation: none;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.lane-tab-item,

@@ -14,6 +14,7 @@
 	import MissedScheduleBanner from './schedule/MissedScheduleBanner.svelte';
 	import { chatReveal, revealEase } from '#lib/agent/motion.ts';
 	import { motionReduced, Lingering } from '#lib/agent/motionState.svelte.ts';
+	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { IconPlus } from '#lib/icons.ts';
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
@@ -39,7 +40,8 @@
 		currentSessionId: string | null;
 		onCreateTask: () => void;
 		onEditTask: (taskId: string) => void;
-		onRunTask: (taskId: string, shiftKey: boolean) => void;
+		/** `Promise`: la colonna sa quando l'avvio e' finito (MI-2). */
+		onRunTask: (taskId: string, shiftKey: boolean) => Promise<unknown> | void;
 		/** `machineId` dice da quale macchina riprendere (F19). */
 		onResumeSession: (sessionId: string, machineId?: string) => void;
 		/** Copie del progetto per lo storico unificato con badge. */
@@ -122,6 +124,8 @@
 	});
 
 	let draggedId = $state<string | null>(null);
+	/** Avvii in corso, per id del task (MI-2): la riga dice che sta partendo. */
+	let launching = $state<string[]>([]);
 
 	function setView(next: AgentView) {
 		taskStore.setView(projectPath, next);
@@ -132,13 +136,28 @@
 	 * task parte su `Principale` o in una corsia isolata. `Shift` salta anche
 	 * la spiegazione: l'utente ha gia' chiesto una corsia nuova.
 	 */
-	function runOrExplain(taskId: string, shiftKey: boolean) {
+	async function runOrExplain(taskId: string, shiftKey: boolean) {
 		if (!shiftKey && !isLaneRoutable(gate)) {
 			explained = gate.block;
 			return;
 		}
-		onRunTask(taskId, shiftKey);
+		// Un secondo click mentre il primo avvio e' in volo aprirebbe un doppione.
+		if (launching.includes(taskId)) return;
+		launching = [...launching, taskId];
+		try {
+			await onRunTask(taskId, shiftKey);
+		} finally {
+			launching = launching.filter((entry) => entry !== taskId);
+		}
 	}
+
+	/** Il task di questa coda che si sta avviando adesso, per la riga di stato. */
+	const launchingLabel = $derived.by(() => {
+		const running = tasks.find((task) => launching.includes(task.id));
+		return running
+			? (taskLabel(running) || (running.images?.length ? m.queue_drawer_title_only_images() : m.queue_drawer_title_new_task()))
+			: '';
+	});
 
 	function dropOn(targetId: string) {
 		if (draggedId) taskStore.moveTask(draggedId, targetId);
@@ -217,6 +236,11 @@
 					</div>
 				{/if}
 			</div>
+
+			<!-- Avvio in corso (MI-2): il click ha fatto qualcosa e lo dice. -->
+			{#if launchingLabel}
+				<div class="automation-note" role="status">{m.project_tabs_queue_starting({ task: launchingLabel })}</div>
+			{/if}
 
 			<!-- Reset passato a Studio chiuso: i task programmati aspettano una scelta. -->
 			<MissedScheduleBanner {tasks} />

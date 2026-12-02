@@ -5,7 +5,8 @@
  * registrare task in attesa che il Mac torni.
  *
  * Si conservano solo progetti e corsie: le code hanno il loro specchio nello
- * store dei task, e sessioni e stato del run al riavvio sono comunque vecchi.
+ * store dei task, e sessioni, stato del run e riepilogo per corsia al riavvio
+ * sono comunque vecchi (e farebbero notificare un'attesa gia' finita).
  */
 
 import { load, type Store } from '@tauri-apps/plugin-store';
@@ -36,7 +37,9 @@ export async function loadCachedHosts(): Promise<Record<string, DesktopHostSnaps
 export const saveCachedHosts = debounce(async (hosts: Record<string, DesktopHostSnapshot>) => {
 	const trimmed = Object.fromEntries(Object.entries(hosts)
 		.filter(([, snapshot]) => !snapshot.reduced)
-		.map(([machine, snapshot]) => [machine, { ...snapshot, tasks: [], sessions: [], state: undefined }]));
+		.map(([machine, snapshot]) => [machine, {
+			...snapshot, tasks: [], sessions: [], state: undefined, laneStates: undefined
+		}]));
 	try {
 		const target = await open();
 		await target.set(KEY, trimmed);

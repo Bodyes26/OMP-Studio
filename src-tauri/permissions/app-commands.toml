@@ -45,6 +45,16 @@ commands.allow = [
     "browser_live_pick_upload_files"
 ]
 
+# Sfogliatore comune (C-P3): legge elenchi di cartelle e file sul disco della
+# macchina che esegue il comando. Sull'altra macchina il confine lo decide il
+# collegamento (D-C5), non l'ACL della finestra.
+[[permission]]
+identifier = "allow-file-browse"
+description = "Sfogliatore di Studio: elenco di cartelle e file sul disco della macchina che esegue il comando"
+commands.allow = [
+    "fs_browse"
+]
+
 [[permission]]
 identifier = "allow-workspace-files"
 description = "Albero dei file e operazioni confinate alla radice del progetto: lettura, scrittura, creazione, rinomina, cestino e anteprime"
@@ -507,6 +517,7 @@ description = "Comandi nativi del guscio Studio, escluso l'updater che ha un set
 permissions = [
     "allow-terminal",
     "allow-agent-rpc",
+    "allow-file-browse",
     "allow-workspace-files",
     "allow-git",
     "allow-worktrees",

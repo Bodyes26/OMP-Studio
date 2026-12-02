@@ -11,7 +11,11 @@
 
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
-import { provenance } from '#lib/stores/projectMachines.svelte.ts';
+import { provenance, machineName } from '#lib/stores/projectMachines.svelte.ts';
+import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
+import { BackendRouteError, routeErrorText } from '#lib/backend/ipc.ts';
+import { linkErrorText } from '#lib/remote/linkErrors.ts';
+import { m } from '#lib/paraglide/messages.js';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import type { LaneId, ProjectId } from '#lib/types/lanes.ts';
 import type { OpenItemsLane } from '#lib/backend/host.ts';
@@ -58,14 +62,40 @@ async function enterLane(project: Project, laneId: string): Promise<void> {
 	}
 }
 
+/**
+ * Apre qui l'elemento che sta altrove. F15/MI-13: l'apertura passa da un
+ * comando alla macchina che possiede il progetto e puo' fallire (macchina
+ * appena caduta, progetto chiuso la', corsia sparita). Prima la promessa
+ * veniva scartata e il clic non faceva nulla; l'esito va nella pila degli
+ * avvisi delle macchine, con il nome della macchina e il file.
+ */
+async function openHere(project: Project, laneId: string, file: string, open: () => void): Promise<void> {
+	try {
+		await enterLane(project, laneId);
+		open();
+	} catch (error) {
+		machineAlertFeed.announce(
+			m.open_items_failed({
+				name: machineName(project.machineId),
+				file,
+				// R-MI-79: un codice del collegamento diventa una frase con il
+				// nome della macchina, invece del testo inglese del backend.
+				reason: error instanceof BackendRouteError
+					? routeErrorText(error)
+					: linkErrorText(error, machineName(project.machineId))
+			}),
+			'error'
+		);
+	}
+}
+
 /** Apre qui il file che è aperto nell'editor di un'altra macchina. */
 export async function openRemoteFile(
 	project: Project,
 	lane: OpenItemsLane,
 	filePath: string
 ): Promise<void> {
-	await enterLane(project, lane.laneId);
-	projectStore.openFile(project.id, filePath);
+	await openHere(project, lane.laneId, filePath, () => projectStore.openFile(project.id, filePath));
 }
 
 /**
@@ -78,6 +108,7 @@ export async function openRemotePreview(
 	lane: OpenItemsLane,
 	filePath: string
 ): Promise<void> {
-	await enterLane(project, lane.laneId);
-	laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath);
+	await openHere(project, lane.laneId, filePath, () =>
+		laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath)
+	);
 }

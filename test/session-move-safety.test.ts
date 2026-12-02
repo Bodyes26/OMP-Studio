@@ -18,6 +18,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
+import type { MoveDecisionRequest } from '../src/lib/agent/sessionMove.ts';
 
 register('./session-svelte-loader.mjs', import.meta.url);
 
@@ -25,8 +26,6 @@ type Call = { command: string; args: Record<string, unknown>; machine?: string }
 let calls: Call[] = [];
 /** Cosa risponde il backend, comando per comando. */
 let backend: (call: Call) => unknown = () => null;
-/** Trascrizione delle finestre di dialogo mostrate all'utente. */
-let dialogs: Array<{ message: string; title?: string; kind?: string }> = [];
 
 const memory = new Map<string, string>();
 const win: Record<string, unknown> = {
@@ -50,20 +49,6 @@ const win: Record<string, unknown> = {
 		invoke: async (command: string, args: Record<string, unknown>, options?: { headers?: Record<string, string> }) => {
 			const call: Call = { command, args: args ?? {}, machine: options?.headers?.['x-studio-machine'] };
 			calls.push(call);
-			// Il plugin del dialog: la conferma dice sempre si, gli avvisi si annotano.
-			if (command === 'plugin:dialog|message') {
-				const buttons = (args?.buttons ?? {}) as {
-					OkCancelCustom?: [string, string];
-					OkCustom?: string;
-					YesNo?: string;
-				};
-				dialogs.push({ message: String(args?.message ?? ''), title: args?.title as string | undefined, kind: args?.kind as string | undefined });
-				// La conferma dello spostamento e la domanda: si risponde sempre
-				// col pulsante principale; gli avvisi hanno un solo «Ok».
-				if (buttons.OkCancelCustom) return buttons.OkCancelCustom[0];
-				if (buttons.OkCustom) return buttons.OkCustom;
-				return 'Ok';
-			}
 			// Il plugin dello store parla per coppie `[valore, esiste]`; gli
 			// store dei task si caricano da soli all'import.
 			if (command === 'plugin:store|load') return 1;
@@ -79,9 +64,20 @@ Object.assign(globalThis, { window: win, localStorage: win.localStorage, documen
 const { projectStore } = await import('../src/lib/stores/projects.svelte.ts');
 const { laneStore } = await import('../src/lib/stores/lanes.svelte.ts');
 const { sessionRegistry } = await import('../src/lib/agent/sessionRegistry.ts');
-const { continueSessionOn, machineSwitchNotice, undoMovedChanges, cancelMachineSwitch } = await import(
-	'../src/lib/agent/sessionMove.ts'
-);
+const {
+	answerMoveDecision,
+	cancelMachineSwitch,
+	cancelMoveDecision,
+	continueSessionOn,
+	dismissMoveOutcome,
+	machineSwitchNotice,
+	moveDecisionFor,
+	moveOutcomesFor,
+	saveFilesAndContinue,
+	undoMovedChanges
+} = await import('../src/lib/agent/sessionMove.ts');
+const { modelSettingsStore } = await import('../src/lib/stores/modelSettings.svelte.ts');
+const { registerEditorDirty, registerEditorSaveAll } = await import('../src/lib/editor/editorActivity.svelte.ts');
 const { BackendRouteError } = await import('../src/lib/backend/ipc.ts');
 const { snapshotChanges } = await import('../src/lib/stores/copyMove.ts');
 const { createMainLane, canonicalProjectPath, projectId } = await import('../src/lib/types/lanes.ts');
@@ -175,14 +171,53 @@ function exported(transcript = '{"type":"session"}') {
 
 beforeEach(() => {
 	calls = [];
-	dialogs = [];
 	backend = standardBackend();
+	// Ogni test decide i ruoli modello col proprio backend: senza questo la
+	// prima lettura resterebbe in cache per tutti gli altri.
+	modelSettingsStore.config = null;
+	modelSettingsStore.catalog = [];
 	sessionRegistry.getAllSessions().forEach((entry) => sessionRegistry.removeLaneSession(entry.projectKey, entry.laneId ?? 'main'));
 	laneStore.lanes = [];
 	projectStore.projects = [project('source', undefined, SOURCE_PATH), project('dest', undefined, DEST_PATH)];
+	// Scheda, avvisi ed esiti vivono fuori dalle rune e sopravvivono ai test.
+	for (const key of ['lane:source:main', 'lane:dest:main']) {
+		cancelMachineSwitch(key);
+		for (const row of moveOutcomesFor(key)) dismissMoveOutcome(key, row.id);
+	}
 });
 
 const commands = () => calls.map((call) => call.command);
+
+/** La chat ha una scheda decisione aperta: e' quella che sostituisce le finestre. */
+async function waitDecision(sessionKey = 'lane:source:main'): Promise<MoveDecisionRequest> {
+	for (let step = 0; step < 50; step++) {
+		const request = moveDecisionFor(sessionKey);
+		if (request) return request;
+		await flush();
+	}
+	throw new Error('la scheda decisione non e comparsa');
+}
+
+/**
+ * Avvia lo spostamento e risponde «Continua» sulla scheda, come farebbe
+ * l'utente: il flusso non apre finestre e non decide da solo.
+ */
+async function startMove(
+	from: unknown,
+	to: unknown,
+	active: unknown,
+	resume: () => Promise<void>
+) {
+	const running = continueSessionOn(from as never, to as never, active as never, resume);
+	const request = await waitDecision();
+	answerMoveDecision(request.id, { kind: 'continue', model: request.model?.fallback ?? null });
+	return { running, request };
+}
+
+/** Testo degli esiti di una chat: quello che l'utente legge. */
+function outcomeText(sessionKey = 'lane:source:main'): string {
+	return moveOutcomesFor(sessionKey).map((outcome) => `${outcome.title} ${outcome.body ?? ''}`).join('\n');
+}
 
 describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 	it('un export che fallisce la prevalidatione non tocca le modifiche', async () => {
@@ -198,9 +233,11 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const result = await continueSessionOn(source, dest, session(), async () => {});
+		const { running, request } = await startMove(source, dest, session(), async () => {});
+		const result = await running;
 
 		assert.equal(result, 'blocked');
+		assert.equal(request.files, 1, 'la scheda dice quanti file viaggiano');
 		assert.ok(
 			!commands().includes('copy_wip_snapshot'),
 			`nessuna istantanea prima della prevalidatione: ${commands().join(', ')}`
@@ -209,7 +246,8 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 			!commands().includes('copy_wip_finish'),
 			'la partenza non deve essere ripulita'
 		);
-		assert.match(dialogs.map((entry) => entry.message).join('\n'), /too large/);
+		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-failed');
+		assert.match(outcomeText(), /too large/, 'l esito dice perche, senza finestre');
 	});
 
 	it('se l export vero fallisce dopo il trasporto, le modifiche tornano indietro', async () => {
@@ -224,7 +262,8 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const result = await continueSessionOn(source, dest, session(), async () => {});
+		const { running } = await startMove(source, dest, session(), async () => {});
+		const result = await running;
 
 		assert.equal(result, 'blocked');
 		assert.equal(exports, 1, 'la prevalidatione e l export vero sono due chiamate');
@@ -242,7 +281,8 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 			(call) => call.command === 'session_move_export' && call.args.clearMarker === true
 		);
 		assert.equal(clears.length, 1, 'lo spostamento fallito non lascia la chat congelata');
-		const text = dialogs.map((entry) => entry.message).join('\n');
+		const text = outcomeText();
+		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-rolled-back');
 		assert.match(text, /came back to/, `l utente deve sapere che le modifiche sono tornate: ${text}`);
 	});
 
@@ -261,10 +301,12 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const result = await continueSessionOn(source, dest, session(), async () => {});
+		const { running } = await startMove(source, dest, session(), async () => {});
+		const result = await running;
 
 		assert.equal(result, 'blocked');
-		const text = dialogs.map((entry) => entry.message).join('\n');
+		const text = outcomeText();
+		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-stranded');
 		assert.match(text, /stayed on/, `si dice dove sono finite: ${text}`);
 	});
 
@@ -274,12 +316,15 @@ describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
 		const dest = projectStore.projects[1];
 		let resumed = 0;
 
-		const result = await continueSessionOn(source, dest, session(), async () => {
+		const { running } = await startMove(source, dest, session(), async () => {
 			resumed++;
 		});
+		const result = await running;
 
 		assert.equal(result, 'moved');
 		assert.equal(resumed, 1);
+		assert.equal(moveDecisionFor('lane:source:main'), null, 'la scheda si chiude a spostamento fatto');
+		assert.deepEqual(moveOutcomesFor('lane:source:main'), [], 'nessun esito da sistemare');
 		assert.ok(commands().includes('session_move_import'));
 		// La prevalidatione precede l'istantanea: e' l'ordine che protegge il lavoro.
 		const preflight = calls.findIndex((call) => call.command === 'session_move_export');
@@ -297,7 +342,8 @@ describe('Annulla dello spostamento: la destinazione conta (R-MI-28)', () => {
 		backend = standardBackend({ session_move_export: () => exported() });
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
-		await continueSessionOn(source, dest, session(), async () => {});
+		const { running } = await startMove(source, dest, session(), async () => {});
+		assert.equal(await running, 'moved');
 		const notice = machineSwitchNotice('lane:dest:main');
 		assert.ok(notice, 'serve un avviso da annullare');
 		return notice!.id;
@@ -318,7 +364,8 @@ describe('Annulla dello spostamento: la destinazione conta (R-MI-28)', () => {
 		await undoMovedChanges('lane:dest:main', id);
 
 		assert.ok(!commands().includes('copy_wip_snapshot'), `nessun trasporto: ${commands().join(', ')}`);
-		const text = dialogs.map((entry) => entry.message).join('\n');
+		const text = outcomeText('lane:dest:main');
+		assert.equal(moveOutcomesFor('lane:dest:main')[0]?.key, 'undo-busy');
 		assert.match(text, /agent at work/, `il motivo si dice: ${text}`);
 		assert.equal(
 			machineSwitchNotice('lane:dest:main')?.kind,
@@ -363,16 +410,17 @@ describe('Chat fra copie pulite (S11-S1)', () => {
 		const dest = projectStore.projects[1];
 		let resumed = 0;
 
-		const result = await continueSessionOn(source, dest, session(), async () => {
+		const { running } = await startMove(source, dest, session(), async () => {
 			resumed++;
 		});
+		const result = await running;
 
 		assert.equal(result, 'moved');
 		assert.equal(resumed, 1, 'la chat arriva lo stesso');
 		assert.ok(!commands().includes('copy_wip_receive'), 'niente da ricevere');
 		assert.ok(!commands().includes('copy_wip_finish'), 'la partenza era già pulita');
 		assert.deepEqual(
-			dialogs.filter((entry) => entry.kind === 'warning' || entry.kind === 'error'),
+			moveOutcomesFor('lane:source:main').filter((outcome) => outcome.tone !== 'info'),
 			[],
 			'nessun errore: «nessuna modifica» non è un guasto'
 		);
@@ -395,11 +443,12 @@ describe('Chat fra copie pulite (S11-S1)', () => {
 		projectStore.projects = [laneSource, dest] as never;
 		let resumed = 0;
 
-		const result = await continueSessionOn(laneSource as never, dest, session(), async () => {
+		const { running } = await startMove(laneSource, dest, session(), async () => {
 			resumed++;
 		});
+		const result = await running;
 
-		assert.equal(result, 'moved', dialogs.map((entry) => entry.message).join('\n'));
+		assert.equal(result, 'moved', outcomeText());
 		assert.equal(resumed, 1);
 		assert.ok(!commands().includes('copy_wip_finish'), 'la partenza della corsia era pulita');
 	});
@@ -434,7 +483,8 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const result = await continueSessionOn(source, dest, session(), async () => {});
+		const { running } = await startMove(source, dest, session(), async () => {});
+		const result = await running;
 
 		assert.equal(result, 'moved');
 		assert.equal(attempts, 2, 'il tentativo si ripete');
@@ -453,7 +503,7 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		});
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
-		const running = continueSessionOn(source, dest, session(), async () => {
+		const { running } = await startMove(source, dest, session(), async () => {
 			throw new Error('non deve riaprire');
 		});
 		for (let step = 0; step < 8; step++) {
@@ -472,7 +522,8 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 			!calls.some((call) => call.command === 'copy_wip_snapshot' && call.args.projectPath === DEST_PATH),
 			'le modifiche non tornano indietro'
 		);
-		const text = dialogs.map((entry) => entry.message).join('\n');
+		const text = outcomeText();
+		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-readonly');
 		assert.match(text, /read-only here/, `si dice che prosegue sull'altra macchina: ${text}`);
 		assert.ok(!text.includes('session-move-refused'), 'nessun marker interno a schermo');
 	});
@@ -489,7 +540,8 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const result = await continueSessionOn(source, dest, session(), async () => {});
+		const { running } = await startMove(source, dest, session(), async () => {});
+		const result = await running;
 
 		assert.equal(result, 'blocked');
 		assert.equal(imports, 1, 'un rifiuto certo non si ritenta');
@@ -502,7 +554,8 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 			.filter((call) => call.command === 'copy_wip_snapshot')
 			.map((call) => call.args.projectPath);
 		assert.deepEqual(snapshots, [SOURCE_PATH, DEST_PATH], 'le modifiche tornano alla partenza');
-		const text = dialogs.map((entry) => entry.message).join('\n');
+		const text = outcomeText();
+		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-rolled-back');
 		assert.match(text, /different version/);
 		assert.ok(!text.includes('session-move-refused'), 'il marker interno non arriva all utente');
 	});
@@ -512,9 +565,10 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const result = await continueSessionOn(source, dest, session(), async () => {
+		const { running } = await startMove(source, dest, session(), async () => {
 			throw new Error('reopen failed');
 		});
+		const result = await running;
 
 		assert.equal(result, 'blocked');
 		assert.ok(
@@ -525,7 +579,9 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 			!calls.some((call) => call.command === 'copy_wip_snapshot' && call.args.projectPath === DEST_PATH),
 			'le modifiche non tornano indietro'
 		);
-		assert.match(dialogs.map((entry) => entry.message).join('\n'), /reopen the session/);
+		// La riga vive nella chat di arrivo: e' li' che la sessione non riparte.
+		assert.equal(moveOutcomesFor('lane:dest:main')[0]?.key, 'move-resume-failed');
+		assert.match(outcomeText('lane:dest:main'), /reopen the session/);
 	});
 });
 
@@ -540,6 +596,11 @@ describe('«Annulla» della prenotazione (S11-S3)', () => {
 		const result = await continueSessionOn(source, dest, active, async () => {});
 		assert.equal(result, 'deferred');
 		assert.equal(machineSwitchNotice('lane:source:main')?.kind, 'deferred');
+		// La scheda mostra l'attesa al posto del composer, col motivo e il timer.
+		const waitingCard = moveDecisionFor('lane:source:main');
+		assert.equal(waitingCard?.block?.reason, 'agent', 'la scheda dice che l agente sta lavorando');
+		assert.ok(waitingCard?.waitingSince, 'l attesa ha un inizio da mostrare');
+		assert.equal(waitingCard?.phase, 'ask');
 
 		t.mock.timers.tick(31_000);
 		await flush();
@@ -551,6 +612,7 @@ describe('«Annulla» della prenotazione (S11-S3)', () => {
 
 		cancelMachineSwitch('lane:source:main');
 		assert.equal(machineSwitchNotice('lane:source:main'), null, 'annullato: il comando sparisce');
+		assert.equal(moveDecisionFor('lane:source:main'), null, 'e la scheda dell attesa si chiude');
 
 		calls = [];
 		(active as unknown as { settle: { running: boolean; settled: boolean } }).settle = { running: false, settled: true };
@@ -574,9 +636,10 @@ describe('Destinazione gia avanti (T11-S1)', () => {
 		const dest = projectStore.projects[1];
 		let resumed = 0;
 
-		const result = await continueSessionOn(source, dest, session(), async () => {
+		const { running } = await startMove(source, dest, session(), async () => {
 			resumed++;
 		});
+		const result = await running;
 
 		assert.equal(result, 'moved');
 		assert.equal(resumed, 1, 'la chat e gia li: si riapre quella');
@@ -607,9 +670,10 @@ describe('Manifest della partenza (T11-S3)', () => {
 		const dest = projectStore.projects[1];
 		let resumed = 0;
 
-		const result = await continueSessionOn(source, dest, session(), async () => {
+		const { running } = await startMove(source, dest, session(), async () => {
 			resumed++;
 		});
+		const result = await running;
 
 		assert.equal(result, 'moved');
 		assert.equal(resumed, 1);
@@ -617,7 +681,7 @@ describe('Manifest della partenza (T11-S3)', () => {
 		assert.equal(imported?.args.origin, '', 'senza manifest non si dichiara un origine');
 		assert.equal(imported?.args.transferId, '', 'ne un identita: comportamento 1.11-pre');
 		assert.deepEqual(
-			dialogs.filter((entry) => entry.kind === 'warning' || entry.kind === 'error'),
+			moveOutcomesFor('lane:source:main').filter((outcome) => outcome.tone !== 'info'),
 			[],
 			'l assenza del manifest non e un errore per l utente'
 		);
@@ -639,7 +703,7 @@ describe('Nessun tentativo partito (T11-S4)', () => {
 		const source = projectStore.projects[0];
 		const dest = projectStore.projects[1];
 
-		const running = continueSessionOn(source, dest, session(), async () => {});
+		const { running } = await startMove(source, dest, session(), async () => {});
 		for (let step = 0; step < 8; step++) {
 			await flush();
 			t.mock.timers.tick(5_000);
@@ -653,7 +717,9 @@ describe('Nessun tentativo partito (T11-S4)', () => {
 			1,
 			'la destinazione non ha nulla: la partenza torna scrivibile'
 		);
-		const text = dialogs.map((entry) => entry.message).join('\n');
+		const text = outcomeText();
+		// Le modifiche erano gia' arrivate: un rifiuto certo le riporta indietro.
+		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-rolled-back');
 		assert.ok(!text.includes('read-only here'), `non e un esito incerto: ${text}`);
 		assert.match(text, /unreachable/, `si dice perche: ${text}`);
 	});
@@ -669,6 +735,7 @@ describe('«Annulla» legato alla chat prenotata (T11-S5)', () => {
 		const result = await continueSessionOn(source, dest, active, async () => {});
 		assert.equal(result, 'deferred');
 		assert.ok(machineSwitchNotice('lane:source:main'), 'la prenotazione mostra il suo annulla');
+		assert.ok(moveDecisionFor('lane:source:main'), 'la scheda dell attesa e aperta');
 
 		// La stessa corsia riprende un'altra chat: la prenotazione non vale piu'.
 		sessionRegistry.setLaneSession('source', 'main', {
@@ -680,5 +747,180 @@ describe('«Annulla» legato alla chat prenotata (T11-S5)', () => {
 			null,
 			'l annulla di una chat che non e piu quella sotto il composer non si mostra'
 		);
+		assert.equal(
+			moveDecisionFor('lane:source:main'),
+			null,
+			'nemmeno la scheda di una chat che non e piu quella'
+		);
+	});
+});
+
+describe('Scheda decisione: modello e blocco della destinazione (COM-005, COM-007)', () => {
+	it('il modello assente propone il predefinito della destinazione, non lo impone', async () => {
+		backend = standardBackend({ session_move_export: () => exported() });
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		let resumedModel: string | null = null;
+		const active = {
+			...session(),
+			model: { provider: 'anthropic', id: 'claude-opus-4-5', name: 'claude-opus-4-5' }
+		} as never;
+
+		const running = continueSessionOn(source, dest, active, async ({ model }) => {
+			resumedModel = model;
+		});
+		const request = await waitDecision();
+		assert.equal(request.block, null, 'il modello mancante non e un blocco: e una scelta');
+		assert.equal(request.model?.requested, 'anthropic/claude-opus-4-5');
+		assert.equal(request.model?.fallback, 'prov/model', 'il predefinito della destinazione e gia scelto');
+		answerMoveDecision(request.id, { kind: 'continue', model: request.model?.fallback ?? null });
+		const result = await running;
+
+		assert.equal(result, 'moved');
+		assert.equal(resumedModel, 'prov/model', 'la sessione riapre col sostituto scelto');
+		assert.equal(moveDecisionFor('lane:source:main'), null, 'la scheda si chiude a spostamento fatto');
+	});
+
+	it('senza un predefinito la scheda resta ferma sul modello', async () => {
+		backend = standardBackend({
+			get_model_config: () => ({ modelRoles: { default: null }, cycleOrder: [], disabledProviders: [], fallbackChains: {} }),
+			session_move_export: () => exported()
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		const active = {
+			...session(),
+			model: { provider: 'anthropic', id: 'claude-opus-4-5', name: 'claude-opus-4-5' }
+		} as never;
+
+		const running = continueSessionOn(source, dest, active, async () => {});
+		const request = await waitDecision();
+		assert.equal(request.block?.reason, 'model');
+		// «Riprova» senza aver scelto un modello non sposta nulla.
+		answerMoveDecision(request.id, { kind: 'continue', model: null });
+		await flush();
+		const again = moveDecisionFor('lane:source:main');
+		assert.equal(again?.block?.reason, 'model', 'il blocco resta finche il modello manca');
+		assert.ok(!commands().includes('session_move_export'), 'la chat non si congela per un modello mancante');
+		cancelMoveDecision(request.id);
+		assert.equal(await running, 'cancelled');
+		assert.equal(moveDecisionFor('lane:source:main'), null);
+	});
+
+	it('una macchina senza configurazione mostra il blocco offline e non parte', async () => {
+		backend = standardBackend({ get_model_config: () => null, session_move_export: () => exported() });
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const running = continueSessionOn(source, dest, session(), async () => {});
+		const request = await waitDecision();
+		assert.equal(request.block?.reason, 'offline');
+		cancelMoveDecision(request.id);
+		assert.equal(await running, 'cancelled');
+		assert.deepEqual(
+			commands().filter((command) => command === 'session_move_export'),
+			[],
+			'nessun trasporto senza la destinazione'
+		);
+	});
+});
+
+describe('File non salvati: l elenco e il salvataggio (COM-007)', () => {
+	it('elenca i file e non parte finche non sono salvati', async () => {
+		backend = standardBackend({ session_move_export: () => exported() });
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', true);
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const running = continueSessionOn(source, dest, session(), async () => {});
+		const request = await waitDecision();
+		assert.equal(request.block?.reason, 'unsaved');
+		assert.deepEqual(request.block?.reason === 'unsaved' ? request.block.files : [], ['src/ordini/totals.ts']);
+		// «Continua» non scavalca il blocco: la chat non si congela.
+		answerMoveDecision(request.id, { kind: 'continue', model: null });
+		await flush();
+		assert.equal(moveDecisionFor('lane:source:main')?.block?.reason, 'unsaved');
+		assert.ok(!commands().includes('session_move_export'));
+		cancelMoveDecision(request.id);
+		assert.equal(await running, 'cancelled');
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', false);
+	});
+
+	it('un salvataggio fallito resta nel blocco con l errore', async () => {
+		backend = standardBackend({ session_move_export: () => exported() });
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', true);
+		registerEditorSaveAll(SOURCE_PATH, async () => {
+			throw new Error('EBUSY: file bloccato');
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const running = continueSessionOn(source, dest, session(), async () => {});
+		const request = await waitDecision();
+		await saveFilesAndContinue(request.id);
+
+		const blocked = moveDecisionFor('lane:source:main');
+		assert.equal(blocked?.block?.reason, 'unsaved');
+		assert.match(
+			blocked?.block?.reason === 'unsaved' ? String(blocked.block.error) : '',
+			/EBUSY/,
+			'l errore di salvataggio resta nella scheda'
+		);
+		assert.ok(!commands().includes('session_move_export'), 'con un file non salvato la chat non si sposta');
+		cancelMoveDecision(request.id);
+		assert.equal(await running, 'cancelled');
+		registerEditorSaveAll(SOURCE_PATH, null);
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', false);
+	});
+
+	it('salvati i file elencati, il salvataggio fa ripartire lo spostamento', async () => {
+		backend = standardBackend({ session_move_export: () => exported() });
+		const saved: string[][] = [];
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', true);
+		registerEditorSaveAll(SOURCE_PATH, async (files) => {
+			saved.push([...files]);
+			for (const file of files) registerEditorDirty(SOURCE_PATH, file, false);
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const running = continueSessionOn(source, dest, session(), async () => {});
+		const request = await waitDecision();
+		await saveFilesAndContinue(request.id);
+		const result = await running;
+
+		assert.deepEqual(saved, [['src/ordini/totals.ts']], 'si salvano solo i file del blocco');
+		assert.equal(result, 'moved');
+		registerEditorSaveAll(SOURCE_PATH, null);
+	});
+});
+
+describe('Esiti dello spostamento nel transcript (COM-008)', () => {
+	it('le modifiche rimaste su entrambe le copie diventano una riga con Apri Git', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			// L'arrivo riceve le modifiche, la pulizia della partenza non riesce:
+			// il lavoro e su entrambe le copie e va sistemato dopo.
+			copy_wip_finish: () => {
+				throw new Error('connection lost');
+			}
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const { running } = await startMove(source, dest, session(), async () => {});
+		for (let step = 0; step < 12; step++) {
+			await flush();
+			t.mock.timers.tick(5_000);
+		}
+		const result = await running;
+
+		assert.equal(result, 'moved', 'la chat arriva lo stesso');
+		const row = moveOutcomesFor('lane:dest:main')[0];
+		assert.equal(row?.key, 'move-unfinished');
+		assert.equal(row?.tone, 'warn');
+		assert.deepEqual(row?.actions.map((action) => action.primary), [true], 'un azione concreta, in evidenza');
+		assert.match(String(row?.body), /both copies/, 'il corpo dice cosa sistemare');
 	});
 });

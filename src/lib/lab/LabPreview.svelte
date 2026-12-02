@@ -13,9 +13,11 @@
 	//  - Barra errori di compilazione e runtime con azione "Chiedi di correggere".
 
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { openUrl } from '@tauri-apps/plugin-opener';
-	import { open } from '@tauri-apps/plugin-dialog';
+	import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { m } from '#lib/paraglide/messages.js';
+	import { browseParentPath, type BrowseListing } from '#lib/stores/pathBrowser.ts';
+	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import type { AgentSession } from '#lib/agent/session.svelte.ts';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import { previewShortcuts } from '#lib/shortcuts/previewShortcuts.ts';
@@ -49,7 +51,7 @@
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
-	import { IS_MAC } from '#lib/utils/platform.ts';
+	import { IS_MAC, REVEAL_LABEL } from '#lib/utils/platform.ts';
 	import { letterChordLabel } from '#lib/agent/composerShortcuts.ts';
 
 	const INSPECT_SHORTCUT = `${letterChordLabel(IS_MAC)}+I`;
@@ -140,9 +142,177 @@
 	let isRevisionsOpen = $state(false);
 	let activeRevMessage = $state('');
 
-	// Notifica esportazione
-	let exportNotice = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
-	let exportNoticeTimer: number | null = null;
+	// Avviso breve della duplicazione: l'esito dell'esportazione vive nel suo
+	// popover (COM-016), non in questa riga.
+	let labNotice = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
+	let labNoticeTimer: number | null = null;
+
+	// ---- Esportazione (COM-016) -------------------------------------------
+	//
+	// La destinazione si propone da sola: l'ultima usata per questo progetto,
+	// oppure Download. La cartella proposta e' sempre libera, cosi' la seconda
+	// esportazione parte senza scegliere nulla; «Cambia» apre lo sfogliatore
+	// dentro il popover e l'esito resta li', con «Mostra nel Finder».
+	const EXPORT_PARENT_KEY = 'studio-lab-export-parent';
+
+	let isExportOpen = $state(false);
+	let exportBrowserOpen = $state(false);
+	let exportPanelEl = $state<HTMLDivElement | null>(null);
+	let exportTitle = $state('');
+	let exportParent = $state('');
+	let exportDestination = $state('');
+	let exporting = $state(false);
+	let exportError = $state<string | null>(null);
+	let exportResult = $state<string | null>(null);
+
+	const exportName = $derived(exportTitle || prototypeId);
+	const canRevealExport = $derived(backend.machine === LOCAL_MACHINE);
+
+	$effect(() => {
+		const workspace = workspacePath;
+		void labApi
+			.readMeta(workspace)
+			.then((meta) => {
+				exportTitle = meta?.title?.trim() ?? '';
+			})
+			.catch(() => {
+				exportTitle = '';
+			});
+	});
+
+	function readExportParents(): Record<string, string> {
+		try {
+			const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(EXPORT_PARENT_KEY);
+			const parsed: unknown = raw ? JSON.parse(raw) : null;
+			return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+		} catch {
+			return {};
+		}
+	}
+
+	function rememberExportParent(parent: string): void {
+		try {
+			if (typeof localStorage === 'undefined') return;
+			const map = readExportParents();
+			map[projectId] = parent;
+			localStorage.setItem(EXPORT_PARENT_KEY, JSON.stringify(map));
+		} catch {
+			// Ricordare la destinazione e' una comodita', non uno stato critico.
+		}
+	}
+
+	/** Nome di cartella proponibile: minuscolo, senza accenti ne' separatori. */
+	function exportFolderName(value: string): string {
+		const slug = value
+			.normalize('NFKD')
+			.replace(/[\u0300-\u036f]/g, '')
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-+|-+$/g, '');
+		return slug || 'prototipo';
+	}
+
+	/** Percorso libero: il backend esporta solo in una cartella nuova o vuota. */
+	async function freeDestination(parent: string, name: string): Promise<string> {
+		const base = parent.replace(/\/+$/, '');
+		try {
+			const listing = await backend.invoke<BrowseListing>('fs_browse', { path: parent, mode: 'folders' });
+			const taken = new Set(listing.entries.map((entry) => entry.name.toLowerCase()));
+			let candidate = name;
+			let suffix = 1;
+			while (taken.has(candidate.toLowerCase())) {
+				suffix += 1;
+				candidate = `${name}-${suffix}`;
+			}
+			return `${base}/${candidate}`;
+		} catch {
+			return `${base}/${name}`;
+		}
+	}
+
+	async function defaultExportParent(): Promise<string> {
+		const remembered = readExportParents()[projectId];
+		if (remembered) return remembered;
+		try {
+			const listing = await backend.invoke<BrowseListing>('fs_browse', { path: '', mode: 'folders' });
+			const downloads = listing.shortcuts.find((shortcut) => shortcut.kind === 'downloads');
+			return downloads?.path || listing.home;
+		} catch {
+			return '';
+		}
+	}
+
+	async function toggleExport(): Promise<void> {
+		if (isExportOpen) {
+			isExportOpen = false;
+			return;
+		}
+		isExportOpen = true;
+		exportBrowserOpen = false;
+		exportResult = null;
+		exportError = null;
+		exporting = false;
+		if (!exportTitle) {
+			try {
+				exportTitle = (await labApi.readMeta(workspacePath))?.title?.trim() ?? '';
+			} catch {
+				exportTitle = '';
+			}
+		}
+		exportParent = await defaultExportParent();
+		exportDestination = exportParent
+			? await freeDestination(exportParent, exportFolderName(exportName))
+			: '';
+		focusExportInput();
+	}
+
+	function focusExportInput(): void {
+		void tick().then(() => exportPanelEl?.querySelector<HTMLInputElement>('.export-input')?.focus());
+	}
+
+	async function applyExportFolder(path: string): Promise<void> {
+		const parent = path.trim();
+		if (!parent) return;
+		keepExportFocus();
+		exportParent = parent;
+		exportDestination = await freeDestination(parent, exportFolderName(exportName));
+		exportBrowserOpen = false;
+		focusExportInput();
+	}
+
+	/**
+	 * Il contenuto del popover cambia forma (modulo, sfogliatore, esito) e il
+	 * pulsante premuto sparisce: il fuoco va tenuto nella card, altrimenti il
+	 * popover si chiude da solo per «fuori dal menu».
+	 */
+	function keepExportFocus(): void {
+		exportPanelEl?.closest<HTMLElement>('.menu-popover')?.focus();
+	}
+
+	async function handleExport(): Promise<void> {
+		const destination = exportDestination.trim();
+		if (exporting || !destination) return;
+		keepExportFocus();
+		exporting = true;
+		exportError = null;
+		try {
+			await labApi.exportTo(workspacePath, destination);
+			exportResult = destination;
+			const parent = browseParentPath(destination);
+			if (parent) {
+				exportParent = parent;
+				rememberExportParent(parent);
+			}
+		} catch (err) {
+			exportError = err instanceof Error ? err.message : String(err);
+		} finally {
+			exporting = false;
+		}
+	}
+
+	function revealExport(): void {
+		if (exportResult) void revealItemInDir(exportResult);
+	}
 
 	// Espansione barra errori
 	let isErrorsExpanded = $state(false);
@@ -203,8 +373,8 @@
 	});
 
 	onDestroy(() => {
-		if (exportNoticeTimer !== null) {
-			window.clearTimeout(exportNoticeTimer);
+		if (labNoticeTimer !== null) {
+			window.clearTimeout(labNoticeTimer);
 		}
 		errorsLinger.dispose();
 	});
@@ -469,41 +639,23 @@
 		try {
 			const duplicated = await labApi.duplicate(projectPath, prototypeId);
 			await openLabEntry(projectPath ? projectId : null, duplicated);
-			setExportNotice('success', m.lab_view_duplicate_success({ title: duplicated.title ?? prototypeId }));
+			setLabNotice('success', m.lab_view_duplicate_success({ title: duplicated.title ?? prototypeId }));
 		} catch (err) {
 			// Il clic deve avere un esito visibile: prima finiva solo in console
 			// e «Duplica» sembrava non fare nulla (S6-12).
 			const message = err instanceof Error ? err.message : String(err);
-			setExportNotice('error', m.lab_view_duplicate_failed({ error: message }));
+			setLabNotice('error', m.lab_view_duplicate_failed({ error: message }));
 		}
 	}
 
-	async function handleExport(): Promise<void> {
-		try {
-			const destination = await open({
-				directory: true,
-				multiple: false,
-				title: m.lab_view_export_dialog_title()
-			});
-
-			if (destination && typeof destination === 'string') {
-				await labApi.exportTo(workspacePath, destination);
-				setExportNotice('success', m.lab_view_export_success({ path: destination }));
-			}
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			setExportNotice('error', m.lab_view_export_failed({ error: message }));
+	function setLabNotice(kind: 'success' | 'error', text: string): void {
+		if (labNoticeTimer !== null) {
+			window.clearTimeout(labNoticeTimer);
 		}
-	}
-
-	function setExportNotice(kind: 'success' | 'error', text: string): void {
-		if (exportNoticeTimer !== null) {
-			window.clearTimeout(exportNoticeTimer);
-		}
-		exportNotice = { kind, text };
-		exportNoticeTimer = window.setTimeout(() => {
-			exportNotice = null;
-			exportNoticeTimer = null;
+		labNotice = { kind, text };
+		labNoticeTimer = window.setTimeout(() => {
+			labNotice = null;
+			labNoticeTimer = null;
 		}, 5000);
 	}
 
@@ -700,17 +852,103 @@
 				</button>
 			</Tooltip>
 
-			<Tooltip text={m.lab_view_export()} placement="bottom">
-				<button
-					type="button"
-					class="tool-btn"
-					onclick={handleExport}
-					aria-label={m.lab_view_export()}
-				>
+			<MenuButton
+				open={isExportOpen}
+				ariaLabel={m.lab_view_export()}
+				tooltip={m.lab_view_export()}
+				width="360px"
+				align="right"
+				hasPopup="dialog"
+				contentRole="dialog"
+				onToggle={() => void toggleExport()}
+				onClose={() => (isExportOpen = false)}
+			>
+				{#snippet trigger()}
 					<IconDownload />
 					<span class="btn-text">{m.lab_view_export()}</span>
-				</button>
-			</Tooltip>
+				{/snippet}
+
+				<div class="export-panel" class:is-browser={exportBrowserOpen} bind:this={exportPanelEl}>
+					{#if exportBrowserOpen}
+						<PathBrowser
+							mode="folders"
+							showMachine={false}
+							machine={backend.machine}
+							startPath={exportParent}
+							actionLabel={m.lab_view_export_here()}
+							height={280}
+							onSelect={(selection) => {
+								const path = selection.paths[0];
+								if (path) void applyExportFolder(path);
+							}}
+							onCancel={() => {
+								keepExportFocus();
+								exportBrowserOpen = false;
+								focusExportInput();
+							}}
+						/>
+					{:else if exportResult}
+						<div class="export-head">
+							<span class="export-title">{m.lab_view_export_done()}</span>
+						</div>
+						<p class="export-path" title={exportResult}>{exportResult}</p>
+						<div class="export-actions">
+							<button type="button" class="ui-button ui-button-ghost" onclick={() => (isExportOpen = false)}>
+								{m.common_close()}
+							</button>
+							{#if canRevealExport}
+								<button type="button" class="ui-button ui-button-secondary" onclick={revealExport}>
+									{REVEAL_LABEL}
+								</button>
+							{/if}
+						</div>
+					{:else}
+						<div class="export-head">
+							<span class="export-title">{m.lab_view_export_title({ title: exportName })}</span>
+							<span class="export-desc">{m.lab_view_export_description()}</span>
+						</div>
+						<div class="export-dest">
+							<input
+								class="ui-input export-input"
+								type="text"
+								spellcheck="false"
+								autocomplete="off"
+								aria-label={m.lab_view_export_destination()}
+								bind:value={exportDestination}
+							/>
+							<button
+								type="button"
+								class="ui-button ui-button-secondary"
+								onclick={() => {
+									keepExportFocus();
+									exportBrowserOpen = true;
+									void tick().then(() => exportPanelEl?.querySelector<HTMLInputElement>('input')?.focus());
+								}}
+							>
+								{m.lab_view_export_change()}
+							</button>
+						</div>
+						{#if exportError}
+							<div class="export-error" role="alert">
+								{m.lab_view_export_failed({ error: exportError })}
+							</div>
+						{/if}
+						<div class="export-actions">
+							<button type="button" class="ui-button ui-button-ghost" onclick={() => (isExportOpen = false)}>
+								{m.common_cancel()}
+							</button>
+							<button
+								type="button"
+								class="ui-button ui-button-primary"
+								disabled={exporting || !exportDestination.trim()}
+								onclick={() => void handleExport()}
+							>
+								{exporting ? m.lab_view_export_running() : m.lab_view_export()}
+							</button>
+						</div>
+					{/if}
+				</div>
+			</MenuButton>
 		</div>
 	</header>
 
@@ -748,18 +986,18 @@
 	{/if}
 
 	<!-- Notifica toast esportazione -->
-	{#if exportNotice}
-		<div class="export-toast" class:is-error={exportNotice.kind === 'error'} role="alert">
-			{#if exportNotice.kind === 'success'}
+	{#if labNotice}
+		<div class="lab-toast" class:is-error={labNotice.kind === 'error'} role="alert">
+			{#if labNotice.kind === 'success'}
 				<span class="toast-icon is-success"><IconCheck /></span>
 			{:else}
 				<span class="toast-icon is-danger"><IconWarning /></span>
 			{/if}
-			<span>{exportNotice.text}</span>
+			<span>{labNotice.text}</span>
 			<button
 				type="button"
 				class="toast-close"
-				onclick={() => (exportNotice = null)}
+				onclick={() => (labNotice = null)}
 				aria-label={m.common_close()}
 			>
 				<IconClose />
@@ -1271,7 +1509,7 @@
 	}
 
 	/* Toast esportazione */
-	.export-toast {
+	.lab-toast {
 		position: absolute;
 		top: 48px;
 		right: var(--space-4);
@@ -1288,7 +1526,7 @@
 		z-index: var(--z-toast);
 	}
 
-	.export-toast.is-error {
+	.lab-toast.is-error {
 		border-color: var(--danger);
 		color: var(--danger);
 	}
@@ -1463,5 +1701,68 @@
 	.error-msg {
 		color: var(--ink);
 		font-size: var(--text-caption);
+	}
+
+	.export-panel {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3);
+	}
+
+	.export-panel.is-browser {
+		padding: 0;
+		gap: 0;
+	}
+
+	.export-head {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.export-title {
+		font-size: var(--text-sm);
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.export-desc {
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+	}
+
+	.export-dest {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.export-input {
+		flex: 1 1 auto;
+		min-width: 0;
+		height: 28px;
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+	}
+
+	.export-path {
+		margin: 0;
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+		overflow-wrap: anywhere;
+	}
+
+	.export-error {
+		font-size: var(--text-caption);
+		color: var(--danger);
+	}
+
+	.export-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: var(--space-2);
+		margin-top: 2px;
 	}
 </style>

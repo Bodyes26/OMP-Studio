@@ -2200,13 +2200,13 @@ export class AgentSession {
 	}
 
 	/**
-	 * Apre il selettore file nativo per un file input intercettato.
-	 * Restituisce il numero di file autorizzati (0 = annullato).
+	 * Chiude il file input intercettato con i percorsi scelti nello sfogliatore
+	 * della vista browser. Restituisce il numero di file autorizzati (0 = annullato).
 	 */
-	async pickUploadFiles(tab: BrowserTabState, chooserId: string, multiple: boolean): Promise<number> {
+	async completeUploadFiles(tab: BrowserTabState, chooserId: string, paths: string[]): Promise<number> {
 		const handle = this.#activeLiveHandles.get(`${tab.browserSessionId}::${tab.tabId}`);
 		if (!handle) return 0;
-		return await handle.pickUploadFiles(chooserId, multiple);
+		return await handle.completeUploadFiles(chooserId, paths);
 	}
 	/**
 	 * Riafferma le modalita' di coda e interruzione configurate nelle impostazioni.

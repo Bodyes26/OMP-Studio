@@ -43,3 +43,39 @@ export function notifiesHere(
 	);
 	return latest.machineId === here.machineId;
 }
+
+/** Le altre macchine raggiungibili, nella forma che serve al confronto di presenza. */
+export interface PresencePeer {
+	id: string;
+	online: boolean;
+	compatible: boolean;
+}
+
+/**
+ * La stessa regola di `notifiesHere`, ma con le misure da chiedere: anima la
+ * macchina usata per ultima, che sia per una notifica di sistema (R-MI-31) o
+ * per aprire un'anteprima o un diagramma (R-MI-77, D-C2). Chi chiama passa
+ * `idleSeconds` (la finestra sa invocare `system_idle_seconds`), così questo
+ * modulo resta puro e provabile senza Tauri.
+ */
+export async function usedLast(
+	options: {
+		machineId: string;
+		peers: readonly PresencePeer[];
+		idleSeconds: (machine?: string) => Promise<number | null>;
+	},
+	everyoneIdleSeconds = EVERYONE_IDLE_SECONDS
+): Promise<boolean> {
+	const reachable = options.peers.filter((peer) => peer.online && peer.compatible);
+	// Senza altre macchine in linea non c'è nulla da chiedere.
+	if (reachable.length === 0) return true;
+	const [here, ...others] = await Promise.all([
+		options.idleSeconds(),
+		...reachable.map((peer) => options.idleSeconds(peer.id))
+	]);
+	const samples: PresenceSample[] = reachable.map((peer, index) => ({
+		machineId: peer.id,
+		idleSeconds: others[index]
+	}));
+	return notifiesHere({ machineId: options.machineId, idleSeconds: here }, samples, everyoneIdleSeconds);
+}

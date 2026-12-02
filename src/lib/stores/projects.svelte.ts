@@ -1,5 +1,5 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
-import type { DesktopHostSnapshot, OpenItemsLane } from '#lib/backend/host.ts';
+import type { DesktopHostSnapshot, LaneStateSummary, OpenItemsLane } from '#lib/backend/host.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { load, type Store } from '@tauri-apps/plugin-store';
 import { homeDir } from '@tauri-apps/api/path';
@@ -1112,6 +1112,12 @@ class ProjectStore {
 	/** Corsie dei progetti remoti per id della tessera, dall'ultimo riepilogo dell'host. */
 	remoteLanes = $state<Record<string, LaneRecord[]>>({});
 	/**
+	 * Riepilogo per corsia delle copie remote (F9): stato, attesa e heads-up
+	 * delle sessioni che vivono di la', per badge e notifiche della tessera.
+	 * Non e' persistito: vale finche' l'host lo manda.
+	 */
+	remoteLaneStates = $state<Record<string, LaneStateSummary[]>>({});
+	/**
 	 * Editor e anteprime aperte sull'altra macchina, per id della tessera
 	 * (IMP-011): solo percorsi relativi al progetto, nessun contenuto. La
 	 * finestra li mostra come cose già aperte là e li apre qui su richiesta.
@@ -1248,12 +1254,27 @@ class ProjectStore {
 			(snapshot.openItems ?? []).map((entry) => [entry.projectId, entry.lanes])
 		);
 		const openItems: Record<string, OpenItemsLane[]> = {};
+		// Riepilogo per corsia (F9), gia' diviso per progetto dell'host: serve a
+		// correggere il record persistito, che non conosce la sessione viva.
+		const statesByHost = new Map<string, LaneStateSummary[]>();
+		for (const summary of snapshot.laneStates ?? []) {
+			if (!summary?.projectId || !summary.laneId) continue;
+			const list = statesByHost.get(summary.projectId) ?? [];
+			list.push(summary);
+			statesByHost.set(summary.projectId, list);
+		}
+		const laneStates: Record<string, LaneStateSummary[]> = {};
 		for (const host of snapshot.projects) {
 			if (host.external || host.labDraft) continue;
 			const id = projectId(`${machine}::${host.id}`);
 			// Nascosta da questa finestra (R-MI-20): resta aperta dove gira.
 			if (this.hiddenRemote.includes(id)) continue;
 			const previous = existing.get(id);
+			const hostStates = statesByHost.get(host.id) ?? [];
+			const stateByLane = new Map(hostStates.map((summary) => [summary.laneId, summary]));
+			if (hostStates.length) {
+				laneStates[id] = hostStates.map((summary) => ({ ...summary, projectId: id }));
+			}
 			// Le corsie del progetto vivono sulla macchina che lo possiede: qui se
 			// ne mostra la proiezione, con l'id della tessera e i percorsi nel
 			// formato del suo sistema (R-MI-06).
@@ -1262,6 +1283,10 @@ class ProjectStore {
 				.map((candidate) => ({
 					...candidate,
 					projectId: id,
+					// Lo stato della sessione vince sul record salvato dall'host:
+					// un worktree che aspetta una risposta non deve sembrare fermo
+					// finche' l'host non riscrive lanes.json.
+					agentState: stateByLane.get(candidate.laneId)?.agentState ?? candidate.agentState,
 					workspacePath: candidate.workspacePath ? workspacePath(candidate.workspacePath, hostWin) : null,
 					openFiles: [...candidate.openFiles]
 				}));
@@ -1335,7 +1360,9 @@ class ProjectStore {
 				targetBranch: lane?.targetBranch ?? null,
 				status: lane?.status ?? 'active',
 				origin: lane?.origin ?? 'main',
-				agentState: main?.agentState ?? host.lane.agentState,
+				agentState: main?.agentState
+					?? stateByLane.get(MAIN_LANE_ID)?.agentState
+					?? host.lane.agentState,
 				surface: lane?.surface ?? host.lane.surface,
 				kind: lane?.kind ?? host.lane.kind,
 				labPrototypeId: lane?.labPrototypeId ?? host.lane.labPrototypeId,
@@ -1367,6 +1394,10 @@ class ProjectStore {
 			Object.entries(this.remoteLanes).filter(([id]) => kept.some((p) => p.id === id))
 		);
 		this.remoteLanes = { ...otherLanes, ...lanes };
+		const otherLaneStates = Object.fromEntries(
+			Object.entries(this.remoteLaneStates).filter(([id]) => kept.some((p) => p.id === id))
+		);
+		this.remoteLaneStates = { ...otherLaneStates, ...laneStates };
 		const otherOpenItems = Object.fromEntries(
 			Object.entries(this.remoteOpenItems).filter(([id]) => kept.some((p) => p.id === id))
 		);
@@ -1382,6 +1413,9 @@ class ProjectStore {
 		this.projects = kept;
 		this.remoteLanes = Object.fromEntries(
 			Object.entries(this.remoteLanes).filter(([id]) => kept.some((p) => p.id === id))
+		);
+		this.remoteLaneStates = Object.fromEntries(
+			Object.entries(this.remoteLaneStates).filter(([id]) => kept.some((p) => p.id === id))
 		);
 		this.remoteOpenItems = Object.fromEntries(
 			Object.entries(this.remoteOpenItems).filter(([id]) => kept.some((p) => p.id === id))
@@ -1399,9 +1433,19 @@ class ProjectStore {
 	 */
 	markRemoteMachineOffline(machine: string): void {
 		for (const project of this.projects) {
-			if (project.machineId === machine && project.lane.agentState !== 'unknown') {
-				project.lane.agentState = 'unknown';
+			if (project.machineId !== machine) continue;
+			if (project.lane.agentState !== 'unknown') project.lane.agentState = 'unknown';
+			// Anche le altre corsie e i loro heads-up: senza macchina non sono
+			// piu' veri, e un'attenzione ferma continuerebbe a notificare.
+			for (const lane of this.remoteLanes[project.id] ?? []) {
+				if (lane.agentState !== 'unknown') lane.agentState = 'unknown';
 			}
+		}
+		const keptStates = Object.fromEntries(
+			Object.entries(this.remoteLaneStates).filter(([id]) => !id.startsWith(`${machine}::`))
+		);
+		if (Object.keys(keptStates).length !== Object.keys(this.remoteLaneStates).length) {
+			this.remoteLaneStates = keptStates;
 		}
 	}
 }

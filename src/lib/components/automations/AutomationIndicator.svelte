@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { occurrenceActivity, occurrenceUrgentState } from '#lib/automations/activity.ts';
 	import type { AutomationOccurrence, ExecutionState } from '#lib/automations/types.ts';
@@ -47,12 +48,14 @@
 
 	// Ensure store is initialized
 	$effect(() => {
-		if (!automationsStore.snapshot && !automationsStore.loading && !automationsStore.error) {
+		if (!automationsStore.snapshotFor(LOCAL_MACHINE) && !automationsStore.loading && !automationsStore.error) {
 			void automationsStore.init();
 		}
 	});
 
-	const snapshot = $derived(automationsStore.snapshot);
+	// L'indicatore racconta il lavoro di questa macchina: la vista puo' essere
+	// aperta sulle automazioni di un progetto remoto, lui no.
+	const snapshot = $derived(automationsStore.snapshotFor(LOCAL_MACHINE));
 	const runs = $derived(snapshot?.runs || []);
 	const nextRuns = $derived(snapshot?.nextRuns || {});
 	const definitions = $derived(snapshot?.definitions || []);
@@ -130,15 +133,19 @@
 	}
 	function handleReviewFromIndicator(automationId: string) {
 		closePopover();
-		const drafts = automationsStore.snapshot?.drafts || [];
+		// L'indicatore e' di questa macchina: la revisione si apre qui anche se
+		// la vista era rimasta sulle automazioni di un progetto remoto.
+		void automationsStore.ensureMachine(LOCAL_MACHINE);
+		const local = automationsStore.snapshotFor(LOCAL_MACHINE);
+		const drafts = local?.drafts || [];
 		const draft = drafts.find((d) => d.definition.id === automationId);
 		if (draft) {
-			automationsStore.openReview(draft.id).catch(() => {
-				const def = automationsStore.snapshot?.definitions.find((d) => d.id === automationId);
+			automationsStore.openReview(draft.id, LOCAL_MACHINE).catch(() => {
+				const def = local?.definitions.find((d) => d.id === automationId);
 				if (def) automationsStore.edit(def);
 			});
 		} else {
-			const def = automationsStore.snapshot?.definitions.find((d) => d.id === automationId);
+			const def = local?.definitions.find((d) => d.id === automationId);
 			if (def) automationsStore.edit(def);
 		}
 		onOpenView?.();
@@ -312,7 +319,7 @@
 											<button
 												type="button"
 												class="ui-button ui-button-secondary action-xs"
-												onclick={() => void automationsStore.acknowledge(run.id)}
+												onclick={() => void automationsStore.acknowledge(run.id, false, LOCAL_MACHINE)}
 											>
 												<IconCheck />
 												<span>{t('popover_action_ack')}</span>
@@ -322,7 +329,7 @@
 											<button
 												type="button"
 												class="ui-button ui-button-danger action-xs"
-												onclick={() => void automationsStore.cancel(run.id)}
+												onclick={() => void automationsStore.cancel(run.id, undefined, LOCAL_MACHINE)}
 											>
 												<IconStop />
 												<span>{t('popover_action_stop')}</span>
@@ -368,7 +375,7 @@
 										<button
 											type="button"
 											class="ui-button ui-button-danger action-xs"
-											onclick={() => void automationsStore.cancel(run.id)}
+											onclick={() => void automationsStore.cancel(run.id, undefined, LOCAL_MACHINE)}
 										>
 											<IconStop />
 											<span>{t('popover_action_stop')}</span>

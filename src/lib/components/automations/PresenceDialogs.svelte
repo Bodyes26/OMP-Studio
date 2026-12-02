@@ -11,6 +11,7 @@
 	import { IconJobs, IconWarning, IconCircleAlert } from '#lib/icons.ts';
 	import { presenceStore } from '#lib/automations/presence.svelte.ts';
 	import { t } from '#lib/automations/i18n.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { backgroundJobs } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
@@ -63,8 +64,10 @@
 	const activeJobDetails = $derived.by<ActiveJobDetail[]>(() => {
 		const items: ActiveJobDetail[] = [];
 
-		// 1. Automazioni attive o con richiesta di input da automationsStore
-		const runs = automationsStore.snapshot?.runs ?? [];
+		// 1. Automazioni attive o con richiesta di input da automationsStore.
+		// Quelle di un'altra macchina continuano anche uscendo: non sono lavori
+		// che questa finestra interrompe, e la vista puo' mostrarle.
+		const runs = automationsStore.snapshotFor(LOCAL_MACHINE)?.runs ?? [];
 		for (const run of runs) {
 			const activeExecs = run.executions.filter(
 				(e) => e.state === 'running' || e.state === 'needsInput'

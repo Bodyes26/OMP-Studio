@@ -9,9 +9,11 @@ import assert from 'node:assert/strict';
 import {
 	DELIVERY_RETRY_BASE_MS,
 	DELIVERY_RETRY_MAX_MS,
+	countQueuedAcrossCopies,
 	deliveryRetryDelay,
 	ensureTaskOnCopy,
 	holdOverdueSchedules,
+	mergeCopyQueues,
 	mergeHostQueue,
 	queueIsOrphaned,
 	samePathLoose,
@@ -206,5 +208,37 @@ describe('S11-Q2: la coda mandata a un altra copia (R-MI-13)', () => {
 			'mac-uuid'
 		);
 		assert.equal(ok, false);
+	});
+});
+
+describe('Coda unificata delle copie (R-MI-13, F7)', () => {
+	it('fonde per id e dice quale copia possiede il task', () => {
+		const merged = mergeCopyQueues([
+			[task('a')],
+			[task('a'), task('b')]
+		]);
+		assert.deepEqual(merged.map((entry) => `${entry.task.id}@${entry.copy}`), ['a@0', 'b@1']);
+	});
+
+	it('lo stesso lavoro replicato su due code non compare due volte', () => {
+		const merged = mergeCopyQueues([[task('a'), task('b')], [task('b'), task('c')]]);
+		assert.deepEqual(merged.map((entry) => entry.task.id), ['a', 'b', 'c']);
+	});
+
+	it('una copia senza coda non sposta le altre', () => {
+		const merged = mergeCopyQueues([[], [task('a')]]);
+		assert.deepEqual(merged.map((entry) => entry.copy), [1]);
+	});
+
+	it('il badge della tessera somma le code delle copie una volta per id', () => {
+		const queued = (id: string, status = 'queued') => ({ id, status });
+		assert.equal(
+			countQueuedAcrossCopies([
+				[queued('a'), queued('done', 'completed')],
+				[queued('a'), queued('b')]
+			]),
+			2
+		);
+		assert.equal(countQueuedAcrossCopies([[], []]), 0);
 	});
 });

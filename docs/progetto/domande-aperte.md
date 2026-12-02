@@ -68,7 +68,3 @@ Correzioni per omp 19.2.1 ancora da fare (2026-11-26): studio-ask (import html-f
 Prima del bump 1.11.0: scenari reali sulle due macchine (pull e fine turno su Windows, merge aperto + pull, task assegnato, ask + reload/remoto, abbinamento LAN a 60 s, revoca telefono). RV-F6 (code per macchina+percorso) rimandata a 1.11.1. [sessione 01a22392]
 
 Prima della stabile 1.11.0 (review statica di 5ddc92bf): correggere rollback Git con stage distinto dal disco, recupero per worktree e merge in corso, passaggio/riapertura chat, consegna task scaduti e ID macchina in coda, confine Lettura Git e revoca delle anteprime, identità degli aggiornamenti remoti durante l’attesa; allineare soglia omp di ask. Restano aperte le prove reali di docs/PLAN.md sulle due macchine e l’upgrade stabile da 1.10.0 con installer Windows e portachiavi macOS (R-MI-66). Nightly documentata sul commit 11bd6ad, non sul candidato 5ddc92bf. [sessione 01a22cc8]
-
-## diagrams.rs perde un diagramma per debounce
-
-Aperta il 2026-12-02 (MI-4/F18). `previews.rs` ora emette tutti i prototipi nuovi di un giro del watcher; `diagrams.rs:110-146` ha lo stesso difetto (emette solo il file piu' recente, confronto su percorso+data) e due `studio_diagram` ravvicinati perdono il primo. Fuori dal perimetro di MI-4: da promuovere a riga MI o a intervento autonomo. [sessione SurfaceE]

@@ -2368,3 +2368,14 @@ Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp
 4. **Niente moduli `ask` sotto omp 19.2.0 (D-T5).** Riduzione confermata con domanda dedicata (AGENTS §7): sotto la soglia la chat resta utilizzabile, con avviso e «Aggiorna omp».
 5. **Note di rilascio (D-T6).** Le voci `Fixed` che correggono funzioni nate dopo la 1.10.0 confluiscono nelle voci `Added`: chi aggiorna non ha mai visto quei difetti. `release.mjs` rifiuta il bump se le note bilingui superano i 125.000 caratteri accettati da GitHub.
 6. **Test a cronometro fuori dalla suite (D-T7).** La misura della derivazione Argon2id resta come test ignorato da lanciare a mano: sui runner condivisi il carico bastava a far fallire un rilascio.
+
+## Comunicazioni dentro Studio e attriti multi-istanza (F35, 2026-12-02)
+
+**Data:** 2026-12-02
+**Esito:** APPROVATO dall'utente nel modulo della sessione (piano in `PLAN.md`, «Comunicazioni dentro Studio e attrito multi-istanza»; requisiti COM-001…COM-018 e R-MI-75…79).
+
+1. **Niente finestre del sistema operativo (COM-001).** Conferme, avvisi e selettori di file stanno dentro Studio, ciascuno con una forma propria nella superficie dove nasce l'azione: l'utente ha escluso una finestra generica unica che le sostituisca tutte. Restano al sistema solo le notifiche e il loro permesso (COM-018). Il plugin dialog di Tauri esce dal progetto.
+2. **Avvio manuale di un task non assegnato (D-C1, precisa D-T1).** Parte sulla macchina scelta nel selettore sotto il composer per quel progetto; se è spenta vale D-T1. Chi riceve un avvio da un'altra macchina lo esegue senza rivalutarlo (R-MI-75): la rivalutazione faceva rimbalzare il task fra Windows e Mac fino alla scadenza.
+3. **Anteprime e diagrammi remoti (D-C2).** Si aprono sulla macchina usata per ultima, su entrambe nel dubbio; la conferma di avvenuta apertura resta della macchina che esegue l'agente.
+4. **Automazioni (D-C3)** seguono la macchina del progetto; **bozze libere del Laboratorio (D-C4)** restano della macchina su cui sono nate, come eccezione registrata in R-MI-06.
+5. **Sfogliatore su una macchina abbinata (D-C5).** Fuori dalle cartelle dei progetti solo con il permesso File e solo cartelle. **Nessun «Sfoglia nel sistema…» (D-C6)**: resta il trascinamento dal file manager.

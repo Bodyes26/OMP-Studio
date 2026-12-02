@@ -61,7 +61,20 @@ impl Roots {
     }
 
     pub(super) fn authorize(&self, command: &str, args: &Value) -> Result<(), String> {
+        // Lo sfogliatore applica una politica propria (D-C5): dentro le radici
+        // tutto, fuori solo cartelle e solo con il permesso File. Il comando
+        // ricontrolla con i permessi veri del peer, quindi qui non si blocca
+        // un percorso che puo' essere un semplice «Sfoglia» nei Download.
+        if command == "fs_browse" {
+            return Ok(());
+        }
         self.walk(command, "", args)
+    }
+
+    /// Radici canoniche per lo sfogliatore: servono a separare «dentro i
+    /// progetti» da «fuori», che per D-C5 non hanno gli stessi permessi.
+    pub(super) fn canonical(&self) -> Vec<PathBuf> {
+        self.canonical.clone()
     }
 
     fn walk(&self, command: &str, key: &str, value: &Value) -> Result<(), String> {
@@ -98,7 +111,7 @@ impl Roots {
                         if resolved.starts_with(root) { return Ok(()); }
                     }
                 }
-                return Err(format!("Remote path is outside the host's project roots: {key}"));
+                return Err(super::path_outside_roots(key));
             }
             _ => {},
         }
@@ -157,6 +170,20 @@ fn resolve_destination(path: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// D-C5: lo sfogliatore decide da solo, con i permessi del peer letti dal
+    /// comando. Se il confine delle radici lo bloccasse prima, una macchina
+    /// con il permesso File non potrebbe mai aprire i Download.
+    #[test]
+    fn the_folder_browser_keeps_its_own_policy() {
+        let roots = Roots { declared: Vec::new(), canonical: vec![PathBuf::from("/progetti/uno")] };
+        assert!(roots
+            .authorize("fs_browse", &serde_json::json!({ "path": "/Users/maurizio/Downloads" }))
+            .is_ok());
+        assert!(roots
+            .authorize("file_read", &serde_json::json!({ "path": "/Users/maurizio/Downloads" }))
+            .is_err());
+    }
+
     #[test]
     fn a_peer_cannot_turn_file_read_into_an_instance_key_or_credentials_export() {
         let temp = std::env::temp_dir().join(format!("studio-access-{}", uuid::Uuid::new_v4()));

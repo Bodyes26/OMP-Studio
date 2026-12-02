@@ -29,6 +29,7 @@
 	"browser_live_pick_upload_files": ["local", "local"],
 
 	"tree_read": ["routed", "read"],
+	"fs_browse": ["routed", "read"],
 	"project_files_list": ["routed", "read"],
 	"project_files_search": ["routed", "read"],
 	"project_content_search": ["routed", "read"],

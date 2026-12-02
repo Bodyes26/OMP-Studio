@@ -1,8 +1,34 @@
 <script lang="ts">
+	// Riquadro della chat spostata (COM-009): l'errore di «Continua» resta qui,
+	// sotto il pulsante, che diventa «Riprova». Il riquadro non si chiude: e'
+	// il punto d'azione, non un avviso da rincorrere.
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import { m } from '#lib/paraglide/messages.js';
+	import { moveErrorText } from '../sessionMove.ts';
 
-	let { machine, transcript, onClose, onContinue }: { machine: string; transcript: string; onClose: () => void; onContinue?: () => void } = $props();
+	let { machine, transcript, onClose, onContinue }: {
+		machine: string;
+		transcript: string;
+		onClose: () => void;
+		/** Rifiuta con l'errore mostrato sotto il pulsante. */
+		onContinue?: () => Promise<void>;
+	} = $props();
+
+	let busy = $state(false);
+	let error = $state<string | null>(null);
+
+	async function runContinue() {
+		if (!onContinue || busy) return;
+		busy = true;
+		error = null;
+		try {
+			await onContinue();
+		} catch (failure) {
+			error = moveErrorText(failure);
+		} finally {
+			busy = false;
+		}
+	}
 
 	function messagesOf(transcript: string) {
 		const rows: { role: string; text: string }[] = [];
@@ -31,8 +57,19 @@
 		</div>
 	{/snippet}
 	{#snippet footer()}
-		<button type="button" class="ui-button ui-button-ghost" onclick={onClose}>{m.common_cancel()}</button>
-		{#if onContinue}<button type="button" class="ui-button ui-button-primary" onclick={onContinue}>{m.session_move_title({ machine })}</button>{/if}
+		<div class="foot">
+			{#if error}
+				<p class="error" role="alert">{error}</p>
+			{/if}
+			<div class="actions">
+				<button type="button" class="ui-button ui-button-ghost" onclick={onClose} disabled={busy}>{m.common_cancel()}</button>
+				{#if onContinue}
+					<button type="button" class="ui-button ui-button-primary" onclick={() => void runContinue()} disabled={busy}>
+						{error ? m.move_card_retry() : m.session_move_title({ machine })}
+					</button>
+				{/if}
+			</div>
+		</div>
 	{/snippet}
 </Dialog>
 
@@ -40,4 +77,9 @@
 	.archive { display: flex; flex-direction: column; gap: 1rem; max-height: 55vh; overflow: auto; }
 	.archive p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 	.archive p.user { background: var(--bg-raised); padding: 0.75rem; }
+
+	/* Errore e pulsanti insieme, con l'errore sopra il pulsante premuto. */
+	.foot { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; }
+	.error { margin: 0; color: var(--danger); font-size: var(--text-sm); }
+	.actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
 </style>

@@ -12,7 +12,7 @@ import {
 	repositoryIdentityOf
 } from '../src/lib/stores/projectCopyIdentity.ts';
 import { groupByRepository, identityKey } from '../src/lib/stores/projectIdentity.ts';
-import { buildHostState } from '../src/lib/remote/projection.ts';
+import { buildHostState, buildLaneStates } from '../src/lib/remote/projection.ts';
 import type { BuildHostStateInput } from '../src/lib/remote/projection.ts';
 import {
 	handleRemoteCommand,
@@ -141,6 +141,41 @@ describe('istantanea pubblicata con le macchine (R-REM-19)', () => {
 
 		const withPeers = buildHostState({ ...build('mac-id'), linkPeerIds: ['pc-id'] });
 		assert.deepEqual(withPeers.linkPeerIds, ['pc-id']);
+	});
+});
+
+describe('riepilogo per corsia dello snapshot desktop (F9, R-MI-06)', () => {
+	it('tiene solo le corsie con qualcosa da mostrare, con stato e heads-up', () => {
+		const rows = buildLaneStates([
+			{ projectId: 'p1', laneId: 'main', agentState: 'idle', turn: 1 },
+			{ projectId: 'p1', laneId: 'wt-1', agentState: 'working', turn: 2 },
+			{ projectId: 'p1', laneId: 'wt-2', agentState: 'attention', turn: 3 },
+			{ projectId: 'p1', laneId: 'wt-3', agentState: 'unknown', headsUp: '  frase definitiva  ', turn: 4 },
+			{ projectId: 'p1', laneId: 'wt-4', agentState: 'idle', headsUp: '   ', turn: 5 }
+		]);
+		assert.deepEqual(rows.map((row) => row.laneId), ['wt-1', 'wt-2', 'wt-3']);
+		assert.deepEqual(rows[1], {
+			projectId: 'p1', laneId: 'wt-2', agentState: 'attention',
+			attention: true, headsUp: null, turn: 3
+		});
+		assert.equal(rows[2].headsUp, 'frase definitiva');
+	});
+
+	it('una corsia che aspetta una risposta resta in attesa anche senza stato attention', () => {
+		const rows = buildLaneStates([
+			{ projectId: 'p1', laneId: 'wt-1', agentState: 'working', attention: true, turn: 6 }
+		]);
+		assert.equal(rows.length, 1);
+		assert.equal(rows[0].attention, true);
+	});
+
+	it('i doppioni della stessa corsia restano uno, con l ultimo stato letto', () => {
+		const rows = buildLaneStates([
+			{ projectId: 'p1', laneId: 'main', agentState: 'working', turn: 1 },
+			{ projectId: 'p1', laneId: 'main', agentState: 'finished', turn: 2 }
+		]);
+		assert.equal(rows.length, 1);
+		assert.equal(rows[0].agentState, 'finished');
 	});
 });
 

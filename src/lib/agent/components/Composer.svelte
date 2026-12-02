@@ -47,7 +47,8 @@
 	import { resolveContextWindow } from '#lib/agent/contextReport.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
-	import { open as openDialog } from '@tauri-apps/plugin-dialog';
+	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
+	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import {
 		MAX_STAGED_ATTACHMENT_BYTES,
 		base64ToBlob,
@@ -81,6 +82,7 @@
 	import AttachMenu from './AttachMenu.svelte';
 	import AttachmentThumb, { type ComposerAttachment } from './AttachmentThumb.svelte';
 	import SuggestPanel, { type SuggestionItem } from './SuggestPanel.svelte';
+	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import ComposerNoticeStrip from './ComposerNoticeStrip.svelte';
 	import PrewalkCard from './PrewalkCard.svelte';
 	import ComposerStatusLine from './ComposerStatusLine.svelte';
@@ -178,6 +180,9 @@
 	let controlsStripEl = $state<HTMLDivElement | null>(null);
 	type MenuKind = 'attach' | 'role' | 'model' | 'thinking' | 'context' | 'sendMode' | null;
 	let activeMenu = $state<MenuKind>(null);
+	/** Sfogliatore aperto dal menu allega: `files` o `folders`. */
+	let attachPalette = $state<'files' | 'folders' | null>(null);
+	let attachPaletteEl = $state<HTMLDivElement | null>(null);
 
 	// Avviso del cambio macchina (R-MI-62, R-MI-63): prenotato a fine turno,
 	// oppure modifiche portate con «Annulla». Lo stato vive in `sessionMove`,
@@ -588,21 +593,55 @@
 		}
 	}
 
-	/** Il pulsante allega usa il selettore nativo: restituisce percorsi, come il trascinamento. */
-	async function pickFromDialog(directory: boolean): Promise<void> {
+	/** Radice da cui parte lo sfogliatore: la cartella in cui lavora la sessione. */
+	const attachRoot = $derived(session.cwd || '');
+	/** La macchina della sessione: un allegato sta sul disco che omp legge. */
+	const attachMachine = $derived(session.machineId ?? LOCAL_MACHINE);
+
+	function openAttachPalette(mode: 'files' | 'folders'): void {
 		activeMenu = null;
-		try {
-			const picked = await openDialog({ multiple: true, directory });
-			const list = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
-			await addPaths(list);
-			focus();
-		} catch (err) {
-			session.flashNotice(
-				'error',
-				m.chat_v2_composer_attach_dialog_failed({ error: err instanceof Error ? err.message : String(err) })
-			);
-		}
+		attachPalette = mode;
 	}
+
+	function closeAttachPalette(restoreFocus = false): void {
+		attachPalette = null;
+		activeMenu = null;
+		if (restoreFocus) focus();
+	}
+
+	async function attachFromBrowser(selection: PathBrowserSelection): Promise<void> {
+		attachPalette = null;
+		await addPaths(selection.paths);
+		focus();
+	}
+
+	/** Esc chiude lo sfogliatore prima che lo gestisca il suo campo percorso. */
+	function handleAttachPaletteKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Escape') return;
+		event.preventDefault();
+		event.stopPropagation();
+		closeAttachPalette(true);
+	}
+
+	/** Il primo campo utile e' il percorso: da li' si scrive o si scende con le frecce. */
+	function focusAttachPath(node: HTMLElement) {
+		requestAnimationFrame(() => {
+			node.querySelector<HTMLInputElement>('input[type="text"]')?.focus();
+		});
+	}
+
+	// Clic fuori: la palette si chiude come un popover. Il fuoco resta dove
+	// l'utente ha cliccato; solo Esc e i pulsanti lo riportano all'editor.
+	$effect(() => {
+		if (!attachPalette) return;
+		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target as Node | null;
+			if (!target || attachPaletteEl?.contains(target)) return;
+			closeAttachPalette(false);
+		};
+		document.addEventListener('pointerdown', onPointerDown, true);
+		return () => document.removeEventListener('pointerdown', onPointerDown, true);
+	});
 
 	function removeAttachment(id: string | number) {
 		releaseAttachments(attachments.filter((a) => a.id === id));
@@ -1150,6 +1189,42 @@
 		/>
 	{/if}
 
+	<!-- Sfogliatore degli allegati: nasce sopra il composer, sulla macchina della sessione -->
+	{#if attachPalette && !shellOverride}
+		<div
+			bind:this={attachPaletteEl}
+			class="attach-palette"
+			role="dialog"
+			aria-label={attachPalette === 'files'
+				? m.chat_v2_composer_attach_palette_files()
+				: m.chat_v2_composer_attach_palette_folder()}
+			popover="manual"
+			use:anchoredPopover={{
+				anchor: rootEl,
+				placement: 'top',
+				offset: 8,
+				matchWidth: true,
+				constrainHeight: true,
+				motion: true
+			}}
+			onkeydowncapture={handleAttachPaletteKeydown}
+			use:focusAttachPath
+		>
+			<PathBrowser
+				mode={attachPalette === 'files' ? 'files' : 'folders'}
+				multiple={attachPalette === 'files'}
+				machine={attachMachine}
+				startPath={attachRoot}
+				actionLabel={attachPalette === 'files'
+					? m.chat_v2_composer_attach_confirm_files()
+					: m.chat_v2_composer_attach_confirm_folder()}
+				height={300}
+				onSelect={(selection) => void attachFromBrowser(selection)}
+				onCancel={() => closeAttachPalette(true)}
+			/>
+		</div>
+	{/if}
+
 	<!-- Riquadro principale del composer (nascosto, non smontato, sotto /loop) -->
 	<div class="composer-shell" class:dragging={dropTarget} class:planmode={planActive} class:shell-hidden={Boolean(shellOverride)}>
 		<!-- Striscia informativa per comando/skill attivo con argomenti -->
@@ -1256,8 +1331,8 @@
 								{/snippet}
 								{#snippet children()}
 									<AttachMenu
-										onPickFiles={() => void pickFromDialog(false)}
-										onPickFolder={() => void pickFromDialog(true)}
+										onPickFiles={() => openAttachPalette('files')}
+										onPickFolder={() => openAttachPalette('folders')}
 									/>
 								{/snippet}
 							</MenuButton>
@@ -1717,6 +1792,26 @@
 	}
 	.switch-action:hover {
 		color: var(--accent);
+	}
+
+	/* Nel top layer (popover="manual") lo sfogliatore non viene tagliato da
+	   nessun overflow; il piazzamento e' di anchoredPopover, ancorato al composer. */
+	.attach-palette {
+		position: fixed;
+		inset: auto;
+		margin: 0;
+		z-index: var(--z-overlay);
+		max-width: calc(100vw - 24px);
+		max-height: min(var(--anchored-space, calc(100vh - 24px)), 520px);
+		overflow: hidden;
+		background: var(--bg-raised);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-overlay);
+		color: var(--ink);
+		font-family: var(--font-ui);
+		--dur: var(--dur-menu, 150ms);
+		--blur: 3px;
 	}
 
 	.composer-root {
