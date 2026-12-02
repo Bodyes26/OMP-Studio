@@ -96,11 +96,24 @@ describe('Composer: scorciatoie del guscio su Mac', () => {
 
 describe('Composer: incolla da Office', () => {
 	it('con testo negli appunti vince il testo anche se c\'e\' un\'immagine', () => {
-		assert.equal(choosePasteContent('Paragrafo da Word', 1), 'text');
-		assert.equal(choosePasteContent('', 1), 'files');
-		assert.equal(choosePasteContent('   ', 2), 'files');
-		assert.equal(choosePasteContent('', 0), 'none');
-		assert.equal(choosePasteContent('  ', 0), 'text');
+		assert.equal(choosePasteContent('Paragrafo da Word', '<p>Paragrafo da Word</p>', 1), 'text');
+		assert.equal(choosePasteContent('', '', 1), 'files');
+		assert.equal(choosePasteContent('   ', '', 2), 'files');
+		assert.equal(choosePasteContent('', '', 0), 'none');
+		assert.equal(choosePasteContent('  ', '', 0), 'text');
+	});
+});
+
+describe('Composer: incolla dall\'estensione Portalino', () => {
+	const marked = '<pre data-omp-paste="text+image">Prompt</pre>';
+	it('con il marcatore incolla testo e immagine insieme', () => {
+		assert.equal(choosePasteContent('Prompt', marked, 1), 'both');
+	});
+	it('senza file il marcatore non cambia nulla', () => {
+		assert.equal(choosePasteContent('Prompt', marked, 0), 'text');
+	});
+	it('con sola immagine restano i file', () => {
+		assert.equal(choosePasteContent('', marked, 1), 'files');
 	});
 });
 

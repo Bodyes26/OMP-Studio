@@ -12,6 +12,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ## [Unreleased]
 
 ### Added
+- «Copia prompt e screenshot» dell'estensione Chrome Portalino si incolla in un colpo solo: nel composer della chat, del Companion e dell'editor dei compiti il prompt finisce nel testo e lo screenshot diventa un allegato. Da Word, Excel e Outlook si incolla sempre solo il testo.
 - `/schedule` nella chat apre un pannello sopra il composer: il messaggio resta parcheggiato e parte nella stessa sessione dopo un intervallo, a un orario o al reset della finestra. Se Studio era chiuso allo scadere non parte da solo. Se la finestra del modello è finita, l'invio chiede se aspettare il reset o mandarlo subito sui ripieghi. Il comando si può fissare nel composer da Impostazioni, Comandi.
 - Il catalogo comandi include `/ultrafast` di omp 19.3, che attiva o disattiva il tier Ultrafast sui modelli OpenAI compatibili; si può fissare nella barra di stato del composer.
 - Ogni subagente mostra sotto nome e attività provider e modello in uso, livello di ragionamento, occupazione del contesto e costo; segnala se il modello è un ripiego e quando sta riprovando dopo un errore. Vale per il vassoio sopra il composer, la traccia in chat e il cassetto del transcript, dove il nome è ora quello del subagente e il tipo d'agente passa fra i dettagli. (VSUB-001…VSUB-008)

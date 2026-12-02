@@ -12,6 +12,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Added
+- The Portalino Chrome extension's "Copy prompt and screenshot" pastes in one go: in the chat, Companion and task editor composers the prompt goes into the text and the screenshot becomes an attachment. From Word, Excel and Outlook only the text is pasted, as before.
 - `/schedule` in chat opens a panel above the composer: the message stays parked and is sent in the same session after a delay, at a clock time, or when the usage window resets. If Studio was closed when it came due, it does not send on its own. If the model's window is used up, sending asks whether to wait for the reset or send now and use the fallbacks. The command can be pinned on the composer from Settings, Commands.
 - The command catalog includes omp 19.3's `/ultrafast`, which toggles the Ultrafast tier on compatible OpenAI models; it can be pinned to the composer status line.
 - Each subagent shows, under its name and activity, the provider and model in use, reasoning level, context usage and cost; it flags fallback models and automatic retries after an error. This applies to the tray above the composer, the chat trace and the transcript drawer, where the name is now the subagent's own and the agent type moves into the details. (VSUB-001…VSUB-008)

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "package": "@oh-my-pi/pi-coding-agent",
-  "ompVersion": "19.4.0",
-  "packageVersion": "19.4.0",
+  "ompVersion": "19.4.1",
+  "packageVersion": "19.4.1",
   "setupVersion": 3,
   "scenes": [
     {
@@ -54,6 +54,6 @@
     "src/ui/setup/scenes/updates.tsx": "74a595d8ff976ecba38a41dfdba4752b0939a043309a68e414a2b12a648258a1",
     "src/ui/setup/splash.tsx": "bda618427bcb77b965fa75454ac1a428bda5a0f2e0a8cfa807b57f129e310bd0",
     "src/ui/setup/types.ts": "eb4205a604585c51258225d71ba4d2701abc1ce7848e557864eca2871dc736df",
-    "src/ui/setup/wizard.tsx": "f1790eea6569c30e652da0ab5409f81a914e56d941efac6e816fca9b2642fc80"
+    "src/ui/setup/wizard.tsx": "3fb2aa4b1dc42a07aa791d3f4d27a8890363f5b167f879f2c9ffa72967d5f76c"
   }
 }

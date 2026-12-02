@@ -356,18 +356,26 @@
 		if (!clipboard) return;
 
 		const text = clipboard.getData('text/plain') ?? '';
-		const content = choosePasteContent(text, clipboard.files?.length ?? 0);
+		const html = clipboard.getData('text/html') ?? '';
+		const content = choosePasteContent(text, html, clipboard.files?.length ?? 0);
 		if (content === 'files') {
 			onFilesPaste?.(clipboard.files);
-		} else if (content === 'text') {
-			const prepared = onPreparePaste?.(text) ?? null;
-			if (prepared) {
-				insertPreparedSegments(prepared);
-			} else {
-				// Nessun token riconosciuto: testo semplice, un solo passo di undo.
-				document.execCommand('insertText', false, text);
-			}
-			sync();
+			return;
+		}
+		if (content === 'none') return;
+		const prepared = onPreparePaste?.(text) ?? null;
+		if (prepared) {
+			insertPreparedSegments(prepared);
+		} else {
+			// Nessun token riconosciuto: testo semplice, un solo passo di undo.
+			document.execCommand('insertText', false, text);
+		}
+		sync();
+		if (content === 'both') {
+			// Prompt e screenshot dall'estensione Portalino: il testo va nel
+			// composer, le immagini diventano allegati.
+			const images = Array.from(clipboard.files).filter((file) => file.type.startsWith('image/'));
+			if (images.length > 0) onFilesPaste?.(images);
 		}
 	}
 

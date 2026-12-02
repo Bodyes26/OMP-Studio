@@ -45,14 +45,25 @@ export function findSlashCommand(raw: string, catalog: readonly AvailableCommand
 	);
 }
 
+/** Marcatore che l'estensione Chrome Portalino mette nell'HTML degli appunti con «Copia prompt e screenshot». */
+const TEXT_AND_IMAGE_MARKER = 'data-omp-paste="text+image"';
+
 /**
  * Cosa usare di un incolla. Il testo vince sui file: Word, Excel e Outlook
  * mettono negli appunti anche un'immagine della selezione, e incollare un
  * paragrafo diventava un allegato. I file contano solo senza testo
- * (screenshot, file copiati da Esplora risorse o dal Finder).
+ * (screenshot, file copiati da Esplora risorse o dal Finder), oppure insieme
+ * al testo quando l'HTML porta il marcatore dell'estensione Portalino, che
+ * copia di proposito prompt e screenshot nella stessa voce.
  */
-export function choosePasteContent(text: string, fileCount: number): 'text' | 'files' | 'none' {
-	if (text.trim().length > 0) return 'text';
+export function choosePasteContent(
+	text: string,
+	html: string,
+	fileCount: number
+): 'text' | 'files' | 'both' | 'none' {
+	if (text.trim().length > 0) {
+		return fileCount > 0 && html.includes(TEXT_AND_IMAGE_MARKER) ? 'both' : 'text';
+	}
 	if (fileCount > 0) return 'files';
 	return text.length > 0 ? 'text' : 'none';
 }
