@@ -49,3 +49,7 @@ Approvate dall'utente il 2026-12-03 (piano in docs/PLAN.md). D-TM1: una lettura 
 ## Studio Wrapped: titoli di testa e dati locali
 
 L’utente ha scelto «Titoli di testa», nello stile Overdrive, e la cartolina PNG di soli aggregati (WRP-001…004). Il racconto è un’eccezione aperta su richiesta, non un’interruzione dell’officina. Rilegge le statistiche locali già raccolte da omp, senza telemetria, e la cartolina omette percorsi, prompt e nomi di progetti o modelli. Navigazione manuale e movimento ridotto conservano gli stessi capitoli. [sessione 01a23bc5]
+
+## Quarta review 1.11.0 (D-F1…D-F4)
+
+Abbinamento in rete locale confermato su entrambi gli schermi; commit di fine turno occupato ritentato dal frontend conservando la base; anteprime del Laboratorio dall'altra macchina solo con il permesso File e limite di 16 MiB (scelta dell'utente invece di «solo locali»); lo stage sopravvive agli spostamenti e un file tolto con rm --cached ferma l'operazione. Dettaglio e motivi in docs/DECISIONS.md. [sessione 01a23c36]
