@@ -17,7 +17,7 @@
 		dissolveChangedLines,
 		updateFileModelContent
 	} from './monaco';
-	import { decideFileReload } from './fileReloadDecision';
+	import { classifyFileReadFailure, decideFileReload } from './fileReloadDecision';
 	import { languageForFile } from './languages';
 	import { LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
@@ -93,7 +93,7 @@
 		return ['html', 'htm', 'jsx', 'tsx'].includes(path.split('.').pop()?.toLowerCase() || '');
 	}
 
-	type FileLoadError = 'too_large' | 'binary' | 'generic' | 'deleted';
+	type FileLoadError = 'too_large' | 'binary' | 'generic' | 'deleted' | 'unverified';
 
 	interface FileState {
 		initialContent: string;
@@ -116,6 +116,8 @@
 	/** TM-9: `file_write` in corso per scheda; il segno resta finche' non risolve. */
 	let savingFiles = $state<Record<string, boolean>>({});
 	let diskConflicts = $state<Record<string, { diskContent: string }>>({});
+	/** Schede con contenuto in memoria ma stato su disco non verificabile (EXT-011). */
+	let unverifiedFiles = $state<Record<string, boolean>>({});
 	let saveError = $state<string | null>(null);
 	let loadErrors = $state<Record<string, FileLoadError>>({});
 	let loadedKey: string | null = null;
@@ -176,7 +178,19 @@
 	let previewCapable = $derived(isSvg || isMarkdown || isMermaid);
 	let activeFileError = $derived.by<FileLoadError | null>(() => {
 		if (!filePath || !projectPath) return null;
-		return loadErrors[fileKey(projectPath, filePath)] ?? null;
+		const key = fileKey(projectPath, filePath);
+		const error = loadErrors[key] ?? null;
+		// Una scheda mai caricata con la lettura impossibile resta un errore:
+		// senza contenuto in memoria non c'e' niente da mostrare al posto suo.
+		// Se invece il file era gia' aperto (macchina spenta dopo) la scheda
+		// resta com'e' e l'avviso vive nella banda sopra l'editor (F11-E3).
+		if (error === 'unverified' && !fileStates.has(key)) return 'unverified';
+		return error === 'unverified' ? null : error;
+	});
+	let activeFileUnverified = $derived.by(() => {
+		if (!filePath || !projectPath) return false;
+		const key = fileKey(projectPath, filePath);
+		return loadErrors[key] === 'unverified' || unverifiedFiles[key] === true;
 	});
 	let viewMode = $derived.by<ViewMode>(() => {
 		if (!filePath || !previewCapable) return 'code';
@@ -253,6 +267,7 @@
 					fileStates.delete(key);
 					delete loadErrors[key];
 					delete diskConflicts[key];
+					delete unverifiedFiles[key];
 					clearDirty(key);
 					clearViewMode(key);
 					disposeFileModel(joinProjectPath(currentProject, path));
@@ -346,27 +361,53 @@
 		};
 	});
 
+	/** Toglie il segno «non verificabile» dopo una lettura riuscita (EXT-011). */
+	function clearUnverified(targetKey: string) {
+		if (!unverifiedFiles[targetKey] && loadErrors[targetKey] !== 'unverified') return;
+		if (unverifiedFiles[targetKey]) {
+			const { [targetKey]: _, ...remaining } = unverifiedFiles;
+			unverifiedFiles = remaining;
+		}
+		if (loadErrors[targetKey] === 'unverified') {
+			const { [targetKey]: _, ...remaining } = loadErrors;
+			loadErrors = remaining;
+		}
+	}
+
 	async function syncFileFromDisk(project: string, targetPath: string, targetKey: string, state: FileState) {
 		const abs = joinProjectPath(project, targetPath);
 
 		// Rilettura da disco
 		let diskContent: string | null = null;
+		let readFailure: 'missing' | 'unreachable' | null = null;
 		try {
 			const res = await invoke<{ content: string }>('file_read', {
 				projectPath: project,
 				rel: targetPath
 			});
 			diskContent = res.content;
-		} catch {
+		} catch (error) {
 			diskContent = null;
+			readFailure = classifyFileReadFailure(error);
 		}
+
+		clearUnverified(targetKey);
 
 		const currentContent = getCurrentFileContent(abs) ?? state.currentText;
 		const decision = decideFileReload({
 			diskContent,
+			readFailure,
 			baselineContent: state.initialContent,
 			currentContent
 		});
+
+		// Macchina spenta, file bloccato o collegamento caduto: non e' una
+		// cancellazione. Il contenuto in memoria resta e la scheda dice che lo
+		// stato su disco non si puo' verificare (EXT-011, F11-E3).
+		if (decision.action === 'unverified') {
+			unverifiedFiles = { ...unverifiedFiles, [targetKey]: true };
+			return;
+		}
 
 		if (decision.action === 'ignore') {
 			if (diskConflicts[targetKey]) {
@@ -446,17 +487,34 @@
 		if (!state) {
 			try {
 				await invoke('file_read', { projectPath, rel: targetPath });
-				if (loadErrors[targetKey] === 'deleted') {
+				if (loadErrors[targetKey] === 'deleted' || loadErrors[targetKey] === 'unverified') {
 					const { [targetKey]: _, ...remaining } = loadErrors;
 					loadErrors = remaining;
 				}
-			} catch {
-				loadErrors = { ...loadErrors, [targetKey]: 'deleted' };
+				clearUnverified(targetKey);
+			} catch (error) {
+				// Anche qui solo il file davvero inesistente e' «cancellato»:
+				// una macchina spenta lascia la scheda e dice «non verificabile».
+				loadErrors = {
+					...loadErrors,
+					[targetKey]: classifyFileReadFailure(error) === 'missing' ? 'deleted' : 'unverified'
+				};
 			}
 			return;
 		}
 
 		await syncFileFromDisk(projectPath, targetPath, targetKey, state);
+	}
+	/** Riprova a leggere dal disco una scheda «non verificabile» (EXT-011). */
+	async function retryUnverified() {
+		if (!projectPath || !filePath) return;
+		const key = fileKey(projectPath, filePath);
+		const state = fileStates.get(key);
+		if (!state) {
+			await load(projectPath, filePath, key);
+			return;
+		}
+		await syncFileFromDisk(projectPath, filePath, key, state);
 	}
 	async function reloadConflictFromDisk(targetPath: string) {
 		if (!projectPath) return;
@@ -710,6 +768,7 @@
 		}
 		loading = true;
 		delete loadErrors[key];
+		clearUnverified(key);
 		const endOpen = perfSpan('editor', `open ${path} uncached`);
 		try {
 			const res: { content: string } = await invoke('file_read', { projectPath: project, rel: path });
@@ -1003,6 +1062,7 @@
 			setDirty(key, false);
 			delete diskConflicts[key];
 			delete loadErrors[key];
+			clearUnverified(key);
 			if (targetPath === filePath && editor) {
 				clearGutterDebounce();
 				state.decorationIds = updateGutterDecorations(
@@ -1093,6 +1153,7 @@
 		}
 		loadErrors = {};
 		diskConflicts = {};
+		unverifiedFiles = {};
 		projectStore.closeAllFiles(projectStore.activeId);
 	}
 
@@ -1710,6 +1771,17 @@
 		{/if}
 	</div>
 
+	{#if filePath && activeFileUnverified && !activeFileError}
+		<div class="external-conflict-banner" role="status">
+			<span class="conflict-message">{m.editor_file_unverified()}</span>
+			<div class="conflict-actions">
+				<button type="button" class="ui-button ui-button-secondary" onclick={() => void retryUnverified()}>
+					{m.editor_external_reload()}
+				</button>
+			</div>
+		</div>
+	{/if}
+
 	{#if filePath && diskConflicts[fileKey(projectPath, filePath)]}
 		<div class="external-conflict-banner" role="alert">
 			<span class="conflict-message">{m.editor_external_conflict_banner()}</span>
@@ -1754,6 +1826,8 @@
 						{m.editor_file_binary()}
 					{:else if activeFileError === 'deleted'}
 						{m.editor_file_deleted()}
+					{:else if activeFileError === 'unverified'}
+						{m.editor_file_unverified()}
 					{:else}
 						{m.editor_file_load_error()}
 					{/if}
@@ -1765,6 +1839,8 @@
 						{m.editor_file_binary_hint()}
 					{:else if activeFileError === 'deleted'}
 						{m.editor_file_deleted_hint()}
+					{:else if activeFileError === 'unverified'}
+						{m.editor_file_unverified_hint()}
 					{:else}
 						{m.editor_file_load_error_hint()}
 					{/if}

@@ -53,14 +53,38 @@ interface Recorded {
 	commits: Array<{ context: TurnContext; baseline: SnapshotEntry[]; message: string }>;
 	after: TurnContext[];
 	logs: Array<{ level: 'info' | 'warn'; message: string }>;
+	/** Attese chieste dai nuovi tentativi dopo un `busy` (D-F2). */
+	waits: number[];
+	/** Attese per la fine del giro delle copie, dopo i ritardi fissi. */
+	rounds: number[];
+}
+
+interface ScriptedResult {
+	committed: string[];
+	commit: string | null;
+	skipped: string | null;
 }
 
 function tracker(options: {
 	active?: boolean;
 	snapshot?: (context: TurnContext) => Promise<SnapshotEntry[]>;
-	commit?: (context: TurnContext, baseline: SnapshotEntry[], message: string) => Promise<{ committed: string[]; commit: string | null; skipped: string | null }>;
-} = {}): { tracker: TurnTracker; recorded: Recorded } {
-	const recorded: Recorded = { snapshot: [], commits: [], after: [], logs: [] };
+	commit?: (context: TurnContext, baseline: SnapshotEntry[], message: string) => Promise<ScriptedResult>;
+	/** Esiti in ordine: il primo commit prende il primo, e cosi' via. */
+	results?: ScriptedResult[];
+	/** Le attese si risolvono da sole (per i test dei ritardi). */
+	autoWait?: boolean;
+	copyRoundRunning?: boolean;
+} = {}): { tracker: TurnTracker; recorded: Recorded; releaseWaits: () => void } {
+	const recorded: Recorded = { snapshot: [], commits: [], after: [], logs: [], waits: [], rounds: [] };
+	const gates: Array<() => void> = [];
+	const delay = (bucket: number[], ms: number): Promise<void> => {
+		bucket.push(ms);
+		if (options.autoWait) return Promise.resolve();
+		const { promise, resolve } = Promise.withResolvers<void>();
+		gates.push(resolve);
+		return promise;
+	};
+	let attempt = 0;
 	const deps: TurnCommitDeps = {
 		active: () => options.active ?? true,
 		snapshot: async (ctx) => {
@@ -69,13 +93,24 @@ function tracker(options: {
 		},
 		commit: async (ctx, baseline, message) => {
 			recorded.commits.push({ context: ctx, baseline, message });
-			return options.commit ? options.commit(ctx, baseline, message) : { committed: ['a.ts'], commit: 'abc1234', skipped: null };
+			const scripted = options.results?.[attempt++];
+			if (scripted) return scripted;
+			return options.commit
+				? options.commit(ctx, baseline, message)
+				: { committed: ['a.ts'], commit: 'abc1234', skipped: null };
 		},
 		machineName: (machine) => (machine === 'local' ? 'Questo computer' : 'Windows'),
 		afterCommit: (ctx) => recorded.after.push(ctx),
+		wait: (ms) => delay(recorded.waits, ms),
+		copyRoundRunning: () => options.copyRoundRunning ?? false,
+		copyRoundIdle: (ms) => delay(recorded.rounds, ms),
 		log: (level, message) => recorded.logs.push({ level, message })
 	};
-	return { tracker: createTurnTracker(deps), recorded };
+	const releaseWaits = () => {
+		const ready = gates.splice(0);
+		for (const resolve of ready) resolve();
+	};
+	return { tracker: createTurnTracker(deps), recorded, releaseWaits };
 }
 
 describe('Commit di fine turno (R-MI-73)', () => {
@@ -356,5 +391,107 @@ describe('Commit di fine turno (R-MI-73)', () => {
 		// considererebbe cambiato ogni file.
 		const baseline = sent[1].args.baseline as SnapshotEntry[];
 		assert.deepEqual(Object.keys(baseline[0]).sort(), ['hash', 'path']);
+	});
+
+	// ── D-F2: commit trovato `busy` ───────────────────────────────────────
+
+	it('un commit trovato busy riprova e committa il lavoro del turno', async () => {
+		const baseline: SnapshotEntry[] = [{ path: 'a.ts', hash: 'prima' }];
+		const { tracker: commit, recorded } = tracker({
+			snapshot: async () => baseline,
+			results: [
+				{ committed: [], commit: null, skipped: 'busy' },
+				{ committed: ['a.ts'], commit: 'abc1234', skipped: null }
+			],
+			autoWait: true
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		await commit.settle();
+
+		assert.equal(recorded.commits.length, 2, 'primo tentativo piu\' quello riuscito');
+		// La base del turno e' la stessa: `busy` non l'ha consumata.
+		assert.deepEqual(recorded.commits[1].baseline, baseline);
+		assert.equal(recorded.commits[1].message, 'Studio · Windows · Sistemare il login');
+		assert.deepEqual(recorded.waits, [2_000], 'prima attesa di 2 secondi');
+		assert.equal(recorded.after.length, 1, 'la sincronizzazione riparte una volta sola');
+	});
+
+	it('dopo i cinque ritardi riprova a ogni fine del giro delle copie', async () => {
+		const baseline: SnapshotEntry[] = [{ path: 'a.ts', hash: 'prima' }];
+		const busy = { committed: [], commit: null, skipped: 'busy' };
+		const { tracker: commit, recorded } = tracker({
+			snapshot: async () => baseline,
+			results: [busy, busy, busy, busy, busy, busy, { committed: ['a.ts'], commit: 'abc1234', skipped: null }],
+			autoWait: true,
+			copyRoundRunning: true
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		await commit.settle();
+
+		assert.deepEqual(recorded.waits, [2_000, 5_000, 15_000, 30_000, 60_000]);
+		assert.deepEqual(recorded.rounds, [60_000], 'poi aspetta la fine del giro delle copie');
+		assert.equal(recorded.commits.length, 7);
+		assert.equal(recorded.after.length, 1);
+	});
+
+	it('un turno nuovo prima del successo tiene i file del turno precedente committabili', async () => {
+		let snapshots = 0;
+		const first: SnapshotEntry[] = [{ path: 'a.ts', hash: 'h0' }];
+		const second: SnapshotEntry[] = [
+			{ path: 'a.ts', hash: 'h1' },
+			{ path: 'b.ts', hash: 'h9' }
+		];
+		const { tracker: commit, recorded, releaseWaits } = tracker({
+			snapshot: async () => (snapshots++ === 0 ? first : second),
+			results: [{ committed: [], commit: null, skipped: 'busy' }]
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		assert.deepEqual(recorded.waits, [2_000], 'il tentativo e\' in attesa');
+
+		// Nuovo turno prima che il tentativo riesca. La base resta quella
+		// vecchia: `b.ts` era pulito prima del turno 1, quindi il suo contenuto
+		// di adesso e' proprio il cambiamento da committare. Se lo mettessimo
+		// nella base con l'impronta nuova sembrerebbe «sporco da prima» e non
+		// verrebbe mai committato.
+		await commit.onTurnStart(ctx);
+		assert.deepEqual(commit.baselineFor(ctx.sessionKey), [{ path: 'a.ts', hash: 'h0' }]);
+		releaseWaits();
+		await commit.settle();
+		assert.equal(recorded.commits.length, 1, 'il turno vecchio non riparte: la base e\' passata al nuovo');
+
+		await commit.onTurnEnd(ctx, 'normal');
+		assert.equal(recorded.commits.length, 2);
+		assert.deepEqual(recorded.commits[1].baseline, [{ path: 'a.ts', hash: 'h0' }]);
+		assert.equal(recorded.after.length, 1);
+	});
+
+	it('un turno finito male non butta il commit rimasto busy del turno prima', async () => {
+		let snapshots = 0;
+		const first: SnapshotEntry[] = [{ path: 'a.ts', hash: 'h0' }];
+		const second: SnapshotEntry[] = [{ path: 'a.ts', hash: 'h1' }];
+		const { tracker: commit, recorded, releaseWaits } = tracker({
+			snapshot: async () => (snapshots++ === 0 ? first : second),
+			results: [{ committed: [], commit: null, skipped: 'busy' }]
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		// Il turno nuovo parte e finisce male: il tentativo in pausa riparte
+		// con la sua base, non si perde.
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'error');
+		assert.equal(recorded.commits.length, 1, 'il turno fallito non committa');
+
+		releaseWaits();
+		await commit.settle();
+		assert.equal(recorded.commits.length, 2);
+		assert.deepEqual(recorded.commits[1].baseline, first);
+		assert.equal(recorded.after.length, 1);
 	});
 });

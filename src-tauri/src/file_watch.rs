@@ -36,8 +36,19 @@ impl Drop for WatcherHandle {
     }
 }
 
+/// Chi osserva dei percorsi: la WebView che li ha aperti e, quando la
+/// richiesta arriva instradata, il peer del collegamento. Servono perche' una
+/// WebView ricaricata o un peer uscito non lasciano il watcher acceso per
+/// sempre su percorsi che nessuno guarda piu' (EXT-011, F11-E4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchOwner {
+    window: String,
+    peer: Option<String>,
+    paths: Vec<String>,
+}
+
 struct WatcherState {
-    owners: HashMap<String, Vec<String>>,
+    owners: HashMap<String, WatchOwner>,
     active_handle: Option<WatcherHandle>,
 }
 
@@ -49,17 +60,62 @@ static WATCHER_STATE: LazyLock<Mutex<WatcherState>> = LazyLock::new(|| {
 });
 
 /// Unisce i percorsi di tutti gli owner registrati rimuovendo eventuali duplicati.
-pub fn union_owner_paths(owners: &HashMap<String, Vec<String>>) -> Vec<String> {
+pub fn union_owner_paths(owners: &HashMap<String, WatchOwner>) -> Vec<String> {
     let mut union = Vec::new();
     let mut seen = HashSet::new();
-    for paths in owners.values() {
-        for p in paths {
+    for owner in owners.values() {
+        for p in &owner.paths {
             if seen.insert(p.clone()) {
                 union.push(p.clone());
             }
         }
     }
     union
+}
+
+/// Toglie gli owner scelti dal predicato; vero se ne ha tolto almeno uno.
+/// Separata dalla ricostruzione del watcher per essere provata senza Tauri.
+fn detach_matching(state: &mut WatcherState, matches: impl Fn(&WatchOwner) -> bool) -> bool {
+    let before = state.owners.len();
+    state.owners.retain(|_, owner| !matches(owner));
+    state.owners.len() != before
+}
+
+/// Stacca gli owner aperti da una WebView che si sta ricaricando (F11-E4):
+/// la WebView nuova registra i suoi al primo disegno, quelli vecchi non
+/// tornano utili a nessuno e terrebbero acceso il watcher di sistema.
+pub fn detach_window(app: &AppHandle, label: &str) -> usize {
+    let mut state = WATCHER_STATE.lock();
+    let before = state.owners.len();
+    // Gli owner di un peer arrivano instradati dalla WebView principale ma
+    // restano legati al peer: si tolgono alla sua uscita, non alla ricarica.
+    detach_matching(&mut state, |owner| owner.peer.is_none() && owner.window == label);
+    let removed = before - state.owners.len();
+    if removed == 0 {
+        return 0;
+    }
+    let all_paths = union_owner_paths(&state.owners);
+    if let Err(error) = rebuild_watcher_locked(app, &mut state, all_paths) {
+        crate::studio_log::info("file_watch", format!("Ricostruzione dopo lo stacco della finestra {label}: {error}"));
+    }
+    removed
+}
+
+/// Stacca gli owner di un peer disconnesso o revocato (F11-E4): le sue schede
+/// sono chiuse, i suoi percorsi escono dall'osservazione.
+pub fn detach_peer(app: &AppHandle, peer: &str) -> usize {
+    let mut state = WATCHER_STATE.lock();
+    let before = state.owners.len();
+    detach_matching(&mut state, |owner| owner.peer.as_deref() == Some(peer));
+    let removed = before - state.owners.len();
+    if removed == 0 {
+        return 0;
+    }
+    let all_paths = union_owner_paths(&state.owners);
+    if let Err(error) = rebuild_watcher_locked(app, &mut state, all_paths) {
+        crate::studio_log::info("file_watch", format!("Ricostruzione dopo lo stacco del peer {peer}: {error}"));
+    }
+    removed
 }
 
 /// Rimuove l'eventuale prefisso UNC di Windows (`\\?\`) dal percorso canonico.
@@ -256,9 +312,19 @@ fn rebuild_watcher_locked(
 #[command]
 pub async fn file_watch_set(
     app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: tauri::ipc::Request<'_>,
     owner: String,
     paths: Vec<String>,
 ) -> Result<(), String> {
+    // L'intestazione la mette solo `link::serve_request`: senza, la richiesta
+    // e' della finestra locale. Il peer non si fida della WebView (R-MI-09).
+    let peer = request
+        .headers()
+        .get("x-studio-authenticated-peer")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let window = window.label().to_owned();
     // Unione e ricostruzione sotto lo stesso lock (S8-09): prima si calcolava
     // l'unione, si rilasciava e poi si ricostruiva, cosi' due proprietari
     // concorrenti (editor, split, companion) potevano ricostruire con un'unione
@@ -269,7 +335,7 @@ pub async fn file_watch_set(
         if paths.is_empty() {
             state.owners.remove(&owner);
         } else {
-            state.owners.insert(owner, paths);
+            state.owners.insert(owner, WatchOwner { window, peer, paths });
         }
         let all_paths = union_owner_paths(&state.owners);
         rebuild_watcher_locked(&app, &mut state, all_paths)
@@ -296,11 +362,19 @@ mod tests {
         dir
     }
 
+    fn owner(window: &str, peer: Option<&str>, paths: &[&str]) -> WatchOwner {
+        WatchOwner {
+            window: window.to_string(),
+            peer: peer.map(str::to_owned),
+            paths: paths.iter().map(|path| path.to_string()).collect(),
+        }
+    }
+
     #[test]
     fn unione_percorsi_tra_piu_proprietari() {
         let mut owners = HashMap::new();
-        owners.insert("editor:1".to_string(), vec!["/progetto/a.rs".to_string(), "/progetto/b.rs".to_string()]);
-        owners.insert("editor:2".to_string(), vec!["/progetto/b.rs".to_string(), "/progetto/c.rs".to_string()]);
+        owners.insert("editor:1".to_string(), owner("main", None, &["/progetto/a.rs", "/progetto/b.rs"]));
+        owners.insert("editor:2".to_string(), owner("main", None, &["/progetto/b.rs", "/progetto/c.rs"]));
 
         let mut uniti = union_owner_paths(&owners);
         uniti.sort();
@@ -310,6 +384,30 @@ mod tests {
         owners.remove("editor:1");
         let uniti_dopo = union_owner_paths(&owners);
         assert_eq!(uniti_dopo, vec!["/progetto/b.rs", "/progetto/c.rs"]);
+    }
+
+    #[test]
+    fn staccare_un_peer_toglie_i_suoi_percorsi() {
+        let mut state = WatcherState { owners: HashMap::new(), active_handle: None };
+        state.owners.insert("editor:peer".to_string(), owner("main", Some("mac"), &["/progetto/remoto.rs"]));
+        state.owners.insert("editor:locale".to_string(), owner("main", None, &["/progetto/locale.rs"]));
+
+        assert!(detach_matching(&mut state, |candidate| candidate.peer.as_deref() == Some("mac")));
+        assert_eq!(union_owner_paths(&state.owners), vec!["/progetto/locale.rs"]);
+        assert!(!detach_matching(&mut state, |candidate| candidate.peer.as_deref() == Some("mac")), "un peer gia' staccato non toglie altro");
+    }
+
+    #[test]
+    fn staccare_la_finestra_toglie_solo_i_proprietari_locali() {
+        let mut state = WatcherState { owners: HashMap::new(), active_handle: None };
+        state.owners.insert("editor:peer".to_string(), owner("main", Some("mac"), &["/progetto/condiviso.rs"]));
+        state.owners.insert("editor:main".to_string(), owner("main", None, &["/progetto/della-finestra.rs"]));
+        state.owners.insert("companion:1".to_string(), owner("companion", None, &["/progetto/companion.rs"]));
+
+        assert!(detach_matching(&mut state, |candidate| candidate.peer.is_none() && candidate.window == "main"));
+        let mut rest: Vec<&str> = state.owners.keys().map(String::as_str).collect();
+        rest.sort();
+        assert_eq!(rest, vec!["companion:1", "editor:peer"], "il peer e le altre finestre restano osservati");
     }
 
     #[test]

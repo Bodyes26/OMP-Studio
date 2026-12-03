@@ -30,6 +30,7 @@
 	import ProvidersStep from './ProvidersStep.svelte';
 	import RolesStep from './RolesStep.svelte';
 	import { saveRoles } from './setupRoles.ts';
+	import { rolesReady, saveRolesStep } from './setupRoleChoices.ts';
 	import './setup.css';
 
 	let { onClose }: { onClose: () => void } = $props();
@@ -44,6 +45,8 @@
 	let leaving = $state(false);
 	let browsing = $state(false);
 	let savingRoles = $state(false);
+	/** Un salvataggio dei ruoli fallito resta visibile: il passo non si segna fatto. */
+	let rolesError = $state<string | null>(null);
 	let scale = $state(1);
 	let skipRuin: (() => void) | null = null;
 	/** Vero se omp era già usabile quando si è passati alla TUI (SET-004). */
@@ -65,7 +68,7 @@
 	const canContinue = $derived.by(() => {
 		if (step === 'engine') return setupFlow.engine.phase === 'ready';
 		if (step === 'providers') return setupFlow.connectedProviders.length > 0 || (status?.hasCredentials ?? false);
-		if (step === 'roles') return !!status?.defaultModel || Object.keys(setupFlow.rolePicks).length > 0;
+		if (step === 'roles') return rolesReady(status?.defaultModel ?? null, setupFlow.rolePicks, setupFlow.roleProposal);
 		return true;
 	});
 
@@ -177,18 +180,31 @@
 		// salva una volta sola quando l'utente conferma (contratto setupRoles).
 		if (step === 'roles') {
 			savingRoles = true;
+			rolesError = null;
 			try {
 				// La proposta si rilegge qui invece di fidarsi di quella mostrata:
 				// fra la card e «Continua» il catalogo può essere cambiato.
 				await setupFlow.proposeRoles();
-				await saveRoles(setupFlow.rolePicks, setupFlow.roleProposal);
-				const next = await setupFlow.readStatus();
-				if (next) setupFlow.status = next;
+				const saved = await saveRolesStep(
+					() => saveRoles(setupFlow.rolePicks, setupFlow.roleProposal),
+					() => {
+						rolesError = m.setup2_roles_save_failed();
+					}
+				);
+				// Senza salvataggio il passo non e' fatto: si resta qui, con l'errore
+				// visibile, invece di scrivere un progresso che dice il falso.
+				if (!saved) return;
+				const nextStatus = await setupFlow.readStatus();
+				if (nextStatus) setupFlow.status = nextStatus;
 			} catch (e) {
+				rolesError = m.setup2_roles_save_failed();
 				console.error('Salvataggio dei ruoli', e);
+				return;
 			} finally {
 				savingRoles = false;
 			}
+		} else {
+			rolesError = null;
 		}
 
 		const next = SETUP_STEPS.slice(idx + 1).find((id) => !setupFlow.done.includes(id)) ?? 'summary';
@@ -197,6 +213,7 @@
 
 	function goBack() {
 		if (idx === 0) return;
+		rolesError = null;
 		setupFlow.step = SETUP_STEPS[idx - 1];
 	}
 
@@ -217,6 +234,7 @@
 	function navigate(target: SetupStepId) {
 		if (target === setupFlow.step) return;
 		if (!setupFlow.done.includes(target) && target !== setupFlow.firstOpenStep) return;
+		rolesError = null;
 		setupFlow.step = target;
 	}
 
@@ -253,7 +271,9 @@
 
 	function exitSetup() {
 		confirm = null;
-		void setupFlow.saveProgress(step, false);
+		// In modalita' ritorno il setup era gia' completo (SET-041): riscriverlo
+		// come incompleto farebbe riaprire il primo avvio al prossimo lancio.
+		if (setupFlow.mode === 'first') void setupFlow.saveProgress(step, false);
 		setupFlow.close();
 		onClose();
 	}
@@ -311,6 +331,12 @@
 									<span class="su-trace">{notice}</span>
 								</div>
 							{/each}
+							{#if rolesError}
+								<div class="trace" role="alert">
+									<span class="trace-icon" aria-hidden="true"><IconWarning /></span>
+									<span class="su-trace">{rolesError}</span>
+								</div>
+							{/if}
 						</header>
 
 						<div class="su-scroll body">

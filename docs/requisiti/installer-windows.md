@@ -52,6 +52,7 @@ Fonti utente, 2026-11-10, sessione corrente:
 | 2026-11-10 | IWN-005, 006, 008, 009 | Finestra nativa aperta senza installare | API reali: lingua `it`, Mica disponibile, versione installata rilevata, cartella bloccata e Studio aperto; pulsante installazione disabilitato. Chiusura dell'installer riuscita, nessun errore JS. La cattura CDP non include il compositing Mica del desktop. | Snapshot e osservazione del webview nativo su porta CDP locale, sessione corrente. |
 | 2026-11-10 | IWN-003, 008 | Test Rust di cartella, validazione e confronto versioni | 3 test passati; clippy del crate senza warning. | `cargo test -p omp-studio-setup`, `cargo clippy -p omp-studio-setup --all-targets -- -D warnings`, sessione corrente. |
 | 2026-11-10 | Integrazione frontend | `npm run check` e parsing dei quattro script JavaScript modificati/nuovi | Check: 0 errori, 7 warning in file fuori modifica; `node --check` riuscito. | Output della sessione corrente. |
+| 2026-12-03 | Installazione con un comando | Comando di README e `install-windows.cmd` con `%TEMP%` che contiene spazi (F11-U8) | Virgolette aggiunte in download ed esecuzione; CRLF del `.cmd` conservato. Prova su PC con `TEMP` con spazi ancora da fare. | Diff della sessione corrente. |
 
 **Accettazione end-to-end ancora aperta:** installazione reale (cartella e collegamenti),
 avvio finale di Studio, aggiornamento reale da una versione precedente, macchina senza

@@ -202,11 +202,11 @@
 	"lab_watch_start": ["routed", "read"],
 	"lab_watch_stop": ["routed", "read"],
 	"lab_export": ["routed", "files"],
-	"lab_preview_publish_shared": ["routed", "read"],
-	"lab_preview_publish": ["routed", "read"],
-	"lab_preview_unpublish": ["routed", "read"],
+	"lab_preview_publish_shared": ["routed", "files"],
+	"lab_preview_publish": ["routed", "files"],
+	"lab_preview_unpublish": ["routed", "files"],
 
-	"studio_preview_publish": ["routed", "read"],
+	"studio_preview_publish": ["routed", "files"],
 	"studio_preview_ack": ["routed", "read"],
 
 	"stage_chat_attachment": ["routed", "agents"],

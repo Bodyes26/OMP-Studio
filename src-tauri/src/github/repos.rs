@@ -381,6 +381,15 @@ pub async fn github_clone_repo(repo_url: String, target_path: String) -> Result<
         cmd.stderr(std::process::Stdio::piped());
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
+        // G5: come per il fetch in background di `sync.rs`, il clone guida un
+        // proprio gruppo di processi. All'annullamento si abbatte l'albero
+        // intero: `git-upload-pack` (o un helper ssh) non resta vivo a tenere
+        // aperti i tubi dopo che git e' stato ucciso.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let spawned = cmd.spawn();
         let mut child = match spawned {
             Ok(child) => child,
@@ -394,18 +403,25 @@ pub async fn github_clone_repo(repo_url: String, target_path: String) -> Result<
         };
         // Le pipe si drenano su thread dedicati: un clone molto grande
         // riempirebbe il buffer e bloccherebbe il figlio.
+        //
+        // G5: dopo un annullamento la lettura ha un tetto. Se un nipote
+        // sopravvive al gruppo (o un helper non si lascia uccidere), i tubi
+        // restano aperti e `join` aspetterebbe per sempre: il pulsante
+        // «Annulla» non tornerebbe mai.
         use std::io::Read;
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
-        let stdout_reader = std::thread::spawn(move || {
+        let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+        let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+        let _stdout_reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(pipe) = stdout_pipe.as_mut() { let _ = pipe.read_to_end(&mut buf); }
-            buf
+            let _ = stdout_tx.send(buf);
         });
-        let stderr_reader = std::thread::spawn(move || {
+        let _stderr_reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(pipe) = stderr_pipe.as_mut() { let _ = pipe.read_to_end(&mut buf); }
-            buf
+            let _ = stderr_tx.send(buf);
         });
 
         let pid = child.id();
@@ -421,8 +437,9 @@ pub async fn github_clone_repo(repo_url: String, target_path: String) -> Result<
             let _ = child.kill();
             let _ = child.wait();
         }
-        let stdout = stdout_reader.join().unwrap_or_default();
-        let stderr = stderr_reader.join().unwrap_or_default();
+        const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+        let stdout = stdout_rx.recv_timeout(DRAIN_TIMEOUT).unwrap_or_default();
+        let stderr = stderr_rx.recv_timeout(DRAIN_TIMEOUT).unwrap_or_default();
         forget_clone_cancel(&target_path);
 
         // RV-G9: la cartella parziale non deve restare. Era assente prima del
@@ -1201,5 +1218,57 @@ mod tests {
         assert!(wait_clone(&mut child, &cancel).is_none(), "l'annullamento deve interrompere");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// G5: verso un server che accetta la connessione e non risponde, il clone
+    /// resta appeso. L'annullamento deve farlo tornare entro pochi secondi —
+    /// il gruppo di processi porta via anche l'helper di rete, che altrimenti
+    /// terrebbe aperti i tubi — e la cartella parziale non deve restare.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn l_annullamento_del_clone_torna_e_toglie_la_cartella_parziale() {
+        use std::time::Duration;
+
+        // Un server che accetta e non risponde: git resta nel saluto iniziale.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::sleep(Duration::from_secs(20));
+                drop(stream);
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("studio-clone-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("clone");
+        let target_str = target.to_string_lossy().to_string();
+        let url = format!("http://127.0.0.1:{port}/repo.git");
+
+        let clone = tokio::spawn(github_clone_repo(url, target_str.clone()));
+        // Si aspetta che il clone sia registrato: annullarlo prima non
+        // troverebbe il gettone e la richiesta andrebbe persa.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !CLONE_CANCELS.lock().unwrap().contains_key(&target_str) {
+            assert!(std::time::Instant::now() < deadline, "il clone non e' partito");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        github_cancel_clone(target_str.clone()).await.unwrap();
+
+        let result = tokio::time::timeout(Duration::from_secs(15), clone)
+            .await
+            .expect("il clone e' rimasto appeso dopo l'annullamento")
+            .unwrap();
+        let error = result.expect_err("il clone doveva essere annullato");
+        assert!(
+            error.contains("annullata") || error.contains("cancelled"),
+            "messaggio inatteso: {error}"
+        );
+        assert!(!target.exists(), "la cartella parziale e' rimasta");
+        assert!(
+            !CLONE_CANCELS.lock().unwrap().contains_key(&target_str),
+            "la richiesta di annullamento non deve restare appesa"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

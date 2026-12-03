@@ -17,6 +17,15 @@
  * invece si committa, perche' il lavoro fatto fino a quel punto e' comunque
  * lavoro del turno.
  *
+ * Se il backend risponde `busy` (cartella occupata da un giro delle copie o
+ * da un'altra chat) la base non si butta: il commit riprova con attesa
+ * crescente di 2, 5, 15, 30, 60 secondi e poi a ogni fine del giro delle
+ * copie. Se intanto parte un turno nuovo, il turno nuovo usa la base vecchia
+ * (non la sua istantanea, che ha gia' il contenuto cambiato: usarla farebbe
+ * sembrare quei file sporchi da prima), quindi i file del turno precedente
+ * restano nell'auto-commit. Un turno nuovo che finisce male non butta il
+ * tentativo in pausa: riparte da solo (D-F2).
+ *
  * La logica sta in un oggetto con dipendenze iniettate: i test la esercitano
  * con un `invoke` finto, senza aprire store ne' collegamenti. L'aggancio agli
  * store veri sta in `turnCommitLive.ts`, cosi' questo modulo resta caricabile
@@ -25,6 +34,7 @@
 
 import type { MachineId } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { copyRoundIdle, copyRoundRunning } from './copyRound.ts';
 import type { Project } from './projects.svelte';
 
 /** Voce dell'istantanea dei file sporchi: percorso e impronta del contenuto. */
@@ -75,6 +85,12 @@ export interface TurnCommitDeps {
 	machineName(machine: MachineId): string | Promise<string>;
 	/** Dopo un commit riuscito: la sincronizzazione delle copie deve ripartire. */
 	afterCommit(context: TurnContext): void;
+	/** Attesa fra un tentativo e il successivo (D-F2). */
+	wait(ms: number): Promise<void>;
+	/** C'e' un giro delle copie in corso adesso? */
+	copyRoundRunning(): boolean;
+	/** Si risolve alla fine del giro delle copie, o al tetto indicato. */
+	copyRoundIdle(timeoutMs: number): Promise<void>;
 	log(level: 'info' | 'warn', message: string): void;
 }
 
@@ -151,6 +167,15 @@ export function createTurnCommitDeps(ipc: TurnCommitIpc): TurnCommitDeps {
 		afterCommit: (context) => {
 			if (context.project) ipc.afterCommit(context.project);
 		},
+		// Un `setTimeout` vero: nella finestra l'attesa crescente di D-F2 e'
+		// quella che l'utente percepisce. I test la sostituiscono.
+		wait: (ms) => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			setTimeout(resolve, ms);
+			return promise;
+		},
+		copyRoundRunning,
+		copyRoundIdle,
 		log: (level, message) => ipc.log(level, message)
 	};
 }
@@ -162,6 +187,26 @@ export interface TurnTracker {
 	onTurnEnd(context: TurnContext, outcome: TurnOutcome): Promise<void>;
 	/** Baseline ancora in attesa di fine turno, per i test e il log. */
 	baselineFor(sessionKey: string): SnapshotEntry[] | null;
+	/**
+	 * Attende i nuovi tentativi in volo. I test la usano con attese iniettate
+	 * che si risolvono subito; nella finestra non serve a nessuno.
+	 */
+	settle(): Promise<void>;
+}
+
+/**
+ * Attese fra i tentativi dopo un `busy` (D-F2): 2, 5, 15, 30, 60 secondi.
+ * Esaurite queste si riprova a ogni fine del giro delle copie, e comunque
+ * almeno una volta al minuto se nessun giro e' in corso.
+ */
+const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+const ROUND_WAIT_MS = 60_000;
+
+/** Un commit di fine turno rimasto da fare dopo un `busy`. */
+interface PendingCommit {
+	baseline: SnapshotEntry[];
+	context: TurnContext;
+	message: string;
 }
 
 export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
@@ -174,10 +219,85 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 	 * che il turno dopo userebbe come se fosse la propria.
 	 */
 	const openTurn = new Map<string, number>();
+	/** Commit rimandati da un `busy`, pronti a ripartire (D-F2). */
+	const pending = new Map<string, PendingCommit>();
+	/**
+	 * Commit in pausa perche' un turno nuovo sta lavorando: la loro base resta
+	 * quella del turno vecchio, cosi' i file che ha cambiato restano
+	 * «cambiati» (`changed_since` tratta come pulito cio' che manca dalla
+	 * base, quindi usare l'istantanea nuova li farebbe sparire).
+	 */
+	const carried = new Map<string, PendingCommit>();
+	/** Tentativi in volo, per `settle` nei test. */
+	const tasks = new Set<Promise<void>>();
 	let turnSeq = 0;
 
 	function baselineFor(sessionKey: string): SnapshotEntry[] | null {
 		return baselines.get(sessionKey) ?? null;
+	}
+
+	/**
+	 * Rimanda il commit di un turno trovato `busy`: la base resta qui finche'
+	 * un tentativo non riesce, o finche' un turno nuovo non lo mette in pausa
+	 * (D-F2). Senza questo, il lavoro dell'agente restava nel working tree e
+	 * nessuno lo committava piu'.
+	 */
+	function scheduleRetry(sessionKey: string, pendingState: PendingCommit): void {
+		// Copia con identita' nuova: un tentativo rimasto in volo dalla stessa
+		// base (turno nuovo + fine male) deve fermarsi al controllo qui sotto.
+		const state: PendingCommit = { ...pendingState };
+		carried.delete(sessionKey);
+		pending.set(sessionKey, state);
+		const task = (async () => {
+			let step = 0;
+			for (;;) {
+				const delay = RETRY_DELAYS_MS[step];
+				if (delay !== undefined) {
+					await deps.wait(delay);
+				} else if (deps.copyRoundRunning()) {
+					await deps.copyRoundIdle(ROUND_WAIT_MS);
+				} else {
+					await deps.wait(ROUND_WAIT_MS);
+				}
+				// Un turno nuovo ha preso in carico la base (o il commit e'
+				// riuscito): questa attesa non serve piu'.
+				if (pending.get(sessionKey) !== state) return;
+				let result;
+				try {
+					result = await deps.commit(state.context, state.baseline, state.message);
+				} catch (error) {
+					pending.delete(sessionKey);
+					deps.log('warn', `commit di fine turno non riuscito: ${String(error)}`);
+					return;
+				}
+				if (pending.get(sessionKey) !== state) {
+					// Un turno nuovo ha preso la base: se intanto il commit e'
+					// riuscito il lavoro e' comunque arrivato.
+					if (result.commit) deps.afterCommit(state.context);
+					return;
+				}
+				if (result.commit) {
+					pending.delete(sessionKey);
+					deps.log(
+						'info',
+						`commit di fine turno ${result.commit.slice(0, 8)} (${result.committed.length} file)`
+					);
+					deps.afterCommit(state.context);
+					return;
+				}
+				if (result.skipped && result.skipped !== 'busy') {
+					pending.delete(sessionKey);
+					deps.log('info', `commit di fine turno saltato: ${result.skipped}`);
+					return;
+				}
+				step = delay === undefined ? RETRY_DELAYS_MS.length : step + 1;
+			}
+		})();
+		tasks.add(task);
+		void task.then(
+			() => tasks.delete(task),
+			() => tasks.delete(task)
+		);
 	}
 
 	async function onTurnStart(context: TurnContext): Promise<void> {
@@ -188,26 +308,56 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 		openTurn.set(context.sessionKey, turn);
 		if (!context.cwd || !context.project) return;
 		if (!(await deps.active(context))) return;
+		// D-F2: il tentativo rimasto `busy` si mette in pausa mentre il turno
+		// nuovo lavora. La sua base NON si fonde con la nuova istantanea: per
+		// un file cambiato dal turno vecchio l'istantanea nuova ha gia' il
+		// contenuto cambiato, e usarlo come base lo farebbe sembrare «sporco
+		// da prima», quindi non verrebbe mai committato.
+		const running = pending.get(context.sessionKey) ?? null;
+		if (running) {
+			pending.delete(context.sessionKey);
+			carried.set(context.sessionKey, running);
+		}
+		const paused = carried.get(context.sessionKey) ?? null;
 		try {
 			const entries = await deps.snapshot(context);
 			// Nel frattempo il turno puo' essere finito o riaperto: in entrambi
 			// i casi questa istantanea non descrive il turno in corso.
 			if (openTurn.get(context.sessionKey) !== turn) return;
-			baselines.set(context.sessionKey, entries);
+			baselines.set(context.sessionKey, paused?.baseline ?? entries);
 		} catch (error) {
 			deps.log('warn', `istantanea del turno non letta: ${String(error)}`);
+			// Senza istantanea resta valida la base del turno rimasto `busy`:
+			// i suoi file erano gia' cambiati prima di questo turno.
+			if (paused && openTurn.get(context.sessionKey) === turn) {
+				baselines.set(context.sessionKey, paused.baseline);
+			}
 		}
 	}
 
 	async function onTurnEnd(context: TurnContext, outcome: TurnOutcome): Promise<void> {
-		const baseline = baselines.get(context.sessionKey) ?? null;
+		const own = baselines.get(context.sessionKey) ?? null;
+		const running = pending.get(context.sessionKey) ?? null;
+		const paused = carried.get(context.sessionKey) ?? null;
 		baselines.delete(context.sessionKey);
 		openTurn.delete(context.sessionKey);
-		if (!commitsOnOutcome(outcome)) return;
-		if (!context.cwd || !context.project) return;
+		pending.delete(context.sessionKey);
+		carried.delete(context.sessionKey);
+		const resumable = running ?? paused;
+		if (!commitsOnOutcome(outcome)) {
+			// D-F2: un turno finito male non butta il commit rimasto `busy`. Il
+			// suo lavoro e' di un turno concluso, non di questo.
+			if (resumable) scheduleRetry(context.sessionKey, resumable);
+			return;
+		}
+		if (!context.cwd || !context.project) {
+			if (resumable) scheduleRetry(context.sessionKey, resumable);
+			return;
+		}
 		// Senza baseline il turno e' partito prima che questa funzione fosse
 		// ascoltata: non si sa cosa ha toccato l'agente, e un commit «di tutto»
 		// prenderebbe anche il lavoro a mano (R-MI-73 lo vieta).
+		const baseline = own ?? resumable?.baseline ?? null;
 		if (baseline === null) return;
 		if (!(await deps.active(context))) return;
 		try {
@@ -216,6 +366,11 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 			if (result.commit) {
 				deps.log('info', `commit di fine turno ${result.commit.slice(0, 8)} (${result.committed.length} file)`);
 				deps.afterCommit(context);
+			} else if (result.skipped === 'busy') {
+				// D-F2: la cartella e' occupata. La base resta qui e il commit
+				// riprova da solo; `busy` non consuma niente.
+				deps.log('info', 'commit di fine turno rimandato: cartella occupata');
+				scheduleRetry(context.sessionKey, { baseline, context, message });
 			} else if (result.skipped) {
 				deps.log('info', `commit di fine turno saltato: ${result.skipped}`);
 			}
@@ -226,5 +381,11 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 		}
 	}
 
-	return { onTurnStart, onTurnEnd, baselineFor };
+	async function settle(): Promise<void> {
+		while (tasks.size > 0) {
+			await Promise.all([...tasks]);
+		}
+	}
+
+	return { onTurnStart, onTurnEnd, baselineFor, settle };
 }

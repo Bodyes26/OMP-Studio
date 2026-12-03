@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { projectOrder } from '../src/lib/stores/projectOrder.svelte.ts';
 import { normalizeProjectPath, pathKey } from '../src/lib/utils/paths.ts';
-import { buildRootEntries, resolveOpenRouteDecision, type ExternalRoute } from '../src/lib/externalOpen.svelte.ts';
+import { buildRootEntries, resolveOpenRouteDecision, routingRootEntries, type ExternalRoute } from '../src/lib/externalOpen.svelte.ts';
 import { isMermaidFileName, computeMermaidPreviewState } from '../src/lib/mermaidSvg.ts';
 import { MAIN_LANE_ID } from '../src/lib/types/lanes.ts';
 
@@ -158,6 +158,59 @@ describe('File esterni (EXT-002..010)', () => {
 			metas.some((m) => pathKey(m.path) === pathKey(extPath)),
 			false
 		);
+	});
+
+	it('openExternal non riusa un progetto remoto con lo stesso percorso (EXT-003, F11-E2)', () => {
+		const workdir = '/tmp/repos/remote-copy';
+		const remoteId = projectStore.openProject(workdir);
+		assert.ok(remoteId);
+		const remote = projectStore.projects.find((p) => p.id === remoteId);
+		assert.ok(remote);
+		// Stessa cartella, ma la copia che esegue il lavoro e' un'altra macchina.
+		remote.machineId = 'pc';
+
+		const localId = projectStore.openExternal(workdir);
+		assert.ok(localId);
+		assert.notEqual(localId, remoteId, 'la tessera remota non va riusata per un file locale');
+		const local = projectStore.projects.find((p) => p.id === localId);
+		assert.ok(local);
+		assert.equal(projectStore.isRemote(local), false);
+		assert.equal(local.external, true);
+		assert.equal(projectStore.isRemote(remote), true);
+		assert.equal(remote.canonicalProjectPath, normalizeProjectPath(workdir), 'la tessera remota resta com\'era');
+	});
+
+	it('external_route riceve solo le radici dei progetti locali (EXT-003, EXT-008, F11-E1)', () => {
+		const workdir = normalizeProjectPath('/repos/shared-app');
+		const local = {
+			id: 'local-copy',
+			canonicalProjectPath: workdir,
+			machineId: 'local',
+			lane: { laneId: MAIN_LANE_ID, workspacePath: workdir }
+		};
+		const remote = {
+			...local,
+			id: 'remote-copy',
+			machineId: 'pc'
+		};
+
+		const entries = routingRootEntries([local, remote]);
+		assert.equal(entries.length, 1, 'la radice della copia remota non entra nel confronto');
+		assert.equal(entries[0].projectId, 'local-copy');
+
+		const route: ExternalRoute = {
+			file: `${workdir}/src/app.ts`,
+			rootIndex: 0,
+			workdir,
+			rel: 'src/app.ts'
+		};
+		const decision = resolveOpenRouteDecision(route, entries, () => MAIN_LANE_ID);
+		assert.ok(decision);
+		assert.equal(decision.kind, 'project');
+		if (decision.kind === 'project') {
+			assert.equal(decision.projectId, 'local-copy', 'il file aperto da Finder non finisce nella tessera remota');
+			assert.equal(decision.switchToMain, false);
+		}
 	});
 
 	it('buildRootEntries distingue radice worktree e radice canonica del progetto', () => {

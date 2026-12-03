@@ -68,11 +68,11 @@ curl -fsSL https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/in
 ```
 
 ```bat
-:: Windows (Prompt dei comandi, PowerShell o Win+R)
-cmd /c "curl -fsSLo %TEMP%\omp-studio-install.cmd https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/install-windows.cmd && %TEMP%\omp-studio-install.cmd"
+:: Windows (Prompt dei comandi o Win+R)
+cmd /c "curl -fsSLo "%TEMP%\omp-studio-install.cmd" https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/install-windows.cmd && call "%TEMP%\omp-studio-install.cmd""
 ```
 
-Aggiungi `--nightly` in fondo al comando (`| bash -s -- --nightly`, `| sh -s -- --nightly`, `...install.cmd --nightly`) per il canale Nightly.
+Aggiungi `--nightly` in fondo al comando (`| bash -s -- --nightly`, `| sh -s -- --nightly`, e su Windows dopo la virgoletta di chiusura del percorso: `...install.cmd" --nightly`) per il canale Nightly.
 
 Perché uno script: Studio non è notarizzato da Apple e non ha un certificato Windows a pagamento. Un file scaricato con il browser viene segnato come proveniente da internet: macOS rifiuta di aprirlo finché non lo consenti in *Impostazioni di Sistema → Privacy e sicurezza*, e SmartScreen di Windows chiede conferma. I file scaricati con `curl` non hanno quel segno. Puoi anche scaricare gli installer da [Releases](https://github.com/Bodyes26/OMP-Studio/releases/latest) e accettare quegli avvisi una volta. Su macOS, `xattr -dr com.apple.quarantine "/Applications/OMP Studio.app"` toglie il segno da un download del browser.
 

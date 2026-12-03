@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decideFileReload } from '../src/lib/editor/fileReloadDecision.ts';
+import { classifyFileReadFailure, decideFileReload } from '../src/lib/editor/fileReloadDecision.ts';
 
 test('EXT-011: baseline uguale al contenuto su disco -> ignora', () => {
 	// Caso file pulito: baseline e disco identici
@@ -97,4 +97,41 @@ test('EXT-011: attivazione tab in cache / rientro su progetto con disco modifica
 		action: 'conflict',
 		diskContent: 'aggiornato esternamente'
 	});
+});
+
+test("EXT-011 / F11-E3: solo il file inesistente e' \"cancellato\", gli altri errori non si possono verificare", () => {
+	// Un file mancante arriva come ENOENT con il codice del sistema, su ogni lingua.
+	assert.equal(classifyFileReadFailure('No such file or directory (os error 2)'), 'missing');
+	assert.equal(classifyFileReadFailure(new Error('Impossibile trovare il file specificato. (os error 2)')), 'missing');
+	assert.equal(classifyFileReadFailure('File non trovato'), 'missing');
+	assert.equal(classifyFileReadFailure('The file does not exist'), 'missing');
+
+	// Macchina spenta, collegamento caduto, file bloccato o percorso rifiutato:
+	// non e' una cancellazione e non si puo' verificare.
+	assert.equal(classifyFileReadFailure('link_not_responding'), 'unreachable');
+	assert.equal(classifyFileReadFailure(new Error('Permission denied (os error 13)')), 'unreachable');
+	assert.equal(classifyFileReadFailure('path_outside_roots:path'), 'unreachable');
+	assert.equal(classifyFileReadFailure(''), 'unreachable');
+
+	// La decisione non marca «cancellato» ne' apre un conflitto vuoto quando
+	// la lettura non ha potuto dire se il file c'e' ancora (EXT-011, F11-E3).
+	assert.deepEqual(
+		decideFileReload({ diskContent: null, readFailure: 'unreachable', baselineContent: 'testo', currentContent: 'testo' }),
+		{ action: 'unverified' }
+	);
+	assert.deepEqual(
+		decideFileReload({
+			diskContent: null,
+			readFailure: 'unreachable',
+			baselineContent: 'testo',
+			currentContent: 'modifiche non salvate'
+		}),
+		{ action: 'unverified' },
+		'senza verifica non si propone un conflitto con un disco vuoto'
+	);
+	// Il file davvero inesistente resta «cancellato», anche con il motivo esplicito.
+	assert.deepEqual(
+		decideFileReload({ diskContent: null, readFailure: 'missing', baselineContent: 'testo', currentContent: 'testo' }),
+		{ action: 'deleted' }
+	);
 });

@@ -11,6 +11,8 @@ import {
 	parseSceneOrder,
 	readTarEntries
 } from '../scripts/check-setup-flow.mjs';
+import { enginePhaseFor, mergeProgress } from '../src/lib/stores/setupFlowRules.ts';
+import { planRoleChoices, rolesReady, saveRolesStep } from '../src/lib/components/setup/setupRoleChoices.ts';
 
 /** Wizard minimo nella forma pubblicata dalla 19.2.x: annotazione readonly + commenti. */
 const WIZARD_SOURCE = `/** Ogni scena di onboarding, in ordine. */
@@ -196,5 +198,103 @@ describe('check-setup-flow: lock versionato', () => {
 		assert.equal(entries.length, 1);
 		assert.equal(entries[0].name, name);
 		assert.equal(Buffer.from(entries[0].content).toString('utf8'), content);
+	});
+});
+
+describe('setupFlow: motore, progresso e ruoli (F11-U1, U2, U3, U5)', () => {
+	it('un omp rotto e rotto anche quando lo stato lo dice non installato (U1)', () => {
+		// Prima `!ompInstalled` vinceva: la finestra mostrava «controllo» e il
+		// primo download, non «Ripara», con un link rotto in mano.
+		assert.equal(enginePhaseFor({ ompInstalled: false, ompBroken: true, ompOutdated: false }), 'broken');
+		assert.equal(enginePhaseFor({ ompInstalled: true, ompBroken: true, ompOutdated: false }), 'broken');
+		assert.equal(enginePhaseFor({ ompInstalled: false, ompBroken: false, ompOutdated: false }), 'checking');
+		assert.equal(enginePhaseFor({ ompInstalled: true, ompBroken: false, ompOutdated: true }), 'outdated');
+		assert.equal(enginePhaseFor({ ompInstalled: true, ompBroken: false, ompOutdated: false }), 'ready');
+	});
+
+	it('completed non torna mai da vero a falso (U3)', () => {
+		const done = ['engine', 'providers'];
+		const kept = mergeProgress(
+			{ step: 'summary', done, completed: true, updatedAt: 1 },
+			'roles',
+			done,
+			false,
+			42
+		);
+		assert.equal(kept.completed, true, 'uscire dal setup non deve riaprire il primo avvio');
+		assert.equal(kept.step, 'roles');
+		assert.equal(kept.updatedAt, 42);
+		assert.deepEqual(kept.done, done);
+
+		const first = mergeProgress(null, 'engine', ['engine'], false, 7);
+		assert.equal(first.completed, false, 'senza un completamento precedente resta com e');
+	});
+
+	const proposalRole = (
+		role: 'default' | 'plan' | 'smol' | 'vision' | 'task',
+		selector: string,
+		extra: Record<string, unknown> = {}
+	) => ({
+		role,
+		selector,
+		thinking: null,
+		provider: 'anthropic',
+		modelName: 'Claude Opus',
+		familyId: 'anthropic.opus',
+		reason: 'CURATED_QUALITY' as const,
+		notes: [],
+		params: {},
+		confidence: 'curated' as const,
+		current: null,
+		currentInCatalog: true,
+		...extra
+	});
+
+	it('una proposta con il ruolo default valorizzato rende «Continua» attivo (U2)', () => {
+		const proposal = { roles: [proposalRole('default', 'anthropic/claude-opus-4-1')] };
+		assert.equal(rolesReady(null, {}, proposal), true, 'profilo nuovo: la proposta basta');
+		assert.equal(rolesReady(null, {}, { roles: [] }), false, 'senza proposta ne scelte non si prosegue');
+		assert.equal(rolesReady('openai/gpt-5', {}, { roles: [] }), true, 'un modello gia presente basta');
+	});
+
+	it('il salvataggio dei ruoli usa la proposta quando non ci sono scelte (U2)', () => {
+		const plan = planRoleChoices(
+			{},
+			{ roles: [proposalRole('default', 'anthropic/claude-opus-4-1')] },
+			{}
+		);
+		assert.deepEqual(plan.writes, [
+			{ role: 'default', selector: 'anthropic/claude-opus-4-1', fromProposal: true, thinking: null }
+		]);
+		assert.equal(plan.selection.default, 'anthropic/claude-opus-4-1', 'default scritto da zero');
+	});
+
+	it('una scelta gia configurata non viene riscritta dalla proposta (U2)', () => {
+		const plan = planRoleChoices(
+			{},
+			{ roles: [proposalRole('default', 'anthropic/new', { current: 'anthropic/old' })] },
+			{ default: 'anthropic/old' }
+		);
+		assert.deepEqual(plan.writes, [], 'il setup propone, non riscrive');
+		assert.equal(plan.selection.default, 'anthropic/old');
+	});
+
+	it('un salvataggio dei ruoli fallito resta errore e non da successo (U5)', async () => {
+		let failed = false;
+		const saved = await saveRolesStep(
+			async () => false,
+			() => {
+				failed = true;
+			}
+		);
+		assert.equal(saved, false, 'il passo non avanza');
+		assert.equal(failed, true, 'l errore deve essere visibile');
+
+		failed = false;
+		const ok = await saveRolesStep(async () => true, () => {
+			failed = true;
+		});
+		assert.equal(ok, true);
+		assert.equal(failed, false, 'il ramo di successo non mostra errori');
 	});
 });

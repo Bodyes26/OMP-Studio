@@ -255,6 +255,9 @@ pub fn run() {
                 if let Some(manager) = webview.try_state::<link::LinkManager>() {
                     manager.detach_window(&label);
                 }
+                // Gli osservatori dei file della WebView di prima non hanno piu'
+                // un editor che li chiede (F11-E4).
+                crate::file_watch::detach_window(webview.app_handle(), &label);
             }
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {

@@ -28,7 +28,7 @@ import {
 	updateErrorCode,
 	updateErrorText
 } from '../src/lib/backend/peerUpdateOperation.ts';
-import { installWhenIdle, type InstallWhenIdlePorts } from '../src/lib/backend/peerUpdate.svelte.ts';
+import { followRemoteUpdate, installWhenIdle, type InstallWhenIdlePorts } from '../src/lib/backend/peerUpdate.svelte.ts';
 import { useLocale } from './locale.ts';
 
 const idle = { workingAgents: 0, pendingQuestions: 0, activeJobs: 0, incomingJobs: 0, unsavedProjects: 0 };
@@ -275,5 +275,72 @@ describe('Un aggiornamento chiesto da un altra macchina (T11-U2, T11-U3)', () =>
 		assert.ok(updateErrorText('update-error:prepared'));
 		assert.notEqual(updateErrorText('update-error:prepared'), 'update-error:prepared');
 		assert.equal(updateErrorText('Rete assente'), null);
+	});
+});
+
+describe('Attesa remota lunga (F11-U7, R-MI-38, R-MI-64)', () => {
+	it('sessanta minuti in attesa non chiudono la riga', async () => {
+		let clock = 0;
+		const seen: number[] = [];
+		const stop = await followRemoteUpdate({
+			isCurrent: () => clock < 60 * 60_000,
+			machine: () => ({ online: true, version: '1.10.1' }),
+			version: '1.10.2',
+			status: async () => ({ phase: 'waiting' as const }),
+			onStatus: () => seen.push(clock),
+			sleep: async (ms) => {
+				clock += ms;
+			},
+			now: () => clock,
+			intervalMs: 3000,
+			limitMs: 30 * 60_000
+		});
+
+		assert.equal(stop, 'cancelled');
+		assert.ok(clock >= 60 * 60_000, 'la prova deve arrivare oltre sessanta minuti');
+		const last = seen[seen.length - 1] ?? 0;
+		// Il vecchio tetto era sul tempo totale: dopo trenta minuti la riga
+		// «in attesa che finisca…» spariva mentre l'altra macchina aspettava.
+		assert.ok(last >= 30 * 60_000, `ultimo riscontro: ${last}`);
+	});
+
+	it('scade solo per silenzio della macchina', async () => {
+		let clock = 0;
+		const stop = await followRemoteUpdate({
+			isCurrent: () => clock < 10 * 60 * 60_000,
+			machine: () => ({ online: true, version: '1.10.1' }),
+			version: '1.10.2',
+			status: async () => undefined,
+			onStatus: () => {},
+			sleep: async (ms) => {
+				clock += ms;
+			},
+			now: () => clock,
+			intervalMs: 3000,
+			limitMs: 30 * 60_000
+		});
+
+		assert.equal(stop, 'silent');
+		assert.ok(clock >= 30 * 60_000 && clock <= 30 * 60_000 + 3000);
+	});
+
+	it('un esito terminale chiude subito la riga', async () => {
+		let clock = 0;
+		let read = 0;
+		const stop = await followRemoteUpdate({
+			isCurrent: () => true,
+			machine: () => ({ online: true, version: '1.10.1' }),
+			version: '1.10.2',
+			status: async () => (++read === 1 ? { phase: 'waiting' as const } : { phase: 'failed' as const }),
+			onStatus: () => {},
+			sleep: async (ms) => {
+				clock += ms;
+			},
+			now: () => clock,
+			intervalMs: 3000
+		});
+
+		assert.equal(stop, 'terminal');
+		assert.equal(read, 2);
 	});
 });

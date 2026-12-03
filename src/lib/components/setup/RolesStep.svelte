@@ -17,6 +17,7 @@
 	import { invoke } from '#lib/backend/ipc.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
+	import { setupFlow } from '#lib/stores/setupFlow.svelte.ts';
 	import RoleCard from './RoleCard.svelte';
 	import {
 		CARD_ROLES,
@@ -68,10 +69,15 @@
 				// richiesta più recente è quella con cui la UI deve restare.
 				if (key !== requestedFor) return;
 				proposal = response;
+				// Il guscio rilegge la proposta prima di salvare: qui si tiene
+				// allineata a quella davvero mostrata, cosi' «Continua» scrive
+				// quello che l'utente vede anche senza scegliere nulla.
+				setupFlow.roleProposal = response;
 			} catch (error) {
 				if (key !== requestedFor) return;
 				failure = error instanceof Error ? error.message : String(error);
 				proposal = EMPTY_PROPOSAL;
+				setupFlow.roleProposal = EMPTY_PROPOSAL;
 			} finally {
 				if (key === requestedFor) loading = false;
 			}

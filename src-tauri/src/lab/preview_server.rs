@@ -394,9 +394,30 @@ async fn send_405(stream: &mut TcpStream) -> Result<(), std::io::Error> {
 
 // --- Comandi Tauri ---
 
+/// Tetto per pubblicazione (D-F3, R-MI-09): la somma dei file pubblicati in
+/// una richiesta. Meta' dei 64 MiB di `MAX_BODY` del collegamento, perche' il
+/// corpo JSON puo' raddoppiare i byte (escape di virgolette e a capo) e i file
+/// restano in memoria nel processo: 16 MiB bastano a un prototipo vero e
+/// impediscono a una macchina abbinata (o a un prototipo locale) di riempire
+/// la memoria dell'host con una sola pubblicazione.
+const MAX_PUBLISH_BYTES: usize = 16 * 1024 * 1024;
+
+/// Somma dei byte di una pubblicazione, contro il tetto (D-F3).
+fn check_publish_size(files: &[LabServedFile]) -> Result<(), String> {
+    let total: usize = files.iter().map(|file| file.content.len()).sum();
+    if total > MAX_PUBLISH_BYTES {
+        return Err(crate::tr!(
+            format!("Pubblicazione troppo grande: {total} byte, il limite e' {MAX_PUBLISH_BYTES}"),
+            format!("Preview too large: {total} bytes, the limit is {MAX_PUBLISH_BYTES}")
+        ));
+    }
+    Ok(())
+}
+
 /// Pubblica asset condivisi serviti sotto `/_vendor/<path>`.
 #[tauri::command]
 pub async fn lab_preview_publish_shared(files: Vec<LabServedFile>) -> Result<(), String> {
+    check_publish_size(&files)?;
     ensure_server_started().await?;
     let mut state = STATE.lock().map_err(|e| {
         crate::tr!(
@@ -418,6 +439,9 @@ async fn publish(
     files: Vec<LabServedFile>,
     policy: PreviewPolicy,
 ) -> Result<LabPreviewPublishResponse, String> {
+    // Il tetto vale anche qui in locale: un prototipo pubblico non deve
+    // passare solo perche' non attraversa il collegamento (D-F3).
+    check_publish_size(&files)?;
     let port = ensure_server_started().await?;
     let mut state = STATE.lock().map_err(|e| {
         crate::tr!(
@@ -514,6 +538,37 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("Content-Security-Policy: "))
             .unwrap_or("")
+    }
+
+    /// D-F3 (F11-L5): una pubblicazione oltre il tetto si rifiuta, anche in
+    /// locale: i file restano in memoria e il limite non dipende dal fatto
+    /// che il corpo abbia attraversato il collegamento.
+    #[tokio::test]
+    async fn a_publish_over_the_limit_is_refused() {
+        let oversize = "x".repeat(MAX_PUBLISH_BYTES + 1);
+        let file = LabServedFile {
+            path: "index.html".into(),
+            content: oversize.clone(),
+            content_type: "text/html; charset=utf-8".into(),
+        };
+        assert!(lab_preview_publish("test:big".into(), vec![file]).await.is_err());
+        assert!(studio_preview_publish("test:big".into(), oversize).await.is_err());
+        let shared = LabServedFile {
+            path: "vendor.js".into(),
+            content: "x".repeat(MAX_PUBLISH_BYTES + 1),
+            content_type: "text/javascript".into(),
+        };
+        assert!(lab_preview_publish_shared(vec![shared]).await.is_err());
+        // Al tetto esatto passa. Si controlla la funzione e non si pubblica: il
+        // server e' globale e vive nel runtime del test che lo avvia per primo,
+        // quindi un secondo test che lo avviasse lascerebbe agli altri una porta
+        // morta.
+        let at_limit = LabServedFile {
+            path: "index.html".into(),
+            content: "x".repeat(MAX_PUBLISH_BYTES),
+            content_type: "text/html; charset=utf-8".into(),
+        };
+        assert!(check_publish_size(&[at_limit]).is_ok());
     }
 
     #[tokio::test]

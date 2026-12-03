@@ -577,8 +577,10 @@ class ProjectStore {
 		const normalizedPath = normalizeProjectPath(workdir);
 		if (!normalizedPath) return null;
 		const key = pathKey(normalizedPath);
+		// Solo le copie di questa macchina: un progetto remoto con lo stesso
+		// percorso e' un'altra superficie e non va riusato (EXT-003).
 		const existing = this.projects.find(
-			(p) => p.canonicalProjectPath && pathKey(p.canonicalProjectPath) === key
+			(p) => !this.isRemote(p) && p.canonicalProjectPath && pathKey(p.canonicalProjectPath) === key
 		);
 		if (existing) {
 			existing.lastOpened = logicalClock.now();

@@ -98,9 +98,72 @@ export async function currentWaitReasons(): Promise<WaitReason[]> {
 	});
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** Oltre questo tempo si smette di seguire: la riga non resta «in corso» per sempre. */
+const sleep = (ms: number) => {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	setTimeout(resolve, ms);
+	return promise;
+};
+/** Silenzio massimo: senza riscontri la riga non resta «in corso» per sempre. */
 const FOLLOW_LIMIT_MS = 30 * 60_000;
+
+export interface RemoteFollowStatus {
+	phase: RemoteUpdateStatus['phase'];
+	operationId?: string;
+}
+
+export interface RemoteFollowPorts<S extends RemoteFollowStatus> {
+	/** L'operazione seguita e' ancora quella corrente. */
+	isCurrent(): boolean;
+	/** Macchina e versione da raggiungere; `null` se non e' piu' abbinata. */
+	machine(): { online: boolean; version: string | null } | null;
+	/** `undefined` se la lettura e' fallita, `null` se non c'e' stato remoto. */
+	status(): Promise<S | null | undefined>;
+	/** Un riscontro di un'altra operazione non riguarda questa (S11-U1). */
+	accepts?(status: S): boolean;
+	onStatus(status: S): void;
+	sleep(ms: number): Promise<void>;
+	now(): number;
+	version: string;
+	limitMs?: number;
+	intervalMs?: number;
+}
+
+export type RemoteFollowStop = 'done' | 'terminal' | 'silent' | 'cancelled';
+
+/**
+ * Segue un aggiornamento remoto finche' l'altra macchina non si riavvia con la
+ * nuova versione. L'attesa remota (`waiting`, `downloading`) puo' durare quanto
+ * serve: scade solo il silenzio (nessun riscontro per `limitMs`) o una macchina
+ * spenta, non il tempo totale passato a scaricare o aspettare.
+ */
+export async function followRemoteUpdate<S extends RemoteFollowStatus>(
+	ports: RemoteFollowPorts<S>
+): Promise<RemoteFollowStop> {
+	const limit = ports.limitMs ?? FOLLOW_LIMIT_MS;
+	const interval = ports.intervalMs ?? 3000;
+	let lastContact = ports.now();
+	while (ports.isCurrent()) {
+		const machine = ports.machine();
+		if (!machine) return 'done';
+		if (machine.online && machine.version === ports.version) return 'done';
+		if (machine.online) {
+			const status = await ports.status();
+			// Solo un riscontro vero tiene vivo il follow: `null` e una lettura
+			// fallita sono silenzio, e dopo il limite la riga si chiude.
+			if (status) {
+				lastContact = ports.now();
+				if (ports.accepts && !ports.accepts(status)) return 'done';
+				ports.onStatus(status);
+				if (phaseIsTerminal(status.phase) || !['starting', 'downloading', 'waiting', 'installing'].includes(status.phase)) {
+					return 'terminal';
+				}
+			}
+		}
+		if (ports.now() - lastContact >= limit) return 'silent';
+		await ports.sleep(interval);
+	}
+	return 'cancelled';
+}
 /** Un solo download remoto alla volta su questa macchina (S11-U1). */
 const remoteInstallGate = new SingleOperationGate();
 
@@ -363,24 +426,23 @@ class PeerUpdateStore {
 	 */
 	private follow(machineId: MachineId, version: string, operationId: string): void {
 		if (this.operations.begin(machineId, operationId) === 'busy') return;
-		const startedAt = Date.now();
 		void (async () => {
 			try {
-				while (this.operations.isCurrent(machineId, operationId) && Date.now() - startedAt < FOLLOW_LIMIT_MS) {
-					const machine = linkStore.machineFor(machineId);
-					if (!machine || (machine.online && machine.version === version)) break;
-					if (machine?.online) {
-						const status = await invoke<RemoteUpdateStatus | null>('studio_update_remote_status', {}, { machine: machineId }).catch(() => null);
-						if (status && !statusBelongsTo(operationId, status)) break;
-						if (status) this.statuses = { ...this.statuses, [machineId]: status };
-						// `manual` e `cancelled` sono terminali quanto `failed`: si
-						// smette di seguire, invece di restare 30 minuti su una riga
-						// che non cambiera' piu' (S2-09).
-						if (status && status.phase !== 'starting' && status.phase !== 'downloading' &&
-							status.phase !== 'waiting' && status.phase !== 'installing') break;
-					}
-					await sleep(3000);
-				}
+				await followRemoteUpdate({
+					isCurrent: () => this.operations.isCurrent(machineId, operationId),
+					machine: () => {
+						const machine = linkStore.machineFor(machineId);
+						return machine ? { online: machine.online, version: machine.version } : null;
+					},
+					status: () => invoke<RemoteUpdateStatus | null>('studio_update_remote_status', {}, { machine: machineId }).catch(() => undefined),
+					accepts: (status) => statusBelongsTo(operationId, status),
+					onStatus: (status) => {
+						this.statuses = { ...this.statuses, [machineId]: status };
+					},
+					sleep,
+					now: Date.now,
+					version
+				});
 			} finally {
 				this.operations.end(machineId, operationId);
 				const current = this.statuses[machineId];

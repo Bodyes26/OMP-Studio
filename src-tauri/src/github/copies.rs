@@ -175,6 +175,9 @@ pub struct WipSnapshot {
     pub base: String,
     pub branch: String,
     pub files: u32,
+    /// Albero dell'indice al momento dell'istantanea (D-F4): la copia di
+    /// partenza lo ritrova al suo posto dopo lo spostamento.
+    pub index_tree: String,
 }
 
 // ── git ────────────────────────────────────────────────────────────────────
@@ -1133,7 +1136,17 @@ pub(crate) fn local_snapshot_for(
 /// Torna `Ok` solo se lo stato e' stato verificato: chi consuma il backup lo
 /// fa su questa risposta (S11-G2).
 pub(crate) fn restore_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
-    let moved = git(dir, &["rev-parse", "HEAD"]).ok().filter(|head| head != &snapshot.base);
+    let head_now = git(dir, &["rev-parse", "HEAD"]).ok();
+    // S11-G2/D-F4: se lo stato e' gia' esattamente quello registrato non c'e'
+    // niente da riscrivere. Serve quando un rifiuto esplicito ha fermato
+    // l'operazione prima di qualunque scrittura: il backup si puo' consumare
+    // senza passare da `read-tree --reset -u`.
+    if head_now.as_deref() == Some(snapshot.base.as_str())
+        && state_matches(dir, &snapshot.index_tree, &snapshot.worktree_tree)
+    {
+        return Ok(());
+    }
+    let moved = head_now.filter(|head| head != &snapshot.base);
     if let Some(moved) = moved {
         // `reset --hard` riporta branch, indice e disco alla base e toglie i
         // file che il commit nuovo aveva aggiunto (sono tracciati in lui).
@@ -1163,6 +1176,9 @@ pub(crate) fn restore_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Re
 /// solo se il suo contenuto e' esattamente quello registrato: un file diverso
 /// non e' dell'istantanea e git lo protegge rifiutandosi di sovrascriverlo.
 pub(crate) fn write_snapshot_state(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
+    // D-F4: anche il ritorno indietro svuota la cartella. Un percorso che
+    // l'utente ha tolto dall'indice e ha lasciato sul disco non si tocca.
+    refuse_index_removals(dir, &snapshot.base)?;
     git(dir, &["read-tree", "--reset", "-u", &snapshot.base])?;
     remove_snapshot_additions(dir, &snapshot.base, &snapshot.commit)?;
     git(dir, &["read-tree", "-m", "-u", &snapshot.base, &snapshot.commit])?;
@@ -1214,6 +1230,10 @@ pub(crate) fn reapply_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Re
 /// modifiche sono gia' nel commit temporaneo, quindi si possono togliere anche
 /// i file nuovi (R-MI-71).
 pub(crate) fn clear_worktree(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
+    // D-F4: un file tracciato nella base che l'utente ha tolto dall'indice ma
+    // ha lasciato sul disco (`git rm --cached`) verrebbe sovrascritto o perso
+    // dal `read-tree --reset -u`. Si rifiuta prima di toccare qualsiasi cosa.
+    refuse_index_removals(dir, &snapshot.base)?;
     git(dir, &["read-tree", "--reset", "-u", &snapshot.base])?;
     remove_snapshot_additions(dir, &snapshot.base, &snapshot.commit)?;
     Ok(())
@@ -1232,12 +1252,68 @@ pub(crate) fn tree_of(dir: &Path, commit: &str) -> Result<String, String> {
     git(dir, &["rev-parse", &format!("{commit}^{{tree}}")])
 }
 
+/// Percorsi tracciati in `base` che l'indice non elenca piu' ma che sono
+/// ancora presenti sul disco: il caso di `git rm --cached` senza cancellare il
+/// file (D-F4). `git rm` normale non compare: li' il file non c'e' piu'.
+fn paths_removed_from_index(dir: &Path, base: &str) -> Result<Vec<String>, String> {
+    // `--cached` confronta la base con l'indice; `--diff-filter=D` tiene solo
+    // i percorsi tolti. `symlink_metadata` vede anche un link simbolico rotto,
+    // che `Path::exists` darebbe per assente.
+    let raw = git_raw(
+        dir,
+        &["diff-index", "--cached", "--name-only", "-z", "--diff-filter=D", base],
+        &[],
+        None,
+    )?;
+    Ok(split_paths(&raw)
+        .into_iter()
+        .filter(|path| std::fs::symlink_metadata(dir.join(path)).is_ok())
+        .collect())
+}
+
+/// Rifiuto esplicito prima di un `read-tree --reset -u` (D-F4): quel comando
+/// riscrive il disco dalla base, e un file che l'utente ha tolto dall'indice
+/// ma ha lasciato dov'e' verrebbe sovrascritto o cancellato. Meglio fermarsi
+/// e dirlo, invece di perdere il contenuto.
+fn refuse_index_removals(dir: &Path, base: &str) -> Result<(), String> {
+    let mut removed = paths_removed_from_index(dir, base)?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    removed.sort();
+    let count = removed.len();
+    let files = removed.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    Err(crate::tr!(
+        format!(
+            "Operazione non eseguita: {count} file tracciati non sono più nell'indice ma esistono ancora sul disco ({files}). Rimettili in stage o spostali prima di continuare."
+        ),
+        format!(
+            "Operation not run: {count} tracked files are no longer in the index but still exist on disk ({files}). Stage them again or move them before continuing."
+        )
+    )
+    .to_string())
+}
+
 /// Commit con un albero e un primo genitore, identita' di Studio fissa: e'
 /// l'involucro che permette di unire a tre vie un albero che non e' un commit
 /// (`merge-tree` accetta solo commit).
 pub(crate) fn commit_tree(dir: &Path, tree: &str, parent: &str, message: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(
         &git_raw(dir, &["commit-tree", tree, "-p", parent, "-m", message], &STUDIO_IDENTITY, None)?
+    ).trim().to_string())
+}
+
+/// Come `commit_tree`, con un secondo genitore: lo usa l'istantanea WIP per
+/// tenere vivo l'albero dell'indice (D-F4). Il primo genitore resta la base,
+/// che e' quello che verificano `apply_snapshot` e `copy_wip_receive`.
+fn commit_tree_with_parent(dir: &Path, tree: &str, parent: &str, extra: &str, message: &str) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(
+        &git_raw(
+            dir,
+            &["commit-tree", tree, "-p", parent, "-p", extra, "-m", message],
+            &STUDIO_IDENTITY,
+            None,
+        )?
     ).trim().to_string())
 }
 
@@ -1811,22 +1887,45 @@ fn snapshot(dir: &Path) -> Result<Option<WipSnapshot>, String> {
         "The copy is not on a branch: nothing to move"
     ).to_string())?;
     let base = git(dir, &["rev-parse", "HEAD"])?;
+    // D-F4: un file tracciato nella base che l'utente ha tolto dall'indice ma
+    // ha lasciato sul disco (`git rm --cached`) non si sposta: l'arrivo lo
+    // applicherebbe e la partenza non avrebbe un indice da cui ripartire. Il
+    // rifiuto arriva prima di creare commit, riferimenti o toccare l'arrivo.
+    refuse_index_removals(dir, &base)?;
+    // D-F4: l'indice e' uno stato a se. `worktree_tree` e' quello che viaggia,
+    // `index_tree` quello che la partenza ritrova dopo lo spostamento. Il
+    // commit dell'indice diventa il secondo genitore dell'istantanea, cosi' i
+    // suoi blob restano raggiungibili e non si perdono con un `gc`.
+    let index_tree = index_tree(dir)?;
     let tree = worktree_tree(dir)?;
     // Il trasferimento WIP porta il working tree: se il disco coincide con
     // HEAD non c'e' niente da muovere, e `None` lo dice (S11-S1). Le
     // modifiche solo in stage non viaggiano con questo meccanismo — non sono
-    // un errore, e la partenza non le perde: `finish_snapshot` non viene
-    // chiamata senza istantanea. Un indice con conflitti aperti invece resta
-    // un errore vero (lo intercetta la precondizione qui sopra).
-    if tree == git(dir, &["rev-parse", "HEAD^{tree}"])? {
+    // un errore e la partenza non le perde: senza istantanea `finish_snapshot`
+    // non viene chiamata, quindi indice e disco restano com'erano. Un indice
+    // con conflitti aperti invece resta un errore vero (lo intercetta la
+    // precondizione qui sopra).
+    let head_tree = git(dir, &["rev-parse", "HEAD^{tree}"])?;
+    if tree == head_tree {
         return Ok(None);
     }
     let files = git(dir, &["diff-tree", "-r", "--name-only", "--no-renames", &base, &tree])?.lines().count() as u32;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let message = format!("OMP Studio: modifiche non committate ({id})");
-    let commit = commit_tree(dir, &tree, &base, &message)?;
+    // Il secondo genitore serve ogni volta che l'indice non e' HEAD, anche
+    // quando indice e disco coincidono (`git add -A`): senza, la partenza
+    // tornerebbe ad avere l'indice di HEAD e perderebbe lo stage.
+    let index_commit = if index_tree != head_tree {
+        Some(commit_tree(dir, &index_tree, &base, "OMP Studio: indice delle modifiche non committate")?)
+    } else {
+        None
+    };
+    let commit = match index_commit.as_deref() {
+        Some(index_commit) => commit_tree_with_parent(dir, &tree, &base, index_commit, &message)?,
+        None => commit_tree(dir, &tree, &base, &message)?,
+    };
     git(dir, &["update-ref", &format!("refs/studio/wip/{id}"), &commit])?;
-    Ok(Some(WipSnapshot { id, commit, base, branch, files }))
+    Ok(Some(WipSnapshot { id, commit, base, branch, files, index_tree }))
 }
 
 /// Applica l'istantanea sulla copia di arrivo, che deve essere sul commit di
@@ -1933,10 +2032,42 @@ fn receive_snapshot(dir: &Path, id: &str, base: &str, commit: &str) -> Result<()
 /// ancora come nell'istantanea. Le modifiche sono gia' nel ref
 /// `refs/studio/wip/<id>`: si riporta il working tree a HEAD senza usare lo
 /// stash dell'utente (M4), togliendo solo i file inclusi nell'istantanea.
+///
+/// D-F4: il disco torna a HEAD ma l'indice torna quello di prima, che
+/// l'istantanea registra nel secondo genitore. Cosi' la voce «le modifiche
+/// gia' in stage restano sulla copia di partenza» e' vera anche con uno stage
+/// parziale (`git add -p`). Se la base dell'istantanea non e' piu' HEAD
+/// l'indice non si tocca: non e' lo stato che l'istantanea descriveva.
+///
+/// G6: una seconda chiamata su una partenza gia' pulita a HEAD (indice
+/// compreso, o gia' riportato a quello dell'istantanea) riesce senza fare
+/// nulla: la rete puo' ripetere `copy_wip_finish`.
 fn finish_snapshot(dir: &Path, id: &str) -> Result<(), String> {
     let reference = format!("refs/studio/wip/{id}");
     let commit = git(dir, &["rev-parse", "--verify", &reference])?;
-    if worktree_tree(dir)? != git(dir, &["rev-parse", &format!("{commit}^{{tree}}")])? {
+    let head = git(dir, &["rev-parse", "HEAD"])?;
+    let head_tree = git(dir, &["rev-parse", "HEAD^{tree}"])?;
+    let worktree = worktree_tree(dir)?;
+    let index_now = index_tree(dir)?;
+    // L'indice registrato nell'istantanea (secondo genitore), se c'e'.
+    let index_before = git_optional(dir, &["rev-parse", "--verify", "-q", &format!("{commit}^2")])?
+        .filter(|value| !value.is_empty())
+        .and_then(|index_commit| tree_of(dir, &index_commit).ok());
+    // G6: gia' fatto. Anche con uno stage parziale la seconda chiamata trova
+    // l'indice riportato all'istantanea, non a HEAD.
+    if worktree == head_tree
+        && (index_now == head_tree || index_before.as_deref() == Some(index_now.as_str()))
+    {
+        return Ok(());
+    }
+    // D-F4: `read-tree --reset -u` riscrive il disco dalla base. Un file che
+    // l'utente ha tolto dall'indice ma ha lasciato li' (`git rm --cached`)
+    // andrebbe perso: si rifiuta prima di toccare qualcosa. Il controllo sta
+    // prima di quello sulle modifiche perche' il rifiuto nomina il file da
+    // rimettere a posto, che e' l'azione utile; il confronto degli alberi,
+    // togliendo quel percorso dall'indice, fallirebbe comunque.
+    refuse_index_removals(dir, &head)?;
+    if worktree != tree_of(dir, &commit)? {
         return Err(crate::tr!(
             "La copia di partenza è cambiata dopo l'istantanea: non la pulisco",
             "The source copy changed after the snapshot: leaving it untouched"
@@ -1945,7 +2076,6 @@ fn finish_snapshot(dir: &Path, id: &str) -> Result<(), String> {
     // Riporta indice e working tree all'albero di HEAD (la base): rimuove i
     // file nuovi dell'istantanea e ripristina modifiche e cancellazioni, solo
     // sui file che l'istantanea conteneva. Lo stash dell'utente resta intatto.
-    let head = git(dir, &["rev-parse", "HEAD"])?;
     git(dir, &["read-tree", "--reset", "-u", &head])?;
     // `read-tree` ripristina i file tracciati ma lascia i file nuovi: si
     // elencano quelli aggiunti dall'istantanea rispetto a HEAD e si rimuovono
@@ -1953,6 +2083,11 @@ fn finish_snapshot(dir: &Path, id: &str) -> Result<(), String> {
     // con l'istantanea, quindi non esistono altri file non tracciati.
     for name in added_files(dir, &head, &commit)? {
         let _ = std::fs::remove_file(dir.join(name));
+    }
+    // D-F4: solo l'indice, e solo se la base dell'istantanea e' ancora HEAD:
+    // il disco resta a HEAD, lo stage torna quello di prima.
+    if let (Some(index_before), true) = (index_before, git(dir, &["rev-parse", &format!("{commit}^")])? == head) {
+        git(dir, &["read-tree", &index_before])?;
     }
     Ok(())
 }
@@ -3448,6 +3583,163 @@ mod tests {
         std::fs::write(mac.join("a.txt"), "changed again").unwrap();
         assert!(finish_snapshot(&mac, &snap.id).is_err());
         assert_eq!(std::fs::read_to_string(mac.join("a.txt")).unwrap(), "changed again");
+    }
+
+    /// D-F4: uno stage parziale (`git add -p`) non si perde. L'istantanea
+    /// registra l'indice, il disco torna a HEAD e lo stage resta quello di
+    /// prima sulla copia di partenza.
+    #[test]
+    fn the_source_keeps_its_partial_stage_after_the_move() {
+        let (_root, mac, win) = pair();
+        std::fs::write(mac.join("a.txt"), "in stage").unwrap();
+        run(&mac, &["add", "a.txt"]);
+        std::fs::write(mac.join("a.txt"), "su disco").unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica su disco");
+        // L'albero dell'indice e' quello vero, non quello del disco.
+        assert_eq!(snap.index_tree, run(&mac, &["write-tree"]));
+        assert_ne!(snap.index_tree, run(&mac, &["rev-parse", &format!("{}^{{tree}}", snap.commit)]));
+        // Il secondo genitore non cambia la base dichiarata: l'arrivo la
+        // verifica e applica solo il working tree.
+        let reference = format!("refs/studio/wip/{}", snap.id);
+        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
+        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        apply_snapshot(&win, &snap.base, &snap.commit).unwrap();
+        assert_eq!(std::fs::read_to_string(win.join("a.txt")).unwrap(), "su disco");
+        assert_eq!(run(&win, &["diff", "--cached", "--name-only"]), "", "l'arrivo resta senza stage");
+
+        finish_snapshot(&mac, &snap.id).unwrap();
+        assert_eq!(std::fs::read_to_string(mac.join("a.txt")).unwrap(), "a", "il disco torna a HEAD");
+        assert_eq!(run(&mac, &["show", ":a.txt"]), "in stage", "lo stage resta quello di prima");
+        assert_eq!(run(&mac, &["diff", "--cached", "--name-only"]), "a.txt");
+        assert_eq!(
+            run(&mac, &["diff", "HEAD", "--name-only"]),
+            "",
+            "il disco torna a HEAD, non allo stage"
+        );
+    }
+
+    /// G6: due chiamate consecutive a `copy_wip_finish` (la rete puo'
+    /// ripetere) riescono senza toccare niente la seconda volta.
+    #[test]
+    fn finishing_the_same_snapshot_twice_is_idempotent() {
+        let (_root, mac, _win) = pair();
+        std::fs::write(mac.join("a.txt"), "changed").unwrap();
+        let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
+        finish_snapshot(&mac, &snap.id).unwrap();
+        let status = run(&mac, &["status", "--porcelain"]);
+        let head = run(&mac, &["rev-parse", "HEAD"]);
+        finish_snapshot(&mac, &snap.id).expect("la seconda chiamata riesce senza fare nulla");
+        assert_eq!(run(&mac, &["status", "--porcelain"]), status);
+        assert_eq!(run(&mac, &["rev-parse", "HEAD"]), head);
+        assert_eq!(run(&mac, &["rev-parse", "--verify", &format!("refs/studio/wip/{}", snap.id)]), snap.commit);
+    }
+
+    /// D-F4: `git rm --cached` lascia il file sul disco ma fuori dall'indice.
+    /// L'istantanea si rifiuta subito, prima di creare commit o riferimenti,
+    /// cosi' l'arrivo non ha niente da applicare; il contenuto resta.
+    #[test]
+    fn a_file_removed_from_the_index_stops_the_move() {
+        let (_root, mac, _win) = pair();
+        std::fs::write(mac.join("b.txt"), "da non perdere").unwrap();
+        run(&mac, &["add", "b.txt"]);
+        run(&mac, &["commit", "-qm", "b"]);
+        std::fs::write(mac.join(".gitignore"), "b.txt\n").unwrap();
+        std::fs::write(mac.join("a.txt"), "changed").unwrap();
+        run(&mac, &["rm", "-q", "--cached", "b.txt"]);
+        let head = run(&mac, &["rev-parse", "HEAD"]);
+
+        let error = snapshot(&mac).expect_err("il file sparirebbe");
+        assert!(
+            error.contains("indice") || error.contains("index"),
+            "messaggio inatteso: {error}"
+        );
+        assert!(error.contains("b.txt"), "il file che blocca deve comparire: {error}");
+        assert_eq!(run(&mac, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(mac.join("b.txt")).unwrap(), "da non perdere");
+        assert_eq!(run(&mac, &["ls-files", "b.txt"]), "", "resta fuori dall'indice");
+        assert_eq!(
+            run(&mac, &["for-each-ref", "refs/studio/wip"]),
+            "",
+            "nessuna istantanea creata"
+        );
+
+        // Anche lo svuotamento per pull e avanzamenti si rifiuta, con lo
+        // stesso messaggio e senza toccare la cartella.
+        let local = local_snapshot(&mac).unwrap().expect("c'e' uno stage diverso");
+        let error = clear_worktree(&mac, &local).expect_err("il file sparirebbe");
+        assert!(error.contains("b.txt"), "messaggio inatteso: {error}");
+        assert_eq!(std::fs::read_to_string(mac.join("b.txt")).unwrap(), "da non perdere");
+        assert_eq!(run(&mac, &["rev-parse", "HEAD"]), head);
+    }
+
+    /// D-F4: se il file esce dall'indice dopo l'istantanea, e' la pulizia
+    /// finale a rifiutarsi: la partenza non perde il contenuto.
+    #[test]
+    fn a_file_removed_from_the_index_after_the_snapshot_stops_the_move() {
+        let (_root, mac, _win) = pair();
+        std::fs::write(mac.join("b.txt"), "da non perdere").unwrap();
+        run(&mac, &["add", "b.txt"]);
+        run(&mac, &["commit", "-qm", "b"]);
+        std::fs::write(mac.join("a.txt"), "changed").unwrap();
+        let snap = snapshot(&mac).unwrap().expect("a.txt e' cambiato");
+        // L'utente toglie `b.txt` dall'indice mentre lo spostamento e' in corso.
+        std::fs::write(mac.join(".gitignore"), "b.txt\n").unwrap();
+        run(&mac, &["rm", "-q", "--cached", "b.txt"]);
+
+        let error = finish_snapshot(&mac, &snap.id).expect_err("il file sparirebbe");
+        assert!(error.contains("b.txt"), "messaggio inatteso: {error}");
+        assert_eq!(std::fs::read_to_string(mac.join("b.txt")).unwrap(), "da non perdere");
+        assert_eq!(
+            std::fs::read_to_string(mac.join("a.txt")).unwrap(),
+            "changed",
+            "la cartella non si tocca"
+        );
+        assert_eq!(run(&mac, &["ls-files", "b.txt"]), "", "resta fuori dall'indice");
+    }
+
+    /// D-F4: con tutto in stage (`git add -A`) indice e disco coincidono ma
+    /// non sono HEAD. Anche qui la partenza ritrova il suo stage: l'arrivo ha
+    /// ricevuto le modifiche, il disco torna a HEAD e l'indice resta quello.
+    #[test]
+    fn the_source_keeps_a_fully_staged_change_after_the_move() {
+        let (_root, mac, _win) = pair();
+        std::fs::write(mac.join("a.txt"), "in stage").unwrap();
+        run(&mac, &["add", "-A"]);
+        let snap = snapshot(&mac).unwrap().expect("l'indice e' diverso da HEAD");
+        assert_eq!(snap.index_tree, run(&mac, &["write-tree"]));
+        assert_eq!(
+            snap.index_tree,
+            run(&mac, &["rev-parse", &format!("{}^{{tree}}", snap.commit)]),
+            "indice e disco coincidono"
+        );
+
+        finish_snapshot(&mac, &snap.id).unwrap();
+        assert_eq!(std::fs::read_to_string(mac.join("a.txt")).unwrap(), "a", "il disco torna a HEAD");
+        assert_eq!(run(&mac, &["show", ":a.txt"]), "in stage", "lo stage resta quello di prima");
+        assert_eq!(run(&mac, &["diff", "--cached", "--name-only"]), "a.txt");
+        assert_eq!(run(&mac, &["diff", "HEAD", "--name-only"]), "");
+    }
+
+    /// D-F4: lo stesso rifiuto vale per l'avanzamento delle copie.
+    #[test]
+    fn a_file_removed_from_the_index_stops_the_advance() {
+        let (_root, mac, win) = pair();
+        pair_with_shared_file(&mac, &win);
+        commit(&mac, "gone.txt", "x");
+        std::fs::write(win.join("b.txt"), "da non perdere").unwrap();
+        run(&win, &["add", "b.txt"]);
+        run(&win, &["commit", "-qm", "b"]);
+        std::fs::write(win.join(".gitignore"), "b.txt\n").unwrap();
+        run(&win, &["rm", "-q", "--cached", "b.txt"]);
+        let head = run(&win, &["rev-parse", "HEAD"]);
+
+        let report = sync(&win, &mac, &[]);
+        assert_eq!(report[0].state, BranchState::Pending);
+        let reason = report[0].reason.clone().unwrap_or_default();
+        assert!(reason.contains("b.txt"), "il file che blocca deve comparire: {reason}");
+        assert_eq!(run(&win, &["rev-parse", "HEAD"]), head, "HEAD non si muove");
+        assert_eq!(std::fs::read_to_string(win.join("b.txt")).unwrap(), "da non perdere");
+        assert_eq!(run(&win, &["for-each-ref", "refs/studio/pending-restore"]), "");
     }
 
     #[test]

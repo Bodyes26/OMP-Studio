@@ -68,11 +68,11 @@ curl -fsSL https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/in
 ```
 
 ```bat
-:: Windows (Command Prompt, PowerShell or Win+R)
-cmd /c "curl -fsSLo %TEMP%\omp-studio-install.cmd https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/install-windows.cmd && %TEMP%\omp-studio-install.cmd"
+:: Windows (Command Prompt or Win+R)
+cmd /c "curl -fsSLo "%TEMP%\omp-studio-install.cmd" https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/install-windows.cmd && call "%TEMP%\omp-studio-install.cmd""
 ```
 
-Add `--nightly` at the end of the command (`| bash -s -- --nightly`, `| sh -s -- --nightly`, `...install.cmd --nightly`) for the Nightly channel.
+Add `--nightly` at the end of the command (`| bash -s -- --nightly`, `| sh -s -- --nightly`, and on Windows after the closing quote of the script path: `...install.cmd" --nightly`) for the Nightly channel.
 
 Why a script: Studio is not notarized by Apple and has no paid Windows certificate. A file downloaded with a browser is marked as coming from the internet, so macOS refuses to open it until you allow it in *System Settings → Privacy & Security*, and Windows SmartScreen asks for confirmation. Files downloaded with `curl` carry no such mark. You can also download the installers from [Releases](https://github.com/Bodyes26/OMP-Studio/releases/latest) and accept those warnings once. On macOS, `xattr -dr com.apple.quarantine "/Applications/OMP Studio.app"` removes the mark from a browser download.
 

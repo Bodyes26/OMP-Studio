@@ -47,6 +47,15 @@ const win: Record<string, unknown> = {
 	__TAURI_INTERNALS__: {
 		transformCallback: () => 0,
 		invoke: async (command: string, args: Record<string, unknown>, options?: { headers?: Record<string, string> }) => {
+			// Un comando instradato arriva come `link_invoke`: lo specchio
+			// risponde come il peer, cosi' un test puo' usare una macchina
+			// collegata senza passare dal backend vero.
+			if (command === 'link_invoke') {
+				const routed = args as { machine: string; command: string; args: Record<string, unknown> };
+				const routedCall: Call = { command: routed.command, args: routed.args ?? {}, machine: routed.machine };
+				calls.push(routedCall);
+				return backend(routedCall);
+			}
 			const call: Call = { command, args: args ?? {}, machine: options?.headers?.['x-studio-machine'] };
 			calls.push(call);
 			// Il plugin dello store parla per coppie `[valore, esiste]`; gli
@@ -78,7 +87,7 @@ const {
 } = await import('../src/lib/agent/sessionMove.ts');
 const { modelSettingsStore } = await import('../src/lib/stores/modelSettings.svelte.ts');
 const { registerEditorDirty, registerEditorSaveAll } = await import('../src/lib/editor/editorActivity.svelte.ts');
-const { BackendRouteError } = await import('../src/lib/backend/ipc.ts');
+const { BackendRouteError, updateLinkedMachines } = await import('../src/lib/backend/ipc.ts');
 const { snapshotChanges } = await import('../src/lib/stores/copyMove.ts');
 const { createMainLane, canonicalProjectPath, projectId } = await import('../src/lib/types/lanes.ts');
 
@@ -922,5 +931,298 @@ describe('Esiti dello spostamento nel transcript (COM-008)', () => {
 		assert.equal(row?.tone, 'warn');
 		assert.deepEqual(row?.actions.map((action) => action.primary), [true], 'un azione concreta, in evidenza');
 		assert.match(String(row?.body), /both copies/, 'il corpo dice cosa sistemare');
+	});
+});
+
+describe('Modello assente su una prenotazione (F11-S1)', () => {
+	it('la prenotazione non riparte da sola: la scheda mostra il selettore e usa la scelta', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		backend = standardBackend({
+			get_models_catalog: () => [{ selector: 'prov/other' }],
+			session_move_export: () => exported()
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		const active = {
+			...session(),
+			model: { provider: 'anthropic', id: 'claude-opus-4-5', name: 'claude-opus-4-5' },
+			// Un job in background tiene il turno aperto: lo spostamento si prenota.
+			settle: { running: true, settled: false }
+		} as never;
+		let resumedModel: string | null = null;
+
+		const result = await continueSessionOn(source, dest, active, async ({ model }) => {
+			resumedModel = model;
+		});
+		assert.equal(result, 'deferred');
+
+		// Il turno finisce: la prenotazione e' matura, ma il modello va scelto.
+		(active as unknown as { settle: { running: boolean; settled: boolean } }).settle = { running: false, settled: true };
+		for (let step = 0; step < 8; step++) {
+			t.mock.timers.tick(1_000);
+			await flush();
+		}
+
+		const card = moveDecisionFor('lane:source:main');
+		assert.ok(card, 'la scheda resta aperta sui fatti');
+		assert.equal(card?.phase, 'ask');
+		assert.equal(card?.block, null, 'il modello mancante non e un blocco');
+		assert.equal(card?.model?.requested, 'anthropic/claude-opus-4-5');
+		assert.ok(
+			card?.model?.choices.includes('prov/other'),
+			`il selettore propone le alternative: ${card?.model?.choices?.join(', ')}`
+		);
+		assert.ok(!commands().includes('session_move_export'), 'con un modello assente non si parte da soli');
+		assert.ok(!commands().includes('copy_wip_snapshot'), 'nessuna modifica trasferita senza la scelta');
+
+		answerMoveDecision(card!.id, { kind: 'continue', model: 'prov/other' });
+		for (let step = 0; step < 40 && resumedModel === null; step++) await flush();
+
+		assert.equal(resumedModel, 'prov/other', 'la ripresa usa la scelta, non il predefinito');
+		assert.equal(moveDecisionFor('lane:source:main'), null, 'la scheda si chiude a spostamento fatto');
+	});
+
+	it('partita da un blocco, il selettore compare prima di ripartire', async () => {
+		backend = standardBackend({
+			get_models_catalog: () => [{ selector: 'prov/other' }],
+			session_move_export: () => exported()
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		const active = {
+			...session(),
+			model: { provider: 'anthropic', id: 'claude-opus-4-5', name: 'claude-opus-4-5' }
+		} as never;
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', true);
+		registerEditorSaveAll(SOURCE_PATH, async (files) => {
+			for (const file of files) registerEditorDirty(SOURCE_PATH, file, false);
+		});
+		let resumedModel: string | null = null;
+
+		const running = continueSessionOn(source, dest, active, async ({ model }) => {
+			resumedModel = model;
+		});
+		const blocked = await waitDecision();
+		assert.equal(blocked.block?.reason, 'unsaved', 'la prima scheda e il blocco, non i fatti');
+
+		// «Salva tutto e continua» scioglie il blocco: il modello va ancora scelto.
+		await saveFilesAndContinue(blocked.id);
+		for (let step = 0; step < 20; step++) await flush();
+		const facts = moveDecisionFor('lane:source:main');
+		assert.ok(facts, 'la scheda resta aperta');
+		assert.equal(facts?.block, null, 'il blocco e sciolto');
+		assert.equal(facts?.model?.requested, 'anthropic/claude-opus-4-5', 'il selettore e tornato');
+		assert.ok(facts?.model?.choices.includes('prov/other'), 'con le alternative della destinazione');
+		assert.ok(!commands().includes('session_move_export'), 'senza scelta non si parte col predefinito');
+
+		answerMoveDecision(facts!.id, { kind: 'continue', model: 'prov/other' });
+		for (let step = 0; step < 40 && resumedModel === null; step++) await flush();
+		assert.equal(resumedModel, 'prov/other', 'la ripresa usa la scelta fatta sui fatti');
+		assert.equal(await running, 'moved');
+		registerEditorSaveAll(SOURCE_PATH, null);
+		registerEditorDirty(SOURCE_PATH, 'src/ordini/totals.ts', false);
+	});
+});
+
+/** Rapporto di allineamento con le copie sullo stesso commit. */
+function equalSync(machine = 'local'): unknown {
+	return {
+		machine,
+		branches: [{ name: 'main', local: HEAD, peer: HEAD, ahead: 0, behind: 0, state: 'equal', reason: null }]
+	};
+}
+
+describe('Un secondo comando durante lo spostamento (F11-S2)', () => {
+	it('non annulla la scheda dei passi e non avvia un secondo trasferimento', async () => {
+		const gate = Promise.withResolvers<unknown>();
+		const snapshot = { id: 'wip-1', commit: HEAD, base: HEAD, branch: 'main', files: 1 };
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			copy_sync: (call) => equalSync(call.machine ?? 'local'),
+			// Il trasferimento resta appeso: e' il momento in cui i passi girano.
+			copy_wip_snapshot: (call) => (call.args.projectPath === SOURCE_PATH ? gate.promise : snapshot)
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const { running } = await startMove(source, dest, session(), async () => {});
+		try {
+			for (let step = 0; step < 60 && moveDecisionFor('lane:source:main')?.phase !== 'running'; step++) await flush();
+			const steps = moveDecisionFor('lane:source:main');
+			assert.equal(steps?.phase, 'running', 'lo spostamento e in corso');
+
+			assert.equal(
+				await continueSessionOn(source, dest, session(), async () => {}),
+				'pending',
+				'un secondo comando non ne avvia un altro'
+			);
+			assert.equal(moveDecisionFor('lane:source:main')?.id, steps?.id, 'la scheda dei passi resta la stessa');
+			assert.equal(moveDecisionFor('lane:source:main')?.phase, 'running', 'e non torna alla vista dei fatti');
+
+			// Nemmeno «Annulla» chiude un passo gia' partito.
+			cancelMachineSwitch('lane:source:main');
+			assert.equal(moveDecisionFor('lane:source:main')?.id, steps?.id, '«Annulla» non ferma il passo in corso');
+		} finally {
+			gate.resolve(snapshot);
+		}
+		assert.equal(await running, 'moved');
+		assert.equal(
+			calls.filter((call) => call.command === 'copy_wip_snapshot').length,
+			1,
+			'un solo trasferimento'
+		);
+	});
+});
+
+describe('Annulla durante un blocco dell allineamento (F11-S2)', () => {
+	it('chiude il passo e ferma lo spostamento', async () => {
+		const BEHIND = 'b'.repeat(40);
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			// Le copie divergono: la scheda dei passi mostra il conflitto con
+			// Annulla e Riprova, ed e' li' che l'annulla deve arrivare.
+			copy_sync: () => ({
+				machine: 'local',
+				branches: [{
+					name: 'main', local: BEHIND, peer: HEAD, ahead: 0, behind: 1,
+					state: 'diverged', reason: 'conflict:src/a.ts'
+				}]
+			}),
+			git_last_commit: (call) => ({ hash: call.args.projectPath === DEST_PATH ? BEHIND : HEAD })
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const { running } = await startMove(source, dest, session(), async () => {});
+		let card = moveDecisionFor('lane:source:main');
+		for (let step = 0; step < 60; step++) {
+			card = moveDecisionFor('lane:source:main');
+			if (card?.block?.reason === 'conflict') break;
+			await flush();
+		}
+		assert.equal(card?.phase, 'running', 'i passi girano');
+		assert.equal(card?.block?.reason, 'conflict', 'il conflitto e nella scheda dei passi');
+
+		cancelMoveDecision(card!.id);
+
+		assert.equal(await running, 'cancelled', 'l annulla ferma davvero lo spostamento');
+		assert.equal(moveDecisionFor('lane:source:main'), null, 'la scheda si chiude');
+		assert.ok(!commands().includes('copy_wip_snapshot'), 'nessuna modifica trasferita dopo l annulla');
+	});
+});
+
+describe('«Annulla attesa» dalla scheda (F11-S3)', () => {
+	it('toglie la prenotazione e il suo avviso sotto il composer', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		backend = standardBackend({ session_move_export: () => exported() });
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+		const active = { ...session(), settle: { running: true, settled: false } } as never;
+
+		assert.equal(await continueSessionOn(source, dest, active, async () => {}), 'deferred');
+		const card = moveDecisionFor('lane:source:main');
+		assert.ok(card, 'la scheda dell attesa e aperta');
+		assert.equal(machineSwitchNotice('lane:source:main')?.kind, 'deferred');
+
+		cancelMoveDecision(card!.id);
+
+		assert.equal(machineSwitchNotice('lane:source:main'), null, 'nessun «Annulla» residuo sotto il composer');
+		assert.equal(moveDecisionFor('lane:source:main'), null, 'la scheda si chiude');
+
+		calls = [];
+		(active as unknown as { settle: { running: boolean; settled: boolean } }).settle = { running: false, settled: true };
+		for (let step = 0; step < 4; step++) {
+			t.mock.timers.tick(1_000);
+			await flush();
+		}
+		assert.ok(!commands().includes('session_move_export'), 'annullata: lo spostamento non parte');
+	});
+});
+
+describe('«Annulla» delle modifiche portate: percorso e macchina (F11-S4)', () => {
+	it('con lo stesso percorso su due macchine guarda la corsia giusta e rifiuta', async () => {
+		const LANE_PATH = '/Users/me/dev/app-lane';
+		backend = standardBackend({
+			copy_wip_snapshot: () => ({ id: 'wip-1', commit: HEAD, base: HEAD, branch: 'main', files: 1 }),
+			copy_receive_lane_branch: () => 'omp/continued-1',
+			session_move_export: () => exported()
+		});
+		const source = projectStore.projects[0];
+		const dest = { ...projectStore.projects[1], machineId: 'pc-1' };
+		// Un progetto locale con lo stesso percorso del worktree di arrivo: il
+		// solo percorso sceglierebbe questa copia, che non e quella che ha
+		// ricevuto le modifiche.
+		const localSame = project('local-same', undefined, LANE_PATH);
+		const laneSource = {
+			...source,
+			lane: { ...source.lane, laneId: 'lane-1' as never, branch: 'omp/feature', workspacePath: SOURCE_PATH }
+		};
+		projectStore.projects = [laneSource, localSame, dest] as never;
+		laneStore.lanes = [laneRecord(String(dest.id), 'lane-9', 'omp/continued-1', LANE_PATH)];
+		// La macchina che ha ricevuto le modifiche e' collegata: i comandi
+		// instradati arrivano al finto peer come quelli locali.
+		updateLinkedMachines([{ id: 'pc-1', name: 'PC', online: true, compatible: true }]);
+
+		try {
+			const { running } = await startMove(laneSource, dest, session(), async () => {});
+			assert.equal(await running, 'moved', outcomeText());
+			const notice = machineSwitchNotice('lane:dest:lane-9');
+			assert.equal(notice?.kind, 'moved', 'le modifiche sono arrivate con la corsia');
+
+			// Sulla corsia di arrivo un agente sta lavorando.
+			sessionRegistry.setLaneSession(String(dest.id), 'lane-9', {
+				cwd: LANE_PATH, projectKey: String(dest.id), sessionKey: 'lane:dest:lane-9', laneId: 'lane-9',
+				agentState: 'idle', pendingUi: null, isStreaming: true, isCompacting: false,
+				settle: { running: false }, awaitingRun: false, loop: null, loopActive: false,
+				backgroundPending: false, sessionId: 'session-2'
+			} as never);
+			calls = [];
+
+			await undoMovedChanges('lane:dest:lane-9', notice!.id);
+
+			assert.ok(!commands().includes('copy_wip_snapshot'), `nessun trasporto dalla copia sbagliata: ${commands().join(', ')}`);
+			assert.equal(moveOutcomesFor('lane:dest:lane-9')[0]?.key, 'undo-busy', 'la corsia occupata ferma l annulla');
+		} finally {
+			updateLinkedMachines([]);
+		}
+	});
+});
+
+describe('Giro delle copie occupato (F11-S5)', () => {
+	it('un rapporto busy si riprova e lo spostamento prosegue', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const BEHIND = 'b'.repeat(40);
+		let destSyncs = 0;
+		let settled = false;
+		backend = standardBackend({
+			session_move_export: () => exported(),
+			copy_sync: (call) => {
+				if (call.args.projectPath !== DEST_PATH) return equalSync(call.machine ?? 'local');
+				destSyncs++;
+				// Il giro della finestra tiene la copia: la prima risposta non
+				// dice nulla sull'allineamento, la seconda e' quella vera.
+				if (destSyncs === 1) return { machine: 'local', branches: [], skipped: 'busy' };
+				settled = true;
+				return equalSync(call.machine ?? 'local');
+			},
+			// Finche' il giro non ha davvero sincronizzato, l'arrivo e' indietro.
+			git_last_commit: (call) => ({ hash: call.args.projectPath === DEST_PATH && !settled ? BEHIND : HEAD })
+		});
+		const source = projectStore.projects[0];
+		const dest = projectStore.projects[1];
+
+		const { running } = await startMove(source, dest, session(), async () => {});
+		// Il riprova attende GUARD_WAIT_MS: l'orologio finto la fa scadere.
+		// Un blocco qui e' il difetto; la scheda lo ferma davvero (F11-S2) e
+		// l'esito vero dice se lo spostamento e' ripartito.
+		for (let step = 0; step < 20 && moveDecisionFor('lane:source:main')?.block == null; step++) {
+			await flush();
+			t.mock.timers.tick(500);
+			await flush();
+		}
+		const blocked = moveDecisionFor('lane:source:main');
+		if (blocked?.block) cancelMoveDecision(blocked.id);
+
+		assert.equal(await running, 'moved', 'il giro occupato non ferma lo spostamento');
 	});
 });

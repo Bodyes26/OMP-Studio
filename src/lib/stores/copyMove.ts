@@ -20,6 +20,8 @@ export interface WipSnapshot {
 	base: string;
 	branch: string;
 	files: number;
+	/** Albero dell'indice alla partenza (D-F4): la partenza lo ritrova al suo posto. */
+	indexTree: string;
 }
 
 /** L'id con cui le altre macchine conoscono questa (o quella indicata). */
@@ -66,6 +68,17 @@ export class MoveNotFinishedError extends Error {
 const RETRY_DELAYS_MS = [1_000, 3_000];
 
 /**
+ * Rifiuti che non cambiano al secondo tentativo: il file tolto dall'indice ma
+ * ancora sul disco (D-F4) e la partenza cambiata dopo l'istantanea. Riprovarli
+ * allunga solo l'attesa e mostra lo stesso errore tre volte.
+ */
+function definitiveRefusal(error: unknown): boolean {
+	return /non sono più nell'indice|no longer in the index|è cambiata dopo l'istantanea|changed after the snapshot/.test(
+		String(error)
+	);
+}
+
+/**
  * Ripete un passo idempotente: ricevere la stessa istantanea due volte o
  * ripulire una partenza già pulita non cambia nulla nel backend.
  */
@@ -77,7 +90,7 @@ async function retrying<T>(step: () => Promise<T>): Promise<T> {
 		} catch (error) {
 			lastError = error;
 			const delay = RETRY_DELAYS_MS[attempt];
-			if (delay === undefined) break;
+			if (delay === undefined || definitiveRefusal(error)) break;
 			const { promise, resolve } = Promise.withResolvers<void>();
 			setTimeout(resolve, delay);
 			await promise;

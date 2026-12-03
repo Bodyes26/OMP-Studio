@@ -514,9 +514,9 @@ class LinkStore {
 	}
 
 	/**
-	 * Sceglie una macchina in rete locale (R-MI-54). Si risolve solo quando
-	 * l'altra macchina accetta; rifiuto o silenzio (2 min) rigettano, col
-	 * messaggio che il backend ha prodotto.
+	 * Sceglie una macchina in rete locale (R-MI-54, D-F1). Si risolve solo
+	 * quando l'altra macchina accetta e le cifre sono confermate anche qui;
+	 * rifiuto o silenzio rigettano, col messaggio che il backend ha prodotto.
 	 */
 	pairLan(id: string): Promise<void> {
 		return this.action(async () => {
@@ -532,7 +532,10 @@ class LinkStore {
 		});
 	}
 
-	/** Risponde a una richiesta in arrivo: dopo la risposta sparisce dalla lista. */
+	/**
+	 * Risponde a una richiesta di conferma, in arrivo o in uscita (D-F1):
+	 * dopo la risposta sparisce dalla lista.
+	 */
 	async answerPairRequest(requestId: string, accept: boolean): Promise<void> {
 		await invoke('link_pair_lan_answer', { requestId, accept });
 		this.pairRequests = this.pairRequests.filter((request) => request.requestId !== requestId);

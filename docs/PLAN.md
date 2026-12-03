@@ -5,6 +5,124 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Piano di stabilizzazione 1.11.0 — quarta review (2026-12-03)
+
+**Stato:** approvato il 2026-12-03 con il modulo della sessione (D-F1, D-F2, D-F4 come proposte; **D-F3 con l'alternativa «permesso File»**), implementazione di tutte le fette autorizzata. Nessun bump, tag, push o Nightly senza autorizzazione separata. **Fonte:** review di `v1.10.0..40cf94ff` (157 commit) con cinque reviewer paralleli (link/RPC, copie Git, frontend multi-macchina, updater/setup, funzioni nuove) più CI e preflight, poi richiesta dell'utente del 2026-12-03 «prepara un plan completo per sistemare tutti gli errori riscontrati non solo i blocker e high». I punti marcati ✔︎ sono stati riletti nel codice dal coordinatore; gli altri vengono dalla lettura dei reviewer e la prima mossa della fetta è confermarli con un test che fallisce.
+
+**Esito dell'implementazione (2026-12-03).** Tutti i 33 punti F11 sono nel working tree, con i test elencati in `docs/requisiti/{multi-istanza,setup,file-esterni,installer-windows}.md`. Un secondo reviewer indipendente ha letto il diff e trovato regressioni, corrette in un secondo giro: la lista di header ammessi di L1 bloccava gli allegati della chat remota (ora si toglie solo `x-studio-authenticated-peer`); la base del turno di G3 perdeva i file del turno precedente; G4 rifiutava dopo che la destinazione aveva già applicato le modifiche e non conservava lo stage completo; il rebase di G1 senza `--fork-point`; «Annulla» della scheda inerte durante lo spostamento (S2/S3); L3 non chiudeva subito l'altro schermo; E4 smetteva di osservare i file a ogni riconnessione; U4 rilanciava il binario rotto a ogni ricerca; U8 metteva `--nightly` dentro le virgolette. **Verifica:** `npm run verify:nightly -- --full` verde su Mac con il nuovo gate `relay` (JS 2155 test, relay 203, Rust 851 superati, 3 ignorati; clippy pulito). Restano le prove reali di § 9 e la verifica su Windows.
+
+**Punto di partenza:** `npm run verify:nightly -- --full` verde su Mac (182 s); `npm run release -- --check` allineato a 1.10.0; changelog IT/EN con stessi titoli e 179 voci in `[Unreleased]`. Rosso il workflow «Immagine del relay» da tre push (`check:web`), che il preflight non esegue. Nessuno dei difetti sotto è coperto da test.
+
+**Perimetro:** tutti i punti P0…P3 della quarta review. Prefisso **F11**; priorità P0 = blocco del rilascio, P1 = alta, P2 = media, P3 = bassa. Requisiti esistenti mantenuti, nessuna rimozione (AGENTS §7). Le correzioni di funzioni nate dopo la 1.10.0 non diventano voci `Fixed` (D-T6): si corregge il testo della voce `Added` solo dove oggi promette qualcosa di falso.
+
+### Decisioni (approvate il 2026-12-03)
+
+| ID | Domanda | Proposta |
+|---|---|---|
+| D-F1 | Abbinamento in rete locale: come protegge la macchina che avvia? | Conferma delle 6 cifre su **entrambi** gli schermi: la macchina che sceglie mostra le cifre con «Coincidono» / «Annulla» e chiama `add_peer` solo dopo il sì; il rifiuto chiude anche l'altro lato. Alternativa scartata: salvare l'altra macchina in sola Lettura fino a una promozione manuale (cambia il flusso e la voce R-MI-53). |
+| D-F2 | Commit di fine turno trovato `busy`: cosa succede? | Il frontend conserva la base del turno e ritenta con attesa crescente (2, 5, 15, 30, 60 s, poi a ogni fine del giro delle copie); se intanto parte un nuovo turno, la base vecchia resta valida per i percorsi non ancora committati (unione delle basi), così nessun file esce dall'auto-commit. Alternativa scartata: il backend aspetta il guard fino a 900 s (blocca la fine del turno). |
+| D-F3 | Comandi di anteprima Lab (`lab_preview_publish*`, `lab_preview_unpublish`, `studio_preview_publish`) dall'altra macchina? | **Approvata l'alternativa:** restano instradabili ma richiedono il permesso File (`["routed","files"]`), con un limite di dimensione per pubblicazione valido anche in locale. Proposta non scelta: solo locali. |
+| D-F4 | Stato solo nell'indice durante «Porta qui le modifiche», pull e avanzamento | L'istantanea WIP conserva anche `index_tree`; a fine spostamento la partenza torna a HEAD sul disco ma con l'indice di prima, come promette la voce «le modifiche già in stage restano sulla copia di partenza». Rifiuto esplicito, prima di ogni `read-tree --reset -u`, se un percorso tracciato nella base manca dall'indice ma esiste su disco (`git rm --cached`). |
+
+### 1. Rilascio e CI
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| F11-P1 · P0 ✔︎ | R-MI-13, R-REM-19 | `relay/web/src/multiMachine.ts:434`: il ramo `unavailable` di `TaskRunTarget` usa `TaskStartReason` (da `autoDispatchGate.ts:128`, che ora include `selected`) invece dell'unione scritta a mano; la PWA dà a `selected` la stessa etichetta del desktop. | `cd relay && bun run check:web` 0 errori, `bun test` verde, workflow «Immagine del relay» verde sul commit candidato. |
+| F11-P2 · P1 | — | `scripts/verify-nightly.mjs`: nuovo gate `relay` (`bun test` e `bun run check:web` in `relay/`), riusato con le stesse regole di cache degli altri. Così il preflight non passa più con la PWA rotta. | `verify:nightly -- --full` fallisce se si reintroduce l'errore di F11-P1, passa dopo la correzione. |
+
+### 2. Collegamento fra macchine e permessi
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| F11-L1 · P0 ✔︎ | R-MI-09, R-MI-16, R-MI-17, R-MI-39 | `link/mod.rs:1522` (`serve_request`): prima di inserire `x-studio-authenticated-peer`, togliere dagli header del peer tutto ciò che non è ammesso (deadline, priorità), confrontando i nomi senza distinguere maiuscole; `dispatch` (`:1773`) rifiuta nomi duplicati dopo la normalizzazione. | Test Rust: un peer in sola Lettura manda `X-Studio-Authenticated-Peer: <altra macchina>` (e varianti di maiuscole) su `link_host_action`, `fs_browse`, `omp_sync_apply`, `exec_status` → l'identità vista dal comando è sempre il mittente, la richiesta è rifiutata per permesso e il registro R-MI-39 nomina il mittente. |
+| F11-L2 · P1 ✔︎ | R-MI-36, R-MI-37 | `link/exec.rs:537-542` (`prune_host_jobs`): passare come vivi gli id presenti in `HOST_JOBS` e `only_stale = true`, come `start_orphan_cleanup`; la pulizia totale resta solo all'avvio. | Test Rust: job A finito con artefatti, poi avvio di job B sullo stesso host → `exec_artifact_chunk` di A riesce; cartelle di un avvio precedente tolte all'avvio. |
+| F11-L3 · P2 | R-MI-53 | Secondo D-F1: `link/mod.rs:1146-1185` attende la conferma locale prima di `add_peer`; `AddDevice.svelte` mostra le cifre e i due pulsanti anche a chi avvia; nuove chiavi IT/EN. | Test Rust: risposta `accept` dell'altro lato senza conferma locale → nessun peer salvato; rifiuto locale → l'altro lato riceve l'annullamento. Prova reale Mac + PC in rete locale. |
+| F11-L4 · P2 | R-MI-17, R-MI-34 | `link/mod.rs:940-976`, `:1040-1046`, `:2378-2382`: `persist` prende `save_gate`, rilegge la configurazione corrente sotto il lock e salva quella; `revoke`, `propagated_revoke`, `link_permissions`, `add_peer` e `link_configure` passano tutti da `persist`. | Test Rust: snapshot preso da `touch_peer`, poi revoca, poi `persist` del vecchio snapshot → su disco la macchina resta revocata; stesso schema per un permesso tolto. |
+| F11-L5 · P2 | R-MI-09 | Secondo D-F3: `src/lib/backend/commands.json:205-209` portano i quattro comandi di anteprima a `["routed","files"]`; `lab/preview_server.rs` rifiuta pubblicazioni oltre il limite, in locale e da remoto. | `test/acl-coverage` aggiornato; test Rust: un peer con sola Lettura che invoca `lab_preview_publish_shared` riceve il rifiuto per permesso, con File passa; pubblicazione oltre il limite rifiutata. |
+| F11-L6 · P3 | R-MI-54 | `link/depot.rs:36-44`: codice breve da 8 byte di `getrandom`/`OsRng`, non da un UUID v4 (il nibble di versione toglie un bit). | Test Rust: distribuzione dei caratteri su 10.000 codici senza posizioni ristrette; la documentazione dice 40 bit. |
+
+### 3. Integrità Git
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| F11-G1 · P1 ✔︎ | R-MI-47, R-MI-71 | `github/sync.rs:311-360` e `git_sync_repo` (`:960-990`): (1) rifiuto se `copies::is_busy_in_backend(dir)` (agente o editor al lavoro), come `ensure_free`; (2) fase di rete prima di toccare la cartella: `fetch` dell'upstream con `run_git_network`; (3) solo dopo istantanea, `restore::begin`, svuotamento, `merge --ff-only @{u}` o `rebase @{u}` locali e riapplicazione. Il percorso di rollback e il riferimento `pending-restore` restano quelli di S11-G1/RV-G4. | Test Rust: pull con remoto lento (hook `upload-pack` che dorme) e scrittura di un file durante il fetch → la scrittura resta su disco e la pull riesce o si ripristina senza perderla; pull con turno in corso → rifiuto esplicito senza toccare la cartella; i test `github::sync` e `github::restore` esistenti restano verdi. |
+| F11-G2 · P2 | R-MI-71 | `github/sync.rs:1019`, `:1039`: il push di «Sincronizza» passa da `run_git_network` (scadenza e `GIT_TERMINAL_PROMPT=0`) e il SyncGuard si rilascia dopo `pull_with_snapshot`, prima del push. | Test Rust: remoto che non risponde al push → errore entro la scadenza, guard libero, `copy_sync` successivo non torna `busy`. |
+| F11-G3 · P1 | R-MI-73 | Secondo D-F2: `src/lib/stores/turnCommit.ts` (`onTurnEnd`) gestisce `skipped === 'busy'` con base conservata e nuovi tentativi; `turn_commit.rs:834-848` restituisce l'esito senza consumare la base e aggiorna il commento. | `test/turn-commit.test.ts`: primo tentativo `busy`, secondo riuscito → commit con i file del turno; nuovo turno partito prima del successo → il commit successivo contiene anche i file del turno precedente. Test Rust: `busy` non tocca indice né base. |
+| F11-G4 · P2 | R-MI-28, R-MI-63, S11-G1 | Secondo D-F4: `copies.rs` `snapshot()` registra `index_tree`, `finish_snapshot` (`:1936-1956`) lo ripristina; controllo `rm --cached` prima di `read-tree --reset -u` in `finish_snapshot`, `clear_worktree` (`:1215-1219`) e nel rollback. Aggiornare il commento di `:1814`. | Test Rust: `git add -p` parziale poi spostamento → la partenza conserva la versione in stage; file tolto con `rm --cached` e ignorato → spostamento, pull e avanzamento rifiutano con messaggio, contenuto su disco intatto. |
+| F11-G5 · P2 | EXT/clone (RV-G9) | `github/repos.rs:378`: `process_group(0)` su Unix prima di `spawn`, come `sync.rs:529`; dopo l'annullamento le letture di stdout/stderr hanno un limite d'attesa. | Test Rust su Unix: clone verso un server che non risponde, annullamento → la funzione torna entro pochi secondi e la cartella parziale non esiste più. |
+| F11-G6 · P3 | R-MI-28 | `copies.rs:1938-1943`: `finish_snapshot` restituisce `Ok(())` se la cartella è già pulita a `head` ed esiste `refs/studio/wip/<id>`. | Test Rust: due chiamate consecutive a `copy_wip_finish` → la seconda riesce senza modificare nulla. |
+
+### 4. Spostamento della chat e coda
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| F11-S1 · P1 | R-MI-14 (F29) | `sessionMove.ts:1413`, `:1327`, `:390`: con `plan.model` presente nessuna ripresa automatica (`answer = null`) e, sciolto un blocco, ritorno alla vista dei fatti con il selettore del modello; `MoveDecisionCard.svelte:29` e `:37` reagiscono al cambio di `decision.id` (precedente letto con `untrack`), non a ogni aggiornamento. | `test/session-move-safety.test.ts`: spostamento prenotato con modello assente sulla destinazione → card con avviso, nessuna ripresa; scelta del modello X, blocco offline, «Riprova» → parte con X; il focus non torna alla card a ogni passo. |
+| F11-S2 · P2 | R-MI-62 | `sessionMove.ts:1516` (`continueSessionOn`) controlla `running.has(laneKey)` prima di `cancelMachineSwitch` e restituisce `'pending'`; `cancelMachineSwitch` (`:201-207`) salta le voci in fase `running`; il ritorno anticipato di `:1043` chiude la propria voce. | Test: spostamento prenotato in corsa, poi Ctrl+Alt+↓ → la card del passo resta, nessuna seconda card bloccata, nessun secondo trasferimento. |
+| F11-S3 · P2 | R-MI-62 (S11-S3) | Annulla della card (`sessionMove.ts:365`) passa da `cancelMachineSwitch`, che toglie `pendingSwitches` e l'avviso `deferred`. | Test: «Annulla attesa» dalla card → nessun «Annulla» residuo sotto il composer. |
+| F11-S4 · P2 | R-MI-28 | `sessionMove.ts:798`, `:818`: le copie di andata e ritorno si cercano per percorso **e** macchina, includendo i `workspacePath` delle corsie (`laneStore.lanesFor`). | Test: due macchine con lo stesso percorso e spostamento di una corsia → «Annulla» controlla l'occupazione della copia giusta e rifiuta se un agente ci lavora. |
+| F11-S5 · P2 | R-MI-14, R-MI-63 | `sessionMove.ts:611`, `:629` (`syncCopy`): con `report.skipped === 'busy'` attesa e nuovo tentativo con `GUARD_RETRIES`/`GUARD_WAIT_MS`; tolto il confronto con la stringa `sync already running` che il backend non produce più. | Test: primo `copy_sync` → `skipped: 'busy'`, secondo → rapporto vero; lo spostamento prosegue senza la card «copie non sullo stesso commit». |
+| F11-Q1 · P2 | R-MI-15, S11-Q3 | `tasks.svelte.ts:552-559`: rimettere il timbro solo ai task che `holdOverdueSchedules` ha cambiato (`task !== current[index]`). | `test/tasks-store.test.ts`: task A `missed` toccato sull'host, task B modificato qui offline con orario passato → alla consegna resta la scelta dell'host su A. |
+
+### 5. Setup e aggiornamenti
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| F11-U1 · P1 ✔︎ | SET-010 | `setupFlow.svelte.ts:212-216` (`phaseFor`): `ompBroken` prima di `!ompInstalled`. | Test `check-setup-flow` o store: stato `{ompInstalled:false, ompBroken:true}` → fase `broken` con «Ripara». |
+| F11-U2 · P1 ✔︎ | SET-012 | `RolesStep` scrive la proposta caricata in `setupFlow.roleProposal`; `SetupExperience.svelte:68` accetta anche una proposta con il ruolo `default` valorizzato; il salvataggio dei ruoli usa la proposta quando `rolePicks` è vuoto. | Test: profilo nuovo, Anthropic collegato, nessuna scelta manuale → «Continua» attivo e `modelRoles.default` scritto. |
+| F11-U3 · P2 | SET-020, SET-021 | `setupFlow.svelte.ts:261-264` (`saveProgress`): `completed` resta vero una volta vero; in modalità `return` l'uscita non riscrive il progresso. | Test: setup completato, riaperto dal chip, Esc → al riavvio simulato il setup non si apre. |
+| F11-U4 · P2 | SET-010, SET-020 | `omp_ops.rs:95,116` e `setup.rs:448`: `get_omp_binary` sceglie il primo candidato che risponde a `--version`; se nessuno risponde resta il primo esistente per la diagnosi `NotRunnable`. | Test Rust con due candidati finti (il primo non eseguibile) → dopo «Ripara» Studio usa `~/.omp/bin/omp`. |
+| F11-U5 · P3 | SET-012 | `SetupExperience.svelte:184-195`: se `saveRoles` restituisce `false` errore visibile e nessun `markStepDone`. | Test: `saveConfig` che fallisce → il passo non risulta fatto e compare l'errore. |
+| F11-U6 · P3 | R-MI-69 | `ompPeerUpdate.svelte.ts:341`: `phase('waiting', reasons)` a ogni giro, così il battito non scade dopo 15 minuti. | `test/omp-peer-update.test.ts`: attesa oltre 15 minuti simulati → una seconda richiesta è rifiutata. |
+| F11-U7 · P3 | R-MI-38, R-MI-64 | `peerUpdate.svelte.ts:103,369,391`: il follow continua finché lo stato remoto è `waiting` o `downloading`; scade solo per silenzio o macchina spenta. | `test/peer-update.test.ts`: attesa remota di 60 minuti simulati → la riga «in attesa che finisca …» resta. |
+| F11-U8 · P3 | Installer Windows | `README.md:72`, `README.it.md`, `scripts/install-windows.cmd:4`: virgolette su `%TEMP%\omp-studio-install.cmd` in download ed esecuzione (`call "…"`). | Prova su PC con `macchina_esegui` impostando `TEMP` a una cartella con spazi: lo script scarica e parte. |
+
+### 6. File esterni ed editor
+
+| ID | Requisiti | Intervento | Prova di accettazione |
+|---|---|---|---|
+| F11-E1 · P2 | EXT-003, EXT-008 | `externalOpen.svelte.ts:136`: radici di `external_route` solo dai progetti locali (`projectStore.localProjects` o filtro `!isRemote`). | `test/external-files.test.ts`: progetto remoto con lo stesso percorso di un file aperto da Finder → il file si apre nello spazio «File esterni» o nel progetto locale, mai nella tessera remota. |
+| F11-E2 · P3 | EXT-003 | `projects.svelte.ts:581` (`openExternal`): `!this.isRemote(p) &&` nella ricerca, come `openProject`. | Stesso test di F11-E1 sul ramo `openExternal`. |
+| F11-E3 · P3 | EXT-011 | `Editor.svelte:353-362`, `:418-427`, `:448-455`: «cancellato» solo per l'errore di file inesistente; per gli altri errori (macchina spenta, file bloccato) la scheda resta com'è e indica «non verificabile». | Test: lettura che fallisce con errore di rete → nessuno stato `deleted` né conflitto vuoto. |
+| F11-E4 · P3 | EXT-011 | `file_watch.rs:266-276`: proprietari legati alla finestra o al peer; pulizia allo stacco della WebView (`detach_window`) e alla disconnessione o revoca di un peer. | Test Rust: proprietario di un peer disconnesso → i suoi percorsi escono dall'osservazione. |
+| F11-E5 · P3 | D-C5 | `projects/browse.rs:93-96`: confrontare le radici canonicalizzate con il percorso richiesto canonicalizzato e senza prefisso `\\?\`, così su Windows il rifiuto dice `path_outside_roots` e non «attiva File». | Test Rust con prefisso `\\?\` simulato; prova su PC con una junction che esce dal progetto. |
+
+### 7. Changelog, registri e documenti
+
+- **F11-C1 — Voci.** Nessuna voce `Fixed` nuova (D-T6). Da rileggere dopo le correzioni: abbinamento in rete locale (R-MI-53, conferma su entrambi gli schermi dopo F11-L3), commit a fine turno (R-MI-73, dopo F11-G3), «Porta qui le modifiche» e limite sullo stage (dopo F11-G4), «Annulla clonazione» (dopo F11-G5). Il limite di 125.000 caratteri delle note resta.
+- **F11-C2 — Registri.** Righe F11 con data, scenario ed esito in `docs/requisiti/{multi-istanza,setup,external-files,installer-windows}.md`; D-F1…D-F4 in `DECISIONS.md` una volta approvate; diario di progetto a fine lavoro.
+
+### 8. Fette di lavoro e proprietà dei file
+
+| Fetta | ID | File di sua proprietà |
+|---|---|---|
+| W1 Collegamento | F11-L1…L6 | `src-tauri/src/link/{mod,exec,depot}.rs`, `src-tauri/src/lab/preview_server.rs`, `src/lib/backend/commands.json`, `src/lib/components/settings/devices/AddDevice.svelte`, `test/acl-coverage*` |
+| W2 Git | F11-G1…G6 | `src-tauri/src/github/{sync,copies,restore,turn_commit,repos}.rs`, `src/lib/stores/{turnCommit.ts,copyMove.ts}`, `test/turn-commit.test.ts` |
+| W3 Chat e coda | F11-S1…S5, F11-Q1 | `src/lib/agent/sessionMove.ts`, `src/lib/agent/components/MoveDecisionCard.svelte`, `src/lib/stores/tasks.svelte.ts` (solo consegna), `test/{session-move-safety,tasks-store}.test.ts` |
+| W4 Setup e aggiornamenti | F11-U1…U8 | `src/lib/stores/setupFlow.svelte.ts`, `src/lib/components/setup/**`, `src-tauri/src/{omp_ops,setup}.rs`, `src/lib/backend/{ompPeerUpdate,peerUpdate}.svelte.ts`, `scripts/install-windows.cmd`, `README*.md` (solo comando Windows), relativi test |
+| W5 File esterni | F11-E1…E5 | `src/lib/externalOpen.svelte.ts`, `src/lib/stores/projects.svelte.ts` (solo `openExternal`), `src/lib/editor/Editor.svelte`, `src-tauri/src/file_watch.rs`, `src-tauri/src/projects/browse.rs`, `test/external-files.test.ts` |
+| Integrazione | F11-P1, P2, C1, C2 | `relay/web/**`, `scripts/verify-nightly.mjs`, `messages/{it,en}.json` (le fette mandano le chiavi), changelog, registri, `PLAN.md`, `DECISIONS.md` |
+
+W1…W5 sono indipendenti e partono insieme. Unico punto di contatto: F11-S5 (W3) si appoggia al `skipped: "busy"` già prodotto da `copies.rs:2156`, che W2 non cambia; F11-G3 (W2) non tocca `sessionMove.ts`. F11-P1 va per primo perché sblocca la CI.
+
+### 9. Ordine e criteri di uscita
+
+1. **Subito:** F11-P1 e F11-P2 (integrazione), poi W1…W5 in parallelo; ogni fetta parte da un test che riproduce il difetto e chiude con i soli test del proprio modulo.
+2. **Gate sul candidato:** `npm run verify:nightly -- --full` su Mac con il nuovo gate `relay`; su Windows `bun install --frozen-lockfile && npm test && cargo test --manifest-path src-tauri/Cargo.toml --lib` con `macchina_esegui`; workflow «Immagine del relay» verde.
+3. **Nightly** (con autorizzazione) per le prove reali.
+4. **Prove reali** (utente, Mac + PC), con esito nei registri:
+   - pull mentre un agente scrive nella stessa cartella e con remoto lento (F11-G1);
+   - fine turno durante un giro delle copie → il commit arriva (F11-G3);
+   - «Porta qui le modifiche» con stage parziale (F11-G4);
+   - abbinamento in rete locale con conferma sui due schermi (F11-L3);
+   - `macchina_esegui` con due job di fila e recupero degli artefatti del primo (F11-L2);
+   - setup su profilo pulito e con link di omp rotto (F11-U1, U2);
+   - cambio macchina con modello assente sulla destinazione e prenotato a turno in corso (F11-S1…S3);
+   - comando d'installazione Windows con spazi in `%TEMP%` (F11-U8).
+5. **Pubblicazione:** note IT/EN allineate ai comportamenti provati, poi la domanda di pubblicazione. Senza risposta niente bump né tag.
+
+---
+
 ## Piano — Tempi morti fra macchine (2026-12-03)
 
 **Stato:** approvato il 2026-12-03 con il modulo della sessione (decisioni D-TM1…D-TM4 come proposte); **implementato il 2026-12-03** (fasi 1–5, TM-1…TM-13). Verifica statica e unitaria fatta (`npm run check` 0 errori, `npm test` verde, `cargo test link::` 78 e `github::copies` 72 superati); resta la fase 6 a due macchine. **Fonte:** richiesta dell'utente del 2026-12-03 («voglio che fai più analisi e ricerche sui tempi morti dove l'utente preme qualcosa o fa qualche azione e non c'è feedback»), ondate 1–5 scelte con il modulo dello stesso giorno; rapporto in locale `ricerca/multi-istanza/2026-12-03-tempi-morti.md` (circa 35 punti con file e riga, misure da `perf-trace.log`).

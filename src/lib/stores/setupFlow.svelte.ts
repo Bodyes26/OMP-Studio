@@ -3,6 +3,7 @@ import { projectStore } from './projects.svelte.ts';
 import { themeStore } from './theme.svelte.ts';
 import { THEMES, anchorsFor } from '#lib/theme.ts';
 import type { RolePicks, RoleProposalResponse } from '#lib/components/setup/setupRoles.ts';
+import { enginePhaseFor, mergeProgress } from './setupFlowRules.ts';
 
 /**
  * Stato del setup grafico di primo avvio (docs/requisiti/setup.md).
@@ -208,21 +209,13 @@ class SetupFlow {
 		}
 	}
 
-	/** Fase del passo Motore dedotta dallo stato reale, senza inventare passaggi. */
-	private phaseFor(status: SetupStatus): EnginePhase {
-		if (!status.ompInstalled) return 'checking';
-		if (status.ompBroken) return 'broken';
-		if (status.ompOutdated) return 'outdated';
-		return 'ready';
-	}
-
 	/**
 	 * Lo stato decide il passo Motore, ma non mentre un lavoro è in corso: il
 	 * download appena avviato non deve tornare a «controllo».
 	 */
 	private applyStatusToEngine(status: SetupStatus) {
 		if (this.job) return;
-		this.engine = { ...EMPTY_ENGINE, phase: this.phaseFor(status) };
+		this.engine = { ...EMPTY_ENGINE, phase: enginePhaseFor(status) };
 	}
 
 	async readProgress(): Promise<SetupProgress | null> {
@@ -265,12 +258,9 @@ class SetupFlow {
 	}
 
 	async saveProgress(step: SetupStepId, completed: boolean) {
-		const progress: SetupProgress = {
-			step,
-			done: [...this.done],
-			completed,
-			updatedAt: Date.now()
-		};
+		// `mergeProgress` non lascia mai tornare `completed` da vero a falso:
+		// l'uscita dal setup in modalita' ritorno non deve riaprire il primo avvio.
+		const progress: SetupProgress = mergeProgress(this.progress, step, this.done, completed, Date.now());
 		this.progress = progress;
 		try {
 			await invoke('setup_progress_set', { progress });
@@ -331,7 +321,7 @@ class SetupFlow {
 			const status = await this.readStatus();
 			this.job = null;
 			this.engine = {
-				...(status ? { ...EMPTY_ENGINE, phase: this.phaseFor(status) } : this.engine),
+				...(status ? { ...EMPTY_ENGINE, phase: enginePhaseFor(status) } : this.engine),
 				job: kind,
 				percentage: 100,
 				error: null,

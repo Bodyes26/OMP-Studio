@@ -4,6 +4,7 @@
 	// sola scheda per tutti gli stati: cosa viaggia, il modello sostitutivo,
 	// il blocco con l'azione che lo risolve, i passi in corso. Nessuna finestra
 	// di sistema e nessuna decisione presa dal codice.
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCheck, IconMonitor } from '#lib/icons.ts';
 	import {
@@ -21,18 +22,28 @@
 	// Modello scelto nella scheda: parte dal predefinito della destinazione.
 	let model = $state('');
 	let saving = $state(false);
+	// La scheda resta la stessa mentre il flusso la aggiorna (file, blocco,
+	// passi): modello e fuoco si riarmano solo per una richiesta nuova, non a
+	// ogni aggiornamento, altrimenti il selettore torna al predefinito mentre
+	// l'utente lo cambia (F11-S1).
+	let lastModelId: number | null = null;
+	let lastFocusId: number | null = null;
 
 	$effect(() => {
 		// Una richiesta nuova riparte dal predefinito, non dalla scelta di
 		// quella prima (magari per un'altra macchina).
-		void decision.id;
+		const id = decision.id;
+		if (untrack(() => lastModelId) === id) return;
+		lastModelId = id;
 		model = decision.model?.fallback ?? '';
 	});
 
 	$effect(() => {
 		// Il fuoco va sulla scheda che ha preso il posto del composer, ma solo
 		// se la finestra e' in primo piano: una chat in background non lo ruba.
-		void decision.id;
+		const id = decision.id;
+		if (untrack(() => lastFocusId) === id) return;
+		lastFocusId = id;
 		if (!visible || !document.hasFocus()) return;
 		cardEl?.focus();
 	});

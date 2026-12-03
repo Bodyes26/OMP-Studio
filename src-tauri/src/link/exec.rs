@@ -535,10 +535,14 @@ fn prune_host_jobs(app: &tauri::AppHandle) {
     // pesare fino a 2 GiB, e la Nightly distribuita ne produce di nuovi a ogni
     // giro: senza questa passata la cartella dati cresceva senza limite.
     if let Ok(root) = exec_root(app) {
-        // All'avvio `HOST_JOBS` e' vuoto: ogni cartella rimasta e' di un
-        // processo che non c'e' piu', quindi si toglie subito invece di
-        // aspettare un'ora.
-        prune_orphan_job_dirs(&root.join("jobs"), now, &[], false);
+        // F11-L2: qui `HOST_JOBS` non e' vuoto — contiene anche i job finiti
+        // tenuti per gli artefatti — e passarlo vuoto con `only_stale=false`
+        // cancellava la cartella di un job appena finito quando ne partiva un
+        // altro. I vivi si leggono adesso e si tolgono solo le cartelle
+        // scadute: la pulizia totale resta all'avvio (`start_orphan_cleanup`).
+        let live: Vec<String> = HOST_JOBS.lock().keys().cloned().collect();
+        let live: Vec<&str> = live.iter().map(String::as_str).collect();
+        prune_orphan_job_dirs(&root.join("jobs"), now, &live, true);
     }
 }
 
@@ -1105,6 +1109,29 @@ mod tests {
         assert!(!jobs.join("vecchio").exists(), "la cartella orfana deve sparire");
         assert!(jobs.join("vivo").exists(), "il job di questo avvio resta");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// F11-L2: quando parte un job nuovo la pulizia cancellava anche la
+    /// cartella di un job finito poco prima, che `exec_artifact_chunk` doveva
+    /// ancora servire. I vivi (`HOST_JOBS`) restano, anche se la cartella e'
+    /// vecchia; senza l'elenco dei vivi la stessa cartella sparisce.
+    #[test]
+    fn a_finished_job_keeps_its_artifacts_when_another_job_starts() {
+        let root = std::env::temp_dir().join(format!("omp-exec-prune-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        let jobs = root.join("jobs");
+        std::fs::create_dir_all(jobs.join("finito").join("artifacts")).unwrap();
+        std::fs::write(jobs.join("finito/artifacts/0"), b"dmg").unwrap();
+        std::fs::create_dir_all(jobs.join("nuovo")).unwrap();
+        let now = epoch_ms() + KEEP_FINISHED_MS * 10;
+        let removed = prune_orphan_job_dirs(&jobs, now, &["finito", "nuovo"], true);
+        assert!(removed.is_empty(), "i job di questo avvio restano: {removed:?}");
+        assert!(jobs.join("finito/artifacts/0").exists(), "gli artefatti del job finito si leggono ancora");
+        // La passata a vivi vuoti (quella che faceva `prune_host_jobs`) la
+        // toglieva: era il difetto.
+        let removed = prune_orphan_job_dirs(&jobs, now, &[], true);
+        assert!(removed.contains(&"finito".to_string()), "{removed:?}");
+        assert!(!jobs.join("finito").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Il giro periodico non deve cancellare un job recente che non e' in

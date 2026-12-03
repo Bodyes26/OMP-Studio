@@ -66,17 +66,18 @@ const __dirname = dirname(__filename);
 const DEFAULT_ROOT = resolve(__dirname, '..');
 
 /**
- * Esegue un processo figlio Node con supporto ad abort controllato e kill dell'albero di processi.
+ * Esegue un processo figlio (Node per default) con supporto ad abort controllato e kill dell'albero di processi.
  *
  * @param {string[]} nodeArgs
  * @param {object} options
  * @param {string} options.cwd
+ * @param {string} [options.command] Eseguibile diverso da Node (es. `bun` per il relay)
  * @param {AbortSignal} [options.signal]
  * @param {'inherit' | 'pipe' | 'ignore'} [options.stdio]
  * @returns {Promise<void>}
  */
 function spawnNodeStep(nodeArgs, options) {
-	const { cwd, signal, stdio = 'inherit' } = options;
+	const { cwd, command = process.execPath, signal, stdio = 'inherit' } = options;
 
 	return new Promise((resolvePromise, rejectPromise) => {
 		if (signal?.aborted) {
@@ -85,7 +86,7 @@ function spawnNodeStep(nodeArgs, options) {
 			return rejectPromise(err);
 		}
 
-		const child = spawn(process.execPath, nodeArgs, {
+		const child = spawn(command, nodeArgs, {
 			cwd,
 			stdio,
 			windowsHide: true,
@@ -304,6 +305,18 @@ export async function verifyNightly(options = {}) {
 				{ cwd: root, signal: localSignal, stdio }
 			);
 			gates.tests = { status: 'passed', durationMs: performance.now() - testsStart };
+
+			// Relay e PWA (F11-P1/P2): importano `src/lib`, quindi un tipo cambiato
+			// nel desktop li rompeva senza che il preflight se ne accorgesse e la CI
+			// del relay restava rossa. Stessa impronta del frontend: l'inventario git
+			// copre anche `relay/`, quindi il riuso vale per entrambi.
+			const relayStart = performance.now();
+			const relayDir = join(root, 'relay');
+			await spawnNodeStep(['install', '--frozen-lockfile'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
+			await spawnNodeStep(['test'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
+			await spawnNodeStep(['run', 'check'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
+			await spawnNodeStep(['run', 'check:web'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
+			gates.relay = { status: 'passed', durationMs: performance.now() - relayStart };
 
 			const jsDuration = performance.now() - jsStart;
 			const frontendFingerprintAfter = computeFrontendFingerprint(root);

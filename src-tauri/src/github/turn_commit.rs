@@ -837,9 +837,14 @@ pub async fn git_turn_commit(
         // RV-G7: un'altra chat sta lavorando nella stessa cartella. Il suo
         // lavoro a meta' finirebbe in questo commit («cambiato dalla mia
         // baseline» comprende qualunque file scritto nel frattempo), che e'
-        // esattamente il «commit a metà turno» che R-MI-73 vieta. Si salta:
-        // quando anche l'ultimo turno finisce, la sua baseline non contiene
-        // piu' niente di estraneo e il lavoro viene committato li'.
+        // esattamente il «commit a metà turno» che R-MI-73 vieta.
+        //
+        // D-F2: `busy` non consuma niente. Indice, working tree e baseline
+        // restano quelli; e' il frontend che tiene la base e riprova con
+        // attesa crescente (2, 5, 15, 30, 60 s, poi a ogni fine del giro delle
+        // copie), unendo la base vecchia a quella del turno nuovo. Se intanto
+        // parte un altro turno, i file non ancora committati restano coperti
+        // dalla sua baseline: nessun file esce dall'auto-commit.
         //
         // Qui il turno chiamante e' gia' chiuso (il commit parte dopo
         // `agent_end`), quindi la sola sessione che risulta in corso e' quella
@@ -1714,6 +1719,8 @@ mod tests {
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "lavoro dell'altra chat, ancora in corso");
         let before = head_commit(&repo.0);
+        // D-F2: `busy` non consuma niente, indice compreso.
+        let index_before = repo.run(&["ls-files", "-s"]);
 
         let _gate = other_turn_gate().await;
         OTHER_TURN_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1729,6 +1736,11 @@ mod tests {
         assert_eq!(result.skipped.as_deref(), Some("busy"));
         assert!(result.commit.is_none());
         assert_eq!(head_commit(&repo.0), before, "nessun commit mentre l'altra chat scrive");
+        assert_eq!(
+            repo.run(&["ls-files", "-s"]),
+            index_before,
+            "l'indice resta quello di prima: busy non consuma niente"
+        );
         assert_eq!(
             repo.run(&["status", "--porcelain"]),
             "M a.txt",

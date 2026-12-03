@@ -2379,3 +2379,13 @@ Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp
 3. **Anteprime e diagrammi remoti (D-C2).** Si aprono sulla macchina usata per ultima, su entrambe nel dubbio; la conferma di avvenuta apertura resta della macchina che esegue l'agente.
 4. **Automazioni (D-C3)** seguono la macchina del progetto; **bozze libere del Laboratorio (D-C4)** restano della macchina su cui sono nate, come eccezione registrata in R-MI-06.
 5. **Sfogliatore su una macchina abbinata (D-C5).** Fuori dalle cartelle dei progetti solo con il permesso File e solo cartelle. **Nessun «Sfoglia nel sistema…» (D-C6)**: resta il trascinamento dal file manager.
+
+## Quarta review 1.11.0 (F11, 2026-12-03)
+
+**Data:** 2026-12-03
+**Esito:** APPROVATO dall'utente nel modulo della sessione (piano in `PLAN.md`, «quarta review»); D-F3 con l'alternativa proposta come seconda scelta.
+
+1. **Abbinamento in rete locale (D-F1).** Le 6 cifre si confermano su entrambi gli schermi: chi avvia scrive l'altra macchina solo dopo il proprio «Coincidono». Prima la conferma proteggeva solo chi riceveva, e un falso annuncio mDNS otteneva Agenti, File e Terminale su chi sceglieva dall'elenco.
+2. **Commit di fine turno occupato (D-F2).** Il frontend conserva la base del turno e ritenta (2, 5, 15, 30, 60 s, poi a fine giro delle copie); un turno nuovo eredita i percorsi non ancora committati. Far aspettare il backend fino a 900 s avrebbe bloccato la fine del turno.
+3. **Anteprime del Laboratorio dall'altra macchina (D-F3).** Restano instradabili ma con il permesso File, più un limite di 16 MiB per pubblicazione valido anche in locale: con la sola Lettura un peer poteva sostituire il runtime condiviso delle anteprime o riempire la memoria. Scartato «solo locali» per scelta dell'utente.
+4. **Stage durante spostamenti e pull (D-F4).** L'istantanea conserva anche l'indice, così la partenza ritrova lo stage che la voce di changelog promette; un file tolto con `git rm --cached` ma presente su disco ferma l'operazione con un messaggio invece di essere sovrascritto.

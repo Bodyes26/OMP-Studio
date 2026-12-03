@@ -552,12 +552,15 @@ class TaskStore {
 			if (held.some((task, index) => task !== current[index])) {
 				// `missed` viaggia con la programmazione (S11-Q1/Q3): la marca ha
 				// un istante piu' recente dell'orario, o l'host la scarterebbe e
-				// il task ripartirebbe da solo appena consegnato.
+				// il task ripartirebbe da solo appena consegnato. Si timbrano
+				// solo i task che `holdOverdueSchedules` ha davvero cambiato:
+				// timbrare anche quelli gia' fermi per scelta dell'host faceva
+				// vincere questa copia vecchia sulla sua decisione (F11-Q1).
 				const at = logicalClock.now();
-				for (const task of held) {
-					if (!task.schedule?.missed) continue;
+				held.forEach((task, index) => {
+					if (task === current[index] || !task.schedule?.missed) return;
 					stampTaskFields(task, ['schedule'], at);
-				}
+				});
 				const byId = new Map(held.map((task) => [task.id, task]));
 				this.tasks = this.tasks.map((task) => task.projectPath === key ? byId.get(task.id) ?? task : task);
 			}

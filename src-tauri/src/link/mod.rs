@@ -126,6 +126,29 @@ fn is_background(headers: &HashMap<String, String>) -> bool {
     headers.get(PRIORITY_HEADER).is_some_and(|value| value.trim().eq_ignore_ascii_case(PRIORITY_BACKGROUND))
 }
 
+/// Intestazione che porta l'identita' autenticata di chi chiama: la scrive
+/// solo l'host. Un peer che la manda (in qualunque grafia) sta cercando di
+/// impersonare un'altra macchina, e viene scartata prima dell'inserimento
+/// (F11-L1, R-MI-16). Le altre intestazioni del peer non si toccano: alcune
+/// servono davvero, come `x-omp-session-key` e `x-omp-file-name` degli
+/// allegati della chat (`stage_chat_attachment`).
+const AUTHENTICATED_PEER_HEADER: &str = "x-studio-authenticated-peer";
+
+/// Quello che arriva al comando: gli header del peer tranne l'identita'
+/// autenticata, con i nomi in minuscolo (HTTP non distingue le maiuscole).
+/// Due nomi che si normalizzano allo stesso header sono un doppione: valori
+/// diversi per lo stesso nome non hanno un significato unico, quindi si
+/// rifiutano.
+fn peer_headers(headers: HashMap<String, String>) -> Result<HashMap<String, String>, String> {
+    let mut kept = HashMap::new();
+    for (name, value) in headers {
+        let name = name.to_ascii_lowercase();
+        if name == AUTHENTICATED_PEER_HEADER { continue; }
+        if kept.insert(name.clone(), value).is_some() { return Err(format!("Duplicate link header: {name}")); }
+    }
+    Ok(kept)
+}
+
 /// Riga `link` di `perf_trace` con esito (R-MI-82, TM-1): la durata da sola
 /// non dice se la macchina ha risposto, e un errore a 15 s e un successo a
 /// 15 s sono due storie diverse. La guardia scrive anche quando la chiamata
@@ -330,12 +353,12 @@ struct RelayConfirmation {
     expires: Instant,
 }
 
-/// Richiesta di abbinamento in rete locale in attesa di risposta (R-MI-54).
-/// Una richiesta rifiutata o scaduta viene tolta senza lasciare stato: nessun
-/// peer scritto, nessun invito consumato.
+/// Richiesta di abbinamento in rete locale in attesa di risposta (R-MI-54,
+/// D-F1). Una richiesta rifiutata o scaduta viene tolta senza lasciare stato:
+/// nessun peer scritto, nessun invito consumato.
 struct PendingPair {
-    /// Chi riceve la richiesta risponde con `true`/`false`; chi l'ha scelta
-    /// non ha un canale e aspetta la risposta dell'altra macchina.
+    /// La conferma dell'utente su questa macchina: `true`/`false` dal
+    /// percorso che mostra le sei cifre (in arrivo o in uscita).
     answer: Option<tokio::sync::oneshot::Sender<bool>>,
     expires: Instant,
 }
@@ -362,8 +385,8 @@ impl Drop for PendingPairGuard<'_> {
 /// cifre. La scadenza e' un parametro (e non `PAIR_TIMEOUT` letto dentro)
 /// perche' il test possa provarla senza aspettare due minuti: il difetto
 /// RV-L2 era proprio un timeout sbagliato, non la durata.
-async fn await_pair_answer(answer: tokio::sync::oneshot::Receiver<bool>, limit: Duration) -> bool {
-    tokio::time::timeout(limit, answer)
+async fn await_pair_answer(answer: &mut std::pin::Pin<Box<tokio::sync::oneshot::Receiver<bool>>>, limit: Duration) -> bool {
+    tokio::time::timeout(limit, answer.as_mut())
         .await
         .ok()
         .and_then(Result::ok)
@@ -389,6 +412,19 @@ impl RequestPools {
         let pool = if background { &self.background } else { &self.gesture };
         pool.acquire().await.map_err(|_| "Remote command service is closed".to_string())
     }
+}
+
+/// Scrittura della configurazione viva (F11-L4): sotto `save_gate` si
+/// rilegge lo stato e si salva quello, mai uno snapshot letto prima. Separata
+/// da `Runtime` per provarla senza Tauri ne' portachiavi.
+fn save_current(path: &std::path::Path, gate: &Mutex<()>, config: &Mutex<Config>) -> Result<(), String> {
+    let _writing = gate.lock();
+    let snapshot = config.lock().clone();
+    let result = snapshot.save(path);
+    if let Err(error) = &result {
+        crate::studio_log::info("link", format!("Salvataggio instances.json: {error}"));
+    }
+    result
 }
 
 struct Runtime {
@@ -920,7 +956,7 @@ impl Runtime {
         let mut config = self.config.lock();
         if !config.enabled { return Err(LINK_DISABLED.into()); }
         hello.address.endpoint(&config.relay_url)?;
-        let mut updated = None;
+        let mut changed = false;
         if !config.peers.contains_key(&id) {
             if !initiated_pairing {
                 let mut invitation = self.invitation.lock();
@@ -930,22 +966,20 @@ impl Runtime {
                 invitation.take();
             }
             if !versions_compatible(&hello.version, VERSION) { return Err(VERSION_INCOMPATIBLE.into()); }
-            let mut next = config.clone();
-            next.peers.insert(id.clone(), Peer { name: hello.name.clone(), address: hello.address.clone(), permissions: catalog::Permissions::default(), last_seen: Some(now) });
-            *config = next.clone();
-            updated = Some(next);
+            config.peers.insert(id.clone(), Peer { name: hello.name.clone(), address: hello.address.clone(), permissions: catalog::Permissions::default(), last_seen: Some(now) });
+            changed = true;
         } else if let Some(peer) = config.peers.get_mut(&id) {
             // Gli indirizzi diretti cambiano con la rete, l'identita' resta la chiave QUIC.
             peer.address = hello.address.clone();
             peer.name = hello.name.clone();
             peer.last_seen = Some(now);
-            updated = Some(config.clone());
+            changed = true;
         }
         // Il lock si lascia prima di scrivere (S2-14): lo stesso `config` lo
         // prendono `authorize` a ogni frame e `status()` ogni giro, e l'fsync
         // di `instances.json` li faceva aspettare.
         drop(config);
-        if let Some(updated) = updated { self.persist(updated); }
+        if changed { let _ = self.persist(); }
         Ok(())
     }
 
@@ -957,24 +991,22 @@ impl Runtime {
         if self.last_persisted_seen.lock().get(id).is_some_and(|last| now.saturating_sub(*last) < PEER_SEEN_PERSIST_MS) {
             return Ok(());
         }
-        let updated = {
-            let mut config = self.config.lock();
-            let Some(peer) = config.peers.get_mut(id) else { return Ok(()) };
-            peer.last_seen = Some(now);
-            config.clone()
-        };
+        let mut config = self.config.lock();
+        let Some(peer) = config.peers.get_mut(id) else { return Ok(()) };
+        peer.last_seen = Some(now);
+        drop(config);
         self.last_persisted_seen.lock().insert(id.to_owned(), now);
-        self.persist(updated);
-        Ok(())
+        self.persist()
     }
 
     /// Scrittura di `instances.json` fuori dal lock della config, una alla
-    /// volta (S2-14): lo snapshot da scrivere si prende sotto lock, l'fsync no.
-    fn persist(&self, config: Config) {
-        let _writing = self.save_gate.lock();
-        if let Err(error) = config.save(&self.path) {
-            crate::studio_log::info("link", format!("Salvataggio instances.json: {error}"));
-        }
+    /// volta (S2-14) e sempre dallo stato vivo (F11-L4): sotto `save_gate` si
+    /// rilegge la configurazione e si salva quella. Lo snapshot che il
+    /// chiamante aveva in mano non si usa: fra il drop del lock e la
+    /// scrittura una revoca o un permesso tolto possono aver cambiato lo
+    /// stato, e il file vecchio li riportava in vita.
+    fn persist(&self) -> Result<(), String> {
+        save_current(&self.path, &self.save_gate, &self.config)
     }
 
     /// Regola pura della revoca propagata (R-MI-34): chi riceve accetta solo
@@ -999,15 +1031,18 @@ impl Runtime {
         {
             let mut updated = config.clone();
             updated.peers.remove(target);
-            updated.save(&self.path)?;
             *config = updated;
         }
         drop(config);
+        self.persist()?;
         if let Some(connected) = self.connections.lock().remove(target) {
             connected.connection.close(1u32.into(), b"pairing revoked");
         }
         self.peer_states.lock().remove(target);
         self.heartbeats.lock().remove(target);
+        // F11-E4: i percorsi osservati per conto della macchina revocata non
+        // servono piu' a nessuno.
+        crate::file_watch::detach_peer(&self.app, target);
         self.changed();
         Ok(())
     }
@@ -1042,14 +1077,16 @@ impl Runtime {
             let mut config = self.config.lock();
             let mut updated = config.clone();
             updated.peers.remove(machine);
-            updated.save(&self.path)?;
             *config = updated;
         }
+        self.persist()?;
         if let Some(connected) = self.connections.lock().remove(machine) {
             connected.connection.close(1u32.into(), b"pairing revoked");
         }
         self.peer_states.lock().remove(machine);
         self.heartbeats.lock().remove(machine);
+        // F11-E4: stessa pulizia della revoca propagata, per chi revoca qui.
+        crate::file_watch::detach_peer(&self.app, machine);
         if !failed.is_empty() {
             return Err(crate::tr!(
                 format!("Revoca locale completata, ma non su tutte le macchine: {}", failed.join("; ")),
@@ -1075,15 +1112,17 @@ impl Runtime {
         // rifiuta i peer quando e' spento, quindi senza questo le due macchine
         // risulterebbero abbinate ma mai collegate (R-MI-09, R-MI-54).
         updated.enabled = true;
-        updated.save(&self.path)?;
         *config = updated;
         drop(config);
+        self.persist()?;
         self.changed();
         Ok(())
     }
 
     /// Lato di chi riceve una richiesta di abbinamento in rete locale: mostra
-    /// la conferma e scrive il peer solo dopo l'accettazione dell'utente.
+    /// la conferma, risponde, e scrive il peer solo quando l'accettazione
+    /// dell'utente e la conferma delle stesse cifre dall'altra macchina
+    /// concordano (R-MI-54, D-F1).
     async fn accept_pair(self: &Arc<Self>, connection: Connection) -> Result<(), String> {
         let open = self.discovery.lock().is_some();
         if !open {
@@ -1128,12 +1167,43 @@ impl Runtime {
         // abbandonata prima della risposta (connessione caduta, endpoint
         // fermato): senza, la voce restava per sempre.
         let _pending = PendingPairGuard { pairs: &self.pairs, request_id: request_id.clone() };
-        let accepted = await_pair_answer(answer_rx, discovery::PAIR_TIMEOUT).await;
+        let mut answer = Box::pin(answer_rx);
+        // D-F1: si aspetta in corsa il consenso locale e l'annullamento
+        // dell'altra macchina. Se l'altra chiude la richiesta, il dialogo qui
+        // sparisce subito invece di restare due minuti su una richiesta che
+        // non esiste piu'.
+        let first = tokio::time::timeout(discovery::PAIR_TIMEOUT, race_pair(&mut answer, async {
+            read_json::<discovery::PairConfirm>(&mut recv).await.ok()
+        })).await.unwrap_or(PairEvent::Closed);
+        let (accepted, confirmed) = match first {
+            PairEvent::Local(accepted) => (accepted, None),
+            PairEvent::Remote(confirm) if confirm.confirm => {
+                // L'altra ha gia' confermato: resta solo il consenso locale.
+                let accepted = await_pair_answer(&mut answer, discovery::PAIR_TIMEOUT).await;
+                (accepted, Some(true))
+            }
+            // Annullamento dell'altra macchina o flusso chiuso: il dialogo si
+            // chiude e non si risponde nulla.
+            PairEvent::Remote(_) | PairEvent::Closed => {
+                let _ = self.app.emit("link:pair_result", &json!({ "requestId": request_id, "ok": false }));
+                return Ok(());
+            }
+        };
         let name = self.config.lock().name.clone();
         send_json(&mut send, &reply(accepted, &name)).await?;
         let _ = send.finish();
         // Rifiuto o silenzio: nessun peer scritto, nessun invito consumato.
         if !lan_pair_writes_peer(&LanAdmission::AwaitingAnswer, accepted) { return Ok(()); }
+        // D-F1: il peer si scrive solo quando anche chi ha scelto conferma le
+        // stesse cifre. Se la conferma e' gia' arrivata prima del consenso
+        // locale non se ne legge una seconda; altrimenti arriva dopo la
+        // nostra risposta, sullo stesso flusso.
+        let confirmed = match confirmed {
+            Some(value) => Some(value),
+            None => tokio::time::timeout(discovery::PAIR_TIMEOUT, read_json::<discovery::PairConfirm>(&mut recv)).await
+                .ok().and_then(Result::ok).map(|confirm| confirm.confirm),
+        };
+        if !discovery::pair_confirms_peer(confirmed) { return Ok(()); }
         self.add_peer(Peer {
             name: request.name.clone(), address: request.address.clone(),
             permissions: catalog::Permissions::default(), last_seen: Some(epoch_ms()),
@@ -1141,9 +1211,10 @@ impl Runtime {
         Ok(())
     }
 
-    /// Lato di chi sceglie una macchina in rete locale (R-MI-54): propone
-    /// l'abbinamento e aspetta la risposta; senza accettazione non scrive
-    /// nulla.
+    /// Lato di chi sceglie una macchina in rete locale (R-MI-54, D-F1):
+    /// propone l'abbinamento, mostra le stesse cifre dell'altra schermata e
+    /// aspetta la conferma locale oltre alla risposta; senza il si' di
+    /// entrambe non scrive nulla.
     async fn pair_lan(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let endpoint = self.endpoint.lock().clone().ok_or("Enable instance control first")?;
         let discovered = {
@@ -1161,29 +1232,79 @@ impl Runtime {
             address: own.address, nonce, sas: sas.clone(),
         };
         let request_id = uuid::Uuid::new_v4().simple().to_string();
+        // D-F1: anche chi sceglie ha un canale di risposta, quello della
+        // propria schermata. Prima qui non c'era e la conferma esisteva solo
+        // sull'altra macchina.
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+        self.pairs.lock().insert(request_id.clone(), PendingPair {
+            answer: Some(answer_tx), expires: Instant::now() + discovery::PAIR_TIMEOUT,
+        });
+        let _pending = PendingPairGuard { pairs: &self.pairs, request_id: request_id.clone() };
         let prompt = discovery::PairPrompt {
             request_id: request_id.clone(), peer_id: id.to_owned(), name: discovered.name.clone(),
             sas, direction: "outgoing",
         };
         let _ = self.app.emit("link:pair_request", &prompt);
+        let mut answer = Box::pin(answer_rx);
         let exchange = async {
             let connection = endpoint.connect(address, discovery::PAIR_ALPN).await.map_err(|error| error.to_string())?;
             let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
             send_json(&mut send, &request).await?;
-            send.finish().map_err(|error| error.to_string())?;
-            let reply: discovery::PairReply = read_json(&mut recv).await?;
-            if !reply.accept { return Err(crate::tr!("L'altra macchina ha rifiutato l'abbinamento", "The other machine declined the pairing").to_string()); }
-            if !versions_compatible(&reply.version, VERSION) {
-                return Err(VERSION_INCOMPATIBLE.into());
+            let name_of = |reply: &discovery::PairReply| if reply.name.trim().is_empty() { discovered.name.clone() } else { reply.name.clone() };
+            // D-F1: chi arriva prima, la risposta dell'altra macchina o il si'
+            // locale. Un rifiuto remoto chiude subito questa scheda; un no
+            // locale parte subito verso l'altra macchina. La prima corsa ha
+            // il tempo della conferma: la scheda non resta li' per sempre.
+            let first = tokio::time::timeout(discovery::PAIR_TIMEOUT, race_pair(&mut answer,
+                async { read_json::<discovery::PairReply>(&mut recv).await.ok() })).await
+                .unwrap_or(PairEvent::Closed);
+            match first {
+                PairEvent::Closed => Err(crate::tr!("Nessuna risposta dall'altra macchina", "The other machine did not answer").to_string()),
+                PairEvent::Remote(reply) => {
+                    if !reply.accept {
+                        let _ = send_json(&mut send, &discovery::PairConfirm { confirm: false }).await;
+                        let _ = send.finish();
+                        return Err(crate::tr!("L'altra macchina ha rifiutato l'abbinamento", "The other machine declined the pairing").to_string());
+                    }
+                    if !versions_compatible(&reply.version, VERSION) { return Err(VERSION_INCOMPATIBLE.into()); }
+                    let confirmed = await_pair_answer(&mut answer, discovery::PAIR_TIMEOUT).await;
+                    let _ = send_json(&mut send, &discovery::PairConfirm { confirm: confirmed }).await;
+                    let _ = send.finish();
+                    if !lan_pair_commits(reply.accept, confirmed) {
+                        return Err(crate::tr!("Le cifre non sono state confermate su questa macchina", "The digits were not confirmed on this machine").to_string());
+                    }
+                    self.add_peer(Peer {
+                        name: name_of(&reply), address: discovered.address(),
+                        permissions: catalog::Permissions::default(), last_seen: Some(epoch_ms()),
+                    })?;
+                    Ok(())
+                }
+                PairEvent::Local(confirmed) => {
+                    // Il no locale e' l'annullamento per l'altra macchina, e
+                    // parte senza aspettare la sua risposta.
+                    let _ = send_json(&mut send, &discovery::PairConfirm { confirm: confirmed }).await;
+                    let _ = send.finish();
+                    if !confirmed {
+                        return Err(crate::tr!("Le cifre non sono state confermate su questa macchina", "The digits were not confirmed on this machine").to_string());
+                    }
+                    let reply = tokio::time::timeout(discovery::PAIR_TIMEOUT, read_json::<discovery::PairReply>(&mut recv)).await
+                        .map_err(|_| crate::tr!("Nessuna risposta dall'altra macchina", "The other machine did not answer").to_string())??;
+                    if !reply.accept {
+                        return Err(crate::tr!("L'altra macchina ha rifiutato l'abbinamento", "The other machine declined the pairing").to_string());
+                    }
+                    if !versions_compatible(&reply.version, VERSION) { return Err(VERSION_INCOMPATIBLE.into()); }
+                    self.add_peer(Peer {
+                        name: name_of(&reply), address: discovered.address(),
+                        permissions: catalog::Permissions::default(), last_seen: Some(epoch_ms()),
+                    })?;
+                    Ok(())
+                }
             }
-            let name = if reply.name.trim().is_empty() { discovered.name.clone() } else { reply.name.clone() };
-            self.add_peer(Peer {
-                name, address: discovered.address(),
-                permissions: catalog::Permissions::default(), last_seen: Some(epoch_ms()),
-            })?;
-            Ok::<(), String>(())
         };
-        let outcome = tokio::time::timeout(discovery::PAIR_TIMEOUT, exchange).await
+        // Le attese sono al massimo due (la prima corsa e la seconda), quindi
+        // il tetto esterno copre entrambe piu' l'aggancio: serve solo a non
+        // restare appesi su un trasporto che non risponde.
+        let outcome = tokio::time::timeout(CONNECT_TIMEOUT + discovery::PAIR_TIMEOUT * 2, exchange).await
             .unwrap_or_else(|_| Err(crate::tr!("Nessuna risposta dall'altra macchina", "The other machine did not answer").to_string()));
         let _ = self.app.emit("link:pair_result", &json!({
             "requestId": request_id, "ok": outcome.is_ok(),
@@ -1470,7 +1591,11 @@ impl Runtime {
                 let _slot = self.stream_slots.try_acquire().map_err(|_| "Too many remote surfaces")?;
                 self.open_stream(connection, command, args, consumer, session_id, after, send, generation).await?;
             }
-            Operation::Invoke { command, mut headers, body_len, raw, consumer } => {
+            Operation::Invoke { command, headers, body_len, raw, consumer } => {
+                // F11-L1: degli header del peer restano solo i due ammessi,
+                // cosi' l'identita' autenticata piu' sotto e' l'unica che i
+                // comandi possono leggere.
+                let mut headers = peer_headers(headers)?;
                 // TM-11 (R-MI-89): il fondo ha posti suoi, cosi' una
                 // sincronizzazione grande non fa aspettare un clic. L'attesa
                 // del posto si misura a parte dall'esecuzione: la prima dice
@@ -1519,7 +1644,7 @@ impl Runtime {
                 // Il controllo di versione resta qui: l'esecuzione vera e'
                 // solo per i comandi compatibili (R-MI-10).
                 let permission = self.authorize(&machine, &command, generation).map(|_| catalog::permission(&command).unwrap_or("read"))?;
-                headers.insert("x-studio-authenticated-peer".into(), machine.clone());
+                headers.insert(AUTHENTICATED_PEER_HEADER.into(), machine.clone());
                 let name = self.config.lock().peers.get(&machine).ok_or(PAIRING_REVOKED)?.name.clone();
                 // Una riga per comando che cambia qualcosa; le letture (che
                 // sono la grande maggioranza: `get_omp_version`,
@@ -1773,7 +1898,12 @@ async fn dispatch(app: &tauri::AppHandle, command: String, body: InvokeBody, hea
     for (name, value) in headers {
         let name = tauri::http::header::HeaderName::from_bytes(name.as_bytes()).map_err(|error| error.to_string())?;
         let value = tauri::http::header::HeaderValue::from_str(&value).map_err(|error| error.to_string())?;
-        request_headers.insert(name, value);
+        // F11-L1: `HeaderName` non distingue le maiuscole, quindi due nomi
+        // diversi solo per la grafia finirebbero sullo stesso header e
+        // l'ultimo vincerebbe in silenzio. Un doppione si rifiuta.
+        if request_headers.insert(name.clone(), value).is_some() {
+            return Err(format!("Duplicate link header: {name}"));
+        }
     }
     let request = tauri::webview::InvokeRequest { cmd: command, callback: CallbackFn(0), error: CallbackFn(0),
         url, body, headers: request_headers, invoke_key: app.invoke_key().to_owned() };
@@ -1841,6 +1971,40 @@ fn lan_admission(discovery_open: bool, protocol: u32, compatible: bool, same_ide
 /// dell'utente: rifiuto o silenzio non lasciano stato (R-MI-54).
 fn lan_pair_writes_peer(admission: &LanAdmission, accepted: bool) -> bool {
     matches!(admission, LanAdmission::AwaitingAnswer) && accepted
+}
+
+/// D-F1: chi avvia scrive il peer solo quando l'altra macchina ha accettato
+/// e l'utente qui ha confermato le stesse cifre. La risposta `accept` da sola
+/// non basta: era il difetto, perche' la scelta mostrava le cifre ma non
+/// chiedeva mai un si'.
+fn lan_pair_commits(remote_accepted: bool, local_confirmed: bool) -> bool {
+    remote_accepted && local_confirmed
+}
+
+/// Prima cosa che arriva durante un abbinamento (D-F1): il consenso locale,
+/// un messaggio dell'altra macchina, o la sua chiusura.
+#[derive(Debug)]
+enum PairEvent<Remote> {
+    Local(bool),
+    Remote(Remote),
+    Closed,
+}
+
+/// Attende in corsa il consenso locale e il prossimo messaggio dell'altra
+/// macchina. Separata dal flusso perche' e' la parte che decide se una
+/// schermata resta appesa: un annullamento deve chiudere l'altra subito,
+/// senza aspettare che qualcuno prema un pulsante.
+async fn race_pair<Remote>(
+    answer: &mut std::pin::Pin<Box<tokio::sync::oneshot::Receiver<bool>>>,
+    remote: impl Future<Output = Option<Remote>>,
+) -> PairEvent<Remote> {
+    tokio::select! {
+        local = answer.as_mut() => PairEvent::Local(local.unwrap_or(false)),
+        remote = remote => match remote {
+            Some(value) => PairEvent::Remote(value),
+            None => PairEvent::Closed,
+        },
+    }
 }
 
 /// Origine di relay confrontabile: uno slash finale di troppo non e' un
@@ -1935,9 +2099,9 @@ pub(crate) async fn link_configure(app: tauri::AppHandle, enabled: bool, name: S
         let mut updated = config.clone();
         updated.enabled = enabled; updated.name = name.into(); updated.relay_url = relay_url;
         if let Some(token) = relay_token { updated.relay_token = token; }
-        updated.save(&runtime.path)?;
         *config = updated;
     }
+    runtime.persist()?;
     runtime.stop().await;
     runtime.start().await?;
     runtime.changed();
@@ -1970,13 +2134,11 @@ pub(crate) async fn link_pairing_code(app: tauri::AppHandle, manager: tauri::Sta
                 ).into());
             }
             if config.enabled { false } else {
-                let mut updated = config.clone();
-                updated.enabled = true;
-                updated.save(&runtime.path)?;
-                *config = updated;
+                config.enabled = true;
                 true
             }
         };
+        if changed { runtime.persist()?; }
         if changed || runtime.endpoint.lock().is_none() || runtime.endpoint_relay.lock().trim().is_empty() {
             runtime.stop().await;
             runtime.start().await?;
@@ -2086,9 +2248,9 @@ pub(crate) async fn link_pair(app: tauri::AppHandle, code: String, adopt_relay: 
                 updated.relay_url = config::validate_relay(&code.address.relay)?;
                 updated.relay_token = code.relay_token.clone().unwrap_or_default();
                 updated.enabled = true;
-                updated.save(&runtime.path)?;
                 *config = updated;
             }
+            runtime.persist()?;
             runtime.stop().await;
             runtime.start().await?;
             runtime.changed();
@@ -2117,9 +2279,9 @@ pub(crate) async fn link_pair(app: tauri::AppHandle, code: String, adopt_relay: 
                     if updated.relay_token.is_empty() {
                         if let Some(token) = code.relay_token.clone() { updated.relay_token = token; }
                     }
-                    updated.save(&runtime.path)?;
                     *config = updated;
                 }
+                runtime.persist()?;
                 runtime.stop().await;
                 runtime.start().await?;
                 runtime.changed();
@@ -2191,8 +2353,10 @@ pub(crate) async fn link_pair_lan_answer(app: tauri::AppHandle, request_id: Stri
         if pending.expires <= Instant::now() { pairs.remove(&request_id); return Err("Pairing request expired".into()); }
         pending.answer.take()
     };
-    // Chi sceglie non ha un canale: la sua risposta arriva dall'altra macchina.
-    let Some(sender) = sender else { return Err("This pairing request is waiting for the other machine".into()); };
+    // D-F1: ogni richiesta ha un canale, quella in arrivo e quella in
+    // uscita (la conferma delle cifre su questa macchina); `None` significa
+    // che qualcuno ha gia' risposto.
+    let Some(sender) = sender else { return Err("This pairing request has already been answered".into()); };
     sender.send(accept).map_err(|_| "Pairing request expired".to_string())?;
     let _ = app.emit("link:pair_result", &json!({ "requestId": request_id, "ok": accept }));
     Ok(())
@@ -2214,9 +2378,9 @@ pub(crate) async fn devices_set_name(app: tauri::AppHandle, name: String, manage
         let mut config = runtime.config.lock();
         let mut updated = config.clone();
         updated.name = name;
-        updated.save(&runtime.path)?;
         *config = updated;
     }
+    runtime.persist()?;
     runtime.changed();
     Ok(())
 }
@@ -2269,12 +2433,14 @@ pub(crate) async fn devices_set_server(app: tauri::AppHandle, url: String, manag
                     let mut updated = config.clone();
                     updated.relay_url = valid;
                     // Il token iroh viaggia col codice: qui non si inventa.
-                    updated.save(&runtime.path)?;
                     *config = updated;
                     true
                 }
             };
-            if changed { runtime.stop().await; let _ = runtime.start().await; runtime.changed(); }
+            if changed {
+                runtime.persist()?;
+                runtime.stop().await; let _ = runtime.start().await; runtime.changed();
+            }
         }
     }
     Ok(DevicesServer { remote_relay: normalized.http_url, iroh_relay })
@@ -2378,9 +2544,9 @@ pub(crate) async fn link_permissions(app: tauri::AppHandle, machine: String, per
         let mut config = runtime.config.lock();
         let mut updated = config.clone();
         updated.peers.get_mut(&machine).ok_or("Unknown machine")?.permissions = permissions;
-        updated.save(&runtime.path)?;
         *config = updated;
     }
+    runtime.persist()?;
     if let Some(connected) = runtime.connections.lock().remove(&machine) {
         connected.connection.close(0u32.into(), b"permissions changed");
     }
@@ -2691,14 +2857,16 @@ mod tests {
             tokio::time::sleep(CONNECT_TIMEOUT + Duration::from_secs(10)).await;
             let _ = tx.send(true);
         });
-        assert!(await_pair_answer(rx, discovery::PAIR_TIMEOUT).await,
+        let mut rx = Box::pin(rx);
+        assert!(await_pair_answer(&mut rx, discovery::PAIR_TIMEOUT).await,
             "un si' dopo 30 s deve abbinare: CONNECT_TIMEOUT non vale per la conferma");
         answer.await.unwrap();
 
         // Senza risposta si scade al limite della conferma, non a quello
         // dell'handshake: il test finisce subito grazie al tempo fermo.
         let (_tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        assert!(!await_pair_answer(rx, discovery::PAIR_TIMEOUT).await);
+        let mut rx = Box::pin(rx);
+        assert!(!await_pair_answer(&mut rx, discovery::PAIR_TIMEOUT).await);
         assert!(discovery::PAIR_TIMEOUT > CONNECT_TIMEOUT,
             "la conferma deve avere piu' tempo dell'handshake: era il difetto");
     }
@@ -2717,6 +2885,137 @@ mod tests {
             assert_eq!(pairs.lock().len(), 1);
         }
         assert!(pairs.lock().is_empty(), "la guardia deve togliere la voce all'uscita");
+    }
+
+    /// F11-L1: un peer poteva mandare `x-studio-authenticated-peer` (in
+    /// qualunque grafia) e il comando leggeva l'identita' che voleva lui.
+    /// Si scarta solo quell'header: gli altri del peer servono davvero.
+    #[test]
+    fn a_peer_cannot_smuggle_an_authenticated_identity() {
+        let mut headers = HashMap::new();
+        headers.insert("X-Studio-Authenticated-Peer".into(), "altra-macchina".into());
+        headers.insert("X-STUDIO-PRIORITY".into(), "background".into());
+        headers.insert("X-Studio-Deadline-MS".into(), "15000".into());
+        headers.insert("X-Omp-Session-Key".into(), "sessione-1".into());
+        headers.insert("x-omp-file-name".into(), "grafico.png".into());
+        let kept = peer_headers(headers).unwrap();
+        assert!(!kept.keys().any(|name| name.contains("authenticated")), "l'identita' la mette l'host: {kept:?}");
+        assert!(is_background(&kept), "la priorita' resta, senza badare alle maiuscole");
+        assert_eq!(deadline_header(&kept), Some(Duration::from_secs(15)));
+        // `stage_chat_attachment` le legge da qui: toglierle rompeva gli
+        // allegati della chat da un'altra macchina.
+        assert_eq!(kept.get("x-omp-session-key").map(String::as_str), Some("sessione-1"));
+        assert_eq!(kept.get("x-omp-file-name").map(String::as_str), Some("grafico.png"));
+        // Come fa `serve_request`: dopo il filtro l'identita' la scrive l'host,
+        // quindi `exec_status`, `fs_browse` e gli altri leggono il mittente.
+        let mut headers = kept;
+        headers.insert(AUTHENTICATED_PEER_HEADER.into(), "mittente".into());
+        assert_eq!(headers[AUTHENTICATED_PEER_HEADER], "mittente");
+    }
+
+    /// F11-L1: lo stesso header scritto due volte con grafie diverse non ha
+    /// un valore unico, quindi si rifiuta invece di lasciar vincere l'ultimo.
+    #[test]
+    fn duplicate_peer_headers_are_refused_after_normalization() {
+        let mut headers = HashMap::new();
+        headers.insert("x-studio-deadline-ms".into(), "1000".into());
+        headers.insert("X-Studio-Deadline-MS".into(), "2000".into());
+        assert!(peer_headers(headers).is_err());
+    }
+
+    /// F11-L4: `instances.json` si scrive dallo stato vivo, non dallo
+    /// snapshot che il chiamante aveva letto prima. Una revoca o un permesso
+    /// tolto fra la lettura e la scrittura tornavano indietro dal file.
+    #[test]
+    fn saving_never_writes_an_older_configuration_over_a_newer_one() {
+        fn config_with_peers(ids: &[&str]) -> Config {
+            let peers: serde_json::Map<String, Value> = ids.iter().map(|id| (id.to_string(), json!({
+                "name": *id,
+                "address": { "id": id, "relay": "", "ips": [] },
+                "permissions": { "agents": false, "files": false, "terminal": false },
+            }))).collect();
+            serde_json::from_value(json!({
+                "enabled": true, "name": "mac", "relayUrl": "", "relayToken": "", "peers": peers,
+            })).unwrap()
+        }
+        fn saved_config(path: &std::path::Path) -> Config {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        }
+        let root = std::env::temp_dir().join(format!("omp-link-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("instances.json");
+        let gate = Mutex::new(());
+        let config = Mutex::new(config_with_peers(&["mac", "pc"]));
+        // `touch_peer` prendeva lo snapshot sotto lock e lo scriveva dopo; la
+        // revoca arrivata nel mezzo spariva dal file.
+        let stale = config.lock().clone();
+        assert!(stale.peers.contains_key("pc"));
+        config.lock().peers.remove("pc");
+        save_current(&path, &gate, &config).unwrap();
+        let saved = saved_config(&path);
+        assert!(!saved.peers.contains_key("pc"), "la macchina revocata resta revocata su disco");
+        assert!(saved.peers.contains_key("mac"));
+
+        // Stesso schema per un permesso tolto.
+        config.lock().peers.get_mut("mac").unwrap().permissions.files = true;
+        let stale = config.lock().clone();
+        assert!(stale.peers["mac"].permissions.files);
+        config.lock().peers.get_mut("mac").unwrap().permissions.files = false;
+        save_current(&path, &gate, &config).unwrap();
+        assert!(!saved_config(&path).peers["mac"].permissions.files, "il permesso tolto resta tolto su disco");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// F11-L3 (D-F1): la risposta `accept` dell'altra macchina senza il si'
+    /// locale non scrive il peer; la conferma serve su entrambe le schermate.
+    #[test]
+    fn a_lan_pairing_needs_the_confirmation_on_both_screens() {
+        assert!(!lan_pair_commits(true, false), "senza il si' locale non si abbina: era il difetto");
+        assert!(!lan_pair_commits(false, true));
+        assert!(lan_pair_commits(true, true));
+        // Lato che riceve: il peer si scrive solo con la conferma dell'altro.
+        assert!(discovery::pair_confirms_peer(Some(true)));
+        assert!(!discovery::pair_confirms_peer(None), "una conferma mai arrivata non abbina");
+    }
+
+    /// F11-L3 (D-F1): la corsa vera fra consenso locale e messaggio dell'altra
+    /// macchina. Un annullamento remoto o la chiusura del flusso chiudono
+    /// subito, senza aspettare che l'utente prema un pulsante; il consenso
+    /// locale gia' dato vince senza aspettare l'altra macchina. Il resto del
+    /// flusso (connessione iroh e `AppHandle` di Tauri) non e' costruibile in
+    /// un test unitario, quindi qui si prova la parte che decide le attese.
+    #[tokio::test]
+    async fn a_remote_cancel_ends_the_pairing_before_the_local_answer() {
+        let (_sender, receiver) = tokio::sync::oneshot::channel::<bool>();
+        let mut answer = Box::pin(receiver);
+        let event = tokio::time::timeout(Duration::from_secs(1), race_pair(&mut answer, async { Some(false) })).await
+            .expect("l'annullamento non deve aspettare il consenso locale");
+        assert!(matches!(event, PairEvent::Remote(false)));
+
+        let event = tokio::time::timeout(Duration::from_secs(1), race_pair(&mut answer, async { None::<bool> })).await
+            .expect("la chiusura del flusso non deve aspettare");
+        assert!(matches!(event, PairEvent::Closed));
+
+        let (sender, receiver) = tokio::sync::oneshot::channel::<bool>();
+        sender.send(true).unwrap();
+        let mut answer = Box::pin(receiver);
+        let event = tokio::time::timeout(Duration::from_secs(1), race_pair(&mut answer, std::future::pending::<Option<bool>>())).await
+            .expect("il consenso gia' arrivato non deve aspettare l'altra macchina");
+        assert!(matches!(event, PairEvent::Local(true)));
+    }
+
+    /// F11-L3 (D-F1): il rifiuto locale viaggia all'altra macchina come
+    /// secondo messaggio, e la sua assenza/negazione non scrive il peer.
+    #[test]
+    fn a_local_refusal_reaches_the_other_machine() {
+        let refusal = discovery::PairConfirm { confirm: false };
+        let wire = serde_json::to_vec(&refusal).unwrap();
+        let read: discovery::PairConfirm = serde_json::from_slice(&wire).unwrap();
+        assert!(!read.confirm);
+        assert!(!discovery::pair_confirms_peer(Some(read.confirm)), "l'altro lato resta senza peer");
+        let acceptance = discovery::PairConfirm { confirm: true };
+        let read: discovery::PairConfirm = serde_json::from_slice(&serde_json::to_vec(&acceptance).unwrap()).unwrap();
+        assert!(discovery::pair_confirms_peer(Some(read.confirm)));
     }
 
     /// RV-L1: `get_custom_providers` risponde con le chiavi API in chiaro, e

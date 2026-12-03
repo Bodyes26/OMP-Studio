@@ -93,7 +93,7 @@ impl BrowseAccess {
     fn requested_inside(&self, requested: &Path) -> bool {
         match self {
             Self::Local => true,
-            Self::Remote { roots, .. } => roots.iter().any(|root| requested.starts_with(root)),
+            Self::Remote { roots, .. } => inside_roots(requested, roots),
         }
     }
 
@@ -101,7 +101,7 @@ impl BrowseAccess {
         match self {
             Self::Local => Ok(true),
             Self::Remote { roots, files } => {
-                if roots.iter().any(|root| target.starts_with(root)) {
+                if inside_roots(target, roots) {
                     return Ok(true);
                 }
                 if *files {
@@ -124,9 +124,62 @@ impl BrowseAccess {
     fn allows_place(&self, target: &Path) -> bool {
         match self {
             Self::Local => true,
-            Self::Remote { roots, files } => *files || roots.iter().any(|root| target.starts_with(root)),
+            Self::Remote { roots, files } => *files || inside_roots(target, roots),
         }
     }
+}
+
+/// Toglie il prefisso verbatim di Windows (`\\?\`, `\\?\UNC\`, `\\.\`)
+/// da un testo di percorso, in entrambe le grafie (`\` o `/`).
+/// `canonicalize` lo aggiunge su Windows — anche al percorso richiesto quando
+/// arriva dalla WebView con `\\?\` — e `starts_with` fra due forme diverse
+/// farebbe credere che un percorso sia fuori dalle radici (F11-E5).
+pub(crate) fn strip_verbatim_prefix(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!("//{}", rest.replace('\\', "/"));
+    }
+    for prefix in [r"\\?\", r"\\.\"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return rest.replace('\\', "/");
+        }
+    }
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        return format!("//{rest}");
+    }
+    if let Some(rest) = text.strip_prefix("//?/").or_else(|| text.strip_prefix("//./")) {
+        return rest.to_string();
+    }
+    text.to_string()
+}
+
+/// Forma confrontabile di un percorso: la stessa di `display_path`, senza il
+/// prefisso verbatim anche fuori da Windows. Su Windows il confronto ignora le
+/// maiuscole, come il filesystem.
+fn comparable_path(path: &Path) -> String {
+    let text = strip_verbatim_prefix(&display_path(path));
+    #[cfg(target_os = "windows")]
+    {
+        return text.to_lowercase();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        text
+    }
+}
+
+/// Vero se `path` sta in una delle radici, confrontando la forma normalizzata:
+/// il percorso chiesto dalla finestra puo' avere il prefisso verbatim che
+/// `canonicalize` aggiunge alle radici (F11-E5).
+fn inside_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    let target = comparable_path(path);
+    roots.iter().any(|root| {
+        let root = comparable_path(root);
+        if target == root {
+            return true;
+        }
+        let prefix = if root.ends_with('/') { root } else { format!("{root}/") };
+        target.starts_with(&prefix)
+    })
 }
 
 /// Cartelle note della macchina che esegue il comando.
@@ -273,6 +326,10 @@ fn resolve_requested(requested: &str, places: &BrowsePlaces) -> Result<PathBuf, 
         )
         .to_string());
     }
+    // Il prefisso verbatim di Windows arriva anche dalla WebView: si toglie
+    // prima di ogni confronto, cosi' l'assolutezza e il confine D-C5 valgono
+    // sulla stessa forma delle radici canoniche (F11-E5).
+    let requested = strip_verbatim_prefix(requested);
     #[cfg(target_os = "windows")]
     let requested = requested.replace('\\', "/");
     if let Some(rest) = requested.strip_prefix("~/").or_else(|| (requested == "~").then_some("")) {
@@ -583,6 +640,52 @@ mod tests {
         let listing = browse_listing(&display_path(&fixture.root), BrowseMode::Folders, &open, &places).unwrap();
         assert!(listing.shortcuts.iter().any(|shortcut| shortcut.kind == BrowsePlaceKind::Home));
         assert!(listing.shortcuts.iter().any(|shortcut| shortcut.kind == BrowsePlaceKind::Desktop));
+    }
+
+    #[test]
+    fn il_prefisso_verbatim_di_windows_non_cambia_il_confine() {
+        let fixture = Fixture::new();
+        fixture.dir("repo");
+        fixture.dir("repo/sub");
+        fs::write(fixture.root.join("repo/nota.txt"), "x").unwrap();
+        let root = fixture.canonical("repo");
+        let access = BrowseAccess::Remote { roots: vec![root.clone()], files: false };
+        let places = places(&fixture.root, vec![root.clone()]);
+
+        // La stessa cartella scritta come la restituisce `canonicalize` su
+        // Windows: senza togliere il prefisso non risulterebbe nemmeno assoluta.
+        let prefixed = format!(r"\\?\{}", display_path(&root));
+        let listing = browse_listing(&prefixed, BrowseMode::Files, &access, &places)
+            .expect("il percorso canonico di Windows resta dentro le radici");
+        assert!(listing.files_allowed);
+        assert!(names(&listing).contains(&"nota.txt"));
+
+        let sub = format!(r"\\?\{}", display_path(&root.join("sub")));
+        assert!(browse_listing(&sub, BrowseMode::Folders, &access, &places).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn un_link_che_esce_con_il_prefisso_verbatim_e_un_percorso_che_esce() {
+        let fixture = Fixture::new();
+        let repo = fixture.dir("repo");
+        let outside = fixture.dir("privato");
+        std::os::unix::fs::symlink(&outside, repo.join("scorciatoia")).unwrap();
+        let root = fixture.canonical("repo");
+        let access = BrowseAccess::Remote { roots: vec![root.clone()], files: false };
+        let places = places(&fixture.root, vec![root.clone()]);
+
+        let escaped = format!(r"\\?\{}", display_path(&root.join("scorciatoia")));
+        let error = browse_listing(&escaped, BrowseMode::Folders, &access, &places).unwrap_err();
+        assert_eq!(error, "path_outside_roots:path", "il prefisso non deve trasformare l'uscita in un permesso mancante");
+    }
+
+    #[test]
+    fn i_prefissi_verbatim_si_tolgono_anche_fuori_da_windows() {
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\Users\maurizio"), "C:/Users/maurizio");
+        assert_eq!(strip_verbatim_prefix(r"\\?\UNC\server\share"), "//server/share");
+        assert_eq!(strip_verbatim_prefix("//?/C:/Users/maurizio"), "C:/Users/maurizio");
+        assert_eq!(strip_verbatim_prefix("/Users/maurizio"), "/Users/maurizio");
     }
 
     #[test]

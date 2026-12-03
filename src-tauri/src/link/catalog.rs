@@ -81,6 +81,22 @@ mod tests {
         assert!(permissions.confines_paths(), "un percorso fuori dai progetti resta rifiutato");
     }
 
+    /// D-F3 (F11-L5): le anteprime del Laboratorio restano instradabili ma
+    /// chiedono File, in pubblicazione e in rimozione; Lettura non basta.
+    #[test]
+    fn preview_publishing_requires_the_files_scope() {
+        let commands = ["lab_preview_publish_shared", "lab_preview_publish", "lab_preview_unpublish", "studio_preview_publish"];
+        let read_only = Permissions { agents: false, files: false, terminal: false };
+        for command in commands {
+            assert_eq!(permission(command), Some("files"), "{command}");
+            assert_eq!(read_only.authorize(command).unwrap_err(), "permission_denied:files", "{command}");
+        }
+        let files_only = Permissions { agents: false, files: true, terminal: false };
+        for command in commands {
+            assert!(files_only.authorize(command).is_ok(), "{command}");
+        }
+    }
+
     #[test]
     fn revoking_one_scope_leaves_other_scopes_available() {
         let permissions = Permissions { files: false, ..Permissions::default() };

@@ -31,14 +31,32 @@
 	let pairingWith = $state<string | null>(null);
 
 	// Le stesse 6 cifre che l'altra macchina mostra nella sua richiesta
-	// (R-MI-54): arrivano come richiesta in uscita mentre si aspetta.
-	const waitingSas = $derived.by(() => {
+	// (R-MI-54, D-F1): arrivano come richiesta in uscita mentre si aspetta, e
+	// qui si conferma — non solo sull'altro schermo.
+	const outgoing = $derived.by(() => {
 		if (!pairingWith) return null;
-		const request = linkStore.pairRequests.find(
+		return linkStore.pairRequests.find(
 			(candidate) => candidate.peerId === pairingWith && candidate.direction === 'outgoing'
-		);
-		return request?.sas ?? null;
+		) ?? null;
 	});
+	// Dopo il si' la richiesta esce dall'elenco ma le cifre restano visibili
+	// mentre si aspetta l'altra macchina. Dopo un no non si mostra piu' nulla:
+	// l'abbinamento e' annullato, non «in attesa».
+	let confirmedSas = $state<string | null>(null);
+	let pairCancelled = $state(false);
+
+	async function confirmPairing(accept: boolean): Promise<void> {
+		const request = outgoing;
+		if (!request) return;
+		error = '';
+		confirmedSas = accept ? request.sas : null;
+		pairCancelled = !accept;
+		try {
+			await linkStore.answerPairRequest(request.requestId, accept);
+		} catch (reason) {
+			error = reason instanceof Error ? reason.message : String(reason);
+		}
+	}
 
 	// La scoperta si accende con il percorso e si spegne sempre all'uscita:
 	// annunciarsi in rete quando nessuno sta abbinando è vietato (R-MI-54).
@@ -55,6 +73,8 @@
 	async function chooseComputer(id: string): Promise<void> {
 		error = '';
 		notice = '';
+		confirmedSas = null;
+		pairCancelled = false;
 		pairingWith = id;
 		try {
 			// La promessa si chiude quando l'altra macchina risponde; intanto le
@@ -66,6 +86,8 @@
 			error = reason instanceof Error ? reason.message : String(reason);
 		} finally {
 			pairingWith = null;
+			confirmedSas = null;
+			pairCancelled = false;
 		}
 	}
 
@@ -202,8 +224,24 @@
 							</span>
 							{#if pairingWith === machine.id}
 								<span class="found-wait">
-									<StatusMark status="running" />
-									<span>{waitingSas ? m.devices_sas_short({ code: waitingSas }) : m.devices_lan_waiting()}</span>
+									{#if outgoing}
+										<span class="found-sas">{m.devices_sas_short({ code: outgoing.sas })}</span>
+										<button
+											type="button"
+											class="ui-button ui-button-ghost"
+											onclick={() => void confirmPairing(false)}
+										>{m.devices_pair_decline()}</button>
+										<button
+											type="button"
+											class="ui-button ui-button-primary"
+											onclick={() => void confirmPairing(true)}
+										>{m.devices_pair_confirm()}</button>
+									{:else if !pairCancelled}
+										<StatusMark status="running" />
+										<span>
+											{#if confirmedSas}{m.devices_sas_short({ code: confirmedSas })}{:else}{m.devices_lan_waiting()}{/if}
+										</span>
+									{/if}
 								</span>
 							{:else}
 								<button
@@ -407,6 +445,12 @@
 	.found-meta {
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
+	}
+
+	.found-sas {
+		font-family: var(--font-mono);
+		letter-spacing: 0.08em;
+		color: var(--ink);
 	}
 
 	.found-wait,

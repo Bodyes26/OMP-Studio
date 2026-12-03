@@ -22,7 +22,7 @@ import {
 	getProjectPriority,
 	type ProjectStatus
 } from './projectHelpers.ts';
-import { chooseTaskStart, type StartCopy } from '#lib/stores/autoDispatchGate.ts';
+import { chooseTaskStart, type StartCopy, type TaskStartReason } from '#lib/stores/autoDispatchGate.ts';
 
 /** Una copia di un progetto su una macchina del relay. */
 export interface ProjectCopy {
@@ -431,7 +431,9 @@ export type TaskRunTarget =
 			kind: 'unavailable';
 			machineId: string;
 			name?: string;
-			reason: 'assigned' | 'owner' | 'last-used' | 'fallback';
+			// Stesso tipo del desktop: un'unione scritta a mano restava indietro
+			// quando `chooseTaskStart` imparava un motivo nuovo (`selected`, F11-P1).
+			reason: TaskStartReason;
 			unknown: boolean;
 	  };
 

@@ -1,4 +1,4 @@
-import { invoke } from '#lib/backend/ipc.ts';
+import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { projectStore, normalizeProjectPath, pathKey } from '#lib/stores/projects.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
@@ -33,6 +33,8 @@ export type OpenDecision =
 export interface ProjectRootCandidate {
 	id: string;
 	canonicalProjectPath?: string | null;
+	/** Copia che esegue il lavoro; assente per i progetti locali storici. */
+	machineId?: string | null;
 	lane: {
 		laneId: string;
 		workspacePath: string | null;
@@ -74,6 +76,18 @@ export function buildRootEntries(projects: readonly ProjectRootCandidate[]): Roo
 	}
 
 	return rootEntries;
+}
+
+/**
+ * Radici da mandare a `external_route`: solo le copie di questa macchina
+ * (EXT-003, EXT-008). Un progetto remoto ha lo stesso percorso di una cartella
+ * locale ma vive altrove: instradarci un file aperto da Finder aprirebbe la
+ * tessera remota, dove il file non e' stato toccato.
+ */
+export function routingRootEntries(projects: readonly ProjectRootCandidate[]): RootEntry[] {
+	return buildRootEntries(
+		projects.filter((p) => !p.machineId || p.machineId === LOCAL_MACHINE)
+	);
 }
 
 /**
@@ -133,7 +147,7 @@ export const externalOpenState = new ExternalOpenState();
 export async function openPaths(paths: string[]): Promise<void> {
 	if (!paths || paths.length === 0) return;
 
-	const rootEntries = buildRootEntries(projectStore.projects);
+	const rootEntries = routingRootEntries(projectStore.projects);
 	const roots = rootEntries.map((e) => e.path);
 
 	for (const rawPath of paths) {

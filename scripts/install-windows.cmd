@@ -1,8 +1,8 @@
 @echo off
 rem Installa OMP Studio su Windows senza passare dal browser.
 rem
-rem   cmd /c "curl -fsSLo %TEMP%\omp-studio-install.cmd https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/install-windows.cmd && %TEMP%\omp-studio-install.cmd"
-rem   aggiungere --nightly dopo l'ultimo .cmd per il canale Nightly
+rem   cmd /c "curl -fsSLo "%TEMP%\omp-studio-install.cmd" https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/scripts/install-windows.cmd && call "%TEMP%\omp-studio-install.cmd""
+rem   aggiungere --nightly dopo la virgoletta di chiusura dell'ultimo .cmd: ...cmd" --nightly
 rem
 rem Perche' uno script: SmartScreen controlla solo i file con il Mark of the Web
 rem (lo stream Zone.Identifier), che i browser aggiungono e curl.exe no.

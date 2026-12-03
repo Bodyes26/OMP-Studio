@@ -75,8 +75,9 @@ pub(crate) fn open_readonly_db(db_name: &str) -> Result<Connection, String> {
 
 /// I percorsi noti in cui un'installazione di `omp` puo' trovarsi, in ordine
 /// di preferenza. Elencati una volta sola: `get_omp_binary` sceglie il primo
-/// **esistente**, mentre il setup grafico deve poter guardare anche quelli che
-/// esistono come collegamento rotto (vedi `crate::setup::omp_broken_candidate`).
+/// **che risponde a `--version`**, mentre il setup grafico deve poter guardare
+/// anche quelli che esistono come collegamento rotto (vedi
+/// `crate::setup::omp_broken_candidate`).
 pub fn omp_binary_candidates() -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -112,8 +113,61 @@ pub fn first_existing_candidate(candidates: &[PathBuf]) -> Option<&Path> {
         .map(PathBuf::as_path)
 }
 
+/// Candidati che non hanno risposto a `--version`, con mtime e dimensione del
+/// file al momento del tentativo. `read_omp_version` mette in cache solo i
+/// successi: senza questa, con un vecchio `~/.bun/bin/omp` rotto ogni
+/// `get_omp_binary` (RPC, PTY, comandi) lo rilanciasse sotto `SPAWN_LOCK`, fino
+/// a cinque secondi per volta. Un file riparato cambia mtime o dimensione e
+/// torna a essere provato; installazione e aggiornamento azzerano anche questa.
+type FailedOmpCandidates = HashMap<PathBuf, (Option<SystemTime>, u64)>;
+static FAILED_OMP_CANDIDATES: LazyLock<Mutex<FailedOmpCandidates>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn candidate_stat(binary: &Path) -> Option<(Option<SystemTime>, u64)> {
+    let metadata = std::fs::metadata(binary).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
+
+fn candidate_known_failed(binary: &Path) -> bool {
+    let canonical = canonicalize_binary(binary);
+    let Some(stat) = candidate_stat(&canonical) else {
+        return false;
+    };
+    FAILED_OMP_CANDIDATES.lock().get(&canonical) == Some(&stat)
+}
+
+fn remember_failed_candidate(binary: &Path) {
+    let canonical = canonicalize_binary(binary);
+    if let Some(stat) = candidate_stat(&canonical) {
+        FAILED_OMP_CANDIDATES.lock().insert(canonical, stat);
+    }
+}
+
+fn forget_failed_candidate(binary: &Path) {
+    let canonical = canonicalize_binary(binary);
+    FAILED_OMP_CANDIDATES.lock().remove(&canonical);
+}
+
+/// `true` se il candidato risponde a `--version`; i fallimenti si ricordano per
+/// (percorso canonico, mtime, dimensione), cosi' un binario che e' ancora lo
+/// stesso non viene rilanciato a ogni ricerca.
+fn candidate_answers_version(path: &Path) -> bool {
+    if candidate_known_failed(path) {
+        return false;
+    }
+    if crate::setup::read_omp_version(path).is_some() {
+        forget_failed_candidate(path);
+        return true;
+    }
+    remember_failed_candidate(path);
+    false
+}
+
 pub fn get_omp_binary() -> String {
-    if let Some(path) = first_existing_candidate(&omp_binary_candidates()) {
+    let candidates = omp_binary_candidates();
+    // Un vecchio `~/.bun/bin/omp` che esiste ma non parte non deve nascondere
+    // l'installazione sana in `~/.omp/bin`: si sceglie chi risponde davvero.
+    if let Some(path) = resolve_omp_binary(&candidates, candidate_answers_version) {
         return path.to_string_lossy().to_string();
     }
     #[cfg(target_os = "windows")]
@@ -124,6 +178,23 @@ pub fn get_omp_binary() -> String {
     {
         "omp".to_string()
     }
+}
+
+/// Candidato scelto fra quelli noti: il primo che `runnable` accetta, altrimenti
+/// il primo esistente. Il ripiego serve alla diagnosi: un file che c'e' ma non
+/// risponde a `--version` e' un'installazione rotta (`NotRunnable`), non
+/// un'assenza, e il passo Motore deve poter offrire «Ripara».
+pub(crate) fn resolve_omp_binary(
+    candidates: &[PathBuf],
+    runnable: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(path) = candidates
+        .iter()
+        .find(|path| path.exists() && runnable(path))
+    {
+        return Some(path.clone());
+    }
+    first_existing_candidate(candidates).map(Path::to_path_buf)
 }
 
 // --- Igiene dei log di `omp` ---
@@ -2235,6 +2306,8 @@ fn binary_mtime(binary: &Path) -> Option<SystemTime> {
 /// Invalida la versione omp memorizzata nella cache (es. dopo installazione o aggiornamento).
 pub fn invalidate_cached_omp_version() {
     CACHED_OMP_VERSION.lock().clear();
+    // Anche i fallimenti: il binario appena scritto va riprovato subito.
+    FAILED_OMP_CANDIDATES.lock().clear();
 }
 
 /// Versione in cache per `binary`, solo se il file e' ancora quello (stesso mtime).
@@ -2685,6 +2758,25 @@ mod remote_omp_update_tests {
         assert_eq!(slot.as_ref().map(|s| s.phase.as_str()), Some("starting"));
     }
 
+    /// U6: il frontend riporta `waiting` a ogni giro. Finche' i riscontri
+    /// arrivano, una macchina occupata resta occupata anche oltre i quindici
+    /// minuti: una seconda richiesta deve essere rifiutata, non sovrapporsi.
+    #[test]
+    fn il_battito_di_attesa_tiene_occupata_la_macchina() {
+        let mut slot = None;
+        let start = Instant::now();
+        claim_remote_omp_update(&mut slot, "mac", start).unwrap();
+        slot.as_mut().unwrap().phase = "waiting".into();
+        // Sedici minuti di attesa, con un riscontro ogni cinque secondi.
+        let mut now = start;
+        while now < start + Duration::from_secs(16 * 60) {
+            now += Duration::from_secs(5);
+            slot.as_mut().unwrap().changed_at = Some(now);
+        }
+        assert!(claim_remote_omp_update(&mut slot, "win", now).is_err());
+        assert_eq!(slot.as_ref().map(|s| s.requested_by.as_str()), Some("mac"));
+    }
+
     /// `cancelled` e' terminale come `failed`: senza, la rinuncia di chi doveva
     /// aggiornare restava appesa quindici minuti.
     #[test]
@@ -3052,6 +3144,106 @@ pub async fn mark_omp_changelog_seen(version: Option<String>) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// U4: un binario che esiste ma non parte (vecchio `~/.bun/bin/omp`) non
+    /// deve nascondere quello sano riparato in `~/.omp/bin`.
+    #[cfg(unix)]
+    #[test]
+    fn sceglie_il_primo_candidato_che_risponde_a_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "omp-studio-resolve-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Il primo esiste ma non e' eseguibile: un file di testo, non un binario.
+        let rotto = dir.join("omp");
+        std::fs::write(&rotto, "#!/bin/sh\necho omp/18.18.3\n").unwrap();
+        std::fs::set_permissions(&rotto, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let sano = dir.join("omp-sano");
+        std::fs::write(&sano, "#!/bin/sh\necho omp/18.18.3\n").unwrap();
+        std::fs::set_permissions(&sano, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let candidates = vec![rotto.clone(), sano.clone()];
+        assert_eq!(
+            resolve_omp_binary(&candidates, |path| crate::setup::read_omp_version(path).is_some()),
+            Some(sano.clone()),
+            "vince il primo che risponde a --version, non il primo esistente"
+        );
+
+        // Nessuno risponde: resta il primo esistente, cosi' la diagnosi puo'
+        // chiamarlo `NotRunnable` invece di dire «non installato».
+        let candidates = vec![rotto.clone(), dir.join("assente")];
+        assert_eq!(
+            resolve_omp_binary(&candidates, |path| crate::setup::read_omp_version(path).is_some()),
+            Some(rotto.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// U4: un candidato che non risponde non deve essere rilanciato a ogni
+    /// `get_omp_binary` (RPC, PTY, comandi: ventuno punti di chiamata). Con il
+    /// vecchio `~/.bun/bin/omp` orfano erano fino a cinque secondi sotto
+    /// `SPAWN_LOCK` per ogni ricerca.
+    #[cfg(unix)]
+    #[test]
+    fn un_candidato_rotto_non_viene_rilanciato_a_ogni_ricerca() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "omp-studio-failed-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let counter = dir.join("prove");
+        let rotto = dir.join("omp");
+        let scrivi = |testo: &str| {
+            std::fs::write(&rotto, testo).unwrap();
+            std::fs::set_permissions(&rotto, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        scrivi(&format!(
+            "#!/bin/sh\necho x >> '{}'\nexit 1\n",
+            counter.display()
+        ));
+        let prove = || {
+            std::fs::read_to_string(&counter)
+                .map(|testo| testo.lines().count())
+                .unwrap_or(0)
+        };
+
+        assert!(!candidate_answers_version(&rotto));
+        assert_eq!(prove(), 1, "il primo tentativo lancia il binario");
+        // Stesso file (mtime e dimensione invariati): nessun nuovo processo.
+        assert!(!candidate_answers_version(&rotto));
+        assert_eq!(prove(), 1);
+
+        // Il file cambia (riparato o sostituito): si riprova una volta.
+        scrivi(&format!(
+            "#!/bin/sh\necho x >> '{}'\nexit 1\n# changed\n",
+            counter.display()
+        ));
+        assert!(!candidate_answers_version(&rotto));
+        assert_eq!(prove(), 2);
+
+        // Installazione o aggiornamento azzerano la cache esplicitamente.
+        crate::omp_ops::invalidate_cached_omp_version();
+        assert!(!candidate_answers_version(&rotto));
+        assert_eq!(prove(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// S8-04: un figlio che non esce non deve tenere il chiamante (e i suoi
     /// lock seriali) per sempre. Alla scadenza si uccide e si raccoglie.

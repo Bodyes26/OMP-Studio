@@ -36,7 +36,7 @@ import {
 } from '../src/lib/stores/taskDirectives.ts';
 import { QueueHydration, mergeHydratedTasks, mergeReloadedTasks } from '../src/lib/stores/taskHydration.ts';
 import { mergeQueues } from '../src/lib/stores/queueReplication.ts';
-import { normalizeProjectPath } from '../src/lib/stores/projects.svelte.ts';
+import { normalizeProjectPath, projectStore } from '../src/lib/stores/projects.svelte.ts';
 import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
 
 describe('Store tasks.json: validazione e parsing', () => {
@@ -1033,5 +1033,92 @@ describe('T11-Q4: si timbra solo il gruppo che cambia davvero', () => {
 		const merged = mergeQueues([pc], [phone], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
 		assert.equal(merged.prompt, 'testo corretto sul PC');
 		assert.equal(merged.options?.modelSelector, 'scelto-dal-telefono');
+	});
+});
+
+describe('F11-Q1: la consegna in ritardo non timbra i task decisi dall host', () => {
+	it('un task gia fermato dall host conserva la sua scelta nella consegna', async () => {
+		const ipc = fakeTauri();
+		const restore = installFakeTauri(ipc);
+		const projectPath = 'C:/progetti/omp-remoto-ritardo';
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		const savedProjects = projectStore.projects;
+		const savedTasks = taskStore.tasks;
+		const sent: Array<{ tasks: StudioTask[] }> = [];
+		let online = false;
+		projectStore.projects = [{
+			id: 'remote' as never,
+			machineId: 'pc-1',
+			canonicalProjectPath: normalizeProjectPath(projectPath),
+			hostProjectId: 'host-remote'
+		} as never];
+		taskStore.setRemoteQueueBridge({
+			online: () => online,
+			send: async (_machine, _hostPath, payload) => {
+				sent.push(JSON.parse(payload));
+			}
+		});
+		try {
+			// L'host ha gia' fermato A sulla sua programmazione (scelta sua).
+			const hostA: StudioTask = {
+				id: 'a',
+				projectPath: key,
+				prompt: 'A',
+				images: [],
+				position: 0,
+				createdAt: 100,
+				updatedAt: 500,
+				status: 'queued',
+				schedule: { kind: 'at', notBefore: 400, missed: true }
+			};
+			initializeTaskFields(hostA, 100);
+			stampTaskFields(hostA, ['schedule'], 500);
+			const hostB: StudioTask = {
+				id: 'b',
+				projectPath: key,
+				prompt: 'B',
+				images: [],
+				position: 1,
+				createdAt: 100,
+				updatedAt: 100,
+				status: 'queued',
+				schedule: { kind: 'at', notBefore: 400 }
+			};
+			initializeTaskFields(hostB, 100);
+			taskStore.applyHostQueues('pc-1', [{ key, hostPath: projectPath, tasks: [hostA, hostB] }]);
+
+			// Offline: qui B prende un orario gia' passato.
+			taskStore.setSchedule('b', {
+				kind: 'at',
+				origin: 'user',
+				setAt: Date.now(),
+				notBefore: Date.now() - 3_600_000
+			});
+			await taskStore.saveProjectImmediate(projectPath);
+			assert.equal(sent.length, 0, 'spenta: niente consegnato');
+
+			// L'host torna raggiungibile: parte la consegna del solo B cambiato.
+			online = true;
+			await taskStore.saveProjectImmediate(projectPath);
+			const delivered = sent.at(-1)?.tasks ?? [];
+			const a = delivered.find((task) => task.id === 'a');
+			const b = delivered.find((task) => task.id === 'b');
+			assert.equal(a?.schedule?.missed, true, 'A resta fermo com era');
+			assert.equal(
+				a?.fieldVersions?.schedule,
+				500,
+				'il task non toccato qui non guadagna un timbro che batte la scelta dell host'
+			);
+			assert.equal(b?.schedule?.missed, true, 'B, programmato qui in ritardo, viaggia gia fermo');
+			assert.ok(
+				(b?.fieldVersions?.schedule ?? 0) > 500,
+				'la marca di B viaggia con la programmazione, o l host la scarterebbe'
+			);
+		} finally {
+			taskStore.setRemoteQueueBridge(null);
+			taskStore.tasks = savedTasks;
+			projectStore.projects = savedProjects;
+			restore();
+		}
 	});
 });

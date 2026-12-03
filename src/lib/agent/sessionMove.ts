@@ -199,7 +199,10 @@ export function cancelMachineSwitch(sessionKey: string): void {
 	// La scheda decisione dell'attesa si chiude con lo stesso comando: il
 	// composer nascosto non e' l'unico posto da cui si annulla (COM-007).
 	const entry = decisions.get(sessionKey);
-	if (entry) {
+	// Un passo gia' in corso non si chiude da qui: lo spostamento continua e
+	// «Annulla» vale finche' si decide o si aspetta, altrimenti un secondo
+	// comando lascerebbe la scheda dei passi senza trasferimento (F11-S2).
+	if (entry && entry.request.phase !== 'running') {
 		entry.cancelled = true;
 		const resolve = entry.answer;
 		entry.answer = null;
@@ -369,7 +372,17 @@ export function answerMoveDecision(id: number, answer: MoveAnswer): void {
 
 /** «Annulla»/«Annulla attesa»: la stessa cosa per il flusso. */
 export function cancelMoveDecision(id: number): void {
+	const entry = decisionById.get(id);
+	if (!entry) return;
+	const key = entry.request.sessionKey;
+	// La scheda puo' stare aspettando una risposta anche mentre lo
+	// spostamento gira (blocco dell'allineamento) o dentro un'attesa che
+	// legge `cancelled` (agente al lavoro): la risposta va alla *sua* voce
+	// prima di togliere la prenotazione, altrimenti Annulla/Esc non
+	// fermerebbero nulla (F11-S2, F11-S3).
+	entry.cancelled = true;
 	answerMoveDecision(id, { kind: 'cancel' });
+	cancelMachineSwitch(key);
 }
 
 /**
@@ -600,19 +613,15 @@ const GUARD_WAIT_MS = 500;
 
 /**
  * `copy_sync` sulla copia di `machine`. Il giro periodico della finestra puo'
- * tenere la stessa cartella proprio in quel momento (`sync already running`,
- * guardia del backend): non e' un disallineamento, si aspetta che finisca.
+ * tenere la stessa cartella proprio in quel momento: il backend non fallisce,
+ * risponde `skipped: "busy"` (S2-06). Non e' un disallineamento, si aspetta
+ * che finisca e si riprova.
  */
 async function syncCopy(machine: string, args: Record<string, unknown>): Promise<CopySyncReport> {
 	for (let attempt = 0; ; attempt++) {
-		try {
-			return await invoke<CopySyncReport>('copy_sync', args, { machine });
-		} catch (error) {
-			if (attempt >= GUARD_RETRIES || !String(error).includes('sync already running')) throw error;
-			const { promise, resolve } = Promise.withResolvers<void>();
-			setTimeout(resolve, GUARD_WAIT_MS);
-			await promise;
-		}
+		const report = await invoke<CopySyncReport>('copy_sync', args, { machine });
+		if (report.skipped !== 'busy' || attempt >= GUARD_RETRIES) return report;
+		await delay(GUARD_WAIT_MS);
 	}
 }
 
@@ -786,6 +795,22 @@ function notifyMoved(sessionKey: string, count: number, payload: MovedPayload): 
 	setNotice(sessionKey, { id, kind: 'moved', machine: machineName(payload.fromMachine), count });
 }
 
+/**
+ * La copia di `machine` che contiene `path`: la radice del progetto oppure il
+ * worktree di una sua corsia (F11-S4). Il solo percorso non basta: due
+ * macchine possono avere la stessa cartella, e l'occupazione da guardare e'
+ * quella della macchina che ha ricevuto le modifiche.
+ */
+function copyAt(path: string, machine: string | undefined): Project | null {
+	const wanted = machine ?? LOCAL_MACHINE;
+	for (const copy of projectStore.projects) {
+		if ((copy.machineId ?? LOCAL_MACHINE) !== wanted) continue;
+		if (samePathLoose(copy.canonicalProjectPath, path)) return copy;
+		if (laneStore.lanesFor(copy.id).some((lane) => samePathLoose(lane.workspacePath, path))) return copy;
+	}
+	return null;
+}
+
 /** «Annulla» sull'avviso: le modifiche tornano sulla copia di partenza (R-MI-63). */
 export async function undoMovedChanges(sessionKey: string, id: number): Promise<void> {
 	const payload = movedPayloads.get(id);
@@ -795,7 +820,7 @@ export async function undoMovedChanges(sessionKey: string, id: number): Promise<
 	// partenza: entro i 30 s dell'avviso l'utente puo' aver scritto li' e
 	// l'agente puo' starci lavorando, e «Annulla» porterebbe via le sue
 	// modifiche fresche mentre gira (R-MI-28).
-	const forward = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.toPath));
+	const forward = copyAt(payload.toPath, payload.toMachine);
 	const destination = forward ? folderState(forward, payload.toPath) : null;
 	if (destination && (destination.working || destination.question || destination.unsaved.length > 0)) {
 		// L'avviso resta: quando la destinazione si libera l'utente puo' ancora
@@ -815,7 +840,7 @@ export async function undoMovedChanges(sessionKey: string, id: number): Promise<
 
 /** Il ritorno delle modifiche, riprovabile dalla riga d'esito. */
 async function bringChangesBack(sessionKey: string, id: number, payload: MovedPayload): Promise<void> {
-	const back = projectStore.projects.find((candidate) => samePathLoose(candidate.canonicalProjectPath, payload.fromPath));
+	const back = copyAt(payload.fromPath, payload.fromMachine);
 	try {
 		await moveChangesBetween({
 			fromPath: payload.toPath, toPath: payload.fromPath,
@@ -1040,7 +1065,13 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 	if (!sessionId) return 'blocked';
 	// La protezione e' per corsia, non per sessione (S3-17).
 	const laneKey = laneSessionKey(from.id, from.lane.laneId);
-	if (running.has(laneKey)) return 'pending';
+	if (running.has(laneKey)) {
+		// Una seconda richiesta mentre il primo spostamento gira non ne apre
+		// un'altra: la scheda appena creata si chiude e resta quella dei passi
+		// (F11-S2).
+		closeDecision(entry);
+		return 'pending';
+	}
 	running.add(laneKey);
 	// Lo spostamento prenotato parte da solo a fine turno, senza un clic che
 	// abbia aperto il velo: in quel caso il velo lo apre e lo chiude lui.
@@ -1054,7 +1085,6 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 		const sourcePath = session.cwd;
 		let targetPath: string = to.canonicalProjectPath ?? '';
 		const laneMove = isLaneMove(from);
-		const model = run.model;
 		// 1. Blocchi locali (agente, domanda, file non salvati, conflitto):
 		// prima si liberano o si risolvono, poi si tocca qualcosa.
 		if (await waitUnblocked(run)) return 'cancelled';
@@ -1076,7 +1106,9 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 				if (!block) break;
 				setMoveStep(entry, 'align', 'failed');
 				updateDecision(entry, { block });
-				if ((await waitForMoveAnswer(entry)).kind === 'cancel') return 'cancelled';
+				const answer = await waitForMoveAnswer(entry);
+				if (answer.kind === 'cancel') return 'cancelled';
+				if (answer.model) run.model = answer.model;
 				setMoveStep(entry, 'align', 'active');
 				updateDecision(entry, { block: null });
 			}
@@ -1084,6 +1116,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 		}
 		// Fra la decisione e il trasferimento l'agente puo' essere ripartito.
 		if (await waitUnblocked(run)) return 'cancelled';
+		const model = run.model;
 		const commit = await headOf(sourcePath, source);
 		if (!commit) throw new Error(m.session_move_commit());
 		let targetLane = MAIN_LANE_ID as LaneId;
@@ -1409,9 +1442,14 @@ async function planAndRun(
 		if (entry.cancelled) return cancelledMove(entry);
 	}
 	// Prenotato a fine turno: se la strada e' libera si parte. Altrimenti si
-	// aspetta la scheda, come per una richiesta esplicita.
-	let answer: MoveAnswer | null = autoStart && !initialBlock
-		? { kind: 'continue', model: plan.model?.fallback ?? null }
+	// aspetta la scheda, come per una richiesta esplicita. Con un modello
+	// assente sulla destinazione non si parte mai da soli: il sostituto e'
+	// una scelta e la scheda mostra il selettore (F11-S1).
+	// Il selettore del modello si vede solo nella vista dei fatti: se la
+	// scheda parte da un blocco, non e' ancora stato mostrato.
+	let selectorShown = !initialBlock && Boolean(plan.model);
+	let answer: MoveAnswer | null = autoStart && !initialBlock && !plan.model
+		? { kind: 'continue', model: null }
 		: null;
 	for (;;) {
 		if (!answer) answer = await waitForMoveAnswer(entry);
@@ -1422,6 +1460,14 @@ async function planAndRun(
 		const block = next.block ?? blockingPlan(from, to, session);
 		updateDecision(entry, { files: next.files, model: next.model, block });
 		if (block) {
+			answer = null;
+			continue;
+		}
+		// Sciolto un blocco con un modello da scegliere, si torna ai fatti col
+		// selettore invece di ripartire col predefinito: la scelta non e' mai
+		// stata mostrata (F11-S1).
+		if (next.model && !selectorShown) {
+			selectorShown = true;
 			answer = null;
 			continue;
 		}
@@ -1511,6 +1557,10 @@ export async function continueSessionOn(
 ): Promise<SwitchResult> {
 	if (!from.canonicalProjectPath || !to.canonicalProjectPath || from.lane.kind === 'lab') return 'blocked';
 	const sessionKey = session?.sessionKey ?? laneSessionKey(from.id, from.lane.laneId);
+	// Uno spostamento gia' in corso su questa corsia non si annulla con un
+	// secondo comando: la scheda dei passi resta e non parte un secondo
+	// trasferimento (F11-S2).
+	if (running.has(laneSessionKey(from.id, from.lane.laneId))) return 'pending';
 	// Una richiesta esplicita prende il posto di quella prenotata: l'utente ha
 	// scelto di nuovo, magari per un'altra macchina.
 	cancelMachineSwitch(sessionKey);

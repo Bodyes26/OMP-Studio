@@ -63,6 +63,30 @@ function sleep(ms: number): Promise<void> {
 	return promise;
 }
 
+/**
+ * Attesa a macchina occupata (R-MI-69): il battito `waiting` si manda a ogni
+ * giro, non solo quando cambiano i motivi. Lo stato remoto scade dopo quindici
+ * minuti senza riscontri: un'attesa lunga deve restare viva, altrimenti una
+ * seconda richiesta trova la macchina «libera» mentre sta ancora lavorando.
+ */
+export interface OmpWaitPorts {
+	reasons(): Promise<WaitReason[]>;
+	report(reasons: WaitReason[]): void;
+	sleep?(ms: number): Promise<void>;
+	intervalMs?: number;
+}
+
+export async function waitWhileBusy(ports: OmpWaitPorts): Promise<void> {
+	const pause = ports.sleep ?? sleep;
+	const interval = ports.intervalMs ?? 5000;
+	for (;;) {
+		const reasons = await ports.reasons();
+		if (reasons.length === 0) return;
+		ports.report(reasons);
+		await pause(interval);
+	}
+}
+
 /** Un rifiuto di instradamento diventa una frase con il nome della macchina (C5). */
 function errorText(reason: unknown): string {
 	return routeErrorText(reason);
@@ -333,14 +357,10 @@ class OmpPeerUpdateStore {
 			phase('updating');
 			await invoke('run_omp_update', {}, { machine: LOCAL_MACHINE });
 			await ompVersionStore.refresh();
-			let previous = '';
-			for (;;) {
-				const reasons = await currentWaitReasons();
-				if (reasons.length === 0) break;
-				const key = reasons.join(',');
-				if (key !== previous) { phase('waiting', reasons); previous = key; }
-				await sleep(5000);
-			}
+			await waitWhileBusy({
+				reasons: currentWaitReasons,
+				report: (reasons) => phase('waiting', reasons)
+			});
 			phase('restarting');
 			if (!await restartStudio()) {
 				// Uscita rifiutata: l'avviso «si riavvia appena libera» non e' piu' vero.

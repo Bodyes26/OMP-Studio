@@ -31,15 +31,14 @@ pub(crate) const MAILBOX_TTL_MS: u64 = 10 * 60_000;
 const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
 const SALT_LEN: usize = 16;
 
-/// Genera un codice corto casuale. `uuid` v4 usa il generatore di sistema:
-/// 32 byte di entropia, ridotti a 8 caratteri (40 bit).
+/// Genera un codice corto casuale. Otto byte dal generatore del sistema
+/// (`OsRng`, cioe' `getrandom`): un UUID v4 portava il nibble di versione in
+/// un byte e nella posizione 6 restavano sedici caratteri su trentadue
+/// (F11-L6, R-MI-54), cioe' meno dei 40 bit promessi.
 pub(crate) fn generate_short_code() -> String {
+    use aes_gcm::aead::rand_core::RngCore;
     let mut bytes = [0u8; 8];
-    let first = uuid::Uuid::new_v4();
-    let second = uuid::Uuid::new_v4();
-    bytes[..8].copy_from_slice(&first.as_bytes()[..8]);
-    bytes[0] ^= second.as_bytes()[0];
-    bytes[7] ^= second.as_bytes()[15];
+    OsRng.fill_bytes(&mut bytes);
     bytes.iter().map(|byte| ALPHABET[*byte as usize % ALPHABET.len()] as char).collect()
 }
 
@@ -205,6 +204,24 @@ mod tests {
         assert!(normalize_short_code("studio1:eyJwcm90b2NvbCI6MX0").is_none());
         assert!(normalize_short_code("ABCD-123").is_none());
         assert!(normalize_short_code("ABCD-123I").is_some(), "I si legge come 1");
+    }
+
+    /// F11-L6: il codice corto veniva dai primi byte di un UUID v4, e nella
+    /// posizione 6 il nibble di versione lasciava sedici caratteri su
+    /// trentadue: meno dei 40 bit promessi. Con otto byte di `OsRng` tutte le
+    /// posizioni vedono tutto l'alfabeto.
+    #[test]
+    fn every_position_of_the_short_code_uses_the_whole_alphabet() {
+        let mut seen: Vec<std::collections::HashSet<char>> =
+            (0..SHORT_CODE_LENGTH).map(|_| std::collections::HashSet::new()).collect();
+        for _ in 0..10_000 {
+            let code = generate_short_code();
+            assert_eq!(code.len(), SHORT_CODE_LENGTH);
+            for (index, character) in code.chars().enumerate() { seen[index].insert(character); }
+        }
+        for (index, characters) in seen.iter().enumerate() {
+            assert_eq!(characters.len(), 32, "posizione {index}: solo {} caratteri su 32 ({characters:?})", characters.len());
+        }
     }
 
     #[test]

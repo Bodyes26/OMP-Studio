@@ -55,6 +55,25 @@ function comandiConsentiti(): Set<string> {
 	);
 }
 
+/**
+ * D-F3 (F11-L5): le pubblicazioni di anteprima del Laboratorio restano
+ * instradabili ma chiedono il permesso File, in pubblicazione e in rimozione.
+ * Lettura, sempre concessa, non deve bastare a far scrivere l'host.
+ */
+test('permessi delle anteprime del Laboratorio', () => {
+	const catalogue = JSON.parse(
+		readFileSync(join(ROOT, 'src', 'lib', 'backend', 'commands.json'), 'utf8')
+	) as Record<string, string[]>;
+	for (const command of [
+		'lab_preview_publish_shared',
+		'lab_preview_publish',
+		'lab_preview_unpublish',
+		'studio_preview_publish'
+	]) {
+		assert.deepEqual(catalogue[command], ['routed', 'files'], command);
+	}
+});
+
 test('ACL dei comandi nativi', async (t) => {
 	await t.test('ogni comando registrato e consentito dalla capability', () => {
 		const registrati = comandiRegistrati();

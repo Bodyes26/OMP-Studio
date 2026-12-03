@@ -18,6 +18,7 @@ import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import { splitModelSelector } from '#lib/stores/modelSettingsHelpers.ts';
 import { familyLabel } from './familyLabels.ts';
 import { providerLabel } from './setupProviders.ts';
+import { planRoleChoices } from './setupRoleChoices.ts';
 
 export type RoleId = 'default' | 'plan' | 'smol' | 'vision' | 'task' | 'commit';
 
@@ -187,37 +188,21 @@ export async function saveRoles(
 	// ripeterlo non costa niente e non cambia idea fra il passo e il salvataggio.
 	const resolved =
 		proposal ?? (await invoke<RoleProposalResponse>('setup_propose_roles').catch(() => EMPTY_PROPOSAL));
-	const byRole = new Map(resolved.roles.map((entry) => [entry.role, entry]));
-	/** Selezione finale per ruolo: quello che «Continua» considererà confermato. */
-	const finalSelection = new Map<RoleId, string>();
+	// La proposta vale anche con `picks` vuoto: e' il profilo nuovo, dove la
+	// card mostra la proposta e «Continua» deve scriverla.
+	const plan = planRoleChoices(picks, resolved, modelSettingsStore.draftConfig.modelRoles);
 
-	for (const role of CARD_ROLES) {
-		const picked = picks[role];
-		const entry = byRole.get(role);
-		const current = entry?.current ?? modelSettingsStore.draftConfig.modelRoles[role] ?? null;
-		const chosen = picked ?? (current ? current : entry?.selector ?? null);
-		if (!chosen) continue;
-		finalSelection.set(role, chosen);
-
-		// Il setup propone, non riscrive una scelta precedente.
-		const changed = picked !== undefined && picked !== current;
-		// Un ruolo già configurato e non toccato resta com'è.
-		if (!changed && modelSettingsStore.draftConfig.modelRoles[role]) continue;
-
-		const { base, thinking } = splitModelSelector(chosen, modelSettingsStore.knownSelectors);
-		// `plan` porta il thinking della proposta (livello alto supportato); per
-		// gli altri il thinking non si aggiunge, perché la proposta non lo prevede.
+	for (const write of plan.writes) {
+		const { base, thinking } = splitModelSelector(write.selector, modelSettingsStore.knownSelectors);
 		// Il thinking della proposta vale solo quando si scrive la proposta: una
 		// scelta dell'utente porta il proprio (o nessuno), e imporre il livello
 		// pensato per un altro modello darebbe un valore non supportato.
-		const thinkingFromProposal =
-			role === 'plan' && picked === undefined ? (entry?.thinking ?? null) : null;
-		modelSettingsStore.setRoleModel(role, base, thinking ?? thinkingFromProposal ?? undefined);
+		modelSettingsStore.setRoleModel(write.role, base, thinking ?? write.thinking ?? undefined);
 	}
 
 	// `commit` senza modello: prende la selezione finale di `smol`. Con un valore
-	// già presente resta quello, che è la scelta di chi ha configurato prima.
-	const smolFinal = finalSelection.get('smol') ?? null;
+	// gia' presente resta quello, che e' la scelta di chi ha configurato prima.
+	const smolFinal = plan.selection['smol'] ?? null;
 	if (smolFinal && !modelSettingsStore.draftConfig.modelRoles['commit']) {
 		const { base, thinking } = splitModelSelector(smolFinal, modelSettingsStore.knownSelectors);
 		modelSettingsStore.setRoleModel('commit', base, thinking ?? undefined);

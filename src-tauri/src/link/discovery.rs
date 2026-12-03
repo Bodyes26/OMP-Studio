@@ -210,6 +210,24 @@ pub(crate) struct PairReply {
     pub version: String,
 }
 
+/// Secondo messaggio del lato che ha scelto (D-F1, R-MI-54): conferma le
+/// stesse cifre o annulla. Viaggia dopo la risposta, sullo stesso flusso:
+/// il peer si scrive solo quando la conferma dice `true`, e un `false` e'
+/// l'annullamento che lascia l'altra macchina senza abbinamento.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PairConfirm {
+    pub confirm: bool,
+}
+
+/// Regola del lato che riceve (D-F1): senza la conferma finale dell'altra
+/// macchina non si scrive nulla. `None` (messaggio mai arrivato, scadenza o
+/// connessione caduta) vale come rifiuto, come l'accettazione scaduta di
+/// R-MI-54.
+pub(crate) fn pair_confirms_peer(confirm: Option<bool>) -> bool {
+    confirm == Some(true)
+}
+
 /// Descrizione inviata alla finestra per la conferma.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
