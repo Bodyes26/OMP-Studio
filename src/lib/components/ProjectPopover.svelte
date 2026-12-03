@@ -34,6 +34,7 @@
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { closePreviews, requestPreview } from '#lib/backend/remotePreview.svelte.ts';
 	import { elsewhereOpenItems } from '#lib/remote/openItems.ts';
+	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import IconAutomation from './automations/IconAutomation.svelte';
 	import {
@@ -56,10 +57,12 @@
 		onReviewLane: (lane: AgentLane | LaneRecord) => void;
 		canRunTask?: (projectId: string) => boolean;
 		runReason?: (projectId: string) => string;
+		/** Passaggio a un'altra copia del progetto mostrato (R-MI-85). */
+		onSwitchCopy: (projectId: string, laneId?: string) => void | Promise<void>;
 	}
 	let { project, anchor, pinned = false, autoHue, onClose, onHoverChange,
 		onRunTask, onEditTask, onNewTask, onRequestCloseProject, onReviewLane,
-		canRunTask, runReason }: Props = $props();
+		canRunTask, runReason, onSwitchCopy }: Props = $props();
 
 	type View = 'home' | 'queue' | 'git' | 'lanes' | 'associate' | 'machines' | 'close';
 	let panelEl = $state<HTMLElement | null>(null);
@@ -344,7 +347,9 @@
 	function pickInUse(copy: MachineCopy) {
 		if (copy.inUse || !copy.online || machineBusy) return;
 		if (prov.copies.some((candidate) => candidate.project.id === projectStore.activeId)) {
-			projectStore.setActive(copy.project.id);
+			// Stesso progetto a video: si passa come l'indicatore del composer,
+			// con il velo e le modifiche non committate (R-MI-85, R-MI-63).
+			void onSwitchCopy(copy.project.id);
 		} else {
 			projectStore.markUsed(copy.project.id);
 		}
@@ -373,6 +378,10 @@
 	 * Chiude sulle macchine scelte (R-MI-20). La copia locale passa dalla
 	 * chiusura di sempre, che chiede conferma per il lavoro in corso; quelle
 	 * remote ricevono il comando, e la loro tessera sparisce con il riepilogo.
+	 *
+	 * R-MI-88: la tessera sparisce subito, senza aspettare la risposta
+	 * dell'host; se la chiusura fallisce torna al suo posto e l'avviso dice su
+	 * quale macchina, perche' il popover a quel punto e' gia' chiuso.
 	 */
 	function closeOnSelected() {
 		const targets = closeTargets;
@@ -383,9 +392,16 @@
 				onRequestCloseProject(copy.project.id);
 				continue;
 			}
+			projectStore.beginRemoteClose(copy.project.id);
 			void linkStore
 				.command(copy.machineId, { kind: 'close_project', projectId: copy.project.hostProjectId ?? '' })
-				.catch((error) => flash(m.project_popover_close_failed({ machine: copy.name, error: String(error) })));
+				.catch((error) => {
+					projectStore.endRemoteClose(copy.project.id);
+					machineAlertFeed.announce(
+						m.project_popover_close_failed({ machine: copy.name, error: String(error) }),
+						'error'
+					);
+				});
 		}
 	}
 	function copyLaneCount(copy: MachineCopy): number {
@@ -547,7 +563,7 @@
 						{#each remoteMachineIds as machineId (machineId)}<div class="update-notice"><PeerUpdateNotice {machineId} /></div>{/each}
 						<!-- Ciò che l'altra macchina ha aperto in questo lavoro (IMP-011):
 						     visibile e apribile qui, senza rifare l'apertura là. -->
-						<div class="open-items-block"><RemoteOpenItems {project} /></div>
+						<div class="open-items-block"><RemoteOpenItems {project} {onSwitchCopy} /></div>
 						{#if project.machineId && project.machineId !== LOCAL_MACHINE && project.hostProjectId}
 							{@const source = { machine: project.machineId, project: project.hostProjectId, owner: project.id }}
 							<button class="menu-row" onclick={() => { requestPreview(source); closePanel(); }}><IconPlus /><span>{m.remote_preview_title()}</span></button>

@@ -19,20 +19,30 @@
 	const present = $derived(client !== null);
 
 	let confirming = $state(false);
+	/** Disconnessione in volo: il dialogo lo dice e si chiude solo con l'esito (R-MI-88). */
+	let pending = $state(false);
 	let error = $state('');
 
 	async function disconnect(): Promise<void> {
+		if (pending) return;
 		const device = client;
 		if (!device) {
 			confirming = false;
 			return;
 		}
 		error = '';
-		const ok = await remoteStore.revokeDevice(device.id);
-		confirming = false;
-		// Lo store rilegge lo stato: se il telefono è sparito dai client la vista
-		// resta su questa riga (con «non in linea»), non su un dettaglio vuoto.
-		if (!ok) error = remoteStore.actionError ?? m.devices_generic_error();
+		pending = true;
+		try {
+			const ok = await remoteStore.revokeDevice(device.id);
+			// Si chiude solo con l'esito positivo: un errore lascia la domanda
+			// aperta, cosi' si puo' riprovare (R-MI-88).
+			if (ok) confirming = false;
+			// Lo store rilegge lo stato: se il telefono è sparito dai client la vista
+			// resta su questa riga (con «non in linea»), non su un dettaglio vuoto.
+			else error = remoteStore.actionError ?? m.devices_generic_error();
+		} finally {
+			pending = false;
+		}
 	}
 </script>
 
@@ -58,7 +68,7 @@
 
 	<div class="actions">
 		{#if present}
-			<button type="button" class="ui-button ui-button-danger" onclick={() => (confirming = true)}>
+			<button type="button" class="ui-button ui-button-danger" disabled={pending} onclick={() => (confirming = true)}>
 				{m.devices_disconnect()}
 			</button>
 		{/if}
@@ -78,11 +88,18 @@
 	open={confirming}
 	title={m.devices_disconnect_title()}
 	message={m.devices_disconnect_message({ name: name || m.devices_phone() })}
-	confirmLabel={m.devices_disconnect()}
+	confirmLabel={pending ? m.tm_devices_disconnecting() : m.devices_disconnect()}
 	tone="danger"
-	onCancel={() => (confirming = false)}
+	confirmDisabled={pending}
+	onCancel={() => { if (!pending) confirming = false; }}
 	onConfirm={() => void disconnect()}
-/>
+>
+	{#if pending}
+		<p class="pending-line" role="status"><StatusMark status="running" /> {m.tm_devices_disconnecting()}</p>
+	{:else if error}
+		<p class="field-error" role="alert">{error}</p>
+	{/if}
+</ConfirmDialog>
 
 <style>
 	.device-detail {
@@ -140,5 +157,14 @@
 		font-size: var(--text-caption);
 		color: var(--danger);
 		overflow-wrap: anywhere;
+	}
+
+	.pending-line {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 8px 0 0;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
 	}
 </style>

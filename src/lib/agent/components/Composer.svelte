@@ -332,13 +332,34 @@
 	// aggiunge modelli a sessione gia' avviata.
 	const modelMenuOpen = $derived(activeMenu === 'model');
 	let modelsLoadedFor: AgentSession | null = null;
+	let modelsLoadFailed = false;
+	let modelsLoading = $state(false);
+	let modelsLoadingFor: AgentSession | null = null;
 	$effect(() => {
 		const target = session;
 		if (!visible || !target.isReady) return;
-		if (!modelMenuOpen && modelsLoadedFor === target) return;
+		// TM-6: l'elenco si chiede appena la sessione e' pronta, non all'apertura
+		// del menu. Il menu serve solo a riprovare dopo un errore.
+		void modelMenuOpen;
+		const needsLoad = modelsLoadedFor !== target || (modelsLoadFailed && modelMenuOpen);
+		if (!needsLoad || modelsLoadingFor === target) return;
+		// Un'altra sessione (magari su un'altra macchina) non deve mostrare il
+		// suo elenco come se fosse gia' quello giusto.
+		if (modelsLoadedFor !== target) availableModels = [];
+		modelsLoadingFor = target;
+		modelsLoading = true;
+		modelsLoadFailed = false;
 		void (async () => {
+			let timer: ReturnType<typeof setTimeout> | null = null;
 			try {
-				const res = await target.client.send({ type: 'get_available_models' });
+				// Nessuna attesa senza limite: oltre 20 s l'elenco si considera
+				// fallito e il menu riprova.
+				const res = await Promise.race([
+					target.client.send({ type: 'get_available_models' }),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(() => reject(new Error('models timeout')), 20_000);
+					})
+				]);
 				if (target !== session) return;
 				if (Array.isArray(res)) {
 					availableModels = res as ModelInfo[];
@@ -347,7 +368,14 @@
 				}
 				modelsLoadedFor = target;
 			} catch {
-				// Fallback silente: resta l'ultimo elenco caricato
+				// Fallback silente: resta l'ultimo elenco caricato; il menu riprova.
+				if (target === session) modelsLoadFailed = true;
+			} finally {
+				if (timer !== null) clearTimeout(timer);
+				if (modelsLoadingFor === target) {
+					modelsLoadingFor = null;
+					modelsLoading = false;
+				}
 			}
 		})();
 	});
@@ -1469,6 +1497,7 @@
 								{#snippet children()}
 									<ModelPickerList
 										catalog={availableModels}
+										loading={modelsLoading}
 										value={session.model?.provider && session.model?.id
 											? `${session.model.provider}/${session.model.id}`
 											: session.model?.id || ''}

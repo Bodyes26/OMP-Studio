@@ -187,9 +187,10 @@
 							<button
 								type="button"
 								class="ui-button ui-button-secondary"
+								disabled={peerUpdate.checkingFor(peer.id)}
 								onclick={() => void peerUpdate.request(peer.id, targetVersion ?? undefined)}
 							>
-								{m.peer_update_confirm()}
+								{peerUpdate.checkingFor(peer.id) ? m.tm_devices_checking() : m.peer_update_confirm()}
 							</button>
 						{/if}
 					</div>

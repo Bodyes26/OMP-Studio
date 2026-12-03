@@ -25,6 +25,12 @@
 	let notice = $state('');
 	let error = $state('');
 	let confirmingForget = $state(false);
+	/** Operazione in volo: la sezione resta ferma e dice cosa sta facendo (R-MI-88). */
+	let saving = $state(false);
+	let savingLabel = $state('');
+	/** Il nome si salva all'uscita dal campo: non deve fermare la sezione che
+	 *  l'utente sta per cliccare (per esempio «Salva» del server). */
+	let nameSaving = $state(false);
 
 	// I due store arrivano con i rispettivi eventi: si riempiono i campi una
 	// volta sola, poi l'utente è padrone di quello che scrive.
@@ -51,30 +57,43 @@
 		seenRelayUrl = current;
 	});
 
-	async function perform(action: () => Promise<void>): Promise<void> {
+	async function perform(label: string, action: () => Promise<void>): Promise<boolean> {
+		// Un secondo clic durante l'attesa non ripete il salvataggio (R-MI-88).
+		if (saving) return false;
+		saving = true;
+		savingLabel = label;
 		error = '';
 		notice = '';
 		try {
 			await action();
+			return true;
 		} catch (reason) {
 			error = reason instanceof Error ? reason.message : String(reason);
+			return false;
+		} finally {
+			saving = false;
+			savingLabel = '';
 		}
 	}
 
 	function saveName(): void {
 		const next = name.trim();
 		if (!next || next === (linkStore.status.name || remoteStore.status.machineName)) return;
-		void perform(async () => {
-			await devicesSetName(next);
-			await linkStore.refresh();
-			notice = m.devices_saved();
-		});
+		if (nameSaving) return;
+		nameSaving = true;
+		error = '';
+		notice = '';
+		void devicesSetName(next)
+			.then(() => linkStore.refresh())
+			.then(() => { notice = m.devices_saved(); })
+			.catch((reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); })
+			.finally(() => { nameSaving = false; });
 	}
 
 	function saveServer(): void {
 		const next = server.trim();
 		if (!next) return;
-		void perform(async () => {
+		void perform(m.tm_devices_saving(), async () => {
 			const result = await devicesSetServer(next);
 			// Il server restituisce l'indirizzo normalizzato: è quello che vale,
 			// non il testo digitato (può avere o no lo schema).
@@ -87,7 +106,7 @@
 	}
 
 	function saveAdvanced(): void {
-		void perform(async () => {
+		void perform(m.tm_devices_saving(), async () => {
 			await linkStore.configure({
 				enabled: linkStore.status.enabled,
 				name: name.trim() || linkStore.status.name,
@@ -101,7 +120,7 @@
 	}
 
 	function toggleLink(enabled: boolean): void {
-		void perform(async () => {
+		void perform(m.tm_devices_applying(), async () => {
 			await linkStore.configure({
 				enabled,
 				name: name.trim() || linkStore.status.name,
@@ -132,15 +151,15 @@
 	}
 
 	function toggleRemote(enabled: boolean): void {
-		void perform(async () => {
+		void perform(m.tm_devices_applying(), async () => {
 			if (!(await remoteStore.setEnabled(enabled))) {
-				error = remoteStore.actionError ?? m.devices_generic_error();
+				throw new Error(remoteStore.actionError ?? m.devices_generic_error());
 			}
 		});
 	}
 </script>
 
-<section class="this-computer" aria-labelledby="devices-this-title">
+<section class="this-computer" aria-labelledby="devices-this-title" aria-busy={saving}>
 	<h5 id="devices-this-title">{m.devices_this_computer()}</h5>
 
 	<div class="field-row">
@@ -150,6 +169,7 @@
 			class="ui-input"
 			bind:value={name}
 			maxlength="128"
+			disabled={saving}
 			onblur={saveName}
 			placeholder="OMP Studio"
 		/>
@@ -166,9 +186,10 @@
 				bind:value={server}
 				placeholder="https://studio.example.com"
 				spellcheck="false"
+				disabled={saving}
 				onkeydown={(event) => { if (event.key === 'Enter') saveServer(); }}
 			/>
-			<button type="button" class="ui-button ui-button-secondary" onclick={saveServer} disabled={!server.trim()}>
+			<button type="button" class="ui-button ui-button-secondary" onclick={saveServer} disabled={saving || !server.trim()}>
 				{m.devices_save()}
 			</button>
 		</div>
@@ -245,7 +266,7 @@
 					placeholder={linkStore.status.hasRelayToken ? m.devices_token_keep() : ''}
 				/>
 				{#if linkStore.status.hasRelayToken}
-					<label class="check"><input class="ui-checkbox" type="checkbox" bind:checked={removeToken} />{m.devices_token_remove()}</label>
+					<label class="check"><input class="ui-checkbox" type="checkbox" bind:checked={removeToken} disabled={saving} />{m.devices_token_remove()}</label>
 				{/if}
 			</div>
 
@@ -253,19 +274,19 @@
 				<Switch
 					label={m.devices_remote_enabled()}
 					checked={remoteStore.status.enabled}
-					disabled={remoteStore.loading}
+					disabled={remoteStore.loading || saving}
 					onChange={toggleRemote}
 				/>
 				<Switch
 					label={m.devices_link_enabled()}
 					checked={linkStore.status.enabled}
-					disabled={linkStore.busy}
+					disabled={linkStore.busy || saving}
 					onChange={toggleLink}
 				/>
 			</div>
 
 			<div class="inline">
-				<button type="button" class="ui-button ui-button-primary" disabled={linkStore.busy} onclick={saveAdvanced}>{m.devices_save()}</button>
+				<button type="button" class="ui-button ui-button-primary" disabled={linkStore.busy || saving} onclick={saveAdvanced}>{m.devices_save()}</button>
 			</div>
 		</div>
 	{/if}
@@ -274,13 +295,15 @@
 		<!-- «Dimentica abbinamento»: la zona pericolosa di Controllo remoto
 		     (R-MI-52), ora dentro la testata del computer. -->
 		<div class="danger-row">
-			<button type="button" class="ui-button ui-button-danger" disabled={remoteStore.loading} onclick={() => (confirmingForget = true)}>
+			<button type="button" class="ui-button ui-button-danger" disabled={remoteStore.loading || saving} onclick={() => (confirmingForget = true)}>
 				{m.devices_forget_pairing()}
 			</button>
 		</div>
 	{/if}
 
-	{#if error}
+	{#if saving}
+		<p class="notice" role="status"><StatusMark status="running" /> {savingLabel}</p>
+	{:else if error}
 		<p class="field-error" role="alert">{error}</p>
 	{:else if notice}
 		<p class="notice" role="status" aria-live="polite">{notice}</p>
@@ -292,15 +315,18 @@
 	open={confirmingForget}
 	title={m.devices_forget_title()}
 	message={m.devices_forget_message()}
-	confirmLabel={m.devices_forget_pairing()}
 	tone="danger"
-	confirmDisabled={remoteStore.loading}
-	onCancel={() => (confirmingForget = false)}
+	confirmLabel={saving ? m.tm_devices_applying() : m.devices_forget_pairing()}
+	confirmDisabled={remoteStore.loading || saving}
+	onCancel={() => { if (!saving) confirmingForget = false; }}
 	onConfirm={() => {
-		confirmingForget = false;
-		void perform(async () => {
-			if (!(await remoteStore.unpair())) throw new Error(remoteStore.actionError ?? m.devices_generic_error());
-		});
+		void (async () => {
+			const ok = await perform(m.tm_devices_applying(), async () => {
+				if (!(await remoteStore.unpair())) throw new Error(remoteStore.actionError ?? m.devices_generic_error());
+			});
+			// Si chiude solo con l'esito: un errore lascia la domanda aperta.
+			if (ok) confirmingForget = false;
+		})();
 	}}
 />
 

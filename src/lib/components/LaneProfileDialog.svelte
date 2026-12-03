@@ -7,7 +7,9 @@
 	// conferma; la decisione vale anche per le corsie successive.
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { IconPlus, IconGitBranch, IconWarning } from '#lib/icons.ts';
+	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
 	import type { ProjectStack, RestoreMode } from '#lib/types/lanes.ts';
 	import type {
 		CandidateRule,
@@ -35,6 +37,10 @@
 	} = $props();
 
 	let selected = $state<Record<string, boolean>>({});
+
+	// La risposta a una domanda dell'altra macchina e' in volo: i pulsanti
+	// restano fermi e la conferma mostra il segno di attesa (R-MI-88).
+	const waiting = $derived(Boolean(machine) && remoteConfirmations.responding);
 
 	// I candidati arrivano preselezionati: sono file che l'utente ha comunque
 	// gia' sul disco e che servono a far partire il progetto nella corsia.
@@ -197,16 +203,21 @@
 	{/snippet}
 
 	{#snippet footer()}
-		<button type="button" class="ui-button ui-button-secondary" onclick={onCancel}>
+		<button type="button" class="ui-button ui-button-secondary" disabled={waiting} onclick={onCancel}>
 			{m.laneprofile_cancel()}
 		</button>
 		<button
 			type="button"
 			class="ui-button ui-button-primary"
 			data-dialog-primary
+			disabled={waiting}
 			onclick={confirm}
 		>
-			<IconPlus />
+			{#if waiting}
+				<StatusMark status="running" />
+			{:else}
+				<IconPlus />
+			{/if}
 			<span>{candidates.length > 0 ? m.laneprofile_confirm() : m.laneprofile_confirm_none()}</span>
 		</button>
 	{/snippet}

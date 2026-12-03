@@ -16,6 +16,7 @@
 	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
+	import { pendingCalls, pendingCommandLabel, pendingSeconds } from '#lib/backend/pendingCalls.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { pendingReasonText } from '#lib/stores/projectMachines.svelte.ts';
 	import { agoParts, machineState, type MachineDotState } from '#lib/stores/machineStatus.ts';
@@ -38,7 +39,10 @@
 	$effect(() => {
 		if (!open) return;
 		remoteJobs.start();
-		const timer = window.setInterval(() => { now = Date.now(); }, 30_000);
+		// Con un gesto in volo l'eta' della richiesta cambia ogni secondo; senza,
+		// basta il tempo relativo dei 30 s gia' usato per le sincronizzazioni.
+		const fast = pendingCalls.hasGestures();
+		const timer = window.setInterval(() => { now = Date.now(); }, fast ? 500 : 30_000);
 		return () => window.clearInterval(timer);
 	});
 
@@ -224,6 +228,7 @@
 				{@const update = updateText(peer)}
 				{@const feedback = feedbackOf(peer)}
 				{@const pendingQueue = machineFeedback.activeFor(peer.id).filter((op) => op.kind === 'queue').length}
+				{@const wait = pendingCalls.waitingOn(peer.id)}
 				<button
 					type="button"
 					class="row"
@@ -239,6 +244,13 @@
 						</span>
 					</span>
 					<span class="meta">{routeText(peer)} · {lastSyncText(peer)}</span>
+					{#if wait.count > 0}
+						<span class="line waiting">{m.tm_pending_row({
+							count: wait.count,
+							command: pendingCommandLabel(wait.oldestCommand ?? ''),
+							seconds: pendingSeconds(wait, now)
+						})}</span>
+					{/if}
 					{#each lines as line (line)}<span class="line">{line}</span>{/each}
 					{#if feedback}<span class="line" class:update={feedback.failed} class:waiting={!feedback.failed}>{feedback.text}</span>{/if}
 					{#if pendingQueue > 0}<span class="line">{m.machines_queue_pending({ count: pendingQueue })}</span>{/if}

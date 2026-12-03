@@ -74,6 +74,33 @@ export function decideSwitch(input: SwitchInput): SwitchDecision {
 	return 'move';
 }
 
+/**
+ * Come trattare la chat che si sta guardando quando si passa a un'altra copia
+ * (R-MI-85). Senza sessione da riprendere si fa come l'indicatore del composer:
+ * la chat vuota passa, quella con una conversazione si sposta (R-MI-62). La
+ * ripresa di una sessione scelta, invece, non deve spostare la chat a video:
+ * l'utente ha chiesto un'altra conversazione, e quella corrente resta dov'e'.
+ */
+export interface CopySwitchDestination {
+	laneId?: string;
+	sessionId?: string;
+}
+
+export interface CopySwitchPlan {
+	/** `instant` = attiva la copia come una chat vuota; `chat` = comportamento del composer. */
+	decision: 'instant' | 'chat';
+	laneId: string | null;
+	sessionId: string | null;
+}
+
+export function copySwitchPlan(destination: CopySwitchDestination = {}): CopySwitchPlan {
+	return {
+		decision: destination.sessionId ? 'instant' : 'chat',
+		laneId: destination.laneId ?? null,
+		sessionId: destination.sessionId ?? null
+	};
+}
+
 /** Una branch del riporto di `copy_sync` (contratto: `state` e' quello del backend). */
 export interface AlignBranch {
 	local: string | null;

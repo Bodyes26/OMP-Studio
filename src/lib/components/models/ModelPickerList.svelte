@@ -22,6 +22,7 @@
 		placeholder = m.models_picker_search_placeholder(),
 		autoFocus = true,
 		showFooter = false,
+		loading = false,
 		onSelect,
 		onClose
 	} = $props<{
@@ -30,6 +31,8 @@
 		placeholder?: string;
 		autoFocus?: boolean;
 		showFooter?: boolean;
+		/** L'elenco e' stato chiesto e non e' ancora arrivato (TM-6). */
+		loading?: boolean;
 		onSelect?: (selector: string, model: T) => void;
 		onClose?: () => void;
 	}>();
@@ -237,9 +240,23 @@
 		bind:this={listEl}
 	>
 		{#if visibleModels.length === 0}
-			<div class="empty-results">
-				{m.chat_v2_composer_model_empty()}
-			</div>
+			{#if loading}
+				<!-- TM-6: finche' `get_available_models` non risponde non si dice
+				     «Nessun modello trovato»: si vedono righe in lettura. -->
+				<div class="loading-results" role="status">
+					<div class="loading-row">
+						<span class="loading-dot" aria-hidden="true"></span>
+						<span>{m.tm_models_loading()}</span>
+					</div>
+					<div class="loading-skeleton" aria-hidden="true"></div>
+					<div class="loading-skeleton" aria-hidden="true"></div>
+					<div class="loading-skeleton" aria-hidden="true"></div>
+				</div>
+			{:else}
+				<div class="empty-results">
+					{m.chat_v2_composer_model_empty()}
+				</div>
+			{/if}
 		{:else}
 			{#if matchingRecent.length > 0}
 				{@const isCollapsed = isRecentCollapsed && !q}
@@ -619,6 +636,45 @@
 		text-align: center;
 		color: var(--ink-faint);
 		font-size: var(--text-xs);
+	}
+
+	.loading-results {
+		padding: var(--space-2) var(--space-2) var(--space-3);
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.loading-row {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		color: var(--ink-muted);
+		font-size: var(--text-xs);
+	}
+
+	.loading-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: var(--radius-full);
+		background: var(--brand);
+		animation: model-loading-pulse 900ms ease-in-out infinite alternate;
+	}
+
+	.loading-skeleton {
+		height: 14px;
+		border-radius: var(--radius-sm);
+		background: var(--bg-hover);
+		opacity: 0.7;
+		animation: model-loading-pulse 900ms ease-in-out infinite alternate;
+	}
+
+	.loading-skeleton:nth-child(3) { width: 82%; }
+	.loading-skeleton:nth-child(4) { width: 64%; }
+
+	@keyframes model-loading-pulse {
+		from { opacity: 0.35; }
+		to { opacity: 0.8; }
 	}
 
 	.menu-footer {

@@ -482,6 +482,7 @@ commands.allow = [
     "link_permissions",
     "link_revoke",
     "link_invoke",
+    "link_reconnect_now",
     "link_open_rpc",
     "link_open_pty",
     "link_forward_open",

@@ -16,6 +16,9 @@
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
 	import { pendingSwitch, dissolve } from '#lib/switchDissolve.ts';
+	import { currentTransit, subscribeTransit } from '#lib/agent/machineTransit.ts';
+	import { machineName } from '#lib/stores/projectMachines.svelte.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -99,6 +102,47 @@
 		/** Cambio della macchina: attiva la copia gemella del progetto. */
 		onPickMachine?: (machineId: string) => void;
 	}>();
+
+	// R-MI-86: la colonna chat dice che la sessione si sta aprendo. Sotto i
+	// 250 ms e' un'apertura locale veloce e non deve lampeggiare; dopo i primi
+	// tre secondi arrivano i secondi. Il velo del passaggio, quando c'e', dice
+	// gia' tutto: qui non si ripete. Il composer resta scrivibile e i messaggi
+	// si accodano (`session.send` con la sessione non pronta).
+	const OPENING_DELAY_MS = 250;
+	const OPENING_SECONDS_AFTER = 3;
+	/** Stessa rampa della scena del velo: il flusso si legge come lo stesso segno. */
+	const FLOW_CELLS = ['.', ':', '-', '=', '+', '*', '#', '%', '@'] as const;
+	let openingSince = $state<number | null>(null);
+	let openingNow = $state(Date.now());
+	let transitNow = $state(currentTransit());
+	$effect(() => subscribeTransit(() => (transitNow = currentTransit())));
+	$effect(() => {
+		const waiting = visible && !readOnly && !session.isReady && !session.exited;
+		if (!waiting) {
+			openingSince = null;
+			return;
+		}
+		if (openingSince !== null) return;
+		const startedAt = Date.now();
+		const timer = setTimeout(() => (openingSince = startedAt), OPENING_DELAY_MS);
+		return () => clearTimeout(timer);
+	});
+	$effect(() => {
+		if (openingSince === null) return;
+		openingNow = Date.now();
+		const timer = setInterval(() => (openingNow = Date.now()), 500);
+		return () => clearInterval(timer);
+	});
+	/** Il velo intero copre gia' le colonne: qui resta spento. */
+	const openingVisible = $derived(openingSince !== null && (transitNow === null || transitNow.held));
+	const openingElapsed = $derived(
+		openingSince === null ? 0 : Math.max(0, Math.floor((openingNow - openingSince) / 1000))
+	);
+	const openingText = $derived(
+		session.machineId === LOCAL_MACHINE
+			? m.tm_arrivals_opening_local()
+			: m.tm_arrivals_opening_remote({ machine: machineName(session.machineId) })
+	);
 
 	/** Inserisce testo nel composer della sessione attiva */
 	export function insertText(text: string): void {
@@ -702,6 +746,22 @@
 			</div>
 		</div>
 	{/if}
+	{#if openingVisible}
+		<!-- R-MI-86: la sessione non e' pronta, ma la colonna lo dice invece di
+		     restare muta; il composer sotto resta scrivibile. In alto, sopra il
+		     transcript: resta visibile anche quando lo storico e' lungo. -->
+		<div class="session-opening" role="status" aria-live="polite" aria-busy="true">
+			<span class="session-opening-flow" aria-hidden="true">
+				{#each FLOW_CELLS as cell, index (cell)}
+					<span style="--i:{index}">{cell}</span>
+				{/each}
+			</span>
+			<span class="session-opening-text">{openingText}</span>
+			{#if openingElapsed >= OPENING_SECONDS_AFTER}
+				<span class="session-opening-elapsed">{m.machine_transit_elapsed({ seconds: openingElapsed })}</span>
+			{/if}
+		</div>
+	{/if}
 	<div class="scroll-area" bind:this={scrollEl} onscroll={handleScroll}>
 		<div
 			bind:this={contentEl}
@@ -915,6 +975,79 @@
 		overflow: hidden;
 		position: relative;
 	}
+	/* R-MI-86: apertura della sessione nella colonna chat. */
+	.session-opening {
+		position: absolute;
+		top: 10px;
+		left: 50%;
+		z-index: 5;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		max-width: calc(100% - 24px);
+		padding: 4px 10px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-full);
+		background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
+		backdrop-filter: blur(6px);
+		-webkit-backdrop-filter: blur(6px);
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+		transform: translateX(-50%);
+		pointer-events: none;
+	}
+
+	.session-opening-flow {
+		display: inline-flex;
+		gap: 1px;
+		flex: none;
+		/* Stessa ocra del velo, light-dark come la scena. */
+		--transit-glow: light-dark(oklch(0.56 0.11 82), rgb(227 192 106));
+		color: var(--transit-glow);
+	}
+
+	.session-opening-flow span {
+		opacity: 0.35;
+		animation: tm-session-flow 1100ms ease-in-out infinite;
+		animation-delay: calc(var(--i) * 90ms);
+	}
+
+	.session-opening-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.session-opening-elapsed {
+		flex: none;
+		color: var(--ink-faint);
+		font-variant-numeric: tabular-nums;
+	}
+
+	@keyframes tm-session-flow {
+		0%,
+		100% {
+			opacity: 0.3;
+		}
+		50% {
+			opacity: 1;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.session-opening-flow span {
+			animation: none;
+			opacity: 0.8;
+		}
+	}
+
+	:global(:root[data-animations='false']) .session-opening-flow span {
+		animation: none;
+		opacity: 0.8;
+	}
+
 	.chat-column-drag-overlay {
 		position: absolute;
 		inset: var(--space-2);

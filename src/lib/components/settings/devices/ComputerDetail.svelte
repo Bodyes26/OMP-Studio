@@ -14,6 +14,7 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
+	import { optimisticValue, settleOptimistic } from '#lib/utils/optimistic.ts';
 	import PeerUpdateNotice from '#lib/components/PeerUpdateNotice.svelte';
 	import OmpPeerUpdateNotice from '#lib/components/OmpPeerUpdateNotice.svelte';
 	import MachineJobs from './MachineJobs.svelte';
@@ -23,8 +24,16 @@
 	let { peer, onRevoked }: { peer: LinkedMachine; onRevoked: () => void } = $props();
 
 	let revoking = $state(false);
+	/** Revoca in volo: il dialogo lo dice e non si chiude prima dell'esito (R-MI-88). */
+	let revokingPending = $state(false);
 	let activityOpen = $state(false);
 	let error = $state('');
+	/**
+	 * Interruttori mostrati in anticipo (R-MI-88): il valore cambia al clic, la
+	 * risposta dell'host lo conferma o lo riporta indietro.
+	 */
+	let permissionDraft = $state<Partial<Record<keyof MachinePermissions, boolean>>>({});
+	const shownPermissions = $derived(optimisticValue(peer.permissions, permissionDraft));
 
 	const deviceState = $derived.by(() => {
 		if (!peer.online) {
@@ -39,21 +48,42 @@
 	});
 
 	function permission(key: keyof MachinePermissions, value: boolean): void {
+		// Un gesto alla volta: `linkStore` rifiuterebbe il secondo e il primo
+		// resterebbe senza il suo valore mostrato.
+		if (linkStore.busy) return;
 		error = '';
+		permissionDraft = { ...permissionDraft, [key]: value };
+		const settle = (): void => {
+			// Toglie solo la voce di questo gesto: quella di un gesto piu'
+			// recente sullo stesso interruttore resta.
+			const next = settleOptimistic(permissionDraft, key, value);
+			if (next) permissionDraft = next;
+		};
 		void linkStore
 			.permissions(peer.id, { ...peer.permissions, [key]: value })
-			.catch((reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); });
+			.then(settle)
+			.catch((reason: unknown) => {
+				// Rifiuto: la voce provvisoria sparisce e si vede di nuovo il
+				// valore dell'host, con l'errore accanto (R-MI-88).
+				settle();
+				error = reason instanceof Error ? reason.message : String(reason);
+			});
 	}
 
 	function revoke(everywhere: boolean): void {
+		if (revokingPending) return;
 		error = '';
+		revokingPending = true;
 		linkStore
 			.revoke(peer.id, everywhere)
 			.then(() => {
+				// Si chiude solo con l'esito: durante l'attesa il dialogo mostra
+				// che la revoca e' partita (R-MI-88).
 				revoking = false;
 				onRevoked();
 			})
-			.catch((reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); });
+			.catch((reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); })
+			.finally(() => { revokingPending = false; });
 	}
 </script>
 
@@ -66,7 +96,7 @@
 			<button type="button" class="ui-button ui-button-secondary" onclick={() => void remoteStore.openMachinesWindow()}>
 				{m.devices_open_machines()}
 			</button>
-			<button type="button" class="ui-button ui-button-danger" disabled={linkStore.busy} onclick={() => (revoking = true)}>
+			<button type="button" class="ui-button ui-button-danger" disabled={linkStore.busy || revokingPending} onclick={() => { error = ''; revoking = true; }}>
 				{m.devices_revoke()}
 			</button>
 		</div>
@@ -103,9 +133,9 @@
 		<legend>{m.devices_access_to_this_machine()}</legend>
 		<div class="permission-grid">
 			<Switch label={m.devices_perm_read()} checked disabled />
-			<Switch label={m.devices_perm_agents()} checked={peer.permissions.agents} onChange={(value) => permission('agents', value)} />
-			<Switch label={m.devices_perm_files()} checked={peer.permissions.files} onChange={(value) => permission('files', value)} />
-			<Switch label={m.devices_perm_terminal()} checked={peer.permissions.terminal} onChange={(value) => permission('terminal', value)} />
+			<Switch label={m.devices_perm_agents()} checked={shownPermissions.agents} onChange={(value) => permission('agents', value)} />
+			<Switch label={m.devices_perm_files()} checked={shownPermissions.files} onChange={(value) => permission('files', value)} />
+			<Switch label={m.devices_perm_terminal()} checked={shownPermissions.terminal} onChange={(value) => permission('terminal', value)} />
 		</div>
 	</fieldset>
 
@@ -128,14 +158,20 @@
 	open={revoking}
 	title={m.devices_revoke_title()}
 	message={m.devices_revoke_message()}
-	confirmLabel={m.devices_revoke_here()}
-	secondaryLabel={m.devices_revoke_everywhere()}
+	confirmLabel={revokingPending ? m.tm_devices_revoking() : m.devices_revoke_here()}
+	secondaryLabel={revokingPending ? undefined : m.devices_revoke_everywhere()}
 	tone="danger"
-	confirmDisabled={linkStore.busy}
-	onCancel={() => (revoking = false)}
+	confirmDisabled={linkStore.busy || revokingPending}
+	onCancel={() => { if (!revokingPending) revoking = false; }}
 	onConfirm={() => revoke(false)}
 	onSecondary={() => revoke(true)}
-/>
+>
+	{#if revokingPending}
+		<p class="pending-line" role="status"><StatusMark status="running" /> {m.tm_devices_revoking()}</p>
+	{:else if error}
+		<p class="field-error" role="alert">{error}</p>
+	{/if}
+</ConfirmDialog>
 
 <style>
 	.device-detail {
@@ -214,5 +250,14 @@
 		font-size: var(--text-caption);
 		color: var(--danger);
 		overflow-wrap: anywhere;
+	}
+
+	.pending-line {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 8px 0 0;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
 	}
 </style>

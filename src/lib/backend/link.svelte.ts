@@ -161,6 +161,8 @@ class LinkStore {
 	private unlistenDiscovered: UnlistenFn | null = null;
 	private unlistenPairRequest: UnlistenFn | null = null;
 	private unlistenPairResult: UnlistenFn | null = null;
+	private reconnectCleanup: (() => void) | null = null;
+	private lastReconnectNudge = 0;
 
 	private apply(status: LinkStatus): void {
 		const current = this.status;
@@ -385,6 +387,9 @@ class LinkStore {
 			this.unlistenActivity ??= await listen<LaneActivitySnapshot>('link:activity', (event) => {
 				this.applyActivity(event.payload);
 			});
+			// R-MI-90: dopo un risveglio o un cambio di rete il collegamento si
+			// ritenta subito, senza aspettare il giro periodico.
+			this.startReconnectNudges();
 			// Riepilogo corrente all'avvio: una sessione può essere già aperta da
 			// un'altra macchina mentre questa finestra si carica.
 			this.applyActivity(await invoke<LaneActivitySnapshot>('link_activity'));
@@ -408,6 +413,36 @@ class LinkStore {
 	async refresh(): Promise<void> {
 		this.apply(await invoke<LinkStatus>('link_status'));
 		this.error = null;
+	}
+
+	/**
+	 * R-MI-90, TM-12: al risveglio del sistema, al cambio di rete e al ritorno
+	 * della finestra in primo piano si ritenta subito il collegamento con i peer
+	 * spenti, invece di aspettare il giro da 5 s. Il battito e' limitato a una
+	 * chiamata ogni 2 s: focus e visibilita' arrivano spesso insieme.
+	 */
+	private startReconnectNudges(): void {
+		if (this.reconnectCleanup !== null || typeof window === 'undefined') return;
+		const nudge = () => {
+			if (!this.status.enabled) return;
+			const now = Date.now();
+			if (now - this.lastReconnectNudge < 2_000) return;
+			this.lastReconnectNudge = now;
+			// Un guasto qui non e' un errore da mostrare: il prossimo giro di
+			// riconnessione dello stato lo dira' comunque.
+			void invoke('link_reconnect_now').catch(() => {});
+		};
+		const onVisibility = () => {
+			if (typeof document === 'undefined' || document.visibilityState === 'visible') nudge();
+		};
+		window.addEventListener('focus', nudge);
+		window.addEventListener('online', nudge);
+		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+		this.reconnectCleanup = () => {
+			window.removeEventListener('focus', nudge);
+			window.removeEventListener('online', nudge);
+			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+		};
 	}
 
 	private async action<T>(run: () => Promise<T>): Promise<T> {

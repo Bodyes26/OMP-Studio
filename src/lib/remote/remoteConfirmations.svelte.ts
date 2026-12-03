@@ -36,8 +36,11 @@ class RemoteConfirmationsStore {
 	 * subito la domanda successiva.
 	 */
 	private openedId = $state<string | null>(null);
-	/** Una risposta e' in volo: un secondo clic non ne manda un'altra. */
-	private responding = false;
+	/**
+	 * Una risposta e' in volo: un secondo clic non ne manda un'altra e i
+	 * pulsanti del dialogo lo mostrano (R-MI-88).
+	 */
+	responding = $state(false);
 
 	active = $derived(
 		(this.openedId ? this.entries.find((entry) => entry.confirmation.id === this.openedId) : undefined) ?? null

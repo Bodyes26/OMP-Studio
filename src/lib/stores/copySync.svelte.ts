@@ -8,6 +8,7 @@
 
 import { untrack } from 'svelte';
 import { invoke, isTauri, LOCAL_MACHINE, routeErrorText } from '#lib/backend/ipc.ts';
+import { pendingCalls } from '#lib/backend/pendingCalls.svelte.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { githubStore } from './github.svelte';
@@ -102,6 +103,8 @@ const HEAD_REFRESH_VISIBLE_MS = 10_000;
 const HEAD_REFRESH_HIDDEN_MS = 60_000;
 /** Ogni quanto si guarda se il progetto attivo o le macchine in linea sono cambiati. */
 const TRANSITION_POLL_MS = 2_000;
+/** Attesa prima di riprovare un giro di fondo sospeso da un gesto (R-MI-89). */
+const BACKGROUND_RESUME_MS = 1_000;
 
 function isLocal(project: Project): boolean {
 	return !project.machineId || project.machineId === LOCAL_MACHINE;
@@ -146,6 +149,8 @@ class CopySyncStore {
 	/** Fallimenti e attese per coppia (R-MI-57). */
 	private retryHistory = new Map<string, SyncRetryState>();
 	private retryTimers = new Map<string, number>();
+	/** Riprova dei giri sospesi da un gesto (R-MI-89), separata dai ritenti lenti. */
+	private resumeTimers = new Map<string, number>();
 	/** Pulizia di `start()`: la pagina la chiama una volta sola. */
 	private stopper: (() => void) | null = null;
 
@@ -251,8 +256,30 @@ class CopySyncStore {
 		}
 	}
 
+	/** Un gesto aspetta questa macchina? I giri di fondo si sospendono (R-MI-89). */
+	private heldByGesture(machine: string | null | undefined): boolean {
+		return !!machine && pendingCalls.waitingOn(machine).count > 0;
+	}
+
+	/** Riprova un giro sospeso appena il gesto ha finito, senza perdere l'impronta. */
+	private resumeWhenIdle(pair: SyncPair): void {
+		if (this.resumeTimers.has(pair.key)) return;
+		this.signatures.delete(pair.key);
+		const timer = window.setTimeout(() => {
+			this.resumeTimers.delete(pair.key);
+			void this.sync(pair);
+		}, BACKGROUND_RESUME_MS);
+		this.resumeTimers.set(pair.key, timer);
+	}
+
 	async sync(pair: SyncPair): Promise<CopySyncReport | null> {
 		if (!isTauri() || this.inFlight.has(pair.key)) return null;
+		// TM-11 (R-MI-89): la macchina sta rispondendo a un gesto. Il giro di
+		// fondo aspetta: contendere il posto allungherebbe proprio quel gesto.
+		if (this.heldByGesture(pair.remote.machineId)) {
+			this.resumeWhenIdle(pair);
+			return null;
+		}
 		this.inFlight.add(pair.key);
 		this.active[pair.key] = true;
 		// Il fast-forward da origin aspetta la fine di questo giro invece di
@@ -264,7 +291,7 @@ class CopySyncStore {
 				machine: pair.remote.machineId,
 				peerPath: pair.remote.canonicalProjectPath,
 				busyPaths: busyPaths(pair.local)
-			});
+			}, { background: true });
 			// Giro non avvenuto perche' la cartella era gia' occupata (C2):
 			// non e' un esito, si riprova al giro successivo senza avvisare.
 			if (report.skipped) return null;
@@ -289,7 +316,7 @@ class CopySyncStore {
 				// Dopo un avanzamento la barra (stato git, divergenza) deve vederlo
 				// subito e origin va riletto: i commit gia' pubblicati dall'altra
 				// macchina non devono risultare «da pubblicare» (R-MI-58).
-				void githubStore.loadUpstreamStatus(pair.local.canonicalProjectPath, true);
+				void githubStore.loadUpstreamStatus(pair.local.canonicalProjectPath, true, undefined, true);
 				void githubStore.checkRemote(pair.local.canonicalProjectPath, true);
 			}
 			return report;
@@ -359,6 +386,8 @@ class CopySyncStore {
 		const path = pair.remote.canonicalProjectPath;
 		const machine = pair.remote.machineId;
 		if (!path || !machine) return;
+		// TM-11: la cima si rilegge al prossimo giro (10 s) se un gesto aspetta.
+		if (this.heldByGesture(machine)) return;
 		const key = `${machine}\u0000${normalizeProjectPath(path).toLowerCase()}`;
 		if (this.headReads.has(key)) return;
 		this.headReads.add(key);
@@ -373,7 +402,7 @@ class CopySyncStore {
 			// Solo una cima nuova vale uno stato completo: sull'altra macchina
 			// `git_upstream_status` legge tutta la cartella (S3-link-front-07).
 			if (!changed && !force) return;
-			await githubStore.loadUpstreamStatus(path, true, machine);
+			await githubStore.loadUpstreamStatus(path, true, machine, true);
 		} catch {
 			// Gemella irraggiungibile: al ritorno in linea si rilegge comunque.
 			this.peerHeads.delete(key);

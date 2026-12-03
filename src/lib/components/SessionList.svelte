@@ -27,7 +27,8 @@
 		automationReason,
 		currentSessionId,
 		onResume,
-		copies = []
+		copies = [],
+		pendingSessionId = null
 	}: {
 		projectPath: string;
 		canAutomate: boolean;
@@ -40,6 +41,8 @@
 		 * Vuoto o una sola voce: elenco locale, nessun badge.
 		 */
 		copies?: SessionCopy[];
+		/** Riga in ripresa: si vede che il clic ha fatto qualcosa (R-MI-88). */
+		pendingSessionId?: string | null;
 	} = $props();
 
 	let sessions = $state<SessionEntry[]>([]);
@@ -387,12 +390,15 @@
 									: m.session_list_no_messages()}
 							{@const sessionMachine = sessionMachines[`${backend.machine}\0${session.id}`] ?? Object.entries(sessionMachines).find(([key]) => key.endsWith(`\0${session.id}`))?.[1] ?? backend.machine}
 							{@const showBadge = needsMachineBadge(copies) && sessionMachine && sessionMachine !== backend.machine}
+							{@const isPending = session.id === pendingSessionId}
 							<li in:chatReveal={{ duration: freshKeys.has(session.id) ? undefined : 0 }}>
 								<button
 									type="button"
 									class="session-row"
 									class:current={isCurrent}
-									disabled={isCurrent || !canAutomate}
+									class:pending={isPending}
+									aria-busy={isPending}
+									disabled={isCurrent || isPending || !canAutomate}
 									title={isCurrent
 										? m.ui_sessionlist_sessione_attiva_1526()
 										: session.optimistic
@@ -406,7 +412,7 @@
 									<span class="line">
 										<span class="title">{primary}</span>
 										<span class="time">
-											{#if session.optimistic}
+											{#if session.optimistic || isPending}
 												<StatusMark status="running" />
 											{:else}
 												{formatShortTime(session.created_at)}
@@ -624,6 +630,16 @@
 
 	.session-row:disabled {
 		cursor: default;
+	}
+
+	/* Ripresa in corso: il clic ha lasciato un segno e il secondo non ripete
+	   l'apertura (R-MI-88). */
+	.session-row.pending {
+		cursor: progress;
+	}
+
+	.session-row.pending .title {
+		color: var(--ink-muted);
 	}
 
 	.line {

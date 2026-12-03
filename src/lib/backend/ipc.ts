@@ -13,10 +13,12 @@ import {
 	type InvokeOptions
 } from '@tauri-apps/api/core';
 import { emit, listen, type Event, type EventCallback, type UnlistenFn } from '@tauri-apps/api/event';
-import { commandScope, type BackendCommand } from './commands.ts';
+import { commandPermission, commandScope, type BackendCommand } from './commands.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { linkErrorText } from '#lib/remote/linkErrors.ts';
+import { perfSpan } from '#lib/perf.ts';
+import { pendingCalls } from './pendingCalls.svelte.ts';
 
 export { Channel, emit, isTauri, listen };
 export type { BackendCommand, Event, EventCallback, InvokeArgs, UnlistenFn };
@@ -43,6 +45,57 @@ export function updateLinkedMachines(machines: readonly { id: MachineId; name?: 
 export interface BackendCallOptions extends Partial<InvokeOptions> {
 	/** Macchina che deve eseguire il comando: quella del progetto. Assente = locale. */
 	machine?: MachineId;
+	/**
+	 * Chiamata di fondo (polling): viaggia con priorita' bassa sull'host e non
+	 * conta come attesa dell'utente nel chip «Macchine» (R-MI-89, R-MI-84).
+	 */
+	background?: boolean;
+}
+
+/** Scadenza delle letture instradate (R-MI-83, D-TM1), oltre la quale l'host chiude. */
+export const READ_DEADLINE_MS = 15_000;
+
+/** Intestazioni decise per una chiamata instradata: nessuna per i gesti, salvo la lettura. */
+export interface LinkHeaderPlan {
+	priority: 'background' | null;
+	deadlineMs: number | null;
+}
+
+/**
+ * Priorita' e scadenza di una chiamata instradata (R-MI-83, R-MI-89): i gesti
+ * non mandano `x-studio-priority`, le letture hanno sempre la scadenza breve.
+ * Puro, cosi' il contratto delle intestazioni si prova senza aprire iroh.
+ */
+export function linkHeaderPlan(command: BackendCommand, background = false): LinkHeaderPlan {
+	return {
+		priority: background ? 'background' : null,
+		deadlineMs: commandPermission(command) === 'read' ? READ_DEADLINE_MS : null
+	};
+}
+
+/** Intestazioni complete di `link_invoke`, sia per l'involucro JSON sia per i byte grezzi. */
+function linkHeaders(
+	command: BackendCommand,
+	machine: MachineId,
+	background: boolean,
+	base?: HeadersInit
+): Headers {
+	const headers = new Headers(base);
+	headers.set('x-studio-machine', machine);
+	headers.set('x-studio-command', command);
+	const plan = linkHeaderPlan(command, background);
+	if (plan.priority !== null) headers.set('x-studio-priority', plan.priority);
+	if (plan.deadlineMs !== null) headers.set('x-studio-deadline-ms', String(plan.deadlineMs));
+	return headers;
+}
+
+/** Esito compatto per la riga `link` di `perf-trace.log`. */
+function linkOutcome(error: unknown): string {
+	if (typeof error === 'string') {
+		const code = error.split(':', 1)[0].trim();
+		return code ? `err ${code}` : 'err';
+	}
+	return error instanceof Error && error.name === 'BackendRouteError' ? 'err route' : 'err';
 }
 
 /**
@@ -130,22 +183,38 @@ export async function invoke<T>(
 			if (!status.compatible && !UPDATE_COMMANDS.includes(command)) {
 				throw new BackendRouteError(command, machine, 'incompatible_version');
 			}
-			if (commandScope(command) === 'stream') {
-				const { onEvent, onOutput, ...body } = (args ?? {}) as Record<string, unknown>;
-				if (command === 'pty_open') {
-					return tauriInvoke<T>('link_open_pty', { machine, args: body, onOutput });
+			const background = options?.background === true;
+			// D-TM3: ogni chiamata instradata entra nel registro. Le chiamate di
+			// fondo ci stanno ma non contano come attesa dell'utente.
+			const pendingId = pendingCalls.begin(machine, command, background);
+			try {
+				if (commandScope(command) === 'stream') {
+					const { onEvent, onOutput, ...body } = (args ?? {}) as Record<string, unknown>;
+					if (command === 'pty_open') {
+						return await tauriInvoke<T>('link_open_pty', { machine, args: body, onOutput });
+					}
+					return await tauriInvoke<T>('link_open_rpc', { machine, command, args: body, onEvent });
 				}
-				return tauriInvoke<T>('link_open_rpc', { machine, command, args: body, onEvent });
+				const headers = linkHeaders(command, machine, background, options?.headers);
+				// TM-1 (R-MI-82): una riga `link` per ogni chiamata instradata, con
+				// macchina, comando, durata ed esito.
+				const endSpan = perfSpan('link', `${machine} ${command}`);
+				try {
+					const raw = args instanceof ArrayBuffer || ArrayBuffer.isView(args) || Array.isArray(args);
+					const result = raw
+						? await tauriInvoke<T>('link_invoke', args, { headers })
+						: await tauriInvoke<T>('link_invoke', {
+							machine, command, args: args ?? {}, headers: Object.fromEntries(headers)
+						});
+					endSpan('ok');
+					return result;
+				} catch (error) {
+					endSpan(linkOutcome(error));
+					throw error;
+				}
+			} finally {
+				pendingCalls.end(pendingId);
 			}
-			if (args instanceof ArrayBuffer || ArrayBuffer.isView(args) || Array.isArray(args)) {
-				const headers = new Headers(options?.headers);
-				headers.set('x-studio-machine', machine);
-				headers.set('x-studio-command', command);
-				return tauriInvoke<T>('link_invoke', args, { headers });
-			}
-			return tauriInvoke<T>('link_invoke', {
-				machine, command, args: args ?? {}, headers: Object.fromEntries(new Headers(options?.headers))
-			});
 		}
 		case 'refused':
 			throw new BackendRouteError(command, machine, route.reason);

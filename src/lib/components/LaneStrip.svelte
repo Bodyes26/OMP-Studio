@@ -55,10 +55,13 @@
 
 	let {
 		project,
-		onReviewLane
+		onReviewLane,
+		onOpenCopy
 	}: {
 		project: Project;
 		onReviewLane?: (lane: AgentLane | LaneRecord) => void;
+		/** Apre una corsia che vive su un'altra copia: passaggio con velo (R-MI-85). */
+		onOpenCopy: (projectId: string, laneId: string) => void | Promise<void>;
 	} = $props();
 
 	let tablistTrackEl = $state<HTMLElement | null>(null);
@@ -470,10 +473,23 @@
 		} catch (error) {
 			console.error('Analisi del profilo di progetto fallita:', error);
 		}
-		await openBranch(branch);
+		openBranch(branch);
 	}
 
-	async function openBranch(branch: WorktreeBranchEntry) {
+	function openBranch(branch: WorktreeBranchEntry) {
+		if (isCreating) return;
+		// La scheda in attesa nasce nella riga corsie prima della chiamata:
+		// il clic ha un posto dove mostrare l'esito anche se la corsia vive
+		// sull'altra macchina (R-MI-88, COM-010).
+		laneCreations.start({
+			projectId: project.id,
+			kind: 'lane',
+			label: m.tm_arrivals_opening_branch({ branch: branch.name }),
+			run: () => runOpenBranch(branch)
+		});
+	}
+
+	async function runOpenBranch(branch: WorktreeBranchEntry) {
 		isCreating = true;
 		try {
 			const record = await laneOrchestrator.openBranchLane(project, {
@@ -481,8 +497,6 @@
 				kind: branch.kind
 			});
 			rovingLaneId = record.laneId;
-		} catch (error) {
-			console.error('Apertura branch fallita:', error);
 		} finally {
 			isCreating = false;
 		}
@@ -504,7 +518,7 @@
 		} catch (error) {
 			console.error('Analisi del profilo di progetto fallita:', error);
 		}
-		await createLane();
+		createLane();
 	}
 
 	async function confirmProfile(accepted: string[]) {
@@ -523,19 +537,27 @@
 			}
 		}
 		if (branchToAdopt) {
-			await openBranch(branchToAdopt);
+			openBranch(branchToAdopt);
 		} else {
-			await createLane();
+			createLane();
 		}
 	}
 
-	async function createLane() {
+	function createLane() {
+		if (isCreating) return;
+		laneCreations.start({
+			projectId: project.id,
+			kind: 'lane',
+			label: m.lanestrip_new_worktree(),
+			run: () => runCreateLane()
+		});
+	}
+
+	async function runCreateLane() {
 		isCreating = true;
 		try {
 			const record = await laneOrchestrator.createNewLane(project);
 			rovingLaneId = record.laneId;
-		} catch (error) {
-			console.error('Creazione corsia fallita:', error);
 		} finally {
 			isCreating = false;
 		}
@@ -822,10 +844,7 @@
 						data-lane-id={key}
 						title={m.lane_on_machine({ lane: lane.title, machine: copy.name })}
 						aria-label={m.lane_on_machine({ lane: lane.title, machine: copy.name })}
-						onclick={() => {
-							projectStore.setActive(copy.project.id);
-							void laneOrchestrator.switchLane(copy.project.id as ProjectId, lane.laneId);
-						}}>
+						onclick={() => void onOpenCopy(copy.project.id, lane.laneId)}>
 						<MachineGlyph kind={!copy.online ? 'offline' : copy.local ? 'here' : 'remote'} size={12} />
 						<span class="lane-title">{lane.title}</span>
 					</button>

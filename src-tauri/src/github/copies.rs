@@ -34,7 +34,7 @@ use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-use crate::link::{call_peer, call_peer_with_timeout, PeerBody};
+use crate::link::{call_peer_background, call_peer_background_with_timeout, PeerBody};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -45,10 +45,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// riempire il disco temporaneo con un pacchetto corrotto o malintenzionato:
 /// 2 GiB coprono comodamente anche i file da 200 MB dell'accettazione.
 const MAX_BUNDLE: usize = 2 * 1024 * 1024 * 1024;
-/// Dimensione di un pezzo: abbastanza piccola da stare sotto il corpo di
-/// 64 MB del collegamento e da rientrare nei timeout di una chiamata,
-/// abbastanza grande da non moltiplicare i giri su un relay lento.
-const BUNDLE_CHUNK_SIZE: usize = 16 * 1024 * 1024;
+/// Dimensione di un pezzo (TM-13, R-MI-89): 4 MB, non 16. Un pezzo piccolo
+/// passa in meno di un secondo anche su un relay lento, quindi un comando
+/// dell'utente si infila fra due pezzi invece di aspettare la fine del
+/// trasferimento; il pacchetto viaggia con priorita' di fondo e non prende i
+/// posti dei gesti sull'host.
+const BUNDLE_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 /// Quanto resta leggibile un pacchetto aperto in attesa dei pezzi.
 const BUNDLE_EXPIRY: std::time::Duration = std::time::Duration::from_secs(600);
 /// Quanti pacchetti aperti si tengono su disco e in memoria: oltre si butta
@@ -2056,7 +2058,7 @@ async fn fetch_from_peer(app: &tauri::AppHandle, dir: PathBuf, machine: &str, pe
     };
     let haves = { let dir = dir.clone(); blocking(move || local_tips(&dir)).await? };
     let args = json!({ "projectPath": peer_path, "refs": refs, "haves": haves });
-    let PeerBody::Json(value) = call_peer_with_timeout(app, machine, open_command, &args, BUNDLE_TIMEOUT).await? else {
+    let PeerBody::Json(value) = call_peer_background_with_timeout(app, machine, open_command, &args, BUNDLE_TIMEOUT).await? else {
         return Err("Unexpected bundle response".into());
     };
     let ticket: BundleTicket = serde_json::from_value(value).map_err(|error| error.to_string())?;
@@ -2065,7 +2067,7 @@ async fn fetch_from_peer(app: &tauri::AppHandle, dir: PathBuf, machine: &str, pe
     let mut writer = BundleWriter::new(&ticket)?;
     while writer.written < ticket.size {
         let args = json!({ "id": ticket.id, "offset": writer.written });
-        let PeerBody::Raw(chunk) = call_peer_with_timeout(app, machine, chunk_command, &args, BUNDLE_TIMEOUT).await? else {
+        let PeerBody::Raw(chunk) = call_peer_background_with_timeout(app, machine, chunk_command, &args, BUNDLE_TIMEOUT).await? else {
             return Err("Unexpected bundle chunk".into());
         };
         writer = blocking(move || { writer.push(&chunk)?; Ok(writer) }).await?;
@@ -2158,7 +2160,7 @@ pub async fn copy_sync(app: tauri::AppHandle, project_path: String, machine: Str
     // di qualunque fusione o riapplicazione di questo giro; se il `.git` non
     // e' scrivibile si prosegue, la sincronizzazione non dipende da lei.
     { let dir = dir.clone(); blocking(move || { journal_union_quiet(&dir); Ok(()) }).await?; }
-    let PeerBody::Json(value) = call_peer(&app, &machine, "copy_sync_heads", &json!({ "projectPath": peer_path })).await? else {
+    let PeerBody::Json(value) = call_peer_background(&app, &machine, "copy_sync_heads", &json!({ "projectPath": peer_path })).await? else {
         return Err("Unexpected heads response".into());
     };
     let peer: CopyHeads = serde_json::from_value(value).map_err(|error| error.to_string())?;

@@ -113,6 +113,8 @@
 	let diffContainer = $state<HTMLElement>();
 	let splitContainer = $state<HTMLElement>();
 	let dirtyFiles = $state<Record<string, boolean>>({});
+	/** TM-9: `file_write` in corso per scheda; il segno resta finche' non risolve. */
+	let savingFiles = $state<Record<string, boolean>>({});
 	let diskConflicts = $state<Record<string, { diskContent: string }>>({});
 	let saveError = $state<string | null>(null);
 	let loadErrors = $state<Record<string, FileLoadError>>({});
@@ -533,6 +535,16 @@
 		if (parts.length === 2) {
 			registerEditorDirty(parts[0], parts[1], value);
 		}
+	}
+
+	function setSaving(key: string, value: boolean) {
+		if ((savingFiles[key] === true) === value) return;
+		if (value) {
+			savingFiles = { ...savingFiles, [key]: true };
+			return;
+		}
+		const { [key]: _, ...remaining } = savingFiles;
+		savingFiles = remaining;
 	}
 
 	function clearDirty(key: string) {
@@ -978,6 +990,7 @@
 			// composer di QUEL progetto, non di ogni progetto della macchina.
 			projectId: machineFeedback.projectIdForPath(projectPath)
 		}) : null;
+		setSaving(key, true);
 		try {
 			await invoke('file_write', { projectPath, rel: targetPath, content });
 			if (op !== null) machineFeedback.confirm(op);
@@ -1005,11 +1018,14 @@
 			console.error('Save failed', error);
 			saveError = String(error);
 			if (op !== null) machineFeedback.fail(op, String(error));
+		} finally {
+			setSaving(key, false);
 		}
 	}
 
 	async function saveCurrentFile() {
 		if (!filePath || activeFileError) return;
+		if (savingFiles[fileKey(projectPath, filePath)] === true) return;
 		await saveFileByPath(filePath);
 	}
 
@@ -1550,12 +1566,14 @@
 			{#each filePaths as path (path)}
 				{@const isActive = path === filePath}
 				{@const isTabDirty = dirtyFiles[fileKey(projectPath, path)] === true}
+				{@const isTabSaving = savingFiles[fileKey(projectPath, path)] === true}
 				{@const hasConflict = !!diskConflicts[fileKey(projectPath, path)]}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
 					class="editor-tab"
 					class:active={isActive}
 					class:has-conflict={hasConflict}
+					class:saving={isTabSaving}
 					class:dragging={draggedTabPath === path}
 					class:drag-over={dragOverTabPath === path && draggedTabPath !== path}
 					class:drag-after={dragOverAfter}
@@ -1573,17 +1591,20 @@
 					<button
 						class="editor-tab-file"
 						aria-pressed={isActive}
-						title={hasConflict ? `${path} (${m.editor_external_conflict_tab_tip()})` : path}
+						title={isTabSaving ? m.tm_editor_saving() : hasConflict ? `${path} (${m.editor_external_conflict_tab_tip()})` : path}
 						onclick={() => selectFile(path)}
 					>
-						<span class="tab-label" class:unsaved={isTabDirty} class:conflict={hasConflict}>{fileName(path)}</span>
+						<span class="tab-label" class:unsaved={isTabDirty} class:conflict={hasConflict} class:saving={isTabSaving}>{fileName(path)}</span>
 						{#if isTabDirty}<span class="sr-only">, {m.editor_unsaved()}</span>{/if}
+						{#if isTabSaving}<span class="sr-only">, {m.tm_editor_saving()}</span>{/if}
 					</button>
 					<!-- Un solo posto per due segni: il punto delle modifiche non
 					     salvate lascia il posto alla X al passaggio del mouse, cosi'
 					     la larghezza della scheda non cambia mai. -->
-					<span class="tab-slot" class:has-dot={isTabDirty || hasConflict}>
-						{#if hasConflict}
+					<span class="tab-slot" class:has-dot={isTabDirty || hasConflict || isTabSaving}>
+						{#if isTabSaving}
+							<span class="saving-mark" aria-hidden="true"><StatusMark status="running" /></span>
+						{:else if hasConflict}
 							<span class="conflict-dot" aria-hidden="true" title={m.editor_external_conflict_tab_tip()}>!</span>
 						{:else if isTabDirty}
 							<span class="dirty-dot" aria-hidden="true"></span>
@@ -2037,6 +2058,17 @@
 		height: 6px;
 		border-radius: var(--radius-full);
 		background: var(--warn);
+	}
+
+	/* TM-9: il salvataggio in corso si vede sulla scheda, non solo nel compositore. */
+	.tab-label.saving {
+		color: var(--ink-muted);
+	}
+
+	.saving-mark {
+		display: inline-flex;
+		color: var(--ink-muted);
+		--icon-size: 12px;
 	}
 
 	.close-tab {

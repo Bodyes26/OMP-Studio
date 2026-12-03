@@ -1,4 +1,5 @@
 import { invoke, LOCAL_MACHINE, routeErrorText, type MachineId } from '#lib/backend/ipc.ts';
+import { pendingCalls } from '#lib/backend/pendingCalls.svelte.ts';
 import { accountPinHash, shortestWindowLimit, remainingFractionOf } from '../quota/resolve';
 import { providersMatch } from '../quota/providers';
 import { m as msg } from '#lib/paraglide/messages.js';
@@ -195,6 +196,8 @@ class QuotaStore {
 
 	private poller: AdaptivePoller | null = null;
 	private startupDeferTimer: number | null = null;
+	/** Riprova di un refresh di fondo sospeso da un gesto (R-MI-89). */
+	private backgroundResumeTimer: number | null = null;
 	private startupCleanup: (() => void) | null = null;
 	private initialized = false;
 	private inFlightRefresh: Promise<void> | null = null;
@@ -216,7 +219,7 @@ class QuotaStore {
 				}
 				this.startupCleanup?.();
 				this.startupCleanup = null;
-				void this.refresh(false);
+				void this.refresh(false, true);
 			};
 
 			this.startupDeferTimer = window.setTimeout(triggerInitial, 10_000);
@@ -224,7 +227,7 @@ class QuotaStore {
 			window.addEventListener('studio-active-session-ready', onReady, { once: true });
 			this.startupCleanup = () => window.removeEventListener('studio-active-session-ready', onReady);
 		} else {
-			void this.refresh(false);
+			void this.refresh(false, true);
 		}
 
 		if (typeof window !== 'undefined') {
@@ -235,7 +238,7 @@ class QuotaStore {
 				unfocusedIntervalMs: Math.max(QUOTA_POLL_MS, 60_000),
 				cooldownMs: 5000,
 				action: () => {
-					void this.refresh(false);
+					void this.refresh(false, true);
 				}
 			});
 		}
@@ -252,29 +255,51 @@ class QuotaStore {
 			this.poller.destroy();
 			this.poller = null;
 		}
+		if (this.backgroundResumeTimer !== null) {
+			window.clearTimeout(this.backgroundResumeTimer);
+			this.backgroundResumeTimer = null;
+		}
 		this.initialized = false;
 	}
 
-	async refresh(force = false): Promise<void> {
+	/**
+	 * `background` distingue il poller (priorita' bassa, si ferma davanti a un
+	 * gesto, R-MI-89) dal refresh chiesto dall'utente: quello parte sempre.
+	 */
+	async refresh(force = false, background = false): Promise<void> {
 		// Se c'e' gia' un refresh in corso, riutilizziamo la stessa Promise
 		// per evitare spawn concorrenti di `omp usage` CLI.
 		if (this.inFlightRefresh) {
 			return this.inFlightRefresh;
 		}
-		this.inFlightRefresh = this.doRefresh(force).finally(() => {
+		// TM-11: la macchina sta rispondendo a un gesto; il giro di fondo riparte
+		// appena finisce, senza perdere il `force` chiesto.
+		if (background && pendingCalls.waitingOn(this.machine).count > 0) {
+			this.scheduleBackgroundResume(force);
+			return;
+		}
+		this.inFlightRefresh = this.doRefresh(force, background).finally(() => {
 			this.inFlightRefresh = null;
 		});
 		return this.inFlightRefresh;
 	}
 
-	private async doRefresh(force: boolean): Promise<void> {
+	private scheduleBackgroundResume(force: boolean): void {
+		if (this.backgroundResumeTimer !== null) return;
+		this.backgroundResumeTimer = window.setTimeout(() => {
+			this.backgroundResumeTimer = null;
+			void this.refresh(force, true);
+		}, 1_000);
+	}
+
+	private async doRefresh(force: boolean, background: boolean): Promise<void> {
 		this.loading = true;
 		try {
 			const machine = this.machine;
 			const [usage, hosts, resets] = await Promise.all([
-				invoke<{ raw_json: QuotaSnapshotRaw }>('usage_snapshot', { force }, { machine }),
-				invoke<ProviderHost[]>('provider_hosts', undefined, { machine }).catch(() => [] as ProviderHost[]),
-				invoke<{ raw_json: UsageResetListRaw }>('usage_reset_list', { force }, { machine }).catch(() => null)
+				invoke<{ raw_json: QuotaSnapshotRaw }>('usage_snapshot', { force }, { machine, background }),
+				invoke<ProviderHost[]>('provider_hosts', undefined, { machine, background }).catch(() => [] as ProviderHost[]),
+				invoke<{ raw_json: UsageResetListRaw }>('usage_reset_list', { force }, { machine, background }).catch(() => null)
 			]);
 
 			this.rawJson = usage.raw_json;

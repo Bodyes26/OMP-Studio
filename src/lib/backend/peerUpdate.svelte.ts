@@ -26,7 +26,9 @@ import {
 	phaseIsTerminal,
 	progressBelongsTo,
 	statusBelongsTo,
-	updateErrorText
+	updateErrorText,
+	withProvisionalStatus,
+	withoutProvisionalStatus
 } from './peerUpdateOperation.ts';
 
 export {
@@ -114,6 +116,14 @@ class PeerUpdateStore {
 	private operations = new MachineOperationBook();
 	/** Gia' chieste da sole, per (macchina, versione di questa) (R-MI-64). */
 	private asked = new Set<string>();
+	/**
+	 * Macchine su cui si sta controllando la versione (R-MI-88): il pulsante
+	 * «Aggiorna Studio su M» lo dice, invece di restare uguale per i secondi
+	 * del controllo.
+	 */
+	private checking = $state<Record<MachineId, true>>({});
+	/** Avvii gia' in volo: un secondo clic non chiama due volte l'altra macchina. */
+	private launching = new Set<MachineId>();
 	private started = false;
 
 	/** Ascolta le richieste che arrivano da fuori e quelle dello script Nightly. */
@@ -207,18 +217,38 @@ class PeerUpdateStore {
 		return this.statuses[machineId] ?? null;
 	}
 
+	/** Controllo della versione in volo su questa macchina (R-MI-88). */
+	checkingFor(machineId: MachineId): boolean {
+		return this.checking[machineId] === true;
+	}
+
+	private setChecking(machineId: MachineId, on: boolean): void {
+		if (on) {
+			if (!this.checking[machineId]) this.checking = { ...this.checking, [machineId]: true };
+		} else if (this.checking[machineId]) {
+			const { [machineId]: _done, ...rest } = this.checking;
+			this.checking = rest;
+		}
+	}
+
 	/** Controlla sull'altra macchina e apre la conferma con la versione. */
 	async request(machineId: MachineId, targetVersion?: string): Promise<void> {
+		// Un secondo clic durante il controllo non ne avvia un altro: il dialogo
+		// arriverebbe due volte, alla fine del piu' veloce.
+		if (this.checkingFor(machineId)) return;
 		this.error = null;
 		const machine = linkStore.machineFor(machineId);
 		const own = studioUpdaterStore.currentVersion;
 		if (!machine || !own) return;
+		this.setChecking(machineId, true);
 		try {
 			const preferredVersion = targetVersion ?? own;
 			const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel: channelOf(preferredVersion), preferredVersion }, { machine: machineId });
 			this.proposal = { machine, own, info };
 		} catch (reason) {
 			this.error = routeErrorText(reason);
+		} finally {
+			this.setChecking(machineId, false);
 		}
 	}
 
@@ -237,27 +267,43 @@ class PeerUpdateStore {
 			await this.adoptRemoteStatus(machineId);
 			return;
 		}
+		// Un secondo clic mentre l'avvio e' in volo non chiama di nuovo l'altra
+		// macchina: la riga provvisoria c'e' gia' e la segue questo giro.
+		if (this.launching.has(machineId)) return;
+		this.launching.add(machineId);
+		// Riga «avvio» prima della chiamata (R-MI-88): la tessera dice che
+		// l'aggiornamento e' partito anche mentre l'altra macchina risponde.
+		const operationId = newUpdateOperationId();
+		this.statuses = withProvisionalStatus(this.statuses, machineId, {
+			operationId,
+			version: info.latest_version, requestedBy: linkStore.status.machineId,
+			phase: 'starting', waitingFor: [], error: null
+		});
 		try {
 			const started = await invoke<string | null>('studio_update_remote_start', { version: info.latest_version }, { machine: machineId });
 			// Una macchina con una versione precedente non restituisce
-			// l'identificativo: si usa un segnaposto locale, perche' il suo stato
-			// non ne dichiara uno e va seguito come prima.
-			const operationId = started || newUpdateOperationId();
-			if (this.operations.begin(machineId, operationId) === 'busy') {
+			// l'identificativo: si tiene il segnaposto locale, perche' il suo
+			// stato non ne dichiara uno e va seguito come prima.
+			const remoteOperationId = started || operationId;
+			if (this.operations.begin(machineId, remoteOperationId) === 'busy') {
+				this.statuses = withoutProvisionalStatus(this.statuses, machineId, operationId) ?? this.statuses;
 				await this.adoptRemoteStatus(machineId);
 				return;
 			}
-			this.statuses = { ...this.statuses, [machineId]: {
-				operationId,
-				version: info.latest_version, requestedBy: linkStore.status.machineId,
-				phase: 'starting', waitingFor: [], error: null
-			} };
-			this.follow(machineId, info.latest_version, operationId);
+			if (remoteOperationId !== operationId) {
+				this.statuses = { ...this.statuses, [machineId]: { ...this.statuses[machineId], operationId: remoteOperationId } };
+			}
+			this.follow(machineId, info.latest_version, remoteOperationId);
 		} catch (reason) {
+			// Rollback: si toglie solo la riga provvisoria; un riscontro vero
+			// arrivato nel frattempo resta e vince (R-MI-88).
+			this.statuses = withoutProvisionalStatus(this.statuses, machineId, operationId) ?? this.statuses;
 			this.error = updateErrorText(reason) ?? routeErrorText(reason);
 			// La macchina sta gia' aggiornando con un'altra richiesta: si mostra
 			// quella, senza seguirla da qui (la segue chi l'ha chiesta).
 			await this.adoptRemoteStatus(machineId);
+		} finally {
+			this.launching.delete(machineId);
 		}
 	}
 
@@ -277,17 +323,28 @@ class PeerUpdateStore {
 	/**
 	 * Entrambe alla versione appena pubblicata: l'altra macchina con il suo
 	 * controllo, questa con il proprio; ognuna installa quando e' libera.
+	 * I controlli partono insieme (R-MI-88): in fila l'attesa era la somma
+	 * dei tempi dell'altra macchina e del server.
 	 */
 	async updateBoth(): Promise<void> {
 		const proposal = this.bothProposal;
 		this.bothProposal = null;
 		if (!proposal) return;
 		const channel = channelOf(proposal.version);
-		for (const machineId of proposal.machineIds) {
-			const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: machineId }).catch(() => null);
-			if (info?.has_update && info.asset && info.latest_version === proposal.version) await this.startOn(machineId, info);
-		}
-		const local = await invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: LOCAL_MACHINE }).catch(() => null);
+		const checkRemote = async (machineId: MachineId): Promise<void> => {
+			if (this.checkingFor(machineId)) return;
+			this.setChecking(machineId, true);
+			try {
+				const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: machineId }).catch(() => null);
+				if (info?.has_update && info.asset && info.latest_version === proposal.version) await this.startOn(machineId, info);
+			} finally {
+				this.setChecking(machineId, false);
+			}
+		};
+		const [local] = await Promise.all([
+			invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: LOCAL_MACHINE }).catch(() => null),
+			...proposal.machineIds.map(checkRemote)
+		]);
 		if (local?.has_update && local.asset && local.latest_version === proposal.version) {
 			const operationId = newUpdateOperationId();
 			studioUpdaterStore.operationId = operationId;

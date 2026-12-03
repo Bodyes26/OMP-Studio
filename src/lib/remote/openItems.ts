@@ -16,9 +16,15 @@ import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 import { BackendRouteError, routeErrorText } from '#lib/backend/ipc.ts';
 import { linkErrorText } from '#lib/remote/linkErrors.ts';
 import { m } from '#lib/paraglide/messages.js';
-import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
-import type { LaneId, ProjectId } from '#lib/types/lanes.ts';
 import type { OpenItemsLane } from '#lib/backend/host.ts';
+
+/**
+ * Porta la finestra sulla copia e sulla corsia indicate (R-MI-85). E' il
+ * passaggio fra copie della pagina: velo, modifiche non committate portate,
+ * arrivo quando la sessione e' pronta. Qui non si duplica: senza di lui
+ * «Gia' aperto» attivava la copia grezza e il clic restava senza risposta.
+ */
+export type CopyEnter = (projectId: string, laneId: string) => void | Promise<void>;
 
 /**
  * Una copia con qualcosa aperto altrove; `lanes` e' gia' filtrato da chi lo
@@ -54,14 +60,6 @@ export function elsewhereOpenItems(project: Project): ElsewhereOpenItems[] {
 		.filter((entry) => entry.lanes.length > 0);
 }
 
-/** Passa alla copia e alla corsia indicate. */
-async function enterLane(project: Project, laneId: string): Promise<void> {
-	if (projectStore.activeId !== project.id) projectStore.setActive(project.id);
-	if (project.lane.laneId !== laneId) {
-		await laneOrchestrator.switchLane(project.id as ProjectId, laneId as LaneId);
-	}
-}
-
 /**
  * Apre qui l'elemento che sta altrove. F15/MI-13: l'apertura passa da un
  * comando alla macchina che possiede il progetto e puo' fallire (macchina
@@ -69,9 +67,13 @@ async function enterLane(project: Project, laneId: string): Promise<void> {
  * veniva scartata e il clic non faceva nulla; l'esito va nella pila degli
  * avvisi delle macchine, con il nome della macchina e il file.
  */
-async function openHere(project: Project, laneId: string, file: string, open: () => void): Promise<void> {
+async function openHere(project: Project, laneId: string, file: string, open: () => void, enter: CopyEnter): Promise<void> {
 	try {
-		await enterLane(project, laneId);
+		await enter(project.id, laneId);
+		// Il passaggio puo' fermarsi (chat da spostare, conflitto, prenotazione):
+		// la scheda dello spostamento dice gia' perche', e aprire il file su una
+		// copia che non e' quella a video non vorrebbe dire nulla.
+		if (projectStore.activeId !== project.id) return;
 		open();
 	} catch (error) {
 		machineAlertFeed.announce(
@@ -93,9 +95,10 @@ async function openHere(project: Project, laneId: string, file: string, open: ()
 export async function openRemoteFile(
 	project: Project,
 	lane: OpenItemsLane,
-	filePath: string
+	filePath: string,
+	enter: CopyEnter
 ): Promise<void> {
-	await openHere(project, lane.laneId, filePath, () => projectStore.openFile(project.id, filePath));
+	await openHere(project, lane.laneId, filePath, () => projectStore.openFile(project.id, filePath), enter);
 }
 
 /**
@@ -106,9 +109,10 @@ export async function openRemoteFile(
 export async function openRemotePreview(
 	project: Project,
 	lane: OpenItemsLane,
-	filePath: string
+	filePath: string,
+	enter: CopyEnter
 ): Promise<void> {
 	await openHere(project, lane.laneId, filePath, () =>
-		laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath)
+		laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath), enter
 	);
 }

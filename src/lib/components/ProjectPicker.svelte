@@ -47,6 +47,34 @@
 	 * comprendono i progetti noti all'altra macchina ma non aperti in barra.
 	 */
 	let machineFolders = $state<{ id: string; name: string; folders: RemoteFolderList['folders'] }[]>([]);
+	/** Per macchina: elenco in lettura, arrivato, oppure nessuna risposta (TM-6). */
+	let machineFolderState = $state<Record<string, 'loading' | 'ok' | 'error'>>({});
+	/**
+	 * Apertura in corso su un'altra macchina (TM-8): la riga resta in attesa
+	 * finche' il progetto compare nello stato dell'host, non fino alla risposta
+	 * del solo comando.
+	 */
+	let pendingOpen = $state<{ machineId: string; path: string; key: string } | null>(null);
+	let openErrors = $state<Record<string, string>>({});
+	let openTimer: number | null = null;
+
+	function openKey(machineId: string, path: string): string {
+		return `${machineId}\u0000${path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
+	}
+
+	function sameMachinePath(candidate: string | null | undefined, path: string): boolean {
+		if (!candidate) return false;
+		const fold = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+		return fold(candidate) === fold(path);
+	}
+
+	function openErrorFor(entry: PickerEntry): string | null {
+		for (const copy of entry.copies) {
+			const errorText = openErrors[openKey(copy.machineId, copy.path)];
+			if (errorText) return errorText;
+		}
+		return null;
+	}
 	let error = $state<string | null>(null);
 	let query = $state('');
 	let index = $state(0);
@@ -111,6 +139,14 @@
 		{ id: LOCAL_MACHINE, name: machineName(LOCAL_MACHINE), local: true, online: true },
 		...linkStore.status.peers.map((peer) => ({ id: peer.id, name: peer.name, local: false, online: peer.online }))
 	]);
+
+	/** Righe «in lettura…» / «non ha risposto» della sezione Altrove (TM-6). */
+	const machineReadRows = $derived(
+		filterMachines
+			.filter((machine) => !machine.local)
+			.map((machine) => ({ id: machine.id, name: machine.name, state: machineFolderState[machine.id] ?? null }))
+			.filter((row) => row.state === 'loading' || row.state === 'error')
+	);
 
 	function repoOfPath(path: string | null | undefined): string | null {
 		if (!path) return null;
@@ -279,30 +315,85 @@
 
 	/**
 	 * Una macchina irraggiungibile o con troppa latenza non blocca l'elenco
-	 * locale: sparisce solo la sua sezione, con il resto della palette pronto.
+	 * locale: la sua sezione dice che non ha risposto, senza sparire di colpo.
+	 * I risultati gia' noti restano finche' non arriva il nuovo elenco (TM-6).
 	 */
 	async function loadMachineFolders() {
-		machineFolders = [];
 		const peers = linkStore.status.peers.filter((peer) => peer.online && peer.compatible);
 		if (peers.length === 0) return;
+		const loading: Record<string, 'loading' | 'ok' | 'error'> = { ...machineFolderState };
+		for (const peer of peers) loading[peer.id] = 'loading';
+		machineFolderState = loading;
 		const results = await Promise.allSettled(peers.map(async (peer) => {
 			const list = await linkStore.command<RemoteFolderList>(peer.id, { kind: 'list_project_folders' });
 			return { id: peer.id, name: peer.name, folders: list.folders };
 		}));
-		machineFolders = results
-			.filter((result): result is PromiseFulfilledResult<{ id: string; name: string; folders: RemoteFolderList['folders'] }> => result.status === 'fulfilled')
-			.map((result) => result.value);
+		const next: Record<string, 'loading' | 'ok' | 'error'> = { ...machineFolderState };
+		const kept = machineFolders.slice();
+		results.forEach((result, index) => {
+			const peer = peers[index];
+			if (!peer) return;
+			if (result.status === 'fulfilled') {
+				const value = result.value;
+				const at = kept.findIndex((entry) => entry.id === peer.id);
+				if (at === -1) kept.push(value);
+				else kept[at] = value;
+				next[peer.id] = 'ok';
+			} else {
+				next[peer.id] = 'error';
+			}
+		});
+		machineFolders = kept;
+		machineFolderState = next;
 	}
 
-	/** Apre la cartella sull'altra macchina: la targhetta arriva al prossimo stato. */
+	/**
+	 * Apre la cartella sull'altra macchina: la riga dice «in apertura» e la
+	 * palette resta aperta finche' la tessera arriva dal riepilogo dell'host.
+	 * Un secondo clic durante l'attesa non ripete il comando.
+	 */
 	async function openRemoteFolder(machineId: string, path: string) {
+		const key = openKey(machineId, path);
+		if (pendingOpen?.key === key) return;
+		if (openTimer !== null) window.clearTimeout(openTimer);
+		if (openErrors[key]) {
+			const next = { ...openErrors };
+			delete next[key];
+			openErrors = next;
+		}
+		pendingOpen = { machineId, path, key };
 		try {
 			await linkStore.command(machineId, { kind: 'open_project', path });
-			onClose?.();
 		} catch (e) {
-			error = String(e);
+			pendingOpen = null;
+			openErrors = { ...openErrors, [key]: m.tm_picker_open_failed({ error: String(e) }) };
+			return;
 		}
+		openTimer = window.setTimeout(() => {
+			openTimer = null;
+			if (pendingOpen?.key !== key) return;
+			pendingOpen = null;
+			openErrors = { ...openErrors, [key]: m.tm_picker_open_timeout({ machine: machineName(machineId) }) };
+		}, 20_000);
 	}
+
+	// La tessera provvisoria diventa reale quando il progetto compare nei
+	// progetti della finestra (snapshot remoto), non appena il comando risponde.
+	$effect(() => {
+		const pending = pendingOpen;
+		if (!pending) return;
+		const found = projectStore.projects.find(
+			(project) => project.machineId === pending.machineId && sameMachinePath(project.canonicalProjectPath, pending.path)
+		);
+		if (!found) return;
+		if (openTimer !== null) {
+			window.clearTimeout(openTimer);
+			openTimer = null;
+		}
+		pendingOpen = null;
+		projectStore.setActive(found.id);
+		onClose?.();
+	});
 
 	async function loadCandidates() {
 		error = null;
@@ -700,11 +791,25 @@
 			{/if}
 			{#each GROUPS as group (group)}
 				{@const groupEntries = entries.filter((entry) => entry.group === group)}
-				{#if groupEntries.length > 0}
+				{@const statusRows = group === 'elsewhere' ? machineReadRows : []}
+				{#if groupEntries.length > 0 || statusRows.length > 0}
 					<div class="section-label"><span>{groupLabel(group)} · {groupEntries.length}</span></div>
+					{#if group === 'elsewhere'}
+						{#each statusRows as row (row.id)}
+							<div class="machine-load-row" class:error={row.state === 'error'} role="status">
+								{#if row.state === 'loading'}
+									<span class="spinner-small" aria-hidden="true"></span>
+									<span>{m.tm_picker_machine_reading({ machine: row.name })}</span>
+								{:else}
+									<span>{m.tm_picker_machine_no_answer({ machine: row.name })}</span>
+								{/if}
+							</div>
+						{/each}
+					{/if}
 					{#each groupEntries as entry (entry.key)}
 						{@const itemIndex = 1 + entries.indexOf(entry)}
 						{@const isSelected = selectedIndex === itemIndex}
+						{@const entryOpenError = openErrorFor(entry)}
 						<div
 							class="row entry-row"
 							class:sel={isSelected}
@@ -721,12 +826,18 @@
 							{#if entry.diverged}<span class="entry-diverged">{m.project_picker_diverged()}</span>{/if}
 							<span class="entry-machines">
 								{#each entry.copies as copy (copy.machineId)}
-									{#if copy.state === 'closed' && copy.online}
+									{@const copyKey = openKey(copy.machineId, copy.path)}
+									{#if pendingOpen?.key === copyKey}
+										<span class="machine-tag pending" role="status">
+											<span class="spinner-small" aria-hidden="true"></span>{m.tm_picker_open_pending()}
+										</span>
+									{:else if copy.state === 'closed' && copy.online}
 										<button
 											type="button"
 											class="machine-tag closed"
 											title={m.project_picker_open_on({ machine: copy.machineName })}
 											aria-label={m.project_picker_open_on({ machine: copy.machineName })}
+											disabled={pendingOpen !== null}
 											onclick={(event) => { event.stopPropagation(); void openCopy(copy); }}
 										>
 											<MachineGlyph kind={copy.local ? 'here' : 'remote'} size={11} />{copy.machineName}
@@ -739,6 +850,9 @@
 								{/each}
 							</span>
 						</div>
+						{#if entryOpenError}
+							<div class="open-error" role="alert">{entryOpenError}</div>
+						{/if}
 					{/each}
 				{/if}
 			{/each}
@@ -1053,6 +1167,25 @@
 	.machine-tag.offline { border-style: dashed; }
 	.machine-tag.closed { cursor: pointer; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 	.machine-tag.closed:hover { background: var(--bg-hover); color: var(--ink); }
+	.machine-tag.pending { color: var(--ink-muted); border-style: dashed; }
+
+	/* TM-6: la sezione Altrove dice per macchina se sta leggendo o non risponde. */
+	.machine-load-row {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: 4px var(--space-3);
+		color: var(--ink-muted);
+		font-size: var(--text-xs);
+	}
+	.machine-load-row.error { color: var(--warn); }
+
+	/* TM-8: esito fallito dell'apertura, sulla riga che l'ha chiesta. */
+	.open-error {
+		padding: 2px var(--space-3) 4px;
+		color: var(--danger);
+		font-size: var(--text-xs);
+	}
 
 	.highlight-char {
 		background: transparent;

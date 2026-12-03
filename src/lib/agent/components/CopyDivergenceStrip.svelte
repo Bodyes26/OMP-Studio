@@ -28,7 +28,8 @@
 
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import { projectStore, normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
+	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { copyDivergence, copyPending, dirtyCopiesElsewhere, divergenceSummary, pendingReasonText, provenance, refreshCopiesGit, machineName } from '#lib/stores/projectMachines.svelte.ts';
 	import { requestCopyConflictResolution } from '#lib/stores/copyConflictTask.ts';
 	import { copyStripAction, alignPhaseText, alignStatusVisible, alignWaitingText } from '#lib/stores/copyAlign.svelte.ts';
@@ -38,7 +39,22 @@
 	let { projectId, visible = true }: { projectId: string; visible?: boolean } = $props();
 
 	const project = $derived(projectStore.projects.find((p) => p.id === projectId));
+	const view = $derived(project ? provenance(project) : null);
 	const divergence = $derived(project ? copyDivergence(project) : null);
+	/**
+	 * TM-6: con piu' copie la striscia dice «controllo le copie» dal primo
+	 * fotogramma, finche' lo stato git di ogni copia non e' noto. Usa l'ultimo
+	 * dato noto in memoria (githubStore): se c'e' gia', non c'e' attesa.
+	 */
+	const copiesKnown = $derived.by(() => {
+		if (!view || view.kind !== 'copies') return true;
+		return view.copies.filter((copy) => copy.online).every((copy) => {
+			const path = copy.project.canonicalProjectPath;
+			if (!path) return false;
+			return Boolean(githubStore.upstreamByPath[normalizeProjectPath(path).toLowerCase()]);
+		});
+	});
+	const checking = $derived(view?.kind === 'copies' && !copiesKnown);
 	const marks = $derived(project ? provenance(project).marks : []);
 	/** Il primo conflitto vero: e' quello che «Risolvi» consegna all'agente. */
 	const conflict = $derived(divergence?.conflicts.find((entry) => entry.files.length > 0) ?? null);
@@ -80,7 +96,7 @@
 	 * (S11-G5, F3), non sparire insieme alla divergenza che l'ha aperta.
 	 */
 	const alignVisible = $derived(copyAlign.projectId === projectId && alignStatusVisible(copyAlign));
-	const shown = $derived((stripVisible || alignVisible) && dismissed[projectId] !== signature);
+	const shown = $derived((stripVisible || alignVisible || checking) && dismissed[projectId] !== signature);
 	/**
 	 * Righe che raccontano perche' la striscia c'e': la divergenza, e le copie
 	 * ferme che aspettano la cartella libera (R-MI-27).
@@ -170,11 +186,11 @@
 {#if shown}
 	<div class="divergence-strip" role="status">
 		<span class="glyph">
-			<MachineGlyph kind="copies" copies={marks} diverge={divergence !== null} pending={pending.length > 0} />
+			<MachineGlyph kind="copies" copies={marks} diverge={divergence !== null} pending={pending.length > 0 || checking} />
 		</span>
 		<span class="text">
 			<strong>
-				{divergence ? m.copies_diverged_title() : pending.length > 0 ? m.copies_pending_title() : m.copies_align_title()}
+				{divergence ? m.copies_diverged_title() : checking ? m.tm_copies_checking() : pending.length > 0 ? m.copies_pending_title() : m.copies_align_title()}
 			</strong>
 			{#if detail.length > 0}<span class="detail">· {detail.join(' · ')}</span>{/if}
 		</span>

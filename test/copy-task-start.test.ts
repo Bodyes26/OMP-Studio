@@ -17,6 +17,9 @@ import { requestCopyConflictResolution } from '../src/lib/stores/copyConflictTas
 import { machineAlertFeed } from '../src/lib/stores/machineAlertFeed.svelte.ts';
 import { notifyTaskStartBlocked, notifyTaskStartOutcome, taskStartNotice } from '../src/lib/stores/taskStartNotice.ts';
 import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
+import { runTaskStart, taskStartPending } from '../src/lib/stores/taskStartPending.svelte.ts';
+import { copiesOnMachine } from '../src/lib/stores/gitPreflight.svelte.ts';
+import { LOCAL_MACHINE } from '../src/lib/backend/ipc.ts';
 import { MAIN_LANE_ID } from '../src/lib/types/lanes.ts';
 import type { Project } from '../src/lib/stores/projects.svelte.ts';
 
@@ -142,5 +145,73 @@ describe('esiti di un avvio segnalati dentro handleRunTask (MI-2, R-MI-76)', () 
 		assert.equal(taskStartNotice({ kind: 'started' }, task), null);
 		notifyTaskStartOutcome({ kind: 'started' }, task);
 		assert.equal(machineAlertFeed.current, null);
+	});
+});
+
+describe('avvio di un task in corso (R-MI-88, TM-7)', () => {
+	it('il task resta segnato dal clic all esito riuscito', async () => {
+		let seen: string | null = null;
+		const result = await runTaskStart('tm-task-ok', 'PIE-CN-LTC13', async () => {
+			seen = taskStartPending.forTask('tm-task-ok')?.machine ?? null;
+			return { kind: 'started' } as const;
+		});
+		assert.equal(seen, 'PIE-CN-LTC13');
+		assert.deepEqual(result, { kind: 'started' });
+		assert.equal(taskStartPending.forTask('tm-task-ok'), null, 'a esito arrivato la riga non dice piu in avvio');
+	});
+
+	it('anche blocco ed errore tolgono il segno', async () => {
+		const blocked = await runTaskStart('tm-task-blocked', 'PC', async () => ({ kind: 'blocked' }));
+		assert.equal(blocked !== null, true);
+		assert.equal(taskStartPending.forTask('tm-task-blocked'), null);
+		await assert.rejects(
+			runTaskStart('tm-task-error', 'PC', async () => {
+				throw new Error('link_not_responding');
+			}),
+			/link_not_responding/
+		);
+		assert.equal(taskStartPending.forTask('tm-task-error'), null);
+	});
+
+	it('un doppio clic durante l attesa non ripete l avvio', async () => {
+		let calls = 0;
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const first = runTaskStart('tm-task-double', 'PC', async () => {
+			calls += 1;
+			await gate;
+			return 'started';
+		});
+		// Secondo clic mentre il primo aspetta la macchina: non parte.
+		const second = await runTaskStart('tm-task-double', 'PC', async () => {
+			calls += 1;
+			return 'started';
+		});
+		assert.equal(second, null);
+		assert.equal(calls, 1);
+		assert.ok(taskStartPending.forTask('tm-task-double'));
+		release();
+		assert.equal(await first, 'started');
+		assert.equal(taskStartPending.forTask('tm-task-double'), null);
+	});
+});
+
+describe('controllo origin sulla sola copia che esegue (TM-7)', () => {
+	const copies: Array<{ id: string; machineId?: string }> = [
+		{ id: 'local' },
+		{ id: 'remote', machineId: WIN }
+	];
+
+	it('si interroga solo la copia della macchina del lavoro', () => {
+		assert.deepEqual(copiesOnMachine(copies, WIN).map((copy) => copy.id), ['remote']);
+		assert.deepEqual(copiesOnMachine(copies, LOCAL_MACHINE).map((copy) => copy.id), ['local']);
+	});
+
+	it('senza macchina indicata restano tutte, come nelle prove', () => {
+		assert.deepEqual(copiesOnMachine(copies, undefined).map((copy) => copy.id), ['local', 'remote']);
+	});
+
+	it('una macchina senza copia nel gruppo non fa rientrare le altre', () => {
+		assert.deepEqual(copiesOnMachine(copies, 'other-uuid'), []);
 	});
 });

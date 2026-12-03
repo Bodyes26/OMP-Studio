@@ -10,6 +10,7 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { needsUpdate, peerBehind, peerUpdate, type WaitReason } from '#lib/backend/peerUpdate.svelte.ts';
 	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 
 	let { machineId, compact = false, targetVersion }: { machineId: string; compact?: boolean; targetVersion?: string } = $props();
 
@@ -44,6 +45,8 @@
 		return incompatible ? m.peer_update_needed({ name, version: formatVersion(machine.version, { prefix: true }) || machine.version || '' }) : '';
 	});
 	const targetAvailable = $derived(Boolean(machine?.online && targetVersion && machine.version !== targetVersion));
+	/** Il controllo della versione e' in volo: il pulsante lo dice (R-MI-88). */
+	const checking = $derived(peerUpdate.checkingFor(machineId));
 	/**
 	 * Si riprova anche dopo un esito terminale (`manual`, `cancelled`): in quei
 	 * casi l'aggiornamento non e' avvenuto e senza il pulsante resterebbe solo
@@ -57,7 +60,10 @@
 	<div class="peer-update" class:compact role="status">
 		{#if text}<span>{text}</span>{/if}
 		{#if canStart && machine}
-			<button type="button" class="ui-button ui-button-secondary" onclick={() => void peerUpdate.request(machineId, targetVersion)}>{m.peer_update_button({ name: machine.name })}</button>
+			<button type="button" class="ui-button ui-button-secondary" disabled={checking} onclick={() => void peerUpdate.request(machineId, targetVersion)}>
+				{#if checking}<StatusMark status="running" />{/if}
+				{checking ? m.tm_devices_checking() : m.peer_update_button({ name: machine.name })}
+			</button>
 		{/if}
 	</div>
 	{#if peerUpdate.error && canStart}<p class="peer-update-error" role="alert">{peerUpdate.error}</p>{/if}

@@ -40,6 +40,9 @@ function schedule(): void {
 }
 
 function write(scope: string, durationMs: number, label: string): void {
+	// Fuori dalla finestra (test, avvio) non si misura: niente timer che tengono
+	// vivo il processo ne' `perf_trace_append` che i test non si aspettano.
+	if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
 	const sinceStart = (performance.now() / 1000).toFixed(3).padStart(8);
 	const clean = label.replace(/[\r\n]+/g, ' ');
 	pending.push(`${Date.now()} ${sinceStart} web ${scope} ${durationMs.toFixed(1)} ${clean}`);

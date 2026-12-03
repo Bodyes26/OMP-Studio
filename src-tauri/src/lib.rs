@@ -322,6 +322,7 @@ pub fn run() {
             link::link_permissions,
             link::link_revoke,
             link::link_invoke,
+            link::link_reconnect_now,
             link::streams::link_open_rpc,
             link::streams::link_open_pty,
             link::host::link_host_action,

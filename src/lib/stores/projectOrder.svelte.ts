@@ -129,7 +129,9 @@ class ProjectOrder {
 	}
 
 	get list(): Project[] {
-		const projects = projectStore.projects.filter((p) => !p.external);
+		// Le tessere in chiusura remota restano fuori finche' l'host conferma
+		// (R-MI-88): spariscono al clic e tornano sole se la chiusura fallisce.
+		const projects = projectStore.projects.filter((p) => !p.external && !projectStore.closingRemote.includes(p.id));
 		const order = settingsStore.projectBar.order;
 
 		if (order === 'alpha') {

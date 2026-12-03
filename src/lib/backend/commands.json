@@ -319,6 +319,7 @@
 	"link_permissions": ["local", "local"],
 	"link_revoke": ["local", "local"],
 	"link_invoke": ["local", "local"],
+	"link_reconnect_now": ["local", "local"],
 	"link_open_rpc": ["local", "local"],
 	"link_open_pty": ["local", "local"],
 	"link_forward_open": ["local", "local"],

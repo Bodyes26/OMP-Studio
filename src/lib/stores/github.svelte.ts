@@ -8,6 +8,7 @@ import { notificationManager } from './notifications.svelte';
 import { m } from '#lib/paraglide/messages.js';
 import { ActionsPollGate } from './actionsPollGate';
 import { machineFeedback } from './machineFeedback.svelte';
+import { pendingCalls } from '#lib/backend/pendingCalls.svelte.ts';
 
 export interface GithubAuthStatus {
 	installed: boolean;
@@ -152,6 +153,8 @@ class GithubStore {
 	private remotePending = new Map<string, Promise<void>>();
 	private notifiedIncoming = new Map<string, string>();
 	private REMOTE_CHECK_INTERVAL_MS = 5 * 60_000;
+	/** Riprova di un controllo di fondo sospeso da un gesto (R-MI-89). */
+	private remoteResumeTimers = new Map<string, number>();
 
 	private actionsGate = new ActionsPollGate();
 
@@ -376,7 +379,11 @@ class GithubStore {
 		return this.upstreamByPath[key] ?? null;
 	}
 
-	async loadUpstreamStatus(projectPath: string, force = false, machine?: MachineId): Promise<GitUpstreamStatus | null> {
+	/**
+	 * `background` dichiara una lettura di fondo (poller): viaggia con priorita'
+	 * bassa sull'host e non entra nel registro dei gesti (R-MI-89).
+	 */
+	async loadUpstreamStatus(projectPath: string, force = false, machine?: MachineId, background = false): Promise<GitUpstreamStatus | null> {
 		const key = normalizeProjectPath(projectPath).toLowerCase();
 		if (!key) return null;
 		// La macchina che possiede il percorso decide l'identità: se il
@@ -397,7 +404,7 @@ class GithubStore {
 
 		const request = (async () => {
 			try {
-				const status = await invoke<GitUpstreamStatus>('git_upstream_status', { projectPath }, { machine: owner });
+				const status = await invoke<GitUpstreamStatus>('git_upstream_status', { projectPath }, { machine: owner, background });
 				// La macchina prima del valore: chi legge la mappa deve trovare
 				// già coerenti stato e proprietario.
 				this.upstreamOwner.set(key, owner);
@@ -487,6 +494,17 @@ class GithubStore {
 		return alreadyAwaited;
 	}
 
+	/** Riprova del controllo di fondo sospeso, una sola volta per percorso. */
+	private scheduleRemoteResume(projectPath: string, force: boolean): void {
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		if (this.remoteResumeTimers.has(key)) return;
+		const timer = window.setTimeout(() => {
+			this.remoteResumeTimers.delete(key);
+			void this.checkRemote(projectPath, force);
+		}, 1_000);
+		this.remoteResumeTimers.set(key, timer);
+	}
+
 	/** Il controllo remoto non tocca il checkout e non apre prompt di credenziali. */
 	async checkRemote(projectPath: string, force = false): Promise<void> {
 		await settingsStore.init();
@@ -503,9 +521,15 @@ class GithubStore {
 
 		this.remoteCheckedAt.set(key, Date.now());
 		const owner = projectStore.machineOfPath(projectPath);
+		// TM-11 (R-MI-89): la macchina sta rispondendo a un gesto; il controllo
+		// di fondo riparte fra un secondo invece di contendere il posto.
+		if (pendingCalls.waitingOn(owner).count > 0) {
+			this.scheduleRemoteResume(projectPath, force);
+			return;
+		}
 		const request = (async () => {
 			try {
-				const before = await this.loadUpstreamStatus(projectPath, false, owner);
+				const before = await this.loadUpstreamStatus(projectPath, false, owner, true);
 				if (!before) throw new Error(m.git_remote_status_error());
 				if (!before.isGit || !settingsStore.backgroundJobs.enabled || !settingsStore.backgroundJobs.jobs.gitFetch.enabled) return;
 				await this.syncRepo(projectPath, 'fetch-background');
@@ -533,7 +557,7 @@ class GithubStore {
 					blocked = conflictFiles(reason).join(', ') || null;
 					if (advanced.length > 0) {
 						const count = advanced.reduce((sum, branch) => sum + branch.behind, 0);
-						const status = await this.loadUpstreamStatus(projectPath, true, owner);
+						const status = await this.loadUpstreamStatus(projectPath, true, owner, true);
 						const signature = JSON.stringify(['arrived', key, status?.headCommit ?? '', count]);
 						if (this.notifiedIncoming.get(key) !== signature) {
 							this.notifiedIncoming.set(key, signature);

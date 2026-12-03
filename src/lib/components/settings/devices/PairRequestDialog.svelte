@@ -10,21 +10,28 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 
 	// Sola andata in coda: `answerPairRequest` toglie la richiesta dall'elenco,
 	// quindi la vista non deve tenere un secondo stato da sincronizzare.
 	const incoming = $derived(linkStore.pairRequests.find((request) => request.direction === 'incoming') ?? null);
 
 	let error = $state('');
+	/** Risposta in volo: un secondo clic non ne manda un'altra (R-MI-88). */
+	let responding = $state(false);
 
 	async function answer(accept: boolean): Promise<void> {
+		if (responding) return;
 		const request = incoming;
 		if (!request) return;
 		error = '';
+		responding = true;
 		try {
 			await linkStore.answerPairRequest(request.requestId, accept);
 		} catch (reason) {
 			error = reason instanceof Error ? reason.message : String(reason);
+		} finally {
+			responding = false;
 		}
 	}
 </script>
@@ -40,12 +47,15 @@
 			<p>{m.devices_request_body({ name: incoming?.name ?? '' })}</p>
 			<p class="sas" aria-label={m.devices_request_sas_aria()}>{incoming?.sas}</p>
 			<p class="hint">{m.devices_request_hint()}</p>
-			{#if error}<p class="field-error" role="alert">{error}</p>{/if}
+			{#if error}<p class="field-error" role="alert">{error}</p>{:else if responding}
+				<p class="pending-line" role="status"><StatusMark status="running" /> {m.tm_devices_answering()}</p>
+			{/if}
 		</div>
 	{/snippet}
 	{#snippet footer()}
-		<button type="button" class="ui-button ui-button-ghost" onclick={() => void answer(false)}>{m.devices_request_decline()}</button>
-		<button type="button" class="ui-button ui-button-primary pair-request-accept" onclick={() => void answer(true)}>
+		<button type="button" class="ui-button ui-button-ghost" disabled={responding} onclick={() => void answer(false)}>{m.devices_request_decline()}</button>
+		<button type="button" class="ui-button ui-button-primary pair-request-accept" disabled={responding} onclick={() => void answer(true)}>
+			{#if responding}<StatusMark status="running" />{/if}
 			{m.devices_request_accept()}
 		</button>
 	{/snippet}
@@ -81,5 +91,14 @@
 		font-size: var(--text-caption);
 		color: var(--danger);
 		overflow-wrap: anywhere;
+	}
+
+	.pending-line {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
 	}
 </style>

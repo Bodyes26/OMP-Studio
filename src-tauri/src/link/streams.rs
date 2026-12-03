@@ -210,6 +210,9 @@ impl Runtime {
         generation: u64,
     ) -> Result<(), String> {
         let machine = connection.remote_id().to_string();
+        // TM-1 (R-MI-82): anche l'host misura l'apertura di una superficie,
+        // cosi' le due macchine si leggono sullo stesso scenario.
+        let mut trace = LinkTrace::new(format!("host stream machine={machine} command={command}"));
         if consumer.len() > 128 || consumer.is_empty() { return Err("Invalid stream consumer".into()); }
         if self.authorize(&machine, &command, generation)? != "stream" { return Err("Not a streaming command".into()); }
         // Corsia della sessione, per dire alla finestra proprietaria che è
@@ -265,6 +268,7 @@ impl Runtime {
             send.write_all(&packet.bytes).await.map_err(|error| error.to_string())?;
             queued.fetch_sub(packet.bytes.len(), Ordering::SeqCst);
         }
+        trace.done("ok");
         Ok(())
     }
 
@@ -407,6 +411,17 @@ impl Runtime {
     /// e' ripartito e quell'id non identifica piu' la sessione da seguire
     /// (S1-rpc-03).
     async fn start_subscription(&self, subscription: &Subscription, args: &Value, after: Option<u64>, by_identity: bool) -> Result<OpenedStream, ResumeError> {
+        // TM-1 (R-MI-82): aprire una superficie e' la chiamata che l'utente
+        // guarda partire, quindi anche lei ha la sua riga `link`.
+        let mut trace = LinkTrace::new(format!("stream machine={} command={}", subscription.machine, subscription.command));
+        let result = self.open_subscription(subscription, args, after, by_identity).await;
+        trace.done(trace_outcome(result.as_ref().err().map(|error| match error {
+            ResumeError::Unreachable(reason) | ResumeError::Refused(reason) => reason.as_str(),
+        })));
+        result
+    }
+
+    async fn open_subscription(&self, subscription: &Subscription, args: &Value, after: Option<u64>, by_identity: bool) -> Result<OpenedStream, ResumeError> {
         let connection = self.live_connection(&subscription.machine).ok_or_else(|| ResumeError::Unreachable(super::MACHINE_UNREACHABLE.into()))?;
         let token = uuid::Uuid::new_v4().to_string();
         let (mut send, mut recv) = connection.open_bi().await.map_err(|error| ResumeError::Unreachable(error.to_string()))?;

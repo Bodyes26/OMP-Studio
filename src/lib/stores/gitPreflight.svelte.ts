@@ -1,13 +1,14 @@
 /**
  * Controllo «manca un commit da origin» prima di avviare un lavoro (IMP-007).
  *
- * La domanda dell'utente era esplicita: il controllo riguarda tutte le copie
- * del progetto, non solo quella che eseguirà il lavoro («su tutte, sì
- * ovviamente deve essere forzabile»). Ogni copia in linea viene riletta da
- * git sulla macchina che la possiede, con un fetch prima di leggere (i ref di
- * tracking da soli possono essere vecchi); una copia spenta o non aggiornata
- * con successo viene dichiarata «non verificata», senza bloccare l'avvio su un
- * sospetto.
+ * Il fetch su ogni copia in linea sommava le attese di tutte le macchine a
+ * ogni «Avvia», e un avviso su una copia che non parte non cambiava quella
+ * scelta. Si controlla quindi **solo la copia che eseguira' il lavoro**
+ * (R-MI-88, TM-7); la richiesta IMP-007 «su tutte, sì ovviamente deve essere
+ * forzabile» resta nel senso che l'avviso non blocca comunque l'avvio.
+ * Il fetch precede la lettura (i ref di tracking da soli possono
+ * essere vecchi); una copia spenta o non aggiornata con successo viene
+ * dichiarata «non verificata», senza bloccare l'avvio su un sospetto.
  *
  * Il risultato non decide nulla: l'avviso elenca le copie indietro e l'utente
  * sceglie se aggiornare prima o partire comunque. Nessuna politica di retry
@@ -56,6 +57,27 @@ export interface OriginStep {
 
 export type OriginProgress = (steps: readonly OriginStep[]) => void;
 
+export interface OriginCheckOptions {
+	onProgress?: OriginProgress;
+	/**
+	 * Macchina che eseguira' il lavoro: si controlla soltanto la sua copia.
+	 * Assente = tutte le copie (le prove e chi non sa ancora dove si parte).
+	 */
+	runningMachineId?: string;
+}
+
+/**
+ * Le copie che stanno sulla macchina del lavoro. Il confronto e' quello del
+ * resto delle copie: `machineId` assente significa questa macchina.
+ */
+export function copiesOnMachine<T extends { machineId?: string }>(
+	copies: readonly T[],
+	machineId: string | undefined
+): T[] {
+	if (!machineId) return [...copies];
+	return copies.filter((copy) => (copy.machineId ?? LOCAL_MACHINE) === machineId);
+}
+
 export interface UpdateOutcome {
 	updated: string[];
 	failed: Array<{ machine: string; error: string }>;
@@ -67,16 +89,16 @@ type CopyOutcome =
 	| { kind: 'unchecked'; machine: string; machineId: string };
 
 /**
- * Rilegge da git tutte le copie in linea, con un fetch vero prima di leggere:
- * i ref di tracking possono essere vecchi, e dire «a posto» su un `origin` che
- * non si aggiorna da giorni sarebbe la risposta sbagliata. Il fetch è lo stesso
- * `git_sync_repo` delle superfici Git, senza pull: non tocca il checkout.
- * Una copia di cui il fetch non riesce non è dichiarata aggiornata.
- * Le copie stanno su macchine diverse: si interrogano insieme, così l'attesa
- * è quella della più lenta e non la somma dei fetch.
+ * Rilegge da git la copia che eseguira' il lavoro, con un fetch vero prima di
+ * leggere: i ref di tracking possono essere vecchi, e dire «a posto» su un
+ * `origin` che non si aggiorna da giorni sarebbe la risposta sbagliata. Il
+ * fetch è lo stesso `git_sync_repo` delle superfici Git, senza pull: non tocca
+ * il checkout. Una copia di cui il fetch non riesce non è dichiarata
+ * aggiornata.
  */
-export async function checkOriginBehind(project: Project, onProgress?: OriginProgress): Promise<OriginCheck> {
-	const copies = projectGroup(project);
+export async function checkOriginBehind(project: Project, options: OriginCheckOptions = {}): Promise<OriginCheck> {
+	const { onProgress, runningMachineId } = options;
+	const copies = copiesOnMachine(projectGroup(project), runningMachineId);
 	const steps: OriginStep[] = copies.map((copy) => {
 		const machineId = copy.machineId ?? LOCAL_MACHINE;
 		return {

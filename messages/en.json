@@ -1147,7 +1147,7 @@
   "git_preflight_failed": "{machine}: {error}",
   "git_preflight_cancelled": "Start cancelled: update the copies or start anyway.",
   "origin_check_title": "Origin check",
-  "origin_check_running": "making sure every copy has the latest commits…",
+  "origin_check_running": "checking commits against origin…",
   "origin_check_choice": "copies behind: update first or start anyway",
   "origin_check_done": "all good, starting the agent",
   "origin_check_forced": "starting the agent as you chose",
@@ -5281,5 +5281,75 @@
   "quick_open_no_project": "No project open: type an absolute path to browse.",
   "quick_open_browse": "Browse {path}",
   "quick_open_project_files": "Project files",
-  "quick_open_hint": "Enter opens · Esc closes"
+  "quick_open_hint": "Enter opens · Esc closes",
+  "machine_transit_label": "Switching from {from} to {to}",
+  "machine_transit_check": "Checking the project on {from}",
+  "machine_transit_align": "Aligning the copies",
+  "machine_transit_carry": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Bringing one change to {to}",
+        "countPlural=other": "Bringing {count} changes to {to}"
+      }
+    }
+  ],
+  "machine_transit_carry_chat": "Bringing the chat to {to}",
+  "machine_transit_open": "Opening the project on {to}",
+  "machine_transit_resume": "Resuming the chat on {to}",
+  "machine_transit_elapsed": "{seconds} s",
+  "tm_task_start_pending": "Starting on {machine}…",
+  "tm_link_not_responding": "{machine} is not responding",
+  "tm_pending_chip_title": "Waiting for {machine}: {command}, {seconds} s",
+  "tm_pending_still_running": "Still running on {machine}: {command}, {seconds} s",
+  "tm_pending_row": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "1 request · {command} · for {seconds} s",
+        "countPlural=other": "{count} requests · {command} · for {seconds} s"
+      }
+    }
+  ],
+  "tm_pending_cmd_copies": "copy sync",
+  "tm_pending_cmd_quota": "usage",
+  "tm_pending_cmd_git": "Git status",
+  "tm_pending_cmd_session": "session",
+  "tm_pending_cmd_action": "machine action",
+  "tm_devices_checking": "Checking...",
+  "tm_devices_revoking": "Revoking...",
+  "tm_devices_disconnecting": "Disconnecting...",
+  "tm_devices_answering": "Answering...",
+  "tm_devices_saving": "Saving...",
+  "tm_devices_applying": "Applying...",
+  "tm_git_reading": "reading…",
+  "tm_git_phase_push": "Pushing…",
+  "tm_git_phase_fetch": "Fetching…",
+  "tm_git_phase_pull": "Pulling…",
+  "tm_git_phase_sync": "Syncing…",
+  "tm_git_branch_switching": "Switching branch: {branch}",
+  "tm_models_loading": "Loading models…",
+  "tm_picker_machine_reading": "Reading {machine}'s folders…",
+  "tm_picker_machine_no_answer": "{machine} did not answer",
+  "tm_picker_open_pending": "opening…",
+  "tm_picker_open_failed": "Could not open: {error}",
+  "tm_picker_open_timeout": "{machine} did not confirm the opening",
+  "tm_copies_checking": "Checking copies…",
+  "tm_editor_saving": "saving…",
+  "tm_arrivals_opening_remote": "Opening the session on {machine}",
+  "tm_arrivals_opening_local": "Starting the session",
+  "tm_arrivals_creating": "Creating…",
+  "tm_arrivals_opening_branch": "Opening branch {branch}"
 }

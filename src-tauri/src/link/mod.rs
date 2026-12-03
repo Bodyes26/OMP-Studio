@@ -14,7 +14,7 @@ mod discovery;
 pub(crate) mod streams;
 pub(crate) mod host;
 
-use std::{collections::HashMap, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, future::Future, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime}};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use iroh::{Endpoint, RelayMode, RelayUrl, endpoint::{Connection, presets}, tls::CaTlsConfig};
 use parking_lot::Mutex;
@@ -43,6 +43,18 @@ pub(crate) const PAIRING_REVOKED: &str = "pairing_revoked";
 pub(crate) const VERSION_INCOMPATIBLE: &str = "version_incompatible";
 pub(crate) const TIMEOUT_UNKNOWN_OUTCOME: &str = "timeout_unknown_outcome";
 pub(crate) const MACHINE_UNREACHABLE: &str = "machine_unreachable";
+/// La macchina non ha risposto entro la scadenza di una lettura (R-MI-83,
+/// D-TM1) o la sonda ha trovato il peer morto (R-MI-90). La finestra lo
+/// traduce con «‹macchina› non risponde» e propone «Riprova».
+pub(crate) const LINK_NOT_RESPONDING: &str = "link_not_responding";
+
+/// Intestazioni del contratto fra finestra e collegamento (TM-2, TM-11).
+/// `x-studio-deadline-ms` e' la scadenza che la finestra chiede per una
+/// lettura; `x-studio-priority: background` dichiara una chiamata di fondo,
+/// che sull'host non prende i posti dei gesti.
+const DEADLINE_HEADER: &str = "x-studio-deadline-ms";
+const PRIORITY_HEADER: &str = "x-studio-priority";
+const PRIORITY_BACKGROUND: &str = "background";
 
 /// Permesso mancante, con l'ambito (`agents`, `files`, `terminal`, `read`):
 /// la finestra sa dire quale accendere e in che scheda.
@@ -78,6 +90,80 @@ fn invoke_timeout(command: &str, body: &[u8]) -> Duration {
     command_timeout(command)
 }
 
+/// Scadenza effettiva di un `link_invoke` (R-MI-83, TM-2): quella chiesta
+/// dalla finestra per una lettura se piu' stretta, altrimenti quella del
+/// comando. Il secondo valore dice se a scadere e' stata la lettura: solo
+/// allora l'esito noto e' «non risponde», per le azioni lunghe resta «esito
+/// ignoto» com'era prima.
+///
+/// Per `link_host_action` l'involucro e' Lettura nel catalogo, ma il comando
+/// vero e' `command.kind`: una scadenza da lettura non deve accorciare un
+/// avvio o un trasferimento che l'utente sta guardando.
+fn link_deadline(command: &str, body: &[u8], header: Option<Duration>) -> (Duration, bool) {
+    let base = invoke_timeout(command, body);
+    let Some(limit) = header.filter(|limit| *limit < base) else { return (base, false); };
+    if command == "link_host_action" && !host::is_read_action(body) { return (base, false); }
+    (limit, true)
+}
+
+/// Codice d'errore quando una scadenza scatta: se era la lettura chiesta
+/// dalla finestra l'esito noto e' «non risponde», per le azioni lunghe resta
+/// «esito ignoto» (R-MI-83, R-MI-79).
+fn deadline_error(read_deadline: bool) -> &'static str {
+    if read_deadline { LINK_NOT_RESPONDING } else { TIMEOUT_UNKNOWN_OUTCOME }
+}
+
+/// Millisecondi di scadenza da `x-studio-deadline-ms`. Un valore assente o
+/// illeggibile lascia la scadenza del comando: mai zero, che scadrebbe prima
+/// ancora di partire.
+fn deadline_header(headers: &HashMap<String, String>) -> Option<Duration> {
+    headers.get(DEADLINE_HEADER)?.trim().parse::<u64>().ok()
+        .filter(|ms| *ms > 0).map(Duration::from_millis)
+}
+
+/// Una chiamata di fondo si dichiara con l'intestazione (TM-11, R-MI-89).
+fn is_background(headers: &HashMap<String, String>) -> bool {
+    headers.get(PRIORITY_HEADER).is_some_and(|value| value.trim().eq_ignore_ascii_case(PRIORITY_BACKGROUND))
+}
+
+/// Riga `link` di `perf_trace` con esito (R-MI-82, TM-1): la durata da sola
+/// non dice se la macchina ha risposto, e un errore a 15 s e un successo a
+/// 15 s sono due storie diverse. La guardia scrive anche quando la chiamata
+/// viene abbandonata (finestra chiusa, scadenza), con l'esito `interrupted`.
+struct LinkTrace {
+    label: String,
+    started: Instant,
+    outcome: String,
+}
+
+impl LinkTrace {
+    fn new(label: impl Into<String>) -> Self {
+        Self { label: label.into(), started: Instant::now(), outcome: "interrupted".into() }
+    }
+
+    fn done(&mut self, outcome: impl Into<String>) {
+        self.outcome = outcome.into();
+    }
+}
+
+impl Drop for LinkTrace {
+    fn drop(&mut self) {
+        crate::perf_trace::record("link", &format!("{} outcome={}", self.label, self.outcome), self.started.elapsed());
+    }
+}
+
+/// Codice breve per la traccia: `ok` oppure il codice stabile dell'errore,
+/// senza il resto del messaggio che resta nel log del collegamento.
+fn trace_outcome(error: Option<&str>) -> String {
+    match error {
+        None => "ok".into(),
+        Some(text) => {
+            let code = text.lines().next().unwrap_or("error").split_whitespace().next().unwrap_or("error");
+            format!("error:{code}")
+        }
+    }
+}
+
 /// Giro del battito che tiene accese le connessioni e chiude i peer morti.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 /// Oltre questo tempo un Ping senza risposta conta come fallito. Largo: su un
@@ -87,6 +173,60 @@ const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Fallimenti consecutivi che chiudono la connessione: un peer spento risulta
 /// offline entro circa un minuto, uno lento non viene staccato per un picco.
 const HEARTBEAT_MAX_FAILURES: u8 = 3;
+/// Giro del controllo di connessione: diala i peer offline e si accorge del
+/// risveglio del sistema (R-MI-90).
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
+/// Un salto dell'orologio di parete cosi' piu' lungo del giro significa che il
+/// sistema e' stato sospeso: `Instant` su macOS si ferma durante la
+/// sospensione, quindi il confronto si fa sull'epoch (R-MI-90).
+const WAKE_JUMP_FACTOR: u64 = 4;
+/// Dopo quanto un gesto senza risposta fa partire una sonda (R-MI-90).
+const STALL_PROBE_AFTER: Duration = Duration::from_secs(3);
+/// Scadenza della sonda: 3 + 3 = 6 s, il peer morto e' chiuso «in pochi
+/// secondi» invece dei tre battiti da dieci.
+const STALL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Sonda di una connessione che non risponde a un gesto (R-MI-90): un Ping
+/// con scadenza breve. `false` significa peer morto o connessione gia' chiusa.
+async fn probe_connection(connection: &Connection) -> bool {
+    let ping = async {
+        let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
+        send_json(&mut send, &Operation::Ping).await?;
+        send.finish().map_err(|error| error.to_string())?;
+        Ok::<bool, String>(matches!(read_json::<Reply>(&mut recv).await?, Reply::Pong))
+    };
+    matches!(tokio::time::timeout(STALL_PROBE_TIMEOUT, ping).await, Ok(Ok(true)))
+}
+
+/// Sonda gia' preparata, per le chiamate che non sono gesti.
+type ProbeFuture = std::pin::Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// Attende una risposta; se e' un gesto e tarda oltre `STALL_PROBE_AFTER`,
+/// sonda il peer. Quando la sonda fallisce la risposta e' `link_not_responding`
+/// e il chiamante chiude la connessione (R-MI-90); se il peer risponde la
+/// chiamata continua ad aspettare, perche' il ritardo non era suo.
+async fn await_with_stall_probe<T>(
+    work: impl Future<Output = Result<T, String>>,
+    probe: Option<ProbeFuture>,
+) -> Result<T, String> {
+    let Some(probe) = probe else { return work.await; };
+    tokio::pin!(work);
+    tokio::select! {
+        result = &mut work => result,
+        _ = tokio::time::sleep(STALL_PROBE_AFTER) => {
+            if !probe.await { return Err(LINK_NOT_RESPONDING.into()); }
+            work.await
+        }
+    }
+}
+
+/// Salto dell'orologio di parete molto piu' lungo del giro: sospensione del
+/// sistema, quindi le connessioni di prima sono morte (R-MI-90). Separata per
+/// essere provata senza rete.
+fn wall_clock_jumped(previous_ms: u64, now_ms: u64, interval: Duration) -> bool {
+    now_ms.saturating_sub(previous_ms) > interval.as_millis() as u64 * WAKE_JUMP_FACTOR
+}
+
 /// Attesa dopo un `Config::load` fallito (S2-10): basta a non riproporre un
 /// dialogo del portachiavi a ogni comando, corta abbastanza perche' «Riprova»
 /// dall'interfaccia abbia effetto.
@@ -229,6 +369,28 @@ async fn await_pair_answer(answer: tokio::sync::oneshot::Receiver<bool>, limit: 
         .and_then(Result::ok)
         .unwrap_or(false)
 }
+
+/// Posti dei comandi che arrivano da un'altra macchina, divisi per priorita'
+/// (TM-11, R-MI-89): una sincronizzazione grande o un controllo di quota non
+/// devono occupare tutti i posti e far aspettare il clic di qualcuno. Otto
+/// posti per i gesti (come prima) e quattro per il fondo, che non toglie mai
+/// un posto a un gesto.
+struct RequestPools {
+    gesture: tokio::sync::Semaphore,
+    background: tokio::sync::Semaphore,
+}
+
+impl RequestPools {
+    fn new() -> Self {
+        Self { gesture: tokio::sync::Semaphore::new(8), background: tokio::sync::Semaphore::new(4) }
+    }
+
+    async fn acquire(&self, background: bool) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
+        let pool = if background { &self.background } else { &self.gesture };
+        pool.acquire().await.map_err(|_| "Remote command service is closed".to_string())
+    }
+}
+
 struct Runtime {
     app: tauri::AppHandle,
     id: String,
@@ -243,9 +405,14 @@ struct Runtime {
     invitation: Mutex<Option<Invitation>>,
     streams: Mutex<HashMap<String, Arc<streams::Subscription>>>,
     generation: AtomicU64,
-    requests: tokio::sync::Semaphore,
+    /// Posti dei comandi in arrivo, separati per priorita' (TM-11, R-MI-89).
+    requests: RequestPools,
     stream_slots: tokio::sync::Semaphore,
     connecting: Mutex<std::collections::HashSet<String>>,
+    /// Ultimo battito riuscito per peer: dice a `reconnect_now` quali
+    /// connessioni riprovare con un Ping, senza farlo a ogni ritorno in primo
+    /// piano (R-MI-90).
+    heartbeats: Mutex<HashMap<String, Instant>>,
     actions: Mutex<HashMap<String, host::PendingAction>>,
     snapshot: tokio::sync::watch::Sender<Option<Arc<String>>>,
     events: tokio::sync::broadcast::Sender<Arc<host::HostEvent>>,
@@ -387,9 +554,10 @@ impl LinkManager {
             instance: uuid::Uuid::new_v4().to_string(),
             connections: Mutex::new(HashMap::new()), invitation: Mutex::new(None), generation: AtomicU64::new(0),
             streams: Mutex::new(HashMap::new()),
-            requests: tokio::sync::Semaphore::new(8),
+            requests: RequestPools::new(),
             stream_slots: tokio::sync::Semaphore::new(128),
             connecting: Mutex::new(std::collections::HashSet::new()),
+            heartbeats: Mutex::new(HashMap::new()),
             actions: Mutex::new(HashMap::new()),
             snapshot: tokio::sync::watch::channel(None).0,
             events: tokio::sync::broadcast::channel(64).0,
@@ -557,22 +725,33 @@ impl Runtime {
         if enabled {
             let runtime = self.clone();
             tauri::async_runtime::spawn(async move {
+                let mut last_wall = epoch_ms();
                 loop {
                     if runtime.generation.load(Ordering::SeqCst) != generation { break; }
                     let own_id = endpoint.id().to_string();
-                    let peers: Vec<_> = runtime.config.lock().peers.values().filter(|peer| own_id < peer.address.id).cloned().collect();
-                    for peer in peers {
-                        if runtime.live_connection(&peer.address.id).is_some() { continue; }
-                        if !runtime.connecting.lock().insert(peer.address.id.clone()) { continue; }
-                        let runtime = runtime.clone();
-                        let endpoint = endpoint.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = tokio::time::timeout(CONNECT_TIMEOUT, runtime.connect(&endpoint, &peer.address, None, generation)).await;
-                            runtime.connecting.lock().remove(&peer.address.id);
-                        });
+                    // Solo il lato con l'id minore diala: due diali simultanei
+                    // sarebbero due connessioni da chiudere (il giro nudge,
+                    // sotto, e' l'eccezione spiegata in `reconnect_now`).
+                    let peers: Vec<Address> = runtime.config.lock().peers.values()
+                        .filter(|peer| own_id < peer.address.id)
+                        .map(|peer| peer.address.clone()).collect();
+                    for address in peers {
+                        if runtime.live_connection(&address.id).is_some() { continue; }
+                        runtime.dial(&endpoint, address, generation);
                     }
                     runtime.changed();
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    tokio::time::sleep(RECONNECT_INTERVAL).await;
+                    if runtime.generation.load(Ordering::SeqCst) != generation { break; }
+                    // R-MI-90: dopo una sospensione del sistema le connessioni
+                    // di prima sono morte ma nessuno se n'e' accorto. Il salto
+                    // dell'orologio di parete lo dice; si diala e si sonda
+                    // subito, senza aspettare il giro dei battiti.
+                    let wall = epoch_ms();
+                    if wall_clock_jumped(last_wall, wall, RECONNECT_INTERVAL) {
+                        crate::studio_log::info("link", "Risveglio del sistema: riconnessione immediata");
+                        runtime.reconnect_now(true);
+                    }
+                    last_wall = wall;
                 }
             });
         }
@@ -628,6 +807,7 @@ impl Runtime {
                     match tokio::time::timeout(HEARTBEAT_TIMEOUT, ping).await {
                         Ok(Ok(())) => {
                             failures.remove(&peer);
+                            runtime.heartbeats.lock().insert(peer.clone(), Instant::now());
                             // Un minuto basta per datare il contatto senza
                             // riscrivere il config a ogni battito.
                             let _ = runtime.touch_peer(&peer);
@@ -646,7 +826,64 @@ impl Runtime {
     fn note_heartbeat_failure(&self, failures: &mut HashMap<String, u8>, peer: &str, connection: &Connection) {
         if register_heartbeat_failure(failures, peer) {
             connection.close(0u32.into(), b"heartbeat timeout");
+            self.heartbeats.lock().remove(peer);
             self.changed();
+        }
+    }
+
+    /// Un tentativo di connessione, senza doppioni: `connecting` impedisce due
+    /// diali verso lo stesso peer e `register` chiude il doppione che dovesse
+    /// comunque arrivare da entrambi i lati.
+    fn dial(self: &Arc<Self>, endpoint: &Endpoint, address: Address, generation: u64) {
+        if !self.connecting.lock().insert(address.id.clone()) { return; }
+        let runtime = self.clone();
+        let endpoint = endpoint.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, runtime.connect(&endpoint, &address, None, generation)).await;
+            runtime.connecting.lock().remove(&address.id);
+        });
+    }
+
+    /// Riconnessione immediata (R-MI-90): la chiede il risveglio del sistema,
+    /// `link_reconnect_now` (finestra in primo piano, rete tornata) e la scheda
+    /// che si rivede.
+    ///
+    /// Il dialogo puo' partire da entrambi i lati. Il giro periodico usa la
+    /// regola `own_id < peer.id` per non dialare in due, ma dopo una
+    /// sospensione il lato che si sveglia per primo puo' essere quello con
+    /// l'id maggiore: aspettare l'altro vorrebbe dire restare offline finche'
+    /// quello non si sveglia. Non restano doppioni perche' `register` tiene la
+    /// connessione canonica e chiude l'altra, e `connecting` ferma i diali
+    /// ripetuti dello stesso lato.
+    ///
+    /// `force` sonda anche le connessioni che sembrano fresche: dopo una
+    /// sospensione `Instant` non e' avanzato (su macOS si ferma), quindi il
+    /// battito sembra appena avvenuto mentre il peer non c'e' piu'.
+    fn reconnect_now(self: &Arc<Self>, force: bool) {
+        let Some(endpoint) = self.endpoint.lock().clone() else { return; };
+        let generation = self.generation.load(Ordering::SeqCst);
+        let peers: Vec<Address> = self.config.lock().peers.values().map(|peer| peer.address.clone()).collect();
+        let now = Instant::now();
+        for address in peers {
+            let Some(connection) = self.live_connection(&address.id) else {
+                self.dial(&endpoint, address, generation);
+                continue;
+            };
+            let stale = force || self.heartbeats.lock().get(&address.id)
+                .is_none_or(|at| now.saturating_duration_since(*at) > HEARTBEAT_INTERVAL);
+            if !stale { continue; }
+            // Una connessione che non risponde alla sonda si chiude: lo stato
+            // passa offline e il giro periodico la ristabilisce.
+            let runtime = self.clone();
+            tauri::async_runtime::spawn(async move {
+                if probe_connection(&connection).await {
+                    runtime.heartbeats.lock().insert(address.id, Instant::now());
+                } else {
+                    connection.close(0u32.into(), b"not responding");
+                    runtime.heartbeats.lock().remove(&address.id);
+                    runtime.changed();
+                }
+            });
         }
     }
 
@@ -661,6 +898,7 @@ impl Runtime {
         if let Some(session) = self.discovery.lock().take() { session.shutdown(); }
         let connections = std::mem::take(&mut *self.connections.lock());
         for (_, connected) in connections { connected.connection.close(0u32.into(), b"configuration changed"); }
+        self.heartbeats.lock().clear();
         let endpoint = self.endpoint.lock().take();
         *self.endpoint_relay.lock() = String::new();
         if let Some(endpoint) = endpoint { endpoint.close().await; }
@@ -769,6 +1007,7 @@ impl Runtime {
             connected.connection.close(1u32.into(), b"pairing revoked");
         }
         self.peer_states.lock().remove(target);
+        self.heartbeats.lock().remove(target);
         self.changed();
         Ok(())
     }
@@ -810,6 +1049,7 @@ impl Runtime {
             connected.connection.close(1u32.into(), b"pairing revoked");
         }
         self.peer_states.lock().remove(machine);
+        self.heartbeats.lock().remove(machine);
         if !failed.is_empty() {
             return Err(crate::tr!(
                 format!("Revoca locale completata, ma non su tutte le macchine: {}", failed.join("; ")),
@@ -967,6 +1207,9 @@ impl Runtime {
             }
             connections.insert(id.clone(), Connected { connection: connection.clone(), version, canonical });
         }
+        // La connessione appena aperta e' viva: nessun nudge la risonda
+        // subito (R-MI-90).
+        self.heartbeats.lock().insert(id.clone(), Instant::now());
         self.relay_check.notify_one();
         self.changed();
         let watch_runtime = self.clone();
@@ -1228,7 +1471,18 @@ impl Runtime {
                 self.open_stream(connection, command, args, consumer, session_id, after, send, generation).await?;
             }
             Operation::Invoke { command, mut headers, body_len, raw, consumer } => {
-                let _slot = self.requests.acquire().await.map_err(|_| "Remote command service is closed")?;
+                // TM-11 (R-MI-89): il fondo ha posti suoi, cosi' una
+                // sincronizzazione grande non fa aspettare un clic. L'attesa
+                // del posto si misura a parte dall'esecuzione: la prima dice
+                // quanto e' occupata la macchina, la seconda quanto costa il
+                // comando (TM-1, R-MI-82).
+                let background = is_background(&headers);
+                let queued = Instant::now();
+                let _slot = self.requests.acquire(background).await?;
+                crate::perf_trace::record("link", &format!(
+                    "host queue machine={machine} command={command} priority={}",
+                    if background { "background" } else { "gesture" }
+                ), queued.elapsed());
                 // L'ambito si decide subito: un comando sconosciuto o non
                 // permesso non deve nemmeno leggere il corpo. La versione si
                 // controlla dopo, solo per i comandi che verranno davvero
@@ -1277,6 +1531,21 @@ impl Runtime {
                 // si registrano in `host_action` col loro `kind` e il loro ambito.
                 if let InvokeBody::Json(args) = &body { self.audit(&machine, permission, &command, args); }
                 else { self.audit(&machine, permission, &command, &json!({})); }
+                // La scadenza che la finestra chiede per una lettura vale
+                // anche qui (R-MI-83): una chiamata gia' abbandonata dal
+                // chiamante non deve tenere il posto e il flusso aperti. Per
+                // `link_host_action` la scadenza da lettura non accorcia un
+                // avvio o un trasferimento: il comando vero e' `command.kind`.
+                let honoured = match &body {
+                    InvokeBody::Json(args) if command == "link_host_action" => host::is_read_action_value(args),
+                    _ => true,
+                };
+                let base = command_timeout(&command);
+                let (exec_timeout, short_deadline) = match deadline_header(&headers).filter(|_| honoured) {
+                    Some(limit) if limit < base => (limit, true),
+                    _ => (base, false),
+                };
+                let mut trace = LinkTrace::new(format!("host exec machine={machine} command={command}"));
                 let response = if matches!(command.as_str(), "rpc_close" | "pty_close" | "pty_resize") {
                     let token = consumer.ok_or("Surface subscription is missing")?;
                     let owner = format!("link:{}:{token}", connection.remote_id());
@@ -1302,9 +1571,13 @@ impl Runtime {
                     };
                     InvokeResponse::from(result)
                 } else {
-                    tokio::time::timeout(command_timeout(&command), dispatch(&self.app, command.clone(), body, headers)).await
-                        .map_err(|_| TIMEOUT_UNKNOWN_OUTCOME.to_string())??
+                    tokio::time::timeout(exec_timeout, dispatch(&self.app, command.clone(), body, headers)).await
+                        .map_err(|_| deadline_error(short_deadline).to_string())??
                 };
+                trace.done(trace_outcome(match &response {
+                    InvokeResponse::Err(error) => Some(error.0.as_str().unwrap_or("error")),
+                    InvokeResponse::Ok(_) => None,
+                }));
                 match response {
                     InvokeResponse::Ok(InvokeResponseBody::Json(mut value)) => {
                         // RV-L1: le credenziali non escono verso un'altra
@@ -1329,9 +1602,53 @@ impl Runtime {
         Ok(())
     }
 
+    /// Chiamata instradata chiesta dalla finestra (TM-1, R-MI-82): la traccia
+    /// porta macchina, comando, durata ed esito, anche quando la chiamata
+    /// viene abbandonata a meta' (scadenza, finestra chiusa).
     async fn invoke(&self, machine: &str, window: &str, command: String, body: Vec<u8>, raw: bool, headers: HashMap<String, String>) -> Result<Response, Value> {
+        let mut trace = LinkTrace::new(format!("invoke machine={machine} command={command}"));
+        let result = self.invoke_inner(machine, window, &command, body, raw, headers).await;
+        trace.done(trace_outcome(result.as_ref().err().map(|error| error.as_str().unwrap_or("error"))));
+        result
+    }
+
+    /// Attende la risposta a una chiamata aperta; per un gesto che tarda
+    /// sonda la connessione (R-MI-90). Se la sonda trova il peer morto chiude
+    /// il collegamento: le altre chiamate in volo verso la stessa macchina si
+    /// arrendono subito con `link_not_responding` e lo stato passa offline,
+    /// invece di aspettare la scadenza lunga del comando.
+    async fn await_reply(&self, machine: &str, connection: &Connection, work: impl Future<Output = Result<Reply, String>>, background: bool) -> Result<Reply, String> {
+        let probe: Option<ProbeFuture> = if background { None } else {
+            let connection = connection.clone();
+            // Su un relay occupato da un pacchetto grande il Pong puo' tardare
+            // oltre la scadenza: se intanto dalla connessione arrivano byte il
+            // peer e' vivo, e chiuderla interromperebbe proprio il trasferimento.
+            Some(Box::pin(async move {
+                let received = connection.stats().udp_rx.bytes;
+                probe_connection(&connection).await || connection.stats().udp_rx.bytes > received
+            }))
+        };
+        let result = await_with_stall_probe(work, probe).await;
+        let result = result.map_err(|error| self.transport_error(machine, error));
+        if result.as_ref().err().is_some_and(|error| error == LINK_NOT_RESPONDING) {
+            connection.close(0u32.into(), b"not responding");
+            self.changed();
+        }
+        result
+    }
+
+    /// Errore di trasporto: se la connessione non c'e' piu' la frase giusta e'
+    /// «non risponde» (R-MI-90), anche per le chiamate in volo quando la sonda
+    /// ha chiuso il collegamento. L'utente non deve leggere un errore di iroh
+    /// al posto di «‹macchina› non risponde».
+    fn transport_error(&self, machine: &str, error: impl Into<String>) -> String {
+        if self.live_connection(machine).is_none() { LINK_NOT_RESPONDING.into() } else { error.into() }
+    }
+
+    async fn invoke_inner(&self, machine: &str, window: &str, command: &str, body: Vec<u8>, raw: bool, headers: HashMap<String, String>) -> Result<Response, Value> {
         if body.len() > MAX_BODY { return Err(json!("Link body exceeds limit")); }
-        let consumer = if matches!(command.as_str(), "rpc_close" | "pty_close" | "pty_resize") {
+        let background = is_background(&headers);
+        let consumer = if matches!(command, "rpc_close" | "pty_close" | "pty_resize") {
             let args: Value = serde_json::from_slice(&body).map_err(|error| json!(error.to_string()))?;
             let id = args.get(if command == "rpc_close" { "rpcId" } else { "ptyId" }).and_then(Value::as_u64)
                 .ok_or_else(|| json!("Missing surface id"))?;
@@ -1349,17 +1666,23 @@ impl Runtime {
             Some(token)
         } else { None };
         let connection = self.live_connection(machine).ok_or_else(|| json!(MACHINE_UNREACHABLE))?;
-        let (mut send, mut recv) = connection.open_bi().await.map_err(|error| json!(error.to_string()))?;
-        send_json(&mut send, &Operation::Invoke { command, headers, body_len: body.len(), raw, consumer }).await.map_err(Value::String)?;
-        send.write_all(&body).await.map_err(|error| json!(error.to_string()))?;
-        send.finish().map_err(|error| json!(error.to_string()))?;
-        match read_json(&mut recv).await.map_err(Value::String)? {
+        let (mut send, mut recv) = connection.open_bi().await
+            .map_err(|error| json!(self.transport_error(machine, error.to_string())))?;
+        send_json(&mut send, &Operation::Invoke { command: command.to_owned(), headers, body_len: body.len(), raw, consumer }).await
+            .map_err(|error| json!(self.transport_error(machine, error)))?;
+        send.write_all(&body).await.map_err(|error| json!(self.transport_error(machine, error.to_string())))?;
+        send.finish().map_err(|error| json!(self.transport_error(machine, error.to_string())))?;
+        let reply = self.await_reply(machine, &connection, async { read_json::<Reply>(&mut recv).await }, background).await
+            .map_err(|error| json!(error))?;
+        match reply {
             Reply::Json { len } => {
-                let bytes = read_body(&mut recv, len).await.map_err(Value::String)?;
+                let bytes = read_body(&mut recv, len).await
+                    .map_err(|error| json!(self.transport_error(machine, error)))?;
                 let value = String::from_utf8(bytes).map_err(|error| json!(error.to_string()))?;
                 Ok(Response::new(InvokeResponseBody::Json(value)))
             }
-            Reply::Raw { len } => Ok(Response::new(read_body(&mut recv, len).await.map_err(Value::String)?)),
+            Reply::Raw { len } => Ok(Response::new(read_body(&mut recv, len).await
+                .map_err(|error| json!(self.transport_error(machine, error)))?)),
             Reply::Error { error } => Err(error),
             _ => Err(json!("Unexpected remote command response")),
         }
@@ -1384,21 +1707,56 @@ pub(crate) async fn call_peer(app: &tauri::AppHandle, machine: &str, command: &s
 /// su un relay lento superavano i 300s fissi e bloccavano il giro successivo;
 /// chi conosce il costo della chiamata puo' chiedere un tetto piu' largo.
 pub(crate) async fn call_peer_with_timeout(app: &tauri::AppHandle, machine: &str, command: &str, args: &Value, timeout: Duration) -> Result<PeerBody, String> {
+    call_peer_inner(app, machine, command, args, timeout, false).await
+}
+
+/// Come `call_peer`, dichiarata di fondo (TM-11, R-MI-89): la
+/// sincronizzazione delle copie e i suoi pezzi non devono togliere posti a un
+/// clic dell'utente, e non vengono sondati mentre il relay e' occupato
+/// (TM-13).
+pub(crate) async fn call_peer_background(app: &tauri::AppHandle, machine: &str, command: &str, args: &Value) -> Result<PeerBody, String> {
+    call_peer_inner(app, machine, command, args, REQUEST_TIMEOUT, true).await
+}
+
+/// Come `call_peer_background`, con un tetto per chiamata: un pacchetto git
+/// grande su un relay lento supera i 300 s fissi e bloccherebbe il giro
+/// successivo (B3).
+pub(crate) async fn call_peer_background_with_timeout(app: &tauri::AppHandle, machine: &str, command: &str, args: &Value, timeout: Duration) -> Result<PeerBody, String> {
+    call_peer_inner(app, machine, command, args, timeout, true).await
+}
+
+/// Chiamata host-to-host con traccia `link` (TM-1, R-MI-82): macchina,
+/// comando, durata ed esito; `background` decide la priorita' sull'host e se
+/// la chiamata va sondata quando tarda (R-MI-90).
+async fn call_peer_inner(app: &tauri::AppHandle, machine: &str, command: &str, args: &Value, timeout: Duration, background: bool) -> Result<PeerBody, String> {
+    let mut trace = LinkTrace::new(format!("call_peer machine={machine} command={command}"));
+    let result = call_peer_body(app, machine, command, args, timeout, background).await;
+    trace.done(trace_outcome(result.as_ref().err().map(String::as_str)));
+    result
+}
+
+async fn call_peer_body(app: &tauri::AppHandle, machine: &str, command: &str, args: &Value, timeout: Duration, background: bool) -> Result<PeerBody, String> {
     let runtime = app.state::<LinkManager>().runtime(app).await?;
     let body = serde_json::to_vec(args).map_err(|error| error.to_string())?;
     if body.len() > MAX_BODY { return Err("Link body exceeds limit".into()); }
+    let mut headers = HashMap::new();
+    if background { headers.insert(PRIORITY_HEADER.to_owned(), PRIORITY_BACKGROUND.to_owned()); }
     let request = async {
         let connection = runtime.live_connection(machine).ok_or(MACHINE_UNREACHABLE)?;
-        let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
+        let (mut send, mut recv) = connection.open_bi().await
+            .map_err(|error| runtime.transport_error(machine, error.to_string()))?;
         send_json(&mut send, &Operation::Invoke {
-            command: command.to_owned(), headers: HashMap::new(), body_len: body.len(), raw: false, consumer: None,
-        }).await?;
-        send.write_all(&body).await.map_err(|error| error.to_string())?;
-        send.finish().map_err(|error| error.to_string())?;
-        match read_json(&mut recv).await? {
-            Reply::Json { len } => serde_json::from_slice(&read_body(&mut recv, len).await?)
+            command: command.to_owned(), headers, body_len: body.len(), raw: false, consumer: None,
+        }).await.map_err(|error| runtime.transport_error(machine, error))?;
+        send.write_all(&body).await.map_err(|error| runtime.transport_error(machine, error.to_string()))?;
+        send.finish().map_err(|error| runtime.transport_error(machine, error.to_string()))?;
+        let reply = runtime.await_reply(machine, &connection, async { read_json::<Reply>(&mut recv).await }, background).await?;
+        match reply {
+            Reply::Json { len } => serde_json::from_slice(&read_body(&mut recv, len).await
+                .map_err(|error| runtime.transport_error(machine, error))?)
                 .map(PeerBody::Json).map_err(|error| error.to_string()),
-            Reply::Raw { len } => Ok(PeerBody::Raw(read_body(&mut recv, len).await?)),
+            Reply::Raw { len } => Ok(PeerBody::Raw(read_body(&mut recv, len).await
+                .map_err(|error| runtime.transport_error(machine, error))?)),
             Reply::Error { error } => Err(error.as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())),
             _ => Err("Unexpected remote command response".to_string()),
         }
@@ -2039,6 +2397,17 @@ pub(crate) async fn link_revoke(app: tauri::AppHandle, machine: String, everywhe
     runtime.status()
 }
 
+/// Riconnessione immediata chiesta dalla finestra (R-MI-90, TM-12): al
+/// ritorno in primo piano, alla rete che torna, alla scheda che si rivede.
+/// Non aspetta la rete: avvia i diali e torna, cosi' il gesto dell'utente non
+/// paga un handshake. La finestra la limita a una ogni due secondi.
+#[tauri::command]
+pub(crate) async fn link_reconnect_now(app: tauri::AppHandle, manager: tauri::State<'_, LinkManager>) -> Result<(), String> {
+    let runtime = manager.runtime(&app).await?;
+    runtime.reconnect_now(false);
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn link_invoke(app: tauri::AppHandle, webview: tauri::Webview, request: Request<'_>, manager: tauri::State<'_, LinkManager>) -> Result<Response, Value> {
     let (machine, command, body, raw, headers) = match request.body() {
@@ -2060,11 +2429,13 @@ pub(crate) async fn link_invoke(app: tauri::AppHandle, webview: tauri::Webview, 
         }
     };
     let runtime = manager.runtime(&app).await.map_err(Value::String)?;
-    // MI-12: la scadenza dipende dal comando, non da un tetto unico. Per
-    // `link_host_action` il comando vero e' `command.kind` nel corpo.
-    let timeout = invoke_timeout(&command, &body);
+    // MI-12 e R-MI-83: la scadenza e' la piu' stretta fra quella chiesta dalla
+    // finestra (una lettura, 15 s) e quella del comando. Se a scadere e' la
+    // lettura l'esito noto e' «non risponde»; per le azioni lunghe resta
+    // «esito ignoto», com'era prima.
+    let (timeout, read_deadline) = link_deadline(&command, &body, deadline_header(&headers));
     tokio::time::timeout(timeout, runtime.invoke(&machine, webview.label(), command, body, raw, headers)).await
-        .map_err(|_| json!(TIMEOUT_UNKNOWN_OUTCOME))?
+        .map_err(|_| json!(deadline_error(read_deadline)))?
 }
 
 pub(crate) fn initialize(app: &tauri::AppHandle) {
@@ -2110,6 +2481,7 @@ mod tests {
         assert_eq!(VERSION_INCOMPATIBLE, "version_incompatible");
         assert_eq!(TIMEOUT_UNKNOWN_OUTCOME, "timeout_unknown_outcome");
         assert_eq!(MACHINE_UNREACHABLE, "machine_unreachable");
+        assert_eq!(LINK_NOT_RESPONDING, "link_not_responding");
     }
 
     /// MI-12: gli avvii che l'utente guarda scadono entro un minuto; git,
@@ -2132,6 +2504,152 @@ mod tests {
         assert_eq!(invoke_timeout("link_host_action", git), REQUEST_TIMEOUT);
         // Un corpo illeggibile non accorcia un trasferimento.
         assert_eq!(invoke_timeout("link_host_action", b"not json"), REQUEST_TIMEOUT);
+    }
+
+    /// R-MI-83, D-TM1: una lettura instradata si arrende a 15 s, le azioni
+    /// lunghe restano sulla loro classe. La scadenza breve vale per le
+    /// letture, anche quando arrivano dentro `link_host_action`: un avvio o
+    /// un trasferimento non si accorciano a 15 s.
+    #[test]
+    fn a_read_deadline_is_the_shorter_of_the_two() {
+        let read = Some(Duration::from_millis(15_000));
+        assert_eq!(link_deadline("git_upstream_status", b"{}", read), (Duration::from_secs(15), true));
+        assert_eq!(link_deadline("git_sync_repo", b"{}", read), (Duration::from_secs(15), true));
+        // Senza intestazione resta la scadenza del comando, e a scadere non
+        // e' una lettura: l'esito resta «ignoto», non «non risponde».
+        assert_eq!(link_deadline("git_upstream_status", b"{}", None), (REQUEST_TIMEOUT, false));
+        assert_eq!(link_deadline("run_task", b"{}", None), (ACTION_TIMEOUT, false));
+
+        let start = br#"{"command":{"kind":"run_task","projectId":"p1"}}"#;
+        let git = br#"{"command":{"kind":"git_sync_repo"}}"#;
+        let read_action = br#"{"command":{"kind":"get_task"}}"#;
+        assert_eq!(link_deadline("link_host_action", start, read), (ACTION_TIMEOUT, false));
+        assert_eq!(link_deadline("link_host_action", git, read), (REQUEST_TIMEOUT, false));
+        assert_eq!(link_deadline("link_host_action", read_action, read), (Duration::from_secs(15), true));
+        // Il codice d'errore dice quale scadenza ha ceduto (R-MI-83).
+        assert_eq!(deadline_error(true), LINK_NOT_RESPONDING);
+        assert_eq!(deadline_error(false), TIMEOUT_UNKNOWN_OUTCOME);
+    }
+
+    /// TM-2 e TM-11: le due intestazioni del contratto. Un valore assente,
+    /// zero o illeggibile non accorcia niente e non rende di fondo un gesto.
+    #[test]
+    fn the_contract_headers_are_parsed_conservatively() {
+        let mut headers = HashMap::new();
+        assert_eq!(deadline_header(&headers), None);
+        assert!(!is_background(&headers));
+        headers.insert(DEADLINE_HEADER.into(), "15000".into());
+        assert_eq!(deadline_header(&headers), Some(Duration::from_secs(15)));
+        headers.insert(DEADLINE_HEADER.into(), "0".into());
+        assert_eq!(deadline_header(&headers), None);
+        headers.insert(DEADLINE_HEADER.into(), "soon".into());
+        assert_eq!(deadline_header(&headers), None);
+        headers.insert(PRIORITY_HEADER.into(), "background".into());
+        assert!(is_background(&headers), "la priorita' non distingue le maiuscole");
+        headers.insert(PRIORITY_HEADER.into(), "gesture".into());
+        assert!(!is_background(&headers));
+    }
+
+    /// R-MI-83: una lettura che scade non deve lasciare occupato il posto
+    /// dell'host. La scadenza abbandona il future e con lui il permesso; il
+    /// flusso si chiude allo stesso modo (il chiamante non lo usa piu').
+    #[tokio::test(start_paused = true)]
+    async fn a_read_deadline_releases_the_host_slot() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let work = {
+            let slots = slots.clone();
+            async move {
+                let _slot = slots.acquire().await.unwrap();
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                Ok::<(), String>(())
+            }
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(15), work).await.is_err());
+        assert_eq!(slots.available_permits(), 1, "il posto torna libero alla scadenza");
+    }
+
+    /// TM-11 (R-MI-89): i posti di fondo sono separati dai gesti. Con tutti e
+    /// quattro i posti di fondo occupati un gesto passa lo stesso; un'altra
+    /// chiamata di fondo invece aspetta, perche' non ruba un posto ai gesti.
+    #[tokio::test(start_paused = true)]
+    async fn a_gesture_call_is_served_while_the_background_pool_is_full() {
+        let pools = RequestPools::new();
+        let mut held = Vec::new();
+        for _ in 0..4 { held.push(pools.acquire(true).await.unwrap()); }
+        assert!(tokio::time::timeout(Duration::from_millis(50), pools.acquire(true)).await.is_err(),
+            "il quinto fondo aspetta: i posti sono quattro");
+        assert!(tokio::time::timeout(Duration::from_millis(50), pools.acquire(false)).await.is_ok(),
+            "il gesto passa anche col fondo pieno");
+        drop(held);
+        assert!(tokio::time::timeout(Duration::from_millis(50), pools.acquire(true)).await.is_ok(),
+            "liberato un posto di fondo, il fondo riparte");
+    }
+
+    /// R-MI-90: un gesto senza risposta sonda dopo 3 s; se la sonda fallisce
+    /// si arrende con `link_not_responding`, entro 6 s in tutto. Una risposta
+    /// che arriva prima non fa partire nessuna sonda, e il fondo non viene
+    /// mai sondato.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_gesture_gives_up_after_the_probe() {
+        assert!(STALL_PROBE_AFTER + STALL_PROBE_TIMEOUT <= Duration::from_secs(6),
+            "un peer morto si chiude in pochi secondi");
+        let started = tokio::time::Instant::now();
+        let work = async {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            Ok::<(), String>(())
+        };
+        let probe: ProbeFuture = Box::pin(async {
+            tokio::time::sleep(STALL_PROBE_TIMEOUT).await;
+            false
+        });
+        assert_eq!(await_with_stall_probe(work, Some(probe)).await, Err(LINK_NOT_RESPONDING.to_string()));
+        assert_eq!(started.elapsed(), STALL_PROBE_AFTER + STALL_PROBE_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_reply_and_the_background_traffic_are_never_probed() {
+        let work = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok::<u8, String>(1)
+        };
+        // Se la sonda partisse, il test fallirebbe: il future viene lasciato
+        // in attesa e non arriva mai in fondo.
+        let probe: ProbeFuture = Box::pin(async { panic!("una risposta arrivata non si sonda") });
+        assert_eq!(await_with_stall_probe(work, Some(probe)).await, Ok(1));
+
+        let background = async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok::<u8, String>(2)
+        };
+        assert_eq!(await_with_stall_probe(background, None).await, Ok(2));
+    }
+
+    /// R-MI-90: dopo una sospensione l'orologio di parete salta molto piu' del
+    /// giro; un orologio che torna indietro non e' un risveglio.
+    #[test]
+    fn a_long_wall_clock_jump_means_the_system_slept() {
+        assert!(!wall_clock_jumped(1_000, 5_000, RECONNECT_INTERVAL));
+        assert!(wall_clock_jumped(1_000, 61_000, RECONNECT_INTERVAL));
+        assert!(!wall_clock_jumped(60_000, 1_000, RECONNECT_INTERVAL));
+    }
+
+    /// TM-1: la riga `link` porta l'esito in forma breve e stabile, cosi' il
+    /// log si legge senza il resto del messaggio.
+    #[test]
+    fn the_link_trace_label_carries_the_outcome_code() {
+        assert_eq!(trace_outcome(None), "ok");
+        assert_eq!(trace_outcome(Some(LINK_NOT_RESPONDING)), "error:link_not_responding");
+        assert_eq!(trace_outcome(Some("Connection lost\nmore detail")), "error:Connection");
+    }
+
+    /// R-MI-83: la scadenza breve vale per le letture, non per gli avvii che
+    /// passano dallo stesso involucro `link_host_action`.
+    #[test]
+    fn only_read_host_actions_take_the_short_deadline() {
+        assert!(host::is_read_action(br#"{"command":{"kind":"get_task"}}"#));
+        assert!(!host::is_read_action(br#"{"command":{"kind":"run_task"}}"#));
+        assert!(!host::is_read_action(br#"{"command":{"kind":"sconosciuta"}}"#));
+        assert!(!host::is_read_action(b"not json"));
     }
 
     #[test]

@@ -44,3 +44,11 @@ const entries: Record<BackendCommand, CommandEntry> = source;
 export function commandScope(command: BackendCommand): CommandScope {
 	return entries[command][0];
 }
+
+/**
+ * Permesso richiesto dal comando (`read`, `agents`, `files`, `terminal`):
+ * `ipc.ts` lo usa per la scadenza breve delle letture (R-MI-83, D-TM1).
+ */
+export function commandPermission(command: BackendCommand): CommandPermission {
+	return entries[command][1];
+}

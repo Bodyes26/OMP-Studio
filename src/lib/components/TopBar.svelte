@@ -75,7 +75,7 @@
 		onUsageClick, onNewProject, onSettingsClick, onSetupClick, onQueueClick,
 		setupIncomplete = false,
 		onRunTask, onEditTask, onNewTask, canRunTask, runReason,
-		onRequestCloseProject, onReviewLane
+		onRequestCloseProject, onReviewLane, onSwitchCopy
 	} = $props<{
 		onUsageClick?: (anchor?: HTMLElement | null) => void;
 		onNewProject?: () => void;
@@ -94,6 +94,8 @@
 		runReason?: (projectId: string) => string;
 		onRequestCloseProject: (projectId: string) => void;
 		onReviewLane: (projectId: string, lane: AgentLane | LaneRecord) => void;
+		/** Passaggio a un'altra copia del progetto mostrato (R-MI-85): velo e modifiche portate. */
+		onSwitchCopy: (projectId: string, laneId?: string) => void | Promise<void>;
 	}>();
 
 	/**
@@ -1452,6 +1454,7 @@
 		{runReason}
 		{onRequestCloseProject}
 		onReviewLane={(lane) => onReviewLane(lane.projectId, lane)}
+		{onSwitchCopy}
 	/>
 {/if}
 

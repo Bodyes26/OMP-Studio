@@ -11,7 +11,9 @@
 	//    arrestarli esplicitamente.
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
 	import { IconClose, IconWarning, IconPlus, IconGitBranch } from '#lib/icons.ts';
 	import type { ConcurrencyWarning } from '#lib/lanes/queueDispatch.ts';
 	import { describeLaneProcess, type LaneProcessInfo } from '#lib/lanes/processSupervisor.ts';
@@ -47,6 +49,11 @@
 
 	let forceBtnTextEl = $state<HTMLElement | null>(null);
 	let isForceTruncated = $state(false);
+
+	// La domanda arriva da un'altra macchina: la risposta e' in volo e i
+	// pulsanti lo dicono, invece di lasciar ripartire lo stesso comando
+	// (R-MI-88). Per le domande locali lo stato non c'entra.
+	const waiting = $derived(Boolean(machine) && remoteConfirmations.responding);
 
 	const dialogTitle = $derived(
 		mode === 'busy-main'
@@ -151,7 +158,7 @@
 	{/snippet}
 
 	{#snippet footer()}
-		<button type="button" class="ui-button ui-button-secondary" onclick={onCancel}>
+		<button type="button" class="ui-button ui-button-secondary" disabled={waiting} onclick={onCancel}>
 			{m.lane_dispatch_cancel()}
 		</button>
 		{#if mode === 'busy-main' && onForce}
@@ -159,6 +166,7 @@
 				<button
 					type="button"
 					class="ui-button ui-button-secondary btn-force"
+					disabled={waiting}
 					onclick={onForce}
 				>
 					<span bind:this={forceBtnTextEl}>{forceLabel}</span>
@@ -169,8 +177,12 @@
 			type="button"
 			class="ui-button ui-button-primary"
 			data-dialog-primary
+			disabled={waiting}
 			onclick={onConfirm}
 		>
+			{#if waiting}
+				<StatusMark status="running" />
+			{/if}
 			{#if mode === 'processes'}
 				<IconClose />
 				<span>{m.lane_dispatch_processes_confirm()}</span>

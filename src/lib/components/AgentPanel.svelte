@@ -32,7 +32,8 @@
 		agentBusy = false,
 		onInitJournal,
 		isExternal = false,
-		sessionCopies = []
+		sessionCopies = [],
+		pendingSessionId = null
 	}: {
 		projectPath: string;
 		gate: AutomationGate;
@@ -52,6 +53,8 @@
 		/** Avvia `/diario init` come task del progetto. */
 		onInitJournal: (storage: 'repo' | 'local') => void;
 		isExternal?: boolean;
+		/** Sessione che si sta riprendendo: la riga lo mostra finche' non e' pronta (R-MI-88). */
+		pendingSessionId?: string | null;
 	} = $props();
 
 	const tasks = $derived(taskStore.tasksFor(projectPath).filter((t) => t.status !== 'dispatching'));
@@ -301,6 +304,7 @@
 				{currentSessionId}
 				onResume={onResumeSession}
 				copies={sessionCopies}
+				{pendingSessionId}
 			/>
 		</div>
 	{:else if view === 'rules'}

@@ -3,10 +3,11 @@
  *
  * Il backend del collegamento emette codici stabili (`permission_denied:agents`,
  * `version_incompatible`, `pairing_revoked`, `timeout_unknown_outcome`,
- * `link_disabled`, `path_outside_roots`, `machine_unreachable`) invece di frasi
- * inglesi: il codice resta utile nel log e sul filo, mentre qui diventa una
- * frase nella lingua attiva con il nome della macchina. Un errore senza codice
- * non si inventa una traduzione: resta il suo testo, com'era prima.
+ * `link_not_responding`, `link_disabled`, `path_outside_roots`,
+ * `machine_unreachable`) invece di frasi inglesi: il codice resta utile nel log
+ * e sul filo, mentre qui diventa una frase nella lingua attiva con il nome
+ * della macchina. Un errore senza codice non si inventa una traduzione: resta
+ * il suo testo, com'era prima.
  */
 
 import { m } from '#lib/paraglide/messages.js';
@@ -72,6 +73,10 @@ export function linkErrorText(error: unknown, machineName?: string): string {
 			return m.link_error_pairing_revoked({ machine });
 		case 'timeout_unknown_outcome':
 			return m.link_error_timeout_unknown_outcome({ machine });
+		case 'link_not_responding':
+			// D-TM1: la lettura si e' arresa entro la scadenza breve; l'azione non
+			// e' partita, quindi si puo' riprovare senza paura.
+			return m.tm_link_not_responding({ machine });
 		case 'link_disabled':
 			return m.link_error_link_disabled();
 		case 'path_outside_roots':

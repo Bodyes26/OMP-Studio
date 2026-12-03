@@ -10,10 +10,14 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { type Project } from '#lib/stores/projects.svelte.ts';
-	import { elsewhereOpenItems, openRemoteFile, openRemotePreview } from '#lib/remote/openItems.ts';
+	import { elsewhereOpenItems, openRemoteFile, openRemotePreview, type CopyEnter } from '#lib/remote/openItems.ts';
 	import { IconFile, IconViewPreview } from '#lib/icons.ts';
 
-	let { project }: { project: Project } = $props();
+	let { project, onSwitchCopy }: {
+		project: Project;
+		/** Porta la finestra sulla copia e sulla corsia dell'elemento (R-MI-85). */
+		onSwitchCopy: CopyEnter;
+	} = $props();
 
 	/**
 	 * Solo le copie raggiungibili che non sono gia' a video in questa finestra
@@ -35,7 +39,7 @@
 						<button
 							type="button"
 							class="open-row"
-							onclick={() => void openRemotePreview(entry.copy.project, lane, lane.previewFile!)}
+							onclick={() => void openRemotePreview(entry.copy.project, lane, lane.previewFile!, onSwitchCopy)}
 						>
 							<IconViewPreview />
 							<span class="open-file">{lane.previewFile}</span>
@@ -47,7 +51,7 @@
 							type="button"
 							class="open-row"
 							aria-current={file === lane.activeFile ? 'true' : undefined}
-							onclick={() => void openRemoteFile(entry.copy.project, lane, file)}
+							onclick={() => void openRemoteFile(entry.copy.project, lane, file, onSwitchCopy)}
 						>
 							<IconFile />
 							<span class="open-file">{file}</span>

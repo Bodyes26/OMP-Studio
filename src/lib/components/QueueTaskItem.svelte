@@ -37,6 +37,7 @@
 	import { resolveTaskModelBadge } from './taskModelBadge.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import type { StartTarget } from '#lib/stores/autoDispatchGate.ts';
+	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 
 	/**
 	 * Un task della coda, condiviso da pannello Agente e cassetto globale.
@@ -97,6 +98,13 @@
 	const label = $derived(taskLabel(task) || m.queue_drawer_title_new_task());
 	const imageCount = $derived(task.images?.length ?? 0);
 	const launchDisabled = $derived(!task.prompt.trim() && imageCount === 0);
+	/**
+	 * Avvio in corso (R-MI-88, TM-7): la riga dice su quale macchina sta
+	 * partendo finche' l'esito non arriva, anche con l'editor gia' chiuso.
+	 * Finche' e' segnato, «Avvia» non riparte: un doppio clic non duplica.
+	 */
+	const startPending = $derived(taskStartPending.forTask(task.id));
+	const launchBusy = $derived(launchDisabled || startPending !== null);
 	const isQueued = $derived(task.status === 'queued');
 	// COM-002: un task in esecuzione non offre Elimina, la riga sparirebbe sotto l'agente.
 	const deletable = $derived(task.status !== 'in_progress');
@@ -290,7 +298,7 @@
 				kind: 'item',
 				label: m.queue_drawer_run_btn(),
 				icon: IconPlay,
-				disabled: launchDisabled,
+				disabled: launchBusy,
 				run: () => onLaunch({ shiftKey: false, ctrlKey: false })
 			},
 			{
@@ -298,7 +306,7 @@
 				label: m.queue_task_new_lane(),
 				icon: IconGitBranch,
 				shortcut: 'Shift+Click',
-				disabled: launchDisabled,
+				disabled: launchBusy,
 				run: () => onLaunch({ shiftKey: true, ctrlKey: false })
 			},
 			{ kind: 'item', label: m.queue_drawer_edit_btn_title(), icon: IconPencil, run: onEdit },
@@ -461,6 +469,12 @@
 					<span>{m.queue_drawer_status_abandoned()}</span>
 				</span>
 			{/if}
+			{#if startPending}
+				<span class="chip status starting">
+					<StatusMark status="running" active={true} />
+					<span>{m.tm_task_start_pending({ machine: startPending.machine })}</span>
+				</span>
+			{/if}
 			{#if isQueued && task.schedule}<ScheduleChip {task} />{/if}
 			{#if remoteConfirmation && onOpenRemoteConfirmation}
 				<button
@@ -514,7 +528,7 @@
 					class="ui-button ui-button-secondary action run"
 					class:blocked
 					class:attention={blocked && attention}
-					disabled={launchDisabled}
+					disabled={launchBusy}
 					aria-expanded={blocked ? explainOpen : undefined}
 					aria-controls={blocked ? explainId : undefined}
 					aria-label={blocked
@@ -529,7 +543,7 @@
 				<button
 					type="button"
 					class="ui-button ui-button-secondary action lane"
-					disabled={launchDisabled}
+					disabled={launchBusy}
 					title={m.queue_task_new_lane_title()}
 					onclick={(event) => onLaunch({ shiftKey: true, ctrlKey: event.ctrlKey || event.metaKey })}
 				>
@@ -1026,6 +1040,10 @@
 
 	.chip.status.awaiting {
 		color: var(--warn);
+	}
+
+	.chip.status.starting {
+		color: var(--brand);
 	}
 
 	.actions,

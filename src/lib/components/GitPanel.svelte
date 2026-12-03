@@ -1,8 +1,18 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
-	const { invoke } = useProjectBackend();
+	import {
+		gitPanelCacheKey,
+		readGitPanelSnapshot,
+		writeGitPanelSnapshot,
+		type GitPanelCommit,
+		type GitPanelSnapshot,
+		type GitPanelWorkingFile
+	} from './gitPanelSnapshot.ts';
+	const backend = useProjectBackend();
+	const { invoke } = backend;
 	import {
 		IconArrowDown,
 		IconArrowUp,
@@ -39,43 +49,65 @@
 		onOpenCommitDiff?: (path: string, hash: string, short: string) => void;
 	} = $props();
 
-	interface CommitFileEntry {
-		path: string;
-		status: string;
-		insertions: number | null;
-		deletions: number | null;
-	}
+	type CommitInfo = GitPanelCommit;
+	type WorkingFile = GitPanelWorkingFile;
 
-	interface CommitInfo {
-		hash: string;
-		short: string;
-		author: string;
-		time: number;
-		subject: string;
-		files: CommitFileEntry[];
-	}
-
-	interface WorkingFile {
-		path: string;
-		status: string;
-		insertions: number | null;
-		deletions: number | null;
-	}
-
-	let branch = $state('');
-	let branches = $state<{ name: string; current: boolean }[]>([]);
+	// TM-6/D-TM4: alla riapertura della scheda il pannello parte dall'ultimo
+	// stato noto di QUESTA macchina per QUESTO progetto, attenuato e con «in
+	// lettura», invece del vuoto che sembrava «albero pulito».
+	const cachedSnapshot = untrack(() => readGitPanelSnapshot(gitPanelCacheKey(backend.machine, projectPath)));
+	let branch = $state(cachedSnapshot?.branch ?? '');
+	let branches = $state(cachedSnapshot?.branches ?? []);
 	let branchMenuOpen = $state(false);
 	let newBranchName = $state('');
-	let workingFiles = $state<WorkingFile[]>([]);
-	let lastCommit = $state<CommitInfo | null>(null);
-	let commits = $state<CommitInfo[]>([]);
+	let workingFiles = $state<WorkingFile[]>(cachedSnapshot?.workingFiles ?? []);
+	let lastCommit = $state<CommitInfo | null>(cachedSnapshot?.lastCommit ?? null);
+	let commits = $state<CommitInfo[]>(cachedSnapshot?.commits ?? []);
 	let expandedCommit = $state<string | null>(null);
-	let notRepo = $state(false);
+	let notRepo = $state(cachedSnapshot?.notRepo ?? false);
 	let refreshError = $state<string | null>(null);
 	let isRefreshing = $state(false);
 	let actionError = $state<string | null>(null);
 	let syncMessage = $state<string | null>(null);
 	let showIncomingCommits = $state(false);
+	/** Il primo esito fresco di questa scheda e' arrivato. */
+	let freshLoaded = $state(false);
+	let paintedKey = $state(untrack(() => gitPanelCacheKey(backend.machine, projectPath)));
+	let checkoutTarget = $state<string | null>(null);
+	let syncPhase = $state<'pull' | 'push' | 'sync' | 'fetch' | null>(null);
+
+	function applySnapshot(snapshot: GitPanelSnapshot | null) {
+		// Le righe arrivate dalla cache non sono nuove: nessuna animazione.
+		knownWorking = null;
+		knownCommits = null;
+		freshKeys = new Set();
+		branch = snapshot?.branch ?? '';
+		branches = snapshot?.branches ?? [];
+		workingFiles = snapshot?.workingFiles ?? [];
+		lastCommit = snapshot?.lastCommit ?? null;
+		commits = snapshot?.commits ?? [];
+		notRepo = snapshot?.notRepo ?? false;
+	}
+
+	function persistSnapshot(key: string) {
+		writeGitPanelSnapshot(key, {
+			branch,
+			branches,
+			workingFiles,
+			lastCommit,
+			commits,
+			notRepo
+		});
+	}
+
+	// La scheda puo' restare montata mentre cambia il progetto (o la macchina).
+	$effect(() => {
+		const key = gitPanelCacheKey(backend.machine, projectPath);
+		if (key === paintedKey) return;
+		paintedKey = key;
+		applySnapshot(readGitPanelSnapshot(key));
+		freshLoaded = false;
+	});
 
 	// Righe nuove: chatReveal solo per le chiavi comparse dopo la prima lettura.
 	// Montaggio, cambio scheda e cambio progetto ({#key}) restano fermi
@@ -106,9 +138,19 @@
 	let pushBehind = $state(0);
 	let pushPromptOpen = $state(false);
 
+	function phaseLabel(phase: 'pull' | 'push' | 'sync' | 'fetch'): string {
+		if (phase === 'push') return m.tm_git_phase_push();
+		if (phase === 'fetch') return m.tm_git_phase_fetch();
+		if (phase === 'pull') return m.tm_git_phase_pull();
+		return m.tm_git_phase_sync();
+	}
+
 	async function handleSync(action: 'pull' | 'push' | 'sync' | 'fetch') {
+		// Un secondo clic durante il giro non ripete il lavoro.
+		if (syncPhase !== null) return;
 		syncMessage = null;
 		actionError = null;
+		syncPhase = action;
 		try {
 			const res = await githubStore.syncRepo(projectPath, action);
 			syncMessage = res;
@@ -116,6 +158,8 @@
 			notifyGitStatusRefresh(projectPath);
 		} catch (e) {
 			actionError = String(e);
+		} finally {
+			syncPhase = null;
 		}
 	}
 
@@ -129,15 +173,20 @@
 	}
 
 	async function requestPush() {
+		if (syncPhase !== null) return;
 		syncMessage = null;
 		actionError = null;
+		// Il pulsante dice la fase: prima scarica, poi pubblica.
+		syncPhase = 'fetch';
 		try {
 			await githubStore.syncRepo(projectPath, 'fetch');
 		} catch (e) {
 			actionError = String(e);
+			syncPhase = null;
 			return;
 		}
 		const behind = githubStore.upstreamByPath[normalizedKey]?.behind ?? 0;
+		syncPhase = null;
 		if (behind > 0) {
 			pushBehind = behind;
 			pushPromptOpen = true;
@@ -188,6 +237,7 @@
 	) {
 		const targetPath = projectPath;
 		if (!targetPath) return;
+		const targetKey = gitPanelCacheKey(backend.machine, targetPath);
 
 		// Se non forzato, rispetta la soglia di 5 s per evitare tempeste di spawn git
 		if (!force && Date.now() - lastRefreshedAt < 5000) {
@@ -225,6 +275,7 @@
 				workingFiles = [];
 				lastCommit = null;
 				commits = [];
+				persistSnapshot(targetKey);
 				return;
 			}
 
@@ -245,6 +296,7 @@
 			workingFiles = nextWorking;
 			lastCommit = last;
 			commits = rec;
+			persistSnapshot(targetKey);
 			void githubStore.loadUpstreamStatus(targetPath, force);
 			// La CI passa dall'API di GitHub: solo a pannello visibile e con la
 			// cadenza del cancello (60 s), tranne quando l'utente la chiede.
@@ -262,7 +314,10 @@
 				refreshError = msg;
 			}
 		} finally {
-			if (projectPath === targetPath) isRefreshing = false;
+			if (projectPath === targetPath) {
+				isRefreshing = false;
+				freshLoaded = true;
+			}
 			end();
 		}
 	}
@@ -316,37 +371,53 @@
 			branches = res;
 			const cur = branches.find((b) => b.current);
 			if (cur) branch = cur.name;
+			persistSnapshot(gitPanelCacheKey(backend.machine, targetPath));
 		} catch {
 			// Se il branch list fallisce o non e' git, svuotiamo la lista
 			if (projectPath !== targetPath) return;
 			branches = [];
+			persistSnapshot(gitPanelCacheKey(backend.machine, targetPath));
 		}
 	}
 
 
 
 	async function checkout(name: string) {
+		// Il menu si chiude al clic: il bersaglio si legge nel trigger mentre
+		// il cambio branch e la rilettura sono in corso.
+		if (!name || checkoutTarget !== null || name === branch) return;
 		actionError = null;
+		branchMenuOpen = false;
+		checkoutTarget = name;
 		try {
 			await invoke('git_branch_checkout', { projectPath, name });
-			branchMenuOpen = false;
+			await refresh('manual', true);
+			await loadBranches();
 			notifyGitStatusRefresh(projectPath);
 		} catch (e) {
 			actionError = String(e);
+		} finally {
+			checkoutTarget = null;
 		}
 	}
 
 	async function createBranch() {
+		if (checkoutTarget !== null) return;
 		const name = newBranchName.trim();
 		if (!name) return;
 		actionError = null;
+		branchMenuOpen = false;
+		checkoutTarget = name;
 		try {
 			await invoke('git_branch_create', { projectPath, name });
 			newBranchName = '';
-			branchMenuOpen = false;
+			await refresh('manual', true);
+			await loadBranches();
 			notifyGitStatusRefresh(projectPath);
 		} catch (e) {
 			actionError = String(e);
+		} finally {
+			checkoutTarget = null;
 		}
 	}
 </script>
@@ -360,19 +431,22 @@
 		/>
 	{/if}
 	{#if notRepo}
-		<div class="empty">{m.git_no_repo()}</div>
+		<div class="empty">
+			{m.git_no_repo()}
+			{#if !freshLoaded}<span class="reading">· {m.tm_git_reading()}</span>{/if}
+		</div>
 	{:else if refreshError}
 		<div class="git-error" role="alert">
 			<span class="git-error-text" title={refreshError}>{m.ui_gitpanel_errore_git_dc97()} {refreshError}</span>
 			<button type="button" class="retry-btn" onclick={() => void refresh('manual', true)}>{m.git_btn_retry()}</button>
 		</div>
 	{:else}
-		<div class="git-top">
+		<div class="git-top" class:stale={!freshLoaded}>
 			<div class="branch-row">
 				<MenuButton
 					open={branchMenuOpen}
-					ariaLabel={`${m.git_change_branch()}: ${branch || '—'}`}
-					tooltip={m.git_change_branch()}
+					ariaLabel={`${m.git_change_branch()}: ${checkoutTarget ?? (branch || '—')}`}
+					tooltip={checkoutTarget ? m.tm_git_branch_switching({ branch: checkoutTarget }) : m.git_change_branch()}
 					width="260px"
 					className="branch-trigger"
 					onToggle={() => (branchMenuOpen = !branchMenuOpen)}
@@ -380,7 +454,10 @@
 				>
 					{#snippet trigger()}
 						<span class="branch-icon" aria-hidden="true"><IconGitBranch /></span>
-						<span class="branch-name">{branch || '—'}</span>
+						<span class="branch-name">{checkoutTarget ?? (branch || '—')}</span>
+						{#if checkoutTarget}
+							<StatusMark status="running" />
+						{/if}
 						<span class="branch-caret" aria-hidden="true"><IconChevronDown /></span>
 					{/snippet}
 					{#each branches as b (b.name)}
@@ -389,7 +466,7 @@
 							class="branch-item"
 							role="menuitemradio"
 							aria-checked={b.current}
-							disabled={b.current}
+							disabled={b.current || checkoutTarget !== null}
 							onclick={() => checkout(b.name)}
 						>
 							<span class="branch-check" aria-hidden="true">{#if b.current}<IconCheck />{/if}</span>
@@ -465,40 +542,40 @@
 								type="button"
 								class="ui-button ui-button-primary btn-sync"
 								onclick={() => handleSync('pull')}
-								disabled={isSyncing}
-								title={m.git_pull_title()}
+								disabled={isSyncing || syncPhase !== null}
+								title={syncPhase ? phaseLabel(syncPhase) : m.git_pull_title()}
 							>
-								{isSyncing ? '…' : 'Pull'}
+								{syncPhase ? phaseLabel(syncPhase) : isSyncing ? '…' : 'Pull'}
 							</button>
 						{:else if upstream.ahead > 0 && upstream.behind === 0}
 							<button
 								type="button"
 								class="ui-button ui-button-primary btn-sync"
 								onclick={() => void requestPush()}
-								disabled={isSyncing}
-								title={m.git_push_title()}
+								disabled={isSyncing || syncPhase !== null}
+								title={syncPhase ? phaseLabel(syncPhase) : m.git_push_title()}
 							>
-								{isSyncing ? '…' : 'Push'}
+								{syncPhase ? phaseLabel(syncPhase) : isSyncing ? '…' : 'Push'}
 							</button>
 						{:else if upstream.ahead > 0 && upstream.behind > 0}
 							<button
 								type="button"
 								class="ui-button ui-button-primary btn-sync"
 								onclick={() => handleSync('sync')}
-								disabled={isSyncing}
-								title={m.git_sync_title()}
+								disabled={isSyncing || syncPhase !== null}
+								title={syncPhase ? phaseLabel(syncPhase) : m.git_sync_title()}
 							>
-								{isSyncing ? '…' : 'Sync'}
+								{syncPhase ? phaseLabel(syncPhase) : isSyncing ? '…' : 'Sync'}
 							</button>
 						{:else}
 							<button
 								type="button"
 								class="ui-button ui-button-secondary btn-sync"
 								onclick={() => handleSync('fetch')}
-								disabled={isSyncing}
-								title={m.git_fetch_title()}
+								disabled={isSyncing || syncPhase !== null}
+								title={syncPhase ? phaseLabel(syncPhase) : m.git_fetch_title()}
 							>
-								{isSyncing ? '…' : 'Fetch'}
+								{syncPhase ? phaseLabel(syncPhase) : isSyncing ? '…' : 'Fetch'}
 							</button>
 						{/if}
 					</div>
@@ -557,16 +634,20 @@
 
 		<div class="section-label">
 			{m.git_uncommitted()}
-			{#if isRefreshing}<StatusMark status="running" />{/if}
+			{#if isRefreshing || !freshLoaded}<StatusMark status="running" />{/if}
+			{#if !freshLoaded}<span class="reading">{m.tm_git_reading()}</span>{/if}
 			{#if workingFiles.length > 0}<span class="count">{workingFiles.length}</span>{/if}
 		</div>
-		{#if workingFiles.length === 0}
+		{#if !freshLoaded && workingFiles.length === 0}
+			<div class="empty reading-row">{m.tm_git_reading()}</div>
+		{:else if workingFiles.length === 0}
 			<div class="empty">{m.git_clean_tree()}</div>
 		{:else}
 			{#each workingFiles as f (f.path)}
 				<button
 					type="button"
 					class="file-row"
+					class:stale={!freshLoaded}
 					in:chatReveal={{ duration: freshKeys.has(f.path) ? undefined : 0 }}
 					title={m.l10n_cmp_git_file_diff_head_title({ path: f.path })}
 					onclick={() => onOpenWorkingDiff?.(f.path)}
@@ -593,6 +674,7 @@
 			<button
 				type="button"
 				class="commit-row"
+				class:stale={!freshLoaded}
 				aria-expanded={expandedCommit === lastCommit.hash}
 				onclick={() => toggleCommit(lastCommit!.hash)}
 				title={lastCommit.hash}
@@ -643,6 +725,7 @@
 				<button
 					type="button"
 					class="commit-row"
+					class:stale={!freshLoaded}
 					in:chatReveal={{ duration: freshKeys.has(c.hash) ? undefined : 0 }}
 					aria-expanded={expandedCommit === c.hash}
 					onclick={() => toggleCommit(c.hash)}
@@ -1197,6 +1280,17 @@
 		padding: 2px var(--space-3);
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
+	}
+
+	/* TM-6/D-TM4: l'ultimo dato noto resta leggibile ma si vede che e' fermo. */
+	.stale {
+		opacity: 0.55;
+	}
+
+	.reading,
+	.reading-row {
+		color: var(--ink-faint);
+		font-size: var(--text-meta);
 	}
 
 	.git-error {

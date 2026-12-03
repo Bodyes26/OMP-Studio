@@ -19,6 +19,7 @@
 	import type { StartTarget } from '#lib/stores/autoDispatchGate.ts';
 	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
 	import type { RemoteConfirmationEntry } from '#lib/remote/remoteConfirmations.ts';
+	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 
 	let {
 		open = false,
@@ -310,6 +311,7 @@
 										aria-label={blocked
 											? m.gate_explain_first_aria({ project: group.project.name })
 											: m.queue_drawer_run_first_aria({ project: group.project.name })}
+										disabled={taskStartPending.forTask(first.task.id) !== null}
 										onclick={(event) => runTask(first.project.id, first.task.id, gate, { shiftKey: event.shiftKey, ctrlKey: event.ctrlKey })}
 									>
 										{m.queue_drawer_run_first_btn()}

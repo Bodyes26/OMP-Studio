@@ -357,8 +357,8 @@ pub fn redact_url_credentials(url_str: &str) -> String {
 /// che vengono affettati: calcolare l'indice su `to_lowercase()` lo disallinea
 /// per i caratteri la cui minuscola cambia lunghezza (`U+0130` -> `i` + `U+0307`)
 /// e qui il testo arriva dalla pagina remota (dialoghi, console, rete), quindi
-/// un `alert()` costruito ad arte diventerebbe un panic e - con `panic = "abort"`
-/// nel profilo release - la terminazione dell'intero processo Studio.
+/// un `alert()` costruito ad arte diventerebbe un panic nel thread che gestisce
+/// la pagina.
 pub fn redact_sensitive_string(text: &str) -> String {
     const NEEDLE: &[u8] = b"bearer ";
     let bytes = text.as_bytes();

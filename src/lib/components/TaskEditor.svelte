@@ -55,6 +55,7 @@
 	import { rvLift } from '#lib/agent/motion.ts';
 	import { projectStore, pathKey, type Project } from '#lib/stores/projects.svelte.ts';
 	import { startTargetForProject } from '#lib/stores/startTargets.ts';
+	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
 	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
@@ -148,6 +149,9 @@
 		freshGeneratedTitle({ prompt, title: task.title, titleHash: task.titleHash }) || m.agent_panel_new_task_btn()
 	);
 	const hasContent = $derived(prompt.trim().length > 0 || attachedImages.length > 0);
+	// Avvio gia' in corso per questo task (R-MI-88, TM-7): «Avvia» resta spento
+	// finche' l'esito non arriva, cosi' un doppio clic non lo fa partire due volte.
+	const startPending = $derived(taskStartPending.forTask(task.id));
 	const activeRole = $derived<RoleChoice>(
 		ROLE_CHOICES.includes(options.role as RoleChoice) ? (options.role as RoleChoice) : 'custom'
 	);
@@ -642,7 +646,7 @@
 	function runTask(newLane: boolean) {
 		activeMenu = null;
 		saveTask();
-		if (!hasContent || !onRunTask) return;
+		if (!hasContent || !onRunTask || startPending) return;
 		presentedTaskId = null;
 		onRunTask(task.id, { newLane });
 	}
@@ -836,7 +840,7 @@
 												type="button"
 												role="menuitem"
 												class="run-option"
-												disabled={!hasContent}
+												disabled={!hasContent || startPending !== null}
 												onclick={() => runTask(false)}
 											>
 												<span class="run-icon"><IconPlay /></span>
@@ -846,7 +850,7 @@
 												type="button"
 												role="menuitem"
 												class="run-option"
-												disabled={!hasContent}
+												disabled={!hasContent || startPending !== null}
 												onclick={() => runTask(true)}
 											>
 												<span class="run-icon"><IconGitBranch /></span>

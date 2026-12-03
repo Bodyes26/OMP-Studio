@@ -107,12 +107,16 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 opt-level = 3
 lto = "thin"
 codegen-units = 16
-panic = "abort"
+# Niente `panic = "abort"`: wry protegge le risposte dei protocolli personalizzati
+# con `objc2::exception::catch`, che sotto abort non puo' catturare nulla. Una
+# risposta a un WKURLSchemeTask gia' fermato da WebKit (`didReceiveResponse:`)
+# lancia un'eccezione Objective-C e con abort chiudeva Studio (crash macOS del
+# 2026-12-03, «panic in a function that cannot unwind» su tokio-rt-worker).
 strip = true
 
 # Profilo delle nightly Windows (scripts/publish-nightly.mjs, workflow nightly):
 # tempo di compilazione prima di velocita' e dimensione. Eredita da release
-# panic abort, strip e assenza di debug info/assertions: non e' una build dev.
+# strip e assenza di debug info/assertions: non e' una build dev.
 # Il crate dell'app non viene ottimizzato (opt-level 0, niente LTO); le
 # dipendenze restano a opt-level 2 e, compilate una volta, si riusano fra le
 # nightly. Misure in ricerca/nightly-windows-profili-2026-09-30.md:

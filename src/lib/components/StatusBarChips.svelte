@@ -9,6 +9,7 @@
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
 	import { projectGroup } from '#lib/stores/projectMachines.svelte.ts';
 	import { machinesChipSummary, type MachineDotState } from '#lib/stores/machineStatus.ts';
+	import { pendingCalls, pendingCommandLabel, pendingSeconds, PENDING_STILL_RUNNING_MS } from '#lib/backend/pendingCalls.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { contextMenu } from '#lib/contextMenu.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -51,6 +52,29 @@
 	});
 	const syncing = $derived(copySyncStore.anyRunning);
 
+	// TM-3 (D-TM3): i gesti che aspettano un'altra macchina da oltre 400 ms.
+	// Il registro li fa avanzare da solo, cosi' eta' e frase lunga si aggiornano.
+	const waits = $derived(pendingCalls.waitingMachines().map((wait) => ({
+		...wait,
+		name: summary.dots.find((dot) => dot.id === wait.machine)?.name ?? wait.machine
+	})));
+	const oldestWait = $derived(waits[0] ?? null);
+	const waitTitle = $derived.by(() => {
+		const wait = oldestWait;
+		if (!wait || wait.oldestStartedAt === null) return null;
+		const args = {
+			machine: wait.name,
+			command: pendingCommandLabel(wait.oldestCommand ?? ''),
+			seconds: pendingSeconds(wait)
+		};
+		// D-TM1: oltre 5 s un'azione lunga non e' un guasto, ma va detto che sta
+		// ancora girando sull'altra macchina.
+		return Date.now() - wait.oldestStartedAt >= PENDING_STILL_RUNNING_MS
+			? m.tm_pending_still_running(args)
+			: m.tm_pending_chip_title(args);
+	});
+	const machinesTitle = $derived(waitTitle ?? m.machines_chip_title());
+
 	let machinesOpen = $state(false);
 	let machinesAnchor = $state<HTMLElement | null>(null);
 
@@ -58,7 +82,7 @@
 	// in corso: i punti colorati da soli non bastano a chi non li vede.
 	const machinesAria = $derived(m.machines_chip_aria({
 		devices: summary.dots.map((dot) => `${dot.name} (${stateLabel(dot.state)})`).join(', ')
-	}) + (syncing ? ` · ${m.machines_chip_syncing()}` : ''));
+	}) + (syncing ? ` · ${m.machines_chip_syncing()}` : '') + (waitTitle ? ` · ${waitTitle}` : ''));
 
 	function stateLabel(state: MachineDotState): string {
 		switch (state) {
@@ -103,7 +127,7 @@
 {/if}
 
 {#if summary.visible}
-	<Tooltip text={m.machines_chip_title()} placement="top">
+	<Tooltip text={machinesTitle} placement="top">
 		<button
 			type="button"
 			class="statusbar-chip brand machines-chip"
@@ -115,6 +139,9 @@
 		>
 			{#if syncing}
 				<span class="sync-mark" aria-hidden="true"><IconRefresh size={12} /></span>
+			{/if}
+			{#if oldestWait}
+				<span class="pending-dot" aria-hidden="true"></span>
 			{/if}
 			<span class="dots" aria-hidden="true">
 				{#each summary.dots as dot (dot.id)}
@@ -301,7 +328,25 @@
 	@keyframes machines-spin {
 		to { transform: rotate(360deg); }
 	}
+	/* Un gesto aspetta un'altra macchina (D-TM3): punto che pulsa, non una
+	   rotella: la rotella dice «sto lavorando», il punto dice «sto aspettando». */
+	.machines-chip .pending-dot {
+		width: 5px;
+		height: 5px;
+		border-radius: var(--radius-full);
+		background: var(--brand);
+		animation: machines-pulse 1100ms ease-in-out infinite;
+	}
+	@keyframes machines-pulse {
+		0%, 100% { opacity: 0.35; }
+		50% { opacity: 1; }
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.sync-mark { animation: none; }
+		.machines-chip .pending-dot { animation: none; opacity: 1; }
+	}
+	:global(:root[data-animations="false"]) .machines-chip .pending-dot {
+		animation: none;
+		opacity: 1;
 	}
 </style>

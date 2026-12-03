@@ -31,6 +31,9 @@
 	// leggibile invece di diventare una riga senza titolo.
 	let phoneName = $state('');
 	let now = $state(Date.now());
+	/** Revoca della macchina sostituita in volo: il dialogo lo dice (R-MI-88). */
+	let replacing = $state(false);
+	let replaceError = $state('');
 
 	// L'elenco si aggiorna da sé («vista l'ultima volta» dipende dal tempo).
 	$effect(() => {
@@ -247,16 +250,29 @@
 	open={replacement !== null}
 	title={m.devices_replace_title()}
 	message={m.devices_replace_message({ name: replacement?.name ?? '' })}
-	confirmLabel={m.devices_replace_confirm()}
 	tone="danger"
-	confirmDisabled={linkStore.busy}
-	onCancel={() => linkStore.dismissReplacement()}
+	confirmLabel={replacing ? m.tm_devices_revoking() : m.devices_replace_confirm()}
+	confirmDisabled={linkStore.busy || replacing}
+	onCancel={() => { if (!replacing) { replaceError = ''; linkStore.dismissReplacement(); } }}
 	onConfirm={() => {
 		const peer = replacement;
-		if (!peer) return;
-		void linkStore.revoke(peer.id).finally(() => linkStore.dismissReplacement());
+		if (!peer || replacing) return;
+		replaceError = '';
+		replacing = true;
+		void linkStore.revoke(peer.id)
+			// Si chiude solo con l'esito: un errore lascia la domanda aperta con
+			// la sua frase, cosi' si puo' riprovare (R-MI-88).
+			.then(() => linkStore.dismissReplacement())
+			.catch((reason: unknown) => { replaceError = reason instanceof Error ? reason.message : String(reason); })
+			.finally(() => { replacing = false; });
 	}}
-/>
+>
+	{#if replacing}
+		<p class="pending-line" role="status">{m.tm_devices_revoking()}</p>
+	{:else if replaceError}
+		<p class="pending-error" role="alert">{replaceError}</p>
+	{/if}
+</ConfirmDialog>
 
 <style>
 	.device-tabs { display: flex; gap: var(--space-2); border-bottom: 1px solid var(--line); }
@@ -392,5 +408,18 @@
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 		line-height: 1.45;
+	}
+
+	.pending-line {
+		margin: 8px 0 0;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+	}
+
+	.pending-error {
+		margin: 8px 0 0;
+		font-size: var(--text-caption);
+		color: var(--danger);
+		overflow-wrap: anywhere;
 	}
 </style>

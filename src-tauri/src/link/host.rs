@@ -82,6 +82,21 @@ pub(super) struct PendingAction {
     pub result: tokio::sync::oneshot::Sender<ActionResult>,
 }
 
+/// `true` se l'azione host e' una lettura (R-MI-83): la scadenza breve che
+/// la finestra chiede vale solo per quelle, un avvio o un trasferimento non
+/// si accorciano a 15 s solo perche' l'involucro e' Lettura nel catalogo.
+pub(super) fn is_read_action(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|value| is_read_action_value(&value))
+}
+
+/// Come `is_read_action`, sul corpo gia' letto dall'host: la stessa regola
+/// vale sul chiamante e sull'host, altrimenti una richiesta da 60 s verrebbe
+/// tagliata a 15 s dal lato che la esegue.
+pub(super) fn is_read_action_value(value: &Value) -> bool {
+    let kind = value.get("command").unwrap_or(value).get("kind").and_then(Value::as_str);
+    kind.is_some_and(|kind| matches!(action_permission(kind), Ok("read")))
+}
+
 fn action_permission(kind: &str) -> Result<&'static str, String> {
     match kind {
         "get_task" | "refresh_quota" | "chat_history" | "list_project_folders" | "composer_catalog"
@@ -137,32 +152,39 @@ impl Runtime {
     }
 
     async fn host_action(&self, peer: Option<String>, command: Value) -> ActionResult {
-        let kind = command.get("kind").and_then(Value::as_str).ok_or_else(|| json!("Missing host action kind"))?;
-        let permission = action_permission(kind).map_err(Value::String)?;
+        let kind = command.get("kind").and_then(Value::as_str).ok_or_else(|| json!("Missing host action kind"))?.to_owned();
+        let permission = action_permission(&kind).map_err(Value::String)?;
+        // TM-1 (R-MI-82): l'azione vera e' `command.kind`, non l'involucro
+        // `link_host_action`; la riga `link` porta macchina, comando, durata
+        // ed esito.
+        let mut trace = LinkTrace::new(format!("host_action machine={} command={kind}", peer.as_deref().unwrap_or("local")));
         let name = if let Some(id) = &peer {
             self.authorize_action(id, &command).map_err(Value::String)?;
             self.config.lock().peers.get(id).ok_or_else(|| json!(PAIRING_REVOKED))?.name.clone()
         } else { self.config.lock().name.clone() };
         // Stessa regola di `serve_request`: una riga INFO per le azioni, un
         // conteggio per le letture (S2-07).
-        self.log_command(&name, kind, permission);
-        if let Some(id) = &peer { self.audit(id, permission, kind, &command); }
+        self.log_command(&name, &kind, permission);
+        if let Some(id) = &peer { self.audit(id, permission, &kind, &command); }
         let command_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.actions.lock().insert(command_id.clone(), PendingAction { result: tx });
         // MI-12: la scadenza si decide prima di cedere il comando all'evento.
-        let timeout = command_timeout(kind);
+        let timeout = command_timeout(&kind);
         let event = json!({ "commandId": command_id, "device": { "id": peer.as_deref().unwrap_or(&self.id), "name": name }, "command": command });
         if let Err(error) = self.app.emit_to("main", "link:command", &event) {
             self.actions.lock().remove(&command_id);
-            return Err(json!(error.to_string()));
+            let error = json!(error.to_string());
+            trace.done(trace_outcome(error.as_str()));
+            return Err(error);
         }
         // Un avvio o una conferma scadono prima e dicono che l'esito non e'
         // noto; le azioni lunghe tengono il tetto di sempre.
-        let result = tokio::time::timeout(timeout, rx).await;
-        self.actions.lock().remove(&command_id);
-        result.map_err(|_| json!(TIMEOUT_UNKNOWN_OUTCOME))?
-            .map_err(|_| json!("Host action response was interrupted"))?
+        let result = tokio::time::timeout(timeout, rx).await
+            .map_err(|_| json!(TIMEOUT_UNKNOWN_OUTCOME))
+            .and_then(|answer| answer.map_err(|_| json!("Host action response was interrupted")))?;
+        trace.done(trace_outcome(result.as_ref().err().map(|error| error.as_str().unwrap_or("error"))));
+        result
     }
 }
 

@@ -135,3 +135,33 @@ export class SingleOperationGate {
 		return this.current;
 	}
 }
+
+/**
+ * La riga «avvio» scritta prima della chiamata all'altra macchina (R-MI-88):
+ * chi guarda la tessera vede che l'aggiornamento e' partito anche quando la
+ * risposta dell'altra macchina tarda.
+ */
+export function withProvisionalStatus<T>(
+	statuses: Record<string, T>,
+	machineId: string,
+	row: T
+): Record<string, T> {
+	return { ...statuses, [machineId]: row };
+}
+
+/**
+ * Toglie la riga provvisoria di questa richiesta, se e' ancora quella. Un
+ * riscontro vero arrivato nel frattempo (o quello di un'altra operazione)
+ * resta: un esito tardivo non deve cancellare lo stato che l'ha sostituita.
+ * `null` quando non c'e' niente da togliere.
+ */
+export function withoutProvisionalStatus<T extends { operationId?: string | null }>(
+	statuses: Record<string, T>,
+	machineId: string,
+	operationId: string
+): Record<string, T> | null {
+	const current = statuses[machineId];
+	if (!current || current.operationId !== operationId) return null;
+	const { [machineId]: _done, ...rest } = statuses;
+	return rest;
+}

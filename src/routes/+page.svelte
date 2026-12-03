@@ -49,7 +49,10 @@
 	import MovedSessionDialog from '#lib/agent/components/MovedSessionDialog.svelte';
 	import { closePreviews } from '#lib/backend/remotePreview.svelte.ts';
 	import { ompSync } from '#lib/backend/ompSync.svelte.ts';
-	import { continueSessionOn, moveErrorText, noteMoveOutcome, sessionMoveManifest } from '#lib/agent/sessionMove.ts';
+	import { continueSessionOn, moveErrorText, noteMoveOutcome, sessionMoveManifest, type SwitchResult } from '#lib/agent/sessionMove.ts';
+	import { copySwitchPlan, type CopySwitchDestination } from '#lib/agent/machineSwitch.ts';
+	import { beginTransit, endTransit, updateTransit } from '#lib/agent/machineTransit.ts';
+	import MachineTransitVeil from '#lib/components/MachineTransitVeil.svelte';
 	import AutomationsView from '#lib/components/automations/AutomationsView.svelte';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { presenceStore } from '#lib/automations/presence.svelte.ts';
@@ -127,6 +130,7 @@
 	import { rulesStore } from '#lib/stores/rules.svelte.ts';
 	import { PANEL_SPLIT as SPLIT, DEFAULT_COLUMN_ORDER, panelScope, panelMetrics, resizePanel, panelKeyValue, panelPlacement, filesOnRight, type PanelGeometry, type SplitterAxis } from '#lib/panelGeometry.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type TaskRunLaneContext } from '#lib/stores/tasks.svelte.ts';
+	import { runTaskStart, taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 	import { parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
 	import type { RemoteDispatchAnswer, RemoteDispatchOutcome } from '$remote-protocol';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
@@ -189,7 +193,7 @@
 		reviewProjectProfile,
 		type ProjectProfileReview
 	} from '#lib/lanes/laneProfile.ts';
-	import { MAIN_LANE_ID, type AgentLane, type ProjectId } from '#lib/types/lanes.ts';
+	import { MAIN_LANE_ID, type AgentLane, type LaneId, type ProjectId } from '#lib/types/lanes.ts';
 	import {
 		laneSurfaceStore,
 		type LaneDiagramPayload,
@@ -1051,9 +1055,10 @@
 	let originChecking = false;
 
 	/**
-	 * IMP-007: prima di avviare un lavoro, le copie indietro rispetto a origin.
-	 * Il controllo vale su tutte le copie del progetto, non solo su quella che
-	 * eseguirà il lavoro; l'utente può aggiornare prima o partire comunque.
+	 * IMP-007: prima di avviare un lavoro, la copia che lo eseguira' e' indietro
+	 * rispetto a origin? Solo quella (R-MI-88, TM-7): interrogare ogni copia in
+	 * linea aggiungeva il fetch di tutte le altre macchine a ogni «Avvia».
+	 * L'utente può aggiornare prima o partire comunque.
 	 * L'avvio automatico della coda è escluso: non c'è nessuno a rispondere a
 	 * una domanda, e le regole della coda restano quelle di R-MI-15.
 	 */
@@ -1063,9 +1068,12 @@
 		if (!project?.canonicalProjectPath || projectGroup(project).length < 2) return true;
 		if (originChecking || originPrompt !== null) return false;
 		originChecking = true;
+		// La macchina del lavoro: quella della tessera da cui si avvia. Per le
+		// riprese e' la macchina dove vive la sessione, la stessa della tessera.
+		const runningMachineId = project.machineId ?? LOCAL_MACHINE;
 		try {
 			originUpdateError = [];
-			const check = await checkOriginBehind(project, onProgress).catch(() => null);
+			const check = await checkOriginBehind(project, { onProgress, runningMachineId }).catch(() => null);
 			if (!check || check.behind.length === 0) return true;
 			originPrompt = { projectId, check };
 		} finally {
@@ -1097,7 +1105,9 @@
 			// così l'utente vede cosa blocca e può ancora partire comunque.
 			originUpdateError = outcome.failed.map((entry) => m.git_preflight_failed({ machine: entry.machine, error: entry.error }));
 			const project = projectStore.projects.find((candidate) => candidate.id === prompt.projectId);
-			const remaining = project ? await checkOriginBehind(project).catch(() => null) : null;
+			const remaining = project
+				? await checkOriginBehind(project, { runningMachineId: project.machineId ?? LOCAL_MACHINE }).catch(() => null)
+				: null;
 			if (remaining && originPrompt) originPrompt = { ...originPrompt, check: remaining };
 		} finally {
 			originUpdating = false;
@@ -1681,15 +1691,23 @@
 
 	/**
 	 * Apre la copia di un'altra macchina e ne riprende la sessione scelta:
-	 * una sessione vive dove è nata e non si sposta (la fase 3 lo farà, R-MI-14).
+	 * una sessione vive dove e' nata e non si sposta (la fase 3 lo fara',
+	 * R-MI-14). Il passaggio non porta con se' la chat che si sta guardando
+	 * (R-MI-85): si attiva la copia come una chat vuota, con le modifiche non
+	 * committate che seguono (R-MI-63), e solo dopo si riprende la sessione
+	 * scelta. Velo e fasi: controllo, apertura, ripresa.
 	 */
-	function switchToCopyMachine(p: Project, machineId: string, sessionId: string): void {
+	async function switchToCopyMachine(p: Project, machineId: string, sessionId: string): Promise<void> {
+		const from = projectStore.projects.find((copy) => copy.id === projectStore.activeId) ?? p;
 		const target = projectOrder.copiesOf(p).find((copy) => copy.machineId === machineId);
-		if (!target) return;
-		projectStore.setActive(target.id);
-		// Lo switch ricrea la superficie della copia: la ripresa parte quando
-		// la sessione di quella macchina è pronta, non prima.
-		queueMicrotask(() => void handleResumeSession(target.id, sessionId));
+		if (!target || target.id === from.id) return;
+		// Il segno sulla riga parte dal clic, non dall'arrivo (R-MI-88).
+		pendingResumeSessionId = sessionId;
+		try {
+			await switchCopy(from, target, { sessionId });
+		} finally {
+			if (pendingResumeSessionId === sessionId) pendingResumeSessionId = null;
+		}
 	}
 
 	function machineChoicesFor(p: Project): MachineChoice[] {
@@ -1747,7 +1765,106 @@
 		projectStore.setActive(target.id);
 	}
 
-	async function switchCopy(from: Project, to: Project): Promise<void> {
+	/**
+	 * Un passaggio alla volta: un secondo clic durante l'attesa non ripete il
+	 * lavoro (R-MI-88), e il velo gia' aperto dice che si sta andando.
+	 */
+	let copySwitchInFlight = false;
+
+	/**
+	 * Unico ingresso del passaggio fra copie dello stesso progetto (R-MI-85):
+	 * tessera del composer, «Nuove chat su», scheda di una corsia dell'altra
+	 * copia, ripresa dallo storico, «Gia' aperto». Porta con se' le modifiche
+	 * non committate (R-MI-63) e aspetta la sessione di arrivo.
+	 */
+	async function enterCopy(toId: string, destination: CopySwitchDestination = {}): Promise<void> {
+		const to = projectStore.projects.find((copy) => copy.id === toId);
+		if (!to) return;
+		const from = projectStore.activeProject;
+		if (!from || from.id === to.id) {
+			// Stessa copia: resta solo la destinazione (una corsia).
+			await showLaneOfCopy(to, destination.laneId);
+			return;
+		}
+		if (!projectOrder.copiesOf(from).some((copy) => copy.id === to.id)) {
+			// Un altro progetto: si cambia vista e basta, niente velo intero
+			// (D-TM2). La colonna chat dice che la sessione si sta aprendo.
+			projectStore.setActive(to.id);
+			await showLaneOfCopy(to, destination.laneId);
+			return;
+		}
+		await switchCopy(from, to, destination);
+	}
+
+	/** Mostra la corsia richiesta sulla copia gia' attiva. */
+	async function showLaneOfCopy(copy: Project, laneId: string | null | undefined): Promise<void> {
+		if (!laneId || projectStore.activeId !== copy.id) return;
+		if (projectStore.activeProject?.lane.laneId === laneId) return;
+		await laneOrchestrator.switchLane(copy.id as ProjectId, laneId as LaneId);
+	}
+
+	/**
+	 * Il cambio macchina dietro al velo del passaggio (R-MI-81): il velo compare
+	 * al clic e resta finche' la copia di arrivo non risponde, cosi' i secondi
+	 * in rete non sembrano un clic perso. Con una destinazione il velo dice
+	 * anche la fase: apertura della copia, poi la corsia o la sessione scelta.
+	 */
+	async function switchCopy(from: Project, to: Project, destination: CopySwitchDestination = {}): Promise<void> {
+		if (copySwitchInFlight) return;
+		copySwitchInFlight = true;
+		const plan = copySwitchPlan(destination);
+		const transitKey = laneSessionKey(from.id, from.lane.laneId);
+		const ticket = beginTransit(transitKey, machineName(from.machineId), machineName(to.machineId));
+		try {
+			const result = plan.decision === 'instant'
+				? await runInstantCopySwitch(from, to)
+				: await runCopySwitch(from, to);
+			if (result === 'instant') projectStore.setActive(to.id);
+			// Bloccato, annullato o prenotato: la finestra resta dove l'utente
+			// sta guardando, senza fasi inventate.
+			if (result !== 'instant' && result !== 'moved') return;
+			updateTransit(transitKey, { phase: 'open' });
+			await showLaneOfCopy(to, plan.laneId);
+			await arrivalReady(to);
+			if (!plan.sessionId) return;
+			updateTransit(transitKey, { phase: 'resume' });
+			await handleResumeSession(to.id, plan.sessionId);
+		} finally {
+			copySwitchInFlight = false;
+			endTransit(ticket);
+		}
+	}
+
+	/**
+	 * Passaggio che non sposta la chat corrente: la ripresa di una sessione
+	 * scelta (R-MI-85) vuole un'altra conversazione, non quella a video. Le
+	 * modifiche non committate seguono come in un passaggio a chat vuota.
+	 */
+	async function runInstantCopySwitch(from: Project, to: Project): Promise<SwitchResult> {
+		return continueSessionOn(from, to, undefined, async () => undefined);
+	}
+
+	/**
+	 * Aspetta che la copia di arrivo abbia la sua sessione pronta, al massimo
+	 * 15 s: la superficie la crea al montaggio, quindi all'inizio puo' mancare.
+	 * Se l'utente passa altrove o la corsia e' a terminale non c'e' nulla da
+	 * aspettare.
+	 */
+	async function arrivalReady(to: Project): Promise<void> {
+		const deadline = Date.now() + 15_000;
+		while (Date.now() < deadline && projectStore.activeId === to.id) {
+			const live = projectStore.projects.find((copy) => copy.id === to.id);
+			if (!live || live.lane.surface !== 'gui') return;
+			const session = registeredSessionFor(live);
+			if (session) {
+				await session.waitUntilReady(Math.max(1, deadline - Date.now()));
+				return;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+	}
+
+	async function runCopySwitch(from: Project, to: Project): Promise<SwitchResult | null> {
 		// La superficie a terminale non si sposta: si passa alla GUI della stessa
 		// corsia, e solo se lì un turno sta davvero girando si aspetta. La sola
 		// presenza remota non conta (D1): `laneBusy` la includeva e bloccava il
@@ -1766,14 +1883,14 @@
 						folder: from.lane.workspacePath ?? from.canonicalProjectPath ?? ''
 					})
 				});
-				return;
+				return null;
 			}
 			await laneOrchestrator.switchSurface(from.id, 'gui', { confirmed: true });
 			switchedFromTerminal = true;
 			const updated = projectStore.projects.find((copy) => copy.id === from.id);
 			if (!updated || updated.lane.surface !== 'gui') {
 				await restoreTerminalSurface(from);
-				return;
+				return null;
 			}
 			from = updated;
 			const ready = registeredSessionFor(from);
@@ -1784,7 +1901,7 @@
 					title: m.session_move_resume_failed()
 				});
 				await restoreTerminalSurface(from);
-				return;
+				return null;
 			}
 		}
 		const result = await continueSessionOn(from, to, registeredSessionFor(from), async ({ sessionId, lane, model }) => {
@@ -1801,6 +1918,7 @@
 		if (switchedFromTerminal && (result === 'blocked' || result === 'cancelled')) {
 			await restoreTerminalSurface(from);
 		}
+		return result;
 	}
 
 	/** Riporta la corsia al terminale dopo un cambio macchina non riuscito. */
@@ -2707,15 +2825,52 @@
 	}
 
 	/**
+	 * Macchina su cui il lavoro partira', per la riga «Avvio su ...» (R-MI-88).
+	 * E' la stessa decisione di `startTaskFlow` (D-C1, S11-Q2); per le riprese
+	 * e i progetti esterni vale la macchina della tessera, dove vive la sessione.
+	 */
+	function taskStartMachineLabel(project: Project | undefined, task: StudioTask | undefined, options: RunTaskOptions): string {
+		if (!project || !task || task.resume || project.external) {
+			return machineName(project?.machineId ?? LOCAL_MACHINE);
+		}
+		const decision = startDecisionFor(project, task, options);
+		if (decision?.kind === 'copy') return decision.copy.name ?? machineName(decision.copy.machineId);
+		if (decision?.kind === 'unavailable') return decision.name ?? machineName(decision.machineId);
+		return machineName(project.machineId ?? LOCAL_MACHINE);
+	}
+
+	/**
 	 * Avvio di un task con l'esito sempre visibile (MI-2, R-MI-76).
 	 *
 	 * Le superfici della coda non devono ricordarsi di mostrare l'esito: lo fa
 	 * questo punto unico, che sia blocco, errore o conferma in attesa. Chi ha
 	 * gia' un suo posto dove dirlo (TopBar/`ProjectQueueView` inline, il
 	 * destinatario di un comando remoto) passa `quiet`.
+	 *
+	 * Dal clic all'esito il task resta segnato «Avvio su <macchina>...»
+	 * (R-MI-88, TM-7): la riga in coda lo mostra anche con l'editor chiuso, e
+	 * un secondo clic non fa ripartire lo stesso task.
 	 */
 	async function handleRunTask(projectId: string, taskId: string, options: RunTaskOptions = {}): Promise<RunTaskOutcome> {
-		const outcome = await startTaskFlow(projectId, taskId, options);
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		// La copia giusta della coda, come in `startTaskFlow`: l'etichetta della
+		// macchina deve venire dal task che parte davvero.
+		const scoped = project?.canonicalProjectPath
+			? taskStore.tasksFor(project.canonicalProjectPath).find((candidate) => candidate.id === taskId)
+			: undefined;
+		const task = scoped ?? taskStore.taskById(taskId);
+		const outcome = await runTaskStart(taskId, taskStartMachineLabel(project, task, options), () =>
+			startTaskFlow(projectId, taskId, options)
+		);
+		if (outcome === null) {
+			// Doppio clic durante l'attesa: l'avvio e' gia' in corso, non si ripete.
+			const pending = taskStartPending.forTask(taskId);
+			return {
+				kind: 'blocked',
+				reason: m.tm_task_start_pending({ machine: pending?.machine ?? m.machine_this_computer() }),
+				cancelled: true
+			};
+		}
 		const cancelled = outcome.kind === 'blocked' && outcome.cancelled === true;
 		if (!options.quiet && !cancelled) notifyTaskStartOutcome(outcome, taskStore.taskById(taskId));
 		return outcome;
@@ -3684,7 +3839,23 @@
 		}
 	}
 
+	/**
+	 * La riga dello storico che si sta riprendendo (R-MI-88): il clic lascia un
+	 * segno nella lista finche' la sessione non e' aperta, o finche' l'errore
+	 * non arriva nella chat della corsia. Vuoto quando non c'e' nulla in corso.
+	 */
+	let pendingResumeSessionId = $state<string | null>(null);
+
 	async function handleResumeSession(projectId: string, sessionId: string, laneId?: string) {
+		pendingResumeSessionId = sessionId;
+		try {
+			await resumeSession(projectId, sessionId, laneId);
+		} finally {
+			if (pendingResumeSessionId === sessionId) pendingResumeSessionId = null;
+		}
+	}
+
+	async function resumeSession(projectId: string, sessionId: string, laneId?: string) {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		if (!project?.canonicalProjectPath || !canAutomate(projectId)) return;
 		const lane = laneOf(project, laneId ?? project.lane.laneId);
@@ -5208,11 +5379,37 @@
 	function savePanelGeometry(value: PanelGeometry) {
 		const p = projectStore.activeProject;
 		if (!p || !projectStore.ready) return;
-		projectStore.updateLayout(p.id, (layout) => {
-			layout.panelGeometry ??= {};
-			layout.panelGeometry[geometryScope] = value;
-		});
+		// R-MI-80: le copie dello stesso progetto su piu' macchine hanno una
+		// misura sola delle colonne, altrimenti cambiare macchina le sposta.
+		for (const copy of [p, ...projectOrder.copiesOf(p)]) {
+			projectStore.updateLayout(copy.id, (layout) => {
+				layout.panelGeometry ??= {};
+				layout.panelGeometry[geometryScope] = { ...value };
+			});
+		}
 	}
+
+	// R-MI-80: passando a un'altra copia dello stesso progetto la copia di
+	// arrivo prende le misure di quella di partenza, prima del disegno; da li'
+	// in poi `savePanelGeometry` le scrive su tutte. Serve per le misure salvate
+	// prima, quando ogni copia aveva le sue.
+	let geometrySource: Project | null = null;
+	$effect.pre(() => {
+		const active = projectStore.activeProject ?? null;
+		untrack(() => {
+			const previous = geometrySource;
+			geometrySource = active;
+			if (!active || !previous || previous.id === active.id || !projectStore.ready) return;
+			if (!projectOrder.copiesOf(active).some((copy) => copy.id === previous.id)) return;
+			const source = $state.snapshot(previous.layout);
+			if (source.left === active.layout.left &&
+				JSON.stringify(source.panelGeometry ?? {}) === JSON.stringify($state.snapshot(active.layout.panelGeometry) ?? {})) return;
+			projectStore.updateLayout(active.id, (layout) => {
+				layout.left = source.left;
+				layout.panelGeometry = source.panelGeometry;
+			});
+		});
+	});
 
 	function setPanelSize(which: SplitterAxis, value: number) {
 		savePanelGeometry(resizePanel(geometry, which, value, columnsWidth, columnsHeight,
@@ -5582,9 +5779,14 @@
 			projectStore.setActive(projectId);
 			reviewingLane = lane;
 		}}
+		onSwitchCopy={(projectId, laneId) => enterCopy(projectId, laneId ? { laneId } : {})}
 	/>
 	{#if projectStore.activeProject && projectStore.activeProject.canonicalProjectPath}
-		<LaneStrip project={projectStore.activeProject} onReviewLane={(lane) => (reviewingLane = lane)} />
+		<LaneStrip
+			project={projectStore.activeProject}
+			onReviewLane={(lane) => (reviewingLane = lane)}
+			onOpenCopy={(toId, laneId) => enterCopy(toId, { laneId })}
+		/>
 	{/if}
 	{#if SetupExperienceComponent && setupFlow.open}
 		<SetupExperienceComponent onClose={closeSetup} />
@@ -5956,6 +6158,7 @@
 							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey })}
 							onEditTask={(taskId) => openTask(taskId)}
 							sessionCopies={sessionCopiesFor(proj)}
+							pendingSessionId={pendingResumeSessionId}
 							onResumeSession={(sessionId, machineId) => {
 								// Una sessione di un'altra macchina si riprende attivando
 								// la sua copia: il processo deve nascere lì (F19). Il
@@ -5963,7 +6166,7 @@
 								// con quella locale: da un progetto remoto ogni sessione
 								// arriva con il suo machineId e finiva in uno switch verso
 								// una copia gemella inesistente, senza aprire nulla.
-								if (machineId && machineId !== (proj.machineId ?? LOCAL_MACHINE)) switchToCopyMachine(proj, machineId, sessionId);
+								if (machineId && machineId !== (proj.machineId ?? LOCAL_MACHINE)) void switchToCopyMachine(proj, machineId, sessionId);
 								else void handleResumeSession(proj.id, sessionId);
 							}}
 							onOpenFile={(relPath) => {
@@ -6268,6 +6471,7 @@
 				{/each}
 			</div>
 		</section>
+		<MachineTransitVeil />
 	</main>
 	{/if}
 

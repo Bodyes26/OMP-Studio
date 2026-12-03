@@ -5,6 +5,66 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Piano — Tempi morti fra macchine (2026-12-03)
+
+**Stato:** approvato il 2026-12-03 con il modulo della sessione (decisioni D-TM1…D-TM4 come proposte); **implementato il 2026-12-03** (fasi 1–5, TM-1…TM-13). Verifica statica e unitaria fatta (`npm run check` 0 errori, `npm test` verde, `cargo test link::` 78 e `github::copies` 72 superati); resta la fase 6 a due macchine. **Fonte:** richiesta dell'utente del 2026-12-03 («voglio che fai più analisi e ricerche sui tempi morti dove l'utente preme qualcosa o fa qualche azione e non c'è feedback»), ondate 1–5 scelte con il modulo dello stesso giorno; rapporto in locale `ricerca/multi-istanza/2026-12-03-tempi-morti.md` (circa 35 punti con file e riga, misure da `perf-trace.log`).
+
+**Requisiti:** `docs/requisiti/multi-istanza.md`, R-MI-82…90 (approvati il 2026-12-03, F37); precisano R-MI-62, R-MI-63, R-MI-76, R-MI-79, R-MI-81.
+
+**Regola comune:** entro 100 ms da un gesto qualcosa cambia dove l'utente ha cliccato; un'attesa oltre i 400 ms dice su quale macchina e che cosa; nessuna attesa resta senza limite.
+
+### Decisioni (approvate il 2026-12-03)
+
+| ID | Domanda | Proposta |
+|---|---|---|
+| D-TM1 | Dopo quanto una lettura instradata si arrende? | 15 s, con «‹macchina› non risponde» e «Riprova». Le azioni lunghe (git, trasferimenti, aggiornamenti) restano a 60/300 s ma dopo 5 s dicono «ancora in corso su ‹macchina›». |
+| D-TM2 | Aprire un progetto diverso che vive sull'altra macchina: velo intero? | No: il velo resta per il passaggio fra copie dello stesso progetto. Per un progetto diverso la colonna chat dice «Apro la sessione su ‹macchina›» fino alla sessione pronta. |
+| D-TM3 | Dove si vedono le chiamate in corso? | Nel chip «Macchine» della barra di stato, dopo 400 ms: punto pulsante e, al passaggio, macchina, numero di richieste e la più vecchia. |
+| D-TM4 | «Ultimo dato noto» al posto del vuoto: fino a quando vale? | In memoria per la sessione di Studio, mostrato attenuato con «in lettura»; niente su disco. |
+
+### Fase 1 — Misure e limiti (R-MI-82, R-MI-83, R-MI-84)
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| TM-1 | R-MI-82 | Span `link` in `perf_trace`: chiamante in `Runtime::invoke` e `call_peer_with_timeout` (`link/mod.rs:1332`, `:1386`) con macchina, comando, durata, esito; host in `serve_request` (`mod.rs:1196-1267`) con attesa del posto e esecuzione separate; azioni host (`host.rs:139`) e apertura stream (`streams.rs:398`). Lato web `perfSpan('link', …)` in `ipc.invoke`. | Test Rust del formato; apertura di una sessione sul PC: righe `link` su entrambe le macchine. |
+| TM-2 | R-MI-83, D-TM1 | Scadenza per categoria in `invoke_timeout` (`mod.rs:71-80`): letture (`scope` `read` di `commands.json`) 15 s con codice stabile `link_timeout` tradotto (R-MI-79); azioni lunghe invariate con stato «ancora in corso» dopo 5 s via il registro di TM-3. | Test Rust con un peer finto che non risponde: errore entro 15 s, nessun posto occupato dopo. |
+| TM-3 | R-MI-84, D-TM3 | Registro delle chiamate in volo per macchina in `ipc.ts` (avvio, comando, etichetta leggibile), letto dal chip «Macchine» (`StatusBarChips.svelte`) e da chi vuole uno stato locale. | Test puro del registro (soglia, più vecchia, pulizia su errore); verifica visiva. |
+
+### Fase 2 — Arrivi su un'altra macchina (R-MI-85, R-MI-86)
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| TM-4 | R-MI-85 | Un solo ingresso per il passaggio fra copie, costruito su `switchCopy` (`+page.svelte:1757`) con destinazione opzionale (corsia, sessione da riprendere, file): «Nuove chat su» (`ProjectPopover.svelte:344-353`), scheda di corsia sull'altra copia (`LaneStrip.svelte:818-830`), ripresa dallo storico (`switchToCopyMachine`, `+page.svelte:1688`, fasi redirect/recover/apertura nel velo), «Già aperto» (`openItems.ts:57-70`). | Test della scelta dell'ingresso; scenario: modifiche sul Mac, «Nuove chat su PC» → velo e modifiche portate. |
+| TM-5 | R-MI-86, D-TM2 | Stato di apertura nella colonna chat (`Chat.svelte`) quando la sessione non è pronta da oltre 250 ms: «Apro la sessione su ‹macchina›», secondi dopo i primi tre, mini-flusso ASCII della scena del velo; il composer resta scrivibile e l'invio si accoda come oggi. Vale per tessera, cambio corsia, Terminale ↔ Chat (`laneOrchestrator.svelte.ts:544-630`). | Verifica visiva in Vite; scenario: tessera di un progetto del PC. |
+
+### Fase 3 — Stati vuoti onesti (R-MI-87)
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| TM-6 | R-MI-87, D-TM4 | Stato «non ancora letto» distinto dal vuoto e ultimo dato noto per progetto: pannello Git (`GitPanel.svelte:185-265,563`), menu modello con elenco chiesto appena la sessione è pronta (`Composer.svelte:334-352`, `ModelPickerList.svelte:239`), righe «in lettura» per macchina nel selettore (`ProjectPicker.svelte:284-296`), striscia delle copie in stato «controllo» (`CopyDivergenceStrip.svelte:80-130`). | Test puri delle cache; verifica visiva: nessun «Albero pulito» né «Nessun modello trovato» prima dei dati. |
+
+### Fase 4 — Azioni con stato (R-MI-88)
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| TM-7 | R-MI-88 | Avvio di un task sull'altra macchina: riga «Avvio su ‹macchina›…» dal clic all'esito anche quando l'editor si chiude; il `fetch` dell'origine solo sulla copia che esegue (`gitPreflight.svelte.ts:78-112`). | `test/copy-task-start.test.ts` esteso. |
+| TM-8 | R-MI-88 | «Apri su ‹macchina›»: riga in attesa nel selettore e tessera provvisoria «in apertura» fino allo stato dell'host (`ProjectPicker.svelte:298-306`); «Chiudi progetto» sulle altre macchine: tessera nascosta subito, ripristinata se fallisce (`ProjectPopover.svelte:377-395`). | Test dello store dei progetti provvisori. |
+| TM-9 | R-MI-88 | File: crea, rinomina, cestina con la voce aggiornata subito e riallineata dopo (`FileTree.svelte:576-750`); branch: menu chiuso al clic e nome di destinazione «in corso» (`GitPanel.svelte:328-338`); salvataggio con segno sulla scheda dell'editor e Push con la fase nel pulsante, non solo sotto il composer. | Test puri delle voci provvisorie. |
+| TM-10 | R-MI-88 | Corsie: `laneCreations` anche da `LaneStrip` e `ProjectLanesView` (scheda in creazione); conferme remote con `responding` visibile (`remoteConfirmations.svelte.ts:63-81`); aggiornamenti delle altre macchine con la riga «avvio» scritta prima della chiamata (`peerUpdate.svelte.ts`, `ompPeerUpdate.svelte.ts`); Dispositivi: permessi, revoca, disconnessione, interruttori e risposta all'abbinamento con stato in corso e doppio clic ignorato. | Test degli store toccati; verifica visiva. |
+
+### Fase 5 — Collegamento (R-MI-89, R-MI-90)
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| TM-11 | R-MI-89 | Le chiamate di fondo si dichiarano (`ipc.invoke(..., { background: true })`: `copySync`, quota, stato upstream periodico) e viaggiano con un'intestazione; sull'host posti separati per gesti e fondo (`mod.rs:390`, `:1231`); il chiamante sospende i giri di fondo verso una macchina mentre un gesto la aspetta da oltre 300 ms. | Test Rust: con i posti di fondo pieni un gesto passa; test puro della sospensione. |
+| TM-12 | R-MI-90 | Peer morto in pochi secondi: un gesto senza risposta da 3 s fa partire un Ping con scadenza 3 s, il fallimento chiude la connessione (`mod.rs:82-89`, `live_connection` `:1034`). Riconnessione immediata al risveglio del sistema, al cambio di rete e al ritorno della finestra in primo piano (oggi solo giri da 5 s, `mod.rs:565-576`). | Test Rust con peer che smette di rispondere: offline entro ~6 s; prova a due macchine col PC in sospensione. |
+| TM-13 | R-MI-89 | `copy_sync` a pezzi più piccoli e con priorità bassa rispetto ai comandi (`github/copies.rs:51`, `:2059-2075`). | Misura con TM-1: comando durante un giro di sincronizzazione grande. |
+
+### Fase 6 — Verifica a due macchine
+
+Con le righe `link` di TM-1 su entrambe: scenari di accettazione di R-MI-82…90; confronto dei tempi prima e dopo per apertura sessione, avvio task, Git e selettore.
+
+---
 ## Piano — Comunicazioni dentro Studio e attrito multi-istanza (2026-12-02)
 
 **Stato:** approvato il 2026-12-02 con il modulo della sessione corrente; **implementato il 2026-12-02** (fasi 1–5 e pulizia C-13: plugin dialog tolto da Studio, resta solo nell'installer Windows separato `src-tauri/installer`, fuori perimetro). Verifica statica e unitaria fatta (`npm run check` 0 errori, `npm test` verde, `cargo test --lib` 804 superati); restano la prova d'interfaccia e la sessione a due macchine della fase 6. **Fonte:** richiesta dell'utente del 2026-12-02, proposta interattiva `proto/native-dialogs.html` (17 casi) approvata con la correzione del caso 1; indagini dei subagenti `RemoteTaskLaunch` (avvio di un task da Windows al Mac) e `MultiInstanceFriction` (audit multi-istanza, F1…F18), con rapporti completi in locale in `ricerca/multi-istanza/2026-12-02-*.md`.

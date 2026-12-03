@@ -42,6 +42,13 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import { joinProjectPath, isWindows, normalizeProjectPath } from '#lib/utils/paths.ts';
+	import {
+		provisionalEntry,
+		renameTargetRel,
+		withProvisionalEntry,
+		withoutEntryPath,
+		type TreeEntry
+	} from './fileTreeProvisional.ts';
 	import type { GitStatusRefreshDetail } from '#lib/stores/gitDiff.svelte.ts';
 	import { REVEAL_LABEL } from '#lib/utils/platform.ts';
 
@@ -83,7 +90,16 @@
 	});
 	let loaded = $state(false);
 	let loadError = $state<string | null>(null);
-	let entries = $state<{name: string, path: string, is_dir: boolean}[]>([]);
+	let entries = $state<TreeEntry[]>([]);
+	/** Nome mostrato subito dopo la rinomina, in attesa di `tree_read` (TM-9). */
+	let optimisticName = $state<string | null>(null);
+	let optimisticFrom = '';
+	let trashing = $state(false);
+	const displayName = $derived(optimisticName ?? name);
+	$effect(() => {
+		// Il genitore ha portato il nome definitivo: la voce provvisoria sparisce.
+		if (optimisticName !== null && name !== optimisticFrom) optimisticName = null;
+	});
 
 	// Stato per creazione inline (nuovo file / cartella)
 	let creatingType = $state<'file' | 'dir' | null>(null);
@@ -489,6 +505,7 @@
 
 
 	async function toggle() {
+		if (trashing) return;
 		trashError = null;
 		if (!isDir) {
 			if (onFileSelect) onFileSelect(relPath);
@@ -587,9 +604,16 @@
 			creationInputRef?.focus();
 			return;
 		}
+		const wasDir = creatingType === 'dir';
+		const provisional = provisionalEntry(relPath, trimmed, wasDir);
 		creationError = null;
+		// TM-9: l'editor inline si chiude al gesto e la voce compare subito;
+		// `tree_read` la riconcilia, un errore la toglie e riapre il campo.
+		creatingType = null;
+		creationName = '';
+		entries = withProvisionalEntry(entries, provisional);
 		try {
-			if (creatingType === 'dir') {
+			if (wasDir) {
 				await invoke('path_create_directory', {
 					projectPath,
 					parentRel: relPath,
@@ -606,9 +630,11 @@
 				}
 			}
 			await loadEntries(true);
-			cancelCreation();
 			window.dispatchEvent(new CustomEvent('git-status-refresh'));
 		} catch (err) {
+			entries = withoutEntryPath(entries, provisional.path);
+			creatingType = wasDir ? 'dir' : 'file';
+			creationName = trimmed;
 			creationError = String(err);
 			await tick();
 			creationInputRef?.focus();
@@ -677,6 +703,12 @@
 			return;
 		}
 		renameError = null;
+		// TM-9: il campo si chiude subito e la riga mostra il nuovo nome; la
+		// rilettura del genitore la riconcilia, l'errore la riporta indietro.
+		optimisticFrom = name;
+		optimisticName = trimmed;
+		isRenaming = false;
+		renameValue = '';
 		try {
 			const res = await invoke<{ name: string; path: string; is_dir: boolean }>('path_rename', {
 				projectPath,
@@ -684,9 +716,7 @@
 				newName: trimmed
 			});
 			const oldRel = relPath;
-			const newRel = res?.path || (relPath.includes('/') ? relPath.substring(0, relPath.lastIndexOf('/') + 1) + trimmed : trimmed);
-
-			cancelRename();
+			const newRel = res?.path || renameTargetRel(relPath, trimmed);
 
 			if (parentRefresh) {
 				await parentRefresh();
@@ -694,6 +724,9 @@
 			onPathRenamed?.(oldRel, newRel, isDir);
 			window.dispatchEvent(new CustomEvent('git-status-refresh'));
 		} catch (err) {
+			optimisticName = null;
+			isRenaming = true;
+			renameValue = trimmed;
 			renameError = String(err);
 			await tick();
 			renameInputRef?.focus();
@@ -733,8 +766,10 @@
 
 	// Cestino
 	async function trashItem() {
-		if (isDirty) return;
+		if (isDirty || trashing) return;
 		trashError = null;
+		// TM-9: il gesto si vede subito sulla riga (grigia), poi parte il cestino.
+		trashing = true;
 		try {
 			await invoke('path_trash', { projectPath, rel: relPath });
 			trashedFile = !isDir;
@@ -746,6 +781,8 @@
 			window.dispatchEvent(new CustomEvent('git-status-refresh'));
 		} catch (err) {
 			trashError = typeof err === 'string' ? err : (err instanceof Error ? err.message : String(err));
+		} finally {
+			trashing = false;
 		}
 	}
 
@@ -1475,6 +1512,7 @@
 				bind:this={rowEl}
 				type="button"
 				class="tree-row"
+				class:trashing
 				role="treeitem"
 				data-tree-key={rowKey}
 				aria-level={level + 1}
@@ -1482,17 +1520,19 @@
 				aria-posinset={posInSet}
 				aria-expanded={isDir ? expanded : undefined}
 				aria-selected={isDir ? undefined : false}
+				aria-busy={trashing || undefined}
 				tabindex={nav.isActive(rowKey) ? 0 : -1}
 				class:faint={isIgnored || isNoisy}
 				data-git={level > 0 ? fileStatus?.toLowerCase() : undefined}
 				style="padding-left: {level * 12 + 8}px;"
+				disabled={trashing}
 				onfocus={() => nav.setActive(rowKey)}
 				onclick={toggle}
 				oncontextmenu={handleRowContextMenu}
 			>
 				{@render twistie(isDir, expanded)}
-				{@render typeIcon(name, isDir, expanded)}
-				<span class="name"><span class="name-text">{name}</span></span>
+				{@render typeIcon(displayName, isDir, expanded)}
+				<span class="name"><span class="name-text">{displayName}</span></span>
 				{#if fileStatus}
 					<GitStatusMark status={fileStatus} description={getStatusTitle(fileStatus, isDir)} dot={isDir} />
 				{/if}
@@ -1708,6 +1748,12 @@
 	.tree-row.faint .type-icon,
 	.search-result-row.faint .type-icon {
 		opacity: 0.55;
+	}
+
+	/* TM-9: mentre il cestino e' in corso la riga si spegne e non riparte. */
+	.tree-row.trashing {
+		opacity: 0.45;
+		cursor: default;
 	}
 
 	.arrow-icon {

@@ -23,6 +23,7 @@
 	import { laneStore } from '#lib/stores/lanes.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
+	import { laneCreations } from '#lib/lanes/laneCreations.svelte.ts';
 	import { gitDiffStore } from '#lib/stores/gitDiff.svelte.ts';
 	import { labApiFor } from '#lib/lab/api.ts';
 	import {
@@ -406,30 +407,41 @@
 	// Creazione
 	// ------------------------------------------------------------------
 
-	async function createWorktree() {
-		if (creatingWorktree) return;
+	function createWorktree() {
+		if (creatingWorktree || creatingPrototype) return;
 		const owner = untrack(() => project);
 		const startedAt = project.id;
-		creatingWorktree = true;
 		notice = null;
-		try {
-			// Flusso condiviso: se c'e' un consenso da chiedere lo restituisce qui
-			// e la creazione aspetta la risposta dell'utente, non un secondo form.
-			await startCreateWorktreeFlow(owner, {
-				onProfileReview: (review) => {
+		// La scheda in attesa vive nella riga corsie, come per il menu «+»:
+		// chiusa la card resta il segno che la creazione e' partita, e l'esito
+		// se fallisce (R-MI-88).
+		laneCreations.start({
+			projectId: startedAt,
+			kind: 'lane',
+			label: m.lanestrip_new_worktree(),
+			run: async () => {
+				creatingWorktree = true;
+				try {
+					// Flusso condiviso: se c'e' un consenso da chiedere lo restituisce
+					// qui e la creazione aspetta la risposta dell'utente, non un secondo
+					// form.
+					await startCreateWorktreeFlow(owner, {
+						onProfileReview: (review) => {
+							if (stale(startedAt)) return;
+							profileReview = review as ProjectProfileReview;
+						}
+					});
 					if (stale(startedAt)) return;
-					profileReview = review as ProjectProfileReview;
+					if (!profileReview) onClose();
+				} catch (error) {
+					// L'errore resta nella card aperta, dove sta il pulsante: la
+					// scheda in attesa nella riga corsie non lo ripete (R-MI-88).
+					if (!stale(startedAt)) notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
+				} finally {
+					if (!stale(startedAt)) creatingWorktree = false;
 				}
-			});
-			if (stale(startedAt)) return;
-			if (!profileReview) onClose();
-		} catch (error) {
-			if (!stale(startedAt)) {
-				notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
 			}
-		} finally {
-			if (!stale(startedAt)) creatingWorktree = false;
-		}
+		});
 	}
 
 	async function confirmProfile(accepted: string[]) {
@@ -452,39 +464,52 @@
 		if (stale(startedAt)) return;
 		// Consenso registrato: si crea e basta. Rilanciare il flusso rifarebbe
 		// la scansione del profilo appena decisa (LaneStrip fa lo stesso).
-		try {
-			await laneOrchestrator.createNewLane(owner);
-			if (!stale(startedAt)) onClose();
-		} catch (error) {
-			if (!stale(startedAt)) {
-				notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
+		laneCreations.start({
+			projectId: startedAt,
+			kind: 'lane',
+			label: m.lanestrip_new_worktree(),
+			run: async () => {
+				creatingWorktree = true;
+				try {
+					await laneOrchestrator.createNewLane(owner);
+					if (!stale(startedAt)) onClose();
+				} catch (error) {
+					if (!stale(startedAt)) notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
+				} finally {
+					if (!stale(startedAt)) creatingWorktree = false;
+				}
 			}
-		}
+		});
 	}
 
-	async function createPrototype() {
-		if (creatingPrototype) return;
+	function createPrototype() {
+		if (creatingPrototype || creatingWorktree) return;
 		const owner = untrack(() => project);
 		const startedAt = project.id;
 		const path = owner.canonicalProjectPath;
 		if (!path) return;
-		creatingPrototype = true;
 		notice = null;
-		try {
-			// `labApi` qui e' quello della tessera (S3-05): con l'invoke locale il
-			// watcher partirebbe qui con il percorso dell'altra macchina.
-			const entry = await labApi.createPrototype(path);
-			// Il prototipo e' nato nel progetto catturato: aprire la corsia e'
-			// il seguito di quel lavoro, anche se la card mostra altro.
-			await openLabEntry(owner.id, entry);
-			if (!stale(startedAt)) onClose();
-		} catch (error) {
-			if (!stale(startedAt)) {
-				notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
+		laneCreations.start({
+			projectId: startedAt,
+			kind: 'prototype',
+			label: m.lanestrip_new_prototype(),
+			run: async () => {
+				creatingPrototype = true;
+				try {
+					// `labApi` qui e' quello della tessera (S3-05): con l'invoke locale
+					// il watcher partirebbe qui con il percorso dell'altra macchina.
+					const entry = await labApi.createPrototype(path);
+					// Il prototipo e' nato nel progetto catturato: aprire la corsia e'
+					// il seguito di quel lavoro, anche se la card mostra altro.
+					await openLabEntry(owner.id, entry);
+					if (!stale(startedAt)) onClose();
+				} catch (error) {
+					if (!stale(startedAt)) notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
+				} finally {
+					if (!stale(startedAt)) creatingPrototype = false;
+				}
 			}
-		} finally {
-			if (!stale(startedAt)) creatingPrototype = false;
-		}
+		});
 	}
 
 	// ------------------------------------------------------------------
@@ -664,8 +689,8 @@
 			title={!isGitRepo ? m.lab_lane_new_worktree_disabled_no_git() : undefined}
 			onclick={() => void createWorktree()}
 		>
-			<IconGitBranch />
-			<span>{m.lanestrip_new_worktree()}</span>
+			{#if creatingWorktree}<span class="create-spinner" aria-hidden="true"></span>{:else}<IconGitBranch />{/if}
+			<span>{creatingWorktree ? m.tm_arrivals_creating() : m.lanestrip_new_worktree()}</span>
 		</button>
 		<button
 			type="button"
@@ -674,8 +699,8 @@
 			aria-busy={creatingPrototype}
 			onclick={() => void createPrototype()}
 		>
-			<IconLab />
-			<span>{m.lanestrip_new_prototype()}</span>
+			{#if creatingPrototype}<span class="create-spinner" aria-hidden="true"></span>{:else}<IconLab />{/if}
+			<span>{creatingPrototype ? m.tm_arrivals_creating() : m.lanestrip_new_prototype()}</span>
 		</button>
 	</div>
 
@@ -930,6 +955,34 @@
 	.create-btn:disabled {
 		opacity: 0.45;
 		cursor: not-allowed;
+	}
+
+	/* Creazione partita: il pulsante lo dice senza aspettare l'esito (R-MI-88). */
+	.create-btn[aria-busy='true'] {
+		opacity: 0.75;
+		cursor: progress;
+	}
+
+	.create-spinner {
+		width: 10px;
+		height: 10px;
+		flex: none;
+		border: 1.5px solid color-mix(in srgb, var(--ink) 25%, transparent);
+		border-top-color: var(--ink-muted);
+		border-radius: 50%;
+		animation: create-spin 720ms linear infinite;
+	}
+
+	@keyframes create-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.create-spinner {
+			animation: none;
+		}
 	}
 
 	.create-btn :global(svg) {

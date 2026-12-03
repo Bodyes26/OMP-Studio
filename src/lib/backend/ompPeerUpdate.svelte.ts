@@ -4,6 +4,7 @@ import { linkStore, type LinkedMachine } from './link.svelte.ts';
 import { currentWaitReasons } from './peerUpdate.svelte.ts';
 import { compareOmpVersions, ompAlignment, ompAskKey, updateFailureObsolete, type WaitReason } from './peerUpdateRules.ts';
 import { ompPeersKey, PeerVersionCadence, PEER_VERSION_REFRESH_MS } from './peerVersionCadence.ts';
+import { withProvisionalStatus, withoutProvisionalStatus } from './peerUpdateOperation.ts';
 import { presenceStore } from '#lib/automations/presence.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
@@ -40,6 +41,8 @@ export interface OmpRemoteStatus {
 	phase: OmpUpdatePhase;
 	waitingFor: WaitReason[];
 	error: string | null;
+	/** Segnaposto locale della riga «avvio» scritta prima della chiamata (R-MI-88). */
+	operationId?: string;
 }
 
 export interface OmpProposal {
@@ -95,6 +98,8 @@ class OmpPeerUpdateStore {
 	private polling = new Set<MachineId>();
 	/** Una sola richiesta `get_omp_version` in volo per macchina (R-MI-67). */
 	private inFlight = new Map<MachineId, Promise<string | null>>();
+	/** Avvii gia' in volo: un secondo clic non chiama due volte l'altra macchina. */
+	private launching = new Set<MachineId>();
 	/** Cadenza condivisa con i test: rientro, cambio versione, dieci minuti. */
 	private cadence = new PeerVersionCadence();
 	private running: Promise<void> | null = null;
@@ -229,21 +234,34 @@ class OmpPeerUpdateStore {
 		const own = ompVersionStore.current;
 		const peerVersion = this.peerVersions[machineId];
 		if (!machine || !own || !peerVersion || ompAlignment(peerVersion, own) !== 'peer') return;
+		// Un secondo clic non accoda una seconda domanda per la stessa macchina.
+		if (this.proposals.some((proposal) => proposal.where === 'peer' && proposal.machine.id === machineId)) return;
 		this.proposals = [{ machine, where: 'peer', peerVersion, own }, ...this.proposals];
 	}
 
 	/** R-MI-69: `omp update` e riavvio sull'altra macchina. */
 	private async startOn(machineId: MachineId, target: string): Promise<void> {
+		// La riga «avvio» esiste prima della chiamata (R-MI-88): chi guarda la
+		// tessera non resta zitto mentre l'altra macchina risponde. Un secondo
+		// clic nel frattempo non avvia un altro aggiornamento.
+		if (this.launching.has(machineId)) return;
+		this.launching.add(machineId);
+		const operationId = `omp-update-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+		this.statuses = withProvisionalStatus(this.statuses, machineId, {
+			requestedBy: linkStore.status.machineId, phase: 'starting', waitingFor: [], error: null, operationId
+		});
 		try {
 			await invoke('omp_update_remote_start', {}, { machine: machineId });
-			this.statuses = { ...this.statuses, [machineId]: {
-				requestedBy: linkStore.status.machineId, phase: 'starting', waitingFor: [], error: null
-			} };
 			this.follow(machineId, target);
 		} catch (reason) {
+			// Rollback con l'errore: sparisce solo la riga provvisoria, un
+			// riscontro vero arrivato nel frattempo resta.
+			this.statuses = withoutProvisionalStatus(this.statuses, machineId, operationId) ?? this.statuses;
 			this.error = errorText(reason);
 			const name = linkStore.machineFor(machineId)?.name ?? machineId;
 			studioUpdaterStore.setBadge(m.omp_peer_update_failed({ name, error: this.error }), 'error', 8000);
+		} finally {
+			this.launching.delete(machineId);
 		}
 	}
 

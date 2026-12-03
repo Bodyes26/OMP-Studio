@@ -9,6 +9,7 @@ import {
 	alignUntilSettled,
 	alignVerdict,
 	conflictFiles,
+	copySwitchPlan,
 	decideSwitch,
 	isBlocked,
 	type AlignSide,
@@ -180,5 +181,25 @@ describe('Allineamento prima dello spostamento (R-MI-61, R-MI-62)', () => {
 		assert.deepEqual(conflictFiles('conflict:a.ts'), ['a.ts']);
 		assert.deepEqual(conflictFiles('busy'), []);
 		assert.deepEqual(conflictFiles(null), []);
+	});
+});
+
+describe('Destinazione del passaggio fra copie (R-MI-85)', () => {
+	it('senza destinazione si comporta come l\'indicatore del composer', () => {
+		assert.deepEqual(copySwitchPlan(), { decision: 'chat', laneId: null, sessionId: null });
+	});
+
+	it('una corsia da mostrare non cambia cosa fare della chat', () => {
+		assert.deepEqual(
+			copySwitchPlan({ laneId: 'lane-7' }),
+			{ decision: 'chat', laneId: 'lane-7', sessionId: null }
+		);
+	});
+
+	it('la ripresa di una sessione non sposta la chat a video', () => {
+		assert.deepEqual(
+			copySwitchPlan({ sessionId: 'sess-1' }),
+			{ decision: 'instant', laneId: null, sessionId: 'sess-1' }
+		);
 	});
 });

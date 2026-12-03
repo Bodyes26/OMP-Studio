@@ -62,6 +62,7 @@ import {
 	type CopyOccupation,
 	type SwitchBlocked
 } from './machineSwitch.ts';
+import { beginTransit, endTransit, updateTransit, type TransitPhase, type TransitTicket } from './machineTransit.ts';
 import type { AgentSession } from './session.svelte';
 
 export interface SessionMoveResume {
@@ -303,6 +304,7 @@ function openDecision(request: MoveDecisionRequest, sessionId: string): MoveDeci
 	decisions.set(request.sessionKey, entry);
 	decisionById.set(request.id, entry);
 	for (const listener of decisionListeners) listener();
+	syncTransit(entry);
 	return entry;
 }
 
@@ -316,6 +318,24 @@ function closeDecision(entry: MoveDecisionEntry): void {
 function updateDecision(entry: MoveDecisionEntry, patch: Partial<MoveDecisionRequest>): void {
 	entry.request = { ...entry.request, ...patch };
 	for (const listener of decisionListeners) listener();
+	syncTransit(entry);
+}
+
+const STEP_PHASE: Record<MoveDecisionStepKey, TransitPhase> = { align: 'align', transfer: 'carry', resume: 'resume' };
+
+/**
+ * Il velo del passaggio (R-MI-81) segue la scheda: si toglie quando la scheda
+ * chiede una decisione o mostra un blocco, perche' e' li' che l'utente deve
+ * cliccare; mentre i passi girano mostra quello attivo.
+ */
+function syncTransit(entry: MoveDecisionEntry): void {
+	const { request } = entry;
+	const step = request.steps.find((candidate) => candidate.state === 'active');
+	updateTransit(request.sessionKey, {
+		held: request.phase === 'ask' || request.block !== null,
+		files: request.files,
+		...(step ? { phase: STEP_PHASE[step.key] } : {})
+	});
 }
 
 function setMoveStep(entry: MoveDecisionEntry, key: MoveDecisionStepKey, state: MoveDecisionStep['state']): void {
@@ -1022,6 +1042,9 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 	const laneKey = laneSessionKey(from.id, from.lane.laneId);
 	if (running.has(laneKey)) return 'pending';
 	running.add(laneKey);
+	// Lo spostamento prenotato parte da solo a fine turno, senza un clic che
+	// abbia aperto il velo: in quel caso il velo lo apre e lo chiude lui.
+	let transit: TransitTicket | null = null;
 	// Gli esiti senza spostamento restano nella chat di partenza: e' li' che
 	// l'utente e' rimasto (COM-008).
 	const originKey = entry.request.sessionKey;
@@ -1035,6 +1058,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 		// 1. Blocchi locali (agente, domanda, file non salvati, conflitto):
 		// prima si liberano o si risolvono, poi si tocca qualcosa.
 		if (await waitUnblocked(run)) return 'cancelled';
+		transit = beginTransit(originKey, entry.request.fromMachine, entry.request.toMachine);
 		// 2. I passi si vedono nella scheda al posto del composer.
 		updateDecision(entry, {
 			block: null,
@@ -1268,6 +1292,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 	} finally {
 		closeDecision(entry);
 		running.delete(laneKey);
+		if (transit) endTransit(transit);
 	}
 }
 
@@ -1450,6 +1475,7 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 					body: m.copies_move_busy({ from: machineName(from.machineId) })
 				});
 			} else if (commit && pending > 0) {
+				updateTransit(originKey, { phase: 'carry', files: pending });
 				const carried = await carryChanges(from, to, sourcePath, targetPath, commit);
 				clearMoveOutcome(originKey, 'instant-busy', 'instant-failed');
 				// L'avviso si aggancia alla corsia che la copia di arrivo

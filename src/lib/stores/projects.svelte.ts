@@ -155,6 +155,12 @@ class ProjectStore {
 	 * questo elenco il riepilogo successivo dell'host lo rimetterebbe in barra.
 	 */
 	hiddenRemote = $state<string[]>([]);
+	/**
+	 * Tessere remote chiuse da qui e non ancora confermate dall'host (R-MI-88):
+	 * spariscono subito dal disegno, senza toccare il progetto ne' il suo stato
+	 * (a differenza di `hideRemote`); se il comando fallisce tornano subito.
+	 */
+	closingRemote = $state<string[]>([]);
 
 	constructor() {
 		void this.init();
@@ -815,6 +821,16 @@ class ProjectStore {
 	isHiddenRemote(id: string): boolean {
 		return this.hiddenRemote.includes(id);
 	}
+
+	/** Chiusura remota partita: la tessera si nasconde finche' l'host risponde. */
+	beginRemoteClose(id: string): void {
+		if (!this.closingRemote.includes(id)) this.closingRemote = [...this.closingRemote, id];
+	}
+
+	/** Chiusura remota fallita: la tessera torna al suo posto. */
+	endRemoteClose(id: string): void {
+		if (this.closingRemote.includes(id)) this.closingRemote = this.closingRemote.filter((closing) => closing !== id);
+	}
 	/**
 	 * Con ordinamento 'mru' ("Attività recente"), sposta il progetto in prima
 	 * posizione a sinistra quando un agente inizia a lavorare o viene aggiunto.
@@ -1390,6 +1406,10 @@ class ProjectStore {
 		if (hidden.length !== this.hiddenRemote.length) this.hiddenRemote = hidden;
 		const kept = this.projects.filter((p) => p.machineId !== machine);
 		this.projects = [...kept, ...next];
+		// Chiusura remota confermata: il progetto non arriva piu' dal riepilogo,
+		// quindi la tesi non serve piu' e non deve nascondere una riapertura (R-MI-88).
+		const closing = this.closingRemote.filter((id) => this.projects.some((p) => p.id === id));
+		if (closing.length !== this.closingRemote.length) this.closingRemote = closing;
 		const otherLanes = Object.fromEntries(
 			Object.entries(this.remoteLanes).filter(([id]) => kept.some((p) => p.id === id))
 		);
