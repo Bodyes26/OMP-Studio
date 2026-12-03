@@ -45,3 +45,7 @@ Il profilo release torna a panic=unwind. Con abort, `objc2::exception::catch` us
 ## Tempi morti fra macchine: D-TM1…D-TM4 (2026-12-03)
 
 Approvate dall'utente il 2026-12-03 (piano in docs/PLAN.md). D-TM1: una lettura instradata si arrende a 15 s con «‹macchina› non risponde»; le azioni lunghe tengono 60/300 s ma dopo 5 s dicono «ancora in corso». D-TM2: il velo intero resta per il passaggio fra copie dello stesso progetto; aprire un progetto diverso sull'altra macchina mostra solo lo stato nella colonna chat. D-TM3: le attese si vedono nel chip «Macchine» dopo 400 ms. D-TM4: l'ultimo dato noto resta in memoria per la sessione di Studio, attenuato con «in lettura», mai su disco. La sonda del peer morto non chiude una connessione da cui arrivano byte: su un relay occupato da un trasferimento il Pong può tardare. [sessione 01a2376b]
+
+## Studio Wrapped: titoli di testa e dati locali
+
+L’utente ha scelto «Titoli di testa», nello stile Overdrive, e la cartolina PNG di soli aggregati (WRP-001…004). Il racconto è un’eccezione aperta su richiesta, non un’interruzione dell’officina. Rilegge le statistiche locali già raccolte da omp, senza telemetria, e la cartolina omette percorsi, prompt e nomi di progetti o modelli. Navigazione manuale e movimento ridotto conservano gli stessi capitoli. [sessione 01a23bc5]
