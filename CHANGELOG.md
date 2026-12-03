@@ -12,6 +12,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ## [Unreleased]
 
 ### Added
+- Studio Wrapped, in Impostazioni → Statistiche, racconta l’anno con omp in capitoli animati: giorni attivi, richieste, token e modelli più usati su questo computer. La cartolina PNG contiene solo totali, senza nomi o prompt. (WRP-001…WRP-004)
 - Le domande di avvio che un'altra macchina pone per un task (agenti già al lavoro, file locali da portare nella corsia) compaiono anche qui, con il nome di quella macchina e un'etichetta «Conferma su ‹macchina›» nella riga della coda, e si rispondono da qui; se hai già risposto altrove la domanda si chiude da sola. (R-MI-78)
 - Nei progetti presenti su più macchine la coda dice dove partirà ogni task («Su ‹macchina›», «Auto → partirà su …» nell'editor dei task), il cassetto della coda mostra un solo gruppo per repository e il badge della tessera conta i task di tutte le copie. (R-MI-13)
 - Le automazioni di un progetto che vive sull'altra macchina si vedono e si modificano da qui ma restano su quella macchina, che le esegue; la testata dice quale. (D-C3)

@@ -78,6 +78,8 @@ use omp_ops::{
 };
 mod stats_ops;
 use stats_ops::{stats_open_dashboard, stats_summary, stats_sync};
+mod wrapped_ops;
+use wrapped_ops::{stats_wrapped, wrapped_save_postcard};
 mod studio_updater;
 use studio_updater::{
     cancel_studio_update_download, check_studio_update, get_studio_version,
@@ -585,6 +587,8 @@ pub fn run() {
             stats_summary,
             stats_sync,
             stats_open_dashboard,
+            stats_wrapped,
+            wrapped_save_postcard,
             check_provider_authentication,
             record_provider_authentication,
             get_provider_authentication_states,

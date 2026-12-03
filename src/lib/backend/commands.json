@@ -109,6 +109,8 @@
 	"stats_summary": ["routed", "read"],
 	"stats_sync": ["routed", "read"],
 	"stats_open_dashboard": ["local", "local"],
+	"stats_wrapped": ["local", "local"],
+	"wrapped_save_postcard": ["local", "local"],
 	"sessions_list": ["routed", "read"],
 	"sessions_search": ["routed", "read"],
 	"session_credential_pins": ["routed", "read"],

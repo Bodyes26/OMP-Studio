@@ -149,7 +149,9 @@ commands.allow = [
     "read_historical_session_messages",
     "stats_summary",
     "stats_sync",
-    "stats_open_dashboard"
+    "stats_open_dashboard",
+    "stats_wrapped",
+    "wrapped_save_postcard"
 ]
 
 [[permission]]

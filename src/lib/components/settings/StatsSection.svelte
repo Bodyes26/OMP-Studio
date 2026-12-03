@@ -17,14 +17,16 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { getLocale } from '#lib/paraglide/runtime.js';
-	import { IconExternalLink } from '#lib/icons.ts';
+	import { IconArrowRight, IconExternalLink } from '#lib/icons.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import AlertBanner from '#lib/components/AlertBanner.svelte';
+	import BrandMark from '#lib/ui/BrandMark.svelte';
 	import StatsSparkline from './stats/StatsSparkline.svelte';
 	import StatsActivityChart from './stats/StatsActivityChart.svelte';
 	import AnimatedNumber from './stats/AnimatedNumber.svelte';
+	import WrappedExperience from './stats/WrappedExperience.svelte';
 	import { fade } from 'svelte/transition';
 	import { revealEase } from '#lib/agent/motion.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
@@ -56,6 +58,7 @@
 	let updatedAt = $state<number | null>(null);
 	let opening = $state(false);
 	let dashboardError = $state<string | null>(null);
+	let wrappedOpen = $state(false);
 
 	// Formattatori e testi seguono la lingua attiva anche senza riaprire la sezione.
 	const f = $derived(createFormatters(getLocale()));
@@ -374,6 +377,19 @@
 		</span>
 	</p>
 
+	<button type="button" class="wrapped-entry" aria-haspopup="dialog"
+		onclick={(event) => {
+			event.currentTarget.focus();
+			wrappedOpen = true;
+		}}>
+		<span class="wrapped-mark" aria-hidden="true"><BrandMark /></span>
+		<span class="wrapped-entry-copy">
+			<strong>{m.wrapped_title()}</strong>
+			<span>{m.wrapped_entry_desc()}</span>
+		</span>
+		<IconArrowRight size={17} aria-hidden="true" />
+	</button>
+
 	{#if notice}
 		<AlertBanner
 			variant={notice.variant}
@@ -663,6 +679,10 @@
 	{/if}
 </div>
 
+{#if wrappedOpen}
+	<WrappedExperience onClose={() => (wrappedOpen = false)} />
+{/if}
+
 <style>
 	.settings-section {
 		display: flex;
@@ -716,6 +736,27 @@
 		color: var(--ink-muted);
 		line-height: 1.4;
 	}
+
+	.wrapped-entry {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 12px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-raised);
+		color: var(--ink);
+		text-align: start;
+		cursor: pointer;
+	}
+
+	.wrapped-entry:hover { border-color: var(--line-strong); background: var(--bg-overlay); }
+	.wrapped-mark { display: grid; width: 23px; color: var(--brand-ink); }
+	.wrapped-mark :global(svg) { width: 100%; }
+	.wrapped-entry-copy { display: grid; gap: 2px; }
+	.wrapped-entry-copy strong { font-size: var(--text-base); font-weight: 600; }
+	.wrapped-entry-copy span { font-size: var(--text-caption); color: var(--ink-muted); }
 
 	.sync-state {
 		display: inline-flex;

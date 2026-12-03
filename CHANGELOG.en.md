@@ -12,6 +12,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Added
+- Studio Wrapped, in Settings → Statistics, tells the story of your year with omp in animated chapters: active days, requests, tokens, and top models on this computer. The PNG postcard contains only totals, with no names or prompts. (WRP-001…WRP-004)
 - Start confirmations another machine asks for a task (agents already working, local files to bring into the lane) now appear here too, with that machine's name and a «Confirm on ‹machine›» label on the queue row, and can be answered from here; if already answered elsewhere the question closes by itself. (R-MI-78)
 - In projects present on several machines the queue shows where each task will start («On ‹machine›», «Auto → will start on …» in the task editor), the queue drawer shows one group per repository and the tile badge counts tasks from every copy. (R-MI-13)
 - Automations of a project that lives on the other machine can be seen and edited from here but stay on that machine, which runs them; the header names it. (D-C3)
