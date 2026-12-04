@@ -12,6 +12,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ## [Unreleased]
 
 ### Added
+- Il catalogo dei comandi include `/sampling` di omp 19.4.2: mostra o imposta temperature, top_p e top_k solo per la sessione corrente.
 - Studio Wrapped, in Impostazioni → Statistiche, racconta l’anno con omp in capitoli animati: giorni attivi, richieste, token e modelli più usati su questo computer. La cartolina PNG contiene solo totali, senza nomi o prompt. (WRP-001…WRP-004)
 - Le domande di avvio che un'altra macchina pone per un task (agenti già al lavoro, file locali da portare nella corsia) compaiono anche qui, con il nome di quella macchina e un'etichetta «Conferma su ‹macchina›» nella riga della coda, e si rispondono da qui; se hai già risposto altrove la domanda si chiude da sola. (R-MI-78)
 - Nei progetti presenti su più macchine la coda dice dove partirà ogni task («Su ‹macchina›», «Auto → partirà su …» nell'editor dei task), il cassetto della coda mostra un solo gruppo per repository e il badge della tessera conta i task di tutte le copie. (R-MI-13)
@@ -139,6 +140,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Chiarimento sul Browser Studio annunciato nella 1.5.0: con l'`omp` pubblico la pagina dal vivo, la presa di controllo e la modalità privata non sono disponibili, perché la parte del runtime su cui si basavano non è mai stata pubblicata. Studio continua a mostrare riepilogo e screenshot delle azioni del tool `browser`; la versione dal vivo è in riprogettazione.
 
 ### Fixed
+- Con omp 19.4.2 o successivo, due domande `ask` nello stesso messaggio dell'agente non falliscono più con «Una domanda è già aperta»: la seconda si apre quando hai risposto alla prima.
+- La scheda del comando `/slow` non propone più `/slow status`, tolto in omp 19.4.2: lo stato si legge con `/session info`.
 - Su macOS Studio poteva chiudersi di colpo mentre arrivavano le risposte ai comandi, per esempio con l'altra macchina collegata: un'eccezione del sistema durante una richiesta già annullata dalla pagina chiudeva l'intera app invece di essere ignorata.
 - Avviare da Windows un task in coda con il Mac scelto sotto il composer non faceva nulla: le due macchine si rimandavano il task fino alla scadenza. Ora un task non assegnato parte sulla macchina scelta sotto il composer (se è spenta, sulla copia in linea più recente), chi riceve un avvio lo esegue, e ogni blocco o errore si vede in tutte le superfici della coda. La coda di un progetto sull'altra macchina non dice più «Nessuna sessione». (R-MI-75, R-MI-76)
 - Le anteprime e i diagrammi creati dall'agente su un'altra macchina si aprono da soli nella finestra che stai usando, nel progetto giusto, e l'anteprima si aggiorna quando il file cambia. Due anteprime o diagrammi creati quasi insieme non si perdono più. (R-MI-77)

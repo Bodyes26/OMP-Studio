@@ -12,6 +12,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Added
+- The command catalog includes omp 19.4.2's `/sampling`: it shows or sets temperature, top_p and top_k for the current session only.
 - Studio Wrapped, in Settings → Statistics, tells the story of your year with omp in animated chapters: active days, requests, tokens, and top models on this computer. The PNG postcard contains only totals, with no names or prompts. (WRP-001…WRP-004)
 - Start confirmations another machine asks for a task (agents already working, local files to bring into the lane) now appear here too, with that machine's name and a «Confirm on ‹machine›» label on the queue row, and can be answered from here; if already answered elsewhere the question closes by itself. (R-MI-78)
 - In projects present on several machines the queue shows where each task will start («On ‹machine›», «Auto → will start on …» in the task editor), the queue drawer shows one group per repository and the tile badge counts tasks from every copy. (R-MI-13)
@@ -139,6 +140,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Clarification on the Browser Studio announced in 1.5.0: with the public `omp`, the live page, takeover and private mode are not available, because the runtime part they relied on was never published. Studio keeps showing the summary and screenshots of the `browser` tool's actions; the live version is being redesigned.
 
 ### Fixed
+- With omp 19.4.2 or later, two `ask` questions in the same agent message no longer fail with «A question is already open»: the second one opens once you have answered the first.
+- The `/slow` command card no longer suggests `/slow status`, removed in omp 19.4.2: check the state with `/session info`.
 - On macOS Studio could quit abruptly while command responses were arriving, for example with the other machine connected: a system exception on a request the page had already cancelled closed the whole app instead of being ignored.
 - Starting a queued task from Windows with the Mac selected under the composer did nothing: the two machines kept sending the task back and forth until it timed out. An unassigned task now starts on the machine selected under the composer (if it is off, on the most recent online copy), the receiving machine runs it, and every block or error is shown on all queue surfaces. The queue of a project on the other machine no longer says «No session». (R-MI-75, R-MI-76)
 - Previews and diagrams created by the agent on another machine open by themselves in the window you are using, in the right project, and the preview refreshes when the file changes. Two previews or diagrams created almost together are no longer lost. (R-MI-77)

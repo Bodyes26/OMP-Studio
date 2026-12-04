@@ -322,7 +322,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 			{ zone: 'statusLine', form: 'icon' }
 		],
 		defaultPlacement: { zone: 'statusLine', form: 'chip' },
-		argsHint: '[on|off|status]',
+		argsHint: '[on|off]',
 		text: {
 			it: {
 				title: 'Modalità lenta (Flex)',
@@ -343,8 +343,8 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 						note: 'Attiva il tier Flex o la bassa priorità sul provider attivo'
 					},
 					{
-						command: '/slow status',
-						note: 'Mostra se la modalità lenta è abilitata e l’ambito attivo (sessione o globale)'
+						command: '/slow off',
+						note: 'Torna al servizio standard; lo stato si legge con /session info'
 					}
 				],
 				whenToUse:
@@ -369,8 +369,8 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 						note: 'Enable Flex tier or low-priority execution on the active provider'
 					},
 					{
-						command: '/slow status',
-						note: 'Show current slow mode state and effective scope (session or global)'
+						command: '/slow off',
+						note: 'Back to standard service; check the state with /session info'
 					}
 				],
 				whenToUse:
@@ -833,6 +833,50 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 				],
 				whenToUse:
 					'Use low or off for straightforward edits and boilerplate; dial up to high or max for tricky race conditions and algorithms.'
+			}
+		}
+	},
+	{
+		id: 'sampling',
+		origin: 'omp',
+		category: 'models',
+		icon: 'IconSampling',
+		control: 'none',
+		supported: [],
+		defaultPlacement: null,
+		argsHint: '[temperature|top_p|top_k] [value|default]',
+		text: {
+			it: {
+				title: 'Parametri di campionamento',
+				summary:
+					'Mostra o imposta temperature, top_p e top_k per la sessione corrente; il supporto dipende dal provider.',
+				benefits: [
+					'Regola la variabilità delle risposte senza cambiare modello né configurazione globale.',
+					"L'override resta salvato con la sessione e si toglie con default."
+				],
+				examples: [
+					{ command: '/sampling', note: 'Mostra i tre valori attuali' },
+					{ command: '/sampling temperature 0.2', note: 'Risposte più deterministiche in questa sessione' },
+					{ command: '/sampling top_p default', note: "Toglie l'override di top_p" }
+				],
+				whenToUse:
+					'Quando un modello divaga o ripete troppo e vuoi provare un campionamento diverso solo in questa chat.'
+			},
+			en: {
+				title: 'Sampling parameters',
+				summary:
+					'Shows or sets temperature, top_p and top_k for the current session; provider support varies.',
+				benefits: [
+					'Tunes how varied replies are without changing model or global settings.',
+					'The override is saved with the session and cleared with default.'
+				],
+				examples: [
+					{ command: '/sampling', note: 'Show the three current values' },
+					{ command: '/sampling temperature 0.2', note: 'More deterministic replies in this session' },
+					{ command: '/sampling top_p default', note: 'Clear the top_p override' }
+				],
+				whenToUse:
+					'When a model wanders or repeats itself and you want to try different sampling in this chat only.'
 			}
 		}
 	},

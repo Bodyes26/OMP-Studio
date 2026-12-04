@@ -477,9 +477,26 @@ async function prepareAttachments(submission: AskFormSubmission, ctx: ToolContex
 	}
 }
 
+/** Attende la domanda precedente; un abort durante l'attesa esce senza aprire il modulo. */
+function untilSettled(prior: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+	if (!signal) return prior;
+	signal.throwIfAborted();
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	const onAbort = () => reject(signal.reason);
+	signal.addEventListener("abort", onAbort, { once: true });
+	void prior.then(() => {
+		signal.removeEventListener("abort", onAbort);
+		resolve();
+	});
+	return promise;
+}
+
 export default function studioAskExtension(pi: StudioApi): void {
 	if (process.env.OMP_STUDIO_ASK !== "1") return;
-	let active = false;
+	// Da omp 19.4.2 le chiamate di uno stesso messaggio partono insieme e
+	// `concurrency: "exclusive"` viene ignorato (resta per 19.2-19.4.1): le
+	// domande si mettono in fila qui, una sola superficie form alla volta.
+	let askQueue: Promise<void> = Promise.resolve();
 	pi.registerTool({
 		name: "ask", label: "Ask", approval: "read", strict: true, concurrency: "exclusive", loadMode: "discoverable",
 		description: "Ask the user to fill in one HTML <form>. Use semantic HTML: fieldset/legend, labels, radio and checkbox groups, selects, text/number/date/email/url inputs, and textareas. Every control needs a name. Preselect recommendations. Context may contain paragraphs, lists, tables, code, images (HTTP(S), data URI, or project-local file) and inline SVG. Do not add scripts, styles, submit buttons, or file inputs: Studio owns presentation and Submit/Cancel. Radio and checkbox groups automatically get a free-text Other answer. The user can add notes and screenshots to each section. Receive submitted named values as JSON, plus user annotations and actual image content in this same tool result. The form waits for explicit submission; it never submits defaults on inactivity.",
@@ -488,8 +505,16 @@ export default function studioAskExtension(pi: StudioApi): void {
 			if (!ctx.hasUI || ctx.agent?.kind === "sub" || !ctx.invokeTool) {
 				throw new Error(tr("Il modulo richiede la sessione interattiva principale e omp 19.2.0 o successivo.", "The form requires the main interactive session and omp 19.2.0 or later."));
 			}
-			if (active) throw new Error(tr("Una domanda e' gia' aperta: attendi la risposta.", "A question is already open: wait for its answer."));
-			active = true;
+			const prior = askQueue;
+			const { promise: turn, resolve: release } = Promise.withResolvers<void>();
+			// La successiva aspetta anche le precedenti: un abort in attesa non scavalca la fila.
+			askQueue = prior.then(() => turn);
+			try {
+				await untilSettled(prior, signal);
+			} catch (error) {
+				release();
+				throw error;
+			}
 			// Da omp 19 il contesto UI RPC e' una classe con `formDialog` come getter
 			// senza setter: l'assegnazione fallisce, una proprieta' propria lo copre.
 			const previous = Object.getOwnPropertyDescriptor(ctx.ui, "formDialog");
@@ -558,7 +583,7 @@ export default function studioAskExtension(pi: StudioApi): void {
 				return { ...result, content, details: { ...result.details, annotations, delegated: accepted.action === "delegate" } };
 			} finally {
 				// Prima lo sblocco: un ripristino fallito non deve lasciare la domanda aperta.
-				active = false;
+				release();
 				if (previous) Object.defineProperty(ctx.ui, "formDialog", previous);
 				else delete ctx.ui.formDialog;
 			}

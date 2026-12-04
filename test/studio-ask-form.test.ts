@@ -5,7 +5,7 @@
 // booleani per nome, mentre un campo non puo' ricevere un booleano.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formBlockProblem, readSubmission } from '../extensions/studio-ask.ts';
+import studioAskExtension, { formBlockProblem, readSubmission } from '../extensions/studio-ask.ts';
 
 /** Solo le funzioni che `readSubmission` usa davvero. */
 const modules = {
@@ -105,5 +105,73 @@ describe('ask: risposte delle carte', () => {
 			() => readSubmission(submission({ estraneo: true }), form({ cards }), modules, () => {}),
 			/estraneo|unknown field/i
 		);
+	});
+});
+
+// Da omp 19.4.2 le chiamate di un messaggio partono insieme: due `ask` nello
+// stesso turno devono aprirsi una dopo l'altra, non fallire.
+describe('ask: domande nello stesso messaggio', () => {
+	type Execute = (id: string, params: { html: string }, signal: AbortSignal | undefined, onUpdate: unknown, ctx: unknown) => Promise<unknown>;
+	// Un giro di macrotask basta: la fila si muove solo con microtask.
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+	function registerAsk(): Execute {
+		process.env.OMP_STUDIO_ASK = '1';
+		let execute: Execute | undefined;
+		studioAskExtension({
+			zod: { string: () => ({ describe: () => ({}) as never }), object: () => ({}) },
+			registerTool: (definition: { execute: Execute }) => { execute = definition.execute; }
+		} as never);
+		assert.ok(execute);
+		return execute;
+	}
+
+	function harness() {
+		const opened: string[] = [];
+		const finish = new Map<string, () => void>();
+		const ctx = {
+			hasUI: true, agent: { kind: 'main' }, ui: {}, cwd: process.cwd(),
+			invokeTool: (params: { html: string }) => {
+				opened.push(params.html);
+				const { promise, resolve } = Promise.withResolvers<unknown>();
+				finish.set(params.html, () => resolve({ content: [], details: { answers: [] } }));
+				return promise;
+			}
+		};
+		return { opened, finish, ctx };
+	}
+
+	it('la seconda domanda aspetta la risposta alla prima', async () => {
+		const execute = registerAsk();
+		const { opened, finish, ctx } = harness();
+		const first = execute('a', { html: 'uno' }, undefined, undefined, ctx);
+		const second = execute('b', { html: 'due' }, undefined, undefined, ctx);
+		await settle();
+		assert.deepEqual(opened, ['uno']);
+		finish.get('uno')?.();
+		await first;
+		await settle();
+		assert.deepEqual(opened, ['uno', 'due']);
+		finish.get('due')?.();
+		await second;
+	});
+
+	it('una domanda annullata in attesa non apre il modulo e non scavalca la fila', async () => {
+		const execute = registerAsk();
+		const { opened, finish, ctx } = harness();
+		const first = execute('a', { html: 'uno' }, undefined, undefined, ctx);
+		const abort = new AbortController();
+		const cancelled = execute('b', { html: 'due' }, abort.signal, undefined, ctx);
+		const third = execute('c', { html: 'tre' }, undefined, undefined, ctx);
+		abort.abort(new Error('annullata'));
+		await assert.rejects(cancelled, /annullata/);
+		await settle();
+		assert.deepEqual(opened, ['uno']);
+		finish.get('uno')?.();
+		await first;
+		await settle();
+		assert.deepEqual(opened, ['uno', 'tre']);
+		finish.get('tre')?.();
+		await third;
 	});
 });

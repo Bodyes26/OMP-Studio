@@ -50,6 +50,7 @@ export { default as IconSettings } from '@lucide/svelte/icons/settings';
 export { default as IconWarning } from '@lucide/svelte/icons/triangle-alert';
 export { default as IconInfo } from '@lucide/svelte/icons/info';
 export { default as IconQuota } from '@lucide/svelte/icons/gauge';
+export { default as IconSampling } from '@lucide/svelte/icons/sliders-horizontal';
 export { default as IconKeyboard } from '@lucide/svelte/icons/keyboard';
 export { default as IconRemote } from '@lucide/svelte/icons/cast';
 export { default as IconPhone } from '@lucide/svelte/icons/smartphone';
