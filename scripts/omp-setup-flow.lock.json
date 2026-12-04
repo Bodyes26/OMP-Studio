@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "package": "@oh-my-pi/pi-coding-agent",
-  "ompVersion": "19.4.1",
-  "packageVersion": "19.4.1",
+  "ompVersion": "19.4.3",
+  "packageVersion": "19.4.3",
   "setupVersion": 3,
   "scenes": [
     {
