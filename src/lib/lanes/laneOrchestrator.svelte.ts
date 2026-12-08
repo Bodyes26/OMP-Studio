@@ -16,7 +16,7 @@ import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
 import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
-import type { LaneDispatchSnapshot } from './queueDispatch';
+import { mainLaneReservations, type LaneDispatchSnapshot } from './queueDispatch';
 import { applyProfileToLane } from './laneProfile';
 import { archiveRemoteLane, requestRemoteLane } from './remoteLanes';
 import {
@@ -384,6 +384,18 @@ export class LaneOrchestrator {
 	}
 
 	/**
+	 * Corsia ferma senza un agente al lavoro: oggi la quota esaurita, con il
+	 * titolo che la sessione mostra. Il routing automatico la riporta invece
+	 * di aprire un worktree che finirebbe sulla stessa quota.
+	 */
+	private laneBlockedBy(project: Project, laneId: string): string | null {
+		if (this.laneSurface(project, laneId) !== 'gui') return null;
+		const snapshot = sessionRegistry.getLaneSession(project.id, laneId)?.automationSnapshot;
+		if (!snapshot?.quotaBlock || snapshot.streaming || snapshot.runActive) return null;
+		return snapshot.quotaBlock;
+	}
+
+	/**
 	 * Fotografia delle corsie per il routing della coda (PLAN W09): include
 	 * sempre `Principale`, anche quando il registro non la conosce ancora.
 	 * L'auto-avvio rispetta la prenotazione R-MI-18 anche con una vista remota ferma.
@@ -400,12 +412,16 @@ export class LaneOrchestrator {
 			.map((lane) => {
 			const session = sessionRegistry.getLaneSession(project.id, lane.laneId);
 			const key = this.runtimeKey(project.id, lane.laneId);
+			// Una consegna gia' decisa per la Principale la occupa da subito,
+			// prima ancora che la sessione risulti al lavoro.
+			const reserved = lane.laneId === MAIN_LANE_ID && mainLaneReservations.isReserved(String(project.id));
 			return {
 				laneId: lane.laneId,
 				title: lane.title,
 				origin: lane.origin,
 				status: lane.status,
-				busy: mode === 'manual' ? this.laneHasActiveWork(project, lane.laneId) : this.laneBusy(project, lane),
+				busy: reserved || (mode === 'manual' ? this.laneHasActiveWork(project, lane.laneId) : this.laneBusy(project, lane)),
+				blockedBy: reserved ? null : this.laneBlockedBy(project, lane.laneId),
 				liveProcess: Boolean(session?.sessionId) || this.terminalSessions.has(key),
 				model: session?.model ? { provider: session.model.provider, id: session.model.id } : null
 			};

@@ -30,14 +30,18 @@ const OP_TIMEOUT_MS = {
 	abort: 35_000,
 	present_preview: 25_000,
 	preview_snapshot: 50_000,
-	start: 95_000
+	start: 95_000,
+	search_projects: 20_000,
+	open_project: 35_000,
+	create_project: 65_000,
+	close_project: 35_000
 };
 
 const hostIdProp = {
 	type: 'string',
 	description: 'Optional. Host id returned by studio_status; the call fails with wrong_host if this Studio is a different machine.'
 };
-const projectIdProp = { type: 'string', description: 'Explicit Studio project id from studio_list_projects. Never inferred.' };
+const projectIdProp = { type: 'string', description: 'Explicit Studio project id from studio_list_projects or studio_search_projects. Never inferred.' };
 const jobIdProp = { type: 'string', description: 'Job id returned by studio_enqueue_job or studio_list_jobs.' };
 const previewIdProp = { type: 'string', description: 'previewId from the job previews (get_job).' };
 
@@ -55,7 +59,8 @@ const TOOLS = [
 		name: 'studio_list_projects',
 		op: 'list_projects',
 		title: 'List allowed projects',
-		description: 'Projects this client may use, with whether they are open in Studio and can take queued work.',
+		description:
+			'Projects this client may use, with whether they are open in Studio and can take queued work. scope is "selected" (explicit list) or "all" (every Studio project, including future ones). To find closed projects or project folders use studio_search_projects.',
 		inputSchema: { type: 'object', properties: { hostId: hostIdProp }, additionalProperties: false },
 		annotations: { readOnlyHint: true, openWorldHint: false }
 	},
@@ -99,10 +104,19 @@ const TOOLS = [
 		op: 'start',
 		title: 'Start a queued job',
 		description:
-			'Starts the job with the Studio dispatcher in a new isolated worktree lane. Outcomes: started, already_started, starting, needs_confirmation (Maurizio confirms in Studio; this tool never approves), blocked, failed. Calling it again never starts the job twice.',
+			'Starts the job with the Studio dispatcher. Default destination: the main lane of the project (its main branch) when no turn or dispatch is running there, even with an idle live session; a new worktree only if another agent is working in the main lane. If the main lane is stopped for another reason (for example quota), the outcome is blocked with code main_blocked and nothing is created. destination=new_worktree asks for a new worktree explicitly. The result carries destination {kind, laneId, branch, reason}. Outcomes: started, already_started, starting, needs_confirmation (Maurizio confirms in Studio; this tool never approves), blocked, failed. Calling it again never starts the job twice.',
 		inputSchema: {
 			type: 'object',
-			properties: { projectId: projectIdProp, jobId: jobIdProp, hostId: hostIdProp },
+			properties: {
+				projectId: projectIdProp,
+				jobId: jobIdProp,
+				destination: {
+					type: 'string',
+					enum: ['default', 'new_worktree'],
+					description: 'default (main lane if free, else a new worktree) or new_worktree. Default: default.'
+				},
+				hostId: hostIdProp
+			},
 			required: ['projectId', 'jobId'],
 			additionalProperties: false
 		},
@@ -185,6 +199,64 @@ const TOOLS = [
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_search_projects',
+		op: 'search_projects',
+		title: 'Search Studio projects',
+		description:
+			'Finds projects within this client scope: open projects (state open), projects Studio knows but are closed (state closed, reopen by projectId) and, with the all-projects scope, folders of the Studio projects folder never opened (state folder, open by folder name). No absolute paths, no other folders.',
+		inputSchema: {
+			type: 'object',
+			properties: { query: { type: 'string', description: 'Optional case-insensitive name filter.' }, hostId: hostIdProp },
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_open_project',
+		op: 'open_project',
+		title: 'Open or reopen a project',
+		description:
+			'Opens a project in Studio without bringing it to the front: a known project by projectId (also a closed one), or a folder of the Studio projects folder by name (all-projects scope). Needs the manage permission. Outcomes: opened, already_open.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				projectId: { type: 'string', description: 'Known project id (state open or closed in studio_search_projects).' },
+				folder: { type: 'string', description: 'Folder name from studio_search_projects (state folder).' },
+				hostId: hostIdProp
+			},
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_create_project',
+		op: 'create_project',
+		title: 'Create a local project',
+		description:
+			'Creates a new local project in the Studio projects folder (folder + git init, no GitHub, no remote) and opens it without bringing it to the front. Needs the manage permission and the all-projects scope. A name that already exists is rejected.',
+		inputSchema: {
+			type: 'object',
+			properties: { name: { type: 'string', description: 'Folder name, 1-100 characters, no path separators.' }, hostId: hostIdProp },
+			required: ['name'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+	},
+	{
+		name: 'studio_close_project',
+		op: 'close_project',
+		title: 'Close a project',
+		description:
+			'Closes the project tab in Studio. It never deletes files, queue or sessions. If Studio would ask a confirmation (agent working, unsaved changes, queued tasks, automation running) nothing happens and the outcome is needs_confirmation with the reasons: Maurizio decides in Studio. Needs the manage permission. Outcomes: closed, already_closed, needs_confirmation.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: projectIdProp, hostId: hostIdProp },
+			required: ['projectId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	}
 ];
 
@@ -194,7 +266,14 @@ const CAPABILITIES = {
 	answerQuestions: false,
 	approveConfirmations: false,
 	previews: { kinds: ['studio_preview'], snapshotPng: true, staticHtml: true, present: true },
-	unsupported: ['browser live views', 'dynamic previews', 'other machines', 'diagrams (studio_diagram)']
+	dispatch: { defaultDestination: 'main lane if free, else new worktree', explicit: ['new_worktree'] },
+	projects: {
+		scopes: ['selected', 'all'],
+		manage: ['open', 'reopen', 'create local', 'close'],
+		create: 'local only (no GitHub)',
+		closeDeletes: false
+	},
+	unsupported: ['browser live views', 'dynamic previews', 'other machines', 'diagrams (studio_diagram)', 'arbitrary paths', 'GitHub publishing']
 };
 
 function credentialPath(argv, env) {

@@ -12,6 +12,7 @@ export interface AgentAccessClient {
 	name: string;
 	scopes: AgentScope[];
 	projects: string[];
+	allProjects: boolean;
 	createdAt: number;
 	credentialPath: string;
 	lastUsedAt: number | null;
@@ -27,7 +28,7 @@ export interface AgentAccessStatus {
 	clients: AgentAccessClient[];
 }
 
-export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'present'];
+export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'present', 'manage'];
 
 class AgentAccessStore {
 	status = $state<AgentAccessStatus | null>(null);
@@ -58,17 +59,23 @@ class AgentAccessStore {
 		else await this.load();
 	}
 
-	async createClient(name: string, scopes: AgentScope[], projects: string[]): Promise<AgentAccessClient | null> {
+	async createClient(
+		name: string,
+		scopes: AgentScope[],
+		projects: string[],
+		allProjects: boolean
+	): Promise<AgentAccessClient | null> {
 		const created = await this.run(() =>
-			invoke<AgentAccessClient>('agent_access_create_client', { name, scopes, projects })
+			invoke<AgentAccessClient>('agent_access_create_client', { name, scopes, projects, allProjects })
 		);
 		await this.load();
 		return created;
 	}
 
-	async updateClient(id: string, scopes: AgentScope[], projects: string[]): Promise<void> {
+	/** Stessa identita' e credenziale: cambiano solo permessi e ambito dei progetti. */
+	async updateClient(id: string, scopes: AgentScope[], projects: string[], allProjects: boolean): Promise<void> {
 		const status = await this.run(() =>
-			invoke<AgentAccessStatus>('agent_access_update_client', { id, scopes, projects })
+			invoke<AgentAccessStatus>('agent_access_update_client', { id, scopes, projects, allProjects })
 		);
 		if (status) this.status = status;
 	}

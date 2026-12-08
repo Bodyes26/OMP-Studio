@@ -45,7 +45,9 @@ const CLIENTS_DIR: &str = "clients";
 const MAX_CLIENTS: usize = 16;
 const MAX_PROJECTS_PER_CLIENT: usize = 64;
 
-/// Permesso di un client (R-AGA-04).
+/// Permesso di un client (R-AGA-04). `Manage` (aprire, riaprire, creare e
+/// chiudere progetti) e' separato dall'ambito dei progetti: vedere tutti i
+/// progetti non implica poterli gestire (R-AGA-21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -53,6 +55,7 @@ pub enum Scope {
     Queue,
     Start,
     Present,
+    Manage,
 }
 
 /// Identita' di un client registrata da Maurizio in Impostazioni.
@@ -66,6 +69,11 @@ pub struct ClientRecord {
     pub scopes: Vec<Scope>,
     /// Id dei progetti ammessi, cosi' come li usa Studio (R-AGA-05).
     pub projects: Vec<String>,
+    /// «Tutti i progetti Studio, anche futuri» (R-AGA-20): alternativa
+    /// esplicita all'elenco, che resta salvato per poterci tornare. Assente
+    /// nei client creati prima: nessun client esistente si allarga da solo.
+    #[serde(default)]
+    pub all_projects: bool,
     pub created_at: u64,
 }
 
@@ -98,6 +106,7 @@ pub struct ClientView {
     pub name: String,
     pub scopes: Vec<Scope>,
     pub projects: Vec<String>,
+    pub all_projects: bool,
     pub created_at: u64,
     pub credential_path: String,
     pub last_used_at: Option<u64>,
@@ -152,6 +161,10 @@ pub enum Op {
     Abort,
     PresentPreview,
     PreviewSnapshot,
+    SearchProjects,
+    OpenProject,
+    CreateProject,
+    CloseProject,
 }
 
 /// Quanto conta il progetto per l'operazione.
@@ -175,6 +188,10 @@ impl Op {
             "abort" => Self::Abort,
             "present_preview" => Self::PresentPreview,
             "preview_snapshot" => Self::PreviewSnapshot,
+            "search_projects" => Self::SearchProjects,
+            "open_project" => Self::OpenProject,
+            "create_project" => Self::CreateProject,
+            "close_project" => Self::CloseProject,
             _ => return None,
         })
     }
@@ -191,6 +208,10 @@ impl Op {
             Self::Abort => "abort",
             Self::PresentPreview => "present_preview",
             Self::PreviewSnapshot => "preview_snapshot",
+            Self::SearchProjects => "search_projects",
+            Self::OpenProject => "open_project",
+            Self::CreateProject => "create_project",
+            Self::CloseProject => "close_project",
         }
     }
 
@@ -204,18 +225,23 @@ impl Op {
             | Self::ListLanes
             | Self::ListJobs
             | Self::GetJob
-            | Self::PreviewSnapshot => &[Scope::Read],
+            | Self::PreviewSnapshot
+            | Self::SearchProjects => &[Scope::Read],
             Self::Enqueue => &[Scope::Queue],
             Self::Start => &[Scope::Start],
             Self::Abort => &[Scope::Queue, Scope::Start],
             Self::PresentPreview => &[Scope::Present],
+            Self::OpenProject | Self::CreateProject | Self::CloseProject => &[Scope::Manage],
         }
     }
 
     fn project_rule(self) -> ProjectRule {
         match self {
-            Self::Status | Self::ListProjects => ProjectRule::None,
-            Self::ListJobs => ProjectRule::Optional,
+            Self::Status | Self::ListProjects | Self::SearchProjects | Self::CreateProject => {
+                ProjectRule::None
+            }
+            // Si apre per id di un progetto noto o per cartella della radice.
+            Self::ListJobs | Self::OpenProject => ProjectRule::Optional,
             _ => ProjectRule::Required,
         }
     }
@@ -226,10 +252,12 @@ impl Op {
     pub fn timeout(self) -> Duration {
         Duration::from_secs(match self {
             Self::Status | Self::ListProjects | Self::ListLanes | Self::ListJobs => 10,
-            Self::GetJob => 15,
-            Self::Enqueue | Self::Abort => 30,
+            Self::GetJob | Self::SearchProjects => 15,
+            Self::Enqueue | Self::Abort | Self::OpenProject | Self::CloseProject => 30,
             Self::PresentPreview => 20,
             Self::PreviewSnapshot => 45,
+            // `git init` nella radice dei progetti.
+            Self::CreateProject => 60,
             Self::Start => 90,
         })
     }
@@ -243,6 +271,8 @@ pub struct Principal {
     pub name: String,
     pub scopes: Vec<Scope>,
     pub projects: Vec<String>,
+    /// Ambito «tutti i progetti»: l'elenco non limita, il confinamento resta.
+    pub all_projects: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -459,6 +489,7 @@ impl AgentAccess {
                     name: client.name.clone(),
                     scopes: client.scopes.clone(),
                     projects: client.projects.clone(),
+                    all_projects: client.all_projects,
                     created_at: client.created_at,
                     credential_path: self.credential_path(&client.id).display().to_string(),
                     last_used_at: last_used.get(&client.id).copied(),
@@ -500,6 +531,7 @@ impl AgentAccess {
         name: &str,
         scopes: &[Scope],
         projects: &[String],
+        all_projects: bool,
     ) -> Result<ClientView, String> {
         let (name, scopes, projects) = validate_client_input(name, scopes, projects)?;
         let mut config = self.config.lock();
@@ -517,6 +549,7 @@ impl AgentAccess {
             token_hash: token_hash(&token),
             scopes: scopes.clone(),
             projects: projects.clone(),
+            all_projects,
             created_at: now_ms(),
         };
         ensure_private_dir(&self.dir)?;
@@ -548,6 +581,7 @@ impl AgentAccess {
             name: record.name,
             scopes: record.scopes,
             projects: record.projects,
+            all_projects: record.all_projects,
             created_at: record.created_at,
             credential_path: credential_path.display().to_string(),
             last_used_at: None,
@@ -559,6 +593,7 @@ impl AgentAccess {
         id: &str,
         scopes: &[Scope],
         projects: &[String],
+        all_projects: bool,
     ) -> Result<(), String> {
         let mut config = self.config.lock();
         let Some(index) = config.clients.iter().position(|client| client.id == id) else {
@@ -569,11 +604,21 @@ impl AgentAccess {
         };
         let (_, scopes, projects) =
             validate_client_input(&config.clients[index].name.clone(), scopes, projects)?;
+        let widened = all_projects && !config.clients[index].all_projects;
         let mut next = config.clone();
+        // Stessa identita' e stesso token: cambia solo cosa il client puo' fare.
         next.clients[index].scopes = scopes;
         next.clients[index].projects = projects;
+        next.clients[index].all_projects = all_projects;
         self.save_config(&next)?;
+        let name = next.clients[index].name.clone();
         *config = next;
+        if widened {
+            crate::studio_log::info(
+                "agent-access",
+                format!("client {name} ({id}): ambito esteso a tutti i progetti"),
+            );
+        }
         Ok(())
     }
 
@@ -630,6 +675,7 @@ impl AgentAccess {
             name: client.name.clone(),
             scopes: client.scopes.clone(),
             projects: client.projects.clone(),
+            all_projects: client.all_projects,
         })
     }
 
@@ -748,10 +794,11 @@ impl AgentAccess {
                 ));
             }
             (ProjectRule::Required | ProjectRule::Optional, Some(project_id))
-                if !principal
-                    .projects
-                    .iter()
-                    .any(|allowed| allowed == project_id) =>
+                if !principal.all_projects
+                    && !principal
+                        .projects
+                        .iter()
+                        .any(|allowed| allowed == project_id) =>
             {
                 self.audit(&principal, op, Some(project_id), "project_not_allowed");
                 return Err(AccessError::none(
@@ -760,6 +807,15 @@ impl AgentAccess {
                 ));
             }
             _ => {}
+        }
+        // Un progetto nuovo non puo' stare in un elenco scelto prima: crearne
+        // uno vale solo per l'ambito «tutti i progetti» (R-AGA-20).
+        if op == Op::CreateProject && !principal.all_projects {
+            self.audit(&principal, op, None, "project_not_allowed");
+            return Err(AccessError::none(
+                "project_not_allowed",
+                "Creating projects needs the 'all Studio projects' scope for this client",
+            ));
         }
 
         if op == Op::Status {
@@ -784,7 +840,12 @@ impl AgentAccess {
         // Mai prompt o token: solo chi, cosa, dove, esito (R-AGA-06).
         if matches!(
             op,
-            Op::Status | Op::ListProjects | Op::ListLanes | Op::ListJobs | Op::GetJob
+            Op::Status
+                | Op::ListProjects
+                | Op::ListLanes
+                | Op::ListJobs
+                | Op::GetJob
+                | Op::SearchProjects
         ) && outcome == "ok"
         {
             return;
@@ -1013,8 +1074,11 @@ pub fn agent_access_create_client(
     name: String,
     scopes: Vec<Scope>,
     projects: Vec<String>,
+    all_projects: bool,
 ) -> Result<ClientView, String> {
-    state(&app)?.0.create_client(&name, &scopes, &projects)
+    state(&app)?
+        .0
+        .create_client(&name, &scopes, &projects, all_projects)
 }
 
 #[tauri::command]
@@ -1023,9 +1087,10 @@ pub fn agent_access_update_client(
     id: String,
     scopes: Vec<Scope>,
     projects: Vec<String>,
+    all_projects: bool,
 ) -> Result<AccessStatus, String> {
     let access = state(&app)?.0.clone();
-    access.update_client(&id, &scopes, &projects)?;
+    access.update_client(&id, &scopes, &projects, all_projects)?;
     Ok(access.status())
 }
 

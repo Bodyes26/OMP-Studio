@@ -14,12 +14,16 @@
 		read: () => m.agent_access_scope_read(),
 		queue: () => m.agent_access_scope_queue(),
 		start: () => m.agent_access_scope_start(),
-		present: () => m.agent_access_scope_present()
+		present: () => m.agent_access_scope_present(),
+		manage: () => m.agent_access_scope_manage()
 	};
 
 	let newName = $state('');
 	let newScopes = $state<AgentScope[]>(['read', 'queue', 'start', 'present']);
 	let newProjects = $state<string[]>([]);
+	let newAllProjects = $state(false);
+	/** Allargare un client esistente a tutti i progetti chiede conferma (R-AGA-20). */
+	let widening = $state<AgentAccessClient | null>(null);
 	let created = $state<AgentAccessClient | null>(null);
 	let revoking = $state<AgentAccessClient | null>(null);
 
@@ -39,11 +43,12 @@
 	}
 
 	async function create() {
-		const client = await agentAccessStore.createClient(newName, newScopes, newProjects);
+		const client = await agentAccessStore.createClient(newName, newScopes, newProjects, newAllProjects);
 		if (client) {
 			created = client;
 			newName = '';
 			newProjects = [];
+			newAllProjects = false;
 		}
 	}
 
@@ -123,31 +128,60 @@
 								<input
 									type="checkbox"
 									checked={client.scopes.includes(scope)}
-									onchange={(event) => void agentAccessStore.updateClient(client.id, toggle(client.scopes, scope, event.currentTarget.checked), client.projects)}
+									onchange={(event) => void agentAccessStore.updateClient(client.id, toggle(client.scopes, scope, event.currentTarget.checked), client.projects, client.allProjects)}
 								/>
 								{scopeLabels[scope]()}
 							</label>
 						{/each}
 					</fieldset>
-					<fieldset disabled={agentAccessStore.busy}>
+					<fieldset class="scope-choice" disabled={agentAccessStore.busy}>
 						<legend>{m.agent_access_projects()}</legend>
-						{#each projects as project (project.id)}
-							<label class="check">
-								<input
-									type="checkbox"
-									checked={client.projects.includes(project.id)}
-									onchange={(event) => void agentAccessStore.updateClient(client.id, client.scopes, toggle(client.projects, project.id, event.currentTarget.checked))}
-								/>
-								{project.name}
-							</label>
-						{/each}
-						{#each client.projects.filter((id) => !projects.some((project) => project.id === id)) as missing (missing)}
-							<label class="check muted">
-								<input type="checkbox" checked onchange={() => void agentAccessStore.updateClient(client.id, client.scopes, client.projects.filter((id) => id !== missing))} />
-								{m.agent_access_project_closed({ project: projectName(missing) })}
-							</label>
-						{/each}
+						<label class="check">
+							<input
+								type="radio"
+								name="agent-scope-{client.id}"
+								checked={!client.allProjects}
+								onchange={() => void agentAccessStore.updateClient(client.id, client.scopes, client.projects, false)}
+							/>
+							{m.agent_access_projects_selected()}
+						</label>
+						<label class="check">
+							<input
+								type="radio"
+								name="agent-scope-{client.id}"
+								checked={client.allProjects}
+								onclick={(event) => {
+									if (client.allProjects) return;
+									// Il radio resta com'era finche' Maurizio non conferma.
+									event.preventDefault();
+									widening = client;
+								}}
+							/>
+							{m.agent_access_projects_all()}
+						</label>
 					</fieldset>
+					{#if client.allProjects}
+						<p class="muted">{m.agent_access_projects_all_hint()}</p>
+					{:else}
+						<fieldset disabled={agentAccessStore.busy}>
+							{#each projects as project (project.id)}
+								<label class="check">
+									<input
+										type="checkbox"
+										checked={client.projects.includes(project.id)}
+										onchange={(event) => void agentAccessStore.updateClient(client.id, client.scopes, toggle(client.projects, project.id, event.currentTarget.checked), false)}
+									/>
+									{project.name}
+								</label>
+							{/each}
+							{#each client.projects.filter((id) => !projects.some((project) => project.id === id)) as missing (missing)}
+								<label class="check muted">
+									<input type="checkbox" checked onchange={() => void agentAccessStore.updateClient(client.id, client.scopes, client.projects.filter((id) => id !== missing), false)} />
+									{m.agent_access_project_closed({ project: projectName(missing) })}
+								</label>
+							{/each}
+						</fieldset>
+					{/if}
 					<div class="credential">
 						<span class="form-row-desc">{m.agent_access_credential_path()}</span>
 						<code>{client.credentialPath}</code>
@@ -174,17 +208,31 @@
 					</label>
 				{/each}
 			</fieldset>
-			<fieldset>
+			<fieldset class="scope-choice">
 				<legend>{m.agent_access_projects()}</legend>
-				{#each projects as project (project.id)}
-					<label class="check">
-						<input type="checkbox" checked={newProjects.includes(project.id)} onchange={(event) => (newProjects = toggle(newProjects, project.id, event.currentTarget.checked))} />
-						{project.name}
-					</label>
-				{:else}
-					<span class="muted">{m.agent_access_no_projects()}</span>
-				{/each}
+				<label class="check">
+					<input type="radio" name="agent-scope-new" checked={!newAllProjects} onchange={() => (newAllProjects = false)} />
+					{m.agent_access_projects_selected()}
+				</label>
+				<label class="check">
+					<input type="radio" name="agent-scope-new" checked={newAllProjects} onchange={() => (newAllProjects = true)} />
+					{m.agent_access_projects_all()}
+				</label>
 			</fieldset>
+			{#if newAllProjects}
+				<p class="muted">{m.agent_access_projects_all_hint()}</p>
+			{:else}
+				<fieldset>
+					{#each projects as project (project.id)}
+						<label class="check">
+							<input type="checkbox" checked={newProjects.includes(project.id)} onchange={(event) => (newProjects = toggle(newProjects, project.id, event.currentTarget.checked))} />
+							{project.name}
+						</label>
+					{:else}
+						<span class="muted">{m.agent_access_no_projects()}</span>
+					{/each}
+				</fieldset>
+			{/if}
 			<button type="button" class="ui-button ui-button-primary" disabled={agentAccessStore.busy || !newName.trim()} onclick={() => void create()}>{m.agent_access_create()}</button>
 			{#if created}
 				<p class="created" role="status">{m.agent_access_created({ name: created.name, path: created.credentialPath })}</p>
@@ -205,6 +253,19 @@
 		if (target) void agentAccessStore.revokeClient(target.id);
 	}}
 	onCancel={() => (revoking = null)}
+/>
+
+<ConfirmDialog
+	open={widening !== null}
+	title={m.agent_access_widen_title({ name: widening?.name ?? '' })}
+	message={m.agent_access_widen_message()}
+	confirmLabel={m.agent_access_widen_confirm()}
+	onConfirm={() => {
+		const target = widening;
+		widening = null;
+		if (target) void agentAccessStore.updateClient(target.id, target.scopes, target.projects, true);
+	}}
+	onCancel={() => (widening = null)}
 />
 
 <style>

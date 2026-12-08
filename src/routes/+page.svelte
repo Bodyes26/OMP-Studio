@@ -141,6 +141,7 @@
 	import { startRemoteProjection } from '#lib/remote/projection.svelte.ts';
 	import { setupRemoteCommands, toDispatchOutcome, type RunTaskOutcome, RemoteCommandFailure, type RemoteCommandExecutor } from '#lib/remote/commands.ts';
 	import { setupAgentAccess } from '#lib/agentAccess/setup.ts';
+	import type { AgentCloseOutcome, AgentCloseReason } from '#lib/agentAccess/handler.ts';
 	import { createTaskCommands } from '#lib/remote/taskCommands.ts';
 	import { abortRemoteLane, sendRemotePrompt, stageRemoteAttachment, refreshRemoteContext, compactRemoteContext } from '#lib/remote/sessionCommands.ts';
 	import { initRemoteChat, remoteChatHistory, remoteGetArtifact } from '#lib/remote/chat.ts';
@@ -168,6 +169,7 @@
 		CONCURRENCY_SOFT_CAP,
 		decideAutoDispatch,
 		decideQueueRoute,
+		mainLaneReservations,
 		resolveQueueRoot,
 		type QueueRoute
 	} from '#lib/lanes/queueDispatch.ts';
@@ -333,6 +335,39 @@
 		}
 		projectStore.closeProject(project.id);
 		await projectStore.flushSave();
+	}
+
+	/**
+	 * Chiusura chiesta dall'accesso agenti (R-AGA-23). Chiude solo quando la
+	 * scheda si chiuderebbe senza domande: lavoro in corso, modifiche non
+	 * salvate, coda (salvo «mantieni» nelle Impostazioni) o automazioni
+	 * tornano come conferma da dare in Studio, e nulla cambia. Chiudere non
+	 * cancella file, coda o sessioni.
+	 */
+	async function closeProjectForAgent(projectId: string): Promise<AgentCloseOutcome> {
+		const project = projectStore.projects.find((p) => p.id === projectId && !projectStore.isRemote(p) && !p.external);
+		if (!project) return { kind: 'not_open' };
+		const path = project.canonicalProjectPath;
+		const lanes = laneOrchestrator.getMountedLanes(project);
+		const workspaces = new Set(
+			[path, ...lanes.map((lane) => lane.workspacePath)].flatMap((candidate) => (candidate ? [pathKey(candidate)] : []))
+		);
+		const reasons: AgentCloseReason[] = [];
+		if (getDirtyEditorPaths().some((dirty) => workspaces.has(pathKey(dirty)))) reasons.push('unsaved_changes');
+		if (lanes.some((lane) => {
+			const gate = automationGate(project.id, lane.laneId, false);
+			return !gate.ready && gate.block !== 'no-session';
+		})) reasons.push('agent_working');
+		if (path && taskStore.pendingCountFor(path) > 0 && settingsStore.general.closeWithQueuedTasks !== 'keep') {
+			reasons.push('queued_tasks');
+		}
+		if (path && (automationsStore.activeRunsFor(path).length > 0 || automationsStore.projectIsReserved(path))) {
+			reasons.push('automation_running');
+		}
+		if (reasons.length > 0) return { kind: 'needs_confirmation', reasons };
+		projectStore.closeProject(project.id);
+		await projectStore.flushSave();
+		return { kind: 'closed' };
 	}
 
 	async function finishAutomationProjectClose(stop: boolean) {
@@ -2435,7 +2470,11 @@
 			})
 		);
 		register(
-			setupAgentAccess({ executor: remoteExecutor, presentPreview: presentAgentPreview }).catch((error) => {
+			setupAgentAccess({
+				executor: remoteExecutor,
+				presentPreview: presentAgentPreview,
+				closeProject: closeProjectForAgent
+			}).catch((error) => {
 				console.error('[agent-access] Avvio non riuscito:', error);
 				return () => {};
 			})
@@ -2985,12 +3024,23 @@
 				const reason = agentErrors[key] ?? agentErrors[runtimeKey(project)];
 				return { kind: 'failed', message: reason || m.l10n_state_run_task_resume_failed() };
 			}
-			return { kind: 'started', laneId: task.resume.laneId ?? MAIN_LANE_ID };
+			const resumeLane = task.resume.laneId ?? MAIN_LANE_ID;
+			return {
+				kind: 'started',
+				laneId: resumeLane,
+				choice: { laneId: resumeLane, destination: resumeLane === MAIN_LANE_ID ? 'main' : 'worktree', reason: 'resume' }
+			};
 		}
 
 		if (options.newLane) {
 			const outcome = await dispatchInNewLane(project, task, options);
-			if (outcome.kind === 'started') return { kind: 'started', laneId: outcome.lane.laneId };
+			if (outcome.kind === 'started') {
+				return {
+					kind: 'started',
+					laneId: outcome.lane.laneId,
+					choice: { laneId: outcome.lane.laneId, destination: 'worktree', reason: 'new_lane_requested' }
+				};
+			}
 			if (outcome.kind === 'awaiting-consent') {
 				return { kind: 'needs_confirmation', confirmationId: outcome.confirmationId, message: m.l10n_state_run_task_profile_consent() };
 			}
@@ -2999,24 +3049,43 @@
 		if (options.laneId) {
 			const lane = laneOrchestrator.laneRecord(project, options.laneId);
 			if (!lane) return { kind: 'failed', message: m.lane_error_not_found() };
+			const toMain = lane.laneId === MAIN_LANE_ID;
 			if (!options.force) {
 				const gate = automationGate(project.id, lane.laneId);
 				if (!gate.ready) {
 					return { kind: 'blocked', reason: gate.label || m.l10n_state_automation_blocked() };
 				}
+				// Corsia indicata (auto-avvio, conferma): la Principale riservata
+				// da un altro avvio non si scavalca. Il forzato e' una scelta
+				// esplicita dell'utente e resta com'era.
+				if (toMain && !mainLaneReservations.tryReserve(project.id, taskId)) {
+					return { kind: 'blocked', reason: m.dispatch_main_reserved() };
+				}
 			}
-			const delivered = await dispatchTaskInLane(project, lane, task, options);
+			let delivered: boolean;
+			try {
+				delivered = await dispatchTaskInLane(project, lane, task, options);
+			} finally {
+				if (toMain) mainLaneReservations.release(project.id, taskId);
+			}
 			if (!delivered) {
 				const reason = agentErrors[runtimeKey(project, lane.laneId)];
 				return { kind: 'failed', message: reason || m.l10n_state_run_task_lane_failed() };
 			}
-			return { kind: 'started', laneId: lane.laneId };
+			return {
+				kind: 'started',
+				laneId: lane.laneId,
+				choice: { laneId: lane.laneId, destination: toMain ? 'main' : 'worktree', reason: 'lane_requested' }
+			};
 		}
 
 		const lanes = laneOrchestrator.laneDispatchSnapshots(project, 'manual');
+		const newLaneRequested = options.shiftKey === true || options.destination === 'new_lane';
 		const queueRoute = decideQueueRoute({
 			// Da remoto «Nuovo worktree» vale come Shift + click: worktree nuovo senza dialogo.
-			shiftKey: options.shiftKey === true || options.destination === 'new_lane',
+			shiftKey: newLaneRequested,
+			// Telefono e accesso agenti: nessuno a cui chiedere davanti alla finestra.
+			unattended: Boolean(options.destination),
 			lanes,
 			worktreeCapable: Boolean(project.canonicalProjectPath)
 		});
@@ -3035,12 +3104,32 @@
 					return { kind: 'blocked', reason: gate.label || m.l10n_state_automation_blocked() };
 				}
 			}
-			const delivered = await dispatchTaskInLane(project, mainLane, task, options);
+			// Fra la fotografia delle corsie e questa riga non c'e' attesa: la
+			// decisione e la riserva sono un unico passo per il progetto, e un
+			// secondo avvio arrivato insieme trova la Principale occupata.
+			if (!mainLaneReservations.tryReserve(project.id, taskId)) {
+				return { kind: 'blocked', reason: m.dispatch_main_reserved() };
+			}
+			let delivered: boolean;
+			try {
+				delivered = await dispatchTaskInLane(project, mainLane, task, options);
+			} finally {
+				mainLaneReservations.release(project.id, taskId);
+			}
 			if (!delivered) {
 				const reason = agentErrors[runtimeKey(project, mainLane.laneId)];
 				return { kind: 'failed', message: reason || m.l10n_state_run_task_main_failed() };
 			}
-			return { kind: 'started', laneId: MAIN_LANE_ID };
+			return {
+				kind: 'started',
+				laneId: MAIN_LANE_ID,
+				choice: { laneId: MAIN_LANE_ID, destination: 'main', reason: 'main_idle' }
+			};
+		}
+		if (route.kind === 'blocked' && route.reason === 'main-blocked') {
+			// Principale ferma ma senza un agente al lavoro (quota): si dice il
+			// motivo, niente worktree a sorpresa.
+			return { kind: 'blocked', code: 'main_blocked', reason: m.dispatch_main_blocked({ detail: route.detail }) };
 		}
 		if (route.kind === 'blocked') {
 			const reason = m.lane_dispatch_blocked_detail();
@@ -3049,7 +3138,17 @@
 		}
 		if (route.kind === 'new-lane' && !route.confirmConcurrency) {
 			const outcome = await dispatchInNewLane(project, task, options);
-			if (outcome.kind === 'started') return { kind: 'started', laneId: outcome.lane.laneId };
+			if (outcome.kind === 'started') {
+				return {
+					kind: 'started',
+					laneId: outcome.lane.laneId,
+					choice: {
+						laneId: outcome.lane.laneId,
+						destination: 'worktree',
+						reason: newLaneRequested ? 'new_lane_requested' : 'main_busy'
+					}
+				};
+			}
 			if (outcome.kind === 'awaiting-consent') {
 				return { kind: 'needs_confirmation', confirmationId: outcome.confirmationId, message: m.l10n_state_run_task_profile_consent() };
 			}

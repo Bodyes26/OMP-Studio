@@ -77,6 +77,51 @@ export interface JobInput {
 	session: JobSessionInput | null;
 	prompts: JobPromptInput[];
 	completion: { id: string; at: number } | null;
+	/** Destinazione scelta dal dispatcher all'avvio, se nota in questo avvio di Studio. */
+	choice?: { destination: 'main' | 'worktree'; reason: string } | null;
+	/**
+	 * Ultimo esito letto mentre la sessione del lavoro era aperta: quando la
+	 * corsia passa a un altro lavoro (la Principale apre una sessione nuova
+	 * per ogni task) il lavoro concluso conserva riepilogo e anteprime.
+	 */
+	retained?: { summary: string; previews: JobPreview[] } | null;
+}
+
+/**
+ * Solo il turno del lavoro: dal suo prompt fino al prossimo prompt arrivato
+ * dopo che il turno si era chiuso. Nella stessa sessione l'utente puo'
+ * continuare a scrivere a lavoro concluso: quel seguito non e' del lavoro e
+ * non deve renderlo di nuovo «in corso». Un messaggio mandato mentre il
+ * turno gira (steer) resta del lavoro.
+ */
+export function jobTurn<T extends JobSessionInput>(session: T): T & { turnEnded: boolean } {
+	const entries = session.entries;
+	let prompted = false;
+	let closed = false;
+	for (let index = 0; index < entries.length; index += 1) {
+		const entry = entries[index];
+		if (entry.kind === 'user') {
+			if (prompted && closed) {
+				return {
+					...session,
+					entries: entries.slice(0, index),
+					isStreaming: false,
+					agentState: 'idle',
+					backgroundPending: false,
+					blockedQuota: false,
+					turnEnded: true
+				};
+			}
+			prompted = true;
+			closed = false;
+		} else if (entry.kind === 'assistant') {
+			// omp chiude il turno con ogni motivo di stop tranne `toolUse`.
+			closed = Boolean(entry.stopReason) && entry.stopReason !== 'toolUse';
+		} else if (entry.kind === 'tool') {
+			closed = false;
+		}
+	}
+	return { ...session, turnEnded: false };
 }
 
 function clip(text: string, max: number): string {
@@ -281,7 +326,7 @@ export function buildJobView(input: JobInput): JobView {
 	const derived = derive(input, questions);
 	const entries = input.session?.entries ?? [];
 	const last = input.session ? lastAssistant(entries) : null;
-	const summary = last ? clip(assistantText(last), MAX_SUMMARY_CHARS) : '';
+	const summary = last ? clip(assistantText(last), MAX_SUMMARY_CHARS) : (input.retained?.summary ?? '');
 	const laneTitle = input.lane?.title ?? input.origin?.laneTitle ?? null;
 	const view: JobView = {
 		ref: {
@@ -303,6 +348,14 @@ export function buildJobView(input: JobInput): JobView {
 			: input.origin?.laneId
 				? { laneId: input.origin.laneId, title: laneTitle ?? input.origin.laneId, branch: input.origin.branch, status: null }
 				: null,
+		destination: input.origin?.laneId
+			? {
+					kind: input.origin.laneId === 'main' ? 'main' : 'worktree',
+					laneId: input.origin.laneId,
+					branch: input.lane?.branch ?? input.origin.branch,
+					reason: input.choice?.reason ?? null
+				}
+			: null,
 		questions,
 		confirmation: input.confirmation
 			? {
@@ -318,7 +371,7 @@ export function buildJobView(input: JobInput): JobView {
 				: derived.status === 'completed'
 					? { summary: '', completedAt: input.completion?.at ?? null }
 					: null,
-		previews: input.session ? previewsOf(entries) : [],
+		previews: input.session ? previewsOf(entries) : (input.retained?.previews ?? []),
 		transcriptAvailable: Boolean(input.session)
 	};
 	if (derived.detail) view.detail = derived.detail;

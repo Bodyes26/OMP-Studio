@@ -1,6 +1,6 @@
 # Accesso agenti locali — contratto V1
 
-Requisiti: [requisiti/accesso-agenti.md](requisiti/accesso-agenti.md) (R-AGA-01…19). Esempio per Hermes: [HERMES-MCP.md](HERMES-MCP.md).
+Requisiti: [requisiti/accesso-agenti.md](requisiti/accesso-agenti.md) (R-AGA-01…24). Esempio per Hermes: [HERMES-MCP.md](HERMES-MCP.md).
 
 Un agente che gira sullo **stesso Mac** affida lavori a OMP Studio e ne legge l'esito tramite l'adapter MCP stdio `agent-mcp/studio-mcp.mjs`. Studio resta il proprietario di coda, dispatcher, corsie, sessioni, conferme e anteprime: l'adapter non lancia `omp`, non tocca file di Studio e non simula clic.
 
@@ -15,8 +15,9 @@ client MCP (Hermes, …) ──stdio──▶ agent-mcp/studio-mcp.mjs ──soc
 
 - **Trasporto**: `~/Library/Application Support/sh.omp.studio/agent-access/studio.sock`, cartella 0700, socket 0600, controllo dell'uid del processo che si collega. Una richiesta per connessione (una riga JSON in, una riga JSON out). Nessuna porta TCP, nessun relay.
 - **Accensione**: Impostazioni → Accesso agenti. Spento di fabbrica; spento, il socket non esiste.
-- **Identità**: ogni client ha nome, permessi e progetti ammessi. Studio conserva solo l'impronta SHA-256 del token; il token sta nel file credenziale `agent-access/clients/<id>.json` (0600), che l'adapter legge dal percorso in `OMP_STUDIO_MCP_CREDENTIAL`. La revoca cancella impronta e file.
-- **Permessi**: `read` (stato, progetti, corsie, propri lavori, snapshot), `queue` (accodare, annullare un proprio lavoro in coda), `start` (avviare, fermare un proprio lavoro in corso), `present` (aprire un'anteprima nella finestra di Studio).
+- **Identità**: ogni client ha nome, permessi e ambito dei progetti. Studio conserva solo l'impronta SHA-256 del token; il token sta nel file credenziale `agent-access/clients/<id>.json` (0600), che l'adapter legge dal percorso in `OMP_STUDIO_MCP_CREDENTIAL`. La revoca cancella impronta e file.
+- **Ambito dei progetti** (R-AGA-05, R-AGA-20): «Solo i progetti selezionati» (elenco di id) oppure «Tutti i progetti Studio, anche futuri». Con «tutti» valgono senza nuove spunte i progetti aperti, quelli chiusi che Studio conosce e le cartelle dirette della cartella dei progetti (Impostazioni → Generale), anche quelli che arriveranno. I client creati prima restano sul loro elenco: si allargano solo da Impostazioni, con una conferma, mantenendo id e credenziale.
+- **Permessi**: `read` (stato, progetti, ricerca progetti, corsie, propri lavori, snapshot), `queue` (accodare, annullare un proprio lavoro in coda), `start` (avviare, fermare un proprio lavoro in corso), `present` (aprire un'anteprima nella finestra di Studio), `manage` (aprire, riaprire, creare e chiudere progetti). L'ambito dice **quali** progetti; `manage` dice se si possono **gestire**: uno non implica l'altro (R-AGA-21).
 - **Attribuzione**: ogni azione che cambia qualcosa lascia un avviso nella sessione del progetto («Accesso agente (Hermes): …») e una riga `agent-access` in `studio.log` (mai prompt o token).
 - **Host**: ogni risposta porta `hostId` (stabile, di questa installazione). I tool accettano `hostId` facoltativo: se non è questo host la richiesta fallisce con `wrong_host`. V1 non inoltra mai lavoro a un'altra macchina; le copie di progetti che vivono su un altro computer rispondono `unsupported`.
 
@@ -25,10 +26,14 @@ client MCP (Hermes, …) ──stdio──▶ agent-mcp/studio-mcp.mjs ──soc
 | Tool | Permesso | Effetto |
 |---|---|---|
 | `studio_status` | — | host, finestra pronta, permessi e progetti del client, capacità V1 |
-| `studio_list_projects` | read | progetti ammessi, aperti o no, accodabili o no |
+| `studio_list_projects` | read | progetti nell'ambito, aperti o no, accodabili o no; `scope: selected\|all` |
+| `studio_search_projects` | read | progetti aperti, chiusi noti a Studio e (ambito «tutti») cartelle della cartella dei progetti; filtro `query` |
+| `studio_open_project` | manage | apre o riapre per `projectId`, o una cartella per `folder` (ambito «tutti»), senza portarla in primo piano |
+| `studio_create_project` | manage + ambito «tutti» | progetto locale nuovo nella cartella dei progetti (cartella + `git init`, niente GitHub) |
+| `studio_close_project` | manage | chiude la scheda se Studio non chiederebbe conferma; non cancella nulla |
 | `studio_list_lanes` | read | corsie aperte di un progetto con stato dell'agente (niente transcript) |
 | `studio_enqueue_job` | queue | task vero nella coda del progetto, **solo avvio manuale** |
-| `studio_start_job` | start | avvio con il dispatcher di Studio in una **corsia worktree nuova** |
+| `studio_start_job` | start | avvio con il dispatcher di Studio: **Principale se libera**, altrimenti worktree nuovo |
 | `studio_get_job` | read | stato, motivo, domande, risultato, anteprime, aggiornamenti dopo il cursore |
 | `studio_list_jobs` | read | lavori di questo client (per ritrovarli dopo un riavvio) |
 | `studio_abort_job` | queue / start | annulla se in coda, ferma il turno se in corsa; solo lavori propri |
@@ -44,17 +49,38 @@ Tutti gli id sono espliciti: `projectId` (id del progetto in Studio, da `studio_
 - Stessa chiave, stesso prompt → stesso `jobId`, `created: false`. Stessa chiave, prompt diverso → `conflict`.
 - Il task ha `manualStartOnly`: l'auto-avvio di Studio non lo prende, anche con l'auto-avvio del progetto acceso.
 
-`studio_start_job {projectId, jobId}` usa lo stesso esecutore del telefono (destinazione «nuovo worktree», nessun dialogo che sposta la finestra). Esiti:
+`studio_start_job {projectId, jobId, destination?}` usa il dispatcher comune della coda, lo stesso esecutore del telefono, senza dialoghi che spostano la finestra (R-AGA-24):
+
+- `destination: "default"` (predefinita): la **Principale** del progetto (il suo branch principale, qualunque nome abbia) se non ha un turno o una consegna in corso. Una sessione aperta ma ferma non conta come agente al lavoro: il task apre una conversazione nuova nella Principale, non si accoda né si inserisce in quella esistente. Un **worktree nuovo** nasce solo se un altro agente lavora (o sta partendo) sulla Principale.
+- Se la Principale è ferma per un altro motivo (quota esaurita) l'esito è `blocked` con `code: "main_blocked"` e il motivo; nessun worktree al suo posto. Anche gli altri impedimenti della Principale (terminale con input in sospeso, automazione che ha riservato il progetto) tornano come `blocked` con il loro motivo.
+- `destination: "new_worktree"`: worktree nuovo chiesto esplicitamente.
+- La scelta la fa Studio al momento dell'avvio con una **riserva atomica della Principale per progetto**: due avvii simultanei (due client, o un client e l'auto-avvio) non possono mandare entrambi un prompt alla Principale; il secondo la trova occupata. Conferme del dispatcher e quote restano quelle di sempre.
+- La risposta e `job.destination` portano `{kind: "main"|"worktree", laneId, branch, reason}`; `reason` è `main_idle`, `main_busy`, `new_lane_requested`, `lane_requested` o `resume` (oppure `null` se la scelta è avvenuta fuori da questa chiamata, per esempio dopo una conferma data in Studio). Lo stesso motivo compare nell'avviso nella sessione.
+
+Esiti:
 
 | `outcome` | Significato |
 |---|---|
-| `started` | partito; `laneId` della corsia nuova |
-| `already_started` | era già partito (risposta a un retry) |
+| `started` | partito; `laneId` e `destination` |
+| `already_started` | era già partito (risposta a un retry), con la sua `destination` |
 | `starting` | avvio in corso da un'altra chiamata |
 | `needs_confirmation` | Studio chiede una conferma (file locali del worktree, troppi agenti attivi): la dà Maurizio in Studio; il client non può approvare |
-| `blocked` / `failed` | non partito; il lavoro resta in coda (`isError` nel risultato MCP) |
+| `blocked` / `failed` | non partito; il lavoro resta in coda (`isError` nel risultato MCP); `code: "main_blocked"` per la Principale ferma |
 
 Un secondo `start` sullo stesso lavoro non lo avvia due volte: decide lo stato del task (in coda, in partenza, partito) e le chiamate simultanee aspettano la prima.
+
+### Più lavori sulla stessa Principale
+
+Ogni task consegnato alla Principale apre una sessione nuova: `ref.sessionId` distingue i lavori consecutivi. Un lavoro concluso, quando la Principale passa al lavoro successivo, conserva stato (dal completamento registrato), riepilogo e anteprime letti mentre la sua sessione era aperta; i suoi aggiornamenti non includono mai quelli del lavoro dopo. Dentro la stessa sessione vale solo il turno del lavoro: un messaggio scritto dopo che il turno si è chiuso non lo riporta «in corso» e le sue domande non diventano del lavoro.
+
+## Progetti
+
+- `studio_search_projects {query?}` → `projects[]` con `state`: `open` (con i dati di `studio_list_projects`), `closed` (noto a Studio, si riapre per `projectId`), `folder` (solo ambito «tutti»: cartella diretta della cartella dei progetti mai aperta, si apre per `folder`). Nessun percorso assoluto, nessuna cartella fuori dalla cartella dei progetti; massimo 100 risultati (`more`).
+- `studio_open_project {projectId}` o `{folder}` → `opened` / `already_open`, `focus: "not_requested"`: il progetto entra nella barra senza cambiare quello in primo piano. Riaprire conserva l'id del progetto. Una cartella passa dagli stessi controlli del telefono (figlio diretto della cartella dei progetti, percorso reale canonicalizzato).
+- `studio_create_project {name}` → `created`: cartella nuova nella cartella dei progetti con `git init`, aperta senza primo piano. Solo progetti locali: niente repository GitHub né remote. Un nome già presente è `rejected`.
+- `studio_close_project {projectId}` → `closed` (`deleted: false`), `already_closed`, oppure `needs_confirmation` con `reasons` (`agent_working`, `unsaved_changes`, `queued_tasks` salvo «mantieni la coda» nelle Impostazioni, `automation_running`) e nulla cambia: la scheda si chiude da Studio. Chiudere non cancella file, coda o sessioni. Le copie di un'altra macchina rispondono `unsupported`.
+
+Fuori perimetro per costruzione: percorsi arbitrari, comandi, segreti, impostazioni globali, pubblicazione GitHub, altre macchine.
 
 ## Stato del lavoro
 

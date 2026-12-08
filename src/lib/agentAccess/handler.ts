@@ -11,6 +11,7 @@
 
 import type { TranscriptEntry } from '#lib/agent/session.svelte.ts';
 import type { RunTaskOutcome } from '#lib/remote/commands.ts';
+import type { DispatchChoice } from '#lib/lanes/queueDispatch.ts';
 import type { PreviewRenderAck } from '#lib/prototype/renderRequests.ts';
 import {
 	AgentAccessFailure,
@@ -21,6 +22,7 @@ import {
 } from './protocol.ts';
 import {
 	buildJobView,
+	jobTurn,
 	previewsFromEntry,
 	readUpdates,
 	type JobInput,
@@ -79,7 +81,32 @@ export interface AgentSessionInfo extends JobSessionInput {
 	entries: readonly TranscriptEntry[];
 }
 
-export type AgentNoticeAction = 'enqueued' | 'started' | 'cancelled' | 'aborted' | 'presented';
+export type AgentNoticeAction = 'enqueued' | 'started' | 'cancelled' | 'aborted' | 'presented' | 'project_opened' | 'project_created';
+
+/** Progetto registrato in Studio (catalogo dei progetti gia' aperti almeno una volta). */
+export interface AgentKnownProject {
+	id: string;
+	name: string;
+	path: string;
+}
+
+/** Cartella diretta della radice dei progetti (stesso confinamento del telefono). */
+export interface AgentProjectFolder {
+	name: string;
+	path: string;
+	openProjectId: string | null;
+	git: boolean;
+}
+
+/** Motivi per cui Studio chiederebbe conferma (o rifiuta) prima di chiudere. */
+export type AgentCloseReason = 'agent_working' | 'unsaved_changes' | 'queued_tasks' | 'automation_running';
+
+export type AgentCloseOutcome =
+	| { kind: 'closed' }
+	| { kind: 'not_open' }
+	| { kind: 'needs_confirmation'; reasons: AgentCloseReason[] };
+
+const MAX_SEARCH_RESULTS = 100;
 
 export interface AgentAccessContext {
 	/** Identita' di questo avvio di Studio: i cursori valgono solo dentro. */
@@ -94,7 +121,12 @@ export interface AgentAccessContext {
 	task(projectPath: string, taskId: string): AgentTaskInfo | undefined;
 	origin(projectPath: string, taskId: string): AgentOriginInfo | undefined;
 	confirmationFor(projectId: string, taskId: string): { id: string; kind: string; message: string } | null;
-	runTask(projectId: string, taskId: string): Promise<RunTaskOutcome | void>;
+	/**
+	 * Dispatcher comune di Studio. `auto`: Principale se libera, worktree
+	 * nuovo se un altro agente ci lavora, blocco col motivo se e' ferma per
+	 * altro; `new_lane`: worktree nuovo chiesto esplicitamente.
+	 */
+	runTask(projectId: string, taskId: string, destination: 'auto' | 'new_lane'): Promise<RunTaskOutcome | void>;
 	deleteTask(projectId: string, taskId: string): Promise<void>;
 	abortLane(projectId: string, laneId: string): Promise<void>;
 	/** Sessione viva della corsia, qualunque sia: il chiamante controlla l'id. */
@@ -104,7 +136,27 @@ export interface AgentAccessContext {
 	presentPreview(projectId: string, laneId: string, filePath: string): Promise<void>;
 	renderPreview(input: { cwd: string; filePath: string; title: string }): Promise<PreviewRenderAck | null>;
 	requestTaskTitle?(taskId: string): void;
-	notify(client: AgentPrincipal, project: AgentProjectInfo, action: AgentNoticeAction, laneId: string | null): void;
+	notify(
+		client: AgentPrincipal,
+		project: AgentProjectInfo,
+		action: AgentNoticeAction,
+		laneId: string | null,
+		choice?: DispatchChoice
+	): void;
+	/** Progetti registrati in Studio, aperti o chiusi. */
+	knownProjects(): AgentKnownProject[];
+	/** Cartelle della radice dei progetti; `root` nullo se non e' impostata. */
+	projectFolders(): Promise<{ root: string | null; folders: AgentProjectFolder[] }>;
+	/**
+	 * Apre o riapre senza cambiare il progetto in primo piano: un progetto
+	 * registrato per percorso, oppure una cartella diretta della radice
+	 * (confinata e canonicalizzata come per il telefono).
+	 */
+	openProject(target: { path: string } | { folder: string }): Promise<{ projectId: string }>;
+	/** Progetto locale nuovo nella radice: cartella + `git init`, niente GitHub. */
+	createProject(name: string): Promise<{ projectId: string }>;
+	/** Chiude se Studio non chiederebbe conferma; chiudere non cancella nulla. */
+	closeProject(projectId: string): Promise<AgentCloseOutcome>;
 	reportResult(commandId: string, ok: boolean, error?: Record<string, unknown>, data?: unknown): Promise<void>;
 }
 
@@ -125,10 +177,24 @@ function deliveryPrefix(client: AgentPrincipal): string {
 
 /** Avvii in corso per lavoro: un secondo «avvia» aspetta il primo (R-AGA-11). */
 const inflightStarts = new Map<string, Promise<unknown>>();
+const START_DESTINATIONS: Record<string, 'auto' | 'new_lane'> = { default: 'auto', new_worktree: 'new_lane' };
 
 export function createAgentAccessHandler(ctx: AgentAccessContext) {
+	/** Destinazione decisa dal dispatcher per lavoro, per mostrarla anche dopo l'avvio. */
+	const dispatchChoices = new Map<string, DispatchChoice>();
+	/**
+	 * Esito del lavoro letto l'ultima volta con la sessione aperta. La
+	 * Principale apre una sessione nuova per ogni task: il lavoro precedente
+	 * perde la sessione viva ma conserva riepilogo e anteprime.
+	 */
+	const retainedResults = new Map<string, { sessionId: string; summary: string; previews: JobPreview[] }>();
+
+	function inScope(client: AgentPrincipal, projectId: string): boolean {
+		return client.allProjects || client.projects.includes(projectId);
+	}
+
 	function allowedProject(client: AgentPrincipal, projectId: string): AgentProjectInfo {
-		if (!client.projects.includes(projectId)) {
+		if (!inScope(client, projectId)) {
 			throw new AgentAccessFailure('project_not_allowed', 'Project not enabled for this client in Studio');
 		}
 		const project = ctx.projects().find((candidate) => candidate.id === projectId);
@@ -162,12 +228,19 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		return { queuePath, delivery };
 	}
 
-	function liveSession(project: AgentProjectInfo, origin: AgentOriginInfo | undefined): AgentSessionInfo | null {
+	/**
+	 * Sessione viva del lavoro, ristretta al suo turno: la corsia puo' aver
+	 * aperto un'altra conversazione (un altro task sulla Principale), o
+	 * l'utente puo' aver continuato a scrivere dopo che il lavoro e' finito.
+	 */
+	function liveSession(
+		project: AgentProjectInfo,
+		origin: AgentOriginInfo | undefined
+	): (AgentSessionInfo & { turnEnded: boolean }) | null {
 		if (!origin?.laneId) return null;
 		const session = ctx.session(project.id, origin.laneId);
-		// La corsia puo' aver aperto un'altra conversazione: quella non e' del lavoro.
 		if (!session || session.sessionId !== origin.sessionId) return null;
-		return session;
+		return jobTurn(session);
 	}
 
 	function jobInput(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null): {
@@ -179,6 +252,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const origin = ctx.origin(queuePath, jobId);
 		const session = liveSession(project, origin);
 		const lane = laneOf(project, origin?.laneId ?? null);
+		const retained = retainedResults.get(jobId);
+		const choice = dispatchChoices.get(jobId);
 		const input: JobInput = {
 			hostId,
 			projectId: project.id,
@@ -208,22 +283,44 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				: null,
 			lane: lane ? { laneId: lane.laneId, title: lane.title, branch: lane.branch, status: lane.status } : null,
 			session,
-			prompts: origin?.laneId && session ? ctx.prompts(project.id, origin.laneId) : [],
-			completion: origin ? ctx.completion(origin.sessionId) : null
+			// A turno chiuso una domanda aperta nella sessione e' di chi ha continuato.
+			prompts: origin?.laneId && session && !session.turnEnded ? ctx.prompts(project.id, origin.laneId) : [],
+			completion: origin ? ctx.completion(origin.sessionId) : null,
+			choice: choice ? { destination: choice.destination, reason: choice.reason } : null,
+			retained: !session && retained && retained.sessionId === origin?.sessionId ? retained : null
 		};
 		return { input, origin, session };
 	}
 
-	function view(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null): JobView {
-		return buildJobView(jobInput(hostId, project, queuePath, jobId, receiptAt).input);
+	/** Vista del lavoro con la sua sessione; ricorda l'esito finche' la sessione e' aperta. */
+	function resolve(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null) {
+		const { input, origin, session } = jobInput(hostId, project, queuePath, jobId, receiptAt);
+		const job = buildJobView(input);
+		if (session?.sessionId) {
+			retainedResults.set(jobId, { sessionId: session.sessionId, summary: job.result?.summary ?? '', previews: job.previews });
+		}
+		return { job, origin, session };
 	}
 
-	function findPreview(session: AgentSessionInfo | null, previewId: string): JobPreview {
-		if (!session) {
-			throw new AgentAccessFailure('not_found', 'The job session is not open in Studio; its previews cannot be read now');
-		}
+	function view(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null): JobView {
+		return resolve(hostId, project, queuePath, jobId, receiptAt).job;
+	}
+
+	function findPreview(jobId: string, origin: AgentOriginInfo | undefined, session: AgentSessionInfo | null, previewId: string): JobPreview {
 		let preview: JobPreview | undefined;
-		for (const entry of session.entries) {
+		if (!session) {
+			// Lavoro concluso la cui corsia e' passata ad altro: vale quello che si
+			// era letto con la sessione aperta, nient'altro.
+			const retained = retainedResults.get(jobId);
+			preview =
+				retained && retained.sessionId === origin?.sessionId
+					? retained.previews.find((candidate) => candidate.previewId === previewId)
+					: undefined;
+			if (!preview) {
+				throw new AgentAccessFailure('not_found', 'The job session is not open in Studio; its previews cannot be read now');
+			}
+		}
+		for (const entry of session?.entries ?? []) {
 			if (entry.kind !== 'tool') continue;
 			preview = previewsFromEntry(entry).find((candidate) => candidate.previewId === previewId);
 			if (preview) break;
@@ -241,24 +338,139 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		return preview;
 	}
 
+	function projectSummary(project: AgentProjectInfo) {
+		return {
+			projectId: project.id,
+			name: project.name,
+			open: true,
+			local: !project.remote,
+			queueable: !project.remote && !project.external && Boolean(project.canonicalProjectPath),
+			autoDispatch: project.autoDispatch,
+			lanes: ctx.lanes(project.id).length
+		};
+	}
+
 	async function listProjects(client: AgentPrincipal) {
 		const open = ctx.projects();
+		if (client.allProjects) {
+			return { scope: 'all', projects: open.filter((project) => !project.external).map(projectSummary) };
+		}
 		return {
+			scope: 'selected',
 			projects: client.projects.map((projectId) => {
 				const project = open.find((candidate) => candidate.id === projectId);
-				if (!project) return { projectId, open: false };
-				const queueable = !project.remote && !project.external && Boolean(project.canonicalProjectPath);
-				return {
-					projectId: project.id,
-					name: project.name,
-					open: true,
-					local: !project.remote,
-					queueable,
-					autoDispatch: project.autoDispatch,
-					lanes: ctx.lanes(project.id).length
-				};
+				return project ? projectSummary(project) : { projectId, open: false };
 			})
 		};
+	}
+
+	/**
+	 * Ricerca nel perimetro del client (R-AGA-22): progetti aperti, progetti
+	 * registrati ma chiusi e, con l'ambito «tutti», le cartelle della radice
+	 * dei progetti mai aperte. Nessun percorso assoluto nella risposta: una
+	 * cartella si riapre per nome, un progetto per id.
+	 */
+	async function searchProjects(event: AgentCommandEvent) {
+		const { client } = event;
+		const query = text(event.args, 'query').toLowerCase();
+		const matches = (name: string) => !query || name.toLowerCase().includes(query);
+		const open = ctx.projects().filter((project) => !project.external);
+		const openPaths = new Set(open.flatMap((project) => (project.canonicalProjectPath ? [ctx.projectKey(project.canonicalProjectPath)] : [])));
+		const results: Array<Record<string, unknown>> = [];
+		for (const project of open) {
+			if (inScope(client, project.id) && matches(project.name)) results.push({ ...projectSummary(project), state: 'open' });
+		}
+		const knownPaths = new Set<string>();
+		for (const known of ctx.knownProjects()) {
+			const key = ctx.projectKey(known.path);
+			knownPaths.add(key);
+			if (openPaths.has(key) || !inScope(client, known.id) || !matches(known.name)) continue;
+			results.push({ projectId: known.id, name: known.name, open: false, state: 'closed' });
+		}
+		let root: string | null = null;
+		if (client.allProjects) {
+			const listing = await ctx.projectFolders();
+			root = listing.root;
+			for (const folder of listing.folders) {
+				const key = ctx.projectKey(folder.path);
+				if (folder.openProjectId || openPaths.has(key) || knownPaths.has(key) || !matches(folder.name)) continue;
+				results.push({ projectId: null, name: folder.name, folder: folder.name, open: false, state: 'folder', git: folder.git });
+			}
+		}
+		return {
+			scope: client.allProjects ? 'all' : 'selected',
+			projectRootConfigured: client.allProjects ? root !== null : undefined,
+			projects: results.slice(0, MAX_SEARCH_RESULTS),
+			more: results.length > MAX_SEARCH_RESULTS
+		};
+	}
+
+	async function openProject(event: AgentCommandEvent) {
+		const { client } = event;
+		const projectId = text(event.args, 'projectId');
+		const folder = text(event.args, 'folder');
+		if (Boolean(projectId) === Boolean(folder)) {
+			throw new AgentAccessFailure('invalid_request', 'Pass exactly one of projectId (known project) or folder (folder of the projects root)');
+		}
+		let opened: { projectId: string };
+		if (projectId) {
+			// Rust ha gia' controllato l'id contro l'ambito; qui si ricontrolla.
+			if (!inScope(client, projectId)) throw new AgentAccessFailure('project_not_allowed', 'Project not enabled for this client in Studio');
+			const already = ctx.projects().find((project) => project.id === projectId);
+			if (already) return { outcome: 'already_open', focus: 'not_requested', project: projectSummary(already) };
+			const known = ctx.knownProjects().find((candidate) => candidate.id === projectId);
+			if (!known) throw new AgentAccessFailure('not_found', 'No project with this id is registered in Studio');
+			opened = await ctx.openProject({ path: known.path });
+		} else {
+			// Una cartella non ha ancora un id da mettere in un elenco: si apre
+			// per nome solo con l'ambito «tutti i progetti».
+			if (!client.allProjects) {
+				throw new AgentAccessFailure('project_not_allowed', "Opening folders needs the 'all Studio projects' scope for this client");
+			}
+			const before = new Set(ctx.projects().map((project) => project.id));
+			opened = await ctx.openProject({ folder });
+			if (before.has(opened.projectId)) {
+				const project = ctx.projects().find((candidate) => candidate.id === opened.projectId);
+				if (project) return { outcome: 'already_open', focus: 'not_requested', project: projectSummary(project) };
+			}
+		}
+		const project = ctx.projects().find((candidate) => candidate.id === opened.projectId);
+		if (!project) throw new AgentAccessFailure('failed', 'Studio did not open the project', { outcome: 'unknown' });
+		ctx.notify(client, project, 'project_opened', null);
+		return { outcome: 'opened', focus: 'not_requested', project: projectSummary(project) };
+	}
+
+	async function createProject(event: AgentCommandEvent) {
+		const name = requireText(event.args, 'name');
+		const created = await ctx.createProject(name);
+		const project = ctx.projects().find((candidate) => candidate.id === created.projectId);
+		if (!project) throw new AgentAccessFailure('failed', 'Project created but not open in Studio', { outcome: 'unknown' });
+		ctx.notify(event.client, project, 'project_created', null);
+		return { outcome: 'created', github: false, focus: 'not_requested', project: projectSummary(project) };
+	}
+
+	async function closeProject(event: AgentCommandEvent) {
+		const projectId = requireText(event.args, 'projectId');
+		if (!inScope(event.client, projectId)) throw new AgentAccessFailure('project_not_allowed', 'Project not enabled for this client in Studio');
+		const project = ctx.projects().find((candidate) => candidate.id === projectId);
+		if (project && (project.remote || project.external)) {
+			throw new AgentAccessFailure('unsupported', 'Only local Studio projects can be closed from here');
+		}
+		const outcome = await ctx.closeProject(projectId);
+		switch (outcome.kind) {
+			case 'not_open':
+				return { outcome: 'already_closed', projectId };
+			case 'closed':
+				return { outcome: 'closed', projectId, deleted: false };
+			case 'needs_confirmation':
+				// Le stesse conferme della chiusura in Studio: il client non le da'.
+				return {
+					outcome: 'needs_confirmation',
+					projectId,
+					reasons: outcome.reasons,
+					where: `OMP Studio → project "${project?.name ?? projectId}" → close the tab`
+				};
+		}
 	}
 
 	async function enqueue(event: AgentCommandEvent, project: AgentProjectInfo) {
@@ -301,17 +513,24 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 
 	async function start(event: AgentCommandEvent, project: AgentProjectInfo) {
 		const jobId = requireText(event.args, 'jobId');
+		const requested = text(event.args, 'destination') || 'default';
+		const destination = START_DESTINATIONS[requested];
+		if (!destination) {
+			throw new AgentAccessFailure('invalid_request', "destination must be 'default' or 'new_worktree'");
+		}
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
 		const running = inflightStarts.get(jobId);
 		if (running) await running.catch(() => undefined);
 		const before = view(event.hostId, project, queuePath, jobId, delivery.at);
-		if (before.ref.sessionId) return { outcome: 'already_started', job: before };
+		if (before.ref.sessionId) return { outcome: 'already_started', destination: before.destination, job: before };
 		if (before.status === 'starting') return { outcome: 'starting', job: before };
 		if (before.confirmation) return { outcome: 'needs_confirmation', confirmation: before.confirmation, job: before };
 		if (before.status !== 'queued') {
 			throw new AgentAccessFailure('rejected', `Job cannot start from status '${before.status}'`, { job: before });
 		}
-		const run = ctx.runTask(project.id, jobId);
+		// La destinazione la decide l'host, nel dispatcher comune e con la sua
+		// riserva della Principale: nessun controllo separato qui.
+		const run = ctx.runTask(project.id, jobId, destination);
 		inflightStarts.set(jobId, run);
 		let outcome: RunTaskOutcome | void;
 		try {
@@ -319,12 +538,13 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		} finally {
 			inflightStarts.delete(jobId);
 		}
+		if (outcome?.kind === 'started' && outcome.choice) dispatchChoices.set(jobId, outcome.choice);
 		const after = view(event.hostId, project, queuePath, jobId, delivery.at);
 		if (!outcome) return { outcome: 'failed', message: 'Studio did not report the start outcome', job: after };
 		switch (outcome.kind) {
 			case 'started':
-				ctx.notify(event.client, project, 'started', outcome.laneId ?? null);
-				return { outcome: 'started', laneId: outcome.laneId ?? null, job: after };
+				ctx.notify(event.client, project, 'started', outcome.laneId ?? null, outcome.choice);
+				return { outcome: 'started', laneId: outcome.laneId ?? null, destination: after.destination, job: after };
 			case 'needs_confirmation':
 				// Nessuna approvazione dal client: la conferma resta a Maurizio (R-AGA-12).
 				return {
@@ -338,7 +558,11 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 					job: after
 				};
 			case 'blocked':
-				return { outcome: 'blocked', reason: outcome.reason, job: after };
+				// `main_blocked`: Principale ferma senza un agente al lavoro (quota);
+				// nessun worktree creato al suo posto.
+				return outcome.code
+					? { outcome: 'blocked', code: outcome.code, reason: outcome.reason, job: after }
+					: { outcome: 'blocked', reason: outcome.reason, job: after };
 			case 'failed':
 				return { outcome: 'failed', message: outcome.message, job: after };
 		}
@@ -347,8 +571,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	async function getJob(event: AgentCommandEvent, project: AgentProjectInfo) {
 		const jobId = requireText(event.args, 'jobId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const { input, session } = jobInput(event.hostId, project, queuePath, jobId, delivery.at);
-		const job = buildJobView(input);
+		const { job, session } = resolve(event.hostId, project, queuePath, jobId, delivery.at);
 		const read = readUpdates(event.args.cursor, ctx.bootId, session);
 		return { job, ...read };
 	}
@@ -357,7 +580,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const projectFilter = text(event.args, 'projectId');
 		const projects = ctx.projects().filter(
 			(project) =>
-				event.client.projects.includes(project.id) &&
+				inScope(event.client, project.id) &&
 				(!projectFilter || project.id === projectFilter) &&
 				!project.remote &&
 				project.canonicalProjectPath
@@ -398,8 +621,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const jobId = requireText(event.args, 'jobId');
 		const previewId = requireText(event.args, 'previewId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const { origin, session } = jobInput(event.hostId, project, queuePath, jobId, delivery.at);
-		const preview = findPreview(session, previewId);
+		const { origin, session } = resolve(event.hostId, project, queuePath, jobId, delivery.at);
+		const preview = findPreview(jobId, origin, session, previewId);
 		const lane = laneOf(project, origin?.laneId ?? null);
 		if (!origin?.laneId || !lane || (lane.status && lane.status !== 'active')) {
 			throw new AgentAccessFailure('not_found', 'The lane of this job is no longer open in Studio');
@@ -418,8 +641,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const jobId = requireText(event.args, 'jobId');
 		const previewId = requireText(event.args, 'previewId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const { origin, session } = jobInput(event.hostId, project, queuePath, jobId, delivery.at);
-		const preview = findPreview(session, previewId);
+		const { origin, session } = resolve(event.hostId, project, queuePath, jobId, delivery.at);
+		const preview = findPreview(jobId, origin, session, previewId);
 		const lane = laneOf(project, origin?.laneId ?? null);
 		const cwd = lane?.workspacePath ?? origin?.workspacePath ?? null;
 		if (!cwd) throw new AgentAccessFailure('not_found', 'The lane workspace of this job is gone');
@@ -504,6 +727,21 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 					break;
 				case 'preview_snapshot':
 					data = await previewSnapshot(event, allowedProject(event.client, projectId));
+					break;
+				case 'search_projects':
+					data = await searchProjects(event);
+					break;
+				case 'open_project':
+					data = await openProject(event);
+					break;
+				case 'create_project':
+					if (!event.client.allProjects) {
+						throw new AgentAccessFailure('project_not_allowed', "Creating projects needs the 'all Studio projects' scope for this client");
+					}
+					data = await createProject(event);
+					break;
+				case 'close_project':
+					data = await closeProject(event);
 					break;
 				default:
 					throw new AgentAccessFailure('unsupported', `Unknown operation '${String(event.op)}'`);

@@ -1,7 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createAgentAccessHandler, type AgentAccessContext, type AgentOriginInfo, type AgentSessionInfo, type AgentTaskInfo } from '../src/lib/agentAccess/handler.ts';
+import {
+	createAgentAccessHandler,
+	type AgentAccessContext,
+	type AgentCloseReason,
+	type AgentKnownProject,
+	type AgentOriginInfo,
+	type AgentProjectFolder,
+	type AgentProjectInfo,
+	type AgentSessionInfo,
+	type AgentTaskInfo
+} from '../src/lib/agentAccess/handler.ts';
 import { decodeCursor, encodeCursor } from '../src/lib/agentAccess/jobs.ts';
 import type { AgentCommandEvent, AgentPrincipal, AgentOp, JobUpdate, JobView } from '../src/lib/agentAccess/protocol.ts';
 import type { RunTaskOutcome } from '../src/lib/remote/commands.ts';
@@ -11,7 +21,7 @@ import type { PreviewRenderAck } from '../src/lib/prototype/renderRequests.ts';
 const PROJECT = '/tmp/demo-project';
 const HOST = 'host-1';
 
-const hermes: AgentPrincipal = { id: 'c-hermes', name: 'Hermes test', scopes: ['read', 'queue', 'start', 'present'], projects: [PROJECT] };
+const hermes: AgentPrincipal = { id: 'c-hermes', name: 'Hermes test', scopes: ['read', 'queue', 'start', 'present'], projects: [PROJECT], allProjects: false };
 
 interface Result {
 	ok: boolean;
@@ -41,10 +51,29 @@ interface Fixture {
 	confirmations: Map<string, { id: string; kind: string; message: string }>;
 	prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }>;
 	completions: Map<string, { id: string; at: number }>;
-	calls: { deliver: number; runTask: number; deleteTask: number; abort: number; present: string[][]; notices: string[] };
+	open: AgentProjectInfo[];
+	known: AgentKnownProject[];
+	folders: AgentProjectFolder[];
+	closeBlockers: Map<string, AgentCloseReason[]>;
+	calls: {
+		deliver: number;
+		runTask: number;
+		destinations: string[];
+		deleteTask: number;
+		abort: number;
+		present: string[][];
+		notices: string[];
+		opened: string[];
+		created: string[];
+	};
 }
 
-function fixture(options: { runTask?: (taskId: string) => Promise<RunTaskOutcome | void>; render?: () => Promise<PreviewRenderAck | null> } = {}): Fixture {
+function fixture(
+	options: {
+		runTask?: (taskId: string, destination: 'auto' | 'new_lane') => Promise<RunTaskOutcome | void>;
+		render?: () => Promise<PreviewRenderAck | null>;
+	} = {}
+): Fixture {
 	const tasks = new Map<string, AgentTaskInfo>();
 	const receipts = new Map<string, { taskId: string; at: number }>();
 	const origins = new Map<string, AgentOriginInfo>();
@@ -52,17 +81,21 @@ function fixture(options: { runTask?: (taskId: string) => Promise<RunTaskOutcome
 	const confirmations = new Map<string, { id: string; kind: string; message: string }>();
 	const prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }> = [];
 	const completions = new Map<string, { id: string; at: number }>();
-	const calls = { deliver: 0, runTask: 0, deleteTask: 0, abort: 0, present: [] as string[][], notices: [] as string[] };
+	const calls: Fixture['calls'] = { deliver: 0, runTask: 0, destinations: [], deleteTask: 0, abort: 0, present: [], notices: [], opened: [], created: [] };
+	const open: AgentProjectInfo[] = [
+		{ id: PROJECT, name: 'Demo', canonicalProjectPath: PROJECT, remote: false, external: false, autoDispatch: true },
+		{ id: '/tmp/other', name: 'Other', canonicalProjectPath: '/tmp/other', remote: false, external: false, autoDispatch: false },
+		{ id: 'peer::/x', name: 'Remote', canonicalProjectPath: '/x', remote: true, external: false, autoDispatch: false }
+	];
+	const known: AgentKnownProject[] = [];
+	const folders: AgentProjectFolder[] = [];
+	const closeBlockers = new Map<string, AgentCloseReason[]>();
 	const results = new Map<string, Result>();
 	let counter = 0;
 
 	const ctx: AgentAccessContext = {
 		bootId: 'boot-1',
-		projects: () => [
-			{ id: PROJECT, name: 'Demo', canonicalProjectPath: PROJECT, remote: false, external: false, autoDispatch: true },
-			{ id: '/tmp/other', name: 'Other', canonicalProjectPath: '/tmp/other', remote: false, external: false, autoDispatch: false },
-			{ id: 'peer::/x', name: 'Remote', canonicalProjectPath: '/x', remote: true, external: false, autoDispatch: false }
-		],
+		projects: () => open,
 		lanes: () => [
 			{ laneId: 'main', title: 'Main', kind: 'main', status: 'active', agentState: 'idle', branch: 'main', workspacePath: PROJECT },
 			{ laneId: 'wt-1', title: 'Demo UI', kind: 'worktree', status: 'active', agentState: 'working', branch: 'omp/lane-wt-1', workspacePath: '/tmp/wt-1' }
@@ -85,9 +118,10 @@ function fixture(options: { runTask?: (taskId: string) => Promise<RunTaskOutcome
 		task: (_path, taskId) => tasks.get(taskId),
 		origin: (_path, taskId) => origins.get(taskId),
 		confirmationFor: (_projectId, taskId) => confirmations.get(taskId) ?? null,
-		runTask: async (_projectId, taskId) => {
+		runTask: async (_projectId, taskId, destination) => {
 			calls.runTask += 1;
-			if (options.runTask) return options.runTask(taskId);
+			calls.destinations.push(destination);
+			if (options.runTask) return options.runTask(taskId, destination);
 			tasks.delete(taskId);
 			origins.set(taskId, {
 				sessionId: 'sess-1', laneId: 'wt-1', laneTitle: 'Demo UI', branch: 'omp/lane-wt-1',
@@ -113,6 +147,36 @@ function fixture(options: { runTask?: (taskId: string) => Promise<RunTaskOutcome
 		notify: (_client, _project, action) => {
 			calls.notices.push(action);
 		},
+		knownProjects: () => known,
+		projectFolders: async () => ({ root: '/tmp/projects', folders }),
+		openProject: async (target) => {
+			const path = 'path' in target ? target.path : folders.find((folder) => folder.name === target.folder)?.path;
+			if (!path) throw new Error('folder not found');
+			const id = known.find((candidate) => candidate.path === path)?.id ?? `id-${path}`;
+			if (!open.some((project) => project.id === id)) {
+				open.push({ id, name: path.split('/').pop() ?? path, canonicalProjectPath: path, remote: false, external: false, autoDispatch: false });
+				calls.opened.push(id);
+			}
+			return { projectId: id };
+		},
+		createProject: async (name) => {
+			const id = `new-${name}`;
+			open.push({ id, name, canonicalProjectPath: `/tmp/projects/${name}`, remote: false, external: false, autoDispatch: false });
+			calls.created.push(name);
+			return { projectId: id };
+		},
+		closeProject: async (projectId) => {
+			const index = open.findIndex((project) => project.id === projectId);
+			if (index < 0) return { kind: 'not_open' };
+			const reasons = closeBlockers.get(projectId);
+			if (reasons) return { kind: 'needs_confirmation', reasons };
+			const [closed] = open.splice(index, 1);
+			// Chiudere non dimentica: il progetto resta nel catalogo dei noti.
+			if (!known.some((candidate) => candidate.id === closed.id)) {
+				known.push({ id: closed.id, name: closed.name, path: closed.canonicalProjectPath! });
+			}
+			return { kind: 'closed' };
+		},
 		reportResult: async (commandId, ok, error, data) => {
 			results.set(commandId, { ok, error, data });
 		}
@@ -125,7 +189,7 @@ function fixture(options: { runTask?: (taskId: string) => Promise<RunTaskOutcome
 		await handle(event);
 		return results.get(commandId)!;
 	}
-	return { call, tasks, origins, sessions, confirmations, prompts, completions, calls };
+	return { call, tasks, origins, sessions, confirmations, prompts, completions, open, known, folders, closeBlockers, calls };
 }
 
 function session(entries: TranscriptEntry[], state: Partial<AgentSessionInfo> = {}): AgentSessionInfo {
@@ -446,5 +510,213 @@ describe('accesso agenti: anteprime', () => {
 		const unsaved = await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'toolu-3' });
 		assert.equal(unsaved.error?.code, 'unsupported');
 		assert.equal(fx.calls.present.length, 0);
+	});
+});
+
+interface StartedData extends StartData {
+	laneId?: string | null;
+	code?: string;
+	reason?: string;
+	destination: JobView['destination'];
+}
+
+/** Avvio sulla Principale come lo fa il dispatcher: sessione nuova della corsia, scelta motivata. */
+function startInMain(fx: Fixture, sessionId: string, entries: TranscriptEntry[], state: Partial<AgentSessionInfo> = {}) {
+	return async (taskId: string): Promise<RunTaskOutcome> => {
+		fx.tasks.delete(taskId);
+		fx.origins.set(taskId, {
+			sessionId, laneId: 'main', laneTitle: 'Main', branch: 'main', workspacePath: PROJECT,
+			launchedAt: 3000, title: 'Demo UI', prompt: 'Build a demo card'
+		});
+		fx.sessions.set('main', session(entries, { sessionId, ...state }));
+		return { kind: 'started', laneId: 'main', choice: { laneId: 'main', destination: 'main', reason: 'main_idle' } };
+	};
+}
+
+describe('accesso agenti: destinazione predefinita dell\'avvio', () => {
+	it('chiede la destinazione predefinita e riporta dove e perche\' e\' partito', async () => {
+		let fx!: Fixture;
+		fx = fixture({ runTask: (taskId) => startInMain(fx, 'sess-main-1', [user(1)], { isStreaming: true, agentState: 'working' })(taskId) });
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'main-1' }));
+		const started = dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId }));
+		assert.deepEqual(fx.calls.destinations, ['auto']);
+		assert.equal(started.outcome, 'started');
+		assert.deepEqual(started.destination, { kind: 'main', laneId: 'main', branch: 'main', reason: 'main_idle' });
+		assert.equal(started.job.status, 'running');
+		// Ripetere l'avvio non ne crea un secondo e ripete la stessa destinazione.
+		const again = dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId }));
+		assert.equal(again.outcome, 'already_started');
+		assert.equal(again.destination?.reason, 'main_idle');
+		assert.equal(fx.calls.runTask, 1);
+	});
+
+	it('passa new_lane solo se chiesto esplicitamente e rifiuta destinazioni sconosciute', async () => {
+		const fx = fixture();
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'wt-1' }));
+		const bad = await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId, destination: 'lane:wt-9' });
+		assert.equal(bad.error?.code, 'invalid_request');
+		assert.equal(fx.calls.runTask, 0);
+		dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId, destination: 'new_worktree' }));
+		assert.deepEqual(fx.calls.destinations, ['new_lane']);
+	});
+
+	it('Principale ferma per quota: blocco con il motivo, nessun worktree', async () => {
+		const fx = fixture({
+			runTask: async () => ({ kind: 'blocked', code: 'main_blocked', reason: 'La Principale è ferma: quota esaurita.' })
+		});
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'q-1' }));
+		const blocked = dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId }));
+		assert.equal(blocked.outcome, 'blocked');
+		assert.equal(blocked.code, 'main_blocked');
+		assert.match(blocked.reason ?? '', /quota/);
+		assert.equal(blocked.job.status, 'queued');
+		assert.equal(blocked.job.destination, null);
+	});
+
+	it('due lavori consecutivi sulla Principale restano ciascuno con la sua sessione', async () => {
+		let fx!: Fixture;
+		let next = 0;
+		fx = fixture({
+			runTask: (taskId) => {
+				next += 1;
+				return next === 1
+					? startInMain(fx, 'sess-A', [user(1), previewTool(2, 'prev-A', { filePath: 'proto/a.html' }), assistant(3, 'Card A pronta')])(taskId)
+					: startInMain(fx, 'sess-B', [user(1)], { isStreaming: true, agentState: 'working' })(taskId);
+			}
+		});
+		const a = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'A', idempotencyKey: 'seq-a' })).job.ref.jobId;
+		const b = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'B', idempotencyKey: 'seq-b' })).job.ref.jobId;
+		dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId: a }));
+		fx.completions.set('sess-A', { id: 'done-A', at: 3500 });
+		const doneA = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId: a }));
+		assert.equal(doneA.job.status, 'completed');
+		assert.equal(doneA.job.previews[0]?.previewId, 'prev-A');
+
+		// B parte sulla stessa Principale: sessione nuova, A non diventa «in corso».
+		dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId: b }));
+		const jobA = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId: a }));
+		const jobB = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId: b }));
+		assert.equal(jobA.job.ref.sessionId, 'sess-A');
+		assert.equal(jobB.job.ref.sessionId, 'sess-B');
+		assert.equal(jobA.job.status, 'completed');
+		assert.equal(jobA.job.result?.summary, 'Card A pronta');
+		assert.deepEqual(jobA.job.previews.map((preview) => preview.previewId), ['prev-A']);
+		assert.equal(jobA.updates.length, 0, 'gli aggiornamenti di B non finiscono in A');
+		assert.equal(jobB.job.status, 'running');
+		// L'anteprima di A resta presentabile; interrompere A non tocca B.
+		dataOf(await fx.call('present_preview', { projectId: PROJECT, jobId: a, previewId: 'prev-A' }));
+		assert.deepEqual(fx.calls.present.at(-1), [PROJECT, 'main', 'proto/a.html']);
+		const abortA = await fx.call('abort', { projectId: PROJECT, jobId: a });
+		assert.equal(abortA.error?.code, 'rejected');
+		assert.equal(fx.calls.abort, 0);
+	});
+
+	it('un seguito scritto dopo la fine del turno non riapre il lavoro', async () => {
+		let fx!: Fixture;
+		fx = fixture({
+			runTask: (taskId) =>
+				startInMain(fx, 'sess-C', [user(1), assistant(2, 'Fatto'), user(3), assistant(4, 'Altro lavoro dell\'utente', 'toolUse')], {
+					isStreaming: true,
+					agentState: 'working'
+				})(taskId)
+		});
+		const jobId = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'C', idempotencyKey: 'follow' })).job.ref.jobId;
+		dataOf<StartedData>(await fx.call('start', { projectId: PROJECT, jobId }));
+		fx.prompts.push({ requestId: 'q-user', method: 'select', title: 'Domanda del seguito', options: ['a'], sessionId: 'sess-C' });
+		const read = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }));
+		assert.equal(read.job.status, 'completed');
+		assert.equal(read.job.result?.summary, 'Fatto');
+		assert.equal(read.job.questions.length, 0);
+		assert.deepEqual(read.updates.map((update) => update.text), ['Fatto']);
+	});
+});
+
+interface ProjectsData { scope: string; projects: Array<{ projectId: string | null; name: string; state?: string; open: boolean; folder?: string }> }
+interface OpenData { outcome: string; focus: string; project: { projectId: string; name: string } }
+interface CloseData { outcome: string; reasons?: string[]; deleted?: boolean }
+
+const manager: AgentPrincipal = { ...hermes, scopes: ['read', 'queue', 'start', 'manage'], allProjects: true };
+
+describe('accesso agenti: perimetro dei progetti', () => {
+	it('con l\'elenco ristretto vede solo i progetti scelti e non apre o crea fuori perimetro', async () => {
+		const fx = fixture();
+		const restricted: AgentPrincipal = { ...hermes, scopes: ['read', 'manage'] };
+		fx.known.push({ id: 'p-closed', name: 'Chiuso', path: '/tmp/projects/chiuso' });
+		fx.folders.push({ name: 'mai-aperto', path: '/tmp/projects/mai-aperto', openProjectId: null, git: true });
+		const found = dataOf<ProjectsData>(await fx.call('search_projects', {}, restricted));
+		assert.equal(found.scope, 'selected');
+		assert.deepEqual(found.projects.map((project) => project.projectId), [PROJECT]);
+		for (const [op, args] of [
+			['open_project', { projectId: 'p-closed' }],
+			['open_project', { folder: 'mai-aperto' }],
+			['create_project', { name: 'nuovo' }],
+			['close_project', { projectId: '/tmp/other' }],
+			['list_lanes', { projectId: '/tmp/other' }]
+		] as Array<[AgentOp, Record<string, unknown>]>) {
+			const refused = await fx.call(op, args, restricted);
+			assert.equal(refused.error?.code, 'project_not_allowed', op);
+		}
+		assert.deepEqual([fx.calls.opened, fx.calls.created], [[], []]);
+		assert.equal(fx.open.length, 3);
+	});
+
+	it('con «tutti i progetti» usa anche un progetto nato dopo, senza nuove spunte', async () => {
+		const fx = fixture();
+		fx.open.push({ id: 'p-future', name: 'Futuro', canonicalProjectPath: '/tmp/projects/futuro', remote: false, external: false, autoDispatch: false });
+		const all: AgentPrincipal = { ...hermes, allProjects: true };
+		const listed = dataOf<ProjectsData>(await fx.call('list_projects', {}, all));
+		assert.equal(listed.scope, 'all');
+		assert.ok(listed.projects.some((project) => project.projectId === 'p-future'));
+		dataOf(await fx.call('list_lanes', { projectId: 'p-future' }, all));
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: 'p-future', prompt: 'x', idempotencyKey: 'fut' }, all));
+		assert.equal(queued.created, true);
+	});
+
+	it('scopre, apre, chiude, riapre e crea progetti senza cambiare il primo piano', async () => {
+		const fx = fixture();
+		fx.known.push({ id: 'p-closed', name: 'Chiuso', path: '/tmp/projects/chiuso' });
+		fx.folders.push(
+			{ name: 'mai-aperto', path: '/tmp/projects/mai-aperto', openProjectId: null, git: true },
+			{ name: 'chiuso', path: '/tmp/projects/chiuso', openProjectId: null, git: true }
+		);
+		const found = dataOf<ProjectsData>(await fx.call('search_projects', {}, manager));
+		const states = Object.fromEntries(found.projects.map((project) => [project.projectId ?? project.folder, project.state]));
+		assert.equal(states['p-closed'], 'closed');
+		assert.equal(states['mai-aperto'], 'folder');
+		assert.equal(found.projects.filter((project) => project.name.toLowerCase() === 'chiuso').length, 1, 'un progetto noto non torna anche come cartella');
+		assert.ok(!JSON.stringify(found).includes('/tmp/projects/mai-aperto'), 'nessun percorso assoluto');
+
+		const reopened = dataOf<OpenData>(await fx.call('open_project', { projectId: 'p-closed' }, manager));
+		assert.deepEqual([reopened.outcome, reopened.focus, reopened.project.projectId], ['opened', 'not_requested', 'p-closed']);
+		const again = dataOf<OpenData>(await fx.call('open_project', { projectId: 'p-closed' }, manager));
+		assert.equal(again.outcome, 'already_open');
+		const folder = dataOf<OpenData>(await fx.call('open_project', { folder: 'mai-aperto' }, manager));
+		assert.equal(folder.outcome, 'opened');
+		const both = await fx.call('open_project', { projectId: 'p-closed', folder: 'x' }, manager);
+		assert.equal(both.error?.code, 'invalid_request');
+
+		const closed = dataOf<CloseData>(await fx.call('close_project', { projectId: folder.project.projectId }, manager));
+		assert.deepEqual([closed.outcome, closed.deleted], ['closed', false]);
+		const afterClose = dataOf<ProjectsData>(await fx.call('search_projects', { query: 'mai' }, manager));
+		assert.deepEqual(afterClose.projects.map((project) => [project.projectId, project.state]), [[folder.project.projectId, 'closed']]);
+		const reopenSame = dataOf<OpenData>(await fx.call('open_project', { projectId: folder.project.projectId }, manager));
+		assert.equal(reopenSame.project.projectId, folder.project.projectId, 'riaprire conserva l\'id');
+		assert.equal(dataOf<CloseData>(await fx.call('close_project', { projectId: 'p-gone' }, manager)).outcome, 'already_closed');
+
+		const created = dataOf<OpenData>(await fx.call('create_project', { name: 'nuovo' }, manager));
+		assert.equal(created.outcome, 'created');
+		assert.deepEqual(fx.calls.created, ['nuovo']);
+		assert.ok(fx.calls.notices.includes('project_opened') && fx.calls.notices.includes('project_created'));
+	});
+
+	it('non chiude quando Studio chiederebbe conferma', async () => {
+		const fx = fixture();
+		fx.closeBlockers.set(PROJECT, ['agent_working', 'unsaved_changes']);
+		const answer = dataOf<CloseData>(await fx.call('close_project', { projectId: PROJECT }, manager));
+		assert.equal(answer.outcome, 'needs_confirmation');
+		assert.deepEqual(answer.reasons, ['agent_working', 'unsaved_changes']);
+		assert.ok(fx.open.some((project) => project.id === PROJECT));
+		const remote = await fx.call('close_project', { projectId: 'peer::/x' }, manager);
+		assert.equal(remote.error?.code, 'unsupported');
 	});
 });

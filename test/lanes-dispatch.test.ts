@@ -22,6 +22,7 @@ import {
 	buildConcurrencyWarning,
 	decideAutoDispatch,
 	decideQueueRoute,
+	mainLaneReservations,
 	resolveQueueRoot,
 	shouldWarnConcurrency,
 	type LaneDispatchSnapshot
@@ -411,5 +412,54 @@ describe('W09 — Routing della coda verso le corsie', () => {
 				['main', 'manual']
 			);
 		});
+	});
+});
+
+describe('Destinazione predefinita degli avvii senza finestra (telefono, accesso agenti)', () => {
+	it('Principale idle con un processo omp vivo resta la destinazione', (t) => {
+		const orchestrator = new LaneOrchestrator();
+		const project = dispatchProject('terminal');
+		t.mock.method(orchestrator.terminalSessions, 'has', () => true);
+		project.lane.agentState = 'idle';
+		const lanes = orchestrator.laneDispatchSnapshots(project, 'manual');
+		assert.equal(lanes[0].liveProcess, true);
+		assert.deepEqual(decideQueueRoute({ unattended: true, lanes, worktreeCapable: true }), { kind: 'main' });
+	});
+
+	it('Principale occupata da un agente: worktree nuovo (il dialogo non serve a chi avvia da fuori)', () => {
+		const route = decideQueueRoute({ unattended: true, lanes: [mainLane({ busy: true })], worktreeCapable: true });
+		assert.deepEqual(route, { kind: 'prompt', confirmConcurrency: false });
+	});
+
+	it('Principale ferma per quota: blocco con il motivo invece di un worktree a sorpresa', () => {
+		const lanes = [mainLane({ busy: true, blockedBy: 'Quota esaurita' })];
+		assert.deepEqual(decideQueueRoute({ unattended: true, lanes, worktreeCapable: true }), {
+			kind: 'blocked',
+			reason: 'main-blocked',
+			detail: 'Quota esaurita'
+		});
+		// Al computer resta il dialogo di sempre; l'auto-avvio aspetta.
+		assert.deepEqual(decideQueueRoute({ lanes, worktreeCapable: true }), { kind: 'prompt', confirmConcurrency: false });
+		assert.deepEqual(decideAutoDispatch({ lanes, worktreeCapable: true }), { kind: 'wait', reason: 'main-blocked' });
+	});
+
+	it('due avvii concorrenti: la riserva lascia la Principale a uno solo', () => {
+		const orchestrator = new LaneOrchestrator();
+		const project = dispatchProject('gui');
+		const route = () =>
+			decideQueueRoute({ unattended: true, lanes: orchestrator.laneDispatchSnapshots(project, 'manual'), worktreeCapable: true });
+		assert.deepEqual(route(), { kind: 'main' });
+		assert.equal(mainLaneReservations.tryReserve(PROJECT_ID, 'task-a'), true);
+		try {
+			// Il secondo avvio vede la Principale occupata e va in un worktree.
+			assert.deepEqual(route(), { kind: 'prompt', confirmConcurrency: false });
+			assert.equal(mainLaneReservations.tryReserve(PROJECT_ID, 'task-b'), false);
+			assert.equal(mainLaneReservations.tryReserve(PROJECT_ID, 'task-a'), true, 'la stessa consegna non si blocca da sola');
+			mainLaneReservations.release(PROJECT_ID, 'task-b');
+			assert.equal(mainLaneReservations.isReserved(PROJECT_ID), true, 'solo chi la tiene la rilascia');
+		} finally {
+			mainLaneReservations.release(PROJECT_ID, 'task-a');
+		}
+		assert.deepEqual(route(), { kind: 'main' });
 	});
 });

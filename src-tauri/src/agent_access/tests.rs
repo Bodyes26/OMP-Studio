@@ -90,7 +90,7 @@ fn enabled_client(fx: &Fixture, scopes: &[Scope], projects: &[&str]) -> (String,
     let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
     let view = fx
         .access
-        .create_client("Hermes test", scopes, &projects)
+        .create_client("Hermes test", scopes, &projects, false)
         .unwrap();
     credential(&fx.access, &view)
 }
@@ -103,7 +103,7 @@ fn access_is_off_by_default_and_token_is_never_stored() {
     assert!(!status.listening);
     let view = fx
         .access
-        .create_client("Hermes test", &[Scope::Read], &[])
+        .create_client("Hermes test", &[Scope::Read], &[], false)
         .unwrap();
     let (_, token) = credential(&fx.access, &view);
     let config = std::fs::read_to_string(fx.access.dir.join(CONFIG_FILE)).unwrap();
@@ -140,7 +140,7 @@ async fn disabled_access_refuses_without_effects() {
     let fx = fixture("disabled");
     let view = fx
         .access
-        .create_client("Hermes test", &[Scope::Read], &["/p".to_string()])
+        .create_client("Hermes test", &[Scope::Read], &["/p".to_string()], false)
         .unwrap();
     let (client, token) = credential(&fx.access, &view);
     fx.access.set_frontend_ready(true);
@@ -404,10 +404,13 @@ async fn frontend_errors_keep_known_codes_only() {
 #[test]
 fn invalid_client_input_is_rejected() {
     let fx = fixture("input");
-    assert!(fx.access.create_client("  ", &[Scope::Read], &[]).is_err());
     assert!(fx
         .access
-        .create_client("bad\nname", &[Scope::Read], &[])
+        .create_client("  ", &[Scope::Read], &[], false)
+        .is_err());
+    assert!(fx
+        .access
+        .create_client("bad\nname", &[Scope::Read], &[], false)
         .is_err());
     let view = fx
         .access
@@ -415,6 +418,7 @@ fn invalid_client_input_is_rejected() {
             "Hermes",
             &[Scope::Read, Scope::Read],
             &["/a".into(), "/a".into()],
+            false,
         )
         .unwrap();
     assert_eq!(view.scopes, vec![Scope::Read]);
@@ -450,7 +454,7 @@ fn socket_serves_one_line_per_connection_and_is_private() {
     ));
     access.set_enabled_flag(true).unwrap();
     let view = access
-        .create_client("Hermes test", &[Scope::Read], &[])
+        .create_client("Hermes test", &[Scope::Read], &[], false)
         .unwrap();
     let (client, token) = credential(&access, &view);
     start_server(&access).unwrap();
@@ -540,6 +544,7 @@ fn node_adapter_speaks_the_socket_protocol() {
             "Hermes test",
             &[Scope::Read, Scope::Queue],
             &["proj-1".to_string()],
+            false,
         )
         .unwrap();
     let credential = std::path::PathBuf::from(&view.credential_path);
@@ -633,4 +638,187 @@ fn node_adapter_speaks_the_socket_protocol() {
     );
     assert_eq!(off["structuredContent"]["error"]["outcome"], json!("none"));
     let _ = std::fs::remove_dir_all(&short);
+}
+
+/// Comando inoltrato alla finestra: risponde subito e restituisce l'evento.
+async fn forwarded(
+    fx: &Fixture,
+    client: &str,
+    token: &str,
+    op: &str,
+    args: Value,
+) -> (CommandEvent, Value) {
+    let access = fx.access.clone();
+    let before = fx.events.lock().len();
+    let request = line(client, token, op, args);
+    let pending = tokio::spawn(async move { access.handle_line(&request).await });
+    let event = loop {
+        if let Some(event) = fx.events.lock().get(before).cloned() {
+            break event;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    fx.access
+        .complete(&event.command_id, true, None, Some(json!({ "ok": true })))
+        .unwrap();
+    (event, pending.await.unwrap())
+}
+
+#[test]
+fn clients_saved_before_the_all_projects_scope_stay_restricted() {
+    let dir = tempdir::TempDir::new("legacy");
+    let access_dir = dir.0.join("agent-access");
+    std::fs::create_dir_all(&access_dir).unwrap();
+    let legacy = json!({
+        "enabled": true,
+        "hostId": "h-1",
+        "clients": [{
+            "id": "c-legacy", "name": "Hermes", "tokenHash": token_hash("t"),
+            "scopes": ["read"], "projects": ["p-1"], "createdAt": 1
+        }]
+    });
+    std::fs::write(
+        access_dir.join(CONFIG_FILE),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let access = AgentAccess::new(access_dir, Box::new(FakeFrontend::default()));
+    let status = access.status();
+    assert!(status.enabled);
+    assert!(
+        !status.clients[0].all_projects,
+        "nessun client esistente si allarga da solo"
+    );
+    assert_eq!(status.clients[0].projects, vec!["p-1".to_string()]);
+}
+
+#[tokio::test]
+async fn restricted_list_and_all_projects_scope_with_future_project() {
+    let fx = fixture("allprojects");
+    let (client, token) = enabled_client(&fx, &[Scope::Read, Scope::Queue], &["p-listed"]);
+    fx.access.set_frontend_ready(true);
+
+    // Elenco ristretto: un progetto fuori elenco (anche nato dopo) e' rifiutato.
+    let refused = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "list_lanes",
+            json!({ "projectId": "p-future" }),
+        ))
+        .await;
+    assert_eq!(error_code(&refused), "project_not_allowed");
+    assert!(fx.events.lock().is_empty());
+
+    // Stesso client, stessa credenziale: modifica una tantum a «tutti i progetti».
+    fx.access
+        .update_client(
+            &client,
+            &[Scope::Read, Scope::Queue],
+            &["p-listed".to_string()],
+            true,
+        )
+        .unwrap();
+    let status = fx.access.status();
+    assert_eq!(status.clients.len(), 1);
+    assert_eq!(status.clients[0].id, client);
+    assert!(status.clients[0].all_projects);
+
+    // Un progetto mai elencato passa senza una nuova spunta.
+    let (event, response) = forwarded(
+        &fx,
+        &client,
+        &token,
+        "list_lanes",
+        json!({ "projectId": "p-future" }),
+    )
+    .await;
+    assert_eq!(response["ok"], json!(true), "{response}");
+    assert!(event.client.all_projects);
+
+    // Ambito non vuol dire gestione: aprire, creare e chiudere chiedono `manage`.
+    for (op, args) in [
+        ("open_project", json!({ "projectId": "p-future" })),
+        ("create_project", json!({ "name": "nuovo" })),
+        ("close_project", json!({ "projectId": "p-future" })),
+    ] {
+        let denied = fx
+            .access
+            .handle_line(&line(&client, &token, op, args))
+            .await;
+        assert_eq!(error_code(&denied), "forbidden", "{op}");
+    }
+
+    // Revoca: la credenziale non apre piu' nulla.
+    let seen = fx.events.lock().len();
+    fx.access.revoke_client(&client).unwrap();
+    let revoked = fx
+        .access
+        .handle_line(&line(&client, &token, "search_projects", json!({})))
+        .await;
+    assert_eq!(error_code(&revoked), "unauthenticated");
+    assert_eq!(fx.events.lock().len(), seen);
+}
+
+#[tokio::test]
+async fn managing_projects_needs_manage_and_creating_needs_all_projects() {
+    let fx = fixture("manage");
+    let (client, token) = enabled_client(&fx, &[Scope::Read, Scope::Manage], &["p-listed"]);
+    fx.access.set_frontend_ready(true);
+
+    let create = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "create_project",
+            json!({ "name": "nuovo" }),
+        ))
+        .await;
+    assert_eq!(error_code(&create), "project_not_allowed");
+    let open_other = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "open_project",
+            json!({ "projectId": "p-other" }),
+        ))
+        .await;
+    assert_eq!(error_code(&open_other), "project_not_allowed");
+    assert!(fx.events.lock().is_empty());
+
+    let (event, _) = forwarded(
+        &fx,
+        &client,
+        &token,
+        "close_project",
+        json!({ "projectId": "p-listed" }),
+    )
+    .await;
+    assert_eq!(event.op, "close_project");
+    let (event, _) = forwarded(
+        &fx,
+        &client,
+        &token,
+        "search_projects",
+        json!({ "query": "x" }),
+    )
+    .await;
+    assert_eq!(event.op, "search_projects");
+
+    fx.access
+        .update_client(&client, &[Scope::Read, Scope::Manage], &[], true)
+        .unwrap();
+    let (event, response) = forwarded(
+        &fx,
+        &client,
+        &token,
+        "create_project",
+        json!({ "name": "nuovo" }),
+    )
+    .await;
+    assert_eq!(event.op, "create_project");
+    assert_eq!(response["ok"], json!(true));
 }

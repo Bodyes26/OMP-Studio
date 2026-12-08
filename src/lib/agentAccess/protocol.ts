@@ -4,7 +4,8 @@
  * il JSON descritto in `docs/AGENT-ACCESS.md`, che ne e' la forma pubblica.
  */
 
-export type AgentScope = 'read' | 'queue' | 'start' | 'present';
+/** `manage`: aprire, riaprire, creare e chiudere progetti (R-AGA-21). */
+export type AgentScope = 'read' | 'queue' | 'start' | 'present' | 'manage';
 
 /** Client autenticato da Rust: identita', permessi e progetti ammessi. */
 export interface AgentPrincipal {
@@ -12,6 +13,8 @@ export interface AgentPrincipal {
 	name: string;
 	scopes: AgentScope[];
 	projects: string[];
+	/** «Tutti i progetti Studio, anche futuri»: `projects` non limita (R-AGA-20). */
+	allProjects: boolean;
 }
 
 export type AgentOp =
@@ -23,7 +26,11 @@ export type AgentOp =
 	| 'start'
 	| 'abort'
 	| 'present_preview'
-	| 'preview_snapshot';
+	| 'preview_snapshot'
+	| 'search_projects'
+	| 'open_project'
+	| 'create_project'
+	| 'close_project';
 
 export interface AgentCommandEvent {
 	commandId: string;
@@ -132,6 +139,17 @@ export interface JobView {
 	createdAt: number | null;
 	startedAt: number | null;
 	lane: { laneId: string; title: string; branch: string | null; status: string | null } | null;
+	/**
+	 * Dove e' partito il lavoro e perche': Principale libera, worktree nuovo
+	 * perche' un altro agente la occupava, destinazione chiesta. `reason`
+	 * e' `null` se la scelta non e' stata vista da questo avvio di Studio.
+	 */
+	destination: {
+		kind: 'main' | 'worktree';
+		laneId: string;
+		branch: string | null;
+		reason: string | null;
+	} | null;
 	questions: JobQuestion[];
 	confirmation: { confirmationId: string; kind: string; message: string; where: string } | null;
 	result: { summary: string; completedAt: number | null } | null;

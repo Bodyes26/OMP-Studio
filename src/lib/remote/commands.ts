@@ -41,12 +41,20 @@ import { linkStore } from '#lib/backend/link.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { migrateTaskMachine } from '#lib/stores/autoDispatchGate.ts';
 import { isAskFormSubmission } from '#lib/agent/askForm.ts';
+import type { DispatchChoice } from '#lib/lanes/queueDispatch.ts';
 /** Esito strutturato dell'avvio di un task condiviso tra GUI, Companion e Controllo Remoto. */
 export type RunTaskOutcome =
-	| { kind: 'started'; laneId?: string }
+	| {
+			kind: 'started';
+			laneId?: string;
+			/** Destinazione effettiva e motivo della scelta, quando li decide il dispatcher. */
+			choice?: DispatchChoice;
+	  }
 	| {
 			kind: 'blocked';
 			reason: string;
+			/** `main_blocked`: Principale ferma per un motivo che un worktree non risolve. */
+			code?: 'main_blocked';
 			/**
 			 * Annullato dall'utente (dialogo di origin), non un blocco: la
 			 * superficie lo mostra dove serve ma non lo annuncia come esito

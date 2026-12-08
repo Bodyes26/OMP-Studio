@@ -28,6 +28,12 @@ export interface LaneDispatchSnapshot {
 	status: LaneStatus;
 	/** L'agente della corsia sta lavorando o attende una risposta. */
 	busy: boolean;
+	/**
+	 * Motivo per cui la corsia e' ferma senza un agente al lavoro (quota
+	 * esaurita): `busy` resta vero, ma un altro worktree non risolverebbe
+	 * niente e l'avvio automatico deve dirlo invece di aggirarlo.
+	 */
+	blockedBy?: string | null;
 	/** Un processo omp e' vivo in questa corsia (PTY o RPC). */
 	liveProcess?: boolean;
 	model?: { provider?: string | null; id?: string | null } | null;
@@ -37,6 +43,12 @@ export interface LaneDispatchSnapshot {
 export interface QueueRouteInput {
 	/** `Shift` + click: nuova corsia isolata senza passare dal dialog. */
 	shiftKey?: boolean;
+	/**
+	 * Avvio senza una finestra a cui chiedere (telefono, accesso agenti):
+	 * Principale libera -> Principale; occupata da un agente -> worktree
+	 * nuovo; ferma per altro motivo -> blocco con il motivo.
+	 */
+	unattended?: boolean;
 	lanes: readonly LaneDispatchSnapshot[];
 	/** Il progetto ha una radice canonica su cui creare worktree. */
 	worktreeCapable: boolean;
@@ -46,12 +58,30 @@ export type QueueRoute =
 	| { kind: 'main' }
 	| { kind: 'new-lane'; confirmConcurrency: boolean }
 	| { kind: 'prompt'; confirmConcurrency: boolean }
-	| { kind: 'blocked'; reason: 'no-worktree-support' };
+	| { kind: 'blocked'; reason: 'no-worktree-support' }
+	| { kind: 'blocked'; reason: 'main-blocked'; detail: string };
 
 export type AutoDispatchHold =
 	| 'auto-slot-busy'
 	| 'manual-lanes-active'
-	| 'no-worktree-support';
+	| 'no-worktree-support'
+	| 'main-blocked';
+
+/**
+ * Perche' un avvio e' finito dove e' finito: lo leggono il client
+ * dell'accesso agenti e l'avviso nella sessione.
+ * - `main_idle`: Principale senza turno ne' consegna in corso;
+ * - `main_busy`: un altro agente lavora (o sta partendo) sulla Principale;
+ * - `new_lane_requested` / `lane_requested`: destinazione chiesta da chi avvia;
+ * - `resume`: ripresa nella sessione del task.
+ */
+export type DispatchReason = 'main_idle' | 'main_busy' | 'new_lane_requested' | 'lane_requested' | 'resume';
+
+export interface DispatchChoice {
+	laneId: string;
+	destination: 'main' | 'worktree';
+	reason: DispatchReason;
+}
 
 export type AutoDispatchDecision =
 	| { kind: 'main' }
@@ -84,6 +114,12 @@ export function activeLanes(
 export function isMainBusy(lanes: readonly LaneDispatchSnapshot[]): boolean {
 	const main = lanes.find((lane) => lane.laneId === MAIN_LANE_ID);
 	return main?.busy === true;
+}
+
+/** Principale ferma senza un agente al lavoro: il motivo, altrimenti `null`. */
+export function mainBlockedBy(lanes: readonly LaneDispatchSnapshot[]): string | null {
+	const main = lanes.find((lane) => lane.laneId === MAIN_LANE_ID);
+	return main?.busy === true && main.blockedBy ? main.blockedBy : null;
 }
 
 /**
@@ -151,6 +187,10 @@ export function decideQueueRoute(input: QueueRouteInput): QueueRoute {
 		return { kind: 'new-lane', confirmConcurrency };
 	}
 	if (!isMainBusy(active)) return { kind: 'main' };
+	if (input.unattended) {
+		const blocked = mainBlockedBy(active);
+		if (blocked) return { kind: 'blocked', reason: 'main-blocked', detail: blocked };
+	}
 	if (!input.worktreeCapable) return { kind: 'blocked', reason: 'no-worktree-support' };
 	return { kind: 'prompt', confirmConcurrency };
 }
@@ -166,6 +206,7 @@ export function decideQueueRoute(input: QueueRouteInput): QueueRoute {
 export function decideAutoDispatch(input: QueueRouteInput): AutoDispatchDecision {
 	const active = activeLanes(input.lanes);
 	if (!isMainBusy(active)) return { kind: 'main' };
+	if (mainBlockedBy(active)) return { kind: 'wait', reason: 'main-blocked' };
 	if (!input.worktreeCapable) return { kind: 'wait', reason: 'no-worktree-support' };
 
 	const secondary = active.filter((lane) => lane.laneId !== MAIN_LANE_ID);
@@ -177,3 +218,32 @@ export function decideAutoDispatch(input: QueueRouteInput): AutoDispatchDecision
 	}
 	return { kind: 'new-lane' };
 }
+
+/**
+ * Riserva della Principale per progetto, presa dall'host nel momento in cui
+ * decide di consegnarle un task e rilasciata quando la consegna si chiude
+ * (da li' in poi la sessione stessa risulta al lavoro). Due avvii che
+ * arrivano insieme non possono vedere entrambi la Principale libera: il
+ * secondo trova la riserva e la tratta come un agente al lavoro.
+ */
+export class MainLaneReservations {
+	private readonly held = new Map<string, string>();
+
+	/** Vero se la riserva e' presa ora (o era gia' di `holder`). */
+	tryReserve(projectId: string, holder: string): boolean {
+		const current = this.held.get(projectId);
+		if (current !== undefined && current !== holder) return false;
+		this.held.set(projectId, holder);
+		return true;
+	}
+
+	release(projectId: string, holder: string): void {
+		if (this.held.get(projectId) === holder) this.held.delete(projectId);
+	}
+
+	isReserved(projectId: string): boolean {
+		return this.held.has(projectId);
+	}
+}
+
+export const mainLaneReservations = new MainLaneReservations();

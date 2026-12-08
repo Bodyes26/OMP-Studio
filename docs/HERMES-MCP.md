@@ -5,7 +5,7 @@ Contratto completo: [AGENT-ACCESS.md](AGENT-ACCESS.md). I tool sono generici (`s
 ## 1. Preparare Studio
 
 1. Studio → Impostazioni → **Accesso agenti** → accendi «Consenti l'accesso agli agenti locali».
-2. «Nuovo client»: nome (es. `Hermes`), permessi (`Leggere`, `Accodare`, `Avviare e interrompere`, `Mostrare anteprime`), progetti consentiti.
+2. «Nuovo client»: nome (es. `Hermes`), permessi (`Leggere`, `Accodare`, `Avviare e interrompere`, `Mostrare anteprime` e, se deve aprire, creare o chiudere progetti, `Gestire progetti`), progetti: «Solo i progetti selezionati» oppure «Tutti i progetti Studio, anche futuri» (una sola abilitazione: i progetti nuovi o chiusi non chiedono altre spunte). Un client già esistente si allarga dalla stessa sezione, con una conferma, senza cambiare credenziale.
 3. Copia il percorso del file credenziale mostrato (es. `~/Library/Application Support/sh.omp.studio/agent-access/clients/c-1234abcd5678.json`). Il file contiene il token: resta solo sul Mac, permessi 0600, non va incollato in chat né in configurazioni condivise.
 
 Revoca: stessa sezione, «Revoca». Il client riceve `unauthenticated` dalla chiamata successiva.
@@ -53,11 +53,16 @@ Da dare a Hermes come istruzione o skill:
 
 ```text
 OMP Studio tools (MCP server "omp-studio"):
-1. studio_list_projects → pick an explicit projectId. Never guess, never use "current project".
+1. studio_list_projects (or studio_search_projects {query} for closed projects and project
+   folders) → pick an explicit projectId. Never guess, never use "current project".
+   A closed project or a folder must be opened first: studio_open_project {projectId} or
+   {folder} (manage permission). It does not change what Maurizio sees in front.
 2. studio_enqueue_job {projectId, prompt, idempotencyKey} → save projectId, jobId, idempotencyKey.
    On timeout or error with outcome "unknown", call it again with the SAME idempotencyKey.
-3. studio_start_job {projectId, jobId}. If outcome is needs_confirmation, tell Maurizio
-   to confirm in OMP Studio (confirmation.where); do not retry in a loop.
+3. studio_start_job {projectId, jobId}. Studio picks the main lane if it is free, otherwise a
+   new worktree; report job.destination (kind, branch, reason) to Maurizio. If outcome is
+   needs_confirmation, tell Maurizio to confirm in OMP Studio (confirmation.where); if blocked
+   (code main_blocked: quota), tell him the reason. Do not retry in a loop.
 4. Monitor: call studio_get_job {projectId, jobId, cursor} every 30-60 s, save the returned
    cursor. Report to Maurizio only when job.attention is true (questions/confirmations/blocks:
    he answers in Studio, show job.questions[].where) or job.final is true (completed/failed/
