@@ -145,6 +145,24 @@ const previewTool = (id: number, toolCallId: string, details: Record<string, unk
 	} as TranscriptEntry);
 const bashTool = (id: number): TranscriptEntry =>
 	({ id, kind: 'tool', toolCallId: `bash-${id}`, toolName: 'bash', args: { command: 'cat ~/.ssh/id_rsa' }, result: { content: [{ type: 'text', text: 'KEY' }] }, running: false, startedAt: 1 } as TranscriptEntry);
+/** `studio_preview` lanciato come comando dentro `bash`, con i dettagli che omp registra (sessione reale del 2026-12-08). */
+const bashPreview = (id: number, inner: Record<string, unknown> | undefined, exitCode = 0): TranscriptEntry =>
+	({
+		id, kind: 'tool', toolCallId: `toolu-${id}`, toolName: 'bash',
+		args: { command: "studio_preview - <<'EOF'\n{...}\nEOF" },
+		result: {
+			content: [{ type: 'text', text: 'tool output with /private/path' }],
+			isError: exitCode !== 0,
+			details: {
+				exitCode,
+				toolCommands: [
+					{ tool: 'studio_preview', mode: 'help', exitCode: 0 },
+					{ tool: 'studio_preview', mode: 'execute', exitCode, tier: 'write', args: { title: 'Static card', code: '<style>.c{}</style><div class="c">x</div>' }, inner }
+				]
+			}
+		},
+		running: false, startedAt: 1, endedAt: 2
+	} as TranscriptEntry);
 
 async function enqueueAndStart(fx: Fixture): Promise<string> {
 	const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'demo-1' }));
@@ -381,5 +399,52 @@ describe('accesso agenti: anteprime', () => {
 		const shot = await fx.call('preview_snapshot', { projectId: PROJECT, jobId, previewId: 'call-slow' });
 		assert.equal(shot.error?.code, 'render_failed');
 		assert.equal(shot.error?.render, 'unconfirmed');
+	});
+
+	it('riconosce studio_preview lanciato come comando bash e lo collega al lavoro', async () => {
+		const fx = fixture({
+			render: async () => ({ ok: true, errors: [], width: 640, height: 320, snapshot: { mimeType: 'image/png', data: 'iVBORw0KGgo=' }, staticHtml: '<!doctype html><p>ok</p>' })
+		});
+		const jobId = await enqueueAndStart(fx);
+		fx.sessions.set('wt-1', session([assistant(2, 'Preparing'), bashPreview(3, { filePath: 'proto/static-card.html', width: 640, height: 320, hasSnapshot: false })], { agentState: 'working', isStreaming: true }));
+		const read = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }));
+		assert.deepEqual(
+			read.job.previews.map((preview) => ({ id: preview.previewId, render: preview.render, file: preview.filePath, title: preview.title })),
+			[{ id: 'toolu-3:1', render: 'rendered', file: 'proto/static-card.html', title: 'Static card' }]
+		);
+		const update = read.updates.find((candidate) => candidate.seq === 3);
+		assert.equal(update?.kind, 'preview');
+		assert.deepEqual(update?.previewIds, ['toolu-3:1']);
+		assert.ok(!JSON.stringify(read).includes('/private/path'), "niente output del tool");
+
+		const presented = dataOf<PresentData>(await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'toolu-3:1' }));
+		assert.equal(presented.presented, true);
+		assert.deepEqual(fx.calls.present, [[PROJECT, 'wt-1', 'proto/static-card.html']]);
+		const shot = dataOf<SnapshotData>(await fx.call('preview_snapshot', { projectId: PROJECT, jobId, previewId: 'toolu-3:1' }));
+		assert.equal(shot.image.mimeType, 'image/png');
+	});
+
+	it("riporta l'errore di render di un studio_preview in bash senza immagine, e ignora bash senza esito del tool", async () => {
+		const fx = fixture({
+			render: async () => ({ ok: false, errors: [{ message: 'Script error.' }], width: 0, height: 0 })
+		});
+		const jobId = await enqueueAndStart(fx);
+		fx.sessions.set('wt-1', session([bashPreview(3, { filePath: 'proto/broken.html', errors: [{ message: 'Script error.', line: 0, column: 0 }] }, 1), bashTool(4)]));
+		fx.completions.set('sess-1', { id: 'done', at: 1 });
+		const read = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }));
+		assert.deepEqual(
+			read.job.previews.map((preview) => ({ id: preview.previewId, render: preview.render, errors: preview.errors })),
+			[{ id: 'toolu-3:1', render: 'render_errors', errors: ['Script error.'] }],
+			'un bash che scrive in proto/ senza il tool non e una anteprima'
+		);
+		const shot = await fx.call('preview_snapshot', { projectId: PROJECT, jobId, previewId: 'toolu-3:1' });
+		assert.equal(shot.error?.code, 'render_failed');
+		assert.equal(shot.error?.render, 'render_errors');
+		assert.equal(shot.data, undefined);
+		const helpOnly = await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'toolu-3:0' });
+		assert.equal(helpOnly.error?.code, 'not_found', '`--help` non produce anteprime');
+		const unsaved = await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'toolu-3' });
+		assert.equal(unsaved.error?.code, 'unsupported');
+		assert.equal(fx.calls.present.length, 0);
 	});
 });

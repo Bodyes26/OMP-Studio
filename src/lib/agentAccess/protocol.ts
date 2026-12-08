@@ -113,6 +113,8 @@ export interface JobUpdate {
 	kind: 'assistant' | 'tool' | 'notice' | 'question' | 'preview';
 	at: number | null;
 	text?: string;
+	/** Anteprime prodotte da questa voce, da passare a «presenta» o «snapshot». */
+	previewIds?: string[];
 	tool?: { name: string; status: 'running' | 'done' | 'error' };
 }
 

@@ -105,26 +105,73 @@ function where(projectName: string, laneTitle: string | null): string {
 		: `OMP Studio → project "${projectName}" → task queue`;
 }
 
+function recordOf(value: unknown): Record<string, unknown> | null {
+	return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** Una chiamata `studio_preview` come la registra omp: argomenti ed esito dell'estensione. */
+interface PreviewCall {
+	previewId: string;
+	args: Record<string, unknown>;
+	/** Dettagli scritti da `studio-diagram.ts`: `filePath`, `timeout`, `errors`, misure. */
+	details: Record<string, unknown> | null;
+	running: boolean;
+	isError: boolean;
+}
+
+/**
+ * Le chiamate `studio_preview` di una voce del transcript. Il tool arriva in
+ * due forme: chiamata nativa, oppure comando dentro `bash` (omp espone i tool
+ * delle estensioni anche come comandi della shell e ne registra l'esito in
+ * `details.toolCommands[]`). Si leggono solo i dettagli strutturati che omp
+ * scrive per il tool: un file in `proto/` scritto in altro modo non e' un'anteprima.
+ */
+function previewCalls(entry: ToolEntry): PreviewCall[] {
+	if (entry.toolName === PREVIEW_TOOL) {
+		return [
+			{
+				previewId: entry.toolCallId,
+				args: entry.args ?? {},
+				details: recordOf(entry.result?.details),
+				running: entry.running,
+				isError: entry.result?.isError === true
+			}
+		];
+	}
+	if (entry.toolName !== 'bash' || entry.running) return [];
+	const commands = recordOf(entry.result?.details)?.toolCommands;
+	if (!Array.isArray(commands)) return [];
+	const calls: PreviewCall[] = [];
+	commands.forEach((value, index) => {
+		const command = recordOf(value);
+		if (command?.tool !== PREVIEW_TOOL || command.mode !== 'execute') return;
+		calls.push({
+			// L'indice nell'elenco dei comandi rende l'id stabile anche con piu' anteprime nello stesso bash.
+			previewId: `${entry.toolCallId}:${index}`,
+			args: recordOf(command.args) ?? {},
+			details: recordOf(command.inner),
+			running: false,
+			isError: typeof command.exitCode === 'number' && command.exitCode !== 0
+		});
+	});
+	return calls;
+}
+
 /** Esito del render di un `studio_preview` dal suo risultato (estensione `studio-diagram.ts`). */
-export function previewFromEntry(entry: ToolEntry): JobPreview | null {
-	if (entry.toolName !== PREVIEW_TOOL) return null;
-	const args = entry.args ?? {};
+function previewOf(call: PreviewCall, entry: ToolEntry): JobPreview {
+	const { args, details } = call;
 	const title = typeof args.title === 'string' ? args.title : 'Preview';
 	const code = typeof args.code === 'string' ? args.code : '';
 	const kind: JobPreview['kind'] = /^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(code) ? 'svg' : 'html';
-	const rawDetails: unknown = entry.result?.details;
-	// I dettagli li scrive l'estensione `studio-diagram.ts`: oggetto semplice o niente.
-	const details: Record<string, unknown> | null =
-		rawDetails && typeof rawDetails === 'object' ? (rawDetails as Record<string, unknown>) : null;
 	const filePath = typeof details?.filePath === 'string' ? details.filePath : null;
 	let render: PreviewRenderState;
-	if (entry.running) render = 'pending';
+	if (call.running) render = 'pending';
 	else if (!filePath) render = 'failed';
 	else if (details?.timeout === true) render = 'unconfirmed';
-	else if (entry.result?.isError) render = 'render_errors';
+	else if (call.isError) render = 'render_errors';
 	else render = 'rendered';
 	const preview: JobPreview = {
-		previewId: entry.toolCallId,
+		previewId: call.previewId,
 		kind,
 		title: clip(title, 200),
 		filePath,
@@ -143,12 +190,14 @@ export function previewFromEntry(entry: ToolEntry): JobPreview | null {
 	return preview;
 }
 
+export function previewsFromEntry(entry: ToolEntry): JobPreview[] {
+	return previewCalls(entry).map((call) => previewOf(call, entry));
+}
+
 export function previewsOf(entries: readonly TranscriptEntry[]): JobPreview[] {
 	const previews: JobPreview[] = [];
 	for (const entry of entries) {
-		if (entry.kind !== 'tool') continue;
-		const preview = previewFromEntry(entry);
-		if (preview) previews.push(preview);
+		if (entry.kind === 'tool') previews.push(...previewsFromEntry(entry));
 	}
 	return previews;
 }
@@ -321,14 +370,15 @@ function updateOf(entry: TranscriptEntry): JobUpdate | null {
 	}
 	if (entry.kind === 'tool') {
 		const tool = entry;
-		if (tool.toolName === PREVIEW_TOOL) {
-			const preview = previewFromEntry(tool);
+		const previews = previewsFromEntry(tool);
+		if (previews.length > 0) {
 			return {
 				seq: tool.id,
 				kind: 'preview',
 				at: tool.endedAt ?? tool.startedAt,
-				text: preview ? `${preview.title}: ${preview.render}` : undefined,
-				tool: { name: tool.toolName, status: toolStatus(tool) }
+				text: previews.map((preview) => `${preview.title}: ${preview.render}`).join('; '),
+				previewIds: previews.map((preview) => preview.previewId),
+				tool: { name: PREVIEW_TOOL, status: toolStatus(tool) }
 			};
 		}
 		return { seq: tool.id, kind: 'tool', at: tool.endedAt ?? tool.startedAt, tool: { name: tool.toolName, status: toolStatus(tool) } };

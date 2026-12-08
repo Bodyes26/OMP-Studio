@@ -67,6 +67,17 @@ function isSubpath(parent: string, child: string): boolean {
 	return !rel.startsWith("..") && !isAbsolute(rel);
 }
 
+/**
+ * Frammento di solo markup (HTML/CSS, come chiedono le regole con i token):
+ * resta statico, senza React e Babel. Dentro JSX le graffe del CSS diventano
+ * espressioni e il render fallisce con un «Script error.» opaco. JSX si
+ * riconosce da `className`, attributi `={...}` e frammenti `<>`. Copia in
+ * `src/lib/prototype/wrapper.ts`.
+ */
+function isMarkupFragment(raw: string): boolean {
+	return raw.startsWith("<") && !/\bclassName=|=\s*\{|<>|<\/>/.test(raw);
+}
+
 // Stessa funzione di `src/lib/prototype/wrapper.ts` (questo file e' incorporato
 // da solo nel binario e non puo' importarla): le modifiche vanno fatte in entrambi.
 // Librerie a versione fissa: `lucide@latest` e' passato alla 1.x, che cambia il
@@ -76,6 +87,20 @@ function wrapPrototypeCode(title: string, code: string): string {
 	const lower = raw.toLowerCase();
 	if (lower.startsWith("<!doctype") || lower.startsWith("<html") || (lower.includes("<head") && lower.includes("<body"))) {
 		return code;
+	}
+	if (isMarkupFragment(raw)) {
+		return `<!DOCTYPE html>
+<html lang="${uiLanguageCode()}" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+${/<style[\s>]/i.test(raw) ? "" : '  <script src="https://cdn.tailwindcss.com/3.4.17"></script>\n'}  <style>body { margin: 0; font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; background-color: #09090b; color: #f4f4f5; }</style>
+</head>
+<body>
+${raw}
+</body>
+</html>`;
 	}
 
 	// Gli import da `react` e `lucide-react` diventano le globali del documento;

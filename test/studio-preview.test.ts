@@ -156,6 +156,27 @@ describe('Estensione studio_preview: sicurezza, confinamento e I/O atomico', () 
 		assert.ok(htmlContent.includes('<!DOCTYPE html>'));
 	});
 
+	it('lascia statico un frammento HTML/CSS e passa da React solo il JSX', async () => {
+		const previewTool = registeredTools.get('studio_preview');
+		const ctx = { sessionManager: { getCwd: () => tempProjectDir, getSessionId: () => 'test-session-static' } };
+		// Card con token CSS come quella del lavoro reale del 2026-12-08: dentro JSX le graffe rompevano Babel.
+		const markup = '<style>:root{--brand:oklch(0.62 0.19 355)}.card{color:var(--brand)}</style>\n<article class="card"><h2>In coda → In corsia</h2></article>';
+		await previewTool.execute('call-static', { title: 'Card statica', name: 'static-card', code: markup }, AbortSignal.timeout(100), undefined, ctx);
+		const staticHtml = readFileSync(join(tempProjectDir, 'proto', 'static-card.html'), 'utf8');
+		assert.ok(staticHtml.includes(markup), 'il markup resta com\'e');
+		assert.ok(!/<script/i.test(staticHtml), 'nessuno script: niente React, Babel o Tailwind');
+
+		await previewTool.execute(
+			'call-jsx',
+			{ title: 'Card JSX', name: 'jsx-card', code: '<div className="p-4" onClick={() => {}}>Ciao</div>' },
+			AbortSignal.timeout(100),
+			undefined,
+			ctx
+		);
+		const jsxHtml = readFileSync(join(tempProjectDir, 'proto', 'jsx-card.html'), 'utf8');
+		assert.ok(jsxHtml.includes('type="text/babel"'), 'il JSX passa ancora da Babel');
+	});
+
 	it('rifiuta la scrittura se .gitignore è un symlink', async () => {
 		const symlinkTestDir = mkdtempSync(join(tmpdir(), 'omp-preview-symlink-gi-'));
 		const targetFile = join(symlinkTestDir, 'actual-gitignore');

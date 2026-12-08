@@ -141,6 +141,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Chiarimento sul Browser Studio annunciato nella 1.5.0: con l'`omp` pubblico la pagina dal vivo, la presa di controllo e la modalità privata non sono disponibili, perché la parte del runtime su cui si basavano non è mai stata pubblicata. Studio continua a mostrare riepilogo e screenshot delle azioni del tool `browser`; la versione dal vivo è in riprogettazione.
 
 ### Fixed
+- Le anteprime create da un lavoro affidato con l'accesso agenti compaiono nello stato del lavoro anche quando l'agente richiama `studio_preview` come comando della shell: Hermes riceve l'id, lo stato del render o l'errore, e può presentarle nella corsia o chiederne lo snapshot. Una card di solo HTML/CSS non passa più da React e Babel, che la rompevano con un «Script error.» opaco. (R-AGA-16, R-AGA-18)
 - Con omp 19.4.2 o successivo, due domande `ask` nello stesso messaggio dell'agente non falliscono più con «Una domanda è già aperta»: la seconda si apre quando hai risposto alla prima.
 - La scheda del comando `/slow` non propone più `/slow status`, tolto in omp 19.4.2: lo stato si legge con `/session info`.
 - Su macOS Studio poteva chiudersi di colpo mentre arrivavano le risposte ai comandi, per esempio con l'altra macchina collegata: un'eccezione del sistema durante una richiesta già annullata dalla pagina chiudeva l'intera app invece di essere ignorata.

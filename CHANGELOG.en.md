@@ -141,6 +141,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Clarification on the Browser Studio announced in 1.5.0: with the public `omp`, the live page, takeover and private mode are not available, because the runtime part they relied on was never published. Studio keeps showing the summary and screenshots of the `browser` tool's actions; the live version is being redesigned.
 
 ### Fixed
+- Previews created by work handed over through agent access now show up in the job status even when the agent calls `studio_preview` as a shell command: Hermes gets the id, the render state or error, and can present them in the lane or ask for a snapshot. A plain HTML/CSS card no longer goes through React and Babel, which broke it with an opaque «Script error.». (R-AGA-16, R-AGA-18)
 - With omp 19.4.2 or later, two `ask` questions in the same agent message no longer fail with «A question is already open»: the second one opens once you have answered the first.
 - The `/slow` command card no longer suggests `/slow status`, removed in omp 19.4.2: check the state with `/session info`.
 - On macOS Studio could quit abruptly while command responses were arriving, for example with the other machine connected: a system exception on a request the page had already cancelled closed the whole app instead of being ignored.

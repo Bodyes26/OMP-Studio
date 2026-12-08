@@ -9,7 +9,7 @@
  * logica si prova senza Tauri.
  */
 
-import type { TranscriptEntry, ToolEntry } from '#lib/agent/session.svelte.ts';
+import type { TranscriptEntry } from '#lib/agent/session.svelte.ts';
 import type { RunTaskOutcome } from '#lib/remote/commands.ts';
 import type { PreviewRenderAck } from '#lib/prototype/renderRequests.ts';
 import {
@@ -21,9 +21,8 @@ import {
 } from './protocol.ts';
 import {
 	buildJobView,
-	previewFromEntry,
+	previewsFromEntry,
 	readUpdates,
-	PREVIEW_TOOL,
 	type JobInput,
 	type JobPromptInput,
 	type JobSessionInput
@@ -219,25 +218,27 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		return buildJobView(jobInput(hostId, project, queuePath, jobId, receiptAt).input);
 	}
 
-	function findPreview(session: AgentSessionInfo | null, previewId: string): { entry: ToolEntry; preview: JobPreview } {
+	function findPreview(session: AgentSessionInfo | null, previewId: string): JobPreview {
 		if (!session) {
 			throw new AgentAccessFailure('not_found', 'The job session is not open in Studio; its previews cannot be read now');
 		}
-		const entry = session.entries.find(
-			(candidate): candidate is ToolEntry => candidate.kind === 'tool' && candidate.toolCallId === previewId
-		);
-		if (!entry) throw new AgentAccessFailure('not_found', 'This preview does not belong to the job');
-		if (entry.toolName !== PREVIEW_TOOL) {
-			throw new AgentAccessFailure('unsupported', `Only studio_preview prototypes are supported in V1 (got ${entry.toolName})`);
+		let preview: JobPreview | undefined;
+		for (const entry of session.entries) {
+			if (entry.kind !== 'tool') continue;
+			preview = previewsFromEntry(entry).find((candidate) => candidate.previewId === previewId);
+			if (preview) break;
+			if (entry.toolCallId === previewId) {
+				throw new AgentAccessFailure('unsupported', `Only studio_preview prototypes are supported in V1 (got ${entry.toolName})`);
+			}
 		}
-		const preview = previewFromEntry(entry);
-		if (!preview || preview.render === 'pending') {
+		if (!preview) throw new AgentAccessFailure('not_found', 'This preview does not belong to the job');
+		if (preview.render === 'pending') {
 			throw new AgentAccessFailure('rejected', 'The preview is still being produced');
 		}
 		if (!preview.filePath || !PREVIEW_FILE_PATTERN.test(preview.filePath)) {
 			throw new AgentAccessFailure('render_failed', 'The preview was not saved by Studio', { preview });
 		}
-		return { entry, preview };
+		return preview;
 	}
 
 	async function listProjects(client: AgentPrincipal) {
@@ -398,7 +399,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const previewId = requireText(event.args, 'previewId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
 		const { origin, session } = jobInput(event.hostId, project, queuePath, jobId, delivery.at);
-		const { preview } = findPreview(session, previewId);
+		const preview = findPreview(session, previewId);
 		const lane = laneOf(project, origin?.laneId ?? null);
 		if (!origin?.laneId || !lane || (lane.status && lane.status !== 'active')) {
 			throw new AgentAccessFailure('not_found', 'The lane of this job is no longer open in Studio');
@@ -418,7 +419,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const previewId = requireText(event.args, 'previewId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
 		const { origin, session } = jobInput(event.hostId, project, queuePath, jobId, delivery.at);
-		const { preview } = findPreview(session, previewId);
+		const preview = findPreview(session, previewId);
 		const lane = laneOf(project, origin?.laneId ?? null);
 		const cwd = lane?.workspacePath ?? origin?.workspacePath ?? null;
 		if (!cwd) throw new AgentAccessFailure('not_found', 'The lane workspace of this job is gone');

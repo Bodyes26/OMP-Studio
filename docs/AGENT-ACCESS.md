@@ -76,11 +76,11 @@ Un secondo `start` sullo stesso lavoro non lo avvia due volte: decide lo stato d
 
 ### Cursore
 
-Ogni `studio_get_job` restituisce `cursor`, `updates[]` (dopo il cursore, max 50, `more` se ce ne sono altri) e `cursorExpired`. Gli aggiornamenti contengono solo testo dell'assistente (max 1000 caratteri), nome e stato dei tool, anteprime e avvisi di errore: mai prompt, ragionamento, argomenti od output dei tool, mai altri lavori. Il cursore vale per un avvio di Studio e una sessione: dopo un riavvio di Studio è scaduto (`cursorExpired: true`, nessun aggiornamento, `job` è lo snapshot coerente e il nuovo cursore riparte dalla fine).
+Ogni `studio_get_job` restituisce `cursor`, `updates[]` (dopo il cursore, max 50, `more` se ce ne sono altri) e `cursorExpired`. Gli aggiornamenti contengono solo testo dell'assistente (max 1000 caratteri), nome e stato dei tool, anteprime (con `previewIds`) e avvisi di errore: mai prompt, ragionamento, argomenti od output dei tool, mai altri lavori. Il cursore vale per un avvio di Studio e una sessione: dopo un riavvio di Studio è scaduto (`cursorExpired: true`, nessun aggiornamento, `job` è lo snapshot coerente e il nuovo cursore riparte dalla fine).
 
 ## Anteprime
 
-`job.previews[]` elenca i `studio_preview` della sessione del lavoro: `previewId` (id della chiamata tool), `kind` (`html`/`svg`), `title`, `filePath` (`proto/<nome>.html` nella corsia), `render`:
+`job.previews[]` elenca i `studio_preview` della sessione del lavoro, chiamati come tool o come comando dentro `bash` (omp ne registra l'esito in `details.toolCommands`; un file in `proto/` scritto senza il tool non è un'anteprima del lavoro): `previewId` (id della chiamata tool, oppure `<id del bash>:<indice del comando>`), `kind` (`html`/`svg`), `title`, `filePath` (`proto/<nome>.html` nella corsia), `render`:
 
 - `pending` (in produzione), `rendered` (Studio ha confermato il render senza errori), `render_errors`, `unconfirmed` (Studio non ha confermato in tempo), `failed` (file non salvato).
 

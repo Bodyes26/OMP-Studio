@@ -14,11 +14,37 @@ import { PREVIEW_SHORTCUT_SCRIPT } from '../shortcuts/previewShortcuts.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { getLocale } from '#lib/paraglide/runtime.js';
 
+/**
+ * Frammento di solo markup (HTML/CSS, come chiedono le regole con i token):
+ * resta statico, senza React e Babel. Dentro JSX le graffe del CSS diventano
+ * espressioni e il render fallisce con un «Script error.» opaco. JSX si
+ * riconosce da `className`, attributi `={...}` e frammenti `<>`. Copia in
+ * `extensions/studio-diagram.ts`.
+ */
+function isMarkupFragment(raw: string): boolean {
+	return raw.startsWith('<') && !/\bclassName=|=\s*\{|<>|<\/>/.test(raw);
+}
+
 export function wrapPrototypeCode(title: string, code: string): string {
 	const raw = code.trim();
 	const lower = raw.toLowerCase();
 	if (lower.startsWith('<!doctype') || lower.startsWith('<html') || (lower.includes('<head') && lower.includes('<body'))) {
 		return injectPreviewHarness(code, PREVIEW_SHORTCUT_SCRIPT);
+	}
+	if (isMarkupFragment(raw)) {
+		return `<!DOCTYPE html>
+<html lang="${getLocale()}" class="dark">
+<head>
+  ${PREVIEW_SHORTCUT_SCRIPT}
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+${/<style[\s>]/i.test(raw) ? '' : '  <script src="https://cdn.tailwindcss.com/3.4.17"></script>\n'}  <style>body { margin: 0; font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; background-color: #09090b; color: #f4f4f5; }</style>
+</head>
+<body>
+${raw}
+</body>
+</html>`;
 	}
 
 	// Testi dell'error boundary: il documento dell'anteprima e' un'altra origine,
