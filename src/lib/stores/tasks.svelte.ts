@@ -929,6 +929,8 @@ class TaskStore {
 		options?: StudioTaskOptions;
 		schedule?: TaskSchedule;
 		machineId?: string;
+		/** Resta in coda fino ad Avvia: l'auto-avvio non lo prende (R-AGA-10). */
+		manualStartOnly?: boolean;
 	}): Promise<{ taskId: string; created: boolean }> {
 		const key = projectKey(input.projectPath);
 		const deliveryId = input.deliveryId?.trim();
@@ -955,6 +957,46 @@ class TaskStore {
 		}
 	}
 
+	/**
+	 * Consegne la cui identita' comincia con `prefix`, da ricevute di progetto
+	 * e specchio globale: l'accesso agenti ritrova cosi' i lavori di un client
+	 * senza un registro parallelo (R-AGA-11).
+	 */
+	deliveriesWithPrefix(prefix: string): Array<{ projectKey: string; deliveryId: string; taskId: string; at: number }> {
+		const found = new Map<string, { projectKey: string; deliveryId: string; taskId: string; at: number }>();
+		for (const [key, receipts] of this.receipts) {
+			for (const [deliveryId, entry] of Object.entries(receipts)) {
+				if (deliveryId.startsWith(prefix)) {
+					found.set(this.deliveryKey(key, deliveryId), { projectKey: key, deliveryId, taskId: entry.taskId, at: entry.at });
+				}
+			}
+		}
+		for (const [compound, entry] of this.deliveries) {
+			const split = compound.indexOf('::');
+			if (split < 0 || found.has(compound)) continue;
+			const deliveryId = compound.slice(split + 2);
+			if (!deliveryId.startsWith(prefix)) continue;
+			found.set(compound, { projectKey: compound.slice(0, split), deliveryId, taskId: entry.taskId, at: entry.at });
+		}
+		return [...found.values()].sort((a, b) => a.at - b.at);
+	}
+
+	/** Ricevuta di una consegna, se la coda la ricorda ancora. */
+	deliveryReceipt(projectPath: string, deliveryId: string): { taskId: string; at: number } | undefined {
+		return this.receiptFor(projectKey(projectPath), deliveryId);
+	}
+
+	/** Lancio di un task, se e' gia' arrivato alla sua sessione. */
+	originForTask(projectPath: string, taskId: string): TaskSessionOrigin | undefined {
+		const key = projectKey(projectPath);
+		return this.origins.find((origin) => origin.projectPath === key && origin.taskId === taskId);
+	}
+
+	/** Chiave con cui la coda indicizza un progetto (stessa normalizzazione). */
+	keyFor(projectPath: string): string {
+		return projectKey(projectPath);
+	}
+
 	private async performDelivery(
 		input: {
 			projectPath: string;
@@ -964,6 +1006,7 @@ class TaskStore {
 			options?: StudioTaskOptions;
 			schedule?: TaskSchedule;
 			machineId?: string;
+			manualStartOnly?: boolean;
 		},
 		key: string,
 		deliveryId: string
@@ -1004,6 +1047,7 @@ class TaskStore {
 			};
 			const machineId = this.absoluteMachine(input.machineId);
 			if (machineId) task.machineId = machineId;
+			if (input.manualStartOnly) task.manualStartOnly = true;
 			const schedule = this.deliverySchedule(input.schedule, Date.now());
 			if (schedule) task.schedule = schedule;
 			initializeTaskFields(task, at);

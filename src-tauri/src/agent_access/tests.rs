@@ -1,0 +1,636 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+
+use super::*;
+
+#[derive(Default)]
+struct FakeFrontend {
+    events: Arc<Mutex<Vec<CommandEvent>>>,
+    fail: bool,
+}
+
+impl Frontend for FakeFrontend {
+    fn emit_command(&self, event: &CommandEvent) -> Result<(), String> {
+        if self.fail {
+            return Err("window gone".into());
+        }
+        self.events.lock().push(event.clone());
+        Ok(())
+    }
+}
+
+struct Fixture {
+    _dir: tempdir::TempDir,
+    access: Arc<AgentAccess>,
+    events: Arc<Mutex<Vec<CommandEvent>>>,
+}
+
+mod tempdir {
+    /// Cartella temporanea minima: niente dipendenze nuove per i test.
+    pub struct TempDir(pub std::path::PathBuf);
+    impl TempDir {
+        pub fn new(tag: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("aga-{tag}-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn fixture(tag: &str) -> Fixture {
+    let dir = tempdir::TempDir::new(tag);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let frontend = FakeFrontend {
+        events: events.clone(),
+        fail: false,
+    };
+    let access = Arc::new(AgentAccess::new(
+        dir.0.join("agent-access"),
+        Box::new(frontend),
+    ));
+    Fixture {
+        _dir: dir,
+        access,
+        events,
+    }
+}
+
+fn credential(access: &AgentAccess, view: &ClientView) -> (String, String) {
+    let raw = std::fs::read(&view.credential_path).unwrap();
+    let parsed: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(parsed["hostId"], json!(access.host_id()));
+    (
+        parsed["clientId"].as_str().unwrap().to_string(),
+        parsed["token"].as_str().unwrap().to_string(),
+    )
+}
+
+fn line(client: &str, token: &str, op: &str, args: Value) -> Vec<u8> {
+    serde_json::to_vec(
+        &json!({ "v": 1, "id": "r1", "clientId": client, "token": token, "op": op, "args": args }),
+    )
+    .unwrap()
+}
+
+fn error_code(response: &Value) -> &str {
+    response["error"]["code"].as_str().unwrap_or("")
+}
+
+fn enabled_client(fx: &Fixture, scopes: &[Scope], projects: &[&str]) -> (String, String) {
+    fx.access.set_enabled_flag(true).unwrap();
+    let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
+    let view = fx
+        .access
+        .create_client("Hermes test", scopes, &projects)
+        .unwrap();
+    credential(&fx.access, &view)
+}
+
+#[test]
+fn access_is_off_by_default_and_token_is_never_stored() {
+    let fx = fixture("default");
+    let status = fx.access.status();
+    assert!(!status.enabled);
+    assert!(!status.listening);
+    let view = fx
+        .access
+        .create_client("Hermes test", &[Scope::Read], &[])
+        .unwrap();
+    let (_, token) = credential(&fx.access, &view);
+    let config = std::fs::read_to_string(fx.access.dir.join(CONFIG_FILE)).unwrap();
+    assert!(
+        !config.contains(&token),
+        "il token non deve stare nella configurazione"
+    );
+    assert!(config.contains(&token_hash(&token)));
+    let status_json = serde_json::to_string(&fx.access.status()).unwrap();
+    assert!(
+        !status_json.contains(&token),
+        "lo stato per le Impostazioni non porta il token"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&view.credential_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let dir_mode = std::fs::metadata(&fx.access.dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+    }
+}
+
+#[tokio::test]
+async fn disabled_access_refuses_without_effects() {
+    let fx = fixture("disabled");
+    let view = fx
+        .access
+        .create_client("Hermes test", &[Scope::Read], &["/p".to_string()])
+        .unwrap();
+    let (client, token) = credential(&fx.access, &view);
+    fx.access.set_frontend_ready(true);
+    let response = fx
+        .access
+        .handle_line(&line(&client, &token, "list_projects", json!({})))
+        .await;
+    assert_eq!(error_code(&response), "studio_unavailable");
+    assert!(fx.events.lock().is_empty());
+}
+
+#[tokio::test]
+async fn missing_unknown_and_revoked_credentials_are_unauthenticated() {
+    let fx = fixture("auth");
+    let (client, token) = enabled_client(&fx, &[Scope::Read], &["/p"]);
+    fx.access.set_frontend_ready(true);
+
+    let missing = fx
+        .access
+        .handle_line(&line("", "", "status", json!({})))
+        .await;
+    assert_eq!(error_code(&missing), "unauthenticated");
+    let wrong = fx
+        .access
+        .handle_line(&line(&client, "deadbeef", "status", json!({})))
+        .await;
+    assert_eq!(error_code(&wrong), "unauthenticated");
+    let other_id = fx
+        .access
+        .handle_line(&line("c-other", &token, "status", json!({})))
+        .await;
+    assert_eq!(error_code(&other_id), "unauthenticated");
+
+    let ok = fx
+        .access
+        .handle_line(&line(&client, &token, "status", json!({})))
+        .await;
+    assert_eq!(ok["ok"], json!(true));
+    assert_eq!(ok["data"]["client"]["name"], json!("Hermes test"));
+
+    fx.access.revoke_client(&client).unwrap();
+    let revoked = fx
+        .access
+        .handle_line(&line(&client, &token, "status", json!({})))
+        .await;
+    assert_eq!(error_code(&revoked), "unauthenticated");
+    assert!(fx.events.lock().is_empty());
+}
+
+#[tokio::test]
+async fn scopes_projects_and_host_are_checked_before_the_window() {
+    let fx = fixture("authz");
+    let (client, token) = enabled_client(&fx, &[Scope::Read, Scope::Queue], &["/demo"]);
+    fx.access.set_frontend_ready(true);
+
+    let forbidden = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "start",
+            json!({ "projectId": "/demo", "jobId": "j" }),
+        ))
+        .await;
+    assert_eq!(error_code(&forbidden), "forbidden");
+    let present = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "present_preview",
+            json!({ "projectId": "/demo" }),
+        ))
+        .await;
+    assert_eq!(error_code(&present), "forbidden");
+
+    let other_project = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "enqueue",
+            json!({ "projectId": "/private", "prompt": "x" }),
+        ))
+        .await;
+    assert_eq!(error_code(&other_project), "project_not_allowed");
+    assert_eq!(other_project["error"]["outcome"], json!("none"));
+
+    let no_project = fx
+        .access
+        .handle_line(&line(&client, &token, "enqueue", json!({ "prompt": "x" })))
+        .await;
+    assert_eq!(error_code(&no_project), "invalid_request");
+
+    let wrong_host = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "list_projects",
+            json!({ "hostId": "another-host" }),
+        ))
+        .await;
+    assert_eq!(error_code(&wrong_host), "wrong_host");
+
+    let unknown = fx
+        .access
+        .handle_line(&line(&client, &token, "shell", json!({})))
+        .await;
+    assert_eq!(error_code(&unknown), "unsupported");
+
+    assert!(
+        fx.events.lock().is_empty(),
+        "nessun rifiuto deve arrivare alla finestra"
+    );
+}
+
+#[tokio::test]
+async fn window_not_ready_answers_not_ready_without_effects() {
+    let fx = fixture("notready");
+    let (client, token) = enabled_client(&fx, &[Scope::Read, Scope::Queue], &["/demo"]);
+    let status = fx
+        .access
+        .handle_line(&line(&client, &token, "status", json!({})))
+        .await;
+    assert_eq!(status["data"]["frontendReady"], json!(false));
+    let response = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "enqueue",
+            json!({ "projectId": "/demo", "prompt": "x", "idempotencyKey": "k" }),
+        ))
+        .await;
+    assert_eq!(error_code(&response), "not_ready");
+    assert_eq!(response["error"]["outcome"], json!("none"));
+    assert!(fx.events.lock().is_empty());
+}
+
+#[tokio::test]
+async fn commands_round_trip_through_the_window_with_the_principal() {
+    let fx = fixture("roundtrip");
+    let (client, token) = enabled_client(&fx, &[Scope::Read, Scope::Queue], &["/demo"]);
+    fx.access.set_frontend_ready(true);
+    let access = fx.access.clone();
+    let request = line(
+        &client,
+        &token,
+        "enqueue",
+        json!({ "projectId": "/demo", "prompt": "x", "idempotencyKey": "k" }),
+    );
+    let pending = tokio::spawn(async move { access.handle_line(&request).await });
+    let event = loop {
+        if let Some(event) = fx.events.lock().first().cloned() {
+            break event;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(event.op, "enqueue");
+    assert_eq!(event.client.id, client);
+    assert_eq!(event.client.projects, vec!["/demo".to_string()]);
+    assert!(
+        !serde_json::to_string(&event).unwrap().contains(&token),
+        "il token non arriva alla finestra"
+    );
+    fx.access
+        .complete(
+            &event.command_id,
+            true,
+            None,
+            Some(json!({ "jobId": "j1" })),
+        )
+        .unwrap();
+    let response = pending.await.unwrap();
+    assert_eq!(response["ok"], json!(true));
+    assert_eq!(response["data"]["jobId"], json!("j1"));
+    assert!(
+        fx.access
+            .complete(&event.command_id, true, None, None)
+            .is_err(),
+        "una risposta sola"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unanswered_commands_time_out_with_unknown_outcome() {
+    let fx = fixture("timeout");
+    let (client, token) = enabled_client(&fx, &[Scope::Start], &["/demo"]);
+    fx.access.set_frontend_ready(true);
+    let response = fx
+        .access
+        .handle_line(&line(
+            &client,
+            &token,
+            "start",
+            json!({ "projectId": "/demo", "jobId": "j1" }),
+        ))
+        .await;
+    assert_eq!(error_code(&response), "timeout");
+    assert_eq!(response["error"]["outcome"], json!("unknown"));
+}
+
+#[tokio::test]
+async fn window_reload_releases_pending_commands() {
+    let fx = fixture("reload");
+    let (client, token) = enabled_client(&fx, &[Scope::Read], &["/demo"]);
+    fx.access.set_frontend_ready(true);
+    let access = fx.access.clone();
+    let request = line(
+        &client,
+        &token,
+        "get_job",
+        json!({ "projectId": "/demo", "jobId": "j1" }),
+    );
+    let pending = tokio::spawn(async move { access.handle_line(&request).await });
+    while fx.events.lock().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    fx.access.set_frontend_ready(false);
+    let response = pending.await.unwrap();
+    assert_eq!(error_code(&response), "not_ready");
+    assert_eq!(response["error"]["outcome"], json!("unknown"));
+}
+
+#[tokio::test]
+async fn frontend_errors_keep_known_codes_only() {
+    let fx = fixture("errors");
+    let (client, token) = enabled_client(&fx, &[Scope::Read], &["/demo"]);
+    fx.access.set_frontend_ready(true);
+    let access = fx.access.clone();
+    let request = line(
+        &client,
+        &token,
+        "get_job",
+        json!({ "projectId": "/demo", "jobId": "j1" }),
+    );
+    let pending = tokio::spawn(async move { access.handle_line(&request).await });
+    let event = loop {
+        if let Some(event) = fx.events.lock().first().cloned() {
+            break event;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    fx.access
+        .complete(
+            &event.command_id,
+            false,
+            Some(json!({ "code": "not_found", "message": "Job not found" })),
+            None,
+        )
+        .unwrap();
+    let response = pending.await.unwrap();
+    assert_eq!(error_code(&response), "not_found");
+    assert_eq!(
+        frontend_error(json!({ "code": "rm -rf", "message": "x" })).code,
+        "failed"
+    );
+}
+
+#[test]
+fn invalid_client_input_is_rejected() {
+    let fx = fixture("input");
+    assert!(fx.access.create_client("  ", &[Scope::Read], &[]).is_err());
+    assert!(fx
+        .access
+        .create_client("bad\nname", &[Scope::Read], &[])
+        .is_err());
+    let view = fx
+        .access
+        .create_client(
+            "Hermes",
+            &[Scope::Read, Scope::Read],
+            &["/a".into(), "/a".into()],
+        )
+        .unwrap();
+    assert_eq!(view.scopes, vec![Scope::Read]);
+    assert_eq!(view.projects, vec!["/a".to_string()]);
+}
+
+#[test]
+fn broken_config_starts_disabled() {
+    let dir = tempdir::TempDir::new("broken");
+    let access_dir = dir.0.join("agent-access");
+    std::fs::create_dir_all(&access_dir).unwrap();
+    std::fs::write(access_dir.join(CONFIG_FILE), b"{ not json").unwrap();
+    let access = AgentAccess::new(access_dir.clone(), Box::new(FakeFrontend::default()));
+    assert!(!access.status().enabled);
+    assert!(access_dir.join(format!("{CONFIG_FILE}.invalid")).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn socket_serves_one_line_per_connection_and_is_private() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    // Percorso corto: il socket deve stare sotto i 104 byte di macOS.
+    let short = std::path::PathBuf::from(format!(
+        "/tmp/aga-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    std::fs::create_dir_all(&short).unwrap();
+    let access = Arc::new(AgentAccess::new(
+        short.join("a"),
+        Box::new(FakeFrontend::default()),
+    ));
+    access.set_enabled_flag(true).unwrap();
+    let view = access
+        .create_client("Hermes test", &[Scope::Read], &[])
+        .unwrap();
+    let (client, token) = credential(&access, &view);
+    start_server(&access).unwrap();
+    let socket = access.socket_path();
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    stream
+        .write_all(&line(&client, &token, "status", json!({})))
+        .unwrap();
+    stream.write_all(b"\n").unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut answer = String::new();
+    reader.read_line(&mut answer).unwrap();
+    let parsed: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(parsed["ok"], json!(true), "{answer}");
+    assert_eq!(parsed["hostId"], json!(access.host_id()));
+
+    stop_server(&access);
+    assert!(!socket.exists(), "spento, il socket sparisce");
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
+    let _ = std::fs::remove_dir_all(&short);
+}
+
+/// Frontend finto che risponde da solo: serve a provare il contratto fra il
+/// socket vero e l'adapter Node vero, senza WebView.
+#[cfg(unix)]
+struct ChannelFrontend(std::sync::mpsc::Sender<CommandEvent>);
+
+#[cfg(unix)]
+impl Frontend for ChannelFrontend {
+    fn emit_command(&self, event: &CommandEvent) -> Result<(), String> {
+        self.0
+            .send(event.clone())
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(unix)]
+fn run_adapter(credential: &std::path::Path, tool: &str, args: Value) -> Value {
+    let adapter =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../agent-mcp/studio-mcp.mjs");
+    let script = format!(
+        "import {{ callTool }} from {adapter:?}; const r = await callTool({tool:?}, {args}, {{ OMP_STUDIO_MCP_CREDENTIAL: {cred:?} }}, ['node', 'x']); console.log(JSON.stringify(r));",
+        adapter = adapter.display().to_string(),
+        tool = tool,
+        args = args,
+        cred = credential.display().to_string()
+    );
+    let output = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", &script])
+        .output()
+        .expect("node");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn node_adapter_speaks_the_socket_protocol() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node non disponibile: test saltato");
+        return;
+    }
+    let short = std::path::PathBuf::from(format!(
+        "/tmp/aga-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    std::fs::create_dir_all(&short).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel::<CommandEvent>();
+    let access = Arc::new(AgentAccess::new(
+        short.join("a"),
+        Box::new(ChannelFrontend(sender)),
+    ));
+    access.set_enabled_flag(true).unwrap();
+    let view = access
+        .create_client(
+            "Hermes test",
+            &[Scope::Read, Scope::Queue],
+            &["proj-1".to_string()],
+        )
+        .unwrap();
+    let credential = std::path::PathBuf::from(&view.credential_path);
+    start_server(&access).unwrap();
+
+    // Finestra non pronta: errore strutturato, nessun comando alla finestra.
+    let not_ready = run_adapter(
+        &credential,
+        "studio_enqueue_job",
+        json!({ "projectId": "proj-1", "prompt": "x", "idempotencyKey": "k1" }),
+    );
+    assert_eq!(not_ready["isError"], json!(true));
+    assert_eq!(
+        not_ready["structuredContent"]["error"]["code"],
+        json!("not_ready")
+    );
+
+    // Finestra pronta: il comando arriva con il client autenticato e torna.
+    access.set_frontend_ready(true);
+    let responder = access.clone();
+    let answering = std::thread::spawn(move || {
+        let event = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("comando");
+        assert_eq!(event.op, "enqueue");
+        assert_eq!(event.client.name, "Hermes test");
+        responder
+            .complete(&event.command_id, true, None, Some(json!({ "stage": "persisted", "created": true, "job": { "ref": { "jobId": "task-1" } } })))
+            .unwrap();
+    });
+    let queued = run_adapter(
+        &credential,
+        "studio_enqueue_job",
+        json!({ "projectId": "proj-1", "prompt": "x", "idempotencyKey": "k1" }),
+    );
+    answering.join().unwrap();
+    assert_eq!(
+        queued["structuredContent"]["job"]["ref"]["jobId"],
+        json!("task-1"),
+        "{queued}"
+    );
+    assert_eq!(
+        queued["structuredContent"]["hostId"],
+        json!(access.host_id())
+    );
+
+    // Permesso e progetto controllati dal socket.
+    let forbidden = run_adapter(
+        &credential,
+        "studio_start_job",
+        json!({ "projectId": "proj-1", "jobId": "task-1" }),
+    );
+    assert_eq!(
+        forbidden["structuredContent"]["error"]["code"],
+        json!("forbidden")
+    );
+    let other = run_adapter(
+        &credential,
+        "studio_list_lanes",
+        json!({ "projectId": "proj-2" }),
+    );
+    assert_eq!(
+        other["structuredContent"]["error"]["code"],
+        json!("project_not_allowed")
+    );
+
+    // Revoca: il file credenziale sparisce e l'adapter non arriva piu' a Studio.
+    let token = std::fs::read_to_string(&credential).unwrap();
+    access.revoke_client(&view.id).unwrap();
+    let revoked = run_adapter(&credential, "studio_status", json!({}));
+    assert_eq!(
+        revoked["structuredContent"]["error"]["code"],
+        json!("unauthenticated")
+    );
+    // Anche chi avesse conservato una copia del file viene rifiutato dal socket.
+    let copy = short.join("copy.json");
+    std::fs::write(&copy, token).unwrap();
+    let stale = run_adapter(&copy, "studio_status", json!({}));
+    assert_eq!(
+        stale["structuredContent"]["error"]["code"],
+        json!("unauthenticated")
+    );
+
+    // Accesso spento: socket via, Studio «non disponibile» senza effetti.
+    access.set_enabled_flag(false).unwrap();
+    stop_server(&access);
+    let off = run_adapter(&copy, "studio_status", json!({}));
+    assert_eq!(
+        off["structuredContent"]["error"]["code"],
+        json!("studio_unavailable")
+    );
+    assert_eq!(off["structuredContent"]["error"]["outcome"], json!("none"));
+    let _ = std::fs::remove_dir_all(&short);
+}

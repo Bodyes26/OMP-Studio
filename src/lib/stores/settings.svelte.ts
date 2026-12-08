@@ -77,7 +77,7 @@ export type ChatReveal = 'blur' | 'stream' | 'final';
 export type { StreamingBehavior, QueueMode, InterruptMode, CacheWarmingMode };
 
 
-export type SettingsSection = 'general' | 'appearance' | 'accessibility' | 'notifications' | 'projectBar' | 'workspace' | 'tasks' | 'models' | 'suggestions' | 'companion' | 'github' | 'doctor' | 'commands' | 'devices' | 'backgroundJobs' | 'stats';
+export type SettingsSection = 'general' | 'appearance' | 'accessibility' | 'notifications' | 'projectBar' | 'workspace' | 'tasks' | 'models' | 'suggestions' | 'companion' | 'github' | 'doctor' | 'commands' | 'devices' | 'agentAccess' | 'backgroundJobs' | 'stats';
 /** Dispositivo da aprire nel dettaglio della sezione «Dispositivi» (R-MI-52). */
 export type DeviceTarget = { kind: 'computer' | 'phone'; id: string };
 /** Stile del messaggio della notifica di sistema. */
@@ -1032,7 +1032,7 @@ class SettingsStore {
 	}
 
 	/** Riporta ai default una sezione, o tutto se non se ne indica una. */
-	reset(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'stats'>) {
+	reset(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'agentAccess' | 'stats'>) {
 		if (!section || section === 'projectBar') this.projectBar = { ...DEFAULT_SETTINGS.projectBar };
 		if (!section || section === 'workspace') {
 			this.editor = { ...DEFAULT_SETTINGS.editor };
@@ -1079,7 +1079,7 @@ class SettingsStore {
 		if (!section || section === 'commands') this.composerLayout = null;
 		this.save();
 	}
-	resetToDefaults(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'stats'>) {
+	resetToDefaults(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'agentAccess' | 'stats'>) {
 		this.reset(section);
 	}
 }

@@ -12,6 +12,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ## [Unreleased]
 
 ### Added
+- Impostazioni → Accesso agenti permette a un agente locale (per primo Hermes, con l'adapter MCP `agent-mcp/studio-mcp.mjs`) di accodare lavori nei progetti scelti, avviarli in una corsia nuova, seguirne stato, domande e risultato e ricevere lo snapshot PNG delle anteprime, che può anche aprire nel viewer di Studio. È spento di fabbrica, passa da un socket locale accessibile solo al tuo utente, ogni client ha permessi, progetti e credenziale revocabile propri; le conferme e le domande restano a te in Studio. Solo macOS e Linux. (R-AGA-01…R-AGA-19)
 - Il catalogo dei comandi include `/sampling` di omp 19.4.2: mostra o imposta temperature, top_p e top_k solo per la sessione corrente.
 - Studio Wrapped, in Impostazioni → Statistiche, racconta l’anno con omp in capitoli animati: giorni attivi, richieste, token e modelli più usati su questo computer. La cartolina PNG contiene solo totali, senza nomi o prompt. (WRP-001…WRP-004)
 - Le domande di avvio che un'altra macchina pone per un task (agenti già al lavoro, file locali da portare nella corsia) compaiono anche qui, con il nome di quella macchina e un'etichetta «Conferma su ‹macchina›» nella riga della coda, e si rispondono da qui; se hai già risposto altrove la domanda si chiude da sola. (R-MI-78)

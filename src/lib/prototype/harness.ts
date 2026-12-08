@@ -12,6 +12,9 @@
 //   rileggere (la CSP non ha connect-src e quasi nessuna manda gli header CORS), quindi
 //   un segnaposto che non e' un GIF valido faceva rifiutare l'intera cattura.
 // - Invia l'esito a Studio con window.parent.postMessage.
+// - Se l'HTML statico e' richiesto (accesso agenti, R-AGA-18), allega il DOM renderizzato
+//   senza script ne' gestori, con una CSP che vieta esecuzione e rete: un artefatto che
+//   il client puo' aprire senza eseguire nulla fuori dal sandbox.
 
 // Lo script viene ridotto a una sola riga e iniettato senza a capo: cosi' le righe degli
 // errori riportati all'agente coincidono con quelle del suo file in proto/.
@@ -20,13 +23,15 @@
 // ErrorEvent e String(event) darebbe solo "[object Event]", quindi si riporta l'URL.
 // Gli errori arrivati dopo l'invio dell'esito (es. caricamento della libreria di snapshot)
 // non riguardano il codice dell'agente e vengono ignorati.
-export function buildPreviewHarnessScript(id: string, snapshot: boolean): string {
+export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticHtml = false): string {
 	const safeId = JSON.stringify(id);
 	const snapshotBool = snapshot ? 'true' : 'false';
+	const staticBool = staticHtml ? 'true' : 'false';
 	return `<script>
 (function() {
   var previewId = ${safeId};
   var snapshotRequested = ${snapshotBool};
+  var staticRequested = ${staticBool};
   var errors = [];
   var finished = false;
 
@@ -91,6 +96,45 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean): string
       window.innerHeight || 800
     );
 
+    function serializeStatic() {
+      try {
+        var clone = document.documentElement.cloneNode(true);
+        var drop = clone.querySelectorAll('script, noscript, iframe, object, embed, base, link, meta[http-equiv]');
+        for (var d = 0; d < drop.length; d++) {
+          if (drop[d].parentNode) drop[d].parentNode.removeChild(drop[d]);
+        }
+        var nodes = clone.querySelectorAll('*');
+        for (var n = 0; n < nodes.length; n++) {
+          var attrs = nodes[n].attributes;
+          for (var a = attrs.length - 1; a >= 0; a--) {
+            var attrName = String(attrs[a].name).toLowerCase();
+            var attrValue = String(attrs[a].value || '').trim().toLowerCase();
+            if (attrName.indexOf('on') === 0 || attrValue.indexOf('javascript:') === 0) {
+              nodes[n].removeAttribute(attrs[a].name);
+            }
+          }
+        }
+        var head = clone.querySelector('head');
+        if (!head) {
+          head = document.createElement('head');
+          clone.insertBefore(head, clone.firstChild);
+        }
+        var csp = document.createElement('meta');
+        csp.setAttribute('http-equiv', 'Content-Security-Policy');
+        csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+        head.insertBefore(csp, head.firstChild);
+        var charset = document.createElement('meta');
+        charset.setAttribute('charset', 'utf-8');
+        head.insertBefore(charset, head.firstChild);
+        var html = '<!doctype html>' + clone.outerHTML;
+        if (html.length > 2000000) return { error: 'Static HTML larger than 2 MB' };
+        return { html: html };
+      } catch (e) {
+        return { error: String((e && e.message) || e) };
+      }
+    }
+    var staticResult = staticRequested ? serializeStatic() : null;
+
     function sendAck(snapshotData, snapshotError) {
       var payload = {
         type: 'studio-preview-ack',
@@ -103,6 +147,8 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean): string
       };
       if (snapshotData) payload.snapshot = snapshotData;
       if (snapshotError) payload.snapshotError = snapshotError;
+      if (staticResult && staticResult.html) payload.staticHtml = staticResult.html;
+      if (staticResult && staticResult.error) payload.staticHtmlError = staticResult.error;
       try {
         if (window.parent && window.parent !== window) {
           window.parent.postMessage(payload, '*');

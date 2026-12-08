@@ -1,0 +1,149 @@
+import { describe, it, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
+import { spawn } from 'node:child_process';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+
+import { callTool, listTools } from '../agent-mcp/studio-mcp.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const TOKEN = 'a'.repeat(64);
+// Percorso corto: i socket Unix su macOS stanno sotto i 104 byte.
+const dir = mkdtempSync('/tmp/aga-mcp-');
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+interface ContentPart {
+	type: string;
+	text?: string;
+	data?: string;
+	mimeType?: string;
+}
+
+interface ToolResult {
+	content: ContentPart[];
+	structuredContent?: Record<string, unknown>;
+	isError?: boolean;
+}
+
+function credential(name: string, socket: string): string {
+	const path = join(dir, `${name}.json`);
+	writeFileSync(path, JSON.stringify({ version: 1, hostId: 'host-1', socket, clientId: 'c-test', clientName: 'Hermes test', token: TOKEN }));
+	return path;
+}
+
+/** Finto Studio: risponde con `reply` e registra le richieste. */
+function fakeStudio(socket: string, reply: (request: Record<string, unknown>) => unknown): Promise<{ server: Server; requests: Record<string, unknown>[] }> {
+	const requests: Record<string, unknown>[] = [];
+	const server = createServer((connection) => {
+		createInterface({ input: connection }).once('line', (line) => {
+			const request = JSON.parse(line) as Record<string, unknown>;
+			requests.push(request);
+			connection.end(`${JSON.stringify(reply(request))}\n`);
+		});
+	});
+	const { promise, resolve } = Promise.withResolvers<{ server: Server; requests: Record<string, unknown>[] }>();
+	server.listen(socket, () => resolve({ server, requests }));
+	return promise;
+}
+
+function errorOf(result: ToolResult): Record<string, unknown> {
+	assert.equal(result.isError, true);
+	const error = (result.structuredContent?.error ?? {}) as Record<string, unknown>;
+	return error;
+}
+
+describe('adapter MCP di Studio', () => {
+	it('senza credenziale o con credenziale revocata non chiama Studio', async () => {
+		const missing = (await callTool('studio_status', {}, {}, ['node', 'x'])) as ToolResult;
+		assert.equal(errorOf(missing).code, 'unauthenticated');
+
+		const path = credential('revoked', join(dir, 's1.sock'));
+		unlinkSync(path);
+		const revoked = (await callTool('studio_status', {}, { OMP_STUDIO_MCP_CREDENTIAL: path }, ['node', 'x'])) as ToolResult;
+		assert.equal(errorOf(revoked).code, 'unauthenticated');
+		assert.equal(errorOf(revoked).outcome, 'none');
+	});
+
+	it('con Studio chiuso risponde studio_unavailable senza effetti', async () => {
+		const path = credential('closed', join(dir, 'closed.sock'));
+		const result = (await callTool('studio_enqueue_job', { projectId: '/p', prompt: 'x', idempotencyKey: 'k' }, { OMP_STUDIO_MCP_CREDENTIAL: path }, ['node', 'x'])) as ToolResult;
+		const error = errorOf(result);
+		assert.equal(error.code, 'studio_unavailable');
+		assert.equal(error.outcome, 'none');
+	});
+
+	it('passa gli errori strutturati di Studio e non espone mai il token', async () => {
+		const socket = join(dir, 'ready.sock');
+		const { server, requests } = await fakeStudio(socket, (request) =>
+			request.op === 'enqueue'
+				? { v: 1, ok: false, hostId: 'host-1', error: { code: 'not_ready', message: 'Studio window is not ready yet', outcome: 'none' } }
+				: { v: 1, ok: true, hostId: 'host-1', data: { protocol: 1, frontendReady: true, client: { id: 'c-test' } } }
+		);
+		try {
+			const env = { OMP_STUDIO_MCP_CREDENTIAL: credential('ready', socket) };
+			const status = (await callTool('studio_status', {}, env, ['node', 'x'])) as ToolResult;
+			assert.equal(status.isError, undefined);
+			assert.equal(status.structuredContent?.hostId, 'host-1');
+			assert.ok(status.structuredContent?.capabilities);
+			const notReady = (await callTool('studio_enqueue_job', { projectId: '/p', prompt: 'x', idempotencyKey: 'k' }, env, ['node', 'x'])) as ToolResult;
+			assert.equal(errorOf(notReady).code, 'not_ready');
+			assert.equal(requests[1].op, 'enqueue');
+			assert.equal(requests[1].token, TOKEN, 'il token va solo sul socket');
+			for (const result of [status, notReady]) assert.ok(!JSON.stringify(result).includes(TOKEN));
+		} finally {
+			server.close();
+		}
+	});
+
+	it('consegna lo snapshot come ImageContent con metadati separati', async () => {
+		const socket = join(dir, 'shot.sock');
+		const { server } = await fakeStudio(socket, () => ({
+			v: 1,
+			ok: true,
+			hostId: 'host-1',
+			data: {
+				preview: { previewId: 'call-1', render: 'rendered', width: 640, height: 480 },
+				image: { mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+				staticHtml: { html: '<!doctype html><p>ok</p>', bytes: 24, limits: 'no scripts' },
+				unavailable: []
+			}
+		}));
+		try {
+			const env = { OMP_STUDIO_MCP_CREDENTIAL: credential('shot', socket) };
+			const args = { projectId: '/p', jobId: 'j1', previewId: 'call-1', includeHtml: true };
+			const result = (await callTool('studio_get_preview_snapshot', args, env, ['node', 'x'])) as ToolResult;
+			assert.deepEqual(result.content.map((part) => part.type), ['text', 'image', 'resource']);
+			assert.equal(result.content[1].mimeType, 'image/png');
+			const meta = result.structuredContent ?? {};
+			assert.equal(meta.jobId, 'j1');
+			assert.ok(!JSON.stringify(meta).includes('iVBORw0KGgo='), 'i metadati non duplicano l\'immagine');
+		} finally {
+			server.close();
+		}
+	});
+
+	it('parla MCP su stdio: handshake ed elenco dei tool, nessun tool generico', async () => {
+		const child = spawn(process.execPath, [join(ROOT, 'agent-mcp', 'studio-mcp.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+		const lines = createInterface({ input: child.stdout });
+		const replies: Record<string, unknown>[] = [];
+		const { promise: done, resolve } = Promise.withResolvers<void>();
+		lines.on('line', (line) => {
+			replies.push(JSON.parse(line) as Record<string, unknown>);
+			if (replies.length === 2) resolve();
+		});
+		child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })}\n`);
+		child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+		child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+		await done;
+		child.stdin.end();
+		const init = replies[0].result as { protocolVersion: string; serverInfo: { name: string } };
+		assert.equal(init.protocolVersion, '2025-06-18');
+		assert.equal(init.serverInfo.name, 'omp-studio');
+		const names = (replies[1].result as { tools: { name: string }[] }).tools.map((tool) => tool.name);
+		assert.deepEqual(names, listTools().map((tool: { name: string }) => tool.name));
+		for (const name of names) assert.doesNotMatch(name, /shell|pty|sql|exec|relay|ipc/i);
+	});
+});

@@ -13,6 +13,7 @@
 	import { wrapPrototypeCode } from '#lib/prototype/wrapper.ts';
 	import type { LanePreviewPayload } from '#lib/agent/laneSurfaces.ts';
 	import { buildPreviewHarnessScript, injectPreviewHarness } from './harness.ts';
+	import { registerPreviewRenderer, type PreviewRenderAck, type PreviewRenderRequest } from './renderRequests.ts';
 	import { m } from '#lib/paraglide/messages.js';
 
 	interface QueueItem {
@@ -21,6 +22,12 @@
 		file_path: string;
 		cwd: string;
 		snapshot?: boolean;
+		staticHtml?: boolean;
+		/**
+		 * Richiesta in memoria (accesso agenti): l'esito torna qui e non si
+		 * scrive nessun file di ack, che nessuna estensione aspetta.
+		 */
+		settle?: (ack: PreviewRenderAck | null) => void;
 	}
 
 	interface GitRevContent {
@@ -48,6 +55,22 @@
 		void processNext();
 	}
 
+	/** Render chiesto da codice (R-AGA-18): stessa coda, un render alla volta. */
+	function requestRender(request: PreviewRenderRequest): Promise<PreviewRenderAck | null> {
+		return new Promise((settle) => {
+			queue.push({
+				id: `agent-${crypto.randomUUID()}`,
+				title: request.title || m.l10n_lab_remote_preview_default_title(),
+				file_path: request.filePath,
+				cwd: request.cwd,
+				snapshot: request.snapshot,
+				staticHtml: request.staticHtml,
+				settle
+			});
+			void processNext();
+		});
+	}
+
 	async function processNext() {
 		if (processing || queue.length === 0) return;
 		processing = true;
@@ -60,7 +83,10 @@
 		// del suo codice quando la rete o le CDN sono lente.
 		const timeoutMs = item.snapshot ? 14000 : 7000;
 		timeoutTimer = setTimeout(() => {
-			if (currentItem?.id === item.id) cleanupAndNext();
+			if (currentItem?.id === item.id) {
+				item.settle?.(null);
+				cleanupAndNext();
+			}
 		}, timeoutMs);
 
 		const publishKey = `studio-render-host:${item.id}`;
@@ -87,7 +113,7 @@
 			}
 
 			const wrapped = wrapPrototypeCode(item.title, rev.content);
-			const harness = buildPreviewHarnessScript(item.id, Boolean(item.snapshot));
+			const harness = buildPreviewHarnessScript(item.id, Boolean(item.snapshot), Boolean(item.staticHtml));
 			const injected = injectPreviewHarness(wrapped, harness);
 
 			const { url } = await invoke<{ url: string }>('studio_preview_publish', {
@@ -133,6 +159,11 @@
 	}
 
 	async function writeAck(id: string, ack: unknown) {
+		const item = currentItem?.id === id ? currentItem : null;
+		if (item?.settle) {
+			item.settle(ack as PreviewRenderAck);
+			return;
+		}
 		try {
 			await invoke('studio_preview_ack', { id, ack });
 		} catch (err) {
@@ -161,6 +192,7 @@
 		if (!isTauri()) return;
 
 		window.addEventListener('message', handleWindowMessage);
+		registerPreviewRenderer(requestRender);
 
 		void listen<LanePreviewPayload>('preview://new', (e) => {
 			if (e.payload) {
@@ -172,6 +204,7 @@
 	});
 
 	onDestroy(() => {
+		registerPreviewRenderer(null);
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('message', handleWindowMessage);
 		}
@@ -186,8 +219,10 @@
 		if (currentItem) {
 			const key = `studio-render-host:${currentItem.id}`;
 			void invoke('lab_preview_unpublish', { key }).catch(() => {});
+			currentItem.settle?.(null);
 			currentItem = null;
 		}
+		for (const pending of queue.splice(0)) pending.settle?.(null);
 	});
 </script>
 

@@ -410,6 +410,19 @@ commands.allow = [
 ]
 
 [[permission]]
+identifier = "allow-agent-access"
+description = "Accesso agenti locali (R-AGA): impostazioni, identita' dei client e risposte ai comandi del socket"
+commands.allow = [
+    "agent_access_status",
+    "agent_access_set_enabled",
+    "agent_access_create_client",
+    "agent_access_update_client",
+    "agent_access_revoke_client",
+    "agent_access_frontend_ready",
+    "agent_access_command_result"
+]
+
+[[permission]]
 identifier = "allow-desktop-presence"
 description = "Presenza desktop nativa: area di notifica, criteri di chiusura, prevenzione uscite e autostart"
 commands.allow = [
@@ -546,6 +559,7 @@ permissions = [
     "allow-chat-attachments",
     "allow-doctor",
     "allow-remote",
+    "allow-agent-access",
     "allow-desktop-presence",
     "allow-automations",
     "allow-instance-link"

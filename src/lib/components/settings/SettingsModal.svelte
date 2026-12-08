@@ -23,6 +23,7 @@
 	import DoctorSection from './DoctorSection.svelte';
 	import CommandsSection from './CommandsSection.svelte';
 	import DevicesSection from './devices/DevicesSection.svelte';
+	import AgentAccessSection from './AgentAccessSection.svelte';
 	import PairRequestDialog from './devices/PairRequestDialog.svelte';
 	import BackgroundJobsSection from './BackgroundJobsSection.svelte';
 	import StatsSection from './StatsSection.svelte';
@@ -40,6 +41,7 @@
 		] },
 		{ label: 'Studio', items: [
 			{ id: 'devices', label: m.devices_title() },
+			{ id: 'agentAccess', label: m.agent_access_title() },
 			{ id: 'updates', label: m.settings_redo_updates() },
 			{ id: 'general', label: m.settings_nav_general() },
 			{ id: 'appearance', label: m.settings_nav_appearance() },
@@ -309,6 +311,8 @@
 						<DoctorSection />
 					{:else if settingsStore.section === 'devices'}
 						<DevicesSection />
+					{:else if settingsStore.section === 'agentAccess'}
+						<AgentAccessSection />
 					{/if}
 				</div>
 			{/if}

@@ -1,0 +1,125 @@
+# Accesso agenti locali — contratto V1
+
+Requisiti: [requisiti/accesso-agenti.md](requisiti/accesso-agenti.md) (R-AGA-01…19). Esempio per Hermes: [HERMES-MCP.md](HERMES-MCP.md).
+
+Un agente che gira sullo **stesso Mac** affida lavori a OMP Studio e ne legge l'esito tramite l'adapter MCP stdio `agent-mcp/studio-mcp.mjs`. Studio resta il proprietario di coda, dispatcher, corsie, sessioni, conferme e anteprime: l'adapter non lancia `omp`, non tocca file di Studio e non simula clic.
+
+## Architettura
+
+```
+client MCP (Hermes, …) ──stdio──▶ agent-mcp/studio-mcp.mjs ──socket Unix 0600──▶ Studio (Rust)
+                                                                          │ autentica, permessi, progetti
+                                                                          ▼
+                                                     WebView: coda, dispatcher, conferme, render host
+```
+
+- **Trasporto**: `~/Library/Application Support/sh.omp.studio/agent-access/studio.sock`, cartella 0700, socket 0600, controllo dell'uid del processo che si collega. Una richiesta per connessione (una riga JSON in, una riga JSON out). Nessuna porta TCP, nessun relay.
+- **Accensione**: Impostazioni → Accesso agenti. Spento di fabbrica; spento, il socket non esiste.
+- **Identità**: ogni client ha nome, permessi e progetti ammessi. Studio conserva solo l'impronta SHA-256 del token; il token sta nel file credenziale `agent-access/clients/<id>.json` (0600), che l'adapter legge dal percorso in `OMP_STUDIO_MCP_CREDENTIAL`. La revoca cancella impronta e file.
+- **Permessi**: `read` (stato, progetti, corsie, propri lavori, snapshot), `queue` (accodare, annullare un proprio lavoro in coda), `start` (avviare, fermare un proprio lavoro in corso), `present` (aprire un'anteprima nella finestra di Studio).
+- **Attribuzione**: ogni azione che cambia qualcosa lascia un avviso nella sessione del progetto («Accesso agente (Hermes): …») e una riga `agent-access` in `studio.log` (mai prompt o token).
+- **Host**: ogni risposta porta `hostId` (stabile, di questa installazione). I tool accettano `hostId` facoltativo: se non è questo host la richiesta fallisce con `wrong_host`. V1 non inoltra mai lavoro a un'altra macchina; le copie di progetti che vivono su un altro computer rispondono `unsupported`.
+
+## Tool
+
+| Tool | Permesso | Effetto |
+|---|---|---|
+| `studio_status` | — | host, finestra pronta, permessi e progetti del client, capacità V1 |
+| `studio_list_projects` | read | progetti ammessi, aperti o no, accodabili o no |
+| `studio_list_lanes` | read | corsie aperte di un progetto con stato dell'agente (niente transcript) |
+| `studio_enqueue_job` | queue | task vero nella coda del progetto, **solo avvio manuale** |
+| `studio_start_job` | start | avvio con il dispatcher di Studio in una **corsia worktree nuova** |
+| `studio_get_job` | read | stato, motivo, domande, risultato, anteprime, aggiornamenti dopo il cursore |
+| `studio_list_jobs` | read | lavori di questo client (per ritrovarli dopo un riavvio) |
+| `studio_abort_job` | queue / start | annulla se in coda, ferma il turno se in corsa; solo lavori propri |
+| `studio_present_preview` | present | apre l'anteprima nel viewer di Studio sulla corsia del lavoro |
+| `studio_get_preview_snapshot` | read | nuovo render nel sandbox di Studio → PNG (`ImageContent`) e, a richiesta, HTML statico |
+
+Tutti gli id sono espliciti: `projectId` (id del progetto in Studio, da `studio_list_projects`), `jobId` (id del task di Studio), `laneId`, `sessionId`, `previewId`. Nessun tool usa il progetto in primo piano.
+
+## Accodare e avviare
+
+`studio_enqueue_job {projectId, prompt, idempotencyKey}` usa la consegna idempotente della coda (la stessa del relay): il task e la ricevuta `agent:<clientId>:<chiave>` si scrivono nello stesso rename atomico di `.omp/tasks.json`. Risposta: `stage: "persisted"`, `created`, `autoStart: false`, `job`.
+
+- Stessa chiave, stesso prompt → stesso `jobId`, `created: false`. Stessa chiave, prompt diverso → `conflict`.
+- Il task ha `manualStartOnly`: l'auto-avvio di Studio non lo prende, anche con l'auto-avvio del progetto acceso.
+
+`studio_start_job {projectId, jobId}` usa lo stesso esecutore del telefono (destinazione «nuovo worktree», nessun dialogo che sposta la finestra). Esiti:
+
+| `outcome` | Significato |
+|---|---|
+| `started` | partito; `laneId` della corsia nuova |
+| `already_started` | era già partito (risposta a un retry) |
+| `starting` | avvio in corso da un'altra chiamata |
+| `needs_confirmation` | Studio chiede una conferma (file locali del worktree, troppi agenti attivi): la dà Maurizio in Studio; il client non può approvare |
+| `blocked` / `failed` | non partito; il lavoro resta in coda (`isError` nel risultato MCP) |
+
+Un secondo `start` sullo stesso lavoro non lo avvia due volte: decide lo stato del task (in coda, in partenza, partito) e le chiamate simultanee aspettano la prima.
+
+## Stato del lavoro
+
+`studio_get_job` restituisce `job` con `status` e `reason`:
+
+| `status` | Da dove viene |
+|---|---|
+| `queued` | task in coda (`manual_start`, `scheduled`) |
+| `starting` | task in partenza (`dispatching`) |
+| `waiting` | conferma del dispatcher aperta (`dispatch_confirmation`), domanda dell'agente (`agent_question`, con `questions[]`), quota esaurita (`quota_blocked`), attenzione dell'agente |
+| `running` | sessione della corsia al lavoro |
+| `completed` | completamento registrato da Studio o turno chiuso con risposta; `result.summary` è l'ultima risposta dell'agente (max 4000 caratteri) |
+| `failed` | il turno è finito con errore |
+| `interrupted` | interrotto (`aborted`), processo dell'agente chiuso, corsia chiusa |
+| `cancelled` | uscito dalla coda senza partire (cancellato in Studio o da `studio_abort_job`) |
+| `unknown` | la sessione del lavoro non è aperta in Studio (es. dopo un riavvio): aprire la corsia in Studio |
+
+`attention: true` = serve Maurizio; `final: true` = stato finale. Le domande (`questions[]`) e le conferme portano `where` (dove rispondere in Studio) e `answerIn: "studio"`: in V1 risponde Maurizio in Studio.
+
+### Cursore
+
+Ogni `studio_get_job` restituisce `cursor`, `updates[]` (dopo il cursore, max 50, `more` se ce ne sono altri) e `cursorExpired`. Gli aggiornamenti contengono solo testo dell'assistente (max 1000 caratteri), nome e stato dei tool, anteprime e avvisi di errore: mai prompt, ragionamento, argomenti od output dei tool, mai altri lavori. Il cursore vale per un avvio di Studio e una sessione: dopo un riavvio di Studio è scaduto (`cursorExpired: true`, nessun aggiornamento, `job` è lo snapshot coerente e il nuovo cursore riparte dalla fine).
+
+## Anteprime
+
+`job.previews[]` elenca i `studio_preview` della sessione del lavoro: `previewId` (id della chiamata tool), `kind` (`html`/`svg`), `title`, `filePath` (`proto/<nome>.html` nella corsia), `render`:
+
+- `pending` (in produzione), `rendered` (Studio ha confermato il render senza errori), `render_errors`, `unconfirmed` (Studio non ha confermato in tempo), `failed` (file non salvato).
+
+`studio_present_preview` apre l'anteprima nel viewer di Studio sulla corsia del lavoro e porta la vista di Studio su quella corsia; non chiede il fuoco del sistema. L'arrivo di un evento `preview://new` non cambia mai la vista: lo fa solo questa azione esplicita.
+
+`studio_get_preview_snapshot` fa rendere di nuovo il file al render host nascosto di Studio (stesso iframe `sandbox="allow-scripts"`, stessa CSP e stesso harness del viewer) e restituisce:
+
+- un PNG (o JPEG oltre ~500 KB) come `ImageContent`, **solo se il render riesce**; altrimenti `render_failed` con `render: render_errors|unconfirmed` e nessuna immagine;
+- con `includeHtml: true`, l'HTML statico autosufficiente del DOM renderizzato: niente script né gestori, CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:` (nessuna esecuzione, nessuna rete). Interattività, immagini e font remoti non sono inclusi.
+
+Il client passa solo `previewId`: nessun percorso o URL arriva da fuori, e un `previewId` che non è della sessione del lavoro risponde `not_found`. Non supportati in V1 (`unsupported`): diagrammi `studio_diagram`, browser live, anteprime dinamiche, anteprime su un'altra macchina. Il render rilegge React, Babel e Tailwind dalle CDN come il viewer: senza rete lo snapshot risulta `unconfirmed`.
+
+## Errori
+
+Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non è successo niente; `unknown` = non si sa (timeout, finestra ricaricata).
+
+| `code` | Quando |
+|---|---|
+| `studio_unavailable` | Studio chiuso o accesso spento (socket assente) |
+| `not_ready` | finestra di Studio non ancora pronta o ricaricata |
+| `unauthenticated` | credenziale assente, illeggibile o revocata |
+| `forbidden` | permesso mancante |
+| `project_not_allowed` | progetto non ammesso per il client |
+| `wrong_host` | `hostId` di un'altra macchina |
+| `not_found` | progetto non aperto, lavoro di un altro client, anteprima non del lavoro |
+| `conflict` | chiave di idempotenza già usata con un altro prompt |
+| `rejected`, `failed`, `unsupported`, `invalid_request`, `render_failed`, `timeout` | come da nome |
+
+## Timeout, riavvii e chiusure
+
+- **Timeout di `enqueue`** (`outcome: unknown`): ripetere con la **stessa** chiave è sicuro: restituisce il lavoro se era stato scritto, lo crea se no.
+- **Timeout di `start`**: leggere `studio_get_job`. Se `running`/`waiting`/`starting` è partito; se `queued` l'avvio non è arrivato al dispatcher e si può ripetere `start`. Limite noto: se Studio si chiude proprio durante l'avvio, il task torna `queued` alla riapertura (Studio non salva lo stato «in partenza») anche se l'agente avesse già ricevuto il prompt; in quel caso controllare in Studio prima di riavviare.
+- **Hermes si chiude**: nessun effetto. Il lavoro continua in Studio; alla ripresa `studio_list_jobs` o `studio_get_job` con il `jobId` salvato.
+- **Studio si chiude**: il socket sparisce (`studio_unavailable`). La coda e le ricevute restano su disco; un lavoro in corsa si ferma con la sessione dell'agente, come per ogni sessione di Studio. Alla riapertura il lavoro si ritrova per `jobId`; i cursori sono scaduti; finché la sessione della corsia non è riaperta in Studio lo stato può essere `unknown`.
+- **Revoca**: le richieste successive rispondono `unauthenticated`; i lavori già accodati o avviati restano in Studio.
+
+## Limiti V1
+
+- Solo macOS/Linux (socket Unix); su Windows la sezione dice «non disponibile».
+- Le domande e le conferme si rispondono in Studio, non dal client.
+- Aggiornamenti e anteprime si leggono solo con la sessione del lavoro aperta in Studio (nessuna lettura del transcript da disco).
+- Nessuna notifica push: il client interroga `studio_get_job`.

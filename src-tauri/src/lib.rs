@@ -27,6 +27,7 @@ mod file_watch;
 use file_watch::file_watch_set;
 mod fs_atomic;
 mod keep_awake;
+mod agent_access;
 mod link;
 mod lanes_store;
 use lanes_store::{lanes_store_backup, lanes_store_read, lanes_store_write_atomic};
@@ -258,6 +259,9 @@ pub fn run() {
                 // Gli osservatori dei file della WebView di prima non hanno piu'
                 // un editor che li chiede (F11-E4).
                 crate::file_watch::detach_window(webview.app_handle(), &label);
+                // I comandi degli agenti esterni aspettano questa finestra:
+                // ricaricata, rispondono «non pronta» fino al nuovo ascolto.
+                agent_access::detach_window(webview.app_handle(), &label);
             }
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -356,6 +360,13 @@ pub fn run() {
             link::exec::exec_job_log,
             link::exec::exec_job_cancel,
             lane_bridge_respond,
+            agent_access::agent_access_status,
+            agent_access::agent_access_set_enabled,
+            agent_access::agent_access_create_client,
+            agent_access::agent_access_update_client,
+            agent_access::agent_access_revoke_client,
+            agent_access::agent_access_frontend_ready,
+            agent_access::agent_access_command_result,
             perf_trace_append,
             studio_log_append,
             studio_log_path,
@@ -718,6 +729,9 @@ pub fn run() {
             }
             remote::init(app.handle().clone());
             link::initialize(app.handle());
+            // Accesso agenti locali (R-AGA-01): apre il socket solo se
+            // l'utente l'ha acceso in Impostazioni.
+            agent_access::init(app.handle());
             if let Ok(cwd) = std::env::current_dir() {
                 external_open::push(
                     app.handle(),

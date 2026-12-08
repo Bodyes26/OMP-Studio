@@ -1,0 +1,406 @@
+#!/usr/bin/env node
+/**
+ * OMP Studio — adapter MCP stdio per l'accesso agenti locali (R-AGA-09).
+ *
+ * Nessuna dipendenza: Node 22+. Legge il file credenziale creato da Studio
+ * (Impostazioni → Accesso agenti) dal percorso in OMP_STUDIO_MCP_CREDENTIAL
+ * (o `--credential <percorso>`): il token non passa mai da argomenti, log o
+ * output. Ogni tool apre una connessione al socket locale di Studio, manda
+ * una richiesta e chiude: nessuna chiamata resta aperta per la durata di un
+ * lavoro. Contratto: docs/AGENT-ACCESS.md.
+ */
+
+import { readFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const SERVER_INFO = { name: 'omp-studio', title: 'OMP Studio', version: '1.0.0' };
+const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+/** Attese lato adapter: quelle di Studio piu' un margine per il socket. */
+const OP_TIMEOUT_MS = {
+	status: 10_000,
+	list_projects: 15_000,
+	list_lanes: 15_000,
+	list_jobs: 15_000,
+	get_job: 20_000,
+	enqueue: 35_000,
+	abort: 35_000,
+	present_preview: 25_000,
+	preview_snapshot: 50_000,
+	start: 95_000
+};
+
+const hostIdProp = {
+	type: 'string',
+	description: 'Optional. Host id returned by studio_status; the call fails with wrong_host if this Studio is a different machine.'
+};
+const projectIdProp = { type: 'string', description: 'Explicit Studio project id from studio_list_projects. Never inferred.' };
+const jobIdProp = { type: 'string', description: 'Job id returned by studio_enqueue_job or studio_list_jobs.' };
+const previewIdProp = { type: 'string', description: 'previewId from the job previews (get_job).' };
+
+const TOOLS = [
+	{
+		name: 'studio_status',
+		op: 'status',
+		title: 'Studio status and capabilities',
+		description:
+			'Checks that OMP Studio is running on this machine with agent access on, and returns host id, whether the window is ready, this client\'s permissions and allowed project ids, and the V1 capabilities.',
+		inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_list_projects',
+		op: 'list_projects',
+		title: 'List allowed projects',
+		description: 'Projects this client may use, with whether they are open in Studio and can take queued work.',
+		inputSchema: { type: 'object', properties: { hostId: hostIdProp }, additionalProperties: false },
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_list_lanes',
+		op: 'list_lanes',
+		title: 'List lanes of a project',
+		description: 'Open lanes (main and worktrees) of an allowed project with their agent state. No transcripts.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: projectIdProp, hostId: hostIdProp },
+			required: ['projectId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_enqueue_job',
+		op: 'enqueue',
+		title: 'Queue a job in Studio',
+		description:
+			'Adds a real task to the Studio queue of the project. It is marked manual-start: Studio auto-dispatch does not start it; call studio_start_job. Retrying with the same idempotencyKey returns the same job (created=false) and never creates a duplicate; reusing a key with a different prompt fails with conflict.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				projectId: projectIdProp,
+				prompt: { type: 'string', description: 'Task for the Studio agent, max 20000 characters.' },
+				idempotencyKey: {
+					type: 'string',
+					description: 'Caller-chosen key, 1-128 chars [A-Za-z0-9._:-]. Save it with the job id to retry safely.'
+				},
+				hostId: hostIdProp
+			},
+			required: ['projectId', 'prompt', 'idempotencyKey'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_start_job',
+		op: 'start',
+		title: 'Start a queued job',
+		description:
+			'Starts the job with the Studio dispatcher in a new isolated worktree lane. Outcomes: started, already_started, starting, needs_confirmation (Maurizio confirms in Studio; this tool never approves), blocked, failed. Calling it again never starts the job twice.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: projectIdProp, jobId: jobIdProp, hostId: hostIdProp },
+			required: ['projectId', 'jobId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_get_job',
+		op: 'get_job',
+		title: 'Read job status and new updates',
+		description:
+			'Status (queued, starting, running, waiting, completed, failed, interrupted, cancelled, unknown) with reason, open questions, result summary and previews, plus updates after `cursor`. Save the returned cursor; if cursorExpired is true, rely on the job snapshot. Returns immediately: poll it, do not wait inside the call.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				projectId: projectIdProp,
+				jobId: jobIdProp,
+				cursor: { type: 'string', description: 'Cursor from the previous studio_get_job call; omit on the first read.' },
+				hostId: hostIdProp
+			},
+			required: ['projectId', 'jobId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_list_jobs',
+		op: 'list_jobs',
+		title: 'List my jobs',
+		description: 'Jobs created by this client (most recent first), optionally for one project. Use it to find a job again after a restart.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: { type: 'string', description: 'Optional project filter.' }, hostId: hostIdProp },
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_abort_job',
+		op: 'abort',
+		title: 'Cancel or stop my job',
+		description: 'Cancels the job if still queued (queue permission) or stops the running agent turn (start permission). Only jobs of this client.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: projectIdProp, jobId: jobIdProp, hostId: hostIdProp },
+			required: ['projectId', 'jobId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+	},
+	{
+		name: 'studio_present_preview',
+		op: 'present_preview',
+		title: 'Show a job preview in Studio',
+		description:
+			'Opens the preview of the job in the Studio preview viewer, on the job project and lane. Studio does not grab system focus. Needs the present permission.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: projectIdProp, jobId: jobIdProp, previewId: previewIdProp, hostId: hostIdProp },
+			required: ['projectId', 'jobId', 'previewId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_get_preview_snapshot',
+		op: 'preview_snapshot',
+		title: 'Get a PNG snapshot of a job preview',
+		description:
+			'Studio renders the job preview again in its sandbox and returns a PNG image only if the render succeeds, with metadata. With includeHtml it also returns a static self-contained HTML copy of the rendered page (no scripts, CSP blocks scripts and network).',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				projectId: projectIdProp,
+				jobId: jobIdProp,
+				previewId: previewIdProp,
+				includeHtml: { type: 'boolean', description: 'Also return the static HTML artifact (default false).' },
+				hostId: hostIdProp
+			},
+			required: ['projectId', 'jobId', 'previewId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	}
+];
+
+const CAPABILITIES = {
+	host: 'local-only',
+	transport: 'unix-socket',
+	answerQuestions: false,
+	approveConfirmations: false,
+	previews: { kinds: ['studio_preview'], snapshotPng: true, staticHtml: true, present: true },
+	unsupported: ['browser live views', 'dynamic previews', 'other machines', 'diagrams (studio_diagram)']
+};
+
+function credentialPath(argv, env) {
+	const index = argv.indexOf('--credential');
+	if (index >= 0 && argv[index + 1]) return argv[index + 1];
+	return env.OMP_STUDIO_MCP_CREDENTIAL || '';
+}
+
+function failure(code, message, outcome = 'none', extra = {}) {
+	return { ok: false, error: { code, message, outcome, ...extra } };
+}
+
+/** Il file credenziale si rilegge a ogni chiamata: una revoca vale subito. */
+export function loadCredential(path) {
+	if (!path) {
+		return failure('unauthenticated', 'No credential: set OMP_STUDIO_MCP_CREDENTIAL to the file created in Studio → Settings → Agent access');
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(readFileSync(path, 'utf8'));
+	} catch {
+		return failure('unauthenticated', 'Credential file missing or unreadable (revoked in Studio?)');
+	}
+	if (!parsed || typeof parsed.token !== 'string' || typeof parsed.clientId !== 'string' || typeof parsed.socket !== 'string') {
+		return failure('unauthenticated', 'Credential file is not a Studio agent credential');
+	}
+	return { ok: true, credential: parsed };
+}
+
+/** Una richiesta, una risposta, connessione chiusa. */
+export function callStudio(credential, op, args, timeoutMs = OP_TIMEOUT_MS[op] ?? 30_000) {
+	return new Promise((resolve) => {
+		let settled = false;
+		let sent = false;
+		let buffer = '';
+		const finish = (value) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			socket.destroy();
+			resolve(value);
+		};
+		const socket = createConnection(credential.socket);
+		const timer = setTimeout(() => {
+			finish(
+				sent
+					? failure('timeout', 'Studio did not answer in time; the outcome is unknown. Read the job again before retrying.', 'unknown')
+					: failure('studio_unavailable', 'Could not reach Studio in time')
+			);
+		}, timeoutMs);
+		socket.setEncoding('utf8');
+		socket.on('connect', () => {
+			const request = { v: 1, id: `${op}-${Date.now()}`, clientId: credential.clientId, token: credential.token, op, args };
+			socket.write(`${JSON.stringify(request)}\n`, () => {
+				sent = true;
+			});
+		});
+		socket.on('data', (chunk) => {
+			buffer += chunk;
+			if (buffer.length > MAX_RESPONSE_BYTES) {
+				finish(failure('failed', 'Studio response too large', 'unknown'));
+				return;
+			}
+			const newline = buffer.indexOf('\n');
+			if (newline < 0) return;
+			try {
+				finish(JSON.parse(buffer.slice(0, newline)));
+			} catch {
+				finish(failure('failed', 'Unreadable answer from Studio', sent ? 'unknown' : 'none'));
+			}
+		});
+		socket.on('error', (error) => {
+			if (!sent && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED')) {
+				finish(
+					failure(
+						'studio_unavailable',
+						'OMP Studio is not running, or agent access is off (Settings → Agent access). Nothing was done.'
+					)
+				);
+				return;
+			}
+			finish(failure(sent ? 'failed' : 'studio_unavailable', `Socket error: ${error.code ?? error.message}`, sent ? 'unknown' : 'none'));
+		});
+		socket.on('end', () => {
+			if (!settled) finish(failure('failed', 'Studio closed the connection without answering', sent ? 'unknown' : 'none'));
+		});
+	});
+}
+
+function textContent(value) {
+	return { type: 'text', text: JSON.stringify(value, null, 2) };
+}
+
+/** Risposta di Studio → risultato MCP: testo JSON, contenuto strutturato, immagini. */
+export function toToolResult(tool, response, args) {
+	if (!response || response.ok !== true) {
+		const error = response?.error ?? { code: 'failed', message: 'No answer', outcome: 'unknown' };
+		const payload = { error, hostId: response?.hostId ?? null };
+		return { content: [textContent(payload)], structuredContent: payload, isError: true };
+	}
+	const data = response.data ?? {};
+	if (tool.op === 'status') {
+		const payload = { ...data, hostId: response.hostId, capabilities: CAPABILITIES };
+		return { content: [textContent(payload)], structuredContent: payload };
+	}
+	if (tool.op === 'preview_snapshot') {
+		const { image, staticHtml, ...meta } = data;
+		const metadata = {
+			hostId: response.hostId,
+			projectId: args.projectId,
+			jobId: args.jobId,
+			...meta,
+			image: image ? { mimeType: image.mimeType, bytes: Math.floor((image.data.length * 3) / 4) } : null,
+			staticHtml: staticHtml ? { bytes: staticHtml.bytes, limits: staticHtml.limits, included: Boolean(args.includeHtml) } : null
+		};
+		const content = [textContent(metadata)];
+		if (image) content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+		if (staticHtml && args.includeHtml) {
+			content.push({
+				type: 'resource',
+				resource: {
+					uri: `omp-studio://${response.hostId}/jobs/${encodeURIComponent(args.jobId)}/previews/${encodeURIComponent(args.previewId)}.html`,
+					mimeType: 'text/html',
+					text: staticHtml.html
+				}
+			});
+		}
+		return { content, structuredContent: metadata };
+	}
+	const payload = { hostId: response.hostId, ...data };
+	const problem = tool.op === 'start' && ['blocked', 'failed'].includes(data.outcome);
+	return { content: [textContent(payload)], structuredContent: payload, ...(problem ? { isError: true } : {}) };
+}
+
+export async function callTool(name, args, env = process.env, argv = process.argv) {
+	const tool = TOOLS.find((candidate) => candidate.name === name);
+	if (!tool) return { content: [textContent({ error: { code: 'unsupported', message: `Unknown tool ${name}` } })], isError: true };
+	const loaded = loadCredential(credentialPath(argv, env));
+	if (!loaded.ok) return toToolResult(tool, loaded, args ?? {});
+	const response = await callStudio(loaded.credential, tool.op, args ?? {});
+	return toToolResult(tool, response, args ?? {});
+}
+
+export function listTools() {
+	return TOOLS.map(({ op: _op, ...tool }) => tool);
+}
+
+/* --------------------------------------------------------------- stdio */
+
+function send(message) {
+	process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+async function handleMessage(message) {
+	const { id, method, params } = message;
+	const isRequest = id !== undefined && id !== null;
+	try {
+		switch (method) {
+			case 'initialize': {
+				const asked = params?.protocolVersion;
+				const protocolVersion = PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0];
+				return isRequest
+					? send({
+							jsonrpc: '2.0',
+							id,
+							result: {
+								protocolVersion,
+								capabilities: { tools: { listChanged: false } },
+								serverInfo: SERVER_INFO,
+								instructions:
+									'Tools to hand work to OMP Studio on this Mac and read it back. Always pass explicit projectId/jobId; save jobId, idempotencyKey and cursor to resume later. Questions and confirmations are answered by the user in Studio.'
+							}
+						})
+					: undefined;
+			}
+			case 'ping':
+				return isRequest ? send({ jsonrpc: '2.0', id, result: {} }) : undefined;
+			case 'tools/list':
+				return send({ jsonrpc: '2.0', id, result: { tools: listTools() } });
+			case 'tools/call': {
+				const result = await callTool(params?.name, params?.arguments ?? {});
+				return send({ jsonrpc: '2.0', id, result });
+			}
+			default:
+				if (method?.startsWith('notifications/')) return undefined;
+				if (isRequest) send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+		}
+	} catch (error) {
+		if (isRequest) send({ jsonrpc: '2.0', id, error: { code: -32603, message: String(error?.message ?? error) } });
+	}
+}
+
+function main() {
+	const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+	lines.on('line', (line) => {
+		if (!line.trim()) return;
+		let message;
+		try {
+			message = JSON.parse(line);
+		} catch {
+			send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+			return;
+		}
+		void handleMessage(message);
+	});
+	lines.on('close', () => process.exit(0));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

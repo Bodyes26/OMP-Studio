@@ -1,0 +1,79 @@
+# Hermes → OMP Studio (adapter MCP locale)
+
+Contratto completo: [AGENT-ACCESS.md](AGENT-ACCESS.md). I tool sono generici (`studio_*`): questo file mostra solo come collegarli a Hermes. **Non modifica il profilo Hermes abituale**: gli esempi usano un profilo di prova (`HERMES_HOME`).
+
+## 1. Preparare Studio
+
+1. Studio → Impostazioni → **Accesso agenti** → accendi «Consenti l'accesso agli agenti locali».
+2. «Nuovo client»: nome (es. `Hermes`), permessi (`Leggere`, `Accodare`, `Avviare e interrompere`, `Mostrare anteprime`), progetti consentiti.
+3. Copia il percorso del file credenziale mostrato (es. `~/Library/Application Support/sh.omp.studio/agent-access/clients/c-1234abcd5678.json`). Il file contiene il token: resta solo sul Mac, permessi 0600, non va incollato in chat né in configurazioni condivise.
+
+Revoca: stessa sezione, «Revoca». Il client riceve `unauthenticated` dalla chiamata successiva.
+
+## 2. Configurazione `mcp_servers` (esempio)
+
+L'adapter è un file Node senza dipendenze (Node 22+): `agent-mcp/studio-mcp.mjs` del repository di Studio (o una sua copia in un percorso stabile, es. `~/.local/share/omp-studio/studio-mcp.mjs`).
+
+```yaml
+mcp_servers:
+  omp-studio:
+    command: node
+    args: ["/Users/maurizio/source/repos/OMP-Studio/agent-mcp/studio-mcp.mjs"]
+    env:
+      # Percorso del file, non il token: il token non passa da argomenti o log.
+      OMP_STUDIO_MCP_CREDENTIAL: "/Users/maurizio/Library/Application Support/sh.omp.studio/agent-access/clients/c-1234abcd5678.json"
+```
+
+Prova su un profilo Hermes temporaneo, senza toccare `~/.hermes`:
+
+```bash
+export HERMES_HOME="$(mktemp -d)/hermes-test"
+mkdir -p "$HERMES_HOME"
+hermes mcp add omp-studio --command node \
+  --args /Users/maurizio/source/repos/OMP-Studio/agent-mcp/studio-mcp.mjs \
+  --env OMP_STUDIO_MCP_CREDENTIAL="<percorso del file credenziale>"
+hermes mcp test omp-studio
+```
+
+## 3. Smoke test senza Hermes
+
+```bash
+export OMP_STUDIO_MCP_CREDENTIAL="<percorso del file credenziale>"
+node agent-mcp/smoke.mjs                                    # handshake, tool, stato, progetti
+node agent-mcp/smoke.mjs --project <projectId> \
+  --enqueue "Crea un prototipo studio_preview di una card…" --key demo-001 --start
+node agent-mcp/smoke.mjs --project <projectId> --job <jobId> --watch --present --snapshot /tmp/card.png
+```
+
+`smoke.mjs` avvia l'adapter su stdio come un client MCP vero e stampa la riga per riprendere (`--job … --cursor …`).
+
+## 4. Contratto breve per Hermes (riprendere un lavoro e mostrare il risultato)
+
+Da dare a Hermes come istruzione o skill:
+
+```text
+OMP Studio tools (MCP server "omp-studio"):
+1. studio_list_projects → pick an explicit projectId. Never guess, never use "current project".
+2. studio_enqueue_job {projectId, prompt, idempotencyKey} → save projectId, jobId, idempotencyKey.
+   On timeout or error with outcome "unknown", call it again with the SAME idempotencyKey.
+3. studio_start_job {projectId, jobId}. If outcome is needs_confirmation, tell Maurizio
+   to confirm in OMP Studio (confirmation.where); do not retry in a loop.
+4. Monitor: call studio_get_job {projectId, jobId, cursor} every 30-60 s, save the returned
+   cursor. Report to Maurizio only when job.attention is true (questions/confirmations/blocks:
+   he answers in Studio, show job.questions[].where) or job.final is true (completed/failed/
+   interrupted/cancelled, with job.result.summary). If cursorExpired is true, use job as the
+   fresh snapshot. If studio_unavailable, Studio is closed: wait and retry later with the same
+   jobId; studio_list_jobs finds jobs again.
+5. Result: for each job.previews[] with render "rendered", call studio_get_preview_snapshot
+   {projectId, jobId, previewId} to get the PNG, and studio_present_preview to open it in
+   Studio for Maurizio. Never answer agent questions or approve confirmations yourself.
+```
+
+Un monitor esterno (cron, gateway di Hermes) può usare lo stesso schema senza tenere aperta alcuna chiamata: gli basta `projectId`, `jobId` e l'ultimo `cursor`.
+
+## Cosa non fa la V1
+
+- Non risponde alle domande dell'agente e non approva le conferme: lo fa Maurizio in Studio.
+- Non lavora su un'altra macchina e non usa relay o porte di rete.
+- Non restituisce browser live, diagrammi `studio_diagram` o anteprime dinamiche (`unsupported`).
+- Non manda notifiche push: si interroga `studio_get_job`.

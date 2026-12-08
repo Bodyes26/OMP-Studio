@@ -139,7 +139,8 @@
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 	import { startRemoteProjection } from '#lib/remote/projection.svelte.ts';
-	import { setupRemoteCommands, toDispatchOutcome, type RunTaskOutcome, RemoteCommandFailure } from '#lib/remote/commands.ts';
+	import { setupRemoteCommands, toDispatchOutcome, type RunTaskOutcome, RemoteCommandFailure, type RemoteCommandExecutor } from '#lib/remote/commands.ts';
+	import { setupAgentAccess } from '#lib/agentAccess/setup.ts';
 	import { createTaskCommands } from '#lib/remote/taskCommands.ts';
 	import { abortRemoteLane, sendRemotePrompt, stageRemoteAttachment, refreshRemoteContext, compactRemoteContext } from '#lib/remote/sessionCommands.ts';
 	import { initRemoteChat, remoteChatHistory, remoteGetArtifact } from '#lib/remote/chat.ts';
@@ -1772,6 +1773,17 @@
 	let copySwitchInFlight = false;
 
 	/**
+	 * «Presenta» chiesto da un agente esterno (R-AGA-17): l'anteprima del
+	 * lavoro nel viewer della sua corsia, poi la vista su quella corsia. E'
+	 * un'azione esplicita del client, mai la reazione a un evento; la
+	 * finestra non prende il fuoco di sistema.
+	 */
+	async function presentAgentPreview(projectId: string, laneId: string, filePath: string): Promise<void> {
+		laneSurfaceStore.setLanePreview(projectId, laneId, filePath);
+		await enterCopy(projectId, { laneId });
+	}
+
+	/**
 	 * Unico ingresso del passaggio fra copie dello stesso progetto (R-MI-85):
 	 * tessera del composer, «Nuove chat su», scheda di una corsia dell'altra
 	 * copia, ripresa dallo storico, «Gia' aperto». Porta con se' le modifiche
@@ -2277,150 +2289,156 @@
 				: modelSettingsStore.catalogFor(machine),
 			getKnownSelectors: (machine) => modelSettingsStore.knownSelectorsFor(machine)
 		});
-		register(
-			setupRemoteCommands(
-				{
-					// Controllo remoto: nessuna finestra a cui chiedere (IMP-007), si avvia.
-					// R-MI-75: un `run_task` che arriva dal collegamento esegue qui,
-					// senza rivalutare fra le copie. `quiet`: l'esito torna a chi
-					// ha chiesto, e la cassa qui resterebbe muta comunque.
-					runTask: (pId, tId, opts) => handleRunTask(pId, tId, {
-						...opts,
-						skipOriginCheck: true,
-						anchorHere: true,
-						quiet: true
-					}),
-					waitQuotaReset: handleWaitQuotaReset,
-					dismissQuotaBlocked: handleDismissQuotaBlocked,
-					createTask: remoteTasks.createRemoteTask,
-					updateTask: remoteTasks.updateRemoteTask,
-					deleteTask: remoteTasks.deleteRemoteTask,
-					moveTask: remoteTasks.moveRemoteTask,
-					getTask: remoteTasks.getRemoteTask,
-					// Stessa conferma dei dialoghi desktop (Gate R48, R-REM-10): chi risponde
-					// per primo la chiude anche sull'altra superficie.
-					respondDispatch: async (projectId, confirmationId, answer) => {
-						const found = dispatchConfirmationsStore.findConfirmation(confirmationId);
-						if (!found || found.prompt.projectId !== projectId) {
-							throw new RemoteCommandFailure('not_found', m.l10n_state_remote_confirm_not_found({ id: confirmationId }));
-						}
-						if (answer.action === 'cancel') {
-							dispatchConfirmationsStore.clearConfirmation(confirmationId);
-							return undefined;
-						}
-						const expected = found.kind === 'concurrency' ? 'confirm' : 'files';
-						if (answer.action !== expected) {
-							throw new RemoteCommandFailure('rejected', m.l10n_state_remote_confirm_bad_action({ action: answer.action }));
-						}
-						dispatchConfirmationsStore.clearConfirmation(confirmationId);
-						if (found.kind === 'local_files' && answer.action === 'files') {
-							const project = projectStore.projects.find((p) => p.id === projectId);
-							if (project) {
-								try {
-									await recordAllowlistDecision(project, {
-										accepted: answer.accepted,
-										reviewed: found.prompt.review.pendingCandidates.map((c) => c.relativePath)
-									});
-								} catch (error) {
-									console.error('Registrazione del consenso sui file locali fallita:', error);
-								}
-							}
-						}
-						// Il worktree puo' chiedere a sua volta il consenso sui file: l'esito lo porta.
-						// `anchorHere` viaggia con la conferma (R-MI-75): la risposta
-						// non deve rimandare al peer un avvio nato dal collegamento.
-						return toDispatchOutcome(
-							await handleRunTask(projectId, found.prompt.taskId, {
-								newLane: true,
-								follow: false,
-								skipOriginCheck: true,
-								anchorHere: found.prompt.anchorHere === true,
-								quiet: true
-							})
-						);
-					},
-					refreshQuota: async () => {
-						await quotaStore.refresh(true);
-					},
-					abort: abortRemoteLane,
-					sendPrompt: sendRemotePrompt,
-					stageAttachment: stageRemoteAttachment,
-					refreshContext: refreshRemoteContext,
-					compactContext: compactRemoteContext,
-					chatHistory: remoteChatHistory,
-					getArtifact: remoteGetArtifact,
-					listProjectFolders: listRemoteProjectFolders,
-					openProject: openRemoteProject,
-					// Auto-avvio esclusivo (F20): questa è la macchina che
-					// possiede la copia, quindi spegne il proprio interruttore
-					// quando un'altra lo accende.
-					setAutoDispatch: (projectId: string, enabled: boolean) => {
-						projectStore.setAutoDispatch(projectId, enabled);
-					},
-					// Chiusura chiesta dall'altra macchina (R-MI-20): la conferma
-					// sul lavoro interrotto l'ha data lei, qui si chiude e basta.
-					closeProject: (projectId: string) => {
-						const owner = projectStore.projects.find((p) => p.id === projectId && !projectStore.isRemote(p));
-						if (!owner) throw new Error(m.l10n_lab_remote_project_not_found({ project: projectId }));
-						projectStore.closeProject(owner.id);
-					},
-					// Corsie chieste dall'altra macchina (R-MI-06): worktree e
-					// registro sono di questa. La vista qui non cambia corsia.
-					laneAction: async (projectId, action) => {
-						const owner = projectStore.projects.find((p) => p.id === projectId && !projectStore.isRemote(p));
-						if (!owner) throw new Error(m.l10n_state_lane_project_not_found());
-						if (action.op === 'land') {
-							const outcome = await laneLanding.land(owner, action.laneId as LaneRecord['laneId'], {
-								message: action.message, confirmed: action.confirmed,
-								caller: action.interactive ? { kind: 'gui' } : { kind: 'agent', ownerId: 0, callerLaneId: null }
-							});
-							return { outcome: { ...outcome } };
-						}
-						const surface = action.op === 'archive' ? undefined : action.surface;
-						const origin = action.op === 'archive' ? undefined : action.origin as LaneRecord['origin'] | undefined;
-						if (action.op === 'create') {
-							const lane = await laneOrchestrator.createNewLane(owner, { title: action.title, origin, surface, activate: false });
-							return { lane: { ...lane } };
-						}
-						if (action.op === 'open_branch') {
-							const lane = await laneOrchestrator.openBranchLane(owner, {
-								branch: action.branch, kind: action.branchKind, origin, surface, activate: false
-							});
-							return { lane: { ...lane } };
-						}
-						const outcome = await laneOrchestrator.archiveLane(
-							owner.id as LaneRecord['projectId'],
-							action.laneId as LaneRecord['laneId'],
-							action.reason as NonNullable<LaneRecord['archiveReason']>,
-							{ stopProcesses: action.stopProcesses }
-						);
-						return { outcome: { ...outcome } };
-					},
-					// Coda arrivata dall'altra macchina (F19): si fonde per task,
-					// così i task creati qui nel frattempo non spariscono.
-					readQueue: async (projectPath: string) =>
-						JSON.stringify({
-							tasks: taskStore.tasksFor(projectPath),
-							removed: taskStore.removedFor(projectPath),
-							writer: linkStore.status.machineId || LOCAL_MACHINE
-						}),
-					writeQueue: async (projectPath: string, tasksJson: string) => {
-						const queue = parseReplicatedQueue<StudioTask>(tasksJson);
-						await taskStore.adoptRemoteQueue(projectPath, queue.tasks, queue.removed, queue.writer);
-					},
-					createProject: createRemoteProject,
-					composerCatalog: remoteLaneConfig.getRemoteComposerCatalog,
-					setLaneRole: remoteLaneConfig.setRemoteLaneRole,
-					setLaneModel: remoteLaneConfig.setRemoteLaneModel,
-					setLaneThinking: remoteLaneConfig.setRemoteLaneThinking,
-					listSessions: listRemoteSessions,
-					sessionHistory: remoteSessionHistory,
-					markSessionSeen: markRemoteSessionSeen
-				},
-				{
-					clearAttentionRequest: (pId, lId) => companionStore.clearAttentionRequest(pId, lId)
+		// Un solo esecutore per telefono, collegamento fra computer e accesso
+		// agenti: la logica di dominio e' la stessa, i permessi no (R-AGA-02).
+		const remoteExecutor: RemoteCommandExecutor = {
+			// Controllo remoto: nessuna finestra a cui chiedere (IMP-007), si avvia.
+			// R-MI-75: un `run_task` che arriva dal collegamento esegue qui,
+			// senza rivalutare fra le copie. `quiet`: l'esito torna a chi
+			// ha chiesto, e la cassa qui resterebbe muta comunque.
+			runTask: (pId, tId, opts) => handleRunTask(pId, tId, {
+				...opts,
+				skipOriginCheck: true,
+				anchorHere: true,
+				quiet: true
+			}),
+			waitQuotaReset: handleWaitQuotaReset,
+			dismissQuotaBlocked: handleDismissQuotaBlocked,
+			createTask: remoteTasks.createRemoteTask,
+			updateTask: remoteTasks.updateRemoteTask,
+			deleteTask: remoteTasks.deleteRemoteTask,
+			moveTask: remoteTasks.moveRemoteTask,
+			getTask: remoteTasks.getRemoteTask,
+			// Stessa conferma dei dialoghi desktop (Gate R48, R-REM-10): chi risponde
+			// per primo la chiude anche sull'altra superficie.
+			respondDispatch: async (projectId, confirmationId, answer) => {
+				const found = dispatchConfirmationsStore.findConfirmation(confirmationId);
+				if (!found || found.prompt.projectId !== projectId) {
+					throw new RemoteCommandFailure('not_found', m.l10n_state_remote_confirm_not_found({ id: confirmationId }));
 				}
-			)
+				if (answer.action === 'cancel') {
+					dispatchConfirmationsStore.clearConfirmation(confirmationId);
+					return undefined;
+				}
+				const expected = found.kind === 'concurrency' ? 'confirm' : 'files';
+				if (answer.action !== expected) {
+					throw new RemoteCommandFailure('rejected', m.l10n_state_remote_confirm_bad_action({ action: answer.action }));
+				}
+				dispatchConfirmationsStore.clearConfirmation(confirmationId);
+				if (found.kind === 'local_files' && answer.action === 'files') {
+					const project = projectStore.projects.find((p) => p.id === projectId);
+					if (project) {
+						try {
+							await recordAllowlistDecision(project, {
+								accepted: answer.accepted,
+								reviewed: found.prompt.review.pendingCandidates.map((c) => c.relativePath)
+							});
+						} catch (error) {
+							console.error('Registrazione del consenso sui file locali fallita:', error);
+						}
+					}
+				}
+				// Il worktree puo' chiedere a sua volta il consenso sui file: l'esito lo porta.
+				// `anchorHere` viaggia con la conferma (R-MI-75): la risposta
+				// non deve rimandare al peer un avvio nato dal collegamento.
+				return toDispatchOutcome(
+					await handleRunTask(projectId, found.prompt.taskId, {
+						newLane: true,
+						follow: false,
+						skipOriginCheck: true,
+						anchorHere: found.prompt.anchorHere === true,
+						quiet: true
+					})
+				);
+			},
+			refreshQuota: async () => {
+				await quotaStore.refresh(true);
+			},
+			abort: abortRemoteLane,
+			sendPrompt: sendRemotePrompt,
+			stageAttachment: stageRemoteAttachment,
+			refreshContext: refreshRemoteContext,
+			compactContext: compactRemoteContext,
+			chatHistory: remoteChatHistory,
+			getArtifact: remoteGetArtifact,
+			listProjectFolders: listRemoteProjectFolders,
+			openProject: openRemoteProject,
+			// Auto-avvio esclusivo (F20): questa è la macchina che
+			// possiede la copia, quindi spegne il proprio interruttore
+			// quando un'altra lo accende.
+			setAutoDispatch: (projectId: string, enabled: boolean) => {
+				projectStore.setAutoDispatch(projectId, enabled);
+			},
+			// Chiusura chiesta dall'altra macchina (R-MI-20): la conferma
+			// sul lavoro interrotto l'ha data lei, qui si chiude e basta.
+			closeProject: (projectId: string) => {
+				const owner = projectStore.projects.find((p) => p.id === projectId && !projectStore.isRemote(p));
+				if (!owner) throw new Error(m.l10n_lab_remote_project_not_found({ project: projectId }));
+				projectStore.closeProject(owner.id);
+			},
+			// Corsie chieste dall'altra macchina (R-MI-06): worktree e
+			// registro sono di questa. La vista qui non cambia corsia.
+			laneAction: async (projectId, action) => {
+				const owner = projectStore.projects.find((p) => p.id === projectId && !projectStore.isRemote(p));
+				if (!owner) throw new Error(m.l10n_state_lane_project_not_found());
+				if (action.op === 'land') {
+					const outcome = await laneLanding.land(owner, action.laneId as LaneRecord['laneId'], {
+						message: action.message, confirmed: action.confirmed,
+						caller: action.interactive ? { kind: 'gui' } : { kind: 'agent', ownerId: 0, callerLaneId: null }
+					});
+					return { outcome: { ...outcome } };
+				}
+				const surface = action.op === 'archive' ? undefined : action.surface;
+				const origin = action.op === 'archive' ? undefined : action.origin as LaneRecord['origin'] | undefined;
+				if (action.op === 'create') {
+					const lane = await laneOrchestrator.createNewLane(owner, { title: action.title, origin, surface, activate: false });
+					return { lane: { ...lane } };
+				}
+				if (action.op === 'open_branch') {
+					const lane = await laneOrchestrator.openBranchLane(owner, {
+						branch: action.branch, kind: action.branchKind, origin, surface, activate: false
+					});
+					return { lane: { ...lane } };
+				}
+				const outcome = await laneOrchestrator.archiveLane(
+					owner.id as LaneRecord['projectId'],
+					action.laneId as LaneRecord['laneId'],
+					action.reason as NonNullable<LaneRecord['archiveReason']>,
+					{ stopProcesses: action.stopProcesses }
+				);
+				return { outcome: { ...outcome } };
+			},
+			// Coda arrivata dall'altra macchina (F19): si fonde per task,
+			// così i task creati qui nel frattempo non spariscono.
+			readQueue: async (projectPath: string) =>
+				JSON.stringify({
+					tasks: taskStore.tasksFor(projectPath),
+					removed: taskStore.removedFor(projectPath),
+					writer: linkStore.status.machineId || LOCAL_MACHINE
+				}),
+			writeQueue: async (projectPath: string, tasksJson: string) => {
+				const queue = parseReplicatedQueue<StudioTask>(tasksJson);
+				await taskStore.adoptRemoteQueue(projectPath, queue.tasks, queue.removed, queue.writer);
+			},
+			createProject: createRemoteProject,
+			composerCatalog: remoteLaneConfig.getRemoteComposerCatalog,
+			setLaneRole: remoteLaneConfig.setRemoteLaneRole,
+			setLaneModel: remoteLaneConfig.setRemoteLaneModel,
+			setLaneThinking: remoteLaneConfig.setRemoteLaneThinking,
+			listSessions: listRemoteSessions,
+			sessionHistory: remoteSessionHistory,
+			markSessionSeen: markRemoteSessionSeen
+		};
+		register(
+			setupRemoteCommands(remoteExecutor, {
+				clearAttentionRequest: (pId, lId) => companionStore.clearAttentionRequest(pId, lId)
+			})
+		);
+		register(
+			setupAgentAccess({ executor: remoteExecutor, presentPreview: presentAgentPreview }).catch((error) => {
+				console.error('[agent-access] Avvio non riuscito:', error);
+				return () => {};
+			})
 		);
 		register(initRemoteChat());
 	installQueueReplication();

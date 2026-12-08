@@ -12,6 +12,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Added
+- Settings → Agent access lets a local agent (Hermes first, through the `agent-mcp/studio-mcp.mjs` MCP adapter) queue work in the projects you choose, start it in a new lane, follow its status, questions and result, and get a PNG snapshot of its previews, which it can also open in Studio's viewer. It is off by default, goes through a local socket only your user can reach, and each client has its own permissions, projects and revocable credential; confirmations and questions stay with you in Studio. macOS and Linux only. (R-AGA-01…R-AGA-19)
 - The command catalog includes omp 19.4.2's `/sampling`: it shows or sets temperature, top_p and top_k for the current session only.
 - Studio Wrapped, in Settings → Statistics, tells the story of your year with omp in animated chapters: active days, requests, tokens, and top models on this computer. The PNG postcard contains only totals, with no names or prompts. (WRP-001…WRP-004)
 - Start confirmations another machine asks for a task (agents already working, local files to bring into the lane) now appear here too, with that machine's name and a «Confirm on ‹machine›» label on the queue row, and can be answered from here; if already answered elsewhere the question closes by itself. (R-MI-78)
