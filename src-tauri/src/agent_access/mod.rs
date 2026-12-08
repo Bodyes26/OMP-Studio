@@ -373,25 +373,28 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Permessi privati: un errore qui va riportato, non ignorato, perche'
+/// socket, cartella e credenziali contano su questi bit (rilievo 16).
 #[cfg(unix)]
-fn restrict(path: &Path, mode: u32) {
+fn restrict(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) {}
+fn restrict(_path: &Path, _mode: u32) -> Result<(), String> {
+    Ok(())
+}
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    restrict(path, 0o700);
-    Ok(())
+    restrict(path, 0o700)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::fs_atomic::atomic_write(path, bytes)?;
-    restrict(path, 0o600);
-    Ok(())
+    restrict(path, 0o600)
 }
 
 fn validate_client_input(
@@ -526,12 +529,14 @@ impl AgentAccess {
     }
 
     pub fn set_frontend_ready(&self, ready: bool) {
+        // Stesso lock di `dispatch`: un comando o vede la finestra non pronta,
+        // o e' gia' fra i pendenti quando la ricarica li chiude (rilievo 18).
+        let mut pending = self.pending.lock();
         self.frontend_ready.store(ready, Ordering::SeqCst);
         if !ready {
             // Una WebView che si ricarica non rispondera' piu' ai comandi
             // partiti prima: si chiudono subito invece di aspettare il timeout.
-            let pending: Vec<_> = self.pending.lock().drain().collect();
-            for (_, sender) in pending {
+            for (_, sender) in pending.drain() {
                 let _ = sender.send(Err(json!({
                     "code": "not_ready",
                     "message": "Studio window reloaded before answering; outcome unknown, read the job state again",
@@ -887,15 +892,18 @@ impl AgentAccess {
         principal: &Principal,
         host_id: String,
     ) -> Result<Value, AccessError> {
-        if !self.frontend_ready.load(Ordering::SeqCst) {
-            return Err(AccessError::none(
-                "not_ready",
-                "Studio window is not ready yet; retry shortly",
-            ));
-        }
         let command_id = uuid::Uuid::new_v4().to_string();
         let (sender, receiver) = oneshot::channel();
-        self.pending.lock().insert(command_id.clone(), sender);
+        {
+            let mut pending = self.pending.lock();
+            if !self.frontend_ready.load(Ordering::SeqCst) {
+                return Err(AccessError::none(
+                    "not_ready",
+                    "Studio window is not ready yet; retry shortly",
+                ));
+            }
+            pending.insert(command_id.clone(), sender);
+        }
         let event = CommandEvent {
             command_id: command_id.clone(),
             op: op.name(),
@@ -1053,6 +1061,14 @@ fn stop_server(access: &AgentAccess) {
 
 #[cfg(not(unix))]
 fn stop_server(_access: &AgentAccess) {}
+
+/// Uscita di Studio: il socket sparisce come allo spegnimento, ma la
+/// preferenza resta accesa e alla prossima apertura si riapre (rilievo 17).
+pub fn shutdown(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AgentAccessState>() {
+        stop_server(&state.0);
+    }
+}
 
 fn state<'a>(app: &'a AppHandle) -> Result<tauri::State<'a, AgentAccessState>, String> {
     app.try_state::<AgentAccessState>()

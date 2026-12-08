@@ -205,7 +205,7 @@ const TOOLS = [
 		op: 'search_projects',
 		title: 'Search Studio projects',
 		description:
-			'Finds projects within this client scope: open projects (state open), projects Studio knows but are closed (state closed, reopen by projectId) and, with the all-projects scope, folders of the Studio projects folder never opened (state folder, open by folder name). No absolute paths, no other folders.',
+			'Finds projects within this client scope: open projects (state open), projects Studio knows but are closed (state closed, reopen by projectId) and, with the all-projects scope, folders of the Studio projects folder never opened (state folder, open by its folder value: "name" for a direct folder, "container/name" for a git repository inside a container folder). The query also matches the container name. No absolute paths, no other folders.',
 		inputSchema: {
 			type: 'object',
 			properties: { query: { type: 'string', description: 'Optional case-insensitive name filter.' }, hostId: hostIdProp },
@@ -218,12 +218,12 @@ const TOOLS = [
 		op: 'open_project',
 		title: 'Open or reopen a project',
 		description:
-			'Opens a project in Studio without bringing it to the front: a known project by projectId (also a closed one), or a folder of the Studio projects folder by name (all-projects scope). Needs the manage permission. Outcomes: opened, already_open.',
+			'Opens a project in Studio without bringing it to the front: a known project by projectId (also a closed one), or a folder of the Studio projects folder by the folder value from studio_search_projects (all-projects scope). Needs the manage permission. Outcomes: opened, already_open.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				projectId: { type: 'string', description: 'Known project id (state open or closed in studio_search_projects).' },
-				folder: { type: 'string', description: 'Folder name from studio_search_projects (state folder).' },
+				folder: { type: 'string', description: 'The folder value from studio_search_projects (state folder), e.g. "my-app" or "Flowe/flowe-os".' },
 				hostId: hostIdProp
 			},
 			additionalProperties: false

@@ -29,10 +29,9 @@ import { RemoteCommandFailure } from '#lib/remote/commands.ts';
 import {
 	createRemoteProject,
 	getDefaultProjectCommandDeps,
-	listRemoteProjectFolders,
-	openRemoteProject,
 	type ProjectCommandDeps
 } from '#lib/remote/projectCommands.ts';
+import { listAgentProjectFolders, openAgentProjectFolder } from './folders.ts';
 import {
 	createAgentAccessHandler,
 	type AgentCloseOutcome,
@@ -251,29 +250,14 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			projectStore.registeredProjectMetadata.flatMap((metadata) =>
 				metadata.id ? [{ id: metadata.id, name: metadata.label?.trim() || metadata.name, path: metadata.path }] : []
 			),
-		projectFolders: async () => {
-			const listing = await listRemoteProjectFolders(projectDeps());
-			return {
-				root: listing.root,
-				folders: listing.folders.map((folder) => ({
-					name: folder.name,
-					path: folder.path,
-					openProjectId: folder.openProjectId,
-					git: folder.git
-				}))
-			};
-		},
+		projectFolders: () => listAgentProjectFolders(projectDeps()),
 		openProject: (target) =>
 			asAgentFailure(async () => {
 				const deps = projectDeps();
-				if ('folder' in target) {
-					// Solo una cartella che la radice contiene davvero; poi lo stesso
-					// doppio controllo del telefono (figlio diretto, canonicalizzato).
-					const listing = await listRemoteProjectFolders(deps);
-					const folder = listing.folders.find((candidate) => candidate.name === target.folder);
-					if (!folder) throw new AgentAccessFailure('not_found', 'No folder with this name in the Studio projects root');
-					return await openRemoteProject(folder.path, deps);
-				}
+				// Solo una cartella che la radice contiene davvero (al primo livello o
+				// un repository dentro un contenitore), con il controllo del telefono
+				// sul percorso reale.
+				if ('folder' in target) return await openAgentProjectFolder(deps, target.folder);
 				// Progetto registrato: la cartella deve esistere ancora.
 				await deps.readDir(target.path).catch(() => {
 					throw new AgentAccessFailure('not_found', 'The folder of this project no longer exists');

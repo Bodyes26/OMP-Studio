@@ -13,10 +13,10 @@ client MCP (Hermes, …) ──stdio──▶ agent-mcp/studio-mcp.mjs ──soc
                                                      WebView: coda, dispatcher, conferme, render host
 ```
 
-- **Trasporto**: `~/Library/Application Support/sh.omp.studio/agent-access/studio.sock`, cartella 0700, socket 0600, controllo dell'uid del processo che si collega. Una richiesta per connessione (una riga JSON in, una riga JSON out). Nessuna porta TCP, nessun relay.
+- **Trasporto**: `~/Library/Application Support/sh.omp.studio/agent-access/studio.sock`, cartella 0700, socket 0600 (se i permessi non si possono impostare l'accesso non parte e Impostazioni mostra l'errore), controllo dell'uid del processo che si collega. Una richiesta per connessione (una riga JSON in, una riga JSON out), al massimo 32 connessioni servite insieme (oltre: `not_ready` immediato, `outcome: none`), risposta consegnata entro 30 s o abbandonata. Nessuna porta TCP, nessun relay.
 - **Accensione**: Impostazioni → Accesso agenti. Spento di fabbrica; spento, il socket non esiste.
 - **Identità**: ogni client ha nome, permessi e ambito dei progetti. Studio conserva solo l'impronta SHA-256 del token; il token sta nel file credenziale `agent-access/clients/<id>.json` (0600), che l'adapter legge dal percorso in `OMP_STUDIO_MCP_CREDENTIAL`. La revoca cancella impronta e file.
-- **Ambito dei progetti** (R-AGA-05, R-AGA-20): «Solo i progetti selezionati» (elenco di id) oppure «Tutti i progetti Studio, anche futuri». Con «tutti» valgono senza nuove spunte i progetti aperti, quelli chiusi che Studio conosce e le cartelle dirette della cartella dei progetti (Impostazioni → Generale), anche quelli che arriveranno. I client creati prima restano sul loro elenco: si allargano solo da Impostazioni, con una conferma, mantenendo id e credenziale.
+- **Ambito dei progetti** (R-AGA-05, R-AGA-20): «Solo i progetti selezionati» (elenco di id) oppure «Tutti i progetti Studio, anche futuri». Con «tutti» valgono senza nuove spunte i progetti aperti, quelli chiusi che Studio conosce, le cartelle dirette della cartella dei progetti (Impostazioni → Generale) e i repository Git un livello sotto una cartella contenitore (es. `Flowe/flowe-os`), anche quelli che arriveranno. I client creati prima restano sul loro elenco: si allargano solo da Impostazioni, con una conferma, mantenendo id e credenziale.
 - **Permessi**: `read` (stato, progetti, ricerca progetti, corsie, propri lavori, snapshot), `queue` (accodare, annullare un proprio lavoro in coda), `start` (avviare, fermare un proprio lavoro in corso), `present` (aprire un'anteprima nella finestra di Studio), `manage` (aprire, riaprire, creare e chiudere progetti). L'ambito dice **quali** progetti; `manage` dice se si possono **gestire**: uno non implica l'altro (R-AGA-21).
 - **Attribuzione**: ogni azione che cambia qualcosa lascia un avviso nella sessione del progetto («Accesso agente (Hermes): …») e una riga `agent-access` in `studio.log` (mai prompt o token).
 - **Host**: ogni risposta porta `hostId` (stabile, di questa installazione). I tool accettano `hostId` facoltativo: se non è questo host la richiesta fallisce con `wrong_host`. V1 non inoltra mai lavoro a un'altra macchina; le copie di progetti che vivono su un altro computer rispondono `unsupported`.
@@ -27,8 +27,8 @@ client MCP (Hermes, …) ──stdio──▶ agent-mcp/studio-mcp.mjs ──soc
 |---|---|---|
 | `studio_status` | — | host, finestra pronta, permessi e progetti del client, capacità V1 |
 | `studio_list_projects` | read | progetti nell'ambito, aperti o no, accodabili o no; `scope: selected\|all` |
-| `studio_search_projects` | read | progetti aperti, chiusi noti a Studio e (ambito «tutti») cartelle della cartella dei progetti; filtro `query` |
-| `studio_open_project` | manage | apre o riapre per `projectId`, o una cartella per `folder` (ambito «tutti»), senza portarla in primo piano |
+| `studio_search_projects` | read | progetti aperti, chiusi noti a Studio e (ambito «tutti») cartelle della cartella dei progetti e repository dentro una cartella contenitore; filtro `query` |
+| `studio_open_project` | manage | apre o riapre per `projectId`, o una cartella per `folder` (`nome` o `contenitore/nome`, ambito «tutti»), senza portarla in primo piano |
 | `studio_create_project` | manage + ambito «tutti» | progetto locale nuovo nella cartella dei progetti (cartella + `git init`, niente GitHub) |
 | `studio_close_project` | manage | chiude la scheda se Studio non chiederebbe conferma; non cancella nulla |
 | `studio_list_lanes` | read | corsie aperte di un progetto con stato dell'agente (niente transcript) |
@@ -45,6 +45,8 @@ Tutti gli id sono espliciti: `projectId` (id del progetto in Studio, da `studio_
 ## Accodare e avviare
 
 `studio_enqueue_job {projectId, prompt, idempotencyKey}` usa la consegna idempotente della coda (la stessa del relay): il task e la ricevuta `agent:<clientId>:<chiave>` si scrivono nello stesso rename atomico di `.omp/tasks.json`. Risposta: `stage: "persisted"`, `created`, `autoStart: false`, `job`.
+
+A un client **senza `read`** `enqueue`, `start` e `abort` (anche negli errori) restituiscono di `job` solo `ref`, `status`, `reason`, `attention`, `final` e `destination`: niente titolo, riepilogo, domande, corsia o anteprime.
 
 - Stessa chiave, stesso prompt → stesso `jobId`, `created: false`. Stessa chiave, prompt diverso → `conflict`. La chiave vale **per client, non per progetto**: riusarla in un altro progetto risponde `conflict` (l'id del lavoro nasce da client e chiave).
 - Il confronto del prompt avviene prima della scrittura: due `enqueue` **simultanei** con la stessa chiave e prompt diversi possono restituire entrambi lo stesso lavoro (il primo arrivato). Usare una chiave nuova per ogni lavoro.
@@ -76,8 +78,8 @@ Ogni task consegnato alla Principale apre una sessione nuova: `ref.sessionId` di
 
 ## Progetti
 
-- `studio_search_projects {query?}` → `projects[]` con `state`: `open` (con i dati di `studio_list_projects`), `closed` (noto a Studio, si riapre per `projectId`), `folder` (solo ambito «tutti»: cartella diretta della cartella dei progetti mai aperta, si apre per `folder`). Nessun percorso assoluto, nessuna cartella fuori dalla cartella dei progetti; massimo 100 risultati (`more`).
-- `studio_open_project {projectId}` o `{folder}` → `opened` / `already_open`, `focus: "not_requested"`: il progetto entra nella barra senza cambiare quello in primo piano. Riaprire conserva l'id del progetto. Una cartella passa dagli stessi controlli del telefono (figlio diretto della cartella dei progetti, percorso reale canonicalizzato).
+- `studio_search_projects {query?}` → `projects[]` con `state`: `open` (con i dati di `studio_list_projects`), `closed` (noto a Studio, si riapre per `projectId`), `folder` (solo ambito «tutti»: cartella mai aperta, si apre per il suo valore `folder`). Le cartelle sono i figli diretti della cartella dei progetti (`folder: "nome"`) e, dentro un figlio che **non** è già un repository, le sottocartelle che sono repository Git principali (`folder: "contenitore/nome"`, `.git` cartella; i worktree con `.git` file restano fuori; massimo 50 sottocartelle esaminate per contenitore). `query` confronta anche il nome del contenitore. Nessun percorso assoluto, nessun livello più profondo; massimo 100 risultati (`more`).
+- `studio_open_project {projectId}` o `{folder}` → `opened` / `already_open`, `focus: "not_requested"`: il progetto entra nella barra senza cambiare quello in primo piano. Riaprire conserva l'id del progetto. Una cartella deve comparire nell'elenco di `studio_search_projects` e passa dagli stessi controlli del telefono sul percorso reale canonicalizzato: un livello per volta per `contenitore/nome` (contenitore figlio diretto della radice, repository figlio diretto del contenitore, link simbolici risolti).
 - `studio_create_project {name}` → `created`: cartella nuova nella cartella dei progetti con `git init`, aperta senza primo piano. Solo progetti locali: niente repository GitHub né remote. Un nome già presente è `rejected`.
 - `studio_close_project {projectId}` → `closed` (`deleted: false`), `already_closed`, oppure `needs_confirmation` con `reasons` (`agent_working`, `unsaved_changes`, `queued_tasks` salvo «mantieni la coda» nelle Impostazioni, `automation_running`) e nulla cambia: la scheda si chiude da Studio. Chiudere non cancella file, coda o sessioni. Le copie di un'altra macchina rispondono `unsupported`.
 
@@ -120,6 +122,8 @@ Ogni `studio_get_job` restituisce `cursor`, `updates[]` (dopo il cursore, max 50
 
 Il client passa solo `previewId`: nessun percorso o URL arriva da fuori, e un `previewId` che non è della sessione del lavoro risponde `not_found`. Non supportati in V1 (`unsupported`): diagrammi `studio_diagram`, browser live, anteprime dinamiche, anteprime su un'altra macchina. Il render rilegge React, Babel e Tailwind dalle CDN come il viewer: senza rete lo snapshot risulta `unconfirmed`.
 
+La cattura non aspetta più un frame di animazione che WebKit non consegna quando la finestra di Studio non è visibile (Studio dietro altre finestre mentre l'agente lavora): prima lo snapshot finiva sempre `unconfirmed` in quel caso. Verificato su WebKit fuori dall'app (vista senza finestra, stesso harness e stesso iframe sandbox); nell'app installata non ancora.
+
 ## Errori
 
 Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non è successo niente; `unknown` = non si sa (timeout, finestra ricaricata).
@@ -127,7 +131,7 @@ Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non
 | `code` | Quando |
 |---|---|
 | `studio_unavailable` | Studio chiuso o accesso spento (socket assente) |
-| `not_ready` | finestra di Studio non ancora pronta o ricaricata |
+| `not_ready` | finestra di Studio non ancora pronta o ricaricata, oppure troppe connessioni insieme: riprovare fra poco |
 | `unauthenticated` | credenziale assente, illeggibile o revocata |
 | `forbidden` | permesso mancante |
 | `project_not_allowed` | progetto non ammesso per il client |
@@ -141,7 +145,7 @@ Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non
 - **Timeout di `enqueue`** (`outcome: unknown`): ripetere con la **stessa** chiave è sicuro: restituisce il lavoro se era stato scritto, lo crea se no.
 - **Timeout di `start`**: leggere `studio_get_job`. Se `running`/`waiting`/`starting` è partito; se `queued` l'avvio non è arrivato al dispatcher e si può ripetere `start`. Limite noto: se Studio si chiude proprio durante l'avvio, il task torna `queued` alla riapertura (Studio non salva lo stato «in partenza») anche se l'agente avesse già ricevuto il prompt; in quel caso controllare in Studio prima di riavviare.
 - **Hermes si chiude**: nessun effetto. Il lavoro continua in Studio; alla ripresa `studio_list_jobs` o `studio_get_job` con il `jobId` salvato.
-- **Studio si chiude**: il socket sparisce (`studio_unavailable`). La coda e le ricevute restano su disco; un lavoro in corsa si ferma con la sessione dell'agente, come per ogni sessione di Studio. Alla riapertura il lavoro si ritrova per `jobId`; i cursori sono scaduti; finché la sessione della corsia non è riaperta in Studio lo stato può essere `unknown`.
+- **Studio si chiude**: il socket viene tolto all'uscita (`studio_unavailable`); la preferenza resta accesa e alla riapertura il socket torna. Un socket rimasto da un'uscita brusca si rimuove all'avvio solo se la connessione è rifiutata (nessuno in ascolto); con un altro errore l'accesso non parte e Impostazioni mostra il motivo. La coda e le ricevute restano su disco; un lavoro in corsa si ferma con la sessione dell'agente, come per ogni sessione di Studio. Alla riapertura il lavoro si ritrova per `jobId`; i cursori sono scaduti; finché la sessione della corsia non è riaperta in Studio lo stato può essere `unknown`.
 - **Revoca**: le richieste successive rispondono `unauthenticated`; i lavori già accodati o avviati restano in Studio.
 
 ## Limiti V1

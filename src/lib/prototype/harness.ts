@@ -262,6 +262,21 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticH
       }
     }
 
+    /* html-to-image aspetta un requestAnimationFrame dopo il decode dell'immagine.
+       WebKit sospende i frame di una finestra non visibile (Studio dietro altre
+       finestre mentre un agente chiede lo snapshot): la cattura restava appesa
+       fino al timeout. Il frame vero vince se arriva; altrimenti basta un timer. */
+    var nativeFrame = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+    window.requestAnimationFrame = function(callback) {
+      var fired = false;
+      var fallback = setTimeout(function() {
+        if (!fired) { fired = true; callback(performance.now()); }
+      }, 100);
+      return nativeFrame ? nativeFrame(function(time) {
+        if (!fired) { fired = true; clearTimeout(fallback); callback(time); }
+      }) : fallback;
+    };
+
     if (window.htmlToImage) {
       capture();
     } else {

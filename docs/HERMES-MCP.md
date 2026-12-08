@@ -10,6 +10,15 @@ Contratto completo: [AGENT-ACCESS.md](AGENT-ACCESS.md). I tool sono generici (`s
 
 Revoca: stessa sezione, «Revoca». Il client riceve `unauthenticated` dalla chiamata successiva.
 
+### Progetti fuori dalla selezione (es. un repository mai aperto in Studio)
+
+Con «Solo i progetti selezionati» Hermes vede e usa solo i progetti spuntati: un progetto che non c'è risponde `project_not_allowed`, e aprire, creare o chiudere risponde `forbidden`. Per lasciargli aprire da solo un progetto che Studio non conosce ancora servono **due** scelte di Maurizio, nella scheda del client in Studio → Impostazioni → **Accesso agenti**:
+
+1. Progetti: **«Tutti i progetti Studio, anche futuri»** (Studio chiede conferma: «Consenti tutti i progetti»; credenziale e id del client restano gli stessi).
+2. Permessi: spunta **«Gestire progetti (aprire, creare, chiudere)»**.
+
+La radice dei progetti è quella di Impostazioni → Generale. Hermes trova sia le cartelle dirette (`folder: "nome"`) sia i repository Git dentro una cartella contenitore (`folder: "Flowe/flowe-os"`): `studio_search_projects {query: "flowe"}`, poi `studio_open_project {folder: "Flowe/flowe-os"}`. I worktree e i livelli più profondi restano fuori. Senza queste due scelte il percorso si ferma al rifiuto, senza effetti.
+
 ## 2. Configurazione `mcp_servers` (esempio)
 
 L'adapter è un file Node senza dipendenze (Node 22+): `agent-mcp/studio-mcp.mjs` del repository di Studio (o una sua copia in un percorso stabile, es. `~/.local/share/omp-studio/studio-mcp.mjs`).
@@ -56,7 +65,10 @@ OMP Studio tools (MCP server "omp-studio"):
 1. studio_list_projects (or studio_search_projects {query} for closed projects and project
    folders) → pick an explicit projectId. Never guess, never use "current project".
    A closed project or a folder must be opened first: studio_open_project {projectId} or
-   {folder} (manage permission). It does not change what Maurizio sees in front.
+   {folder} (manage permission), passing the folder value exactly as returned (e.g.
+   "my-app" or "Flowe/flowe-os"). It does not change what Maurizio sees in front.
+   If the answer is project_not_allowed or forbidden, tell Maurizio which setting is missing
+   (all-projects scope / "Gestire progetti") instead of working around it.
 2. studio_enqueue_job {projectId, prompt, idempotencyKey} → save projectId, jobId, idempotencyKey.
    Use a NEW idempotencyKey for every job (a key is unique per client, across projects).
    On timeout or error with outcome "unknown", call it again with the SAME idempotencyKey.

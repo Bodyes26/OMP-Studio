@@ -761,6 +761,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 automations::shutdown();
                 directives_ops::cancel_all_background_jobs();
+                agent_access::shutdown(app_handle);
                 if matches!(event, tauri::RunEvent::Exit) {
                     studio_log::info("app", "uscita");
                 }

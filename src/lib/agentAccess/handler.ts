@@ -91,9 +91,14 @@ export interface AgentKnownProject {
 	path: string;
 }
 
-/** Cartella diretta della radice dei progetti (stesso confinamento del telefono). */
+/**
+ * Cartella della radice dei progetti: figlio diretto (stesso confinamento del
+ * telefono) o repository dentro un contenitore di primo livello.
+ */
 export interface AgentProjectFolder {
 	name: string;
+	/** Identificativo per `open_project`: `nome` o `contenitore/nome`. */
+	folder: string;
 	path: string;
 	openProjectId: string | null;
 	git: boolean;
@@ -403,8 +408,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			root = listing.root;
 			for (const folder of listing.folders) {
 				const key = ctx.projectKey(folder.path);
-				if (folder.openProjectId || openPaths.has(key) || knownPaths.has(key) || !matches(folder.name)) continue;
-				results.push({ projectId: null, name: folder.name, folder: folder.name, open: false, state: 'folder', git: folder.git });
+				if (folder.openProjectId || openPaths.has(key) || knownPaths.has(key) || !matches(folder.folder)) continue;
+				results.push({ projectId: null, name: folder.name, folder: folder.folder, open: false, state: 'folder', git: folder.git });
 			}
 		}
 		return {
@@ -722,7 +727,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	return async function handle(event: AgentCommandEvent): Promise<void> {
 		try {
 			const projectId = text(event.args, 'projectId');
-			let data: unknown;
+			let data: Record<string, unknown> | undefined;
 			switch (event.op) {
 				case 'list_projects':
 					data = await listProjects(event.client);
@@ -770,13 +775,27 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				default:
 					throw new AgentAccessFailure('unsupported', `Unknown operation '${String(event.op)}'`);
 			}
-			await ctx.reportResult(event.commandId, true, undefined, data);
+			await ctx.reportResult(event.commandId, true, undefined, data && withoutReadDetails(event.client, data));
 		} catch (error) {
 			const failure =
 				error instanceof AgentAccessFailure
 					? { code: error.code, message: error.message, ...error.extra }
 					: { code: 'failed', message: error instanceof Error ? error.message : String(error), outcome: 'unknown' };
-			await ctx.reportResult(event.commandId, false, failure);
+			await ctx.reportResult(event.commandId, false, withoutReadDetails(event.client, failure));
 		}
 	};
+}
+
+/** Campi del lavoro visibili anche senza `read`: riferimenti ed esito. */
+const JOB_FIELDS_WITHOUT_READ: Record<string, true> = { ref: true, status: true, reason: true, attention: true, final: true, destination: true };
+
+/**
+ * Accodare, avviare o annullare non da' il diritto di leggere il lavoro: a
+ * chi non ha `read` restano riferimenti ed esito, non riepilogo, domande,
+ * anteprime o corsia (rilievo 14 della review notturna).
+ */
+function withoutReadDetails(client: AgentPrincipal, payload: Record<string, unknown>): Record<string, unknown> {
+	const job = payload.job;
+	if (client.scopes.includes('read') || !job || typeof job !== 'object') return payload;
+	return { ...payload, job: Object.fromEntries(Object.entries(job).filter(([key]) => JOB_FIELDS_WITHOUT_READ[key])) };
 }

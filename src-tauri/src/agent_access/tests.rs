@@ -501,6 +501,94 @@ fn socket_serves_one_line_per_connection_and_is_private() {
     let _ = std::fs::remove_dir_all(&short);
 }
 
+#[cfg(unix)]
+fn short_dir() -> std::path::PathBuf {
+    // Percorso corto: il socket deve stare sotto i 104 byte di macOS.
+    let dir = std::path::PathBuf::from(format!(
+        "/tmp/aga-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_socket_is_removed_only_when_the_connection_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = short_dir();
+    let path = dir.join("s.sock");
+
+    // Nessuno ascolta: ECONNREFUSED, il file si toglie.
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    super::server::clear_stale_socket(&path).unwrap();
+    assert!(!path.exists());
+
+    // Qualcuno risponde: il file resta.
+    let live = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert!(super::server::clear_stale_socket(&path).is_err());
+    assert!(path.exists());
+    drop(live);
+
+    // Non si puo' sapere (permesso negato): il file resta e l'errore dice perche'.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let error = super::server::clear_stale_socket(&path).unwrap_err();
+    assert!(error.contains("cannot tell"), "{error}");
+    assert!(path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn connections_beyond_the_cap_are_answered_not_ready_at_once() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = short_dir();
+    let access = Arc::new(AgentAccess::new(
+        dir.join("a"),
+        Box::new(FakeFrontend::default()),
+    ));
+    access.set_enabled_flag(true).unwrap();
+    start_server(&access).unwrap();
+    let socket = access.socket_path();
+    // Connessioni mute: tengono il posto fino al timeout di lettura.
+    let held: Vec<_> = (0..super::server::MAX_CONNECTIONS)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(200));
+    let extra = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    extra
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut answer = String::new();
+    BufReader::new(extra).read_line(&mut answer).unwrap();
+    let parsed: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(error_code(&parsed), "not_ready", "{answer}");
+    assert_eq!(parsed["error"]["outcome"], json!("none"));
+    assert_eq!(parsed["hostId"], json!(access.host_id()));
+    drop(held);
+    stop_server(&access);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn response_write_gives_up_when_the_client_does_not_read() {
+    // Il lato di lettura resta vivo ma nessuno legge: il buffer si riempie.
+    let (mut writer, _reader) = tokio::io::duplex(64);
+    let started = std::time::Instant::now();
+    let error = super::server::write_response(
+        &mut writer,
+        vec![b'x'; 1024 * 1024],
+        Duration::from_millis(100),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("timeout"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
 /// Frontend finto che risponde da solo: serve a provare il contratto fra il
 /// socket vero e l'adapter Node vero, senza WebView.
 #[cfg(unix)]

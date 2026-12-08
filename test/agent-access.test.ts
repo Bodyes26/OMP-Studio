@@ -75,7 +75,7 @@ function fixture(
 	} = {}
 ): Fixture {
 	const tasks = new Map<string, AgentTaskInfo>();
-	const receipts = new Map<string, { taskId: string; at: number }>();
+	const receipts = new Map<string, { taskId: string; at: number; projectKey: string }>();
 	const origins = new Map<string, AgentOriginInfo>();
 	const sessions = new Map<string, AgentSessionInfo>();
 	const confirmations = new Map<string, { id: string; kind: string; message: string }>();
@@ -100,12 +100,12 @@ function fixture(
 			{ laneId: 'main', title: 'Main', kind: 'main', status: 'active', agentState: 'idle', branch: 'main', workspacePath: PROJECT },
 			{ laneId: 'wt-1', title: 'Demo UI', kind: 'worktree', status: 'active', agentState: 'working', branch: 'omp/lane-wt-1', workspacePath: '/tmp/wt-1' }
 		],
-		deliver: async ({ deliveryId, prompt }) => {
+		deliver: async ({ projectPath, deliveryId, prompt }) => {
 			calls.deliver += 1;
 			const known = receipts.get(deliveryId);
 			if (known) return { taskId: known.taskId, created: false };
 			const taskId = `task-${++counter}`;
-			receipts.set(deliveryId, { taskId, at: 1000 + counter });
+			receipts.set(deliveryId, { taskId, at: 1000 + counter, projectKey: projectPath });
 			tasks.set(taskId, { id: taskId, prompt, status: 'queued', manualStartOnly: true, hasSchedule: false, createdAt: 1000 + counter, title: 'Demo UI' });
 			return { taskId, created: true };
 		},
@@ -113,7 +113,7 @@ function fixture(
 		deliveries: (prefix) =>
 			[...receipts.entries()]
 				.filter(([deliveryId]) => deliveryId.startsWith(prefix))
-				.map(([deliveryId, receipt]) => ({ projectKey: PROJECT, deliveryId, taskId: receipt.taskId, at: receipt.at })),
+				.map(([deliveryId, receipt]) => ({ projectKey: receipt.projectKey, deliveryId, taskId: receipt.taskId, at: receipt.at })),
 		projectKey: (path) => path,
 		task: (_path, taskId) => tasks.get(taskId),
 		origin: (_path, taskId) => origins.get(taskId),
@@ -150,7 +150,7 @@ function fixture(
 		knownProjects: () => known,
 		projectFolders: async () => ({ root: '/tmp/projects', folders }),
 		openProject: async (target) => {
-			const path = 'path' in target ? target.path : folders.find((folder) => folder.name === target.folder)?.path;
+			const path = 'path' in target ? target.path : folders.find((folder) => folder.folder === target.folder)?.path;
 			if (!path) throw new Error('folder not found');
 			const id = known.find((candidate) => candidate.path === path)?.id ?? `id-${path}`;
 			if (!open.some((project) => project.id === id)) {
@@ -642,7 +642,7 @@ describe('accesso agenti: perimetro dei progetti', () => {
 		const fx = fixture();
 		const restricted: AgentPrincipal = { ...hermes, scopes: ['read', 'manage'] };
 		fx.known.push({ id: 'p-closed', name: 'Chiuso', path: '/tmp/projects/chiuso' });
-		fx.folders.push({ name: 'mai-aperto', path: '/tmp/projects/mai-aperto', openProjectId: null, git: true });
+		fx.folders.push({ name: 'mai-aperto', folder: 'mai-aperto', path: '/tmp/projects/mai-aperto', openProjectId: null, git: true });
 		const found = dataOf<ProjectsData>(await fx.call('search_projects', {}, restricted));
 		assert.equal(found.scope, 'selected');
 		assert.deepEqual(found.projects.map((project) => project.projectId), [PROJECT]);
@@ -676,8 +676,8 @@ describe('accesso agenti: perimetro dei progetti', () => {
 		const fx = fixture();
 		fx.known.push({ id: 'p-closed', name: 'Chiuso', path: '/tmp/projects/chiuso' });
 		fx.folders.push(
-			{ name: 'mai-aperto', path: '/tmp/projects/mai-aperto', openProjectId: null, git: true },
-			{ name: 'chiuso', path: '/tmp/projects/chiuso', openProjectId: null, git: true }
+			{ name: 'mai-aperto', folder: 'mai-aperto', path: '/tmp/projects/mai-aperto', openProjectId: null, git: true },
+			{ name: 'chiuso', folder: 'chiuso', path: '/tmp/projects/chiuso', openProjectId: null, git: true }
 		);
 		const found = dataOf<ProjectsData>(await fx.call('search_projects', {}, manager));
 		const states = Object.fromEntries(found.projects.map((project) => [project.projectId ?? project.folder, project.state]));
@@ -774,5 +774,70 @@ describe('accesso agenti: chiave di idempotenza per client', () => {
 		const reused = await fx.call('enqueue', { projectId: '/tmp/other', prompt: 'x', idempotencyKey: 'shared' }, both);
 		assert.equal(reused.error?.code, 'conflict');
 		assert.equal(fx.calls.deliver, 1);
+	});
+});
+
+describe('accesso agenti: progetto fuori selezione, dalla cartella alla chiusura', () => {
+	it('apre un repository dentro un contenitore, accoda, avvia, legge e chiude senza cancellare', async () => {
+		let fx!: Fixture;
+		fx = fixture({ runTask: (taskId) => startInMain(fx, 'sess-lume', [user(1)], { isStreaming: true, agentState: 'working' })(taskId) });
+		const nested = '/tmp/projects/Flowe/flowe-os';
+		fx.folders.push(
+			{ name: 'Flowe', folder: 'Flowe', path: '/tmp/projects/Flowe', openProjectId: null, git: false },
+			{ name: 'flowe-os', folder: 'Flowe/flowe-os', path: nested, openProjectId: null, git: true }
+		);
+		const found = dataOf<ProjectsData>(await fx.call('search_projects', { query: 'flowe' }, manager));
+		const folder = found.projects.find((project) => project.folder === 'Flowe/flowe-os');
+		assert.equal(folder?.state, 'folder', 'la ricerca per contenitore trova il repository annidato');
+		assert.ok(!JSON.stringify(found).includes(nested), 'nessun percorso assoluto');
+
+		const opened = dataOf<OpenData>(await fx.call('open_project', { folder: 'Flowe/flowe-os' }, manager));
+		assert.deepEqual([opened.outcome, opened.focus], ['opened', 'not_requested']);
+		const projectId = opened.project.projectId;
+		assert.ok(!hermes.projects.includes(projectId), 'il progetto non era nella selezione');
+
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId, prompt: 'Aggiorna il README', idempotencyKey: 'lume-001' }, manager));
+		assert.deepEqual([queued.created, queued.autoStart, queued.job.status], [true, false, 'queued']);
+		const retry = dataOf<EnqueueData>(await fx.call('enqueue', { projectId, prompt: 'Aggiorna il README', idempotencyKey: 'lume-001' }, manager));
+		assert.deepEqual([retry.created, retry.job.ref.jobId], [false, queued.job.ref.jobId]);
+		const jobId = queued.job.ref.jobId;
+
+		const started = dataOf<StartedData>(await fx.call('start', { projectId, jobId }, manager));
+		assert.equal(started.outcome, 'started');
+		assert.deepEqual(started.destination, { kind: 'main', laneId: 'main', branch: 'main', reason: 'main_idle' });
+		const read = dataOf<GetJobData>(await fx.call('get_job', { projectId, jobId }, manager));
+		assert.equal(read.job.status, 'running');
+		assert.equal(read.job.ref.projectId, projectId);
+		assert.deepEqual([decodeCursor(read.cursor)?.boot, decodeCursor(read.cursor)?.session], ['boot-1', 'sess-lume']);
+
+		fx.closeBlockers.set(projectId, ['agent_working']);
+		const refused = dataOf<CloseData>(await fx.call('close_project', { projectId }, manager));
+		assert.equal(refused.outcome, 'needs_confirmation', 'con un agente al lavoro la chiusura spetta a Studio');
+		fx.closeBlockers.delete(projectId);
+		const closed = dataOf<CloseData>(await fx.call('close_project', { projectId }, manager));
+		assert.deepEqual([closed.outcome, closed.deleted], ['closed', false]);
+		assert.equal((await fx.call('get_job', { projectId, jobId }, manager)).error?.code, 'not_found');
+
+		const reopened = dataOf<OpenData>(await fx.call('open_project', { projectId }, manager));
+		assert.equal(reopened.project.projectId, projectId);
+		assert.equal(dataOf<GetJobData>(await fx.call('get_job', { projectId, jobId }, manager)).job.ref.jobId, jobId, 'il lavoro si ritrova dopo la riapertura');
+	});
+});
+
+describe('accesso agenti: chi non ha read', () => {
+	it('riceve riferimenti ed esito del lavoro, non riepilogo, corsia o anteprime', async () => {
+		const fx = fixture();
+		const writer: AgentPrincipal = { ...hermes, scopes: ['queue', 'start'] };
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'blind-1' }, writer));
+		assert.deepEqual(Object.keys(queued.job).sort(), ['attention', 'destination', 'final', 'reason', 'ref', 'status']);
+		const jobId = queued.job.ref.jobId;
+		const started = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, writer));
+		assert.equal(started.outcome, 'started');
+		const again = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, writer));
+		assert.equal(again.outcome, 'already_started');
+		assert.deepEqual(Object.keys(again.job).sort(), ['attention', 'destination', 'final', 'reason', 'ref', 'status']);
+		assert.ok(!('title' in again.job) && !('lane' in again.job));
+		const full = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }));
+		assert.ok('lane' in full.job, 'con read la vista resta completa');
 	});
 });
