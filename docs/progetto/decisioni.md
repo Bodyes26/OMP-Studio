@@ -53,3 +53,11 @@ L’utente ha scelto «Titoli di testa», nello stile Overdrive, e la cartolina 
 ## Quarta review 1.11.0 (D-F1…D-F4)
 
 Abbinamento in rete locale confermato su entrambi gli schermi; commit di fine turno occupato ritentato dal frontend conservando la base; anteprime del Laboratorio dall'altra macchina solo con il permesso File e limite di 16 MiB (scelta dell'utente invece di «solo locali»); lo stage sopravvive agli spostamenti e un file tolto con rm --cached ferma l'operazione. Dettaglio e motivi in docs/DECISIONS.md. [sessione 01a23c36]
+
+## Accesso agenti: Principale come destinazione predefinita e ambito «tutti i progetti» (2026-12-08)
+
+- Gli avvii senza finestra (accesso agenti, telefono) e l'auto-avvio vanno nella Principale quando non ha un turno o una consegna in corso; una sessione viva ma ferma non è un agente al lavoro. Worktree nuovo solo se un altro agente ci lavora. Perché: richiesta di Maurizio («Regola generale per TUTTI i progetti Studio»), evitare worktree inutili.
+- La scelta e la riserva della Principale avvengono nell'host, in `startTaskFlow`, senza attese fra fotografia delle corsie e riserva (`MainLaneReservations`): due avvii simultanei non possono consegnare entrambi alla Principale. Nessun controllo separato lato client.
+- Principale ferma per quota: blocco con il motivo, niente worktree (un worktree finirebbe sulla stessa quota).
+- «Tutti i progetti» è un ambito, `manage` è un permesso: separati. I client esistenti non si allargano da soli (campo assente = elenco); il passaggio è manuale, con conferma, stessa credenziale.
+- Le cartelle si aprono solo per nome dentro la cartella dei progetti, con il confinamento del telefono; niente percorsi assoluti né GitHub. Aprire e creare non cambiano il progetto in primo piano. Chiudere avviene solo se la scheda non chiederebbe conferme. [sessione 01a2560b]
