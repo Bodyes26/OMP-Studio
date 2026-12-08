@@ -58,6 +58,7 @@ OMP Studio tools (MCP server "omp-studio"):
    A closed project or a folder must be opened first: studio_open_project {projectId} or
    {folder} (manage permission). It does not change what Maurizio sees in front.
 2. studio_enqueue_job {projectId, prompt, idempotencyKey} → save projectId, jobId, idempotencyKey.
+   Use a NEW idempotencyKey for every job (a key is unique per client, across projects).
    On timeout or error with outcome "unknown", call it again with the SAME idempotencyKey.
 3. studio_start_job {projectId, jobId}. Studio picks the main lane if it is free, otherwise a
    new worktree; report job.destination (kind, branch, reason) to Maurizio. If outcome is

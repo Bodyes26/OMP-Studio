@@ -720,3 +720,59 @@ describe('accesso agenti: perimetro dei progetti', () => {
 		assert.equal(remote.error?.code, 'unsupported');
 	});
 });
+
+describe('accesso agenti: review notturna (finalita\' e avvii in attesa)', () => {
+	it('un lavoro fallito sulla Principale resta finale quando parte il lavoro dopo', async () => {
+		let fx!: Fixture;
+		let next = 0;
+		fx = fixture({
+			runTask: (taskId) => {
+				next += 1;
+				return next === 1
+					? startInMain(fx, 'sess-F', [user(1), assistant(2, 'Errore del provider', 'error')])(taskId)
+					: startInMain(fx, 'sess-G', [user(1)], { isStreaming: true, agentState: 'working' })(taskId);
+			}
+		});
+		const a = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'A', idempotencyKey: 'fail-a' })).job.ref.jobId;
+		const b = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'B', idempotencyKey: 'fail-b' })).job.ref.jobId;
+		dataOf(await fx.call('start', { projectId: PROJECT, jobId: a }));
+		const failed = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId: a }));
+		assert.equal(failed.job.status, 'failed');
+		dataOf(await fx.call('start', { projectId: PROJECT, jobId: b }));
+		const later = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId: a }));
+		assert.equal(later.job.status, 'failed', 'uno stato finale non torna unknown');
+		assert.equal(later.job.final, true);
+	});
+
+	it('due avvii in attesa di un avvio bloccato non chiamano il dispatcher insieme', async () => {
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const fx = fixture({
+			runTask: async () => {
+				inFlight += 1;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				inFlight -= 1;
+				return { kind: 'blocked', code: 'main_blocked', reason: 'quota' };
+			}
+		});
+		const jobId = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'wait-1' })).job.ref.jobId;
+		const first = fx.call('start', { projectId: PROJECT, jobId });
+		await Promise.resolve();
+		const results = await Promise.all([first, fx.call('start', { projectId: PROJECT, jobId }), fx.call('start', { projectId: PROJECT, jobId })]);
+		for (const result of results) assert.equal(dataOf<StartData>(result).outcome, 'blocked');
+		assert.equal(maxInFlight, 1);
+		assert.equal(fx.calls.runTask, 3);
+	});
+});
+
+describe('accesso agenti: chiave di idempotenza per client', () => {
+	it('la stessa chiave in un altro progetto e\' un conflitto, senza consegna', async () => {
+		const fx = fixture();
+		const both: AgentPrincipal = { ...hermes, projects: [PROJECT, '/tmp/other'] };
+		dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'shared' }, both));
+		const reused = await fx.call('enqueue', { projectId: '/tmp/other', prompt: 'x', idempotencyKey: 'shared' }, both);
+		assert.equal(reused.error?.code, 'conflict');
+		assert.equal(fx.calls.deliver, 1);
+	});
+});

@@ -402,6 +402,27 @@ async fn frontend_errors_keep_known_codes_only() {
 }
 
 #[test]
+fn frontend_error_keeps_contract_details_but_not_overrides() {
+    let error = frontend_error(json!({
+        "code": "render_failed",
+        "message": "The preview renders with errors",
+        "outcome": "none",
+        "render": "render_errors",
+        "errors": ["Script error."]
+    }));
+    let body = error.to_json();
+    assert_eq!(body["code"], "render_failed");
+    assert_eq!(body["render"], "render_errors");
+    assert_eq!(body["errors"][0], "Script error.");
+    // Un campo in piu' non riscrive codice o esito.
+    let forged =
+        frontend_error(json!({ "code": "rm -rf", "outcome": "maybe", "jobId": "t-1" })).to_json();
+    assert_eq!(forged["code"], "failed");
+    assert_eq!(forged["outcome"], "none");
+    assert_eq!(forged["jobId"], "t-1");
+}
+
+#[test]
 fn invalid_client_input_is_rejected() {
     let fx = fixture("input");
     assert!(fx

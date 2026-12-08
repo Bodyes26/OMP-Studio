@@ -46,13 +46,14 @@ Tutti gli id sono espliciti: `projectId` (id del progetto in Studio, da `studio_
 
 `studio_enqueue_job {projectId, prompt, idempotencyKey}` usa la consegna idempotente della coda (la stessa del relay): il task e la ricevuta `agent:<clientId>:<chiave>` si scrivono nello stesso rename atomico di `.omp/tasks.json`. Risposta: `stage: "persisted"`, `created`, `autoStart: false`, `job`.
 
-- Stessa chiave, stesso prompt → stesso `jobId`, `created: false`. Stessa chiave, prompt diverso → `conflict`.
+- Stessa chiave, stesso prompt → stesso `jobId`, `created: false`. Stessa chiave, prompt diverso → `conflict`. La chiave vale **per client, non per progetto**: riusarla in un altro progetto risponde `conflict` (l'id del lavoro nasce da client e chiave).
+- Il confronto del prompt avviene prima della scrittura: due `enqueue` **simultanei** con la stessa chiave e prompt diversi possono restituire entrambi lo stesso lavoro (il primo arrivato). Usare una chiave nuova per ogni lavoro.
 - Il task ha `manualStartOnly`: l'auto-avvio di Studio non lo prende, anche con l'auto-avvio del progetto acceso.
 
 `studio_start_job {projectId, jobId, destination?}` usa il dispatcher comune della coda, lo stesso esecutore del telefono, senza dialoghi che spostano la finestra (R-AGA-24):
 
 - `destination: "default"` (predefinita): la **Principale** del progetto (il suo branch principale, qualunque nome abbia) se non ha un turno o una consegna in corso. Una sessione aperta ma ferma non conta come agente al lavoro: il task apre una conversazione nuova nella Principale, non si accoda né si inserisce in quella esistente. Un **worktree nuovo** nasce solo se un altro agente lavora (o sta partendo) sulla Principale.
-- Se la Principale è ferma per un altro motivo (quota esaurita) l'esito è `blocked` con `code: "main_blocked"` e il motivo; nessun worktree al suo posto. Anche gli altri impedimenti della Principale (terminale con input in sospeso, automazione che ha riservato il progetto) tornano come `blocked` con il loro motivo.
+- Se la Principale è ferma per un altro motivo (quota esaurita) l'esito è `blocked` con `code: "main_blocked"` e il motivo; nessun worktree al suo posto. Un progetto riservato da un'automazione risponde `failed` con il motivo (il lavoro resta in coda). Oggi una Principale **a terminale** con un testo a metà nell'input conta come occupata e il lavoro va in un worktree nuovo: scostamento noto da R-AGA-24, che chiederebbe `blocked`.
 - `destination: "new_worktree"`: worktree nuovo chiesto esplicitamente.
 - La scelta la fa Studio al momento dell'avvio con una **riserva atomica della Principale per progetto**: due avvii simultanei (due client, o un client e l'auto-avvio) non possono mandare entrambi un prompt alla Principale; il secondo la trova occupata. Conferme del dispatcher e quote restano quelle di sempre.
 - La risposta e `job.destination` portano `{kind: "main"|"worktree", laneId, branch, reason}`; `reason` è `main_idle`, `main_busy`, `new_lane_requested`, `lane_requested` o `resume` (oppure `null` se la scelta è avvenuta fuori da questa chiamata, per esempio dopo una conferma data in Studio). Lo stesso motivo compare nell'avviso nella sessione.
@@ -110,7 +111,7 @@ Ogni `studio_get_job` restituisce `cursor`, `updates[]` (dopo il cursore, max 50
 
 - `pending` (in produzione), `rendered` (Studio ha confermato il render senza errori), `render_errors`, `unconfirmed` (Studio non ha confermato in tempo), `failed` (file non salvato).
 
-`studio_present_preview` apre l'anteprima nel viewer di Studio sulla corsia del lavoro e porta la vista di Studio su quella corsia; non chiede il fuoco del sistema. L'arrivo di un evento `preview://new` non cambia mai la vista: lo fa solo questa azione esplicita.
+`studio_present_preview` apre l'anteprima nel viewer di Studio sulla corsia del lavoro e porta la vista di Studio su quella corsia; non chiede il fuoco del sistema. L'arrivo di un evento `preview://new` non cambia mai la vista: lo fa solo questa azione esplicita. Se Studio sta mostrando la copia **di un'altra macchina** dello stesso progetto la richiesta è `rejected` senza effetti: il passaggio fra copie (che porta con sé le modifiche non committate) lo decide Maurizio in Studio.
 
 `studio_get_preview_snapshot` fa rendere di nuovo il file al render host nascosto di Studio (stesso iframe `sandbox="allow-scripts"`, stessa CSP e stesso harness del viewer) e restituisce:
 
@@ -149,3 +150,7 @@ Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non
 - Le domande e le conferme si rispondono in Studio, non dal client.
 - Aggiornamenti e anteprime si leggono solo con la sessione del lavoro aperta in Studio (nessuna lettura del transcript da disco).
 - Nessuna notifica push: il client interroga `studio_get_job`.
+- Il modello non si sceglie per singolo lavoro: `studio_enqueue_job` non ha un campo modello e il task parte con modello e ruolo predefiniti di Studio per quel progetto.
+- Le ricevute di consegna durano 30 giorni: oltre, `studio_get_job`/`studio_list_jobs` non ritrovano più il lavoro (`not_found`) e la stessa chiave crea un lavoro nuovo. Studio conserva lo storico degli ultimi 50 lanci per progetto: un lavoro partito e uscito da quello storico può risultare `cancelled` (`removed_from_queue`).
+- `studio_list_jobs` restituisce gli ultimi 50 lavori del client, dopo il filtro per progetto.
+- Un lavoro finale (`completed`, `failed`, `interrupted`) letto mentre la sua sessione era aperta resta finale quando la corsia passa al lavoro dopo; dopo un riavvio di Studio vale solo il completamento registrato, altrimenti `unknown`.

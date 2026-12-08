@@ -18,6 +18,7 @@ import {
 	type AgentCommandEvent,
 	type AgentPrincipal,
 	type JobPreview,
+	type JobStatus,
 	type JobView
 } from './protocol.ts';
 import {
@@ -187,7 +188,10 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	 * Principale apre una sessione nuova per ogni task: il lavoro precedente
 	 * perde la sessione viva ma conserva riepilogo e anteprime.
 	 */
-	const retainedResults = new Map<string, { sessionId: string; summary: string; previews: JobPreview[] }>();
+	const retainedResults = new Map<
+		string,
+		{ sessionId: string; summary: string; previews: JobPreview[]; final: { status: JobStatus; reason: string } | null }
+	>();
 
 	function inScope(client: AgentPrincipal, projectId: string): boolean {
 		return client.allProjects || client.projects.includes(projectId);
@@ -297,7 +301,13 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const { input, origin, session } = jobInput(hostId, project, queuePath, jobId, receiptAt);
 		const job = buildJobView(input);
 		if (session?.sessionId) {
-			retainedResults.set(jobId, { sessionId: session.sessionId, summary: job.result?.summary ?? '', previews: job.previews });
+			retainedResults.set(jobId, {
+				sessionId: session.sessionId,
+				summary: job.result?.summary ?? '',
+				previews: job.previews,
+				// Uno stato finale non torna «sconosciuto» quando la corsia passa al lavoro dopo.
+				final: job.final ? { status: job.status, reason: job.reason } : null
+			});
 		}
 		return { job, origin, session };
 	}
@@ -488,6 +498,13 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			throw new AgentAccessFailure('invalid_request', `prompt exceeds ${MAX_PROMPT_LENGTH} characters`);
 		}
 		const deliveryId = `${deliveryPrefix(client)}${key}`;
+		// L'id del task nasce dalla sola consegna (client + chiave): la stessa
+		// chiave in un altro progetto darebbe due task con lo stesso id, e la
+		// coda li rimuove per id. La chiave vale quindi per client, non per progetto.
+		const projectKeyOfQueue = ctx.projectKey(queuePath);
+		if (ctx.deliveries(deliveryPrefix(client)).some((other) => other.deliveryId === deliveryId && other.projectKey !== projectKeyOfQueue)) {
+			throw new AgentAccessFailure('conflict', 'idempotencyKey already used by this client in another project; use a new key');
+		}
 		const known = ctx.receipt(queuePath, deliveryId);
 		if (known) {
 			// Stessa chiave, richiesta diversa: non si risponde con un lavoro
@@ -519,8 +536,11 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			throw new AgentAccessFailure('invalid_request', "destination must be 'default' or 'new_worktree'");
 		}
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const running = inflightStarts.get(jobId);
-		if (running) await running.catch(() => undefined);
+		// Si riguarda finche' c'e' un avvio in volo: due chiamate in attesa dello
+		// stesso avvio fallito non devono ripartire insieme.
+		for (let running = inflightStarts.get(jobId); running; running = inflightStarts.get(jobId)) {
+			await running.catch(() => undefined);
+		}
 		const before = view(event.hostId, project, queuePath, jobId, delivery.at);
 		if (before.ref.sessionId) return { outcome: 'already_started', destination: before.destination, job: before };
 		if (before.status === 'starting') return { outcome: 'starting', job: before };
@@ -587,10 +607,14 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		);
 		const byKey = new Map(projects.map((project) => [ctx.projectKey(project.canonicalProjectPath!), project]));
 		const jobs: JobView[] = [];
-		const deliveries = ctx.deliveries(deliveryPrefix(event.client)).slice(-MAX_LISTED_JOBS).reverse();
+		// Filtro prima del limite: un progetto non perde i suoi lavori per quelli degli altri.
+		const deliveries = ctx
+			.deliveries(deliveryPrefix(event.client))
+			.filter((delivery) => byKey.has(delivery.projectKey))
+			.slice(-MAX_LISTED_JOBS)
+			.reverse();
 		for (const delivery of deliveries) {
-			const project = byKey.get(delivery.projectKey);
-			if (!project) continue;
+			const project = byKey.get(delivery.projectKey)!;
 			jobs.push(view(event.hostId, project, project.canonicalProjectPath!, delivery.taskId, delivery.at));
 		}
 		return { jobs };

@@ -84,7 +84,7 @@ export interface JobInput {
 	 * corsia passa a un altro lavoro (la Principale apre una sessione nuova
 	 * per ogni task) il lavoro concluso conserva riepilogo e anteprime.
 	 */
-	retained?: { summary: string; previews: JobPreview[] } | null;
+	retained?: { summary: string; previews: JobPreview[]; final?: { status: JobStatus; reason: string } | null } | null;
 }
 
 /**
@@ -293,6 +293,7 @@ function derive(input: JobInput, questions: JobQuestion[]): Derived {
 	const session = input.session;
 	if (!session) {
 		if (input.completion) return { status: 'completed', reason: 'completed' };
+		if (input.retained?.final) return { ...input.retained.final };
 		if (input.lane && input.lane.status && input.lane.status !== 'active') {
 			return { status: 'interrupted', reason: 'lane_closed', detail: `Lane is ${input.lane.status}` };
 		}

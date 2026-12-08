@@ -147,3 +147,31 @@ describe('adapter MCP di Studio', () => {
 		for (const name of names) assert.doesNotMatch(name, /shell|pty|sql|exec|relay|ipc/i);
 	});
 });
+
+describe('adapter MCP di Studio: chiusura di stdin', () => {
+	it('risponde alle chiamate in corso anche se il client chiude stdin subito', async () => {
+		const socket = join(dir, 'slow.sock');
+		const server = createServer((connection) => {
+			createInterface({ input: connection }).once('line', () => {
+				setTimeout(() => connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { frontendReady: true } })}\n`), 300);
+			});
+		});
+		await new Promise<void>((resolve) => server.listen(socket, resolve));
+		try {
+			const child = spawn(process.execPath, [join(ROOT, 'agent-mcp', 'studio-mcp.mjs')], {
+				stdio: ['pipe', 'pipe', 'inherit'],
+				env: { OMP_STUDIO_MCP_CREDENTIAL: credential('slow', socket) }
+			});
+			let out = '';
+			child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+			child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'studio_status', arguments: {} } })}\n`);
+			const code = await new Promise<number | null>((resolve) => child.on('exit', resolve));
+			assert.equal(code, 0);
+			const reply = JSON.parse(out.trim()) as { id: number; result: ToolResult };
+			assert.equal(reply.id, 7);
+			assert.equal(reply.result.structuredContent?.hostId, 'host-1');
+		} finally {
+			server.close();
+		}
+	});
+});

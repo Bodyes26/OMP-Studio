@@ -12,6 +12,11 @@
 //! persistente e revocabile, con permessi suoi, e non deve ereditare ne' i
 //! privilegi del telefono ne' quelli del collegamento fra computer.
 
+// Senza socket Unix (Windows) il trasporto non esiste e la catena dei comandi
+// resta senza chiamanti: il lint del codice morto bloccherebbe clippy con
+// `-D warnings` nella build Windows, che qui e' voluta e dichiarata.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 #[cfg(unix)]
 mod server;
 #[cfg(test)]
@@ -132,19 +137,31 @@ pub struct AccessError {
     pub code: &'static str,
     pub message: String,
     pub outcome: &'static str,
+    /// Campi in piu' del contratto (`render`, `errors`, `preview`, `jobId`,
+    /// `job`, ...) riportati dalla WebView: mai codice, messaggio o esito.
+    pub details: serde_json::Map<String, Value>,
 }
 
 impl AccessError {
     fn none(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(code, message, "none")
+    }
+
+    fn new(code: &'static str, message: impl Into<String>, outcome: &'static str) -> Self {
         Self {
             code,
             message: message.into(),
-            outcome: "none",
+            outcome,
+            details: serde_json::Map::new(),
         }
     }
 
     fn to_json(&self) -> Value {
-        json!({ "code": self.code, "message": self.message, "outcome": self.outcome })
+        let mut body = self.details.clone();
+        body.insert("code".into(), json!(self.code));
+        body.insert("message".into(), json!(self.message));
+        body.insert("outcome".into(), json!(self.outcome));
+        Value::Object(body)
     }
 }
 
@@ -896,21 +913,21 @@ impl AgentAccess {
         match tokio::time::timeout(op.timeout(), receiver).await {
             Ok(Ok(Ok(data))) => Ok(data),
             Ok(Ok(Err(error))) => Err(frontend_error(error)),
-            Ok(Err(_)) => Err(AccessError {
-                code: "internal",
-                message: "Studio dropped the request".into(),
-                outcome: "unknown",
-            }),
+            Ok(Err(_)) => Err(AccessError::new(
+                "internal",
+                "Studio dropped the request",
+                "unknown",
+            )),
             Err(_) => {
                 self.pending.lock().remove(&command_id);
-                Err(AccessError {
-                    code: "timeout",
-                    message: format!(
+                Err(AccessError::new(
+                    "timeout",
+                    format!(
                         "Studio did not answer '{}' in time; the outcome is unknown. Read the state again (get_job/list_jobs) instead of retrying blindly",
                         op.name()
                     ),
-                    outcome: "unknown",
-                })
+                    "unknown",
+                ))
             }
         }
     }
@@ -938,8 +955,8 @@ impl AgentAccess {
     }
 }
 
-/// Errore riportato dalla WebView: si tengono codice e messaggio, e i campi
-/// in piu' (domande, conferme) restano nel corpo per il client.
+/// Errore riportato dalla WebView: codice dalla lista nota, messaggio, esito
+/// e i campi in piu' del contratto (stato del render, lavoro, domande).
 fn frontend_error(error: Value) -> AccessError {
     const KNOWN: &[&str] = &[
         "not_found",
@@ -971,11 +988,14 @@ fn frontend_error(error: Value) -> AccessError {
         Some("unknown") => "unknown",
         _ => "none",
     };
-    AccessError {
-        code,
-        message,
-        outcome,
+    let mut failure = AccessError::new(code, message, outcome);
+    if let Value::Object(fields) = error {
+        failure.details = fields
+            .into_iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "code" | "message" | "outcome"))
+            .collect();
     }
+    failure
 }
 
 /// Stato gestito da Tauri.

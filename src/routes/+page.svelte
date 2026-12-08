@@ -141,6 +141,7 @@
 	import { startRemoteProjection } from '#lib/remote/projection.svelte.ts';
 	import { setupRemoteCommands, toDispatchOutcome, type RunTaskOutcome, RemoteCommandFailure, type RemoteCommandExecutor } from '#lib/remote/commands.ts';
 	import { setupAgentAccess } from '#lib/agentAccess/setup.ts';
+	import { AgentAccessFailure } from '#lib/agentAccess/protocol.ts';
 	import type { AgentCloseOutcome, AgentCloseReason } from '#lib/agentAccess/handler.ts';
 	import { createTaskCommands } from '#lib/remote/taskCommands.ts';
 	import { abortRemoteLane, sendRemotePrompt, stageRemoteAttachment, refreshRemoteContext, compactRemoteContext } from '#lib/remote/sessionCommands.ts';
@@ -1814,6 +1815,17 @@
 	 * finestra non prende il fuoco di sistema.
 	 */
 	async function presentAgentPreview(projectId: string, laneId: string, filePath: string): Promise<void> {
+		// Se Studio mostra la copia di un'altra macchina dello stesso progetto,
+		// entrare nella copia locale e' un passaggio fra macchine (porta con se'
+		// le modifiche non committate, R-MI-63): non lo decide un client esterno.
+		const from = projectStore.activeProject;
+		const to = projectStore.projects.find((copy) => copy.id === projectId);
+		if (from && to && from.id !== to.id && projectOrder.copiesOf(from).some((copy) => copy.id === to.id)) {
+			throw new AgentAccessFailure(
+				'rejected',
+				'Studio is showing another machine copy of this project; Maurizio switches copy in Studio, then present again'
+			);
+		}
 		laneSurfaceStore.setLanePreview(projectId, laneId, filePath);
 		await enterCopy(projectId, { laneId });
 	}

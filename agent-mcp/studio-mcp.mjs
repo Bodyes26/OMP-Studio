@@ -444,7 +444,7 @@ async function handleMessage(message) {
 								capabilities: { tools: { listChanged: false } },
 								serverInfo: SERVER_INFO,
 								instructions:
-									'Tools to hand work to OMP Studio on this Mac and read it back. Always pass explicit projectId/jobId; save jobId, idempotencyKey and cursor to resume later. Questions and confirmations are answered by the user in Studio.'
+									'Tools to hand work to OMP Studio on this Mac and read it back. Always pass explicit projectId/jobId (never the project in front); save jobId, idempotencyKey and cursor to resume later, and retry enqueue only with the same idempotencyKey. studio_start_job uses the main lane when it is free, otherwise a new worktree. Poll studio_get_job (no push). Agent questions and dispatch confirmations are answered by the user in Studio: report where, never answer or approve them yourself.'
 							}
 						})
 					: undefined;
@@ -468,6 +468,9 @@ async function handleMessage(message) {
 
 function main() {
 	const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+	// Chiamate ancora aperte: un client che chiude stdin subito dopo la richiesta
+	// riceve comunque la risposta, invece di un'azione eseguita in Studio senza esito.
+	const pending = new Set();
 	lines.on('line', (line) => {
 		if (!line.trim()) return;
 		let message;
@@ -477,9 +480,13 @@ function main() {
 			send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
 			return;
 		}
-		void handleMessage(message);
+		const call = handleMessage(message);
+		pending.add(call);
+		void call.finally(() => pending.delete(call));
 	});
-	lines.on('close', () => process.exit(0));
+	lines.on('close', () => {
+		void Promise.allSettled([...pending]).then(() => process.exit(0));
+	});
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
