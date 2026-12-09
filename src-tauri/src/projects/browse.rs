@@ -159,7 +159,7 @@ fn comparable_path(path: &Path) -> String {
     let text = strip_verbatim_prefix(&display_path(path));
     #[cfg(target_os = "windows")]
     {
-        return text.to_lowercase();
+        text.to_lowercase()
     }
     #[cfg(not(target_os = "windows"))]
     {
