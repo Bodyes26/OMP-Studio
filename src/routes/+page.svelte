@@ -203,6 +203,7 @@
 		type LaneDiagramPayload,
 		type LanePreviewPayload
 	} from '#lib/stores/laneSurfaces.svelte.ts';
+	import { sessionOpenItems, type SessionOpenItems } from '#lib/stores/sessionOpenItems.ts';
 	import LabPreview from '#lib/lab/LabPreview.svelte';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import PreviewRenderHost from '#lib/prototype/PreviewRenderHost.svelte';
@@ -3975,6 +3976,46 @@
 	 */
 	let pendingResumeSessionId = $state<string | null>(null);
 
+	/**
+	 * File e anteprima aperti per sessione: si ricordano a ogni cambio dei tab
+	 * della corsia mostrata, cosi' riprendendo la sessione dallo storico si
+	 * riaprono. Scrive solo un cambio dei tab: se cambia la sessione con gli
+	 * stessi tab (ripresa, nuova chat), quei tab sono della sessione lasciata.
+	 */
+	let lastOpenItemsSignature = '';
+	$effect(() => {
+		const proj = projectStore.activeProject;
+		if (!proj) return;
+		// Una superficie nata su una chiave nuova si vede solo dal contatore.
+		void laneSurfaceStore.version;
+		const surface = laneSurfaceStore.getLaneSurface(proj.id, proj.lane.laneId);
+		const items: SessionOpenItems = {
+			openFiles: [...proj.lane.openFiles],
+			activeFile: proj.lane.activeFile,
+			previewFile: surface.surface === 'preview' ? surface.previewFile : null
+		};
+		const signature = JSON.stringify([proj.id, proj.lane.laneId, items]);
+		const sessionId = proj.lane.surface === 'gui'
+			? registeredSessionFor(proj)?.sessionId
+			: terminalMeta[runtimeKey(proj)]?.sessionId;
+		if (signature === lastOpenItemsSignature) return;
+		lastOpenItemsSignature = signature;
+		if (sessionId) sessionOpenItems.remember(sessionId, items);
+	});
+
+	/**
+	 * Riapre file e anteprima che la sessione aveva quando e' stata lasciata,
+	 * accanto ai tab gia' aperti: chiuderli rischierebbe modifiche non salvate.
+	 */
+	function restoreSessionOpenItems(project: Project, laneId: string, saved: SessionOpenItems | null) {
+		// I tab sono della corsia mostrata; una in secondo piano tiene i suoi.
+		if (!saved || project.lane.laneId !== laneId) return;
+		for (const file of saved.openFiles) projectStore.openFile(project.id, file);
+		if (saved.activeFile) projectStore.openFile(project.id, saved.activeFile);
+		if (saved.previewFile) laneSurfaceStore.setLanePreview(project.id, laneId, saved.previewFile);
+		else if (saved.openFiles.length > 0) laneSurfaceStore.closeLaneSurface(project.id, laneId);
+	}
+
 	async function handleResumeSession(projectId: string, sessionId: string, laneId?: string) {
 		pendingResumeSessionId = sessionId;
 		try {
@@ -4033,12 +4074,15 @@
 		terminalBusy[key] = true;
 		agentErrors[key] = null;
 		try {
+			// Letto prima della ripresa: da li' in poi la corsia scrive sotto la nuova sessione.
+			const saved = sessionOpenItems.get(sessionId);
 			if (lane.surface === 'gui') {
 				// `agentSessionFor` e non `getOrCreateAgentSession`: quest'ultimo
 				// avvierebbe un processo sulla sessione precedente proprio mentre
 				// la stiamo chiudendo per riprenderne un'altra.
 				const session = agentSessionFor(project, lane);
 				await session.reopen(sessionId);
+				restoreSessionOpenItems(project, lane.laneId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: project.canonicalProjectPath, sessionId }
@@ -4047,6 +4091,7 @@
 				const term = terminalSessionFor(project, lane.laneId);
 				if (!term) throw new Error(m.ui__page_terminale_non_pronto_6be5());
 				await term.resumeSession(sessionId);
+				restoreSessionOpenItems(project, lane.laneId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: project.canonicalProjectPath, sessionId }
