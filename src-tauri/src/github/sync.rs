@@ -2585,12 +2585,11 @@ mod tests {
         // Un trasporto `ext::` che dorme e poi serve davvero il repository:
         // il fetch e' lento ma riesce, senza dipendere dalla rete vera.
         run_git_test_cmd(&setup.work_b, &["config", "protocol.ext.allow", "always"]);
-        let remote = setup.container.join("remote.git");
-        let command = format!("sleep 2; exec git-upload-pack {}", remote.display());
-        let escaped = command.replace(' ', "% ");
+        // Percorso relativo alla copia, come l'origin della fixture: i backslash
+        // di un percorso assoluto Windows diventerebbero escape per Git Bash.
         run_git_test_cmd(
             &setup.work_b,
-            &["remote", "set-url", "origin", &format!("ext::sh -c {escaped}")],
+            &["remote", "set-url", "origin", "ext::sh -c sleep% 2;% exec% git-upload-pack% ../remote.git"],
         );
 
         // La scrittura arriva mentre il fetch dorme, prima dell'istantanea.
