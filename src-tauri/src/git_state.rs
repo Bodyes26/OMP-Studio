@@ -285,16 +285,27 @@ pub(crate) fn git_paths(root: &Path) -> Option<GitPaths> {
     Some(GitPaths { git_dir, common_dir, work_tree })
 }
 
-fn git_cli_path(root: &Path, args: &[&str]) -> Option<PathBuf> {
+/// Unico punto da cui questo modulo lancia `git`: su Windows senza
+/// `CREATE_NO_WINDOW` ogni lettura dello stato (watcher e poll del frontend)
+/// apriva una finestra di console.
+fn git_output(root: &Path, args: &[&str]) -> Option<std::process::Output> {
     note_spawn();
-    let out = std::process::Command::new("git")
-        .current_dir(root)
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(root)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd.output().ok()
+}
+
+fn git_cli_path(root: &Path, args: &[&str]) -> Option<PathBuf> {
+    let out = git_output(root, args)?;
     if !out.status.success() {
         return None;
     }
@@ -393,15 +404,7 @@ fn root_commit(root: &Path) -> Option<String> {
     if let Some(commit) = crate::git_read::root_commit(root) {
         return Some(commit);
     }
-    note_spawn();
-    let out = std::process::Command::new("git")
-        .current_dir(root)
-        .args(["rev-list", "--max-parents=0", "HEAD"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let out = git_output(root, &["rev-list", "--max-parents=0", "HEAD"])?;
     if !out.status.success() {
         return None;
     }
@@ -413,15 +416,7 @@ fn root_commit(root: &Path) -> Option<String> {
 }
 
 fn git_remote_url(root: &Path) -> Option<String> {
-    note_spawn();
-    let out = std::process::Command::new("git")
-        .current_dir(root)
-        .args(["remote", "get-url", "origin"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let out = git_output(root, &["remote", "get-url", "origin"])?;
     if !out.status.success() {
         return None;
     }
@@ -449,15 +444,7 @@ fn local_heads(root: &Path) -> Option<Vec<(String, String)>> {
     if let Some(heads) = crate::git_read::local_heads(root) {
         return Some(heads);
     }
-    note_spawn();
-    let out = std::process::Command::new("git")
-        .current_dir(root)
-        .args(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let out = git_output(root, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"])?;
     if !out.status.success() {
         return None;
     }
