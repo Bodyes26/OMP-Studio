@@ -72,3 +72,5 @@ Prima della stabile 1.11.0 (review statica di 5ddc92bf): correggere rollback Git
 Accesso agenti (R-AGA): come provare nell'app reale coda→corsia→anteprima→snapshot senza avviare una seconda istanza di Studio (AGENTS.md lo vieta)? Opzioni: provarlo dopo l'integrazione nella Nightly, oppure autorizzare un'istanza demo separata (sh.omp.studio.agentdemo). [sessione 01a254bd]
 
 Accesso agenti (2026-12-08, review notturna): una Principale a terminale con input in sospeso manda il lavoro in un worktree invece di dare blocked come chiede R-AGA-24; nessuna build Windows dell'accesso agenti è mai stata osservata (gate cloud fermo su bun audit/DOMPurify); da provare sull'app nuova «Presenta» con copia remota e snapshot PNG reale. [commit d866f30]
+
+Prestazioni ×100 (PERF-002…015): manca il confronto prima/dopo su build installate Mac↔Windows, inclusi peer a versione mista e annunci persi. Misurare i fetch da origin nel budget Git totale senza diradarli, e verificare il limite di R-MI-57 anche quando i repository superano la finestra del battito. Evidenza e procedura: docs/PLAN.md, sezione Prestazioni, e docs/requisiti/prestazioni.md. [sessione 01a25ed7]
