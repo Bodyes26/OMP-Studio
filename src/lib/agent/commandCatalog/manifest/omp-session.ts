@@ -174,6 +174,42 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 		}
 	},
 	{
+		id: 'perf',
+		origin: 'omp',
+		category: 'info',
+		icon: 'IconQuota',
+		control: 'action',
+		supported: [...STATUS_LINE_PLACEMENTS],
+		defaultPlacement: null,
+		argsHint: '[days]',
+		text: {
+			it: {
+				title: 'Prestazioni di omp',
+				summary: 'Mostra il rapporto sui consumi di CPU e sugli stalli del ciclo degli eventi di omp.',
+				benefits: [
+					'Indica le funzioni che consumano più CPU e gli stalli più lunghi',
+					'Legge i campioni già raccolti: per raccoglierli durante i turni, attiva dev.perfSampling (spento di default)'
+				],
+				examples: [
+					{ command: '/perf', note: 'Mostra il rapporto degli ultimi 7 giorni' },
+					{ command: '/perf 1', note: 'Mostra il rapporto dell’ultimo giorno (intervallo ammesso: 1–30 giorni)' }
+				]
+			},
+			en: {
+				title: 'omp Performance',
+				summary: 'Show a report on CPU usage and event-loop stalls in omp.',
+				benefits: [
+					'Highlights the functions using the most CPU and the longest stalls',
+					'Reads existing samples: enable dev.perfSampling (off by default) to collect them during agent runs'
+				],
+				examples: [
+					{ command: '/perf', note: 'Show the report for the last 7 days' },
+					{ command: '/perf 1', note: 'Show the report for the last day (accepted range: 1–30 days)' }
+				]
+			}
+		}
+	},
+	{
 		id: 'stats',
 		origin: 'omp',
 		category: 'info',
