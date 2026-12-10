@@ -15,6 +15,11 @@ pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
 /// secondi (PF-L1, PF-L3). Una macchina che non la annuncia continua a
 /// ricevere i poll di oggi (R-MI-10).
 pub(crate) const CAPABILITY_GIT_STATE: &str = "git-state/1";
+/// Capacita' annunciata all'hello: il battito porta anche l'impronta dei
+/// file Git e la salute del watcher di ogni radice, cosi' il controllo di
+/// sicurezza dei progetti di questa macchina non costa richieste (RV11-03,
+/// PERF-004).
+pub(crate) const CAPABILITY_GIT_STATE_BEAT: &str = "git-state-beat/1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +70,10 @@ fn one() -> u32 { 1 }
 pub(crate) struct HeadsAnnounce {
     pub root: String,
     pub fingerprint: String,
+    /// Impronta dei file Git e salute del watcher (RV11-03). Assente dalle
+    /// versioni precedenti, che a loro volta ignorano il campo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

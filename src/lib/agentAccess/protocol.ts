@@ -50,7 +50,8 @@ export type AgentErrorCode =
 	| 'project_not_allowed'
 	| 'invalid_request'
 	| 'render_failed'
-	| 'conflict';
+	| 'conflict'
+	| 'studio_unavailable';
 
 export class AgentAccessFailure extends Error {
 	readonly code: AgentErrorCode;

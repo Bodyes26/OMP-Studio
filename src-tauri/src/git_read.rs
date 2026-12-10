@@ -100,10 +100,12 @@ pub(crate) fn is_inside_work_tree(path: &Path) -> Option<bool> {
 }
 
 /// `remote get-url <name>` letto dalla configurazione (nessun processo).
-pub(crate) fn remote_url(path: &Path, name: &str) -> Option<String> {
+/// `Some(None)`: gix ha letto la configurazione e il remote non c'e';
+/// `None`: gix non risponde, decide la CLI.
+pub(crate) fn remote_url(path: &Path, name: &str) -> Option<Option<String>> {
     let repo = open(path)?;
     let key = format!("remote.{name}.url");
-    repo.config_snapshot().string(key.as_str()).map(|url| url.to_string())
+    Some(repo.config_snapshot().string(key.as_str()).map(|url| url.to_string()))
 }
 
 /// Cime di tutti i rif che viaggiano con le copie (`refs/heads`,
@@ -302,7 +304,7 @@ mod tests {
         init_repo(&root);
         assert!(git_ok(&root, &["remote", "add", "origin", "https://github.com/Owner/Repo.git"]));
 
-        assert_eq!(remote_url(&root, "origin").as_deref(), Some("https://github.com/Owner/Repo.git"));
+        assert_eq!(remote_url(&root, "origin").flatten().as_deref(), Some("https://github.com/Owner/Repo.git"));
         assert_eq!(Some("main".to_string()), head_branch(&root));
         assert_eq!(Some(false), is_shallow(&root));
         assert_eq!(Some(true), is_inside_work_tree(&root));

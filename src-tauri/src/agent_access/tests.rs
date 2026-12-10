@@ -344,6 +344,86 @@ async fn unanswered_commands_time_out_with_unknown_outcome() {
     assert_eq!(response["error"]["outcome"], json!("unknown"));
 }
 
+/// RV11-25: una lettura scaduta non ha effetti, l'esito e' «nessuno».
+#[tokio::test(start_paused = true)]
+async fn unanswered_reads_time_out_with_no_outcome() {
+    let fx = fixture("timeout-read");
+    let (client, token) = enabled_client(&fx, &[Scope::Read], &["/demo"]);
+    fx.access.set_frontend_ready(true);
+    let response = fx
+        .access
+        .handle_line(&line(&client, &token, "get_job", json!({ "projectId": "/demo", "jobId": "j1" })))
+        .await;
+    assert_eq!(error_code(&response), "timeout");
+    assert_eq!(response["error"]["outcome"], json!("none"));
+}
+
+/// RV11-19: revocare il client o spegnere l'accesso chiude il comando gia'
+/// consegnato alla finestra; la WebView, che lo chiede prima del passo
+/// irreversibile, non lo esegue. Un altro client non viene toccato.
+#[tokio::test]
+async fn revoking_or_disabling_cancels_commands_in_flight() {
+    let fx = fixture("in-flight");
+    let (client, token) = enabled_client(&fx, &[Scope::Start], &["/demo"]);
+    let other = fx.access.create_client("Altro", &[Scope::Start], &["/demo".to_string()], false).unwrap();
+    let (other_client, other_token) = credential(&fx.access, &other);
+    fx.access.set_frontend_ready(true);
+    let send = |client: &str, token: &str| {
+        let access = fx.access.clone();
+        let request = line(client, token, "start", json!({ "projectId": "/demo", "jobId": "j1" }));
+        tokio::spawn(async move { access.handle_line(&request).await })
+    };
+    let first = send(&client, &token);
+    let second = send(&other_client, &other_token);
+    while fx.events.lock().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let command = |owner: &str| {
+        fx.events.lock().iter().find(|event| event.client.id == owner).unwrap().command_id.clone()
+    };
+    let (first_id, second_id) = (command(&client), command(&other_client));
+    assert!(fx.access.command_alive(&first_id));
+
+    fx.access.revoke_client(&client).unwrap();
+    assert!(!fx.access.command_alive(&first_id), "revocato: la finestra non deve avviare");
+    assert!(fx.access.command_alive(&second_id), "l'altro client resta");
+    let response = first.await.unwrap();
+    assert_eq!(error_code(&response), "studio_unavailable");
+    assert_eq!(response["error"]["outcome"], json!("unknown"));
+
+    fx.access.set_enabled_flag(false).unwrap();
+    assert!(!fx.access.command_alive(&second_id), "accesso spento");
+    assert_eq!(error_code(&second.await.unwrap()), "studio_unavailable");
+}
+
+/// RV11-24: un projectId con caratteri di controllo o troppo lungo si
+/// rifiuta prima di qualsiasi effetto e non finisce nel log.
+#[tokio::test]
+async fn project_ids_with_control_characters_are_rejected() {
+    let fx = fixture("project-id");
+    let (client, token) = enabled_client(&fx, &[Scope::Read], &[]);
+    fx.access.set_frontend_ready(true);
+    for project in ["/demo\nesito=ok", "/demo\u{1b}[31m", &"p".repeat(300)] {
+        let response = fx
+            .access
+            .handle_line(&line(&client, &token, "list_lanes", json!({ "projectId": project })))
+            .await;
+        assert_eq!(error_code(&response), "invalid_request", "{project:?}");
+        assert_eq!(response["error"]["outcome"], json!("none"));
+    }
+    assert!(fx.events.lock().is_empty(), "nessun comando consegnato alla finestra");
+}
+
+/// RV11-26: il token nuovo ha 256 bit (64 caratteri esadecimali) e due token
+/// non coincidono.
+#[test]
+fn new_tokens_are_256_bit() {
+    let first = generate_token();
+    assert_eq!(first.len(), 64);
+    assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(first, generate_token());
+}
+
 #[tokio::test]
 async fn window_reload_releases_pending_commands() {
     let fx = fixture("reload");

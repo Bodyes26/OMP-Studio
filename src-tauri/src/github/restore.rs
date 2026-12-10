@@ -286,8 +286,16 @@ pub(crate) fn settle(
     pending: &PendingRestore,
     verified: bool,
 ) -> Option<String> {
-    if verified && clear(dir, pending).is_ok() {
-        return None;
+    if verified {
+        // Un errore transitorio (lock dei rif sotto carico) non deve lasciare
+        // un backup gia' consumato: si registra e si riprova una volta.
+        let cleared = clear(dir, pending).or_else(|error| {
+            crate::studio_log::warn("copies", format!("riferimento {} non tolto, nuovo tentativo: {error}", pending.reference));
+            clear(dir, pending)
+        });
+        if cleared.is_ok() {
+            return None;
+        }
     }
     Some(recovery_hint(&pending.reference))
 }

@@ -11,6 +11,14 @@
  */
 
 export const GIT_SAFETY_INTERVAL_MS = 5 * 60_000;
+/** Gemelle: una richiesta d'impronta per macchina ogni dieci minuti, anche
+ * se i controlli locali scattano piu' spesso (D-R1, PERF-004). */
+export const REMOTE_SAFETY_INTERVAL_MS = 10 * 60_000;
+/** Progetto attivo oltre il tetto del watcher: rilettura ogni minuto (D-R5). */
+export const DEGRADED_CHECK_MS = 60_000;
+/** Nuovi tentativi del watcher dopo un errore: da 5 s a 5 min (RV11-05). */
+export const WATCH_RETRY_MIN_MS = 5_000;
+export const WATCH_RETRY_MAX_MS = 5 * 60_000;
 const DEFAULT_COOLDOWN_MS = 5_000;
 
 export type GitSafetyReason = 'interval' | 'focus';
@@ -21,7 +29,6 @@ export interface GitSafetyClock {
 	now(): number;
 	/** Vero quando la finestra è nascosta: nessun tick viene pianificato. */
 	isHidden(): boolean;
-	hasFocus(): boolean;
 }
 
 export interface GitSafetyPollerOptions {
@@ -49,7 +56,6 @@ function realClock(): GitSafetyClock {
 		clearTimeout: (id) => window.clearTimeout(id),
 		now: () => Date.now(),
 		isHidden: () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
-		hasFocus: () => (typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : true)
 	};
 }
 
@@ -167,4 +173,108 @@ export function planGitSafetyCheck(
 		else fingerprint.push(project.id);
 	}
 	return { full, fingerprint };
+}
+
+/** Un progetto da confrontare nel controllo di sicurezza. */
+export interface GitSafetyCandidate {
+	id: string;
+	machine: string;
+	path: string;
+}
+
+export interface GitSafetyRoundDeps {
+	now(): number;
+	/** Una sola richiesta per macchina: per ogni percorso, se va riletto. */
+	changed(machine: string, paths: string[]): Promise<boolean[]>;
+	refresh(id: string): void;
+}
+
+/**
+ * Giro del controllo di sicurezza sui progetti non attivi (RV11-03). Le
+ * macchine si controllano in parallelo, cosi' una gemella lenta non ritarda
+ * le altre. Una gemella che annuncia l'impronta nel battito (`beats`) non
+ * riceve richieste; una vecchia al massimo ogni `REMOTE_SAFETY_INTERVAL_MS`,
+ * anche quando il giro lo fa partire il rientro a fuoco.
+ */
+export class GitSafetyRound {
+	private lastRemote = new Map<string, number>();
+	private running = false;
+
+	private readonly localMachine: string;
+	private readonly beats: (machine: string) => boolean;
+	private readonly remoteIntervalMs: number;
+
+	constructor(
+		localMachine: string,
+		beats: (machine: string) => boolean,
+		remoteIntervalMs = REMOTE_SAFETY_INTERVAL_MS
+	) {
+		this.localMachine = localMachine;
+		this.beats = beats;
+		this.remoteIntervalMs = remoteIntervalMs;
+	}
+
+	/** `false` se un giro precedente e' ancora in corso: il chiamante lo registra. */
+	async run(candidates: readonly GitSafetyCandidate[], deps: GitSafetyRoundDeps): Promise<boolean> {
+		if (this.running) return false;
+		this.running = true;
+		try {
+			const groups = new Map<string, GitSafetyCandidate[]>();
+			for (const candidate of candidates) {
+				const list = groups.get(candidate.machine);
+				if (list) list.push(candidate);
+				else groups.set(candidate.machine, [candidate]);
+			}
+			const now = deps.now();
+			await Promise.all(
+				[...groups].map(async ([machine, list]) => {
+					if (machine !== this.localMachine) {
+						if (this.beats(machine)) return;
+						const last = this.lastRemote.get(machine);
+						if (last !== undefined && now - last < this.remoteIntervalMs) return;
+						this.lastRemote.set(machine, now);
+					}
+					const changed = await deps.changed(
+						machine,
+						list.map((candidate) => candidate.path)
+					);
+					list.forEach((candidate, index) => {
+						if (changed[index]) deps.refresh(candidate.id);
+					});
+				})
+			);
+			return true;
+		} finally {
+			this.running = false;
+		}
+	}
+}
+
+/**
+ * Attesa fra i tentativi di accendere il watcher di un repository (RV11-05):
+ * un watcher che fallisce non va ritentato a ogni lettura.
+ */
+export class WatchBackoff {
+	private retries = new Map<string, { at: number; delay: number }>();
+
+	private readonly now: () => number;
+
+	constructor(now: () => number = Date.now) {
+		this.now = now;
+	}
+
+	canTry(key: string): boolean {
+		const retry = this.retries.get(key);
+		return !retry || this.now() >= retry.at;
+	}
+
+	failed(key: string): void {
+		const previous = this.retries.get(key)?.delay;
+		const delay = previous === undefined ? WATCH_RETRY_MIN_MS : Math.min(WATCH_RETRY_MAX_MS, previous * 2);
+		this.retries.set(key, { at: this.now() + delay, delay });
+	}
+
+	succeeded(key: string): void {
+		this.retries.delete(key);
+	}
 }

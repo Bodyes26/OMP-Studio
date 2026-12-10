@@ -49,6 +49,8 @@ const SOCKET_FILE: &str = "studio.sock";
 const CLIENTS_DIR: &str = "clients";
 const MAX_CLIENTS: usize = 16;
 const MAX_PROJECTS_PER_CLIENT: usize = 64;
+/// Un id di progetto e' corto: oltre e' una richiesta sbagliata (RV11-24).
+const MAX_PROJECT_ID_LEN: usize = 256;
 
 /// Permesso di un client (R-AGA-04). `Manage` (aprire, riaprire, creare e
 /// chiudere progetti) e' separato dall'ambito dei progetti: vedere tutti i
@@ -263,6 +265,21 @@ impl Op {
         }
     }
 
+    /// Operazioni senza effetti: scadute, l'esito e' certamente «nessuno»
+    /// e si possono ripetere (RV11-25).
+    fn read_only(self) -> bool {
+        matches!(
+            self,
+            Self::Status
+                | Self::ListProjects
+                | Self::ListLanes
+                | Self::ListJobs
+                | Self::GetJob
+                | Self::PreviewSnapshot
+                | Self::SearchProjects
+        )
+    }
+
     /// Attesa massima della risposta della WebView. L'avvio crea un worktree
     /// e apre la sessione; lo snapshot aspetta il render host, che serve una
     /// richiesta alla volta.
@@ -325,7 +342,9 @@ pub struct AgentAccess {
     config: Mutex<AccessConfig>,
     frontend: Box<dyn Frontend>,
     frontend_ready: AtomicBool,
-    pending: Mutex<HashMap<String, oneshot::Sender<PendingResult>>>,
+    /// Comandi consegnati alla WebView in attesa di risposta, con il client
+    /// che li ha chiesti: una revoca chiude solo i suoi (RV11-19).
+    pending: Mutex<HashMap<String, (String, oneshot::Sender<PendingResult>)>>,
     last_used: Mutex<HashMap<String, u64>>,
     last_error: Mutex<Option<String>>,
     #[cfg(unix)]
@@ -348,14 +367,15 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Token a 256 bit dal generatore del sistema (via `uuid` v4, che usa
-/// `getrandom`): due UUID danno 244 bit casuali, abbastanza per un segreto
-/// locale che non lascia mai la macchina.
+/// Token a 256 bit: tre UUID v4 (366 bit casuali dal generatore del sistema,
+/// via `getrandom`) compressi con SHA-256, cosi' lunghezza e formato restano
+/// quelli dei token gia' emessi (RV11-26).
 fn generate_token() -> String {
-    let mut bytes = Vec::with_capacity(32);
-    bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-    bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-    hex(&bytes)
+    let mut seed = Vec::with_capacity(48);
+    for _ in 0..3 {
+        seed.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    hex(&Sha256::digest(&seed))
 }
 
 pub fn token_hash(token: &str) -> String {
@@ -536,7 +556,7 @@ impl AgentAccess {
         if !ready {
             // Una WebView che si ricarica non rispondera' piu' ai comandi
             // partiti prima: si chiudono subito invece di aspettare il timeout.
-            for (_, sender) in pending.drain() {
+            for (_, (_, sender)) in pending.drain() {
                 let _ = sender.send(Err(json!({
                     "code": "not_ready",
                     "message": "Studio window reloaded before answering; outcome unknown, read the job state again",
@@ -661,6 +681,9 @@ impl AgentAccess {
         drop(config);
         let _ = fs::remove_file(self.credential_path(&removed.id));
         self.last_used.lock().remove(&removed.id);
+        // Un comando gia' consegnato alla WebView non arriva al passo
+        // irreversibile dopo la revoca (RV11-19).
+        self.cancel_pending(Some(&removed.id));
         crate::studio_log::info(
             "agent-access",
             format!("client revocato: {} ({})", removed.name, removed.id),
@@ -677,7 +700,39 @@ impl AgentAccess {
         next.enabled = enabled;
         self.save_config(&next)?;
         *config = next;
+        drop(config);
+        if !enabled {
+            self.cancel_pending(None);
+        }
         Ok(())
+    }
+
+    /// Chiude i comandi in attesa (tutti, o quelli di un client): la WebView,
+    /// che chiede `command_alive` prima di ogni passo irreversibile, si ferma;
+    /// il client riceve un esito sconosciuto e rilegge lo stato (RV11-19).
+    fn cancel_pending(&self, client: Option<&str>) {
+        let mut pending = self.pending.lock();
+        let cancelled: Vec<String> = pending
+            .iter()
+            .filter(|(_, (owner, _))| client.is_none_or(|client| owner == client))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in cancelled {
+            if let Some((_, sender)) = pending.remove(&id) {
+                let _ = sender.send(Err(json!({
+                    "code": "studio_unavailable",
+                    "message": "Agent access was turned off or this client was revoked while the request was in flight; read the job state again",
+                    "outcome": "unknown"
+                })));
+            }
+        }
+    }
+
+    /// Il comando e' ancora atteso: accesso acceso e nessuna revoca nel
+    /// frattempo. La WebView lo chiede prima di avviare, accodare o
+    /// aprire/chiudere (RV11-19).
+    pub fn command_alive(&self, command_id: &str) -> bool {
+        self.config.lock().enabled && self.pending.lock().contains_key(command_id)
     }
 
     fn authenticate(&self, client_id: &str, token: &str) -> Option<Principal> {
@@ -807,6 +862,14 @@ impl AgentAccess {
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_string);
+        // Il progetto finisce nel log di audit: niente caratteri di controllo
+        // (righe finte, sequenze ANSI) e lunghezza da id (RV11-24).
+        if project_owned
+            .as_deref()
+            .is_some_and(|id| id.len() > MAX_PROJECT_ID_LEN || id.chars().any(char::is_control))
+        {
+            return Err(AccessError::none("invalid_request", "Invalid projectId"));
+        }
         let project = project_owned.as_deref();
         match (op.project_rule(), project) {
             (ProjectRule::Required, None) => {
@@ -902,7 +965,7 @@ impl AgentAccess {
                     "Studio window is not ready yet; retry shortly",
                 ));
             }
-            pending.insert(command_id.clone(), sender);
+            pending.insert(command_id.clone(), (principal.id.clone(), sender));
         }
         let event = CommandEvent {
             command_id: command_id.clone(),
@@ -928,13 +991,18 @@ impl AgentAccess {
             )),
             Err(_) => {
                 self.pending.lock().remove(&command_id);
+                // Una lettura scaduta non ha effetti: si puo' ripetere. Per
+                // le altre l'esito e' sconosciuto (RV11-25).
+                let outcome = if op.read_only() { "none" } else { "unknown" };
+                let advice = if op.read_only() {
+                    "retry"
+                } else {
+                    "read the state again (get_job/list_jobs) instead of retrying blindly"
+                };
                 Err(AccessError::new(
                     "timeout",
-                    format!(
-                        "Studio did not answer '{}' in time; the outcome is unknown. Read the state again (get_job/list_jobs) instead of retrying blindly",
-                        op.name()
-                    ),
-                    "unknown",
+                    format!("Studio did not answer '{}' in time; {advice}", op.name()),
+                    outcome,
                 ))
             }
         }
@@ -948,7 +1016,7 @@ impl AgentAccess {
         error: Option<Value>,
         data: Option<Value>,
     ) -> Result<(), String> {
-        let sender = self
+        let (_, sender) = self
             .pending
             .lock()
             .remove(command_id)
@@ -975,6 +1043,7 @@ fn frontend_error(error: Value) -> AccessError {
         "project_not_allowed",
         "invalid_request",
         "not_ready",
+        "studio_unavailable",
         "render_failed",
         "conflict",
     ];
@@ -1075,13 +1144,28 @@ fn state<'a>(app: &'a AppHandle) -> Result<tauri::State<'a, AgentAccessState>, S
         .ok_or_else(|| "Agent access not initialised".to_string())
 }
 
+/// I comandi di Impostazioni valgono solo dalla finestra principale: la
+/// capability `studio-app` copre anche il Companion (RV11-23).
+fn main_window_only(webview: &tauri::Webview) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Only the main window manages agent access".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn agent_access_status(app: AppHandle) -> Result<AccessStatus, String> {
+pub fn agent_access_status(app: AppHandle, webview: tauri::Webview) -> Result<AccessStatus, String> {
+    main_window_only(&webview)?;
     Ok(state(&app)?.0.status())
 }
 
 #[tauri::command]
-pub fn agent_access_set_enabled(app: AppHandle, enabled: bool) -> Result<AccessStatus, String> {
+pub fn agent_access_set_enabled(
+    app: AppHandle,
+    webview: tauri::Webview,
+    enabled: bool,
+) -> Result<AccessStatus, String> {
+    main_window_only(&webview)?;
     let access = state(&app)?.0.clone();
     if enabled {
         start_server(&access)?;
@@ -1107,11 +1191,13 @@ pub fn agent_access_set_enabled(app: AppHandle, enabled: bool) -> Result<AccessS
 #[tauri::command]
 pub fn agent_access_create_client(
     app: AppHandle,
+    webview: tauri::Webview,
     name: String,
     scopes: Vec<Scope>,
     projects: Vec<String>,
     all_projects: bool,
 ) -> Result<ClientView, String> {
+    main_window_only(&webview)?;
     state(&app)?
         .0
         .create_client(&name, &scopes, &projects, all_projects)
@@ -1120,21 +1206,40 @@ pub fn agent_access_create_client(
 #[tauri::command]
 pub fn agent_access_update_client(
     app: AppHandle,
+    webview: tauri::Webview,
     id: String,
     scopes: Vec<Scope>,
     projects: Vec<String>,
     all_projects: bool,
 ) -> Result<AccessStatus, String> {
+    main_window_only(&webview)?;
     let access = state(&app)?.0.clone();
     access.update_client(&id, &scopes, &projects, all_projects)?;
     Ok(access.status())
 }
 
 #[tauri::command]
-pub fn agent_access_revoke_client(app: AppHandle, id: String) -> Result<AccessStatus, String> {
+pub fn agent_access_revoke_client(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+) -> Result<AccessStatus, String> {
+    main_window_only(&webview)?;
     let access = state(&app)?.0.clone();
     access.revoke_client(&id)?;
     Ok(access.status())
+}
+
+/// Il comando consegnato e' ancora valido? La WebView lo chiede subito prima
+/// del passo irreversibile (RV11-19).
+#[tauri::command]
+pub fn agent_access_command_alive(
+    app: AppHandle,
+    webview: tauri::Webview,
+    command_id: String,
+) -> Result<bool, String> {
+    main_window_only(&webview)?;
+    Ok(state(&app)?.0.command_alive(&command_id))
 }
 
 /// La finestra principale ha registrato il listener dei comandi.

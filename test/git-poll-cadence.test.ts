@@ -12,6 +12,9 @@ import {
 	createGitSafetyPoller,
 	gitStateKey,
 	planGitSafetyCheck,
+	WATCH_RETRY_MAX_MS,
+	WATCH_RETRY_MIN_MS,
+	WatchBackoff,
 	type GitSafetyClock
 } from '../src/lib/stores/gitPoll.ts';
 
@@ -21,7 +24,6 @@ function fakeClock() {
 	let sequence = 0;
 	const timers = new Map<number, { at: number; handler: () => void }>();
 	let hidden = false;
-	let focus = true;
 
 	const clock: GitSafetyClock = {
 		setTimeout: (handler, delayMs) => {
@@ -33,8 +35,7 @@ function fakeClock() {
 			timers.delete(id);
 		},
 		now: () => now,
-		isHidden: () => hidden,
-		hasFocus: () => focus
+		isHidden: () => hidden
 	};
 
 	return {
@@ -58,9 +59,6 @@ function fakeClock() {
 		setHidden(value: boolean) {
 			hidden = value;
 		},
-		setFocus(value: boolean) {
-			focus = value;
-		}
 	};
 }
 
@@ -171,5 +169,30 @@ describe('Quali progetti si rileggono e quali solo con l impronta (PF-G2)', () =
 		const plan = planGitSafetyCheck([{ id: 'uno', lab: false, workspacePath: '/dev/a' }], null);
 		assert.deepEqual(plan.full, []);
 		assert.deepEqual(plan.fingerprint, ['uno']);
+	});
+});
+
+describe('Nuovi tentativi del watcher Git (RV11-05)', () => {
+	it('dopo un errore il watcher si ritenta solo alle scadenze, con attesa crescente', () => {
+		let now = 0;
+		const backoff = new WatchBackoff(() => now);
+		const attempts: number[] = [];
+		// Una lettura ogni secondo per un'ora: prima ogni lettura riprovava.
+		for (now = 0; now <= 60 * 60_000; now += 1_000) {
+			if (!backoff.canTry('repo')) continue;
+			attempts.push(now);
+			backoff.failed('repo');
+		}
+		const gaps = attempts.slice(1).map((at, index) => at - attempts[index]);
+		assert.equal(gaps[0], WATCH_RETRY_MIN_MS);
+		assert.ok(gaps.every((gap, index) => index === 0 || gap >= gaps[index - 1]), gaps.join(','));
+		assert.ok(gaps.every((gap) => gap <= WATCH_RETRY_MAX_MS));
+		assert.ok(attempts.length < 25, `${attempts.length} tentativi in un'ora`);
+		// Un successo azzera l'attesa: un errore nuovo riparte da 5 s.
+		backoff.succeeded('repo');
+		assert.ok(backoff.canTry('repo'));
+		backoff.failed('repo');
+		now += WATCH_RETRY_MIN_MS;
+		assert.ok(backoff.canTry('repo'));
 	});
 });

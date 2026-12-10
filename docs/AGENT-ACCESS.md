@@ -118,19 +118,19 @@ Ogni `studio_get_job` restituisce `cursor`, `updates[]` (dopo il cursore, max 50
 `studio_get_preview_snapshot` fa rendere di nuovo il file al render host nascosto di Studio (stesso iframe `sandbox="allow-scripts"`, stessa CSP e stesso harness del viewer) e restituisce:
 
 - un PNG (o JPEG oltre ~500 KB) come `ImageContent`, **solo se il render riesce**; altrimenti `render_failed` con `render: render_errors|unconfirmed` e nessuna immagine;
-- con `includeHtml: true`, l'HTML statico autosufficiente del DOM renderizzato: niente script né gestori, CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:` (nessuna esecuzione, nessuna rete). Interattività, immagini e font remoti non sono inclusi.
+- con `includeHtml: true`, l'HTML statico autosufficiente del DOM renderizzato: niente script né gestori, CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:` (nessuna esecuzione, nessuna rete). Interattività, immagini e font remoti non sono inclusi. Senza `includeHtml` l'HTML non viene nemmeno prodotto. Se PNG e HTML insieme superano circa 10 MB l'HTML resta fuori (`htmlOmitted: "too_large"`, voce in `unavailable`) e il PNG arriva comunque.
 
-Il client passa solo `previewId`: nessun percorso o URL arriva da fuori, e un `previewId` che non è della sessione del lavoro risponde `not_found`. Non supportati in V1 (`unsupported`): diagrammi `studio_diagram`, browser live, anteprime dinamiche, anteprime su un'altra macchina. Il render rilegge React, Babel e Tailwind dalle CDN come il viewer: senza rete lo snapshot risulta `unconfirmed`.
+Il client passa solo `previewId`: nessun percorso o URL arriva da fuori, e un `previewId` che non è della sessione del lavoro risponde `not_found`. Non supportati in V1 (`unsupported`): diagrammi `studio_diagram`, browser live, anteprime dinamiche, anteprime su un'altra macchina. Il render usa React, Babel, Tailwind e lucide spediti dentro Studio, come il viewer: funziona anche senza rete.
 
 La cattura non aspetta più un frame di animazione che WebKit non consegna quando la finestra di Studio non è visibile (Studio dietro altre finestre mentre l'agente lavora): prima lo snapshot finiva sempre `unconfirmed` in quel caso. Verificato su WebKit fuori dall'app (vista senza finestra, stesso harness e stesso iframe sandbox); nell'app installata non ancora.
 
 ## Errori
 
-Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non è successo niente; `unknown` = non si sa (timeout, finestra ricaricata).
+Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non è successo niente; `unknown` = non si sa (timeout di un'operazione che cambia qualcosa, finestra ricaricata, accesso spento o client revocato mentre la richiesta era in corso). Il timeout di una lettura (`status`, elenchi, `get_job`, snapshot, ricerca) è sempre `outcome: none` e si può ripetere.
 
 | `code` | Quando |
 |---|---|
-| `studio_unavailable` | Studio chiuso o accesso spento (socket assente) |
+| `studio_unavailable` | Studio chiuso o accesso spento (socket assente); con `outcome: unknown`, accesso spento o client revocato mentre la richiesta era già in corso (Studio non esegue più il passo che cambia qualcosa) |
 | `not_ready` | finestra di Studio non ancora pronta o ricaricata, oppure troppe connessioni insieme: riprovare fra poco |
 | `unauthenticated` | credenziale assente, illeggibile o revocata |
 | `forbidden` | permesso mancante |
@@ -138,7 +138,7 @@ Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non
 | `wrong_host` | `hostId` di un'altra macchina |
 | `not_found` | progetto non aperto, lavoro di un altro client, anteprima non del lavoro |
 | `conflict` | chiave di idempotenza già usata con un altro prompt |
-| `rejected`, `failed`, `unsupported`, `invalid_request`, `render_failed`, `timeout` | come da nome |
+| `rejected`, `failed`, `unsupported`, `invalid_request` (anche un `projectId` con caratteri di controllo o oltre 256 caratteri), `render_failed`, `timeout` | come da nome |
 
 ## Timeout, riavvii e chiusure
 
@@ -146,7 +146,7 @@ Ogni errore ha `code`, `message` e `outcome`: `none` = Studio garantisce che non
 - **Timeout di `start`**: leggere `studio_get_job`. Se `running`/`waiting`/`starting` è partito; se `queued` l'avvio non è arrivato al dispatcher e si può ripetere `start`. Limite noto: se Studio si chiude proprio durante l'avvio, il task torna `queued` alla riapertura (Studio non salva lo stato «in partenza») anche se l'agente avesse già ricevuto il prompt; in quel caso controllare in Studio prima di riavviare.
 - **Hermes si chiude**: nessun effetto. Il lavoro continua in Studio; alla ripresa `studio_list_jobs` o `studio_get_job` con il `jobId` salvato.
 - **Studio si chiude**: il socket viene tolto all'uscita (`studio_unavailable`); la preferenza resta accesa e alla riapertura il socket torna. Un socket rimasto da un'uscita brusca si rimuove all'avvio solo se la connessione è rifiutata (nessuno in ascolto); con un altro errore l'accesso non parte e Impostazioni mostra il motivo. La coda e le ricevute restano su disco; un lavoro in corsa si ferma con la sessione dell'agente, come per ogni sessione di Studio. Alla riapertura il lavoro si ritrova per `jobId`; i cursori sono scaduti; finché la sessione della corsia non è riaperta in Studio lo stato può essere `unknown`.
-- **Revoca**: le richieste successive rispondono `unauthenticated`; i lavori già accodati o avviati restano in Studio.
+- **Revoca o spegnimento**: le richieste successive rispondono `unauthenticated` (revoca) o `studio_unavailable` (spegnimento). Una richiesta già in corso si chiude subito con `studio_unavailable` e `outcome: unknown`: se Studio non aveva ancora accodato, avviato, interrotto, aperto o chiuso, non lo fa più. I lavori già accodati o avviati restano in Studio.
 
 ## Limiti V1
 

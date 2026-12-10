@@ -35,7 +35,7 @@ interface GetJobData { job: JobView; updates: JobUpdate[]; cursor: string; curso
 interface ListJobsData { jobs: JobView[] }
 interface AbortData { outcome: string; job: JobView }
 interface PresentData { presented: boolean; focus: string }
-interface SnapshotData { image: { mimeType: string }; staticHtml: { limits: string } }
+interface SnapshotData { image: { mimeType: string }; staticHtml: { limits: string } | null; htmlOmitted?: string; unavailable: string[] }
 
 /** Dati di una risposta riuscita; il tipo e' quello documentato per l'operazione. */
 function dataOf<T>(result: Result): T {
@@ -65,6 +65,8 @@ interface Fixture {
 		notices: string[];
 		opened: string[];
 		created: string[];
+		/** `staticHtml` chiesto a ogni render (RV11-20). */
+		renders: boolean[];
 	};
 }
 
@@ -72,6 +74,8 @@ function fixture(
 	options: {
 		runTask?: (taskId: string, destination: 'auto' | 'new_lane') => Promise<RunTaskOutcome | void>;
 		render?: () => Promise<PreviewRenderAck | null>;
+		/** Risposta di Rust a `command_alive`: falsa dopo una revoca (RV11-19). */
+		alive?: () => boolean;
 	} = {}
 ): Fixture {
 	const tasks = new Map<string, AgentTaskInfo>();
@@ -81,7 +85,7 @@ function fixture(
 	const confirmations = new Map<string, { id: string; kind: string; message: string }>();
 	const prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }> = [];
 	const completions = new Map<string, { id: string; at: number }>();
-	const calls: Fixture['calls'] = { deliver: 0, runTask: 0, destinations: [], deleteTask: 0, abort: 0, present: [], notices: [], opened: [], created: [] };
+	const calls: Fixture['calls'] = { deliver: 0, runTask: 0, destinations: [], deleteTask: 0, abort: 0, present: [], notices: [], opened: [], created: [], renders: [] };
 	const open: AgentProjectInfo[] = [
 		{ id: PROJECT, name: 'Demo', canonicalProjectPath: PROJECT, remote: false, external: false, autoDispatch: true },
 		{ id: '/tmp/other', name: 'Other', canonicalProjectPath: '/tmp/other', remote: false, external: false, autoDispatch: false },
@@ -143,7 +147,11 @@ function fixture(
 		presentPreview: async (projectId, laneId, filePath) => {
 			calls.present.push([projectId, laneId, filePath]);
 		},
-		renderPreview: options.render ?? (async () => ({ ok: true, errors: [], width: 800, height: 600, snapshot: { mimeType: 'image/png', data: 'iVBORw0KGgo=' }, staticHtml: '<!doctype html><p>ok</p>' })),
+		renderPreview: async ({ staticHtml }) => {
+			calls.renders.push(staticHtml);
+			const render = options.render ?? (async () => ({ ok: true, errors: [], width: 800, height: 600, snapshot: { mimeType: 'image/png', data: 'iVBORw0KGgo=' }, staticHtml: '<!doctype html><p>ok</p>' }));
+			return render();
+		},
 		notify: (_client, _project, action) => {
 			calls.notices.push(action);
 		},
@@ -177,6 +185,7 @@ function fixture(
 			}
 			return { kind: 'closed' };
 		},
+		commandAlive: async () => options.alive?.() ?? true,
 		reportResult: async (commandId, ok, error, data) => {
 			results.set(commandId, { ok, error, data });
 		}
@@ -433,7 +442,40 @@ describe('accesso agenti: anteprime', () => {
 		assert.deepEqual(fx.calls.present, [[PROJECT, 'wt-1', 'proto/demo-card.html']]);
 		const shot = dataOf<SnapshotData>(await fx.call('preview_snapshot', { projectId: PROJECT, jobId, previewId: 'call-ok' }));
 		assert.equal(shot.image.mimeType, 'image/png');
-		assert.match(shot.staticHtml.limits, /CSP/);
+		assert.equal(shot.staticHtml, null, 'senza includeHtml niente HTML');
+		const withHtml = dataOf<SnapshotData>(await fx.call('preview_snapshot', { projectId: PROJECT, jobId, previewId: 'call-ok', includeHtml: true }));
+		assert.match(withHtml.staticHtml!.limits, /CSP/);
+		assert.deepEqual(fx.calls.renders, [false, true], "l'HTML si produce solo se chiesto (RV11-20)");
+	});
+
+	it('con un HTML enorme il PNG arriva lo stesso e l HTML resta fuori (RV11-20)', async () => {
+		const fx = fixture({
+			render: async () => ({ ok: true, errors: [], width: 800, height: 600, snapshot: { mimeType: 'image/png', data: 'iVBORw0KGgo=' }, staticHtml: 'x'.repeat(11 * 1024 * 1024) })
+		});
+		const jobId = await enqueueAndStart(fx);
+		fx.sessions.set('wt-1', session([previewTool(5, 'call-ok', { filePath: 'proto/demo-card.html', width: 640, height: 480 })]));
+		const shot = dataOf<SnapshotData>(await fx.call('preview_snapshot', { projectId: PROJECT, jobId, previewId: 'call-ok', includeHtml: true }));
+		assert.equal(shot.image.mimeType, 'image/png');
+		assert.equal(shot.staticHtml, null);
+		assert.equal(shot.htmlOmitted, 'too_large');
+	});
+
+	it('una revoca arrivata mentre il comando era in volo non avvia, non accoda e non apre (RV11-19)', async () => {
+		let alive = true;
+		const fx = fixture({ alive: () => alive });
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'rev' }));
+		alive = false;
+		const start = await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId });
+		assert.equal(start.ok, false);
+		assert.equal(start.error?.code, 'studio_unavailable');
+		assert.equal(start.error?.outcome, 'none');
+		assert.equal(fx.calls.runTask, 0, 'nessun avvio');
+		const second = await fx.call('enqueue', { projectId: PROJECT, prompt: 'altro', idempotencyKey: 'rev-2' });
+		assert.equal(second.error?.code, 'studio_unavailable');
+		assert.equal(fx.calls.deliver, 1, 'nessuna consegna dopo la revoca');
+		const closed = await fx.call('close_project', { projectId: '/tmp/other' }, { ...hermes, allProjects: true, scopes: [...hermes.scopes, 'manage'] });
+		assert.equal(closed.error?.code, 'studio_unavailable');
+		assert.ok(fx.open.some((project) => project.id === '/tmp/other'), 'progetto ancora aperto');
 	});
 
 	it('rifiuta anteprime estranee al lavoro, non supportate o con render fallito', async () => {
@@ -667,6 +709,13 @@ describe('accesso agenti: perimetro dei progetti', () => {
 		const listed = dataOf<ProjectsData>(await fx.call('list_projects', {}, all));
 		assert.equal(listed.scope, 'all');
 		assert.ok(listed.projects.some((project) => project.projectId === 'p-future'));
+		// Ambito «tutti»: anche i progetti registrati ma chiusi (R-AGA-20).
+		fx.known.push({ id: 'p-closed', name: 'Chiuso', path: '/tmp/projects/chiuso' });
+		const withClosed = dataOf<ProjectsData>(await fx.call('list_projects', {}, all));
+		assert.deepEqual(
+			withClosed.projects.find((project) => project.projectId === 'p-closed'),
+			{ projectId: 'p-closed', name: 'Chiuso', open: false }
+		);
 		dataOf(await fx.call('list_lanes', { projectId: 'p-future' }, all));
 		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: 'p-future', prompt: 'x', idempotencyKey: 'fut' }, all));
 		assert.equal(queued.created, true);

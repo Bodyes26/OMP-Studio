@@ -140,7 +140,7 @@ export interface AgentAccessContext {
 	prompts(projectId: string, laneId: string): JobPromptInput[];
 	completion(sessionId: string): { id: string; at: number } | null;
 	presentPreview(projectId: string, laneId: string, filePath: string): Promise<void>;
-	renderPreview(input: { cwd: string; filePath: string; title: string }): Promise<PreviewRenderAck | null>;
+	renderPreview(input: { cwd: string; filePath: string; title: string; staticHtml: boolean }): Promise<PreviewRenderAck | null>;
 	requestTaskTitle?(taskId: string): void;
 	notify(
 		client: AgentPrincipal,
@@ -163,6 +163,11 @@ export interface AgentAccessContext {
 	createProject(name: string): Promise<{ projectId: string }>;
 	/** Chiude se Studio non chiederebbe conferma; chiudere non cancella nulla. */
 	closeProject(projectId: string): Promise<AgentCloseOutcome>;
+	/**
+	 * Il comando e' ancora atteso da Rust: accesso acceso e client non
+	 * revocato. Si chiede subito prima di ogni passo irreversibile (RV11-19).
+	 */
+	commandAlive(commandId: string): Promise<boolean>;
 	reportResult(commandId: string, ok: boolean, error?: Record<string, unknown>, data?: unknown): Promise<void>;
 }
 
@@ -184,6 +189,24 @@ function deliveryPrefix(client: AgentPrincipal): string {
 /** Avvii in corso per lavoro: un secondo «avvia» aspetta il primo (R-AGA-11). */
 const inflightStarts = new Map<string, Promise<unknown>>();
 const START_DESTINATIONS: Record<string, 'auto' | 'new_lane'> = { default: 'auto', new_worktree: 'new_lane' };
+/** Lavori di cui si ricordano destinazione ed esito: Studio resta aperto per giorni (RV11-21). */
+const MAX_REMEMBERED_JOBS = 200;
+/**
+ * Tetto di PNG (base64) + HTML statico in una risposta, sotto i 12 MB del
+ * socket: oltre, l'HTML resta fuori e il PNG arriva comunque (RV11-20).
+ */
+const SNAPSHOT_RESPONSE_BUDGET = 10 * 1024 * 1024;
+
+/** `Map` usata come LRU: inserire porta in coda, oltre il tetto esce il piu' vecchio. */
+function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
+	map.delete(key);
+	map.set(key, value);
+	while (map.size > MAX_REMEMBERED_JOBS) {
+		const oldest = map.keys().next();
+		if (oldest.done) break;
+		map.delete(oldest.value);
+	}
+}
 
 export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	/** Destinazione decisa dal dispatcher per lavoro, per mostrarla anche dopo l'avvio. */
@@ -197,6 +220,14 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		string,
 		{ sessionId: string; summary: string; previews: JobPreview[]; final: { status: JobStatus; reason: string } | null }
 	>();
+
+	/** Spegnimento o revoca arrivati mentre il comando era in volo: niente effetti (RV11-19). */
+	async function stillAllowed(event: AgentCommandEvent): Promise<void> {
+		if (await ctx.commandAlive(event.commandId)) return;
+		throw new AgentAccessFailure('studio_unavailable', 'Agent access was turned off or this client was revoked', {
+			outcome: 'none'
+		});
+	}
 
 	function inScope(client: AgentPrincipal, projectId: string): boolean {
 		return client.allProjects || client.projects.includes(projectId);
@@ -306,7 +337,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const { input, origin, session } = jobInput(hostId, project, queuePath, jobId, receiptAt);
 		const job = buildJobView(input);
 		if (session?.sessionId) {
-			retainedResults.set(jobId, {
+			remember(retainedResults, jobId, {
 				sessionId: session.sessionId,
 				summary: job.result?.summary ?? '',
 				previews: job.previews,
@@ -368,7 +399,16 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	async function listProjects(client: AgentPrincipal) {
 		const open = ctx.projects();
 		if (client.allProjects) {
-			return { scope: 'all', projects: open.filter((project) => !project.external).map(projectSummary) };
+			// Ambito «tutti»: anche i progetti registrati e chiusi (R-AGA-20).
+			const visible = open.filter((project) => !project.external);
+			const openPaths = new Set(
+				visible.flatMap((project) => (project.canonicalProjectPath ? [ctx.projectKey(project.canonicalProjectPath)] : []))
+			);
+			const closed = ctx
+				.knownProjects()
+				.filter((known) => !openPaths.has(ctx.projectKey(known.path)))
+				.map((known) => ({ projectId: known.id, name: known.name, open: false }));
+			return { scope: 'all', projects: [...visible.map(projectSummary), ...closed] };
 		}
 		return {
 			scope: 'selected',
@@ -435,6 +475,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			if (already) return { outcome: 'already_open', focus: 'not_requested', project: projectSummary(already) };
 			const known = ctx.knownProjects().find((candidate) => candidate.id === projectId);
 			if (!known) throw new AgentAccessFailure('not_found', 'No project with this id is registered in Studio');
+			await stillAllowed(event);
 			opened = await ctx.openProject({ path: known.path });
 		} else {
 			// Una cartella non ha ancora un id da mettere in un elenco: si apre
@@ -443,6 +484,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				throw new AgentAccessFailure('project_not_allowed', "Opening folders needs the 'all Studio projects' scope for this client");
 			}
 			const before = new Set(ctx.projects().map((project) => project.id));
+			await stillAllowed(event);
 			opened = await ctx.openProject({ folder });
 			if (before.has(opened.projectId)) {
 				const project = ctx.projects().find((candidate) => candidate.id === opened.projectId);
@@ -457,6 +499,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 
 	async function createProject(event: AgentCommandEvent) {
 		const name = requireText(event.args, 'name');
+		await stillAllowed(event);
 		const created = await ctx.createProject(name);
 		const project = ctx.projects().find((candidate) => candidate.id === created.projectId);
 		if (!project) throw new AgentAccessFailure('failed', 'Project created but not open in Studio', { outcome: 'unknown' });
@@ -471,6 +514,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (project && (project.remote || project.external)) {
 			throw new AgentAccessFailure('unsupported', 'Only local Studio projects can be closed from here');
 		}
+		await stillAllowed(event);
 		const outcome = await ctx.closeProject(projectId);
 		switch (outcome.kind) {
 			case 'not_open':
@@ -519,6 +563,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				throw new AgentAccessFailure('conflict', 'idempotencyKey already used for a different prompt', { jobId: known.taskId });
 			}
 		}
+		await stillAllowed(event);
 		const delivered = await ctx.deliver({ projectPath: queuePath, deliveryId, prompt: rawPrompt });
 		if (delivered.created) {
 			ctx.requestTaskTitle?.(delivered.taskId);
@@ -554,8 +599,11 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			throw new AgentAccessFailure('rejected', `Job cannot start from status '${before.status}'`, { job: before });
 		}
 		// La destinazione la decide l'host, nel dispatcher comune e con la sua
-		// riserva della Principale: nessun controllo separato qui.
-		const run = ctx.runTask(project.id, jobId, destination);
+		// riserva della Principale: nessun controllo separato qui. Il controllo
+		// della revoca sta dentro l'avvio registrato: fra il giro sugli avvii
+		// in volo e la registrazione non ci deve essere un `await`, o due
+		// richieste simultanee partirebbero entrambe (R-AGA-11).
+		const run = stillAllowed(event).then(() => ctx.runTask(project.id, jobId, destination));
 		inflightStarts.set(jobId, run);
 		let outcome: RunTaskOutcome | void;
 		try {
@@ -563,7 +611,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		} finally {
 			inflightStarts.delete(jobId);
 		}
-		if (outcome?.kind === 'started' && outcome.choice) dispatchChoices.set(jobId, outcome.choice);
+		if (outcome?.kind === 'started' && outcome.choice) remember(dispatchChoices, jobId, outcome.choice);
 		const after = view(event.hostId, project, queuePath, jobId, delivery.at);
 		if (!outcome) return { outcome: 'failed', message: 'Studio did not report the start outcome', job: after };
 		switch (outcome.kind) {
@@ -633,6 +681,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (!job.ref.sessionId) {
 			if (job.status === 'starting') throw new AgentAccessFailure('rejected', 'Job is starting; read it again and abort once running');
 			if (!event.client.scopes.includes('queue')) throw new AgentAccessFailure('forbidden', 'Cancelling a queued job needs the queue permission');
+			await stillAllowed(event);
 			await ctx.deleteTask(project.id, jobId);
 			ctx.notify(event.client, project, 'cancelled', null);
 			return { outcome: 'cancelled', job: view(event.hostId, project, queuePath, jobId, delivery.at) };
@@ -641,6 +690,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (!job.transcriptAvailable || !job.ref.laneId) {
 			throw new AgentAccessFailure('rejected', 'The job session is not running in Studio');
 		}
+		await stillAllowed(event);
 		await ctx.abortLane(project.id, job.ref.laneId);
 		ctx.notify(event.client, project, 'aborted', job.ref.laneId);
 		return { outcome: 'abort_requested', job: view(event.hostId, project, queuePath, jobId, delivery.at) };
@@ -656,6 +706,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (!origin?.laneId || !lane || (lane.status && lane.status !== 'active')) {
 			throw new AgentAccessFailure('not_found', 'The lane of this job is no longer open in Studio');
 		}
+		await stillAllowed(event);
 		await ctx.presentPreview(project.id, origin.laneId, preview.filePath!);
 		ctx.notify(event.client, project, 'presented', origin.laneId);
 		return {
@@ -675,7 +726,9 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const lane = laneOf(project, origin?.laneId ?? null);
 		const cwd = lane?.workspacePath ?? origin?.workspacePath ?? null;
 		if (!cwd) throw new AgentAccessFailure('not_found', 'The lane workspace of this job is gone');
-		const ack = await ctx.renderPreview({ cwd, filePath: preview.filePath!, title: preview.title });
+		// L'HTML statico si produce solo se il client lo chiede (RV11-20).
+		const includeHtml = event.args.includeHtml === true;
+		const ack = await ctx.renderPreview({ cwd, filePath: preview.filePath!, title: preview.title, staticHtml: includeHtml });
 		if (!ack) {
 			throw new AgentAccessFailure('render_failed', 'Studio could not confirm the render in time (network or CDN slow)', {
 				preview,
@@ -692,18 +745,27 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		}
 		const unavailable: string[] = [];
 		if (!ack.snapshot?.data) unavailable.push(`snapshot: ${ack.snapshotError ?? 'not produced'}`);
-		if (!ack.staticHtml) unavailable.push(`staticHtml: ${ack.staticHtmlError ?? 'not produced'}`);
+		let html = includeHtml ? ack.staticHtml : undefined;
+		if (includeHtml && !html) unavailable.push(`staticHtml: ${ack.staticHtmlError ?? 'not produced'}`);
+		// Il PNG vale piu' dell'HTML: con tutti e due oltre il tetto del socket
+		// la risposta intera fallirebbe, quindi resta fuori l'HTML.
+		const htmlOmitted = Boolean(html) && (ack.snapshot?.data.length ?? 0) + html!.length > SNAPSHOT_RESPONSE_BUDGET;
+		if (htmlOmitted) {
+			unavailable.push('staticHtml: too_large');
+			html = undefined;
+		}
 		return {
 			preview: { ...preview, render: 'rendered', width: ack.width, height: ack.height },
 			image: ack.snapshot?.data ? { mimeType: ack.snapshot.mimeType || 'image/png', data: ack.snapshot.data } : null,
-			staticHtml: ack.staticHtml
+			staticHtml: html
 				? {
-						html: ack.staticHtml,
-						bytes: ack.staticHtml.length,
+						html,
+						bytes: html.length,
 						limits:
 							'Rendered DOM without scripts or event handlers; CSP blocks scripts and network. Interactivity, remote images and remote fonts are not included.'
 					}
 				: null,
+			...(htmlOmitted ? { htmlOmitted: 'too_large' } : {}),
 			unavailable
 		};
 	}

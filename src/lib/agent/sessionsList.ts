@@ -22,6 +22,20 @@ export interface SessionEntry {
  */
 const inFlight = new Map<string, Promise<SessionEntry[]>>();
 
+/**
+ * Una sessione e' nata o cambiata dall'ultima lettura (RV11-07): la prossima
+ * lettura salta l'accorpamento di due secondi del backend, cosi' una chat
+ * appena creata compare anche riaprendo subito lo storico (PERF-009). Il
+ * modulo ascolta prima di chiunque lo importi, quindi il segno e' gia'
+ * pronto quando lo storico reagisce allo stesso evento.
+ */
+let sessionsChanged = false;
+if (typeof window !== 'undefined') {
+	window.addEventListener('studio-sessions-refresh', () => {
+		sessionsChanged = true;
+	});
+}
+
 export function fetchSessionsList(projectPath: string, machine: MachineId = LOCAL_MACHINE): Promise<SessionEntry[]> {
 	const key = JSON.stringify([machine, projectPath]);
 	const existing = inFlight.get(key);
@@ -29,8 +43,10 @@ export function fetchSessionsList(projectPath: string, machine: MachineId = LOCA
 		return existing;
 	}
 
+	const fresh = sessionsChanged;
+	sessionsChanged = false;
 	const endSpan = perfSpan('sessions', `load ${projectPath}`);
-	const promise = invoke<SessionEntry[]>('sessions_list', { projectPath }, { machine })
+	const promise = invoke<SessionEntry[]>('sessions_list', { projectPath, fresh }, { machine })
 		.then((res) => {
 			endSpan('ok');
 			return res;

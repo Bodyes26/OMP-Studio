@@ -53,7 +53,7 @@
 		IconClose,
 		IconMore
 	} from '#lib/icons.ts';
-	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { listen, LOCAL_MACHINE, supportsGitStateBeat } from '#lib/backend/ipc.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { needsUpdate, peerBehind } from '#lib/backend/peerUpdate.svelte.ts';
 	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
@@ -70,7 +70,13 @@
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import { deleteLabPrototype } from '#lib/lanes/laneLifecycle.ts';
 	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
-	import { createGitSafetyPoller, planGitSafetyCheck } from '#lib/stores/gitPoll.ts';
+	import {
+		createGitSafetyPoller,
+		DEGRADED_CHECK_MS,
+		GitSafetyRound,
+		planGitSafetyCheck
+	} from '#lib/stores/gitPoll.ts';
+	import { studioLog } from '#lib/diagnostics/studioLog.ts';
 
 	let {
 		onUsageClick, onNewProject, onSettingsClick, onSetupClick, onQueueClick,
@@ -629,34 +635,35 @@
 		// altri si confronta prima l'impronta dei file Git (mtime, nessun
 		// processo) e si legge solo se e' cambiata. Prima erano 15/60 s per
 		// ogni progetto, cioe' ~42 processi `git` al minuto a Studio fermo.
-		let safetyRunning = false;
+		// Una richiesta per macchina, le gemelle ogni dieci minuti (RV11-03).
+		const safetyRound = new GitSafetyRound(LOCAL_MACHINE, supportsGitStateBeat);
 		async function runSafetyCheck(reason: 'interval' | 'focus'): Promise<void> {
-			if (safetyRunning) return;
-			safetyRunning = true;
-			try {
-				const active = projectStore.projects.find((p) => p.id === projectStore.activeId);
-				const plan = planGitSafetyCheck(
-					projectStore.projects.map((p) => ({
-						id: p.id,
-						lab: p.lane.kind === 'lab',
-						workspacePath: p.lane.kind !== 'lab' ? (p.lane.workspacePath ?? null) : null
-					})),
-					active?.id ?? null
-				);
-				// Il controllo di sicurezza rilegge per davvero: la cache non
-				// deve poter restituire un evento perso (P0-1).
-				if (active) void refreshTopBarProject(active, reason, true);
-				for (const id of plan.fingerprint) {
+			const active = projectStore.projects.find((p) => p.id === projectStore.activeId);
+			const plan = planGitSafetyCheck(
+				projectStore.projects.map((p) => ({
+					id: p.id,
+					lab: p.lane.kind === 'lab',
+					workspacePath: p.lane.kind !== 'lab' ? (p.lane.workspacePath ?? null) : null
+				})),
+				active?.id ?? null
+			);
+			// Il controllo di sicurezza rilegge per davvero: la cache non
+			// deve poter restituire un evento perso (P0-1).
+			if (active) void refreshTopBarProject(active, reason, true);
+			const candidates = plan.fingerprint.flatMap((id) => {
+				const project = projectStore.projects.find((p) => p.id === id);
+				const path = project?.lane.workspacePath;
+				return path ? [{ id, machine: project.machineId ?? LOCAL_MACHINE, path }] : [];
+			});
+			const started = await safetyRound.run(candidates, {
+				now: () => Date.now(),
+				changed: (machine, paths) => gitStateStore.fingerprintsChanged(paths, machine),
+				refresh: (id) => {
 					const project = projectStore.projects.find((p) => p.id === id);
-					if (!project?.lane.workspacePath) continue;
-					const changed = await gitStateStore.fingerprintChanged(project.lane.workspacePath, {
-						machine: project.machineId
-					});
-					if (changed) void refreshTopBarProject(project, reason, true);
+					if (project) void refreshTopBarProject(project, reason, true);
 				}
-			} finally {
-				safetyRunning = false;
-			}
+			});
+			if (!started) studioLog.info('git', `controllo di sicurezza saltato (${reason}): giro precedente ancora in corso`);
 		}
 
 		const poller = createGitSafetyPoller({
@@ -672,6 +679,32 @@
 
 		window.addEventListener('git-status-refresh', handleGitRefresh);
 
+		// Progetto attivo oltre il tetto del watcher: l'albero non manda
+		// eventi, quindi si rilegge ogni minuto finche' resta attivo (D-R5).
+		const degradedTimer = window.setInterval(() => {
+			if (document.visibilityState === 'hidden') return;
+			const active = projectStore.projects.find((p) => p.id === projectStore.activeId);
+			const path = active?.lane.kind !== 'lab' ? active?.lane.workspacePath : null;
+			if (active && path && gitStateStore.isDegraded(path, active.machineId ?? LOCAL_MACHINE)) {
+				void refreshTopBarProject(active, 'interval', true);
+			}
+		}, DEGRADED_CHECK_MS);
+
+		// Battito di una gemella con l'impronta dei file Git cambiata
+		// (RV11-03): si rilegge la tessera come per `git-status-refresh`. Al
+		// collegamento ogni radice arriva una volta come nuova: se la tessera
+		// e' appena stata letta non serve un'altra richiesta.
+		let disposed = false;
+		let stopBeat: (() => void) | null = null;
+		void listen<{ machine: string; root: string }>('link:git-state-beat', (event) => {
+			const { machine, root } = event.payload;
+			if (gitStateStore.wasReadRecently(root, 60_000, machine)) return;
+			handleGitRefresh(new CustomEvent('git-status-refresh', { detail: { projectPath: root, machine } }));
+		}).then((stop) => {
+			if (disposed) stop();
+			else stopBeat = stop;
+		});
+
 		// La coda d'avvio NON si ferma qui: questo cleanup gira anche a ogni
 		// riesecuzione dell'effetto, ed era la causa delle tessere mai unite
 		// (R-MI-45). Si ferma solo quando la barra viene smontata.
@@ -680,6 +713,9 @@
 			window.removeEventListener('focus', onSafetyFocus);
 			document.removeEventListener('visibilitychange', onSafetyVisibility);
 			poller.stop();
+			window.clearInterval(degradedTimer);
+			disposed = true;
+			stopBeat?.();
 		};
 	});
 

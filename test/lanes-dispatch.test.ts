@@ -130,6 +130,28 @@ describe('W09 — Routing della coda verso le corsie', () => {
 			assert.deepEqual(route(), { kind: 'prompt', confirmConcurrency: false });
 		});
 
+		it('un avvio senza finestra non aggira il testo a meta nel terminale della Principale (R-AGA-24)', (t) => {
+			const project = dispatchProject('terminal');
+			const orchestrator = new LaneOrchestrator();
+			t.mock.method(orchestrator.terminalSessions, 'has', () => true);
+			const key = orchestrator.runtimeKey(project.id, project.lane.laneId);
+			const lanes = () => orchestrator.laneDispatchSnapshots(project, 'auto');
+			orchestrator.updateTerminalMeta(key, { inputPending: true });
+
+			const unattended = decideQueueRoute({ lanes: lanes(), worktreeCapable: true, unattended: true });
+			assert.equal(unattended.kind, 'blocked');
+			assert.equal(unattended.kind === 'blocked' && unattended.reason, 'main-blocked');
+			assert.deepEqual(decideAutoDispatch({ lanes: lanes(), worktreeCapable: true }), { kind: 'wait', reason: 'main-blocked' });
+
+			// Un agente che parte nel terminale e' lavoro vero: worktree nuovo.
+			orchestrator.updateTerminalMeta(key, { inputPending: true, awaitingStart: true });
+			assert.deepEqual(decideAutoDispatch({ lanes: lanes(), worktreeCapable: true }), { kind: 'new-lane' });
+
+			// Terminale fermo senza testo: la Principale.
+			orchestrator.updateTerminalMeta(key, { inputPending: false, awaitingStart: false });
+			assert.deepEqual(decideQueueRoute({ lanes: lanes(), worktreeCapable: true, unattended: true }), { kind: 'main' });
+		});
+
 		it('chiede conferma quando Principale sta lavorando', () => {
 			const route = decideQueueRoute({
 				lanes: [mainLane({ busy: true })],

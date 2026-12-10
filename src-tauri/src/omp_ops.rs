@@ -1812,12 +1812,13 @@ fn scan_sessions_in(
 fn sessions_list_sync(
     app: tauri::AppHandle,
     project_path: String,
+    fresh: bool,
 ) -> Result<Vec<SessionEntry>, String> {
     let index = crate::session_index::get_session_index(&app)?;
 
     if let Some(agent) = agent_dir() {
         let sessions_dir = agent.join("sessions");
-        crate::session_index::sync_project_files_coalesced(&index, &sessions_dir, &project_path);
+        crate::session_index::sync_project_files_coalesced(&index, &sessions_dir, &project_path, fresh);
     }
 
     let mut sessions = index.list_for_project(&project_path, None)?;
@@ -1875,8 +1876,9 @@ fn sessions_list_sync(
 pub async fn sessions_list(
     app: tauri::AppHandle,
     project_path: String,
+    fresh: Option<bool>,
 ) -> Result<Vec<SessionEntry>, String> {
-    tokio::task::spawn_blocking(move || sessions_list_sync(app, project_path))
+    tokio::task::spawn_blocking(move || sessions_list_sync(app, project_path, fresh.unwrap_or(false)))
         .await
         .map_err(|e| {
             crate::tr!(
@@ -1901,7 +1903,7 @@ fn sessions_search_sync(
     let trimmed_query = query.trim().to_string();
 
     if let (Some(path), Some(agent)) = (&project_path, agent_dir()) {
-        crate::session_index::sync_project_files_coalesced(&index, &agent.join("sessions"), path);
+        crate::session_index::sync_project_files_coalesced(&index, &agent.join("sessions"), path, false);
     }
 
     let mut sessions = if let Some(path) = &project_path {

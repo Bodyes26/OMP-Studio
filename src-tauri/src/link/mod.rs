@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse, InvokeResponseBody, Request, Response};
 use config::{Address, Config, Peer};
-use protocol::{Hello, HeadsAnnounce, Operation, Reply, ALPN, CAPABILITY_GIT_STATE, PROTOCOL, MAX_BODY, read_body, read_json, send_json};
+use protocol::{Hello, HeadsAnnounce, Operation, Reply, ALPN, CAPABILITY_GIT_STATE, CAPABILITY_GIT_STATE_BEAT, PROTOCOL, MAX_BODY, read_body, read_json, send_json};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -342,10 +342,12 @@ fn announce_roots(roots: &mut Vec<String>, cursor: &AtomicU64, is_repo: impl Fn(
 }
 
 /// Specchio delle impronte annunciate dalle altre macchine (PF-L3): per ogni
-/// radice l'ultima impronta e il battito in cui e' arrivata.
+/// radice l'ultima impronta e il battito in cui e' arrivata. `states` tiene
+/// l'impronta dei file Git del battito (RV11-03), con le stesse chiavi.
 #[derive(Default)]
 struct AnnouncedHeads {
     entries: HashMap<String, (String, u64)>,
+    states: HashMap<String, String>,
     beats: HashMap<String, u64>,
 }
 
@@ -355,8 +357,31 @@ impl AnnouncedHeads {
     fn forget(&mut self, machine: &str) {
         let prefix = format!("{machine}\u{0}");
         self.entries.retain(|key, _| !key.starts_with(&prefix));
+        self.states.retain(|key, _| !key.starts_with(&prefix));
         self.beats.remove(machine);
     }
+}
+
+/// Radici la cui impronta dei file Git e' cambiata nel battito (RV11-03): il
+/// controllo di sicurezza di quei progetti. Va chiamata dopo
+/// `announced_changes`, che ha gia' potato le radici uscite dal giro; una
+/// radice vista per la prima volta conta come cambiata (riconnessione).
+fn announced_state_changes(known: &mut AnnouncedHeads, machine: &str, heads: &[HeadsAnnounce]) -> Vec<String> {
+    let prefix = format!("{machine}\u{0}");
+    let mut changed = Vec::new();
+    for announce in heads.iter().take(MAX_ANNOUNCED_ROOTS) {
+        let Some(state) = announce.state.as_ref() else { continue };
+        if announce.root.is_empty() || announce.root.len() > MAX_ANNOUNCED_ROOT_LEN
+            || state.len() > MAX_FINGERPRINT_LEN { continue; }
+        let key = format!("{prefix}{}", announce.root);
+        if known.states.get(&key) != Some(state) {
+            changed.push(announce.root.clone());
+            known.states.insert(key, state.clone());
+        }
+    }
+    let entries = &known.entries;
+    known.states.retain(|key, _| !key.starts_with(&prefix) || entries.contains_key(key));
+    changed
 }
 
 /// L'host manda `git://state` a questa connessione? Serve la capacita'
@@ -1116,11 +1141,12 @@ impl Runtime {
             // se usarla. Un peer piu' vecchio la ignora (R-MI-10).
             // `perfLegacy.linkPush` (D-P5) la toglie del tutto: con il
             // percorso vecchio non si deve vedere nessun traffico nuovo, ne'
-            // in uscita ne' in entrata.
+            // in uscita ne' in entrata. Senza annunci non c'e' battito con le
+            // impronte, quindi niente `git-state-beat/1` (RV11-03).
             capabilities: if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) {
                 Vec::new()
             } else {
-                vec![CAPABILITY_GIT_STATE.to_owned()]
+                vec![CAPABILITY_GIT_STATE.to_owned(), CAPABILITY_GIT_STATE_BEAT.to_owned()]
             } })
     }
 
@@ -1597,8 +1623,10 @@ impl Runtime {
             crate::git_read::open_git_dir(std::path::Path::new(root)).is_some()
         });
         let heads = window.into_iter().filter_map(|root| {
-            let fingerprint = crate::git_state::heads_fingerprint(std::path::Path::new(&root))?;
-            Some(HeadsAnnounce { root, fingerprint })
+            let path = std::path::Path::new(&root);
+            let fingerprint = crate::git_state::heads_fingerprint(path)?;
+            let state = crate::git_state::beat_state(path);
+            Some(HeadsAnnounce { root, fingerprint, state })
         }).collect();
         (heads, rotation)
     }
@@ -1621,9 +1649,15 @@ impl Runtime {
         if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) { return Vec::new(); }
         let mut known = self.announced_heads.lock();
         let changed = announced_changes(&mut known, machine, heads, rotation);
+        let states = announced_state_changes(&mut known, machine, heads);
         drop(known);
         for root in &changed {
             let _ = self.app.emit_to("main", "link:git-heads", json!({ "machine": machine, "root": root }));
+        }
+        // Controllo di sicurezza dei progetti di quella macchina senza
+        // richieste: la barra rilegge solo le radici cambiate (RV11-03).
+        for root in &states {
+            let _ = self.app.emit_to("main", "link:git-state-beat", json!({ "machine": machine, "root": root }));
         }
         changed
     }
@@ -3544,7 +3578,7 @@ mod tests {
         let mut known = AnnouncedHeads::default();
         let total = MAX_ANNOUNCED_ROOTS + 5;
         let all: Vec<HeadsAnnounce> = (0..total)
-            .map(|index| HeadsAnnounce { root: format!("/r/p{index:03}"), fingerprint: format!("f{index}") })
+            .map(|index| HeadsAnnounce { root: format!("/r/p{index:03}"), fingerprint: format!("f{index}"), state: None })
             .collect();
         let window = |beat: usize| -> Vec<HeadsAnnounce> {
             all.iter().cycle().skip(beat * MAX_ANNOUNCED_ROOTS).take(MAX_ANNOUNCED_ROOTS).cloned().collect()
@@ -3566,7 +3600,7 @@ mod tests {
         // Il giro dichiarato ha un tetto: un peer non puo' gonfiare la mappa.
         let mut bounded = AnnouncedHeads::default();
         for beat in 0..200u64 {
-            let heads = vec![HeadsAnnounce { root: format!("/r/x{beat}"), fingerprint: "f".into() }];
+            let heads = vec![HeadsAnnounce { root: format!("/r/x{beat}"), fingerprint: "f".into(), state: None }];
             let _ = announced_changes(&mut bounded, "pc", &heads, u32::MAX);
         }
         assert!(bounded.entries.len() <= MAX_ANNOUNCE_ROTATION as usize + 1);
@@ -3591,10 +3625,10 @@ mod tests {
     #[test]
     fn a_lost_announce_is_recovered_by_the_next_fingerprint() {
         let mut known = AnnouncedHeads::default();
-        let heads = vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "aaaa".into() }];
+        let heads = vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "aaaa".into(), state: None }];
         assert_eq!(announced_changes(&mut known, "pc", &heads, 1), vec!["/progetti/uno".to_string()]);
         assert!(announced_changes(&mut known, "pc", &heads, 1).is_empty(), "stessa impronta, nessuna lettura");
-        let moved = vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "bbbb".into() }];
+        let moved = vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "bbbb".into(), state: None }];
         assert_eq!(announced_changes(&mut known, "pc", &moved, 1), vec!["/progetti/uno".to_string()]);
         assert!(announced_changes(&mut known, "pc", &moved, 1).is_empty());
         // Lo stesso percorso su un'altra macchina e' un'altra copia.
@@ -3602,6 +3636,40 @@ mod tests {
         // Dopo una riconnessione si rilegge una volta.
         known.forget("pc");
         assert_eq!(announced_changes(&mut known, "pc", &moved, 1), vec!["/progetti/uno".to_string()]);
+    }
+
+    /// RV11-03: l'impronta dei file Git nel battito fa rileggere solo le
+    /// radici cambiate; un battito identico non costa niente, una radice che
+    /// esce dal giro esce anche dallo specchio degli stati, e un peer vecchio
+    /// (senza `state`) non produce controlli.
+    #[test]
+    fn the_beat_state_triggers_one_safety_read_per_change() {
+        let mut known = AnnouncedHeads::default();
+        let beat = |state: &str| vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "aaaa".into(), state: Some(state.into()) }];
+        let _ = announced_changes(&mut known, "pc", &beat("s1:live"), 1);
+        assert_eq!(announced_state_changes(&mut known, "pc", &beat("s1:live")), vec!["/progetti/uno".to_string()]);
+        for _ in 0..10 {
+            let _ = announced_changes(&mut known, "pc", &beat("s1:live"), 1);
+            assert!(announced_state_changes(&mut known, "pc", &beat("s1:live")).is_empty());
+        }
+        // Fetch sull'host: stesse cime locali, impronta dei file diversa.
+        let _ = announced_changes(&mut known, "pc", &beat("s2:live"), 1);
+        assert_eq!(announced_state_changes(&mut known, "pc", &beat("s2:live")), vec!["/progetti/uno".to_string()]);
+        // Watcher dell'host morto: una rilettura, non una per battito.
+        let _ = announced_changes(&mut known, "pc", &beat("s2:dead"), 1);
+        assert_eq!(announced_state_changes(&mut known, "pc", &beat("s2:dead")).len(), 1);
+        let _ = announced_changes(&mut known, "pc", &beat("s2:dead"), 1);
+        assert!(announced_state_changes(&mut known, "pc", &beat("s2:dead")).is_empty());
+        // Peer senza il campo: nessun controllo.
+        let old = vec![HeadsAnnounce { root: "/progetti/due".into(), fingerprint: "bbbb".into(), state: None }];
+        let _ = announced_changes(&mut known, "mac", &old, 1);
+        assert!(announced_state_changes(&mut known, "mac", &old).is_empty());
+        // La radice tolta dal giro esce anche dagli stati.
+        for _ in 0..4 {
+            let _ = announced_changes(&mut known, "pc", &[], 1);
+            let _ = announced_state_changes(&mut known, "pc", &[]);
+        }
+        assert!(!known.states.contains_key("pc\u{0}/progetti/uno"));
     }
 
     /// C del riesame: il battito e' ogni HEARTBEAT_INTERVAL esatto, non

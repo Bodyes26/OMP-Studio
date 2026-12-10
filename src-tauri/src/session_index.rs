@@ -290,18 +290,29 @@ static RECENT_SYNCS: LazyLock<Mutex<HashMap<(std::path::PathBuf, String), Instan
 /// Storico e ricerca chiamano a raffica (lista, poi ricerca a ogni tasto):
 /// entro `SYNC_COALESCE` dalla precedente per lo stesso progetto la scansione
 /// si salta. Il dato non e' mai piu' vecchio di due secondi, e la prima
-/// chiamata dopo una pausa rilegge cartelle e file come prima.
-pub fn sync_project_files_coalesced(index: &SessionIndex, sessions_dir: &Path, project_path: &str) {
-    let key = (sessions_dir.to_path_buf(), normalize_path_for_compare(project_path));
-    {
-        let mut recent = RECENT_SYNCS.lock().unwrap_or_else(|p| p.into_inner());
-        if recent.get(&key).is_some_and(|at| at.elapsed() < SYNC_COALESCE) {
-            return;
-        }
-        recent.insert(key, Instant::now());
+/// chiamata dopo una pausa rilegge cartelle e file come prima. `fresh` arriva
+/// quando una sessione e' nata o cambiata dall'ultima lettura: si scansiona
+/// comunque, o una chat appena creata mancherebbe allo storico (RV11-07).
+pub fn sync_project_files_coalesced(index: &SessionIndex, sessions_dir: &Path, project_path: &str, fresh: bool) {
+    if coalesced(sessions_dir, project_path, fresh) {
+        return;
     }
     let _ = index.sync_project_files(sessions_dir, project_path);
 }
+
+/// Vero se la scansione si puo' saltare; altrimenti registra l'istante.
+fn coalesced(sessions_dir: &Path, project_path: &str, fresh: bool) -> bool {
+    let key = (sessions_dir.to_path_buf(), normalize_path_for_compare(project_path));
+    let mut recent = RECENT_SYNCS.lock().unwrap_or_else(|p| p.into_inner());
+    if !fresh && recent.get(&key).is_some_and(|at| at.elapsed() < SYNC_COALESCE) {
+        return true;
+    }
+    recent.insert(key, Instant::now());
+    false
+}
+
+/// Versione dello schema registrata in `PRAGMA user_version` (RV11-11).
+const SCHEMA_VERSION: i64 = 1;
 
 /// Gestore dell'indice SQLite per le sessioni di Studio.
 pub struct SessionIndex {
@@ -335,18 +346,28 @@ impl SessionIndex {
              );
              CREATE INDEX IF NOT EXISTS idx_sessions_norm_project ON sessions(normalized_project_path);
              CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
-             CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_path ON sessions(path) WHERE path IS NOT NULL AND path != '';
-             -- Il mtime della cartella dice solo se sono entrate o uscite
-             -- sessioni (PF-A4): i file gia' indicizzati si controllano per
-             -- dimensione e mtime, perche' un titolo o un primo prompt nuovi
-             -- riscrivono il JSONL senza toccare la cartella.
-             DROP TABLE IF EXISTS session_folders;"
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_path ON sessions(path) WHERE path IS NOT NULL AND path != '';"
         ).map_err(|e| {
             crate::tr!(
                 format!("Inizializzazione schema indice sessioni fallita: {e}"),
                 format!("Session index schema initialization failed: {e}")
             )
         })?;
+        // Migrazione una tantum (RV11-11): prima `DROP TABLE` girava a ogni
+        // apertura. Il mtime della cartella dice solo se sono entrate o
+        // uscite sessioni (PF-A4): i file gia' indicizzati si controllano per
+        // dimensione e mtime, perche' un titolo o un primo prompt nuovi
+        // riscrivono il JSONL senza toccare la cartella; la tabella delle
+        // cartelle non serve piu'.
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| format!("session index user_version: {e}"))?;
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(&format!(
+                "DROP TABLE IF EXISTS session_folders; PRAGMA user_version = {SCHEMA_VERSION};"
+            ))
+            .map_err(|e| format!("session index migration: {e}"))?;
+        }
         Ok(())
     }
 
@@ -1286,5 +1307,49 @@ mod tests {
         assert_eq!(untitled.len(), 1);
         assert_eq!(untitled[0].session_id, "s_untitled");
         assert_eq!(untitled[0].prompt, "Serve un titolo");
+    }
+
+    /// RV11-07: dieci aperture ravvicinate fanno una scansione sola, ma una
+    /// sessione nata nel frattempo (`fresh`) scansiona comunque.
+    #[test]
+    fn una_sessione_nuova_scavalca_l_accorpamento() {
+        let dir = std::env::temp_dir().join(format!("rv11-07-{}", std::process::id()));
+        let project = "/progetti/accorpamento";
+        assert!(!coalesced(&dir, project, false), "prima apertura: scansione");
+        for _ in 0..9 {
+            assert!(coalesced(&dir, project, false), "aperture ravvicinate: nessuna scansione");
+        }
+        assert!(!coalesced(&dir, project, true), "chat appena creata: scansione");
+        assert!(coalesced(&dir, project, false));
+    }
+
+    /// RV11-11: la tabella delle cartelle si toglie una volta sola; le
+    /// aperture successive non riscrivono lo schema.
+    #[test]
+    fn la_migrazione_dello_schema_gira_una_volta() {
+        let path = std::env::temp_dir().join(format!("rv11-11-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch("CREATE TABLE session_folders (path TEXT);").unwrap();
+        }
+        let tables = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'session_folders'", [], |row| row.get(0)).unwrap()
+        };
+        let index = SessionIndex::open(&path).unwrap();
+        {
+            let conn = index.conn().lock().unwrap();
+            assert_eq!(tables(&conn), 0, "database vecchio migrato");
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            // Una tabella con quel nome creata dopo resta: la seconda apertura
+            // non esegue piu' la migrazione.
+            conn.execute_batch("CREATE TABLE session_folders (path TEXT);").unwrap();
+        }
+        drop(index);
+        let again = SessionIndex::open(&path).unwrap();
+        assert_eq!(tables(&again.conn().lock().unwrap()), 1);
+        drop(again);
+        let _ = std::fs::remove_file(&path);
     }
 }

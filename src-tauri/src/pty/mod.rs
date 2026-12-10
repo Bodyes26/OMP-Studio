@@ -384,6 +384,9 @@ fn extensions_dir() -> Option<std::path::PathBuf> {
 
 static VERIFIED_EXTENSIONS: LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
+/// Un solo scrittore delle estensioni alla volta (RV11-10): la preparazione
+/// d'avvio e la prima apertura di una sessione le scrivono in parallelo.
+static EXTENSION_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// Estrae un'estensione inclusa nel binario e ritorna il percorso da passare
 /// a omp con `-e`. Riscrive il file quando il sorgente incluso differisce
@@ -401,12 +404,16 @@ pub fn write_extension(file_name: &str, source: &str) -> Option<String> {
     {
         return Some(path.to_string_lossy().to_string());
     }
+    // Confronto e scrittura sotto lo stesso lock, e scrittura atomica: un omp
+    // che parte nel frattempo legge la versione vecchia o la nuova, mai un
+    // file troncato (RV11-10).
+    let _writing = EXTENSION_WRITES.lock();
     let stale = match std::fs::read_to_string(&path) {
         Ok(existing) => existing != source,
         Err(_) => true,
     };
     if stale {
-        std::fs::write(&path, source).ok()?;
+        crate::fs_atomic::atomic_write(&path, source.as_bytes()).ok()?;
     }
     {
         let mut guard = VERIFIED_EXTENSIONS.lock();
@@ -1147,7 +1154,7 @@ pub async fn pty_write(
 
             // Se l'input invia un comando (Enter), acquisisce l'ammissione interattiva per evitare race con lo scheduler
             if data.contains(&b'\r') || data.contains(&b'\n') {
-                if let Err(err) = crate::automations::interactive_admission(&target_path) {
+                if let Err(err) = crate::automations::interactive_admission_async(target_path.to_string()).await {
                     return Err(crate::tr!(
                         format!("Impossibile avviare il comando interattivo: {} (AUT-042)", err),
                         format!("Unable to start the interactive command: {} (AUT-042)", err)

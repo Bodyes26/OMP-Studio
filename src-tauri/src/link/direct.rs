@@ -123,8 +123,9 @@ fn table() -> &'static HashMap<&'static str, Handler> {
                     Box::pin(async move {
                         #[derive(serde::Deserialize)]
                         #[serde(rename_all = "camelCase")]
-                        struct Args { project_path: String }
-                        crate::omp_ops::sessions_list(app, decode::<Args>(args)?.project_path).await.and_then(encode)
+                        struct Args { project_path: String, #[serde(default)] fresh: bool }
+                        let args = decode::<Args>(args)?;
+                        crate::omp_ops::sessions_list(app, args.project_path, Some(args.fresh)).await.and_then(encode)
                     })
                 }) as Handler,
             ),

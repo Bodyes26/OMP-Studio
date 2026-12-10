@@ -40,6 +40,8 @@ export const UPDATE_COMMANDS: readonly string[] = [
  * `CAPABILITY_GIT_STATE` in `src-tauri/src/link/protocol.rs`.
  */
 export const GIT_STATE_CAPABILITY = 'git-state/1';
+/** Stessa stringa di `CAPABILITY_GIT_STATE_BEAT` (RV11-03). */
+export const GIT_STATE_BEAT_CAPABILITY = 'git-state-beat/1';
 
 const linkedMachines = new Map<
 	MachineId,
@@ -73,6 +75,16 @@ export function updateLinkedMachines(
 export function supportsGitState(machine: MachineId): boolean {
 	if (machine === LOCAL_MACHINE) return false;
 	return linkedMachines.get(machine)?.capabilities.includes(GIT_STATE_CAPABILITY) === true;
+}
+
+/**
+ * La gemella annuncia l'impronta dei file Git nel battito (RV11-03)? Allora
+ * il controllo di sicurezza dei suoi progetti non manda richieste: arriva
+ * `link:git-state-beat` quando qualcosa cambia.
+ */
+export function supportsGitStateBeat(machine: MachineId): boolean {
+	if (machine === LOCAL_MACHINE) return false;
+	return linkedMachines.get(machine)?.capabilities.includes(GIT_STATE_BEAT_CAPABILITY) === true;
 }
 
 export interface BackendCallOptions extends Partial<InvokeOptions> {

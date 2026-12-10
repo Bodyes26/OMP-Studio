@@ -204,7 +204,12 @@
 		type LaneDiagramPayload,
 		type LanePreviewPayload
 	} from '#lib/stores/laneSurfaces.svelte.ts';
-	import { sessionOpenItems, type SessionOpenItems } from '#lib/stores/sessionOpenItems.ts';
+	import {
+		openItemsScope,
+		sessionOpenItems,
+		sessionOpenItemsTracker,
+		type SessionOpenItems
+	} from '#lib/stores/sessionOpenItems.ts';
 	import LabPreview from '#lib/lab/LabPreview.svelte';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import PreviewRenderHost from '#lib/prototype/PreviewRenderHost.svelte';
@@ -4023,41 +4028,55 @@
 	/**
 	 * File e anteprima aperti per sessione: si ricordano a ogni cambio dei tab
 	 * della corsia mostrata, cosi' riprendendo la sessione dallo storico si
-	 * riaprono. Scrive solo un cambio dei tab: se cambia la sessione con gli
-	 * stessi tab (ripresa, nuova chat), quei tab sono della sessione lasciata.
+	 * riaprono. Cosa scrivere lo decide `sessionOpenItemsTracker` (RV11-13…16).
 	 */
-	let lastOpenItemsSignature = '';
 	$effect(() => {
 		const proj = projectStore.activeProject;
 		if (!proj) return;
 		// Una superficie nata su una chiave nuova si vede solo dal contatore.
 		void laneSurfaceStore.version;
 		const surface = laneSurfaceStore.getLaneSurface(proj.id, proj.lane.laneId);
-		const items: SessionOpenItems = {
+		sessionOpenItemsTracker.observe({
+			projectId: proj.id,
+			laneId: proj.lane.laneId,
+			scope: openItemsScope(proj.machineId ?? LOCAL_MACHINE, proj.lane.laneId, proj.lane.workspacePath),
+			sessionId:
+				(proj.lane.surface === 'gui'
+					? registeredSessionFor(proj)?.sessionId
+					: terminalMeta[runtimeKey(proj)]?.sessionId) ?? null,
 			openFiles: [...proj.lane.openFiles],
 			activeFile: proj.lane.activeFile,
 			previewFile: surface.surface === 'preview' ? surface.previewFile : null
-		};
-		const signature = JSON.stringify([proj.id, proj.lane.laneId, items]);
-		const sessionId = proj.lane.surface === 'gui'
-			? registeredSessionFor(proj)?.sessionId
-			: terminalMeta[runtimeKey(proj)]?.sessionId;
-		if (signature === lastOpenItemsSignature) return;
-		lastOpenItemsSignature = signature;
-		if (sessionId) sessionOpenItems.remember(sessionId, items);
+		});
 	});
 
 	/**
 	 * Riapre file e anteprima che la sessione aveva quando e' stata lasciata,
 	 * accanto ai tab gia' aperti: chiuderli rischierebbe modifiche non salvate.
+	 * I tab gia' aperti restano ma non entrano nel ricordo della sessione
+	 * ripresa finche' l'utente non li usa (D-R3).
 	 */
-	function restoreSessionOpenItems(project: Project, laneId: string, saved: SessionOpenItems | null) {
+	function restoreSessionOpenItems(project: Project, laneId: string, sessionId: string, saved: SessionOpenItems | null) {
+		const live = projectStore.projects.find((p) => p.id === project.id) ?? project;
 		// I tab sono della corsia mostrata; una in secondo piano tiene i suoi.
-		if (!saved || project.lane.laneId !== laneId) return;
-		for (const file of saved.openFiles) projectStore.openFile(project.id, file);
-		if (saved.activeFile) projectStore.openFile(project.id, saved.activeFile);
-		if (saved.previewFile) laneSurfaceStore.setLanePreview(project.id, laneId, saved.previewFile);
-		else if (saved.openFiles.length > 0) laneSurfaceStore.closeLaneSurface(project.id, laneId);
+		if (live.lane.laneId !== laneId) return;
+		// Un ricordo nato su un'altra macchina, corsia o cartella ha percorsi
+		// di un'altra radice: la sessione riparte senza tab (RV11-15).
+		const scope = openItemsScope(live.machineId ?? LOCAL_MACHINE, laneId, live.lane.workspacePath);
+		const usable = saved?.scope === scope ? saved : null;
+		sessionOpenItemsTracker.beginResume(
+			{ projectId: live.id, laneId, openFiles: live.lane.openFiles, activeFile: live.lane.activeFile },
+			sessionId,
+			usable
+		);
+		if (!usable) return;
+		for (const file of usable.openFiles) projectStore.openFile(live.id, file);
+		if (usable.activeFile) projectStore.openFile(live.id, usable.activeFile);
+		if (usable.previewFile) laneSurfaceStore.setLanePreview(live.id, laneId, usable.previewFile);
+		// Si chiude solo un'anteprima: browser interno e diagramma restano (RV11-14).
+		else if (usable.openFiles.length > 0 && laneSurfaceStore.getLaneSurface(live.id, laneId).surface === 'preview') {
+			laneSurfaceStore.closeLaneSurface(live.id, laneId);
+		}
 	}
 
 	/**
@@ -4142,7 +4161,7 @@
 				// la stiamo chiudendo per riprenderne un'altra.
 				const session = agentSessionFor(project, lane);
 				await session.reopen(sessionId, { restart: opts?.restart === true });
-				restoreSessionOpenItems(project, lane.laneId, saved);
+				restoreSessionOpenItems(project, lane.laneId, sessionId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: project.canonicalProjectPath, sessionId }
@@ -4151,7 +4170,7 @@
 				const term = terminalSessionFor(project, lane.laneId);
 				if (!term) throw new Error(m.ui__page_terminale_non_pronto_6be5());
 				await term.resumeSession(sessionId);
-				restoreSessionOpenItems(project, lane.laneId, saved);
+				restoreSessionOpenItems(project, lane.laneId, sessionId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: project.canonicalProjectPath, sessionId }

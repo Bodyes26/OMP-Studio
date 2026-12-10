@@ -1666,7 +1666,7 @@ fn worktree_tree(dir: &Path) -> Result<String, String> {
     let real_index = index_path_of(dir)?;
     // `--git-path index` risolve la posizione giusta anche nei worktree delle
     // corsie, dove l'indice non sta nell'omonimo di `.git`.
-    match std::fs::copy(&real_index, &index.0) {
+    match copy_index(&real_index, &index.0) {
         Ok(_) => {}
         // Repository senza indice ancora scritto (clonato e mai toccato):
         // `read-tree HEAD` e' l'unico modo di partire da una base.
@@ -1678,6 +1678,17 @@ fn worktree_tree(dir: &Path) -> Result<String, String> {
     let env = [("GIT_INDEX_FILE", index_path.as_str())];
     git_raw(dir, &["add", "-A"], &env, None)?;
     git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Copia dell'indice con la sua data di modifica (RV11-06). Git riconosce le
+/// voci «racily clean» confrontandone la data con quella del file d'indice:
+/// con una copia piu' recente, un file riscritto con la stessa dimensione
+/// nello stesso istante dell'indice sembrava pulito e `add -A` non lo
+/// rileggeva, cosi' una verifica riuscita risultava fallita.
+fn copy_index(real: &Path, copy: &Path) -> std::io::Result<()> {
+    std::fs::copy(real, copy)?;
+    let modified = std::fs::metadata(real)?.modified()?;
+    std::fs::File::options().write(true).open(copy)?.set_modified(modified)
 }
 
 /// Albero dell'indice vero, letto su una copia (S11-G1): sono le modifiche in
@@ -1692,7 +1703,7 @@ fn index_tree(dir: &Path) -> Result<String, String> {
     let index = TempPath::new(".index");
     let index_path = index.0.to_string_lossy().to_string();
     let real_index = index_path_of(dir)?;
-    match std::fs::copy(&real_index, &index.0) {
+    match copy_index(&real_index, &index.0) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             git_raw(dir, &["read-tree", "HEAD"], &[("GIT_INDEX_FILE", index_path.as_str())], None)?;
@@ -2744,6 +2755,29 @@ mod tests {
     fn pair_with_shared_file(mac: &Path, win: &Path) {
         commit(mac, "o.txt", "l1\nl2\nl3\n");
         sync(win, mac, &[]);
+    }
+
+    /// RV11-06: un file riscritto con la stessa dimensione e la stessa data
+    /// della versione in stage, con l'indice scritto nello stesso istante
+    /// («racily clean»), risulta cambiato anche sulla copia dell'indice. Prima
+    /// la copia aveva una data piu' recente, `add -A` si fidava delle stat e
+    /// la verifica del ritorno indietro falliva a caso lasciando il backup.
+    #[test]
+    fn a_racily_clean_file_is_read_on_the_index_copy() {
+        let (_root, mac, win) = pair();
+        pair_with_shared_file(&mac, &win);
+        run(&win, &["config", "core.checkStat", "minimal"]);
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let stamp = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(past).unwrap();
+        let file = win.join("o.txt");
+        std::fs::write(&file, "in stage\nl2\nl3\n").unwrap();
+        stamp(&file);
+        run(&win, &["add", "o.txt"]);
+        std::fs::write(&file, "l1\nl2\nsu disco\n").unwrap();
+        stamp(&file);
+        stamp(&index_path_of(&win).unwrap());
+        let tree = worktree_tree(&win).unwrap();
+        assert_eq!(run(&win, &["cat-file", "-p", &format!("{tree}:o.txt")]), "l1\nl2\nsu disco");
     }
 
     #[test]

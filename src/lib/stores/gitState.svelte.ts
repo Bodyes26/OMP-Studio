@@ -14,7 +14,7 @@ import { pathKey } from '#lib/utils/paths.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { perfLegacy } from '#lib/perfLegacy.ts';
 import { projectStore } from './projects.svelte.ts';
-import { gitStateKey } from './gitPoll.ts';
+import { gitStateKey, WatchBackoff } from './gitPoll.ts';
 
 export interface GitBranchHead {
 	name: string;
@@ -84,6 +84,14 @@ export interface GitStateReadOptions {
 	force?: boolean;
 }
 
+/** Salute del watcher come la riporta il backend (RV11-02, D-R5). */
+export type GitWatchHealth = 'none' | 'live' | 'degraded' | 'dead';
+
+interface FingerprintReport {
+	fingerprint: string | null;
+	watcher: GitWatchHealth;
+}
+
 /** Riuso brevissimo delle letture in corso: serve solo a fondere piu'
  * chiamanti nello stesso istante. Ogni controllo di sicurezza, fuoco o gesto
  * manuale passa da `git_state_refresh`, che rilegge per davvero (P0-1). */
@@ -109,6 +117,9 @@ class GitStateStore {
 	private queued = new Set<string>();
 	private watched = new Set<string>();
 	private listenersStarted = false;
+	/** Repository oltre il tetto del watcher: si rileggono ogni minuto (D-R5). */
+	private degraded = new Set<string>();
+	private watchBackoff = new WatchBackoff();
 	private remoteListeners = new Map<string, () => void>();
 	private snapshots = $state<Record<string, GitStateSnapshot>>({});
 
@@ -157,14 +168,25 @@ class GitStateStore {
 		if (perfLegacy('gitWatch') || machine !== LOCAL_MACHINE) return;
 		const key = this.keyOf(projectPath, machine);
 		if (!pathKey(projectPath) || this.watched.has(key)) return;
+		// Un watcher che fallisce non si ritenta a ogni lettura (RV11-05).
+		if (!this.watchBackoff.canTry(key)) return;
 		this.watched.add(key);
 		try {
-			await invoke('git_state_watch', { projectPath }, { machine });
+			const health = await invoke<GitWatchHealth | null>('git_state_watch', { projectPath }, { machine });
+			this.watchBackoff.succeeded(key);
+			if (health === 'degraded') this.degraded.add(key);
+			else this.degraded.delete(key);
 		} catch {
 			// Un repository che il watcher non riesce a seguire resta servito
 			// dalle letture normali: peggio sarebbe non mostrare nulla.
 			this.watched.delete(key);
+			this.watchBackoff.failed(key);
 		}
+	}
+
+	/** L'albero di lavoro e' oltre il tetto del watcher (D-R5)? */
+	isDegraded(projectPath: string, machine: MachineId = LOCAL_MACHINE): boolean {
+		return this.degraded.has(this.keyOf(projectPath, machine));
 	}
 
 	/**
@@ -225,29 +247,61 @@ class GitStateStore {
 	}
 
 	/**
-	 * Impronta dei file Git senza processi: il poll dei progetti non attivi la
-	 * confronta e legge lo stato solo se è cambiata (PF-G2).
+	 * Impronte dei file Git senza processi: il controllo di sicurezza dei
+	 * progetti non attivi legge lo stato solo dove l'impronta e' cambiata o il
+	 * watcher non copre l'albero (PF-G2, RV11-02). In locale una sola
+	 * chiamata; una gemella con `git-state-beat/1` non passa di qui (il
+	 * battito porta l'impronta, RV11-03), una vecchia riceve una richiesta per
+	 * progetto come prima. Restituisce, per ogni percorso, se va riletto.
 	 */
-	async fingerprintChanged(projectPath: string, options: GitStateReadOptions = {}): Promise<boolean> {
-		if (perfLegacy('gitWatch')) return true;
+	async fingerprintsChanged(projectPaths: readonly string[], machine: MachineId): Promise<boolean[]> {
+		const all = (value: boolean) => projectPaths.map(() => value);
+		if (perfLegacy('gitWatch')) return all(true);
+		if (machine !== LOCAL_MACHINE) {
+			if (!supportsGitState(machine)) return all(true);
+			return Promise.all(projectPaths.map((path) => this.fingerprintChanged(path, machine)));
+		}
+		let reports: FingerprintReport[];
+		try {
+			reports = await invoke<FingerprintReport[]>('git_state_fingerprints', {
+				projectPaths: [...projectPaths]
+			});
+		} catch {
+			return all(true);
+		}
+		return projectPaths.map((path, index) => {
+			const report = reports[index];
+			if (!report || !pathKey(path)) return Boolean(report);
+			const key = this.keyOf(path, machine);
+			const changed = this.compareFingerprint(key, report.fingerprint);
+			// Il watcher si e' fermato: la prossima lettura lo riarma.
+			if (report.watcher === 'dead') this.watched.delete(key);
+			if (report.watcher === 'degraded') this.degraded.add(key);
+			// Senza watcher vivo l'impronta non copre l'albero di lavoro.
+			return changed || report.watcher !== 'live';
+		});
+	}
+
+	private async fingerprintChanged(projectPath: string, machine: MachineId): Promise<boolean> {
 		if (!pathKey(projectPath)) return false;
-		const machine = options.machine ?? projectStore.machineOfPath(projectPath) ?? LOCAL_MACHINE;
-		const key = this.keyOf(projectPath, machine);
-		if (machine !== LOCAL_MACHINE && !supportsGitState(machine)) return true;
 		try {
 			const fingerprint = await invoke<string | null>(
 				'git_state_fingerprint',
 				{ projectPath },
 				{ machine, background: true }
 			);
-			const previous = this.fingerprints.get(key);
-			this.fingerprints.set(key, fingerprint);
-			// Prima lettura: nessun confronto possibile, si legge lo stato.
-			return previous === undefined || previous !== fingerprint;
+			return this.compareFingerprint(this.keyOf(projectPath, machine), fingerprint);
 		} catch {
 			// Host vecchio o cartella sparita: il poll normale decide.
 			return true;
 		}
+	}
+
+	/** Prima lettura: nessun confronto possibile, si legge lo stato. */
+	private compareFingerprint(key: string, fingerprint: string | null): boolean {
+		const previous = this.fingerprints.get(key);
+		this.fingerprints.set(key, fingerprint);
+		return previous === undefined || previous !== fingerprint;
 	}
 
 	private fingerprints = new Map<string, string | null>();
@@ -257,6 +311,8 @@ class GitStateStore {
 		if (machine !== LOCAL_MACHINE) return;
 		const key = this.keyOf(projectPath, machine);
 		this.watched.delete(key);
+		this.degraded.delete(key);
+		this.watchBackoff.succeeded(key);
 		this.updatedAt.delete(key);
 		try {
 			await invoke('git_state_unwatch', { projectPath }, { machine });

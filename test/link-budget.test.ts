@@ -28,6 +28,7 @@ import {
 	CopySyncEngine,
 	type EngineReport
 } from '../src/lib/stores/copySyncEngine.ts';
+import { createGitSafetyPoller, GitSafetyRound } from '../src/lib/stores/gitPoll.ts';
 
 /** Budget di PERF-004: richieste al minuto per macchina, battito escluso. */
 const BUDGET_PER_MINUTE = 0.2;
@@ -329,5 +330,57 @@ describe('Budget delle richieste del collegamento a riposo (PERF-004)', () => {
 		assert.equal(fullCheckIntervalMs(2), FULL_CHECK_MS);
 		assert.equal(fullCheckIntervalMs(3), 15 * 60_000);
 		assert.equal(fullCheckIntervalMs(12), 60 * 60_000);
+	});
+
+	it('il controllo di sicurezza Git non aggiunge richieste a una gemella col battito (RV11-03)', async () => {
+		// Barra superiore: 11 progetti non attivi della gemella, controllo
+		// ogni cinque minuti e un rientro a fuoco ogni minuto, sommati al
+		// traffico delle copie della stessa ora.
+		for (const beats of [true, false]) {
+			const app = harness({ projectsPerMachine: 11 });
+			const round = new GitSafetyRound('local', () => beats);
+			const candidates = app.pairs.map((pair, index) => ({ id: `p${index}`, machine: pair.machine, path: pair.remote }));
+			const rounds: number[] = [];
+			const poller = createGitSafetyPoller({
+				clock: {
+					setTimeout: (handler, delayMs) => app.clock.setTimeout(handler, delayMs),
+					clearTimeout: (id) => app.clock.clearTimeout(id),
+					now: () => app.clock.now,
+					isHidden: () => false
+				},
+				run: () => {
+					void round.run(candidates, {
+						now: () => app.clock.now,
+						changed: async (_machine, paths) => {
+							rounds.push(app.clock.now);
+							return paths.map(() => false);
+						},
+						refresh: () => {}
+					});
+				}
+			});
+			let minute = 0;
+			const counts = await idleHour({
+				...app,
+				effect: () => {
+					app.effect();
+					const now = Math.floor((app.clock.now - T0) / 60_000);
+					if (now > minute) {
+						minute = now;
+						poller.notifyFocus();
+					}
+				}
+			});
+			poller.stop();
+			if (beats) {
+				assert.deepEqual(rounds, [], 'col battito nessuna richiesta di sicurezza');
+				assertWithinBudget(counts, ['pc'], 'copie con il battito');
+			} else {
+				// Gemella vecchia (R-MI-10): una richiesta per progetto, ma al
+				// massimo un giro ogni dieci minuti anche con il fuoco.
+				const gaps = rounds.slice(1).map((at, index) => at - rounds[index]);
+				assert.ok(gaps.every((gap) => gap >= 10 * 60_000), gaps.join(','));
+			}
+		}
 	});
 });

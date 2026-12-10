@@ -119,7 +119,8 @@ mod perf_flags;
 mod git_read;
 mod git_state;
 use git_state::{
-    git_state_fingerprint, git_state_refresh, git_state_snapshot, git_state_unwatch, git_state_watch,
+    git_state_fingerprint, git_state_fingerprints, git_state_refresh, git_state_snapshot, git_state_unwatch,
+    git_state_watch,
 };
 mod studio_log;
 use studio_log::{studio_log_append, studio_log_path};
@@ -378,6 +379,7 @@ pub fn run() {
             agent_access::agent_access_revoke_client,
             agent_access::agent_access_frontend_ready,
             agent_access::agent_access_command_result,
+            agent_access::agent_access_command_alive,
             perf_trace_append,
             automations::studio_composer_ready,
             studio_log_append,
@@ -427,6 +429,7 @@ pub fn run() {
             git_state_unwatch,
             git_state_watch,
             git_state_fingerprint,
+            git_state_fingerprints,
             file_git_rev,
             git_branch_list,
             git_branch_checkout,

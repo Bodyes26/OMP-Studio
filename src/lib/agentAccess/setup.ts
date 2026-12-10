@@ -243,7 +243,7 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			return completion ? { id: completion.id, at: completion.at } : null;
 		},
 		presentPreview: setup.presentPreview,
-		renderPreview: ({ cwd, filePath, title }) => renderPreview({ cwd, filePath, title, snapshot: true, staticHtml: true }),
+		renderPreview: ({ cwd, filePath, title, staticHtml }) => renderPreview({ cwd, filePath, title, snapshot: true, staticHtml }),
 		requestTaskTitle,
 		notify: (client, project, action, laneId, choice) => notify(client.name, project, action, laneId, choice),
 		knownProjects: () =>
@@ -270,8 +270,13 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 		// Solo progetti locali: GitHub resta un'azione di Maurizio in Studio.
 		createProject: (name) => asAgentFailure(() => createRemoteProject(name, null, projectDeps())),
 		closeProject: setup.closeProject,
+		commandAlive: (commandId) => invoke<boolean>('agent_access_command_alive', { commandId }),
 		reportResult: async (commandId, ok, error, data) => {
-			await invoke('agent_access_command_result', { commandId, ok, error: error ?? null, data: data ?? null });
+			// Un comando chiuso da uno spegnimento, una revoca o un timeout non
+			// e' piu' atteso: il client ha gia' avuto la sua risposta.
+			await invoke('agent_access_command_result', { commandId, ok, error: error ?? null, data: data ?? null }).catch(
+				() => undefined
+			);
 		}
 	});
 	const unlisten = await listen<AgentCommandEvent>(COMMAND_EVENT, (event) => {

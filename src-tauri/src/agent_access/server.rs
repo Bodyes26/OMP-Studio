@@ -34,7 +34,9 @@ pub struct ServerHandle {
 
 impl ServerHandle {
     /// Smette di accettare e toglie il socket: chi si collega dopo trova
-    /// Studio «non disponibile», come ad app chiusa (R-AGA-01).
+    /// Studio «non disponibile», come ad app chiusa (R-AGA-01). Le
+    /// connessioni ancora aperte vivono nel task e si chiudono con lui
+    /// (RV11-19).
     pub fn stop(self) {
         self.task.abort();
         remove_socket(&self.path);
@@ -107,7 +109,12 @@ pub fn start(access: Arc<AgentAccess>, path: PathBuf) -> Result<ServerHandle, St
                 return;
             }
         };
+        // Le connessioni appartengono al ciclo che le accetta: fermarlo
+        // (spegnimento, uscita) le chiude tutte, comprese quelle che
+        // aspettano la WebView (RV11-19).
+        let mut connections = tokio::task::JoinSet::new();
         loop {
+            while connections.try_join_next().is_some() {}
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
                 Err(_) => {
@@ -119,7 +126,7 @@ pub fn start(access: Arc<AgentAccess>, path: PathBuf) -> Result<ServerHandle, St
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 // Troppe connessioni insieme: risposta immediata invece di una
                 // coda senza fondo; il client riprova come per una finestra non pronta.
-                tokio::spawn(async move {
+                connections.spawn(async move {
                     let (_, mut write_half) = stream.into_split();
                     let busy = access.reply(
                         None,
@@ -134,7 +141,7 @@ pub fn start(access: Arc<AgentAccess>, path: PathBuf) -> Result<ServerHandle, St
                 });
                 continue;
             };
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 if let Err(error) = serve(stream, &access, owner_uid).await {
                     crate::studio_log::info("agent-access", format!("Connessione chiusa: {error}"));
                 }

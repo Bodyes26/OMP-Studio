@@ -18,7 +18,7 @@
 //! delle cime locali, `snapshot()` restituisce tutto cio' che dava
 //! `git_upstream_status` piu' cime e generazione.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -56,6 +56,16 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 /// il controllo di sicurezza (5 minuti) la trova scaduta e rilegge.
 const CACHE_MAX_AGE: Duration = Duration::from_secs(60);
 const CHANNEL_CAPACITY: usize = 64;
+/// Tetto delle cartelle dell'albero osservate una per una (D-R5). Oltre, una
+/// watch per cartella costa troppi handle (kqueue, inotify, FSEvents che
+/// riavvia lo stream a ogni registrazione): il repository passa in modalita'
+/// degradata, con letture fresche e controllo ravvicinato dal frontend.
+const WATCH_DIR_CAP: usize = 4096;
+/// Le cartelle nuove si registrano a gruppi: una raffica (checkout, `npm
+/// install`) diventa un solo giro invece di uno per cartella (RV11-04).
+const NEW_DIRS_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Massimo di percorsi per una sola richiesta d'impronta (RV11-03).
+const MAX_FINGERPRINT_BATCH: usize = 256;
 
 /// Payload di `git://state` (contratto C1). `source` dice se il cambiamento e'
 /// arrivato dalla cartella Git (commit, add, checkout) o dall'albero di
@@ -139,6 +149,9 @@ struct RepoEntry {
     /// La cache vale solo mentre un watcher e' davvero acceso (P0-2): senza
     /// eventi nessuno la invaliderebbe, e i peer leggerebbero dati fermi.
     watched: std::sync::atomic::AtomicBool,
+    /// Albero di lavoro oltre il tetto di cartelle: niente eventi
+    /// dell'albero, quindi niente cache (D-R5).
+    tree_degraded: std::sync::atomic::AtomicBool,
     cache: Mutex<Option<(u64, Instant, Arc<GitStateSnapshot>)>>,
     read_gate: Mutex<()>,
     watch: Mutex<Option<WatchHandle>>,
@@ -151,6 +164,7 @@ impl RepoEntry {
             root: path.to_string_lossy().to_string(),
             generation: AtomicU64::new(0),
             watched: std::sync::atomic::AtomicBool::new(false),
+            tree_degraded: std::sync::atomic::AtomicBool::new(false),
             cache: Mutex::new(None),
             read_gate: Mutex::new(()),
             watch: Mutex::new(None),
@@ -169,7 +183,7 @@ impl RepoEntry {
     /// entro l'eta' massima: altrimenti ogni lettura e' fresca (P0-1/P0-2).
     fn cached(&self) -> Option<Arc<GitStateSnapshot>> {
         if !cache_allowed(
-            self.watched.load(Ordering::SeqCst),
+            self.watched.load(Ordering::SeqCst) && !self.tree_degraded.load(Ordering::SeqCst),
             crate::perf_flags::legacy(crate::perf_flags::Legacy::GitWatch),
         ) {
             return None;
@@ -383,7 +397,9 @@ fn identity_read(root: &Path, paths: &GitPaths) -> (Option<String>, Option<Strin
     // L'origin si legge con gix (applica `url.*.insteadOf` come git) e, se
     // gix non risponde o l'interruttore `Gix` e' acceso, con la CLI. Niente
     // parsing a mano della configurazione: ignorava le riscritture degli URL.
-    let url = crate::git_read::remote_url(root, "origin").or_else(|| git_remote_url(root));
+    // Un repository senza origin e' una risposta certa di gix: niente
+    // `git remote get-url` a ogni commit (RV11-09, PF-Q1).
+    let url = crate::git_read::remote_url(root, "origin").unwrap_or_else(|| git_remote_url(root));
     let repo_slug = url
         .as_deref()
         .and_then(crate::github::repos::parse_github_url)
@@ -715,12 +731,34 @@ pub(crate) fn parse_status_v2(raw: &[u8]) -> StatusRead {
 // ---------- Impronta dei file Git (controllo di sicurezza, PF-G2) ----------
 
 /// Impronta dei file Git risolta senza processi: mtime e dimensione di
-/// configurazione, HEAD, index, packed-refs e rif. Il poll dei progetti non
-/// attivi la confronta e lancia una lettura solo se e' cambiata.
+/// configurazione, HEAD, index, FETCH_HEAD, packed-refs e rif locali e
+/// remoti. Il poll dei progetti non attivi la confronta e lancia una lettura
+/// solo se e' cambiata: senza `refs/remotes` e `FETCH_HEAD` un fetch fatto
+/// fuori da Studio non la muoveva (RV11-02).
 pub fn fingerprint(root: &Path) -> Option<String> {
     let paths = git_paths(root)?;
+    let mut files = vec![
+        paths.git_dir.join("HEAD"),
+        paths.git_dir.join("index"),
+        paths.git_dir.join("MERGE_HEAD"),
+        paths.git_dir.join("FETCH_HEAD"),
+        paths.common_dir.join("config"),
+        paths.common_dir.join("packed-refs"),
+    ];
+    for dir in [
+        paths.git_dir.join("rebase-merge"),
+        paths.git_dir.join("rebase-apply"),
+        paths.common_dir.join("refs/heads"),
+        paths.common_dir.join("refs/remotes"),
+    ] {
+        // Ricorsivo: un ramo `feature/x` vive in una sottocartella, e la data
+        // della cartella non cambia quando il suo file viene riscritto.
+        let start = files.len();
+        collect_files(&dir, &mut files);
+        files[start..].sort();
+    }
     let mut text = String::new();
-    let mut push = |path: PathBuf| {
+    for path in files {
         let meta = std::fs::metadata(&path).ok();
         let modified = meta
             .as_ref()
@@ -730,22 +768,77 @@ pub fn fingerprint(root: &Path) -> Option<String> {
             .unwrap_or(0);
         let len = meta.map(|meta| meta.len()).unwrap_or(0);
         text.push_str(&format!("{} {modified} {len}\n", path.to_string_lossy()));
-    };
-    push(paths.git_dir.join("HEAD"));
-    push(paths.git_dir.join("index"));
-    push(paths.git_dir.join("MERGE_HEAD"));
-    push(paths.common_dir.join("config"));
-    push(paths.common_dir.join("packed-refs"));
-    for dir in [paths.git_dir.join("rebase-merge"), paths.git_dir.join("rebase-apply"), paths.common_dir.join("refs/heads")] {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            let mut names: Vec<_> = entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).collect();
-            names.sort();
-            for path in names {
-                push(path);
-            }
-        }
     }
     Some(fingerprint_of(&text))
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Salute del watcher di un repository, come la vede il controllo di
+/// sicurezza (RV11-02): con un watcher morto o degradato l'impronta da sola
+/// non basta, perche' non copre l'albero di lavoro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WatchHealth {
+    /// Nessun watcher acceso su questa macchina.
+    None,
+    Live,
+    /// Cartella Git osservata, albero di lavoro oltre il tetto (D-R5).
+    Degraded,
+    /// Il watcher era acceso e si e' fermato (errore, cartella rinominata).
+    Dead,
+}
+
+fn watch_health(root: &Path) -> WatchHealth {
+    let entry = REGISTRY
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&registry_key(root))
+        .cloned();
+    let Some(entry) = entry else { return WatchHealth::None };
+    let guard = entry.watch.lock().unwrap_or_else(|poison| poison.into_inner());
+    match guard.as_ref() {
+        None => WatchHealth::None,
+        Some(handle) if handle.task.is_finished() || !entry.watched.load(Ordering::SeqCst) => WatchHealth::Dead,
+        Some(_) if entry.tree_degraded.load(Ordering::SeqCst) => WatchHealth::Degraded,
+        Some(_) => WatchHealth::Live,
+    }
+}
+
+/// Una voce della risposta di `git_state_fingerprints`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintReport {
+    pub fingerprint: Option<String>,
+    pub watcher: WatchHealth,
+}
+
+fn fingerprint_report(root: &Path) -> FingerprintReport {
+    FingerprintReport { fingerprint: fingerprint(root), watcher: watch_health(root) }
+}
+
+/// Impronta dei file Git con la salute del watcher, per il battito del
+/// collegamento (RV11-03): cambia con un commit, un fetch, un checkout o
+/// quando il watcher dell'host muore o si degrada, e la gemella rilegge solo
+/// allora, senza richieste periodiche.
+pub fn beat_state(root: &Path) -> Option<String> {
+    let health = match watch_health(root) {
+        WatchHealth::None => "none",
+        WatchHealth::Live => "live",
+        WatchHealth::Degraded => "degraded",
+        WatchHealth::Dead => "dead",
+    };
+    fingerprint(root).map(|fingerprint| format!("{fingerprint}:{health}"))
 }
 
 // ---------- Watcher (PF-G2) ----------
@@ -879,12 +972,17 @@ fn component_matches(rule: &IgnoreRule, component: &str) -> bool {
     rule.matcher.is_match(component)
 }
 
-/// Cartelle da osservare: ricorsione a mano, saltando quelle ignorate. notify
-/// su Linux crea una watch per OGNI sottocartella, comprese `node_modules` e
+/// Cartelle da osservare a partire da `start` (la radice, o una cartella
+/// appena comparsa): ricorsione a mano, saltando quelle ignorate. notify su
+/// Linux crea una watch per OGNI sottocartella, comprese `node_modules` e
 /// `target`: un progetto solo esaurisce `max_user_watches` e rompe anche gli
 /// altri watcher (P2-10). Cosi' il filtro agisce prima di registrare.
-fn collect_watch_dirs(root: &Path, rules: &IgnoreRules) -> Vec<PathBuf> {
-    let mut dirs = vec![root.to_path_buf()];
+/// `None` appena si supera `limit`: la visita non prosegue oltre il tetto.
+fn collect_watch_dirs(root: &Path, start: &Path, rules: &IgnoreRules, limit: usize) -> Option<Vec<PathBuf>> {
+    if rules.is_ignored(root, start) {
+        return Some(Vec::new());
+    }
+    let mut dirs = vec![start.to_path_buf()];
     let mut index = 0;
     while index < dirs.len() {
         let dir = dirs[index].clone();
@@ -896,28 +994,100 @@ fn collect_watch_dirs(root: &Path, rules: &IgnoreRules) -> Vec<PathBuf> {
                 continue;
             }
             dirs.push(path);
+            if dirs.len() > limit {
+                return None;
+            }
         }
     }
-    dirs
+    Some(dirs)
+}
+
+/// Albero di lavoro osservato cartella per cartella (RV11-04): l'insieme
+/// delle cartelle gia' registrate evita di rivisitare l'albero intero e di
+/// registrare di nuovo tutto a ogni cartella nuova.
+struct TreeWatch {
+    watcher: notify::RecommendedWatcher,
+    observed: HashSet<PathBuf>,
+}
+
+impl TreeWatch {
+    /// Registra le cartelle non ancora osservate; `false` se si supera il tetto.
+    fn add(&mut self, dirs: Vec<PathBuf>) -> bool {
+        for dir in dirs {
+            if self.observed.contains(&dir) {
+                continue;
+            }
+            if self.observed.len() >= WATCH_DIR_CAP {
+                return false;
+            }
+            // Una cartella sparita nel frattempo non e' un errore del watcher.
+            if self.watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_ok() {
+                self.observed.insert(dir);
+            }
+        }
+        true
+    }
+
+    /// Una cartella rimossa esce dall'insieme con le sue figlie: se ricompare
+    /// va registrata di nuovo.
+    fn forget(&mut self, gone: &Path) {
+        let removed: Vec<PathBuf> = self.observed.iter().filter(|path| path.starts_with(gone)).cloned().collect();
+        for path in removed {
+            let _ = self.watcher.unwatch(&path);
+            self.observed.remove(&path);
+        }
+    }
+}
+
+/// Albero oltre il tetto (D-R5): niente piu' eventi dell'albero, quindi la
+/// cache non vale piu' e il frontend controlla il progetto ogni minuto.
+fn degrade(entry: &RepoEntry) {
+    if !entry.tree_degraded.swap(true, Ordering::SeqCst) {
+        crate::studio_log::info(
+            "git_state",
+            format!(
+                "albero di lavoro oltre {WATCH_DIR_CAP} cartelle osservabili per {}: modalita' degradata",
+                entry.root
+            ),
+        );
+    }
+    entry.invalidate();
+}
+
+enum WatchMessage {
+    Git,
+    Worktree,
+    NewDirs(Vec<PathBuf>),
+    Gone(Vec<PathBuf>),
+    Error,
+}
+
+fn current_health(entry: &RepoEntry) -> WatchHealth {
+    if entry.tree_degraded.load(Ordering::SeqCst) {
+        WatchHealth::Degraded
+    } else {
+        WatchHealth::Live
+    }
 }
 
 /// Avvia (una sola volta per repository) il watcher della cartella Git e
 /// dell'albero di lavoro. `app` serve solo a emettere `git://state` verso la
 /// WebView: senza (test, collegamento) restano gli eventi in processo.
-pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
+pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<WatchHealth, String> {
     let entry = entry_for(root);
     let mut guard = entry.watch.lock().unwrap_or_else(|poison| poison.into_inner());
     if guard.as_ref().is_some_and(|handle| !handle.task.is_finished())
         && entry.watched.load(Ordering::SeqCst)
     {
-        return Ok(());
+        return Ok(current_health(&entry));
     }
     drop(guard.take());
+    entry.tree_degraded.store(false, Ordering::SeqCst);
     let paths = git_paths(root).ok_or_else(|| {
         crate::tr!("Il percorso non e' un repository Git", "The path is not a Git repository").to_string()
     })?;
 
-    let (tx_events, mut rx_events) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (tx_events, mut rx_events) = tokio::sync::mpsc::unbounded_channel::<WatchMessage>();
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
 
     let git_forms = path_forms(&paths.git_dir);
@@ -934,7 +1104,7 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
                     // deve lasciare la cache ferma: si segnala e si smette di
                     // servire lo stato dalla cache (P2-9).
                     *error_slot.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(error.to_string());
-                    let _ = tx_git.send("error".to_string());
+                    let _ = tx_git.send(WatchMessage::Error);
                     return;
                 }
             };
@@ -946,7 +1116,7 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
                 .iter()
                 .any(|path| is_git_state_path(&git_forms, &common_forms, path))
             {
-                let _ = tx_git.send("git".to_string());
+                let _ = tx_git.send(WatchMessage::Git);
             }
         },
         notify::Config::default(),
@@ -966,55 +1136,75 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
 
     let ignored = Arc::new(Mutex::new(IgnoreRules::load(&paths)));
     let work_tree = paths.work_tree.clone();
-    let mut tree_watcher = None;
+    let mut tree_watch = None;
     if let Some(work_tree) = work_tree.clone() {
-        let root_for_ignore = work_tree.clone();
-        let ignored_for_cb = ignored.clone();
-        let tx_tree = tx_events.clone();
-        let mut tree = notify::RecommendedWatcher::new(
-            move |result: Result<notify::Event, notify::Error>| {
-                let event = match result {
-                    Ok(event) => event,
-                    Err(_) => {
-                        let _ = tx_tree.send("error".to_string());
-                        return;
-                    }
-                };
-                if !crate::file_watch::is_change_event(&event.kind) {
-                    return;
-                }
-                let rules = ignored_for_cb.lock().unwrap_or_else(|poison| poison.into_inner());
-                let relevant = event
-                    .paths
-                    .iter()
-                    .any(|path| !rules.is_ignored(&root_for_ignore, path));
-                drop(rules);
-                if relevant {
-                    let _ = tx_tree.send("worktree".to_string());
-                }
-                // Una cartella nuova non e' osservata: la registra il task
-                // (le serve il watcher, che vive li').
-                if relevant
-                    && matches!(
-                        event.kind,
-                        notify::EventKind::Create(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                    )
-                    && event.paths.iter().any(|path| path.is_dir())
-                {
-                    let _ = tx_tree.send("dirs".to_string());
-                }
-            },
-            notify::Config::default(),
-        )
-        .map_err(|error| format!("git worktree watcher: {error}"))?;
         let rules = ignored.lock().unwrap_or_else(|poison| poison.into_inner());
-        let dirs = collect_watch_dirs(&work_tree, &rules);
+        let dirs = collect_watch_dirs(&work_tree, &work_tree, &rules, WATCH_DIR_CAP);
         drop(rules);
-        for dir in &dirs {
-            tree.watch(dir, notify::RecursiveMode::NonRecursive)
-                .map_err(|error| format!("git worktree watcher {}: {error}", dir.display()))?;
+        match dirs {
+            None => degrade(&entry),
+            Some(dirs) => {
+                let root_for_ignore = work_tree.clone();
+                let ignored_for_cb = ignored.clone();
+                let tx_tree = tx_events.clone();
+                let mut tree = notify::RecommendedWatcher::new(
+                    move |result: Result<notify::Event, notify::Error>| {
+                        let event = match result {
+                            Ok(event) => event,
+                            Err(_) => {
+                                let _ = tx_tree.send(WatchMessage::Error);
+                                return;
+                            }
+                        };
+                        if !crate::file_watch::is_change_event(&event.kind) {
+                            return;
+                        }
+                        let rules = ignored_for_cb.lock().unwrap_or_else(|poison| poison.into_inner());
+                        let relevant: Vec<&PathBuf> =
+                            event.paths.iter().filter(|path| !rules.is_ignored(&root_for_ignore, path)).collect();
+                        drop(rules);
+                        if relevant.is_empty() {
+                            return;
+                        }
+                        let _ = tx_tree.send(WatchMessage::Worktree);
+                        // Le cartelle nuove e quelle sparite le gestisce il
+                        // task (gli serve il watcher, che vive li').
+                        if !matches!(
+                            event.kind,
+                            notify::EventKind::Create(_)
+                                | notify::EventKind::Remove(_)
+                                | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                        ) {
+                            return;
+                        }
+                        let mut new_dirs = Vec::new();
+                        let mut gone = Vec::new();
+                        for path in relevant {
+                            if path.is_dir() {
+                                new_dirs.push(path.clone());
+                            } else if !path.exists() {
+                                gone.push(path.clone());
+                            }
+                        }
+                        if !gone.is_empty() {
+                            let _ = tx_tree.send(WatchMessage::Gone(gone));
+                        }
+                        if !new_dirs.is_empty() {
+                            let _ = tx_tree.send(WatchMessage::NewDirs(new_dirs));
+                        }
+                    },
+                    notify::Config::default(),
+                )
+                .map_err(|error| format!("git worktree watcher: {error}"))?;
+                let mut observed = HashSet::with_capacity(dirs.len());
+                for dir in dirs {
+                    tree.watch(&dir, notify::RecursiveMode::NonRecursive)
+                        .map_err(|error| format!("git worktree watcher {}: {error}", dir.display()))?;
+                    observed.insert(dir);
+                }
+                tree_watch = Some(TreeWatch { watcher: tree, observed });
+            }
         }
-        tree_watcher = Some(tree);
     }
 
     let entry_clone = entry.clone();
@@ -1023,8 +1213,8 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
     let ignored_for_task = ignored.clone();
     let work_tree_for_task = work_tree.clone();
     let error_slot = git_watcher_error.clone();
-    let mut tree_watcher_in_task = tree_watcher.take();
     entry.watched.store(true, Ordering::SeqCst);
+    let health = current_health(&entry);
     // Il watcher dell'albero vive nel task (serve a registrare le cartelle
     // nuove): muore con lui, quando la corsia o il progetto si chiudono.
     let task = tokio::spawn(async move {
@@ -1033,6 +1223,8 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
         let mut pending_tree = false;
         let mut last_fire = TokioInstant::now() - DEBOUNCE;
         let mut last_ignored_reload = Instant::now();
+        let mut pending_dirs: Vec<PathBuf> = Vec::new();
+        let mut dirs_due: Option<TokioInstant> = None;
         let mut dead = false;
         macro_rules! fire {
             () => {{
@@ -1069,36 +1261,62 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
             tokio::select! {
                 _ = &mut stop_rx => break,
                 message = rx_events.recv() => match message {
-                    Some(kind) => match kind.as_str() {
-                        "git" => pending_git = true,
-                        "worktree" => pending_tree = true,
-                        "dirs" => {
-                            if let (Some(tree), Some(work_tree)) = (tree_watcher_in_task.as_mut(), work_tree_for_task.as_ref()) {
-                                if last_ignored_reload.elapsed() > Duration::from_secs(2) {
-                                    last_ignored_reload = Instant::now();
-                                    if let Some(paths) = git_paths(&entry_clone.path) {
-                                        let mut rules = ignored_for_task.lock().unwrap_or_else(|poison| poison.into_inner());
-                                        *rules = IgnoreRules::load(&paths);
-                                    }
-                                }
-                                let dirs = {
-                                    let rules = ignored_for_task.lock().unwrap_or_else(|poison| poison.into_inner());
-                                    collect_watch_dirs(work_tree, &rules)
-                                };
-                                // `watch` puo' attendere il thread di notify, che
-                                // usa a sua volta `ignored_for_cb` nel callback.
-                                for dir in dirs {
-                                    let _ = tree.watch(&dir, notify::RecursiveMode::NonRecursive);
-                                }
+                    Some(WatchMessage::Git) => pending_git = true,
+                    Some(WatchMessage::Worktree) => pending_tree = true,
+                    Some(WatchMessage::NewDirs(dirs)) => {
+                        if tree_watch.is_some() {
+                            pending_dirs.extend(dirs);
+                            dirs_due.get_or_insert_with(|| TokioInstant::now() + NEW_DIRS_DEBOUNCE);
+                        }
+                    }
+                    Some(WatchMessage::Gone(paths)) => {
+                        if let Some(tree) = tree_watch.as_mut() {
+                            for path in &paths {
+                                tree.forget(path);
                             }
                         }
-                        _ => dead = true,
-                    },
+                    }
+                    Some(WatchMessage::Error) => dead = true,
                     None => break,
                 },
                 // Attesa del fronte di discesa: dopo 200 ms dall'ultimo evento
                 // gia' emesso si emette il residuo accumulato.
                 _ = tokio::time::sleep_until(last_fire + DEBOUNCE), if pending_git || pending_tree => {}
+                _ = tokio::time::sleep_until(dirs_due.unwrap_or_else(TokioInstant::now)), if dirs_due.is_some() => {
+                    dirs_due = None;
+                    let batch = std::mem::take(&mut pending_dirs);
+                    if let (Some(tree), Some(work_tree)) = (tree_watch.as_mut(), work_tree_for_task.as_ref()) {
+                        if last_ignored_reload.elapsed() > Duration::from_secs(2) {
+                            last_ignored_reload = Instant::now();
+                            if let Some(paths) = git_paths(&entry_clone.path) {
+                                let mut rules = ignored_for_task.lock().unwrap_or_else(|poison| poison.into_inner());
+                                *rules = IgnoreRules::load(&paths);
+                            }
+                        }
+                        let mut overflow = false;
+                        for dir in batch {
+                            if tree.observed.contains(&dir) {
+                                continue;
+                            }
+                            // Il lock delle regole si rilascia prima di `watch`:
+                            // puo' attendere il thread di notify, che usa le
+                            // stesse regole nel callback.
+                            let found = {
+                                let rules = ignored_for_task.lock().unwrap_or_else(|poison| poison.into_inner());
+                                collect_watch_dirs(work_tree, &dir, &rules, WATCH_DIR_CAP)
+                            };
+                            if !found.is_some_and(|found| tree.add(found)) {
+                                overflow = true;
+                                break;
+                            }
+                        }
+                        if overflow {
+                            tree_watch = None;
+                            degrade(&entry_clone);
+                            pending_tree = true;
+                        }
+                    }
+                }
             }
         }
         // Watcher finito (errore o cartella rimossa): le letture successive
@@ -1115,7 +1333,7 @@ pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
         task,
         stop: Some(stop_tx),
     });
-    Ok(())
+    Ok(health)
 }
 
 
@@ -1145,16 +1363,22 @@ fn relative_looks_like_state(relative: &str) -> bool {
     let Some(top) = parts.next() else {
         return true;
     };
+    // Su Windows `normalize_for_compare` porta tutto in minuscolo: i nomi si
+    // confrontano senza cassa, o `HEAD` e `MERGE_HEAD` non scatterebbero mai
+    // (RV11-01).
+    let is = |name: &str, candidates: &[&str]| candidates.iter().any(|candidate| name.eq_ignore_ascii_case(candidate));
     // `worktrees/<nome>/HEAD` e' l'HEAD di una corsia.
-    if top == "worktrees" {
+    if top.eq_ignore_ascii_case("worktrees") {
         return parts
             .next_back()
-            .is_some_and(|name| matches!(name, "HEAD" | "index" | "MERGE_HEAD" | "commondir"));
+            .is_some_and(|name| is(name, &["HEAD", "index", "MERGE_HEAD", "commondir"]));
     }
-    matches!(
+    is(
         top,
-        "refs" | "reftable" | "HEAD" | "index" | "packed-refs" | "MERGE_HEAD" | "CHERRY_PICK_HEAD"
-        | "REVERT_HEAD" | "REBASE_HEAD" | "config" | "shallow" | "rebase-merge" | "rebase-apply"
+        &[
+            "refs", "reftable", "HEAD", "index", "packed-refs", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+            "REBASE_HEAD", "config", "shallow", "rebase-merge", "rebase-apply",
+        ],
     )
 }
 
@@ -1175,9 +1399,11 @@ pub async fn git_state_refresh(project_path: String) -> Result<GitStateSnapshot,
 }
 
 /// Accende il watcher del repository: da qui in poi `git://state` racconta i
-/// cambiamenti e i poll sono solo un controllo di sicurezza (PF-G2).
+/// cambiamenti e i poll sono solo un controllo di sicurezza (PF-G2). La
+/// risposta dice se l'albero di lavoro e' osservato (`live`) o oltre il
+/// tetto (`degraded`, D-R5).
 #[tauri::command]
-pub async fn git_state_watch(app: tauri::AppHandle, project_path: String) -> Result<(), String> {
+pub async fn git_state_watch(app: tauri::AppHandle, project_path: String) -> Result<WatchHealth, String> {
     let path = PathBuf::from(&project_path);
     tokio::task::spawn_blocking(move || watch(&path, Some(app)))
         .await
@@ -1191,19 +1417,49 @@ pub async fn git_state_unwatch(project_path: String) -> Result<(), String> {
     let entry = entry_for(Path::new(&project_path));
     let handle = entry.watch.lock().unwrap_or_else(|poison| poison.into_inner()).take();
     entry.watched.store(false, Ordering::SeqCst);
+    entry.tree_degraded.store(false, Ordering::SeqCst);
     entry.invalidate();
     drop(handle);
     Ok(())
 }
 
 /// Impronta dei file Git senza processi, per il controllo di sicurezza dei
-/// progetti non attivi.
+/// progetti di una gemella senza `git-state-beat/1`: con un watcher morto o
+/// degradato l'impronta cambia a ogni chiamata, cosi' chi la confronta
+/// rilegge lo stato (RV11-02).
 #[tauri::command]
 pub async fn git_state_fingerprint(project_path: String) -> Result<Option<String>, String> {
     let path = PathBuf::from(&project_path);
-    tokio::task::spawn_blocking(move || fingerprint(&path))
-        .await
-        .map_err(|error| format!("git_state_fingerprint: {error}"))
+    tokio::task::spawn_blocking(move || {
+        let report = fingerprint_report(&path);
+        match report.watcher {
+            WatchHealth::Dead | WatchHealth::Degraded => report.fingerprint.map(|fingerprint| {
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|since| since.as_nanos())
+                    .unwrap_or(0);
+                format!("{fingerprint}~{nonce}")
+            }),
+            WatchHealth::None | WatchHealth::Live => report.fingerprint,
+        }
+    })
+    .await
+    .map_err(|error| format!("git_state_fingerprint: {error}"))
+}
+
+/// Impronte dei repository locali in una sola chiamata, con la salute del
+/// watcher (RV11-02). Le gemelle non la usano: per loro l'impronta viaggia
+/// nel battito (`beat_state`, RV11-03).
+#[tauri::command]
+pub async fn git_state_fingerprints(project_paths: Vec<String>) -> Result<Vec<FingerprintReport>, String> {
+    if project_paths.len() > MAX_FINGERPRINT_BATCH {
+        return Err(format!("git_state_fingerprints: piu' di {MAX_FINGERPRINT_BATCH} percorsi"));
+    }
+    tokio::task::spawn_blocking(move || {
+        project_paths.iter().map(|path| fingerprint_report(Path::new(path))).collect()
+    })
+    .await
+    .map_err(|error| format!("git_state_fingerprints: {error}"))
 }
 
 #[cfg(test)]
@@ -1750,5 +2006,145 @@ mod tests {
         assert_eq!(status.head_commit.as_deref(), Some("abc"));
         assert_eq!(status.changed_files, 4, "la rinomina conta una volta");
         assert!(status.has_uncommitted);
+    }
+
+    /// RV11-01: su Windows `normalize_for_compare` porta i percorsi in
+    /// minuscolo; HEAD e i file di merge devono essere riconosciuti lo stesso.
+    #[test]
+    fn i_file_di_stato_si_riconoscono_senza_cassa() {
+        for relative in [
+            "HEAD", "head", "MERGE_HEAD", "merge_head", "cherry_pick_head", "rebase_head", "revert_head",
+            "worktrees/corsia/head", "worktrees/Corsia/MERGE_HEAD", "Refs/heads/main", "index",
+        ] {
+            assert!(relative_looks_like_state(relative), "{relative}");
+        }
+        for relative in ["objects/ab/cdef", "logs/HEAD", "description", "worktrees/corsia/logs"] {
+            assert!(!relative_looks_like_state(relative), "{relative}");
+        }
+    }
+
+    /// RV11-02: un fetch fatto fuori da Studio (`refs/remotes`, `FETCH_HEAD`)
+    /// e un ramo annidato riscritto cambiano l'impronta.
+    #[test]
+    fn l_impronta_segue_fetch_e_rami_annidati() {
+        let root = temp("impronta-remoti");
+        init(&root);
+        let head = git_out(&root, &["rev-parse", "HEAD"]);
+        let before = fingerprint(&root).unwrap();
+        git(&root, &["update-ref", "refs/remotes/origin/main", &head]);
+        let fetched = fingerprint(&root).unwrap();
+        assert_ne!(before, fetched, "refs/remotes");
+        std::fs::write(root.join(".git/FETCH_HEAD"), format!("{head}\t\tbranch 'main'\n")).unwrap();
+        let fetch_head = fingerprint(&root).unwrap();
+        assert_ne!(fetched, fetch_head, "FETCH_HEAD");
+
+        git(&root, &["branch", "feature/annidato"]);
+        let nested = fingerprint(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "due\n").unwrap();
+        git(
+            &root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-am", "secondo"],
+        );
+        let after_commit = fingerprint(&root).unwrap();
+        git(&root, &["update-ref", "refs/heads/feature/annidato", "HEAD"]);
+        assert_ne!(nested, after_commit);
+        assert_ne!(after_commit, fingerprint(&root).unwrap(), "ramo annidato riscritto");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RV11-02: la salute del watcher distingue acceso, fermo e assente, e
+    /// con un watcher fermo l'impronta singola cambia a ogni chiamata.
+    #[test]
+    fn la_salute_del_watcher_distingue_vivo_fermo_e_assente() {
+        let root = populated("salute");
+        assert_eq!(watch_health(&root), WatchHealth::None);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            assert_eq!(watch(&root, None).unwrap(), WatchHealth::Live);
+            assert_eq!(watch_health(&root), WatchHealth::Live);
+            assert!(beat_state(&root).unwrap().ends_with(":live"));
+            let path = root.to_string_lossy().to_string();
+            let live = git_state_fingerprint(path.clone()).await.unwrap();
+            assert_eq!(live, git_state_fingerprint(path.clone()).await.unwrap(), "watcher vivo: impronta stabile");
+
+            entry_for(&root).watched.store(false, Ordering::SeqCst);
+            assert_eq!(watch_health(&root), WatchHealth::Dead);
+            assert!(beat_state(&root).unwrap().ends_with(":dead"));
+            let first = git_state_fingerprint(path.clone()).await.unwrap();
+            assert_ne!(first, git_state_fingerprint(path.clone()).await.unwrap(), "watcher fermo: si rilegge");
+
+            git_state_unwatch(path).await.unwrap();
+            assert_eq!(watch_health(&root), WatchHealth::None);
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RV11-04 / D-R5: la visita si ferma al tetto, e un albero oltre il tetto
+    /// mette il repository in modalita' degradata senza errore e senza cache.
+    #[test]
+    fn oltre_il_tetto_di_cartelle_il_watcher_si_degrada() {
+        let root = populated("tetto");
+        let rules = IgnoreRules::load(&git_paths(&root).unwrap());
+        for index in 0..12 {
+            std::fs::create_dir_all(root.join(format!("piccola/{index}"))).unwrap();
+        }
+        assert!(collect_watch_dirs(&root, &root.join("piccola"), &rules, 5).is_none());
+        assert_eq!(collect_watch_dirs(&root, &root.join("piccola"), &rules, 20).map(|dirs| dirs.len()), Some(13));
+
+        for index in 0..WATCH_DIR_CAP {
+            std::fs::create_dir_all(root.join(format!("grande/{index}"))).unwrap();
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            assert_eq!(watch(&root, None).unwrap(), WatchHealth::Degraded);
+            assert_eq!(watch_health(&root), WatchHealth::Degraded);
+            let _ = snapshot_blocking(&root, false).unwrap();
+            assert!(entry_for(&root).cached().is_none(), "senza eventi dell'albero nessuna cache");
+            git_state_unwatch(root.to_string_lossy().to_string()).await.unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RV11-04: le cartelle gia' osservate non si registrano di nuovo e una
+    /// cartella rimossa esce dall'insieme con le figlie.
+    #[test]
+    fn le_cartelle_osservate_si_registrano_una_volta() {
+        let root = temp("osservate");
+        let dirs: Vec<PathBuf> = (0..200).map(|index| root.join(format!("d{index}"))).collect();
+        for dir in &dirs {
+            std::fs::create_dir_all(dir.join("figlia")).unwrap();
+        }
+        let watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
+        let mut tree = TreeWatch { watcher, observed: HashSet::new() };
+        assert!(tree.add(dirs.clone()));
+        assert_eq!(tree.observed.len(), 200);
+        assert!(tree.add(dirs.clone()));
+        assert_eq!(tree.observed.len(), 200, "nessuna registrazione doppia");
+        assert!(tree.add(vec![dirs[0].join("figlia")]));
+        tree.forget(&dirs[0]);
+        assert!(!tree.observed.contains(&dirs[0]));
+        assert!(!tree.observed.contains(&dirs[0].join("figlia")));
+        assert_eq!(tree.observed.len(), 199);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RV11-09: un repository senza origin non lancia `git remote get-url`
+    /// a ogni lettura dell'identita'; con origin la legge dalla config.
+    #[test]
+    fn l_identita_senza_origin_non_lancia_processi() {
+        let root = temp("senza-origin");
+        init(&root);
+        let paths = git_paths(&root).unwrap();
+        let before = spawn_count();
+        let (slug, root_commit) = identity_read(&root, &paths);
+        assert_eq!(slug, None);
+        assert!(root_commit.is_some());
+        assert_eq!(spawn_count(), before, "nessun processo git");
+
+        git(&root, &["remote", "add", "origin", "https://github.com/Prova/Repo.git"]);
+        let before = spawn_count();
+        assert_eq!(identity_read(&root, &paths).0.as_deref(), Some("prova/repo"));
+        assert_eq!(spawn_count(), before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

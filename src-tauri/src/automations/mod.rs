@@ -166,6 +166,22 @@ pub fn interactive_admission(path: &str) -> Result<(), String> {
     }
 }
 
+/// `interactive_admission` per l'Invio del terminale, chiesta da un comando
+/// async (la chat la chiede gia' dentro `spawn_blocking`). Con il motore
+/// ancora in avvio l'attesa puo' durare fino a 60 s su un condvar: su un
+/// thread bloccante non ferma un worker di Tokio (RV11-08). A motore gia'
+/// pronto si resta sul thread chiamante.
+pub async fn interactive_admission_async(path: String) -> Result<(), String> {
+    let settled = !INIT_STARTED.load(std::sync::atomic::Ordering::SeqCst)
+        || *INIT_DONE.0.lock().unwrap_or_else(|p| p.into_inner());
+    if settled {
+        return interactive_admission(&path);
+    }
+    tokio::task::spawn_blocking(move || interactive_admission(&path))
+        .await
+        .map_err(|error| format!("interactive_admission: {error}"))?
+}
+
 pub fn release_interactive_admission(path: &str) {
     if let Some(engine) = engine_now() {
         engine.release_interactive_admission(path);

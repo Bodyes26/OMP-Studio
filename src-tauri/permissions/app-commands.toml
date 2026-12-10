@@ -98,6 +98,7 @@ commands.allow = [
     "git_state_unwatch",
     "git_state_watch",
     "git_state_fingerprint",
+    "git_state_fingerprints",
     "git_branch_checkout",
     "git_branch_create"
 ]
@@ -427,7 +428,8 @@ commands.allow = [
     "agent_access_update_client",
     "agent_access_revoke_client",
     "agent_access_frontend_ready",
-    "agent_access_command_result"
+    "agent_access_command_result",
+    "agent_access_command_alive"
 ]
 
 [[permission]]

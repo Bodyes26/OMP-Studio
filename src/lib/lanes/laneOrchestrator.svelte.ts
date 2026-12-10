@@ -18,6 +18,7 @@ import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { mainLaneReservations, type LaneDispatchSnapshot } from './queueDispatch';
 import { applyProfileToLane } from './laneProfile';
+import { m } from '#lib/paraglide/messages.js';
 import { archiveRemoteLane, requestRemoteLane } from './remoteLanes';
 import {
 	MAIN_LANE_ID,
@@ -384,12 +385,24 @@ export class LaneOrchestrator {
 	}
 
 	/**
-	 * Corsia ferma senza un agente al lavoro: oggi la quota esaurita, con il
-	 * titolo che la sessione mostra. Il routing automatico la riporta invece
-	 * di aprire un worktree che finirebbe sulla stessa quota.
+	 * Corsia ferma senza un agente al lavoro, con il motivo da mostrare: la
+	 * quota esaurita (titolo della sessione) o, nel terminale, un testo che
+	 * l'utente sta scrivendo. Il routing automatico la riporta invece di
+	 * aprire un worktree: con la quota finirebbe sulla stessa quota, col
+	 * terminale aggirerebbe la persona che sta usando la Principale (R-AGA-24,
+	 * D-R2).
 	 */
 	private laneBlockedBy(project: Project, laneId: string): string | null {
-		if (this.laneSurface(project, laneId) !== 'gui') return null;
+		const surface = this.laneSurface(project, laneId);
+		if (surface === 'terminal') {
+			const terminal = this.terminalMeta[this.runtimeKey(project.id, laneId)];
+			const agentAtWork = terminal?.awaitingStart === true || terminal?.progressActive === true
+				|| this.laneAgentState(project, laneId) === 'working';
+			return terminal?.inputPending === true && !agentAtWork
+				? m.ui__page_completa_il_testo_nel_terminale_a985()
+				: null;
+		}
+		if (surface !== 'gui') return null;
 		const snapshot = sessionRegistry.getLaneSession(project.id, laneId)?.automationSnapshot;
 		if (!snapshot?.quotaBlock || snapshot.streaming || snapshot.runActive) return null;
 		return snapshot.quotaBlock;
