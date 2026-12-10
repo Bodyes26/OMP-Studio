@@ -7,25 +7,21 @@
  */
 
 import { untrack } from 'svelte';
-import { invoke, isTauri, LOCAL_MACHINE, routeErrorText } from '#lib/backend/ipc.ts';
+import {
+	invoke, isTauri, listen, LOCAL_MACHINE, routeErrorText, supportsGitState, type BackendCommand
+} from '#lib/backend/ipc.ts';
 import { pendingCalls } from '#lib/backend/pendingCalls.svelte.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
-import { githubStore } from './github.svelte';
+import { githubStore, type GitUpstreamStatus } from './github.svelte';
 import { busyPaths } from './copyBusy.ts';
 import { beginCopyRound, endCopyRound } from './copyRound.ts';
+import { CopySyncEngine } from './copySyncEngine.ts';
+import { perfLegacy } from '#lib/perfLegacy.ts';
 import { machineAlertFeed } from './machineAlertFeed.svelte.ts';
 import { normalizeProjectPath, projectStore, type Project } from './projects.svelte';
 import { projectOrder } from './projectOrder.svelte';
 import type { CaseConflict } from './projectCopies.ts';
-import {
-	emptySyncRetry,
-	recordSyncFailure,
-	recordSyncSuccess,
-	syncDue,
-	syncRetryDelay,
-	type SyncRetryState
-} from './copySyncRetry.ts';
 
 export type BranchSyncState =
 	| 'equal'
@@ -95,16 +91,8 @@ export interface SyncOutcome {
 	head: string | null;
 }
 
-/** Ogni quanto si rilegge l'altra macchina anche senza segnali di cambio. */
-const SYNC_INTERVAL_MS = 60_000;
-/** Con la finestra visibile le cime delle gemelle si rileggono spesso (R-MI-57). */
-const HEAD_REFRESH_VISIBLE_MS = 10_000;
-/** Da nascosta basta un minuto: nessuno sta guardando la tessera. */
-const HEAD_REFRESH_HIDDEN_MS = 60_000;
 /** Ogni quanto si guarda se il progetto attivo o le macchine in linea sono cambiati. */
 const TRANSITION_POLL_MS = 2_000;
-/** Attesa prima di riprovare un giro di fondo sospeso da un gesto (R-MI-89). */
-const BACKGROUND_RESUME_MS = 1_000;
 
 function isLocal(project: Project): boolean {
 	return !project.machineId || project.machineId === LOCAL_MACHINE;
@@ -141,16 +129,57 @@ class CopySyncStore {
 	outcomes = $state<Record<string, SyncOutcome>>({});
 	/** Ultimo giro concluso per coppia, in ms epoch (R-MI-50). */
 	lastSyncAt = $state<Record<string, number>>({});
-	private inFlight = new Set<string>();
-	private signatures = new Map<string, string>();
-	/** Cima dell'ultima lettura completa per (percorso gemello): `git_upstream_status` solo se cambia. */
-	private peerHeads = new Map<string, string>();
-	private headReads = new Set<string>();
-	/** Fallimenti e attese per coppia (R-MI-57). */
-	private retryHistory = new Map<string, SyncRetryState>();
-	private retryTimers = new Map<string, number>();
-	/** Riprova dei giri sospesi da un gesto (R-MI-89), separata dai ritenti lenti. */
-	private resumeTimers = new Map<string, number>();
+	/**
+	 * Il motore dei giri (PF-L2, PF-L3, PERF-004): decide quando si chiede
+	 * qualcosa all'altra macchina. Qui resta solo lo stato reattivo per la
+	 * barra; il test di budget guida lo stesso motore con un orologio finto.
+	 */
+	private engine = new CopySyncEngine<SyncPair, CopySyncReport>({
+		invoke: (command, args, options) => invoke(command as BackendCommand, args, options),
+		timers: {
+			setTimeout: (handler, ms) => window.setTimeout(handler, ms),
+			clearTimeout: (id) => window.clearTimeout(id)
+		},
+		now: () => Date.now(),
+		enabled: () => isTauri(),
+		pairs: () => this.pairs(),
+		machineOf: (pair) => pair.remote.machineId ?? '',
+		localPath: (pair) => pair.local.canonicalProjectPath ?? '',
+		remotePath: (pair) => pair.remote.canonicalProjectPath ?? '',
+		pathKey: (path) => normalizeProjectPath(path).toLowerCase(),
+		signature: (pair) => this.signature(pair),
+		busyPaths: (pair) => busyPaths(pair.local),
+		heldByGesture: (machine) => !!machine && pendingCalls.waitingOn(machine).count > 0,
+		// Gli annunci valgono per coppia: interruttore spento e capacita'
+		// negoziata dalla gemella (item 8, D-P5, R-MI-10).
+		announces: (machine) => !perfLegacy('linkPush') && supportsGitState(machine),
+		isVisible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
+		applyPeerSummary: (machine, path, summary) =>
+			githubStore.applyPeerSummary(machine, path, summary as GitUpstreamStatus),
+		loadUpstreamStatus: (path, machine) => githubStore.loadUpstreamStatus(path, true, machine, true),
+		onRoundStart: (pair) => {
+			this.active[pair.key] = true;
+			// Il fast-forward da origin aspetta la fine di questo giro invece di
+			// ritentare a tempo perso (S3-04).
+			beginCopyRound();
+		},
+		onRoundEnd: (pair) => {
+			// Anche un giro che esce subito per la guardia occupata sblocca chi
+			// aspetta: la cartella potrebbe essersi liberata dopo.
+			endCopyRound();
+			delete this.active[pair.key];
+		},
+		onReport: (pair, report) => this.applyReport(pair, report),
+		// La frase per l'utente e' quella comune (C5): un rifiuto di
+		// instradamento nomina la macchina invece dell'id (S3-link-front-08).
+		describeError: (error) => routeErrorText(error),
+		announceFailure: (pair, reason) => {
+			const machine = pair.remote.machineId ?? '';
+			const name = linkStore.machineFor(machine)?.name ?? machine;
+			// Variante errore (S3-link-front-22): un guasto si annuncia come tale.
+			machineAlertFeed.announce(m.copies_sync_error({ machine: name, error: reason }), 'error');
+		}
+	});
 	/** Pulizia di `start()`: la pagina la chiama una volta sola. */
 	private stopper: (() => void) | null = null;
 
@@ -200,12 +229,11 @@ class CopySyncStore {
 			if (!local?.canonicalProjectPath) continue;
 			for (const remote of group) {
 				if (remote === local || !remote.machineId || !remote.canonicalProjectPath) continue;
-				if (!this.reachable(remote.machineId)) {
-					// Al ritorno in linea il giro deve ripartire subito, anche se
-					// cime e cartelle occupate sono le stesse di prima.
-					this.signatures.delete(reportKey(local.id, remote.machineId));
-					continue;
-				}
+				// Al ritorno in linea il giro deve ripartire subito, anche se
+				// cime e cartelle occupate sono le stesse di prima: lo stato
+				// dell'impronta lo tiene il motore, che a macchina spenta non
+				// ha coppie e quindi non la ricorda.
+				if (!this.reachable(remote.machineId)) continue;
 				result.push({ key: reportKey(local.id, remote.machineId), local, remote });
 			}
 		}
@@ -232,214 +260,70 @@ class CopySyncStore {
 		].join('|');
 	}
 
-	/** Giro solo se l'impronta è cambiata dall'ultimo. */
+	/** Giro solo se l'impronta e' cambiata (effetto della pagina). */
 	syncIfChanged(pair: SyncPair, signature: string): void {
-		if (this.signatures.get(pair.key) === signature) return;
-		this.signatures.set(pair.key, signature);
-		void this.sync(pair);
+		this.engine.syncIfChanged(pair, signature);
 	}
 
-	/**
-	 * Giro di tutti i pari. Chi ha appena fallito aspetta la sua attesa
-	 * crescente: ci pensa il timer di `scheduleRetry`, non il minuto, o si
-	 * tenterebbe a ogni giro vanificando il ritento lento (R-MI-57).
-	 * Chi ha gia' sincronizzato poco fa con la stessa impronta viene saltato:
-	 * il giro completo costa un `copy_sync` per coppia (S3-link-front-29).
-	 */
+	/** Giro di tutti i pari, con le regole del motore. */
 	syncAll(): void {
-		const now = Date.now();
-		for (const pair of this.pairs()) {
-			if (!syncDue(this.retryHistory.get(pair.key) ?? emptySyncRetry(), now)) continue;
-			const last = this.lastSyncAt[pair.key] ?? 0;
-			if (now - last < SYNC_INTERVAL_MS && this.signatures.get(pair.key) === this.signature(pair)) continue;
-			void this.sync(pair);
-		}
+		this.engine.syncAll();
 	}
 
-	/** Un gesto aspetta questa macchina? I giri di fondo si sospendono (R-MI-89). */
-	private heldByGesture(machine: string | null | undefined): boolean {
-		return !!machine && pendingCalls.waitingOn(machine).count > 0;
+	/** Un giro subito per questa coppia (fine turno, «Allinea tutto»). */
+	sync(pair: SyncPair): Promise<CopySyncReport | null> {
+		return this.engine.sync(pair);
 	}
 
-	/** Riprova un giro sospeso appena il gesto ha finito, senza perdere l'impronta. */
-	private resumeWhenIdle(pair: SyncPair): void {
-		if (this.resumeTimers.has(pair.key)) return;
-		this.signatures.delete(pair.key);
-		const timer = window.setTimeout(() => {
-			this.resumeTimers.delete(pair.key);
-			void this.sync(pair);
-		}, BACKGROUND_RESUME_MS);
-		this.resumeTimers.set(pair.key, timer);
-	}
-
-	async sync(pair: SyncPair): Promise<CopySyncReport | null> {
-		if (!isTauri() || this.inFlight.has(pair.key)) return null;
-		// TM-11 (R-MI-89): la macchina sta rispondendo a un gesto. Il giro di
-		// fondo aspetta: contendere il posto allungherebbe proprio quel gesto.
-		if (this.heldByGesture(pair.remote.machineId)) {
-			this.resumeWhenIdle(pair);
-			return null;
-		}
-		this.inFlight.add(pair.key);
-		this.active[pair.key] = true;
-		// Il fast-forward da origin aspetta la fine di questo giro invece di
-		// ritentare a tempo perso (S3-04).
-		beginCopyRound();
-		try {
-			const report = await invoke<CopySyncReport>('copy_sync', {
-				projectPath: pair.local.canonicalProjectPath,
-				machine: pair.remote.machineId,
-				peerPath: pair.remote.canonicalProjectPath,
-				busyPaths: busyPaths(pair.local)
-			}, { background: true });
-			// Giro non avvenuto perche' la cartella era gia' occupata (C2):
-			// non e' un esito, si riprova al giro successivo senza avvisare.
-			if (report.skipped) return null;
-			this.reports[pair.key] = report;
-			this.retryHistory.set(pair.key, recordSyncSuccess());
-			const moved = report.branches.filter((branch) =>
-				branch.state === 'advanced' || branch.state === 'merged');
-			const merged = report.branches.filter((branch) => branch.state === 'merged');
-			this.outcomes[pair.key] = {
-				at: Date.now(),
-				machine: pair.remote.machineId ?? '',
-				advanced: moved.reduce((count, branch) => count + branch.behind, 0),
-				merged: merged.length > 0,
-				journalOnly: merged.some((branch) => branch.reason === 'journal'),
-				blocked: report.branches
-					.filter((branch) => branch.state === 'pending' && branch.reason)
-					.map((branch) => ({ branch: branch.name, reason: branch.reason ?? '', behind: branch.behind })),
-				head: report.branches.find((branch) => branch.local)?.local ?? null
-			};
-			this.lastSyncAt[pair.key] = Date.now();
-			if (moved.length > 0 && pair.local.canonicalProjectPath) {
-				// Dopo un avanzamento la barra (stato git, divergenza) deve vederlo
-				// subito e origin va riletto: i commit gia' pubblicati dall'altra
-				// macchina non devono risultare «da pubblicare» (R-MI-58).
-				void githubStore.loadUpstreamStatus(pair.local.canonicalProjectPath, true, undefined, true);
-				void githubStore.checkRemote(pair.local.canonicalProjectPath, true);
-			}
-			return report;
-		} catch (error) {
-			// Un giro gia' in corso nel backend non e' un errore da mostrare:
-			// fino a qui era l'unico modo di riconoscerlo (S2-06, C2).
-			const text = String(error);
-			if (text.includes('sync already running')) return null;
-			// La frase per l'utente e' quella comune (C5): un rifiuto di
-			// instradamento nomina la macchina invece dell'id (S3-link-front-08).
-			this.failed(pair, routeErrorText(error));
-			return null;
-		} finally {
-			// Anche un giro che esce subito per la guardia occupata sblocca chi
-			// aspetta: la cartella potrebbe essersi liberata dopo.
-			endCopyRound();
-			this.inFlight.delete(pair.key);
-			delete this.active[pair.key];
+	/** Esito di un giro nello stato reattivo della barra e degli avvisi (R-MI-51). */
+	private applyReport(pair: SyncPair, report: CopySyncReport): void {
+		this.reports[pair.key] = report;
+		const moved = report.branches.filter((branch) =>
+			branch.state === 'advanced' || branch.state === 'merged');
+		const merged = report.branches.filter((branch) => branch.state === 'merged');
+		this.outcomes[pair.key] = {
+			at: Date.now(),
+			machine: pair.remote.machineId ?? '',
+			advanced: moved.reduce((count, branch) => count + branch.behind, 0),
+			merged: merged.length > 0,
+			journalOnly: merged.some((branch) => branch.reason === 'journal'),
+			blocked: report.branches
+				.filter((branch) => branch.state === 'pending' && branch.reason)
+				.map((branch) => ({ branch: branch.name, reason: branch.reason ?? '', behind: branch.behind })),
+			head: report.branches.find((branch) => branch.local)?.local ?? null
+		};
+		this.lastSyncAt[pair.key] = Date.now();
+		if (moved.length > 0 && pair.local.canonicalProjectPath) {
+			// Dopo un avanzamento la barra (stato git, divergenza) deve vederlo
+			// subito e origin va riletto: i commit gia' pubblicati dall'altra
+			// macchina non devono risultare «da pubblicare» (R-MI-58).
+			void githubStore.loadUpstreamStatus(pair.local.canonicalProjectPath, true, undefined, true);
+			void githubStore.checkRemote(pair.local.canonicalProjectPath, true);
 		}
 	}
 
 	/**
-	 * Un giro fallito (R-MI-57): si ritenta con attesa crescente e, dopo tre
-	 * fallimenti di fila, l'avviso delle macchine lo dice una volta sola. Gli
-	 * errori non restano piu' solo nel pannello.
-	 */
-	private failed(pair: SyncPair, reason: string): void {
-		const previous = this.retryHistory.get(pair.key) ?? emptySyncRetry();
-		const { state, alertReason } = recordSyncFailure(previous, reason, Date.now());
-		this.retryHistory.set(pair.key, state);
-		if (alertReason !== null) {
-			const machine = pair.remote.machineId ?? '';
-			const name = linkStore.machineFor(machine)?.name ?? machine;
-			// Variante errore (S3-link-front-22): un guasto si annuncia come tale,
-			// non con la stessa veste neutra di «Diario, changelog e documenti uniti».
-			machineAlertFeed.announce(m.copies_sync_error({ machine: name, error: alertReason }), 'error');
-		}
-		this.scheduleRetry(pair, syncRetryDelay(state.failures));
-	}
-
-	private scheduleRetry(pair: SyncPair, delay: number): void {
-		window.clearTimeout(this.retryTimers.get(pair.key));
-		this.retryTimers.set(pair.key, window.setTimeout(() => {
-			this.retryTimers.delete(pair.key);
-			void this.sync(pair);
-		}, delay));
-	}
-
-	/**
-	 * Rilegge la cima delle copie gemelle: e' l'unico modo perche' un commit
-	 * dell'altra macchina si veda entro dieci secondi (R-MI-57). La cima si
-	 * legge con `copy_sync_heads` (un solo `for-each-ref`); lo stato completo
-	 * (`git_upstream_status`, che sull'altra macchina costa un `git status` di
-	 * tutta la cartella) si rilegge solo quando la cima e' cambiata, al fuoco
-	 * della finestra e da chi mostra la striscia (S3-link-front-07).
-	 */
-	private refreshPeerHeads(force = false): void {
-		for (const pair of this.pairs()) void this.readPeerHead(pair, force);
-	}
-
-	/**
-	 * `force` solo per i segnali «sei tornato» (fuoco, progetto attivato,
-	 * macchina rientrata): li' lo stato completo va riletto anche a cima
-	 * invariata, perche' puo' essere cambiato altro (branch, upstream).
-	 */
-	private async readPeerHead(pair: SyncPair, force: boolean): Promise<void> {
-		const path = pair.remote.canonicalProjectPath;
-		const machine = pair.remote.machineId;
-		if (!path || !machine) return;
-		// TM-11: la cima si rilegge al prossimo giro (10 s) se un gesto aspetta.
-		if (this.heldByGesture(machine)) return;
-		const key = `${machine}\u0000${normalizeProjectPath(path).toLowerCase()}`;
-		if (this.headReads.has(key)) return;
-		this.headReads.add(key);
-		try {
-			const heads = await invoke<CopyHeads>('copy_sync_heads', { projectPath: path }, { machine });
-			const head = heads.branches
-				.map((branch) => `${branch.name}@${branch.commit}`)
-				.sort()
-				.join('|');
-			const changed = this.peerHeads.get(key) !== head;
-			this.peerHeads.set(key, head);
-			// Solo una cima nuova vale uno stato completo: sull'altra macchina
-			// `git_upstream_status` legge tutta la cartella (S3-link-front-07).
-			if (!changed && !force) return;
-			await githubStore.loadUpstreamStatus(path, true, machine, true);
-		} catch {
-			// Gemella irraggiungibile: al ritorno in linea si rilegge comunque.
-			this.peerHeads.delete(key);
-		} finally {
-			this.headReads.delete(key);
-		}
-	}
-
-	/**
-	 * Avvia i giri automatici (R-MI-57): un giro quando cambia un'impronta
-	 * (effetto della pagina), il ritmo breve sulle cime delle gemelle, e i
-	 * segnali che dicono «sei tornato»: fuoco o visibilita' della finestra,
-	 * progetto attivato, macchina tornata in linea. Il minuto resta come rete
-	 * di sicurezza. Restituisce la pulizia.
+	 * Avvia i giri automatici (R-MI-57): il motore con il suo schedulatore,
+	 * gli annunci della gemella (PF-L2, PF-L3) e i segnali «sei tornato»:
+	 * fuoco o visibilita' della finestra, progetto attivato, macchina tornata
+	 * in linea. Restituisce la pulizia.
 	 */
 	start(): () => void {
 		if (this.stopper !== null) return this.stopper;
 		const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
-		// Sfasato rispetto ai giri da 60 s della barra (`enqueueGitFetch`, S3-04):
-		// partendo insieme si contendevano il SyncGuard a ogni giro. Il primo
-		// giro e' a meta' intervallo, poi il ritmo e' quello di sempre.
-		let timer: number | null = window.setTimeout(() => {
-			this.syncAll();
-			timer = window.setInterval(() => this.syncAll(), SYNC_INTERVAL_MS);
-		}, SYNC_INTERVAL_MS / 2);
-		// Visibile si legge ogni dieci secondi; da nascosta basta un tick su sei.
-		let ticks = 0;
-		const heads = setInterval(() => {
-			ticks += 1;
-			if (visible() || ticks % (HEAD_REFRESH_HIDDEN_MS / HEAD_REFRESH_VISIBLE_MS) === 0) {
-				this.refreshPeerHeads();
-			}
-		}, HEAD_REFRESH_VISIBLE_MS);
-		const wake = () => {
-			this.refreshPeerHeads(true);
-			this.syncAll();
-		};
+		this.engine.start();
+		const wake = () => this.engine.wake();
+
+		// `link:git-heads` e' l'impronta del battito (il backend scrive solo
+		// quando cambia) e l'annuncio `git://state` della gemella, che l'host
+		// inoltra sulla stessa rotta. Con l'interruttore `linkPush` il backend
+		// non lo emette: l'ascolto resta muto.
+		const unlisten: Array<() => void> = [];
+		if (typeof window !== 'undefined') {
+			void listen<{ machine: string; root?: string }>('link:git-heads', (event) => {
+				this.engine.peerGitState(event.payload?.machine ?? '', event.payload?.root);
+			}).then((off) => unlisten.push(off), () => {});
+		}
 		// Solo al ritorno: nascondere la finestra non e' un segnale per rileggere.
 		const onVisibility = () => {
 			if (visible()) wake();
@@ -466,20 +350,14 @@ class CopySyncStore {
 			document.addEventListener('visibilitychange', onVisibility);
 		}
 		this.stopper = () => {
-			// Il primo giro e' un timeout, poi diventa un intervallo: si azzera
-			// anche il riferimento, cosi' un secondo `start()` non lo riusa.
-			if (timer !== null) {
-				clearInterval(timer);
-				timer = null;
-			}
-			clearInterval(heads);
+			this.engine.stop();
 			clearInterval(transitions);
+			for (const off of unlisten) off();
+			unlisten.length = 0;
 			if (typeof window !== 'undefined') {
 				window.removeEventListener('focus', wake);
 				document.removeEventListener('visibilitychange', onVisibility);
 			}
-			for (const id of this.retryTimers.values()) window.clearTimeout(id);
-			this.retryTimers.clear();
 			this.stopper = null;
 		};
 		return this.stopper;

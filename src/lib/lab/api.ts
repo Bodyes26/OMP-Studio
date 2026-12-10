@@ -37,7 +37,7 @@ export interface LabApi {
 	log: (workspacePath: string, limit?: number) => Promise<LabRevision[]>;
 	filesAt: (workspacePath: string, sha: string) => Promise<LabFile[]>;
 	restore: (workspacePath: string, sha: string) => Promise<LabRevision>;
-	snapshot: (workspacePath: string) => Promise<LabFile[]>;
+	snapshot: (workspacePath: string, paths?: string[]) => Promise<LabFile[]>;
 	workspaceExists: (workspacePath: string) => Promise<boolean>;
 	readMeta: (workspacePath: string) => Promise<LabMeta | null>;
 	writePreviewStatus: (workspacePath: string, status: LabPreviewStatus) => Promise<void>;
@@ -49,8 +49,22 @@ export interface LabApi {
 	unpublish: (key: string) => Promise<void>;
 }
 
+/**
+ * Priorita' delle chiamate (PF-Q3): i giri che il runtime fa da solo (snapshot
+ * dopo una modifica, stato dell'anteprima, watcher) viaggiano `background`: non
+ * occupano un posto dei gesti e non accendono il chip «Macchine». Le azioni
+ * dell'utente (crea, rinomina, commit) restano gesti.
+ */
+const BACKGROUND = { background: true } as const;
+
 /** I comandi del contenuto: gli unici che devono girare dove vive il progetto. */
-function contentCalls(run: <T>(command: BackendCommand, args?: InvokeArgs) => Promise<T>) {
+function contentCalls(
+	run: <T>(
+		command: BackendCommand,
+		args?: InvokeArgs,
+		options?: { background?: boolean }
+	) => Promise<T>
+) {
 	return {
 		paths: () => run<LabPaths>('lab_paths'),
 
@@ -96,20 +110,30 @@ function contentCalls(run: <T>(command: BackendCommand, args?: InvokeArgs) => Pr
 		restore: (workspacePath: string, sha: string) =>
 			run<LabRevision>('lab_git_restore', { workspacePath, sha }),
 
-		snapshot: (workspacePath: string) => run<LabFile[]>('lab_workspace_snapshot', { workspacePath }),
+		/**
+		 * Snapshot del workspace. Con `paths` legge solo quei file (PF-L5):
+		 * l'evento `lab://changed` porta i percorsi cambiati.
+		 */
+		snapshot: (workspacePath: string, paths?: string[]) =>
+			run<LabFile[]>(
+				'lab_workspace_snapshot',
+				{ workspacePath, paths: paths ?? null },
+				BACKGROUND
+			),
 
 		workspaceExists: (workspacePath: string) =>
 			run<boolean>('lab_workspace_exists', { workspacePath }),
 
-		readMeta: (workspacePath: string) => run<LabMeta | null>('lab_meta_read', { workspacePath }),
+		readMeta: (workspacePath: string) =>
+			run<LabMeta | null>('lab_meta_read', { workspacePath }, BACKGROUND),
 
 		writePreviewStatus: (workspacePath: string, status: LabPreviewStatus) =>
-			run<void>('lab_preview_status_write', { workspacePath, status }),
+			run<void>('lab_preview_status_write', { workspacePath, status }, BACKGROUND),
 
 		watchStart: (workspacePath: string, key: string) =>
-			run<void>('lab_watch_start', { workspacePath, key }),
+			run<void>('lab_watch_start', { workspacePath, key }, BACKGROUND),
 
-		watchStop: (key: string) => run<void>('lab_watch_stop', { key }),
+		watchStop: (key: string) => run<void>('lab_watch_stop', { key }, BACKGROUND),
 
 		/** La destinazione non deve esistere o deve essere una cartella vuota. */
 		exportTo: (workspacePath: string, destination: string) =>
@@ -136,7 +160,7 @@ export function createLabApi(backend: ProjectBackend): LabApi {
 	return {
 		machine: backend.machine,
 		backend,
-		...contentCalls((command, args) => backend.invoke(command, args)),
+		...contentCalls((command, args, options) => backend.invoke(command, args, options)),
 		...publishCalls
 	};
 }

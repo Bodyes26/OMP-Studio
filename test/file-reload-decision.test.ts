@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyFileReadFailure, decideFileReload } from '../src/lib/editor/fileReloadDecision.ts';
+import { MTIME_GRANULARITY_MS, previewFileChanged } from '../src/lib/prototype/focusReload.ts';
 
 test('EXT-011: baseline uguale al contenuto su disco -> ignora', () => {
 	// Caso file pulito: baseline e disco identici
@@ -134,4 +135,32 @@ test("EXT-011 / F11-E3: solo il file inesistente e' \"cancellato\", gli altri er
 		decideFileReload({ diskContent: null, readFailure: 'missing', baselineContent: 'testo', currentContent: 'testo' }),
 		{ action: 'deleted' }
 	);
+});
+
+test('PERF-012/PF-P6: al fuoco l\'anteprima rilegge solo se mtime o dimensione cambiano', () => {
+	// Stessa impronta: nessuna lettura del contenuto (su una macchina remota
+	// vorrebbe dire trasferire il file a ogni passaggio di finestra).
+	const later = 1000 + MTIME_GRANULARITY_MS + 1;
+	assert.equal(
+		previewFileChanged({ exists: true, modified: 1000, size: 42 }, { exists: true, modified: 1000, size: 42 }, later),
+		false
+	);
+	// Modifica recente (dentro la grana dell'mtime): stessa stampa ma si rilegge.
+	assert.equal(
+		previewFileChanged({ exists: true, modified: 1000, size: 42 }, { exists: true, modified: 1000, size: 42 }, 1500),
+		true
+	);
+	// Tocco del file (mtime nuovo) o contenuto diverso della stessa dimensione.
+	assert.equal(
+		previewFileChanged({ exists: true, modified: 1000, size: 42 }, { exists: true, modified: 1001, size: 42 }),
+		true
+	);
+	assert.equal(
+		previewFileChanged({ exists: true, modified: 1000, size: 42 }, { exists: true, modified: 1000, size: 43 }),
+		true
+	);
+	// File sparito, oppure impronta mai letta: si rilegge.
+	assert.equal(previewFileChanged({ exists: true, modified: 1, size: 1 }, { exists: false, modified: 0, size: 0 }), true);
+	assert.equal(previewFileChanged(null, { exists: true, modified: 1, size: 1 }), true);
+	assert.equal(previewFileChanged({ exists: true, modified: 1, size: 1 }, null), true);
 });

@@ -180,6 +180,49 @@ pub fn get_omp_binary() -> String {
     }
 }
 
+/// Binario di `omp` per le aperture di sessione (PF-A2).
+///
+/// `get_omp_binary` percorre i candidati e prova `--version` su ognuno: a ogni
+/// `rpc_open` erano un paio di `stat` e un processo prima ancora di avviare la
+/// sessione. Qui il risultato vale per l'avvio; `run_omp_update` lo dimentica,
+/// perche' da li' in poi il binario puo' essere un altro.
+static OMP_BINARY_FOR_OPEN: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+pub fn omp_binary_for_open() -> String {
+    if let Some(cached) = OMP_BINARY_FOR_OPEN.lock().clone() {
+        // Il binario scelto puo' essere sparito o sostituito (aggiornamento
+        // esterno, cartella spostata): si riparte dalla ricerca solo se il
+        // percorso non e' piu' quello verificato.
+        if std::path::Path::new(&cached).is_file() {
+            return cached;
+        }
+        *OMP_BINARY_FOR_OPEN.lock() = None;
+    }
+    // Si mette in cache solo un candidato **verificato** (risponde a
+    // `--version`): il ripiego `"omp"` o un'installazione rotta non devono
+    // restare al posto di quella sana che l'installazione ha appena creato.
+    // `resolve_omp_binary` ripiega sul primo candidato esistente anche se non
+    // risponde: quello non va in cache. Qui si prende solo chi supera davvero
+    // `--version`; senza nessuno, niente cache e la prossima apertura cerca di
+    // nuovo, come prima.
+    let candidates = omp_binary_candidates();
+    if let Some(verified) = candidates
+        .iter()
+        .find(|path| path.exists() && candidate_answers_version(path))
+    {
+        let path = verified.to_string_lossy().to_string();
+        *OMP_BINARY_FOR_OPEN.lock() = Some(path.clone());
+        return path;
+    }
+    get_omp_binary()
+}
+
+/// Dimentica il binario scelto per le aperture (dopo un aggiornamento di omp,
+/// che puo' aver cambiato quale installazione risponde).
+pub fn invalidate_omp_binary() {
+    *OMP_BINARY_FOR_OPEN.lock() = None;
+}
+
 /// Candidato scelto fra quelli noti: il primo che `runnable` accetta, altrimenti
 /// il primo esistente. Il ripiego serve alla diagnosi: un file che c'e' ma non
 /// risponde a `--version` e' un'installazione rotta (`NotRunnable`), non
@@ -653,32 +696,63 @@ fn usage_snapshot_sync() -> Result<UsageReport, String> {
 /// Le finestre di Studio chiedono la quota con timer propri e quasi
 /// sincronizzati: senza cache condivisa ogni finestra genera un processo
 /// `omp usage` a testa, cioe' un log per PID e una riga in `usage_history` del
-/// database di `omp` per finestra. Il valore vive un minuto; il pulsante di
-/// aggiornamento manuale (`force`) ha comunque un pavimento di dieci secondi.
+/// database di `omp` per finestra.
+///
+/// PF-Q2: il valore vive quanto il giro del poll (`quota.svelte.ts`,
+/// `QUOTA_POLL_MS` = 90 s). Con un TTL piu' corto del poll ogni giro trovava
+/// la cache scaduta e spawnava comunque; con un TTL piu' lungo il popover
+/// mostrava il valore del giro precedente. Il pulsante di aggiornamento
+/// manuale (`force`) ha un pavimento di dieci secondi; la fine di un turno
+/// passa `invalidate` e rilegge subito.
 static USAGE_CACHE: LazyLock<Mutex<Option<(Instant, serde_json::Value)>>> =
     LazyLock::new(|| Mutex::new(None));
-/// Un solo processo `omp usage` per volta: chi arriva durante la lettura
-/// aspetta e riusa il risultato appena prodotto.
+/// Un solo processo `omp usage` per volta, condiviso da `usage_snapshot` e
+/// `usage_reset_list`: le due letture partono insieme dal frontend e senza un
+/// solo giro single-flight potevano essere due processi contemporanei (PF-Q2).
 static USAGE_FETCH: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
-const USAGE_CACHE_TTL: Duration = Duration::from_secs(60);
+pub(crate) const USAGE_CACHE_TTL: Duration = Duration::from_secs(90);
 const USAGE_FORCE_FLOOR: Duration = Duration::from_secs(10);
+
+/// Istante dell'ultima invalidazione (fine di un turno). Una lettura partita
+/// **prima** e finita dopo scrive in cache un campione vecchio: le voci si
+/// timbrano con l'istante di partenza della lettura, e quelle precedenti
+/// all'invalidazione non valgono piu' (PF-Q2).
+static USAGE_INVALIDATED_AT: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Scarta il valore in cache: la lettura successiva spawna `omp usage`.
+pub fn invalidate_usage_cache() {
+    *USAGE_INVALIDATED_AT.lock() = Some(Instant::now());
+    *USAGE_CACHE.lock() = None;
+    *USAGE_RESET_CACHE.lock() = None;
+}
+
+/// Voce valida: dentro l'eta' massima e non precedente all'ultima invalidazione.
+fn usage_entry_fresh(at: Instant, max_age: Duration) -> bool {
+    let invalidated = *USAGE_INVALIDATED_AT.lock();
+    at.elapsed() <= max_age && invalidated.is_none_or(|cut| at >= cut)
+}
 
 fn cached_usage(max_age: Duration) -> Option<serde_json::Value> {
     let guard = USAGE_CACHE.lock();
     let (at, value) = guard.as_ref()?;
-    (at.elapsed() <= max_age).then(|| value.clone())
+    usage_entry_fresh(*at, max_age).then(|| value.clone())
 }
 
 /// Le sorgenti di quota aggiuntive (sotto) si fondono qui: il popover mostra
 /// qualunque provider trovi in `reports[]`, senza conoscerne nessuno.
 #[command]
-pub async fn usage_snapshot(force: bool) -> Result<UsageReport, String> {
+pub async fn usage_snapshot(force: bool, invalidate: Option<bool>) -> Result<UsageReport, String> {
     let max_age = if force {
         USAGE_FORCE_FLOOR
     } else {
         USAGE_CACHE_TTL
     };
+    // PF-Q2: dopo la fine di un turno il valore puo' essere cambiato senza che
+    // il giro del poll sia passato; chi lo sa lo dice invece di aspettare.
+    if invalidate.unwrap_or(false) {
+        invalidate_usage_cache();
+    }
     if let Some(raw_json) = cached_usage(max_age) {
         return Ok(UsageReport { raw_json });
     }
@@ -689,6 +763,9 @@ pub async fn usage_snapshot(force: bool) -> Result<UsageReport, String> {
         return Ok(UsageReport { raw_json });
     }
 
+    // Timbro di partenza: se un turno finisce durante la lettura, la voce
+    // risulta precedente all'invalidazione e non si riusa.
+    let sampled_at = Instant::now();
     let mut report = tokio::task::spawn_blocking(usage_snapshot_sync)
         .await
         .map_err(|e| {
@@ -704,7 +781,7 @@ pub async fn usage_snapshot(force: bool) -> Result<UsageReport, String> {
     }
     crate::provider_auth::observe_usage(&report.raw_json);
     crate::provider_auth::check_commandcode_if_due().await;
-    *USAGE_CACHE.lock() = Some((Instant::now(), report.raw_json.clone()));
+    *USAGE_CACHE.lock() = Some((sampled_at, report.raw_json.clone()));
     Ok(report)
 }
 
@@ -718,13 +795,11 @@ pub async fn usage_snapshot(force: bool) -> Result<UsageReport, String> {
 
 static USAGE_RESET_CACHE: LazyLock<Mutex<Option<(Instant, serde_json::Value)>>> =
     LazyLock::new(|| Mutex::new(None));
-static USAGE_RESET_FETCH: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 fn cached_usage_resets(max_age: Duration) -> Option<serde_json::Value> {
     let guard = USAGE_RESET_CACHE.lock();
     let (at, value) = guard.as_ref()?;
-    (at.elapsed() <= max_age).then(|| value.clone())
+    usage_entry_fresh(*at, max_age).then(|| value.clone())
 }
 
 fn yaml_auto_redeem_opt(
@@ -957,11 +1032,14 @@ pub async fn usage_reset_list(force: bool) -> Result<UsageReport, String> {
         return Ok(UsageReport { raw_json });
     }
 
-    let _serializzato = USAGE_RESET_FETCH.lock().await;
+    // PF-Q2: stesso giro single-flight di `usage_snapshot` (le due letture
+    // partono insieme): un solo `omp usage` per volta, mai due processi.
+    let _serializzato = USAGE_FETCH.lock().await;
     if let Some(raw_json) = cached_usage_resets(max_age) {
         return Ok(UsageReport { raw_json });
     }
 
+    let sampled_at = Instant::now();
     let report = tokio::task::spawn_blocking(usage_reset_list_sync)
         .await
         .map_err(|e| {
@@ -970,7 +1048,7 @@ pub async fn usage_reset_list(force: bool) -> Result<UsageReport, String> {
                 format!("usage_reset_list task: {}", e)
             )
         })??;
-    *USAGE_RESET_CACHE.lock() = Some((Instant::now(), report.raw_json.clone()));
+    *USAGE_RESET_CACHE.lock() = Some((sampled_at, report.raw_json.clone()));
     Ok(report)
 }
 
@@ -1739,7 +1817,7 @@ fn sessions_list_sync(
 
     if let Some(agent) = agent_dir() {
         let sessions_dir = agent.join("sessions");
-        let _ = index.sync_project_files(&sessions_dir, &project_path);
+        crate::session_index::sync_project_files_coalesced(&index, &sessions_dir, &project_path);
     }
 
     let mut sessions = index.list_for_project(&project_path, None)?;
@@ -1765,17 +1843,23 @@ fn sessions_list_sync(
                 let created_at: i64 = row.get(2)?;
                 Ok((id, prompt, created_at))
             }) {
-                for item in iter.flatten() {
-                    let (id, prompt, created_at) = item;
-                    if seen.insert(id.clone()) {
-                        let title = index.get_title_for_session(&id);
-                        sessions.push(SessionEntry {
-                            id,
-                            title,
-                            prompt: truncate_title(&prompt),
-                            created_at,
-                        });
-                    }
+                let rows: Vec<(String, String, i64)> = iter
+                    .flatten()
+                    .filter(|(id, _, _)| !seen.contains(id))
+                    .collect();
+                // PF-Q8: `history.db` e l'indice sono due file SQLite distinti;
+                // il titolo di tutte le sessioni nuove si chiede in una sola
+                // query invece di una `get_title_for_session` per riga.
+                let ids: Vec<String> = rows.iter().map(|(id, _, _)| id.clone()).collect();
+                let titles = index.titles_for(&ids);
+                for (id, prompt, created_at) in rows {
+                    seen.insert(id.clone());
+                    sessions.push(SessionEntry {
+                        title: titles.get(&id).cloned(),
+                        id,
+                        prompt: truncate_title(&prompt),
+                        created_at,
+                    });
                 }
             }
         }
@@ -1817,7 +1901,7 @@ fn sessions_search_sync(
     let trimmed_query = query.trim().to_string();
 
     if let (Some(path), Some(agent)) = (&project_path, agent_dir()) {
-        let _ = index.sync_project_files(&agent.join("sessions"), path);
+        crate::session_index::sync_project_files_coalesced(&index, &agent.join("sessions"), path);
     }
 
     let mut sessions = if let Some(path) = &project_path {
@@ -1866,12 +1950,18 @@ fn sessions_search_sync(
                         .unwrap_or_default()
                 };
 
+                // PF-Q8: stesso batch di una sola query di `sessions_list`.
+                let fresh: Vec<String> = res
+                    .iter()
+                    .filter(|(id, _, _)| !seen.contains(id))
+                    .map(|(id, _, _)| id.clone())
+                    .collect();
+                let titles = index.titles_for(&fresh);
                 for (id, prompt, created_at) in res {
                     if !seen.contains(&id) {
-                        let title = index.get_title_for_session(&id);
                         let entry = SessionEntry {
+                            title: titles.get(&id).cloned(),
                             id: id.clone(),
-                            title,
                             prompt: truncate_title(&prompt),
                             created_at,
                         };
@@ -2045,11 +2135,20 @@ pub async fn session_credential_pins(session_id: String) -> HashMap<String, Stri
         .unwrap_or_default()
 }
 
-fn read_session_messages_from_path(
+/// Legge il ramo attivo del transcript, eventualmente solo dalla coda.
+///
+/// PF-S1: alla ripresa l'interfaccia mostra subito gli ultimi messaggi presi
+/// dal file invece di aspettare l'avvio di omp. `tail` limita la lettura agli
+/// ultimi byte del JSONL (la coda del file, non l'intero transcript) e tiene
+/// gli ultimi `tail` messaggi del ramo attivo: gli stessi id che arriveranno
+/// da `get_messages_page`, cosi' la trascrizione provvisoria si sostituisce
+/// senza rimappare la vista.
+fn read_session_messages_window(
     file_path: &Path,
     project_path: &str,
     session_id: &str,
     known_worktree_paths: &[String],
+    tail: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
 
     let Some(info) = crate::session_index::parse_session_file(file_path) else {
@@ -2123,20 +2222,47 @@ fn read_session_messages_from_path(
         ));
     }
 
-    let file = File::open(file_path).map_err(|e| {
-        crate::tr!(
-            format!("Apertura del file di sessione fallita: {}", e),
-            format!("Opening the session file failed: {}", e)
-        )
-    })?;
-    let reader = BufReader::new(file);
+    // Due sorgenti per lo stesso parser, senza raccogliere il file intero in
+    // memoria: la coda (PF-S1) legge solo gli ultimi byte, la lettura completa
+    // scorre il file una riga alla volta come prima.
+    let length = std::fs::metadata(file_path).map(|meta| meta.len()).unwrap_or(0);
+    #[allow(unused_assignments)]
+    let mut tail_text = String::new();
+    // Le righe sono `Result`: un errore di lettura (I/O, UTF-8 non valido)
+    // della lettura completa torna al chiamante come prima, non si salta.
+    let mut lines: Box<dyn Iterator<Item = std::io::Result<String>>> = match tail {
+        Some(_) => {
+            let (text, starts_mid_line) = read_session_tail(file_path, length).map_err(|e| {
+                crate::tr!(
+                    format!("Lettura della coda del transcript fallita: {}", e),
+                    format!("Reading the transcript tail failed: {}", e)
+                )
+            })?;
+            tail_text = text;
+            let mut iter = tail_text.lines();
+            if starts_mid_line {
+                // La prima riga della finestra puo' essere tagliata a meta'.
+                iter.next();
+            }
+            Box::new(iter.map(|line| Ok(line.to_string())))
+        }
+        None => {
+            let file = File::open(file_path).map_err(|e| {
+                crate::tr!(
+                    format!("Apertura del file di sessione fallita: {}", e),
+                    format!("Opening the session file failed: {}", e)
+                )
+            })?;
+            Box::new(BufReader::new(file).lines())
+        }
+    };
 
     let mut nodes: HashMap<String, (Option<String>, serde_json::Value)> = HashMap::new();
     let mut last_id: Option<String> = None;
     let mut fallback_linear: Vec<serde_json::Value> = Vec::new();
 
-    for line_result in reader.lines() {
-        let line = line_result.map_err(|e| {
+    for line in lines.by_ref() {
+        let line = line.map_err(|e| {
             crate::tr!(
                 format!("Errore di lettura del transcript: {}", e),
                 format!("Error reading the transcript: {}", e)
@@ -2217,6 +2343,12 @@ fn read_session_messages_from_path(
         }
     }
 
+    if let Some(limit) = tail {
+        if messages.len() > limit {
+            messages.drain(..messages.len() - limit);
+        }
+    }
+
     Ok(messages)
 }
 
@@ -2225,6 +2357,7 @@ fn read_historical_session_messages_sync(
     project_path: String,
     session_id: String,
     known_worktree_paths: Vec<String>,
+    tail: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let trimmed_id = session_id.trim();
     if trimmed_id.is_empty() {
@@ -2257,7 +2390,13 @@ fn read_historical_session_messages_sync(
         ));
     };
 
-    read_session_messages_from_path(&file_path, &project_path, trimmed_id, &known_worktree_paths)
+    read_session_messages_window(
+        &file_path,
+        &project_path,
+        trimmed_id,
+        &known_worktree_paths,
+        tail,
+    )
 }
 
 /// Recupero in sola lettura dello storico dei messaggi di una sessione persistita.
@@ -2268,9 +2407,10 @@ pub async fn read_historical_session_messages(
     project_path: String,
     session_id: String,
     known_worktree_paths: Vec<String>,
+    tail: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
     tokio::task::spawn_blocking(move || {
-        read_historical_session_messages_sync(app, project_path, session_id, known_worktree_paths)
+        read_historical_session_messages_sync(app, project_path, session_id, known_worktree_paths, tail)
     })
     .await
     .map_err(|e| {
@@ -2596,6 +2736,10 @@ fn run_omp_update_sync() -> Result<String, String> {
         // La versione su disco e' cambiata: invalidiamo le cache per rileggerle fresche.
         invalidate_cached_omp_version();
         invalidate_cached_omp_changelog();
+        // PF-A2: solo dopo un aggiornamento riuscito il binario delle aperture
+        // puo' essere un altro (prima si svuotava anche a update fallito, e un
+        // `rpc_open` concorrente rimetteva in cache il vecchio percorso).
+        invalidate_omp_binary();
         Ok(cleaned)
     } else {
         let msg = if !cleaned.is_empty() {
@@ -3708,8 +3852,11 @@ mod tests {
         assert_eq!(cercate.len(), 1);
         assert_eq!(cercate[0].id, "aaa");
 
-        // omp riscrive il titolo sul posto (set_session_name): la cache deve
-        // rileggere l'intestazione quando il file cambia.
+        // omp riscrive il titolo sul posto (set_session_name). PF-A4: la
+        // sincronizzazione in linea riapre una cartella solo quando il suo
+        // mtime cambia; un file modificato dentro una cartella invariata lo
+        // riprende il refresh di fondo (che il test simula toccando la
+        // cartella), non la lettura che disegna lo storico.
         let aaa_path = mio.join("2026-08-28T07-24-00-669Z_aaa.jsonl");
         std::fs::write(
             &aaa_path,
@@ -3726,6 +3873,8 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(5))
             .unwrap();
+        // La cartella non e' cambiata ma il file si': il titolo arriva alla
+        // lettura successiva (i metadati per file si ricontrollano sempre).
         let aaa = scan_sessions_in(&root, "C:\\repos\\app", None, &nessuno)
             .into_iter()
             .find(|s| s.id == "aaa")
@@ -3984,11 +4133,12 @@ riga_non_json_che_viene_ignorata
         let content = "{\"type\":\"session\",\"version\":3,\"id\":\"s-100\",\"cwd\":\"/Users/dev/other-project\"}\n{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n";
         std::fs::write(&session_file, content).unwrap();
 
-        let res = read_session_messages_from_path(
+        let res = read_session_messages_window(
             &session_file,
             "/Users/dev/my-project",
             "s-100",
             &[],
+            None,
         );
         assert!(res.is_err());
 
@@ -4007,11 +4157,12 @@ riga_non_json_che_viene_ignorata
         let content = "{\"type\":\"session\",\"version\":3,\"id\":\"s-200\",\"cwd\":\"/Users/dev/my-project\"}\n{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"start\"}]}}\n{\"type\":\"message\",\"id\":\"m2a\",\"parentId\":\"m1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"abandoned reply\"}]}}\n{\"type\":\"message\",\"id\":\"m2b\",\"parentId\":\"m1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"active reply\"}]}}\n{\"type\":\"message\",\"id\":\"m3b\",\"parentId\":\"m2b\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"followup\"}]}}\n";
         std::fs::write(&session_file, content).unwrap();
 
-        let res = read_session_messages_from_path(
+        let res = read_session_messages_window(
             &session_file,
             "/Users/dev/my-project",
             "s-200",
             &[],
+            None,
         );
         assert!(res.is_ok());
         let messages = res.unwrap();
@@ -4033,16 +4184,103 @@ riga_non_json_che_viene_ignorata
         let content = "{\"type\":\"session\",\"version\":3,\"id\":\"s-300\",\"cwd\":\"/Users/dev/my-project/.omp/worktrees/feat\"}\n{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"worktree task\"}]}}\n";
         std::fs::write(&session_file, content).unwrap();
 
-        let res = read_session_messages_from_path(
+        let res = read_session_messages_window(
             &session_file,
             "/Users/dev/my-project",
             "s-300",
             &["/Users/dev/my-project/.omp/worktrees/feat".to_string()],
+            None,
         );
         assert!(res.is_ok());
         let messages = res.unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["id"], "m1");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn la_coda_del_transcript_e_un_suffisso_della_lettura_completa() {
+        // PF-S1: la trascrizione provvisoria dalla coda del JSONL deve
+        // contenere le stesse voci (stessi id) della trascrizione di omp, in
+        // coda a quelle gia' lette per intero. Il caso di prova ha uno
+        // strumento, una diramazione fuori dal ramo attivo e una compattazione.
+        let temp_dir = std::env::temp_dir().join(format!("omp_tail_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let file = temp_dir.join("s-tail.jsonl");
+        let content = concat!(
+            "{\"type\":\"session\",\"id\":\"s-tail\",\"cwd\":\"/repo/demo\"}\n",
+            "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"uno\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"due\"}],\"toolCalls\":[{\"id\":\"t1\",\"toolName\":\"bash\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m2b\",\"parentId\":\"m1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"diramazione\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m3\",\"parentId\":\"m2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"tre\"}]}}\n",
+            "{\"type\":\"compaction\",\"id\":\"c1\",\"parentId\":\"m3\",\"summary\":\"riassunto\"}\n",
+            "{\"type\":\"message\",\"id\":\"m4\",\"parentId\":\"c1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"quattro\"}]}}\n",
+        );
+        std::fs::write(&file, content).unwrap();
+
+        let full = read_session_messages_window(&file, "/repo/demo", "s-tail", &[], None).unwrap();
+        // Ramo attivo: m1, m2 (con lo strumento), la compattazione e m4. La
+        // diramazione m2b resta fuori.
+        assert_eq!(full.len(), 5, "ramo attivo: {full:?}");
+        let tail = read_session_messages_window(&file, "/repo/demo", "s-tail", &[], Some(2)).unwrap();
+        assert_eq!(tail.len(), 2, "coda: {tail:?}");
+        let full_ids: Vec<_> = full.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str())).collect();
+        let tail_ids: Vec<_> = tail.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str())).collect();
+        assert_eq!(tail_ids, full_ids[full_ids.len() - 2..].to_vec());
+        assert_eq!(tail[tail.len() - 1], full[full.len() - 1]);
+        // La diramazione fuori dal ramo attivo non entra in nessuna delle due.
+        assert!(!full_ids.contains(&"m2b") && !tail_ids.contains(&"m2b"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn la_cache_di_quota_scade_si_invalida_e_scarta_letture_partite_prima() {
+        // PF-Q2: il TTL e' quello del poll (90 s). Un valore piu' vecchio non si
+        // serve; la fine di un turno lo scarta comunque.
+        let value = serde_json::json!({ "reports": [] });
+        *USAGE_CACHE.lock() = Some((Instant::now() - Duration::from_secs(91), value.clone()));
+        assert!(cached_usage(USAGE_CACHE_TTL).is_none(), "91 s sono oltre il TTL");
+
+        *USAGE_CACHE.lock() = Some((Instant::now(), value.clone()));
+        assert!(cached_usage(USAGE_CACHE_TTL).is_some());
+
+        invalidate_usage_cache();
+        assert!(cached_usage(USAGE_CACHE_TTL).is_none());
+
+        // Un solo test per la cache globale (i test girano in parallelo).
+        // Lettura partita, turno finito (invalidazione) mentre il processo
+        // gira, poi la lettura scrive in cache: il campione e' precedente al
+        // turno e non deve servire chi ha chiesto dopo.
+        let sampled_at = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        invalidate_usage_cache();
+        *USAGE_CACHE.lock() = Some((sampled_at, serde_json::json!({ "vecchio": true })));
+        assert!(cached_usage(USAGE_CACHE_TTL).is_none(), "campione precedente all'invalidazione");
+
+        // Una lettura partita dopo l'invalidazione vale.
+        let after = Instant::now();
+        *USAGE_CACHE.lock() = Some((after, serde_json::json!({ "nuovo": true })));
+        assert_eq!(cached_usage(USAGE_CACHE_TTL), Some(serde_json::json!({ "nuovo": true })));
+    }
+
+    #[test]
+    fn la_lettura_completa_riporta_un_errore_utf8_invece_di_saltare() {
+        // La lettura completa dello storico riporta gli errori di riga come
+        // prima: un byte non UTF-8 a meta' file non diventa un transcript
+        // troncato in silenzio.
+        let temp_dir = std::env::temp_dir().join(format!("omp_utf8_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let file = temp_dir.join("s-utf8.jsonl");
+        let mut bytes = b"{\"type\":\"session\",\"id\":\"s-utf8\",\"cwd\":\"/repo/demo\"}\n".to_vec();
+        bytes.extend_from_slice(b"{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"ok\"}}\n");
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        bytes.extend_from_slice(b"{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"message\":{\"role\":\"user\",\"content\":\"dopo\"}}\n");
+        std::fs::write(&file, bytes).unwrap();
+
+        let result = read_session_messages_window(&file, "/repo/demo", "s-utf8", &[], None);
+        assert!(result.is_err(), "una riga non UTF-8 deve essere un errore: {result:?}");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

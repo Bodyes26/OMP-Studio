@@ -522,4 +522,76 @@ describe('Bus delle domande (S4-10)', () => {
 		assert.equal(await bus.resolveRequest('req-potata', { action: 'select', value: 'B' }), false);
 		assert.equal(calls, 1);
 	});
+
+describe('Ripresa: la coda provvisoria non entra nella storia (PF-S1)', () => {
+	const page = [
+		{ role: 'user', content: 'vecchia', id: 't1', timestamp: 1 },
+		{ role: 'assistant', content: 'risposta', id: 't2', timestamp: 2 }
+	];
+
+	async function settled(tail: unknown[] | null) {
+		const { session, client } = openSession('/tmp/tail-doppia');
+		// La sola strada per la coda nei test e' il comando IPC: si sostituisce
+		// l'invoke della sessione, che e' quello usato davvero.
+		(session as unknown as { invoke: unknown }).invoke = async (command: string) =>
+			command === 'read_historical_session_messages' ? (tail ?? []) : {};
+		client.pageResponder = async () => ({ messages: page, totalMessages: page.length });
+		if (tail) {
+			(session as unknown as { beginTailTranscript: (resume: string) => void }).beginTailTranscript('S');
+			await flush();
+			assert.ok(
+				(session as unknown as { provisionalEntries: unknown[] | null }).provisionalEntries,
+				'la coda deve essere pronta prima del frame ready'
+			);
+		}
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		await until(() => !session.isRebuildingTranscript, 'la ricostruzione deve finire');
+		return session;
+	}
+
+	it('le voci finali sono le stesse con e senza coda, senza duplicati', async () => {
+		const conCoda = await settled([{ role: 'user', content: 'vecchia', id: 't1', timestamp: 1 }]);
+		const senzaCoda = await settled(null);
+		// Gli id interni sono numerati dal riduttore: si confronta cio' che si
+		// vede (testi e numero di voci), non il contatore.
+		assert.equal(conCoda.entries.length, senzaCoda.entries.length, 'la coda non deve aggiungere voci');
+		assert.deepEqual(userTexts(conCoda), userTexts(senzaCoda));
+		assert.deepEqual(assistantTexts(conCoda), assistantTexts(senzaCoda));
+		assert.deepEqual(userTexts(conCoda), ['vecchia'], 'il messaggio provvisorio non si duplica');
+		// Le righe provvisorie restano fuori dalla storia.
+		assert.equal((conCoda as unknown as { provisionalEntries: unknown[] | null }).provisionalEntries, null);
+	});
+});
+
+describe('Riapertura della stessa sessione (PF-S3)', () => {
+	it('una ripresa programmatica riusa il processo, la scelta esplicita lo riavvia', async () => {
+		const { session, client } = openSession('/tmp/riapertura');
+		let closes = 0;
+		client.close = async () => {
+			closes += 1;
+		};
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && session.sessionId === 'S', 'la sessione deve insediarsi su S');
+
+		await session.reopen('S');
+		assert.equal(closes, 0, 'stessa sessione confermata e processo sano: nessun riavvio');
+
+		await session.reopen('S', { restart: true });
+		assert.equal(closes, 1, 'la scelta esplicita dallo storico riavvia come prima');
+	});
+
+	it('un id diverso da quello confermato non viene riusato', async () => {
+		const { session, client } = openSession('/tmp/riapertura-altra');
+		let closes = 0;
+		client.close = async () => {
+			closes += 1;
+		};
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && session.sessionId === 'S', 'la sessione deve insediarsi su S');
+
+		await session.reopen('A');
+		assert.equal(closes, 1, 'la conversazione viva e\' un\'altra: si cambia davvero');
+	});
+});
 });

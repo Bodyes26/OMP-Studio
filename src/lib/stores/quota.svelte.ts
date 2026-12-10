@@ -4,6 +4,7 @@ import { accountPinHash, shortestWindowLimit, remainingFractionOf } from '../quo
 import { providersMatch } from '../quota/providers';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { createAdaptivePoller, type AdaptivePoller } from '#lib/utils/windowActivity.svelte.ts';
+import { QUOTA_IDLE_POLL_MS, QUOTA_POLL_MS, QUOTA_QUIET_AFTER_MS } from '#lib/quota/pollBudget.ts';
 import {
 	buildAccountResetSummaries,
 	findResetSummaryForReport,
@@ -119,12 +120,9 @@ export interface QuotaSnapshotRaw {
 	[key: string]: unknown;
 }
 
-/**
- * Cadenza del polling. Il backend serve tutte le finestre dalla stessa cache
- * (60s di TTL), quindi piu' finestre aperte non moltiplicano piu' i processi
- * `omp usage`.
- */
-const QUOTA_POLL_MS = 90_000;
+// Cadenze del polling: a fuoco 90 s (lo stesso TTL della cache del backend,
+// PF-Q2), a riposo 5 minuti. `pollBudget.ts` le raccoglie con il perche' e le
+// usa il test del budget (PERF-014).
 
 class QuotaStore {
 	/** Macchina di cui si leggono le quote: account e `omp usage` sono suoi (R-MI-06). */
@@ -194,6 +192,20 @@ class QuotaStore {
 		}
 	});
 
+	/**
+	 * Generazione delle invalidazioni (PF-Q2): se un turno finisce mentre una
+	 * lettura e' in volo, quella lettura e' **precedente** al turno e non puo'
+	 * chiudere la richiesta. Si segna sporco e si fa un solo giro in coda, con
+	 * il pavimento di dieci secondi dei refresh manuali.
+	 */
+	private dirty = false;
+	/** Numero dell'ultima lettura partita: le risposte piu' vecchie non si applicano. */
+	private requestSeq = 0;
+	private trailingTimer: number | null = null;
+	private lastInvalidatedAt = 0;
+	/** Ultimo gesto dell'utente: il fuoco da solo non tiene il poll a 90 s. */
+	private lastActivityAt = Date.now();
+	private activityCleanup: (() => void) | null = null;
 	private poller: AdaptivePoller | null = null;
 	private startupDeferTimer: number | null = null;
 	/** Riprova di un refresh di fondo sospeso da un gesto (R-MI-89). */
@@ -233,9 +245,24 @@ class QuotaStore {
 		if (typeof window !== 'undefined') {
 			// Poller adattivo a 90 s: sospeso a finestra nascosta (`visibilityState === 'hidden'`),
 			// rallentato se non a fuoco e rieseguito subito al rientro del fuoco se stale (>5 s).
+			// PF-015: a finestra non usata (nessun gesto da `QUOTA_QUIET_AFTER_MS`)
+			// il giro scende a cinque minuti anche con il fuoco: 12 coppie l'ora.
+			const markActivity = () => {
+				this.lastActivityAt = Date.now();
+			};
+			for (const event of ['pointerdown', 'keydown', 'wheel'] as const) {
+				window.addEventListener(event, markActivity, { passive: true });
+			}
+			this.activityCleanup = () => {
+				for (const event of ['pointerdown', 'keydown', 'wheel'] as const) {
+					window.removeEventListener(event, markActivity);
+				}
+			};
 			this.poller = createAdaptivePoller({
 				focusedIntervalMs: QUOTA_POLL_MS,
-				unfocusedIntervalMs: Math.max(QUOTA_POLL_MS, 60_000),
+				unfocusedIntervalMs: QUOTA_IDLE_POLL_MS,
+				quietIntervalMs: QUOTA_IDLE_POLL_MS,
+				isQuiet: () => Date.now() - this.lastActivityAt >= QUOTA_QUIET_AFTER_MS,
 				cooldownMs: 5000,
 				action: () => {
 					void this.refresh(false, true);
@@ -259,6 +286,13 @@ class QuotaStore {
 			window.clearTimeout(this.backgroundResumeTimer);
 			this.backgroundResumeTimer = null;
 		}
+		if (this.trailingTimer !== null) {
+			window.clearTimeout(this.trailingTimer);
+			this.trailingTimer = null;
+		}
+		this.activityCleanup?.();
+		this.activityCleanup = null;
+		this.dirty = false;
 		this.initialized = false;
 	}
 
@@ -278,10 +312,58 @@ class QuotaStore {
 			this.scheduleBackgroundResume(force);
 			return;
 		}
-		this.inFlightRefresh = this.doRefresh(force, background).finally(() => {
-			this.inFlightRefresh = null;
+		return this.track(this.doRefresh(force, background));
+	}
+
+	/**
+	 * Tiene la lettura in volo. Alla fine libera **solo** se stessa (una piu'
+	 * nuova non va cancellata) e, se nel frattempo un turno ha sporcato il
+	 * dato, programma il giro in coda.
+	 */
+	private track(work: Promise<void>): Promise<void> {
+		const run: Promise<void> = work.finally(() => {
+			if (this.inFlightRefresh === run) this.inFlightRefresh = null;
+			if (this.dirty) this.scheduleTrailingRefresh();
 		});
-		return this.inFlightRefresh;
+		this.inFlightRefresh = run;
+		return run;
+	}
+
+	/**
+	 * Fine di un turno (PF-Q2): il consumo e' cambiato adesso, non al prossimo
+	 * giro. La lettura scarta la cache del backend invece di aspettare il TTL,
+	 * cosi' la chip mostra il valore nuovo senza un processo in piu' di quelli
+	 * del giro.
+	 */
+	refreshAfterTurn(): Promise<void> {
+		if (this.inFlightRefresh) {
+			// La lettura in volo e' precedente al turno: non puo' valere come
+			// risposta. Un solo giro in coda, non uno per ogni chat che finisce.
+			this.dirty = true;
+			this.scheduleTrailingRefresh();
+			return this.inFlightRefresh;
+		}
+		return this.startInvalidatingRefresh();
+	}
+
+	/** Lettura che scarta la cache del backend; registra l'istante. */
+	private startInvalidatingRefresh(): Promise<void> {
+		this.dirty = false;
+		this.lastInvalidatedAt = Date.now();
+		return this.track(this.doRefresh(true, true, true));
+	}
+
+	/** Un solo giro in coda, al massimo uno ogni dieci secondi (pavimento `force`). */
+	private scheduleTrailingRefresh(): void {
+		if (this.trailingTimer !== null) return;
+		const wait = Math.max(0, 10_000 - (Date.now() - this.lastInvalidatedAt));
+		this.trailingTimer = window.setTimeout(() => {
+			this.trailingTimer = null;
+			// Con una lettura in volo il timer non fa niente: la sua fine
+			// (`track`) riprogramma il giro sporco.
+			if (!this.dirty || this.inFlightRefresh) return;
+			void this.startInvalidatingRefresh();
+		}, wait);
 	}
 
 	private scheduleBackgroundResume(force: boolean): void {
@@ -292,15 +374,22 @@ class QuotaStore {
 		}, 1_000);
 	}
 
-	private async doRefresh(force: boolean, background: boolean): Promise<void> {
+	private async doRefresh(force: boolean, background: boolean, invalidate = false): Promise<void> {
+		const seq = ++this.requestSeq;
 		this.loading = true;
 		try {
 			const machine = this.machine;
 			const [usage, hosts, resets] = await Promise.all([
-				invoke<{ raw_json: QuotaSnapshotRaw }>('usage_snapshot', { force }, { machine, background }),
+				invoke<{ raw_json: QuotaSnapshotRaw }>(
+					'usage_snapshot',
+					{ force, invalidate },
+					{ machine, background }
+				),
 				invoke<ProviderHost[]>('provider_hosts', undefined, { machine, background }).catch(() => [] as ProviderHost[]),
 				invoke<{ raw_json: UsageResetListRaw }>('usage_reset_list', { force }, { machine, background }).catch(() => null)
 			]);
+			// Una lettura superata da una piu' nuova non sovrascrive il dato.
+			if (seq !== this.requestSeq) return;
 
 			this.rawJson = usage.raw_json;
 			this.providerHosts = hosts || [];
@@ -320,12 +409,13 @@ class QuotaStore {
 				).catch(() => {});
 			}
 		} catch (err) {
+			if (seq !== this.requestSeq) return;
 			// Resilienza totale: non rilanciamo mai l'errore per evitare crash del renderer UI
 			this.error = routeErrorText(err);
 			this.status = 'offline';
 			this.reportPinHashes = [];
 		} finally {
-			this.loading = false;
+			if (seq === this.requestSeq) this.loading = false;
 		}
 	}
 	/**

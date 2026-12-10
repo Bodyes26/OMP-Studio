@@ -68,11 +68,11 @@ import {
 	realpathSync,
 	renameSync,
 	statSync,
+	watch,
 	writeFileSync
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 // Helper condivisi col Piano: la definizione vive in `studio-plan.ts`, che
 // Studio scrive sempre accanto a questa estensione. Il caricatore di omp
 // risolve gli import relativi letterali fra file di estensione (verificato su
@@ -181,6 +181,70 @@ function tr(it: string, en: string): string {
 	};
 	const code = (host.process?.env?.OMP_STUDIO_LOCALE || host.document?.documentElement?.lang || "en").toLowerCase();
 	return code.startsWith("it") ? it : en;
+}
+
+/**
+ * Attende un file JSON scritto da Studio (PF-P4).
+ *
+ * `lab_preview_status` rileggeva `.lab/preview-status.json` ogni 150 ms: qui
+ * la scrittura e' un evento (`fs.watch`) e resta un controllo periodico lento
+ * come ripiego per i file system che non mandano eventi.
+ */
+async function waitForJsonFile<T>(
+	filePath: string,
+	dir: string,
+	accept: (value: T) => boolean,
+	timeoutMs: number
+): Promise<T | null> {
+	const read = (): T | null => {
+		try {
+			if (!existsSync(filePath)) return null;
+			const parsed = JSON.parse(readFileSync(filePath, "utf8")) as T;
+			return accept(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+
+	const immediate = read();
+	if (immediate) return immediate;
+
+	const { promise, resolve } = Promise.withResolvers<T | null>();
+	let finished = false;
+	let watcher: ReturnType<typeof watch> | null = null;
+	let pollTimer: ReturnType<typeof setInterval> | null = null;
+	let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const finish = (value: T | null) => {
+		if (finished) return;
+		finished = true;
+		if (pollTimer) clearInterval(pollTimer);
+		if (timeoutTimer) clearTimeout(timeoutTimer);
+		try {
+			watcher?.close();
+		} catch {}
+		resolve(value);
+	};
+
+	try {
+		mkdirSync(dir, { recursive: true });
+		watcher = watch(dir, { persistent: false }, () => {
+			const value = read();
+			if (value) finish(value);
+		});
+		watcher.on("error", () => {
+			watcher = null;
+		});
+	} catch {
+		watcher = null;
+	}
+	pollTimer = setInterval(() => {
+		const value = read();
+		if (value) finish(value);
+	}, watcher ? 1000 : 150);
+	timeoutTimer = setTimeout(() => finish(null), timeoutMs);
+
+	return promise;
 }
 
 function textResult(text: string, details?: Record<string, unknown>): ToolResult {
@@ -1051,42 +1115,25 @@ export default function studioLabExtension(pi: ExtensionApi): void {
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
 			const activeWorkspace = ctx?.sessionManager?.getCwd?.() || workspaceDir;
 			const maxWaitMs = 8000;
-			const pollIntervalMs = 150;
-			const startTime = Date.now();
-
-			let status: LabPreviewStatus | null = null;
-			let latestSourceMtime = 0;
-			let isStale = true;
-
-			while (Date.now() - startTime < maxWaitMs) {
-				latestSourceMtime = getLatestSourceMtime(activeWorkspace);
-				const statusFile = join(activeWorkspace, ".lab", "preview-status.json");
-				if (existsSync(statusFile)) {
-					try {
-						const raw = readFileSync(statusFile, "utf8");
-						status = JSON.parse(raw) as LabPreviewStatus;
-						if (typeof status.compiledAt === "number" && status.compiledAt >= latestSourceMtime) {
-							isStale = false;
-							break;
-						}
-					} catch {}
-				}
-				await sleep(pollIntervalMs);
-			}
-
+			const statusFile = join(activeWorkspace, ".lab", "preview-status.json");
+			// Serve uno stato non piu' vecchio dei sorgenti: se la ricompilazione
+			// non e' ancora avvenuta si continua ad attendere fino al limite.
+			let status = await waitForJsonFile<LabPreviewStatus>(
+				statusFile,
+				join(activeWorkspace, ".lab"),
+				(value) =>
+					typeof value.compiledAt === "number" &&
+					value.compiledAt >= getLatestSourceMtime(activeWorkspace),
+				maxWaitMs
+			);
+			const isStale = status === null;
 			if (isStale) {
-				latestSourceMtime = getLatestSourceMtime(activeWorkspace);
-				const statusFile = join(activeWorkspace, ".lab", "preview-status.json");
-				if (existsSync(statusFile)) {
-					try {
-						const raw = readFileSync(statusFile, "utf8");
-						status = JSON.parse(raw) as LabPreviewStatus;
-						if (typeof status.compiledAt === "number" && status.compiledAt >= latestSourceMtime) {
-							isStale = false;
-						}
-					} catch {}
-				}
+				// Il file c'e' ma e' vecchio: si riporta lo stato disponibile.
+				try {
+					status = JSON.parse(readFileSync(statusFile, "utf8")) as LabPreviewStatus;
+				} catch {}
 			}
+			const latestSourceMtime = getLatestSourceMtime(activeWorkspace);
 
 			if (!status) {
 				return textResult(

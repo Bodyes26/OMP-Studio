@@ -10,6 +10,7 @@ mod access;
 mod activity;
 mod relay;
 mod depot;
+mod direct;
 mod discovery;
 pub(crate) mod streams;
 pub(crate) mod host;
@@ -23,7 +24,7 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse, InvokeResponseBody, Request, Response};
 use config::{Address, Config, Peer};
-use protocol::{Hello, Operation, Reply, ALPN, PROTOCOL, MAX_BODY, read_body, read_json, send_json};
+use protocol::{Hello, HeadsAnnounce, Operation, Reply, ALPN, CAPABILITY_GIT_STATE, PROTOCOL, MAX_BODY, read_body, read_json, send_json};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -221,6 +222,34 @@ async fn probe_connection(connection: &Connection) -> bool {
     matches!(tokio::time::timeout(STALL_PROBE_TIMEOUT, ping).await, Ok(Ok(true)))
 }
 
+/// Orologio del battito (PF-L3, R-MI-90): un colpo ogni HEARTBEAT_INTERVAL
+/// esatto, il primo dopo un intervallo. Con `Delay` un giro piu' lungo
+/// dell'intervallo sposta i successivi invece di farne partire due di fila;
+/// un giro normale non allunga la cadenza (prima: pausa + lavoro = 20 s).
+fn heartbeat_ticker() -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker
+}
+
+/// Un battito verso una macchina (PF-L3). `announced` vuoto manda il `Ping`
+/// di sempre, che anche un peer vecchio sa leggere (R-MI-10).
+async fn ping_peer(connection: &Connection, announced: Option<(Vec<HeadsAnnounce>, u32)>) -> Result<(), String> {
+    let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
+    match announced {
+        Some((heads, rotation)) if !heads.is_empty() => {
+            send_json(&mut send, &Operation::PingHeads { heads, rotation }).await?;
+        }
+        _ => send_json(&mut send, &Operation::Ping).await?,
+    }
+    send.finish().map_err(|error| error.to_string())?;
+    match read_json::<Reply>(&mut recv).await? {
+        Reply::Pong | Reply::PongHeads => Ok(()),
+        Reply::Error { error } => Err(format!("Ping refused: {error}")),
+        _ => Err("Unexpected ping reply".into()),
+    }
+}
+
 /// Sonda gia' preparata, per le chiamate che non sono gesti.
 type ProbeFuture = std::pin::Pin<Box<dyn Future<Output = bool> + Send>>;
 
@@ -258,9 +287,116 @@ const LOAD_RETRY: Duration = Duration::from_secs(10);
 /// (S2-14): R-MI-29 chiede la granularita' del giorno, non del minuto.
 const PEER_SEEN_PERSIST_MS: u64 = 5 * 60 * 1000;
 /// Ogni quanto si scrive una riga con i conteggi dei comandi remoti invece di
-/// una riga per comando (S2-07, S2-15). Il log ruota a 4 MB: una riga INFO per
-/// ogni `get_omp_version` lo riempiva in tre giorni e nascondeva gli errori.
-const LOG_SUMMARY_INTERVAL: Duration = Duration::from_secs(600);
+/// una riga per comando (S2-07, S2-15, PF-Q10). Il log ruota a 4 MB: una riga
+/// INFO per ogni `get_omp_version`, `rpc_send` o `write_queue` lo riempiva in
+/// tre giorni — 46.842 righe `link` in dodici avvii — e nascondeva gli errori.
+/// Un minuto tiene la traccia leggibile senza perdersi un comando; il registro
+/// delle azioni (R-MI-39) resta il posto dove vedere gli effetti.
+const LOG_SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
+/// Righe del riepilogo: i comandi piu' frequenti, non tutti.
+const LOG_SUMMARY_LINES: usize = 16;
+/// Radici annunciate in un battito (PF-L3): i progetti e le corsie aperte sono
+/// decine; oltre, l'impronta smetterebbe di essere un messaggio piccolo e la
+/// finestra ruota (nessuna radice resta senza recupero).
+const MAX_ANNOUNCED_ROOTS: usize = 64;
+/// Limiti di una voce ricevuta: una macchina abbinata sceglie le stringhe che
+/// manda, e la mappa delle impronte non deve poter crescere a piacere.
+const MAX_ANNOUNCED_ROOT_LEN: usize = 4096;
+const MAX_FINGERPRINT_LEN: usize = 64;
+/// Battiti massimi di un giro della finestra: 64 x 16 radici per macchina.
+const MAX_ANNOUNCE_ROTATION: u32 = 16;
+
+/// Riga del riepilogo dei comandi remoti (PF-Q10): i piu' frequenti per primi,
+/// cosi' un log troncato dice comunque i principali. `None` quando non c'e'
+/// niente da dire (nessun comando nel minuto).
+fn summarize_commands(mut summary: Vec<(String, u64)>) -> Option<String> {
+    if summary.is_empty() { return None; }
+    summary.sort_by_key(|(key, count)| (std::cmp::Reverse(*count), key.clone()));
+    summary.truncate(LOG_SUMMARY_LINES);
+    Some(summary.into_iter().map(|(key, count)| format!("{key} {count}x")).collect::<Vec<_>>().join(", "))
+}
+
+/// Radici da annunciare nel battito (PF-L3): solo repository, e oltre il tetto
+/// una finestra che ruota.
+///
+/// Fra le radici dichiarate c'e' anche la cartella che contiene i progetti: non
+/// e' un repository, e chiederne l'impronta costerebbe un processo `git` a ogni
+/// battito (PERF-003 vuole al massimo uno al minuto in tutto). La rotazione
+/// evita che un progetto oltre la sessantaquattresima voce resti per sempre
+/// senza recupero (la sua gemella non lo polla piu', perche' la capacita' e'
+/// negoziata).
+///
+/// `is_repo` decide se una radice sta in un repository: in produzione e'
+/// `gix::discover` (nessun processo), cosi' anche un progetto che e' una
+/// sottocartella di un repository viene annunciato. Restituisce la finestra
+/// di questo battito e quanti battiti servono per un giro completo.
+fn announce_roots(roots: &mut Vec<String>, cursor: &AtomicU64, is_repo: impl Fn(&str) -> bool) -> (Vec<String>, u32) {
+    roots.sort_unstable();
+    roots.dedup();
+    roots.retain(|root| is_repo(root));
+    if roots.is_empty() { return (Vec::new(), 1); }
+    if roots.len() <= MAX_ANNOUNCED_ROOTS { return (roots.clone(), 1); }
+    let rotation = roots.len().div_ceil(MAX_ANNOUNCED_ROOTS) as u32;
+    let start = (cursor.fetch_add(MAX_ANNOUNCED_ROOTS as u64, Ordering::Relaxed) as usize) % roots.len();
+    (roots.iter().cycle().skip(start).take(MAX_ANNOUNCED_ROOTS).cloned().collect(), rotation)
+}
+
+/// Specchio delle impronte annunciate dalle altre macchine (PF-L3): per ogni
+/// radice l'ultima impronta e il battito in cui e' arrivata.
+#[derive(Default)]
+struct AnnouncedHeads {
+    entries: HashMap<String, (String, u64)>,
+    beats: HashMap<String, u64>,
+}
+
+impl AnnouncedHeads {
+    /// Dimentica una macchina (riconnessione): il primo battito dopo fa
+    /// rileggere le cime una volta, invece di fidarsi di prima.
+    fn forget(&mut self, machine: &str) {
+        let prefix = format!("{machine}\u{0}");
+        self.entries.retain(|key, _| !key.starts_with(&prefix));
+        self.beats.remove(machine);
+    }
+}
+
+/// L'host manda `git://state` a questa connessione? Serve la capacita'
+/// negoziata **e** una versione compatibile: a una macchina da aggiornare si
+/// serve solo lo snapshot ridotto, e un nome d'evento che non conosce le
+/// farebbe perdere l'intera sottoscrizione (R-MI-10).
+fn subscriber_wants_git_events(capabilities: &[String], version: &str) -> bool {
+    capabilities.iter().any(|capability| capability == CAPABILITY_GIT_STATE)
+        && versions_compatible(version, VERSION)
+}
+
+/// Impronte annunciate da un peer (PF-L3): aggiorna lo specchio per macchina e
+/// restituisce le radici la cui impronta e' cambiata. Separata dal `Runtime`
+/// per provare «annuncio perso -> una sola rilettura» senza rete.
+fn announced_changes(known: &mut AnnouncedHeads, machine: &str, heads: &[HeadsAnnounce], rotation: u32) -> Vec<String> {
+    let prefix = format!("{machine}\u{0}");
+    let beat = {
+        let counter = known.beats.entry(machine.to_owned()).or_insert(0);
+        *counter += 1;
+        *counter
+    };
+    let mut changed = Vec::new();
+    for announce in heads.iter().take(MAX_ANNOUNCED_ROOTS) {
+        // Una voce fuori misura non e' un annuncio: si scarta invece di
+        // trattenerla (la lista arriva da un'altra macchina).
+        if announce.root.is_empty() || announce.root.len() > MAX_ANNOUNCED_ROOT_LEN
+            || announce.fingerprint.len() > MAX_FINGERPRINT_LEN { continue; }
+        let key = format!("{prefix}{}", announce.root);
+        let same = known.entries.get(&key).is_some_and(|(fingerprint, _)| *fingerprint == announce.fingerprint);
+        if !same { changed.push(announce.root.clone()); }
+        known.entries.insert(key, (announce.fingerprint.clone(), beat));
+    }
+    // Una radice esce dallo specchio solo se manca da un giro completo della
+    // finestra: uscire dalla finestra di questo battito non e' un cambio, e
+    // trattarlo cosi' farebbe rileggere a ogni giro ogni radice oltre il tetto.
+    // Il giro dichiarato ha un tetto, cosi' la mappa resta limitata.
+    let keep = u64::from(rotation.clamp(1, MAX_ANNOUNCE_ROTATION));
+    known.entries.retain(|key, (_, seen)| !key.starts_with(&prefix) || beat.saturating_sub(*seen) <= keep);
+    changed
+}
 /// Frequenza del controllo di raggiungibilita' del relay (R-MI-30): ogni 30 s
 /// quando il collegamento e' acceso, e a ogni cambio di stato della config.
 const RELAY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
@@ -341,6 +477,9 @@ struct Connected {
     connection: Connection,
     version: String,
     canonical: bool,
+    /// Capacita' annunciate all'hello (PF-L1): senza `git-state/1` si
+    /// continua a chiedere le cime come oggi (R-MI-10).
+    capabilities: Vec<String>,
 }
 struct Invitation {
     token: String,
@@ -453,6 +592,14 @@ struct Runtime {
     snapshot: tokio::sync::watch::Sender<Option<Arc<String>>>,
     events: tokio::sync::broadcast::Sender<Arc<host::HostEvent>>,
     peer_states: Mutex<HashMap<String, Arc<String>>>,
+    /// Ultima impronta delle cime annunciata da ogni peer per radice
+    /// (PF-L3), chiave `<macchina>\u{0}<radice>`: se il battito ne porta una
+    /// diversa, l'annuncio dell'altra macchina e' andato perso e la finestra
+    /// rilegge le cime una volta.
+    announced_heads: Mutex<AnnouncedHeads>,
+    /// Posizione della finestra di radici annunciate nel battito (PF-L3):
+    /// oltre il tetto si ruota, cosi' nessun progetto resta senza recupero.
+    announce_cursor: AtomicU64,
     roots: parking_lot::RwLock<access::Roots>,
     /// Ultimo esito del controllo di raggiungibilita' del relay (R-MI-30).
     /// `None` finche' non c'e' stato un controllo (es. collegamento spento).
@@ -515,6 +662,9 @@ struct PeerStatus {
     online: bool,
     compatible: bool,
     version: Option<String>,
+    /// Capacita' annunciate dalla macchina (PF-L1): la finestra le usa per
+    /// smettere di chiedere le cime quando l'altra lato sa annunciarle.
+    capabilities: Vec<String>,
     route: Option<&'static str>,
     latency_ms: Option<f64>,
     last_seen: Option<u64>,
@@ -598,6 +748,8 @@ impl LinkManager {
             snapshot: tokio::sync::watch::channel(None).0,
             events: tokio::sync::broadcast::channel(64).0,
             peer_states: Mutex::new(HashMap::new()),
+            announced_heads: Mutex::new(AnnouncedHeads::default()),
+            announce_cursor: AtomicU64::new(0),
             roots: parking_lot::RwLock::new(access::Roots::default()),
             relay_reachable: Mutex::new(None),
             relay_check: tokio::sync::Notify::new(),
@@ -641,7 +793,9 @@ impl Runtime {
             PeerStatus {
                 id: id.clone(), name: peer.name.clone(), permissions: peer.permissions,
                 online: connected.is_some(), compatible: connected.is_none_or(|entry| versions_compatible(&entry.version, VERSION)),
-                version: connected.map(|entry| entry.version.clone()), route, latency_ms,
+                version: connected.map(|entry| entry.version.clone()),
+                capabilities: connected.map(|entry| entry.capabilities.clone()).unwrap_or_default(),
+                route, latency_ms,
                 last_seen: peer.last_seen,
             }
         }).collect();
@@ -821,26 +975,39 @@ impl Runtime {
         let runtime = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut failures: HashMap<String, u8> = HashMap::new();
+            // Cadenza fissa di HEARTBEAT_INTERVAL (PF-L3 «entro 10 s»): un
+            // intervallo, non una pausa dopo il lavoro, cosi' il giro non si
+            // allunga del tempo speso ad aspettare i peer. Il primo battito e'
+            // dopo un intervallo, come prima; un giro lungo sposta i successivi
+            // invece di farne partire due di fila.
+            let mut ticker = heartbeat_ticker();
             loop {
                 if runtime.generation.load(Ordering::SeqCst) != generation { break; }
-                tokio::time::sleep(HEARTBEAT_INTERVAL).await;
+                ticker.tick().await;
                 if runtime.generation.load(Ordering::SeqCst) != generation { break; }
-                let connected: Vec<Connection> = runtime.connections.lock()
+                // Un peer lento non deve ritardare il battito degli altri: si
+                // parte tutti insieme, ognuno con la sua scadenza.
+                let connected: Vec<(Connection, bool)> = runtime.connections.lock()
                     .values().filter(|entry| entry.connection.close_reason().is_none())
-                    .map(|entry| entry.connection.clone()).collect();
-                for connection in connected {
-                    let peer = connection.remote_id().to_string();
-                    let ping = async {
-                        let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
-                        send_json(&mut send, &Operation::Ping).await?;
-                        send.finish().map_err(|error| error.to_string())?;
-                        match read_json::<Reply>(&mut recv).await? {
-                            Reply::Pong => Ok(()),
-                            Reply::Error { error } => Err(format!("Ping refused: {error}")),
-                            _ => Err("Unexpected ping reply".into()),
-                        }
-                    };
-                    match tokio::time::timeout(HEARTBEAT_TIMEOUT, ping).await {
+                    .map(|entry| (entry.connection.clone(), runtime.announces(entry)))
+                    .collect();
+                // Le impronte si calcolano una volta per giro, non per peer
+                // (PF-L3): sono le stesse per tutte le macchine abbinate.
+                let mut heads: Option<(Vec<HeadsAnnounce>, u32)> = None;
+                let mut pings = Vec::with_capacity(connected.len());
+                for (connection, announces) in connected {
+                    let announced = if announces {
+                        Some(heads.get_or_insert_with(|| runtime.local_heads()).clone())
+                    } else { None };
+                    pings.push(tauri::async_runtime::spawn(async move {
+                        let peer = connection.remote_id().to_string();
+                        let outcome = tokio::time::timeout(HEARTBEAT_TIMEOUT, ping_peer(&connection, announced)).await;
+                        (peer, connection, outcome)
+                    }));
+                }
+                for ping in pings {
+                    let Ok((peer, connection, outcome)) = ping.await else { continue };
+                    match outcome {
                         Ok(Ok(())) => {
                             failures.remove(&peer);
                             runtime.heartbeats.lock().insert(peer.clone(), Instant::now());
@@ -944,7 +1111,17 @@ impl Runtime {
         let endpoint = self.endpoint.lock().clone().ok_or(LINK_DISABLED)?;
         let config = self.config.lock();
         Ok(Hello { protocol: PROTOCOL, version: VERSION.into(), name: config.name.clone(),
-            address: Address::from_endpoint(endpoint.addr(), &config.relay_url), pairing })
+            address: Address::from_endpoint(endpoint.addr(), &config.relay_url), pairing,
+            // PF-L1: la capacita' si annuncia sempre; e' chi riceve a decidere
+            // se usarla. Un peer piu' vecchio la ignora (R-MI-10).
+            // `perfLegacy.linkPush` (D-P5) la toglie del tutto: con il
+            // percorso vecchio non si deve vedere nessun traffico nuovo, ne'
+            // in uscita ne' in entrata.
+            capabilities: if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) {
+                Vec::new()
+            } else {
+                vec![CAPABILITY_GIT_STATE.to_owned()]
+            } })
     }
 
     fn authorize_hello(&self, connection: &Connection, hello: &Hello, generation: u64, initiated_pairing: bool) -> Result<(), String> {
@@ -1313,7 +1490,7 @@ impl Runtime {
         outcome
     }
 
-    fn register(self: &Arc<Self>, connection: Connection, version: String, generation: u64, outgoing: bool) {
+    fn register(self: &Arc<Self>, connection: Connection, version: String, capabilities: Vec<String>, generation: u64, outgoing: bool) {
         let id = connection.remote_id().to_string();
         if generation != self.generation.load(Ordering::SeqCst) { connection.close(0u32.into(), b"obsolete"); return; }
         let canonical = outgoing == (self.id.as_str() < id.as_str());
@@ -1326,11 +1503,15 @@ impl Runtime {
                 }
                 current.connection.close(0u32.into(), b"preferred connection");
             }
-            connections.insert(id.clone(), Connected { connection: connection.clone(), version, canonical });
+            connections.insert(id.clone(), Connected { connection: connection.clone(), version, canonical, capabilities });
         }
         // La connessione appena aperta e' viva: nessun nudge la risonda
         // subito (R-MI-90).
         self.heartbeats.lock().insert(id.clone(), Instant::now());
+        // Specchio delle impronte di questa macchina azzerato (PF-L3): dopo
+        // una riconnessione il primo battito fa rileggere le cime una volta,
+        // invece di fidarsi di quello che si sapeva prima.
+        self.announced_heads.lock().forget(&id);
         self.relay_check.notify_one();
         self.changed();
         let watch_runtime = self.clone();
@@ -1378,7 +1559,7 @@ impl Runtime {
         }
         send_json(&mut send, &self.hello(None)?).await?;
         send.finish().map_err(|error| error.to_string())?;
-        self.register(connection, hello.version, generation, false);
+        self.register(connection, hello.version, hello.capabilities, generation, false);
         Ok(())
     }
 
@@ -1391,12 +1572,60 @@ impl Runtime {
         send.finish().map_err(|error| error.to_string())?;
         let hello: Hello = read_json(&mut recv).await?;
         self.authorize_hello(&connection, &hello, generation, pairing)?;
-        self.register(connection, hello.version, generation, true);
+        self.register(connection, hello.version, hello.capabilities, generation, true);
         Ok(())
     }
 
     fn live_connection(&self, id: &str) -> Option<Connection> {
         self.connections.lock().get(id).filter(|entry| entry.connection.close_reason().is_none()).map(|entry| entry.connection.clone())
+    }
+
+    /// Impronte delle cime delle radici di questa macchina (PF-L3): un hash
+    /// corto per progetto, calcolato in processo.
+    ///
+    /// La chiave e' il percorso **dichiarato** dalla finestra (lo stesso che
+    /// finisce nello snapshot, senza il prefisso `\\?\` che Windows aggiunge
+    /// a `canonicalize`): e' quello che l'altra macchina confronta con la
+    /// propria copia. Solo repository: fra le radici c'e' anche la cartella che
+    /// contiene i progetti, e chiederne l'impronta a ogni battito costerebbe un
+    /// processo `git` in piu' per un dato che nessuno usa (PERF-003). Oltre il
+    /// tetto la finestra ruota, cosi' nessuna radice resta senza recupero.
+    fn local_heads(&self) -> (Vec<HeadsAnnounce>, u32) {
+        if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) { return (Vec::new(), 1); }
+        let mut roots: Vec<String> = self.roots.read().declared();
+        let (window, rotation) = announce_roots(&mut roots, &self.announce_cursor, |root| {
+            crate::git_read::open_git_dir(std::path::Path::new(root)).is_some()
+        });
+        let heads = window.into_iter().filter_map(|root| {
+            let fingerprint = crate::git_state::heads_fingerprint(std::path::Path::new(&root))?;
+            Some(HeadsAnnounce { root, fingerprint })
+        }).collect();
+        (heads, rotation)
+    }
+
+    /// Questa connessione riceve gli annunci delle cime (PF-L3)? Serve anche
+    /// all'host, che filtra `git://state` per abbonato: una macchina che non
+    /// conosce la capacita' risponderebbe «Unknown host event» e perderebbe
+    /// l'intera sottoscrizione (R-MI-10). Il controllo di versione vale anche
+    /// qui: a una macchina da aggiornare si serve solo lo snapshot ridotto.
+    fn announces(&self, entry: &Connected) -> bool {
+        if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) { return false; }
+        subscriber_wants_git_events(&entry.capabilities, &entry.version)
+    }
+
+    /// Registra le impronte annunciate da un peer e restituisce le radici la
+    /// cui impronta e' cambiata (PF-L3): quelle che la finestra rilegge una
+    /// volta sola. Un annuncio perso lascia qui l'impronta vecchia, quindi il
+    /// battito successivo la fa scattare entro dieci secondi.
+    fn note_announced_heads(&self, machine: &str, heads: &[HeadsAnnounce], rotation: u32) -> Vec<String> {
+        if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) { return Vec::new(); }
+        let mut known = self.announced_heads.lock();
+        let changed = announced_changes(&mut known, machine, heads, rotation);
+        drop(known);
+        for root in &changed {
+            let _ = self.app.emit_to("main", "link:git-heads", json!({ "machine": machine, "root": root }));
+        }
+        changed
     }
 
     /// Ambito del comando secondo i permessi del peer, senza il controllo di
@@ -1474,27 +1703,25 @@ impl Runtime {
         roots.authorize(&format!("host_action:{kind}"), &json!({ key: path }))
     }
 
-    /// Righe di log di una richiesta servita a un peer. `INFO` solo per i
-    /// comandi che cambiano qualcosa o eseguono, con lo stesso criterio del
-    /// registro azioni; le letture si contano per (peer, comando) e si
-    /// scrivono in un riepilogo ogni `LOG_SUMMARY_INTERVAL` (S2-07, S2-15).
+    /// Conteggio dei comandi serviti a un peer, scritto come riepilogo una
+    /// volta al minuto (S2-07, S2-15, PF-Q10). Una riga `INFO` per comando
+    /// riempiva `studio.log` (46.842 righe `link` in dodici avvii, quasi
+    /// tutte `rpc_send` e simili) e le rotazioni portavano via gli errori.
+    /// Il `*` segna i comandi che cambiano qualcosa o eseguono: quelli hanno
+    /// comunque la loro riga nel registro delle azioni (R-MI-39), quindi qui
+    /// basta sapere quante volte sono passati.
     fn log_command(&self, peer_name: &str, command: &str, permission: &str) {
-        if !matches!(permission, "read" | "local") {
-            crate::studio_log::info("link", format!("{peer_name}: {command}"));
-            return;
-        }
+        let marker = if matches!(permission, "read" | "local") { "" } else { " *" };
         let mut counts = self.log_counts.lock();
-        *counts.entry(format!("{peer_name}: {command}")).or_insert(0) += 1;
+        *counts.entry(format!("{peer_name}: {command}{marker}")).or_insert(0) += 1;
         let mut at = self.log_summary_at.lock();
         if at.elapsed() < LOG_SUMMARY_INTERVAL { return; }
         *at = Instant::now();
-        let mut summary: Vec<String> = counts.drain().map(|(key, count)| format!("{key} {count}x")).collect();
+        let summary: Vec<(String, u64)> = counts.drain().collect();
         drop(counts);
-        if summary.is_empty() { return; }
-        // Il riepilogo va letto come una riga sola: i comandi piu' frequenti
-        // per primi, cosi' un log troncato dice comunque i principali.
-        summary.sort_by_key(|line| std::cmp::Reverse(line.rsplit_once(' ').and_then(|(_, count)| count.trim_end_matches('x').parse::<u64>().ok()).unwrap_or(0)));
-        crate::studio_log::info("link", format!("letture: {}", summary.join(", ")));
+        if let Some(line) = summarize_commands(summary) {
+            crate::studio_log::info("link", format!("comandi remoti: {line}"));
+        }
     }
 
     /// `projectId` di un'azione host deve corrispondere a un progetto che
@@ -1569,6 +1796,14 @@ impl Runtime {
                 // continua a mostrare «aggiorna Studio» (R-MI-10).
                 self.authorize(&machine, "get_studio_version", generation)?;
                 send_json(send, &Reply::Pong).await?;
+            }
+            Operation::PingHeads { heads, rotation } => {
+                // PF-L3: le impronte delle cime dell'altra macchina. Non si
+                // legge niente per rispondere: la finestra rilegge solo le
+                // radici la cui impronta e' cambiata rispetto allo specchio.
+                self.authorize(&machine, "get_studio_version", generation)?;
+                self.note_announced_heads(&machine, &heads, rotation);
+                send_json(send, &Reply::PongHeads).await?;
             }
             Operation::Revoke { id } => {
                 // Revoca propagata (R-MI-34): si accetta solo da un peer
@@ -1695,6 +1930,31 @@ impl Runtime {
                         }
                     };
                     InvokeResponse::from(result)
+                } else if scope == "routed" {
+                    // PF-L4: una lettura che vive in Rust non passa dalla
+                    // WebView dell'host. Autorizzazione, confinamento e
+                    // versione sono gia' stati controllati qui sopra, con le
+                    // stesse funzioni del percorso di sempre: qui cambia solo
+                    // chi esegue.
+                    let direct_handler = match &body {
+                        InvokeBody::Json(value) if permission == "read" => direct::handler(&command, value),
+                        _ => None,
+                    };
+                    match direct_handler {
+                        Some(handler) => {
+                            let args = match body {
+                                InvokeBody::Json(value) => value,
+                                _ => Value::Null,
+                            };
+                            let result = match tokio::time::timeout(exec_timeout, handler(self.app.clone(), args)).await {
+                                Ok(result) => result,
+                                Err(_) => Err(deadline_error(short_deadline).to_string()),
+                            };
+                            InvokeResponse::from(result)
+                        }
+                        None => tokio::time::timeout(exec_timeout, dispatch(&self.app, command.clone(), body, headers)).await
+                            .map_err(|_| deadline_error(short_deadline).to_string())??,
+                    }
                 } else {
                     tokio::time::timeout(exec_timeout, dispatch(&self.app, command.clone(), body, headers)).await
                         .map_err(|_| deadline_error(short_deadline).to_string())??
@@ -1791,15 +2051,25 @@ impl Runtime {
             Some(token)
         } else { None };
         let connection = self.live_connection(machine).ok_or_else(|| json!(MACHINE_UNREACHABLE))?;
+        // PF-0.3: le fasi della chiamata si misurano separate, altrimenti i
+        // 933 ms di un `git_upstream_status` remoto (p95 3,1 s) restano un
+        // numero unico e non si sa se sono trasporto, attesa o esecuzione.
+        let phase = Instant::now();
         let (mut send, mut recv) = connection.open_bi().await
             .map_err(|error| json!(self.transport_error(machine, error.to_string())))?;
+        crate::perf_trace::record("link", &format!("phase open_bi machine={machine} command={command}"), phase.elapsed());
+        let phase = Instant::now();
         send_json(&mut send, &Operation::Invoke { command: command.to_owned(), headers, body_len: body.len(), raw, consumer }).await
             .map_err(|error| json!(self.transport_error(machine, error)))?;
         send.write_all(&body).await.map_err(|error| json!(self.transport_error(machine, error.to_string())))?;
         send.finish().map_err(|error| json!(self.transport_error(machine, error.to_string())))?;
+        crate::perf_trace::record("link", &format!("phase send machine={machine} command={command}"), phase.elapsed());
+        let phase = Instant::now();
         let reply = self.await_reply(machine, &connection, async { read_json::<Reply>(&mut recv).await }, background).await
             .map_err(|error| json!(error))?;
-        match reply {
+        crate::perf_trace::record("link", &format!("phase first_byte machine={machine} command={command}"), phase.elapsed());
+        let phase = Instant::now();
+        let result = match reply {
             Reply::Json { len } => {
                 let bytes = read_body(&mut recv, len).await
                     .map_err(|error| json!(self.transport_error(machine, error)))?;
@@ -1810,7 +2080,9 @@ impl Runtime {
                 .map_err(|error| json!(self.transport_error(machine, error)))?)),
             Reply::Error { error } => Err(error),
             _ => Err(json!("Unexpected remote command response")),
-        }
+        };
+        crate::perf_trace::record("link", &format!("phase body machine={machine} command={command}"), phase.elapsed());
+        result
     }
 }
 
@@ -1868,15 +2140,24 @@ async fn call_peer_body(app: &tauri::AppHandle, machine: &str, command: &str, ar
     if background { headers.insert(PRIORITY_HEADER.to_owned(), PRIORITY_BACKGROUND.to_owned()); }
     let request = async {
         let connection = runtime.live_connection(machine).ok_or(MACHINE_UNREACHABLE)?;
+        // PF-0.3: le stesse fasi della chiamata della finestra, perche' e' da
+        // qui che partono `copy_sync_heads` e le sincronizzazioni.
+        let phase = Instant::now();
         let (mut send, mut recv) = connection.open_bi().await
             .map_err(|error| runtime.transport_error(machine, error.to_string()))?;
+        crate::perf_trace::record("link", &format!("phase open_bi machine={machine} command={command}"), phase.elapsed());
+        let phase = Instant::now();
         send_json(&mut send, &Operation::Invoke {
             command: command.to_owned(), headers, body_len: body.len(), raw: false, consumer: None,
         }).await.map_err(|error| runtime.transport_error(machine, error))?;
         send.write_all(&body).await.map_err(|error| runtime.transport_error(machine, error.to_string()))?;
         send.finish().map_err(|error| runtime.transport_error(machine, error.to_string()))?;
+        crate::perf_trace::record("link", &format!("phase send machine={machine} command={command}"), phase.elapsed());
+        let phase = Instant::now();
         let reply = runtime.await_reply(machine, &connection, async { read_json::<Reply>(&mut recv).await }, background).await?;
-        match reply {
+        crate::perf_trace::record("link", &format!("phase first_byte machine={machine} command={command}"), phase.elapsed());
+        let phase = Instant::now();
+        let result = match reply {
             Reply::Json { len } => serde_json::from_slice(&read_body(&mut recv, len).await
                 .map_err(|error| runtime.transport_error(machine, error))?)
                 .map(PeerBody::Json).map_err(|error| error.to_string()),
@@ -1884,12 +2165,18 @@ async fn call_peer_body(app: &tauri::AppHandle, machine: &str, command: &str, ar
                 .map_err(|error| runtime.transport_error(machine, error))?)),
             Reply::Error { error } => Err(error.as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())),
             _ => Err("Unexpected remote command response".to_string()),
-        }
+        };
+        crate::perf_trace::record("link", &format!("phase body machine={machine} command={command}"), phase.elapsed());
+        result
     };
     tokio::time::timeout(timeout, request).await.map_err(|_| TIMEOUT_UNKNOWN_OUTCOME.to_string())?
 }
 
 async fn dispatch(app: &tauri::AppHandle, command: String, body: InvokeBody, headers: HashMap<String, String>) -> Result<InvokeResponse, String> {
+    // PF-0.3: il giro nella WebView si misura a parte dall'esecuzione del
+    // comando (che e' l'attesa di `rx`): una lettura lenta dell'host e una
+    // consegna lenta alla finestra sono due problemi diversi.
+    let phase = Instant::now();
     let window = app.get_webview_window("main").ok_or("Host Studio window is unavailable")?;
     let webview: &tauri::Webview = window.as_ref();
     let webview = webview.clone();
@@ -1905,10 +2192,12 @@ async fn dispatch(app: &tauri::AppHandle, command: String, body: InvokeBody, hea
             return Err(format!("Duplicate link header: {name}"));
         }
     }
+    let label = format!("host dispatch command={command}");
     let request = tauri::webview::InvokeRequest { cmd: command, callback: CallbackFn(0), error: CallbackFn(0),
         url, body, headers: request_headers, invoke_key: app.invoke_key().to_owned() };
     let (tx, rx) = tokio::sync::oneshot::channel();
     webview.on_message(request, Box::new(move |_, _, response, _, _| { let _ = tx.send(response); }));
+    crate::perf_trace::record("link", &label, phase.elapsed());
     rx.await.map_err(|_| "Host command response was interrupted".to_owned())
 }
 
@@ -3153,6 +3442,182 @@ mod tests {
         // Una chiave che non corrisponde alla connessione non e' quella macchina.
         assert_eq!(lan_admission(true, PROTOCOL, true, false, false, true), Err(LanAdmission::IdentityMismatch));
         assert_eq!(lan_admission(true, PROTOCOL, true, true, true, true), Err(LanAdmission::SelfPair));
+    }
+
+    /// PF-L1: la capacita' viaggia nell'hello e un peer vecchio resta
+    /// servito come oggi. L'hello di una versione precedente non ha il campo:
+    /// deve leggersi come «nessuna capacita'», non come un errore di
+    /// deserializzazione che bloccherebbe l'abbinamento (R-MI-10).
+    /// PF-Q10: un comando non e' piu' una riga `INFO` a se': i conteggi si
+    /// scrivono in una riga al minuto, i piu' frequenti per primi, e con un
+    /// tetto alle voci. Il registro delle azioni (R-MI-39) resta la traccia
+    /// degli effetti.
+    #[test]
+    fn the_command_summary_is_one_line_with_the_frequent_first() {
+        let summary = summarize_commands(vec![
+            ("PC: get_omp_version".into(), 40),
+            ("PC: rpc_send *".into(), 300),
+            ("PC: write_queue *".into(), 2),
+        ])
+        .unwrap();
+        assert_eq!(summary, "PC: rpc_send * 300x, PC: get_omp_version 40x, PC: write_queue * 2x");
+        assert!(summarize_commands(Vec::new()).is_none(), "un minuto di silenzio non scrive niente");
+        let many: Vec<(String, u64)> = (0..40).map(|index| (format!("PC: comando{index}"), 1)).collect();
+        assert_eq!(summarize_commands(many).unwrap().split(", ").count(), LOG_SUMMARY_LINES);
+    }
+
+    #[test]
+    fn a_peer_without_capabilities_is_an_old_peer() {
+        let old = r#"{"protocol":1,"version":"1.10.0","name":"PC","address":{"id":"abc","relay":"","ips":[]},"pairing":null}"#;
+        let hello: Hello = serde_json::from_str(old).unwrap();
+        assert!(hello.capabilities.is_empty(), "senza capacita' si resta sul percorso di oggi");
+        let new = r#"{"protocol":1,"version":"1.12.0","name":"Mac","address":{"id":"abc","relay":"","ips":[]},"pairing":null,"capabilities":["git-state/1"]}"#;
+        let hello: Hello = serde_json::from_str(new).unwrap();
+        assert!(hello.capabilities.iter().any(|capability| capability == CAPABILITY_GIT_STATE));
+        // Il Ping di sempre resta serializzato senza campi nuovi: un peer
+        // vecchio non deve ricevere una forma che non sa leggere.
+        assert_eq!(serde_json::to_string(&Operation::Ping).unwrap(), r#"{"op":"ping"}"#);
+        assert_eq!(serde_json::to_string(&Reply::PongHeads).unwrap(), r#"{"kind":"pongHeads"}"#);
+    }
+
+    /// PF-L3: solo repository e nessuna radice lasciata fuori per sempre.
+    /// La cartella che contiene i progetti non e' un repository: annunciarla
+    /// vorrebbe dire un processo `git` a ogni battito per un dato inutile.
+    #[test]
+    fn only_repositories_are_announced_and_the_window_covers_everything() {
+        // Il predicato vero e' `gix::discover`: qui un insieme fisso, cosi' la
+        // regola della finestra si prova senza creare repository.
+        let repos: std::collections::HashSet<String> = ["/r/progetto".to_string()].into();
+        let mut roots = vec!["/r/contenitore".to_string(), "/r/progetto".to_string()];
+        let cursor = AtomicU64::new(0);
+        let (announced, rotation) = announce_roots(&mut roots, &cursor, |root| repos.contains(root));
+        assert_eq!(announced, vec!["/r/progetto".to_string()]);
+        assert_eq!(rotation, 1);
+
+        // Oltre il tetto la finestra ruota: in `rotation` battiti tutte le
+        // radici sono state annunciate almeno una volta.
+        let total = MAX_ANNOUNCED_ROOTS + 5;
+        let many: Vec<String> = (0..total).map(|index| format!("/r/progetto{index:03}")).collect();
+        let cursor = AtomicU64::new(0);
+        let mut seen: Vec<String> = Vec::new();
+        let mut beats = 0;
+        loop {
+            let (window, rotation) = announce_roots(&mut many.clone(), &cursor, |_| true);
+            assert_eq!(window.len(), MAX_ANNOUNCED_ROOTS);
+            assert_eq!(rotation, 2);
+            seen.extend(window);
+            beats += 1;
+            if beats == rotation { break; }
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), total, "nessuna radice resta senza annuncio in un giro");
+    }
+
+    /// P3 del riesame: un progetto che e' una sottocartella di un repository
+    /// non ha un `.git` suo, ma `gix::discover` lo trova. Deve essere annunciato
+    /// come ogni altro, altrimenti la sua gemella (che non lo polla piu')
+    /// recupererebbe un annuncio perso solo col controllo completo.
+    #[test]
+    fn a_project_inside_a_repository_is_announced() {
+        let temp = std::env::temp_dir().join(format!("studio-announce-sub-{}", uuid::Uuid::new_v4()));
+        let sub = temp.join("pacchetti").join("sito");
+        std::fs::create_dir_all(&sub).unwrap();
+        let status = std::process::Command::new("git").args(["init", "-q"]).current_dir(&temp).status().unwrap();
+        assert!(status.success());
+        let outside = std::env::temp_dir().join(format!("studio-announce-none-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let is_repo = |root: &str| crate::git_read::open_git_dir(std::path::Path::new(root)).is_some();
+        let mut roots = vec![sub.to_string_lossy().into_owned(), outside.to_string_lossy().into_owned()];
+        let (announced, _) = announce_roots(&mut roots, &AtomicU64::new(0), is_repo);
+        assert_eq!(announced, vec![sub.to_string_lossy().into_owned()]);
+        std::fs::remove_dir_all(temp).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    /// E del riesame: con piu' di 64 repository la finestra ruota, e uscire
+    /// dalla finestra di un battito non e' un cambio. Senza il giro completo
+    /// ogni radice che rientra sembrava nuova e partivano decine di letture al
+    /// minuto a Studio fermo.
+    #[test]
+    fn a_rotating_window_does_not_look_like_a_change() {
+        let mut known = AnnouncedHeads::default();
+        let total = MAX_ANNOUNCED_ROOTS + 5;
+        let all: Vec<HeadsAnnounce> = (0..total)
+            .map(|index| HeadsAnnounce { root: format!("/r/p{index:03}"), fingerprint: format!("f{index}") })
+            .collect();
+        let window = |beat: usize| -> Vec<HeadsAnnounce> {
+            all.iter().cycle().skip(beat * MAX_ANNOUNCED_ROOTS).take(MAX_ANNOUNCED_ROOTS).cloned().collect()
+        };
+        // Primo giro completo: ogni radice e' nuova una volta.
+        let mut first: Vec<String> = Vec::new();
+        for beat in 0..2 { first.extend(announced_changes(&mut known, "pc", &window(beat), 2)); }
+        first.sort_unstable();
+        first.dedup();
+        assert_eq!(first.len(), total);
+        // A riposo, per molti giri, nessun cambio: nessuna lettura.
+        for beat in 2..40 {
+            assert!(announced_changes(&mut known, "pc", &window(beat), 2).is_empty(), "battito {beat}");
+        }
+        // Una radice sparita dal repository esce dopo un giro intero.
+        let shorter: Vec<HeadsAnnounce> = all[1..=MAX_ANNOUNCED_ROOTS].to_vec();
+        for _ in 0..4 { let _ = announced_changes(&mut known, "pc", &shorter, 1); }
+        assert!(!known.entries.contains_key("pc\u{0}/r/p000"), "la radice tolta non resta per sempre");
+        // Il giro dichiarato ha un tetto: un peer non puo' gonfiare la mappa.
+        let mut bounded = AnnouncedHeads::default();
+        for beat in 0..200u64 {
+            let heads = vec![HeadsAnnounce { root: format!("/r/x{beat}"), fingerprint: "f".into() }];
+            let _ = announced_changes(&mut bounded, "pc", &heads, u32::MAX);
+        }
+        assert!(bounded.entries.len() <= MAX_ANNOUNCE_ROTATION as usize + 1);
+    }
+
+    /// L'host non manda `git://state` a una macchina che non ha negoziato gli
+    /// annunci: quella risponderebbe «Unknown host event» e perderebbe tutta la
+    /// sottoscrizione, file e anteprime comprese (R-MI-10).
+    #[test]
+    fn git_events_go_only_to_peers_that_negotiated_them() {
+        let capable = vec![CAPABILITY_GIT_STATE.to_string()];
+        assert!(!subscriber_wants_git_events(&[], VERSION), "una macchina vecchia non li riceve");
+        assert!(subscriber_wants_git_events(&capable, VERSION));
+        assert!(!subscriber_wants_git_events(&capable, "0.0.1"), "a una macchina da aggiornare solo lo snapshot ridotto");
+        assert!(!subscriber_wants_git_events(&["altra/1".to_string()], VERSION));
+    }
+
+    /// PF-L3: un annuncio perso si recupera dal battito. La prima impronta
+    /// arriva e non si sa niente: una lettura. Un'annunciata identica non
+    /// costa niente; una diversa (l'annuncio dell'evento e' andato perso) fa
+    /// rileggere una volta sola, poi lo specchio torna allineato.
+    #[test]
+    fn a_lost_announce_is_recovered_by_the_next_fingerprint() {
+        let mut known = AnnouncedHeads::default();
+        let heads = vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "aaaa".into() }];
+        assert_eq!(announced_changes(&mut known, "pc", &heads, 1), vec!["/progetti/uno".to_string()]);
+        assert!(announced_changes(&mut known, "pc", &heads, 1).is_empty(), "stessa impronta, nessuna lettura");
+        let moved = vec![HeadsAnnounce { root: "/progetti/uno".into(), fingerprint: "bbbb".into() }];
+        assert_eq!(announced_changes(&mut known, "pc", &moved, 1), vec!["/progetti/uno".to_string()]);
+        assert!(announced_changes(&mut known, "pc", &moved, 1).is_empty());
+        // Lo stesso percorso su un'altra macchina e' un'altra copia.
+        assert_eq!(announced_changes(&mut known, "mac", &moved, 1), vec!["/progetti/uno".to_string()]);
+        // Dopo una riconnessione si rilegge una volta.
+        known.forget("pc");
+        assert_eq!(announced_changes(&mut known, "pc", &moved, 1), vec!["/progetti/uno".to_string()]);
+    }
+
+    /// C del riesame: il battito e' ogni HEARTBEAT_INTERVAL esatto, non
+    /// intervallo + lavoro. Con il tempo finto di tokio: tre battiti in 30 s,
+    /// anche se ogni giro spende 4 s ad aspettare un peer lento.
+    #[tokio::test(start_paused = true)]
+    async fn the_heartbeat_keeps_a_fixed_ten_second_cadence() {
+        let start = tokio::time::Instant::now();
+        let mut ticker = heartbeat_ticker();
+        let mut beats = Vec::new();
+        for _ in 0..3 {
+            ticker.tick().await;
+            beats.push(start.elapsed());
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        assert_eq!(beats, vec![Duration::from_secs(10), Duration::from_secs(20), Duration::from_secs(30)]);
     }
 
     #[test]

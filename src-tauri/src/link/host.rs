@@ -10,7 +10,16 @@ use tauri::Listener;
  * difetto di R-MI-77 (anteprime e diagrammi mai arrivati). Il test
  * `the_remote_event_allowlist_matches_the_frontend` confronta i due elenchi.
  */
-const HOST_EVENTS: [&str; 4] = ["studio://file-changed", "lab://changed", "diagram://new", "preview://new"];
+const HOST_EVENTS: [&str; 5] = ["studio://file-changed", "lab://changed", "diagram://new", "preview://new", GIT_STATE_EVENT];
+
+/*
+ * PF-L2: lo stato Git di un progetto dell'host arriva alle macchine abbinate
+ * come evento (`{ root, generation }`), cosi' la tessera e il pannello della
+ * copia remota non devono chiedere niente. La radice deve stare nelle radici
+ * dichiarate: un peer non deve poter far parlare la macchina di percorsi che
+ * non sono progetti aperti.
+ */
+const GIT_STATE_EVENT: &str = "git://state";
 
 /*
  * Gli eventi che aprono un pannello nella corsia (anteprima, whiteboard).
@@ -57,6 +66,12 @@ fn shared_event(name: &'static str, payload: &str, roots: &super::access::Roots)
     } else if name == "diagram://new" {
         let value: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
         require_text(&value, &["mermaid"])?;
+        roots.authorize("host_event", &value)?;
+    } else if name == GIT_STATE_EVENT {
+        let value: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+        require_text(&value, &["root"])?;
+        // `root` e' una chiave di percorso: `authorize` la confronta con le
+        // radici dichiarate (i progetti e le corsie aperti su questa macchina).
         roots.authorize("host_event", &value)?;
     }
     Ok(HostEvent { name, payload: payload.to_owned() })
@@ -131,6 +146,9 @@ impl Runtime {
             self.app.listen_any(name, move |event| {
                 let Some(runtime) = runtime.upgrade() else { return; };
                 if runtime.events.receiver_count() == 0 { return; }
+                // Con l'interruttore `linkPush` acceso non si inoltra niente:
+                // il percorso vecchio non deve pagare il lavoro nuovo (D-P5).
+                if name == GIT_STATE_EVENT && crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) { return; }
                 let roots = runtime.roots.read();
                 let accepted = shared_event(name, event.payload(), &roots);
                 drop(roots);
@@ -287,7 +305,13 @@ impl Runtime {
             self.authorize_scope(&peer, "link_host_snapshot")?;
             // Un collegamento che diventa compatibile a meta' (aggiornamento
             // completato) passa allo snapshot pieno al giro successivo.
-            let now_reduced = !self.connections.lock().get(&peer).is_some_and(|entry| versions_compatible(&entry.version, VERSION));
+            // `git_events` dice se questo abbonato ha negoziato gli annunci
+            // (PF-L1, PF-L3): a una macchina vecchia `git://state` non si manda
+            // nemmeno, perche' risponderebbe «Unknown host event» e perderebbe
+            // l'intera sottoscrizione, file e anteprime comprese (R-MI-10).
+            let (now_reduced, git_events) = self.connections.lock().get(&peer).map_or((true, false), |entry| {
+                (!versions_compatible(&entry.version, VERSION), self.announces(entry))
+            });
             if send_state {
                 let current = state.borrow_and_update().clone();
                 if let Some(current) = current {
@@ -318,6 +342,9 @@ impl Runtime {
                     }
                     self.authorize(&peer, "link_host_snapshot", generation)?;
                     match event {
+                        // Un evento Git verso una macchina che non ha negoziato
+                        // gli annunci la farebbe uscire dalla sottoscrizione.
+                        Ok(event) if event.name == GIT_STATE_EVENT && !git_events => continue,
                         Ok(event) => {
                             send_json(send, &Reply::Event {
                                 event: std::borrow::Cow::Borrowed(event.name), len: event.payload.len()
@@ -383,13 +410,29 @@ impl Runtime {
                         self.app.emit_str_to("main", "link:surface-event", surface)
                             .map_err(|error| error.to_string())?;
                     }
+                    // PF-L2: lo stato Git arriva sulla stessa rotta del battito
+                    // (`link:git-heads`), cosi' chi tiene lo specchio delle cime
+                    // ha una sottoscrizione sola per tutte le macchine. La
+                    // radice l'ha gia' confinata l'host.
+                    let git_root = if event.as_ref() == GIT_STATE_EVENT
+                        && !crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) {
+                        serde_json::from_str::<Value>(&payload).ok()
+                            .and_then(|value| value.get("root").and_then(Value::as_str).map(str::to_owned))
+                    } else { None };
                     self.app.emit_str_to("main", &format!("link:event:{peer}:{event}"), payload)
                         .map_err(|error| error.to_string())?;
+                    if let Some(root) = git_root {
+                        let _ = self.app.emit_to("main", "link:git-heads", json!({ "machine": peer, "root": root }));
+                    }
                     continue;
                 },
                 Reply::Resync => {
                     self.app.emit_to("main", &format!("link:resync:{peer}"), ())
                         .map_err(|error| error.to_string())?;
+                    // PF-L3: dopo una ripresa non si sa cosa si e' perso, quindi
+                    // le cime di quella macchina si rileggono tutte una volta
+                    // (senza radice: la finestra le prende tutte).
+                    let _ = self.app.emit_to("main", "link:git-heads", json!({ "machine": peer }));
                     continue;
                 },
                 Reply::Json { len } => len,
@@ -498,6 +541,32 @@ mod tests {
         assert!(shared_event("preview://new", &absolute, &roots).is_err());
         let no_file = json!({ "id": "prev-4", "cwd": temp.to_string_lossy() }).to_string();
         assert!(shared_event("preview://new", &no_file, &roots).is_err());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    /// PF-L2: lo stato Git attraversa il link solo per una radice dichiarata
+    /// e con la forma che il frontend sa leggere. Senza radici (o con un
+    /// percorso fuori) l'evento non parte: un peer non deve poter far
+    /// parlare la macchina di cartelle che non sono progetti aperti.
+    #[test]
+    fn the_git_state_event_stays_inside_the_declared_roots() {
+        let temp = std::env::temp_dir().join(format!("studio-git-state-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let roots = super::access::Roots::for_tests(
+            vec![temp.to_string_lossy().into_owned()],
+            vec![temp.canonicalize().unwrap()],
+        );
+        let inside = json!({ "root": temp.to_string_lossy(), "generation": 7 }).to_string();
+        let accepted = shared_event(GIT_STATE_EVENT, &inside, &roots).unwrap();
+        assert_eq!(accepted.name, "git://state");
+        assert_eq!(accepted.payload, inside);
+        // Una cartella fuori dalle radici e' un rifiuto, come per gli altri
+        // eventi che portano un percorso.
+        let outside = json!({ "root": temp.parent().unwrap().to_string_lossy(), "generation": 1 }).to_string();
+        assert!(shared_event(GIT_STATE_EVENT, &outside, &roots).is_err());
+        // Senza radice l'evento non dice niente: la finestra non saprebbe
+        // quale progetto aggiornare.
+        assert!(shared_event(GIT_STATE_EVENT, &json!({ "generation": 1 }).to_string(), &roots).is_err());
         std::fs::remove_dir_all(temp).unwrap();
     }
 

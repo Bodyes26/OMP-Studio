@@ -90,9 +90,10 @@ impl Engine {
 
         engine.start_tick_loop();
         // Prima valutazione di quota a cache fredda: la rilettura di
-        // `omp usage` parte subito in background, cosi' il primo tick non deve
-        // aspettare un processo esterno (S9-04).
-        quota::request_usage_refresh();
+        // `omp usage` parte alla prima composer pronta (PF-A3), cosi' non
+        // compete con l'apertura della sessione e il primo tick non aspetta
+        // comunque un processo esterno (S9-04).
+        quota::request_usage_refresh_when_ready();
         Ok(engine)
     }
 

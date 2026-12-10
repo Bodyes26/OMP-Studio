@@ -7,8 +7,14 @@
 	import ContextMenu from '#lib/components/ContextMenu.svelte';
 	import { installStudioLogCapture } from '#lib/diagnostics/capture.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
+	import { perfMark } from '#lib/perf.ts';
 
 	let { children } = $props();
+
+	// PF-0.1: prima riga dell'interfaccia. `performance.now()` parte con la
+	// navigazione della WebView, cosi' le tappe successive si leggono come
+	// distanze da qui.
+	perfMark('boot', 'layout mount');
 
 	// Prima di tutto: un errore durante l'avvio dei pannelli va gia' registrato.
 	installStudioLogCapture();

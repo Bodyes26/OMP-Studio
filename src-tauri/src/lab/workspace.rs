@@ -365,15 +365,81 @@ fn snapshot_workspace(root: &Path) -> Result<Vec<LabFile>, String> {
     Ok(files)
 }
 
-/// Scatta uno snapshot completo di tutti i file di testo del workspace.
+/// Legge solo i percorsi indicati (PF-L5, dall'evento `lab://changed`): il
+/// runtime aggiorna la sua copia dei file invece di rileggere l'intero
+/// workspace a ogni salvataggio. Un percorso che non esiste piu' non compare
+/// nel risultato: il chiamante lo toglie dalla copia.
+fn snapshot_workspace_paths(root: &Path, paths: &[String]) -> Result<Vec<LabFile>, String> {
+    if !root.is_dir() {
+        return Err(crate::tr!(
+            format!("Workspace non trovato o non cartella: {}", root.display()),
+            format!("Workspace not found or not a folder: {}", root.display())
+        ));
+    }
+    let mut files = Vec::new();
+    for raw in paths.iter().take(400) {
+        let normalized = raw.replace('\\', "/");
+        let relative = normalized.trim_start_matches('/');
+        if relative.is_empty() || relative.split('/').any(|part| part == "..") {
+            continue;
+        }
+        // Le stesse esclusioni dello snapshot completo: `.git` e le dipendenze
+        // non fanno parte del prototipo, e `.lab` solo per il brief.
+        let skipped = relative.split('/').any(|part| {
+            part == ".git" || part == "node_modules" || part == "dist"
+        }) || (relative.starts_with(".lab/") && relative != ".lab/brief.md");
+        if skipped {
+            continue;
+        }
+        let path = root.join(relative);
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() {
+            // Cartella creata o rinominata: l'evento porta solo la cartella,
+            // quindi se ne leggono i file (stesse esclusioni del completo).
+            walk_snapshot_dir(root, &path, &mut files)?;
+            continue;
+        }
+        if !meta.is_file() || meta.len() > 1_048_576 {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        if let Some(content) = decode_snapshot_text(relative, bytes)? {
+            files.push(LabFile {
+                path: relative.to_string(),
+                content,
+            });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Scatta uno snapshot dei file di testo del workspace.
+///
+/// `paths` assente = snapshot completo. Con `paths` si leggono solo quei file:
+/// il runtime del Laboratorio lo usa per gli aggiornamenti incrementali, cosi'
+/// una modifica non rilegge un prototipo di cinquanta file (PF-L5).
 #[command]
-pub async fn lab_workspace_snapshot(workspace_path: String) -> Result<Vec<LabFile>, String> {
+pub async fn lab_workspace_snapshot(
+    workspace_path: String,
+    paths: Option<Vec<String>>,
+) -> Result<Vec<LabFile>, String> {
+    let _span = crate::perf_trace::span(
+        "lab",
+        match paths.as_ref() {
+            Some(list) => format!("lab_workspace_snapshot {} percorsi", list.len()),
+            None => "lab_workspace_snapshot completo".to_string(),
+        },
+    );
     // Il percorso arriva dal frontend: si accetta solo quello di un prototipo
     // (S8-02), come gia' fanno i `lab_git_*`.
     let root = super::paths::confined_lab_workspace(&workspace_path)?;
-    tokio::task::spawn_blocking(move || snapshot_workspace(&root))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || match paths {
+        Some(list) => snapshot_workspace_paths(&root, &list),
+        None => snapshot_workspace(&root),
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Verifica se la directory del workspace esiste fisicamente sul filesystem.
@@ -718,5 +784,61 @@ mod tests {
             err.contains("src/main.tsx") && err.contains("UTF-8"),
             "{err}"
         );
+    }
+
+    /// PF-L5: l'evento `lab://changed` porta i percorsi, quindi si rileggono
+    /// solo quelli. Un percorso sparito non compare nel risultato (il chiamante
+    /// lo toglie dalla sua copia) e nulla fuori dal workspace viene letto.
+    #[test]
+    fn snapshot_incrementale_legge_solo_i_percorsi_indicati() {
+        let ws = std::env::temp_dir().join(format!(
+            "omp-studio-lab-delta-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::create_dir_all(ws.join(".lab")).unwrap();
+        fs::write(ws.join("src/a.tsx"), "export const a = 1;").unwrap();
+        fs::write(ws.join("src/b.tsx"), "export const b = 2;").unwrap();
+        fs::write(ws.join("src/c.tsx"), "export const c = 3;").unwrap();
+        fs::write(ws.join(".lab/brief.md"), "brief").unwrap();
+        fs::write(ws.join(".lab/meta.json"), "{}").unwrap();
+
+        let files = snapshot_workspace_paths(&ws, &["src/a.tsx".to_string()]).unwrap();
+        assert_eq!(files.len(), 1, "solo il file annunciato");
+        assert_eq!(files[0].path, "src/a.tsx");
+
+        let gone = snapshot_workspace_paths(&ws, &["src/sparito.tsx".to_string()]).unwrap();
+        assert!(gone.is_empty(), "un percorso sparito non torna: il chiamante lo elimina");
+
+        let outside = snapshot_workspace_paths(
+            &ws,
+            &["../escape.tsx".to_string(), "/etc/passwd".to_string()],
+        )
+        .unwrap();
+        assert!(outside.is_empty(), "niente letture fuori dal workspace");
+
+        let lab = snapshot_workspace_paths(
+            &ws,
+            &[".lab/brief.md".to_string(), ".lab/meta.json".to_string()],
+        )
+        .unwrap();
+        assert_eq!(lab.len(), 1);
+        assert_eq!(lab[0].path, ".lab/brief.md");
+
+        // Una cartella annunciata (creata o rinominata) porta i suoi file.
+        fs::create_dir_all(ws.join("src/nuova")).unwrap();
+        fs::write(ws.join("src/nuova/d.tsx"), "export const d = 4;").unwrap();
+        let folder = snapshot_workspace_paths(&ws, &["src/nuova".to_string()]).unwrap();
+        assert_eq!(folder.len(), 1);
+        assert_eq!(folder[0].path, "src/nuova/d.tsx");
+
+        // Il percorso completo continua a leggere tutto.
+        let full = snapshot_workspace(&ws).unwrap();
+        assert!(full.len() >= 4);
+        let _ = fs::remove_dir_all(&ws);
     }
 }

@@ -1,7 +1,15 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import type { DesktopHostSnapshot, LaneStateSummary, OpenItemsLane } from '#lib/backend/host.ts';
 import { m } from '#lib/paraglide/messages.js';
-import { load, type Store } from '@tauri-apps/plugin-store';
+import type { Store } from '@tauri-apps/plugin-store';
+import { loadSharedSettings } from './sharedSettings';
+import {
+	parseTabsSnapshot,
+	serializeTabsSnapshot,
+	TABS_SNAPSHOT_KEY,
+	type TabsSnapshot
+} from './tabsSnapshot';
+import { perfMark } from '#lib/perf.ts';
 import { homeDir } from '@tauri-apps/api/path';
 import { debounce } from 'lodash-es';
 import { settingsStore, type TaskDefaults } from './settings.svelte';
@@ -136,6 +144,24 @@ function normalizeStoredIdentity(value: unknown): KnownCopyIdentity | null {
 	return { repoSlug, rootCommit };
 }
 
+// Istantanea delle schede per il primo fotogramma (PF-A1): formato e
+// convalida in `tabsSnapshot.ts`, qui solo il disco del browser.
+function readTabsSnapshot(): TabsSnapshot<Project> | null {
+	try {
+		return parseTabsSnapshot<Project>(localStorage.getItem(TABS_SNAPSHOT_KEY));
+	} catch {
+		return null;
+	}
+}
+
+function writeTabsSnapshot(activeId: string | null, projects: readonly Project[]): void {
+	try {
+		localStorage.setItem(TABS_SNAPSHOT_KEY, serializeTabsSnapshot(activeId, projects));
+	} catch {
+		// Quota o modalita' privata: la barra si disegna appena arriva il disco.
+	}
+}
+
 class ProjectStore {
 	projects = $state<Project[]>([]);
 	activeId = $state<string | null>(null);
@@ -150,6 +176,17 @@ class ProjectStore {
 	private initialized = false;
 	private initPromise: Promise<void> | null = null;
 	/**
+	 * Schede dell'ultimo avvio, **solo per il disegno** della barra finche' il
+	 * disco non ha risposto (PF-A1). Non entrano mai in `projects`: sessioni,
+	 * fetch, code e salvataggi leggono solo l'elenco operativo.
+	 */
+	private snapshotProjects = $state.raw<Project[]>([]);
+
+	/** Cio' che la barra disegna: l'istantanea prima del disco, poi i progetti veri. */
+	get tabsProjects(): Project[] {
+		return this.ready ? this.projects : this.snapshotProjects;
+	}
+	/**
 	 * Tessere remote nascoste da questa finestra (R-MI-20), per id proiettato
 	 * `macchina::id dell'host`. Il progetto resta aperto dove gira: senza
 	 * questo elenco il riepilogo successivo dell'host lo rimetterebbe in barra.
@@ -163,10 +200,30 @@ class ProjectStore {
 	closingRemote = $state<string[]>([]);
 
 	constructor() {
+		// PF-A1: le schede dell'ultimo avvio servono **solo al disegno** del
+		// primo fotogramma. `init()` le sostituisce sempre con quelle del disco,
+		// anche quando il disco non ha proprio la chiave: i progetti operativi e
+		// il progetto attivo nascono solo da li', altrimenti un `settings.json`
+		// azzerato si ritroverebbe i progetti vecchi riscritti.
+		const snapshot = typeof window === 'undefined' ? null : readTabsSnapshot();
+		if (snapshot) this.snapshotProjects = snapshot.projects;
 		void this.init();
 		if (typeof window !== 'undefined') {
 			window.addEventListener('beforeunload', () => {
 				void this.save.flush();
+			});
+			// Ogni cambio di ordine, nome, macchina o progetto attivo aggiorna
+			// l'istantanea per il prossimo avvio.
+			$effect.root(() => {
+				$effect(() => {
+					// Prima del disco `projects` e' vuoto per ignoranza, non per
+					// scelta: scriverlo cancellerebbe l'istantanea buona.
+					if (!this.ready) return;
+					const projects = this.projects;
+					const activeId = this.activeId;
+					writeTabsSnapshot(activeId, projects);
+				});
+				return () => {};
 			});
 		}
 	}
@@ -187,6 +244,9 @@ class ProjectStore {
 				console.error('Caricamento progetti fallito:', err);
 				this.loadError = errorMsg;
 				this.ready = true;
+				if (typeof window !== 'undefined') {
+					window.dispatchEvent(new CustomEvent('studio-projects-ready'));
+				}
 			});
 		}
 		return this.initPromise;
@@ -199,7 +259,7 @@ class ProjectStore {
 		// piu' sotto si riordina: va letto da disco, non dal default.
 		const [, store] = await Promise.all([
 			settingsStore.init(),
-			load('settings.json', { autoSave: false })
+			loadSharedSettings()
 		]);
 		this.store = store;
 		const [storedProjects, storedMetadata, storedActiveId, storedRoot, storedHidden, home] = await Promise.all([
@@ -219,7 +279,12 @@ class ProjectStore {
 			: joinProjectPath(normalizeProjectPath(home), 'dev');
 		this.projectRoot = normalizeProjectPath(storedRoot || defaultRoot);
 
-		if (storedProjects) {
+		if (!storedProjects) {
+			// Chiave assente (impostazioni azzerate): la verita' e' «nessun
+			// progetto». L'istantanea del primo fotogramma non deve sopravvivere.
+			this.projects = [];
+			this.activeId = null;
+		} else {
 			const seen = new Set<string>();
 			this.projects = [];
 			// Ottimizzazione boot: elenca l'indice delle bozze Lab una sola volta
@@ -302,19 +367,22 @@ class ProjectStore {
 					const storedOpenFiles = Array.isArray(p.openFiles) ? p.openFiles : [];
 					const validFiles: string[] = [];
 
-					if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
-						for (const candidate of storedOpenFiles) {
-							// `external_route` fallisce se il file non c'e' piu'; a differenza di
-							// `resolve_project_file` non cerca un omonimo nelle sottocartelle.
-							try {
-								const route = await invoke<{ rootIndex: number | null; rel: string }>('external_route', {
-									path: `${normalizedPath}/${candidate}`,
-									roots: [normalizedPath]
-								});
-								if (route.rootIndex === 0) validFiles.push(route.rel);
-							} catch {
-								// File cancellato o spostato: la scheda non torna
-							}
+					if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && storedOpenFiles.length > 0) {
+						// PF-Q7: le schede esterne di questo progetto si verificano in
+						// un solo lotto. `external_route_many` riporta un esito per
+						// percorso: un file cancellato o spostato non torna (a
+						// differenza di `resolve_project_file`, che cerca un omonimo).
+						let outcomes: { route: { rootIndex: number | null; rel: string } | null; error: string | null }[] = [];
+						try {
+							outcomes = await invoke('external_route_many', {
+								paths: storedOpenFiles.map((candidate) => `${normalizedPath}/${candidate}`),
+								roots: [normalizedPath]
+							});
+						} catch {
+							outcomes = [];
+						}
+						for (const outcome of outcomes) {
+							if (outcome?.route && outcome.route.rootIndex === 0) validFiles.push(outcome.route.rel);
 						}
 					} else {
 						validFiles.push(...storedOpenFiles);
@@ -416,6 +484,11 @@ class ProjectStore {
 
 		this.initialized = true;
 		this.ready = true;
+		perfMark('boot', `projects ready ${this.projects.length}`);
+		// I lavori di fondo dei progetti partono da qui, non dall'istantanea.
+		if (typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('studio-projects-ready'));
+		}
 	}
 	private syncProjectMetadata(p: Project) {
 		const meta = buildProjectMetadata({
@@ -763,6 +836,11 @@ class ProjectStore {
 			this.syncProjectMetadata(p);
 		}
 		this.projects.splice(idx, 1);
+		// Il runtime del Laboratorio vive con le corsie del progetto (PF-Q4):
+		// chiuso il progetto, si fermano watcher e compilazioni.
+		void import('#lib/lab/runtime.svelte.ts')
+			.then(({ disposeLabRuntimesForProject }) => disposeLabRuntimesForProject(id))
+			.catch(() => undefined);
 		if (this.activeId === id) {
 			this.activeId = this.projects.length > 0 ? this.projects[this.projects.length - 1].id : null;
 		}

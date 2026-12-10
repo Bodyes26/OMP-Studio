@@ -70,6 +70,9 @@ pub(crate) fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
                 format!("Running git {:?} failed: {e}", args)
             )
         })?;
+    if !read_only(args) {
+        crate::git_state::invalidate(dir);
+    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -224,6 +227,14 @@ fn human_duration(timeout: Duration) -> String {
 /// Esegue un git di rete con la scadenza di `network_timeout()`. `Ok(None)`
 /// vuol dire «terminato allo scadere»: il processo e' gia' raccolto.
 fn run_git_network(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutput>, String> {
+    // La rete puo' cambiare i rif (fetch) o il remoto (push): la cache dello
+    // stato non deve sopravvivere, esito compreso (P0-3).
+    let outcome = run_git_network_inner(dir, args);
+    crate::git_state::invalidate(dir);
+    outcome
+}
+
+fn run_git_network_inner(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutput>, String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir);
     cmd.args(args);
@@ -345,7 +356,7 @@ fn pull_with_snapshot_for_turn(dir: &Path, ff_only: bool, busy: bool) -> Result<
         )
         .to_string()),
     };
-    match run_git_network(dir, &["fetch", "--prune"]) {
+    match run_git_network(dir, &["-c", "gc.auto=0", "fetch", "--prune", "--no-auto-gc"]) {
         Ok(Some(out)) if out.success => {}
         Ok(Some(out)) => {
             let text = out.combined();
@@ -562,7 +573,9 @@ fn resolve_ssh_batch_command(dir: &Path) -> String {
 fn run_git_fetch_background_with_timeout(dir: &Path, timeout: Duration) -> Result<String, String> {
     let ssh_cmd = resolve_ssh_batch_command(dir);
     let ssh_cfg_arg = format!("core.sshCommand={ssh_cmd}");
-    let args = ["-c", &ssh_cfg_arg, "fetch", "--prune"];
+    // PF-G3: un fetch non deve avviare una raccolta automatica (su Windows
+    // costa secondi e contende la cartella con l'agente che lavora).
+    let args = ["-c", "gc.auto=0", "-c", &ssh_cfg_arg, "fetch", "--prune", "--no-auto-gc"];
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
 
     let mut cmd = Command::new("git");
@@ -714,10 +727,14 @@ fn run_git_fetch_background_with_timeout(dir: &Path, timeout: Duration) -> Resul
 
 fn run_git_fetch_background(dir: &Path) -> Result<String, String> {
     const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
-    run_git_fetch_background_with_timeout(dir, DEFAULT_TIMEOUT)
+    let outcome = run_git_fetch_background_with_timeout(dir, DEFAULT_TIMEOUT);
+    // P0-3: il fetch ha aggiornato i rif remoti; senza invalidazione
+    // `git_upstream_status` continuerebbe a dire «0 indietro».
+    crate::git_state::invalidate(dir);
+    outcome
 }
 
-fn parse_commit_log(raw: &str) -> Vec<CommitSummary> {
+pub(crate) fn parse_commit_log(raw: &str) -> Vec<CommitSummary> {
     let mut list = Vec::new();
     for line in raw.lines() {
         let parts: Vec<&str> = line.split('\u{1f}').collect();
@@ -819,172 +836,53 @@ pub(crate) fn parse_porcelain_v2_branch(raw: &str) -> GitPorcelainV2BranchInfo {
 /// commit (R-MI-12). Serve anche a trovare la copia dello stesso progetto su
 /// un'altra macchina (R-MI-36).
 ///
-/// Il valore non cambia quasi mai ma i tre git che lo leggono costano (~40 ms
-/// su una storia lunga) e `git_upstream_status` arriva ogni pochi secondi da
-/// due finestre e dal peer: si tiene per percorso canonico, con l'mtime di
-/// `.git/config` e `shallow` come chiave di validita' (S2-04, S8-11), e una
-/// sola lettura per volta per lo stesso percorso.
+/// PF-Q1: la cache vive in `git_state` con un TTL di dieci minuti e l'impronta
+/// della cartella Git risolta (nei worktree `.git` è un file); configurazione
+/// e `shallow` si leggono dal disco, il primo commit con gix. Prima erano tre
+/// processi ogni due secondi per ogni progetto aperto.
 pub(crate) fn repo_identity(path: &Path) -> (Option<String>, Option<String>) {
-    let as_text = path.to_string_lossy();
-    let key = crate::projects::canonical_project_base(&as_text)
-        .map(|base| base.to_string_lossy().to_string())
-        .unwrap_or_else(|_| as_text.to_string());
-    let stamp = identity_stamp(path);
-    if let Some(entry) = IDENTITY_CACHE.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
-        if entry.stamp == stamp && entry.taken.elapsed() < IDENTITY_TTL { return entry.identity; }
-    }
-    let identity = identity_read(path);
-    if let Ok(mut cache) = IDENTITY_CACHE.lock() {
-        if cache.len() >= IDENTITY_CAP { cache.clear(); }
-        cache.insert(key, IdentityEntry { stamp, taken: Instant::now(), identity: identity.clone() });
-    }
-    identity
+    crate::git_state::identity(path)
 }
 
-/// Lettura vera dell'identita': tre git, nessuno sul percorso caldo.
-fn identity_read(path: &Path) -> (Option<String>, Option<String>) {
-    let repo_slug = run_git_in(path, &["remote", "get-url", "origin"])
-        .ok()
-        .and_then(|url| crate::github::repos::parse_github_url(&url))
-        .map(|(owner, repo)| format!("{}/{}", owner.to_lowercase(), repo.to_lowercase()));
-    // Il primo commit identifica le copie senza origin solo se il repo e'
-    // completo: su un clone shallow `rev-list --max-parents=0` restituisce
-    // il confine shallow e non la vera radice, e due cloni con profondita'
-    // diverse otterrebbero identita' diverse (M3).
-    let root_commit = if run_git_in(path, &["rev-parse", "--is-shallow-repository"])
-        .map(|out| out.trim() == "true")
-        .unwrap_or(false)
-    {
-        None
-    } else {
-        run_git_in(path, &["rev-list", "--max-parents=0", "HEAD"])
-            .ok()
-            .and_then(|out| out.lines().next().map(|line| line.trim().to_owned()))
-            .filter(|commit| !commit.is_empty())
-    };
-    (repo_slug, root_commit)
-}
-
-/// Quanto vale una voce senza che nessuno la rinfreschi: il single-flight
-/// chiede «questo esito vale per tutti i chiamanti», non «per sempre».
-const IDENTITY_TTL: Duration = Duration::from_secs(2);
-/// Oltre questo numero di repository la cache si svuota: la mappa cresce con i
-/// progetti aperti e chiusi di una sessione lunga.
-const IDENTITY_CAP: usize = 64;
-
-#[derive(Clone)]
-struct IdentityEntry {
-    stamp: IdentityStamp,
-    taken: Instant,
-    identity: (Option<String>, Option<String>),
-}
-
-/// Impronta dei file che cambiano l'identita': mtime in nanosecondi epoch.
-type IdentityStamp = [u128; 3];
-
-static IDENTITY_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, IdentityEntry>>> =
-    std::sync::LazyLock::new(Default::default);
-
-/// Istante dell'ultima modifica di `.git/config`, `.git/shallow` e `.git/HEAD`:
-/// sono i tre file che cambiano l'identita' del repository (origin, clone
-/// shallow, radice dei commit). Un percorso che non e' un repository lascia
-/// zeri, e allora vale solo il TTL.
-fn identity_stamp(path: &Path) -> IdentityStamp {
-    let git_dir = path.join(".git");
-    let nanos = |name: &str| std::fs::metadata(git_dir.join(name)).and_then(|meta| meta.modified()).ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| since.as_nanos())
-        .unwrap_or(0);
-    [nanos("config"), nanos("shallow"), nanos("HEAD")]
-}
-
+/// Stato upstream della copia. PF-G1: è una proiezione dello stato unico del
+/// repository (`git_state`), quindi barra superiore, pannello Git e peer
+/// leggono gli stessi numeri senza processi in più.
 #[tauri::command]
 pub async fn git_upstream_status(project_path: String) -> Result<GitUpstreamStatus, String> {
-    tokio::task::spawn_blocking(move || {
-        let path = Path::new(&project_path);
-        if !path.exists() {
-            return Err(crate::tr!(
-                format!("Percorso '{project_path}' non trovato"),
-                format!("Path '{project_path}' not found")
-            ));
-        }
-
-        // Singolo spawn git: `status --porcelain=v2 --branch` restituisce
-        // in una sola chiamata se il path e' un repo git, il branch corrente,
-        // l'upstream, ahead/behind e la presenza di modifiche locali.
-        // Riduce da 5 a 1 i processi git creati ogni ciclo di polling.
-        let status_raw = match run_git_in(path, &["status", "--porcelain=v2", "--branch"]) {
-            Ok(out) => out,
-            Err(_) => {
-                return Ok(GitUpstreamStatus {
-                    is_git: false,
-                    branch: String::new(),
-                    upstream: None,
-                    ahead: 0,
-                    behind: 0,
-                    incoming_commits: Vec::new(),
-                    outgoing_commits: Vec::new(),
-                    has_uncommitted: false,
-                    repo_slug: None,
-                    root_commit: None,
-                    head_commit: None,
-                    changed_files: 0,
-                });
-            }
-        };
-
-        let parsed = parse_porcelain_v2_branch(&status_raw);
-        let mut incoming = Vec::new();
-        let mut outgoing = Vec::new();
-
-        if parsed.upstream.is_some() {
-            // Se ci sono commit incoming
-            if parsed.behind > 0 {
-                let format_arg = "--pretty=format:%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ar";
-                if let Ok(raw_log) =
-                    run_git_in(path, &["log", format_arg, "HEAD..@{u}", "-n", "10"])
-                {
-                    incoming = parse_commit_log(&raw_log);
-                }
-            }
-
-            // Se ci sono commit outgoing
-            if parsed.ahead > 0 {
-                let format_arg = "--pretty=format:%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ar";
-                if let Ok(raw_log) =
-                    run_git_in(path, &["log", format_arg, "@{u}..HEAD", "-n", "10"])
-                {
-                    outgoing = parse_commit_log(&raw_log);
-                }
-            }
-        }
-
-        let (repo_slug, root_commit) = repo_identity(path);
-
-        Ok(GitUpstreamStatus {
-            is_git: true,
-            branch: parsed.branch,
-            upstream: parsed.upstream,
-            ahead: parsed.ahead,
-            behind: parsed.behind,
-            incoming_commits: incoming,
-            outgoing_commits: outgoing,
-            has_uncommitted: parsed.has_uncommitted,
-            repo_slug,
-            root_commit,
-            head_commit: parsed.head_commit,
-            changed_files: parsed.changed_files,
-        })
-    })
-    .await
-    .map_err(|e| {
-        crate::tr!(
-            format!("Lettura dello stato upstream interrotta: {e}"),
-            format!("Reading the upstream status was interrupted: {e}")
-        )
-    })?
+    tokio::task::spawn_blocking(move || upstream_status_blocking(&project_path))
+        .await
+        .map_err(|e| {
+            crate::tr!(
+                format!("Lettura dello stato upstream interrotta: {e}"),
+                format!("Reading the upstream status was interrupted: {e}")
+            )
+        })?
 }
 
+pub(crate) fn upstream_status_blocking(project_path: &str) -> Result<GitUpstreamStatus, String> {
+    let path = Path::new(project_path);
+    if !path.exists() {
+        return Err(crate::tr!(
+            format!("Percorso '{project_path}' non trovato"),
+            format!("Path '{project_path}' not found")
+        ));
+    }
+    let state = crate::git_state::snapshot_blocking(path, false)?;
+    Ok(GitUpstreamStatus {
+        is_git: state.is_git,
+        branch: state.branch,
+        upstream: state.upstream,
+        ahead: state.ahead,
+        behind: state.behind,
+        incoming_commits: state.incoming_commits,
+        outgoing_commits: state.outgoing_commits,
+        has_uncommitted: state.has_uncommitted,
+        repo_slug: state.repo_slug,
+        root_commit: state.root_commit,
+        head_commit: state.head_commit,
+        changed_files: state.changed_files,
+    })
+}
 
 #[tauri::command]
 pub async fn git_sync_repo(project_path: String, action: String) -> Result<String, String> {
@@ -1043,7 +941,7 @@ pub async fn git_sync_repo(project_path: String, action: String) -> Result<Strin
         match act.as_str() {
             "fetch" => {
                 // RV-G4: anche il fetch e' rete, quindi ha la sua scadenza.
-                match run_git_network(path, &["fetch", "--prune"])? {
+                match run_git_network(path, &["-c", "gc.auto=0", "fetch", "--prune", "--no-auto-gc"])? {
                     Some(out) if out.success => Ok(crate::tr!(
                         "Fetch completato con successo",
                         "Fetch completed successfully"

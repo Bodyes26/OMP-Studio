@@ -262,7 +262,20 @@ fn checked_source(session: &str, cwd: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn moved(session: &str) -> Result<Option<Redirect>, String> {
     let Ok(session) = id(session) else { return Ok(None); };
-    read(&marker(&session, "moved")?)
+    moved_in(&roots()?, &session)
+}
+
+/// La lettura vera del marker, separata da `roots()` per i test.
+///
+/// PF-S3 chiedeva un memo negativo; qui non c'e'. Il marker lo scrive anche
+/// un'altra istanza di Studio che condivide la cartella agent: un insieme
+/// locale non vede quella scrittura, e una lettura che osserva l'assenza prima
+/// di un trasferimento puo' inserire il negativo dopo che il marker e' stato
+/// pubblicato. Il costo della lettura e' una `open` su un file piccolo, non un
+/// processo: la correttezza vale di piu' (il percorso `sessionReuse` resta per
+/// tornare al comportamento vecchio).
+fn moved_in(root: &Path, session: &str) -> Result<Option<Redirect>, String> {
+    read(&marker_in(root, session, "moved"))
 }
 
 pub(crate) fn allow_implicit_resume(cwd: &str) -> bool {
@@ -725,6 +738,34 @@ mod tests {
 
         let error = source_in(&root, &session, "/home/dev/app").unwrap_err();
         assert!(error.contains("does not belong"), "la prevalidatione controlla la proprieta' del workspace: {error}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uno_spostamento_scritto_da_un_altra_istanza_si_vede_subito() {
+        // PF-S3 senza memo negativo: il marker lo pubblica un altro Studio che
+        // condivide la cartella agent. La lettura non deve ricordare l'assenza
+        // osservata prima e continuare a permettere la ripresa qui.
+        let root = scratch("memo");
+        let root_sessions = sessions(&root);
+        let session = "0f2c9f8e-3f5c-4f0a-9c1e-3a5e6b7c8d90";
+        assert!(moved_in(&root_sessions, session).unwrap().is_none(), "prima lettura: nessun marker");
+
+        // Scrittura fuori da questo processo (niente `write` interno).
+        let path = marker_in(&root_sessions, session, "moved");
+        let record = serde_json::to_vec(&Redirect {
+            machine: "PC".into(),
+            source_path: "/qui".into(),
+            target_path: "/altro".into(),
+            project_path: "/altro".into(),
+            model: None,
+        })
+        .unwrap();
+        std::fs::write(&path, record).unwrap();
+
+        let found = moved_in(&root_sessions, session).unwrap();
+        assert!(found.is_some(), "il marker scritto altrove deve essere visto");
+        assert_eq!(found.unwrap().machine, "PC");
         let _ = fs::remove_dir_all(&root);
     }
 

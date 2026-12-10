@@ -229,7 +229,13 @@ fn git_output(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u
         let input = input.to_vec();
         std::thread::spawn(move || { let _ = pipe.write_all(&input); });
     }
-    child.wait_with_output().map_err(|error| explain_disk_full(error.to_string()))
+    let output = child.wait_with_output().map_err(|error| explain_disk_full(error.to_string()))?;
+    // PF-G1: una scrittura Git cambia lo stato che la cache serve; la prossima
+    // lettura deve rileggere (in produzione lo direbbe anche il watcher).
+    if !read_only(args) {
+        crate::git_state::invalidate(dir);
+    }
+    Ok(output)
 }
 
 /// Errore di git per un esito inatteso, con lo stderr quando c'e'.
@@ -331,12 +337,25 @@ fn tracking_prefix(machine: &str) -> String {
 }
 
 fn heads(dir: &Path) -> Result<Vec<BranchHead>, String> {
+    // PF-G4: le cime dei branch locali si leggono in processo (gix); con
+    // l'interruttore `Gix` acceso si usa il `for-each-ref` di sempre. Un
+    // repository che gix non apre ripiega sulla CLI da solo.
+    if let Some(heads) = crate::git_read::local_heads(dir) {
+        return Ok(heads.into_iter().map(|(name, commit)| BranchHead { name, commit }).collect());
+    }
     let raw = git(dir, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"])?;
     Ok(raw.lines().filter_map(|line| {
         let (commit, name) = line.split_once(' ')?;
         let name = name.strip_prefix("refs/heads/")?;
         Some(BranchHead { name: name.to_owned(), commit: commit.to_owned() })
     }).collect())
+}
+
+/// Le stesse cime del comando `copy_sync_heads`, per il test di equivalenza
+/// con la lettura in processo (C3: il formato non cambia).
+#[cfg(test)]
+pub(crate) fn heads_for_test(dir: &Path) -> Result<Vec<BranchHead>, String> {
+    heads(dir)
 }
 
 /// Quali di questi hash sono commit presenti qui: un solo processo git.
@@ -352,6 +371,11 @@ fn known_commits(dir: &Path, shas: &[&str]) -> Result<HashSet<String>, String> {
 
 /// Cime che questa copia ha gia': l'altra le esclude dal pacchetto.
 fn local_tips(dir: &Path) -> Result<Vec<String>, String> {
+    // PF-G4: in processo, con la CLI come ripiego. L'ordine delle cime non
+    // conta per la negoziazione del pacchetto, il tetto resta lo stesso.
+    if let Some(tips) = crate::git_read::local_tips(dir, MAX_HAVES) {
+        return Ok(tips.into_iter().filter(|sha| is_hash(sha)).collect());
+    }
     let raw = git(dir, &["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/studio", "refs/tags"])?;
     let mut seen = HashSet::new();
     Ok(raw.lines().filter(|sha| is_hash(sha) && seen.insert(sha.to_string())).take(MAX_HAVES).map(str::to_owned).collect())
@@ -1386,7 +1410,11 @@ const UNION_ATTRIBUTES: [&str; 3] = [
 /// condizione per lavorare (un `.git` in sola lettura non deve bloccare la
 /// sincronizzazione).
 pub(crate) fn ensure_journal_union(dir: &Path) -> Result<(), String> {
-    let common = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    // PF-G4: cartella comune risolta in processo; la CLI resta il ripiego.
+    let common = match crate::git_read::common_dir(dir) {
+        Some(common) => common.to_string_lossy().to_string(),
+        None => git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?,
+    };
     let info = Path::new(&common).join("info");
     let attributes = info.join("attributes");
     let existing = std::fs::read_to_string(&attributes).unwrap_or_default();
@@ -2128,7 +2156,10 @@ pub(crate) struct SyncGuard(String);
 fn guard_key(path: &str) -> String {
     let canonical = crate::projects::canonical_project_base(path).ok();
     let dir = canonical.clone().unwrap_or_else(|| PathBuf::from(path));
-    if let Ok(common) = git(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+    let common_dir = crate::git_read::common_dir(&dir)
+        .map(|common| common.to_string_lossy().to_string())
+        .or_else(|| git(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok());
+    if let Some(common) = common_dir {
         if !common.trim().is_empty() {
             let common = crate::projects::canonical_project_base(common.trim().trim_end_matches(['/', '\\']))
                 .unwrap_or_else(|_| PathBuf::from(common.trim()));

@@ -32,10 +32,10 @@ import {
 	realpathSync,
 	renameSync,
 	unlinkSync,
+	watch,
 	writeFileSync
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 
 /**
  * Testo scelto secondo la lingua della UI: il processo omp riceve
@@ -388,6 +388,75 @@ interface StudioExtensionApi {
 
 function textResult(text: string, details?: Record<string, unknown>): ToolResult {
 	return details ? { content: [{ type: "text", text }], details } : { content: [{ type: "text", text }] };
+}
+
+/**
+ * Attende un file JSON scritto da Studio (PF-P4).
+ *
+ * Prima si leggeva `<id>.ack.json` ogni 150 ms: un'attesa che occupa il
+ * processo omp e ritarda la conferma di un giro di sonno. Ora la scrittura
+ * nella cartella e' un evento (`fs.watch`); resta un controllo periodico lento
+ * come ripiego, per i file system che non mandano eventi.
+ */
+async function waitForJsonFile<T>(
+	filePath: string,
+	dir: string,
+	accept: (value: T) => boolean,
+	timeoutMs: number,
+	signal?: AbortSignal
+): Promise<T | null> {
+	const read = (): T | null => {
+		try {
+			if (!existsSync(filePath)) return null;
+			const parsed = JSON.parse(readFileSync(filePath, "utf8")) as T;
+			return accept(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+
+	const immediate = read();
+	if (immediate || signal?.aborted) return immediate;
+
+	const { promise, resolve } = Promise.withResolvers<T | null>();
+	let finished = false;
+	let watcher: ReturnType<typeof watch> | null = null;
+	let pollTimer: ReturnType<typeof setInterval> | null = null;
+	let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const onAbort = () => finish(null);
+	const finish = (value: T | null) => {
+		if (finished) return;
+		finished = true;
+		if (pollTimer) clearInterval(pollTimer);
+		if (timeoutTimer) clearTimeout(timeoutTimer);
+		try {
+			watcher?.close();
+		} catch {}
+		signal?.removeEventListener("abort", onAbort);
+		resolve(value);
+	};
+
+	try {
+		watcher = watch(dir, { persistent: false }, () => {
+			const value = read();
+			if (value) finish(value);
+		});
+		watcher.on("error", () => {
+			watcher = null;
+		});
+	} catch {
+		watcher = null;
+	}
+	// Con il watcher attivo il controllo periodico e' solo una rete di sicurezza.
+	pollTimer = setInterval(() => {
+		const value = read();
+		if (value) finish(value);
+	}, watcher ? 1000 : 150);
+	timeoutTimer = setTimeout(() => finish(null), timeoutMs);
+	signal?.addEventListener("abort", onAbort, { once: true });
+
+	return promise;
 }
 
 function errorResult(text: string): ToolResult {
@@ -745,9 +814,7 @@ export default function studioExtension(pi: StudioExtensionApi) {
 			// 5. Polling del file di ack generato dall'host di rendering di Studio (ANT-009, ANT-010)
 			const ackFile = join(base, `${exchangeSlug}.ack.json`);
 			const maxWaitMs = params.snapshot ? 15000 : 8000;
-			const pollIntervalMs = 150;
-			const startTime = Date.now();
-			let ackData: {
+			type PreviewAck = {
 				version: number;
 				id: string;
 				ok: boolean;
@@ -756,23 +823,8 @@ export default function studioExtension(pi: StudioExtensionApi) {
 				height?: number;
 				snapshot?: { mimeType: string; data: string };
 				snapshotError?: string;
-			} | null = null;
-
-			while (Date.now() - startTime < maxWaitMs) {
-				if (signal?.aborted) break;
-				if (existsSync(ackFile)) {
-					try {
-						const rawAck = readFileSync(ackFile, "utf8");
-						ackData = JSON.parse(rawAck);
-						break;
-					} catch {}
-				}
-				try {
-					await sleep(pollIntervalMs, undefined, { signal });
-				} catch {
-					break;
-				}
-			}
+			};
+			const ackData = await waitForJsonFile<PreviewAck>(ackFile, base, () => true, maxWaitMs, signal);
 
 			if (existsSync(ackFile)) {
 				try {

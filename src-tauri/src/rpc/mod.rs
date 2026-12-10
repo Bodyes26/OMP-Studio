@@ -1947,6 +1947,86 @@ pub(crate) struct OpenMainArgs {
     pub execution_id: Option<String>,
 }
 
+type GuiExtensionSource = (&'static str, &'static str);
+type GuiExtensions = Arc<[Option<String>]>;
+
+const ASK_GUI_EXTENSION: GuiExtensionSource = ("studio-ask.ts", crate::pty::ASK_EXTENSION_TS);
+const NORMAL_GUI_EXTENSION_SOURCES: &[GuiExtensionSource] = &[
+    ("studio-diagram.ts", crate::pty::DIAGRAM_EXTENSION_TS),
+    ("studio-tasks.ts", crate::pty::TASKS_EXTENSION_TS),
+    ("studio-lanes.ts", crate::pty::LANES_EXTENSION_TS),
+    ("studio-plan.ts", crate::pty::PLAN_EXTENSION_TS),
+    ("studio-loop.ts", crate::pty::LOOP_EXTENSION_TS),
+    ("studio-goal.ts", crate::pty::GOAL_EXTENSION_TS),
+    ("studio-headsup.ts", crate::pty::HEADSUP_EXTENSION_TS),
+    ("studio-docs.ts", crate::pty::DOCS_EXTENSION_TS),
+    ("studio-automations.ts", crate::pty::AUTOMATIONS_EXTENSION_TS),
+    ASK_GUI_EXTENSION,
+];
+
+fn gui_extension_sources(read_only: bool) -> &'static [GuiExtensionSource] {
+    if read_only { &[ASK_GUI_EXTENSION] } else { NORMAL_GUI_EXTENSION_SOURCES }
+}
+
+fn write_gui_extensions(
+    sources: &[GuiExtensionSource],
+    mut write: impl FnMut(&str, &str) -> Option<String>,
+) -> GuiExtensions {
+    sources.iter().map(|(name, source)| write(name, source)).collect()
+}
+
+static GUI_EXTENSIONS: Mutex<Option<GuiExtensions>> = Mutex::new(None);
+static READ_ONLY_GUI_EXTENSIONS: Mutex<Option<GuiExtensions>> = Mutex::new(None);
+
+fn cached_gui_extensions(
+    cache: &mut Option<GuiExtensions>,
+    sources: &[GuiExtensionSource],
+    write: impl FnMut(&str, &str) -> Option<String>,
+) -> GuiExtensions {
+    // Anche stabile e Nightly condividono la cartella: l'esistenza da sola
+    // non basta se l'altra istanza ha estratto una versione di taglia diversa.
+    // Manteniamo il controllo di `write_extension`, senza rileggere i sorgenti.
+    if let Some(paths) = cache.as_ref().filter(|paths| {
+        paths.iter().zip(sources).all(|(path, (_, source))| {
+            path.as_ref().is_some_and(|path| {
+                std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == source.len() as u64)
+            })
+        })
+    }) {
+        return paths.clone();
+    }
+    let paths = write_gui_extensions(sources, write);
+    *cache = Some(paths.clone());
+    paths
+}
+
+fn gui_extensions(read_only: bool) -> GuiExtensions {
+    let sources = gui_extension_sources(read_only);
+    if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
+        return write_gui_extensions(sources, crate::pty::write_extension);
+    }
+    let cache = if read_only { &READ_ONLY_GUI_EXTENSIONS } else { &GUI_EXTENSIONS };
+    cached_gui_extensions(&mut cache.lock(), sources, crate::pty::write_extension)
+}
+
+/// Prepara overlay ed estensioni fuori dal percorso di apertura (PF-A2).
+/// Chiamata dal setup su un thread: un errore qui non blocca l'avvio, la prima
+/// apertura rifara' il lavoro che manca.
+pub(crate) fn prepare_open_prerequisites() {
+    if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
+        return;
+    }
+    let handle = std::thread::Builder::new()
+        .name("omp-prerequisites".to_string())
+        .spawn(|| {
+            let _span = crate::perf_trace::span("startup", "omp prerequisites");
+            let _ = gui_extensions(false);
+            let _ = gui_extensions(true);
+            let _ = crate::omp_ops::omp_binary_for_open();
+        });
+    let _ = handle;
+}
+
 pub(crate) fn open_main_session(
     manager: &RpcManager,
     args: OpenMainArgs,
@@ -2008,7 +2088,14 @@ pub(crate) fn open_main_session(
         id
     };
 
-    let omp_path = crate::omp_ops::get_omp_binary();
+    // PF-A2: la ricerca del binario (candidati e `--version`) e' un costo per
+    // avvio, non per apertura. L'interruttore `sessionPriority` la riporta a
+    // ogni sessione.
+    let omp_path = if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
+        crate::omp_ops::get_omp_binary()
+    } else {
+        crate::omp_ops::omp_binary_for_open()
+    };
 
     let readonly_extension = if is_read_only {
         crate::pty::write_extension("studio-readonly.ts", READONLY_EXTENSION_TS)
@@ -2028,55 +2115,7 @@ pub(crate) fn open_main_session(
     let mut cleanup = OpenCleanup::new(rpc_id);
     cleanup.track(&overlay_path);
 
-    let diagram_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-diagram.ts", crate::pty::DIAGRAM_EXTENSION_TS)
-    };
-    let tasks_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-tasks.ts", crate::pty::TASKS_EXTENSION_TS)
-    };
-    let lanes_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-lanes.ts", crate::pty::LANES_EXTENSION_TS)
-    };
-    let plan_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-plan.ts", crate::pty::PLAN_EXTENSION_TS)
-    };
-    let loop_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-loop.ts", crate::pty::LOOP_EXTENSION_TS)
-    };
-    let goal_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-goal.ts", crate::pty::GOAL_EXTENSION_TS)
-    };
-    let headsup_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-headsup.ts", crate::pty::HEADSUP_EXTENSION_TS)
-    };
-    let docs_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension("studio-docs.ts", crate::pty::DOCS_EXTENSION_TS)
-    };
-    let automations_extension = if is_read_only {
-        None
-    } else {
-        crate::pty::write_extension(
-            "studio-automations.ts",
-            crate::pty::AUTOMATIONS_EXTENSION_TS,
-        )
-    };
-    let ask_extension = crate::pty::write_extension("studio-ask.ts", crate::pty::ASK_EXTENSION_TS);
+    let extensions = gui_extensions(is_read_only);
 
     // Progetto senza cartella (chat temporanea): stesso trattamento del PTY,
     // sessione effimera e nessun `--cwd`.
@@ -2115,36 +2154,7 @@ pub(crate) fn open_main_session(
     if let Some(path) = &readonly_extension {
         command.arg("-e").arg(path);
     }
-    if let Some(path) = &diagram_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &tasks_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &lanes_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &plan_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &loop_extension {
-        command.arg("-e").arg(path);
-    }
-    // Proposte dell'agente per l'obiettivo guidato (`/guided-goal`): facoltativa,
-    // senza file l'intervista resta con le proposte fisse.
-    if let Some(path) = &goal_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &headsup_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &docs_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &automations_extension {
-        command.arg("-e").arg(path);
-    }
-    if let Some(path) = &ask_extension {
+    for path in extensions.iter().flatten() {
         command.arg("-e").arg(path);
     }
     // Applica resume (se sessione valida) oppure continue_last
@@ -2637,7 +2647,14 @@ pub(crate) fn open_lab_session(
         None
     };
 
-    let omp_path = crate::omp_ops::get_omp_binary();
+    // PF-A2: la ricerca del binario (candidati e `--version`) e' un costo per
+    // avvio, non per apertura. L'interruttore `sessionPriority` la riporta a
+    // ogni sessione.
+    let omp_path = if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
+        crate::omp_ops::get_omp_binary()
+    } else {
+        crate::omp_ops::omp_binary_for_open()
+    };
     let lab_extension =
         crate::pty::write_extension("studio-lab.ts", LAB_EXTENSION_TS).ok_or_else(|| {
             crate::tr!(
@@ -3476,6 +3493,33 @@ pub async fn rpc_write_hang_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn una_sessione_ritrova_diario_e_heads_up_dopo_la_sostituzione_dei_file() {
+        let dir = std::env::temp_dir().join(format!("studio-gui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let sources = gui_extension_sources(false);
+        let mut cache = None;
+        let write = |name: &str, source: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, source).unwrap();
+            Some(path.to_string_lossy().into_owned())
+        };
+        let _ = cached_gui_extensions(&mut cache, sources, write);
+
+        let docs = dir.join("studio-docs.ts");
+        let headsup = dir.join("studio-headsup.ts");
+        std::fs::write(&docs, "Versione precedente").unwrap();
+        let _ = cached_gui_extensions(&mut cache, sources, write);
+        let replaced = std::fs::read_to_string(&docs);
+
+        std::fs::remove_file(&headsup).unwrap();
+        let _ = cached_gui_extensions(&mut cache, sources, write);
+        let restored = std::fs::read_to_string(&headsup);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(replaced.unwrap(), crate::pty::DOCS_EXTENSION_TS);
+        assert_eq!(restored.unwrap(), crate::pty::HEADSUP_EXTENSION_TS);
+    }
 
     fn chunk(
         chunk_id: &str,
@@ -4390,6 +4434,70 @@ mod tests {
         assert_eq!(received.lock().len(), 1);
         progress.close();
     }
+    /// PF-S5, non regressione: una raffica di 50.000 aggiornamenti di
+    /// progresso (il caso dei `rpc-hang-*.json` del 27/11, 31.884 frame in
+    /// coda) non deve accumulare memoria nel canale ne' cambiare l'ordine
+    /// degli altri frame.
+    #[test]
+    fn una_raffica_di_cinquantamila_frame_di_progresso_resta_limitata_e_non_riordina() {
+        let hub = Arc::new(SessionHub::new());
+        let progress = ProgressCoalescer::new(hub.clone());
+        let (sink, received) = channel_di_prova();
+        hub.attach(
+            Box::new(ChannelSink::new(sink, Arc::new(diag::SinkStats::default()))),
+            Some("main".into()),
+            Resume::Fresh,
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        for i in 0..50_000u32 {
+            let tool = format!("call_{}", i % 8);
+            progress.push(
+                format!("tool:{tool}"),
+                "tool_execution_update",
+                serde_json::json!({
+                    "type": "tool_execution_update",
+                    "toolCallId": tool,
+                    "partialResult": { "content": [{ "type": "text", "text": i }] },
+                })
+                .to_string(),
+            );
+            if i % 5_000 == 0 {
+                let pending = progress.state.lock().pending.len();
+                assert!(pending <= 8, "la coda cresce con la raffica: {pending} voci");
+            }
+        }
+        let burst = started.elapsed();
+        assert!(burst < Duration::from_secs(2), "raffica troppo lenta: {burst:?}");
+
+        // Un frame che chiude la chiamata fa uscire prima l'ultima istantanea
+        // di ogni chiave, poi se stesso: una per chiamata, non 50.000.
+        progress.publish(
+            "tool_execution_end",
+            r#"{"type":"tool_execution_end","toolCallId":"call_0"}"#.into(),
+        );
+        for label in ["message_end", "agent_end", "studio_exit"] {
+            progress.publish(label, format!(r#"{{"type":"{label}"}}"#));
+        }
+
+        let frames = received.lock().clone();
+        assert_eq!(frames.len(), 8 + 4, "8 istantanee accorpate e 4 frame interi: {}", frames.len());
+        let mut seen = std::collections::HashSet::new();
+        for frame in &frames[..8] {
+            let value: serde_json::Value = serde_json::from_str(frame).unwrap();
+            assert_eq!(value["type"], "tool_execution_update");
+            let tool = value["toolCallId"].as_str().unwrap().to_string();
+            assert!(seen.insert(tool), "una chiave esce una volta sola");
+        }
+        let tail: Vec<String> = frames[8..]
+            .iter()
+            .map(|frame| serde_json::from_str::<serde_json::Value>(frame).unwrap()["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(tail, vec!["tool_execution_end", "message_end", "agent_end", "studio_exit"]);
+        progress.close();
+    }
+
     #[test]
     fn cambiare_conversazione_da_una_finestra_notifica_anche_le_altre_e_non_ripropone_domande_vecchie() {
         for command in ["new_session", "fork", "branch"] {

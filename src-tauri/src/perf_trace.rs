@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{command, AppHandle, Manager};
 
@@ -21,7 +21,11 @@ use tauri::{command, AppHandle, Manager};
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 static SINK: OnceLock<Mutex<Sender<String>>> = OnceLock::new();
-static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// Origine della colonna «+secondi dall'avvio» (PF-0.1): la fissa `main()`,
+/// prima che qualunque modulo di `setup` parta. Prima nasceva al primo uso,
+/// cioe' dentro `setup`: le righe dei moduli che partivano prima misuravano
+/// da un'origine gia' spostata in avanti.
+static STARTED: OnceLock<Instant> = OnceLock::new();
 
 fn epoch_ms() -> u128 {
     SystemTime::now()
@@ -30,8 +34,14 @@ fn epoch_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Fissa l'origine dell'orologio. Idempotente: la seconda chiamata non sposta
+/// l'origine gia' presa (una misura gia' scritta non deve cambiare scala).
+pub fn start() {
+    let _ = STARTED.set(Instant::now());
+}
+
 fn since_start_secs() -> f64 {
-    STARTED.elapsed().as_secs_f64()
+    STARTED.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
 /// File precedente: la rotazione conserva una generazione, come `studio.log`.
@@ -62,7 +72,7 @@ fn append_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
 /// Avvia il thread di scrittura. Le righe registrate prima dell'avvio vanno
 /// perse: il setup parte prima di qualunque misura interessante.
 pub fn init(app: &AppHandle) {
-    LazyLock::force(&STARTED);
+    start();
     let Ok(dir) = app.path().app_log_dir() else {
         return;
     };
@@ -79,7 +89,7 @@ pub fn init(app: &AppHandle) {
         &[format!(
             "{} {:>8.3} rust app 0 --- avvio Studio v{} ---",
             epoch_ms(),
-            0.0,
+            since_start_secs(),
             env!("CARGO_PKG_VERSION")
         )],
     );
@@ -159,6 +169,16 @@ pub async fn perf_trace_append(lines: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_origine_dell_orologio_non_si_sposta_alla_seconda_chiamata() {
+        start();
+        let first = since_start_secs();
+        std::thread::sleep(Duration::from_millis(20));
+        start();
+        let second = since_start_secs();
+        assert!(second >= first + 0.015, "l'origine e' stata riscritta: {first} -> {second}");
+    }
 
     #[test]
     fn oltre_il_tetto_il_file_ruota_e_la_generazione_precedente_resta_leggibile() {

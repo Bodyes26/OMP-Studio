@@ -149,15 +149,31 @@ export async function openPaths(paths: string[]): Promise<void> {
 
 	const rootEntries = routingRootEntries(projectStore.projects);
 	const roots = rootEntries.map((e) => e.path);
+	const trimmedPaths = paths.map((path) => path.trim()).filter((path) => path.length > 0);
+	if (trimmedPaths.length === 0) return;
 
-	for (const rawPath of paths) {
-		const trimmed = rawPath.trim();
-		if (!trimmed) continue;
+	// PF-Q7: un solo lotto per tutti i percorsi aperti insieme. Ogni esito
+	// resta distinto: un file sparito non impedisce di aprire gli altri.
+	type RouteOutcome = { route: ExternalRoute | null; error: string | null };
+	let outcomes: RouteOutcome[];
+	try {
+		outcomes = await invoke<RouteOutcome[]>('external_route_many', { paths: trimmedPaths, roots });
+	} catch (error) {
+		const msg = typeof error === 'string' ? error : (error instanceof Error ? error.message : String(error));
+		outcomes = trimmedPaths.map(() => ({ route: null, error: msg }));
+	}
+
+	for (let index = 0; index < trimmedPaths.length; index += 1) {
+		const trimmed = trimmedPaths[index];
+		const outcome = outcomes[index];
+		if (!outcome?.route) {
+			const msg = outcome?.error ?? 'external route unavailable';
+			console.warn(`[external-open] Impossibile aprire "${trimmed}":`, msg);
+			externalOpenState.notice = m.l10n_state_external_open_failed({ path: trimmed, error: msg });
+			continue;
+		}
 		try {
-			const route = await invoke<ExternalRoute>('external_route', {
-				path: trimmed,
-				roots
-			});
+			const route = outcome.route;
 
 			const decision = resolveOpenRouteDecision(
 				route,

@@ -5,11 +5,14 @@
 	const backend = useProjectBackend();
 	const { invoke } = backend;
 	import { fetchSessionsList, type SessionEntry } from '#lib/agent/sessionsList.ts';
-	import { invoke as backendInvoke } from '#lib/backend/ipc.ts';
+	import { invoke as backendInvoke, listen, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import {
+		cachedSessionCopies,
+		hostHistorySignature,
 		mergeSessionCopies,
 		needsMachineBadge,
 		reachableCopies,
+		rememberSessionCopies,
 		type CopyResult,
 		type SessionCopy
 	} from '#lib/agent/sessionCopies.ts';
@@ -206,6 +209,35 @@
 	 */
 	let requestToken = 0;
 	let lastLoadedAt = 0;
+
+	/**
+	 * Elenco delle sessioni di una copia remota (PF-L6, PERF-009): lo specchio
+	 * dell'ultima lettura quando e' ancora valido, altrimenti la lettura
+	 * completa — che resta il ripiego corretto per una macchina appena
+	 * tornata in linea, uno specchio scaduto o invalidato dallo snapshot
+	 * dell'host. Una ricerca non usa lo specchio: la query e' un'altra.
+	 */
+	function readCopySessions(copy: SessionCopy, q: string): Promise<SessionEntry[]> {
+		if (q.trim()) {
+			// `backend.invoke` è già legato alla macchina dello scope: per le
+			// altre copie serve la funzione globale, che accetta `machine`.
+			return backendInvoke<SessionEntry[]>(
+				'sessions_search',
+				{ query: q.trim(), projectPath: copy.projectPath },
+				{ machine: copy.machineId }
+			);
+		}
+		// La copia locale si legge sempre: non emette `link:host_state`, quindi
+		// uno specchio suo non avrebbe nessun evento che lo invalidi (item 6).
+		if (copy.machineId === LOCAL_MACHINE) return fetchSessionsList(copy.projectPath, copy.machineId);
+		const cached = cachedSessionCopies<SessionEntry>(copy.machineId, copy.projectPath);
+		if (cached) return Promise.resolve(cached);
+		return fetchSessionsList(copy.projectPath, copy.machineId).then((entries) => {
+			rememberSessionCopies(copy.machineId, copy.projectPath, entries);
+			return entries;
+		});
+	}
+
 	async function loadSessions(customQuery?: string) {
 		const target = projectPath;
 		const token = ++requestToken;
@@ -220,12 +252,7 @@
 			// Le copie remote si interrogano in parallelo; una macchina che non
 			// risponde non deve togliere lo storico di casa.
 			const remoteReads = others.map((copy) =>
-				(q.trim()
-					// `backend.invoke` è già legato alla macchina dello scope: per le
-					// altre copie serve la funzione globale, che accetta `machine`.
-					? backendInvoke<SessionEntry[]>('sessions_search', { query: q.trim(), projectPath: copy.projectPath }, { machine: copy.machineId })
-					: fetchSessionsList(copy.projectPath, copy.machineId)
-				).then(
+				readCopySessions(copy, q).then(
 					(entries): CopyResult<SessionEntry>[] => entries.map((entry) => ({ copy, entry })),
 					() => []
 				)
@@ -310,6 +337,22 @@
 
 	onMount(() => {
 		window.dispatchEvent(new CustomEvent('studio-history-opened'));
+		// PF-L6: con il pannello aperto, una revisione dell'indice dell'altra
+		// macchina (sessioni, coda, corsie) fa rileggere subito. Lo specchio lo
+		// invalida il negozio del collegamento, sempre montato: qui si guarda
+		// solo se e' il momento di ridisegnare.
+		const hostRevisions = new Map<string, string>();
+		let unlistenHost: (() => void) | null = null;
+		void listen<{ machine: string; state: Parameters<typeof hostHistorySignature>[0] }>(
+			'link:host_state',
+			(event) => {
+				const machine = event.payload.machine;
+				const signature = hostHistorySignature(event.payload.state);
+				const changed = hostRevisions.get(machine) !== signature;
+				hostRevisions.set(machine, signature);
+				if (changed && machine !== backend.machine) void loadSessions();
+			}
+		).then((off) => { unlistenHost = off; }, () => {});
 		const refresh = (event: Event) => {
 			const detail = (event as CustomEvent<{ projectPath?: string }>).detail;
 			if (!detail?.projectPath || detail.projectPath.toLowerCase() === projectPath.toLowerCase()) {
@@ -326,6 +369,7 @@
 		window.addEventListener('focus', onFocus);
 		window.addEventListener('studio-sessions-refresh', refresh);
 		return () => {
+			unlistenHost?.();
 			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('studio-sessions-refresh', refresh);
 			if (reconciliationTimer !== null) window.clearTimeout(reconciliationTimer);

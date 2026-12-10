@@ -12,6 +12,7 @@ import type { TurnContext, TurnOutcome } from '#lib/stores/turnCommit.ts';
 import { nameExistingPrototypeIfLong, nameLaneFromPrompt } from '#lib/lanes/laneNaming.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { perfMark, perfSpan } from '#lib/perf.ts';
+import { perfLegacy } from '#lib/perfLegacy.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { generateSessionTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 import type { OriginProgress, OriginStep } from '#lib/stores/gitPreflight.svelte.ts';
@@ -529,6 +530,20 @@ const REBUILD_ATTEMPTS = 3;
  */
 const PROGRESSIVE_PAGE_SIZE = 64;
 
+/**
+ * Voci della coda mostrate alla ripresa prima che omp risponda (PF-S1). Sono
+ * gli ultimi messaggi del ramo attivo del JSONL: `mapHistory` li legge con la
+ * stessa forma della diretta, e la trascrizione di omp li sostituisce appena
+ * arriva.
+ */
+const TRANSCRIPT_TAIL_ENTRIES = 40;
+
+/**
+ * La prima composer pronta si annuncia una volta per avvio (PF-A3): da li' il
+ * backend fa partire le letture di quota differite.
+ */
+let composerReadyNotified = false;
+
 /** Stato che `mapHistory` porta da una pagina dello storico alla successiva. */
 type HistoryContext = {
 	/** Chiamate di tool ancora senza risultato: il risultato puo' arrivare nella pagina dopo. */
@@ -775,6 +790,23 @@ export class AgentSession {
 	 * da `totalMessages` di `get_messages_page`; `null` finche' omp non lo dice.
 	 */
 	transcriptLoad = $state<{ loaded: number; total: number | null } | null>(null);
+	/**
+	 * Righe provvisorie dalla coda del JSONL (PF-S1). Vivono **fuori** da
+	 * `entries`: la storia autorevole non le contiene mai, quindi una pagina di
+	 * omp non puo' duplicarle e un commit non puo' conservarle. Si vedono solo
+	 * finche' `entries` e' vuoto (la prima pagina autorevole le sostituisce).
+	 */
+	private provisionalEntries = $state<TranscriptEntry[] | null>(null);
+	/**
+	 * Vero dalla scelta esplicita di un'altra sessione alla prima pagina
+	 * autorevole: la vista mostra la coda della sessione scelta (o niente)
+	 * invece della conversazione che si sta lasciando (PERF-010).
+	 */
+	private provisionalOverride = $state(false);
+	/** Ultima lettura della coda partita: una piu' vecchia non si mostra. */
+	private tailToken = 0;
+	/** Sessione della coda in corso o mostrata, per non rileggerla in `open`. */
+	private tailTarget: string | null = null;
 	/**
 	 * Transcript tolto dalla vista al passaggio terminale -> GUI: la ricostruzione
 	 * ne recupera card del Piano e contesti di `wait` (non sono nella storia di
@@ -1261,7 +1293,12 @@ export class AgentSession {
 	 * un getter ricopiava fino a 300 entry a ogni lettura.
 	 */
 	visibleEntries = $derived.by((): TranscriptEntry[] => {
-		const visible = sliceVisibleEntries(this.entries, this.visibleCount);
+		// Le righe provvisorie non entrano mai nella storia: la prima pagina
+		// autorevole prende il loro posto da sola (`entries` non e' piu' vuoto).
+		const source = this.provisionalOverride || this.entries.length === 0
+			? (this.provisionalEntries ?? [])
+			: this.entries;
+		const visible = sliceVisibleEntries(source, this.visibleCount);
 		const seeded = this.seededPrompt;
 		if (seeded && !this.entries.some((e) => e.id === seeded.id)) {
 			return [...visible, {
@@ -1402,7 +1439,7 @@ export class AgentSession {
 	 * non si scavalca, o la sessione scelta dall'utente verrebbe sostituita
 	 * dall'ultima sessione conosciuta.
 	 */
-	async ensureOpen(resume?: string | null) {
+	async ensureOpen(resume?: string | null, opts?: { tail?: boolean }) {
 		if (this.reopening) {
 			await this.reopening;
 			return;
@@ -1412,7 +1449,7 @@ export class AgentSession {
 			await this.opening;
 			return;
 		}
-		await this.open(resume);
+		await this.open(resume, { tail: opts?.tail });
 	}
 
 	/**
@@ -1422,7 +1459,36 @@ export class AgentSession {
 	 * di riaprire la sessione precedente, e la `open()` successiva trovava il
 	 * processo vivo e non riprendeva nulla.
 	 */
-	async reopen(resume: string | null, options?: { modelOverride?: string | null }): Promise<void> {
+	async reopen(
+		resume: string | null,
+		options?: { modelOverride?: string | null; restart?: boolean }
+	): Promise<void> {
+		// PF-S3: la stessa conversazione gia' viva non si chiude e rilancia.
+		//
+		// Il confronto e' con la sessione **confermata** del processo
+		// (`sessionId`, quella del frame `ready`/`get_state`), non con l'id
+		// chiesto all'apertura: dentro lo stesso processo l'agente puo' aver
+		// creato o diramato un'altra conversazione, e riusare l'id di apertura
+		// rimanderebbe la chat sbagliata. Serve un processo sano e insediato,
+		// nessuna sostituzione in corso; `restart` (o un modello esplicito)
+		// resta la strada per riavviare davvero.
+		if (
+			!perfLegacy('sessionReuse') &&
+			!options?.modelOverride &&
+			!options?.restart &&
+			resume !== null &&
+			this.client.isOpen &&
+			this.isAttached &&
+			!this.opening &&
+			this.sessionId === resume
+		) {
+			return;
+		}
+		// PERF-010: verso un'altra sessione la coda parte subito, in parallelo
+		// a chiusura e apertura, e prende il posto della chat che si lascia.
+		if (resume !== null && resume !== this.sessionId) {
+			this.beginTailTranscript(resume, true);
+		}
 		// La chiusura parte dopo l'assegnazione della guardia: chi reagisce
 		// alla `close()` deve gia' trovarla.
 		const reopening: Promise<void> = Promise.resolve().then(async () => {
@@ -1440,13 +1506,19 @@ export class AgentSession {
 		}
 	}
 
-	async open(resume?: string | null, opts?: { modelOverride?: string | null }) {
+	async open(resume?: string | null, opts?: { modelOverride?: string | null; tail?: boolean }) {
 		if (this.client.isOpen) return;
 		const requestedResume = resume ?? null;
 		const modelOverride = opts?.modelOverride ?? null;
 
 		if (this.openTarget !== requestedResume) {
 			this.resumeFallbackAttempted = false;
+		}
+		// PF-S1: la coda del JSONL parte ora, in parallelo all'apertura; non
+		// nelle aperture di preriscaldamento (nessuno guarda) e non due volte
+		// se la scelta esplicita l'ha gia' avviata.
+		if (opts?.tail !== false && this.tailTarget !== requestedResume) {
+			this.beginTailTranscript(requestedResume);
 		}
 
 		if (this.openReadySpanEnd) {
@@ -1456,6 +1528,7 @@ export class AgentSession {
 		const projectName = projectStore.projects.find((p) => p.id === this.projectKey)?.name ?? this.projectKey;
 		const lane = this.laneId ?? 'main';
 		this.openReadySpanEnd = perfSpan('session', `rpc_open->ready ${projectName} ${lane}`);
+		perfMark('boot', `session requested ${projectName} ${lane}`);
 		studioLog.info('session', `apertura ${projectName} ${lane} ripresa=${requestedResume ?? 'nuova'}`);
 
 		if (this.opening) {
@@ -1513,6 +1586,7 @@ export class AgentSession {
 						executionId: this.automationConfig?.executionId ?? null
 					});
 				}
+				perfMark('boot', `rpc_open returned ${projectName} ${lane}`);
 			} catch (error) {
 				studioLog.warn('session', `apertura non riuscita ${projectName} ${lane}: ${this.reason(error)}`);
 				if (this.openReadySpanEnd) {
@@ -1523,6 +1597,8 @@ export class AgentSession {
 				this.readyWaiters = [];
 				for (const w of waiters) w(false);
 				if (this.requestedResume === requestedResume) this.requestedResume = null;
+				// Apertura fallita: niente coda provvisoria a fingersi la chat.
+				this.dropProvisional();
 				throw error;
 			}
 			// `attach` parte dal frame `ready`: prima di quello `get_state`
@@ -1716,7 +1792,12 @@ export class AgentSession {
 		}
 		if (!firstComposerReadyMarked) {
 			firstComposerReadyMarked = true;
+			perfMark('boot', `ready frame ${projectName} ${lane}`);
 			perfMark('boot', `composer ready ${projectName}`);
+			if (!composerReadyNotified) {
+				composerReadyNotified = true;
+				backendInvoke('studio_composer_ready', undefined).catch(() => {});
+			}
 		}
 		if (!this.pendingUi) {
 			const projectPrompts = promptBus.getPendingsForProject(this.projectKey);
@@ -2549,6 +2630,59 @@ export class AgentSession {
 	}
 
 	/**
+	 * Trascrizione provvisoria dalla coda del file di sessione (PF-S1).
+	 *
+	 * Parte quando si sceglie una ripresa, in parallelo all'apertura del
+	 * processo: non aspetta il frame `ready`, non ritarda la prima pagina RPC e
+	 * per una chat nuova (nessun id) non tocca il disco. Le righe restano
+	 * provvisorie (`provisionalEntries`) finche' la storia autorevole arriva.
+	 */
+	private beginTailTranscript(resume: string | null, explicit = false): void {
+		const token = ++this.tailToken;
+		this.tailTarget = resume;
+		this.provisionalEntries = null;
+		if (perfLegacy('tailTranscript')) return;
+		// La scelta esplicita di un'altra sessione svuota subito la vista: la
+		// conversazione che si lascia non resta a fingersi attuale.
+		if (explicit) this.provisionalOverride = true;
+		const sessionId = resume;
+		const projectPath = this.cwd;
+		if (!sessionId || !projectPath) return;
+		const worktreePaths = laneStore
+			.lanesFor(this.projectKey as ProjectId)
+			.map((lane) => lane.workspacePath)
+			.filter((path) => typeof path === 'string' && path.length > 0)
+			.map((path) => String(path));
+		void this.invoke<unknown>('read_historical_session_messages', {
+			projectPath,
+			sessionId,
+			knownWorktreePaths: worktreePaths,
+			tail: TRANSCRIPT_TAIL_ENTRIES
+		})
+			.then((raw) => {
+				// Una lettura superata (altra scelta, storia gia' arrivata) non
+				// si mostra: senza, comparirebbe la coda di un'altra sessione.
+				if (token !== this.tailToken) return;
+				if (!this.provisionalOverride && this.entries.length > 0) return;
+				if (!Array.isArray(raw) || raw.length === 0) return;
+				const mapped = this.mapHistory(raw as AgentMessage[], { tools: new Map(), waitContexts: new Map() });
+				if (token !== this.tailToken) return;
+				this.provisionalEntries = mapped;
+			})
+			.catch(() => {
+				// File assente o non autorizzato: la vista aspetta la prima pagina.
+			});
+	}
+
+	/** La storia autorevole e' arrivata: via le righe provvisorie. */
+	private dropProvisional(): void {
+		this.tailToken += 1;
+		this.tailTarget = null;
+		this.provisionalEntries = null;
+		this.provisionalOverride = false;
+	}
+
+	/**
 	 * Ricostruzione paginata. `get_messages` monolitico non e' un'opzione: un
 	 * solo messaggio con immagini sfonda il frame fisico da 1 MiB.
 	 *
@@ -2585,39 +2719,60 @@ export class AgentSession {
 					this.transcriptLoad = { loaded: 0, total: null };
 				}
 
-				do {
-					try {
-						const page = await this.client.send<{
-							messages?: AgentMessage[];
-							nextCursor?: string;
-							totalMessages?: number;
-						}>({
+				// PF-S2: la pagina successiva parte mentre questa si disegna: il
+				// giro di rete non sta piu' sulla strada del disegno. Il cursore
+				// resta seriale (lo impone omp), l'attesa no.
+				type Page = {
+					messages?: AgentMessage[];
+					nextCursor?: string;
+					totalMessages?: number;
+				};
+				type PageResult = { ok: true; page: Page } | { ok: false; error: unknown };
+				const requestPage = (pageCursor?: string): Promise<PageResult> =>
+					this.client
+						.send<Page>({
 							type: 'get_messages_page',
-							cursor,
+							cursor: pageCursor,
 							limit: progressive ? PROGRESSIVE_PAGE_SIZE : 256
-						});
-						// Superata mentre la pagina era in volo: si esce senza toccare
-						// `entries`, `isRebuildingTranscript` o `transcriptLoad` (S4-04).
-						if (seq !== this.viewSeq) return;
-						const pageMessages = Array.isArray(page?.messages) ? page.messages : [];
-						collected.push(...pageMessages);
-						cursor = typeof page?.nextCursor === 'string' ? page.nextCursor : undefined;
-						if (history) {
-							this.appendHistoryPage(this.mapHistory(pageMessages, history), history);
-							this.transcriptLoad = {
-								loaded: collected.length,
-								total: typeof page?.totalMessages === 'number' ? page.totalMessages : null
-							};
-						}
-					} catch (error) {
-						if (seq !== this.viewSeq) return;
+						})
+						.then(
+							(page): PageResult => ({ ok: true, page }),
+							(error): PageResult => ({ ok: false, error })
+						);
+
+				let pendingPage = requestPage(cursor);
+				let pageIndex = 0;
+				while (true) {
+					const result = await pendingPage;
+					// Superata mentre la pagina era in volo: si esce senza toccare
+					// `entries`, `isRebuildingTranscript` o `transcriptLoad` (S4-04).
+					if (seq !== this.viewSeq) return;
+					if (!result.ok) {
 						// `session_busy` e `stale_cursor` invalidano le pagine gia'
 						// raccolte: mescolarle darebbe un transcript inventato.
+						const error = result.error;
 						const code = error instanceof Error && 'code' in error ? error.code : undefined;
 						failed = code === 'session_busy' || code === 'stale_cursor' ? code : 'fatal';
 						break;
 					}
-				} while (cursor);
+					const page = result.page;
+					const pageMessages = Array.isArray(page?.messages) ? page.messages : [];
+					collected.push(...pageMessages);
+					cursor = typeof page?.nextCursor === 'string' ? page.nextCursor : undefined;
+					// La pagina dopo parte prima di mappare questa.
+					const following = cursor ? requestPage(cursor) : null;
+					pageIndex += 1;
+					perfMark('transcript', `page ${pageIndex} ${collected.length}`);
+					if (history) {
+						this.appendHistoryPage(this.mapHistory(pageMessages, history), history);
+						this.transcriptLoad = {
+							loaded: collected.length,
+							total: typeof page?.totalMessages === 'number' ? page.totalMessages : null
+						};
+					}
+					if (!following) break;
+					pendingPage = following;
+				}
 
 				if (failed === null) {
 					if (seq !== this.viewSeq) return;
@@ -2627,6 +2782,8 @@ export class AgentSession {
 					);
 					const mapped = history ? this.entries : this.mapHistory(collected, this.newHistoryContext(this.entries));
 					this.entries = reanchorEntries(mapped, planEntries);
+					// La storia autorevole c'e': le righe provvisorie non servono piu'.
+					this.dropProvisional();
 					const cacheHistory = latestPromptCacheObservation(collected);
 					this.promptCacheObservation = cacheHistory.observation;
 					this.promptCacheContextChanged = cacheHistory.contextChanged;
@@ -2660,6 +2817,7 @@ export class AgentSession {
 			// Storico illeggibile: meglio la conversazione di prima di una parziale.
 			if (progressive) {
 				this.entries = previous;
+				this.dropProvisional();
 				this.indexRunningTools();
 			}
 			this.pushNotice('warning', messages.ui_ts_session_transcript_storico_non_ricostruito_la_sessione_e_1030());
@@ -2722,6 +2880,10 @@ export class AgentSession {
 			if (isExpectedTransportError(error)) return;
 			studioLog.warn('copies', `fine turno non registrata: ${this.reason(error)}`);
 		});
+		// PF-Q2: il consumo di quota e' cambiato adesso. La lettura invalida la
+		// cache del backend per la macchina di questa sessione, cosi' la chip
+		// mostra il valore nuovo al prossimo giro utile senza aspettare il TTL.
+		quotaStoreFor(this.machineId).refreshAfterTurn().catch(() => {});
 	}
 
 	/**
@@ -2776,6 +2938,8 @@ export class AgentSession {
 	 */
 	private appendHistoryPage(fresh: TranscriptEntry[], history: HistoryContext): void {
 		if (fresh.length === 0) return;
+		// La prima pagina autorevole prende il posto delle righe provvisorie.
+		if (this.provisionalOverride || this.provisionalEntries) this.dropProvisional();
 		const start = this.entries.length;
 		this.entries.push(...fresh);
 		for (let i = start; i < this.entries.length; i++) {

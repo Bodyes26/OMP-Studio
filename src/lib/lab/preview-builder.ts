@@ -40,6 +40,11 @@ export interface LabPreviewHtmlOptions {
 	title?: string;
 	importMap: Record<string, string>;
 	compiledCss?: string;
+	/**
+	 * Nome del bundle pubblicato (PF-Q6): con l'hash del contenuto il server lo
+	 * puo' tenere in cache immutabile e il documento fresco nomina quello nuovo.
+	 */
+	bundleFile?: string;
 }
 
 function escapeHtml(value: string): string {
@@ -164,7 +169,7 @@ ${inspectorModule}
 </head>
 <body class="bg-white text-neutral-900 min-h-screen">
   <div id="root"></div>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./${escapeHtml(options.bundleFile ?? 'app.js')}"></script>
 </body>
 </html>`;
 }

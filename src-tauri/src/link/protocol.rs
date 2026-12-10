@@ -10,6 +10,12 @@ pub(crate) const PROTOCOL: u32 = 1;
 const MAX_HEADER: usize = 1024 * 1024;
 pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
 
+/// Capacita' annunciata all'hello: le cime delle copie viaggiano con gli
+/// annunci e con un'impronta nel battito invece di essere chieste ogni dieci
+/// secondi (PF-L1, PF-L3). Una macchina che non la annuncia continua a
+/// ricevere i poll di oggi (R-MI-10).
+pub(crate) const CAPABILITY_GIT_STATE: &str = "git-state/1";
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Hello {
@@ -18,6 +24,10 @@ pub(crate) struct Hello {
     pub name: String,
     pub address: Address,
     pub pairing: Option<String>,
+    /// Assente da una macchina con una versione precedente: vuoto, cioe'
+    /// nessuna capacita' nuova (R-MI-10).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -27,6 +37,15 @@ pub(crate) enum Operation {
     Open { command: String, args: Value, consumer: String, session_id: Option<u64>, after: Option<u64> },
     WatchState,
     Ping,
+    /// Battito con l'impronta delle cime dei propri progetti (PF-L3). Solo
+    /// verso una macchina che ha annunciato `git-state/1`: un peer vecchio
+    /// non conosce questa variante e risponderebbe con un errore, chiudendo
+    /// il collegamento (R-MI-10).
+    /// `rotation` e' il numero di battiti in cui la finestra delle radici fa
+    /// un giro completo (oltre il tetto per battito le radici ruotano): chi
+    /// riceve toglie una radice solo se manca da un giro intero, mai perche'
+    /// e' uscita dalla finestra di questo battito.
+    PingHeads { heads: Vec<HeadsAnnounce>, #[serde(default = "one")] rotation: u32 },
     /// Revoca propagata (R-MI-34): una macchina abbinata chiede alle altre di
     /// revocare lo stesso id. Non viaggia mai come comando del catalogo: e'
     /// un messaggio del protocollo, accettato solo da un peer abbinato.
@@ -35,6 +54,19 @@ pub(crate) enum Operation {
     /// risposta lo stream porta i byte di una connessione TCP nei due sensi.
     Forward { port: u16, project: String, probe: bool },
 }
+
+fn one() -> u32 { 1 }
+
+/// Impronta corta delle cime di una radice (PF-L3): un hash delle coppie
+/// `refname objectname`, cosi' un commit nuovo cambia la stringa e il
+/// chiamante sa che deve rileggere, senza chiedere il dato.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HeadsAnnounce {
+    pub root: String,
+    pub fingerprint: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reply {
@@ -42,6 +74,10 @@ pub(crate) enum Reply {
     Raw { len: usize },
     Error { error: Value },
     Pong,
+    /// Risposta a `PingHeads` (PF-L3). Le impronte le manda chi fa il battito:
+    /// l'host non legge niente per rispondere, e ogni lato copre il proprio
+    /// verso al proprio giro.
+    PongHeads,
     Event { event: std::borrow::Cow<'static, str>, len: usize },
     Resync,
     /// `instance` e' l'identita' dell'host, stabile per processo: se cambia,

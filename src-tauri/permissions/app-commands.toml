@@ -75,6 +75,7 @@ commands.allow = [
     "project_canonicalize_child_dir",
     "external_open_take",
     "external_route",
+    "external_route_many",
     "file_watch_set",
 ]
 
@@ -92,6 +93,11 @@ commands.allow = [
     "git_working_numstat",
     "git_diff_stats",
     "git_branch_list",
+    "git_state_snapshot",
+    "git_state_refresh",
+    "git_state_unwatch",
+    "git_state_watch",
+    "git_state_fingerprint",
     "git_branch_checkout",
     "git_branch_create"
 ]
@@ -231,7 +237,8 @@ commands.allow = [
 identifier = "allow-perf-trace"
 description = "Traccia dei tempi: scrittura del file di log delle misure"
 commands.allow = [
-    "perf_trace_append"
+    "perf_trace_append",
+    "studio_composer_ready"
 ]
 
 [[permission]]
@@ -374,7 +381,8 @@ commands.allow = [
     "lab_preview_publish",
     "lab_preview_unpublish",
     "studio_preview_publish",
-    "studio_preview_ack"
+    "studio_preview_ack",
+    "preview_file_mtime"
 ]
 
 [[permission]]

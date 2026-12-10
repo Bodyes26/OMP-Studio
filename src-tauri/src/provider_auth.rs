@@ -704,7 +704,7 @@ pub async fn check_commandcode_if_due() {
 }
 
 pub async fn refresh_auth_snapshot() -> Result<(), String> {
-    let _ = crate::omp_ops::usage_snapshot(true).await;
+    let _ = crate::omp_ops::usage_snapshot(true, None).await;
     // usage_snapshot puo' essere in cache: il debounce impedisce richieste duplicate.
     check_commandcode_if_due().await;
     refresh_credentials()

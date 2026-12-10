@@ -12,6 +12,9 @@ import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { labApi as localLabApi, type LabApi } from './api';
 import { compileLabPrototypeInWorker } from './compiler';
 import { buildLabPreviewHtml } from './preview-builder';
+import { perfSpan } from '#lib/perf.ts';
+import { hashedBundleName, mergeLabFiles, sortedLabFiles } from './labFiles';
+import { shouldReuseLabRuntime } from './runtimeRegistry';
 import { ensureSharedVendorPublished } from './sharedVendor';
 import { m } from '#lib/paraglide/messages.js';
 import {
@@ -19,6 +22,7 @@ import {
 	type LabChangedEvent,
 	type LabIndexPatch,
 	type LabPreviewError,
+	type LabFile,
 	type LabRevision,
 	type LabServedFile
 } from './types';
@@ -43,7 +47,11 @@ export class LabLaneRuntime {
 	readonly prototypeId: string;
 	readonly workspacePath: string;
 	readonly projectPath: string | null;
-	readonly session: AgentSession;
+	/**
+	 * Sessione della corsia: il runtime sopravvive al montaggio (PF-Q4), la
+	 * sessione no (riavvio di omp, ripresa). Si aggiorna a ogni montaggio.
+	 */
+	session: AgentSession;
 	readonly api: LabApi;
 
 	readonly watchKey: string;
@@ -59,10 +67,20 @@ export class LabLaneRuntime {
 	runtimeErrors = $state<LabPreviewError[]>([]);
 	activeRevisionSha = $state<string | null>(null);
 	isViewingHistorical = $state(false);
+	/** Revisioni git del prototipo: caricate all'avvio della corsia e a fine turno. */
+	revisions = $state<LabRevision[]>([]);
 
+	/**
+	 * Copia dei file del workspace (PF-L5). L'evento `lab://changed` porta i
+	 * percorsi toccati: si rileggono solo quelli, invece dell'intero spazio di
+	 * lavoro a ogni salvataggio.
+	 */
+	private files = new Map<string, LabFile>();
 	private lastCompiledAt = 0;
 	private lastSourceStamp = 0;
 	private debounceTimer: number | null = null;
+	/** Percorsi arrivati da `lab://changed` e non ancora compilati. */
+	private pendingPaths = new Set<string>();
 	private unlistenFn: UnlistenFn | null = null;
 	private isStarted = false;
 	private startGeneration = 0;
@@ -91,6 +109,11 @@ export class LabLaneRuntime {
 		return this.allErrors.length > 0;
 	}
 
+	/** Vero quando watcher e ascolto sono attivi (montare di nuovo non li riavvia). */
+	get started(): boolean {
+		return this.isStarted;
+	}
+
 	async start(): Promise<void> {
 		if (this.isStarted) return;
 		this.isStarted = true;
@@ -114,7 +137,7 @@ export class LabLaneRuntime {
 			// un'altra macchina l'evento arriva instradato (S3-link-front-05).
 			const unlisten = await this.api.backend.listen<LabChangedEvent>(LAB_CHANGED_EVENT, (event) => {
 				if (event.payload.key === this.watchKey) {
-					this.scheduleRecompile();
+					this.scheduleRecompile(event.payload.paths ?? []);
 				}
 			});
 			if (stopped()) {
@@ -124,6 +147,10 @@ export class LabLaneRuntime {
 			this.unlistenFn = unlisten;
 
 			await this.recompileAndPublish();
+			if (stopped()) return;
+			// Le revisioni si leggono qui, una volta per corsia: montare di nuovo
+			// l'anteprima non rilancia `lab_git_log` (PF-Q4, PF-L5).
+			await this.loadRevisions();
 			if (stopped()) return;
 			// Recupera titolo e riepilogo di una fine richiesta persa (Studio
 			// chiuso o corsia smontata mentre l'agente lavorava).
@@ -154,21 +181,37 @@ export class LabLaneRuntime {
 		await this.dropHistoricalPublish();
 	}
 
-	scheduleRecompile(): void {
+	scheduleRecompile(paths: string[] = []): void {
+		for (const path of paths) this.pendingPaths.add(path);
 		if (this.debounceTimer !== null) {
 			window.clearTimeout(this.debounceTimer);
 		}
 		this.debounceTimer = window.setTimeout(() => {
 			this.debounceTimer = null;
-			void this.recompileAndPublish();
+			const changed = [...this.pendingPaths];
+			this.pendingPaths.clear();
+			void this.recompileAndPublish(this.prototypeId, changed);
 		}, 150);
 	}
 
-	async recompileAndPublish(key = this.prototypeId): Promise<void> {
+	/**
+	 * Ricompila e pubblica. `changedPaths` assente = snapshot completo (avvio,
+	 * ripristino); con i percorsi si rileggono solo quelli (PF-L5).
+	 */
+	async recompileAndPublish(key = this.prototypeId, changedPaths?: string[]): Promise<void> {
 		this.isCompiling = true;
+		const closeSpan = perfSpan('lab', 'compile round trip');
 		try {
 			await ensureSharedVendorPublished();
-			const files = await this.api.snapshot(this.workspacePath);
+			const incremental = changedPaths && changedPaths.length > 0 && this.files.size > 0;
+			const snapshot = await this.api.snapshot(
+				this.workspacePath,
+				incremental ? changedPaths : undefined
+			);
+			this.files = incremental
+				? mergeLabFiles(this.files, changedPaths!, snapshot)
+				: new Map(snapshot.map((file) => [file.path, file]));
+			const files = sortedLabFiles(this.files.values());
 			const sourceStamp = Date.now();
 			const result = await compileLabPrototypeInWorker(files);
 			this.compileErrors = result.errors;
@@ -185,9 +228,13 @@ export class LabLaneRuntime {
 				return;
 			}
 
+			// Nome con hash del contenuto (PF-Q6): il bundle si tiene in cache
+			// immutabile, il documento resta `no-store` e nomina quello nuovo.
+			const bundleFile = hashedBundleName(result.compiledJs);
 			const html = buildLabPreviewHtml({
 				importMap: result.importMap,
-				compiledCss: result.compiledCss
+				compiledCss: result.compiledCss,
+				bundleFile
 			});
 
 			const servedFiles: LabServedFile[] = [
@@ -197,7 +244,7 @@ export class LabLaneRuntime {
 					contentType: 'text/html'
 				},
 				{
-					path: 'app.js',
+					path: bundleFile,
 					content: result.compiledJs,
 					contentType: 'application/javascript'
 				}
@@ -227,6 +274,7 @@ export class LabLaneRuntime {
 				errors: this.compileErrors
 			});
 		} finally {
+			closeSpan();
 			this.isCompiling = false;
 			this.isInitialLoading = false;
 		}
@@ -267,8 +315,18 @@ export class LabLaneRuntime {
 
 			const rev = await this.api.commit(this.workspacePath, commitMsg);
 			await this.syncMeta(rev);
+			await this.loadRevisions();
 		} catch (err) {
 			console.error('Errore durante il salvataggio a fine turno del prototipo:', err);
+		}
+	}
+
+	/** Storico delle revisioni: all'avvio della corsia e a fine turno. */
+	async loadRevisions(): Promise<void> {
+		try {
+			this.revisions = await this.api.log(this.workspacePath, 100);
+		} catch {
+			this.revisions = [];
 		}
 	}
 
@@ -300,9 +358,11 @@ export class LabLaneRuntime {
 				this.compileErrors = result.errors;
 				return;
 			}
+			const bundleFile = hashedBundleName(result.compiledJs);
 			const html = buildLabPreviewHtml({
 				importMap: result.importMap,
-				compiledCss: result.compiledCss
+				compiledCss: result.compiledCss,
+				bundleFile
 			});
 			const key = `${this.prototypeId}@${sha}`;
 			// La revisione aperta prima esce dal server: senza, ogni revisione
@@ -310,7 +370,7 @@ export class LabLaneRuntime {
 			await this.dropHistoricalPublish();
 			const published = await this.api.publish(key, [
 				{ path: 'index.html', content: html, contentType: 'text/html' },
-				{ path: 'app.js', content: result.compiledJs, contentType: 'application/javascript' }
+				{ path: bundleFile, content: result.compiledJs, contentType: 'application/javascript' }
 			]);
 			this.historicalKey = key;
 			this.url = published.url;
@@ -360,14 +420,34 @@ const runtimes = new Map<string, LabLaneRuntime>();
 export function getOrCreateLabRuntime(config: LabLaneRuntimeConfig): LabLaneRuntime {
 	const key = `${config.projectId}:${config.laneId}`;
 	let runtime = runtimes.get(key);
+	// Il runtime vive con la corsia (PF-Q4), non con il montaggio di LabPreview:
+	// smontare e rimontare l'anteprima non riavvia watcher, snapshot e
+	// compilazione. Se pero' la corsia mostra un altro prototipo o un altro
+	// workspace, il runtime vecchio va chiuso: resta valido solo per il suo.
+	const api = config.api ?? localLabApi;
+	if (runtime && !shouldReuseLabRuntime(
+		{ prototypeId: runtime.prototypeId, workspacePath: runtime.workspacePath, machine: runtime.api.machine },
+		{ prototypeId: config.prototypeId, workspacePath: config.workspacePath, machine: api.machine }
+	)) {
+		runtimes.delete(key);
+		void runtime.stop();
+		runtime = undefined;
+	}
 	if (!runtime) {
 		runtime = new LabLaneRuntime(config);
 		runtimes.set(key, runtime);
+	} else if (runtime.session !== config.session) {
+		// Il commit di fine turno legge i messaggi della sessione di adesso.
+		runtime.session = config.session;
 	}
 	return runtime;
 }
 
-/** La promessa si risolve a watcher fermo: chi cancella il workspace la attende. */
+/**
+ * Chiude il runtime di una corsia. Lo chiama `laneLifecycle` quando la corsia
+ * si chiude davvero: smontare la sola anteprima non lo chiude piu' (PF-Q4).
+ * La promessa si risolve a watcher fermo: chi cancella il workspace la attende.
+ */
 export async function disposeLabRuntime(projectId: string, laneId: string): Promise<void> {
 	const key = `${projectId}:${laneId}`;
 	const runtime = runtimes.get(key);
@@ -375,6 +455,14 @@ export async function disposeLabRuntime(projectId: string, laneId: string): Prom
 		runtimes.delete(key);
 		await runtime.stop();
 	}
+}
+
+/** Chiude tutti i runtime di un progetto: il progetto (o la bozza) e' stato chiuso. */
+export async function disposeLabRuntimesForProject(projectId: string): Promise<void> {
+	const prefix = `${projectId}:`;
+	const closing = [...runtimes.entries()].filter(([key]) => key.startsWith(prefix));
+	for (const [key] of closing) runtimes.delete(key);
+	await Promise.all(closing.map(([, runtime]) => runtime.stop()));
 }
 
 /**

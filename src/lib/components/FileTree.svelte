@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
-	const { invoke } = useProjectBackend();
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	const backend = useProjectBackend();
+	const { invoke } = backend;
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { Lingering, motionReduced, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import { revealEase } from '#lib/agent/motion.ts';
@@ -50,6 +52,7 @@
 		type TreeEntry
 	} from './fileTreeProvisional.ts';
 	import type { GitStatusRefreshDetail } from '#lib/stores/gitDiff.svelte.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { REVEAL_LABEL } from '#lib/utils/platform.ts';
 
 	let {
@@ -401,6 +404,19 @@
 		if (!projectPath) return;
 		if (!force && Date.now() - lastGitStatusLoadedAt < 5000) return;
 		try {
+			// PF-G1: decorazioni e cartelle ignorate sono campi dello stato unico
+			// del repository; con l'interruttore `gitWatch` restano i due comandi.
+			const snapshot = await gitStateStore.load(projectPath, {
+				machine: backend.machine,
+				force,
+				background: true
+			});
+			if (snapshot) {
+				lastGitStatusLoadedAt = Date.now();
+				rootGitStatuses = snapshot.statuses || {};
+				rootIgnored = snapshot.ignored.length > 0 ? new Set(snapshot.ignored) : NO_IGNORED;
+				return;
+			}
 			const [res, ignored] = await Promise.all([
 				invoke<{ statuses: Record<string, string> }>('project_git_status', { projectPath }),
 				invoke<string[]>('project_git_ignored', { projectPath }).catch(() => [] as string[])
@@ -433,7 +449,10 @@
 			void loadGitStatus(true);
 
 			const handleGitRefresh = (event: Event) => {
-				const target = (event as CustomEvent<GitStatusRefreshDetail>).detail?.projectPath;
+				const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
+				if (detail?.machine && backend.machine !== LOCAL_MACHINE && detail.machine !== backend.machine) return;
+				if (detail?.machine && backend.machine === LOCAL_MACHINE && detail.machine !== LOCAL_MACHINE) return;
+				const target = detail?.projectPath;
 				if (
 					target &&
 					normalizeProjectPath(target).toLowerCase() !== normalizeProjectPath(projectPath).toLowerCase()
@@ -443,8 +462,10 @@
 				void loadGitStatus(true);
 			};
 
+			// Rientro a fuoco: rilettura vera, la cache non deve mascherare un
+			// evento perso (P0-1).
 			const handleFocus = () => {
-				void loadGitStatus(false);
+				void loadGitStatus(true);
 			};
 
 			window.addEventListener('git-status-refresh', handleGitRefresh);

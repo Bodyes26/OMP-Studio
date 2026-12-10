@@ -35,11 +35,44 @@ export const UPDATE_COMMANDS: readonly string[] = [
 	'get_studio_version', 'check_studio_update', 'studio_update_remote_start', 'studio_update_remote_status'
 ];
 
-const linkedMachines = new Map<MachineId, { online: boolean; compatible: boolean; name: string }>();
+/**
+ * Capacita' annunciate all'hello dalla macchina (PF-L1). Stessa stringa di
+ * `CAPABILITY_GIT_STATE` in `src-tauri/src/link/protocol.rs`.
+ */
+export const GIT_STATE_CAPABILITY = 'git-state/1';
 
-export function updateLinkedMachines(machines: readonly { id: MachineId; name?: string; online: boolean; compatible: boolean }[]): void {
+const linkedMachines = new Map<
+	MachineId,
+	{ online: boolean; compatible: boolean; name: string; capabilities: readonly string[] }
+>();
+
+export function updateLinkedMachines(
+	machines: readonly {
+		id: MachineId;
+		name?: string;
+		online: boolean;
+		compatible: boolean;
+		capabilities?: readonly string[];
+	}[]
+): void {
 	linkedMachines.clear();
-	for (const machine of machines) linkedMachines.set(machine.id, { ...machine, name: machine.name ?? machine.id });
+	for (const machine of machines) {
+		linkedMachines.set(machine.id, {
+			...machine,
+			name: machine.name ?? machine.id,
+			capabilities: machine.capabilities ?? []
+		});
+	}
+}
+
+/**
+ * La macchina sa annunciare lo stato Git da sola (PF-L1)? Con `false` — una
+ * macchina spenta, o con una versione che non conosce la capacita' — il
+ * chiamante continua a chiedere le cime come oggi (R-MI-10, D-P5).
+ */
+export function supportsGitState(machine: MachineId): boolean {
+	if (machine === LOCAL_MACHINE) return false;
+	return linkedMachines.get(machine)?.capabilities.includes(GIT_STATE_CAPABILITY) === true;
 }
 
 export interface BackendCallOptions extends Partial<InvokeOptions> {

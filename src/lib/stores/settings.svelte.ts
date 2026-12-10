@@ -1,4 +1,6 @@
-import { load, type Store } from '@tauri-apps/plugin-store';
+import type { Store } from '@tauri-apps/plugin-store';
+import { loadSharedSettings } from './sharedSettings';
+import { perfMark } from '#lib/perf.ts';
 import { invoke } from '#lib/backend/ipc.ts';
 import { debounce } from 'lodash-es';
 import {
@@ -30,6 +32,7 @@ import {
 export type { BackgroundJobId, BackgroundJobSettings, BackgroundJobsSettings };
 
 import { setReducedMotionResolver } from '#lib/agent/motionState.svelte.ts';
+import { applyPerfLegacy } from '#lib/perfLegacy.ts';
 /** Annuncio inter-finestra di un salvataggio delle impostazioni. */
 const SETTINGS_CHANGED_EVENT = 'studio-settings-changed';
 
@@ -617,8 +620,9 @@ class SettingsStore {
 
 	private async load() {
 		try {
-			this.store = await load('settings.json', { autoSave: false });
+			this.store = await loadSharedSettings();
 			this.apply(parseSettings(await this.store.get<unknown>('studioSettings')));
+			applyPerfLegacy(await this.store.get<unknown>('perfLegacy'));
 		} catch {
 			// Impostazioni illeggibili: si lavora con i default, senza bloccare
 			// l'avvio. Il costo di un errore qui deve restare zero.
@@ -634,6 +638,7 @@ class SettingsStore {
 		}
 		this.initialized = true;
 		this.ready = true;
+		perfMark('boot', 'settings ready');
 
 		// La Companion e' una webview separata con la propria copia di questo
 		// store: senza questo ascolto una preferenza cambiata nel centro

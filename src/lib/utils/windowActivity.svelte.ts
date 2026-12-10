@@ -19,6 +19,13 @@ export interface AdaptivePollerOptions {
 	unfocusedIntervalMs?: number;
 	/** Soglia minima di freschezza per non eseguire refresh ridondanti al rientro del fuoco (in ms), default 5_000 */
 	cooldownMs?: number;
+	/** Intervallo quando `isQuiet` dice che l'utente non sta usando la finestra (ms) */
+	quietIntervalMs?: number;
+	/**
+	 * Vero quando la finestra non e' "in uso" (nessun gesto da un po'): il fuoco
+	 * non e' attivita'. Senza questa opzione il ritmo resta quello di prima.
+	 */
+	isQuiet?: () => boolean;
 	/** Callback eseguita ad ogni tick o risveglio */
 	action: (reason: PollerReason) => void | Promise<void>;
 }
@@ -64,7 +71,14 @@ export function createAdaptivePoller(options: AdaptivePollerOptions): AdaptivePo
 		}
 
 		const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-		const delay = delayMs ?? (hasFocus ? focusedInterval : unfocusedInterval);
+		const quiet = options.isQuiet?.() === true;
+		const delay =
+			delayMs ??
+			(quiet
+				? Math.max(unfocusedInterval, options.quietIntervalMs ?? unfocusedInterval)
+				: hasFocus
+					? focusedInterval
+					: unfocusedInterval);
 
 		timerId = window.setTimeout(() => {
 			timerId = null;

@@ -393,6 +393,12 @@ fn create_tray(app: &AppHandle) -> Result<TrayIcon, String> {
     Ok(tray)
 }
 
+/// Riallinea i conteggi del vassoio quando il motore delle automazioni e'
+/// pronto (PF-A3): il vassoio nasce senza aspettare SQLite e si aggiorna qui.
+pub fn refresh_automation_counts(app: &AppHandle) {
+    update_tray_menu_state(app);
+}
+
 fn update_tray_menu_state(app: &AppHandle) {
     let mut lock = STATE.lock();
     if let Some(state) = &mut *lock {

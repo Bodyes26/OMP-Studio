@@ -11,10 +11,24 @@ pub use engine::Engine;
 pub use model::*;
 
 use parking_lot::RwLock;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tauri::{command, AppHandle, Emitter, Manager};
 
 static ENGINE: LazyLock<RwLock<Option<Arc<Engine>>>> = LazyLock::new(|| RwLock::new(None));
+/// L'apertura di SQLite, il checkpoint del WAL e il recupero dei crash sono
+/// lavoro di disco che la finestra non aspetta (PF-A3): partono su un thread e
+/// i comandi che leggono il motore attendono qui invece di vedere «non
+/// inizializzato». La condizione resta vera per sempre dopo il primo avvio.
+static INIT_DONE: LazyLock<(Mutex<bool>, std::sync::Condvar)> =
+    LazyLock::new(|| (Mutex::new(false), std::sync::Condvar::new()));
+static INIT_ERROR: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+/// Vero da quando `init_async` e' partito. Senza avvio (test, finestre senza
+/// motore) non c'e' niente da aspettare: vale il comportamento di prima.
+static INIT_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Attesa massima dei comandi sul motore: oltre, meglio il vecchio errore
+/// esplicito di una finestra bloccata per sempre.
+const INIT_WAIT: Duration = Duration::from_secs(60);
 
 pub fn init(app: AppHandle) -> Result<(), String> {
     let data_dir = app.path().app_data_dir().map_err(|e| {
@@ -31,6 +45,93 @@ pub fn init(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Avvia il motore fuori dal thread dell'interfaccia (PF-A3). Un errore non
+/// ferma l'avvio: i comandi lo riportano quando arrivano.
+pub fn init_async(app: AppHandle) {
+    INIT_STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let presence = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("automations-init".to_string())
+        .spawn(move || {
+            let _span = crate::perf_trace::span("startup", "automations init (thread)");
+            let result = init(app);
+            if let Err(error) = &result {
+                crate::studio_log::warn("automations", error);
+                *INIT_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(error.clone());
+            }
+            let (done, wake) = &*INIT_DONE;
+            let mut done = done.lock().unwrap_or_else(|p| p.into_inner());
+            *done = true;
+            wake.notify_all();
+            drop(done);
+            // Il vassoio e' nato con conteggi a zero (non aspettava SQLite):
+            // ora che il motore c'e' si riallinea.
+            refresh_presence_counts(&presence);
+        });
+}
+
+/// Attende la fine dell'inizializzazione del motore, a passi brevi: un
+/// handshake di avvio non si chiude a una sola scadenza (PF-A3).
+fn wait_initialized() -> Result<(), String> {
+    if !INIT_STARTED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    let (done, wake) = &*INIT_DONE;
+    let mut done = done.lock().unwrap_or_else(|p| p.into_inner());
+    let deadline = std::time::Instant::now() + INIT_WAIT;
+    while !*done {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err(crate::tr!(
+                "Motore automazioni non inizializzato",
+                "Automations engine not initialized"
+            )
+            .to_string());
+        }
+        // Passo breve: si riprova finche' il thread di avvio lavora davvero.
+        let step = std::time::Duration::from_secs(1).min(deadline - now);
+        let (next, _) = wake
+            .wait_timeout(done, step)
+            .unwrap_or_else(|poison| poison.into_inner());
+        done = next;
+    }
+    Ok(())
+}
+
+/// Motore pronto, oppure l'errore esplicito. Mai «niente motore» come se fosse
+/// permesso: chi decide un'ammissione deve sapere se il lock e' stato preso.
+fn engine_ready() -> Result<Arc<Engine>, String> {
+    wait_initialized()?;
+    if let Some(error) = INIT_ERROR.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Err(error);
+    }
+    ENGINE.read().as_ref().cloned().ok_or_else(|| {
+        crate::tr!(
+            "Motore automazioni non ancora inizializzato",
+            "Automations engine not initialized yet"
+        )
+        .to_string()
+    })
+}
+
+/// Motore, se gia' pronto: per i conteggi del vassoio, che non devono aspettare
+/// l'apertura di SQLite all'avvio (PF-A3).
+fn engine_now() -> Option<Arc<Engine>> {
+    ENGINE.read().as_ref().cloned()
+}
+
+/// Aggiorna i conteggi del vassoio al termine dell'inizializzazione.
+fn refresh_presence_counts(app: &AppHandle) {
+    crate::desktop_presence::refresh_automation_counts(app);
+}
+
+/// PF-A3: la finestra dice che la sua prima composer e' disegnata. Da qui
+/// partono le letture di quota differite dell'avvio.
+#[command]
+pub fn studio_composer_ready() {
+    quota::composer_ready();
+}
+
 pub fn shutdown() {
     if let Some(engine) = ENGINE.read().as_ref() {
         engine.shutdown();
@@ -38,33 +139,35 @@ pub fn shutdown() {
 }
 
 pub fn active_count() -> usize {
-    ENGINE.read().as_ref().map_or(0, |e| e.active_count())
+    engine_now().map_or(0, |e| e.active_count())
 }
 
 pub fn interactive_active_count() -> usize {
-    ENGINE
-        .read()
-        .as_ref()
-        .map_or(0, |e| e.interactive_active_count())
+    engine_now().map_or(0, |e| e.interactive_active_count())
 }
 
 pub fn is_project_locked(path: &str, excluding_execution: Option<&str>) -> bool {
-    ENGINE
-        .read()
-        .as_ref()
+    engine_now()
         .is_some_and(|e| e.is_project_locked(path, excluding_execution))
 }
 
 pub fn interactive_admission(path: &str) -> Result<(), String> {
-    if let Some(engine) = ENGINE.read().as_ref() {
-        engine.interactive_admission(path)
-    } else {
-        Ok(())
+    // Tre casi distinti:
+    // - motore pronto: il lock si registra come prima;
+    // - avvio fallito per sempre o mai partito: nessuna automazione puo'
+    //   tenere un lock, quindi la chat interattiva e' ammessa (come prima);
+    // - avvio ancora in corso oltre l'attesa: errore esplicito, perche' un
+    //   turno ammesso senza lock sfuggirebbe allo scheduler quando parte.
+    match engine_ready() {
+        Ok(engine) => engine.interactive_admission(path),
+        Err(_) if !INIT_STARTED.load(std::sync::atomic::Ordering::SeqCst) => Ok(()),
+        Err(_) if INIT_ERROR.lock().unwrap_or_else(|p| p.into_inner()).is_some() => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
 pub fn release_interactive_admission(path: &str) {
-    if let Some(engine) = ENGINE.read().as_ref() {
+    if let Some(engine) = engine_now() {
         engine.release_interactive_admission(path);
     }
 }
@@ -104,13 +207,7 @@ pub fn extend_human_wait(run_id: &str, execution_id: &str, minutes: u64) -> Resu
 }
 
 fn get_engine() -> Result<Arc<Engine>, String> {
-    ENGINE.read().as_ref().cloned().ok_or_else(|| {
-        crate::tr!(
-            "Motore automazioni non ancora inizializzato",
-            "Automations engine not initialized yet"
-        )
-        .to_string()
-    })
+    engine_ready()
 }
 
 fn is_definition_in_owner_scope(

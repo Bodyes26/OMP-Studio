@@ -1,5 +1,6 @@
 import { invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
-import { load, type Store } from '@tauri-apps/plugin-store';
+import type { Store } from '@tauri-apps/plugin-store';
+import { loadSharedSettings } from './sharedSettings';
 import { openExternalUrl } from '#lib/utils/openExternal.ts';
 import { formatVersion, type FormatVersionOptions } from '#lib/utils/version.ts';
 import { m as msg } from '#lib/paraglide/messages.js';
@@ -123,7 +124,7 @@ class StudioUpdaterStore {
 		this.initialized = true;
 
 		try {
-			this.settingsStore = await load('settings.json', { autoSave: false });
+			this.settingsStore = await loadSharedSettings();
 			const storedChannel = await this.settingsStore.get<unknown>('studioUpdateChannel');
 			if (storedChannel === 'stable' || storedChannel === 'nightly') {
 				this.channel = storedChannel;

@@ -1,6 +1,7 @@
 import { invoke } from '#lib/backend/ipc.ts';
 import { pathKey } from '#lib/utils/paths.ts';
 import { projectStore } from './projects.svelte.ts';
+import { gitStateStore } from './gitState.svelte.ts';
 
 export interface GitDiffStats {
 	additions: number;
@@ -11,6 +12,9 @@ export interface GitDiffStats {
 
 export interface GitStatusRefreshDetail {
 	projectPath?: string;
+	/** Macchina che ha prodotto il cambiamento: stesso percorso su due copie
+	 * sono due stati diversi (R-MI-45). */
+	machine?: string;
 }
 
 const CACHE_TTL_MS = 5_000;
@@ -48,6 +52,9 @@ class GitDiffStore {
 		} else {
 			this.updatedAt.clear();
 		}
+		// Lo stato unico e' la fonte: senza questo la tessera resterebbe ferma
+		// fino alla scadenza mentre il pannello Git mostra gia' il nuovo stato.
+		gitStateStore.markStale(projectPath);
 	}
 
 	/** Marca obsoleti tutti i progetti tranne quello indicato. */
@@ -60,7 +67,7 @@ class GitDiffStore {
 		}
 	}
 
-	load(projectPath: string, force = false): Promise<void> {
+	load(projectPath: string, force = false, background = false): Promise<void> {
 		const key = pathKey(projectPath);
 		if (!key) return Promise.resolve();
 
@@ -73,8 +80,19 @@ class GitDiffStore {
 			return current;
 		}
 
-		const request = invoke<GitDiffStats>('git_diff_stats', { projectPath }, { machine: projectStore.machineOfPath(projectPath) })
-			.then((stats) => {
+		const machine = projectStore.machineOfPath(projectPath);
+		const request = gitStateStore
+			.load(projectPath, { machine, force, background })
+			.then(async (snapshot) => {
+				if (snapshot) {
+					// PF-G1: le statistiche sono un campo dello stato del repository,
+					// non una quarta lettura indipendente.
+					this.statsByPath[key] = snapshot.diffStats;
+					this.updatedAt.set(key, Date.now());
+					return;
+				}
+				// Interruttore `gitWatch` (o host senza stato unico): comando di prima.
+				const stats = await invoke<GitDiffStats>('git_diff_stats', { projectPath }, { machine });
 				this.statsByPath[key] = stats;
 				this.updatedAt.set(key, Date.now());
 			})
@@ -85,7 +103,7 @@ class GitDiffStore {
 			})
 			.finally(() => {
 				this.pending.delete(key);
-				if (this.queuedRefresh.delete(key)) void this.load(projectPath, true);
+				if (this.queuedRefresh.delete(key)) void this.load(projectPath, true, background);
 			});
 
 		this.pending.set(key, request);

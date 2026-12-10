@@ -23,11 +23,9 @@
 	import { previewShortcuts } from '#lib/shortcuts/previewShortcuts.ts';
 	import { createLabApi } from './api';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
-	import {
-		disposeLabRuntime,
-		getOrCreateLabRuntime,
-		type LabLaneRuntime
-	} from './runtime.svelte';
+	import { getOrCreateLabRuntime, type LabLaneRuntime } from './runtime.svelte';
+	import { perfMark } from '#lib/perf.ts';
+	import { labFrameSrc } from './labFiles';
 	import type { LabRevision } from './types';
 	import { labVisualNotesFor } from './visualNotesStore.svelte';
 	import { shortTargetLabel, viewportLabel, type LabNote, type LabRect, type LabTarget } from './visualNotes';
@@ -111,6 +109,13 @@
 		frameLoadedSeq = seq;
 	}
 
+	// Stesso URL, contenuto nuovo: l'iframe resta lo stesso elemento e cambia
+	// solo `src` (PF-P5). La query non cambia cio' che il server serve (la
+	// ignora), ma e' una navigazione nuova: niente `location.reload()`, che
+	// su un documento di un'altra origine verrebbe rifiutato. Il documento e'
+	// `no-store` e nomina il bundle nuovo con hash.
+	const frameSrc = $derived(runtime.url ? labFrameSrc(runtime.url, runtime.publishSeq) : '');
+
 	// «Indica e disegna»
 	type InspectMode = 'off' | 'point' | 'area';
 	const notes = $derived(labVisualNotesFor(session));
@@ -138,7 +143,6 @@
 	}
 
 	// Revisioni storiche
-	let revisions = $state<LabRevision[]>([]);
 	let isRevisionsOpen = $state(false);
 	let activeRevMessage = $state('');
 
@@ -326,14 +330,15 @@
 		viewportMode === 'mobile' ? '375px' : viewportMode === 'tablet' ? '768px' : '100%'
 	);
 
-	// Avvio del runtime al montaggio
+	// Avvio del runtime al montaggio. Il runtime vive con la corsia (PF-Q4): qui
+	// non si chiude piu' allo smontaggio dell'anteprima, altrimenti ogni
+	// passaggio di superficie riavviava watcher, snapshot e compilazione. Lo
+	// chiude `laneLifecycle` quando la corsia si chiude davvero.
 	$effect(() => {
+		const cold = !runtime.started;
+		// PF-0.4: montaggio con il motivo (a freddo o con il runtime gia' vivo).
+		perfMark('lab', `LabPreview mount ${cold ? 'cold' : 'warm'}`);
 		void runtime.start();
-		void loadRevisions();
-
-		return () => {
-			void disposeLabRuntime(projectId, laneId);
-		};
 	});
 
 	// Fine della richiesta dell'utente: `agent_end` terminale. Il primo giro
@@ -344,7 +349,6 @@
 		const seq = session.runEndSeq;
 		if (seenRunEndSeq !== null && seq !== seenRunEndSeq) {
 			void runtime.handleAgentTurnEnd().then(() => {
-				void loadRevisions();
 				onRunEnd?.();
 			});
 		}
@@ -379,13 +383,6 @@
 		errorsLinger.dispose();
 	});
 
-	async function loadRevisions(): Promise<void> {
-		try {
-			revisions = await labApi.log(workspacePath, 100);
-		} catch {
-			revisions = [];
-		}
-	}
 
 	// ---- «Indica e disegna» ------------------------------------------------
 
@@ -628,7 +625,7 @@
 	async function handleRestoreCurrentRevision(): Promise<void> {
 		if (!runtime.activeRevisionSha) return;
 		await runtime.restoreRevision(runtime.activeRevisionSha);
-		await loadRevisions();
+		await runtime.loadRevisions();
 	}
 
 	async function handleReturnToCurrent(): Promise<void> {
@@ -820,11 +817,11 @@
 					<span class="rev-title">{m.lab_view_current_revision()}</span>
 				</button>
 				<div class="menu-divider"></div>
-				{#if revisions.length === 0}
+				{#if runtime.revisions.length === 0}
 					<div class="empty-rev-notice">{m.lab_view_no_revisions()}</div>
 				{:else}
 					<div class="rev-list">
-						{#each revisions as rev}
+						{#each runtime.revisions as rev}
 							<button
 								type="button"
 								class="rev-menu-item"
@@ -1020,14 +1017,18 @@
 			{/if}
 
 			{#if runtime.url}
-				<!-- L'URL resta lo stesso a ogni pubblicazione: senza ricreare
-				     l'iframe il riquadro mostrerebbe per sempre la prima build. -->
-				{#key runtime.publishSeq}
+				<!-- L'URL resta lo stesso a ogni pubblicazione: senza ricaricare il
+				     documento il riquadro mostrerebbe per sempre la prima build.
+				     L'elemento iframe non viene ricreato quando cambia solo il
+				     bundle (PF-P5): si ricarica lo stesso. Lo si ricrea solo se
+				     cambia l'URL (revisione storica si'/no), perche' li' cambia
+				     la radice servita. -->
+				{#key runtime.url}
 					<iframe
 						use:previewShortcuts
 						bind:this={iframeEl}
 						sandbox="allow-scripts allow-forms allow-modals allow-popups"
-						src={runtime.url}
+						src={frameSrc}
 						title={m.lab_preview_frame_title()}
 						class="preview-iframe"
 						class:is-loading={frameRendering}

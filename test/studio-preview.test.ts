@@ -5,6 +5,7 @@ import {
 	rmSync,
 	existsSync,
 	readFileSync,
+	readdirSync,
 	writeFileSync,
 	symlinkSync
 } from 'node:fs';
@@ -299,5 +300,65 @@ describe('Estensione studio_preview: sicurezza, confinamento e I/O atomico', () 
 		try {
 			rmSync(symlinkTestDir, { recursive: true, force: true });
 		} catch {}
+	});
+
+	/**
+	 * PF-P4: la conferma arriva come evento di scrittura nella cartella di
+	 * scambio, non con una lettura ogni 150 ms. Qui l'ack viene scritto mentre
+	 * lo strumento attende: se il percorso a eventi non funzionasse, il test
+	 * cadrebbe nel timeout di 8 secondi.
+	 */
+	it('attende la conferma come evento e restituisce l\'esito appena arriva', async () => {
+		const previewTool = registeredTools.get('studio_preview');
+		const ctx = {
+			sessionManager: {
+				getCwd: () => tempProjectDir,
+				getSessionId: () => 'test-session-ack'
+			}
+		};
+		const exchangeDir = join(tempExchangeRoot, '.omp-studio', 'previews');
+		// I test precedenti hanno lasciato le loro notifiche: conta solo quella nuova.
+		const before = new Set(existsSync(exchangeDir) ? readdirSync(exchangeDir) : []);
+		const started = Date.now();
+		const execution = previewTool.execute(
+			'call-ack-1',
+			{ title: 'Ack Card', code: '<div>Ciao</div>' },
+			undefined,
+			undefined,
+			ctx
+		);
+
+		let ackWritten = false;
+		for (let attempt = 0; attempt < 300 && !ackWritten; attempt += 1) {
+			if (existsSync(exchangeDir)) {
+				for (const name of readdirSync(exchangeDir)) {
+					if (!name.endsWith('.json') || name.endsWith('.ack.json') || name.startsWith('.')) continue;
+					if (before.has(name)) continue;
+					let payload: { id?: unknown } | null = null;
+					try {
+						payload = JSON.parse(readFileSync(join(exchangeDir, name), 'utf8'));
+					} catch {
+						continue;
+					}
+					const id = typeof payload?.id === 'string' ? payload.id : null;
+					if (!id) continue;
+					writeFileSync(
+						join(exchangeDir, `${id}.ack.json`),
+						JSON.stringify({ version: 1, id, ok: true, errors: [], width: 1280, height: 720 }),
+						'utf8'
+					);
+					ackWritten = true;
+					break;
+				}
+			}
+			if (!ackWritten) await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assert.equal(ackWritten, true, 'la notifica di scambio compare nella cartella');
+
+		const res = await execution;
+		const text = res.content.map((part) => part.text ?? '').join('\n');
+		assert.equal(res.isError, undefined);
+		assert.match(text, /rendered in Studio \(1280x720, no errors\)/);
+		assert.ok(Date.now() - started < 7000, 'la conferma non deve aspettare il timeout');
 	});
 });

@@ -3,9 +3,10 @@
 // Inietta uno script leggero prima di qualsiasi altro script nel documento HTML servito:
 // - Intercetta window 'error' e 'unhandledrejection' catturando messaggio, riga e colonna.
 // - Ispeziona #error-boundary per intercettare errori di montaggio React.
-// - Attende la stabilizzazione del DOM (MutationObserver con debounce ~400ms o max 3s, font pronti).
+// - Attende la quiete del DOM, delle risorse e dei timer brevi, con un tetto di 3 s.
 // - Misura le dimensioni reali del documento (scrollWidth/scrollHeight).
-// - Se snapshot e' richiesto, carica html-to-image da unpkg e cattura document.body
+// - Se snapshot e' richiesto, carica html-to-image da `/_vendor/` (D-P2: anche a rete
+//   spenta) e cattura document.body
 //   (html2canvas non funziona: clona la pagina in un iframe, vietato dall'origine opaca della sandbox).
 //   La libreria serializza il DOM in un SVG: un commento HTML con "--" (lecito in HTML,
 //   vietato in XML) rende l'immagine illeggibile. Le immagini remote non si possono
@@ -23,10 +24,44 @@
 // ErrorEvent e String(event) darebbe solo "[object Event]", quindi si riporta l'URL.
 // Gli errori arrivati dopo l'invio dell'esito (es. caricamento della libreria di snapshot)
 // non riguardano il codice dell'agente e vengono ignorati.
-export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticHtml = false): string {
+/**
+ * Attesa di quiete: si chiude quando non c'e' piu' rete in corso e il DOM non
+ * cambia da `SETTLE_QUIET_MS`. Il tetto di 3 s resta (ANT-009): oltre, l'esito
+ * parte lo stesso. Prima si aspettavano 400 ms fissi a ogni mutazione, che
+ * sommavano al tempo di conferma di ogni anteprima (PF-P4).
+ */
+export const SETTLE_QUIET_MS = 60;
+export const SETTLE_CAP_MS = 3000;
+
+/** Decisione pura dell'attesa, riusata dallo script (una sola verita'). */
+export function settleFinished(pending: number, quietMs: number, capReached: boolean): boolean {
+	return capReached || (pending <= 0 && quietMs >= SETTLE_QUIET_MS);
+}
+
+export interface HarnessOptions {
+	/** Perche' html-to-image stia offline (PF-P1); `legacy` tiene unpkg. */
+	htmlToImageUrl?: string;
+	legacy?: boolean;
+}
+
+const DEFAULT_HTML_TO_IMAGE = '/_vendor/html-to-image-1.11.13.js';
+const LEGACY_HTML_TO_IMAGE = 'https://unpkg.com/html-to-image@1.11.13/dist/html-to-image.js';
+
+export function buildPreviewHarnessScript(
+	id: string,
+	snapshot: boolean,
+	staticHtml = false,
+	options: HarnessOptions = {}
+): string {
 	const safeId = JSON.stringify(id);
 	const snapshotBool = snapshot ? 'true' : 'false';
 	const staticBool = staticHtml ? 'true' : 'false';
+	const htmlToImage = JSON.stringify(
+		options.htmlToImageUrl ?? (options.legacy ? LEGACY_HTML_TO_IMAGE : DEFAULT_HTML_TO_IMAGE)
+	);
+	// La funzione viaggia come sorgente: una sola implementazione, verificabile
+	// direttamente nei test Node (`settleFinished`).
+	const settleDecision = settleFinished.toString().replaceAll('SETTLE_QUIET_MS', String(SETTLE_QUIET_MS));
 	return `<script>
 (function() {
   var previewId = ${safeId};
@@ -34,6 +69,18 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticH
   var staticRequested = ${staticBool};
   var errors = [];
   var finished = false;
+  var lastSnapshot = null;
+  var lastSnapshotError = null;
+  var pendingNetwork = 0;
+  var SETTLE_QUIET_MS = ${String(SETTLE_QUIET_MS)};
+  var SETTLE_CAP_MS = ${String(SETTLE_CAP_MS)};
+  var nativeSetTimeout = window.setTimeout.bind(window);
+  var nativeClearTimeout = window.clearTimeout.bind(window);
+  var liveTimers = {};
+  /* Richiamata dell'attesa quando la rete si svuota: la definisce startSettle. */
+  var settlePump = null;
+  /* Decisione di quiete condivisa con il modulo (PF-P4). */
+  var settleFinished = ${settleDecision};
 
   function pushError(err) {
     if (!err || finished) return;
@@ -135,7 +182,20 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticH
     }
     var staticResult = staticRequested ? serializeStatic() : null;
 
+    function networkBytes() {
+      try {
+        var entries = performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
+        var total = 0;
+        for (var i = 0; i < entries.length; i++) total += entries[i].transferSize || entries[i].encodedBodySize || 0;
+        return total;
+      } catch (e) {
+        return 0;
+      }
+    }
+
     function sendAck(snapshotData, snapshotError) {
+      lastSnapshot = snapshotData || null;
+      lastSnapshotError = snapshotError || null;
       var payload = {
         type: 'studio-preview-ack',
         version: 1,
@@ -143,7 +203,8 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticH
         ok: errors.length === 0,
         errors: errors,
         width: width,
-        height: height
+        height: height,
+        bytes: networkBytes()
       };
       if (snapshotData) payload.snapshot = snapshotData;
       if (snapshotError) payload.snapshotError = snapshotError;
@@ -269,11 +330,11 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticH
     var nativeFrame = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
     window.requestAnimationFrame = function(callback) {
       var fired = false;
-      var fallback = setTimeout(function() {
+      var fallback = nativeSetTimeout(function() {
         if (!fired) { fired = true; callback(performance.now()); }
       }, 100);
       return nativeFrame ? nativeFrame(function(time) {
-        if (!fired) { fired = true; clearTimeout(fallback); callback(time); }
+        if (!fired) { fired = true; nativeClearTimeout(fallback); callback(time); }
       }) : fallback;
     };
 
@@ -281,35 +342,173 @@ export function buildPreviewHarnessScript(id: string, snapshot: boolean, staticH
       capture();
     } else {
       var script = document.createElement('script');
-      script.src = 'https://unpkg.com/html-to-image@1.11.13/dist/html-to-image.js';
+      script.src = ${htmlToImage};
       script.onload = capture;
       script.onerror = function() {
-        sendAck(null, 'Failed to load html-to-image from unpkg');
+        sendAck(null, 'Failed to load html-to-image from ' + ${htmlToImage});
       };
       (document.head || document.documentElement).appendChild(script);
     }
   }
 
+  /* Segnali veri di quiete (PF-P4): la rete in corso conta, cosi' l'esito non
+     parte prima che React abbia finito di caricare qualcosa. */
+  function trackNetwork(imagesOnly) {
+    if (!imagesOnly) {
+    try {
+      var nativeFetch = window.fetch;
+      if (nativeFetch) {
+        window.fetch = function() {
+          pendingNetwork += 1;
+          if (settlePump) settlePump();
+          var settle = function() {
+            pendingNetwork = Math.max(0, pendingNetwork - 1);
+            if (settlePump) settlePump();
+          };
+          try {
+            var pending = nativeFetch.apply(this, arguments);
+            if (pending && pending.then) pending.then(settle, settle);
+            else settle();
+            return pending;
+          } catch (e) {
+            settle();
+            throw e;
+          }
+        };
+      }
+    } catch (e) {}
+    try {
+      var XHR = window.XMLHttpRequest;
+      if (XHR && XHR.prototype && XHR.prototype.send) {
+        var nativeSend = XHR.prototype.send;
+        XHR.prototype.send = function() {
+          pendingNetwork += 1;
+          var request = this;
+          var settle = function() {
+            pendingNetwork = Math.max(0, pendingNetwork - 1);
+            if (settlePump) settlePump();
+          };
+          if (request.addEventListener) request.addEventListener('loadend', settle, { once: true });
+          if (settlePump) settlePump();
+          return nativeSend.apply(this, arguments);
+        };
+      }
+    } catch (e) {}
+    }
+    try {
+      var images = imagesOnly ? (document.images || []) : [];
+      for (var i = 0; i < images.length; i++) {
+        if (images[i].complete) continue;
+        pendingNetwork += 1;
+        var image = images[i];
+        var onImage = function() {
+          pendingNetwork = Math.max(0, pendingNetwork - 1);
+          if (settlePump) settlePump();
+        };
+        image.addEventListener('load', onImage, { once: true });
+        image.addEventListener('error', onImage, { once: true });
+      }
+    } catch (e) {}
+  }
+
+  /* Timer brevi del documento (fino al tetto di 3 s) contano come lavoro in
+     corso: un componente che si aggiorna dopo un setTimeout non viene
+     confermato a meta' (revisione P2 di PF-P4). */
+  function trackTimers() {
+    try {
+      window.setTimeout = function(callback, delay) {
+        var ms = Number(delay) || 0;
+        var extra = Array.prototype.slice.call(arguments, 2);
+        if (typeof callback !== 'function' || finished || ms > SETTLE_CAP_MS) {
+          return nativeSetTimeout.apply(window, arguments);
+        }
+        var id = nativeSetTimeout(function() {
+          if (liveTimers[id]) {
+            delete liveTimers[id];
+            pendingNetwork = Math.max(0, pendingNetwork - 1);
+          }
+          try {
+            callback.apply(window, extra);
+          } finally {
+            /* Il browser consegna ErrorEvent dopo l'uscita dal callback. */
+            if (settlePump) nativeSetTimeout(settlePump, 0);
+          }
+        }, ms);
+        liveTimers[id] = true;
+        pendingNetwork += 1;
+        return id;
+      };
+      window.clearTimeout = function(id) {
+        if (liveTimers[id]) {
+          delete liveTimers[id];
+          pendingNetwork = Math.max(0, pendingNetwork - 1);
+          if (settlePump) settlePump();
+        }
+        return nativeClearTimeout(id);
+      };
+    } catch (e) {}
+  }
+  trackTimers();
+  trackNetwork(false);
+
+  function resendAck() {
+    /* Richiesta di conferma arrivata quando il documento e' gia' pronto (P2):
+       l'iframe visibile risponde invece di lasciar disegnare l'host nascosto. */
+    checkErrorBoundary();
+    if (lastSnapshotError) sendAck(null, lastSnapshotError);
+    else sendAck(lastSnapshot, null);
+  }
+
+  window.addEventListener('message', function(event) {
+    var data = event.data;
+    if (!data || data.type !== 'studio-preview-ack-request' || data.id !== previewId) return;
+    if (!finished) return;
+    resendAck();
+  }, false);
+
   function startSettle() {
     var settleTimer = null;
     var maxTimeout = null;
     var observer = null;
+    var lastMutationAt = Date.now();
+    var capReached = false;
+    var startedAt = Date.now();
+
+    /* Un cambio del DOM riapre l'attesa breve; quando c'e' rete in corso
+       (fetch/XHR/img) si aspetta che finisca, senza sommare un'attesa fissa
+       a ogni giro (PF-P4). Il tetto resta di 3 secondi. */
+    function pump() {
+      if (settleTimer) nativeClearTimeout(settleTimer);
+      var quiet = Date.now() - Math.max(lastMutationAt, startedAt);
+      if (settleFinished(pendingNetwork, quiet, capReached)) {
+        done();
+        return;
+      }
+      var wait = Math.max(SETTLE_QUIET_MS - quiet, 10);
+      settleTimer = nativeSetTimeout(pump, wait);
+    }
 
     function resetTimer() {
-      if (settleTimer) clearTimeout(settleTimer);
-      settleTimer = setTimeout(done, 400);
+      lastMutationAt = Date.now();
+      pump();
     }
 
     function done() {
-      if (settleTimer) clearTimeout(settleTimer);
-      if (maxTimeout) clearTimeout(maxTimeout);
+      if (settleTimer) nativeClearTimeout(settleTimer);
+      if (maxTimeout) nativeClearTimeout(maxTimeout);
       if (observer) {
         try { observer.disconnect(); } catch {}
       }
       finishAck();
     }
 
-    maxTimeout = setTimeout(done, 3000);
+    settlePump = pump;
+    trackNetwork(true);
+
+    maxTimeout = nativeSetTimeout(function() {
+      capReached = true;
+      pump();
+    }, SETTLE_CAP_MS);
 
     if (typeof MutationObserver !== 'undefined' && (document.body || document.documentElement)) {
       try {

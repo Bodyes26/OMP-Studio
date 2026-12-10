@@ -131,7 +131,9 @@ class ProjectOrder {
 	get list(): Project[] {
 		// Le tessere in chiusura remota restano fuori finche' l'host conferma
 		// (R-MI-88): spariscono al clic e tornano sole se la chiusura fallisce.
-		const projects = projectStore.projects.filter((p) => !p.external && !projectStore.closingRemote.includes(p.id));
+		// Prima del disco la barra disegna l'istantanea delle schede (PF-A1);
+		// tutto il resto di Studio legge `projectStore.projects`.
+		const projects = projectStore.tabsProjects.filter((p) => !p.external && !projectStore.closingRemote.includes(p.id));
 		const order = settingsStore.projectBar.order;
 
 		if (order === 'alpha') {

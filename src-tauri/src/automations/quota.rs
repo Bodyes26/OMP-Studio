@@ -87,6 +87,42 @@ pub fn request_usage_refresh() {
     });
 }
 
+/// Stato «prima composer pronta» (PF-A3, PF-Q7). All'avvio la finestra ha
+/// gia' una sessione da aprire: la prima lettura delle automazioni aspetta il
+/// segnale, con un ripiego a trenta secondi per quando nessun progetto e'
+/// aperto e la composer non arrivera' mai.
+static COMPOSER_READY: LazyLock<(Mutex<bool>, std::sync::Condvar)> =
+    LazyLock::new(|| (Mutex::new(false), std::sync::Condvar::new()));
+static READY_REFRESH_ARMED: AtomicBool = AtomicBool::new(false);
+const COMPOSER_READY_FALLBACK: Duration = Duration::from_secs(30);
+
+/// La prima composer della finestra e' disegnata: da qui il primo giro.
+pub fn composer_ready() {
+    let (ready, wake) = &*COMPOSER_READY;
+    *ready.lock().unwrap_or_else(|poison| poison.into_inner()) = true;
+    wake.notify_all();
+}
+
+/// Arma il primo aggiornamento della cache di quota a composer pronta.
+/// Chiamarla due volte non accoda due processi.
+pub fn request_usage_refresh_when_ready() {
+    if READY_REFRESH_ARMED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let (ready, wake) = &*COMPOSER_READY;
+        let mut ready = ready.lock().unwrap_or_else(|poison| poison.into_inner());
+        if !*ready {
+            let (next, _) = wake
+                .wait_timeout(ready, COMPOSER_READY_FALLBACK)
+                .unwrap_or_else(|poison| poison.into_inner());
+            ready = next;
+        }
+        drop(ready);
+        request_usage_refresh();
+    });
+}
+
 fn fetch_usage_report(timeout: Duration) -> Option<Value> {
     let omp_binary = crate::omp_ops::get_omp_binary();
     let mut cmd = std::process::Command::new(&omp_binary);

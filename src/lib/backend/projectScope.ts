@@ -12,7 +12,11 @@ const REMOTE_EVENTS: Record<string, true> = {
 	// R-MI-77: e' lo stesso elenco di `HOST_EVENTS` in `src-tauri/src/link/host.rs`,
 	// confrontato dal test Rust `the_remote_event_allowlist_matches_the_frontend`:
 	// un evento aggiunto da un lato solo sparisce in silenzio dall'altro.
-	'preview://new': true
+	'preview://new': true,
+	// PF-L2: lo stato Git di un progetto condiviso arriva dall'host appena
+	// cambia (`{ root, generation }`), cosi' tessera e pannello della copia
+	// remota non devono chiedere niente. La lettura resta come ripiego.
+	'git://state': true
 };
 
 export interface ProjectBackend {

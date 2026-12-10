@@ -9,6 +9,7 @@ import { m } from '#lib/paraglide/messages.js';
 import { ActionsPollGate } from './actionsPollGate';
 import { machineFeedback } from './machineFeedback.svelte';
 import { pendingCalls } from '#lib/backend/pendingCalls.svelte.ts';
+import { gitStateStore, type GitStateSnapshot } from './gitState.svelte.ts';
 
 export interface GithubAuthStatus {
 	installed: boolean;
@@ -102,6 +103,24 @@ export interface GithubActionRun {
 	headSha: string;
 	headBranch: string;
 	createdAt: string;
+}
+
+/** Proiezione dello stato unico nella forma che le tessere leggono gia'. */
+function upstreamFromState(state: GitStateSnapshot): GitUpstreamStatus {
+	return {
+		isGit: state.isGit,
+		branch: state.branch,
+		upstream: state.upstream,
+		ahead: state.ahead,
+		behind: state.behind,
+		incomingCommits: state.incomingCommits,
+		outgoingCommits: state.outgoingCommits,
+		hasUncommitted: state.hasUncommitted,
+		repoSlug: state.repoSlug,
+		rootCommit: state.rootCommit,
+		headCommit: state.headCommit,
+		changedFiles: state.changedFiles
+	};
 }
 
 class GithubStore {
@@ -404,7 +423,15 @@ class GithubStore {
 
 		const request = (async () => {
 			try {
-				const status = await invoke<GitUpstreamStatus>('git_upstream_status', { projectPath }, { machine: owner, background });
+				// PF-G1: barra superiore, pannello e copie leggono lo stesso stato
+				// del repository; il comando di prima resta per l'interruttore
+				// `gitWatch` e per gli host che non hanno ancora lo stato unico.
+				const shared = await gitStateStore.load(projectPath, {
+					machine: owner,
+					background,
+					force
+				});
+				const status = shared ? upstreamFromState(shared) : await invoke<GitUpstreamStatus>('git_upstream_status', { projectPath }, { machine: owner, background });
 				// La macchina prima del valore: chi legge la mappa deve trovare
 				// già coerenti stato e proprietario.
 				this.upstreamOwner.set(key, owner);
@@ -428,6 +455,23 @@ class GithubStore {
 
 		this.upstreamPending.set(pendingKey, request);
 		return request;
+	}
+
+	/**
+	 * Stato Git di una copia annunciato dalla gemella (PF-L2/PF-L3): stesso
+	 * posto e stessa chiave di `loadUpstreamStatus`, cosi' tessera e pannello
+	 * mostrano il riassunto ricevuto senza una richiesta a ogni apertura
+	 * (PERF-005). La macchina va dichiarata: a parita' di percorso la copia
+	 * locale vincerebbe (R-MI-45). Non e' un gesto: nessun registro di errore.
+	 */
+	applyPeerSummary(machine: MachineId, projectPath: string, summary: GitUpstreamStatus): void {
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		if (!key) return;
+		this.upstreamOwner.set(key, machine);
+		this.upstreamByPath[key] = summary;
+		this.upstreamUpdatedAt.set(key, Date.now());
+		// Come `loadUpstreamStatus`: lo stato Git conferma l'identita' della copia.
+		projectStore.rememberGitIdentity(machine, projectPath, summary);
 	}
 
 	/**

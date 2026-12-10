@@ -386,6 +386,11 @@ function getOpenCanonicalPaths(): string[] {
 
 function enqueueGitFetch(force = false): void {
 	if (windowLabel !== 'main') return;
+	// PF-A1: fino alla riconciliazione `projects` contiene l'istantanea del
+	// primo fotogramma, che puo' nominare un repository tolto dal disco. Ogni
+	// ingresso (tick, fuoco, «esegui ora») passa di qui: nessun fetch prima.
+	// `startProjectJobs` lo rilancia appena i progetti sono quelli veri.
+	if (!projectStore.ready) return;
 	const targets = getOpenCanonicalPaths();
 	const now = Date.now();
 	for (const path of targets) {
@@ -416,6 +421,31 @@ function enqueueUpdateCheck(force = false): void {
 	if (!force && now - lastUpdateCheckAt < UPDATE_CHECK_MIN_INTERVAL_MS) return;
 	updateCheckPending = true;
 	void drain();
+}
+
+/**
+ * PF-Q7: il controllo aggiornamenti (Studio e `omp update --check`) va in rete
+ * con processi veri. All'avvio aspettava il proprio turno nella coda insieme
+ * all'apertura della prima sessione; ora parte dopo il primo `composer ready`
+ * (o dopo dieci secondi), quando la finestra e' gia' disegnata.
+ */
+function scheduleStartupUpdateCheck(): void {
+	if (typeof window === 'undefined') {
+		enqueueUpdateCheck(false);
+		return;
+	}
+	let fired = false;
+	let timer = 0;
+	const fire = () => {
+		if (fired) return;
+		fired = true;
+		window.clearTimeout(timer);
+		window.removeEventListener('studio-active-session-ready', fire);
+		enqueueUpdateCheck(false);
+		void drain();
+	};
+	timer = window.setTimeout(fire, 10_000);
+	window.addEventListener('studio-active-session-ready', fire, { once: true });
 }
 
 async function checkOmpUpdateSilently(): Promise<void> {
@@ -1058,12 +1088,31 @@ export const backgroundJobs = {
 			void drain();
 		}, TICK_MS);
 
-		// All'avvio accoda i controlli iniziali (AUT-094: nessun sweep automatico sessioni)
-		enqueueUpdateCheck(false);
-		enqueueSessionIndex(false);
-		enqueueGitFetch(false);
-		sweepUntitledTasks();
-		void drain();
+		// All'avvio accoda i controlli iniziali (AUT-094: nessun sweep automatico
+		// sessioni). I lavori che leggono i progetti aspettano la loro
+		// riconciliazione: prima `projects` contiene l'istantanea del disegno.
+		scheduleStartupUpdateCheck();
+		const startProjectJobs = () => {
+			enqueueSessionIndex(false);
+			enqueueGitFetch(false);
+			sweepUntitledTasks();
+			void drain();
+		};
+		if (projectStore.ready || typeof window === 'undefined') {
+			startProjectJobs();
+		} else {
+			// Il contratto c'e' sempre; il timer e' la rete per una finestra che
+			// non arriva mai (i job ripartono comunque dal tick).
+			const onReady = () => startProjectJobs();
+			window.addEventListener('studio-projects-ready', onReady, { once: true });
+			teardownListeners = (() => {
+				const inner = teardownListeners;
+				return () => {
+					window.removeEventListener('studio-projects-ready', onReady);
+					inner?.();
+				};
+			})();
+		}
 	},
 
 	destroy(): void {

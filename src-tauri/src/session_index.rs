@@ -278,6 +278,31 @@ pub fn parse_session_file(path: &Path) -> Option<ParsedSessionInfo> {
     })
 }
 
+/// Finestra di accorpamento delle sincronizzazioni in linea per progetto.
+const SYNC_COALESCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Ultima sincronizzazione per (cartella delle sessioni, progetto).
+static RECENT_SYNCS: LazyLock<Mutex<HashMap<(std::path::PathBuf, String), Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Sincronizzazione in linea di `sessions_list`/`sessions_search` (PERF-009).
+///
+/// Storico e ricerca chiamano a raffica (lista, poi ricerca a ogni tasto):
+/// entro `SYNC_COALESCE` dalla precedente per lo stesso progetto la scansione
+/// si salta. Il dato non e' mai piu' vecchio di due secondi, e la prima
+/// chiamata dopo una pausa rilegge cartelle e file come prima.
+pub fn sync_project_files_coalesced(index: &SessionIndex, sessions_dir: &Path, project_path: &str) {
+    let key = (sessions_dir.to_path_buf(), normalize_path_for_compare(project_path));
+    {
+        let mut recent = RECENT_SYNCS.lock().unwrap_or_else(|p| p.into_inner());
+        if recent.get(&key).is_some_and(|at| at.elapsed() < SYNC_COALESCE) {
+            return;
+        }
+        recent.insert(key, Instant::now());
+    }
+    let _ = index.sync_project_files(sessions_dir, project_path);
+}
+
 /// Gestore dell'indice SQLite per le sessioni di Studio.
 pub struct SessionIndex {
     conn: Mutex<Connection>,
@@ -310,7 +335,12 @@ impl SessionIndex {
              );
              CREATE INDEX IF NOT EXISTS idx_sessions_norm_project ON sessions(normalized_project_path);
              CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
-             CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_path ON sessions(path) WHERE path IS NOT NULL AND path != '';"
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_path ON sessions(path) WHERE path IS NOT NULL AND path != '';
+             -- Il mtime della cartella dice solo se sono entrate o uscite
+             -- sessioni (PF-A4): i file gia' indicizzati si controllano per
+             -- dimensione e mtime, perche' un titolo o un primo prompt nuovi
+             -- riscrivono il JSONL senza toccare la cartella.
+             DROP TABLE IF EXISTS session_folders;"
         ).map_err(|e| {
             crate::tr!(
                 format!("Inizializzazione schema indice sessioni fallita: {e}"),
@@ -459,6 +489,51 @@ impl SessionIndex {
             return resolve_entry_title(omp, header, studio);
         }
         None
+    }
+
+    /// Titoli risolti per piu' sessioni in una sola query.
+    ///
+    /// PF-Q8: lo storico di `omp` (`history.db`) e l'indice vivono in due file
+    /// SQLite diversi: quando una sessione dello storico non e' ancora
+    /// nell'indice si chiedeva il titolo una volta per riga. Qui la lista degli
+    /// id diventa una sola query, con lo stesso ordine di precedenza di
+    /// `get_title_for_session`.
+    pub fn titles_for(&self, session_ids: &[String]) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        if session_ids.is_empty() {
+            return out;
+        }
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut placeholders = String::with_capacity(2 * session_ids.len() - 1);
+        placeholders.push('?');
+        for _ in 1..session_ids.len() {
+            placeholders.push_str(",?");
+        }
+        let sql = format!(
+            "SELECT session_id, omp_title, header_title, studio_title FROM sessions WHERE session_id IN ({placeholders})"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map(
+            rusqlite::params_from_iter(session_ids.iter()),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        ) else {
+            return out;
+        };
+        for (id, omp, header, studio) in rows.flatten() {
+            if let Some(title) = resolve_entry_title(omp, header, studio) {
+                out.insert(id, title);
+            }
+        }
+        out
     }
 
     /// Sincronizza i titoli presenti nella tabella `session_titles` di `history.db`.
@@ -722,6 +797,11 @@ impl SessionIndex {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
             let mut check_stmt = conn.prepare("SELECT mtime, size FROM sessions WHERE path = ?1").ok();
 
+            // PF-A4: la lista delle cartelle decide solo l'appartenenza; qui si
+            // rileggono i metadati dei file gia' indicizzati di **questo**
+            // progetto (poche decine di `stat`), perche' appendere un titolo o
+            // il primo prompt cambia il file e non la cartella. Senza questo un
+            // titolo arrivato dopo resterebbe assente e l'ordinamento vecchio.
             for folder in folders.flatten() {
                 let folder_path = folder.path();
                 if !folder_path.is_dir() {
@@ -959,10 +1039,19 @@ pub fn get_session_index(app: &AppHandle) -> Result<Arc<SessionIndex>, String> {
 }
 
 /// Comando IPC: aggiorna incrementalmente l'indice delle sessioni su disco.
+/// Un solo giro di refresh alla volta (PF-A4): l'avvio ha un proprietario
+/// solo (il lavoro di fondo del frontend, che rispetta l'interruttore dei job)
+/// e due richieste non scansionano l'albero in parallelo.
+static REFRESH_GATE: Mutex<()> = Mutex::new(());
+
 #[command]
 pub async fn session_index_refresh(app: AppHandle) -> Result<SessionIndexStats, String> {
     let index = get_session_index(&app)?;
     tokio::task::spawn_blocking(move || {
+        // Chi arriva durante un giro aspetta e rifa' un giro incrementale
+        // (quasi nullo dopo il primo): niente conteggi a zero inventati, e un
+        // lock avvelenato da un panico precedente non blocca i successivi.
+        let _serializzato = REFRESH_GATE.lock().unwrap_or_else(|p| p.into_inner());
         let stats = index.refresh()?;
         // Ogni aggiornamento dell'indice lascia righe nel WAL: il rinnovo e' il
         // momento naturale per troncarlo (S9-08). Un errore del checkpoint non
@@ -1094,6 +1183,59 @@ mod tests {
         assert_eq!(stats4.updated, 0);
         assert_eq!(stats4.removed, 1);
         assert_eq!(index.get_title_for_session("s1"), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_sync_project_files_rilegge_file_modificati_e_nuovi() {
+        let temp_dir = std::env::temp_dir().join(format!("omp_test_files_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let project = "/repo/demo".to_string();
+        let folder_name = session_folder_candidates(&project).remove(0);
+        let folder = temp_dir.join("sessions").join(&folder_name);
+        fs::create_dir_all(&folder).unwrap();
+
+        let s1 = folder.join("s1.jsonl");
+        {
+            let mut f = File::create(&s1).unwrap();
+            f.write_all(b"{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/repo/demo\"}\n").unwrap();
+            f.write_all(b"{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"Ciao\"}}\n").unwrap();
+        }
+
+        let index = SessionIndex::open_in_memory().unwrap();
+        index.sync_project_files(&temp_dir.join("sessions"), &project).unwrap();
+        let listed = index.list_for_project(&project, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "s1");
+
+        // Un titolo scritto dopo cambia il file, non la cartella: la lista del
+        // progetto deve rileggerlo (PF-A4: cartella = appartenenza, file =
+        // contenuto).
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&s1).unwrap();
+            f.write_all(b"{\"type\":\"title\",\"title\":\"Titolo tardi\"}\n").unwrap();
+        }
+        index.sync_project_files(&temp_dir.join("sessions"), &project).unwrap();
+        assert_eq!(
+            index.get_title_for_session("s1"),
+            Some("Titolo tardi".to_string()),
+            "un titolo arrivato dopo deve comparire alla lettura successiva"
+        );
+
+        // Una sessione nuova compare con la stessa chiamata.
+        {
+            let mut f = File::create(folder.join("s2.jsonl")).unwrap();
+            f.write_all(b"{\"type\":\"session\",\"id\":\"s2\",\"cwd\":\"/repo/demo\"}\n").unwrap();
+        }
+        index.sync_project_files(&temp_dir.join("sessions"), &project).unwrap();
+        let ids: Vec<String> = index.list_for_project(&project, None).unwrap().into_iter().map(|e| e.id).collect();
+        assert!(ids.contains(&"s2".to_string()), "la sessione appena creata deve comparire: {ids:?}");
+
+        let titles = index.titles_for(&["s1".to_string(), "manca".to_string()]);
+        assert_eq!(titles.get("s1"), Some(&"Titolo tardi".to_string()));
+        assert!(!titles.contains_key("manca"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

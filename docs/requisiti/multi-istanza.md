@@ -737,7 +737,7 @@ L'utente inserisce un solo indirizzo, quello del relay di Studio Remote. Studio 
 
 ## R-MI-57 — Copie pronte quando ti siedi
 
-**Fonti:** F32. Precisa R-MI-26 («entro il successivo aggiornamento dello stato»).
+**Fonti:** F32. Precisa R-MI-26 («entro il successivo aggiornamento dello stato»). D-P3 del [piano prestazioni](prestazioni.md) approva l'annuncio delle cime con controllo nel battito al posto delle richieste ripetute fra peer aggiornati. Con un peer precedente resta il controllo periodico. Il comportamento e l'accettazione qui sotto restano invariati; la prova con due macchine è distinta dai test simulati.
 
 Il giro di sincronizzazione delle copie parte da solo, senza aspettare il minuto: quando l'altra macchina committa o cambia branch, quando torna in linea, quando la finestra torna in primo piano, quando si apre il progetto e quando un agente finisce il turno. Un giro fallito si ritenta con attesa crescente; se continua a fallire compare un avviso con il motivo, una volta sola finché il motivo non cambia. Una copia è «occupata» solo se un agente sta davvero lavorando o aspetta una risposta in quella cartella (su questa macchina o guidato da un'altra), se l'editor ha file non salvati di quella cartella o se un'automazione la tiene: una chat aperta e ferma, su questa o sull'altra macchina, e i file non salvati di un altro progetto non la occupano.
 

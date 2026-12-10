@@ -20,6 +20,7 @@ import {
 import type { LabFile, LabPreviewError } from './types.ts';
 import { LAB_JSX_DEV_SHIM } from './inspect/jsxDevShim.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { perfSpan } from '#lib/perf.ts';
 
 export interface LabCompileResult {
 	ok: boolean;
@@ -50,6 +51,8 @@ export async function ensureEsbuildInitialized(wasmUrl = '/lab/esbuild.wasm'): P
 	if (esbuildInitPromise) return esbuildInitPromise;
 
 	esbuildInitPromise = (async () => {
+		// PF-0.4: l'avvio di esbuild-wasm e' la parte fissa del primo build.
+		const closeSpan = perfSpan('lab', 'esbuild initialize');
 		try {
 			const maybeGlobal: Record<string, unknown> = globalThis;
 			const hasNodeProcess = 'process' in maybeGlobal && typeof maybeGlobal.process === 'object' && maybeGlobal.process !== null;
@@ -73,6 +76,8 @@ export async function ensureEsbuildInitialized(wasmUrl = '/lab/esbuild.wasm'): P
 				return;
 			}
 			throw err;
+		} finally {
+			closeSpan();
 		}
 	})();
 
@@ -86,23 +91,66 @@ function stripTailwindImports(css: string): string {
  * Compila il prototipo memorizzato nello snapshot VFS in un bundle ESM
  * e genera l'import map associata.
  */
-export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileResult> {
-	const errors: LabPreviewError[] = [];
-	const importMap: Record<string, string> = { ...LOCAL_VENDOR_SPECIFIERS };
-	const vfsMap = new Map<string, string>();
+/**
+ * Compilatore incrementale del Laboratorio (PF-P5).
+ *
+ * Il vecchio percorso creava un `new Worker` e un `esbuild.build` a ogni
+ * compilazione: il worker pagava l'avvio di esbuild-wasm (centinaia di ms) e
+ * il build rileggeva tutto. Qui il contesto esbuild resta vivo e `rebuild()`
+ * riusa la cache: cambiano solo i file toccati. Una modifica all'entry o al
+ * `package.json` ricrea il contesto, perche' cambia la forma del grafo.
+ */
+export class LabIncrementalCompiler {
+	private contents = new Map<string, string>();
+	private dependencies: Record<string, string> = {};
+	private errors: LabPreviewError[] = [];
+	private cssParts: string[] = [];
+	private importMap: Record<string, string> = { ...LOCAL_VENDOR_SPECIFIERS };
+	private context: esbuild.BuildContext | null = null;
+	private contextKey = '';
+	private plugin: esbuild.Plugin | null = null;
 
-	for (const file of files) {
-		vfsMap.set(normalizeVfsPath(file.path), file.content);
+	/** Coda delle compilazioni: una alla volta, nell'ordine di arrivo. */
+	private queue: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * Compila (o ricompila) l'albero di file indicato. Le chiamate si mettono
+	 * in fila: lo stato e' condiviso (contenuti, CSS, errori) e due
+	 * compilazioni sovrapposte (due corsie, due salvataggi) mescolerebbero i
+	 * sorgenti dell'una nel bundle dell'altra.
+	 */
+	compile(files: LabFile[]): Promise<LabCompileResult> {
+		const run = this.queue.then(() => this.compileNow(files));
+		this.queue = run.catch(() => undefined);
+		return run;
 	}
 
-	// 1. Parsing package.json
-	let dependencies: Record<string, string> = {};
+	private async compileNow(files: LabFile[]): Promise<LabCompileResult> {
+		// Gli oggetti di stato si svuotano invece di essere sostituiti: il
+		// plugin esbuild li cattura alla prima compilazione e deve vedere i
+		// contenuti aggiornati al `rebuild()` successivo.
+		const errors = this.errors;
+		errors.length = 0;
+		const cssParts = this.cssParts;
+		cssParts.length = 0;
+		const vfsMap = this.contents;
+		vfsMap.clear();
+		for (const file of files) {
+			vfsMap.set(normalizeVfsPath(file.path), file.content);
+		}
+		const importMap = this.importMap;
+		for (const key of Object.keys(importMap)) delete importMap[key];
+		Object.assign(importMap, LOCAL_VENDOR_SPECIFIERS);
+
+	// 1. Parsing package.json (aggiornato in place: il plugin lo legge)
+	const dependencies = this.dependencies;
+	for (const key of Object.keys(dependencies)) delete dependencies[key];
 	const packageJsonRaw = vfsMap.get('/package.json');
 	if (packageJsonRaw) {
 		try {
 			const parsed = JSON.parse(packageJsonRaw);
 			if (parsed && typeof parsed.dependencies === 'object' && parsed.dependencies !== null) {
-				dependencies = parsed.dependencies as Record<string, string>;
+				Object.assign(dependencies, parsed.dependencies as Record<string, string>);
 			}
 		} catch {
 			errors.push({
@@ -130,15 +178,14 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
 		});
 		return {
 			ok: false,
-			errors,
+			errors: [...errors],
 			compiledJs: '',
 			compiledCss: '',
-			importMap
+			importMap: { ...importMap }
 		};
 	}
 
 	// 3. Raccoglie CSS iniziale
-	const cssParts: string[] = [];
 	for (const [path, content] of vfsMap.entries()) {
 		if (path.endsWith('.css')) {
 			const stripped = stripTailwindImports(content);
@@ -146,10 +193,10 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
 		}
 	}
 
-	// 4. Plugin VFS per esbuild
-	const vfsPlugin: esbuild.Plugin = {
+	// 4. Plugin VFS per esbuild (creato una volta: legge lo stato mutabile)
+	const vfsPlugin = this.plugin ?? {
 		name: 'lab-vfs-resolver',
-		setup(build) {
+		setup(build: esbuild.PluginBuild) {
 			// Runtime JSX di sviluppo: modulo virtuale che aggiunge la mappa sorgente.
 			// Va registrato prima del risolutore dei bare specifier.
 			build.onResolve({ filter: /^react\/jsx-dev-runtime$/ }, () => ({
@@ -330,10 +377,10 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
 		if (errors.length > 0) {
 			return {
 				ok: false,
-				errors,
+				errors: [...errors],
 				compiledJs: '',
 				compiledCss: cssParts.join('\n\n'),
-				importMap
+				importMap: { ...importMap }
 			};
 		}
 
@@ -343,7 +390,7 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
 			errors: [],
 			compiledJs,
 			compiledCss: cssParts.join('\n\n'),
-			importMap
+			importMap: { ...importMap }
 		};
 	} catch (err: unknown) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -353,18 +400,127 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
 		});
 		return {
 			ok: false,
-			errors,
+			errors: [...errors],
 			compiledJs: '',
 			compiledCss: cssParts.join('\n\n'),
-			importMap
+			importMap: { ...importMap }
 		};
+	}
+	}
+
+	/** Chiude il contesto esbuild (e la sua cache) quando il compilatore non serve piu'. */
+	async dispose(): Promise<void> {
+		await this.queue;
+		const context = this.context;
+		this.context = null;
+		this.contextKey = '';
+		await context?.dispose().catch(() => undefined);
+	}
+}
+
+/** Compilazione una tantum: stesso motore, contesto creato e chiuso qui. */
+export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileResult> {
+	const compiler = new LabIncrementalCompiler();
+	try {
+		return await compiler.compile(files);
+	} finally {
+		await compiler.dispose();
 	}
 }
 
 /**
- * Esegue la compilazione nel Web Worker dedicato per non bloccare il thread UI.
- * Se l'ambiente non supporta Worker, ripiega sulla compilazione diretta.
+ * Worker *persistente* della compilazione (PF-P5).
+ *
+ * Prima ogni compilazione creava un `new Worker` e lo terminava: l'avvio del
+ * worker e l'inizializzazione di esbuild-wasm (centinaia di millisecondi su
+ * Windows) si pagavano a ogni salvataggio. Il worker vive quanto la finestra e
+ * dentro di se' tiene un `LabIncrementalCompiler`, quindi `rebuild()` riusa la
+ * cache di esbuild. Si ricrea solo dopo un errore o un timeout.
  */
+interface CompileWorkerPending {
+	resolve: (result: LabCompileResult) => void;
+	timer: ReturnType<typeof setTimeout>;
+}
+
+let compileWorker: Worker | null = null;
+let compileSeq = 0;
+let lastCompiled: { signature: string; result: LabCompileResult } | null = null;
+const compilePending = new Map<number, CompileWorkerPending>();
+
+/** Firma del contenuto: stesso snapshot -> stesso risultato, senza compilare. */
+export function snapshotSignature(files: LabFile[]): string {
+	let hash = 0x811c9dc5;
+	const mix = (text: string) => {
+		for (let i = 0; i < text.length; i += 1) {
+			hash ^= text.charCodeAt(i);
+			hash = Math.imul(hash, 0x01000193);
+		}
+		hash ^= 0x1f;
+	};
+	for (const file of files) {
+		mix(file.path);
+		mix(file.content);
+	}
+	return `${files.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function timeoutResult(timeoutMs: number): LabCompileResult {
+	return {
+		ok: false,
+		errors: [
+			{
+				kind: 'compile',
+				message: m.l10n_lab_remote_compile_timeout({ ms: String(timeoutMs) })
+			}
+		],
+		compiledJs: '',
+		compiledCss: '',
+		importMap: { ...LOCAL_VENDOR_SPECIFIERS }
+	};
+}
+
+function ensureCompileWorker(): Worker | null {
+	if (typeof Worker === 'undefined') return null;
+	if (compileWorker) return compileWorker;
+	try {
+		const created = new Worker(new URL('./compiler-worker.ts', import.meta.url), {
+			type: 'module',
+			name: 'omp-lab-compiler'
+		});
+		created.onmessage = (event: MessageEvent<{ id: number; result: LabCompileResult }>) => {
+			const pending = compilePending.get(event.data?.id);
+			if (!pending) return;
+			compilePending.delete(event.data.id);
+			clearTimeout(pending.timer);
+			pending.resolve(event.data.result);
+		};
+		created.onerror = () => resetCompileWorker(m.l10n_lab_remote_compile_worker_error());
+		compileWorker = created;
+	} catch {
+		compileWorker = null;
+	}
+	return compileWorker;
+}
+
+/** Chiude il worker e sblocca chi aspettava con l'errore indicato. */
+function resetCompileWorker(message: string): void {
+	compileWorker?.terminate();
+	compileWorker = null;
+	const waiting = [...compilePending.values()];
+	compilePending.clear();
+	for (const pending of waiting) {
+		clearTimeout(pending.timer);
+		pending.resolve({
+			ok: false,
+			errors: [{ kind: 'compile', message }],
+			compiledJs: '',
+			compiledCss: '',
+			importMap: { ...LOCAL_VENDOR_SPECIFIERS }
+		});
+	}
+}
+
+/** Compila nel worker persistente; `Worker` assente (test Node) -> compilazione diretta. */
 export async function compileLabPrototypeInWorker(
 	files: LabFile[],
 	options?: { timeoutMs?: number }
@@ -373,77 +529,38 @@ export async function compileLabPrototypeInWorker(
 		return compileLabPrototype(files);
 	}
 
+	const signature = snapshotSignature(files);
+	if (lastCompiled?.signature === signature) return lastCompiled.result;
+
+	const instance = ensureCompileWorker();
+	if (!instance) return compileLabPrototype(files);
+
 	const timeoutMs = options?.timeoutMs ?? 15_000;
-
+	const id = ++compileSeq;
 	const { promise, resolve } = Promise.withResolvers<LabCompileResult>();
-	let finished = false;
-	let worker: Worker | null = null;
-	let timer: number | null = null;
-
-	const cleanup = () => {
-		if (timer !== null) {
-			clearTimeout(timer);
-			timer = null;
+	const timer = setTimeout(() => {
+		compilePending.delete(id);
+		resetCompileWorker(m.l10n_lab_remote_compile_timeout({ ms: String(timeoutMs) }));
+	}, timeoutMs);
+	compilePending.set(id, {
+		timer,
+		resolve: (result) => {
+			lastCompiled = { signature, result };
+			resolve(result);
 		}
-		if (worker) {
-			worker.terminate();
-			worker = null;
-		}
-	};
-
+	});
 	try {
-		worker = new Worker(new URL('./compiler-worker.ts', import.meta.url), {
-			type: 'module'
-		});
-
-		timer = window.setTimeout(() => {
-			if (finished) return;
-			finished = true;
-			cleanup();
-			resolve({
-				ok: false,
-				errors: [
-					{
-						kind: 'compile',
-						message: m.l10n_lab_remote_compile_timeout({ ms: String(timeoutMs) })
-					}
-				],
-				compiledJs: '',
-				compiledCss: '',
-				importMap: { ...LOCAL_VENDOR_SPECIFIERS }
-			});
-		}, timeoutMs);
-
-		worker.onmessage = (event: MessageEvent<LabCompileResult>) => {
-			if (finished) return;
-			finished = true;
-			cleanup();
-			resolve(event.data);
-		};
-
-		worker.onerror = (err) => {
-			if (finished) return;
-			finished = true;
-			cleanup();
-			resolve({
-				ok: false,
-				errors: [
-					{
-						kind: 'compile',
-						message: err.message || m.l10n_lab_remote_compile_worker_error()
-					}
-				],
-				compiledJs: '',
-				compiledCss: '',
-				importMap: { ...LOCAL_VENDOR_SPECIFIERS }
-			});
-		};
-
-		worker.postMessage(files);
-	} catch {
-		cleanup();
-		return compileLabPrototype(files);
+		instance.postMessage({ id, files });
+	} catch (err) {
+		compilePending.delete(id);
+		clearTimeout(timer);
+		resetCompileWorker(err instanceof Error ? err.message : String(err));
 	}
-
 	return promise;
+}
+
+/** Chiude il worker di compilazione (smontaggio, test). */
+export function disposeLabCompileWorker(): void {
+	resetCompileWorker('disposed');
+	lastCompiled = null;
 }

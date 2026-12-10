@@ -54,11 +54,10 @@ function assertLaunched(source: string, fileName: string, where: string): void {
 }
 
 describe('Estensioni incluse nel binario e avviate con -e', () => {
-	it('studio-headsup e studio-docs sono caricate sia dal PTY sia da rpc_open', () => {
+	it('studio-headsup e studio-docs sono caricate dal PTY', () => {
 		for (const fileName of ['studio-headsup.ts', 'studio-docs.ts']) {
 			assertIncluded(fileName);
 			assertLaunched(PTY, fileName, 'pty/mod.rs');
-			assertLaunched(RPC, fileName, 'rpc/mod.rs');
 		}
 	});
 

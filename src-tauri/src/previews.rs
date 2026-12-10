@@ -243,6 +243,9 @@ fn setup_previews_watcher(
     (None, false)
 }
 
+/// Cadenza della pulizia della cartella di scambio: a tempo, non a ogni conferma.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Avvia il watcher dei prototipi all'avvio dell'app. Un thread a eventi con
 /// debounce di 150 ms e controllo di sicurezza ogni 60 s (PERF-14): nessun polling a 2 Hz.
 pub fn spawn_watcher(app: AppHandle) {
@@ -260,6 +263,8 @@ pub fn spawn_watcher(app: AppHandle) {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (mut watcher, mut watching_target) = setup_previews_watcher(&dir, tx.clone());
+        let mut last_prune = std::time::Instant::now();
+        prune_stale_files(&dir);
 
         loop {
             // Timeout allungato a 60 s per ridurre i risvegli periodici a riposo (PERF-14).
@@ -268,6 +273,12 @@ pub fn spawn_watcher(app: AppHandle) {
                     // Debounce di 150 ms per raggruppare scritture rapide dello stesso file
                     std::thread::sleep(Duration::from_millis(150));
                     while rx.try_recv().is_ok() {}
+                    // Anche con eventi continui la pulizia a tempo deve avvenire
+                    // (PF-P4): qui non si aspetta il ramo di timeout.
+                    if last_prune.elapsed() >= PRUNE_INTERVAL {
+                        prune_stale_files(&dir);
+                        last_prune = std::time::Instant::now();
+                    }
 
                     // Se stavamo osservando il genitore in attesa della creazione della cartella,
                     // passiamo a osservare direttamente il target non appena esiste.
@@ -282,7 +293,12 @@ pub fn spawn_watcher(app: AppHandle) {
                     scan_and_emit(&app, &state);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    // Rescan di sicurezza periodico ogni 60 s (PERF-14)
+                    // Pulizia a tempo della cartella di scambio (PF-P4) e rescan
+                    // di sicurezza periodico ogni 60 s (PERF-14).
+                    if last_prune.elapsed() >= PRUNE_INTERVAL {
+                        prune_stale_files(&dir);
+                        last_prune = std::time::Instant::now();
+                    }
                     if !dir.exists() || watcher.is_none() || !watching_target {
                         let _ = std::fs::create_dir_all(&dir);
                         let (new_watcher, target) = setup_previews_watcher(&dir, tx.clone());
@@ -304,6 +320,20 @@ pub fn spawn_watcher(app: AppHandle) {
 /// Scrive atomicamente il file di ack `<id>.ack.json` nella cartella previews.
 /// Valida il charset dell'identificatore per prevenire directory traversal.
 fn studio_preview_ack_sync(id: String, ack: serde_json::Value) -> Result<(), String> {
+    let Some(dir) = previews_dir() else {
+        return Err(crate::tr!(
+            "Impossibile risolvere la cartella delle anteprime",
+            "Could not resolve the previews folder"
+        ).to_string());
+    };
+    write_ack_in(&dir, &id, &ack)
+}
+
+/// Scrittura dell'ack in una cartella esplicita (test compresi). La pulizia dei
+/// file vecchi non avviene qui: farla a ogni conferma rileggeva la cartella
+/// (e cancellava file) per ogni anteprima, come prima (PF-P4). La fa il
+/// watcher, una volta al minuto.
+fn write_ack_in(dir: &Path, id: &str, ack: &serde_json::Value) -> Result<(), String> {
     let clean_id = id.trim();
     if clean_id.is_empty() || clean_id.len() > 128 {
         return Err(crate::tr!(
@@ -318,21 +348,12 @@ fn studio_preview_ack_sync(id: String, ack: serde_json::Value) -> Result<(), Str
         ).to_string());
     }
 
-    let Some(dir) = previews_dir() else {
-        return Err(crate::tr!(
-            "Impossibile risolvere la cartella delle anteprime",
-            "Could not resolve the previews folder"
-        ).to_string());
-    };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
         return Err(crate::tr!(
             format!("Impossibile creare la cartella delle anteprime: {e}"),
             format!("Could not create the previews folder: {e}")
         ));
     }
-    // Un ack arrivato dopo che lo strumento ha smesso di attenderlo non verrebbe mai letto:
-    // si eliminano qui gli ack orfani, cosi' la cartella non cresce senza limite.
-    prune_stale_acks(&dir);
 
     let ack_file = dir.join(format!("{clean_id}.ack.json"));
     let tmp_file = dir.join(format!(
@@ -344,7 +365,7 @@ fn studio_preview_ack_sync(id: String, ack: serde_json::Value) -> Result<(), Str
             .unwrap_or(0)
     ));
 
-    let json_bytes = serde_json::to_vec_pretty(&ack)
+    let json_bytes = serde_json::to_vec_pretty(ack)
         .map_err(|e| {
             crate::tr!(
                 format!("Serializzazione ack fallita: {e}"),
@@ -388,18 +409,83 @@ pub async fn studio_preview_ack(id: String, ack: serde_json::Value) -> Result<()
     })?
 }
 
-fn prune_stale_acks(dir: &Path) {
+/// Impronta leggera di un file del prototipo (PF-P6): l'anteprima la legge al
+/// fuoco della finestra e rilegge il contenuto solo se e' cambiata. Su un
+/// progetto di un'altra macchina evita di trasferire il file a ogni fuoco.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFileStamp {
+    pub exists: bool,
+    /// Millisecondi dall'epoca dell'ultima modifica; 0 se il file system non la da'.
+    pub modified: u64,
+    pub size: u64,
+}
+
+/// Percorso del prototipo confinato nella radice del progetto: la stessa
+/// proprieta' di `resolve_path` dei progetti, senza risolverne i nomi ambigui
+/// (qui serve solo sapere se il file che l'anteprima mostra e' cambiato).
+fn preview_file_stamp(project_path: &str, rel: &str) -> Result<PreviewFileStamp, String> {
+    let missing = Ok(PreviewFileStamp { exists: false, modified: 0, size: 0 });
+    if project_path.trim().is_empty() || rel.trim().is_empty() || rel.contains('\0') {
+        return missing;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let clean_project_path = project_path.replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    let clean_project_path = project_path.to_string();
+    let Ok(base) = std::fs::canonicalize(&clean_project_path) else { return missing };
+    let relative = rel.replace('\\', "/");
+    let Ok(target) = std::fs::canonicalize(base.join(relative.trim_start_matches('/'))) else {
+        return missing;
+    };
+    if !target.starts_with(&base) || !target.is_file() {
+        return missing;
+    }
+    let meta = std::fs::metadata(&target).map_err(|e| {
+        crate::tr!(
+            format!("Lettura dei metadati del prototipo fallita: {e}"),
+            format!("Reading the prototype metadata failed: {e}")
+        )
+    })?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(PreviewFileStamp { exists: true, modified, size: meta.len() })
+}
+
+#[tauri::command]
+pub async fn preview_file_mtime(project_path: String, rel: String) -> Result<PreviewFileStamp, String> {
+    let _span = crate::perf_trace::span("preview", "preview_file_mtime");
+    tokio::task::spawn_blocking(move || preview_file_stamp(&project_path, &rel))
+        .await
+        .map_err(|e| {
+            crate::tr!(
+                format!("Task preview_file_mtime fallito: {e}"),
+                format!("preview_file_mtime task failed: {e}")
+            )
+        })?
+}
+
+/// Pulizia a tempo della cartella di scambio (PF-P4): ack non letti e JSON di
+/// scambio consumati (l'estensione li lascia li') piu' vecchi di dieci minuti.
+/// Chiamata dal watcher una volta al minuto e all'avvio, mai da una conferma.
+fn prune_stale_files(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let max_age = std::time::Duration::from_secs(600);
     for entry in entries.flatten() {
         let path = entry.path();
-        let is_ack = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(".ack.json"));
-        if !is_ack {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // `.` nascosti sono file temporanei in scrittura: non si toccano.
+        if name.starts_with('.') {
+            continue;
+        }
+        let is_exchange = name.ends_with(".ack.json") || name.ends_with(".json");
+        if !is_exchange {
             continue;
         }
         let stale = entry
@@ -596,6 +682,61 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0, valid);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PF-P4: la conferma non pulisce la cartella (lo faceva a ogni ack,
+    /// rileggendola per intero) e la pulizia a tempo toglie ack e JSON vecchi.
+    #[test]
+    fn ack_write_does_not_prune_and_the_timer_does() {
+        let dir = std::env::temp_dir().join(format!("omp-test-prev-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        write_preview(&dir.join("stale.ack.json"), "{}", old);
+        write_preview(&dir.join("consumed.json"), "{}", old);
+        write_preview(&dir.join(".pending.json.tmp"), "{}", old);
+
+        write_ack_in(&dir, "fresh", &serde_json::json!({ "ok": true })).unwrap();
+        assert!(dir.join("fresh.ack.json").exists());
+        assert!(dir.join("stale.ack.json").exists(), "la conferma non deve cancellare nulla");
+        assert!(dir.join("consumed.json").exists());
+
+        prune_stale_files(&dir);
+        assert!(dir.join("fresh.ack.json").exists());
+        assert!(!dir.join("stale.ack.json").exists());
+        assert!(!dir.join("consumed.json").exists());
+        assert!(dir.join(".pending.json.tmp").exists(), "i temporanei in scrittura restano");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PF-P6: l'impronta legge solo i metadati e resta confinata nel progetto.
+    #[test]
+    fn preview_file_stamp_is_confined_and_tracks_changes() {
+        let root = std::env::temp_dir().join(format!("omp-test-prev-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proto")).unwrap();
+        std::fs::write(root.join("proto/card.html"), "<p>uno</p>").unwrap();
+        let root_str = root.to_string_lossy().to_string();
+
+        let first = preview_file_stamp(&root_str, "proto/card.html").unwrap();
+        assert!(first.exists);
+        assert_eq!(first.size, "<p>uno</p>".len() as u64);
+        let unchanged = preview_file_stamp(&root_str, "proto/card.html").unwrap();
+        assert_eq!(first.modified, unchanged.modified);
+
+        std::fs::write(root.join("proto/card.html"), "<p>due righe</p>").unwrap();
+        let second = preview_file_stamp(&root_str, "proto/card.html").unwrap();
+        assert_eq!(
+            second.size,
+            "<p>due righe</p>".len() as u64,
+            "la dimensione nuova dice che il file e' cambiato"
+        );
+
+        assert!(!preview_file_stamp(&root_str, "proto/missing.html").unwrap().exists);
+        // Fuori dalla radice: non si legge nulla.
+        assert!(!preview_file_stamp(&root_str, "../escape.html").unwrap().exists);
+        assert!(!preview_file_stamp("", "proto/card.html").unwrap().exists);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

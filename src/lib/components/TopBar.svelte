@@ -31,6 +31,7 @@
 	} from '#lib/stores/gitDiff.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import {
 		IconChevronDown,
 		IconChevronLeft,
@@ -69,7 +70,7 @@
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import { deleteLabPrototype } from '#lib/lanes/laneLifecycle.ts';
 	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
-	import { createAdaptivePoller } from '#lib/utils/windowActivity.svelte.ts';
+	import { createGitSafetyPoller, planGitSafetyCheck } from '#lib/stores/gitPoll.ts';
 
 	let {
 		onUsageClick, onNewProject, onSettingsClick, onSetupClick, onQueueClick,
@@ -458,10 +459,12 @@
 		const end = perfSpan('poll', `topbar ${project.name} reason=${reason}`);
 		try {
 			const [, upstream] = await Promise.all([
-				gitDiffStore.load(workspacePath, force),
+				gitDiffStore.load(workspacePath, force, true),
 				// La macchina che possiede la copia va dichiarata: a parità di
 				// percorso `machineOfPath` sceglierebbe quella locale.
-				githubStore.loadUpstreamStatus(identityPath, force, project.machineId)
+				// PF-Q3: i poll viaggiano come `background`: non occupano i posti
+				// dei gesti e non accendono il chip «Macchine».
+				githubStore.loadUpstreamStatus(identityPath, force, project.machineId, true)
 			]);
 			return upstream !== null;
 		} finally {
@@ -493,6 +496,9 @@
 	 * venivano mai lette senza un clic.
 	 */
 	const bootedProjects = new Set<string>();
+	/** Percorsi il cui watcher e' stato acceso, per progetto: si spengono alla
+	 * chiusura del progetto o della corsia (P2-9). */
+	const watchedProjectPaths = new Map<string, string[]>();
 	const bootQueue: string[] = [];
 	let bootRunning = false;
 	let bootStopped = false;
@@ -537,6 +543,12 @@
 				// Segnata prima della lettura: una riesecuzione dell'effetto la
 				// esclude, ma il giro già partito arriva comunque in fondo.
 				bootedProjects.add(id);
+				watchedProjectPaths.set(
+					id,
+					[project.lane.workspacePath, project.canonicalProjectPath]
+						.filter((path): path is NonNullable<typeof path> => path != null)
+						.map((path) => String(path))
+				);
 				const read = await refreshTopBarProject(project, 'boot', true);
 				// Una copia remota che non ha risposto non e' «letta»: si riprova
 				// da sola invece di lasciare la tessera senza stato git finche'
@@ -564,6 +576,13 @@
 		// torna va riletta: senza questo il segno restava per sempre.
 		const present = new Set<string>(projects.map((p) => p.id));
 		for (const id of bootedProjects) if (!present.has(id)) bootedProjects.delete(id);
+		// Progetti chiusi: il loro watcher va spento, non deve restare acceso
+		// (e accumulare handle di sistema) fino al riavvio (P2-9).
+		for (const [id, paths] of watchedProjectPaths) {
+			if (present.has(id)) continue;
+			watchedProjectPaths.delete(id);
+			for (const path of paths) void gitStateStore.unwatch(path);
+		}
 		const pending = projects
 			.filter((p) => p.id !== activeId && p.lane.kind !== 'lab' && p.lane.workspacePath && !bootedProjects.has(p.id))
 			.map((p, index) => ({ p, index, known: p.canonicalProjectPath ? projectStore.knownIdentityOf(p) : null }))
@@ -578,10 +597,13 @@
 		if (!bootStopped) void drainBootQueue();
 
 		const handleGitRefresh = (event: Event) => {
-			const projectPath = (event as CustomEvent<GitStatusRefreshDetail>).detail?.projectPath;
+			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
+			const projectPath = detail?.projectPath;
+			const sourceMachine = detail?.machine;
 			if (projectPath) {
 				const key = normalizeProjectPath(projectPath).toLowerCase();
 				const proj = projectStore.projects.find((p) =>
+					(sourceMachine === undefined || p.machineId === sourceMachine) &&
 					[p.lane.workspacePath, p.canonicalProjectPath].some(
 						(candidate) => candidate && normalizeProjectPath(candidate).toLowerCase() === key
 					)
@@ -601,20 +623,52 @@
 			}
 		};
 
-		// Poller adattivo locale da 15 s: rallenta a 60 s quando la finestra e' visibile
-		// ma non a fuoco (es. secondo monitor) per non sprecare spawn git; si sospende
-		// del tutto se nascosta e si riaggiorna al rientro a fuoco (cooldown 5 s).
-		const poller = createAdaptivePoller({
-			focusedIntervalMs: 15_000,
-			unfocusedIntervalMs: 60_000,
-			cooldownMs: 5_000,
-			action: (reason) => {
+		// PF-G2: i poll sono un controllo di sicurezza, non il modo normale di
+		// accorgersi dei cambiamenti (quello e' `git://state`). Ogni cinque
+		// minuti, e al rientro a fuoco: il progetto attivo si rilegge; per gli
+		// altri si confronta prima l'impronta dei file Git (mtime, nessun
+		// processo) e si legge solo se e' cambiata. Prima erano 15/60 s per
+		// ogni progetto, cioe' ~42 processi `git` al minuto a Studio fermo.
+		let safetyRunning = false;
+		async function runSafetyCheck(reason: 'interval' | 'focus'): Promise<void> {
+			if (safetyRunning) return;
+			safetyRunning = true;
+			try {
 				const active = projectStore.projects.find((p) => p.id === projectStore.activeId);
-				if (active) {
-					void refreshTopBarProject(active, reason, false);
+				const plan = planGitSafetyCheck(
+					projectStore.projects.map((p) => ({
+						id: p.id,
+						lab: p.lane.kind === 'lab',
+						workspacePath: p.lane.kind !== 'lab' ? (p.lane.workspacePath ?? null) : null
+					})),
+					active?.id ?? null
+				);
+				// Il controllo di sicurezza rilegge per davvero: la cache non
+				// deve poter restituire un evento perso (P0-1).
+				if (active) void refreshTopBarProject(active, reason, true);
+				for (const id of plan.fingerprint) {
+					const project = projectStore.projects.find((p) => p.id === id);
+					if (!project?.lane.workspacePath) continue;
+					const changed = await gitStateStore.fingerprintChanged(project.lane.workspacePath, {
+						machine: project.machineId
+					});
+					if (changed) void refreshTopBarProject(project, reason, true);
 				}
+			} finally {
+				safetyRunning = false;
+			}
+		}
+
+		const poller = createGitSafetyPoller({
+			run: (reason) => {
+				void runSafetyCheck(reason);
 			}
 		});
+
+		const onSafetyFocus = () => poller.notifyFocus();
+		const onSafetyVisibility = () => poller.notifyVisibility();
+		window.addEventListener('focus', onSafetyFocus);
+		document.addEventListener('visibilitychange', onSafetyVisibility);
 
 		window.addEventListener('git-status-refresh', handleGitRefresh);
 
@@ -623,7 +677,9 @@
 		// (R-MI-45). Si ferma solo quando la barra viene smontata.
 		return () => {
 			window.removeEventListener('git-status-refresh', handleGitRefresh);
-			poller.destroy();
+			window.removeEventListener('focus', onSafetyFocus);
+			document.removeEventListener('visibilitychange', onSafetyVisibility);
+			poller.stop();
 		};
 	});
 

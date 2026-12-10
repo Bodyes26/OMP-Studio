@@ -2,7 +2,8 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import ProjectScope from '#lib/backend/ProjectScope.svelte';
 	import { attachEditorContext } from '#lib/editor/editorContext.ts';
-	import { perfMark } from '#lib/perf.ts';
+	import { perfMark, perfSpan } from '#lib/perf.ts';
+	import { perfLegacy } from '#lib/perfLegacy.ts';
 	import { promptBus } from '#lib/agent/promptBus.ts';
 	import type TerminalSurface from '#lib/terminal/Terminal.svelte';
 	import TerminalStopButton from '#lib/terminal/TerminalStopButton.svelte';
@@ -1038,7 +1039,13 @@
 		const unlistenPreview = listen<LanePreviewPayload>('preview://new', (e) => {
 			const payload = e.payload;
 			if (!payload) return;
-			openSurfaceWhenUsedLast(() => routeSurface('preview://new', payload));
+			// PF-0.4: dall'evento alla superficie aperta (l'attesa dell'host
+			// nascosto ha il suo span, `event to ack`).
+			const closeOpen = perfSpan('preview', 'event to surface(open)');
+			openSurfaceWhenUsedLast(() => {
+				routeSurface('preview://new', payload);
+				closeOpen();
+			});
 		});
 
 		// R-MI-77: la macchina che esegue manda il suo payload con il nome della
@@ -2008,8 +2015,15 @@
 		return session;
 	}
 
-	// Coda di preriscaldamento seriale per le sessioni GUI non attive all'avvio.
-	// Evita che all'apertura dell'app partano 3-5 processi omp in parallelo.
+	// Coda di preriscaldamento per le sessioni GUI non attive all'avvio.
+	// PF-A2: prima l'attiva, poi le altre a gruppi di due — il numero misurato
+	// sui dodici progetti — cosi' non partono tutte insieme ma nemmeno una per
+	// volta con l'attesa di ognuna sulla strada della successiva.
+	const WARMUP_CONCURRENCY = 2;
+	// Il budget copre apertura **e** attesa di prontezza: una macchina remota
+	// che aspetta il primo riepilogo dell'host non deve tenere fermi i progetti
+	// locali della stessa fila.
+	const WARMUP_ITEM_BUDGET_MS = 20_000;
 	type WarmupItem = {
 		projectId: string;
 		session: AgentSession;
@@ -2044,20 +2058,46 @@
 				await activeSession.waitUntilReady(7000);
 			}
 
-			// Preriscalda le altre sessioni una alla volta in serie
+			// PF-A2: le altre sessioni aprono a gruppi di due, non una alla
+			// volta: in serie ogni attesa di 7 s (omp che non risponde, macchina
+			// lenta) bloccava le successive e dodici progetti duravano 8,5-30 s.
+			// Il progetto attivo e' gia' pronto qui sopra: la concorrenza non lo
+			// tocca. L'interruttore `sessionPriority` riporta la serie di prima.
+			const concurrency = perfLegacy('sessionPriority') ? 1 : WARMUP_CONCURRENCY;
+			// Le sessioni di questa macchina vanno davanti: se un lotto contiene
+			// una macchina remota lenta, i locali non aspettano il suo turno.
+			const ownMachine = (item: WarmupItem) =>
+				!item.session.machineId || item.session.machineId === LOCAL_MACHINE;
+			const withBudget = (work: Promise<unknown>): Promise<void> =>
+				new Promise<void>((resolve) => {
+					const timer = window.setTimeout(resolve, WARMUP_ITEM_BUDGET_MS);
+					void work
+						.catch(() => {})
+						.finally(() => {
+							window.clearTimeout(timer);
+							resolve();
+						});
+				});
 			while (warmupQueue.length > 0) {
-				const next = warmupQueue.shift();
-				if (!next) break;
-
-				if (next.session.isOpen || next.session.isOpening || next.session.exited) {
-					continue;
-				}
-
-				// D6: un'apertura fallita non deve diventare una rejection non
-				// gestita; la macchina potrebbe essere caduta fra i due istanti.
-				void next.session.ensureOpen(next.resumeSessionId)
-					.catch((error) => studioLog.warn('session', `apertura ${next.projectId} non riuscita: ${String(error)}`));
-				await next.session.waitUntilReady(7000);
+				warmupQueue = [...warmupQueue.filter(ownMachine), ...warmupQueue.filter((item) => !ownMachine(item))];
+				const batch = warmupQueue.splice(0, concurrency);
+				const live = batch.filter(
+					(next) => !(next.session.isOpen || next.session.isOpening || next.session.exited)
+				);
+				if (live.length === 0) continue;
+				await Promise.all(
+					live.map((next) =>
+						withBudget(
+							next.session
+								// D6: un'apertura fallita non deve diventare una rejection non
+								// gestita; la macchina potrebbe essere caduta fra i due istanti.
+								// Nessuno guarda queste chat: niente lettura della coda.
+								.ensureOpen(next.resumeSessionId, { tail: false })
+								.then(() => next.session.waitUntilReady(7000))
+								.catch((error) => studioLog.warn('session', `apertura ${next.projectId} non riuscita: ${String(error)}`))
+						)
+					)
+				);
 			}
 		} finally {
 			isWarmingUp = false;
@@ -2084,6 +2124,7 @@
 
 	// Notifica quando la sessione attiva diventa pronta per la prima volta
 	let activeSessionReadyFired = false;
+	let terminalReadyMarked = false;
 	$effect(() => {
 		const activeProj = projectStore.activeProject;
 		const activeSession = activeProj ? registeredSessionFor(activeProj) : undefined;
@@ -2099,6 +2140,9 @@
 	// Ogni scrittura qui dentro deve convergere: `setAgentState` non riassegna
 	// un valore uguale e `updateTerminalMeta` scrive solo se qualcosa cambia.
 	$effect(() => {
+		// PF-A1: prima della riconciliazione `projects` e' l'istantanea del
+		// disegno, non l'elenco operativo: nessun processo parte su quella.
+		if (!projectStore.ready) return;
 		// D6: una macchina spenta non si apre. L'apertura fallirebbe con
 		// `machine_unreachable`; la sessione parte al ritorno in linea, perche'
 		// leggere qui lo stato dei peer fa ripartire l'effetto. `whenResponded`
@@ -4016,16 +4060,32 @@
 		else if (saved.openFiles.length > 0) laneSurfaceStore.closeLaneSurface(project.id, laneId);
 	}
 
-	async function handleResumeSession(projectId: string, sessionId: string, laneId?: string) {
+	/**
+	 * `restart`: la scelta esplicita dell'utente (storico, comando di ripresa)
+	 * riavvia il processo anche se e' gia' su quella sessione, come prima di
+	 * PF-S3: e' la strada per recuperare un omp bloccato. Le riprese
+	 * programmatiche (spostamento, Piano) riusano il processo vivo.
+	 */
+	async function handleResumeSession(
+		projectId: string,
+		sessionId: string,
+		laneId?: string,
+		opts?: { restart?: boolean }
+	) {
 		pendingResumeSessionId = sessionId;
 		try {
-			await resumeSession(projectId, sessionId, laneId);
+			await resumeSession(projectId, sessionId, laneId, opts);
 		} finally {
 			if (pendingResumeSessionId === sessionId) pendingResumeSessionId = null;
 		}
 	}
 
-	async function resumeSession(projectId: string, sessionId: string, laneId?: string) {
+	async function resumeSession(
+		projectId: string,
+		sessionId: string,
+		laneId?: string,
+		opts?: { restart?: boolean }
+	) {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		if (!project?.canonicalProjectPath || !canAutomate(projectId)) return;
 		const lane = laneOf(project, laneId ?? project.lane.laneId);
@@ -4081,7 +4141,7 @@
 				// avvierebbe un processo sulla sessione precedente proprio mentre
 				// la stiamo chiudendo per riprenderne un'altra.
 				const session = agentSessionFor(project, lane);
-				await session.reopen(sessionId);
+				await session.reopen(sessionId, { restart: opts?.restart === true });
 				restoreSessionOpenItems(project, lane.laneId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
@@ -4262,7 +4322,7 @@
 			}
 			switch (sessionAction.kind) {
 				case 'resume':
-					void handleResumeSession(projectId, sessionAction.sessionId, laneId);
+					void handleResumeSession(projectId, sessionAction.sessionId, laneId, { restart: true });
 					break;
 				case 'sessions':
 					leftSection = 'agent';
@@ -5216,6 +5276,12 @@
 
 	onMount(() => {
 		perfMark('boot', 'app start');
+		// PF-A1: "tabs painted" e' il primo fotogramma in cui la barra mostra le
+		// schede (dall'istantanea, non dal disco): due rAF sono il primo giro in
+		// cui il browser ha davvero dipinto.
+		requestAnimationFrame(() =>
+			requestAnimationFrame(() => perfMark('boot', `tabs painted ${projectStore.projects.length}`))
+		);
 		let disposed = false;
 		let stopHost: (() => void) | undefined;
 		presenceStore.setBeforeExit(persistWorkBeforeQuit);
@@ -6341,7 +6407,7 @@
 								// arriva con il suo machineId e finiva in uno switch verso
 								// una copia gemella inesistente, senza aprire nulla.
 								if (machineId && machineId !== (proj.machineId ?? LOCAL_MACHINE)) void switchToCopyMachine(proj, machineId, sessionId);
-								else void handleResumeSession(proj.id, sessionId);
+								else void handleResumeSession(proj.id, sessionId, undefined, { restart: true });
 							}}
 							onOpenFile={(relPath) => {
 								void handleTerminalOpenFile(proj.id, relPath, null);
@@ -6634,7 +6700,15 @@
 								onStateChange={(state) => handleTerminalState(p, state, lane.laneId)}
 								onInputPendingChange={(inputPending) => laneOrchestrator.updateTerminalMeta(key, { inputPending })}
 								onHoldChange={(hold) => laneOrchestrator.updateTerminalMeta(key, hold)}
-								onSessionChange={(session: TerminalSessionInfo | null) => laneOrchestrator.updateTerminalMeta(key, { sessionId: session?.sessionId ?? null })}
+								onSessionChange={(session: TerminalSessionInfo | null) => {
+								laneOrchestrator.updateTerminalMeta(key, { sessionId: session?.sessionId ?? null });
+								// PF-0.1: il terminale e' pronto quando omp ha detto la sua
+								// sessione, non quando la scheda si e' disegnata.
+								if (session?.sessionId && !terminalReadyMarked) {
+									terminalReadyMarked = true;
+									perfMark('boot', 'terminal ready');
+								}
+							}}
 								onOpenFile={(filePath, line) => handleTerminalOpenFile(p.id, filePath, line)}
 							/>
 						{:else}

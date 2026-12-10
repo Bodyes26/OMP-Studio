@@ -37,22 +37,80 @@ pub struct LabPreviewPublishResponse {
 static PREVIEW_PORT: OnceCell<u16> = OnceCell::const_new();
 
 /// Politica CSP del documento HTML servito: il Laboratorio carica i moduli da
-/// esm.sh, i prototipi `studio_preview` sono UMD da unpkg + Tailwind Play CDN.
-/// Tenerle separate evita di allargare la rete del Laboratorio.
+/// esm.sh, i prototipi `studio_preview` prendono React, Babel, Tailwind e le
+/// icone da `/_vendor/` (D-P2: funzionano a rete spenta). Tenerle separate
+/// evita di allargare la rete del Laboratorio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewPolicy {
     Lab,
     StudioPreview,
+    /// Percorso precedente (interruttore `previewPrecompile`): librerie dai CDN.
+    StudioPreviewLegacy,
 }
 
 impl PreviewPolicy {
     fn csp(self) -> &'static str {
         match self {
             PreviewPolicy::Lab => "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self' https://esm.sh; media-src 'self' https: data: blob:; worker-src 'self' blob:",
+            // La politica di prima (CDN e risorse https dei prototipi: font,
+            // immagini, fogli di stile esterni) piu' `'self'` per le librerie
+            // servite da `/_vendor/` (D-P2): nessuna fonte di rete tolta, e a
+            // rete spenta il documento si disegna con le copie locali.
+            PreviewPolicy::StudioPreview => "default-src 'none'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline' https:; img-src 'self' https: data: blob:; font-src 'self' https: data:; media-src 'self' https: data: blob:",
             // Babel standalone esegue il TSX compilato come script inline.
-            PreviewPolicy::StudioPreview => "default-src 'none'; script-src 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:",
+            PreviewPolicy::StudioPreviewLegacy => "default-src 'none'; script-src 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:",
         }
     }
+}
+
+/// Quanto puo' restare in cache una risposta (PERF-012, PF-Q6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheScope {
+    /// Documento HTML: `no-store`. Il documento e' l'unica cosa che deve
+    /// arrivare sempre fresco, perche' nomina i bundle.
+    Document,
+    /// `/_vendor/**`: contenuto fisso per la vita del processo.
+    Vendor,
+    /// Risorsa del prototipo con hash nel nome: contenuto immutabile.
+    HashedAsset,
+    /// Risorsa del prototipo senza hash: `no-store`, altrimenti un bundle
+    /// ricompilato resterebbe quello vecchio nella WebView.
+    Asset,
+    /// `/_vendor/` senza versione ne' hash nel nome: un aggiornamento di Studio
+    /// puo' cambiarne il contenuto, quindi la WebView deve rivalidare.
+    Revalidate,
+}
+
+impl CacheScope {
+    fn cache_control(self) -> &'static str {
+        match self {
+            CacheScope::Document | CacheScope::Asset => "no-store",
+            CacheScope::Vendor | CacheScope::HashedAsset => "public, max-age=31536000, immutable",
+            CacheScope::Revalidate => "no-cache",
+        }
+    }
+}
+
+/// Nome che dichiara la versione (`react-18.3.1.min.js`): il contenuto non
+/// cambia finche' non cambia il nome, anche fra due versioni di Studio.
+fn is_versioned_asset(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.split(['-', '@', '_']).any(|part| {
+        let mut pieces = part.split('.');
+        let numeric = |piece: Option<&str>| {
+            piece.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        };
+        numeric(pieces.next()) && numeric(pieces.next()) && numeric(pieces.next())
+    })
+}
+
+/// Nome con hash del contenuto (`app.1a2b3c4d.js`): il bundle del Laboratorio e
+/// le risorse emesse dal build. Otto o piu' esadecimali dopo un separatore.
+fn is_hashed_asset(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, _ext)) = name.rsplit_once('.') else { return false };
+    let Some((_, hash)) = stem.rsplit_once(['.', '-', '_']) else { return false };
+    hash.len() >= 8 && hash.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 struct PreviewState {
@@ -249,7 +307,11 @@ async fn handle_connection(mut stream: TcpStream) -> Result<(), std::io::Error> 
         };
 
         return match file {
-            Some(f) => send_file_response(&mut stream, &f, is_head, PreviewPolicy::Lab).await,
+            // `/_vendor/**` non cambia per la vita del processo: cache immutabile.
+            Some(f) => {
+                send_file_response(&mut stream, &f, is_head, PreviewPolicy::Lab, CacheScope::Vendor)
+                    .await
+            }
             None => send_404(&mut stream, is_head).await,
         };
     }
@@ -285,7 +347,9 @@ async fn handle_connection(mut stream: TcpStream) -> Result<(), std::io::Error> 
         };
 
         return match served {
-            Some((f, policy)) => send_file_response(&mut stream, &f, is_head, policy).await,
+            Some((f, policy)) => {
+                send_file_response(&mut stream, &f, is_head, policy, CacheScope::Asset).await
+            }
             None => send_404(&mut stream, is_head).await,
         };
     }
@@ -300,9 +364,22 @@ async fn send_file_response(
     file: &LabServedFile,
     is_head: bool,
     policy: PreviewPolicy,
+    cache: CacheScope,
 ) -> Result<(), std::io::Error> {
     let body_bytes = file.content.as_bytes();
+    let headers = file_headers(file, policy, cache);
 
+    stream.write_all(headers.as_bytes()).await?;
+    if !is_head {
+        stream.write_all(body_bytes).await?;
+    }
+    stream.flush().await?;
+    Ok(())
+}
+
+/// Intestazioni di una risposta 200: tipo dedotto dal percorso, CSP solo sul
+/// documento, cache immutabile per vendor e risorse con hash (PF-Q6).
+fn file_headers(file: &LabServedFile, policy: PreviewPolicy, cache: CacheScope) -> String {
     let content_type = if !file.content_type.is_empty() {
         file.content_type.as_str()
     } else if file.path.ends_with(".html") {
@@ -323,16 +400,31 @@ async fn send_file_response(
         || file.path.ends_with(".html")
         || file.path == "index.html";
 
+    // Un documento resta un documento anche se pubblicato come asset generico.
+    let cache = if is_html { CacheScope::Document } else { cache };
+    // Una risorsa pubblicata senza hash non e' immutabile nemmeno sotto
+    // `/_vendor/` solo se il nome non lo dichiara: la regola e' il nome.
+    let cache = match cache {
+        CacheScope::Asset if is_hashed_asset(&file.path) => CacheScope::HashedAsset,
+        // Immutabile solo cio' che porta versione o hash nel nome (P3 della
+        // revisione): un `react.js` del Laboratorio puo' cambiare con Studio.
+        CacheScope::Vendor if !is_versioned_asset(&file.path) && !is_hashed_asset(&file.path) => {
+            CacheScope::Revalidate
+        }
+        other => other,
+    };
+
     let mut headers = format!(
         "HTTP/1.1 200 OK\r\n\
          Access-Control-Allow-Origin: *\r\n\
-         Cache-Control: no-store\r\n\
+         Cache-Control: {}\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n",
+        cache.cache_control(),
         content_type,
-        body_bytes.len()
+        file.content.len()
     );
 
     if is_html {
@@ -342,13 +434,7 @@ async fn send_file_response(
     }
 
     headers.push_str("\r\n");
-
-    stream.write_all(headers.as_bytes()).await?;
-    if !is_head {
-        stream.write_all(body_bytes).await?;
-    }
-    stream.flush().await?;
-    Ok(())
+    headers
 }
 
 /// Invia risposta 404 Not Found.
@@ -439,6 +525,7 @@ async fn publish(
     files: Vec<LabServedFile>,
     policy: PreviewPolicy,
 ) -> Result<LabPreviewPublishResponse, String> {
+    let _span = crate::perf_trace::span("preview", "publish");
     // Il tetto vale anche qui in locale: un prototipo pubblico non deve
     // passare solo perche' non attraversa il collegamento (D-F3).
     check_publish_size(&files)?;
@@ -480,6 +567,7 @@ pub async fn lab_preview_publish(
     key: String,
     files: Vec<LabServedFile>,
 ) -> Result<LabPreviewPublishResponse, String> {
+    let _span = crate::perf_trace::span("preview", format!("lab_preview_publish {} file", files.len()));
     publish(key, files, PreviewPolicy::Lab).await
 }
 
@@ -487,17 +575,28 @@ pub async fn lab_preview_publish(
 ///
 /// Un iframe `srcdoc` eredita la CSP dell'app, che blocca gli script da CDN:
 /// servito da loopback il documento ha la propria CSP e la stessa sandbox.
+///
+/// `legacy` sceglie la CSP del percorso precedente (interruttore
+/// `previewPrecompile`): le librerie tornano dai CDN e servono `unpkg.com` e
+/// `cdn.tailwindcss.com`.
 #[tauri::command]
 pub async fn studio_preview_publish(
     key: String,
     html: String,
+    legacy: Option<bool>,
 ) -> Result<LabPreviewPublishResponse, String> {
+    let _span = crate::perf_trace::span("preview", format!("studio_preview_publish {} byte", html.len()));
     let file = LabServedFile {
         path: "index.html".to_string(),
         content: html,
         content_type: "text/html; charset=utf-8".to_string(),
     };
-    publish(key, vec![file], PreviewPolicy::StudioPreview).await
+    let policy = if legacy.unwrap_or(false) {
+        PreviewPolicy::StudioPreviewLegacy
+    } else {
+        PreviewPolicy::StudioPreview
+    };
+    publish(key, vec![file], policy).await
 }
 
 /// Rimuove la pubblicazione dell'anteprima per `key`.
@@ -552,7 +651,7 @@ mod tests {
             content_type: "text/html; charset=utf-8".into(),
         };
         assert!(lab_preview_publish("test:big".into(), vec![file]).await.is_err());
-        assert!(studio_preview_publish("test:big".into(), oversize).await.is_err());
+        assert!(studio_preview_publish("test:big".into(), oversize, None).await.is_err());
         let shared = LabServedFile {
             path: "vendor.js".into(),
             content: "x".repeat(MAX_PUBLISH_BYTES + 1),
@@ -572,8 +671,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn studio_preview_csp_allows_its_cdns_without_widening_lab() {
-        let preview = studio_preview_publish("test:preview".into(), "<p>ok</p>".into())
+    async fn studio_preview_csp_is_self_only_and_legacy_allows_its_cdns() {
+        let preview = studio_preview_publish("test:preview".into(), "<p>ok</p>".into(), None)
             .await
             .unwrap();
         let lab_file = LabServedFile {
@@ -587,9 +686,36 @@ mod tests {
 
         let preview_response = get(&preview.url).await;
         assert!(preview_response.ends_with("<p>ok</p>"));
-        let preview_csp = csp_header(&preview_response);
-        assert!(preview_csp.contains("https://unpkg.com"));
-        assert!(preview_csp.contains("https://cdn.tailwindcss.com"));
+        // D-P2: il documento non nomina piu' CDN esterni, solo la propria origine.
+        let preview_csp = csp_header(&preview_response).to_string();
+        assert!(preview_csp.contains("script-src 'self'"));
+
+        // Interruttore `previewPrecompile`: il percorso precedente resta raggiungibile.
+        let legacy = studio_preview_publish("test:preview-legacy".into(), "<p>old</p>".into(), Some(true))
+            .await
+            .unwrap();
+        let legacy_csp = csp_header(&get(&legacy.url).await).to_string();
+        assert!(legacy_csp.contains("https://unpkg.com"));
+        assert!(legacy_csp.contains("https://cdn.tailwindcss.com"));
+        lab_preview_unpublish("test:preview-legacy".into()).await.unwrap();
+        // Revisione P1: la politica nuova conserva ogni fonte di quella di
+        // prima (prototipi con font, immagini o fogli https continuano a
+        // funzionare) e aggiunge solo `'self'`.
+        for directive in legacy_csp.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+            let mut parts = directive.split_whitespace();
+            let name = parts.next().unwrap();
+            let current = preview_csp
+                .split(';')
+                .map(str::trim)
+                .find(|d| d.split_whitespace().next() == Some(name))
+                .unwrap_or_else(|| panic!("direttiva {name} sparita"));
+            for source in parts {
+                assert!(
+                    current.split_whitespace().any(|s| s == source),
+                    "{name} ha perso {source}"
+                );
+            }
+        }
 
         let lab_csp = csp_header(&get(&lab.url).await).to_string();
         assert!(lab_csp.contains("https://esm.sh"));
@@ -598,5 +724,64 @@ mod tests {
         // Chiudere l'anteprima deve togliere il documento dal server, non solo dalla vista.
         lab_preview_unpublish("test:preview".into()).await.unwrap();
         assert!(get(&preview.url).await.starts_with("HTTP/1.1 404"));
+    }
+
+    fn cache_header(headers: &str) -> &str {
+        headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Cache-Control: "))
+            .unwrap_or("")
+    }
+
+    fn served(path: &str) -> LabServedFile {
+        LabServedFile {
+            path: path.to_string(),
+            content: "x".to_string(),
+            content_type: String::new(),
+        }
+    }
+
+    /// PERF-012, PF-Q6: il documento non si mette mai in cache, le librerie
+    /// locali e le risorse con hash nel nome si tengono per sempre.
+    #[test]
+    fn vendor_and_hashed_assets_are_cached_forever_but_documents_are_not() {
+        let vendor = file_headers(&served("react-18.3.1.min.js"), PreviewPolicy::Lab, CacheScope::Vendor);
+        assert_eq!(cache_header(&vendor), "public, max-age=31536000, immutable");
+        // Senza versione nel nome si rivalida: un aggiornamento di Studio
+        // non deve servire la libreria vecchia dalla cache.
+        let unversioned = file_headers(&served("react.js"), PreviewPolicy::Lab, CacheScope::Vendor);
+        assert_eq!(cache_header(&unversioned), "no-cache");
+
+        let hashed = file_headers(
+            &served("app.1a2b3c4d.js"),
+            PreviewPolicy::Lab,
+            CacheScope::Asset,
+        );
+        assert_eq!(cache_header(&hashed), "public, max-age=31536000, immutable");
+
+        let plain = file_headers(&served("app.js"), PreviewPolicy::Lab, CacheScope::Asset);
+        assert_eq!(cache_header(&plain), "no-store");
+
+        let document = file_headers(&served("index.html"), PreviewPolicy::StudioPreview, CacheScope::Asset);
+        assert_eq!(cache_header(&document), "no-store");
+        assert!(document.contains("Content-Security-Policy: "));
+        // La CSP non accompagna le risorse: solo il documento ne ha bisogno.
+        assert!(!hashed.contains("Content-Security-Policy"));
+    }
+
+    /// PERF: la regola e' nel nome del file. Un `app.js` senza hash non e'
+    /// immutabile; un `index.html` e' un documento anche sotto `/_vendor/`.
+    #[test]
+    fn hashed_names_are_recognised() {
+        assert!(is_hashed_asset("app.1a2b3c4d.js"));
+        assert!(is_hashed_asset("/assets/main-1a2b3c4d.js"));
+        assert!(is_hashed_asset("chunk_0011aabb.css"));
+        assert!(!is_hashed_asset("index.html"));
+        assert!(is_versioned_asset("tailwind-3.4.17.js"));
+        assert!(is_versioned_asset("html-to-image-1.11.13.js"));
+        assert!(!is_versioned_asset("react-dom-client.js"));
+        assert!(!is_hashed_asset("app.js"));
+        assert!(!is_hashed_asset("react.production.min.js"));
+        assert!(!is_hashed_asset("app.1a2b.js"));
     }
 }

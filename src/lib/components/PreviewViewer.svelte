@@ -4,7 +4,17 @@
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { invoke as invokeLocal, LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
 	import { joinProjectPath, pathKey } from '#lib/stores/projects.svelte.ts';
-	import { wrapPrototypeCode } from '#lib/prototype/wrapper.ts';
+	import { preparePrototype, renderPreparedPrototype } from '#lib/prototype/wrapper.ts';
+	import { buildPreviewHarnessScript, injectPreviewHarness } from '#lib/prototype/harness.ts';
+	import { ensurePreviewVendorPublished } from '#lib/prototype/vendor.ts';
+	import { precompilePrototype } from '#lib/prototype/precompile.ts';
+	import {
+		PendingPreviewAck,
+		registerVisiblePreview,
+		type PreviewRenderPayload
+	} from '#lib/prototype/renderOwnership.ts';
+	import { perfSpan } from '#lib/perf.ts';
+	import { previewFileChanged, type PreviewFileStamp } from '#lib/prototype/focusReload.ts';
 	import { previewShortcuts } from '#lib/shortcuts/previewShortcuts.ts';
 	import { buildSandboxedSvgDocument, isSvgFileName, isSvgContent } from '#lib/editor/svgSandbox.ts';
 	import { colorizeCode } from '#lib/agent/markdown.ts';
@@ -45,6 +55,21 @@
 	let frameLoadedSeq = $state(0);
 	let frameUpdatedSeq = $state(0);
 	const frameRendering = $derived(!!frameUrl && frameLoadedSeq !== publishSeq);
+	let iframeEl = $state<HTMLIFrameElement | null>(null);
+
+	// Conferma all'agente (PF-P2): quando `studio_preview` chiede l'esito di
+	// questo file e la superficie e' montata, il documento si pubblica con
+	// l'harness e l'ack parte da quell'iframe, cioe' da quello che l'utente
+	// vede. L'host nascosto resta per quando la superficie non c'e' (ANT-009).
+	const pendingAck = new PendingPreviewAck();
+	// Sotto l'attesa dell'host nascosto (7 s, 14 s con snapshot): se questa
+	// scheda non conferma, l'host ha ancora tempo di disegnare lui.
+	const VISIBLE_ACK_MS = 4000;
+	const VISIBLE_ACK_SNAPSHOT_MS = 8000;
+	let ackSpan: ((outcome?: string) => void) | null = null;
+	// Impronta dell'ultimo contenuto letto (PF-P6): al fuoco della finestra il
+	// file si rilegge solo se e' cambiata.
+	let loadedStamp: PreviewFileStamp | null = null;
 
 	function handleFrameLoad(seq: number) {
 		// Il primo documento di un file e' l'apertura, non un aggiornamento.
@@ -142,7 +167,15 @@
 				key,
 				isCurrent,
 				currentKey: () => activeKey,
-				readFile: () => invoke('preview_file', { projectPath: targetProject, rel: targetFile }),
+				readFile: async () => {
+					// Impronta accanto al contenuto (PF-P6): al fuoco della finestra
+					// basta questa lettura leggera per sapere se rileggere.
+					loadedStamp = await invoke<PreviewFileStamp>('preview_file_mtime', {
+						projectPath: targetProject,
+						rel: targetFile
+					}).catch(() => null);
+					return invoke('preview_file', { projectPath: targetProject, rel: targetFile });
+				},
 				isSvg: (content) => isSvgFileName(targetFile) || isSvgContent(content),
 				publish: async (publishKey, content) => {
 					if (!force && content === currentRaw && currentFrameUrl) {
@@ -150,11 +183,29 @@
 					}
 					const title =
 						targetFile.split('/').pop()?.replace(/\.[^/.]+$/, '') || m.preview_default_doc_title();
+					// Librerie locali (D-P2) e TSX gia' compilato (PF-P3): il
+					// documento non chiede nulla alla rete e non carica Babel.
+					const served = await ensurePreviewVendorPublished();
+					const prepared = preparePrototype(title, content);
+					let compiledJs: string | null = null;
+					if (prepared.kind === 'component' && served) {
+						const precompiled = await precompilePrototype(prepared.cleanedCode);
+						compiledJs = precompiled.ok ? precompiled.code : null;
+					}
+					let html = renderPreparedPrototype(prepared, title, { compiledJs, legacy: !served });
+					const ackId = pendingAck.id;
+					if (ackId) {
+						html = injectPreviewHarness(
+							html,
+							buildPreviewHarnessScript(ackId, pendingAck.snapshot, false, { legacy: !served })
+						);
+					}
 					// Servito dal server loopback di questa macchina (IMP-011): la
 					// pagina è HTML puro, il file resta letto sulla macchina del progetto.
 					const { url } = await invokeLocal<{ url: string }>('studio_preview_publish', {
 						key: publishKey,
-						html: wrapPrototypeCode(title, content)
+						html,
+						legacy: !served
 					});
 					publishedKey = publishKey;
 					return url;
@@ -223,8 +274,23 @@
 		scheduleAutoRefresh();
 	}
 
-	function handleWindowFocus() {
-		scheduleAutoRefresh();
+	async function handleWindowFocus() {
+		// Un file gia' a video non si rilegge a ogni fuoco: su un progetto di
+		// un'altra macchina vorrebbe dire trasferirlo ogni volta (PF-P6).
+		let changed = true;
+		if (projectPath && filePath && loadedStamp) {
+			try {
+				const stamp = await invoke<PreviewFileStamp>('preview_file_mtime', {
+					projectPath,
+					rel: filePath
+				});
+				changed = previewFileChanged(loadedStamp, stamp);
+			} catch {
+				// Impronta non disponibile: si rilegge, come prima.
+				changed = true;
+			}
+		}
+		if (changed) scheduleAutoRefresh();
 	}
 
 	async function copyCode() {
@@ -296,6 +362,58 @@
 			active = false;
 			unlisten?.();
 		};
+	});
+
+	// Superficie visibile per questo prototipo (PF-P2): se l'host nascosto deve
+	// confermare l'esito di un file che questa scheda mostra, prende in carico
+	// lui la richiesta invece di far disegnare un secondo documento. Accetta
+	// solo in vista anteprima; se smonta, passa alla vista codice o non
+	// conferma in tempo, la richiesta torna all'host (ANT-009).
+	$effect(() => {
+		const pPath = projectPath;
+		const fPath = filePath;
+		const canRender = viewMode === 'preview';
+		if (!pPath || !fPath || !canRender) return;
+		const unregister = registerVisiblePreview({
+			machine: backend.machine,
+			projectPath: pPath,
+			filePath: fPath,
+			handOff: (payload: PreviewRenderPayload, giveBack) => {
+				if (viewMode !== 'preview') return false;
+				pendingAck.accept(payload, giveBack, payload.snapshot ? VISIBLE_ACK_SNAPSHOT_MS : VISIBLE_ACK_MS);
+				ackSpan = perfSpan('preview', 'iframe load to ack');
+				void load(true).then(() => {
+					// File sparito, SVG o errore: qui non c'e' un documento con
+					// l'harness, quindi decide l'host come prima.
+					if (pendingAck.id !== payload.id) return;
+					if (missing || loadError || isCurrentSvg || !frameUrl) pendingAck.release();
+				});
+				return true;
+			}
+		});
+		return () => {
+			unregister();
+			// Smontata o passata alla vista codice: la conferma aperta torna all'host.
+			pendingAck.release();
+		};
+	});
+
+	// Esito dell'harness dell'iframe visibile (PF-P2): stesso file di ack che
+	// scriveva l'host nascosto, con i byte scaricati dalla rete (PF-0.4).
+	$effect(() => {
+		function handleAckMessage(event: MessageEvent) {
+			const data = event.data;
+			if (!data || typeof data !== 'object' || data.type !== 'studio-preview-ack') return;
+			if (!iframeEl || event.source !== iframeEl.contentWindow) return;
+			if (typeof data.id !== 'string' || !pendingAck.settle(data.id)) return;
+			ackSpan?.(`${data.ok ? 'ok' : 'errors'} ${data.bytes ?? 0} byte`);
+			ackSpan = null;
+			void invokeLocal('studio_preview_ack', { id: data.id, ack: data }).catch((err) => {
+				console.error('[PreviewViewer] Scrittura ack fallita:', err);
+			});
+		}
+		window.addEventListener('message', handleAckMessage);
+		return () => window.removeEventListener('message', handleAckMessage);
 	});
 
 	$effect(() => {
@@ -447,6 +565,7 @@
 				<div class="preview-frame-box" style:width={DEVICE_WIDTHS[device]}>
 					{#key publishSeq}
 						<iframe
+							bind:this={iframeEl}
 							use:previewShortcuts
 							class="preview-frame"
 							class:is-loading={frameRendering}

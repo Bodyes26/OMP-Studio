@@ -1,0 +1,1761 @@
+//! Stato Git per repository, aggiornato da eventi (PF-G1, PF-G2, PF-Q1).
+//!
+//! Un solo stato per repository invece di quattro letture indipendenti (barra
+//! superiore, pannello Git, albero file, statistiche del diff): la lettura
+//! combinata costa quattro processi, viene condivisa da tutti i chiamanti nello
+//! stesso istante (single-flight), resta in cache finche' il watcher non vede
+//! un cambiamento e ha una generazione numerata.
+//!
+//! Il watcher osserva la cartella Git risolta (HEAD, index, refs/**, packed-refs,
+//! MERGE_HEAD, rebase-*) e l'albero di lavoro (saltando i percorsi ignorati da
+//! `.gitignore`, come `file_watch.rs` salta i file che nessuno guarda). Un
+//! cambiamento, dopo 200 ms di quiete, invalida lo stato ed emette
+//! `git://state` con `{ root, generation }`: i poll del frontend diventano un
+//! controllo di sicurezza, non il modo normale di accorgersi dei cambiamenti.
+//!
+//! Contratto C1 con il collegamento: `subscribe()` consegna gli stessi eventi
+//! alla gemella, `heads_fingerprint()` e' l'impronta di 16 caratteri esadecimali
+//! delle cime locali, `snapshot()` restituisce tutto cio' che dava
+//! `git_upstream_status` piu' cime e generazione.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use notify::Watcher;
+use serde::{Deserialize, Serialize};
+
+use crate::github::copies::BranchHead;
+use crate::github::sync::CommitSummary;
+use crate::projects::{GitDiffStats, NumStat};
+
+pub const EVENT: &str = "git://state";
+
+// Contatore dei processi `git` lanciati dalle letture di questo modulo e da
+// `projects::run_git`: serve al budget di PERF-003 e vale solo nei test.
+// E' per thread perche' i test girano in parallelo: un contatore condiviso
+// misurerebbe i processi degli altri test.
+#[cfg(test)]
+thread_local! {
+    static GIT_SPAWNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn note_spawn() {
+    #[cfg(test)]
+    GIT_SPAWNS.with(|spawns| spawns.set(spawns.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn spawn_count() -> u64 {
+    GIT_SPAWNS.with(std::cell::Cell::get)
+}
+const DEBOUNCE: Duration = Duration::from_millis(200);
+/// Eta' massima della cache anche con il watcher acceso: se un evento va perso,
+/// il controllo di sicurezza (5 minuti) la trova scaduta e rilegge.
+const CACHE_MAX_AGE: Duration = Duration::from_secs(60);
+const CHANNEL_CAPACITY: usize = 64;
+
+/// Payload di `git://state` (contratto C1). `source` dice se il cambiamento e'
+/// arrivato dalla cartella Git (commit, add, checkout) o dall'albero di
+/// lavoro: chi reagisce puo' risparmiare le letture che non cambiano.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStateEvent {
+    pub root: String,
+    pub generation: u64,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// Stato completo di un repository: tutto `git_upstream_status` piu' cime,
+/// generazione e le letture che prima erano comandi separati.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStateSnapshot {
+    pub root: String,
+    pub generation: u64,
+    pub is_git: bool,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub incoming_commits: Vec<CommitSummary>,
+    pub outgoing_commits: Vec<CommitSummary>,
+    pub has_uncommitted: bool,
+    pub repo_slug: Option<String>,
+    pub root_commit: Option<String>,
+    pub head_commit: Option<String>,
+    pub changed_files: u32,
+    pub heads: Vec<BranchHead>,
+    /// Impronta delle cime locali (16 esadecimali): viaggia nel battito della
+    /// gemella (D-P3) e distingue «niente e' cambiato» da «rileggi».
+    pub heads_fingerprint: Option<String>,
+    pub diff_stats: GitDiffStats,
+    /// Stato per percorso, come `project_git_status` (`U`, `M`, `A`, `D`, `R`,
+    /// `C`): l'albero file lo usa per le decorazioni.
+    pub statuses: HashMap<String, String>,
+    /// Percorsi ignorati, come `project_git_ignored`: `--directory` riduce una
+    /// cartella ignorata a una voce sola.
+    pub ignored: Vec<String>,
+    /// Righe per file del working tree, come `git_working_numstat`.
+    pub numstat: HashMap<String, NumStat>,
+}
+
+impl GitStateSnapshot {
+    fn empty(root: &str, generation: u64) -> Self {
+        Self {
+            root: root.to_string(),
+            generation,
+            is_git: false,
+            branch: String::new(),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            incoming_commits: Vec::new(),
+            outgoing_commits: Vec::new(),
+            has_uncommitted: false,
+            repo_slug: None,
+            root_commit: None,
+            head_commit: None,
+            changed_files: 0,
+            heads: Vec::new(),
+            heads_fingerprint: None,
+            diff_stats: GitDiffStats::default(),
+            statuses: HashMap::new(),
+            ignored: Vec::new(),
+            numstat: HashMap::new(),
+        }
+    }
+}
+
+/// Una voce per repository: contatore di generazione, cache dello stato e
+/// cancello della lettura singola.
+struct RepoEntry {
+    path: PathBuf,
+    root: String,
+    generation: AtomicU64,
+    /// La cache vale solo mentre un watcher e' davvero acceso (P0-2): senza
+    /// eventi nessuno la invaliderebbe, e i peer leggerebbero dati fermi.
+    watched: std::sync::atomic::AtomicBool,
+    cache: Mutex<Option<(u64, Instant, Arc<GitStateSnapshot>)>>,
+    read_gate: Mutex<()>,
+    watch: Mutex<Option<WatchHandle>>,
+}
+
+impl RepoEntry {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            root: path.to_string_lossy().to_string(),
+            generation: AtomicU64::new(0),
+            watched: std::sync::atomic::AtomicBool::new(false),
+            cache: Mutex::new(None),
+            read_gate: Mutex::new(()),
+            watch: Mutex::new(None),
+        }
+    }
+
+    fn bump(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn invalidate(&self) {
+        *self.cache.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+
+    /// Cache valida solo con il watcher acceso, senza l'interruttore legacy e
+    /// entro l'eta' massima: altrimenti ogni lettura e' fresca (P0-1/P0-2).
+    fn cached(&self) -> Option<Arc<GitStateSnapshot>> {
+        if !cache_allowed(
+            self.watched.load(Ordering::SeqCst),
+            crate::perf_flags::legacy(crate::perf_flags::Legacy::GitWatch),
+        ) {
+            return None;
+        }
+        let generation = self.generation.load(Ordering::SeqCst);
+        let cache = self.cache.lock().unwrap_or_else(|poison| poison.into_inner());
+        match cache.as_ref() {
+            Some((cached_generation, taken, snapshot))
+                if *cached_generation == generation && taken.elapsed() < CACHE_MAX_AGE =>
+            {
+                Some(snapshot.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Condizione unica per servire la cache: watcher vivo e nessun ritorno al
+/// percorso vecchio. Con `GitWatch` acceso il comportamento deve essere quello
+/// di prima, cioe' una lettura fresca a ogni chiamata (P0-2).
+fn cache_allowed(watched: bool, legacy_git_watch: bool) -> bool {
+    watched && !legacy_git_watch
+}
+
+static REGISTRY: LazyLock<Mutex<HashMap<String, Arc<RepoEntry>>>> = LazyLock::new(Default::default);
+static EVENTS: LazyLock<tokio::sync::broadcast::Sender<GitStateEvent>> =
+    LazyLock::new(|| tokio::sync::broadcast::channel(CHANNEL_CAPACITY).0);
+
+/// Eventi dello stato Git per chi li consuma in Rust (contratto C1: il
+/// collegamento li inoltra alla gemella). Chi non c'e' ancora non e' un
+/// errore: in questo modulo l'emissione verso la WebView non dipende da lui.
+#[allow(dead_code)]
+pub fn subscribe() -> tokio::sync::broadcast::Receiver<GitStateEvent> {
+    EVENTS.subscribe()
+}
+
+/// La chiave di un repository: percorso normalizzato (cassa e separatori),
+/// cosi' `C:\dev\OMP` e `c:/dev/omp` sono la stessa voce su Windows.
+fn registry_key(path: &Path) -> String {
+    crate::file_watch::normalize_for_compare(path)
+}
+
+fn entry_for(path: &Path) -> Arc<RepoEntry> {
+    let key = registry_key(path);
+    let mut registry = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
+    registry.entry(key).or_insert_with(|| Arc::new(RepoEntry::new(path))).clone()
+}
+
+// ---------- Percorsi Git, senza processi ----------
+
+/// Cartella Git risolta di un percorso: gestisce il `.git` file dei worktree
+/// (`gitdir: ...`) e il `commondir` che punta alla cartella condivisa. E' la
+/// base di ogni impronta: con il percorso della sola cartella di lavoro, nei
+/// worktree `.git` e' un file e l'impronta restava a zero.
+#[derive(Clone, Debug)]
+pub(crate) struct GitPaths {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    pub work_tree: Option<PathBuf>,
+}
+
+fn read_gitdir_file(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim().to_string();
+    if target.is_empty() {
+        return None;
+    }
+    let target = PathBuf::from(target);
+    Some(if target.is_absolute() {
+        target
+    } else {
+        path.parent()?.join(target)
+    })
+}
+
+fn common_dir_of(git_dir: &Path) -> PathBuf {
+    if let Ok(text) = std::fs::read_to_string(git_dir.join("commondir")) {
+        let relative = text.trim();
+        if !relative.is_empty() {
+            let relative = PathBuf::from(relative);
+            return if relative.is_absolute() {
+                relative
+            } else {
+                git_dir.join(relative)
+            };
+        }
+    }
+    git_dir.to_path_buf()
+}
+
+pub(crate) fn git_paths(root: &Path) -> Option<GitPaths> {
+    let dot_git = root.join(".git");
+    let (git_dir, work_tree) = if dot_git.is_dir() {
+        (dot_git, Some(root.to_path_buf()))
+    } else if dot_git.is_file() {
+        (read_gitdir_file(&dot_git)?, Some(root.to_path_buf()))
+    } else {
+        // Non e' la radice del repository: come `git`, si risale (gix) e si
+        // ripiega sulla CLI se nemmeno quello risponde.
+        let common = crate::git_read::common_dir(root)
+            .or_else(|| git_cli_path(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
+        let git_dir = crate::git_read::open_git_dir(root).unwrap_or_else(|| common.clone());
+        let work_tree = crate::git_read::is_inside_work_tree(root).and_then(|inside| {
+            if inside {
+                git_cli_path(root, &["rev-parse", "--show-toplevel"])
+            } else {
+                None
+            }
+        });
+        (git_dir, work_tree)
+    };
+    let common_dir = common_dir_of(&git_dir);
+    Some(GitPaths { git_dir, common_dir, work_tree })
+}
+
+fn git_cli_path(root: &Path, args: &[&str]) -> Option<PathBuf> {
+    note_spawn();
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+// ---------- Identita' del repository (PF-Q1) ----------
+
+/// Quanto vale una voce senza che nessuno la rinfreschi. Il piano chiede dieci
+/// minuti: l'identita' cambia quando cambia origin, un clone diventa shallow o
+/// arriva un primo commit, cioe' quasi mai.
+const IDENTITY_TTL: Duration = Duration::from_secs(600);
+const IDENTITY_CAP: usize = 128;
+
+#[derive(Clone)]
+struct IdentityEntry {
+    stamp: [u128; 6],
+    taken: Instant,
+    identity: (Option<String>, Option<String>),
+}
+
+static IDENTITY_CACHE: LazyLock<Mutex<HashMap<String, IdentityEntry>>> = LazyLock::new(Default::default);
+
+/// Impronta dei file che cambiano l'identita': mtime in nanosecondi epoch di
+/// configurazione, shallow, HEAD, packed-refs e cartella dei rif.
+fn identity_stamp(paths: &GitPaths) -> [u128; 6] {
+    let nanos = |file: PathBuf| {
+        std::fs::metadata(file)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_nanos())
+            .unwrap_or(0)
+    };
+    [
+        nanos(paths.common_dir.join("config")),
+        nanos(paths.common_dir.join("shallow")),
+        nanos(paths.git_dir.join("HEAD")),
+        nanos(paths.common_dir.join("packed-refs")),
+        nanos(paths.common_dir.join("refs")),
+        nanos(paths.common_dir.join("refs/heads")),
+    ]
+}
+
+/// `owner/repo` in minuscolo quando l'origin e' GitHub, altrimenti il primo
+/// commit (R-MI-12). Cache di dieci minuti con l'impronta della cartella Git
+/// risolta come chiave di validita'.
+pub fn identity(root: &Path) -> (Option<String>, Option<String>) {
+    let Some(paths) = git_paths(root) else {
+        return (None, None);
+    };
+    let key = registry_key(root);
+    let stamp = identity_stamp(&paths);
+    if let Some(entry) = IDENTITY_CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        if entry.stamp == stamp && entry.taken.elapsed() < IDENTITY_TTL {
+            return entry.identity;
+        }
+    }
+    let identity = identity_read(root, &paths);
+    let mut cache = IDENTITY_CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if cache.len() >= IDENTITY_CAP {
+        cache.clear();
+    }
+    cache.insert(key, IdentityEntry { stamp, taken: Instant::now(), identity: identity.clone() });
+    identity
+}
+
+fn identity_read(root: &Path, paths: &GitPaths) -> (Option<String>, Option<String>) {
+    // L'origin si legge con gix (applica `url.*.insteadOf` come git) e, se
+    // gix non risponde o l'interruttore `Gix` e' acceso, con la CLI. Niente
+    // parsing a mano della configurazione: ignorava le riscritture degli URL.
+    let url = crate::git_read::remote_url(root, "origin").or_else(|| git_remote_url(root));
+    let repo_slug = url
+        .as_deref()
+        .and_then(crate::github::repos::parse_github_url)
+        .map(|(owner, repo)| format!("{}/{}", owner.to_lowercase(), repo.to_lowercase()));
+
+    // Su un clone shallow il confine non e' la radice vera: due cloni con
+    // profondita' diverse otterrebbero identita' diverse (M3).
+    let shallow = crate::git_read::is_shallow(root)
+        .unwrap_or_else(|| paths.common_dir.join("shallow").is_file());
+    let root_commit = if shallow { None } else { root_commit(root) };
+
+    (repo_slug, root_commit)
+}
+
+/// Primo commit raggiungibile da HEAD: gix in processo, CLI solo se la storia
+/// ha piu' radici (dove l'ordine di `rev-list` non e' ricostruibile).
+fn root_commit(root: &Path) -> Option<String> {
+    if let Some(commit) = crate::git_read::root_commit(root) {
+        return Some(commit);
+    }
+    note_spawn();
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["rev-list", "--max-parents=0", "HEAD"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(|line| line.trim().to_owned())
+        .filter(|commit| !commit.is_empty())
+}
+
+fn git_remote_url(root: &Path) -> Option<String> {
+    note_spawn();
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["remote", "get-url", "origin"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!url.is_empty()).then_some(url)
+}
+
+// ---------- Impronta delle cime (contratto C1) ----------
+
+/// 16 caratteri esadecimali: hash di `refname objectname` ordinati dei soli
+/// branch locali, lo stesso insieme che restituisce `copy_sync_heads` (C3).
+pub fn heads_fingerprint(root: &Path) -> Option<String> {
+    let heads = local_heads(root)?;
+    let mut text = String::new();
+    for (name, commit) in heads {
+        text.push_str(&name);
+        text.push(' ');
+        text.push_str(&commit);
+        text.push('\n');
+    }
+    Some(fingerprint_of(&text))
+}
+
+fn local_heads(root: &Path) -> Option<Vec<(String, String)>> {
+    if let Some(heads) = crate::git_read::local_heads(root) {
+        return Some(heads);
+    }
+    note_spawn();
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut heads: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (commit, name) = line.split_once(' ')?;
+            Some((name.strip_prefix("refs/heads/")?.to_owned(), commit.to_owned()))
+        })
+        .collect();
+    heads.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(heads)
+}
+
+fn fingerprint_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(text.as_bytes());
+    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Costo di una lettura (`cache-hit`/`cache-miss`) per il rapporto di PF-0.2:
+/// il numero di processi git sparisce solo se la cache serve davvero.
+fn trace_cache(hit: bool, root: &Path) {
+    crate::perf_trace::record(
+        "git",
+        if hit { "git-state cache-hit" } else { "git-state cache-miss" },
+        Duration::ZERO,
+    );
+    if !hit {
+        crate::perf_trace::record("git", &format!("git-state read {}", root.display()), Duration::ZERO);
+    }
+}
+
+// ---------- Stato con lettura singola e cache (PF-G1) ----------
+
+/// Stato del repository: dalla cache quando la generazione non e' cambiata,
+/// altrimenti una sola lettura per tutti i chiamanti nello stesso istante.
+pub fn snapshot_blocking(root: &Path, force: bool) -> Result<GitStateSnapshot, String> {
+    let entry = entry_for(root);
+    // `force` (controllo di sicurezza, fuoco, gesto manuale) alza la generazione
+    // e non guarda la cache: un evento perso non lascia dati fermi (P0-1).
+    if force || crate::perf_flags::legacy(crate::perf_flags::Legacy::GitWatch) {
+        entry.bump();
+        entry.invalidate();
+    } else if let Some(snapshot) = entry.cached() {
+        trace_cache(true, root);
+        return Ok((*snapshot).clone());
+    }
+    let _span = crate::perf_trace::span("git", format!("git-state {}", root.display()));
+    let gate = entry.read_gate.lock().unwrap_or_else(|poison| poison.into_inner());
+    if !force {
+        if let Some(snapshot) = entry.cached() {
+            trace_cache(true, root);
+            return Ok((*snapshot).clone());
+        }
+    }
+    // La generazione si legge prima: se il watcher scatta durante la lettura
+    // la cache resta legata alla generazione vecchia e la prossima richiesta
+    // rilegge, invece di servire uno stato gia' superato.
+    let generation = entry.generation.load(Ordering::SeqCst);
+    let snapshot = read_snapshot(root, generation).map_err(|error| {
+        crate::tr!(
+            format!("Lettura dello stato Git non riuscita: {error}"),
+            format!("Reading the Git state failed: {error}")
+        )
+    })?;
+    trace_cache(false, root);
+    let stored = Arc::new(snapshot.clone());
+    *entry.cache.lock().unwrap_or_else(|poison| poison.into_inner()) =
+        Some((generation, Instant::now(), stored));
+    drop(gate);
+    Ok(snapshot)
+}
+
+fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, String> {
+    let root_text = root.to_string_lossy().to_string();
+    if !root.exists() {
+        return Err(crate::tr!(
+            format!("Percorso '{}' non trovato", root_text),
+            format!("Path '{}' not found", root_text)
+        ));
+    }
+
+    // Una sola lettura dello stato: branch, upstream, ahead/behind, HEAD,
+    // modifiche e mappa per percorso. `-z` toglie le virgolette dai nomi.
+    let Some(status_out) = crate::projects::run_git(&root_text, &["status", "--porcelain=v2", "--branch", "-z"])
+    else {
+        return Ok(GitStateSnapshot::empty(&root_text, generation));
+    };
+
+    let status = parse_status_v2(&status_out);
+    // P0-4: le decorazioni e le righe del pannello venivano da
+    // `status --porcelain -u -z`, che elenca ogni file non tracciato (e
+    // `-u` scavalca `status.showUntrackedFiles=no`). Lo stato v2 sopra
+    // raggruppa una cartella nuova in una voce sola: non basta piu' per la
+    // mappa, quindi la mappa si legge con lo stesso comando di prima.
+    let statuses = crate::projects::run_git(&root_text, &["status", "--porcelain", "-u", "-z"])
+        .map(|raw| crate::projects::parse_status_v1_map(&raw))
+        .unwrap_or_default();
+    let mut snapshot = GitStateSnapshot {
+        root: root_text.clone(),
+        generation,
+        is_git: true,
+        branch: status.branch,
+        upstream: status.upstream,
+        ahead: status.ahead,
+        behind: status.behind,
+        incoming_commits: Vec::new(),
+        outgoing_commits: Vec::new(),
+        has_uncommitted: status.has_uncommitted,
+        repo_slug: None,
+        root_commit: None,
+        head_commit: status.head_commit,
+        changed_files: status.changed_files,
+        heads: Vec::new(),
+        heads_fingerprint: None,
+        diff_stats: GitDiffStats { is_repo: true, ..GitDiffStats::default() },
+        statuses,
+        ignored: Vec::new(),
+        numstat: HashMap::new(),
+    };
+
+    // Commit in arrivo e in partenza: solo quando ce ne sono, come oggi.
+    if snapshot.upstream.is_some() {
+        let format_arg = "--pretty=format:%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ar";
+        if snapshot.behind > 0 {
+            if let Some(raw) = crate::projects::run_git(&root_text, &["log", format_arg, "HEAD..@{u}", "-n", "10"]) {
+                snapshot.incoming_commits = crate::github::sync::parse_commit_log(&String::from_utf8_lossy(&raw));
+            }
+        }
+        if snapshot.ahead > 0 {
+            if let Some(raw) = crate::projects::run_git(&root_text, &["log", format_arg, "@{u}..HEAD", "-n", "10"]) {
+                snapshot.outgoing_commits = crate::github::sync::parse_commit_log(&String::from_utf8_lossy(&raw));
+            }
+        }
+    }
+
+    // Differenze rispetto a HEAD: stesso comando e stesso parser di
+    // `git_diff_stats`, con i file non tracciati contati uno per uno.
+    let diff = crate::projects::run_git(&root_text, &["diff", "HEAD", "--numstat", "-M"]);
+    let untracked = crate::projects::run_git(&root_text, &["ls-files", "--others", "--exclude-standard", "-z"]);
+    if let Some(diff) = diff.as_deref() {
+        snapshot.diff_stats = crate::projects::parse_git_diff_stats(diff);
+    } else {
+        // `diff HEAD` fallisce su un repository senza commit: e' comunque un
+        // repository, come diceva `rev-parse --is-inside-work-tree`.
+        let inside = crate::git_read::is_inside_work_tree(root).unwrap_or(true);
+        snapshot.diff_stats = GitDiffStats { is_repo: inside, ..GitDiffStats::default() };
+    }
+    if let Some(untracked) = untracked.as_deref() {
+        crate::projects::add_untracked_diff_stats(&mut snapshot.diff_stats, &root_text, untracked);
+    }
+    if let Some(diff) = diff.as_deref() {
+        snapshot.numstat = crate::projects::parse_numstat_map(diff);
+    }
+    snapshot.ignored = crate::projects::git_ignored_sync(&root_text);
+
+    let heads = local_heads(root).unwrap_or_default();
+    let mut fingerprint_text = String::new();
+    for (name, commit) in &heads {
+        fingerprint_text.push_str(name);
+        fingerprint_text.push(' ');
+        fingerprint_text.push_str(commit);
+        fingerprint_text.push('\n');
+    }
+    snapshot.heads = heads
+        .into_iter()
+        .map(|(name, commit)| BranchHead { name, commit })
+        .collect();
+    snapshot.heads_fingerprint = Some(fingerprint_of(&fingerprint_text));
+
+    let (repo_slug, root_commit) = identity(root);
+    snapshot.repo_slug = repo_slug;
+    snapshot.root_commit = root_commit;
+
+    Ok(snapshot)
+}
+
+/// Invalida lo stato dopo una scrittura Git (fetch, pull, push, commit,
+/// avanzamento delle copie): la prossima lettura rilegge invece di servire la
+/// cache. Il watcher lo farebbe da solo, ma in un test o prima che il watcher
+/// sia acceso il repository cambierebbe sotto una cache ferma (PF-G1).
+pub fn invalidate(root: &Path) {
+    let entry = entry_for(root);
+    let generation = entry.bump();
+    entry.invalidate();
+    let _ = EVENTS.send(GitStateEvent { root: entry.root.clone(), generation, source: "write".to_string() });
+}
+
+/// Stato del repository. Contratto C1: stessa forma per il collegamento.
+pub async fn snapshot(root: &Path) -> Result<GitStateSnapshot, String> {
+    snapshot_with(root, false).await
+}
+
+/// Lettura che ignora la cache e rilegge: controllo di sicurezza, rientro a
+/// fuoco, gesto manuale (P0-1).
+pub async fn snapshot_with(root: &Path, force: bool) -> Result<GitStateSnapshot, String> {
+    let path = root.to_path_buf();
+    tokio::task::spawn_blocking(move || snapshot_blocking(&path, force))
+        .await
+        .map_err(|error| {
+            crate::tr!(
+                format!("Lettura dello stato Git interrotta: {error}"),
+                format!("Reading the Git state was interrupted: {error}")
+            )
+        })?
+}
+
+#[derive(Default)]
+pub(crate) struct StatusRead {
+    branch: String,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    head_commit: Option<String>,
+    has_uncommitted: bool,
+    changed_files: u32,
+}
+
+/// `status --porcelain=v2 --branch -z`, campo per campo come le due letture di
+/// oggi (`git_upstream_status` e `project_git_status`): le righe `#` passano
+/// dal parser esistente, il resto diventa la mappa per percorso.
+pub(crate) fn parse_status_v2(raw: &[u8]) -> StatusRead {
+    let mut headers = String::new();
+    let mut has_uncommitted = false;
+    let mut changed_files = 0u32;
+
+    let mut skip_renamed_origin = false;
+    for chunk in raw.split(|byte| *byte == 0) {
+        if chunk.is_empty() {
+            continue;
+        }
+        if skip_renamed_origin {
+            // Il vecchio nome di una rinomina (secondo campo di `2 ...`).
+            skip_renamed_origin = false;
+            continue;
+        }
+        let Ok(entry) = std::str::from_utf8(chunk) else { continue };
+        let entry = entry.trim_start_matches('\n');
+        if entry.is_empty() {
+            continue;
+        }
+        let kind = entry.as_bytes()[0] as char;
+        if kind == '#' {
+            headers.push_str(entry);
+            headers.push('\n');
+            continue;
+        }
+        has_uncommitted = true;
+        changed_files = changed_files.saturating_add(1);
+        // Solo i campi che servono al conteggio: la mappa per percorso viene
+        // dalla forma v1 (P0-4). Una rinomina porta un secondo segmento.
+        skip_renamed_origin = kind == '2';
+    }
+
+    let info = crate::github::sync::parse_porcelain_v2_branch(&headers);
+    StatusRead {
+        branch: info.branch,
+        upstream: info.upstream,
+        ahead: info.ahead,
+        behind: info.behind,
+        head_commit: info.head_commit,
+        has_uncommitted,
+        changed_files,
+    }
+}
+
+// ---------- Impronta dei file Git (controllo di sicurezza, PF-G2) ----------
+
+/// Impronta dei file Git risolta senza processi: mtime e dimensione di
+/// configurazione, HEAD, index, packed-refs e rif. Il poll dei progetti non
+/// attivi la confronta e lancia una lettura solo se e' cambiata.
+pub fn fingerprint(root: &Path) -> Option<String> {
+    let paths = git_paths(root)?;
+    let mut text = String::new();
+    let mut push = |path: PathBuf| {
+        let meta = std::fs::metadata(&path).ok();
+        let modified = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_nanos())
+            .unwrap_or(0);
+        let len = meta.map(|meta| meta.len()).unwrap_or(0);
+        text.push_str(&format!("{} {modified} {len}\n", path.to_string_lossy()));
+    };
+    push(paths.git_dir.join("HEAD"));
+    push(paths.git_dir.join("index"));
+    push(paths.git_dir.join("MERGE_HEAD"));
+    push(paths.common_dir.join("config"));
+    push(paths.common_dir.join("packed-refs"));
+    for dir in [paths.git_dir.join("rebase-merge"), paths.git_dir.join("rebase-apply"), paths.common_dir.join("refs/heads")] {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let mut names: Vec<_> = entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).collect();
+            names.sort();
+            for path in names {
+                push(path);
+            }
+        }
+    }
+    Some(fingerprint_of(&text))
+}
+
+// ---------- Watcher (PF-G2) ----------
+
+struct WatchHandle {
+    _watcher: notify::RecommendedWatcher,
+    task: tokio::task::JoinHandle<()>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Drop for WatchHandle {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.task.abort();
+    }
+}
+
+/// Percorso confrontabile con quelli che notify consegna: senza il prefisso
+/// `\\?\` di Windows (canonicalize lo aggiunge, `ReadDirectoryChangesW` no).
+fn watch_path(path: &Path) -> String {
+    crate::file_watch::normalize_for_compare(path)
+}
+
+/// Forme sotto cui la stessa cartella puo' comparire: quella data, quella
+/// canonica e quella senza prefisso UNC (P2-8).
+fn path_forms(path: &Path) -> Vec<String> {
+    let mut forms = vec![watch_path(path)];
+    let stripped = crate::file_watch::strip_unc_prefix(path);
+    forms.push(watch_path(&stripped));
+    if let Ok(canonical) = path.canonicalize() {
+        forms.push(watch_path(&canonical));
+        forms.push(watch_path(&crate::file_watch::strip_unc_prefix(&canonical)));
+    }
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
+struct IgnoreRules {
+    rules: Vec<IgnoreRule>,
+}
+
+struct IgnoreRule {
+    matcher: globset::GlobMatcher,
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+}
+
+impl IgnoreRules {
+    fn load(paths: &GitPaths) -> Self {
+        let mut rules = Vec::new();
+        let mut files = vec![paths.common_dir.join("info/exclude")];
+        if let Some(root) = paths.work_tree.as_ref() {
+            // `.gitignore` alla radice e nelle cartelle di primo livello: le
+            // regole annidate piu' profonde non valgono il costo di una
+            // scansione completa, e la sicurezza dei 5 minuti le copre.
+            files.push(root.join(".gitignore"));
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let candidate = entry.path().join(".gitignore");
+                    if candidate.is_file() {
+                        files.push(candidate);
+                    }
+                }
+            }
+        }
+        for file in files {
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let negated = line.starts_with('!');
+                let dir_only = line.ends_with('/');
+                let pattern = line.trim_start_matches('!').trim_end_matches('/').trim_start_matches('/');
+                if pattern.is_empty() {
+                    continue;
+                }
+                let anchored = pattern.contains('/');
+                let glob = if anchored { pattern.to_string() } else { format!("**/{pattern}") };
+                if let Ok(glob) = globset::GlobBuilder::new(&glob)
+                    .literal_separator(false)
+                    .backslash_escape(true)
+                    .build()
+                {
+                    rules.push(IgnoreRule { matcher: glob.compile_matcher(), negated, dir_only, anchored });
+                }
+            }
+        }
+        Self { rules }
+    }
+
+    /// Vero se il percorso (o una sua cartella genitore) e' ignorato, come fa
+    /// git con `/target` e `node_modules/`: non basta il percorso esatto (P2-6).
+    fn is_ignored(&self, root: &Path, path: &Path) -> bool {
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        let text = relative.to_string_lossy().replace('\\', "/");
+        let text = text.trim_start_matches('/');
+        if text.is_empty() {
+            return false;
+        }
+        if text.split('/').any(|part| part == ".git") {
+            return true;
+        }
+        let mut ignored = false;
+        let mut prefix = String::new();
+        for component in text.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(component);
+            let is_dir = prefix.len() < text.len() || path.is_dir();
+            for rule in &self.rules {
+                if rule.dir_only && !is_dir {
+                    continue;
+                }
+                if rule.matcher.is_match(&prefix) || (!rule.anchored && component_matches(rule, component)) {
+                    ignored = !rule.negated;
+                }
+            }
+        }
+        ignored
+    }
+}
+
+fn component_matches(rule: &IgnoreRule, component: &str) -> bool {
+    rule.matcher.is_match(component)
+}
+
+/// Cartelle da osservare: ricorsione a mano, saltando quelle ignorate. notify
+/// su Linux crea una watch per OGNI sottocartella, comprese `node_modules` e
+/// `target`: un progetto solo esaurisce `max_user_watches` e rompe anche gli
+/// altri watcher (P2-10). Cosi' il filtro agisce prima di registrare.
+fn collect_watch_dirs(root: &Path, rules: &IgnoreRules) -> Vec<PathBuf> {
+    let mut dirs = vec![root.to_path_buf()];
+    let mut index = 0;
+    while index < dirs.len() {
+        let dir = dirs[index].clone();
+        index += 1;
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || rules.is_ignored(root, &path) {
+                continue;
+            }
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+/// Avvia (una sola volta per repository) il watcher della cartella Git e
+/// dell'albero di lavoro. `app` serve solo a emettere `git://state` verso la
+/// WebView: senza (test, collegamento) restano gli eventi in processo.
+pub fn watch(root: &Path, app: Option<tauri::AppHandle>) -> Result<(), String> {
+    let entry = entry_for(root);
+    let mut guard = entry.watch.lock().unwrap_or_else(|poison| poison.into_inner());
+    if guard.as_ref().is_some_and(|handle| !handle.task.is_finished())
+        && entry.watched.load(Ordering::SeqCst)
+    {
+        return Ok(());
+    }
+    drop(guard.take());
+    let paths = git_paths(root).ok_or_else(|| {
+        crate::tr!("Il percorso non e' un repository Git", "The path is not a Git repository").to_string()
+    })?;
+
+    let (tx_events, mut rx_events) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let git_forms = path_forms(&paths.git_dir);
+    let common_forms = path_forms(&paths.common_dir);
+    let tx_git = tx_events.clone();
+    let git_watcher_error = Arc::new(Mutex::new(None::<String>));
+    let error_slot = git_watcher_error.clone();
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |result: Result<notify::Event, notify::Error>| {
+            let event = match result {
+                Ok(event) => event,
+                Err(error) => {
+                    // Un watcher morto (cartella rinominata, handle chiuso) non
+                    // deve lasciare la cache ferma: si segnala e si smette di
+                    // servire lo stato dalla cache (P2-9).
+                    *error_slot.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(error.to_string());
+                    let _ = tx_git.send("error".to_string());
+                    return;
+                }
+            };
+            if !crate::file_watch::is_change_event(&event.kind) {
+                return;
+            }
+            if event
+                .paths
+                .iter()
+                .any(|path| is_git_state_path(&git_forms, &common_forms, path))
+            {
+                let _ = tx_git.send("git".to_string());
+            }
+        },
+        notify::Config::default(),
+    )
+    .map_err(|error| format!("git watcher: {error}"))?;
+
+    // La registrazione non e' silenziosa: un errore riporta indietro, cosi' il
+    // frontend non crede di avere eventi che non arriveranno (P2-9).
+    watcher
+        .watch(&paths.git_dir, notify::RecursiveMode::Recursive)
+        .map_err(|error| format!("git watcher {}: {error}", paths.git_dir.display()))?;
+    if paths.common_dir != paths.git_dir {
+        watcher
+            .watch(&paths.common_dir, notify::RecursiveMode::Recursive)
+            .map_err(|error| format!("git watcher {}: {error}", paths.common_dir.display()))?;
+    }
+
+    let ignored = Arc::new(Mutex::new(IgnoreRules::load(&paths)));
+    let work_tree = paths.work_tree.clone();
+    let mut tree_watcher = None;
+    if let Some(work_tree) = work_tree.clone() {
+        let root_for_ignore = work_tree.clone();
+        let ignored_for_cb = ignored.clone();
+        let tx_tree = tx_events.clone();
+        let mut tree = notify::RecommendedWatcher::new(
+            move |result: Result<notify::Event, notify::Error>| {
+                let event = match result {
+                    Ok(event) => event,
+                    Err(_) => {
+                        let _ = tx_tree.send("error".to_string());
+                        return;
+                    }
+                };
+                if !crate::file_watch::is_change_event(&event.kind) {
+                    return;
+                }
+                let rules = ignored_for_cb.lock().unwrap_or_else(|poison| poison.into_inner());
+                let relevant = event
+                    .paths
+                    .iter()
+                    .any(|path| !rules.is_ignored(&root_for_ignore, path));
+                drop(rules);
+                if relevant {
+                    let _ = tx_tree.send("worktree".to_string());
+                }
+                // Una cartella nuova non e' osservata: la registra il task
+                // (le serve il watcher, che vive li').
+                if relevant
+                    && matches!(
+                        event.kind,
+                        notify::EventKind::Create(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                    )
+                    && event.paths.iter().any(|path| path.is_dir())
+                {
+                    let _ = tx_tree.send("dirs".to_string());
+                }
+            },
+            notify::Config::default(),
+        )
+        .map_err(|error| format!("git worktree watcher: {error}"))?;
+        let rules = ignored.lock().unwrap_or_else(|poison| poison.into_inner());
+        let dirs = collect_watch_dirs(&work_tree, &rules);
+        drop(rules);
+        for dir in &dirs {
+            tree.watch(dir, notify::RecursiveMode::NonRecursive)
+                .map_err(|error| format!("git worktree watcher {}: {error}", dir.display()))?;
+        }
+        tree_watcher = Some(tree);
+    }
+
+    let entry_clone = entry.clone();
+    let root_text = entry.root.clone();
+    let app_handle = app;
+    let ignored_for_task = ignored.clone();
+    let work_tree_for_task = work_tree.clone();
+    let error_slot = git_watcher_error.clone();
+    let mut tree_watcher_in_task = tree_watcher.take();
+    entry.watched.store(true, Ordering::SeqCst);
+    // Il watcher dell'albero vive nel task (serve a registrare le cartelle
+    // nuove): muore con lui, quando la corsia o il progetto si chiudono.
+    let task = tokio::spawn(async move {
+        use tokio::time::Instant as TokioInstant;
+        let mut pending_git = false;
+        let mut pending_tree = false;
+        let mut last_fire = TokioInstant::now() - DEBOUNCE;
+        let mut last_ignored_reload = Instant::now();
+        let mut dead = false;
+        macro_rules! fire {
+            () => {{
+                let source = if pending_git { "git" } else { "worktree" };
+                pending_git = false;
+                pending_tree = false;
+                last_fire = TokioInstant::now();
+                let generation = entry_clone.bump();
+                entry_clone.invalidate();
+                let event = GitStateEvent {
+                    root: root_text.clone(),
+                    generation,
+                    source: source.to_string(),
+                };
+                let _ = EVENTS.send(event.clone());
+                if let Some(app) = app_handle.as_ref() {
+                    use tauri::Emitter;
+                    let _ = app.emit(EVENT, event);
+                }
+            }};
+        }
+        loop {
+            // Fronte di salita: il primo cambiamento dopo una pausa esce
+            // subito; gli altri si fondono in un solo evento ogni 200 ms. Il
+            // vecchio debounce «solo dopo la quiete» non produceva nulla
+            // durante una raffica (merge, build) e il limite di 300 ms non
+            // poteva reggere (PF-G2).
+            if (pending_git || pending_tree) && last_fire.elapsed() >= DEBOUNCE {
+                fire!();
+            }
+            if dead {
+                break;
+            }
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                message = rx_events.recv() => match message {
+                    Some(kind) => match kind.as_str() {
+                        "git" => pending_git = true,
+                        "worktree" => pending_tree = true,
+                        "dirs" => {
+                            if let (Some(tree), Some(work_tree)) = (tree_watcher_in_task.as_mut(), work_tree_for_task.as_ref()) {
+                                if last_ignored_reload.elapsed() > Duration::from_secs(2) {
+                                    last_ignored_reload = Instant::now();
+                                    if let Some(paths) = git_paths(&entry_clone.path) {
+                                        let mut rules = ignored_for_task.lock().unwrap_or_else(|poison| poison.into_inner());
+                                        *rules = IgnoreRules::load(&paths);
+                                    }
+                                }
+                                let dirs = {
+                                    let rules = ignored_for_task.lock().unwrap_or_else(|poison| poison.into_inner());
+                                    collect_watch_dirs(work_tree, &rules)
+                                };
+                                // `watch` puo' attendere il thread di notify, che
+                                // usa a sua volta `ignored_for_cb` nel callback.
+                                for dir in dirs {
+                                    let _ = tree.watch(&dir, notify::RecursiveMode::NonRecursive);
+                                }
+                            }
+                        }
+                        _ => dead = true,
+                    },
+                    None => break,
+                },
+                // Attesa del fronte di discesa: dopo 200 ms dall'ultimo evento
+                // gia' emesso si emette il residuo accumulato.
+                _ = tokio::time::sleep_until(last_fire + DEBOUNCE), if pending_git || pending_tree => {}
+            }
+        }
+        // Watcher finito (errore o cartella rimossa): le letture successive
+        // rileggono fresche finche' qualcuno non lo riarma.
+        entry_clone.watched.store(false, Ordering::SeqCst);
+        entry_clone.invalidate();
+        if let Some(error) = error_slot.lock().unwrap_or_else(|poison| poison.into_inner()).take() {
+            crate::studio_log::info("git_state", format!("watcher fermato per {}: {error}", entry_clone.root));
+        }
+    });
+
+    *guard = Some(WatchHandle {
+        _watcher: watcher,
+        task,
+        stop: Some(stop_tx),
+    });
+    Ok(())
+}
+
+
+/// File della cartella Git che cambiano lo stato: HEAD, index, refs, il
+/// pacchetto dei rif, un merge o un rebase in corso, la configurazione.
+fn is_git_state_path(git_forms: &[String], common_forms: &[String], path: &Path) -> bool {
+    let text = watch_path(path);
+    let mut relative = None;
+    for form in git_forms.iter().chain(common_forms.iter()) {
+        if let Some(rest) = text.strip_prefix(form.as_str()) {
+            relative = Some(rest.trim_start_matches('/'));
+            break;
+        }
+    }
+    let Some(relative) = relative else {
+        // Fallback: la parte dopo il primo `.git/` della forma normalizzata.
+        return text
+            .split("/.git/")
+            .nth(1)
+            .is_some_and(relative_looks_like_state);
+    };
+    relative_looks_like_state(relative)
+}
+
+fn relative_looks_like_state(relative: &str) -> bool {
+    let mut parts = relative.split('/').filter(|part| !part.is_empty());
+    let Some(top) = parts.next() else {
+        return true;
+    };
+    // `worktrees/<nome>/HEAD` e' l'HEAD di una corsia.
+    if top == "worktrees" {
+        return parts
+            .next_back()
+            .is_some_and(|name| matches!(name, "HEAD" | "index" | "MERGE_HEAD" | "commondir"));
+    }
+    matches!(
+        top,
+        "refs" | "reftable" | "HEAD" | "index" | "packed-refs" | "MERGE_HEAD" | "CHERRY_PICK_HEAD"
+        | "REVERT_HEAD" | "REBASE_HEAD" | "config" | "shallow" | "rebase-merge" | "rebase-apply"
+    )
+}
+
+// ---------- Comandi ----------
+
+/// Stato unico del repository (PF-G1): lo leggono barra superiore, pannello
+/// Git, albero file e statistiche del diff.
+#[tauri::command]
+pub async fn git_state_snapshot(project_path: String) -> Result<GitStateSnapshot, String> {
+    snapshot(Path::new(&project_path)).await
+}
+
+/// Rilettura forzata: controllo di sicurezza, rientro a fuoco, gesto manuale.
+/// Alza la generazione prima di leggere, cosi' nessuna cache la intercetta.
+#[tauri::command]
+pub async fn git_state_refresh(project_path: String) -> Result<GitStateSnapshot, String> {
+    snapshot_with(Path::new(&project_path), true).await
+}
+
+/// Accende il watcher del repository: da qui in poi `git://state` racconta i
+/// cambiamenti e i poll sono solo un controllo di sicurezza (PF-G2).
+#[tauri::command]
+pub async fn git_state_watch(app: tauri::AppHandle, project_path: String) -> Result<(), String> {
+    let path = PathBuf::from(&project_path);
+    tokio::task::spawn_blocking(move || watch(&path, Some(app)))
+        .await
+        .map_err(|error| format!("git_state_watch: {error}"))?
+}
+
+/// Spegne il watcher di un progetto chiuso o di una corsia rimossa: le
+/// handle di sistema non devono accumularsi (PF-G2).
+#[tauri::command]
+pub async fn git_state_unwatch(project_path: String) -> Result<(), String> {
+    let entry = entry_for(Path::new(&project_path));
+    let handle = entry.watch.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+    entry.watched.store(false, Ordering::SeqCst);
+    entry.invalidate();
+    drop(handle);
+    Ok(())
+}
+
+/// Impronta dei file Git senza processi, per il controllo di sicurezza dei
+/// progetti non attivi.
+#[tauri::command]
+pub async fn git_state_fingerprint(project_path: String) -> Result<Option<String>, String> {
+    let path = PathBuf::from(&project_path);
+    tokio::task::spawn_blocking(move || fingerprint(&path))
+        .await
+        .map_err(|error| format!("git_state_fingerprint: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("git-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn init(root: &Path) {
+        git(root, &["init", "-q", "--initial-branch=main"]);
+        std::fs::write(root.join("a.txt"), "uno\n").unwrap();
+        git(root, &["add", "a.txt"]);
+        git(
+            root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "primo"],
+        );
+    }
+
+    /// Costruisce un repository con tutti i casi che il piano chiede di
+    /// verificare: rinomina, file nuovo, file ignorato, branch con maiuscole.
+    fn populated(name: &str) -> PathBuf {
+        let root = temp(name);
+        init(&root);
+        std::fs::write(root.join("b.txt"), "due\n").unwrap();
+        git(&root, &["add", "b.txt"]);
+        git(&root, &["mv", "a.txt", "a-renamed.txt"]);
+        git(
+            &root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "secondo"],
+        );
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(root.join("ignored.txt"), "non conta\n").unwrap();
+        std::fs::write(root.join("a-renamed.txt"), "uno modificato\n").unwrap();
+        std::fs::write(root.join("nuovo.txt"), "riga uno\nriga due\n").unwrap();
+        // Cartella nuova con due file: la forma v2 la raggrupperebbe in una
+        // voce sola, le decorazioni devono elencare entrambi (P0-4).
+        std::fs::create_dir_all(root.join("cartella-nuova")).unwrap();
+        std::fs::write(root.join("cartella-nuova/a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("cartella-nuova/b.txt"), "b\n").unwrap();
+        // Un branch con maiuscole (R-MI-35): su un filesystem che ignora la
+        // cassa non se ne possono avere due che differiscono solo per quella.
+        git(&root, &["branch", "Feature"]);
+        root
+    }
+
+    /// PF-G1 / PERF-001: lo stato unico deve coincidere campo per campo con i
+    /// comandi che sostituisce, sullo stesso repository.
+    #[test]
+    fn lo_stato_unico_coincide_con_i_comandi_attuali() {
+        let root = populated("equivalenza");
+        let snapshot = snapshot_blocking(&root, false).unwrap();
+
+        let upstream = crate::github::sync::upstream_status_blocking(root.to_str().unwrap()).unwrap();
+        assert_eq!(snapshot.is_git, upstream.is_git);
+        assert_eq!(snapshot.branch, upstream.branch);
+        assert_eq!(snapshot.upstream, upstream.upstream);
+        assert_eq!(snapshot.ahead, upstream.ahead);
+        assert_eq!(snapshot.behind, upstream.behind);
+        assert_eq!(snapshot.has_uncommitted, upstream.has_uncommitted);
+        assert_eq!(snapshot.head_commit, upstream.head_commit);
+        assert_eq!(snapshot.changed_files, upstream.changed_files);
+        assert_eq!(snapshot.repo_slug, upstream.repo_slug);
+        assert_eq!(snapshot.root_commit, upstream.root_commit);
+
+        let diff = crate::projects::git_diff_stats_for_test(root.to_str().unwrap());
+        assert_eq!(snapshot.diff_stats, diff);
+
+        let statuses = crate::projects::project_git_status_for_test(root.to_str().unwrap()).statuses;
+        assert_eq!(snapshot.statuses, statuses);
+
+        let ignored = crate::projects::git_ignored_sync(root.to_str().unwrap());
+        assert_eq!(snapshot.ignored, ignored);
+
+        let numstat = crate::projects::git_working_numstat_for_test(root.to_str().unwrap());
+        assert_eq!(snapshot.numstat.len(), numstat.len());
+        for (path, value) in numstat {
+            assert_eq!(snapshot.numstat.get(&path).map(|entry| (entry.insertions, entry.deletions)), Some((value.insertions, value.deletions)));
+        }
+
+        let heads = crate::github::copies::heads_for_test(&root).unwrap();
+        assert_eq!(snapshot.heads.len(), heads.len());
+        for (expected, actual) in heads.iter().zip(snapshot.heads.iter()) {
+            assert_eq!((&actual.name, &actual.commit), (&expected.name, &expected.commit));
+        }
+        assert_eq!(snapshot.heads_fingerprint, crate::git_state::heads_fingerprint(&root));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// HEAD staccato, merge in corso e repository senza commit: gli stessi
+    /// campi delle letture di oggi, senza processi in piu'.
+    #[test]
+    fn lo_stato_unico_regge_staccato_merge_e_repo_vuoto() {
+        let root = populated("casi");
+        let branch = "Feature".to_string();
+        git(&root, &["checkout", "-q", &branch]);
+        git(&root, &["checkout", "-q", "--detach", "HEAD"]);
+        let snapshot = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(snapshot.branch, "(detached)");
+        assert!(snapshot.head_commit.is_some());
+        assert_eq!(
+            snapshot.statuses,
+            crate::projects::project_git_status_for_test(root.to_str().unwrap()).statuses
+        );
+
+        // Merge in corso con conflitto.
+        git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("conflitto.txt"), "main\n").unwrap();
+        git(&root, &["add", "conflitto.txt"]);
+        git(
+            &root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "main"],
+        );
+        git(&root, &["checkout", "-q", "feature"]);
+        std::fs::write(root.join("conflitto.txt"), "feature\n").unwrap();
+        git(&root, &["add", "conflitto.txt"]);
+        git(
+            &root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "feature"],
+        );
+        let _ = Command::new("git").current_dir(&root).args(["merge", "main"]).output();
+        // Il watcher alzerebbe la generazione: qui si simula, perche' il test
+        // non ha una WebView e nessuna watch e' accesa.
+        invalidate(&root);
+        let merging = snapshot_blocking(&root, false).unwrap();
+        assert!(merging.has_uncommitted);
+        assert_eq!(
+            merging.statuses,
+            crate::projects::project_git_status_for_test(root.to_str().unwrap()).statuses,
+            "merge in corso: stesse decorazioni"
+        );
+        let _ = Command::new("git").current_dir(&root).args(["merge", "--abort"]).output();
+
+        invalidate(&root);
+        let empty = temp("vuoto");
+        git(&empty, &["init", "-q", "--initial-branch=main"]);
+        let empty_status = snapshot_blocking(&empty, false).unwrap();
+        assert!(empty_status.is_git);
+        assert_eq!(
+            empty_status.diff_stats,
+            crate::projects::git_diff_stats_for_test(empty.to_str().unwrap())
+        );
+        assert_eq!(
+            empty_status.statuses,
+            crate::projects::project_git_status_for_test(empty.to_str().unwrap()).statuses
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// PF-Q1: l'identita' si aggiorna quando cambia origin o arriva un primo
+    /// commit, e nei worktree (dove `.git` e' un file) non resta vuota.
+    #[test]
+    fn identita_aggiornata_dopo_origin_e_nei_worktree() {
+        let root = temp("identita");
+        git(&root, &["init", "-q", "--initial-branch=main"]);
+        assert_eq!(identity(&root), (None, None), "nessun commit: nessuna radice");
+
+        std::fs::write(root.join("a.txt"), "uno\n").unwrap();
+        git(&root, &["add", "a.txt"]);
+        git(
+            &root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "primo"],
+        );
+        // L'impronta cambia insieme al primo commit: la cache non resta ferma.
+        let (_, root_commit) = identity(&root);
+        assert_eq!(root_commit, Some(git_out(&root, &["rev-list", "--max-parents=0", "HEAD"])));
+
+        git(&root, &["remote", "add", "origin", "https://github.com/Owner/Repo.git"]);
+        let (slug, _) = identity(&root);
+        assert_eq!(slug.as_deref(), Some("owner/repo"));
+
+        let lane = std::env::temp_dir().join(format!("git-state-lane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lane);
+        git(&root, &["worktree", "add", "-q", lane.to_str().unwrap(), "-b", "lane"]);
+        assert!(lane.join(".git").is_file());
+        let (lane_slug, lane_root) = identity(&lane);
+        assert_eq!(lane_slug.as_deref(), Some("owner/repo"), "worktree: stessa identita'");
+        assert_eq!(lane_root, root_commit);
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&lane);
+    }
+
+    /// Simula un watcher acceso senza avviarlo davvero (le cache si servono
+    /// solo con un watcher vivo, P0-2).
+    fn mark_watched(root: &Path) {
+        entry_for(root).watched.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn la_cache_vale_solo_con_watcher_e_senza_gitwatch() {
+        assert!(cache_allowed(true, false));
+        assert!(!cache_allowed(false, false), "senza watcher nessuno invaliderebbe");
+        assert!(!cache_allowed(true, true), "legacy GitWatch: letture fresche");
+        assert!(!cache_allowed(false, true));
+    }
+
+    /// Simula l'invalidazione del watcher: generazione nuova e cache vuota.
+    fn invalidate(root: &Path) {
+        let entry = entry_for(root);
+        entry.bump();
+        entry.invalidate();
+    }
+
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// L'impronta delle cime segue i rif locali e non le altre macchine.
+    #[test]
+    fn impronta_delle_cime_cambia_con_i_rif_locali() {
+        let root = temp("impronta");
+        init(&root);
+        let before = heads_fingerprint(&root).unwrap();
+        assert_eq!(before.len(), 16);
+        assert_eq!(heads_fingerprint(&root).unwrap(), before);
+
+        git(&root, &["branch", "nuovo"]);
+        let after = heads_fingerprint(&root).unwrap();
+        assert_ne!(before, after);
+        assert!(!after.is_empty());
+        assert_eq!(Some(after), snapshot_blocking(&root, false).unwrap().heads_fingerprint);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// L'impronta dei file cambia quando cambia HEAD, senza processi.
+    #[test]
+    fn impronta_dei_file_segue_head() {
+        let root = temp("file-impronta");
+        init(&root);
+        let before = fingerprint(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "due\n").unwrap();
+        git(&root, &["add", "a.txt"]);
+        git(
+            &root,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "secondo"],
+        );
+        assert_ne!(before, fingerprint(&root).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PF-015 / PERF-003: con il watcher acceso un'ora simulata a riposo non
+    /// lancia nessun processo `git`. Le letture successive alla prima sono
+    /// tutte cache-hit finché la generazione non cambia; un cambiamento vero
+    /// costa una lettura e poi torna a zero.
+    #[test]
+    fn un_ora_a_riposo_non_lancia_processi_git() {
+        let root = populated("riposo");
+        // Scenario di PERF-003: repository osservato (il watcher si simula, qui
+        // non c'e' una WebView a cui emettere).
+        mark_watched(&root);
+        // Prima lettura: il costo che il watcher paga una volta sola.
+        let first = snapshot_blocking(&root, false).unwrap();
+        let baseline = spawn_count();
+
+        // Sessanta controlli di sicurezza: cinque ore al ritmo di uno ogni
+        // cinque minuti, dieci ore se il ritmo fosse di dieci minuti.
+        for _ in 0..60 {
+            let cached = snapshot_blocking(&root, false).unwrap();
+            assert_eq!(cached.generation, first.generation);
+            assert_eq!(cached.head_commit, first.head_commit);
+        }
+        assert_eq!(spawn_count(), baseline, "a riposo nessun processo git");
+
+        // Un cambiamento: il watcher alza la generazione e svuota la cache.
+        std::fs::write(root.join("nuovo-dopo.txt"), "x\n").unwrap();
+        let entry = entry_for(&root);
+        entry.bump();
+        entry.invalidate();
+        let refreshed = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(refreshed.head_commit, first.head_commit);
+        assert_eq!(
+            refreshed.changed_files,
+            first.changed_files + 1,
+            "il file nuovo compare senza riavvii"
+        );
+        let after_change = spawn_count();
+        assert!(after_change > baseline, "un cambiamento vero si rilegge");
+        for _ in 0..60 {
+            let _ = snapshot_blocking(&root, false).unwrap();
+        }
+        assert_eq!(spawn_count(), after_change, "poi di nuovo silenzio");
+
+        // L'impronta dei file non lancia processi (controllo di sicurezza dei
+        // progetti non attivi).
+        for _ in 0..600 {
+            let _ = fingerprint(&root);
+        }
+        assert_eq!(spawn_count(), after_change);
+
+        entry_for(&root).watched.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P0-1: con un watcher acceso la cache serve, ma una rilettura forzata
+    /// (controllo di sicurezza, fuoco, gesto) vede un cambiamento avvenuto
+    /// senza evento.
+    #[test]
+    fn la_rilettura_forzata_batte_la_cache() {
+        let root = populated("forzata");
+        mark_watched(&root);
+        let first = snapshot_blocking(&root, false).unwrap();
+        let cached = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(cached.generation, first.generation);
+
+        // Cambiamento esterno senza evento (watcher che ha perso il giro).
+        std::fs::write(root.join("nuovo-senza-evento.txt"), "x\n").unwrap();
+        let stale = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(stale.changed_files, first.changed_files, "la cache resta finche' non la si batte");
+
+        let fresh = snapshot_blocking(&root, true).unwrap();
+        assert_eq!(fresh.changed_files, first.changed_files + 1, "la rilettura forzata vede il file");
+        assert!(fresh.generation > first.generation, "force alza la generazione");
+        entry_for(&root).watched.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P0-2: senza watcher nessuna cache; con l'interruttore `gitWatch` acceso
+    /// il comportamento e' quello di prima (letture sempre fresche).
+    #[test]
+    fn senza_watcher_o_con_gitwatch_nessuna_cache() {
+        let root = populated("senza-watcher");
+        let first = snapshot_blocking(&root, false).unwrap();
+        std::fs::write(root.join("altro-senza-watcher.txt"), "x\n").unwrap();
+        let second = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(
+            second.changed_files,
+            first.changed_files + 1,
+            "senza watcher la lettura e' sempre fresca"
+        );
+
+        // Con un watcher vivo la cache torna a servire, ma solo entro l'eta'
+        // massima: il controllo di sicurezza usa `force` e rilegge (vedi il
+        // test `la_rilettura_forzata_batte_la_cache`). Con `GitWatch` acceso
+        // `cache_allowed` e' falso: comportamento identico a prima.
+        mark_watched(&root);
+        let cached = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(cached.generation, second.generation);
+        entry_for(&root).watched.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P0-4: le decorazioni elencano ogni file non tracciato anche dentro una
+    /// cartella nuova, e `-u` scavalca `status.showUntrackedFiles=no` come
+    /// faceva `project_git_status`.
+    #[test]
+    fn i_file_non_tracciati_in_una_cartella_nuova_restano_visibili() {
+        let root = populated("non-tracciati");
+        let snapshot = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(
+            snapshot.statuses.get("cartella-nuova/a.txt").map(String::as_str),
+            Some("U")
+        );
+        assert_eq!(
+            snapshot.statuses.get("cartella-nuova/b.txt").map(String::as_str),
+            Some("U")
+        );
+        assert!(!snapshot.statuses.contains_key("cartella-nuova/"));
+        assert_eq!(
+            snapshot.statuses,
+            crate::projects::project_git_status_for_test(root.to_str().unwrap()).statuses,
+            "stesse decorazioni del comando di prima"
+        );
+
+        // `showUntrackedFiles=no` non nasconde le decorazioni: `-u` lo scavalca.
+        git(&root, &["config", "status.showUntrackedFiles", "no"]);
+        invalidate(&root);
+        let hidden_config = snapshot_blocking(&root, false).unwrap();
+        assert_eq!(
+            hidden_config.statuses.get("cartella-nuova/a.txt").map(String::as_str),
+            Some("U")
+        );
+        let upstream = crate::github::sync::upstream_status_blocking(root.to_str().unwrap()).unwrap();
+        assert_eq!(hidden_config.changed_files, upstream.changed_files, "conteggi come prima");
+        assert_eq!(
+            hidden_config.statuses,
+            crate::projects::project_git_status_for_test(root.to_str().unwrap()).statuses
+        );
+        git(&root, &["config", "--unset", "status.showUntrackedFiles"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Il budget dell'evento: 300 ms (200 di debounce piu' la latenza del
+    /// watcher di sistema, misurata 15-20 ms su macOS). Su Windows
+    /// `ReadDirectoryChangesW` consegna con piu' ritardo e le consegne possono
+    /// accodarsi: li' il tetto e' 600 ms, comunque sotto il secondo di PERF-003.
+    #[cfg(not(windows))]
+    const EVENT_BUDGET: Duration = Duration::from_millis(300);
+    #[cfg(windows)]
+    const EVENT_BUDGET: Duration = Duration::from_millis(600);
+
+    /// PF-G2: commit, checkout, `add`, file nuovo e merge in corso producono
+    /// `git://state` entro il budget; a riposo non arriva niente.
+    #[test]
+    fn il_watcher_annuncia_i_cambiamenti_entro_300_ms() {
+        let root = populated("watcher");
+        let event_root = entry_for(&root).root.clone();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            watch(&root, None).expect("watcher");
+            let mut events = subscribe();
+            // Assestamento: gli eventi generati dall'avvio del watcher non
+            // contano come cambiamenti.
+            drain(&mut events).await;
+
+            // 1. File nuovo.
+            std::fs::write(root.join("watcher-nuovo.txt"), "x\n").unwrap();
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "file nuovo");
+
+            // Una cartella comparsa dopo l'avvio deve ricevere un proprio
+            // watcher senza bloccare il thread che consegna le notifiche.
+            let subfolder = root.join("watcher-sottocartella");
+            std::fs::create_dir(&subfolder).unwrap();
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "cartella nuova");
+            drain(&mut events).await;
+            std::fs::write(subfolder.join("secondo.txt"), "y\n").unwrap();
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "file nella cartella nuova");
+
+            // 2. `git add`.
+            git(&root, &["add", "watcher-nuovo.txt"]);
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "add");
+
+            // 3. Commit.
+            git(
+                &root,
+                &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "watcher"],
+            );
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "commit");
+
+            // 4. Checkout di un altro branch.
+            git(&root, &["checkout", "-q", "feature"]);
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "checkout");
+
+            // 5. Merge in corso con conflitto: nasce MERGE_HEAD. Serve una
+            // divergenza vera: due commit che toccano lo stesso file.
+            git(&root, &["checkout", "-q", "-b", "watcher-merge"]);
+            std::fs::write(root.join("merge.txt"), "merge\n").unwrap();
+            git(&root, &["add", "merge.txt"]);
+            git(
+                &root,
+                &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "merge"],
+            );
+            git(&root, &["checkout", "-q", "main"]);
+            std::fs::write(root.join("merge.txt"), "principale\n").unwrap();
+            git(&root, &["add", "merge.txt"]);
+            git(
+                &root,
+                &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "principale"],
+            );
+            drain(&mut events).await;
+            let merge = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["merge", "watcher-merge"])
+                .output()
+                .unwrap();
+            assert!(!merge.status.success(), "il merge di prova va in conflitto");
+            assert!(root.join(".git/MERGE_HEAD").is_file());
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "merge in corso");
+            git(&root, &["merge", "--abort"]);
+            assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "annullamento del merge");
+
+            // 6. A riposo nessun evento.
+            drain(&mut events).await;
+            assert!(
+                !next_event_within(&mut events, &event_root, Duration::from_millis(700)).await,
+                "a riposo nessun evento del repository osservato",
+            );
+        });
+        // Spegne il watcher prima di far cadere il runtime: il task tiene i
+        // watcher di sistema e il runtime non deve restare appeso al loro
+        // thread di consegna (in produzione lo fa `git_state_unwatch`).
+        let handle = entry_for(&root)
+            .watch
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take();
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn next_event_within(
+        events: &mut tokio::sync::broadcast::Receiver<GitStateEvent>,
+        root: &str,
+        timeout: Duration,
+    ) -> bool {
+        tokio::time::timeout(timeout, async {
+            loop {
+                match events.recv().await {
+                    Ok(event) if event.root == root => return true,
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Svuota la coda degli eventi gia' maturati.
+    async fn drain(events: &mut tokio::sync::broadcast::Receiver<GitStateEvent>) {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        while events.try_recv().is_ok() {}
+    }
+
+    /// `status --porcelain=v2 -z`: testate e conteggi restano quelli di
+    /// `git_upstream_status`; la mappa per percorso arriva dalla forma v1,
+    /// la stessa del vecchio `project_git_status` (P0-4).
+    #[test]
+    fn testate_e_conteggi_dalla_forma_v2() {
+        let raw = b"# branch.oid abc\x00# branch.head main\x001 .M N... 100644 100644 100644 abc abc file.txt\x002 R. N... 100644 100644 100644 abc abc R100 nuovo.txt\x00vecchio.txt\x00? non-tracciato\x00u UU N... 100644 100644 100644 100644 a b c conflitto.txt\x00";
+        let status = parse_status_v2(raw);
+        assert_eq!(status.branch, "main");
+        assert_eq!(status.head_commit.as_deref(), Some("abc"));
+        assert_eq!(status.changed_files, 4, "la rinomina conta una volta");
+        assert!(status.has_uncommitted);
+    }
+}

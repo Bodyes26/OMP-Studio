@@ -1458,6 +1458,9 @@ async fn install_omp_inner(app: &AppHandle) -> Result<InstallOutcome, String> {
     // l'eventuale scansione iniziale dell'antivirus.
     // Invalida la cache perche' il binario sul disco e' stato appena rimpiazzato
     crate::omp_ops::invalidate_cached_omp_version();
+    // PF-A2: anche il percorso scelto per le aperture, altrimenti un'installazione
+    // appena riuscita resta invisibile alle sessioni GUI fino al riavvio.
+    crate::omp_ops::invalidate_omp_binary();
     let mut detected_version = None;
     for attempt in 0..4 {
         if attempt > 0 {

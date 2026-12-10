@@ -1,5 +1,6 @@
 {
 	"perf_trace_append": ["local", "local"],
+	"studio_composer_ready": ["local", "local"],
 	"studio_log_append": ["local", "local"],
 	"studio_log_path": ["local", "local"],
 
@@ -55,6 +56,11 @@
 	"git_working_numstat": ["routed", "read"],
 	"git_diff_stats": ["routed", "read"],
 	"git_branch_list": ["routed", "read"],
+	"git_state_snapshot": ["routed", "read"],
+	"git_state_refresh": ["routed", "read"],
+	"git_state_unwatch": ["local", "local"],
+	"git_state_watch": ["local", "local"],
+	"git_state_fingerprint": ["routed", "read"],
 	"git_branch_checkout": ["routed", "files"],
 	"git_branch_create": ["routed", "files"],
 	"git_upstream_status": ["routed", "read"],
@@ -207,6 +213,7 @@
 	"lab_preview_unpublish": ["routed", "files"],
 
 	"studio_preview_publish": ["routed", "files"],
+	"preview_file_mtime": ["routed", "read"],
 	"studio_preview_ack": ["routed", "read"],
 
 	"stage_chat_attachment": ["routed", "agents"],
@@ -243,6 +250,7 @@
 
 	"external_open_take": ["local", "local"],
 	"external_route": ["local", "local"],
+	"external_route_many": ["local", "local"],
 	"open_project_external": ["local", "local"],
 
 	"theme_apply": ["local", "local"],

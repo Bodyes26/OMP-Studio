@@ -1623,21 +1623,19 @@ pub async fn file_git_head(project_path: String, rel: String) -> Result<GitHeadC
 }
 
 fn project_git_status_sync(project_path: &str) -> Result<FileGitStatus, String> {
-    let mut statuses = HashMap::new();
-
-    let mut cmd = Command::new("git");
-    cmd.current_dir(project_path);
-    cmd.args(["status", "--porcelain", "-u", "-z"]);
-
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-
-    let output = match cmd.output() {
-        Ok(out) if out.status.success() => out,
-        _ => return Ok(FileGitStatus { statuses }),
+    // Lo stesso comando che legge lo stato unico (PF-G1): `-u` elenca ogni file
+    // non tracciato e scavalca `status.showUntrackedFiles=no`, come faceva
+    // questa lettura prima.
+    let Some(raw) = run_git(project_path, &["status", "--porcelain", "-u", "-z"]) else {
+        return Ok(FileGitStatus { statuses: HashMap::new() });
     };
+    Ok(FileGitStatus { statuses: parse_status_v1_map(&raw) })
+}
 
-    let bytes = output.stdout;
+/// Parser di `status --porcelain -u -z`, condiviso con lo stato unico: cosi' le
+/// decorazioni dell'albero e le righe del pannello non possono divergere.
+pub(crate) fn parse_status_v1_map(bytes: &[u8]) -> HashMap<String, String> {
+    let mut statuses = HashMap::new();
     let parts: Vec<&[u8]> = bytes.split(|&b| b == 0).collect();
 
     let mut idx = 0;
@@ -1679,8 +1677,14 @@ fn project_git_status_sync(project_path: &str) -> Result<FileGitStatus, String> 
 
         statuses.insert(path_str, status_code.to_string());
     }
+    statuses
+}
 
-    Ok(FileGitStatus { statuses })
+/// Lettura di riferimento per i test di equivalenza dello stato unico
+/// (`git_state`): la stessa funzione che serve il comando.
+#[cfg(test)]
+pub(crate) fn project_git_status_for_test(project_path: &str) -> FileGitStatus {
+    project_git_status_sync(project_path).unwrap_or(FileGitStatus { statuses: HashMap::new() })
 }
 
 #[command]
@@ -1702,7 +1706,7 @@ pub async fn project_git_ignored(project_path: String) -> Result<Vec<String>, St
         .map_err(|error| task_error("project_git_ignored", error))
 }
 
-fn git_ignored_sync(project_path: &str) -> Vec<String> {
+pub(crate) fn git_ignored_sync(project_path: &str) -> Vec<String> {
     let Some(out) = run_git(
         project_path,
         &[
@@ -1749,7 +1753,7 @@ pub struct CommitInfo {
     pub files: Vec<CommitFileEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NumStat {
     pub insertions: Option<u32>,
     pub deletions: Option<u32>,
@@ -1773,11 +1777,18 @@ pub struct GitRevContent {
 /// Git con finestra nascosta su Windows. Ritorna None se git manca, la
 /// cartella non e' un repository o il comando fallisce: il pannello degrada
 /// a vuoto senza errori, come fa `project_git_status`.
-fn run_git(project_path: &str, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) fn run_git(project_path: &str, args: &[&str]) -> Option<Vec<u8>> {
+    crate::git_state::note_spawn();
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
     cmd.current_dir(project_path);
     cmd.args(args);
+    // Le letture non devono aggiornare l'indice mentre un agente committa o il
+    // watcher dello stato osserva (S8-08): un `status` che riscrive `index`
+    // produrrebbe un evento che fa rileggere lo stato, in cerchio.
+    if git_read_only(args) {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let out = cmd.output().ok()?;
@@ -1787,7 +1798,17 @@ fn run_git(project_path: &str, args: &[&str]) -> Option<Vec<u8>> {
     Some(out.stdout)
 }
 
-fn parse_git_diff_stats(out: &[u8]) -> GitDiffStats {
+/// Comandi git che leggono soltanto: valgono `GIT_OPTIONAL_LOCKS=0`.
+fn git_read_only(args: &[&str]) -> bool {
+    match args.first().copied() {
+        Some("cat-file" | "diff" | "for-each-ref" | "log" | "ls-files" | "merge-base" | "rev-list"
+            | "rev-parse" | "show" | "status" | "symbolic-ref") => true,
+        Some("remote") => matches!(args.get(1).copied(), Some("get-url")),
+        _ => false,
+    }
+}
+
+pub(crate) fn parse_git_diff_stats(out: &[u8]) -> GitDiffStats {
     let mut stats = GitDiffStats {
         is_repo: true,
         ..GitDiffStats::default()
@@ -1950,26 +1971,35 @@ fn git_diff_stats_sync(project_path: &str) -> GitDiffStats {
         project_path,
         &["ls-files", "--others", "--exclude-standard", "-z"],
     ) {
-        for raw_path in untracked
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            let Ok(relative) = std::str::from_utf8(raw_path) else {
-                continue;
-            };
-            stats.files = stats.files.saturating_add(1);
-            if let Some(lines) = count_untracked_text_lines(&Path::new(project_path).join(relative))
-            {
-                stats.additions = stats.additions.saturating_add(lines);
-            }
-        }
+        add_untracked_diff_stats(&mut stats, project_path, &untracked);
     }
 
     stats
 }
 
+/// Somma al totale i file non tracciati letti da `ls-files --others -z`: la
+/// stessa lettura che `git_diff_stats` fa da sola, condivisa dallo stato
+/// unico del repository (PF-G1) cosi' i due conteggi non possono divergere.
+/// Le righe si contano in processo, con la cache per path+mtime+len.
+pub(crate) fn add_untracked_diff_stats(stats: &mut GitDiffStats, project_path: &str, untracked: &[u8]) {
+    for raw_path in untracked.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
+        let Ok(relative) = std::str::from_utf8(raw_path) else {
+            continue;
+        };
+        stats.files = stats.files.saturating_add(1);
+        if let Some(lines) = count_untracked_text_lines(&Path::new(project_path).join(relative)) {
+            stats.additions = stats.additions.saturating_add(lines);
+        }
+    }
+}
+
 /// Totale compatto del working tree rispetto a HEAD. Git e la lettura degli
 /// untracked girano sul pool bloccante, mai sul runtime asincrono di Tauri.
+#[cfg(test)]
+pub(crate) fn git_diff_stats_for_test(project_path: &str) -> GitDiffStats {
+    git_diff_stats_sync(project_path)
+}
+
 #[command]
 pub async fn git_diff_stats(project_path: String) -> Result<GitDiffStats, String> {
     tokio::task::spawn_blocking(move || git_diff_stats_sync(&project_path))
@@ -2023,52 +2053,60 @@ pub(crate) fn merge_name_status_numstat(
         .collect()
 }
 
+/// Ultimo commit con i file toccati. PF-Q5: un solo `log` invece di tre
+/// processi (su Windows erano ~600 ms per ogni apertura del pannello Git).
+///
+/// `--raw --numstat` non si possono chiedere insieme come `--name-status`
+/// (l'ultimo formato vince): si chiedono entrambi in un processo solo, il
+/// blocco `--raw` (righe `:mode mode sha sha STATO\tpercorsi`) si riduce alla
+/// forma di `--name-status` e il blocco `--numstat` resta com'era. L'unione
+/// passa dallo stesso `merge_name_status_numstat`, cosi' il risultato e'
+/// identico a quello dei tre comandi di prima.
 fn git_last_commit_sync(project_path: &str) -> Result<Option<CommitInfo>, String> {
     let sep = '\u{1f}';
-    let fmt = format!("%H{sep}%h{sep}%an{sep}%at{sep}%s");
+    // `%P` (genitori) serve a conservare il comportamento di `diff-tree`
+    // senza `--root`: sul primo commit l'elenco dei file restava vuoto.
+    let fmt = format!("%H{sep}%h{sep}%an{sep}%at{sep}%s{sep}%P");
     let Some(out) = run_git(
         project_path,
-        &["log", "-1", &format!("--pretty=format:{fmt}")],
+        &["log", "-1", &format!("--pretty=format:{fmt}"), "--raw", "--numstat", "-M"],
     ) else {
         return Ok(None);
     };
     let text = String::from_utf8_lossy(&out).to_string();
-    let parts: Vec<&str> = text.split(sep).collect();
-    if parts.len() < 5 || parts[0].is_empty() {
+    let mut lines = text.lines();
+    let header = lines.next().unwrap_or("");
+    let parts: Vec<&str> = header.split(sep).collect();
+    if parts.len() < 6 || parts[0].is_empty() {
         return Ok(None);
     }
-    let hash = parts[0].to_string();
-    let status = run_git(
-        project_path,
-        &[
-            "diff-tree",
-            "--no-commit-id",
-            "--name-status",
-            "-r",
-            "-M",
-            &hash,
-        ],
-    )
-    .unwrap_or_default();
-    let numstat = run_git(
-        project_path,
-        &[
-            "diff-tree",
-            "--no-commit-id",
-            "--numstat",
-            "-r",
-            "-M",
-            &hash,
-        ],
-    )
-    .unwrap_or_default();
+    let has_parent = !parts[5].trim().is_empty();
+    let mut status_out = String::new();
+    let mut numstat_out = String::new();
+    for line in lines.filter(|_| has_parent) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with(':') {
+            // Quinta colonna di `:<oldmode> <newmode> <oldsha> <newsha>`:
+            // `M\tfile` oppure `R100\tvecchio\tnuovo`, cioe' la forma di
+            // `--name-status`.
+            if let Some(rest) = line.splitn(5, ' ').nth(4) {
+                status_out.push_str(rest);
+                status_out.push('\n');
+            }
+        } else {
+            numstat_out.push_str(line);
+            numstat_out.push('\n');
+        }
+    }
     Ok(Some(CommitInfo {
         short: parts[1].to_string(),
         author: parts[2].to_string(),
         time: parts[3].parse().unwrap_or(0),
         subject: parts[4].to_string(),
-        files: merge_name_status_numstat(&status, &numstat),
-        hash,
+        files: merge_name_status_numstat(status_out.as_bytes(), numstat_out.as_bytes()),
+        hash: parts[0].to_string(),
     }))
 }
 
@@ -2154,6 +2192,11 @@ pub async fn git_recent_commits(
 }
 
 fn git_current_branch_sync(project_path: &str) -> Result<String, String> {
+    // PF-G4: `rev-parse --abbrev-ref HEAD` in processo; la CLI resta per il
+    // ripiego e per l'interruttore `Gix`.
+    if let Some(branch) = crate::git_read::head_branch(Path::new(project_path)) {
+        return Ok(branch);
+    }
     Ok(
         run_git(project_path, &["rev-parse", "--abbrev-ref", "HEAD"])
             .map(|b| String::from_utf8_lossy(&b).trim().to_string())
@@ -2172,8 +2215,13 @@ fn git_working_numstat_sync(project_path: &str) -> Result<HashMap<String, NumSta
     let Some(out) = run_git(project_path, &["diff", "HEAD", "--numstat", "-M"]) else {
         return Ok(HashMap::new());
     };
+    Ok(parse_numstat_map(&out))
+}
+
+/// Parser di `diff HEAD --numstat -M`, condiviso con lo stato unico (PF-G1).
+pub(crate) fn parse_numstat_map(out: &[u8]) -> HashMap<String, NumStat> {
     let mut map = HashMap::new();
-    for line in String::from_utf8_lossy(&out).lines() {
+    for line in String::from_utf8_lossy(out).lines() {
         let mut parts = line.splitn(3, '\t');
         let (ins, del, path) = (parts.next(), parts.next(), parts.next());
         if let Some(p) = path {
@@ -2186,7 +2234,12 @@ fn git_working_numstat_sync(project_path: &str) -> Result<HashMap<String, NumSta
             );
         }
     }
-    Ok(map)
+    map
+}
+
+#[cfg(test)]
+pub(crate) fn git_working_numstat_for_test(project_path: &str) -> HashMap<String, NumStat> {
+    git_working_numstat_sync(project_path).unwrap_or_default()
 }
 
 #[command]
@@ -2464,6 +2517,13 @@ pub struct GitBranch {
 }
 
 fn git_branch_list_sync(project_path: &str) -> Result<Vec<GitBranch>, String> {
+    // PF-G4: elenco dei rami locali in processo, con la CLI come ripiego.
+    if let Some(branches) = crate::git_read::local_branches(Path::new(project_path)) {
+        return Ok(branches
+            .into_iter()
+            .map(|(name, current)| GitBranch { name, current })
+            .collect());
+    }
     let Some(out) = run_git(
         project_path,
         &["branch", "--list", "--format=%(HEAD)%00%(refname:short)"],
@@ -2935,7 +2995,8 @@ mod tests {
     use super::resolve_parent_dir;
     use super::{
         content_search_within, count_untracked_text_lines, file_git_rev, fuzzy_match_str,
-        git_diff_stats_sync, git_last_commit, git_recent_commits, is_git_worktree,
+        git_branch_list_sync, git_diff_stats_sync, git_last_commit, git_last_commit_sync,
+        git_recent_commits, is_git_worktree,
         merge_name_status_numstat, parse_git_diff_stats, path_create_directory, path_create_file,
         path_rename, project_canonicalize_child_dir_sync, project_files_list,
         project_files_search, project_git_ignored, rename_via_temp, resolve_existing_entry,
@@ -4386,5 +4447,99 @@ mod tests {
             std::time::Duration::ZERO,
         ));
         assert_eq!(res4, ProjectContentSearchResult::empty());
+    }
+
+    /// PF-Q5 / PERF-001: l'ultimo commit con un solo processo deve coincidere
+    /// con la vecchia catena `log -1` + `diff-tree --name-status` +
+    /// `diff-tree --numstat`, rinomine comprese.
+    #[test]
+    fn last_commit_single_process_equivale_ai_tre_comandi() {
+        let root = temp_dir("git-last-commit-q5");
+        git_fixture(&root, &["init", "-q", "--initial-branch=main"]);
+        fs::write(root.join("a.txt"), "uno\ndue\n").unwrap();
+        fs::write(root.join("b.txt"), "tre\n").unwrap();
+        git_fixture(&root, &["add", "-A"]);
+        git_fixture(&root, &["-c", "user.name=P", "-c", "user.email=p@e", "commit", "-q", "-m", "primo"]);
+        fs::write(root.join("a.txt"), "uno\ndue\ntre\n").unwrap();
+        git_fixture(&root, &["mv", "b.txt", "c.txt"]);
+        fs::write(root.join("nuovo.txt"), "x\n").unwrap();
+        git_fixture(&root, &["add", "-A"]);
+        git_fixture(&root, &["-c", "user.name=P", "-c", "user.email=p@e", "commit", "-q", "-m", "secondo"]);
+
+        let combined = git_last_commit_sync(root.to_str().unwrap()).unwrap().expect("commit");
+        // La vecchia catena: tre processi, stesso parser.
+        let sep = '\u{1f}';
+        let fmt = format!("%H{sep}%h{sep}%an{sep}%at{sep}%s");
+        let header = git_fixture(&root, &["log", "-1", &format!("--pretty=format:{fmt}")]);
+        let parts: Vec<&str> = header.split(sep).collect();
+        let hash = parts[0];
+        let status = git_fixture(
+            &root,
+            &["diff-tree", "--no-commit-id", "--name-status", "-r", "-M", hash],
+        );
+        let numstat = git_fixture(
+            &root,
+            &["diff-tree", "--no-commit-id", "--numstat", "-r", "-M", hash],
+        );
+        let expected_files = merge_name_status_numstat(status.as_bytes(), numstat.as_bytes());
+        assert_eq!(combined.files.len(), expected_files.len(), "stessi file");
+        for (got, want) in combined.files.iter().zip(expected_files.iter()) {
+            assert_eq!(
+                (&got.path, &got.status, got.insertions, got.deletions),
+                (&want.path, &want.status, want.insertions, want.deletions)
+            );
+        }
+        assert_eq!(combined.hash, hash);
+        assert_eq!(combined.short, parts[1]);
+        assert_eq!(combined.subject, parts[4]);
+        assert_eq!(combined.time, parts[3].parse::<i64>().unwrap());
+
+        // Primo commit: `diff-tree` senza `--root` non elencava file, e il
+        // percorso nuovo deve dire lo stesso.
+        let single = temp_dir("git-last-commit-radice");
+        git_fixture(&single, &["init", "-q", "--initial-branch=main"]);
+        fs::write(single.join("uno.txt"), "x\n").unwrap();
+        git_fixture(&single, &["add", "-A"]);
+        git_fixture(&single, &["-c", "user.name=P", "-c", "user.email=p@e", "commit", "-q", "-m", "radice"]);
+        let root_commit = git_last_commit_sync(single.to_str().unwrap()).unwrap().expect("commit");
+        assert!(root_commit.files.is_empty(), "come diff-tree senza --root");
+        assert_eq!(root_commit.subject, "radice");
+        let _ = fs::remove_dir_all(&single);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// PF-G4: l'elenco dei rami in processo (gix) coincide con `git branch`,
+    /// `current` compreso, anche con branch che differiscono per maiuscole.
+    #[test]
+    fn branch_list_in_processo_equivale_alla_cli() {
+        let root = temp_dir("git-branch-gix");
+        git_fixture(&root, &["init", "-q", "--initial-branch=main"]);
+        fs::write(root.join("a.txt"), "uno\n").unwrap();
+        git_fixture(&root, &["add", "-A"]);
+        git_fixture(&root, &["-c", "user.name=P", "-c", "user.email=p@e", "commit", "-q", "-m", "primo"]);
+        // Un solo branch con maiuscole: due nomi che differiscono solo per la
+        // cassa non coesistono su un filesystem che la ignora (R-MI-35 nasce
+        // fra macchine diverse).
+        git_fixture(&root, &["branch", "Feature"]);
+        git_fixture(&root, &["branch", "altro"]);
+        git_fixture(&root, &["checkout", "-q", "Feature"]);
+
+        let from_gix = git_branch_list_sync(root.to_str().unwrap()).unwrap();
+        let raw = git_fixture(&root, &["branch", "--list", "--format=%(HEAD)%00%(refname:short)"]);
+        let mut expected: Vec<(String, bool)> = raw
+            .lines()
+            .filter_map(|line| {
+                let (head, name) = line.split_once('\u{0}')?;
+                Some((name.trim().to_string(), head == "*"))
+            })
+            .collect();
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut got: Vec<(String, bool)> = from_gix.into_iter().map(|b| (b.name, b.current)).collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, expected);
+        assert!(got.iter().any(|(name, current)| name == "Feature" && *current));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

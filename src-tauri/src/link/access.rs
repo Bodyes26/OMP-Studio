@@ -27,6 +27,13 @@ struct ProjectRoot {
 struct LaneRoot { workspace_path: Option<String> }
 
 impl Roots {
+    /// Radici fissate a mano per i test di confinamento, con la stessa forma
+    /// che `update` costruisce da uno snapshot (dichiarate e canoniche).
+    #[cfg(test)]
+    pub(super) fn for_tests(declared: Vec<String>, canonical: Vec<PathBuf>) -> Self {
+        Self { declared, canonical }
+    }
+
     pub(super) fn update(&mut self, snapshot: &str) -> Result<(), String> {
         let snapshot: SnapshotRoots = serde_json::from_str(snapshot).map_err(|error| error.to_string())?;
         let mut declared = vec![snapshot.project_root];
@@ -75,6 +82,13 @@ impl Roots {
     /// progetti» da «fuori», che per D-C5 non hanno gli stessi permessi.
     pub(super) fn canonical(&self) -> Vec<PathBuf> {
         self.canonical.clone()
+    }
+
+    /// Radici come le ha dichiarate la finestra (i percorsi dello snapshot):
+    /// sono la chiave con cui l'altra macchina riconosce la propria copia,
+    /// mentre `canonical` serve solo al filesystem (PF-L3).
+    pub(super) fn declared(&self) -> Vec<String> {
+        self.declared.clone()
     }
 
     fn walk(&self, command: &str, key: &str, value: &Value) -> Result<(), String> {

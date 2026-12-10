@@ -1,5 +1,6 @@
 import { invoke } from '#lib/backend/ipc.ts';
-import { load, type Store } from '@tauri-apps/plugin-store';
+import type { Store } from '@tauri-apps/plugin-store';
+import { loadSharedSettings } from './sharedSettings';
 import { broadcastToWindows, listenFromWindows } from './windowBridge';
 import { DEFAULT_THEME, THEMES, THEME_NAMES, anchorsFor, applyAnchors, type ThemeMode } from '#lib/theme.ts';
 
@@ -34,7 +35,7 @@ class ThemeStore {
 		// Il colore del guscio non puo' dipendere dal fatto che le impostazioni
 		// o `omp` rispondano: in caso di guasto si parte comunque dal default.
 		try {
-			this.store = await load('settings.json', { autoSave: false });
+			this.store = await loadSharedSettings();
 			const stored = (await this.store.get('theme')) as string | null;
 			const storedPickerMode = (await this.store.get('themePickerMode')) as ThemeMode | null;
 			if (storedPickerMode === 'dark' || storedPickerMode === 'light') {

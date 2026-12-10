@@ -38,6 +38,10 @@ vt100 = "0.16"
 tokio = { version = "1.53.1", features = ["full"] }
 parking_lot = "0.12.5"
 notify = "8.2.0"
+# Letture Git in processo (D-P1, PF-G4): rif, cime, identita', rami, HEAD.
+# Solo la parte di lettura, senza trasporto di rete ne' comandi esterni: la
+# CLI resta per ogni scrittura e come ripiego (interruttore `Gix`).
+gix = { version = "0.91", default-features = false, features = ["revision", "sha1"] }
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
 chrono-tz = "0.10"

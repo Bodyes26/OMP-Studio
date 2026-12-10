@@ -155,6 +155,43 @@ pub async fn external_route(path: String, roots: Vec<String>) -> Result<External
         })?
 }
 
+/// PF-Q7: piu' percorsi in un solo giro.
+///
+/// All'avvio ogni scheda esterna rileggeva i propri file con un `invoke`
+/// separato, ognuno con la sua canonicalize e la sua risalita delle radici:
+/// qui i percorsi arrivano in un lotto e ogni esito resta distinto, come i
+/// `try` per file di prima (un file sparito non fa fallire gli altri).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalRouteOutcome {
+    /// Percorso instradato, `None` se `error` e' presente.
+    pub route: Option<ExternalRoute>,
+    pub error: Option<String>,
+}
+
+#[command]
+pub async fn external_route_many(
+    paths: Vec<String>,
+    roots: Vec<String>,
+) -> Result<Vec<ExternalRouteOutcome>, String> {
+    tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|path| match route_sync(path, &roots) {
+                Ok(route) => ExternalRouteOutcome { route: Some(route), error: None },
+                Err(error) => ExternalRouteOutcome { route: None, error: Some(error) },
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| {
+        crate::tr!(
+            format!("Task external_route_many: {e}"),
+            format!("external_route_many task: {e}")
+        )
+    })
+}
+
 /// Radice del repository git che contiene `file` (`.git` cartella o file,
 /// come nei worktree), altrimenti la cartella del file.
 fn workdir_for(file: &Path) -> PathBuf {

@@ -22,7 +22,7 @@ use desktop_presence::{
 };
 mod diagrams;
 mod external_open;
-use external_open::{external_open_take, external_route, PendingOpens};
+use external_open::{external_open_take, external_route, external_route_many, PendingOpens};
 mod file_watch;
 use file_watch::file_watch_set;
 mod fs_atomic;
@@ -42,7 +42,7 @@ use github::{
 pub mod process_tree;
 use process_tree::{lane_processes_list, lane_processes_stop};
 mod previews;
-use previews::studio_preview_ack;
+use previews::{preview_file_mtime, studio_preview_ack};
 mod pty;
 use pty::{
     pty_close, pty_force_kill, pty_open, pty_resize, pty_session_info, pty_write, PtyManager,
@@ -115,6 +115,12 @@ use system_idle::system_idle_seconds;
 mod window_icon;
 mod perf_trace;
 use perf_trace::perf_trace_append;
+mod perf_flags;
+mod git_read;
+mod git_state;
+use git_state::{
+    git_state_fingerprint, git_state_refresh, git_state_snapshot, git_state_unwatch, git_state_watch,
+};
 mod studio_log;
 use studio_log::{studio_log_append, studio_log_path};
 mod external;
@@ -223,6 +229,11 @@ fn enforce_main_min_size(window: &tauri::Window) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // PF-0.1: l'origine della colonna «+secondi dall'avvio» si fissa qui, prima
+    // di qualunque modulo di `setup`; il sink delle righe nasce con
+    // `perf_trace::init` poche righe dopo, quindi le misure del setup trovano
+    // gia' l'orologio giusto.
+    perf_trace::start();
     tauri::Builder::default()
         .manage(PtyManager::new())
         .manage(RpcManager::new())
@@ -368,6 +379,7 @@ pub fn run() {
             agent_access::agent_access_frontend_ready,
             agent_access::agent_access_command_result,
             perf_trace_append,
+            automations::studio_composer_ready,
             studio_log_append,
             studio_log_path,
             pty_open,
@@ -410,6 +422,11 @@ pub fn run() {
             git_current_branch,
             git_working_numstat,
             git_diff_stats,
+            git_state_snapshot,
+            git_state_refresh,
+            git_state_unwatch,
+            git_state_watch,
+            git_state_fingerprint,
             file_git_rev,
             git_branch_list,
             git_branch_checkout,
@@ -423,6 +440,7 @@ pub fn run() {
             resolve_project_file,
             external_open_take,
             external_route,
+            external_route_many,
             file_watch_set,
             worktree_inspect,
             worktree_create,
@@ -582,6 +600,7 @@ pub fn run() {
             lab_preview_unpublish,
             studio_preview_publish,
             studio_preview_ack,
+            preview_file_mtime,
             stage_chat_attachment,
             cleanup_chat_attachments,
             chat_attachment_read_image,
@@ -705,39 +724,100 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            studio_log::init(app.handle());
-            perf_trace::init(app.handle());
-            init_windows_aumid();
-            automations::init(app.handle().clone())?;
-            desktop_presence::init(app.handle())?;
-            if let Some(main) = app.get_webview_window("main") {
-                window_icon::sync(&main.as_ref().window());
+            // PF-0.1: uno span per modulo del setup. Ogni blocco chiude il suo
+            // span subito, cosi' la riga nel log dice quanto e' costato quel
+            // modulo e non quanto e' durato tutto il setup.
+            let setup_total = perf_trace::span("startup", "setup totale");
+            {
+                let _span = perf_trace::span("startup", "studio_log");
+                studio_log::init(app.handle());
             }
-            lane_bridge::start(app.handle().clone());
-            // Il watcher dei diagrammi parte subito dopo il setup: ascolta
-            // la cartella di scambio e notifica il frontend via
-            // `diagram://new`.
-            diagrams::spawn_watcher(app.handle().clone());
-            previews::spawn_watcher(app.handle().clone());
-            init_global_shortcut(app.handle());
+            {
+                let _span = perf_trace::span("startup", "perf_trace");
+                perf_trace::init(app.handle());
+            }
+            perf_flags::init(app.handle());
+            {
+                let _span = perf_trace::span("startup", "windows aumid");
+                init_windows_aumid();
+            }
+            // PF-A3: apertura di SQLite, checkpoint del WAL e recupero dei crash
+            // delle automazioni non servono al primo fotogramma: partono su un
+            // thread, e i comandi che leggono il motore attendono li' (vedi
+            // `automations::engine_ready`).
+            {
+                let _span = perf_trace::span("startup", "automations spawn");
+                automations::init_async(app.handle().clone());
+            }
+            {
+                let _span = perf_trace::span("startup", "desktop_presence");
+                desktop_presence::init(app.handle())?;
+            }
+            {
+                let _span = perf_trace::span("startup", "window_icon");
+                if let Some(main) = app.get_webview_window("main") {
+                    window_icon::sync(&main.as_ref().window());
+                }
+            }
+            {
+                let _span = perf_trace::span("startup", "lane_bridge");
+                lane_bridge::start(app.handle().clone());
+            }
+            {
+                let _span = perf_trace::span("startup", "watchers");
+                // Il watcher dei diagrammi parte subito dopo il setup: ascolta
+                // la cartella di scambio e notifica il frontend via
+                // `diagram://new`.
+                diagrams::spawn_watcher(app.handle().clone());
+                previews::spawn_watcher(app.handle().clone());
+            }
+            {
+                let _span = perf_trace::span("startup", "global_shortcut");
+                init_global_shortcut(app.handle());
+            }
             // `omp` non riesce a togliere i propri log quando il PID del file e'
             // stato riciclato: Studio ci ripassa una volta, fuori dal thread
             // dell'interfaccia (vedi omp_ops::sweep_stale_logs).
             std::thread::spawn(sweep_stale_logs);
-            if let Ok(dir) = app.path().app_local_data_dir() {
-                lab::paths::init(dir);
+            {
+                let _span = perf_trace::span("startup", "lab paths");
+                if let Ok(dir) = app.path().app_local_data_dir() {
+                    lab::paths::init(dir);
+                }
             }
-            remote::init(app.handle().clone());
-            link::initialize(app.handle());
-            // Accesso agenti locali (R-AGA-01): apre il socket solo se
-            // l'utente l'ha acceso in Impostazioni.
-            agent_access::init(app.handle());
-            if let Ok(cwd) = std::env::current_dir() {
-                external_open::push(
-                    app.handle(),
-                    external_open::paths_from_args(std::env::args(), &cwd),
-                );
+            {
+                let _span = perf_trace::span("startup", "remote");
+                remote::init(app.handle().clone());
             }
+            {
+                let _span = perf_trace::span("startup", "link");
+                link::initialize(app.handle());
+            }
+            {
+                let _span = perf_trace::span("startup", "agent_access");
+                // Accesso agenti locali (R-AGA-01): apre il socket solo se
+                // l'utente l'ha acceso in Impostazioni.
+                agent_access::init(app.handle());
+            }
+            {
+                let _span = perf_trace::span("startup", "external_open");
+                if let Ok(cwd) = std::env::current_dir() {
+                    external_open::push(
+                        app.handle(),
+                        external_open::paths_from_args(std::env::args(), &cwd),
+                    );
+                }
+            }
+            // PF-A2: overlay ed estensioni di omp si verificano una volta per
+            // avvio, fuori dal percorso di apertura della prima sessione.
+            {
+                let _span = perf_trace::span("startup", "omp prerequisites spawn");
+                rpc::prepare_open_prerequisites();
+            }
+            // PF-A4: l'indice delle sessioni non ha un secondo proprietario
+            // qui: il lavoro di fondo del frontend lo aggiorna (e rispetta
+            // l'interruttore dei job); `sessions_list` legge l'indice.
+            drop(setup_total);
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -167,7 +167,9 @@ export async function closeLane(
 		await sessionRegistry.disposeSession(session).catch(() => undefined);
 	}
 
-	// 2. Arresta i processi registrati della corsia
+	// 2. Arresta i processi registrati della corsia. Il runtime del Laboratorio
+	// vive con la corsia, non con l'anteprima (PF-Q4): si chiude qui.
+	if (lane.kind === 'lab') await stopLabWatch(projectId, targetLaneId);
 	try {
 		await stopLaneProcesses(projectId, targetLaneId);
 	} catch (err) {

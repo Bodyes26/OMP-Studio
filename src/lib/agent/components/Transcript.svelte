@@ -979,6 +979,13 @@
 	.entry-row {
 		margin-top: var(--space-3);
 		min-width: 0;
+		/* PF-Q9: le righe fuori vista non si impaginano ne' si dipingono; la
+		   dimensione intrinseca (auto: l'ultima misurata) tiene fermo lo
+		   scorrimento e l'ancoraggio del turno. Ricerca nel testo e copia
+		   restano quelle di prima: il browser rende una riga quando la si
+		   cerca. */
+		content-visibility: auto;
+		contain-intrinsic-size: auto 96px;
 	}
 
 	.entry-row:first-child {

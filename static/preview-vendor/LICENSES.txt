@@ -1,0 +1,22 @@
+Librerie delle anteprime di OMP Studio (D-P2)
+
+Spedite dentro Studio e servite dal server di anteprima loopback sotto
+`/_vendor/` con la versione nel nome (es. `react-18.3.1.production.min.js`,
+cache immutabile), cosi' un'anteprima si disegna anche a rete spenta (PERF-012).
+File presi dal pacchetto npm indicato, versione esatta, contenuto invariato.
+
+react.production.min.js       react 18.3.1                    MIT
+react-dom.production.min.js   react-dom 18.3.1                MIT
+babel.min.js                  @babel/standalone 7.29.9        MIT
+tailwind-3.4.17.js            Tailwind CSS Play CDN 3.4.17    MIT
+lucide.js                     lucide 1.52.0                   ISC
+html-to-image.js              html-to-image 1.11.13           MIT
+
+Nota su Tailwind: il pacchetto npm `tailwindcss` non contiene il runtime
+Play CDN; il file e' quello servito da https://cdn.tailwindcss.com/3.4.17
+(stessa versione della CSP precedente), conservato qui per l'uso offline.
+
+Aggiornare versione e file insieme: `wrapPrototypeCode` e
+`buildPreviewHarnessScript` nominano questi percorsi, e il test
+`preview-offline.test.ts` verifica che i documenti generati non chiedano
+nulla alla rete.

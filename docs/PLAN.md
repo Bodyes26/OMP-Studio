@@ -5,6 +5,147 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Piano — Prestazioni ×100 (2026-12-10)
+
+**Stato:** approvato il 2026-12-10 con il modulo della sessione (D-P1…D-P6 come proposte). Lavoro nel working tree principale; la proposta di corsia isolata è scaduta senza scelta. **Fonte:** richiesta dell'utente («punta a rendere studio 100 volte più veloce, all'avvio, nella gestione di multi-istanza, nel recupero delle sessioni, nelle anteprime, nella gestione git. Non introdurre recessioni, non togliere funzionalità»); log di partenza di Mac e Windows, raccolti senza rilanciare Studio, e indagine su avvio, collegamento, sessioni, anteprime e Git.
+
+**Requisiti:** `docs/requisiti/prestazioni.md`, PERF-001…015 (approvati il 2026-12-10). Misure di partenza nello stesso registro.
+
+**Dove puntare al ×100.** Eliminare lavoro inutile a riposo e chiamate che l'interfaccia può sostituire con un dato già aggiornato. Tenere separati «primo contenuto visibile» e «operazione realmente conclusa»: mostrare prima una scheda, una trascrizione o un dato Git ricevuto non accelera la WebView, il processo `omp`, il server Git o la rete. Il successo si misura per percorso, non con un unico moltiplicatore.
+
+**Regole comuni.**
+- Prima misura, poi ottimizza (PERF-002): ogni intervento ha lo span che lo misura e il confronto prima/dopo su Mac **e** Windows (con Sophos un `git.exe` costa molto più che su macOS; il guadagno maggiore è lì).
+- Equivalenza prima di sostituzione (PERF-001): ogni lettura nuova (cache, notifica, `gix`) ha un test che confronta il risultato con il percorso attuale sugli stessi repository di prova.
+- Collegamento compatibile (R-MI-10): una macchina che non annuncia la nuova capacità continua a ricevere e servire i poll di oggi.
+- Interruttore per gli interventi a rischio medio/alto (D-P5): il percorso vecchio resta raggiungibile per una Nightly, poi si toglie con un taglio pulito.
+- I budget diventano test (PERF-015): contatori di processi e richieste con orologio finto.
+
+### Decisioni (approvate il 2026-12-10)
+
+| ID | Domanda | Proposta |
+|---|---|---|
+| D-P1 | Letture Git in processo con `gix` (gitoxide) invece di lanciare `git`? Nuova dipendenza Rust, build più lunga. | Sì, solo per letture (rif, identità, rami, HEAD, configurazione); scritture, fetch, merge, rebase restano sulla CLI. Test differenziale `gix` ↔ CLI. |
+| D-P2 | React, ReactDOM, Babel, Tailwind e lucide delle anteprime spediti dentro Studio (≈4 MB) invece che da unpkg/cdn.tailwindcss.com? | Sì: servono dal server di anteprima con cache immutabile, funzionano offline; Babel solo come ripiego quando la precompilazione fallisce. |
+| D-P3 | R-MI-57: sostituire la rilettura ogni 10 s delle cime con l'annuncio della gemella e l'impronta nel battito? | Sì, mantenendo il limite «entro 10 s» e un controllo completo ogni 10 minuti. |
+| D-P4 | All'avvio tutti i progetti aprono subito la sessione omp (oggi) o solo l'attivo e gli altri dopo? | Tutti, come oggi (auto-avvio, programmati e coda ne dipendono), ma con priorità: prima l'attivo, poi gli altri con concorrenza limitata e senza contesa sul primo. |
+| D-P5 | Interruttori di ritorno al percorso vecchio? | Sì per PF-G4, PF-L2, PF-L3, PF-S3, PF-A2: impostazione nascosta in `settings.json`, tolta dopo una Nightly senza segnalazioni. |
+| D-P6 | Misura su Windows | Fase 0 lanciata sul PC con `macchina_esegui` (lettura di `perf-trace.log` dopo un'ora di quiete e dieci avvii), senza azioni manuali. |
+
+### Fase 0 — Strumentazione e misure di partenza (PERF-002)
+
+| ID | Intervento | Prova |
+|---|---|---|
+| PF-0.1 | Origine dell'orologio in `main()` (oggi `STARTED` parte dentro `setup`, `perf_trace.rs:24`); span per ogni modulo di `setup` (`lib.rs:707`: log, automazioni/SQLite, presenza, watcher, remote, link, agent_access); marche web `layout mount`, `settings ready`, `projects ready`, `tabs painted`, `session requested`, `rpc_open returned`, `ready frame`, `transcript page k`, `composer ready` (esiste), `terminal ready`. | Riga di avvio completa in `perf-trace.log` su Mac e PC. |
+| PF-0.2 | Span di comando intero (non solo del processo) per `git_diff_stats`, `project_git_status`, `git_upstream_status`, `copy_sync_heads`, `sessions_list`, `sessions_search`, `parse_session_file`, `studio_preview_publish`, `lab_workspace_snapshot`, compilazione Lab; contatori di cache colpita/mancata. | Ogni intervento delle fasi 1–5 ha la sua riga. |
+| PF-0.3 | Fasi del collegamento in `invoke_inner`/`call_peer_body`: apertura dello stream sulla connessione esistente, invio, primo byte, corpo; lato host separare `dispatch` ed esecuzione. | Correlare la stessa richiesta sui due host. Nei campioni disponibili la p50 di esecuzione su Windows (~910 ms) è vicina alla p50 totale osservata dal Mac (~933 ms), ma le finestre temporali non coincidono: non attribuire la differenza al trasporto. |
+| PF-0.4 | Anteprime: dall'evento `preview://new` all'apertura, `load`→conferma dell'iframe, byte scaricati dalla rete dentro l'iframe; Laboratorio: montaggio di `LabPreview` con il motivo. | Tempo dell'anteprima scomposto. |
+| PF-0.5 | Script `scripts/perf-report.mjs` (solo lettura del log): riassunto per ambito/etichetta, tappe di avvio, budget al minuto. Rapporto di partenza in `ricerca/prestazioni/` su Mac e PC (D-P6). | Due rapporti con gli stessi campi. |
+
+### Fase 1 — Guadagni immediati a basso rischio
+
+| ID | Requisiti | Intervento | Prova |
+|---|---|---|---|
+| PF-Q1 | PERF-003 | Identità del repository: TTL da 2 s a 10 min (`github/sync.rs:872`); l'impronta usa la cartella Git risolta (nei worktree `.git` è un file e oggi l'impronta resta a zero) e include `packed-refs`/rif del ramo per la radice. Letture `.git/config`/`shallow` dirette invece di due processi. | Test Rust: cambio di origin, clone reso shallow, worktree di corsia → identità aggiornata; −9.500 processi ogni 12 h. |
+| PF-Q2 | PERF-014 | Quota: TTL della cache (`omp_ops.rs:664`, 60 s) allineato al poll (`quota.svelte.ts:127`, 90 s) e lettura dopo fine turno che invalida; le due chiamate `usage` in un solo giro single-flight. | Test della cache con orologio finto; −2 processi omp ogni 90 s. |
+| PF-Q3 | PERF-004 | Poll del collegamento dichiarati `background` (`copySync.svelte.ts:395`, `TopBar.svelte:464`, `lab/api.ts:80-113`): non occupano posti dei gesti e non accendono il chip «Macchine», e `heldByGesture` non sospende più i giri per colpa dei poll stessi. | `test/pending-calls.test.ts`, `test/backend-router.test.ts`. |
+| PF-Q4 | PERF-013 | Laboratorio: il runtime vive con la corsia, non con il montaggio di `LabPreview` (`LabPreview.svelte:331-339`, `runtime.svelte.ts:371-379`): niente più 500 cicli `watch_start`+snapshot+ricompilazione in 12 ore. | Test del ciclo di vita del runtime; contatore di montaggi. |
+| PF-Q5 | PERF-003 | `git_last_commit` con un solo `log -1 --name-status --numstat` invece di tre processi (`projects/mod.rs:2026-2060`). | Test di equivalenza sul parser esistente. |
+| PF-Q6 | PERF-012 | Server di anteprima: cache immutabile per `/_vendor/**` e risorse con hash, `no-store` solo sul documento (`lab/preview_server.rs:329,360,381`). | Test Rust delle intestazioni. |
+| PF-Q7 | PERF-008 | Avvio: un solo caricamento di `settings.json` condiviso da tema, impostazioni, progetti e aggiornamenti (oggi 4); `omp update --check` e `omp usage` dopo il primo `composer ready`, non durante; `external_route` in un solo lotto. | Marche di avvio prima/dopo. |
+| PF-Q8 | PERF-009 | Storico sessioni: una query con `LEFT JOIN` al posto di una `get_title_for_session` per riga (`omp_ops.rs:1750-1786`). | Test Rust su `session_index`. |
+| PF-Q9 | PERF-011 | `content-visibility: auto` con dimensione intrinseca sulle righe della trascrizione (`Transcript.svelte`). | Profilo della WebView su sessione lunga; `transcript-index.test.ts`. |
+| PF-Q10 | — | `studio.log`: 46.842 righe `INFO link` per `rpc_send` e simili passano a livello debug o a un riassunto al minuto. | Un'ora di log: righe `link` per minuto. |
+
+### Fase 2 — Git: uno stato per repository, aggiornato da eventi (PERF-001, 003, 005)
+
+| ID | Intervento | Prova |
+|---|---|---|
+| PF-G1 | Servizio Rust `GitState` per repository: una lettura combinata (`status --porcelain=v2 --branch -z`, `diff HEAD --numstat -M`, rif locali) con coalescenza (più chiamanti nello stesso istante → una lettura) e generazione numerata. TopBar, pannello Git, albero file e `gitDiffStore` leggono lo stesso stato invece di quattro letture separate. Le differenze di semantica di oggi (`-u` normale contro `-uall`, `-M`) si mappano esattamente. | Test di equivalenza campo per campo con i comandi attuali su repository di prova; `tm-git-panel-snapshot.test.ts`, test `git_diff_stats_*`. |
+| PF-G2 | Watcher `notify` su cartella Git risolta (`HEAD`, `index`, `refs/**`, `packed-refs`, `MERGE_HEAD`, `rebase-*`) e sull'albero di lavoro (rispettando `.gitignore`, come `file_watch.rs`), debounce 200 ms: invalida `GitState` ed emette `git://state` al frontend. I poll di 15/60 s diventano un controllo di sicurezza: ogni 5 minuti e al fuoco per il progetto attivo; per gli altri un confronto dell'impronta dei file Git (mtime, nessun processo) che lancia `git` solo se cambiata. | Test Rust: commit, checkout, add, modifica e creazione di un file, merge in corso → evento entro 300 ms; nessun evento a riposo; watcher perso (cartella rinominata) → il controllo di sicurezza recupera. |
+| PF-G3 | `fetch` con `-c gc.auto=0 --no-auto-gc`; nessun fetch se l'ultimo ha meno di 5 minuti e la cima remota annunciata dalla gemella non è cambiata. | Test di `backgroundJobs`. |
+| PF-G4 | (D-P1) Letture in processo con `gix`: rif e cime (`for-each-ref`, `copy_sync_heads`), identità, elenco rami, `rev-parse`, `worktree list`, `is-inside-work-tree`. La CLI resta per tutte le scritture e per `status`/`diff` finché `gix` non è equivalente sui casi di prova. | Test differenziale `gix` ↔ CLI su: worktree, packed-refs, shallow, HEAD staccato, rami con maiuscole (R-MI-35), submodule, repository grandi. Su Windows: processi `git` per minuto prima/dopo. |
+| PF-G5 | Opzionale, per comando: `-c core.untrackedCache=true` sulle letture di stato (nessuna scrittura della configurazione dell'utente); `core.fsmonitor` solo se l'utente lo ha già. | Misura di `status` su repository grande. |
+
+Invarianti da non toccare: `SyncGuard` di `copies.rs`, `GIT_OPTIONAL_LOCKS=0` sulle letture, riconciliazione delle cime in `copy_sync`, guardie di `advance`/`git_fast_forward_upstream` (R-MI-27, 47, 57, 58, 71).
+
+### Fase 3 — Collegamento fra macchine: annunci invece di domande (PERF-004, 005, 006)
+
+| ID | Intervento | Prova |
+|---|---|---|
+| PF-L1 | Capacità `git-state/1` annunciata all'hello. Senza capacità sull'altra macchina tutto resta come oggi (R-MI-10). | Test Rust di negoziazione con peer vecchio. |
+| PF-L2 | (D-P3) L'host pubblica `git://state` (cime + stato riassunto) per i progetti condivisi sul flusso `WatchState` esistente (`host.rs:262-337`, `Reply::Event`, `Resync` sul ritardo), aggiunto a `HOST_EVENTS`/`REMOTE_EVENTS` con il confinamento delle radici. Il chiamante tiene uno specchio per (macchina, progetto): tessera, pannello e `copySync` leggono lo specchio. `copy_sync` parte solo quando le cime annunciate differiscono. | Commit sul PC → tessera sul Mac entro 10 s senza richieste; `copy-round`, `copy-busy`, `copy-sync-retry`, `copy-align`. |
+| PF-L3 | Impronta delle cime (hash di 8 byte) nel battito di 10 s già esistente (`mod.rs:191`): se diverge dallo specchio, una sola lettura. Controllo completo ogni 10 minuti, al fuoco, al ritorno in linea, dopo `Resync`. | Annuncio perso simulato → recupero entro 10 s. |
+| PF-L4 | Letture instradate senza passare dalla WebView dell'host (`dispatch`, `mod.rs:1892-1913`, oggi `webview.on_message`): tabella diretta per i comandi Rust con `scope` `read` del catalogo, stessi controlli di autorizzazione e confinamento di oggi, in una sola funzione condivisa con il percorso attuale (niente doppioni dell'ACL). I comandi che vivono nel frontend dell'host restano sul percorso attuale. | `acl-coverage.test.ts`, test `link::`; latenza oltre il trasporto < 20 ms (PF-0.3). |
+| PF-L5 | Laboratorio remoto: con PF-Q4 il runtime non si riavvia; `lab_workspace_snapshot` incrementale per percorsi cambiati (l'evento `lab://changed` li porta già e oggi sono ignorati, `runtime.svelte.ts:124-131`); `lab_git_log` solo a fine turno. | Contatori di richieste Lab per ora. |
+| PF-L6 | Specchio delle sessioni remote (elenco) aggiornato da evento come PF-L2, invece di una lettura completa per copia a ogni apertura dello storico. | `test/session-copies.test.ts`. |
+
+### Fase 4 — Avvio e recupero delle sessioni (PERF-007…011)
+
+| ID | Intervento | Prova |
+|---|---|---|
+| PF-A1 | Istantanea delle schede (ordine, nomi, macchina, stato ultimo noto) in `localStorage` scritta a ogni cambio: il primo frame mostra le schede, poi si riconcilia con `settings.json`. Mai il setup su uno stato vuoto transitorio (requisito di `setup.md`). | `project-identity-startup.test.ts`, `tasks-store`, `lanes-store`; marca `tabs painted`. |
+| PF-A2 | (D-P4) Apertura delle sessioni con priorità: il progetto attivo per primo, gli altri con concorrenza limitata (misurata: 2–3) dopo il suo `ready`, senza `open_gate` che serializzi il primo dietro agli altri. Preparazione una volta per avvio, fuori dal percorso di apertura: binario omp, overlay ed estensioni verificate (oggi `stat` per estensione a ogni apertura, `rpc/mod.rs:2018-2070`). | `rpc-open-lifecycle.test.ts`; dieci avvii: PERF-008. |
+| PF-A3 | `setup` Rust: SQLite delle automazioni, vassoio e letture di configurazione fuori dal thread principale dove non servono alla finestra; `quota::request_usage_refresh` dopo il primo `composer ready`. | Span di `setup` (PF-0.1). |
+| PF-A4 | Indice delle sessioni: `sessions_list` legge solo l'indice; la sincronizzazione delle cartelle avviene nel lavoro di fondo e, in linea, solo per la cartella il cui mtime è cambiato. | `session_index` `test_incremental_refresh`; nuova chat visibile alla riapertura (PERF-009). |
+| PF-S1 | Ripresa con trascrizione dalla coda del JSONL: Rust legge le ultime N voci del file della sessione (percorso già noto) e le passa a `mapHistory`; l'interfaccia le mostra subito, poi la trascrizione di omp sostituisce quella provvisoria quando coincide (stessi id di voce). | Test di equivalenza fra trascrizione dal file e da `get_messages_page` sulle sessioni di prova (strumenti, sotto-agenti, diramazioni, compattazioni); `agent-session-recovery.test.ts`. |
+| PF-S2 | `rebuildTranscript`: prima pagina dalla coda (più recente) e pagine successive in parallelo al disegno invece di 64 messaggi in serie (`session.svelte.ts:530,2597`). | Sessione di 1.000 messaggi: numero di giri e tempo. |
+| PF-S3 | `reopen` della sessione già aperta non chiude e rilancia omp (`session.svelte.ts:1425-1443`); `session_move_redirect` negativo ricordato per sessione. | `rpc-open-lifecycle`, `session-move-safety`. |
+| PF-S4 | Finestra di trascrizione virtuale misurata (sopra PF-Q9) se il profilo mostra ancora frame oltre 16 ms; ricerca, ancoraggio e copia come oggi. | Profilo della WebView; test della finestra. |
+| PF-S5 | Flusso del canale RPC: i frame di avanzamento (`tool_execution_update`, `subagent_progress`) si fondono in Rust per id prima del canale Tauri, l'ultimo vince. I rapporti `rpc-hang-*.json` del 27/11 mostrano il canale fermo con 31.884 frame in coda. Da verificare se è già risolto (nessun rapporto dopo il 27/11); se sì, resta solo un test di non regressione. | Burst di 50.000 frame in test: memoria e ritardo limitati. |
+
+### Fase 5 — Anteprime (PERF-012, 013)
+
+| ID | Intervento | Prova |
+|---|---|---|
+| PF-P1 | (D-P2) Librerie delle anteprime spedite in `static/` e servite da `/_vendor/` (PF-Q6), CSP `'self'` dove oggi c'è la rete (`prototype/wrapper.ts:42,101,128-131`). | Anteprima a rete spenta; test del wrapper. |
+| PF-P2 | Un solo disegno per anteprima: l'iframe visibile e quello nascosto della conferma (`PreviewRenderHost.svelte:63-135`) condividono il documento per hash; la conferma viene dall'iframe che l'utente vede quando è montato, dall'host nascosto solo quando non lo è (ANT-009, «anche se l'utente guarda un'altra superficie»). | `preview-refresh.test.ts`, `preview-harness.test.ts`. |
+| PF-P3 | TSX precompilato con esbuild-wasm (già nel Laboratorio) in un worker persistente; Babel nell'iframe solo come ripiego. Errori con riga e colonna del file come oggi. | Test con errori di sintassi JSX: stessa posizione di Babel. |
+| PF-P4 | Conferma all'estensione tramite evento invece della lettura di `<id>.ack.json` ogni 150 ms (`extensions/studio-diagram.ts:748-767`), file come ripiego; pulizia di ack e JSON di scambio a tempo, non a ogni conferma (`previews.rs:335`). Attesa di quiete dell'harness (400 ms, `harness.ts:180-200`) ridotta in base ai segnali reali (nessun fetch o timer in corso). | `studio-preview.test.ts`; tempo di conferma. |
+| PF-P5 | Laboratorio: worker di compilazione persistente con `context()` incrementale (oggi un `new Worker` per compilazione, `lab/compiler.ts:395`); iframe aggiornato senza `{#key publishSeq}` quando cambia solo il bundle. | `lab-indica.test.ts`; PERF-013. |
+| PF-P6 | `PreviewViewer`: al fuoco della finestra rilegge il file solo se mtime/hash è cambiato (oggi rilegge sempre, anche dall'altra macchina). | `file-reload-decision.test.ts`. |
+
+### Fase 6 — Budget come test e verifica finale (PERF-015)
+
+- Test Rust con contatore dei processi in `run_git_in`/`run_git_network` e orologio finto: un'ora simulata a riposo sotto PERF-003.
+- Test TS dei poll (orologio finto) per collegamento, quota, TopBar, copie: sotto PERF-004 e PERF-014.
+- `scripts/perf-report.mjs --since <epoch_ms> --until <epoch_ms> --check`: confronta un'ora di quiete dopo il riscaldamento delle due build. I tracciati storici sono un riferimento, non il confronto controllato. Per i gesti ripetibili registrare p50/p95 su fixture identiche e separare prima apertura e aperture successive; per l'avvio usare una sola istanza, con prova separata su profilo vuoto e profilo con più progetti.
+- Verificare anche utilizzo CPU e memoria a riposo, memoria con progetti/anteprime aperti, volume IPC, dimensione del pacchetto e tempo di risposta a tastiera. Nessuna promozione se uno scenario funzionale fallisce, un permesso cambia o una metrica protetta peggiora oltre la variabilità della misura.
+- Prima del rilascio, `npm run verify:nightly -- --full`; sulla Nightly, prova d'uso Mac↔Windows e matrice con solo un peer aggiornato. Esercitare anche riconnessione, commit esterno, ripristino di un conflitto, ripresa con domanda in corso e anteprima di un server di sviluppo inoltrata (R-MI-40). Il server di sviluppo e Browser Studio non cambiano percorso senza un collo di bottiglia misurato.
+- Le notifiche fra gemelle non sostituiscono il fetch da `origin` (R-MI-58): un push da un terzo computer non cambia l'impronta di nessuna gemella. Misurare il costo di `origin` separatamente, ma includerlo nel budget totale PERF-003; non diradare il fetch per far risultare verde il budget.
+- Set di prova: profilo vuoto e profilo con 12 progetti (copie locali, gemelle in linea e spente); chat breve e chat lunga con compattazione e diramazione; anteprima HTML, TSX, snapshot e modifica nel Lab; Git con modifica esterna, worktree e `origin` remoto. Registrare per ogni gesto prima risposta visibile ed esito effettivo, escludendo dai percentili solo prove interrotte e riportandole a parte. Il segnale misurato nel browser isolato non chiude i requisiti dell'app desktop.
+
+### Ordine e dipendenze
+
+1. Fase 0 (tutto il resto si misura con essa).
+2. Fase 1, in una sola fetta: interventi indipendenti, rischio basso.
+3. Fase 2 prima della 3: lo specchio remoto pubblica lo stato di `GitState`.
+4. Fasi 4 e 5 in parallelo alle 2–3 (file diversi: `session*`, `rpc/`, `prototype/`, `lab/`). File condivisi: `+page.svelte` (avvio e anteprime) e `link/mod.rs` (PF-L4 e PF-0.3): un solo proprietario per fase.
+5. Fase 6 e prova a due macchine.
+
+### Traguardi attesi
+
+| Grandezza | Oggi (Mac) | Obiettivo | Fattore |
+|---|---|---|---|
+| Processi `git` a riposo | ≈42/min in totale | ≤1/min in totale | ≈40× (più alto su Windows, dove ogni `git.exe` costa di più) |
+| Richieste del collegamento a riposo | ≈15/min | ≤0,2/min | ≈75× |
+| Stato Git di una copia remota | 933 ms (p95 3,1 s) | <16 ms dallo specchio | >50× |
+| Processi `omp usage` | 2 ogni 90 s | ≤2 ogni 5 min a riposo | ≈3× |
+| Schede all'avvio | dopo `projects.ready` (da misurare) | primo frame | da misurare |
+| Prima sessione pronta | 2,2–3,5 s | ≤1,2 s | 2–3× |
+| Tutte le sessioni pronte (12 progetti) | 8,5–30 s | ≤5 s | 2–6× |
+| Ultimi messaggi di una sessione riaperta | avvio omp + pagine (da misurare) | <100 ms | 10–30× (stima) |
+| Anteprima React | CDN ×2 iframe + Babel + 400 ms (da misurare) | <600 ms offline | da misurare |
+| Cicli del runtime Lab a riposo | 500 in 12 h | 0 | — |
+
+### Esito dell'implementazione
+
+- Nel working tree: stato Git condiviso e invalidato da eventi, letture Git in processo ove compatibili, notifiche delle gemelle con percorso precedente per peer non aggiornati, priorità alla chat attiva, transcript provvisorio separato dallo storico autorevole, anteprime con librerie locali e compilatore Lab riutilizzato. Gli interruttori `perfLegacy` si leggono all'avvio, prima della negoziazione fra peer.
+- Preflight Nightly verde su Mac, con `omp` 19.4.10 isolato: catalogo e setup allineati, tipi, Clippy, 2.272 smoke test e 918 test Rust superati (3 ignorati), build frontend e controlli relay superati. Prove Chromium con sandbox e CSP reali: React offline, PNG, errore immediato e ritardato con posizione, aggiornamento del Lab. Dettagli nel [registro](requisiti/prestazioni.md#verifiche).
+- Si conservano la CLI se la lettura in processo non è equivalente, la lettura di `origin` di R-MI-58 e il controllo del file di conferma quando il watcher non consegna l'evento. Nessuna virtualizzazione aggiuntiva oltre `content-visibility` senza profilo della WebView (PF-S4); PF-G5 resta un esperimento opzionale.
+- **Non chiuso:** confronto prima/dopo su build installate Mac↔Windows, freschezza con versione mista e annunci persi, budget totali con i fetch da `origin`, soglie di avvio e recupero. Con molti repository le impronte del battito ruotano: verificare la soglia di R-MI-57 per un annuncio perso fuori dalla finestra del battito. Le prove in fixture non attestano un ×100 end-to-end.
+
+---
+
 ## Piano di stabilizzazione 1.11.0 — quarta review (2026-12-03)
 
 **Stato:** approvato il 2026-12-03 con il modulo della sessione (D-F1, D-F2, D-F4 come proposte; **D-F3 con l'alternativa «permesso File»**), implementazione di tutte le fette autorizzata. Nessun bump, tag, push o Nightly senza autorizzazione separata. **Fonte:** review di `v1.10.0..40cf94ff` (157 commit) con cinque reviewer paralleli (link/RPC, copie Git, frontend multi-macchina, updater/setup, funzioni nuove) più CI e preflight, poi richiesta dell'utente del 2026-12-03 «prepara un plan completo per sistemare tutti gli errori riscontrati non solo i blocker e high». I punti marcati ✔︎ sono stati riletti nel codice dal coordinatore; gli altri vengono dalla lettura dei reviewer e la prima mossa della fetta è confermarli con un test che fallisce.

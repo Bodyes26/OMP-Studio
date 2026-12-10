@@ -4,54 +4,126 @@
 // e restituisce un documento HTML completo, servito all'iframe dal server di
 // anteprima loopback (un `srcdoc` erediterebbe la CSP dell'app).
 //
-// Le librerie sono a versione fissa: `lucide@latest` e' passato alla 1.x, che
-// cambia il formato delle icone, e da un giorno all'altro ogni prototipo con
-// icone si e' rotto. `extensions/studio-diagram.ts` contiene la stessa funzione:
-// l'estensione e' un file unico incorporato nel binario e non puo' importarla.
+// Le librerie sono servite da `/_vendor/` (D-P2, PF-P1): React, ReactDOM,
+// Babel, Tailwind Play, lucide e html-to-image viaggiano dentro Studio e
+// l'anteprima si disegna anche a rete spenta. `cdn.tailwindcss.com` e
+// `unpkg.com` restano solo con l'interruttore `previewPrecompile`, che riporta
+// al percorso precedente.
+//
+// Il codice TSX arriva qui gia' compilato dal worker esbuild (`precompile.ts`,
+// PF-P3): in quel caso nel documento non entra Babel. Se la precompilazione non
+// riesce il chiamante passa `compiledJs: null` e il documento torna quello di
+// prima, con Babel: l'errore di sintassi riporta cosi' riga e colonna esatte
+// del file, senza una seconda mappatura da mantenere allineata.
+//
+// `extensions/studio-diagram.ts` contiene la stessa funzione: l'estensione e'
+// un file unico incorporato nel binario e non puo' importarla.
 
-import { injectPreviewHarness } from './harness.ts';
 import { PREVIEW_SHORTCUT_SCRIPT } from '../shortcuts/previewShortcuts.ts';
+import { perfLegacy } from '#lib/perfLegacy.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { getLocale } from '#lib/paraglide/runtime.js';
+
+/** Percorso delle librerie servite dal server di anteprima (PF-P1). */
+export const PREVIEW_VENDOR_BASE = '/_vendor';
+
+const VENDOR = {
+	react: `${PREVIEW_VENDOR_BASE}/react-18.3.1.production.min.js`,
+	reactDom: `${PREVIEW_VENDOR_BASE}/react-dom-18.3.1.production.min.js`,
+	babel: `${PREVIEW_VENDOR_BASE}/babel-standalone-7.29.9.min.js`,
+	tailwind: `${PREVIEW_VENDOR_BASE}/tailwind-3.4.17.js`,
+	lucide: `${PREVIEW_VENDOR_BASE}/lucide-1.52.0.js`,
+	htmlToImage: `${PREVIEW_VENDOR_BASE}/html-to-image-1.11.13.js`
+} as const;
+
+/** URL della libreria: locale (PF-P1) o CDN nel percorso precedente. */
+export function previewVendorScript(name: keyof typeof VENDOR, legacy = perfLegacy('previewPrecompile')): string {
+	if (legacy) {
+		return {
+			react: 'https://unpkg.com/react@18.3.1/umd/react.production.min.js',
+			reactDom: 'https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js',
+			babel: 'https://unpkg.com/@babel/standalone@7.29.9/babel.min.js',
+			tailwind: 'https://cdn.tailwindcss.com/3.4.17',
+			lucide: 'https://unpkg.com/lucide@1.52.0/dist/umd/lucide.js',
+			htmlToImage: 'https://unpkg.com/html-to-image@1.11.13/dist/html-to-image.js'
+		}[name];
+	}
+	return VENDOR[name];
+}
+
+/**
+ * Coppie CDN <-> locale. L'estensione scrive il prototipo salvato con i CDN
+ * (cosi' il file resta apribile anche fuori da Studio), Studio riscrive quei
+ * riferimenti su `/_vendor/` quando serve l'anteprima offline (PF-P1) e
+ * all'indietro con l'interruttore `previewPrecompile`.
+ */
+const VENDOR_SWAPS: ReadonlyArray<readonly [string, string]> = [
+	['https://unpkg.com/react@18.3.1/umd/react.production.min.js', VENDOR.react],
+	['https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js', VENDOR.reactDom],
+	['https://unpkg.com/@babel/standalone@7.29.9/babel.min.js', VENDOR.babel],
+	['https://cdn.tailwindcss.com/3.4.17', VENDOR.tailwind],
+	['https://unpkg.com/lucide@1.52.0/dist/umd/lucide.js', VENDOR.lucide],
+	['https://unpkg.com/html-to-image@1.11.13/dist/html-to-image.js', VENDOR.htmlToImage]
+];
+
+/** Riscrive le librerie note sul percorso scelto (locale o CDN). */
+export function adaptPreviewDocument(html: string, legacy: boolean): string {
+	let out = html;
+	for (const [remote, local] of VENDOR_SWAPS) {
+		out = legacy ? out.split(local).join(remote) : out.split(remote).join(local);
+	}
+	return out;
+}
+
+/** Tag `<script>` della libreria, con `crossorigin` solo per i CDN. */
+function vendorTag(name: keyof typeof VENDOR, legacy: boolean, defer = false): string {
+	const src = previewVendorScript(name, legacy);
+	const cross = legacy ? ' crossorigin="anonymous"' : '';
+	return `<script${cross} src="${src}"${defer ? ' defer' : ''}></script>`;
+}
 
 /**
  * Frammento di solo markup (HTML/CSS, come chiedono le regole con i token):
  * resta statico, senza React e Babel. Dentro JSX le graffe del CSS diventano
  * espressioni e il render fallisce con un «Script error.» opaco. JSX si
- * riconosce da `className`, attributi `={...}` e frammenti `<>`. Copia in
- * `extensions/studio-diagram.ts`.
+ * riconosce da `className`, attributi `={...}` e frammenti `<>`.
  */
 function isMarkupFragment(raw: string): boolean {
 	return raw.startsWith('<') && !/\bclassName=|=\s*\{|<>|<\/>/.test(raw);
 }
 
-export function wrapPrototypeCode(title: string, code: string): string {
+/** Codice sorgente del componente, gia' ripulito dagli import. */
+export interface PreparedComponent {
+	kind: 'component';
+	/** Codice senza `import`: le librerie sono le globali del documento. */
+	cleanedCode: string;
+	/** Nome del componente da montare (fallback della ricerca). */
+	compName: string;
+}
+
+export type PreparedPrototype =
+	| { kind: 'document'; html: string }
+	| { kind: 'markup'; html: string }
+	| PreparedComponent;
+
+export interface WrapOptions {
+	/** Percorso precedente (CDN + Babel nell'iframe). */
+	legacy?: boolean;
+	/** JS gia' compilato dal worker esbuild; `null`/assente = Babel nell'iframe. */
+	compiledJs?: string | null;
+}
+
+/** Riduce il sorgente dell'agente a cio' che il documento deve eseguire. */
+export function preparePrototype(title: string, code: string): PreparedPrototype {
+	const legacy = perfLegacy('previewPrecompile');
 	const raw = code.trim();
 	const lower = raw.toLowerCase();
 	if (lower.startsWith('<!doctype') || lower.startsWith('<html') || (lower.includes('<head') && lower.includes('<body'))) {
-		return injectPreviewHarness(code, PREVIEW_SHORTCUT_SCRIPT);
+		return { kind: 'document', html: code };
 	}
 	if (isMarkupFragment(raw)) {
-		return `<!DOCTYPE html>
-<html lang="${getLocale()}" class="dark">
-<head>
-  ${PREVIEW_SHORTCUT_SCRIPT}
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${title}</title>
-${/<style[\s>]/i.test(raw) ? '' : '  <script src="https://cdn.tailwindcss.com/3.4.17"></script>\n'}  <style>body { margin: 0; font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; background-color: #09090b; color: #f4f4f5; }</style>
-</head>
-<body>
-${raw}
-</body>
-</html>`;
+		return { kind: 'markup', html: renderMarkupDocument(title, raw, legacy) };
 	}
-
-	// Testi dell'error boundary: il documento dell'anteprima e' un'altra origine,
-	// quindi la lingua attiva viene risolta qui e inserita come letterale.
-	const runtimeErrorPrefix = JSON.stringify(m.l10n_lab_remote_preview_runtime_error_prefix() + ': ');
-	const unknownErrorText = JSON.stringify(m.l10n_lab_remote_preview_error_unknown());
-	const initErrorPrefix = JSON.stringify(m.l10n_lab_remote_preview_init_error_prefix() + ': ');
 
 	// Gli import da `react` e `lucide-react` diventano le globali del documento;
 	// gli altri non hanno un modulo da cui leggere e vengono tolti. Il codice
@@ -91,15 +163,10 @@ ${raw}
 		compName = 'App';
 	}
 
-	return `<!DOCTYPE html>
-<html lang="${getLocale()}" class="dark">
-<head>
-  ${PREVIEW_SHORTCUT_SCRIPT}
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${title}</title>
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script>
+	return { kind: 'component', cleanedCode, compName };
+}
+
+const TAILWIND_CONFIG = `<script>
     tailwind.config = {
       darkMode: 'class',
       theme: {
@@ -124,17 +191,9 @@ ${raw}
         }
       }
     }
-  </script>
-  <script crossorigin="anonymous" src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
-  <script crossorigin="anonymous" src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
-  <script crossorigin="anonymous" src="https://unpkg.com/@babel/standalone@7.29.9/babel.min.js"></script>
-  <script crossorigin="anonymous" src="https://unpkg.com/lucide@1.52.0/dist/umd/lucide.js"></script>
-  <script>
-    // Lo script inline non ha estensione .tsx: senza allExtensions/isTSX il preset
-    // typescript lascia passare i generici (useState<string>) come confronti.
-    Babel.registerPreset('tsx', { presets: [[Babel.availablePresets['typescript'], { allExtensions: true, isTSX: true }]] });
-  </script>
-  <style>
+  </script>`;
+
+const SHARED_STYLE = `  <style>
     body {
       font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background-color: #09090b;
@@ -144,15 +203,45 @@ ${raw}
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 9999px; }
     ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.25); }
-  </style>
+  </style>`;
+
+function renderMarkupDocument(title: string, raw: string, legacy: boolean): string {
+	const tailwind = /<style[\s>]/i.test(raw) ? '' : `  ${vendorTag('tailwind', legacy)}\n`;
+	return `<!DOCTYPE html>
+<html lang="${getLocale()}" class="dark">
+<head>
+  ${PREVIEW_SHORTCUT_SCRIPT}
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+${tailwind}  <style>body { margin: 0; font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; background-color: #09090b; color: #f4f4f5; }</style>
 </head>
-<body class="min-h-screen p-4 sm:p-6 md:p-8 flex flex-col items-center justify-start antialiased selection:bg-neutral-800">
-  <div id="root" class="w-full max-w-5xl flex flex-col items-center"></div>
-  <div id="error-boundary" class="hidden w-full max-w-2xl mt-4 p-4 rounded-xl border border-red-500/30 bg-red-950/40 text-red-200 text-sm"></div>
+<body>
+${raw}
+</body>
+</html>`;
+}
 
-  <script type="text/babel" data-presets="react,tsx">
-    const { useState, useEffect, useMemo, useRef, useCallback } = React;
+/**
+ * Documento completo per un componente React. `compiledJs` non nullo evita
+ * Babel; `null` tiene il percorso precedente (dove nascono gli errori di
+ * sintassi con riga e colonna del file).
+ */
+function renderComponentDocument(
+	prepared: PreparedComponent,
+	title: string,
+	options: WrapOptions
+): string {
+	const legacy = options.legacy ?? perfLegacy('previewPrecompile');
+	const compiledJs = options.compiledJs ?? null;
 
+	// Testi dell'error boundary: il documento dell'anteprima e' un'altra origine,
+	// quindi la lingua attiva viene risolta qui e inserita come letterale.
+	const runtimeErrorPrefix = JSON.stringify(m.l10n_lab_remote_preview_runtime_error_prefix() + ': ');
+	const unknownErrorText = JSON.stringify(m.l10n_lab_remote_preview_error_unknown());
+	const initErrorPrefix = JSON.stringify(m.l10n_lab_remote_preview_init_error_prefix() + ': ');
+
+	const lucideRuntime = `
     const LucideReact = new Proxy({}, {
       get: (_, iconName) => {
         return (props) => {
@@ -160,7 +249,8 @@ ${raw}
           const kebab = iconName.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
           const iconDef = window.lucide?.icons?.[iconName] || window.lucide?.icons?.[kebab];
           if (!iconDef) {
-            return <span className={"inline-block text-xs " + className} {...rest}>[{iconName}]</span>;
+            // createElement e non JSX: il blocco gira anche senza Babel (PF-P3).
+            return React.createElement('span', { className: "inline-block text-xs " + className, ...rest }, '[' + iconName + ']');
           }
           // lucide 1.x espone solo i figli dell'svg: [[tag, attrs], ...].
           const svgAttrs = {
@@ -195,18 +285,56 @@ ${raw}
     });
 
     setTimeout(() => { if (window.lucide?.createIcons) window.lucide.createIcons(); }, 100);
+`;
 
+	// Babel serve solo al percorso precedente e al ripiego: quando il codice e'
+	// gia' compilato il documento non lo carica (3 MB e una compilazione in meno).
+	const needsBabel = compiledJs === null;
+	const babelBlock = needsBabel
+		? `  ${vendorTag('babel', legacy)}
+  <script>
+    // Lo script inline non ha estensione .tsx: senza allExtensions/isTSX il preset
+    // typescript lascia passare i generici (useState<string>) come confronti.
+    Babel.registerPreset('tsx', { presets: [[Babel.availablePresets['typescript'], { allExtensions: true, isTSX: true }]] });
+  </script>
+`
+		: '';
+
+	const scriptOpen = needsBabel ? '<script type="text/babel" data-presets="react,tsx">' : '<script>';
+	const executable = compiledJs === null ? prepared.cleanedCode : compiledJs;
+
+	return `<!DOCTYPE html>
+<html lang="${getLocale()}" class="dark">
+<head>
+  ${PREVIEW_SHORTCUT_SCRIPT}
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+  ${vendorTag('tailwind', legacy)}
+${TAILWIND_CONFIG}
+  ${vendorTag('react', legacy)}
+  ${vendorTag('reactDom', legacy)}
+${babelBlock}  ${vendorTag('lucide', legacy)}
+${SHARED_STYLE}
+</head>
+<body class="min-h-screen p-4 sm:p-6 md:p-8 flex flex-col items-center justify-start antialiased selection:bg-neutral-800">
+  <div id="root" class="w-full max-w-5xl flex flex-col items-center"></div>
+  <div id="error-boundary" class="hidden w-full max-w-2xl mt-4 p-4 rounded-xl border border-red-500/30 bg-red-950/40 text-red-200 text-sm"></div>
+
+  ${scriptOpen}
+    const { useState, useEffect, useMemo, useRef, useCallback } = React;
+${lucideRuntime}
     try {
-      ${cleanedCode}
+      ${executable}
 
       const rootEl = document.getElementById('root');
       const Comp = typeof App !== 'undefined' ? App : (
-        typeof ${compName} !== 'undefined' ? ${compName} : (
+        typeof ${prepared.compName} !== 'undefined' ? ${prepared.compName} : (
           typeof Prototype !== 'undefined' ? Prototype : null
         )
       );
       if (Comp) {
-        ReactDOM.createRoot(rootEl).render(<Comp />);
+        ${needsBabel ? 'ReactDOM.createRoot(rootEl).render(<Comp />);' : 'ReactDOM.createRoot(rootEl).render(React.createElement(Comp));'}
       }
     } catch (err) {
       const eb = document.getElementById('error-boundary');
@@ -218,4 +346,27 @@ ${raw}
   </script>
 </body>
 </html>`;
+}
+
+/** Documento HTML completo del documento preparato (harness escluso). */
+export function renderPreparedPrototype(
+	prepared: PreparedPrototype,
+	title: string,
+	options: WrapOptions = {}
+): string {
+	const legacy = options.legacy ?? perfLegacy('previewPrecompile');
+	switch (prepared.kind) {
+		case 'document':
+		case 'markup':
+			// Documento gia' completo (anche quello salvato dall'estensione, che
+			// nomina i CDN): qui si sceglie la libreria locale o remota.
+			return adaptPreviewDocument(prepared.html, legacy);
+		default:
+			return renderComponentDocument(prepared, title, { ...options, legacy });
+	}
+}
+
+/** Percorso sincrono del documento: HTML e markup identici, React con Babel. */
+export function wrapPrototypeCode(title: string, code: string, options: WrapOptions = {}): string {
+	return renderPreparedPrototype(preparePrototype(title, code), title, options);
 }

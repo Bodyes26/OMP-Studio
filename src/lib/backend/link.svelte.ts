@@ -5,6 +5,11 @@ import { linkErrorText } from '#lib/remote/linkErrors.ts';
 import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 import { expandReducedSnapshot, isReducedHostSnapshot, type DesktopHostSnapshot } from './host.ts';
+import {
+	applyHostSessionsSignature,
+	forgetSessionCopies,
+	hostHistorySignature
+} from '#lib/agent/sessionCopies.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import {
 	NO_ACTIVITY,
@@ -29,6 +34,8 @@ export interface LinkedMachine {
 	route: 'direct' | 'relay' | null;
 	latencyMs: number | null;
 	lastSeen: number | null;
+	/** Capacita' annunciate all'hello (PF-L1); assente da una macchina vecchia. */
+	capabilities?: readonly string[];
 }
 export interface LinkStatus {
 	enabled: boolean;
@@ -191,9 +198,18 @@ class LinkStore {
 		if (current.hasRelayToken !== status.hasRelayToken) current.hasRelayToken = status.hasRelayToken;
 		if (current.relayReachable !== status.relayReachable) current.relayReachable = status.relayReachable;
 		if (current.keyMissing !== status.keyMissing) current.keyMissing = status.keyMissing;
+		// Una macchina che torna in linea puo' avere uno storico nuovo: lo
+		// specchio non vale piu' (item 6).
+		for (const peer of status.peers) {
+			const was = this.status.peers.find((known) => known.id === peer.id);
+			if (peer.online && was !== undefined && !was.online) forgetSessionCopies(peer.id);
+		}
 		applyPeers(current, status.peers);
 		updateLinkedMachines(status.peers.map((peer) => ({
-			id: peer.id, name: peer.name, online: peer.online, compatible: peer.compatible
+			id: peer.id, name: peer.name, online: peer.online, compatible: peer.compatible,
+			// PF-L1: senza la capacita' il frontend continua a chiedere le cime
+			// come oggi (R-MI-10); con essa le riceve dagli annunci.
+			capabilities: peer.capabilities ?? []
 		})));
 		const known = new Set(status.peers.map((peer) => peer.id));
 		for (const machine of Object.keys(this.hosts)) {
@@ -311,6 +327,11 @@ class LinkStore {
 		// se il collegamento la vede in linea: un riepilogo applicato dalla
 		// cache all'avvio, con la macchina spenta, non e' una risposta (S3-link-front-03).
 		if (this.machineFor(machine)?.online) this.markResponded(machine);
+		// PF-L6: lo specchio dello storico si invalida qui, nel negozio sempre
+		// montato, non nel pannello (che quando e' chiuso non ascolta). Una
+		// revisione dell'indice — sessioni, coda, corsie — costa al massimo una
+		// lettura alla prossima apertura.
+		applyHostSessionsSignature(machine, hostHistorySignature(state));
 		projectStore.syncRemoteProjects(machine, this.status.peers.find((peer) => peer.id === machine)?.name ?? machine, state);
 	}
 

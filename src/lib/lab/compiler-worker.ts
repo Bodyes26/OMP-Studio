@@ -1,24 +1,40 @@
-// Web Worker dedicato per la compilazione dei prototipi del Laboratorio.
-// Riceve un messaggio di tipo LabFile[] e risponde con LabCompileResult.
+// Web Worker persistente del Laboratorio (PF-P5).
+//
+// Vive quanto la finestra: dentro tiene un solo `LabIncrementalCompiler`, con
+// il contesto esbuild gia' inizializzato. Riceve `{ id, files }` e risponde con
+// `{ id, result }`; non lancia errori, cosi' un sorgente rotto non spegne il
+// worker (che altrimenti andrebbe ricreato, pagando di nuovo esbuild-wasm).
 
-import { compileLabPrototype, ensureEsbuildInitialized, type LabCompileResult } from './compiler.ts';
+import {
+	LabIncrementalCompiler,
+	ensureEsbuildInitialized,
+	type LabCompileResult
+} from './compiler.ts';
 import { LOCAL_VENDOR_SPECIFIERS } from './catalog.ts';
 import type { LabFile } from './types.ts';
 
-interface WebWorkerScope {
-	onmessage: ((event: MessageEvent<LabFile[]>) => void) | null;
-	postMessage(message: LabCompileResult): void;
+interface CompileRequest {
+	id: number;
+	files: LabFile[];
 }
 
-const workerScope = globalThis as unknown as WebWorkerScope;
+interface WorkerScope {
+	onmessage: ((event: MessageEvent<CompileRequest>) => void) | null;
+	postMessage(message: { id: number; result: LabCompileResult }): void;
+}
 
-workerScope.onmessage = async (event: MessageEvent<LabFile[]>) => {
+const workerScope = globalThis as unknown as WorkerScope;
+const compiler = new LabIncrementalCompiler();
+
+workerScope.onmessage = async (event: MessageEvent<CompileRequest>) => {
+	const request = event.data;
+	if (!request || typeof request.id !== 'number') return;
+	let result: LabCompileResult;
 	try {
 		await ensureEsbuildInitialized();
-		const result = await compileLabPrototype(event.data);
-		workerScope.postMessage(result);
+		result = await compiler.compile(request.files);
 	} catch (error) {
-		workerScope.postMessage({
+		result = {
 			ok: false,
 			errors: [
 				{
@@ -29,6 +45,7 @@ workerScope.onmessage = async (event: MessageEvent<LabFile[]>) => {
 			compiledJs: '',
 			compiledCss: '',
 			importMap: { ...LOCAL_VENDOR_SPECIFIERS }
-		});
+		};
 	}
+	workerScope.postMessage({ id: request.id, result });
 };

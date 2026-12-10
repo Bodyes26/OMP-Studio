@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Render host nascosto per l'anteprima dei prototipi UI (ANT-009, ANT-010).
+	// Render host delle anteprime dei prototipi UI (ANT-009, ANT-010, PF-P2).
 	//
 	// Montato incondizionatamente in +page.svelte (desktop app), resta attivo
 	// indipendentemente dalla superficie o corsia correntemente selezionata.
@@ -7,14 +7,27 @@
 	// ciascun prototipo in un iframe isolato fuori schermo (sandbox="allow-scripts")
 	// con l'harness di monitoraggio iniettato, attende l'esito (o il timeout) e scrive
 	// atomicamente il file di ack `<id>.ack.json` prima di passare alla richiesta successiva.
+	//
+	// Se la stessa anteprima e' gia' a video in una superficie montata
+	// (`renderOwnership.ts`), non disegna un secondo documento: la conferma
+	// arriva da quell'iframe, cioe' da quello che l'utente sta guardando.
 
 	import { onMount, onDestroy } from 'svelte';
 	import { invoke, isTauri, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
-	import { wrapPrototypeCode } from '#lib/prototype/wrapper.ts';
+	import { preparePrototype, renderPreparedPrototype } from '#lib/prototype/wrapper.ts';
 	import type { LanePreviewPayload } from '#lib/agent/laneSurfaces.ts';
 	import { buildPreviewHarnessScript, injectPreviewHarness } from './harness.ts';
 	import { registerPreviewRenderer, type PreviewRenderAck, type PreviewRenderRequest } from './renderRequests.ts';
+	import { findVisiblePreview } from './renderOwnership.ts';
+	import { ensurePreviewVendorPublished } from './vendor.ts';
+	import { precompilePrototype, disposePrecompileWorker } from './precompile.ts';
+	import { perfSpan } from '#lib/perf.ts';
 	import { m } from '#lib/paraglide/messages.js';
+
+	interface GitRevContent {
+		content: string;
+		exists: boolean;
+	}
 
 	interface QueueItem {
 		id: string;
@@ -23,17 +36,24 @@
 		cwd: string;
 		snapshot?: boolean;
 		staticHtml?: boolean;
+		/** Chiusura dello span aperto sull'evento o sulla richiesta. */
+		finish: (outcome?: string) => void;
 		/**
 		 * Richiesta in memoria (accesso agenti): l'esito torna qui e non si
 		 * scrive nessun file di ack, che nessuna estensione aspetta.
 		 */
 		settle?: (ack: PreviewRenderAck | null) => void;
+		/** Chiusura dello span «iframe caricato -> conferma» (PF-0.4). */
+		ackSpan?: (outcome?: string) => void;
 	}
 
-	interface GitRevContent {
-		content: string;
-		exists: boolean;
-	}
+	/**
+	 * Attesa di un giro di eventi prima di decidere chi disegna: la superficie
+	 * che l'utente sta per vedere si monta dopo il routing di `preview://new`.
+	 * Senza questa finestra l'host nascosto partirebbe per primo e il documento
+	 * sarebbe disegnato due volte (PF-P2).
+	 */
+	const VISIBLE_CLAIM_MS = 120;
 
 	let queue: QueueItem[] = [];
 	let processing = false;
@@ -43,32 +63,58 @@
 	let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 	let unlistenPreview: UnlistenFn | null = null;
 
-	function enqueue(payload: LanePreviewPayload) {
-		if (!payload || !payload.id || !payload.file_path) return;
+	/** Ciò che serve a disegnare: l'evento porta anche sessione e corsia, qui non servono. */
+	type RenderPayload = Pick<LanePreviewPayload, 'id' | 'title' | 'file_path' | 'cwd' | 'snapshot'> & {
+		staticHtml?: boolean;
+	};
+
+	function enqueue(
+		payload: RenderPayload,
+		finish: (outcome?: string) => void,
+		settle?: (ack: PreviewRenderAck | null) => void
+	) {
 		queue.push({
 			id: payload.id,
 			title: payload.title || m.l10n_lab_remote_preview_default_title(),
 			file_path: payload.file_path,
 			cwd: payload.cwd || '',
-			snapshot: payload.snapshot
+			snapshot: payload.snapshot,
+			staticHtml: payload.staticHtml,
+			finish,
+			settle
 		});
 		void processNext();
 	}
 
+	/** Evento `preview://new`: la superficie visibile ha la precedenza (PF-P2). */
+	async function handlePreviewEvent(payload: LanePreviewPayload) {
+		if (!payload || !payload.id || !payload.file_path) return;
+		const finish = perfSpan('preview', 'event to ack');
+		await new Promise<void>((resolve) => setTimeout(resolve, VISIBLE_CLAIM_MS));
+		// La superficie visibile puo' restituire la richiesta (smontata, vista
+		// codice, nessuna conferma in tempo): allora la disegna l'host, come
+		// prima, e l'agente riceve comunque l'esito (ANT-009).
+		const giveBack = () => enqueue(payload, finish);
+		if (findVisiblePreview(payload)?.handOff(payload, giveBack)) return;
+		giveBack();
+	}
+
 	/** Render chiesto da codice (R-AGA-18): stessa coda, un render alla volta. */
 	function requestRender(request: PreviewRenderRequest): Promise<PreviewRenderAck | null> {
-		return new Promise((settle) => {
-			queue.push({
+		const { promise, resolve } = Promise.withResolvers<PreviewRenderAck | null>();
+		enqueue(
+			{
 				id: `agent-${crypto.randomUUID()}`,
 				title: request.title || m.l10n_lab_remote_preview_default_title(),
 				file_path: request.filePath,
 				cwd: request.cwd,
 				snapshot: request.snapshot,
-				staticHtml: request.staticHtml,
-				settle
-			});
-			void processNext();
-		});
+				staticHtml: request.staticHtml
+			},
+			perfSpan('preview', 'agent render'),
+			resolve
+		);
+		return promise;
 	}
 
 	async function processNext() {
@@ -84,6 +130,8 @@
 		const timeoutMs = item.snapshot ? 14000 : 7000;
 		timeoutTimer = setTimeout(() => {
 			if (currentItem?.id === item.id) {
+				item.finish('timeout');
+				item.ackSpan?.('timeout');
 				item.settle?.(null);
 				cleanupAndNext();
 			}
@@ -98,6 +146,7 @@
 			});
 
 			if (!rev || !rev.exists || !rev.content.trim()) {
+				item.finish('file missing');
 				await writeAck(item.id, {
 					version: 1,
 					id: item.id,
@@ -112,18 +161,36 @@
 				return;
 			}
 
-			const wrapped = wrapPrototypeCode(item.title, rev.content);
-			const harness = buildPreviewHarnessScript(item.id, Boolean(item.snapshot), Boolean(item.staticHtml));
+			// Librerie locali (D-P2) e precompilazione (PF-P3): il documento
+			// pubblicato non nomina la rete e non carica Babel quando il codice
+			// arriva gia' compilato.
+			const served = await ensurePreviewVendorPublished();
+			const prepared = preparePrototype(item.title, rev.content);
+			let compiledJs: string | null = null;
+			if (prepared.kind === 'component' && served) {
+				const precompiled = await precompilePrototype(prepared.cleanedCode);
+				compiledJs = precompiled.ok ? precompiled.code : null;
+			}
+			const wrapped = renderPreparedPrototype(prepared, item.title, {
+				compiledJs,
+				legacy: !served
+			});
+			const harness = buildPreviewHarnessScript(item.id, Boolean(item.snapshot), Boolean(item.staticHtml), {
+				legacy: !served
+			});
 			const injected = injectPreviewHarness(wrapped, harness);
 
 			const { url } = await invoke<{ url: string }>('studio_preview_publish', {
 				key: publishKey,
-				html: injected
+				html: injected,
+				legacy: !served
 			});
 
+			item.ackSpan = perfSpan('preview', 'iframe load to ack');
 			currentFrameUrl = url;
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
+			item.finish('error');
 			await writeAck(item.id, {
 				version: 1,
 				id: item.id,
@@ -183,6 +250,9 @@
 			timeoutTimer = null;
 		}
 
+		const item = currentItem;
+		item.finish('hidden host');
+		item.ackSpan?.(`${data.ok ? 'ok' : 'errors'} ${data.bytes ?? 0} byte`);
 		void writeAck(currentItem.id, data).then(() => {
 			cleanupAndNext();
 		});
@@ -195,9 +265,7 @@
 		registerPreviewRenderer(requestRender);
 
 		void listen<LanePreviewPayload>('preview://new', (e) => {
-			if (e.payload) {
-				enqueue(e.payload);
-			}
+			if (e.payload) void handlePreviewEvent(e.payload);
 		}).then((un) => {
 			unlistenPreview = un;
 		});
@@ -205,6 +273,7 @@
 
 	onDestroy(() => {
 		registerPreviewRenderer(null);
+		disposePrecompileWorker();
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('message', handleWindowMessage);
 		}
@@ -219,10 +288,14 @@
 		if (currentItem) {
 			const key = `studio-render-host:${currentItem.id}`;
 			void invoke('lab_preview_unpublish', { key }).catch(() => {});
+			currentItem.finish('destroyed');
 			currentItem.settle?.(null);
 			currentItem = null;
 		}
-		for (const pending of queue.splice(0)) pending.settle?.(null);
+		for (const pending of queue.splice(0)) {
+			pending.finish('destroyed');
+			pending.settle?.(null);
+		}
 	});
 </script>
 

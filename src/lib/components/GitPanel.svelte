@@ -35,9 +35,10 @@
 	import { notifyGitStatusRefresh, type GitStatusRefreshDetail } from '#lib/stores/gitDiff.svelte.ts';
 	import { pendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
 	import { openUrl } from '@tauri-apps/plugin-opener';
-	import { createAdaptivePoller } from '#lib/utils/windowActivity.svelte.ts';
+	import { createGitSafetyPoller } from '#lib/stores/gitPoll.ts';
 
 	let {
 		projectPath,
@@ -249,22 +250,38 @@
 		refreshError = null;
 		isRefreshing = true;
 		try {
-			const [branchRes, statusRes, numstatRes, lastRes, recentRes] = await Promise.all([
-				invoke('git_current_branch', { projectPath: targetPath }),
-				invoke('project_git_status', { projectPath: targetPath }),
-				invoke('git_working_numstat', { projectPath: targetPath }),
+			// PF-G1: branch, stato dei file e righe per file vengono dallo stesso
+			// stato del repository che leggono la tessera e l'albero; la storia
+			// (ultimo commit e ultimi dieci) resta una lettura del pannello.
+			const [snapshot, lastRes, recentRes] = await Promise.all([
+				gitStateStore.load(targetPath, { machine: backend.machine, force }),
 				invoke('git_last_commit', { projectPath: targetPath }),
 				invoke('git_recent_commits', { projectPath: targetPath, limit: 10 })
 			]);
+			let b: string;
+			let statuses: Record<string, string>;
+			let nums: Record<string, { insertions: number | null; deletions: number | null }>;
+			if (snapshot) {
+				b = snapshot.branch || '';
+				statuses = snapshot.statuses || {};
+				nums = snapshot.numstat || {};
+			} else {
+				// Interruttore `gitWatch` o host senza stato unico: comandi di prima.
+				const [branchRes, statusRes, numstatRes] = await Promise.all([
+					invoke('git_current_branch', { projectPath: targetPath }),
+					invoke('project_git_status', { projectPath: targetPath }),
+					invoke('git_working_numstat', { projectPath: targetPath })
+				]);
+				b = (branchRes as string) || '';
+				statuses = ((statusRes as { statuses: Record<string, string> })?.statuses) || {};
+				nums = (numstatRes ?? {}) as Record<string, { insertions: number | null; deletions: number | null }>;
+			}
 
 			lastRefreshedAt = Date.now();
 
 			// Scarta i risultati se nel frattempo e' stato selezionato un altro progetto
 			if (projectPath !== targetPath) return;
 
-			const b = (branchRes as string) || '';
-			const statuses = ((statusRes as { statuses: Record<string, string> })?.statuses) || {};
-			const nums = (numstatRes ?? {}) as Record<string, { insertions: number | null; deletions: number | null }>;
 			const last = (lastRes as CommitInfo | null) ?? null;
 			const rec = (recentRes as CommitInfo[]) ?? [];
 
@@ -327,27 +344,31 @@
 		void refresh('boot', true);
 		void loadBranches();
 
-		const poller = createAdaptivePoller({
-			focusedIntervalMs: 15_000,
-			unfocusedIntervalMs: 60_000,
-			cooldownMs: 5_000,
-			action: (reason) => {
-				void refresh(reason, false);
-				if (reason === 'focus') {
-					void loadBranches();
-				}
+		// PF-G2: anche il pannello e' un consumatore dello stato unico; i suoi
+		// poll sono solo un controllo di sicurezza ogni cinque minuti (l'evento
+		// `git://state` lo aggiorna prima).
+		const poller = createGitSafetyPoller({
+			run: (reason) => {
+				// Controllo di sicurezza e fuoco rileggono per davvero (P0-1).
+				void refresh(reason, true);
+				if (reason === 'focus') void loadBranches();
 			}
 		});
+		const onPollFocus = () => poller.notifyFocus();
+		const onPollVisibility = () => poller.notifyVisibility();
+		window.addEventListener('focus', onPollFocus);
+		document.addEventListener('visibilitychange', onPollVisibility);
 
 		const onGitRefresh = (event: Event) => {
-			const target = (event as CustomEvent<GitStatusRefreshDetail>).detail?.projectPath;
+			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
+			if (detail?.machine && detail.machine !== backend.machine) return;
+			const target = detail?.projectPath;
 			if (
 				target &&
 				normalizeProjectPath(target).toLowerCase() !== normalizeProjectPath(projectPath).toLowerCase()
 			) {
 				return;
 			}
-			poller.markRefreshed();
 			void refresh('event', true);
 			void loadBranches();
 		};
@@ -355,7 +376,9 @@
 		window.addEventListener('git-status-refresh', onGitRefresh);
 		return () => {
 			window.removeEventListener('git-status-refresh', onGitRefresh);
-			poller.destroy();
+			window.removeEventListener('focus', onPollFocus);
+			document.removeEventListener('visibilitychange', onPollVisibility);
+			poller.stop();
 		};
 	});
 	function toggleCommit(hash: string) {
