@@ -1234,6 +1234,19 @@ mod tests {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
+    fn merge_conflict(root: &Path, branch: &str) {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "merge", "--no-edit", branch])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(), Some(1),
+            "merge {branch}: {}", String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(root.join(".git/MERGE_HEAD").is_file());
+    }
+
     fn temp(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("git-state-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1327,8 +1340,7 @@ mod tests {
     #[test]
     fn lo_stato_unico_regge_staccato_merge_e_repo_vuoto() {
         let root = populated("casi");
-        let branch = "Feature".to_string();
-        git(&root, &["checkout", "-q", &branch]);
+        git(&root, &["checkout", "-q", "Feature"]);
         git(&root, &["checkout", "-q", "--detach", "HEAD"]);
         let snapshot = snapshot_blocking(&root, false).unwrap();
         assert_eq!(snapshot.branch, "(detached)");
@@ -1346,14 +1358,14 @@ mod tests {
             &root,
             &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "main"],
         );
-        git(&root, &["checkout", "-q", "feature"]);
+        git(&root, &["checkout", "-q", "Feature"]);
         std::fs::write(root.join("conflitto.txt"), "feature\n").unwrap();
         git(&root, &["add", "conflitto.txt"]);
         git(
             &root,
             &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "feature"],
         );
-        let _ = Command::new("git").current_dir(&root).args(["merge", "main"]).output();
+        merge_conflict(&root, "main");
         // Il watcher alzerebbe la generazione: qui si simula, perche' il test
         // non ha una WebView e nessuna watch e' accesa.
         invalidate(&root);
@@ -1364,7 +1376,7 @@ mod tests {
             crate::projects::project_git_status_for_test(root.to_str().unwrap()).statuses,
             "merge in corso: stesse decorazioni"
         );
-        let _ = Command::new("git").current_dir(&root).args(["merge", "--abort"]).output();
+        git(&root, &["merge", "--abort"]);
 
         invalidate(&root);
         let empty = temp("vuoto");
@@ -1672,7 +1684,7 @@ mod tests {
             assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "commit");
 
             // 4. Checkout di un altro branch.
-            git(&root, &["checkout", "-q", "feature"]);
+            git(&root, &["checkout", "-q", "Feature"]);
             assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "checkout");
 
             // 5. Merge in corso con conflitto: nasce MERGE_HEAD. Serve una
@@ -1692,13 +1704,7 @@ mod tests {
                 &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "principale"],
             );
             drain(&mut events).await;
-            let merge = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(["merge", "watcher-merge"])
-                .output()
-                .unwrap();
-            assert!(!merge.status.success(), "il merge di prova va in conflitto");
-            assert!(root.join(".git/MERGE_HEAD").is_file());
+            merge_conflict(&root, "watcher-merge");
             assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "merge in corso");
             git(&root, &["merge", "--abort"]);
             assert!(next_event_within(&mut events, &event_root, EVENT_BUDGET).await, "annullamento del merge");

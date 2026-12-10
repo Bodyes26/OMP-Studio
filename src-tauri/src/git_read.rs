@@ -353,8 +353,15 @@ mod tests {
             &root,
             &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "principale"]
         ));
-        let merge = Command::new("git").current_dir(&root).args(["merge", "ramo"]).output().unwrap();
-        assert!(!merge.status.success(), "merge in conflitto");
+        let merge = Command::new("git")
+            .current_dir(&root)
+            .args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "merge", "--no-edit", "ramo"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            merge.status.code(), Some(1),
+            "merge in conflitto: {}", String::from_utf8_lossy(&merge.stderr)
+        );
         assert!(root.join(".git/MERGE_HEAD").is_file());
 
         // In merge la cima e la cartella comune restano quelle di git.
@@ -364,7 +371,7 @@ mod tests {
             Some(PathBuf::from(git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).canonicalize().unwrap()),
             common_dir(&root).map(|dir| dir.canonicalize().unwrap())
         );
-        let _ = Command::new("git").current_dir(&root).args(["merge", "--abort"]).output();
+        assert!(git_ok(&root, &["merge", "--abort"]));
 
         // Sottomodulo: `.git` e' un file, la cartella comune e' quella module.
         let sub = std::env::temp_dir().join(format!("git-read-submodule-{}", std::process::id()));
