@@ -78,3 +78,5 @@ Prestazioni ×100 (PERF-002…015): manca il confronto prima/dopo su build insta
 Nightly multipiattaforma, run 48535198901 / job Linux 149114175869: an_advance_that_cannot_reapply_the_staged_version_rolls_back ripristina HEAD, indice e contenuti secondo le asserzioni, ma lascia refs/studio/pending-restore. Lo stesso test è verde su Mac e nel precedente run Linux; causa della differenza da isolare prima di pubblicare la matrice. Trigger: Git 2.56.1 su runner Linux. [sessione 01a25ed7]
 
 Quali modifiche grafiche della Nightly 57fcff24 restano? Il resto di 57fcff24 («Uniforma avvio, progetti, chat, palette, coda, file, macchine e impostazioni») non era stato discusso; l'utente le rivede una per una in proto/revisione-grafica-nightly.html. [sessione 01a26ac5]
+
+Prima della 1.11.0 stabile: eseguire le prove reali a due macchine (Mac + Windows) dei R-MI citati nel changelog, oppure dichiararle non provate nelle note di rilascio. Certificato Apple Development da rinnovare entro il 2027-04-18. [sessione 01a26b30]
