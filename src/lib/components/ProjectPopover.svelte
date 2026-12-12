@@ -675,25 +675,26 @@
 	   con un'animazione lo faceva inseguire l'ancora durante lo scorrimento. */
 	.project-popover { width: 306px; max-width: calc(100vw - 16px); max-height: min(82vh, var(--anchored-space, 82vh)); padding: 0; margin: 0; color: var(--ink); background: var(--bg-overlay); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-overlay); z-index: var(--z-overlay); overflow: visible; font: 450 var(--text-body, 13px)/1.45 var(--font-ui); --icon-size: 15px; }
 	.project-popover.preview { width: 286px; padding: 16px; }
-	.peek-identity { display: flex; align-items: center; gap: 10px; }
+	.peek-identity { display: flex; align-items: center; gap: 8px; }
 	.peek-identity strong { font-size: var(--text-body, 13px); font-weight: 550; overflow-wrap: anywhere; }
 	.peek-path { margin: 8px 0 0; color: var(--ink-faint); font: 11px/1.6 var(--font-mono); overflow-wrap: anywhere; }
 	.peek-status { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: var(--text-label); color: var(--ink-muted); }
-	.peek-count { margin-left: auto; font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+	.peek-count { margin-left: auto; font-size: var(--text-caption); color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 	.peek-question { margin: 12px 0 0; font-size: var(--text-label); color: var(--ink-muted); }
 	/* Macchina in testa all'anteprima (R-MI-23): un'etichetta, non un titolo. */
-	.peek-machine { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--text-meta); color: var(--ink-muted); }
+	.peek-machine { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: var(--text-meta); color: var(--ink-muted); }
 	.peek-diverged { margin: 8px 0 0; font-size: var(--text-label); color: var(--warn); }
 	/* Cose aperte altrove (IMP-011): una traccia, non un avviso. */
-	.peek-open { margin: 6px 0 0; font-size: var(--text-caption); color: var(--ink-faint); }
+	.peek-open { margin: 8px 0 0; font-size: var(--text-caption); color: var(--ink-faint); }
 	/* Sincronizzazione delle copie (R-MI-50): una riga di traccia, non un
 	   avviso. Mentre gira resta nel colore del testo, senza ambra. */
-	.peek-sync { margin: 6px 0 0; font-size: var(--text-caption); color: var(--ink-faint); }
+	.peek-sync { margin: 8px 0 0; font-size: var(--text-caption); color: var(--ink-faint); }
 	.peek-sync.running { color: var(--ink-muted); }
-	.peek-also { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: var(--text-caption); color: var(--ink-faint); }
+	.peek-also { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); font-size: var(--text-caption); color: var(--ink-faint); }
 	.peek-machine-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--ink-muted); }
 	.peek-machine-chip.offline { border-style: dashed; color: var(--ink-faint); }
-	.row-glyph { display: inline-flex; justify-content: center; flex: none !important; min-width: 22px; color: var(--ink-muted); }
+	.row-glyph { display: inline-flex; justify-content: center; flex: none !important; min-width: 22px; color: var(--ink-muted); transition: color var(--dur-fast) var(--ease-out); }
+	.menu-row:hover .row-glyph, .menu-row:focus-visible .row-glyph { color: var(--ink); }
 	.row-hint { display: block; font-size: var(--text-caption); color: var(--ink-faint); }
 	.diverged-row { background: color-mix(in oklch, var(--warn-glyph) 14%, transparent); margin-bottom: 4px; }
 	.diverged-row:hover { background: color-mix(in oklch, var(--warn-glyph) 20%, transparent); }
@@ -735,7 +736,7 @@
 	.open-items-block:empty { display: none; }
 	.link-box p { margin: 0 0 8px; color: var(--ink); }
 	.link-actions { display: flex; gap: 6px; }
-	.link-action { padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink-muted); font: inherit; cursor: pointer; }
+	.link-action { padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink-muted); font: inherit; cursor: pointer; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 	.link-action:hover { background: var(--bg-hover); color: var(--ink); }
 	.link-action:active { background: var(--bg-active); }
 	.link-action.primary { border-color: var(--line-strong); color: var(--ink); }
@@ -774,14 +775,24 @@
 	.view-stage { overflow: auto; overscroll-behavior: contain; max-height: min(65vh, calc(var(--anchored-space, 82vh) - 104px)); scrollbar-width: thin; }
 	.view-stage.moving { overflow: hidden; overflow: clip; }
 	.home-actions { padding: 6px; }
-	.menu-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 8px; color: var(--ink); font: inherit; font-size: var(--text-body, 13px); text-align: left; background: transparent; border: 0; border-radius: var(--radius-md); cursor: pointer; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
-	.menu-row:hover { background: var(--bg-hover); }
+	/* Righe a riposo in --ink-muted, come i menu contestuali: il testo sale
+	   a --ink sotto il puntatore o col fuoco, e le icone restano un gradino
+	   sotto. Il chevron di coda e' l'ultimo, il piu' discreto. */
+	.menu-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 8px; color: var(--ink-muted); font: inherit; font-size: var(--text-body, 13px); text-align: left; background: transparent; border: 0; border-radius: var(--radius-md); cursor: pointer; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+	.menu-row:hover, .menu-row:focus-visible { background: var(--bg-hover); color: var(--ink); }
 	.menu-row:active { background: var(--bg-active); }
 	.menu-row > span { min-width: 0; flex: 1; }
+	.menu-row :global(svg) { flex: none; color: var(--ink-muted); transition: color var(--dur-fast) var(--ease-out); }
+	.menu-row > :global(svg:last-child) { color: var(--ink-faint); }
+	.menu-row:hover :global(svg), .menu-row:focus-visible :global(svg) { color: var(--ink); }
+	.menu-row:hover > :global(svg:last-child), .menu-row:focus-visible > :global(svg:last-child) { color: var(--ink-muted); }
 	.menu-row small { color: var(--ink-faint); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+	.menu-row:hover small, .menu-row:focus-visible small { color: var(--ink-muted); }
 	.danger { color: var(--ink-muted); }
-	.danger:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+	.danger:hover, .danger:focus-visible { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+	.menu-row.danger:hover :global(svg), .menu-row.danger:focus-visible :global(svg) { color: var(--danger); }
 	.attention-row { color: var(--ink); }
+	.diverged-row { color: var(--ink); }
 	.divider { height: 1px; background: var(--line); margin: 6px 4px; }
 	.reorder-row { display: flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; font-size: var(--text-label); color: var(--ink-muted); }
 	.reorder-row > span { flex: 1; }

@@ -197,6 +197,10 @@
 		pointer-events: auto;
 		width: 100%;
 		max-width: 520px;
+		/* Sulle finestre basse la superficie non deve superare la viewport:
+		   senza limite il positioner centrato tagliava testata e piede. Il corpo
+		   scorre dentro i propri margini. */
+		max-height: calc(100vh - 32px);
 		background: var(--bg-overlay);
 		border: 1px solid var(--line-strong);
 		border-radius: var(--radius-lg);
@@ -220,6 +224,7 @@
 	.dialog-header {
 		display: flex;
 		align-items: center;
+		flex-shrink: 0;
 		gap: var(--space-3, 12px);
 		padding: var(--space-4, 16px) var(--space-4, 16px) var(--space-3, 12px);
 		border-bottom: 1px solid var(--line);
@@ -252,23 +257,32 @@
 		flex-shrink: 0;
 	}
 
+	/* Bersaglio quadrato da 28 px, la misura dei trigger iconici: con il solo
+	   padding il pulsante era piu' stretto in altezza che in larghezza. */
 	.dialog-close-btn {
-		background: transparent;
-		border: none;
-		color: var(--ink-muted);
-		padding: 6px;
-		border-radius: var(--radius-md);
-		--icon-size: 14px;
-		cursor: pointer;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		transition: background var(--dur-fast, 120ms) var(--ease-out, ease),
-			color var(--dur-fast, 120ms) var(--ease-out, ease);
+		flex-shrink: 0;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		background: transparent;
+		border: none;
+		border-radius: var(--radius-md);
+		color: var(--ink-muted);
+		--icon-size: 14px;
+		cursor: pointer;
+		transition: var(--transition-control);
 	}
 
 	.dialog-close-btn:hover {
 		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.dialog-close-btn:active {
+		background: var(--bg-active);
 		color: var(--ink);
 	}
 
@@ -277,8 +291,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-3, 12px);
+		min-height: 0;
 		max-height: 65vh;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 
 	.dialog-body.flush {
@@ -294,6 +310,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
+		flex-shrink: 0;
 		gap: var(--space-2, 8px);
 		padding: var(--space-3, 12px) var(--space-4, 16px);
 		background: var(--bg-base);

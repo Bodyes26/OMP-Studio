@@ -270,7 +270,7 @@
 	}
 </script>
 
-<div class="commands-section settings-section">
+<div class="settings-section">
 	<!-- Intestazione della sezione (allineata alla convenzione standard) -->
 	<div class="section-header">
 		<div class="section-header-copy">
@@ -343,7 +343,7 @@
 </div>
 
 <style>
-	.commands-section {
+	.settings-section {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-4);

@@ -1695,11 +1695,18 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		gap: 4px;
+		transition: var(--transition-control);
 	}
 
-	.tree-row:hover,
-	.tree-row:focus-visible {
+	/* L'hover e' il passaggio del puntatore, il fuoco e' la riga su cui si sta
+	   lavorando: il fuoco resta piu' marcato dell'hover, cosi' non si confondono
+	   muovendo il mouse mentre si naviga da tastiera. */
+	.tree-row:hover {
 		background: var(--bg-hover);
+	}
+
+	.tree-row:focus-visible {
+		background: var(--bg-active);
 	}
 
 	/* Le righe vivono dentro contenitori con overflow nascosto: l'anello
@@ -1771,6 +1778,12 @@
 	.tree-row.faint,
 	.search-result-row.faint .result-name {
 		color: var(--ink-faint);
+	}
+
+	/* Sotto il puntatore la voce esclusa torna leggibile: lo stato faint resta
+	   un'informazione, non un ostacolo alla lettura. */
+	.tree-row.faint:hover {
+		color: var(--ink-muted);
 	}
 
 	.tree-row.faint .type-icon,
@@ -2061,12 +2074,23 @@
 		cursor: pointer;
 		text-align: left;
 		gap: 6px;
+		transition: var(--transition-control);
 	}
 
-	.search-result-row:hover,
-	.search-result-row:focus-visible,
-	.search-result-row.selected {
+	.search-result-row:hover {
 		background: var(--bg-hover);
+	}
+
+	.search-result-row:focus-visible {
+		background: var(--bg-active);
+	}
+
+	/* Il risultato scelto con le frecce resta acceso anche senza puntatore:
+	   fondo --bg-active e regola di brand a sinistra, mai un contorno pieno,
+	   perche' convive con l'anello di fuoco globale. */
+	.search-result-row.selected {
+		background: var(--bg-active);
+		box-shadow: inset 2px 0 0 var(--brand);
 	}
 
 	.result-info {

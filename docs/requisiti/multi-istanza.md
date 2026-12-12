@@ -918,8 +918,12 @@ Quando la copia di questa macchina non può avanzare o unirsi da sola (conflitto
 
 - **R-MI-80 — Le copie di un progetto hanno una misura sola delle colonne.** Ridimensionare barra laterale o editor vale per tutte le copie dello stesso progetto; passando a un'altra copia le colonne restano dove sono. Le misure salvate prima, diverse per copia, si allineano a quelle della copia da cui si parte.
   **Accettazione:** editor largo 700 px sul Mac, passaggio a Windows dall'indicatore: l'editor resta largo 700 px. **Errore da evitare:** colonne che saltano al cambio di macchina.
-- **R-MI-81 — Il passaggio fra macchine si vede.** Dal clic sull'indicatore (o `Ctrl+Alt+↑/↓`) un velo copre le colonne con la scena ASCII dei due computer e del flusso fra loro e la fase in corso (controllo, allineamento, modifiche portate, apertura, ripresa della chat), con i secondi dopo i primi tre. Il velo si toglie quando la scheda dello spostamento chiede una decisione o mostra un blocco, resta almeno 0,9 s e si scioglie a celle quando la copia di arrivo è pronta. Uno spostamento prenotato che parte a fine turno ha lo stesso velo. Con movimento ridotto la scena è ferma.
+**Aggiornamento utente 2026-12-12:** «simile al pi del sito, non generici computer ascii». Sostituisce la rappresentazione dei due computer di F36, non il flusso né le informazioni del passaggio.
+
+- **R-MI-81 — Il passaggio fra macchine si vede.** Dal clic sull'indicatore (o `Ctrl+Alt+↑/↓`) un velo copre le colonne con il π del sito, il flusso fra origine e destinazione e la fase in corso (controllo, allineamento, modifiche portate, apertura, ripresa della chat), con i secondi dopo i primi tre. Il velo si toglie quando la scheda dello spostamento chiede una decisione o mostra un blocco, resta almeno 0,9 s e si scioglie a celle quando la copia di arrivo è pronta. Uno spostamento prenotato che parte a fine turno ha lo stesso velo. Con movimento ridotto la scena è ferma.
   **Accettazione:** chat vuota, clic su un'altra macchina: il velo compare subito e si scioglie con la sessione di arrivo pronta. **Errore da evitare:** clic senza nessuna risposta visiva; velo sopra una scheda che aspetta l'utente.
+
+  **Prova parziale 2026-12-12:** Vite/WebKit, componente con eventi di passaggio locali. Visibili π, rotta, cinque fasi e secondi; canvas fermo a movimento ridotto e durante una decisione, puntatore libero, velo rimosso alla fine. Catture locali `ricerca/transit-20261212-{dark,light}.webp`. Resta la prova tra due macchine reali.
 
 ## R-MI-82…90 — Nessun tempo morto fra macchine (F37)
 

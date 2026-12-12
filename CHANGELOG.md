@@ -89,6 +89,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Se l'installazione di `omp` è rotta (per esempio un collegamento che punta a una cartella cancellata), Studio lo dice e offre «Ripara», invece di ripartire come su un computer nuovo. Quando manca un pezzo indispensabile il setup riapre direttamente su quel passo, senza l'ingresso animato. (SET-010, SET-020)
 
 ### Changed
+- Nel cambio macchina il π di pietra del sito si compone sopra i nomi di origine e destinazione. La fase resta leggibile anche senza animazioni. (R-MI-81)
+- Avvio, progetti, chat, file, coda e impostazioni distinguono meglio selezione, passaggio del puntatore e focus da tastiera. Il menu delle macchine mostra perché una copia non è disponibile. (R-MI-13, R-MI-62)
 - Cambiando progetto o corsia il testo resta visibile durante la transizione. I divisori seguono il puntatore e salvano la misura al rilascio. Pulsanti e scelte rapide rispondono alla pressione e rispettano il movimento ridotto. I menu contestuali lunghi restano aperti mentre scorri le voci o usi le frecce. (PERF-016, COL-005)
 - La chat evita di rileggere la cronologia a ogni tasto nella ricerca `@`. Schede, menu di ordinamento e Automazioni si navigano con le frecce. Nel Companion e sul telefono i passaggi tra viste rispettano il movimento ridotto. Sul telefono l’avviso di disconnessione non copre più i comandi dei progetti. (PERF-016, R-REM-02)
 - Prestazioni (PERF-003, PERF-005): tessere, pannello Git e albero file condividono lo stato Git e lo aggiornano quando il repository cambia, anche da terminale o editor esterno (su Windows anche un cambio di branch o di HEAD), e anche dopo un fetch fatto fuori da Studio. Le letture ripetute non devono più lanciare tutti gli stessi comandi `git`. In un repository con più di 4.096 cartelle osservabili Studio smette di seguirle una per una e rilegge lo stato ogni minuto mentre il progetto è aperto davanti.
@@ -155,6 +157,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Chiarimento sul Browser Studio annunciato nella 1.5.0: con l'`omp` pubblico la pagina dal vivo, la presa di controllo e la modalità privata non sono disponibili, perché la parte del runtime su cui si basavano non è mai stata pubblicata. Studio continua a mostrare riepilogo e screenshot delle azioni del tool `browser`; la versione dal vivo è in riprogettazione.
 
 ### Fixed
+- Nell’installer Windows la grana dello sfondo resta ferma, senza sfarfallio. Il π continua a reagire al puntatore e all’installazione. (IWN-007)
 - Windows: Studio non apre più ogni pochi secondi finestre di console vuote mentre aggiorna lo stato Git dei progetti.
 - Risolte due vulnerabilità nella libreria che filtra i contenuti HTML e SVG mostrati da Studio (anteprime, moduli delle domande dell'agente, diagrammi Mermaid in chat).
 - Accesso agenti: lo snapshot PNG di un'anteprima non resta più «non confermato» quando la finestra di Studio è dietro altre finestre. All'uscita di Studio il socket viene tolto; all'avvio un socket rimasto si rimuove solo se nessuno risponde, e se i permessi privati non si possono impostare l'accesso non parte e Impostazioni lo dice. Troppe connessioni insieme ricevono subito «non pronto», e una risposta che il client non legge viene abbandonata dopo 30 secondi. (R-AGA-02, R-AGA-18)

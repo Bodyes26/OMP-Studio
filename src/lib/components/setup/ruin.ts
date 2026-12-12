@@ -127,6 +127,8 @@ export function mountRuin(cv: HTMLCanvasElement, opts: RuinOptions): RuinHandle 
 	let raf = 0;
 	let disposed = false;
 	let skipped = false;
+	/** Sveglia della vita a riposo: il rAF non resta acceso quando non c'e' nulla da animare. */
+	let restTimer = 0;
 	let photo: HTMLImageElement;
 	let mask: HTMLImageElement;
 	const until = new Map<Glyph, number>();
@@ -328,8 +330,10 @@ export function mountRuin(cv: HTMLCanvasElement, opts: RuinOptions): RuinHandle 
 		ctx.globalAlpha = 1;
 		ctx.drawImage(s.settled, 0, 0);
 		if (opts.reduced) return;
-		// Vita a riposo: qualche carattere si rimescola anche col puntatore fermo.
-		if (Math.random() < 0.35 && glyphs.length) {
+		// Vita a riposo: un carattere alla volta, con una pausa fra l'uno e l'altro.
+		// Prima ogni fotogramma ne avviava uno nuovo: un rimescolio continuo su tutto
+		// lo sfondo, rumoroso e costoso mentre il setup resta aperto.
+		if (!until.size && glyphs.length) {
 			until.set(glyphs[(Math.random() * glyphs.length) | 0], now + 260);
 		}
 		for (const [g, end] of until) {
@@ -346,6 +350,14 @@ export function mountRuin(cv: HTMLCanvasElement, opts: RuinOptions): RuinHandle 
 		}
 	}
 
+	const wake = () => {
+		if (restTimer) {
+			clearTimeout(restTimer);
+			restTimer = 0;
+		}
+		if (!raf && !disposed) raf = requestAnimationFrame(frame);
+	};
+
 	function frame(now: number) {
 		raf = 0;
 		if (disposed || !S) return;
@@ -357,12 +369,16 @@ export function mountRuin(cv: HTMLCanvasElement, opts: RuinOptions): RuinHandle 
 		else if (t < T_DEVELOP_END) drawDevelop(t, now);
 		else drawRest(now);
 		ctx.globalAlpha = 1;
-		if (!opts.reduced) raf = requestAnimationFrame(frame);
+		// L'ingresso e i caratteri in corso vogliono ogni fotogramma; a riposo il
+		// ciclo si spegne e riparte da solo fra poco, invece di ridisegnare il canvas
+		// sessanta volte al secondo per un rimescolio ogni tanto.
+		if (opts.reduced) return;
+		if (now - introStart < T_DEVELOP_END || until.size > 0) raf = requestAnimationFrame(frame);
+		else restTimer = window.setTimeout(() => {
+			restTimer = 0;
+			wake();
+		}, 1100);
 	}
-
-	const wake = () => {
-		if (!raf && !disposed) raf = requestAnimationFrame(frame);
-	};
 
 	let resizeTimer = 0;
 	const onResize = () => {
@@ -391,6 +407,7 @@ export function mountRuin(cv: HTMLCanvasElement, opts: RuinOptions): RuinHandle 
 				const g = S.glyphs[k];
 				until.set(g, Math.max(until.get(g) || 0, now + 180 + (1 - dd / 6) * 260 + hash(x, y) * 160));
 			}
+		wake();
 	};
 
 	loadRuin()
@@ -424,6 +441,7 @@ export function mountRuin(cv: HTMLCanvasElement, opts: RuinOptions): RuinHandle 
 			disposed = true;
 			cancelAnimationFrame(raf);
 			clearTimeout(resizeTimer);
+			clearTimeout(restTimer);
 			removeEventListener('resize', onResize);
 			cv.parentElement?.removeEventListener('pointermove', onPointer);
 		}

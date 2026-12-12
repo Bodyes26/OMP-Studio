@@ -154,7 +154,12 @@
 					></span>
 				{/each}
 			</span>
-			<span>{projectMachine ? `${projectMachine.name} · ${stateLabel(projectMachine.state)}` : m.machines_chip_label()}</span>
+			<span class="chip-label">{projectMachine ? projectMachine.name : m.machines_chip_label()}</span>
+			{#if projectMachine}
+				<!-- Lo stato e' un dato della macchina, non il suo nome: resta
+				     piu' tenue, cosi' l'occhio legge prima dove gira il lavoro. -->
+				<span class="chip-state">· {stateLabel(projectMachine.state)}</span>
+			{/if}
 		</button>
 	</Tooltip>
 	<MachinesPopover open={machinesOpen} anchor={machinesAnchor} onClose={() => (machinesOpen = false)} />
@@ -184,7 +189,7 @@
 			aria-label={m.statusbar_machine_chip_aria({ name: controlledMachine.name })}
 		>
 			<IconMonitor size={13} />
-			<span>{controlledMachine.name}</span>
+			<span class="chip-label">{controlledMachine.name}</span>
 		</button>
 	</Tooltip>
 {/if}
@@ -198,7 +203,7 @@
 			aria-label={m.statusbar_exec_chip_aria({ name: incomingJob.machineName })}
 		>
 			<IconTerminal size={13} />
-			<span>{incomingJob.machineName}</span>
+			<span class="chip-label">{incomingJob.machineName}</span>
 		</button>
 	</Tooltip>
 {/if}
@@ -235,7 +240,7 @@
 			aria-label={remoteLabel}
 		>
 			<IconRemote size={13} />
-			<span>{m.statusbar_remote_chip_label({ count: remoteStore.status.clients.length })}</span>
+			<span class="chip-label">{m.statusbar_remote_chip_label({ count: remoteStore.status.clients.length })}</span>
 		</button>
 	</Tooltip>
 {/if}
@@ -248,17 +253,26 @@
 		border: 1px solid transparent;
 		color: var(--ink-muted);
 		height: 20px;
+		max-width: 240px;
 		padding: 0 6px;
 		font-size: var(--text-caption);
+		/* I contatori non devono far ballare la barra quando cambiano. */
+		font-variant-numeric: tabular-nums;
 		border-radius: var(--radius-md);
 		cursor: pointer;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
 		white-space: nowrap;
-		transition: background-color var(--dur-fast) var(--ease-out),
-		            border-color var(--dur-fast) var(--ease-out),
-		            color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
+	}
+
+	/* Nomi di macchine e dispositivi possono essere lunghi: il chip resta
+	   nella sua misura e il testo si accorcia, senza allargare la barra. */
+	.statusbar-chip .chip-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.statusbar-chip:hover {
@@ -282,6 +296,14 @@
 
 	.statusbar-chip.brand:hover {
 		border-color: var(--brand);
+		color: var(--ink);
+	}
+
+	/* Lo stato della macchina e' metadato: sta sotto il nome per contrasto,
+	   non per dimensione, cosi' la riga da 20 px non cambia altezza. */
+	.statusbar-chip .chip-state {
+		color: var(--ink-faint);
+		font-variant-numeric: tabular-nums;
 	}
 
 	/* Il progetto attivo vive su un'altra macchina: il chip resta visibile
@@ -303,6 +325,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
+		flex: none;
 	}
 	.machines-chip .dot {
 		width: 5px;

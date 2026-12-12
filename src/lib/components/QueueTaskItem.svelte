@@ -405,6 +405,7 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="prompt-text"
+			class:expandable={overflowing || expanded}
 			onclick={handlePromptClick}
 		>
 			{#if showHeadline && text.headline}
@@ -607,7 +608,8 @@
 	}
 
 	.queue-task.cards {
-		padding: var(--space-2);
+		padding: var(--space-3);
+		gap: var(--space-2);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		background: var(--queue-task-surface, var(--bg-base));
@@ -757,12 +759,18 @@
 		gap: var(--space-1);
 	}
 
+	/* Il puntatore dice "clicca per espandere" solo quando c'e' qualcosa
+	   da aprire: un prompt corto non e' un comando. */
 	.prompt-text {
-		cursor: pointer;
+		cursor: default;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
 		min-width: 0;
+	}
+
+	.prompt-text.expandable {
+		cursor: pointer;
 	}
 
 	.head {
@@ -1046,10 +1054,13 @@
 		color: var(--brand);
 	}
 
+	/* Le azioni non occupano la riga intera: il prompt resta il contenuto
+	   dominante e i due pulsanti si allineano in fondo, come nella coda del
+	   popover dei tab. */
 	.actions,
 	.cards .actions {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
+		display: flex;
+		justify-content: flex-end;
 		gap: var(--space-1);
 		width: 100%;
 		margin-top: 2px;
@@ -1057,7 +1068,7 @@
 
 	.action {
 		min-width: 0;
-		width: 100%;
+		width: auto;
 		height: 22px;
 		padding: 0 var(--space-2);
 		display: inline-flex;

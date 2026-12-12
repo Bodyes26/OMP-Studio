@@ -1123,6 +1123,8 @@
 
 		<div
 			class="tabs-track"
+			class:fade-left={canScrollLeft}
+			class:fade-right={canScrollRight}
 			bind:this={tabsTrackEl}
 			onscroll={updateScrollState}
 			onwheel={handleTabsWheel}
@@ -1734,6 +1736,34 @@
 		display: none;
 	}
 
+	/* Le estremita' sfumate dicono che la striscia continua oltre il bordo
+	   visibile: senza, le tessere sembrano tagliate. La maschera e' solo
+	   visiva e non intercetta clic ne' scorrimento. */
+	.tabs-track.fade-left {
+		-webkit-mask-image: linear-gradient(to right, transparent 0, black 14px);
+		mask-image: linear-gradient(to right, transparent 0, black 14px);
+	}
+	.tabs-track.fade-right {
+		-webkit-mask-image: linear-gradient(to left, transparent 0, black 14px);
+		mask-image: linear-gradient(to left, transparent 0, black 14px);
+	}
+	.tabs-track.fade-left.fade-right {
+		-webkit-mask-image: linear-gradient(
+			to right,
+			transparent 0,
+			black 14px,
+			black calc(100% - 14px),
+			transparent 100%
+		);
+		mask-image: linear-gradient(
+			to right,
+			transparent 0,
+			black 14px,
+			black calc(100% - 14px),
+			transparent 100%
+		);
+	}
+
 	/* Con movimento ridotto la striscia si sposta senza animazione, anche
 	   quando a guidarla e' un'API di scorrimento. */
 	@media (prefers-reduced-motion: reduce) {
@@ -1916,13 +1946,15 @@
 		padding: 0;
 	}
 
-	/* Tessera in focus da tastiera: filetto interno sottile come quello del
-	   pannello aperto. L'outline da 2px della regola globale su WebKit (macOS)
-	   compare anche dopo il click, perche' il fuoco torna alla tessera da script. */
+	/* Tessera in focus da tastiera: anello interno d'accento, non un grigio
+	   che si confonde con il filetto del pannello aperto. L'outline globale da
+	   2px su WebKit (macOS) compare anche dopo il click, perche' il fuoco torna
+	   alla tessera da script: qui lo sostituisce un inset che resta dentro la
+	   sagoma. */
 	.tab:focus-visible,
 	.tab-add:focus-visible {
 		outline: none;
-		box-shadow: inset 0 0 0 1px var(--ink-faint);
+		box-shadow: inset 0 0 0 2px var(--brand);
 	}
 	/* La tessera non ha piu' una larghezza massima: si allarga quando il suo
 	   progetto viene aperto e si stringe quando un altro prende il posto. Il
@@ -1954,9 +1986,10 @@
 		background-color: color-mix(in srgb, var(--ink) 5%, transparent);
 	}
 
-	/* Nessun agente aperto: la tessera si ritira. Il punto perde la tinta e il
-	   testo scende a --ink-faint, che resta sopra 4.5:1. */
-	.tab.quiet .tab-dot {
+	/* Nessun agente aperto: la tessera si ritira. Nelle tessere non aperte il
+	   punto perde la tinta e il testo scende a --ink-faint, che resta sopra
+	   4.5:1. La tessera attiva conserva il colore del progetto. */
+	.tab.quiet:not(.active) .tab-dot {
 		background-color: var(--ink-faint);
 		opacity: 0.5;
 	}
@@ -2154,6 +2187,28 @@
 
 	.tab.active:hover {
 		background-color: color-mix(in srgb, oklch(var(--proj-l-fill) var(--proj-c-fill) var(--proj-hue)) 18%, transparent);
+	}
+
+	/* Il progetto aperto si riconosce anche senza leggere il nome: un filetto
+	   d'accento sul bordo inferiore. La tinta dice quale progetto, il colore
+	   del tema dice «sei qui», come il focus e le schede di revisione. */
+	.tab.active::after {
+		content: '';
+		position: absolute;
+		left: var(--space-2);
+		right: var(--space-2);
+		bottom: 2px;
+		height: 2px;
+		border-radius: var(--radius-full);
+		background-color: var(--brand);
+		pointer-events: none;
+		z-index: 0;
+	}
+
+	/* Il nome e' l'etichetta del progetto aperto: sale a --ink, mentre le
+	   altre tessere (quando mostrano il nome) restano mute. */
+	.tab.active .tab-name {
+		color: var(--ink);
 	}
 
 	.tab.scratchpad.active {
@@ -2555,6 +2610,9 @@
 		flex-shrink: 0;
 	}
 
+	/* «Da scaricare» e «da caricare» non sono lo stesso stato: il primo e' un
+	   invito che arriva da fuori, il secondo e' lavoro locale non ancora
+	   condiviso. Stessa sagoma, peso diverso. */
 	.upstream-pill.behind {
 		background: color-mix(in srgb, var(--brand) 12%, transparent);
 		color: var(--brand-ink);
@@ -2562,8 +2620,8 @@
 	}
 
 	.upstream-pill.ahead {
-		background: color-mix(in srgb, var(--brand) 12%, transparent);
-		color: var(--brand-ink);
-		border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
+		background: var(--bg-hover);
+		color: var(--ink-muted);
+		border: 1px solid var(--line);
 	}
 </style>

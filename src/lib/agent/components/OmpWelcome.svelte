@@ -18,10 +18,12 @@
 	const bodyClip = `${uid}-body`;
 	const notchClip = `${uid}-notch`;
 
-	// Griglia di PI_LOGO in omp (12 colonne x 5 righe di celle alte il doppio):
-	// barra, gamba sinistra con la tacca `▒▒` in fondo, gamba destra piu' lunga.
-	const OUTLINE = 'M0 0H12V2H9V10H7V2H5V8H3V2H0Z';
-	const BODY = 'M0 0H12V2H9V10H7V2H5V6H3V2H0Z';
+	// Stesso disegno del marchio del sito (BrandMark 96x80) portato su una
+	// griglia 12x10, cioe' lo stesso pi x8: barra piena in testa, gamba corta con
+	// la coda traslucida, gamba lunga fino in fondo. Il banner d'avvio e la barra
+	// superiore mostrano cosi' un solo pi, non due varianti dello stesso segno.
+	const OUTLINE = 'M0 0H12V2H9V10H7V2H5V7H3V2H0Z';
+	const BODY = 'M0 0H12V2H9V10H7V2H5V5H3V2H0Z';
 
 	// 'pending' finche' la chat non e' davanti all'utente: una scheda in background
 	// non deve consumare l'unica intro della sessione di lavoro. 'loading' e' il
@@ -88,7 +90,7 @@
 					<stop offset="1" stop-color="#00dbe4" />
 				</linearGradient>
 				<clipPath id={bodyClip}><path d={BODY} /></clipPath>
-				<clipPath id={notchClip}><rect x="3" y="6" width="2" height="2" /></clipPath>
+				<clipPath id={notchClip}><rect x="3" y="5" width="2" height="2" /></clipPath>
 			</defs>
 
 			<g clip-path="url(#{bodyClip})">

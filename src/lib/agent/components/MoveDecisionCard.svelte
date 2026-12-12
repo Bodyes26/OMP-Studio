@@ -6,7 +6,7 @@
 	// di sistema e nessuna decisione presa dal codice.
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconCheck, IconMonitor } from '#lib/icons.ts';
+	import { IconCheck, IconClose, IconMonitor } from '#lib/icons.ts';
 	import {
 		answerMoveDecision,
 		cancelMoveDecision,
@@ -66,6 +66,8 @@
 	const waiting = $derived(
 		decision.block?.reason === 'agent' || decision.block?.reason === 'question'
 	);
+	// Avanzamento dei passi: un dato di targa, non una frase da tradurre.
+	const stepsDone = $derived(decision.steps.filter((step) => step.state === 'done').length);
 
 	// Libretto dei testi del blocco: la scheda compone la frase, il flusso
 	// pubblica solo il motivo e i dati che le servono.
@@ -168,7 +170,7 @@
 <!-- La scheda prende il posto del composer: Esc e Ctrl+Invio valgono ovunque al suo interno. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-	class="mv-card"
+	class="mv-card rv-lift"
 	role="region"
 	aria-label={m.move_card_aria({ machine: decision.toMachine })}
 	tabindex="-1"
@@ -182,6 +184,9 @@
 				? m.move_card_title_running({ machine: decision.toMachine })
 				: m.move_card_aria({ machine: decision.toMachine })}
 		</span>
+		{#if decision.phase === 'running' && decision.steps.length > 0}
+			<span class="mv-count" aria-hidden="true">{stepsDone}/{decision.steps.length}</span>
+		{/if}
 	</div>
 
 	{#if decision.phase === 'running' && decision.steps.length > 0}
@@ -191,6 +196,8 @@
 					<span class="mv-step-mark" aria-hidden="true">
 						{#if step.state === 'done'}
 							<IconCheck />
+						{:else if step.state === 'failed'}
+							<IconClose />
 						{:else if step.state === 'active'}
 							<span class="mv-spin"></span>
 						{:else}
@@ -297,18 +304,29 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-3);
+		/* La scheda prende il posto del composer con lo stesso ingresso delle
+		   altre schede che lo sostituiscono. */
+		--dur: var(--dur-slow);
+		--blur: 3px;
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);
 		border-radius: var(--radius-2xl);
-		padding: var(--space-3) var(--space-4);
+		/* Il pie' e' ancorato come nella scheda domanda: il padding inferiore
+		   arriva da li'. */
+		padding: var(--space-3) var(--space-4) 0;
 		min-width: 0;
 		max-height: 58vh;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		outline: none;
 		box-shadow: var(--shadow-raise);
 	}
 	.mv-card > * {
 		flex-shrink: 0;
+	}
+	/* Le varianti senza azioni chiudono con lo stesso respiro in basso. */
+	.mv-card > :last-child:not(.mv-actions) {
+		margin-bottom: var(--space-3);
 	}
 
 	.mv-head {
@@ -332,19 +350,30 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.mv-count {
+		margin-left: auto;
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: var(--text-meta);
+		font-variant-numeric: tabular-nums;
+		color: var(--ink-faint);
+		line-height: 1.4;
+	}
 
 	/* Cosa viaggia e cosa resta: due righe leggibili, non un paragrafo. */
 	.mv-facts {
 		display: grid;
 		grid-template-columns: max-content minmax(0, 1fr);
-		gap: 4px var(--space-3);
+		gap: 5px var(--space-3);
 		margin: 0;
 		font-size: var(--text-sm);
 		color: var(--ink-muted);
 	}
 	.mv-facts dt {
 		color: var(--ink-faint);
-		font-size: var(--text-xs);
+		font-size: var(--text-caption);
+		font-weight: 500;
+		line-height: 1.55;
 		padding-top: 1px;
 	}
 	.mv-facts dd {
@@ -386,8 +415,22 @@
 		margin: 6px 0 0;
 		padding: 0;
 		list-style: none;
+		max-height: 84px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
 		font-size: var(--text-caption);
 		color: var(--ink);
+	}
+	.mv-files li {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		line-height: 1.55;
+	}
+	/* Un percorso e' un nome proprio: mono. */
+	.font-mono {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 	}
 	.mv-error {
 		margin: 6px 0 0;
@@ -400,13 +443,14 @@
 		gap: 8px;
 		margin-top: 8px;
 		font-size: var(--text-xs);
+		font-variant-numeric: tabular-nums;
 		color: var(--ink-faint);
 	}
 
 	.mv-steps {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: 7px;
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -417,8 +461,14 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
+	/* Il passo che sta avvenendo e' l'unico acceso: quello concluso resta
+	   leggibile ma cede il primo piano. */
 	.mv-step.done {
+		color: var(--ink-muted);
+	}
+	.mv-step.active {
 		color: var(--ink);
 	}
 	.mv-step.failed {
@@ -433,6 +483,9 @@
 	}
 	.mv-step.done .mv-step-mark {
 		color: var(--success);
+	}
+	.mv-step.failed .mv-step-mark {
+		color: var(--danger);
 	}
 	.mv-pend {
 		width: 6px;
@@ -454,10 +507,17 @@
 		}
 	}
 
+	/* Pie' a tutta larghezza, ancorato in fondo quando la scheda scorre. */
 	.mv-actions {
+		position: sticky;
+		bottom: 0;
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: flex-end;
-		gap: 6px;
+		gap: var(--space-2);
+		margin: 0 calc(-1 * var(--space-4));
+		padding: var(--space-2) var(--space-3);
+		border-top: 1px solid var(--line);
+		background: color-mix(in oklab, var(--bg-sunken) 45%, var(--bg-raised));
 	}
 </style>

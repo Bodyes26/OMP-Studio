@@ -997,6 +997,12 @@
 
 	.search-head {
 		border-bottom: 1px solid var(--line);
+		transition: border-color var(--dur-fast) var(--ease-out);
+	}
+
+	/* Fuoco della ricerca: una sola riga d'accento, non un riquadro. */
+	.search-head:focus-within {
+		border-bottom-color: var(--brand);
 	}
 
 	input {
@@ -1009,6 +1015,11 @@
 		padding: var(--space-3) var(--space-4);
 		outline: none;
 		box-sizing: border-box;
+		caret-color: var(--ink);
+	}
+
+	input::placeholder {
+		color: var(--ink-faint);
 	}
 
 	.cloning-banner {
@@ -1061,6 +1072,8 @@
 		flex: 0 1 auto;
 		min-height: 0;
 		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
 		padding: var(--space-2);
 		display: flex;
 		flex-direction: column;
@@ -1076,7 +1089,8 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
-		color: var(--ink-muted);
+		font-variant-numeric: tabular-nums;
+		color: var(--ink-faint);
 	}
 
 	.section-label .with-icon {
@@ -1111,11 +1125,33 @@
 		font-family: var(--font-ui);
 		font-size: var(--text-label);
 		cursor: pointer;
-		transition: background var(--dur-fast) var(--ease-out);
+		box-shadow: inset 0 0 0 1px transparent;
+		transition: background var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
 	}
 
+	/* La voce sotto le frecce e' la scelta, non un hover qualsiasi: fondo
+	   accento al 7% e anello al 28%, la grammatica di selezione del sistema. */
 	.row.sel {
-		background: var(--bg-hover);
+		background: color-mix(in srgb, var(--brand) 7%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 28%, transparent);
+	}
+
+	.row.sel .row-icon {
+		color: var(--ink);
+	}
+
+	.row.sel .path {
+		color: var(--ink-muted);
+	}
+
+	.row.sel .machine-tag:not(.open) {
+		color: var(--ink-muted);
+	}
+
+	.row:disabled {
+		opacity: 0.55;
+		cursor: default;
 	}
 
 	.row-icon {
@@ -1131,6 +1167,7 @@
 
 	.name {
 		font-weight: 600;
+		min-width: 0;
 		flex: 0 0 auto;
 	}
 
@@ -1162,6 +1199,13 @@
 	.machine-filter[aria-pressed='true'] { color: var(--ink); background: var(--bg-active); border-color: var(--line-strong); }
 	.machine-filter.offline { border-style: dashed; }
 	.entry-row { min-height: 36px; }
+	/* Il nome cede spazio alle macchine invece di spingerle fuori. */
+	.entry-row .name {
+		flex: 1 1 auto;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 	.entry-code {
 		display: inline-flex;
 		align-items: center;
@@ -1181,6 +1225,7 @@
 		flex-wrap: wrap;
 		justify-content: flex-end;
 		gap: 4px;
+		min-width: 0;
 		margin-left: auto;
 	}
 	.machine-tag {
@@ -1254,8 +1299,16 @@
 
 	.repo-desc {
 		flex: 1 1 auto;
+		min-width: 0;
 		font-size: var(--text-xs);
 		color: var(--ink-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.remote-row .name {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

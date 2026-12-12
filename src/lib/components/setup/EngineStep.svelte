@@ -60,7 +60,7 @@
 	</div>
 
 	<div class="body">
-		<div class="su-title headline" class:shimmer={working}>{title}</div>
+		<div class="su-title headline" class:text-shimmer={working}>{title}</div>
 		<p class="su-label subtitle">{subtitle}</p>
 
 		{#if working}
@@ -182,22 +182,6 @@
 		font-weight: 550;
 	}
 
-	.shimmer {
-		background: linear-gradient(
-			90deg,
-			var(--ink-muted) 0%,
-			var(--ink-muted) 35%,
-			var(--ink) 50%,
-			var(--ink-muted) 65%,
-			var(--ink-muted) 100%
-		);
-		background-size: 250% 100%;
-		-webkit-background-clip: text;
-		background-clip: text;
-		color: transparent;
-		animation: engine-shimmer 2.2s linear infinite;
-	}
-
 	.subtitle {
 		margin: 2px 0 0;
 		color: var(--ink-muted);
@@ -240,21 +224,4 @@
 		--icon-size: 14px;
 	}
 
-	@keyframes engine-shimmer {
-		from {
-			background-position: 100% 0;
-		}
-		to {
-			background-position: -150% 0;
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.shimmer {
-			animation: none;
-			background: none;
-			-webkit-text-fill-color: var(--ink);
-			color: var(--ink);
-		}
-	}
 </style>

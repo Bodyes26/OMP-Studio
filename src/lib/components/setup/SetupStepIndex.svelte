@@ -123,6 +123,7 @@
 		padding: 0 8px;
 		overflow-y: auto;
 		scrollbar-width: thin;
+		scrollbar-color: var(--line-strong) transparent;
 	}
 
 	ol {
@@ -148,8 +149,8 @@
 		text-align: left;
 		cursor: pointer;
 		transition:
-			background-color 120ms var(--ease-out),
-			color 120ms var(--ease-out);
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	.step:hover:not(:disabled) {
@@ -161,7 +162,8 @@
 		color: var(--ink-muted);
 	}
 
-	.step.current {
+	.step.current,
+	.step.current:hover:not(:disabled) {
 		background: var(--bg-active);
 		color: var(--ink);
 	}

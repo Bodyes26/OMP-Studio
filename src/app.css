@@ -132,8 +132,8 @@
   /* Tre ombre funzionali: aggancio, decisione sollevata, galleggiamento. */
   --shadow-dock: 0 2px 10px -2px oklch(0 0 0 / 0.15);
   --shadow-raise: 0 8px 30px -10px oklch(0 0 0 / 0.20);
-  --shadow-overlay: 0 8px 24px -8px oklch(0 0 0 / 0.7),
-                    0 2px  6px -2px oklch(0 0 0 / 0.5);
+  --shadow-overlay: 0 14px 36px -12px oklch(0 0 0 / 0.42),
+                    0 3px 8px -3px oklch(0 0 0 / 0.24);
   --backdrop: oklch(0 0 0 / 0.55);
 
   /* Movimento */
@@ -233,7 +233,7 @@
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: shimmer-text 1.4s linear infinite;
+  animation: shimmer-text 2.8s linear infinite;
 }
 
 @supports not ((background-clip: text) or (-webkit-background-clip: text)) {
@@ -733,7 +733,11 @@ svg.lucide {
 :focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: -2px;
-  border-radius: inherit;
+}
+
+/* La selezione segue la tinta del tema senza cambiare il colore del testo. */
+::selection {
+  background: color-mix(in oklab, var(--brand-ink) 28%, transparent);
 }
 
 /* Utility visivamente nascosta per screen reader (WCAG 2.1 compliant) */
@@ -794,9 +798,8 @@ svg.lucide {
   background: var(--bg-sunken);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  caret-color: var(--ink);
-  transition: border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
+  caret-color: var(--brand-ink);
+  transition: var(--transition-control);
 }
 
 .ui-input::placeholder {
@@ -811,7 +814,8 @@ svg.lucide {
 
 .ui-input:focus-visible,
 .ui-select:focus-visible {
-  border-color: var(--brand);
+  border-color: var(--focus);
+  outline-offset: 2px;
 }
 
 .ui-input:disabled,
@@ -825,12 +829,12 @@ svg.lucide {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: 5px 14px;
+  padding: 5px var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   font-family: var(--font-ui);
-  font-size: var(--text-caption);
-  font-weight: 500;
+  font-size: var(--text-label);
+  font-weight: 540;
   line-height: 1.4;
   color: var(--ink);
   background: transparent;
@@ -839,6 +843,17 @@ svg.lucide {
     border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
     scale var(--dur-fast) var(--ease-out);
+}
+
+.ui-button-sm {
+  min-height: 24px;
+  padding: 3px var(--space-2);
+  font-size: var(--text-caption);
+  gap: var(--space-1);
+}
+
+.ui-button-secondary {
+  background: var(--bg-raised);
 }
 
 .ui-button-secondary:hover:not(:disabled) {

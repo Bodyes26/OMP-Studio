@@ -201,7 +201,9 @@
 	.turn-footer {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: var(--space-2);
+		row-gap: var(--space-1);
 		margin-top: var(--space-2);
 		padding: var(--space-1) 0;
 		font-size: var(--text-xs);
@@ -220,9 +222,7 @@
 		color: var(--ink-faint);
 		font-size: var(--text-xs);
 		cursor: pointer;
-		transition:
-			background var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.copy-btn:hover {
@@ -253,18 +253,24 @@
 		height: 12px;
 	}
 
+	/* Meta: 11,5 px tabulari, mono perche' ogni voce e' un valore di macchina
+	   (DESIGN, Meta). Va a capo invece di comprimere le voci su colonne strette. */
 	.meta-row {
 		margin-left: auto;
 		display: flex;
 		align-items: center;
-		gap: var(--space-1);
-		font-size: var(--text-xs);
+		flex-wrap: wrap;
+		min-width: 0;
+		column-gap: var(--space-1);
+		row-gap: 2px;
+		font-family: var(--font-mono);
+		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
 	}
 
 	.sep {
-		opacity: 0.5;
+		color: var(--line-strong);
 	}
 
 	/* Bilancio del turno: stessi colori del `+N/−N` delle righe di traccia,
@@ -278,9 +284,7 @@
 		background: transparent;
 		border: none;
 		border-radius: var(--radius-sm);
-		font-family: var(--font-mono);
-		font-size: var(--text-xs);
-		font-variant-numeric: tabular-nums;
+		font-size: var(--text-meta);
 		cursor: pointer;
 		transition: background var(--dur-fast) var(--ease-out);
 	}
@@ -307,13 +311,8 @@
 	}
 
 	.model {
-		font-family: var(--font-mono);
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
-	}
-
-	.cost {
-		font-family: var(--font-mono);
 	}
 </style>

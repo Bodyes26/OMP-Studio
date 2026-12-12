@@ -52,15 +52,17 @@
 		align-items: flex-end;
 		gap: 2px;
 		height: 14px;
-		padding-bottom: 1px;
+		flex-shrink: 0;
 	}
 
+	/* Le altezze sono fisse per barra: cambia solo il riempimento, quindi
+	   si anima il colore e non l'altezza (che sarebbe una transizione morta
+	   e, se scattasse, ridisegnerebbe il layout per un dettaglio). */
 	.meter-bar {
 		width: 3px;
 		border-radius: var(--radius-full);
 		background: var(--line-strong);
-		transition: background-color var(--dur-base) var(--ease-out),
-			height var(--dur-fast) var(--ease-out);
+		transition: background-color var(--dur-base) var(--ease-out);
 	}
 
 	.meter-bar.active {

@@ -429,6 +429,9 @@
 		margin: 0;
 		padding: 0;
 		list-style: none;
+		/* Linea sottile fra il contesto dell'avvio automatico e le righe:
+		   il primo task non si legge come una terza riga di quelle sopra. */
+		border-top: 1px solid var(--line);
 		/* Elenco lungo: scorre dentro la card, cosi' la riga dell'avvio automatico
 		   resta a vista. Il tetto e' lo spazio della tappa del genitore
 		   (`min(65vh, --anchored-space - 104px)`) meno i suoi 16+16 px di padding
@@ -442,8 +445,8 @@
 	.task {
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
-		padding: 7px 0;
+		gap: var(--space-1);
+		padding: var(--space-2) 0;
 		min-width: 0;
 	}
 
@@ -464,6 +467,7 @@
 		min-width: 0;
 		max-width: 100%;
 		font-size: var(--text-body, 13px);
+		font-weight: 500;
 		line-height: 1.45;
 		color: var(--ink);
 		overflow-wrap: anywhere;

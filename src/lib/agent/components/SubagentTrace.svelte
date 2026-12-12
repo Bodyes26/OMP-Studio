@@ -46,14 +46,14 @@
 	}
 </script>
 
-<div class="agents-trace">
+<div class="agents-trace" class:live>
 	<button type="button" class="agents-header" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
 		{#if live}
-			<span>{m.chat_v2_trace_subagents_running({ total })}</span>
+			<span class="trace-title">{m.chat_v2_trace_subagents_running({ total })}</span>
 			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done, total })}</span>
 		{:else}
-			<span>{m.chat_v2_trace_subagents_summary({ total })}</span>
+			<span class="trace-title">{m.chat_v2_trace_subagents_summary({ total })}</span>
 			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: totalCalls })} · {duration(totalMs)}</span>
 		{/if}
 		<span class="chevron" class:expanded={open} aria-hidden="true"><IconChevronDown /></span>
@@ -86,17 +86,26 @@
 
 <style>
 	.agents-trace { padding:3px var(--space-3); color:var(--ink-muted); font-size:var(--text-trace); }
-	.agents-header { width:100%; display:flex; align-items:center; gap:var(--space-2); background:none; border:0; color:inherit; cursor:pointer; padding:2px 0; font:inherit; text-align:left; }
-	.agents-header:hover,.agent-name:hover { color:var(--ink); }
-	.trace-icon { --icon-size: 14px; display:inline-flex; align-items:center; }
-	.chevron { --icon-size: 13px; display:inline-flex; align-items:center; justify-content:center; transition:transform var(--dur-fast) var(--ease-out); flex-shrink:0; }
+	/* Il comando occupa tutta la riga ma conserva un bersaglio alto almeno
+	   quanto il testo: 2px di padding erano sotto la soglia del dito. */
+	.agents-header { width:100%; display:flex; align-items:center; gap:var(--space-2); background:none; border:0; color:inherit; cursor:pointer; padding:var(--space-1) 0; border-radius:var(--radius-sm); font:inherit; text-align:left; min-width:0; }
+	.agents-header:hover { color:var(--ink); }
+	.agents-header:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+	/* La tinta dell'accento segnala il lavoro in corso sul solo glifo: il
+	   testo resta neutro, cosi' una traccia viva non colora tutta la riga. */
+	.agents-trace.live .trace-icon { color:var(--brand-ink); }
+	.trace-icon { --icon-size: 14px; display:inline-flex; align-items:center; flex-shrink:0; }
+	.trace-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	.chevron { --icon-size: 13px; display:inline-flex; align-items:center; justify-content:center; transition:transform var(--dur-fast) var(--ease-out); flex-shrink:0; margin-left:auto; }
 	.chevron.expanded { transform:rotate(180deg); }
-	.meta { color:var(--ink-faint); font-variant-numeric:tabular-nums; }
-	.agents-list { margin:var(--space-2) 0 0 6px; border-left:1px solid var(--line); padding-left:var(--space-3); display:grid; gap:5px; }
-	.agent-row { display:flex; flex-wrap:wrap; column-gap:var(--space-2); row-gap:1px; align-items:center; min-width:0; }
+	.meta { color:var(--ink-faint); font-family:var(--font-mono); font-size:var(--text-meta); font-variant-numeric:tabular-nums; flex-shrink:0; }
+	.agents-list { margin:var(--space-2) 0 0 6px; border-left:1px solid var(--line); padding-left:var(--space-3); display:grid; gap:var(--space-1); }
+	.agent-row { display:flex; flex-wrap:wrap; column-gap:var(--space-2); row-gap:2px; align-items:center; min-width:0; }
 	.agent-row :global(.agent-model) { flex-basis:100%; padding-left:calc(14px + var(--space-2)); }
-	.agent-name { background:none; border:0; color:var(--ink); padding:0; font:inherit; font-weight:600; cursor:pointer; }
-	.agent-task { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	.agent-name { background:none; border:0; color:var(--ink); padding:0; font:inherit; font-weight:600; cursor:pointer; border-radius:var(--radius-sm); }
+	.agent-name:hover { text-decoration:underline; text-underline-offset:2px; text-decoration-thickness:1px; }
+	.agent-name:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+	.agent-task { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 	.agent-row .meta { margin-left:auto; white-space:nowrap; }
-	.failed { color:var(--danger); }
+	.failed { color:var(--danger); margin:var(--space-1) 0 0; }
 </style>

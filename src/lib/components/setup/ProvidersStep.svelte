@@ -400,7 +400,7 @@
 	</section>
 
 	{#if login.openError}
-		<p class="prov-warning">{m.setup2_prov_runtime_error({ error: login.openError })}</p>
+		<p class="prov-warning" role="alert">{m.setup2_prov_runtime_error({ error: login.openError })}</p>
 	{/if}
 
 	{#if connectedCount === 0}
@@ -456,12 +456,13 @@
 		align-items: center;
 		gap: 8px;
 		width: 100%;
-		padding: 4px 0;
+		padding: var(--space-2) 0;
 		border: none;
 		background: none;
 		text-align: left;
 		cursor: pointer;
 		color: var(--ink-faint);
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.prov-others-toggle:hover {
@@ -480,7 +481,12 @@
 		gap: 4px;
 		margin-left: auto;
 		font-size: var(--text-caption);
-		color: var(--ink-faint);
+		color: var(--ink-muted);
+		transition: color var(--dur-fast) var(--ease-out);
+	}
+
+	.prov-others-toggle:hover .prov-others-action {
+		color: var(--ink);
 	}
 
 	.prov-others-chevron {
@@ -490,10 +496,6 @@
 
 	.prov-others-chevron.is-open {
 		transform: rotate(180deg);
-	}
-
-	.prov-others {
-		animation: rv-lift-in var(--dur-row) var(--ease-reveal) backwards;
 	}
 
 	.prov-search {
@@ -523,6 +525,8 @@
 		padding: 0;
 		max-height: 212px;
 		overflow-y: auto;
+		scrollbar-width: thin;
+		scrollbar-color: var(--line-strong) transparent;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 	}
@@ -576,8 +580,9 @@
 		background: none;
 		padding: 0;
 		font-size: var(--text-caption);
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.prov-other-link:hover {
@@ -590,6 +595,7 @@
 
 	.prov-other-line {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px;
 		font-size: var(--text-trace);
@@ -597,9 +603,11 @@
 	}
 
 	.prov-other-note {
+		min-width: 0;
 		font-size: var(--text-trace);
 		color: var(--ink-muted);
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.prov-other-form {
@@ -626,7 +634,7 @@
 	.prov-warning {
 		margin: 0;
 		font-size: var(--text-trace);
-		color: var(--ink-muted);
+		color: var(--danger);
 	}
 
 	.prov-require {

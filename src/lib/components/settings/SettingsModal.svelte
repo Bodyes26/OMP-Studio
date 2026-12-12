@@ -359,6 +359,8 @@
 	}
 
 	.section-nav {
+		/* Larghezza consolidata della nav: le etichette lunghe vanno in ellissi
+		   e il margine ridotto lascia spazio al conteggio numerico. */
 		width: 172px;
 		flex-shrink: 0;
 		display: flex;
@@ -368,6 +370,7 @@
 		border-right: 1px solid var(--line);
 		background: var(--bg-raised);
 		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 
 	.section-nav-group {
@@ -375,11 +378,19 @@
 		gap: 2px;
 	}
 
-	.section-nav-group + .section-nav-group { margin-top: var(--space-3); }
+	/* Una riga sottile separa i gruppi: l'intestazione da sola non basta a
+	   leggere il salto fra omp, Studio e Area di lavoro. */
+	.section-nav-group + .section-nav-group {
+		margin-top: var(--space-2);
+		padding-top: var(--space-2);
+		border-top: 1px solid var(--line);
+	}
 
 	.section-nav-heading {
-		padding: var(--space-1) var(--space-3);
-		font-size: var(--text-caption);
+		/* Il rientro combacia con il testo delle voci, che vive dentro un
+		   bordo da 1 px sempre presente. */
+		padding: var(--space-1) var(--space-2) 2px calc(var(--space-2) + 1px);
+		font-size: var(--text-group-label);
 		font-weight: 600;
 		letter-spacing: 0.05em;
 		text-transform: uppercase;
@@ -396,17 +407,19 @@
 		justify-content: space-between;
 		gap: var(--space-2);
 		text-align: left;
-		padding: var(--space-2) var(--space-3);
-		border: none;
+		/* Bordo sempre presente ma trasparente: la voce attiva non sposta il
+		   testo di un pixel quando compare la cornice. */
+		padding: 6px var(--space-2);
+		border: 1px solid transparent;
 		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink-muted);
 		font-size: var(--text-label);
+		font-weight: 450;
+		line-height: 1.35;
 		font-family: var(--font-ui);
 		cursor: pointer;
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.section-nav-item:hover {
@@ -416,7 +429,9 @@
 
 	.section-nav-item.active {
 		background: var(--bg-active);
+		border-color: var(--line-strong);
 		color: var(--ink);
+		font-weight: 500;
 	}
 
 	.section-nav-label {
@@ -440,6 +455,9 @@
 		overflow-y: auto;
 		background: var(--bg-base);
 		position: relative;
+		/* La barra riservata evita che il contenuto si sposti di lato quando
+		   si passa a una sezione piu' alta e compare lo scorrimento. */
+		scrollbar-gutter: stable;
 	}
 
 	/* Cambio di sezione o di scheda Modelli: dissolvenza di 150 ms su opacita'

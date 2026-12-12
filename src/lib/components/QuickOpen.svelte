@@ -12,6 +12,7 @@
 	import { loadProjectFiles, type RankedFileItem } from '#lib/agent/fileMention.ts';
 	import { joinProjectPath, normalizeProjectPath, pathKey } from '#lib/utils/paths.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
+	import { IconSearch } from '#lib/icons.ts';
 	import type { MachineId } from '#lib/backend/ipc.ts';
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import {
@@ -199,30 +200,31 @@
 			onCancel={onClose}
 		/>
 	{:else}
-		<input
-			class="quick-open-input"
-			type="text"
-			spellcheck="false"
-			autocomplete="off"
-			placeholder={m.quick_open_placeholder()}
-			aria-label={m.quick_open_placeholder()}
-			role="combobox"
-			aria-expanded="true"
-			aria-controls="quick-open-list"
-			aria-autocomplete="list"
-			aria-activedescendant={rowCount > 0 ? `quick-open-row-${index}` : undefined}
-			value={query}
-			oninput={(event) => {
-				query = event.currentTarget.value;
-				index = 0;
-			}}
-			onkeydown={handleKeydown}
-		/>
+		<div class="quick-open-search">
+			<span class="quick-open-search-icon" aria-hidden="true"><IconSearch /></span>
+			<input
+				class="quick-open-input"
+				type="text"
+				spellcheck="false"
+				autocomplete="off"
+				placeholder={m.quick_open_placeholder()}
+				aria-label={m.quick_open_placeholder()}
+				role="combobox"
+				aria-expanded="true"
+				aria-controls="quick-open-list"
+				aria-autocomplete="list"
+				aria-activedescendant={rowCount > 0 ? `quick-open-row-${index}` : undefined}
+				value={query}
+				oninput={(event) => {
+					query = event.currentTarget.value;
+					index = 0;
+				}}
+				onkeydown={handleKeydown}
+			/>
+		</div>
 
 		<div class="quick-open-list" id="quick-open-list" role="listbox" aria-label={m.quick_open_list()}>
-			{#if rowCount === 0}
-				<p class="quick-open-empty">{emptyText()}</p>
-			{:else}
+			{#if rowCount > 0}
 				{#if showsBrowse}
 					<button
 						type="button"
@@ -267,6 +269,10 @@
 			{/if}
 		</div>
 
+		{#if rowCount === 0}
+			<p class="quick-open-empty" role="status">{emptyText()}</p>
+		{/if}
+
 		<div class="quick-open-foot">
 			<span>{m.quick_open_hint()}</span>
 		</div>
@@ -275,6 +281,10 @@
 
 <style>
 	.quick-open {
+		/* Ingresso da menu (150 ms, 3 px): una palette che serve a digitare
+		   non puo' aspettare la rivelazione lenta della chat. */
+		--dur: var(--dur-menu);
+		--blur: 3px;
 		position: fixed;
 		top: 12vh;
 		left: 50%;
@@ -297,17 +307,42 @@
 		width: min(680px, calc(100vw - 32px));
 	}
 
-	.quick-open-input {
+	.quick-open-search {
+		position: relative;
+		display: flex;
 		flex: none;
 		margin: var(--space-2);
-		padding: 8px 10px;
+	}
+
+	.quick-open-search-icon {
+		position: absolute;
+		left: 10px;
+		top: 50%;
+		transform: translateY(-50%);
+		display: flex;
+		color: var(--ink-faint);
+		--icon-size: 13px;
+		pointer-events: none;
+	}
+
+	.quick-open-input {
+		/* Tutta la larghezza del campo: il riquadro e' la superficie di ricerca,
+		   non un controllo appoggiato dentro un contenitore. */
+		flex: 1;
+		width: 100%;
+		margin: 0;
+		padding: 8px 10px 8px 31px;
 		background: var(--bg-base);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		color: var(--ink);
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
-		outline: none;
+	}
+
+	.quick-open-input::placeholder {
+		color: var(--ink-faint);
+		opacity: 1;
 	}
 
 	.quick-open-input:focus {
@@ -326,12 +361,12 @@
 	}
 
 	.quick-open-section {
-		padding: 6px 8px 3px;
+		padding: 6px 8px 2px;
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
-		font-weight: 550;
+		font-weight: 600;
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
+		letter-spacing: 0.05em;
 	}
 
 	.quick-open-row {
@@ -349,11 +384,14 @@
 		font-size: var(--text-xs);
 		text-align: left;
 		cursor: pointer;
-		transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease);
+		transition: var(--transition-control);
 	}
 
 	.quick-open-row.active {
-		background: var(--bg-hover);
+		/* Fondo attivo e regola di brand a sinistra, mai un contorno: e' la
+		   selezione gia' usata dalle righe di ricerca dei file. */
+		background: var(--bg-active);
+		box-shadow: inset 2px 0 0 var(--brand);
 	}
 
 	/* La pressione si vede subito, come nelle righe dei menu contestuali. */
@@ -366,6 +404,7 @@
 	}
 
 	.quick-open-name {
+		font-weight: 500;
 		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
@@ -384,17 +423,23 @@
 		font-size: var(--text-caption);
 	}
 
+	.quick-open-row.active .quick-open-path {
+		color: var(--ink-muted);
+	}
+
 	.quick-open-empty {
 		margin: 0;
-		padding: 12px 10px;
+		padding: var(--space-4);
 		color: var(--ink-faint);
 		font-size: var(--text-xs);
+		text-align: center;
 	}
 
 	.quick-open-foot {
 		flex: none;
 		padding: 5px 12px;
 		border-top: 1px solid var(--line);
+		background: var(--bg-base);
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
 	}

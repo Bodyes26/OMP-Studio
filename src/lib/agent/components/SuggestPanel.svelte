@@ -89,10 +89,8 @@
 <div
 	class="suggest-panel rv-lift"
 	style={top === undefined ? `left: ${left}px; bottom: ${bottom}px;` : `left: ${left}px; top: ${top}px;`}
-	role="listbox"
-	tabindex="-1"
 >
-	<div bind:this={listEl} class="suggest-list">
+	<div bind:this={listEl} class="suggest-list" role={items.length ? 'listbox' : 'status'} tabindex="-1">
 		{#if items.length === 0}
 			<div class="empty-notice">
 				{emptyMessage ??
@@ -236,12 +234,12 @@
 	</div>
 
 	<div class="suggest-footer">
-		<span><kbd>↑↓</kbd> {m.l10n_agentcmp_suggest_footer_navigate()}</span>
+		<span><kbd class="ui-kbd">↑↓</kbd> {m.l10n_agentcmp_suggest_footer_navigate()}</span>
 		<span
-			><kbd>↵</kbd> {m.shortcuts_footer_hint_or()} <kbd>Tab</kbd>
+			><kbd class="ui-kbd">↵</kbd> {m.shortcuts_footer_hint_or()} <kbd class="ui-kbd">Tab</kbd>
 			{m.l10n_agentcmp_suggest_footer_insert()}</span
 		>
-		<span><kbd>Esc</kbd> {m.l10n_agentcmp_suggest_footer_close()}</span>
+		<span><kbd class="ui-kbd">Esc</kbd> {m.l10n_agentcmp_suggest_footer_close()}</span>
 	</div>
 </div>
 
@@ -262,7 +260,7 @@
 		display: flex;
 		flex-direction: column;
 		/* La palette segue la digitazione: comparsa rapida, non la rivelazione lenta della chat. */
-		--dur: 150ms;
+		--dur: var(--dur-menu);
 		--blur: 3px;
 	}
 
@@ -271,6 +269,8 @@
 		max-height: 280px;
 		overflow-x: hidden;
 		overflow-y: auto;
+		/* Alla fine della lista lo scorrimento non passa alla chat sotto. */
+		overscroll-behavior: contain;
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
@@ -299,12 +299,18 @@
 		font-size: var(--text-xs);
 		text-align: left;
 		cursor: pointer;
-		transition: background-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
-	.suggest-row:hover,
-	.suggest-row.active {
+	.suggest-row:hover {
 		background: var(--bg-hover);
+	}
+
+	/* La riga scelta non si confonde con l'hover: fondo attivo e regola di
+	   brand a sinistra, la stessa selezione delle righe di ricerca dei file. */
+	.suggest-row.active {
+		background: var(--bg-active);
+		box-shadow: inset 2px 0 0 var(--brand);
 	}
 
 	.cmd-row {
@@ -445,7 +451,8 @@
 	.suggest-footer {
 		display: flex;
 		align-items: center;
-		gap: var(--space-3);
+		flex-wrap: wrap;
+		gap: 2px var(--space-3);
 		padding: 5px var(--space-3);
 		border-top: 1px solid var(--line);
 		background: var(--bg-base);
@@ -453,10 +460,5 @@
 		color: var(--ink-faint);
 		border-bottom-left-radius: var(--radius-lg);
 		border-bottom-right-radius: var(--radius-lg);
-	}
-
-	.suggest-footer kbd {
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
 	}
 </style>

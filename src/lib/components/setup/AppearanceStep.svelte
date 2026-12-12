@@ -91,7 +91,7 @@
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
-		gap: 10px;
+		gap: var(--space-2);
 	}
 
 	.tile {
@@ -103,8 +103,8 @@
 		text-align: left;
 		cursor: pointer;
 		transition:
-			border-color 120ms var(--ease-out),
-			box-shadow 120ms var(--ease-out);
+			border-color var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
 	}
 
 	.tile:hover {

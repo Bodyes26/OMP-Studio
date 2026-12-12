@@ -711,6 +711,9 @@
 		font: inherit;
 		white-space: nowrap;
 		--icon-size: 11px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	button.status-item {
@@ -729,8 +732,11 @@
 		cursor: progress;
 	}
 
+	/* Accesso: la tinta d'accento e' la stessa delle pillole del composer,
+	   cosi' lo stato acceso si legge allo stesso modo dentro e fuori. */
 	.status-item.on {
 		color: var(--ink);
+		background: color-mix(in oklch, var(--brand) 9%, transparent);
 	}
 
 	.status-item.on .status-icon {
@@ -740,6 +746,16 @@
 	.status-item.paused,
 	.status-item.warn {
 		color: var(--warn);
+	}
+	button.status-item.on:hover:not(:disabled) {
+		background: color-mix(in oklch, var(--brand) 14%, transparent);
+		color: var(--ink);
+	}
+
+	/* Il costo e' a fine riga: un gradino sopra il grigio delle voci per
+	   leggerlo senza doverlo cercare. */
+	.status-cost .status-item {
+		color: var(--ink-muted);
 	}
 
 	.status-icon {

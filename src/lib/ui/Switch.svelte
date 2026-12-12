@@ -95,7 +95,9 @@
 			border-color var(--dur-fast, 120ms) var(--ease-out);
 	}
 
-	.switch-root:hover:not(.disabled) .switch-track {
+	/* Acceso il bordo e' --brand: l'hover non deve sostituirlo con un grigio,
+	   altrimenti lo stato sembra tornare spento mentre il puntatore passa. */
+	.switch-root:hover:not(.disabled):not(.checked) .switch-track {
 		border-color: var(--ink-muted);
 	}
 
@@ -122,9 +124,11 @@
 		background: var(--on-brand);
 	}
 
+	/* Anello esterno: sul fondo --brand dello stato acceso un anello interno
+	   dello stesso colore era invisibile. L'offset di 2 px lo stacca dalla traccia. */
 	.switch-input:focus-visible ~ .switch-track {
 		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		outline-offset: 2px;
 	}
 
 	.switch-label {

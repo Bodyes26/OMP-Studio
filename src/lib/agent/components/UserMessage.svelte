@@ -272,6 +272,14 @@
 		opacity: 1;
 	}
 
+	/* Senza hover non c'e' un gesto che riveli le azioni: su touch restano
+	   visibili, altrimenti sarebbero raggiungibili solo da tastiera. */
+	@media (hover: none) {
+		.message-actions {
+			opacity: 1;
+		}
+	}
+
 	.actions-btn {
 		--icon-size: 14px;
 		display: inline-flex;
@@ -494,9 +502,17 @@
 		color: var(--ink-faint);
 		cursor: pointer;
 		border-radius: var(--radius-sm);
+		transition: var(--transition-control);
 	}
-	.snippet-toggle-btn:hover {
+
+	/* Cassetto aperto: lo stato resta leggibile anche senza hover. */
+	.snippet-toggle-btn.open {
 		color: var(--ink-muted);
+		background: var(--bg-hover);
+	}
+
+	.snippet-toggle-btn:hover {
+		color: var(--ink);
 		background: var(--bg-hover);
 	}
 
@@ -518,6 +534,7 @@
 		justify-content: space-between;
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.snippet-title code {
@@ -529,11 +546,13 @@
 		--icon-size: 12px;
 		background: transparent;
 		border: none;
+		border-radius: var(--radius-sm);
 		color: var(--ink-faint);
 		cursor: pointer;
 		padding: 2px;
 		display: flex;
 		align-items: center;
+		transition: var(--transition-control);
 	}
 
 	.snippet-close:hover {
@@ -544,8 +563,9 @@
 		margin: 0;
 		padding: var(--space-1);
 		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		line-height: 1.4;
+		/* Stessa misura del codice nei blocchi: 12 px, non la didascalia. */
+		font-size: var(--text-mono);
+		line-height: 1.5;
 		overflow-x: auto;
 		background: var(--bg-sunken);
 		border-radius: var(--radius-sm);

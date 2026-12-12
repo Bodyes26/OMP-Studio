@@ -1,7 +1,8 @@
 // Rovina in caratteri ASCII: lo stesso effetto dello sfondo del DMG
 // (scripts/generate-dmg-background.py), calcolato qui nel canvas per animarlo.
 // Il pi e' fatto di caratteri colorati come la pietra sopra la foto scurita; il resto
-// della foto ha vignettatura e alone sulle luci come una stampa da pellicola.
+// della foto ha vignettatura e alone sulle luci come una stampa da pellicola, con la
+// grana ferma: e' una texture, non un rumore in movimento.
 //
 // Animazioni: il pi si compone dal basso all'avvio, i caratteri si rimescolano sotto
 // il puntatore, una banda li attraversa durante l'installazione e un'onda sale alla
@@ -51,6 +52,8 @@ function grainTexture() {
 	canvas.height = size;
 	const ctx = canvas.getContext('2d');
 	const data = ctx.createImageData(size, size);
+	// Grana monocroma: con lo stesso valore sui tre canali resta texture e non diventa
+	// un puntinato colorato che, in blend overlay, compete con l'ocra dell'accento.
 	for (let i = 0; i < data.data.length; i += 4) {
 		const v = Math.random() * 255;
 		data.data[i] = v;

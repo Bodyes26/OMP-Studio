@@ -248,6 +248,7 @@
 		inset: auto;
 		margin: 0;
 		z-index: var(--z-tooltip);
+		box-sizing: border-box;
 		padding: 4px 8px;
 		background: var(--bg-raised);
 		color: var(--ink);
@@ -255,10 +256,19 @@
 		border-radius: var(--radius-md);
 		box-shadow: var(--shadow-overlay);
 		font-family: var(--font-ui);
+		/* Didascalia 11/500: il testo descrittivo resta leggibile accanto alle
+		   etichette 12/500 dei controlli che lo aprono. */
 		font-size: var(--text-caption);
+		font-weight: 500;
 		line-height: 1.35;
 		max-width: min(320px, calc(100vw - 16px));
+		/* Una descrizione lunga non esce dalla viewport ne' viene tagliata;
+		   la bolla resta agganciata e scorribile finche' il puntatore e' sopra. */
+		max-height: calc(100vh - 16px);
+		overflow-y: auto;
+		overscroll-behavior: contain;
 		overflow-wrap: anywhere;
+		text-wrap: pretty;
 		pointer-events: auto;
 		user-select: none;
 		outline: none;

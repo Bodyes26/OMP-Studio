@@ -131,7 +131,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 12.5px;
 		color: var(--ink);
 	}
 

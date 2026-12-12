@@ -166,50 +166,50 @@
 	</div>
 {:else}
 	<div class="code-block" class:collapsed={openLinger.shown === undefined}>
-	<div class="code-header">
-		<button
-			type="button"
-			class="header-toggle"
-			onclick={toggleCollapse}
-			aria-expanded={!collapsed}
-			title={collapsed ? m.code_block_expand() : m.code_block_collapse()}
-		>
-			<span class="chevron" class:expanded={!collapsed} aria-hidden="true"><IconChevronRight /></span>
-			<span class="code-lang">{displayLang}</span>
-			{#if lineCount > 1}
-				<span class="line-badge">{lineLabel}</span>
-			{/if}
-		</button>
-
-		<div class="header-right">
+		<div class="code-header">
 			<button
 				type="button"
-				class="copy-btn"
-				onclick={handleCopy}
-				title={m.ui_codeblock_copia_codice_negli_appunti_d9e1()}
+				class="header-toggle"
+				onclick={toggleCollapse}
+				aria-expanded={!collapsed}
+				title={collapsed ? m.code_block_expand() : m.code_block_collapse()}
 			>
-				{#if copied}
-					<span class="copied-indicator"><IconCheck aria-hidden="true" />{m.browser_copied()}</span>
-				{:else}
-					<span>{m.context_menu_item_copy()}</span>
+				<span class="chevron" class:expanded={!collapsed} aria-hidden="true"><IconChevronRight /></span>
+				<span class="code-lang">{displayLang}</span>
+				{#if lineCount > 1}
+					<span class="line-badge">{lineLabel}</span>
 				{/if}
 			</button>
-		</div>
-	</div>
 
-	{#if openLinger.shown !== undefined}
-		<div class={!hasToggled ? undefined : (openLinger.leaving ? 'tray-out' : 'tray-in')}>
-			<div class="tray-fold-inner">
-				<div class="code-body-wrap">
+			<div class="header-right">
+				<button
+					type="button"
+					class="copy-btn"
+					onclick={handleCopy}
+					title={m.ui_codeblock_copia_codice_negli_appunti_d9e1()}
+				>
+					{#if copied}
+						<span class="copied-indicator"><IconCheck aria-hidden="true" />{m.browser_copied()}</span>
+					{:else}
+						<span>{m.context_menu_item_copy()}</span>
+					{/if}
+				</button>
+			</div>
+		</div>
+
+		{#if openLinger.shown !== undefined}
+			<div class={!hasToggled ? undefined : (openLinger.leaving ? 'tray-out' : 'tray-in')}>
+				<div class="tray-fold-inner">
+					<div class="code-body-wrap">
 						{#if colorizedHtml}
 							<pre class="code-pre colorized">{@html colorizedHtml}</pre>
 						{:else}
 							<pre class="code-pre">{text}</pre>
 						{/if}
+					</div>
 				</div>
 			</div>
-		</div>
-	{/if}
+		{/if}
 	</div>
 {/if}
 
@@ -253,7 +253,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		max-width: 100%;
-		transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.file-chip-btn:hover {
@@ -295,7 +295,7 @@
 		border-radius: var(--radius-sm);
 		color: var(--ink-faint);
 		cursor: pointer;
-		transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 		flex-shrink: 0;
 	}
 
@@ -331,7 +331,8 @@
 		border-bottom: none;
 	}
 
-	.code-header:hover {
+	.code-header:hover,
+	.code-header:focus-within {
 		background: var(--bg-active);
 	}
 
@@ -362,6 +363,7 @@
 		justify-content: center;
 		width: 10px;
 		flex-shrink: 0;
+		transition: transform var(--dur-fast) var(--ease-out);
 	}
 
 	.chevron.expanded {
@@ -374,13 +376,19 @@
 		font-weight: 500;
 		text-transform: lowercase;
 		color: var(--ink-muted);
+		/* Un nome di linguaggio lungo non deve spingere fuori la copia. */
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
 	}
 
 	.line-badge {
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
-		opacity: 0.85;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 	.header-right {
 		display: flex;
@@ -398,9 +406,7 @@
 		border-radius: var(--radius-sm);
 		display: inline-flex;
 		align-items: center;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.copy-btn:hover {
@@ -424,10 +430,6 @@
 		background: var(--bg-sunken);
 	}
 
-	.mermaid-wrap {
-		padding: var(--space-2);
-	}
-
 	.code-pre {
 		margin: 0;
 		padding: var(--space-2);
@@ -435,6 +437,8 @@
 		font-size: var(--text-mono);
 		line-height: 1.5;
 		overflow-x: auto;
+		/* Il gesto orizzontale resta nel blocco e non naviga la cronologia. */
+		overscroll-behavior-x: contain;
 		white-space: pre;
 		user-select: text;
 	}

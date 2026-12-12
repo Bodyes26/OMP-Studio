@@ -45,6 +45,8 @@
 	font-size: var(--text-trace);
 	font-weight: 400;
 	line-height: 1.5;
+	/* Un percorso o un errore lungo non deve allargare la finestra. */
+	overflow-wrap: anywhere;
 }
 
 .su-mono {
@@ -90,7 +92,7 @@
 	height: 100%;
 	border-radius: inherit;
 	background: var(--ink);
-	transition: width 120ms linear;
+	transition: width var(--dur-fast) linear;
 }
 
 /* Opzione selezionabile dei passi Aspetto, Aggiornamenti e Progetti: è un
@@ -109,8 +111,8 @@
 	text-align: left;
 	cursor: pointer;
 	transition:
-		background-color 120ms var(--ease-out),
-		border-color 120ms var(--ease-out);
+		background-color var(--dur-fast) var(--ease-out),
+		border-color var(--dur-fast) var(--ease-out);
 }
 
 .su-choice:hover {
@@ -154,7 +156,7 @@
 	height: 18px;
 	padding: 0 7px;
 	border-radius: var(--radius-full);
-	font-size: 10.5px;
+	font-size: var(--text-caption);
 	font-weight: 550;
 	color: var(--success);
 	background: color-mix(in oklab, var(--success) 14%, transparent);

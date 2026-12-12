@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCircleAlert, IconFolderPlus, IconListTodo, IconWarning } from '#lib/icons.ts';
+	import BrandMark from '#lib/ui/BrandMark.svelte';
 	export interface EmptyStateAction {
 		label: string;
 		shortcut?: string;
@@ -84,15 +85,25 @@
 	aria-label={resolvedTitle}
 >
 	<div class="empty-state-card rv-lift">
-		<span class="empty-icon" aria-hidden="true">
-			{#if variant === 'no-projects'}
-				<IconFolderPlus />
-			{:else if variant === 'no-tasks'}
-				<IconListTodo />
-			{:else}
-				<IconCircleAlert />
-			{/if}
-		</span>
+		{#if variant === 'no-projects' && !compact}
+			<!-- La schermata di avvio porta il marchio del sito: stesso pi della
+			     barra superiore e nome in mono, come nella testata di presentazione.
+			     Il nome resta testo leggibile: il disegno e' solo la sua insegna. -->
+			<span class="brand-lockup">
+				<span class="brand-glyph" aria-hidden="true"><BrandMark /></span>
+				<span class="brand-word">OMP Studio</span>
+			</span>
+		{:else}
+			<span class="empty-icon" aria-hidden="true">
+				{#if variant === 'no-projects'}
+					<IconFolderPlus />
+				{:else if variant === 'no-tasks'}
+					<IconListTodo />
+				{:else}
+					<IconCircleAlert />
+				{/if}
+			</span>
+		{/if}
 
 		<div class="text-group">
 			{#if compact}
@@ -202,6 +213,38 @@
 	.compact .empty-state-card {
 		max-width: 380px;
 		gap: var(--space-3);
+	}
+
+	/* Marchio d'ingresso in inchiostro attenuato: presenza, non decorazione.
+	   L'accento resta all'azione primaria, come per le icone degli altri stati. */
+	.brand-lockup {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		color: var(--ink-muted);
+	}
+
+	.brand-glyph {
+		display: grid;
+		color: inherit;
+	}
+
+	/* Stessa altezza del marchio nella barra superiore: il pi non cambia
+	   proporzioni passando dalla cornice alla schermata di avvio. */
+	.brand-glyph :global(svg) {
+		display: block;
+		height: 18px;
+		width: auto;
+	}
+
+	/* Stessa spaziatura del nome nella testata del sito, alla scala del testo
+	   secondario: il mono distingue il marchio dalla prosa. */
+	.brand-word {
+		font-family: var(--font-mono);
+		font-size: var(--text-mono);
+		font-weight: 500;
+		letter-spacing: 0.08em;
+		line-height: 1;
 	}
 
 	/* Icona neutra senza tessera: l'officina tace di colore, l'accento resta

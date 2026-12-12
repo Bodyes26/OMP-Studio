@@ -79,7 +79,7 @@
 					{/if}
 				{/if}
 			</span>
-			<button type="button" class="ui-link su-meta edit" onclick={() => onEdit(id)}>
+			<button type="button" class="su-meta edit" onclick={() => onEdit(id)}>
 				{m.setup2_summary_edit()}
 			</button>
 		</li>
@@ -118,7 +118,7 @@
 		gap: 6px;
 		min-width: 0;
 		overflow: hidden;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		color: var(--ink);
 		white-space: nowrap;
 		text-overflow: ellipsis;
@@ -152,12 +152,12 @@
 		padding: 0;
 		border: 0;
 		background: none;
-		opacity: 0.6;
-		transition: opacity 120ms var(--ease-out);
+		color: var(--ink-faint);
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.row:hover .edit,
 	.edit:focus-visible {
-		opacity: 1;
+		color: var(--ink);
 	}
 </style>

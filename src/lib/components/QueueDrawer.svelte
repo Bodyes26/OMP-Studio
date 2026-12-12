@@ -494,7 +494,9 @@
 		align-items: center;
 		justify-content: center;
 		height: 20px;
-		min-width: 22px;
+		/* 24 px come la colonna delle azioni di `QueueTaskItem`: nome del
+		   progetto e testa dei task partono dalla stessa verticale. */
+		min-width: 24px;
 		max-width: 96px;
 		padding: 0 6px;
 		border-radius: var(--radius-sm);
@@ -589,10 +591,21 @@
 	button.group-reason.blocked {
 		color: var(--ink-faint);
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out);
+	}
+
+	/* Il motivo del blocco e' un pulsante che apre la spiegazione: senza un
+	   riscontro al passaggio del puntatore sembrerebbe testo fermo. */
+	button.group-reason.blocked:hover {
+		color: var(--ink);
 	}
 
 	button.group-reason.blocked.attention {
 		color: var(--warn);
+	}
+
+	button.group-reason.blocked.attention:hover {
+		color: color-mix(in oklch, var(--warn) 80%, var(--ink));
 	}
 
 	button.group-reason:focus-visible {
@@ -626,7 +639,8 @@
 
 	.gate-notice,
 	.gate-note {
-		margin: var(--space-2) 0 0 30px;
+		/* Rientro pari alla colonna del contenuto delle righe (24 + 8 px). */
+		margin: var(--space-2) 0 0 32px;
 		padding: var(--space-2);
 		display: flex;
 		flex-direction: column;
@@ -643,7 +657,7 @@
 
 	.gate-notice.attention {
 		border-color: color-mix(in srgb, var(--warn) 35%, var(--line));
-		background: var(--bg-raised);
+		background: color-mix(in oklch, var(--warn) 7%, var(--bg-raised));
 	}
 
 	.gate-notice-header {

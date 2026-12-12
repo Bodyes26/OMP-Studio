@@ -57,6 +57,8 @@
 		background: var(--bg-raised);
 		font: 400 var(--text-trace)/1.4 var(--font-ui);
 		color: var(--ink-muted);
+		transition: background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 	.machine-work-strip.failed {
 		background: color-mix(in oklch, var(--danger) 12%, var(--bg-raised));
@@ -68,6 +70,7 @@
 		height: 6px;
 		border-radius: var(--radius-full);
 		background: var(--ink-faint);
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 	.waiting .dot { background: var(--warn); }
 	.failed .dot { background: var(--danger); }

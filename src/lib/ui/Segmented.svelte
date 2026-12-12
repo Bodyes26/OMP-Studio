@@ -192,17 +192,21 @@
 		width: 100%;
 	}
 
+	/* Altezza fissa da 26 px come l'opzione iconica: con il solo padding il
+	   testo misurava 24 px e in un gruppo misto i pulsanti non combaciavano. */
 	.segmented-button {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
 		gap: 6px;
-		padding: 5px var(--space-3, 12px);
+		height: 26px;
+		padding: 0 var(--space-3, 12px);
 		border: none;
 		background: var(--bg-sunken);
 		color: var(--ink-muted);
 		font-size: var(--text-xs, 12px);
 		font-family: var(--font-ui, inherit);
+		box-sizing: border-box;
 		cursor: pointer;
 		outline: none;
 		transition:
@@ -230,8 +234,15 @@
 		--icon-size: 14px;
 	}
 
-	.segmented-button:hover:not(:disabled) {
+	/* L'hover non deve schiarire la scelta: --bg-hover (10%) e' piu' tenue di
+	   --bg-active (15%) e il pulsante scelto sembrava deselezionarsi. */
+	.segmented-button:hover:not(:disabled):not(.active) {
 		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.segmented-button:active:not(:disabled) {
+		background: var(--bg-active);
 		color: var(--ink);
 	}
 
@@ -249,5 +260,11 @@
 	.segmented-button:disabled {
 		cursor: not-allowed;
 		opacity: 0.5;
+	}
+
+	/* Il gruppo disabilitato applica gia' la propria opacita': senza questa
+	   regola il prodotto delle due portava il testo a 0,25. */
+	.segmented-group.disabled .segmented-button {
+		opacity: 1;
 	}
 </style>

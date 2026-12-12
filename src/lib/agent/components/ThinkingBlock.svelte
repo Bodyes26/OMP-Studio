@@ -74,7 +74,8 @@
 		align-items: center;
 		gap: var(--space-2);
 		margin: var(--space-2) 0;
-		font-size: 13.5px;
+		font-size: var(--text-base);
+		color: var(--ink-muted);
 		user-select: none;
 	}
 
@@ -85,6 +86,8 @@
 		margin: var(--space-1) 0;
 	}
 
+	/* L'intestazione e' un comando: parte da ink-muted, non dal grigio delle
+	   didascalie, e sale a ink solo sotto il puntatore. */
 	.header-btn {
 		display: inline-flex;
 		align-items: center;
@@ -93,28 +96,29 @@
 		background: transparent;
 		border: none;
 		border-radius: var(--radius-sm);
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		font-size: var(--text-xs);
 		cursor: pointer;
 		text-align: left;
 		user-select: none;
 		width: fit-content;
-		transition:
-			background var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.header-btn:hover {
-		color: var(--ink-muted);
+		color: var(--ink);
 		background: var(--bg-hover);
 	}
 
+	/* Focus dentro il box, come il resto dei controlli: la riga non deve
+	   allargare il layout quando arriva da tastiera. */
 	.header-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 
 	.chevron {
+		--icon-size: 12px;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -132,12 +136,16 @@
 		line-height: 1.4;
 	}
 
+	/* Filo da 1px, non una barra: segna il rientro del ragionamento senza
+	   diventare un accento laterale. La misura limita la riga a una lettura
+	   comoda anche quando la colonna e' larga. */
 	.thinking-body {
 		margin-top: var(--space-2);
 		padding-left: var(--space-3);
-		border-left: 2px solid var(--line);
+		border-left: 1px solid var(--line);
+		max-width: 72ch;
 		color: var(--ink-muted);
-		font-size: 13px;
-		line-height: 22px;
+		font-size: var(--text-base);
+		line-height: 1.65;
 	}
 </style>

@@ -901,7 +901,7 @@
 		font-size: var(--text-mono);
 		cursor: pointer;
 		text-align: left;
-		transition: background-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.branch-item:hover:not(:disabled) {
@@ -910,6 +910,14 @@
 
 	.branch-item:disabled {
 		cursor: default;
+	}
+
+	/* Il branch corrente e' disabilitato (non si puo' fare checkout di se
+	   stesso) ma resta la voce attiva del menu: fondo --bg-hover fisso e nome
+	   pieno, distinti dall'hover delle altre voci. */
+	.branch-item[aria-checked='true'] {
+		background: var(--bg-hover);
+		color: var(--ink);
 	}
 
 	.branch-item-name {
@@ -1183,17 +1191,26 @@
 		color: var(--ink);
 		cursor: pointer;
 		text-align: left;
-		transition: background-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.file-row:hover:not(:disabled) {
 		background: var(--bg-hover);
 	}
 
+	/* Sotto il puntatore il percorso sale di un gradino: l'hover non cambia
+	   la gerarchia del contenuto, la rende soltanto leggibile. */
+	.file-row:hover .file-dir {
+		color: var(--ink-muted);
+	}
+
+	/* Fuoco piu' marcato dell'hover: si distingue anche quando le due cose
+	   cadono sulla stessa riga. */
 	.file-row:focus-visible,
 	.commit-row:focus-visible {
 		outline: 2px solid var(--brand);
 		outline-offset: -2px;
+		background: var(--bg-active);
 	}
 
 	.file-row:disabled {
@@ -1265,11 +1282,21 @@
 		border-radius: var(--radius-sm);
 		cursor: pointer;
 		text-align: left;
-		transition: background-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
-	.commit-row:hover {
+	/* Il commit aperto resta acceso fra un passaggio del mouse e l'altro:
+	   una tinta quieta che non compete con l'hover. */
+	.commit-row[aria-expanded='true']:not(:focus-visible) {
+		background: color-mix(in srgb, var(--ink) 7%, transparent);
+	}
+
+	.commit-row:hover:not(:focus-visible) {
 		background: var(--bg-hover);
+	}
+
+	.commit-row:hover .commit-chevron {
+		color: var(--ink-muted);
 	}
 
 	.commit-chevron {

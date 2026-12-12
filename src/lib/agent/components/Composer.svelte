@@ -1889,8 +1889,10 @@
 		color: var(--ink-muted);
 	}
 
+	/* Il comando attivo e' l'unico segno di stato in questa striscia:
+	   l'accento resta sul glifo, il testo rimane in rampa. */
 	.cmd-strip-icon {
-		color: var(--ink-muted);
+		color: var(--brand-ink);
 		display: inline-flex;
 		--icon-size: 14px;
 	}
@@ -1959,6 +1961,14 @@
 		transition: transform var(--dur-fast) var(--ease-out);
 	}
 
+	/* Editor e controlli sono due zone dello stesso strumento: una riga
+	   sottile e piu' aria in alto separano la barra dal testo senza
+	   aggiungere un secondo riquadro. */
+	.composer-toolbar {
+		border-top: 1px solid var(--line);
+		padding: 6px 8px 8px;
+	}
+
 	.toolbar-left {
 		display: inline-flex;
 		align-items: center;
@@ -1985,10 +1995,12 @@
 		background: transparent;
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
+		/* Peso fisso: accendere il piano non deve allargare la pillola e
+		   spostare i controlli vicini. Lo stato lo dicono bordo e tinta. */
+		font-weight: 500;
 		cursor: pointer;
 		flex: none;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 	.plan-pill:hover:not(:disabled) {
 		background: var(--bg-hover);
@@ -1998,7 +2010,10 @@
 		border-color: color-mix(in srgb, var(--brand) 60%, transparent);
 		background: color-mix(in srgb, var(--brand) 12%, transparent);
 		color: var(--ink);
-		font-weight: 600;
+	}
+	.plan-pill:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 	.plan-pill.on :global(svg:first-child) {
 		color: var(--brand-ink);
@@ -2047,13 +2062,12 @@
 		color: var(--ink-muted);
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
+		/* Come la pillola piano: nessun salto di peso fra spento e acceso. */
+		font-weight: 500;
 		white-space: nowrap;
 		cursor: pointer;
 		--icon-size: 14px;
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 	.btw-pill:hover {
 		background: var(--bg-hover);
@@ -2063,7 +2077,10 @@
 		border-color: color-mix(in oklch, var(--brand) 60%, transparent);
 		background: color-mix(in oklch, var(--brand) 12%, transparent);
 		color: var(--ink);
-		font-weight: 600;
+	}
+	.btw-pill:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 	.btw-pill.on :global(svg) {
 		color: var(--brand-ink);
@@ -2112,6 +2129,9 @@
 		padding: 4px 6px 4px 8px;
 		border-radius: var(--radius-md);
 		background: var(--bg-hover);
+		/* Riga sottile: il chip resta un oggetto sopra la superficie del
+		   composer anche quando l'hover non c'e'. */
+		box-shadow: inset 0 0 0 1px var(--line);
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
 		color: var(--ink-muted);
@@ -2124,7 +2144,7 @@
 	}
 	.btw-quote-icon {
 		display: inline-flex;
-		color: var(--ink-faint);
+		color: var(--brand-ink);
 		--icon-size: 12px;
 		flex: none;
 	}
@@ -2271,6 +2291,30 @@
 		background: var(--ink);
 		border-radius: var(--radius-full);
 		overflow: hidden;
+	}
+
+	/* L'invio e' l'azione primaria: la tinta scende verso la superficie
+	   del tema invece di cambiare colore, e la pressione e' di 60ms. */
+	.send-btn {
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			opacity var(--dur-fast) var(--ease-out),
+			scale var(--dur-fast) var(--ease-out);
+	}
+	.send-btn.main:hover:not(:disabled) {
+		background: color-mix(in oklab, var(--ink) 88%, var(--bg-base));
+	}
+	.send-btn.stop:hover {
+		background: color-mix(in oklab, var(--danger) 88%, var(--bg-base));
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.send-btn:enabled:active {
+			scale: 0.94;
+			transition-duration: 60ms;
+		}
+	}
+	:root[data-animations='false'] .send-btn:active {
+		scale: 1;
 	}
 
 	.send-btn.stop {

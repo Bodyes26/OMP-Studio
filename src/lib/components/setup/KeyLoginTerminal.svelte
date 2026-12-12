@@ -127,10 +127,4 @@
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
 	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.key-term {
-			animation: none;
-		}
-	}
 </style>

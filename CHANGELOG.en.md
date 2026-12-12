@@ -89,6 +89,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 - When the `omp` installation is broken (for example a link pointing to a deleted folder), Studio says so and offers "Repair" instead of starting over as on a new computer. When an essential piece is missing, the setup reopens directly on that step, without the animated intro. (SET-010, SET-020)
 
 ### Changed
+- When you switch machines, the website’s stone π assembles above the source and destination names. The current step stays visible with animations off. (R-MI-81)
+- Startup, projects, chat, files, the queue and settings now distinguish selection, hover and keyboard focus more clearly. The machine menu shows why a copy is unavailable. (R-MI-13, R-MI-62)
 - Text stays visible as you switch projects or lanes. Dividers follow the pointer and save their position on release. Buttons and quick choices respond to presses and respect reduced motion. Long context menus stay open as you scroll or move through items with the arrow keys. (PERF-016, COL-005)
 - Chat no longer scans the conversation on every keystroke in `@` search. Use arrow keys to navigate tabs, sorting menus and Automations. Companion and mobile view changes respect reduced motion. On mobile, the offline notice no longer covers project controls. (PERF-016, R-REM-02)
 - Performance (PERF-003, PERF-005): project tiles, the Git panel and the file tree share Git state and refresh it when the repository changes, including from a terminal or external editor (on Windows also a branch or HEAD change), and after a fetch made outside Studio. Repeat reads no longer need to run all the same `git` commands. In a repository with more than 4,096 watchable folders Studio stops following them one by one and rereads the state every minute while the project is in front.
@@ -155,6 +157,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Clarification on the Browser Studio announced in 1.5.0: with the public `omp`, the live page, takeover and private mode are not available, because the runtime part they relied on was never published. Studio keeps showing the summary and screenshots of the `browser` tool's actions; the live version is being redesigned.
 
 ### Fixed
+- Background grain in the Windows installer stays still instead of flickering. The π still responds to the pointer and installation progress. (IWN-007)
 - Windows: Studio no longer opens empty console windows every few seconds while it refreshes the projects' Git state.
 - Fixed two vulnerabilities in the library that sanitizes the HTML and SVG Studio displays (previews, agent question forms, Mermaid diagrams in chat).
 - Agent access: the PNG snapshot of a preview no longer stays «unconfirmed» when the Studio window is behind other windows. Studio removes its socket on exit; at startup a leftover socket is removed only when nobody answers, and if the private permissions cannot be set agent access does not start and Settings says so. Too many connections at once get «not ready» right away, and a response the client does not read is dropped after 30 seconds. (R-AGA-02, R-AGA-18)

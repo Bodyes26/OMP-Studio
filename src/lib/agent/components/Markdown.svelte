@@ -170,22 +170,24 @@
 		margin-top: 0;
 	}
 
-	.heading.h1, .h1 {
+	.h1 {
 		font-size: var(--text-prose-h1);
 		font-weight: 600;
 		line-height: 1.3;
 	}
 
-	.heading.h2, .h2 {
+	.h2 {
 		font-size: var(--text-prose-h2);
 		font-weight: 600;
 		line-height: 1.35;
 	}
 
-	.heading.h3, .h3,
-	.heading.h4, .h4,
-	.heading.h5, .h5,
-	.heading.h6, .h6 {
+	/* h3-h6 restano alla misura del corpo: il titolo non scende mai sotto
+	   il testo che introduce (DESIGN, Heading-Above-Body Rule). */
+	.h3,
+	.h4,
+	.h5,
+	.h6 {
 		font-size: var(--text-prose-h3);
 		font-weight: 600;
 		line-height: 28px;
@@ -194,6 +196,8 @@
 		margin: 0 0 var(--space-2) 0;
 		line-height: inherit;
 		color: var(--ink);
+		/* URL e token lunghi vanno a capo invece di allargare la colonna. */
+		overflow-wrap: break-word;
 	}
 
 	.paragraph:last-child {
@@ -221,6 +225,20 @@
 		margin: var(--space-1) 0;
 	}
 
+	/* Segni degli elenchi: punti e numeri in --ink-faint, numeri in mono
+	   (DESIGN, Testo dell'agente). */
+	.list-item::marker {
+		color: var(--ink-faint);
+	}
+
+	.ordered {
+		padding-inline-start: 4ch;
+	}
+
+	.ordered > .list-item::marker {
+		font-family: var(--font-mono);
+	}
+
 	.list-item.task-item {
 		list-style: none;
 		display: flex;
@@ -240,6 +258,13 @@
 		min-width: 0;
 	}
 
+	/* L'ultimo blocco dentro una voce di elenco o una citazione non aggiunge
+	   margine: il distacco lo danno gia' la rotaia e il margine della voce. */
+	.item-content > :global(:last-child),
+	.blockquote > :global(:last-child) {
+		margin-bottom: 0;
+	}
+
 
 	.hr {
 		border: none;
@@ -253,7 +278,7 @@
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 		white-space: pre-wrap;
-		word-break: break-all;
+		overflow-wrap: anywhere;
 		user-select: text;
 	}
 

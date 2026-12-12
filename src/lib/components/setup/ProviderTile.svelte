@@ -360,10 +360,12 @@
 		background: none;
 		padding: 0;
 		font-size: var(--text-caption);
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		cursor: pointer;
 		opacity: 0;
-		transition: opacity var(--dur-fast) var(--ease-out);
+		transition:
+			opacity var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	.tile-connected:hover .tile-unlink,
@@ -470,6 +472,7 @@
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.tile-link:hover {

@@ -696,7 +696,11 @@
 		border: 1px solid var(--line);
 		border-bottom: 0;
 		border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-		background: color-mix(in oklch, var(--bg-raised) 85%, transparent);
+		/* 92%: sopra il transcript il testo del vassoio resta leggibile
+		   anche quando sotto scorre una riga densa. Il prefisso copre i
+		   WebKit che non supportano ancora la proprieta' senza prefisso. */
+		background: color-mix(in oklch, var(--bg-raised) 92%, transparent);
+		-webkit-backdrop-filter: blur(8px);
 		backdrop-filter: blur(8px);
 		overflow: hidden;
 	}
@@ -718,6 +722,8 @@
 		text-align: left;
 		color: var(--ink);
 		font-family: var(--font-ui);
+		min-width: 0;
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 	.tray-header:hover {
 		background: var(--bg-hover);
@@ -743,12 +749,21 @@
 		font-size: var(--text-sm);
 		font-weight: 600;
 		color: var(--ink);
+		/* Su colonne strette il titolo cede prima dei conteggi: senza
+		   min-width il testo spinge fuori i badge e il chevron. */
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.tray-count {
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 	.tray-current {
 		flex: 1;
@@ -765,6 +780,7 @@
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+		flex-shrink: 0;
 	}
 	.tray-icon {
 		display: grid;
@@ -802,18 +818,26 @@
 		color: var(--ink-muted);
 		font-size: var(--text-caption);
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
+	/* Velatura dell'accento invece di --warn-dim: in tema scuro
+	   --warn su --warn-dim resta sotto 4.5:1 a 11px. La velatura
+	   lascia il testo --warn leggibile su entrambe le basi. */
 	.tray-badge-reminder.stalled {
-		background: var(--warn-dim);
+		background: color-mix(in oklch, var(--warn) 16%, transparent);
 		color: var(--warn);
+		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 32%, transparent);
 	}
 	.tray-badge-waiting {
 		padding: 1px 6px;
 		border-radius: var(--radius-md);
-		background: var(--warn-dim);
+		background: color-mix(in oklch, var(--warn) 16%, transparent);
 		color: var(--warn);
+		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 32%, transparent);
 		font-size: var(--text-caption);
 		font-weight: 600;
+		flex-shrink: 0;
 	}
 	.tray-body {
 		max-height: 12rem;
@@ -1176,6 +1200,7 @@
 		font-family: var(--font-ui);
 		font-size: var(--text-trace);
 		color: var(--ink);
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 	.ask-attention-row:hover {
 		background: color-mix(in oklch, var(--warn) 22%, transparent);

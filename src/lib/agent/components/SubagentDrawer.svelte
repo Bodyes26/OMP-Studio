@@ -484,26 +484,34 @@
 		bottom: 0;
 		width: 85%;
 		max-width: 600px;
+		box-sizing: border-box;
 		background: var(--bg-overlay);
 		box-shadow: var(--shadow-overlay);
+		border-left: 1px solid var(--line);
 		display: flex;
 		flex-direction: column;
 		z-index: var(--z-dialog);
 		overflow: hidden;
 	}
 
+	/* L'intestazione non si comprime: e' l'unico punto che identifica il
+	   transcript e deve restare intera mentre il corpo scorre. */
 	.drawer-head {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: var(--space-2);
 		padding: var(--space-2) var(--space-3);
 		border-bottom: 1px solid var(--line);
+		flex-shrink: 0;
 	}
 
 	.head-info {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
+		min-width: 0;
+		flex: 1;
 		font-family: var(--font-mono);
 		font-size: var(--text-trace);
 	}
@@ -513,45 +521,66 @@
 		color: var(--brand-ink);
 		display: inline-flex;
 		align-items: center;
+		flex-shrink: 0;
 	}
 
+	/* Anche i metadati del modello seguono il mono: l'id, il provider e i
+	   numeri stanno sulla stessa griglia, e il titolo resta l'unico peso
+	   forte della testata. */
 	.head-text {
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
+		gap: 2px;
 		min-width: 0;
-		font-family: var(--font-ui);
+		flex: 1;
+		font-family: var(--font-mono);
 	}
 
 	.title {
 		color: var(--ink);
 		font-weight: 600;
 		font-family: var(--font-mono);
+		font-size: var(--text-base);
+		line-height: 1.35;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.btn-close {
 		--icon-size: 16px;
 		background: transparent;
 		border: none;
-		border-radius: var(--radius-md);
+		border-radius: var(--radius-sm);
 		color: var(--ink-faint);
 		cursor: pointer;
 		line-height: 1;
-		padding: 4px;
+		padding: 6px;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		transition: color var(--dur-fast), background-color var(--dur-fast);
+		flex-shrink: 0;
+		transition: var(--transition-control);
 	}
 	.btn-close:hover {
 		color: var(--ink);
+		background: var(--bg-hover);
+	}
+	.btn-close:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 
+	/* Il fondo d'errore resta su una tinta rossa minima invece del solo
+	   testo colorato: lo stato si legge anche senza leggere la frase. */
 	.error-banner {
-		padding: var(--space-1) var(--space-3);
-		background: var(--bg-sunken);
+		padding: var(--space-2) var(--space-3);
+		background: color-mix(in srgb, var(--danger) 8%, var(--bg-sunken));
+		border-bottom: 1px solid var(--line);
 		color: var(--danger);
 		font-size: var(--text-trace);
+		line-height: 1.45;
 	}
 
 	.messages-area {
@@ -559,12 +588,15 @@
 		/* Senza min-height: 0 il flex item non si comprime sotto l'altezza del proprio contenuto, quindi il contenitore lo taglia invece di far comparire la barra di scorrimento */
 		min-height: 0;
 		overflow-y: auto;
+		/* Lo scorrimento resta dentro il cassetto: arrivati in fondo al
+		   transcript non deve passare alla chat sottostante. */
+		overscroll-behavior: contain;
 		padding: var(--space-3);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
-		font-size: var(--text-trace);
-		line-height: 1.5;
+		font-size: var(--text-base);
+		line-height: 1.55;
 	}
 
 	.system-chip-wrap {
@@ -576,9 +608,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		font-size: var(--text-trace);
-		line-height: 1.5;
-		padding-left: var(--space-2);
+		min-width: 0;
+		font-size: var(--text-base);
+		line-height: 1.55;
 	}
 
 	.msg-role {
@@ -589,7 +621,7 @@
 	/* L'assistente si distingue dall'utente per etichetta di ruolo
 	   (parola e peso), non piu' per stroke laterale colorato. */
 	.msg-row.assistant .msg-role {
-		color: var(--ink);
+		color: var(--ink-muted);
 		font-weight: 600;
 	}
 
@@ -597,22 +629,38 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		font-size: var(--text-trace);
-		line-height: 1.5;
+		min-width: 0;
+		font-size: var(--text-base);
+		line-height: 1.55;
 	}
 
 	.text-content {
 		color: var(--ink-muted);
 		user-select: text;
-		font-size: var(--text-trace);
-		line-height: 1.5;
+		font-size: var(--text-base);
+		line-height: 1.55;
+		overflow-wrap: break-word;
 	}
 
+	/* Le istruzioni dell'utente sono il testo di riferimento del transcript:
+	   stanno su ink pieno, mentre le risposte restano su ink-muted. */
+	.msg-row.user .text-content {
+		color: var(--ink);
+	}
+
+	/* Una strip sunken da 1px di filo raggruppa nome e argomenti del tool
+	   senza trasformarlo in una card: resta largo quanto il contenuto. */
 	.tool-call-mini {
 		display: flex;
+		align-self: flex-start;
+		max-width: 100%;
 		gap: var(--space-1);
+		padding: 2px var(--space-2);
+		background: var(--bg-sunken);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
 		font-family: var(--font-mono);
-		font-size: var(--text-trace);
+		font-size: var(--text-mono);
 		line-height: 1.5;
 		color: var(--ink-faint);
 		overflow: hidden;
@@ -621,6 +669,7 @@
 	}
 
 	.tool-name {
+		flex-shrink: 0;
 		color: var(--ink);
 		font-weight: 500;
 	}
@@ -634,6 +683,7 @@
 		color: var(--ink-faint);
 		font-size: var(--text-trace);
 		font-style: italic;
+		line-height: 1.5;
 		padding: var(--space-4) 0;
 		text-align: center;
 	}
@@ -642,6 +692,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
+		flex-shrink: 0;
 	}
 
 	.btn-stop {
@@ -651,14 +702,18 @@
 		background: color-mix(in srgb, var(--danger) 10%, transparent);
 		border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
 		border-radius: var(--radius-sm);
-		padding: 2px 8px;
+		padding: 3px 10px;
 		cursor: pointer;
 		line-height: 1.4;
-		transition: background-color var(--dur-fast), border-color var(--dur-fast), opacity var(--dur-fast);
+		transition: var(--transition-control);
 	}
 	.btn-stop:hover:not(:disabled) {
 		background: color-mix(in srgb, var(--danger) 18%, transparent);
 		border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+	}
+	.btn-stop:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 	.btn-stop:disabled {
 		opacity: 0.5;
@@ -679,29 +734,48 @@
 
 	.steer-input {
 		flex: 1;
-		font-size: var(--text-sm);
+		min-width: 0;
+		font-size: var(--text-base);
 		background: var(--bg-sunken);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		padding: var(--space-1) var(--space-2);
 		color: var(--ink);
 		outline: none;
-		transition: border-color var(--dur-fast) var(--ease-out);
+		transition: border-color var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
 	}
-	.steer-input:focus {
+	.steer-input::placeholder {
+		color: var(--ink-faint);
+	}
+	/* Il campo annulla il contorno di default a riposo, quindi il fuoco
+	   deve ridichiararlo qui: bordo in tinta e contorno esterno a 2px. */
+	.steer-input:focus-visible {
 		border-color: var(--focus);
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
 	}
 
+	/* Primaria tinta, non piena: l'accento resta raro e il cassetto non
+	   accende un blocco di colore nel punto piu' basso. */
 	.steer-send-btn {
-		font-size: var(--text-xs);
+		font-size: var(--text-label);
 		font-weight: 600;
-		padding: var(--space-1) var(--space-3);
-		background: var(--brand);
-		color: var(--on-brand);
-		border: none;
+		padding: 5px var(--space-3);
+		background: color-mix(in oklch, var(--brand) 16%, transparent);
+		color: var(--brand-ink);
+		border: 1px solid color-mix(in oklch, var(--brand) 45%, var(--line));
 		border-radius: var(--radius-md);
 		cursor: pointer;
-		transition: opacity var(--dur-fast);
+		transition: var(--transition-control);
+	}
+	.steer-send-btn:hover:not(:disabled) {
+		background: color-mix(in oklch, var(--brand) 26%, transparent);
+		border-color: color-mix(in oklch, var(--brand) 60%, var(--line));
+	}
+	.steer-send-btn:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 	.steer-send-btn:disabled {
 		opacity: 0.4;

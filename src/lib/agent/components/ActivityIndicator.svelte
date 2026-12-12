@@ -56,18 +56,41 @@
 		align-items: center;
 		gap: var(--space-2);
 		width: fit-content;
+		max-width: 100%;
+		min-width: 0;
 	}
 
+	/* La label e' l'unico testo parlato: cede spazio con i puntini quando
+	   la colonna e' stretta invece di spingere il cronometro fuori dal
+	   bordo. Il colore resta quello del gradiente globale .text-shimmer. */
 	.label {
-		font-size: 13.5px;
+		font-size: var(--text-base);
 		font-weight: 500;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
+	/* Un filo verticale separa la label dal tempo: il cronometro e' un dato,
+	   non la continuazione della frase, e il mono tabellare lo tiene fermo
+	   mentre i decimi cambiano. */
 	.elapsed {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-shrink: 0;
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		white-space: nowrap;
+	}
+
+	.elapsed::before {
+		content: '';
+		width: 1px;
+		height: 9px;
+		background: var(--line-strong);
 	}
 </style>

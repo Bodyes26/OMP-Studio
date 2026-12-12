@@ -376,7 +376,7 @@
 						</div>
 
 						<footer class="foot">
-							<button type="button" class="ui-link quiet su-meta tui" onclick={() => (confirm = 'tui')}>
+							<button type="button" class="quiet su-meta tui" onclick={() => (confirm = 'tui')}>
 								<IconTerminal /> {m.setup2_tui_link()}
 							</button>
 							<span class="spacer"></span>
@@ -463,7 +463,7 @@
 					{m.setup2_tui_waiting()}
 					<!-- Se la TUI si chiude senza completare, restare qui sarebbe una
 					     trappola: si torna al setup grafico, che riparte dal passo salvato. -->
-					<button type="button" class="ui-link tui-back" onclick={() => (setupFlow.phase = 'setup')}>
+					<button type="button" class="tui-back" onclick={() => (setupFlow.phase = 'setup')}>
 						{m.setup2_tui_back()}
 					</button>
 				</p>
@@ -477,6 +477,7 @@
 	.experience {
 		position: fixed;
 		inset: 0;
+		overflow: hidden;
 		z-index: var(--z-dialog);
 	}
 
@@ -486,7 +487,8 @@
 		bottom: 28px;
 		margin: 0;
 		text-align: center;
-		color: color-mix(in oklab, var(--warn) 55%, transparent);
+		/* L'avviso resta discreto, ma deve leggersi sopra la foto scura. */
+		color: color-mix(in oklab, var(--warn) 72%, transparent);
 		pointer-events: none;
 	}
 
@@ -535,16 +537,8 @@
 		color: var(--ink-faint);
 	}
 
-	.exit {
-		margin-right: -8px;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-
 	.title {
 		margin: 6px 0 0;
-		font-size: 17px;
 	}
 
 	.trace {
@@ -590,7 +584,7 @@
 		gap: var(--space-2);
 		height: 52px;
 		flex: none;
-		padding: 0 20px;
+		padding: 0 28px;
 		border-top: 1px solid var(--line);
 		background: var(--bg-base);
 	}
@@ -599,8 +593,7 @@
 		flex: 1;
 	}
 
-	.tui,
-	.exit {
+	.tui {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
@@ -608,15 +601,22 @@
 		background: none;
 		padding: 0;
 		--icon-size: 13px;
-	}
-
-	.tui {
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.tui:hover {
-		color: var(--ink-muted);
+		color: var(--ink);
+	}
+
+	/* Il margine negativo allinea il testo alla griglia del contenuto, senza
+	 * lasciare il riempimento dell'hover senza padding attorno all'etichetta. */
+	.exit {
+		height: 24px;
+		margin-right: -8px;
+		padding: 0 8px;
+		gap: 6px;
 	}
 
 	.primary {

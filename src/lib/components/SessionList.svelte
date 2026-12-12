@@ -440,6 +440,7 @@
 									type="button"
 									class="session-row"
 									class:current={isCurrent}
+									aria-current={isCurrent ? 'true' : undefined}
 									class:pending={isPending}
 									aria-busy={isPending}
 									disabled={isCurrent || isPending || !canAutomate}
@@ -509,6 +510,11 @@
 		border-radius: var(--radius-md);
 		background: var(--bg-sunken);
 		color: var(--ink-faint);
+		transition: border-color var(--dur-fast) var(--ease-out);
+	}
+
+	.search-row:hover {
+		border-color: var(--line-strong);
 	}
 
 	.search-row:focus-within {
@@ -547,6 +553,8 @@
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
 	}
 
 	/* L'intestazione resta in vista mentre scorrono le righe del suo gruppo. */
@@ -559,7 +567,9 @@
 		background: var(--bg-base);
 		color: var(--ink-faint);
 		font-size: var(--text-group-label);
-		font-weight: 500;
+		font-weight: 600;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
 	}
 
 	.group:first-child .group-label {
@@ -726,6 +736,7 @@
 		color: var(--ink-faint);
 		font-size: var(--text-label);
 		line-height: 1.35;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.time {
@@ -733,6 +744,7 @@
 		color: var(--ink-faint);
 		font-size: var(--text-meta);
 		font-variant-numeric: tabular-nums;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.mark {
@@ -740,5 +752,17 @@
 		flex: 0 0 auto;
 		display: inline-flex;
 		color: var(--ink-faint);
+		transition: color var(--dur-fast) var(--ease-out);
+	}
+
+	/* Sotto il puntatore e sul progetto attivo il dettaglio sale di un
+	   gradino: il titolo resta la voce, il tempo e i segni si leggono. */
+	.session-row:hover:not(:disabled) .subtitle,
+	.session-row:hover:not(:disabled) .time,
+	.session-row:hover:not(:disabled) .mark,
+	.session-row.current .subtitle,
+	.session-row.current .time,
+	.session-row.current .mark {
+		color: var(--ink-muted);
 	}
 </style>

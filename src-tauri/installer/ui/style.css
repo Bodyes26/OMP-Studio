@@ -116,23 +116,16 @@ html.solid body {
 	opacity: 1;
 }
 
-/* Grana della pellicola, come nello sfondo del DMG: rumore generato da ruin.js. */
+/* Grana della pellicola, come nello sfondo del DMG: rumore generato da ruin.js.
+   La texture resta ferma. Traslata a passi di 150 ms su tutta la superficie era un
+   tremolio continuo che stanca lo sguardo e, blendando in overlay su Mica, teneva
+   occupato il compositing di continuo; la grana di una foto stampata non si muove. */
 .grain {
 	position: absolute;
-	inset: -64px;
-	opacity: 0.11;
+	inset: 0;
+	opacity: 0.1;
 	mix-blend-mode: overlay;
 	pointer-events: none;
-	animation: grain 0.9s steps(6) infinite;
-}
-
-@keyframes grain {
-	0% { transform: translate(0, 0); }
-	20% { transform: translate(-23px, 17px); }
-	40% { transform: translate(31px, -9px); }
-	60% { transform: translate(-12px, -29px); }
-	80% { transform: translate(19px, 26px); }
-	100% { transform: translate(0, 0); }
 }
 
 /* Pannello ---------------------------------------------------------------- */
@@ -479,7 +472,6 @@ input[type='text']:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.grain,
 	.step:not([hidden]),
 	.options {
 		animation: none;

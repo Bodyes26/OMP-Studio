@@ -326,13 +326,15 @@
 		margin-left: auto;
 		padding-left: var(--space-2);
 		font-size: var(--text-xs);
+		font-variant-numeric: tabular-nums;
 		color: var(--ink-faint);
 		white-space: nowrap;
 		flex-shrink: 0;
 	}
 
 	.item:hover:not([aria-disabled='true']) .detail,
-	.item:focus:not([aria-disabled='true']) .detail {
+	.item:focus:not([aria-disabled='true']) .detail,
+	.item:focus-visible:not([aria-disabled='true']) .detail {
 		color: var(--ink-muted);
 	}
 
@@ -351,9 +353,26 @@
 		color: var(--ink-faint);
 		cursor: pointer;
 		flex-shrink: 0;
-		transition:
-			background var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		/* L'azione secondaria compare sulla riga sotto il puntatore o a fuoco:
+		   un menu di sola scelta resta pulito, ma lo spazio e' gia' riservato
+		   quindi nulla si sposta quando compare. */
+		opacity: 0;
+		pointer-events: none;
+		transition: var(--transition-control);
+	}
+
+	.item-row:hover .secondary-action-btn,
+	.secondary-action-btn:focus-visible {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	/* Senza puntatore (touch) non esiste hover: l'azione resta sempre visibile. */
+	@media (hover: none) {
+		.secondary-action-btn {
+			opacity: 1;
+			pointer-events: auto;
+		}
 	}
 
 	.secondary-action-btn:hover {
@@ -383,9 +402,7 @@
 		cursor: pointer;
 		white-space: nowrap;
 		box-sizing: border-box;
-		transition:
-			background var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.item:hover:not([aria-disabled='true']),
@@ -393,6 +410,12 @@
 	.item:focus-visible:not([aria-disabled='true']) {
 		background: var(--bg-hover);
 		color: var(--ink);
+	}
+
+	/* La voce raggiunta con la tastiera e' piu' netta dell'hover: il puntatore
+	   puo' solo sfiorare, le frecce scelgono. */
+	.item:focus-visible:not([aria-disabled='true']) {
+		background: var(--bg-active);
 	}
 
 	.item[aria-disabled='true'] {

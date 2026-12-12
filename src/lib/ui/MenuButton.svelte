@@ -267,7 +267,7 @@
 			border-color var(--dur-fast) var(--ease-out);
 	}
 
-	.menu-button:hover:not(:disabled) {
+	.menu-button:hover:not(:disabled):not(.active) {
 		background: var(--bg-hover);
 		color: var(--ink);
 	}
@@ -277,8 +277,10 @@
 		color: var(--ink);
 	}
 
+	/* Aperto il trigger sale a --bg-active e conserva il bordo: cosi' lo stato
+	   non dipende dal puntatore, che puo' essere gia' dentro il menu. */
 	.menu-button.active {
-		background: var(--bg-hover);
+		background: var(--bg-active);
 		color: var(--ink);
 		border-color: var(--line);
 	}

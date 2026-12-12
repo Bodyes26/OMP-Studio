@@ -114,7 +114,7 @@
 
 <div class="roles-step">
 	{#if failure}
-		<div class="roles-notice">
+		<div class="roles-notice" role="alert">
 			<span class="roles-notice-dot" aria-hidden="true"></span>
 			<span>{m.setup2_roles_proposal_failed({ error: failure })}</span>
 			<button
@@ -164,7 +164,7 @@
 	.roles-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 10px;
+		gap: var(--space-3);
 		align-items: start;
 	}
 
@@ -198,6 +198,7 @@
 		font-size: var(--text-label);
 		color: var(--ink-muted);
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.roles-customize:hover {

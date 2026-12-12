@@ -209,7 +209,7 @@
 		popover="manual"
 		role="dialog"
 		aria-label={m.machines_popover_title()}
-		use:anchoredPopover={{ anchor, placement: 'top-start', offset: 8, constrainHeight: true, motion: false }}
+		use:anchoredPopover={{ anchor, placement: 'top-start', offset: 8, constrainHeight: true }}
 	>
 		<div class="head">
 			<span class="title">{m.machines_popover_title()}</span>
@@ -252,7 +252,9 @@
 						})}</span>
 					{/if}
 					{#each lines as line (line)}<span class="line">{line}</span>{/each}
-					{#if feedback}<span class="line" class:update={feedback.failed} class:waiting={!feedback.failed}>{feedback.text}</span>{/if}
+					<!-- Un'esecuzione non riuscita e' un esito negativo, non un
+					     aggiornamento disponibile: rosso, non ambra. -->
+					{#if feedback}<span class="line" class:failed={feedback.failed} class:waiting={!feedback.failed}>{feedback.text}</span>{/if}
 					{#if pendingQueue > 0}<span class="line">{m.machines_queue_pending({ count: pendingQueue })}</span>{/if}
 					{#if job}<span class="line">{job}</span>{/if}
 					{#if update}<span class="line update">{update}</span>{/if}
@@ -284,7 +286,7 @@
 	.head { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line); }
 	.title { font-size: var(--text-label); font-weight: 550; }
 	.hint { font-size: var(--text-caption); color: var(--ink-faint); }
-	.rows { display: flex; flex-direction: column; padding: 4px; }
+	.rows { display: flex; flex-direction: column; gap: 1px; padding: 4px; }
 	.row {
 		display: flex;
 		flex-direction: column;
@@ -298,13 +300,15 @@
 		text-align: left;
 		cursor: pointer;
 		font: inherit;
+		transition: background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 	.row:hover { background: var(--bg-hover); border-color: var(--line); }
 	/* Spenta o relay giù: il nome resta leggibile, il resto si attenua. */
 	.row.offline .name { color: var(--ink-muted); }
-	.row:focus-visible { outline: none; border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
 	.row-head { display: flex; align-items: center; gap: 6px; }
-	.name { font-weight: 550; overflow-wrap: anywhere; }
+	/* Il nome della macchina e' un nome proprio: mono, come nel chip. */
+	.name { font-family: var(--font-mono); font-weight: 500; overflow-wrap: anywhere; }
 	.state { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: var(--text-caption); color: var(--ink-muted); }
 	.dot { width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--ink-faint); }
 	.dot.online { background: var(--success); }
@@ -312,12 +316,14 @@
 	.dot.relay { background: var(--warn); }
 	/* In attesa di risposta (D8): ambra come nel chip, non grigio come spenta. */
 	.dot.waiting { background: var(--warn); }
-	.meta { font-size: var(--text-caption); color: var(--ink-faint); }
+	.meta { font-size: var(--text-meta); font-variant-numeric: tabular-nums; color: var(--ink-faint); overflow-wrap: anywhere; }
 	.line { font-size: var(--text-caption); color: var(--ink-muted); overflow-wrap: anywhere; }
 	.line.update { color: var(--warn); }
+	.line.failed { color: var(--danger); }
 	/* In attesa: presente ma non allarmante; una macchina lenta non è spenta. */
 	.line.waiting { color: var(--ink-muted); }
-	.foot { padding: 4px; border-top: 1px solid var(--line); }
+	/* Il piè' resta raggiungibile mentre l'elenco scorre. */
+	.foot { position: sticky; bottom: 0; padding: 4px; border-top: 1px solid var(--line); background: var(--bg-overlay); }
 	.foot-action {
 		width: 100%;
 		padding: 7px 8px;
@@ -330,5 +336,4 @@
 		font: 500 var(--text-caption)/1.2 var(--font-ui);
 	}
 	.foot-action:hover { background: var(--bg-hover); border-color: var(--line); color: var(--ink); }
-	.foot-action:focus-visible { outline: none; border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
 </style>

@@ -130,7 +130,7 @@
 			{/if}
 		{/if}
 	{:else}
-		<button type="button" class="ui-link quiet su-meta refresh" onclick={() => void githubStore.loadStatus()}>
+		<button type="button" class="quiet su-meta refresh" onclick={() => void githubStore.loadStatus()}>
 			<IconRefresh /> {m.setup2_github_refresh()}
 		</button>
 	{/if}
@@ -175,8 +175,8 @@
 	}
 
 	.title {
-		font-size: var(--text-base);
-		font-weight: 500;
+		font-size: var(--text-md);
+		font-weight: 550;
 		color: var(--ink);
 	}
 
@@ -225,11 +225,12 @@
 		border: 0;
 		padding: 0;
 		--icon-size: 12px;
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.quiet:hover {
-		color: var(--ink-muted);
+		color: var(--ink);
 	}
 </style>

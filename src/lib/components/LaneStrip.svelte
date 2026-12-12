@@ -1033,7 +1033,7 @@
 		font-size: var(--text-xs);
 		line-height: 1;
 		flex-shrink: 0;
-		transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+		transition: var(--transition-control);
 		z-index: 3;
 		padding: 0;
 	}
@@ -1067,6 +1067,34 @@
 		display: none;
 	}
 
+	/* Le estremita' sfumate dicono che la riga continua oltre il bordo
+	   visibile: senza, l'ultima corsia sembra tagliata dalla finestra.
+	   La maschera e' solo visiva e non intercetta clic ne' scorrimento. */
+	.lane-tablist-track.fade-left {
+		-webkit-mask-image: linear-gradient(to right, transparent 0, black 12px);
+		mask-image: linear-gradient(to right, transparent 0, black 12px);
+	}
+	.lane-tablist-track.fade-right {
+		-webkit-mask-image: linear-gradient(to left, transparent 0, black 12px);
+		mask-image: linear-gradient(to left, transparent 0, black 12px);
+	}
+	.lane-tablist-track.fade-left.fade-right {
+		-webkit-mask-image: linear-gradient(
+			to right,
+			transparent 0,
+			black 12px,
+			black calc(100% - 12px),
+			transparent 100%
+		);
+		mask-image: linear-gradient(
+			to right,
+			transparent 0,
+			black 12px,
+			black calc(100% - 12px),
+			transparent 100%
+		);
+	}
+
 	/* Con movimento ridotto la striscia si sposta senza animazione, anche
 	   quando a guidarla e' un'API di scorrimento. */
 	@media (prefers-reduced-motion: reduce) {
@@ -1094,7 +1122,7 @@
 		border: 1px solid transparent;
 		background-color: transparent;
 		color: var(--ink-muted);
-		transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+		transition: var(--transition-control);
 		position: relative;
 	}
 
@@ -1103,11 +1131,13 @@
 		color: var(--ink);
 	}
 
+	/* La corsia scelta non cambia peso del testo: un titolo piu' pesante
+	   allarga la scheda e sposta di lato le corsie vicine. Fondo rialzato,
+	   filetto e icona d'accento bastano a distinguerla. */
 	.lane-tab-item.selected {
 		background-color: var(--bg-raised);
 		color: var(--ink);
 		border-color: var(--line-strong);
-		font-weight: 500;
 	}
 
 	/* Stato: un segnalino sull'icona della corsia, non un anello sul bordo.
@@ -1134,6 +1164,12 @@
 
 	.lane-tab-item.finished .lane-type-icon::after {
 		background-color: var(--ink-faint);
+	}
+
+	/* Il segnalino ritaglia il suo alone sul fondo della scheda, non su
+	   quello della striscia: sulla corsia scelta il fondo e' --bg-raised. */
+	.lane-tab-item.selected .lane-type-icon::after {
+		box-shadow: 0 0 0 1.5px var(--bg-raised);
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -1222,7 +1258,7 @@
 		width: 120px;
 		height: 18px;
 		padding: 0 4px;
-		font-size: 11px;
+		font-size: var(--text-caption);
 		font-family: inherit;
 		background: var(--bg-overlay);
 		color: var(--ink);
@@ -1291,7 +1327,7 @@
 		border-radius: var(--radius-sm);
 		font-size: var(--text-caption);
 		font-family: inherit;
-		transition: background-color var(--dur-fast), color var(--dur-fast);
+		transition: var(--transition-control);
 	}
 
 	.lane-action-btn:hover {
@@ -1337,7 +1373,7 @@
 		background: transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
-		transition: border-color var(--dur-fast), color var(--dur-fast), background-color var(--dur-fast);
+		transition: var(--transition-control);
 		flex-shrink: 0;
 		margin-left: var(--space-1);
 	}

@@ -4,7 +4,7 @@
   Copre le colonne dal clic sull'indicatore della macchina finché la copia di
   arrivo non risponde: i secondi in rete (commit, modifiche, avvio di omp)
   diventano un passaggio visibile invece di un clic che sembra perso. Al centro
-  la scena ASCII con i due computer e il flusso; sotto, la fase in corso.
+  il pi del sito; sotto, la rotta e la fase in corso.
 
   Quando la scheda dello spostamento chiede una decisione o mostra un blocco il
   velo si toglie: la scheda sta sotto e deve restare cliccabile. Un passaggio
@@ -34,7 +34,11 @@
 	let canvas = $state<HTMLCanvasElement | null>(null);
 	let scene: TransitScene | null = null;
 
-	$effect(() => subscribeTransit(() => (live = currentTransit())));
+	$effect(() => {
+		// Il passaggio puo' iniziare tra il montaggio e il primo effect.
+		live = currentTransit();
+		return subscribeTransit(() => (live = currentTransit()));
+	});
 
 	// Un passaggio vivo si mostra subito; finito, resta il minimo e poi la
 	// scena si scioglie insieme al velo.
@@ -62,13 +66,11 @@
 		};
 	});
 
-	// La scena nasce con il canvas di ogni passaggio (`{#key}`): le fasi
-	// successive la aggiornano senza ricrearla.
+	// Nessun fotogramma dietro la scheda che attende una decisione.
+	const held = $derived(shown?.held ?? false);
 	$effect(() => {
-		if (!canvas) return;
-		const names = untrack(() => shown);
-		if (!names) return;
-		const mounted = mountTransitScene(canvas, { from: names.from, to: names.to, reduced });
+		if (!canvas || held) return;
+		const mounted = mountTransitScene(canvas, reduced);
 		scene = mounted;
 		return () => {
 			mounted.dispose();
@@ -77,7 +79,7 @@
 	});
 
 	$effect(() => {
-		if (!canvas || !shown || leaving) return;
+		if (!canvas || held || !shown || leaving) return;
 		scene?.setState(PROGRESS[shown.phase], FLOW[shown.phase]);
 	});
 
@@ -110,11 +112,18 @@
 </script>
 
 {#if shown}
-	<div class="machine-transit" class:held={shown.held && !leaving} class:leaving>
+	<div class="machine-transit" class:held aria-hidden={held} class:leaving>
 		<div class="stage">
 			{#key shown.id}
 				<canvas bind:this={canvas} aria-hidden="true"></canvas>
 			{/key}
+			<div class="route" aria-hidden="true" dir="ltr">
+				<bdi title={shown.from}>{shown.from}</bdi>
+				<svg width="48" height="12" viewBox="0 0 48 12" fill="none" stroke="currentColor">
+					<path d="M1 6h45m-5-5 5 5-5 5" />
+				</svg>
+				<bdi title={shown.to}>{shown.to}</bdi>
+			</div>
 			<p class="phase" role="status" aria-busy={!leaving}>
 				<span class="sr-only">{m.machine_transit_label({ from: shown.from, to: shown.to })}</span>
 				{#key phaseText}
@@ -139,7 +148,9 @@
 		place-items: center;
 		min-width: 0;
 		min-height: 0;
-		background: color-mix(in oklab, var(--bg-base) 82%, transparent);
+		--transit-glow: light-dark(oklch(0.49 0.1 78), rgb(227 192 106));
+		background: radial-gradient(ellipse 44% 50% at 50% 43%, color-mix(in oklab, var(--transit-glow) 6%, transparent), transparent),
+			color-mix(in oklab, var(--bg-base) 93%, transparent);
 		backdrop-filter: blur(10px) saturate(0.7);
 		-webkit-backdrop-filter: blur(10px) saturate(0.7);
 		animation: veil-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
@@ -162,21 +173,47 @@
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 14px;
-		max-width: 100%;
-		padding: 24px;
+		gap: var(--space-2);
+		width: min(100%, 608px);
+		min-width: 0;
+		box-sizing: border-box;
+		padding: var(--space-5);
 	}
 
 	canvas {
 		display: block;
-		max-width: 100%;
+		width: 100%;
 		height: auto;
+		aspect-ratio: 560 / 232;
+		margin-bottom: var(--space-3);
 		/* Colori per il canvas: li legge `machineTransitScene.ts` dal CSS
 		   calcolato, cosi' seguono il tema (ocra del sito sullo scuro). */
-		--transit-glow: light-dark(oklch(0.56 0.11 82), rgb(227 192 106));
-		color: var(--ink-muted);
+		color: var(--ink);
 		outline-color: var(--transit-glow);
-		column-rule-color: var(--ink-faint);
+	}
+
+	.route {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+		align-items: center;
+		gap: var(--space-4);
+		width: 100%;
+		font-size: var(--text-title);
+		font-weight: 560;
+		letter-spacing: -0.02em;
+		color: var(--transit-glow);
+	}
+
+	.route bdi {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--ink);
+	}
+
+	.route bdi:first-child {
+		text-align: right;
+		color: var(--ink-muted);
 	}
 
 	.phase {
@@ -185,6 +222,9 @@
 		align-items: baseline;
 		justify-content: center;
 		min-height: 1.5em;
+		max-width: 100%;
+		overflow-wrap: anywhere;
+		text-align: center;
 		margin: 0;
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
@@ -192,10 +232,11 @@
 	}
 
 	.phase-text {
-		animation: phase-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+		animation: phase-in var(--dur-slow) var(--ease-out) both;
 	}
 
 	.elapsed {
+		white-space: nowrap;
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
 	}

@@ -156,7 +156,7 @@
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
-		transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.file-row:hover {
@@ -164,11 +164,30 @@
 		color: var(--ink);
 	}
 
+	/* La riga aperta non e' un hover permanente: fondo --bg-active, bordo
+	   --line-strong e una regola di brand da 2 px a sinistra. Il nome resta
+	   in inchiostro pieno, la tinta la portano la regola e l'icona. */
 	.file-row.active {
 		background: var(--bg-active);
 		border-color: var(--line-strong);
-		color: var(--brand-ink);
+		box-shadow: inset 2px 0 0 var(--brand);
+		color: var(--ink);
 		font-weight: 500;
+	}
+
+	.file-row.active:hover {
+		border-color: color-mix(in srgb, var(--brand) 40%, var(--line-strong));
+	}
+
+	/* Anche a fuoco spento il puntatore non cambia la gerarchia: solo il
+	   percorso della riga in esame sale di un gradino. */
+	.file-row:hover .file-dir,
+	.file-row.active .file-dir {
+		color: var(--ink-muted);
+	}
+
+	.file-row:focus-visible {
+		background: var(--bg-active);
 	}
 
 	.file-icon {
@@ -176,6 +195,7 @@
 		align-items: center;
 		flex-shrink: 0;
 		color: var(--ink-faint);
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.file-row.active .file-icon {

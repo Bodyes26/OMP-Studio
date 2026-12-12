@@ -68,10 +68,10 @@
 			onclick={() => (open = !open)}
 		>
 			<IconMonitor />
-			<span>{currentName}</span>
+			<span class="chip-name">{currentName}</span>
 		</button>
 		{#if open}
-			<div class="menu" role="menu" aria-label={m.machine_indicator_menu()}>
+			<div class="menu rv-lift" role="menu" aria-label={m.machine_indicator_menu()}>
 				{#each machines as machine (machine.id)}
 					{@const reason = machine.id === current ? null : blocked?.(machine.id) ?? null}
 					<button
@@ -84,7 +84,12 @@
 						onclick={() => pick(machine)}
 					>
 						<span class="mark">{#if machine.id === current}<IconCheck />{/if}</span>
-						<span class="name">{machine.name}</span>
+						<span class="body">
+							<span class="name">{machine.name}</span>
+							<!-- Il motivo del blocco sta nella riga: un pulsante disattivato
+							     non riceve hover, e il solo title non arriverebbe mai. -->
+							{#if reason}<span class="why">{reason}</span>{/if}
+						</span>
 						{#if !machine.online}<span class="off">{m.machine_indicator_offline()}</span>{/if}
 					</button>
 				{/each}
@@ -102,6 +107,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
+		max-width: 200px;
 		padding: 2px 6px;
 		border: 0;
 		border-radius: var(--radius-sm);
@@ -110,25 +116,46 @@
 		font: inherit;
 		font-size: var(--text-caption);
 		cursor: pointer;
-		transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+		--icon-size: 12px;
+		transition: var(--transition-control);
 	}
 	.chip:hover {
 		color: var(--ink);
 		background: var(--bg-hover);
 	}
-	.chip :global(svg) {
-		width: 12px;
-		height: 12px;
-		flex: none;
+	/* A menu aperto la chip resta accesa: e' l'ancora della superficie. */
+	.chip[aria-expanded='true'] {
+		color: var(--ink);
+		background: var(--bg-active);
+	}
+	/* Il nome della macchina e' un nome proprio: mono, tabulare, con ellissi. */
+	.chip-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
+		line-height: 1.5;
 	}
 	.menu {
 		position: absolute;
+		--dur: var(--dur-menu, 150ms);
+		--blur: 3px;
 		bottom: calc(100% + 6px);
 		left: 0;
-		min-width: 180px;
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		min-width: 200px;
+		max-width: min(320px, calc(100vw - 24px));
+		max-height: min(320px, 60vh);
+		overflow-y: auto;
+		overscroll-behavior: contain;
 		padding: 4px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-lg);
 		background: var(--bg-raised);
 		box-shadow: var(--shadow-overlay);
 		z-index: var(--z-overlay);
@@ -136,40 +163,76 @@
 	.row {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--space-2);
 		width: 100%;
-		padding: 6px 8px;
+		padding: 7px 8px;
 		border: 0;
-		border-radius: var(--radius-sm);
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink);
 		font: inherit;
 		font-size: var(--text-body);
+		font-weight: 450;
 		text-align: left;
 		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
-	.row:hover:not(:disabled) {
+	.row:hover:not(:disabled),
+	.row:focus-visible {
 		background: var(--bg-hover);
 	}
+	/* La riga non si spegne in blocco: il motivo deve restare leggibile anche
+	   quando il pulsante non riceve hover. */
 	.row:disabled {
-		opacity: 0.5;
+		color: var(--ink-faint);
 		cursor: not-allowed;
+	}
+	.row:disabled .mark {
+		opacity: 0.5;
+	}
+	.row[aria-checked='true'] .name {
+		font-weight: 500;
 	}
 	.mark {
 		display: inline-flex;
 		width: 14px;
 		flex: none;
+		--icon-size: 12px;
 	}
-	.mark :global(svg) {
-		width: 12px;
-		height: 12px;
+	/* La spunta e' l'unico segno di selezione: accento per testo, come le voci
+	   di branch. */
+	.row[aria-checked='true'] .mark {
+		color: var(--brand-ink);
 	}
-	.name {
+	.body {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
 		flex: 1;
 		min-width: 0;
 	}
-	.off {
+	.name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		line-height: 1.45;
+	}
+	.why {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
+		line-height: 1.4;
+	}
+	.off {
+		flex: none;
+		color: var(--ink-faint);
+		font-size: var(--text-caption);
+		font-weight: 500;
+		line-height: 1.4;
 	}
 </style>

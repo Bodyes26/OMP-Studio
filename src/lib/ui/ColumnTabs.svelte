@@ -230,11 +230,18 @@
 		letter-spacing: normal;
 		text-transform: none;
 		line-height: 1.4;
+		white-space: nowrap;
 	}
 
-	.column-tab-btn:hover:not(:disabled) {
+	/* La scheda attiva resta ferma: solo le inattive prendono il fondo d'hover,
+	   cosi' l'indicatore non divide l'attenzione con una campitura. */
+	.column-tab-btn:hover:not(:disabled):not(.selected) {
 		color: var(--ink-muted);
 		background: var(--bg-hover);
+	}
+
+	.column-tab-btn:active:not(:disabled):not(.selected) {
+		background: var(--bg-active);
 	}
 
 	.column-tab-btn.selected {

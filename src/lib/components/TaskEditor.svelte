@@ -957,7 +957,10 @@
 			</div>
 
 			<!-- Esecuzione: con che cosa gira il task, tutto visibile senza menu -->
-			<section class="task-section" aria-label={m.task_editor_run_heading()}>
+			<section class="task-section" aria-labelledby="task-run-heading">
+				<div class="section-head">
+					<h3 id="task-run-heading" class="section-title">{m.task_editor_run_heading()}</h3>
+				</div>
 				<div class="field">
 					<span class="field-label" id="task-role-label">{m.task_editor_role_label()}</span>
 					<Segmented
@@ -1178,15 +1181,20 @@
 		font: inherit;
 		font-size: var(--text-caption);
 		cursor: pointer;
-		transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+		transition: color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out);
 	}
 	.machine-choice:hover:not(:disabled) {
 		color: var(--ink);
-		border-color: var(--ink-faint);
+		border-color: var(--line-strong);
 	}
+	/* Scelta neutra come il `Segmented` dei ruoli poco sopra: due linguaggi
+	   diversi per "selezionato" sulla stessa schermata confondono. */
 	.machine-choice.active {
 		color: var(--ink);
-		border-color: var(--brand);
+		border-color: var(--line-strong);
+		background: var(--bg-active);
 	}
 	.machine-choice:disabled {
 		opacity: 0.5;
@@ -1389,7 +1397,6 @@
 		align-items: center;
 		border-radius: var(--radius-md);
 		background: var(--brand);
-		box-shadow: 0 1px 2px color-mix(in oklch, var(--brand) 25%, transparent);
 	}
 
 	.save-main {
@@ -1622,17 +1629,13 @@
 	}
 
 
+	/* La colonna dell'editor si restringe da sola: il punto di rottura segue
+	   la larghezza reale dei campi, non quella della finestra. */
 	.run-grid {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
 		gap: var(--space-4);
 		align-items: start;
-	}
-
-	@media (max-width: 720px) {
-		.run-grid {
-			grid-template-columns: 1fr;
-		}
 	}
 
 	.model-context {
