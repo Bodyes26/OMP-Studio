@@ -61,3 +61,5 @@ Abbinamento in rete locale confermato su entrambi gli schermi; commit di fine tu
 - Principale ferma per quota: blocco con il motivo, niente worktree (un worktree finirebbe sulla stessa quota).
 - «Tutti i progetti» è un ambito, `manage` è un permesso: separati. I client esistenti non si allargano da soli (campo assente = elenco); il passaggio è manuale, con conferma, stessa credenziale.
 - Le cartelle si aprono solo per nome dentro la cartella dei progetti, con il confinamento del telefono; niente percorsi assoluti né GitHub. Aprire e creare non cambiano il progetto in primo piano. Chiudere avviene solo se la scheda non chiederebbe conferme. [sessione 01a2560b]
+
+PERF-016: negli switch di progetto niente confronto di righe, nelle corsie solo differenze; testo sempre visibile. I divisori aggiornano la resa una volta per frame e salvano al rilascio, per evitare scritture sulle copie a ogni evento. Fonte: richiesta di fluidità del 12 dicembre e prove in docs/requisiti/prestazioni.md. [sessione 01a26a47]
