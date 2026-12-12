@@ -139,3 +139,31 @@ test('il ricordo porta macchina, corsia e cartella in cui valgono i percorsi (RV
 	assert.notEqual(openItemsScope('local', 'corsia-1', '/progetti/uno-corsia'), SCOPE);
 	assert.notEqual(openItemsScope('pc', 'main', '/progetti/uno'), SCOPE);
 });
+
+test('la firma e per corsia: tornare su una corsia gia vista non riscrive lo storage', () => {
+	const writes: string[] = [];
+	const storage = {
+		getItem: (_key: string) => null,
+		setItem: (_key: string, value: string) => void writes.push(value)
+	};
+	const tracker = new SessionOpenItemsTracker(new SessionOpenItemsStore(storage));
+	const base: OpenItemsView = {
+		projectId: 'p',
+		laneId: 'main',
+		scope: SCOPE,
+		sessionId: 's1',
+		openFiles: ['a.ts'],
+		activeFile: 'a.ts',
+		previewFile: null
+	};
+	const otherLane: OpenItemsView = { ...base, laneId: 'altra', sessionId: 's2', openFiles: ['b.ts'], activeFile: 'b.ts' };
+	tracker.observe({ ...base });
+	tracker.observe({ ...otherLane });
+	const afterFirstRound = writes.length;
+	// Stessi contenuti, corsie alternate: nessuna riscrittura, perche' la
+	// firma salvata e' quella della corsia e non quella dell'ultima vista.
+	tracker.observe({ ...base });
+	tracker.observe({ ...otherLane });
+	assert.equal(writes.length, afterFirstRound, 'un cambio di corsia senza modifiche non riscrive lo storage');
+	assert.ok(afterFirstRound > 0, 'il primo giro scrive');
+});

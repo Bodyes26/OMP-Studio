@@ -168,6 +168,13 @@ class TaskStore {
 		retry: number | null;
 		/** L'host non pubblica piu' il progetto: i tentativi sono fermi (S3-06). */
 		orphaned: boolean;
+		/**
+		 * Ultimo contenuto consegnato con successo. Il riepilogo dell'host
+		 * arriva a ogni giro, anche quando non ha ancora applicato le modifiche
+		 * in attesa: senza questo ogni riepilogo rispediva l'intera coda.
+		 * Azzerato da una modifica locale, da un errore e da una ripubblicazione.
+		 */
+		lastSent: string | null;
 	}>();
 	private remoteBridge: RemoteQueueBridge | null = null;
 	/** Chiavi delle code che l'host non pubblica piu' (S3-06): reattive per la vista. */
@@ -302,6 +309,9 @@ class TaskStore {
 					sending: null,
 					attempts: 0,
 					retry: null,
+					// Non si conserva: dopo un riavvio il contenuto si rimanda
+					// una volta, e la consegna riuscita lo riregistra.
+					lastSent: null,
 					// Dal disco non si sa cosa pubblichi l'host: la prima consegna
 					// lo accerta e, se ha chiuso il progetto, ferma i tentativi.
 					orphaned: false
@@ -424,7 +434,7 @@ class TaskStore {
 		for (const entry of entries) {
 			let queue = this.remoteQueues.get(entry.key);
 			if (!queue) {
-				queue = { machine, hostPath: entry.hostPath, edits: new Set(), known: new Map(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false };
+				queue = { machine, hostPath: entry.hostPath, edits: new Set(), known: new Map(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null };
 				this.remoteQueues.set(entry.key, queue);
 			}
 			queue.machine = machine;
@@ -474,7 +484,7 @@ class TaskStore {
 	 */
 	registerRemoteQueue(key: string, machine: string, hostPath: string): void {
 		if (this.remoteQueues.has(key)) return;
-		this.remoteQueues.set(key, { machine, hostPath, edits: new Set(), known: new Map(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false });
+		this.remoteQueues.set(key, { machine, hostPath, edits: new Set(), known: new Map(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null });
 	}
 
 	/** Coda di un progetto remoto che l'host non pubblica piu' (S3-06). */
@@ -504,6 +514,9 @@ class TaskStore {
 			if (queue.known.get(task.id) !== JSON.stringify(task)) queue.edits.add(task.id);
 		}
 		queue.dirty = true;
+		// Una modifica locale deve partire anche se riporta la coda a un
+		// contenuto gia' consegnato in passato (l'host nel frattempo ha altro).
+		queue.lastSent = null;
 		this.refreshAwaitingDelivery();
 		this.saveGlobal();
 		await this.deliverRemoteQueue(key);
@@ -539,6 +552,9 @@ class TaskStore {
 			return;
 		}
 		// L'host la ripubblica: i tentativi riprendono, anche senza attese armate.
+		// Quello che aveva ricevuto prima della chiusura non vale piu' come
+		// consegnato: si rimanda anche se il contenuto e' lo stesso.
+		if (queue.orphaned) queue.lastSent = null;
 		this.setQueueOrphaned(key, queue, false);
 		if (queue.sending) {
 			await queue.sending.catch(() => {});
@@ -571,11 +587,19 @@ class TaskStore {
 				removed: this.removedFor(key),
 				writer: queue.machine
 			});
+			// Identico all'ultima consegna riuscita: il riepilogo dell'host non
+			// ha novita' da ricevere, e le modifiche restano in attesa finche'
+			// lui non le pubblica.
+			if (payload === queue.lastSent) return;
 			try {
 				await bridge.send(queue.machine, queue.hostPath, payload);
 				queue.attempts = 0;
+				queue.lastSent = payload;
 			} catch (error) {
 				queue.dirty = true;
+				// Riparte al prossimo giro anche con lo stesso contenuto: un
+				// tentativo fallito non e' una consegna.
+				queue.lastSent = null;
 				console.warn(`Coda non consegnata a ${queue.machine}:`, error);
 				// D7: senza un nuovo tentativo la modifica resterebbe «in attesa
 				// di conferma» per sempre, anche con l'host di nuovo raggiungibile.

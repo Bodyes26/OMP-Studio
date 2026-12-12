@@ -8,7 +8,7 @@ Discussione del 2026-11-13, nata dopo un avvio in cui Studio ha aperto il setup 
 - **Q2**, modulo `ask` del 2026-11-13, tutte le proposte consigliate accettate: Windows `uniform`, ritorno `same-window-jump`, passi `motore, provider, ruoli, aspetto, update, progetti, github, riepilogo`, ruoli `preset`, ingresso `long`, TUI `footer-link`.
 - **Q3**, modulo `ask` del 2026-11-13, conferma delle rimozioni R1–R5 (tabella di cutover). Nota dell'utente su R2: «così comunque se uno vuole fare il passaggio alla tui ha già il font». Nota su R3: «poi quando finisce il setup ci sarà la schermata di studio vuota che dice "apri un progetto" e mostra il selettore con l'elenco dei progetti di quella cartella».
 
-Questa scelta rivede il Gate R11 (`DECISIONS.md`, «il primo avvio ospita il wizard di `omp`, non lo riscrive»). Per tutti gli ID: stato **attivo**, **non implementato**, **non verificato**.
+Questa scelta rivede il Gate R11 (`DECISIONS.md`, «il primo avvio ospita il wizard di `omp`, non lo riscrive»). Per tutti gli ID: stato **attivo**, **implementato** nella Principale il 2026-11-13 (sezione «Stato»), verifica **parziale**: le prove registrate in «Verifiche» coprono test, script e Vite nel browser; il percorso completo nella finestra reale dell'app non è ancora provato.
 
 ## Forma e ingresso
 

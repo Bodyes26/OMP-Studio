@@ -50,7 +50,12 @@ function context(overrides: Partial<TurnContext> = {}): TurnContext {
 
 interface Recorded {
 	snapshot: TurnContext[];
-	commits: Array<{ context: TurnContext; baseline: SnapshotEntry[]; message: string }>;
+	commits: Array<{
+		context: TurnContext;
+		baseline: SnapshotEntry[];
+		end: SnapshotEntry[] | null;
+		message: string;
+	}>;
 	after: TurnContext[];
 	logs: Array<{ level: 'info' | 'warn'; message: string }>;
 	/** Attese chieste dai nuovi tentativi dopo un `busy` (D-F2). */
@@ -68,7 +73,12 @@ interface ScriptedResult {
 function tracker(options: {
 	active?: boolean;
 	snapshot?: (context: TurnContext) => Promise<SnapshotEntry[]>;
-	commit?: (context: TurnContext, baseline: SnapshotEntry[], message: string) => Promise<ScriptedResult>;
+	commit?: (
+		context: TurnContext,
+		baseline: SnapshotEntry[],
+		end: SnapshotEntry[] | null,
+		message: string
+	) => Promise<ScriptedResult>;
 	/** Esiti in ordine: il primo commit prende il primo, e cosi' via. */
 	results?: ScriptedResult[];
 	/** Le attese si risolvono da sole (per i test dei ritardi). */
@@ -91,12 +101,12 @@ function tracker(options: {
 			recorded.snapshot.push(ctx);
 			return options.snapshot ? options.snapshot(ctx) : [];
 		},
-		commit: async (ctx, baseline, message) => {
-			recorded.commits.push({ context: ctx, baseline, message });
+		commit: async (ctx, baseline, end, message) => {
+			recorded.commits.push({ context: ctx, baseline, end, message });
 			const scripted = options.results?.[attempt++];
 			if (scripted) return scripted;
 			return options.commit
-				? options.commit(ctx, baseline, message)
+				? options.commit(ctx, baseline, end, message)
 				: { committed: ['a.ts'], commit: 'abc1234', skipped: null };
 		},
 		machineName: (machine) => (machine === 'local' ? 'Questo computer' : 'Windows'),
@@ -469,6 +479,96 @@ describe('Commit di fine turno (R-MI-73)', () => {
 		assert.equal(recorded.commits.length, 2);
 		assert.deepEqual(recorded.commits[1].baseline, [{ path: 'a.ts', hash: 'h0' }]);
 		assert.equal(recorded.after.length, 1);
+	});
+
+	it('il tentativo rimandato non prende i file salvati a mano dopo la fine del turno', async () => {
+		// R-MI-73: la base del turno dice «questi file erano puliti prima», ma
+		// non dice piu' com'erano alla fine del turno. La fotografia presa sul
+		// `busy` lo dice: `b.ts`, salvato dopo, non deve entrare nel commit con
+		// il messaggio del turno.
+		const baseline: SnapshotEntry[] = [{ path: 'a.ts', hash: 'prima' }];
+		const end: SnapshotEntry[] = [{ path: 'a.ts', hash: 'dopo-il-turno' }];
+		let snapshots = 0;
+		const { tracker: commit, recorded } = tracker({
+			snapshot: async () => (snapshots++ === 0 ? baseline : end),
+			results: [
+				{ committed: [], commit: null, skipped: 'busy' },
+				{ committed: ['a.ts'], commit: 'abc1234', skipped: null }
+			],
+			autoWait: true
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		await commit.settle();
+
+		assert.equal(recorded.snapshot.length, 2, 'base del turno piu\' fotografia di fine turno');
+		assert.equal(recorded.commits.length, 2);
+		// La prima prova non ha una fotografia da rispettare.
+		assert.equal(recorded.commits[0].end, null);
+		// Il tentativo rimandato porta la stessa base e la fotografia di fine
+		// turno: il backend scarta chi ha un contenuto diverso da quella.
+		assert.deepEqual(recorded.commits[1].baseline, baseline);
+		assert.deepEqual(recorded.commits[1].end, end);
+		assert.equal(recorded.commits[1].message, 'Studio · Windows · Sistemare il login');
+		assert.deepEqual(recorded.waits, [2_000]);
+		assert.equal(recorded.after.length, 1);
+	});
+
+	it('senza fotografia di fine turno il tentativo rimandato non riparte', async () => {
+		// Se git non risponde sul `busy`, riprovare con la sola base
+		// committerebbe anche cio' che l'utente salva nel frattempo: il lavoro
+		// resta nel working tree e lo diranno il giro delle copie e il log.
+		let snapshots = 0;
+		const { tracker: commit, recorded } = tracker({
+			snapshot: async () => {
+				if (snapshots++ === 0) return [{ path: 'a.ts', hash: 'prima' }];
+				throw new Error('git assente');
+			},
+			results: [{ committed: [], commit: null, skipped: 'busy' }],
+			autoWait: true
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		await commit.settle();
+
+		assert.equal(recorded.commits.length, 1, 'nessun tentativo senza fotografia');
+		assert.deepEqual(recorded.waits, [], 'nessuna attesa programmata');
+		assert.equal(recorded.logs.at(-1)?.level, 'warn');
+		assert.match(recorded.logs.at(-1)?.message ?? '', /istantanea di fine turno/);
+	});
+
+	it('un turno nuovo prima del successo tiene la fotografia del turno vecchio', async () => {
+		// Il tentativo in pausa porta con se' la fotografia del turno che l'ha
+		// fatto partire: se il turno nuovo non finisce bene, il retry non deve
+		// prendere cio' che l'utente ha toccato nel frattempo.
+		let snapshots = 0;
+		const first: SnapshotEntry[] = [{ path: 'a.ts', hash: 'h0' }];
+		const end: SnapshotEntry[] = [{ path: 'a.ts', hash: 'h1' }];
+		const { tracker: commit, recorded, releaseWaits } = tracker({
+			snapshot: async () => {
+				snapshots++;
+				return snapshots === 1 ? first : end;
+			},
+			results: [
+				{ committed: [], commit: null, skipped: 'busy' },
+				{ committed: ['a.ts'], commit: 'abc1234', skipped: null }
+			]
+		});
+		const ctx = context();
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'normal');
+		assert.deepEqual(recorded.waits, [2_000], 'il tentativo e\' in attesa');
+
+		await commit.onTurnStart(ctx);
+		await commit.onTurnEnd(ctx, 'error');
+		releaseWaits();
+		await commit.settle();
+
+		assert.equal(recorded.commits.length, 2);
+		assert.deepEqual(recorded.commits[1].baseline, first);
+		assert.deepEqual(recorded.commits[1].end, end, 'la fotografia non si perde nel passaggio');
 	});
 
 	it('un turno finito male non butta il commit rimasto busy del turno prima', async () => {

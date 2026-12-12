@@ -521,6 +521,8 @@ Motori condivisi, ciascuno ospitato dalla superficie che lo usa (COM-001 esclude
 
 **Stato dell'integrazione (2026-12-01).** T11-P1, P3 e P5 sono applicati. T11-P4: `Bodyes26` è un account utente, non un'organizzazione, e fra i secret del repository `CLOUDFLARE_PAGES_DEPLOY_HOOK` non c'è, quindi oggi una stabile non ricompila il sito. Per T11-P2, `scripts/ci-import-macos-cert.sh` importa anche l'intermedio Apple WWDR G3 che emette il certificato Apple Development: il `.p12` esportato dal portachiavi porta solo la foglia.
 
+**T11-P2 applicato (2026-12-12).** Su autorizzazione dell'utente, presente al Mac per il consenso del portachiavi, l'agente ha esportato la sola identità «Apple Development: apple@maurizioactis.it (PRF667R7JB)» (Team `XTU68E98BM`, Team personale senza account developer a pagamento: firma sì, notarizzazione no) in `ricerca/firma-macos/apple-development.p12` e caricato i tre secret `APPLE_*`. Il certificato scade il 2027-04-18: va rinnovato da Xcode e ricaricato prima di quella data.
+
 **Procedura per l'utente (T11-P2, T11-P4).** Da eseguire sul Mac, nella cartella del repository:
 
 1. Accesso Portachiavi → Portachiavi «login» → Certificati personali → «Apple Development: apple@maurizioactis.it (PRF667R7JB)» (Team `XTU68E98BM`, scade il 2027-04-18) → clic destro → Esporta → formato `.p12` in `ricerca/firma-macos/apple-development.p12`, con una password nuova.

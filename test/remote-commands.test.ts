@@ -89,6 +89,35 @@ describe('remote command handling', () => {
 		assert.equal(results[0].error?.code, 'disabled');
 	});
 
+	it('a revoked action stops before the effect even when it was already delivered (RV11-19)', async () => {
+		let writes = 0;
+		let alive = false;
+		const { ctx, results } = createContext({
+			channel: 'desktop',
+			commandAlive: async () => alive,
+			executor: {
+				writeQueue: async () => {
+					writes += 1;
+				}
+			}
+		});
+		const event: RemoteCommandEvent = {
+			commandId: 'cmd-q1',
+			device: dummyDevice,
+			command: { kind: 'write_queue', projectPath: '/dev/p1', tasks: '{"tasks":[]}' }
+		};
+
+		await handleRemoteCommand(event, ctx);
+		assert.equal(writes, 0, 'revocato: la coda non si tocca');
+		assert.equal(results[0].ok, false);
+		assert.equal(results[0].error?.code, 'disabled');
+
+		alive = true;
+		await handleRemoteCommand({ ...event, commandId: 'cmd-q2' }, ctx);
+		assert.equal(writes, 1, 'ancora atteso: il comando si esegue');
+		assert.equal(results[1].ok, true);
+	});
+
 	it('rejects command with not_found when project is unknown', async () => {
 		const { ctx, results } = createContext();
 		const event: RemoteCommandEvent = {

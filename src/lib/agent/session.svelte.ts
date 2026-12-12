@@ -1101,7 +1101,7 @@ export class AgentSession {
 	 * questa guardia `ensureOpen` riaprirebbe l'ultima sessione conosciuta
 	 * prima che `reopen` arrivi a chiedere quella scelta.
 	 */
-	private reopening: Promise<void> | null = null;
+	private reopening: Promise<boolean> | null = null;
 	private recoveredResume: string | null = null;
 	private attachEventQueue: AgentSessionEvent[] = [];
 	/**
@@ -1458,11 +1458,15 @@ export class AgentSession {
 	 * secondo: chiusura e apertura separate lasciavano agli `$effect` il tempo
 	 * di riaprire la sessione precedente, e la `open()` successiva trovava il
 	 * processo vivo e non riprendeva nulla.
+	 *
+	 * Ritorna `false` quando una riapertura chiesta dopo ha preso il posto di
+	 * questa: il chiamante sa che la sessione chiesta non e' quella viva (per
+	 * esempio non deve riaprire i tab del suo ricordo).
 	 */
 	async reopen(
 		resume: string | null,
 		options?: { modelOverride?: string | null; restart?: boolean }
-	): Promise<void> {
+	): Promise<boolean> {
 		// PF-S3: la stessa conversazione gia' viva non si chiude e rilancia.
 		//
 		// Il confronto e' con la sessione **confermata** del processo
@@ -1482,7 +1486,7 @@ export class AgentSession {
 			!this.opening &&
 			this.sessionId === resume
 		) {
-			return;
+			return true;
 		}
 		// PERF-010: verso un'altra sessione la coda parte subito, in parallelo
 		// a chiusura e apertura, e prende il posto della chat che si lascia.
@@ -1491,16 +1495,17 @@ export class AgentSession {
 		}
 		// La chiusura parte dopo l'assegnazione della guardia: chi reagisce
 		// alla `close()` deve gia' trovarla.
-		const reopening: Promise<void> = Promise.resolve().then(async () => {
+		const reopening: Promise<boolean> = Promise.resolve().then(async () => {
 			await this.close(true);
 			// Un cambio chiesto dopo questo ha gia' chiuso e aperto la sua
 			// sessione: riaprire qui rimetterebbe la scelta precedente.
-			if (this.reopening !== reopening) return;
+			if (this.reopening !== reopening) return false;
 			await this.open(resume, options);
+			return true;
 		});
 		this.reopening = reopening;
 		try {
-			await reopening;
+			return await reopening;
 		} finally {
 			if (this.reopening === reopening) this.reopening = null;
 		}
@@ -3694,15 +3699,35 @@ export class AgentSession {
 
 			case 'auto_compaction_end': {
 				this.isCompacting = false;
-				if (!event.aborted && !event.error) {
+				// Come `manual_compaction_end`: una compattazione interrotta o
+				// fallita non si racconta come riuscita. La voce «in corso»
+				// sparisce e l'errore (se c'e' un testo) va negli avvisi. Un
+				// campo vuoto non e' un errore: `errorMessage: ''` arriva anche
+				// sugli esiti riusciti.
+				const failureText =
+					typeof event.errorMessage === 'string' && event.errorMessage !== ''
+						? event.errorMessage
+						: typeof event.error === 'string' && event.error !== ''
+							? event.error
+							: null;
+				const failed = event.aborted === true || Boolean(event.error) || failureText !== null;
+				if (!failed) {
 					this.promptCacheContextChanged = true;
 					this.cacheWarmingLast = null;
 					this.invalidateContextReport();
 				}
 				const last = this.lastOfKind('compaction');
 				if (last) {
-					last.running = false;
-					last.message = messages.l10n_agent_compacted();
+					if (failed) {
+						const idx = this.entries.indexOf(last);
+						if (idx !== -1) this.entries.splice(idx, 1);
+					} else {
+						last.running = false;
+						last.message = messages.l10n_agent_compacted();
+					}
+				}
+				if (failed && !event.aborted && failureText !== null) {
+					this.pushNotice('error', messages.l10n_agent_compaction_failed({ error: failureText }), 'studio');
 				}
 				if (!this.isStreaming) {
 					this.agentState = this.resolveSettledState();

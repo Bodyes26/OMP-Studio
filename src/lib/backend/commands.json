@@ -355,6 +355,7 @@
 	"link_host_action": ["adapt", "read"],
 	"link_host_snapshot": ["routed", "read"],
 	"link_command_result": ["local", "local"],
+	"link_command_alive": ["local", "local"],
 	"link_publish_state": ["local", "local"],
 	"link_host_states": ["local", "local"],
 

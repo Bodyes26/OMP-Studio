@@ -4026,6 +4026,15 @@
 	let pendingResumeSessionId = $state<string | null>(null);
 
 	/**
+	 * Ripresa in volo per corsia. Due riprese vicine sullo stesso processo si
+	 * superano a vicenda (`reopen` fa vincere l'ultima), quindi solo l'ultima
+	 * puo' dichiarare la corsia libera: se la prima spegnesse `terminalBusy`
+	 * mentre la seconda sta ancora chiudendo e riaprendo, un auto-avvio
+	 * lancerebbe `newSession()` sopra la chat che si sta riprendendo.
+	 */
+	const resumeInFlight = new Map<string, symbol>();
+
+	/**
 	 * File e anteprima aperti per sessione: si ricordano a ogni cambio dei tab
 	 * della corsia mostrata, cosi' riprendendo la sessione dallo storico si
 	 * riaprono. Cosa scrivere lo decide `sessionOpenItemsTracker` (RV11-13…16).
@@ -4149,6 +4158,8 @@
 			return;
 		}
 		const key = runtimeKey(project, lane.laneId);
+		const token = Symbol(key);
+		resumeInFlight.set(key, token);
 
 		terminalBusy[key] = true;
 		agentErrors[key] = null;
@@ -4160,7 +4171,11 @@
 				// avvierebbe un processo sulla sessione precedente proprio mentre
 				// la stiamo chiudendo per riprenderne un'altra.
 				const session = agentSessionFor(project, lane);
-				await session.reopen(sessionId, { restart: opts?.restart === true });
+				const landed = await session.reopen(sessionId, { restart: opts?.restart === true });
+				// Una ripresa superata da una piu' recente torna `false` senza
+				// aprire nulla: i tab del suo ricordo non sono quelli della chat
+				// viva, e marcarli ereditati sporcherebbe la sessione nuova.
+				if (!landed) return;
 				restoreSessionOpenItems(project, lane.laneId, sessionId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
@@ -4169,7 +4184,11 @@
 			} else {
 				const term = terminalSessionFor(project, lane.laneId);
 				if (!term) throw new Error(m.ui__page_terminale_non_pronto_6be5());
-				await term.resumeSession(sessionId);
+				// `resumeSession` attende la conferma di quella sessione: se ne
+				// parla un'altra, la ripresa e' stata superata e i suoi tab non
+				// vanno riaperti.
+				const confirmed = await term.resumeSession(sessionId);
+				if (confirmed.sessionId !== sessionId) return;
 				restoreSessionOpenItems(project, lane.laneId, sessionId, saved);
 				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
@@ -4179,7 +4198,12 @@
 		} catch (error) {
 			agentErrors[key] = error instanceof Error ? error.message : String(error);
 		} finally {
-			terminalBusy[key] = false;
+			// Solo l'ultima ripresa della corsia la dichiara libera: la prima
+			// puo' uscire mentre la seconda sta ancora riaprendo il processo.
+			if (resumeInFlight.get(key) === token) {
+				resumeInFlight.delete(key);
+				terminalBusy[key] = false;
+			}
 		}
 	}
 

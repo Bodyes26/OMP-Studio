@@ -1241,6 +1241,10 @@ impl Runtime {
         if let Some(connected) = self.connections.lock().remove(target) {
             connected.connection.close(1u32.into(), b"pairing revoked");
         }
+        // Anche chi ha revocato qui deve fermare le azioni gia' consegnate
+        // alla finestra di quella macchina (RV11-19), non solo l'host che
+        // riceve la propagazione.
+        self.cancel_actions_for_peer(target);
         self.peer_states.lock().remove(target);
         self.heartbeats.lock().remove(target);
         // F11-E4: i percorsi osservati per conto della macchina revocata non
@@ -1286,6 +1290,7 @@ impl Runtime {
         if let Some(connected) = self.connections.lock().remove(machine) {
             connected.connection.close(1u32.into(), b"pairing revoked");
         }
+        self.cancel_actions_for_peer(machine);
         self.peer_states.lock().remove(machine);
         self.heartbeats.lock().remove(machine);
         // F11-E4: stessa pulizia della revoca propagata, per chi revoca qui.
@@ -1885,14 +1890,19 @@ impl Runtime {
                 let scope = self.authorize_scope(&machine, &command)?;
                 let body = tokio::time::timeout(CONNECT_TIMEOUT, read_body(recv, body_len)).await
                     .map_err(|_| "Reading remote request body timed out")??;
+                // Confinamento dei percorsi (A5): solo per i peer senza Agenti
+                // ne' Terminale, e allora per ogni comando (vedi
+                // `Permissions::confines_paths`). Il controllo legge solo
+                // corpi JSON: un Raw lo scavalcherebbe e porterebbe argomenti
+                // non ispezionabili dentro un comando che scrive sui progetti.
+                let confined = self.config.lock().peers.get(&machine)
+                    .ok_or(PAIRING_REVOKED)?.permissions.confines_paths();
+                if raw && confined {
+                    return Err("Binary request bodies are not allowed for a confined peer".into());
+                }
                 let body = if raw { InvokeBody::Raw(body) } else {
                     InvokeBody::Json(serde_json::from_slice(&body).map_err(|error| error.to_string())?)
                 };
-                // Confinamento dei percorsi (A5): solo per i peer senza Agenti
-                // ne' Terminale, e allora per ogni comando (vedi
-                // `Permissions::confines_paths`).
-                let confined = self.config.lock().peers.get(&machine)
-                    .ok_or(PAIRING_REVOKED)?.permissions.confines_paths();
                 if confined {
                     if let InvokeBody::Json(args) = &body {
                         self.roots.read().authorize(&command, args)?;

@@ -854,6 +854,9 @@ function installFakeTauri(tauri: FakeTauri): () => void {
 	const globals = globalThis as unknown as { window?: unknown };
 	const previous = globals.window;
 	globals.window = {
+		// I nuovi tentativi di consegna (D7) armano un timer sulla finestra.
+		setTimeout: globalThis.setTimeout.bind(globalThis),
+		clearTimeout: globalThis.clearTimeout.bind(globalThis),
 		__TAURI_INTERNALS__: {
 			invoke: async (command: string, args: Record<string, unknown>) => {
 				if (command === 'project_tasks_read') return tauri.files.get(String(args.projectPath)) ?? '';
@@ -1114,6 +1117,93 @@ describe('F11-Q1: la consegna in ritardo non timbra i task decisi dall host', ()
 				(b?.fieldVersions?.schedule ?? 0) > 500,
 				'la marca di B viaggia con la programmazione, o l host la scarterebbe'
 			);
+		} finally {
+			taskStore.setRemoteQueueBridge(null);
+			taskStore.tasks = savedTasks;
+			projectStore.projects = savedProjects;
+			restore();
+		}
+	});
+});
+
+describe('R-MI-15: il riepilogo ripetuto non rispedisce la stessa coda', () => {
+	it('lo stesso contenuto gia consegnato non riparte, ma dopo un errore si ritenta', async () => {
+		const ipc = fakeTauri();
+		const restore = installFakeTauri(ipc);
+		const projectPath = 'C:/progetti/omp-riepilogo';
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		const savedProjects = projectStore.projects;
+		const savedTasks = taskStore.tasks;
+		const sent: string[] = [];
+		let failNext = false;
+		projectStore.projects = [{
+			id: 'remote' as never,
+			machineId: 'pc-1',
+			canonicalProjectPath: normalizeProjectPath(projectPath),
+			hostProjectId: 'host-riepilogo'
+		} as never];
+		taskStore.setRemoteQueueBridge({
+			online: () => true,
+			send: async (_machine, hostPath, payload) => {
+				if (failNext) {
+					failNext = false;
+					throw new Error('rete assente');
+				}
+				// Il ponte e' uno solo: le altre code rimaste dallo store
+				// condiviso non contano per questa prova.
+				if (hostPath === projectPath) sent.push(payload);
+			}
+		});
+		try {
+			const host: StudioTask = {
+				id: 'a',
+				projectPath: key,
+				prompt: 'A',
+				images: [],
+				position: 0,
+				createdAt: 100,
+				updatedAt: 100,
+				status: 'queued'
+			};
+			initializeTaskFields(host, 100);
+			taskStore.applyHostQueues('pc-1', [{ key, hostPath: projectPath, tasks: [host] }]);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.equal(sent.length, 0, 'nessuna modifica qui: nulla da consegnare');
+
+			// Modifica locale: la coda parte.
+			taskStore.setSchedule('a', {
+				kind: 'at',
+				origin: 'user',
+				setAt: Date.now(),
+				notBefore: Date.now() + 3_600_000
+			});
+			await taskStore.saveProjectImmediate(projectPath);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.equal(sent.length, 1, 'la modifica locale e stata consegnata');
+
+			// L'host ripubblica lo stato senza la modifica: il contenuto da
+			// mandare e identico all'ultimo consegnato, non si rispedisce.
+			taskStore.applyHostQueues('pc-1', [{ key, hostPath: projectPath, tasks: [host] }]);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.equal(sent.length, 1, 'contenuto identico: nessuna nuova consegna');
+
+			// Rete giu': il tentativo fallisce.
+			failNext = true;
+			taskStore.setSchedule('a', {
+				kind: 'at',
+				origin: 'user',
+				setAt: Date.now(),
+				notBefore: Date.now() + 7_200_000
+			});
+			await taskStore.saveProjectImmediate(projectPath);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.equal(sent.length, 1, 'fallita: nessun invio riuscito');
+
+			// Al ritorno in linea la coda riparte: un tentativo fallito non vale
+			// come consegna.
+			taskStore.resumeRemoteQueues('pc-1');
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.equal(sent.length, 2, 'dopo l errore la coda si rimanda');
 		} finally {
 			taskStore.setRemoteQueueBridge(null);
 			taskStore.tasks = savedTasks;

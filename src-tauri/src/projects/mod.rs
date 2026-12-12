@@ -1582,6 +1582,26 @@ pub async fn file_write(project_path: String, rel: String, content: String) -> R
         ));
     }
     tokio::task::spawn_blocking(move || {
+        // Un avanzamento o un ritorno indietro delle copie svuota il working
+        // tree e riscrive l'istantanea (`snapshot_advance` fa `reset --hard`
+        // e `read-tree`): un salvataggio che si infila in quella finestra
+        // sparisce, e l'editor col buffer pulito ricarica il contenuto vecchio
+        // senza dire niente. Il salvataggio prende quindi la stessa guardia
+        // del repository delle operazioni git di Studio: cade prima o dopo il
+        // giro, mai in mezzo. Fuori da un repository git nessuna copia puo'
+        // toccare questi file, quindi la guardia non serve e non si prende.
+        let _guard = if crate::github::copies::inside_repository(Path::new(&project_path)) {
+            match crate::github::copies::SyncGuard::acquire_for_save(&project_path)? {
+                Some(guard) => Some(guard),
+                None => return Err(crate::tr!(
+                    "Operazione Git già in corso per questo progetto: il file non è stato salvato, riprova fra un istante.",
+                    "A Git operation is already running for this project: the file was not saved, retry in a moment."
+                )
+                .to_string()),
+            }
+        } else {
+            None
+        };
         let target = resolve_path(&project_path, &rel)?;
         fs::write(&target, content).map_err(|e| e.to_string())?;
         Ok(())
@@ -2994,7 +3014,7 @@ mod tests {
     #[cfg(windows)]
     use super::resolve_parent_dir;
     use super::{
-        content_search_within, count_untracked_text_lines, file_git_rev, fuzzy_match_str,
+        content_search_within, count_untracked_text_lines, file_git_rev, file_write, fuzzy_match_str,
         git_branch_list_sync, git_diff_stats_sync, git_last_commit, git_last_commit_sync,
         git_recent_commits, is_git_worktree,
         merge_name_status_numstat, parse_git_diff_stats, path_create_directory, path_create_file,
@@ -3014,6 +3034,45 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn il_salvataggio_attende_il_giro_delle_copie_sullo_stesso_repository() {
+        // Un avanzamento automatico delle copie svuota il working tree con la
+        // `SyncGuard` presa (`snapshot_advance`): un salvataggio che si infila
+        // in quella finestra verrebbe cancellato dal `reset --hard`, e
+        // l'editor col buffer pulito ricarica il vecchio contenuto. Il
+        // salvataggio deve aspettare, non scrivere.
+        let root = temp_dir("file-write-guard");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let project = root.to_string_lossy().to_string();
+        let guard = crate::github::copies::SyncGuard::acquire(&project).unwrap();
+        let pending = tokio::spawn({
+            let project = project.clone();
+            async move { file_write(project, "salvato.txt".to_string(), "contenuto".to_string()).await }
+        });
+        // Oltre un giro di attesa della guardia: il file non c'e' ancora.
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        assert!(!pending.is_finished(), "il salvataggio non deve passare mentre il giro tiene la guardia");
+        assert!(!root.join("salvato.txt").exists(), "nessuna scrittura a meta' del giro");
+        drop(guard);
+        pending.await.unwrap().unwrap();
+        assert_eq!(fs::read_to_string(root.join("salvato.txt")).unwrap(), "contenuto");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn un_salvataggio_fuori_da_un_repository_non_aspetta_nessuna_guardia() {
+        // Fuori da git nessuna operazione delle copie puo' toccare questi
+        // file: il salvataggio non deve pagare l'attesa di un giro che non
+        // esiste (ne' un processo git di scoperta per ogni scrittura).
+        let root = temp_dir("file-write-no-repo");
+        let project = root.to_string_lossy().to_string();
+        let guard = crate::github::copies::SyncGuard::acquire(&project).unwrap();
+        file_write(project, "salvato.txt".to_string(), "contenuto".to_string()).await.unwrap();
+        drop(guard);
+        assert_eq!(fs::read_to_string(root.join("salvato.txt")).unwrap(), "contenuto");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

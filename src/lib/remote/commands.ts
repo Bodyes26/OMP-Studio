@@ -242,6 +242,14 @@ export interface CommandContext {
 	 * distrazione i comandi riservati alle altre istanze.
 	 */
 	channel?: 'phone' | 'desktop';
+	/**
+	 * Il comando e' ancora atteso da Rust? Sul collegamento fra computer una
+	 * revoca arrivata mentre il comando era gia' in volo deve fermare la
+	 * finestra prima del passo irreversibile (RV11-19). Il canale del telefono
+	 * non ha ancora questo controllo: senza `commandAlive` si comporta come
+	 * prima.
+	 */
+	commandAlive?: (commandId: string) => Promise<boolean>;
 	executor: RemoteCommandExecutor;
 	resolvePrompt?: (params: {
 		projectId: string;
@@ -423,6 +431,17 @@ function withAuthenticatedWriter(tasksJson: string, writerId: string | undefined
 }
 
 /**
+ * Il comando e' ancora atteso da Rust? Si chiede subito prima di ogni passo
+ * irreversibile, non una volta all'arrivo: fra i due momenti una revoca puo'
+ * essere arrivata e il comando non deve piu' avere effetti (RV11-19, come
+ * `agent_access_command_alive` per il telefono).
+ */
+async function stillAllowed(ctx: CommandContext, event: RemoteCommandEvent): Promise<void> {
+	if (!ctx.commandAlive || (await ctx.commandAlive(event.commandId))) return;
+	throw new RemoteCommandFailure('disabled', m.link_error_pairing_revoked({ machine: event.device.name }));
+}
+
+/**
  * Esegue la logica di gestione di un comando remoto su un contesto iniettabile.
  * Isolata e testabile senza runtime Tauri.
  */
@@ -460,11 +479,13 @@ export async function handleRemoteCommand(
 				return;
 			}
 			case 'set_auto_dispatch': {
+				await stillAllowed(ctx, event);
 				ctx.executor.setAutoDispatch(command.projectId, command.enabled);
 				await ctx.reportResult(commandId, true);
 				return;
 			}
 			case 'lane_action': {
+				await stillAllowed(ctx, event);
 				const data = await ctx.executor.laneAction(command.projectId, command.action);
 				await ctx.reportResult(commandId, true, undefined, data);
 				return;
@@ -475,6 +496,7 @@ export async function handleRemoteCommand(
 				return;
 			}
 			case 'write_queue': {
+				await stillAllowed(ctx, event);
 				// Il peer che ha aperto il collegamento e' il writer della coda:
 				// il `writer` dentro il payload non decide la migrazione dei
 				// `local` (S11-Q2). Vuoto solo per un contesto senza id.
@@ -488,6 +510,7 @@ export async function handleRemoteCommand(
 				return;
 			}
 			case 'close_project': {
+				await stillAllowed(ctx, event);
 				const closing = ctx.findProject(command.projectId);
 				if (!closing) {
 					throw new RemoteCommandFailure(
@@ -503,6 +526,7 @@ export async function handleRemoteCommand(
 			}
 			case 'open_project':
 			case 'create_project': {
+				await stillAllowed(ctx, event);
 				const data =
 					command.kind === 'open_project'
 						? await ctx.executor.openProject(command.path)
@@ -555,6 +579,7 @@ export async function handleRemoteCommand(
 		let laneId: string | null = null;
 		switch (command.kind) {
 			case 'respond_ui': {
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				const handled = ctx.resolvePrompt
 					? await ctx.resolvePrompt({
@@ -576,6 +601,7 @@ export async function handleRemoteCommand(
 			case 'run_task': {
 				const runTask = queuedTask(command.taskId);
 				refuseForeignMachine(runTask.machineId, ctx);
+				await stillAllowed(ctx, event);
 				const outcome = await ctx.executor.runTask(command.projectId, command.taskId, {
 					follow: false,
 					destination: command.destination ?? 'auto'
@@ -585,11 +611,13 @@ export async function handleRemoteCommand(
 			}
 
 			case 'wait_quota_reset':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.waitQuotaReset(command.projectId, command.laneId ?? undefined);
 				break;
 
 			case 'dismiss_quota_blocked':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.dismissQuotaBlocked(command.projectId, command.laneId ?? undefined);
 				break;
@@ -602,6 +630,7 @@ export async function handleRemoteCommand(
 				// La sola messa in coda (`start` assente) passa: il lavoro e' di
 				// tutte le copie e parte dove l'ha assegnato l'utente.
 				if (command.start) refuseForeignMachine(command.options?.machineId, ctx);
+				await stillAllowed(ctx, event);
 				const result = await ctx.executor.createTask(
 					command.projectId,
 					command.prompt,
@@ -612,6 +641,9 @@ export async function handleRemoteCommand(
 				);
 				// Il lavoro e' gia' salvato: se l'avvio viene rifiutato resta in coda.
 				if (command.start) {
+					// La revoca puo' arrivare mentre il task veniva creato: in quel
+					// caso resta in coda e non parte (RV11-19).
+					await stillAllowed(ctx, event);
 					const outcome = await ctx.executor.runTask(command.projectId, result.taskId, {
 						follow: false,
 						destination: command.start.destination
@@ -636,6 +668,7 @@ export async function handleRemoteCommand(
 
 			case 'update_task': {
 				queuedTask(command.taskId);
+				await stillAllowed(ctx, event);
 				const patch: RemoteTaskPatch = {};
 				if (command.prompt !== undefined) patch.prompt = command.prompt;
 				if (command.schedule !== undefined) patch.schedule = command.schedule;
@@ -651,6 +684,7 @@ export async function handleRemoteCommand(
 				break;
 
 			case 'respond_dispatch':
+				await stillAllowed(ctx, event);
 				data = await ctx.executor.respondDispatch(
 					command.projectId,
 					command.confirmationId,
@@ -660,20 +694,24 @@ export async function handleRemoteCommand(
 
 			case 'delete_task':
 				queuedTask(command.taskId);
+				await stillAllowed(ctx, event);
 				await ctx.executor.deleteTask(command.projectId, command.taskId);
 				break;
 
 			case 'move_task':
 				queuedTask(command.taskId);
+				await stillAllowed(ctx, event);
 				await ctx.executor.moveTask(command.projectId, command.taskId, command.toIndex);
 				break;
 
 			case 'abort':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.abort(command.projectId, command.laneId);
 				break;
 
 			case 'send_prompt':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.sendPrompt(
 					command.projectId,
@@ -686,6 +724,7 @@ export async function handleRemoteCommand(
 				break;
 
 			case 'stage_attachment':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				data = await ctx.executor.stageAttachment(
 					command.projectId,
@@ -704,6 +743,7 @@ export async function handleRemoteCommand(
 				break;
 
 			case 'compact_context':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				data = await ctx.executor.compactContext(command.projectId, command.laneId);
 				break;
@@ -729,11 +769,13 @@ export async function handleRemoteCommand(
 				break;
 
 			case 'set_lane_role':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.setLaneRole(command.projectId, command.laneId, command.roleId);
 				break;
 
 			case 'set_lane_model':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.setLaneModel(
 					command.projectId,
@@ -744,6 +786,7 @@ export async function handleRemoteCommand(
 				break;
 
 			case 'set_lane_thinking':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.setLaneThinking(command.projectId, command.laneId, command.level);
 				break;
@@ -768,6 +811,7 @@ export async function handleRemoteCommand(
 
 
 			case 'mark_session_seen':
+				await stillAllowed(ctx, event);
 				laneId = command.laneId;
 				await ctx.executor.markSessionSeen(
 					command.projectId,
@@ -870,6 +914,9 @@ export async function setupRemoteCommands(
 		// Il collegamento fra computer e' l'unico canale da cui i comandi
 		// riservati alle istanze devono passare (R-REM-24, R-MI-09).
 		channel: 'desktop',
+		// RV11-19: una revoca arrivata a comando gia' consegnato ferma la
+		// finestra prima del passo irreversibile.
+		commandAlive: (commandId) => invoke<boolean>('link_command_alive', { commandId }),
 		reportResult: (commandId, ok, error, data) => invoke('link_command_result', {
 			commandId, ok, error: error ?? null, data: data ?? null
 		})

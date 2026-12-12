@@ -26,6 +26,16 @@
  * restano nell'auto-commit. Un turno nuovo che finisce male non butta il
  * tentativo in pausa: riparte da solo (D-F2).
  *
+ * Il tentativo rimandato pero' non si fida della sola base: fra la fine del
+ * turno e il suo commit passa anche un minuto, e in quel tempo l'utente puo'
+ * salvare a mano un file (o un'altra chat puo' lavorare nella stessa
+ * cartella). Quando il primo tentativo risponde `busy` si prende quindi una
+ * fotografia dello stato di quel momento, e i tentativi successivi committano
+ * solo i file che hanno ancora quello stesso contenuto: chi e' cambiato dopo
+ * resta nel working tree, com'e' giusto per un lavoro che non e' del turno
+ * (R-MI-73). Senza fotografia il tentativo non riparte: meglio il lavoro
+ * ancora non committato che un commit che porta con se' modifiche a mano.
+ *
  * La logica sta in un oggetto con dipendenze iniettate: i test la esercitano
  * con un `invoke` finto, senza aprire store ne' collegamenti. L'aggancio agli
  * store veri sta in `turnCommitLive.ts`, cosi' questo modulo resta caricabile
@@ -79,8 +89,17 @@ export interface TurnCommitDeps {
 	active(context: TurnContext): boolean | Promise<boolean>;
 	/** Istantanea dei file sporchi della cartella. */
 	snapshot(context: TurnContext): Promise<SnapshotEntry[]>;
-	/** Commit dei soli file cambiati dalla baseline. */
-	commit(context: TurnContext, baseline: SnapshotEntry[], message: string): Promise<TurnCommitResult>;
+	/**
+	 * Commit dei soli file cambiati dalla baseline. `end` e' la fotografia di
+	 * fine turno dei tentativi rimandati (`null` alla prima prova): con quella
+	 * il backend committa solo i file che non sono stati toccati dopo.
+	 */
+	commit(
+		context: TurnContext,
+		baseline: SnapshotEntry[],
+		end: SnapshotEntry[] | null,
+		message: string
+	): Promise<TurnCommitResult>;
 	/** Nome leggibile della macchina per il messaggio fisso. */
 	machineName(machine: MachineId): string | Promise<string>;
 	/** Dopo un commit riuscito: la sincronizzazione delle copie deve ripartire. */
@@ -161,8 +180,13 @@ export function createTurnCommitDeps(ipc: TurnCommitIpc): TurnCommitDeps {
 		active: (context) => (context.project ? ipc.isShared(context.project) : false),
 		snapshot: (context) =>
 			ipc.invoke<SnapshotEntry[]>('git_turn_snapshot', { projectPath: context.cwd }, context.machine),
-		commit: (context, baseline, message) =>
-			ipc.invoke<TurnCommitResult>('git_turn_commit', { projectPath: context.cwd, baseline, message }, context.machine),
+		commit: (context, baseline, end, message) => {
+			const args: Record<string, unknown> = { projectPath: context.cwd, baseline, message };
+			// `end` c'e' solo nei tentativi rimandati: nella prima prova il
+			// working tree e' gia' quello di fine turno.
+			if (end) args.end = end;
+			return ipc.invoke<TurnCommitResult>('git_turn_commit', args, context.machine);
+		},
 		machineName: (machine) => ipc.machineName(machine),
 		afterCommit: (context) => {
 			if (context.project) ipc.afterCommit(context.project);
@@ -205,6 +229,12 @@ const ROUND_WAIT_MS = 60_000;
 /** Un commit di fine turno rimasto da fare dopo un `busy`. */
 interface PendingCommit {
 	baseline: SnapshotEntry[];
+	/**
+	 * Stato del working tree alla fine del turno (fotografia presa sul
+	 * `busy`): i tentativi committano solo cio' che ha ancora questo
+	 * contenuto. `null` solo per i tentativi nati prima di questa regola.
+	 */
+	end: SnapshotEntry[] | null;
 	context: TurnContext;
 	message: string;
 }
@@ -237,6 +267,21 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 	}
 
 	/**
+	 * Fotografia del working tree alla fine del turno, per un tentativo
+	 * rimandato (R-MI-73). `null` se git non risponde: senza questo
+	 * riferimento il tentativo committerebbe anche cio' che l'utente salva
+	 * dopo la fine del turno, quindi chi chiama non lo riprogramma.
+	 */
+	async function endSnapshot(context: TurnContext): Promise<SnapshotEntry[] | null> {
+		try {
+			return await deps.snapshot(context);
+		} catch (error) {
+			deps.log('warn', `istantanea di fine turno non letta: ${String(error)}`);
+			return null;
+		}
+	}
+
+	/**
 	 * Rimanda il commit di un turno trovato `busy`: la base resta qui finche'
 	 * un tentativo non riesce, o finche' un turno nuovo non lo mette in pausa
 	 * (D-F2). Senza questo, il lavoro dell'agente restava nel working tree e
@@ -264,7 +309,7 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 				if (pending.get(sessionKey) !== state) return;
 				let result;
 				try {
-					result = await deps.commit(state.context, state.baseline, state.message);
+					result = await deps.commit(state.context, state.baseline, state.end, state.message);
 				} catch (error) {
 					pending.delete(sessionKey);
 					deps.log('warn', `commit di fine turno non riuscito: ${String(error)}`);
@@ -362,7 +407,7 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 		if (!(await deps.active(context))) return;
 		try {
 			const message = turnCommitMessage(await deps.machineName(context.machine), context.title);
-			const result = await deps.commit(context, baseline, message);
+			const result = await deps.commit(context, baseline, null, message);
 			if (result.commit) {
 				deps.log('info', `commit di fine turno ${result.commit.slice(0, 8)} (${result.committed.length} file)`);
 				deps.afterCommit(context);
@@ -370,7 +415,12 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 				// D-F2: la cartella e' occupata. La base resta qui e il commit
 				// riprova da solo; `busy` non consuma niente.
 				deps.log('info', 'commit di fine turno rimandato: cartella occupata');
-				scheduleRetry(context.sessionKey, { baseline, context, message });
+				// R-MI-73: la fotografia di adesso e' il limite dei tentativi
+				// successivi, cosi' un file salvato a mano dopo il turno non
+				// finisce nel commit con il messaggio del turno.
+				const end = await endSnapshot(context);
+				if (end) scheduleRetry(context.sessionKey, { baseline, end, context, message });
+				else deps.log('warn', 'commit di fine turno non riproposto: istantanea di fine turno non letta');
 			} else if (result.skipped) {
 				deps.log('info', `commit di fine turno saltato: ${result.skipped}`);
 			}

@@ -349,6 +349,7 @@ pub fn run() {
             link::host::link_host_action,
             link::host::link_host_snapshot,
             link::host::link_command_result,
+            link::host::link_command_alive,
             link::host::link_publish_state,
             link::host::link_host_states,
             link::forward::link_forward_open,

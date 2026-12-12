@@ -526,6 +526,7 @@ commands.allow = [
     "link_host_action",
     "link_host_snapshot",
     "link_command_result",
+    "link_command_alive",
     "link_publish_state",
     "link_host_states",
     "exec_start",

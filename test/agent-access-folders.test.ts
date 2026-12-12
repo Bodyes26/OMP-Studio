@@ -100,7 +100,34 @@ describe('accesso agenti: cartelle dei progetti', () => {
 
 	it('senza radice dei progetti non elenca e non apre nulla', async () => {
 		const { value } = deps({ getProjectRoot: () => null });
-		assert.deepEqual(await listAgentProjectFolders(value), { root: null, folders: [] });
+		assert.deepEqual(await listAgentProjectFolders(value), { root: null, folders: [], truncated: false });
 		await assert.rejects(openAgentProjectFolder(value, 'app'), (error) => error instanceof AgentAccessFailure && error.code === 'not_found');
+	});
+
+	it('cerca .git prima di applicare il tetto e dichiara quando il tetto taglia', async () => {
+		const readDir = (tree: Record<string, ProjectFolderEntry[]>) => async (path: string) => {
+			const entries = tree[path];
+			if (!entries) throw new Error(`ENOENT ${path}`);
+			return entries;
+		};
+
+		// Un repository dopo 60 cartelle qualsiasi: il vecchio taglio a 50 fatte
+		// prima del controllo `.git` lo perdeva, senza dirlo.
+		const late: Record<string, ProjectFolderEntry[]> = {
+			'/r': [dir('Big')],
+			'/r/Big': [...Array.from({ length: 60 }, (_, index) => dir(`plain-${index}`)), dir('target')],
+			'/r/Big/target': [dir('.git')]
+		};
+		const found = await listAgentProjectFolders(deps({ readDir: readDir(late) }).value);
+		assert.deepEqual(found.folders.map((folder) => folder.folder), ['Big', 'Big/target']);
+		assert.equal(found.truncated, false);
+
+		// 51 repository: il primo in piu' resta fuori, e l'elenco lo dice.
+		const many: Record<string, ProjectFolderEntry[]> = { '/r': [dir('Many')] };
+		many['/r/Many'] = Array.from({ length: 51 }, (_, index) => dir(`repo-${index}`));
+		for (let index = 0; index < 51; index += 1) many[`/r/Many/repo-${index}`] = [dir('.git')];
+		const capped = await listAgentProjectFolders(deps({ readDir: readDir(many) }).value);
+		assert.equal(capped.folders.filter((folder) => folder.git).length, 50);
+		assert.equal(capped.truncated, true);
 	});
 });

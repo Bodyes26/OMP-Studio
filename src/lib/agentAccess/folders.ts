@@ -15,7 +15,13 @@ import { isWindows, joinProjectPath, pathKey } from '#lib/utils/paths.ts';
 import { listRemoteProjectFolders, openRemoteProject, type ProjectCommandDeps } from '#lib/remote/projectCommands.ts';
 import { AgentAccessFailure } from './protocol.ts';
 
-/** Sottocartelle esaminate per contenitore: una radice disordinata non rallenta la ricerca. */
+/**
+ * Repository annidati elencati per contenitore. Il tetto vale sui repository
+ * trovati, non sulle sottocartelle esaminate: tagliare prima di controllare
+ * `.git` restituiva meno di 50 repository anche quando ce n'erano, e chi
+ * leggeva non sapeva che ne mancavano. Oltre il tetto la ricerca si ferma e
+ * lo dichiara con `truncated`.
+ */
 const MAX_NESTED_PER_CONTAINER = 50;
 
 export interface AgentFolderEntry {
@@ -30,9 +36,9 @@ export interface AgentFolderEntry {
 
 export async function listAgentProjectFolders(
 	deps: ProjectCommandDeps
-): Promise<{ root: string | null; folders: AgentFolderEntry[] }> {
+): Promise<{ root: string | null; folders: AgentFolderEntry[]; truncated: boolean }> {
 	const listing = await listRemoteProjectFolders(deps);
-	if (!listing.root) return { root: null, folders: [] };
+	if (!listing.root) return { root: null, folders: [], truncated: false };
 	const win = deps.isWin ?? isWindows;
 	const open = deps.getOpenProjects();
 	const openIdOf = (path: string) =>
@@ -42,26 +48,25 @@ export async function listAgentProjectFolders(
 		listing.folders.map(async (top) => {
 			const entries = await deps.readDir(top.path).catch(() => null);
 			// Una cartella che e' gia' un repository (o un worktree) e' un progetto: non si scende.
-			if (!entries || entries.some((entry) => entry.name === '.git')) return [];
-			const candidates = entries
-				.filter((entry) => entry.isDir && !entry.name.startsWith('.') && entry.name !== 'node_modules')
-				.slice(0, MAX_NESTED_PER_CONTAINER);
+			if (!entries || entries.some((entry) => entry.name === '.git')) return { found: [], truncated: false };
+			const candidates = entries.filter((entry) => entry.isDir && !entry.name.startsWith('.') && entry.name !== 'node_modules');
 			const found: AgentFolderEntry[] = [];
 			for (const candidate of candidates) {
+				if (found.length >= MAX_NESTED_PER_CONTAINER) return { found, truncated: true };
 				const path = joinProjectPath(top.path, candidate.name, win);
 				const inner = await deps.readDir(path).catch(() => null);
 				if (!inner?.some((entry) => entry.name === '.git' && entry.isDir)) continue;
 				found.push({ name: candidate.name, folder: `${top.name}/${candidate.name}`, path, openProjectId: openIdOf(path), git: true });
 			}
-			return found;
+			return { found, truncated: false };
 		})
 	);
 
 	const folders = listing.folders.flatMap((top, index) => [
 		{ name: top.name, folder: top.name, path: top.path, openProjectId: top.openProjectId, git: top.git },
-		...nested[index]
+		...nested[index].found
 	]);
-	return { root: listing.root, folders };
+	return { root: listing.root, folders, truncated: nested.some((entry) => entry.truncated) };
 }
 
 /**

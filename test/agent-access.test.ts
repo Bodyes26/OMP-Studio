@@ -34,7 +34,7 @@ interface StartData { outcome: string; confirmation?: { confirmationId: string; 
 interface GetJobData { job: JobView; updates: JobUpdate[]; cursor: string; cursorExpired: boolean }
 interface ListJobsData { jobs: JobView[] }
 interface AbortData { outcome: string; job: JobView }
-interface PresentData { presented: boolean; focus: string }
+interface PresentData { presented: boolean; focus: string; preview?: Record<string, unknown>; where?: string }
 interface SnapshotData { image: { mimeType: string }; staticHtml: { limits: string } | null; htmlOmitted?: string; unavailable: string[] }
 
 /** Dati di una risposta riuscita; il tipo e' quello documentato per l'operazione. */
@@ -156,7 +156,7 @@ function fixture(
 			calls.notices.push(action);
 		},
 		knownProjects: () => known,
-		projectFolders: async () => ({ root: '/tmp/projects', folders }),
+		projectFolders: async () => ({ root: '/tmp/projects', folders, truncated: false }),
 		openProject: async (target) => {
 			const path = 'path' in target ? target.path : folders.find((folder) => folder.folder === target.folder)?.path;
 			if (!path) throw new Error('folder not found');
@@ -888,5 +888,26 @@ describe('accesso agenti: chi non ha read', () => {
 		assert.ok(!('title' in again.job) && !('lane' in again.job));
 		const full = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }));
 		assert.ok('lane' in full.job, 'con read la vista resta completa');
+	});
+
+	it('present_preview non mostra percorso, titolo, errori ne\' la corsia a chi non ha read', async () => {
+		const fx = fixture();
+		// Stesso client dell'accodamento (i lavori sono suoi), ma senza `read`.
+		const presenter: AgentPrincipal = { ...hermes, scopes: ['queue', 'start', 'present'] };
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'preview-blind' }, presenter));
+		const jobId = queued.job.ref.jobId;
+		dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, presenter));
+		fx.sessions.set('wt-1', session([previewTool(5, 'call-ok', { filePath: 'proto/demo-card.html', width: 640, height: 480 })]));
+
+		const presented = dataOf<PresentData>(await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'call-ok' }, presenter));
+		assert.equal(presented.presented, true);
+		assert.ok(!('where' in presented), 'la corsia non esce senza read');
+		assert.deepEqual(Object.keys(presented.preview ?? {}).sort(), ['height', 'kind', 'previewId', 'render', 'width']);
+		assert.ok(!('filePath' in (presented.preview ?? {})) && !('title' in (presented.preview ?? {})));
+
+		const reader: AgentPrincipal = { ...presenter, scopes: [...presenter.scopes, 'read'] };
+		const full = dataOf<PresentData>(await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'call-ok' }, reader));
+		assert.match(full.where ?? '', /OMP Studio/);
+		assert.equal(full.preview?.filePath, 'proto/demo-card.html');
 	});
 });

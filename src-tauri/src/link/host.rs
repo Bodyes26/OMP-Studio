@@ -95,6 +95,36 @@ fn surface_event_json(machine: &str, event: &str, payload: &str) -> Result<Strin
 type ActionResult = Result<Value, Value>;
 pub(super) struct PendingAction {
     pub result: tokio::sync::oneshot::Sender<ActionResult>,
+    /// Chi ha chiesto l'azione: `None` per la finestra locale. Serve a
+    /// fermare un comando gia' consegnato quando il peer viene revocato
+    /// (RV11-19), come fa `agent_access_command_alive` per il telefono.
+    pub peer: Option<String>,
+}
+
+/// Un comando in attesa e' ancora eseguibile finche' la voce esiste e, se
+/// l'ha chiesto un peer, quell'abbinamento e' ancora vivo con il
+/// collegamento acceso. Pura, per provarla senza Tauri ne' rete.
+fn pending_alive(peer: Option<&str>, paired: impl FnOnce(&str) -> bool) -> bool {
+    peer.is_none_or(paired)
+}
+
+/// Chiude i comandi gia' consegnati alla finestra per un peer revocato: la
+/// WebView chiede `link_command_alive` prima di ogni passo irreversibile e si
+/// ferma, e chi aspetta la risposta riceve subito `pairing_revoked` invece di
+/// restare appeso fino alla scadenza. Separata dal `Runtime` per poterla
+/// provare senza Tauri.
+fn cancel_peer_actions(actions: &mut std::collections::HashMap<String, PendingAction>, peer: &str) -> usize {
+    let cancelled: Vec<String> = actions.iter()
+        .filter(|(_, pending)| pending.peer.as_deref() == Some(peer))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let count = cancelled.len();
+    for id in cancelled {
+        if let Some(pending) = actions.remove(&id) {
+            let _ = pending.result.send(Err(json!(PAIRING_REVOKED)));
+        }
+    }
+    count
 }
 
 /// `true` se l'azione host e' una lettura (R-MI-83): la scadenza breve che
@@ -186,7 +216,7 @@ impl Runtime {
         if let Some(id) = &peer { self.audit(id, permission, &kind, &command); }
         let command_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.actions.lock().insert(command_id.clone(), PendingAction { result: tx });
+        self.actions.lock().insert(command_id.clone(), PendingAction { result: tx, peer: peer.clone() });
         // MI-12: la scadenza si decide prima di cedere il comando all'evento.
         let timeout = command_timeout(&kind);
         let event = json!({ "commandId": command_id, "device": { "id": peer.as_deref().unwrap_or(&self.id), "name": name }, "command": command });
@@ -203,6 +233,31 @@ impl Runtime {
             .and_then(|answer| answer.map_err(|_| json!("Host action response was interrupted")))?;
         trace.done(trace_outcome(result.as_ref().err().map(|error| error.as_str().unwrap_or("error"))));
         result
+    }
+
+    /// Il comando e' ancora atteso: la voce esiste e il peer che lo ha
+    /// chiesto non e' stato revocato nel frattempo. La WebView lo chiede
+    /// subito prima di avviare, accodare o creare (RV11-19).
+    pub(super) fn command_alive(&self, command_id: &str) -> bool {
+        let peer = {
+            let actions = self.actions.lock();
+            match actions.get(command_id) {
+                Some(pending) => pending.peer.clone(),
+                None => return false,
+            }
+        };
+        // La config si legge dopo aver lasciato le azioni: la revoca prende i
+        // due lock in questo ordine, annidarli al contrario bloccherebbe.
+        pending_alive(peer.as_deref(), |peer| {
+            let config = self.config.lock();
+            config.enabled && config.peers.contains_key(peer)
+        })
+    }
+
+    /// Revoca di un peer (locale o propagata): i suoi comandi gia' consegnati
+    /// alla finestra non devono arrivare al passo irreversibile (RV11-19).
+    pub(super) fn cancel_actions_for_peer(&self, peer: &str) {
+        cancel_peer_actions(&mut self.actions.lock(), peer);
     }
 }
 
@@ -221,6 +276,13 @@ pub(crate) async fn link_command_result(app: tauri::AppHandle, webview: tauri::W
     let result = if ok { Ok(data.unwrap_or(Value::Null)) } else { Err(error.unwrap_or(json!("Host action failed"))) };
     let _ = pending.result.send(result);
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn link_command_alive(app: tauri::AppHandle, webview: tauri::Webview, command_id: String, manager: tauri::State<'_, LinkManager>) -> Result<bool, String> {
+    if webview.label() != "main" { return Err("Only the host window may check host actions".into()); }
+    let runtime = manager.runtime(&app).await?;
+    Ok(runtime.command_alive(&command_id))
 }
 
 #[tauri::command]
@@ -485,6 +547,30 @@ mod tests {
             assert!(validate_json(text).is_err(), "{text}");
         }
     }
+    /// RV11-19: una revoca arrivata mentre il comando era gia' in volo deve
+    /// fermare la finestra prima del passo irreversibile. La voce del peer
+    /// revocato sparisce (quindi `command_alive` dice falso) e chi aspetta
+    /// riceve subito un esito invece di restare appeso alla scadenza.
+    #[test]
+    fn a_revoked_peer_stops_every_action_already_delivered_to_the_window() {
+        let mut actions = std::collections::HashMap::new();
+        let (mac_tx, mut mac_rx) = tokio::sync::oneshot::channel();
+        let (pc_tx, mut pc_rx) = tokio::sync::oneshot::channel();
+        let (local_tx, _local_rx) = tokio::sync::oneshot::channel();
+        actions.insert("a1".into(), PendingAction { result: mac_tx, peer: Some("mac".into()) });
+        actions.insert("a2".into(), PendingAction { result: pc_tx, peer: Some("pc".into()) });
+        actions.insert("a3".into(), PendingAction { result: local_tx, peer: None });
+
+        assert!(pending_alive(Some("mac"), |peer| peer == "mac"));
+        assert!(pending_alive(None, |_| false), "la finestra locale non ha un peer da revocare");
+        assert_eq!(cancel_peer_actions(&mut actions, "mac"), 1);
+        assert!(!actions.contains_key("a1"));
+        assert_eq!(mac_rx.try_recv().unwrap().unwrap_err(), json!(PAIRING_REVOKED));
+        assert!(!pending_alive(Some("mac"), |_| false), "revocato: la finestra non deve eseguire");
+        assert!(actions.contains_key("a2") && actions.contains_key("a3"), "gli altri comandi restano");
+        assert!(pc_rx.try_recv().is_err());
+    }
+
     #[test]
     fn unknown_actions_are_not_implicitly_granted() {
         assert!(action_permission("plugin:shell|execute").is_err());

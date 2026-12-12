@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::copies::{is_busy_in_backend, operation_in_progress, SyncGuard};
+// `no_hooks_path` vive in `copies`: la usano anche gli avanzamenti automatici
+// delle copie, e una sola definizione evita che le due regole divergano.
+use super::copies::{is_busy_in_backend, no_hooks_path, operation_in_progress, SyncGuard};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -72,6 +74,14 @@ pub struct TurnCommit {
 pub struct PendingCommit {
     pub commit: Option<String>,
     pub skipped: Option<String>,
+    /// Percorsi lasciati fuori dal commit perche' avevano modifiche sia in
+    /// stage sia fuori (`git add -p`). `commit --only` prenderebbe il
+    /// contenuto del working tree e appiattirebbe lo stage: la scelta
+    /// dell'utente su cosa committare andrebbe persa. Restano sporchi e
+    /// vengono nominati nel risultato. Vuoto (e assente dal JSON) quando non
+    /// ce ne sono: il contratto con la finestra resta `commit`/`skipped`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial: Vec<String>,
 }
 
 /// Un file sporco secondo `git status --porcelain=v2 -z`.
@@ -80,6 +90,10 @@ struct DirtyFile {
     path: String,
     /// Cancellato nel working tree: non ha un contenuto da calcolare.
     deleted: bool,
+    /// Modificato sia in stage sia fuori (`git add -p`): l'indice ha una
+    /// versione che il working tree non ha piu'. Serve a «Allinea tutto» per
+    /// non appiattire la scelta dell'utente.
+    partial: bool,
 }
 
 // ── git ────────────────────────────────────────────────────────────────────
@@ -366,6 +380,7 @@ fn dirty_files(dir: &Path) -> Result<Vec<DirtyFile>, String> {
                     files.push(DirtyFile {
                         path: path.to_owned(),
                         deleted: false,
+                        partial: false,
                     });
                 }
             }
@@ -390,9 +405,17 @@ fn dirty_files(dir: &Path) -> Result<Vec<DirtyFile>, String> {
                 // `D` nel working tree: cancellato, nessun contenuto da
                 // confrontare.
                 let deleted = bytes.get(1) == Some(&b'D');
+                // `X` (indice) e `Y` (working tree) entrambe impegnate: parte
+                // del file e' in stage e parte no. E' esattamente lo stage
+                // parziale di `git add -p`, che un `commit --only` del
+                // working tree appiattirebbe. In `--porcelain=v2` il lato
+                // pulito e' `.` (non lo spazio di `--porcelain`).
+                let changed = |letter: Option<&u8>| letter.is_some_and(|value| *value != b'.' && *value != b' ');
+                let partial = changed(bytes.first()) && changed(bytes.get(1));
                 files.push(DirtyFile {
                     path: path.to_owned(),
                     deleted,
+                    partial,
                 });
                 // Rinomina e copia portano il percorso di origine
                 // nell'elemento successivo, separato da NUL. In una rinomina
@@ -406,9 +429,14 @@ fn dirty_files(dir: &Path) -> Result<Vec<DirtyFile>, String> {
                         // In una copia (`C`) l'origine esiste ancora e non fa
                         // parte del cambiamento: conta solo il percorso nuovo.
                         if renamed {
+                            // Stessa scelta dello stage del percorso nuovo: se
+                            // quello resta fuori dal commit, nemmeno l'origine
+                            // puo' entrare (il commit cancellerebbe il file
+                            // vecchio lasciando il nuovo non committato).
                             files.push(DirtyFile {
                                 path: origin.to_owned(),
                                 deleted: true,
+                                partial,
                             });
                         }
                     }
@@ -683,13 +711,6 @@ fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
     })
 }
 
-/// `core.hooksPath` di un processo git che non deve eseguire hook: una cartella
-/// dentro `.git` che non esiste (in un worktree collegato `.git` e' un file,
-/// quindi anche li' il percorso non esiste).
-fn no_hooks_path(dir: &Path) -> String {
-    format!("core.hooksPath={}", dir.join(".git/omp-no-hooks").display())
-}
-
 /// Committa i soli percorsi indicati. I percorsi vanno su stdin con
 /// `--pathspec-from-file=- --pathspec-file-nul` (RV-G12): migliaia di file
 /// (uno scaffold, «Allinea tutto») supererebbero il limite di circa 32 KB
@@ -769,12 +790,52 @@ fn changed_since(baseline: &[SnapshotEntry], now: &[SnapshotEntry]) -> Vec<Strin
     changed
 }
 
-/// I file da committare per «Allinea tutto»: tutto cio' che e' in sospeso.
-fn pending_paths(files: &[DirtyFile]) -> Vec<String> {
-    let mut paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-    paths.sort();
-    paths.dedup();
-    paths
+/// Impronta di un percorso in un'istantanea: `None` quando il file e' pulito
+/// (o non esiste), perche' l'istantanea elenca solo cio' che e' sporco.
+fn snapshot_hash<'a>(entries: &'a [SnapshotEntry], path: &str) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|entry| entry.path == path)
+        .map(|entry| entry.hash.as_str())
+}
+
+/// I percorsi da committare a fine turno. Senza `end` sono quelli cambiati
+/// dalla baseline. Con `end` (fotografia presa quando il primo tentativo ha
+/// trovato la cartella occupata) resta solo cio' che ha ancora lo stesso stato
+/// di allora: un file toccato dopo la fine del turno e' lavoro dell'utente, o
+/// di un'altra chat, e non deve viaggiare con il messaggio del turno
+/// (R-MI-73).
+fn turn_paths(baseline: &[SnapshotEntry], end: Option<&[SnapshotEntry]>, now: &[SnapshotEntry]) -> Vec<String> {
+    let mut wanted = changed_since(baseline, now);
+    if let Some(end) = end {
+        let at_end: std::collections::HashMap<&str, &str> =
+            end.iter().map(|entry| (entry.path.as_str(), entry.hash.as_str())).collect();
+        // Entrambe assenti = pulito sia allora sia adesso: il percorso era
+        // tornato a HEAD e resta un cambiamento del turno senza contenuto da
+        // registrare (come senza `end`).
+        wanted.retain(|path| at_end.get(path.as_str()).copied() == snapshot_hash(now, path));
+    }
+    wanted
+}
+
+/// Divide i file in sospeso per «Allinea tutto» in due gruppi: quelli
+/// committabili e quelli con lo stage parziale di `git add -p`, che vanno
+/// lasciati fuori (vedi `PendingCommit::partial`).
+fn split_pending(files: &[DirtyFile]) -> (Vec<String>, Vec<String>) {
+    let mut safe: Vec<String> = Vec::new();
+    let mut partial: Vec<String> = Vec::new();
+    for file in files {
+        if file.partial {
+            partial.push(file.path.clone());
+        } else {
+            safe.push(file.path.clone());
+        }
+    }
+    safe.sort();
+    safe.dedup();
+    partial.sort();
+    partial.dedup();
+    (safe, partial)
 }
 
 // ── comandi ────────────────────────────────────────────────────────────────
@@ -803,11 +864,19 @@ pub async fn git_turn_snapshot(project_path: String) -> Result<Vec<SnapshotEntry
 }
 
 /// Committa i soli file cambiati dall'inizio del turno (R-MI-73).
+///
+/// `end` e' la fotografia del working tree alla fine del turno, presa dalla
+/// finestra quando un primo tentativo ha risposto `busy`: i tentativi
+/// rimandati non possono usare la sola `baseline`, perche' fra la fine del
+/// turno e il loro commit passa anche un minuto, e in quel tempo l'utente (o
+/// un'altra chat) puo' aver toccato altri file. Con `end` entra solo cio' che
+/// ha ancora lo stesso contenuto di allora; il resto resta nel working tree.
 #[tauri::command]
 pub async fn git_turn_commit(
     project_path: String,
     baseline: Vec<SnapshotEntry>,
     message: String,
+    end: Option<Vec<SnapshotEntry>>,
 ) -> Result<TurnCommit, String> {
     let skipped = |reason: &str| TurnCommit {
         committed: Vec::new(),
@@ -854,8 +923,10 @@ pub async fn git_turn_commit(
         }
         // Lo stato si rilegge sotto la guardia: fra l'istantanea e il commit
         // puo' essere passato del tempo, ma la baseline resta quella del turno.
+        // Con `end` (tentativo rimandato) conta anche che il contenuto non sia
+        // cambiato dopo la fine del turno: `turn_paths` scarta il resto.
         let now = snapshot(&dir)?;
-        let wanted = changed_since(&baseline, &now);
+        let wanted = turn_paths(&baseline, end.as_deref(), &now);
         if wanted.is_empty() {
             return Ok(skipped("nothing"));
         }
@@ -880,47 +951,54 @@ pub async fn copy_commit_pending(
     project_path: String,
     message: String,
 ) -> Result<PendingCommit, String> {
-    let skipped = |reason: &str| PendingCommit {
+    let skipped = |reason: &str, partial: &[String]| PendingCommit {
         commit: None,
         skipped: Some(reason.to_owned()),
+        partial: partial.to_vec(),
     };
     blocking(move || {
         let dir = canonical_or_self(Path::new(&project_path));
         if !is_repository(&dir) {
-            return Ok(skipped("notGit"));
+            return Ok(skipped("notGit", &[]));
         }
         if inside_lab(&dir) {
-            return Ok(skipped("lab"));
+            return Ok(skipped("lab", &[]));
         }
         if operation_in_progress(&dir) {
-            return Ok(skipped("merging"));
+            return Ok(skipped("merging", &[]));
         }
         if detached_head(&dir) {
-            return Ok(skipped("detached"));
+            return Ok(skipped("detached", &[]));
         }
         if !has_head(&dir) {
-            return Ok(skipped("noCommit"));
+            return Ok(skipped("noCommit", &[]));
         }
         // Occupazione e guardia insieme: l'agente puo' partire fra il
         // controllo e il commit, e il controllo va rifatto dentro la serie
         // serializzata per repository (A1, A2).
         let Some(_guard) = take_guard(&dir)? else {
-            return Ok(skipped("busy"));
+            return Ok(skipped("busy", &[]));
         };
         if is_busy_in_backend(&dir) {
-            return Ok(skipped("busy"));
+            return Ok(skipped("busy", &[]));
         }
-        let files = dirty_files(&dir)?;
-        let wanted = pending_paths(&files);
+        // I file con lo stage parziale di `git add -p` restano fuori: il commit
+        // li prenderebbe dal working tree e appiattirebbe la scelta dell'utente
+        // (e la parte gia' in stage finirebbe in questo commit comunque). Se
+        // l'unica cosa in sospeso e' quella, la copia si nomina (`partial`)
+        // invece di dirsi «niente da fare». Il campo `partial` dice quali
+        // percorsi sono rimasti fuori.
+        let (wanted, partial) = split_pending(&dirty_files(&dir)?);
         if wanted.is_empty() {
-            return Ok(skipped("nothing"));
+            return Ok(skipped(if partial.is_empty() { "nothing" } else { "partial" }, &partial));
         }
         match commit_paths(&dir, &wanted, &message) {
             Ok(_) => Ok(PendingCommit {
                 commit: head_commit(&dir),
                 skipped: None,
+                partial,
             }),
-            Err(error) if is_nothing_to_commit(&error) => Ok(skipped("nothing")),
+            Err(error) if is_nothing_to_commit(&error) => Ok(skipped("nothing", &partial)),
             Err(error) => Err(error),
         }
     })
@@ -1241,13 +1319,15 @@ mod tests {
         let repo = TempRepo::new();
         repo.write("a.txt", "a");
         repo.commit_all("base");
-        assert!(pending_paths(&dirty_files(&repo.0).unwrap()).is_empty());
+        let (wanted, partial) = split_pending(&dirty_files(&repo.0).unwrap());
+        assert!(wanted.is_empty() && partial.is_empty());
         // Un file ignorato non e' «in sospeso»: non entra nel commit ne'
         // nell'istantanea.
         repo.write(".gitignore", "ignorato.log");
         repo.commit_all("ignora");
         repo.write("ignorato.log", "rumore");
-        assert!(pending_paths(&dirty_files(&repo.0).unwrap()).is_empty());
+        let (wanted, partial) = split_pending(&dirty_files(&repo.0).unwrap());
+        assert!(wanted.is_empty() && partial.is_empty());
     }
 
     /// R-MI-74: «Allinea tutto» committa tutto cio' che e' in sospeso.
@@ -1259,14 +1339,79 @@ mod tests {
         repo.write("a.txt", "cambiato");
         repo.write("nuovo.txt", "nuovo");
         let files = dirty_files(&repo.0).unwrap();
-        let wanted = pending_paths(&files);
+        let (wanted, partial) = split_pending(&files);
         assert_eq!(wanted, vec!["a.txt".to_string(), "nuovo.txt".to_string()]);
+        assert!(partial.is_empty(), "{partial:?}");
         commit_paths(&repo.0, &wanted, "Studio · Mac · allineamento").unwrap();
         let head = head_commit(&repo.0).unwrap();
         let mut tracked = repo.tracked(&head);
         tracked.sort();
         assert_eq!(tracked, vec!["a.txt".to_string(), "nuovo.txt".to_string()]);
         assert!(dirty_files(&repo.0).unwrap().is_empty());
+    }
+
+    /// R-MI-74: lo stage parziale di `git add -p` non si appiattisce. Il
+    /// percorso con parte in stage e parte fuori resta fuori dal commit (il
+    /// risultato lo nomina in `partial`), il resto entra: `commit --only`
+    /// prenderebbe il contenuto del working tree, portando nel commit anche la
+    /// parte che l'utente non aveva messo in stage.
+    #[tokio::test]
+    async fn allineamento_non_appiattisce_lo_stage_parziale() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.write("parziale.txt", "uno\ndue\n");
+        repo.commit_all("base");
+        // `git add -p`: la prima modifica va in stage, la seconda resta fuori.
+        repo.write("parziale.txt", "uno\nDUE\n");
+        repo.run(&["add", "parziale.txt"]);
+        repo.write("parziale.txt", "uno\nDUE\ntre\n");
+        repo.write("a.txt", "a, in sospeso");
+
+        let result = copy_commit_pending(
+            repo.0.to_string_lossy().to_string(),
+            "Studio · Mac · allineamento".to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(result.commit.is_some(), "{result:?}");
+        assert_eq!(result.skipped, None);
+        assert_eq!(result.partial, vec!["parziale.txt".to_string()]);
+        let head = head_commit(&repo.0).unwrap();
+        assert_eq!(repo.tracked(&head), vec!["a.txt".to_string()]);
+        // Lo stage dell'utente e' ancora quello che ha scelto, e il working
+        // tree non e' stato toccato.
+        assert_eq!(git(&repo.0, &["show", ":parziale.txt"]).unwrap(), "uno\nDUE");
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("parziale.txt")).unwrap(),
+            "uno\nDUE\ntre\n"
+        );
+        assert_eq!(repo.run(&["status", "--porcelain"]), "MM parziale.txt");
+    }
+
+    /// Con il solo stage parziale non c'e' niente da committare, ma non e'
+    /// nemmeno «niente in sospeso»: la copia si nomina con `partial`, cosi'
+    /// l'allineamento non la dichiara a posto.
+    #[tokio::test]
+    async fn allineamento_con_il_solo_stage_parziale_nomina_la_copia() {
+        let repo = TempRepo::new();
+        repo.write("parziale.txt", "uno\ndue\n");
+        repo.commit_all("base");
+        repo.write("parziale.txt", "uno\nDUE\n");
+        repo.run(&["add", "parziale.txt"]);
+        repo.write("parziale.txt", "uno\nDUE\ntre\n");
+        let before = head_commit(&repo.0);
+
+        let result = copy_commit_pending(
+            repo.0.to_string_lossy().to_string(),
+            "Studio · Mac · allineamento".to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(result.commit.is_none(), "{result:?}");
+        assert_eq!(result.skipped.as_deref(), Some("partial"));
+        assert_eq!(result.partial, vec!["parziale.txt".to_string()]);
+        assert_eq!(head_commit(&repo.0), before, "nessun commit");
+        assert_eq!(repo.run(&["status", "--porcelain"]), "MM parziale.txt");
     }
 
     // ── RV-G2: fine riga dell'utente nei commit ───────────────────────────
@@ -1557,6 +1702,7 @@ mod tests {
             repo.0.to_string_lossy().to_string(),
             baseline.clone(),
             "Studio · Mac · chat".to_string(),
+            None,
         )
         .await;
         let elapsed = started.elapsed();
@@ -1578,6 +1724,7 @@ mod tests {
             repo.0.to_string_lossy().to_string(),
             baseline,
             "Studio · Mac · chat".to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -1624,6 +1771,7 @@ mod tests {
             repo.0.to_string_lossy().to_string(),
             baseline,
             "Studio · Mac · chat".to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -1665,7 +1813,7 @@ mod tests {
     fn blocking_commit(dir: &Path, baseline: &[SnapshotEntry], message: &str) -> Result<usize, String> {
         let Some(_guard) = take_guard(dir)? else { return Err("busy".into()) };
         let now = snapshot(dir)?;
-        let wanted = changed_since(baseline, &now);
+        let wanted = turn_paths(baseline, None, &now);
         if wanted.is_empty() { return Ok(0); }
         commit_paths(dir, &wanted, message).map(|committed| committed.len())
     }
@@ -1728,6 +1876,7 @@ mod tests {
             repo.0.to_string_lossy().to_string(),
             baseline.clone(),
             "Studio · Mac · chat".to_string(),
+            None,
         )
         .await
         .unwrap();
@@ -1758,6 +1907,100 @@ mod tests {
         repo.write("a.txt", "lavoro rimasto");
         assert!(blocking_commit(&repo.0, &baseline, "Studio · Mac · chat").unwrap() > 0);
         assert_eq!(repo.run(&["status", "--porcelain"]), "");
+    }
+
+    /// D-F2 + R-MI-73: il tentativo rimandato dopo un `busy` non deve
+    /// committare cio' che l'utente salva dopo la fine del turno. La
+    /// fotografia di fine turno (`end`) e' presa dalla finestra quando il
+    /// primo tentativo risponde `busy`; qui arriva al comando come nei
+    /// tentativi successivi. `b.txt` (toccato dopo) e `nuovo.txt` (creato
+    /// dall'agente e poi ritoccato dall'utente) restano nel working tree.
+    #[tokio::test]
+    async fn il_tentativo_rimandato_non_committa_i_file_toccati_dopo_il_turno() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.write("b.txt", "b");
+        repo.commit_all("base");
+        let baseline = snapshot(&repo.0).unwrap();
+        // Il turno dell'agente: modifica `a.txt` e crea `nuovo.txt`.
+        repo.write("a.txt", "a, agente");
+        repo.write("nuovo.txt", "nuovo");
+        let end = snapshot(&repo.0).unwrap();
+        // A turno finito l'utente salva a mano.
+        repo.write("b.txt", "b, utente dopo il turno");
+        repo.write("nuovo.txt", "nuovo, utente dopo il turno");
+
+        let _gate = other_turn_gate().await;
+        let result = git_turn_commit(
+            repo.0.to_string_lossy().to_string(),
+            baseline,
+            "Studio · Mac · chat".to_string(),
+            Some(end),
+        )
+        .await
+        .unwrap();
+        assert!(result.commit.is_some(), "{result:?}");
+        assert_eq!(result.committed, vec!["a.txt".to_string()]);
+        let head = head_commit(&repo.0).unwrap();
+        assert_eq!(repo.tracked(&head), vec!["a.txt".to_string()]);
+        let status = repo.run(&["status", "--porcelain"]);
+        assert!(status.contains("b.txt"), "{status}");
+        assert!(status.contains("nuovo.txt"), "{status}");
+    }
+
+    /// La regola del tentativo rimandato senza passare da git: resta solo cio'
+    /// che alla fine del turno aveva lo stesso contenuto. Una cancellazione
+    /// (`hash` vuoto) resta una cancellazione; un file creato o modificato
+    /// dopo la fine del turno esce, anche se la baseline non lo conosceva.
+    #[test]
+    fn il_confronto_con_la_fine_del_turno_lascia_fuori_chi_e_cambiato_dopo() {
+        let baseline = vec![SnapshotEntry {
+            path: "sporco.txt".to_string(),
+            hash: "h0".to_string(),
+        }];
+        let end = vec![
+            SnapshotEntry {
+                path: "a.txt".to_string(),
+                hash: "h1".to_string(),
+            },
+            SnapshotEntry {
+                path: "cancellato.txt".to_string(),
+                hash: String::new(),
+            },
+        ];
+        let now = vec![
+            SnapshotEntry {
+                path: "a.txt".to_string(),
+                hash: "h1".to_string(),
+            },
+            SnapshotEntry {
+                path: "cancellato.txt".to_string(),
+                hash: String::new(),
+            },
+            // Creato dopo la fine del turno: non c'era in `end`.
+            SnapshotEntry {
+                path: "dopo.txt".to_string(),
+                hash: "h9".to_string(),
+            },
+            // Sporco prima ed estraneo al turno: non e' nemmeno un candidato.
+            SnapshotEntry {
+                path: "sporco.txt".to_string(),
+                hash: "h0".to_string(),
+            },
+        ];
+        assert_eq!(
+            turn_paths(&baseline, Some(&end), &now),
+            vec!["a.txt".to_string(), "cancellato.txt".to_string()]
+        );
+        // Senza `end` la regola resta quella di prima (prima prova del turno).
+        assert_eq!(
+            turn_paths(&baseline, None, &now),
+            vec![
+                "a.txt".to_string(),
+                "cancellato.txt".to_string(),
+                "dopo.txt".to_string()
+            ]
+        );
     }
 
     // ── RV-G1: l'istantanea non dipende dal fine riga ─────────────────────

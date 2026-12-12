@@ -412,6 +412,24 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
     restrict(path, 0o700)
 }
 
+/// Il socket locale esiste solo su unix: senza trasporto un token non
+/// servirebbe a nessuno, e `restrict` non puo' dare al file credenziale i
+/// permessi 0600 che lo proteggono. Creare o modificare un client si rifiuta
+/// con lo stesso messaggio del server, invece di lasciare credenziali
+/// inutilizzabili sul disco.
+#[cfg(unix)]
+fn require_transport() -> Result<(), String> {
+	Ok(())
+}
+
+#[cfg(not(unix))]
+fn require_transport() -> Result<(), String> {
+	Err(crate::tr!(
+		"L'accesso agenti locale non e' ancora disponibile su questo sistema".to_string(),
+		"Local agent access is not available on this platform yet".to_string()
+	))
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::fs_atomic::atomic_write(path, bytes)?;
     restrict(path, 0o600)
@@ -575,6 +593,7 @@ impl AgentAccess {
         projects: &[String],
         all_projects: bool,
     ) -> Result<ClientView, String> {
+        require_transport()?;
         let (name, scopes, projects) = validate_client_input(name, scopes, projects)?;
         let mut config = self.config.lock();
         if config.clients.len() >= MAX_CLIENTS {
@@ -637,6 +656,7 @@ impl AgentAccess {
         projects: &[String],
         all_projects: bool,
     ) -> Result<(), String> {
+        require_transport()?;
         let mut config = self.config.lock();
         let Some(index) = config.clients.iter().position(|client| client.id == id) else {
             return Err(crate::tr!(

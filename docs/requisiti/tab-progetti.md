@@ -6,7 +6,7 @@ Discussione del 2026-11-12/13, domande Q1–Q27 della sessione corrente. Il 2026
 
 Il prototipo esplorativo è `proto/project-tabs-interaction.html` (non versionato). La storia delle revisioni e delle decisioni è nel diario di progetto. Il prototipo usa dati in memoria e operazioni simulate: non è codice da trasferire integralmente nell'app.
 
-Per tutti gli ID sotto: stato **attivo** salvo diversa indicazione. Implementazione Svelte integrata nella Principale il 2026-11-13; verifiche di tipi, regressioni e smoke UI registrate sotto. La copertura è **parziale**, non una certificazione end-to-end di ogni scenario desktop/nativo; approvazione, implementazione e prova restano distinte.
+Per tutti gli ID sotto: stato **attivo** salvo diversa indicazione. TPR-034, TPR-035 e TPR-036 sono **rimossi il 2026-11-13** con conferma dedicata Q26 (tabella «Cutover delle azioni e confini»); le capacità dell'app restano dove indicato lì. Implementazione Svelte integrata nella Principale il 2026-11-13; verifiche di tipi, regressioni e smoke UI registrate sotto. La copertura è **parziale**, non una certificazione end-to-end di ogni scenario desktop/nativo; approvazione, implementazione e prova restano distinte.
 
 Motivazione iniziale, utente 2026-11-12: «il popover compare all'hover ma i menu dentro si aprono solo al click [...] non ho più il mouse sopra e quindi si chiude subito». Obiettivo: ridurre il sovraccarico e rendere stabili e prevedibili le interazioni.
 

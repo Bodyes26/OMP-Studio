@@ -151,8 +151,12 @@ export interface AgentAccessContext {
 	): void;
 	/** Progetti registrati in Studio, aperti o chiusi. */
 	knownProjects(): AgentKnownProject[];
-	/** Cartelle della radice dei progetti; `root` nullo se non e' impostata. */
-	projectFolders(): Promise<{ root: string | null; folders: AgentProjectFolder[] }>;
+	/**
+	 * Cartelle della radice dei progetti; `root` nullo se non e' impostata.
+	 * `truncated` dice che il tetto dei repository annidati e' stato raggiunto
+	 * e che l'elenco non e' completo.
+	 */
+	projectFolders(): Promise<{ root: string | null; folders: AgentProjectFolder[]; truncated: boolean }>;
 	/**
 	 * Apre o riapre senza cambiare il progetto in primo piano: un progetto
 	 * registrato per percorso, oppure una cartella diretta della radice
@@ -443,9 +447,11 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			results.push({ projectId: known.id, name: known.name, open: false, state: 'closed' });
 		}
 		let root: string | null = null;
+		let truncated = false;
 		if (client.allProjects) {
 			const listing = await ctx.projectFolders();
 			root = listing.root;
+			truncated = listing.truncated;
 			for (const folder of listing.folders) {
 				const key = ctx.projectKey(folder.path);
 				if (folder.openProjectId || openPaths.has(key) || knownPaths.has(key) || !matches(folder.folder)) continue;
@@ -455,6 +461,9 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		return {
 			scope: client.allProjects ? 'all' : 'selected',
 			projectRootConfigured: client.allProjects ? root !== null : undefined,
+			// Il tetto dei repository annidati e' stato raggiunto: chi legge sa
+			// che una cartella che cerca puo' essere fuori da questo elenco.
+			...(truncated ? { truncated: true } : {}),
 			projects: results.slice(0, MAX_SEARCH_RESULTS),
 			more: results.length > MAX_SEARCH_RESULTS
 		};
@@ -852,12 +861,32 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 const JOB_FIELDS_WITHOUT_READ: Record<string, true> = { ref: true, status: true, reason: true, attention: true, final: true, destination: true };
 
 /**
+ * Campi dell'anteprima visibili anche senza `read`: riferimento ed esito del
+ * render. Titolo, percorso del file ed errori raccontano cosa c'e' dentro il
+ * progetto, che senza `read` non si legge.
+ */
+const PREVIEW_FIELDS_WITHOUT_READ: Record<string, true> = { previewId: true, kind: true, render: true, width: true, height: true };
+
+/**
  * Accodare, avviare o annullare non da' il diritto di leggere il lavoro: a
  * chi non ha `read` restano riferimenti ed esito, non riepilogo, domande,
- * anteprime o corsia (rilievo 14 della review notturna).
+ * anteprime o corsia (rilievo 14 della review notturna). La stessa regola
+ * vale per `present_preview`, che restituisce anteprima e `where`: senza
+ * `read` il percorso del file e il nome della corsia non devono uscire.
  */
 function withoutReadDetails(client: AgentPrincipal, payload: Record<string, unknown>): Record<string, unknown> {
-	const job = payload.job;
-	if (client.scopes.includes('read') || !job || typeof job !== 'object') return payload;
-	return { ...payload, job: Object.fromEntries(Object.entries(job).filter(([key]) => JOB_FIELDS_WITHOUT_READ[key])) };
+	if (client.scopes.includes('read')) return payload;
+	let reduced = payload;
+	const { job, preview } = payload;
+	if (job && typeof job === 'object' && !Array.isArray(job)) {
+		reduced = { ...reduced, job: Object.fromEntries(Object.entries(job).filter(([key]) => JOB_FIELDS_WITHOUT_READ[key])) };
+	}
+	if (preview && typeof preview === 'object' && !Array.isArray(preview)) {
+		reduced = { ...reduced, preview: Object.fromEntries(Object.entries(preview).filter(([key]) => PREVIEW_FIELDS_WITHOUT_READ[key])) };
+	}
+	if ('where' in reduced) {
+		const { where: _where, ...rest } = reduced;
+		reduced = rest;
+	}
+	return reduced;
 }

@@ -54,6 +54,8 @@ class FakeClient {
 	id = 7;
 	isOpen = true;
 	sent: string[] = [];
+	/** Sessioni chieste a `open`: serve alle prove sulla ripresa superata. */
+	opened: (string | null)[] = [];
 	pageResponder: () => Promise<{ messages?: unknown[]; totalMessages?: number }> = async () => ({ messages: [] });
 
 	onEvent(handler: (event: AgentSessionEvent) => void): () => void {
@@ -77,6 +79,10 @@ class FakeClient {
 	async respondUi() {}
 	async abortAndRestoreQueue() {
 		return null;
+	}
+	async open(_cwd: string, resume?: string | null) {
+		this.opened.push(resume ?? null);
+		this.isOpen = true;
 	}
 	async abort() {}
 	async forceKill() {}
@@ -223,6 +229,64 @@ describe('Compattazione a run vivo (S4-05)', () => {
 		page.resolve({ messages: [{ role: 'user', content: 'prima', timestamp: 1 }] });
 		client.emit({ type: 'agent_end', isTerminal: true } as AgentSessionEvent);
 		await until(() => userTexts(session).includes('prima'), 'a fine run la ricostruzione rinviata deve leggere lo storico');
+	});
+
+	it('una compattazione automatica interrotta o fallita non si racconta come riuscita', async () => {
+		const { session, client } = openSession('/tmp/compaction-fallita');
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+
+		// Stop dell'utente: la voce «in corso» sparisce, senza finto successo
+		// e senza un errore che l'utente non ha causato.
+		client.emit({ type: 'auto_compaction_start' });
+		assert.equal(
+			session.entries.filter((entry) => entry.kind === 'compaction').length,
+			1,
+			'la voce di avanzamento compare'
+		);
+		client.emit({ type: 'auto_compaction_end', aborted: true } as AgentSessionEvent);
+		assert.equal(
+			session.entries.filter((entry) => entry.kind === 'compaction').length,
+			0,
+			'interrotta: non diventa «compattato»'
+		);
+		assert.equal(
+			session.entries.filter((entry) => entry.kind === 'notice' && entry.level === 'error').length,
+			0,
+			'interrotta da noi: nessun errore da mostrare'
+		);
+
+		// Guasto vero: la voce sparisce e il motivo finisce negli avvisi.
+		client.emit({ type: 'auto_compaction_start' });
+		client.emit({ type: 'auto_compaction_end', errorMessage: 'contesto non leggibile' } as AgentSessionEvent);
+		assert.equal(
+			session.entries.filter((entry) => entry.kind === 'compaction').length,
+			0,
+			'fallita: non diventa «compattato»'
+		);
+		assert.equal(
+			session.entries.filter((entry) => entry.kind === 'notice' && entry.level === 'error').length,
+			1,
+			'il motivo deve arrivare all utente'
+		);
+		assert.ok(
+			session.entries.some(
+				(entry) =>
+					entry.kind === 'notice' &&
+					entry.level === 'error' &&
+					entry.message.includes('contesto non leggibile')
+			),
+			'il messaggio riporta il motivo del guasto'
+		);
+
+		// `errorMessage: ''` arriva anche sugli esiti riusciti: un campo vuoto
+		// non deve trasformare una compattazione riuscita in un fallimento.
+		client.emit({ type: 'auto_compaction_start' });
+		client.emit({ type: 'auto_compaction_end', errorMessage: '' } as AgentSessionEvent);
+		assert.ok(
+			session.entries.some((entry) => entry.kind === 'compaction' && !entry.running),
+			'campo vuoto: la voce resta e si chiude come riuscita'
+		);
 	});
 });
 
@@ -592,6 +656,25 @@ describe('Riapertura della stessa sessione (PF-S3)', () => {
 
 		await session.reopen('A');
 		assert.equal(closes, 1, 'la conversazione viva e\' un\'altra: si cambia davvero');
+	});
+
+	it('una ripresa superata non apre: vince quella chiesta dopo', async () => {
+		const { session, client } = openSession('/tmp/riapertura-superata');
+		client.close = async () => {
+			client.isOpen = false;
+		};
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && session.sessionId === 'S', 'la sessione deve insediarsi su S');
+
+		// Due riprese ravvicinate sullo stesso processo: dentro `reopen` la
+		// seconda supersede la prima. `reopen` dice quale e' atterrata, ed e'
+		// quel valore che `+page.svelte` usa per non riaprire i tab di una
+		// chat mai aperta.
+		const [firstLanded, secondLanded] = await Promise.all([session.reopen('A'), session.reopen('B')]);
+
+		assert.deepEqual(client.opened, ['B'], 'si apre solo l ultima sessione chiesta');
+		assert.equal(firstLanded, false, 'la ripresa superata non risulta atterrata');
+		assert.equal(secondLanded, true, 'l ultima ripresa atterra');
 	});
 });
 });

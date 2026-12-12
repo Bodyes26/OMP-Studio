@@ -141,6 +141,12 @@ class SetupFlow {
 	githubSkipped = $state(false);
 
 	private unlistenInstall: UnlistenFn | null = null;
+	/**
+	 * Generazione degli ascolti del motore: cresce a ogni chiusura. Un `listen`
+	 * che risolve dopo la chiusura della finestra si disiscrive da solo, se no
+	 * l'ascolto resterebbe attaccato alla prossima apertura.
+	 */
+	private engineEventsGeneration = 0;
 	private job: EngineJob | null = null;
 
 	/** Versione scelta nell'Aspetto: è la stessa che Studio applica subito. */
@@ -301,9 +307,11 @@ class SetupFlow {
 			error: null,
 			diagnostic: null
 		};
-		await this.ensureEngineEvents();
-
 		try {
+			// Dentro il `try`: i chiamanti lanciano questo metodo con `void`, e
+			// un `listen` fallito lascerebbe `job` valorizzato in «download» per
+			// sempre (`applyStatusToEngine` esce quando `job` c'e').
+			await this.ensureEngineEvents();
 			if (kind === 'update') {
 				await invoke('run_omp_update');
 			} else {
@@ -342,8 +350,8 @@ class SetupFlow {
 		if (this.unlistenInstall) return;
 		// `listen` risolve in modo asincrono: se la finestra si chiude prima, la
 		// pulizia trova il campo vuoto e il listener resterebbe attaccato alla
-		// prossima apertura.
-		let disposed = false;
+		// prossima apertura. La generazione dice se la chiusura e' avvenuta.
+		const generation = this.engineEventsGeneration;
 		const unlisten = await listen<InstallProgress>('setup://install-progress', (event) => {
 			const payload = event.payload;
 			if (payload.status === 'error') {
@@ -363,11 +371,12 @@ class SetupFlow {
 				percentage: payload.percentage
 			};
 		});
-		if (disposed) unlisten();
+		if (generation !== this.engineEventsGeneration) unlisten();
 		else this.unlistenInstall = unlisten;
 	}
 
 	private stopEngineEvents() {
+		this.engineEventsGeneration += 1;
 		this.unlistenInstall?.();
 		this.unlistenInstall = null;
 	}

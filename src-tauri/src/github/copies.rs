@@ -9,7 +9,7 @@
 //! sporchi; se li toccano si mettono da parte con un'istantanea e si
 //! riapplicano (R-MI-47). Le modifiche non committate non viaggiano mai da
 //! sole fra le macchine: si spostano con un'istantanea esplicita quando si
-//! cambia macchina. Il diario (`docs/diario/**`) ha l'unione per righe negli
+//! cambia macchina. Il diario (`docs/diario/**/*.md`) ha l'unione per righe negli
 //! attributi locali del repository (R-MI-59); quando git unisce due storie
 //! divergenti senza conflitti, chiunque costruisce lo stesso commit di unione
 //! — genitori nell'ordine degli id delle macchine, date dei genitori,
@@ -30,7 +30,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -66,6 +66,17 @@ const BUNDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
 /// `hash-object --stdin-paths` leggono migliaia di file in un solo processo,
 /// ma non devono restare appesi tenendo la `SyncGuard`.
 const SNAPSHOT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Tempo concesso a un git di questo modulo (RV-G6). Prima non c'era: un git
+/// appeso teneva presa la `SyncGuard` del repository per sempre, e con lei
+/// ogni operazione che aspetta lo stesso diritto (un salvataggio dell'editor
+/// compreso). Due minuti sono oltre qualunque comando locale delle copie; i
+/// trasferimenti fra macchine hanno il proprio tetto (`BUNDLE_TIMEOUT`).
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Scadenza abbassata dai test per una sola cartella, cosi' il ramo della
+/// scadenza si prova senza aspettare due minuti e senza accorciare i git
+/// degli altri test che girano in parallelo.
+#[cfg(test)]
+static TEST_TIMEOUT: Mutex<Option<(PathBuf, std::time::Duration)>> = Mutex::new(None);
 const STUDIO_IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "OMP Studio"),
     ("GIT_AUTHOR_EMAIL", "studio@omp.local"),
@@ -213,29 +224,51 @@ fn git_output(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.filemode=false"])
         .current_dir(dir).args(args).envs(env.iter().copied())
-        .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0");
     // Le letture in polling non devono contendere `index.lock` con gli agenti
     // che committano nello stesso repository (S8-08); le scritture lo lasciano.
     if read_only(args) { cmd.env("GIT_OPTIONAL_LOCKS", "0"); }
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let mut child = cmd.spawn().map_err(|error| format!("git {}: {error}", args.join(" ")))?;
-    if let Some(input) = stdin {
-        // Scrittura in un thread: con molti dati git potrebbe riempire stdout
-        // prima di aver letto tutto stdin.
-        let mut pipe = child.stdin.take().ok_or("git stdin unavailable")?;
-        let input = input.to_vec();
-        std::thread::spawn(move || { let _ = pipe.write_all(&input); });
-    }
-    let output = child.wait_with_output().map_err(|error| explain_disk_full(error.to_string()))?;
+    // Scadenza e pipe drenate dalla stessa funzione dei commit di fine turno:
+    // allo scadere l'albero viene abbattuto, quindi al ritorno non resta un
+    // git appeso a tenere la `SyncGuard`.
+    let timeout = git_timeout(dir);
+    let output = match super::turn_commit::capture_git_with_timeout(&mut cmd, stdin, timeout) {
+        Ok(Some(out)) => out,
+        Ok(None) => return Err(git_timeout_error(args, timeout)),
+        Err(error) => return Err(format!("git {}: {error}", args.join(" "))),
+    };
     // PF-G1: una scrittura Git cambia lo stato che la cache serve; la prossima
     // lettura deve rileggere (in produzione lo direbbe anche il watcher).
     if !read_only(args) {
         crate::git_state::invalidate(dir);
     }
     Ok(output)
+}
+
+/// La scadenza di un git per `dir`. In produzione e' `GIT_TIMEOUT`; i test la
+/// abbassano per una sola cartella (`TEST_TIMEOUT`).
+fn git_timeout(dir: &Path) -> std::time::Duration {
+    #[cfg(test)]
+    if let Ok(configured) = TEST_TIMEOUT.lock() {
+        if let Some((path, timeout)) = configured.as_ref() {
+            if dir.starts_with(path) {
+                return *timeout;
+            }
+        }
+    }
+    let _ = dir;
+    GIT_TIMEOUT
+}
+
+/// Errore di un git che non ha risposto entro `timeout` (RV-G6).
+fn git_timeout_error(args: &[&str], timeout: std::time::Duration) -> String {
+    crate::tr!(
+        format!("git {} non ha risposto entro {} secondi", args.join(" "), timeout.as_secs()),
+        format!("git {} did not answer within {} seconds", args.join(" "), timeout.as_secs())
+    )
+    .to_string()
 }
 
 /// Errore di git per un esito inatteso, con lo stderr quando c'e'.
@@ -295,12 +328,19 @@ fn git_allow_failure(dir: &Path, args: &[&str]) -> Result<(bool, Vec<u8>), Strin
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.filemode=false"])
         .current_dir(dir).args(args)
-        .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0");
     if read_only(args) { cmd.env("GIT_OPTIONAL_LOCKS", "0"); }
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+    // Anche questa lettura ha la scadenza: `merge-tree` su un repository
+    // grande e' lento, ma un git fermo non deve tenere la guardia del
+    // repository (e l'attesa dei salvataggi) all'infinito.
+    let timeout = git_timeout(dir);
+    let out = match super::turn_commit::capture_git_with_timeout(&mut cmd, None, timeout) {
+        Ok(Some(out)) => out,
+        Ok(None) => return Err(git_timeout_error(args, timeout)),
+        Err(error) => return Err(format!("git {}: {error}", args.join(" "))),
+    };
     Ok((out.status.success(), out.stdout))
 }
 
@@ -917,6 +957,29 @@ fn ensure_free(worktree: &Path, busy: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `core.hooksPath` di un processo git che non deve eseguire gli hook del
+/// progetto: una cartella dentro `.git` che non esiste (in un worktree
+/// collegato `.git` e' un file, quindi anche li' il percorso non esiste).
+///
+/// Vive qui perche' la usano sia gli avanzamenti automatici delle copie sia i
+/// commit di fine turno (`turn_commit`): una sola definizione, cosi' le due
+/// regole non possono divergere.
+pub(crate) fn no_hooks_path(dir: &Path) -> String {
+    format!("core.hooksPath={}", dir.join(".git/omp-no-hooks").display())
+}
+
+/// Fast-forward automatico senza gli hook del progetto.
+///
+/// `git merge` esegue `post-merge`: un hook lento o appeso (o che apre una
+/// finestra di sistema) terrebbe presa la `SyncGuard` del repository, e con
+/// lei ogni salvataggio dell'editor in attesa. `core.hooksPath` punta a una
+/// cartella inesistente solo per questo processo: i merge chiesti dall'utente
+/// conservano i loro hook.
+fn merge_fast_forward(dir: &Path, to: &str) -> Result<(), String> {
+    let hooks = no_hooks_path(dir);
+    git(dir, &["-c", &hooks, "merge", "--ff-only", "--quiet", to]).map(|_| ())
+}
+
 /// Sposta la branch di questa cartella da `from` a `to` conservando le
 /// modifiche non committate (R-MI-47).
 fn move_branch(worktree: &Path, branch: &str, from: &str, to: &str) -> Result<(), String> {
@@ -929,7 +992,7 @@ fn move_branch(worktree: &Path, branch: &str, from: &str, to: &str) -> Result<()
         // Il fast-forward lascia intatte le modifiche che non tocca; se git
         // rifiuta lo stesso (file non tracciato da sovrascrivere) l'errore
         // arriva al chiamante e la copia resta «da aggiornare».
-        return git(worktree, &["merge", "--ff-only", "--quiet", to]).map(|_| ());
+        return merge_fast_forward(worktree, to);
     }
     advance_with_snapshot(worktree, branch, from, to)
 }
@@ -1034,7 +1097,7 @@ fn snapshot_advance(worktree: &Path, to: &str) -> Result<(), String> {
     let Some(snapshot) = local_snapshot_for(worktree, "advance")? else {
         // Tra il controllo dei file sporchi e qui l'utente ha rimesso a posto
         // tutto: non c'e' niente da mettere da parte.
-        return git(worktree, &["merge", "--ff-only", "--quiet", to]).map(|_| ());
+        return merge_fast_forward(worktree, to);
     };
     let pending = super::restore::begin(worktree, &snapshot)?;
     // Le due versioni si uniscono separatamente (stage e disco) e prima di
@@ -1064,7 +1127,7 @@ fn snapshot_advance(worktree: &Path, to: &str) -> Result<(), String> {
         // Cartella pulita rispetto a `from`: l'istantanea e' gia' nei commit
         // temporanei, quindi si possono togliere anche i file nuovi.
         clear_worktree(worktree, &snapshot)?;
-        git(worktree, &["merge", "--ff-only", "--quiet", to])?;
+        merge_fast_forward(worktree, to)?;
         // `read-tree -m -u` scrive nel working tree il risultato della fusione
         // del disco; il `read-tree` finale mette in stage la sua versione,
         // senza accorpare le due (S11-G1).
@@ -1378,7 +1441,11 @@ fn is_growing_file(path: &str) -> bool {
     // `./` ne' `/` iniziali: le due forme si normalizzano qui invece di
     // lasciare che un chiamante futuro le passi cosi' come sono.
     let path = path.trim_start_matches("./").trim_start_matches('/');
-    if path.starts_with(JOURNAL_DIR) { return true; }
+    // Il diario unisce solo i suoi file di testo, come la regola in
+    // `UNION_ATTRIBUTES`: prima bastava stare sotto `docs/diario/`, quindi
+    // anche un'immagine o un PDF del diario risultava «file che cresce» e
+    // git provava a unirlo per righe, rovinandolo.
+    if path.strip_prefix(JOURNAL_DIR).is_some_and(|rest| !rest.is_empty() && rest.ends_with(".md")) { return true; }
     // `CHANGELOG*.md` alla radice: il modello di `info/attributes` non ha
     // cartelle, quindi basta il nome del file.
     if !path.contains('/') && path.starts_with("CHANGELOG") && path.ends_with(".md") { return true; }
@@ -1393,10 +1460,16 @@ fn is_growing_file(path: &str) -> bool {
 /// progetto. Fuori da qui nessun file riceve regole: un `merge=union` su
 /// codice o JSON non e' una fusione, e' un file rotto.
 const UNION_ATTRIBUTES: [&str; 3] = [
-    "docs/diario/** merge=union",
+    // Solo i file di testo: con `docs/diario/**` anche un binario del diario
+    // riceveva `merge=union`, che su un'immagine o un PDF non unisce niente e
+    // lascia un file rotto. `**/` copre le sottocartelle, `*.md` no.
+    "docs/diario/**/*.md merge=union",
     "CHANGELOG*.md merge=union",
     "docs/progetto/*.md merge=union",
 ];
+
+/// Regola scritta dalle Nightly precedenti, sostituita da `docs/diario/**/*.md`.
+const LEGACY_DIARY_PATTERN: &str = "docs/diario/**";
 
 /// Dichiara l'unione per righe dei file che crescono da soli negli attributi
 /// locali del repository (R-MI-59, R-MI-72).
@@ -1417,25 +1490,60 @@ pub(crate) fn ensure_journal_union(dir: &Path) -> Result<(), String> {
     };
     let info = Path::new(&common).join("info");
     let attributes = info.join("attributes");
-    let existing = std::fs::read_to_string(&attributes).unwrap_or_default();
+    // Si legge in byte, non come testo: una regola che non e' UTF-8 e'
+    // comunque una regola dell'utente e va conservata com'e'. Solo l'assenza
+    // del file significa «nessuna regola»: qualunque altro errore di lettura
+    // (permessi, I/O) non deve diventare una riscrittura che cancella le
+    // regole gia' scritte.
+    let existing = match std::fs::read(&attributes) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(explain_disk_full(error.to_string())),
+    };
     // Solo le righe che mancano: il giro periodico delle copie passa di qui
     // ogni minuto, quindi il caso normale deve costare una sola lettura.
     let missing: Vec<&str> = UNION_ATTRIBUTES.into_iter().filter(|attribute| {
         let mut parts = attribute.split_whitespace();
         let (pattern, rule) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        !existing.lines().any(|line| {
-            let mut fields = line.split_whitespace();
-            fields.next() == Some(pattern) && fields.next() == Some(rule)
-        })
+        !has_attribute(&existing, pattern, rule)
     }).collect();
-    if missing.is_empty() { return Ok(()); }
+    // Le Nightly scrivevano `docs/diario/** merge=union`, che copre anche i
+    // binari: senza toglierla la regola nuova non cambierebbe nulla sulle
+    // copie gia' configurate. Si toglie solo quella riga esatta.
+    let legacy = has_attribute(&existing, LEGACY_DIARY_PATTERN, "merge=union");
+    if missing.is_empty() && !legacy { return Ok(()); }
+    let mut content = if legacy {
+        let kept: Vec<&[u8]> = existing
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !has_attribute(line, LEGACY_DIARY_PATTERN, "merge=union"))
+            .collect();
+        kept.join(&b'\n')
+    } else {
+        existing
+    };
     // Si aggiungono in coda senza riformattare: una riga senza a capo finale
     // resterebbe incollata alla nostra.
-    let mut content = existing;
-    if !content.is_empty() && !content.ends_with('\n') { content.push('\n'); }
-    for attribute in missing { content.push_str(attribute); content.push('\n'); }
+    if !content.is_empty() && !content.ends_with(b"\n") { content.push(b'\n'); }
+    for attribute in missing {
+        content.extend_from_slice(attribute.as_bytes());
+        content.push(b'\n');
+    }
     std::fs::create_dir_all(&info).map_err(|error| explain_disk_full(error.to_string()))?;
-    std::fs::write(&attributes, content).map_err(|error| explain_disk_full(error.to_string()))
+    // Scrittura atomica: un errore o un crash a meta' non deve lasciare
+    // `info/attributes` troncato, cioe' senza le regole dell'utente.
+    crate::fs_atomic::atomic_write(&attributes, &content).map_err(explain_disk_full)
+}
+
+/// Vero se `existing` ha gia' una riga con esattamente `pattern` e `rule`.
+///
+/// Il confronto e' sui byte: le righe non UTF-8 dell'utente non impediscono
+/// di riconoscere le nostre (e quindi non si riscrivono), e i separatori
+/// ASCII coprono anche il fine riga CRLF.
+fn has_attribute(existing: &[u8], pattern: &str, rule: &str) -> bool {
+    existing.split(|byte| *byte == b'\n').any(|line| {
+        let mut fields = line.split(|byte| byte.is_ascii_whitespace()).filter(|field| !field.is_empty());
+        fields.next() == Some(pattern.as_bytes()) && fields.next() == Some(rule.as_bytes())
+    })
 }
 
 /// `ensure_journal_union` senza esito: chi chiama non deve fermarsi se gli
@@ -1517,7 +1625,7 @@ fn merge_branches(dir: &Path, branch: &str, local_id: Option<&str>, peer_id: &st
             if dirty.iter().any(|path| touched.contains(path)) {
                 advance_with_snapshot(worktree, branch, mine, &union)?;
             } else {
-                git(worktree, &["merge", "--ff-only", "--quiet", &union])?;
+                merge_fast_forward(worktree, &union)?;
             }
         }
     }
@@ -2140,6 +2248,13 @@ static SYNCING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::defaul
 const GUARD_ATTEMPTS: u32 = 10;
 const GUARD_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// Quanto un salvataggio dell'editor aspetta un giro delle copie gia' in corso
+/// prima di rispondere «occupato» (`acquire_for_save`). Dieci secondi coprono
+/// un avanzamento con istantanea e ritorno indietro — i suoi git hanno una
+/// scadenza — senza lasciare l'editor appeso per tutto un trasferimento fra
+/// macchine.
+const SAVE_GUARD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Una serie di git alla volta per repository, condivisa da ogni comando di
 /// Studio che scrive sul repository (R-MI-26, R-MI-71, R-MI-73, R-MI-74): chi
 /// ha bisogno dello stesso diritto la prende da qui, cosi' due `git` non si
@@ -2182,6 +2297,17 @@ fn guard_key(path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
+/// Vero se `path` sta dentro un repository git: `.git` in una cartella
+/// genitore, cartella o file (una corsia e' un worktree, quindi ha il file).
+///
+/// Serve a `file_write`, che prende la guardia del repository solo dove un
+/// giro delle copie puo' davvero toccare i file: fuori da un repository un
+/// salvataggio non deve pagare l'attesa ne' un processo git di scoperta per
+/// ogni scrittura.
+pub(crate) fn inside_repository(path: &Path) -> bool {
+    path.ancestors().any(|dir| dir.join(".git").exists())
+}
+
 impl SyncGuard {
     /// Il giro serializzato di un repository: chi deve stare fuori dalla
     /// cartella mentre un'altra operazione git la muove (R-MI-71/R-MI-73)
@@ -2212,6 +2338,29 @@ impl SyncGuard {
             if attempt + 1 < GUARD_ATTEMPTS { std::thread::sleep(GUARD_WAIT); }
         }
         Ok(None)
+    }
+
+    /// La guardia di un salvataggio dell'editor.
+    ///
+    /// Un avanzamento automatico delle copie svuota il working tree e riscrive
+    /// l'istantanea (`snapshot_advance`), e un ritorno indietro fa
+    /// `reset --hard` (`restore_local_snapshot`): un file scritto in quella
+    /// finestra sparisce, e l'editor col buffer pulito ricarica il contenuto
+    /// vecchio senza dire niente. Il salvataggio prende la stessa guardia
+    /// delle operazioni git, quindi cade prima o dopo il giro, mai in mezzo.
+    ///
+    /// L'attesa e' piu' lunga di `acquire_waiting` — un salvataggio chiesto
+    /// dall'utente non deve fallire per una collisione di un istante — ma
+    /// limitata: durante un trasferimento fra macchine il giro puo' durare a
+    /// lungo, e oltre `SAVE_GUARD_WAIT` si risponde «occupato» lasciando il
+    /// buffer sporco nell'editor, invece di restare appesi.
+    pub(crate) fn acquire_for_save(path: &str) -> Result<Option<Self>, String> {
+        let deadline = Instant::now() + SAVE_GUARD_WAIT;
+        loop {
+            if let Some(guard) = Self::try_acquire(path)? { return Ok(Some(guard)); }
+            if Instant::now() >= deadline { return Ok(None); }
+            std::thread::sleep(GUARD_WAIT);
+        }
     }
 }
 impl Drop for SyncGuard {
@@ -3168,12 +3317,15 @@ mod tests {
         // La classificazione deve coincidere con `UNION_ATTRIBUTES`: se
         // divergesse, due macchine unirebbero un file e la striscia direbbe
         // «conflitto risolto» su un file che nessuno ha unito per righe.
-        for growing in ["docs/diario/2026-11.md", "CHANGELOG.md", "CHANGELOG.en.md", "docs/progetto/scopo.md",
+        for growing in ["docs/diario/2026-11.md", "docs/diario/2026/11.md", "./docs/diario/2026-11.md",
+            "CHANGELOG.md", "CHANGELOG.en.md", "docs/progetto/scopo.md",
             "./CHANGELOG.md", "/docs/progetto/scopo.md"] {
             assert!(is_growing_file(growing), "{growing} doveva essere un file che cresce");
         }
         for other in ["a.txt", "src/a.ts", "README.md", "docs/progetto/sub/scopo.md",
-            "docs/progetto/scopo.txt", "CHANGELOG.md.bak", "docs/altro.md", "docs/diario"] {
+            "docs/progetto/scopo.txt", "CHANGELOG.md.bak", "docs/altro.md", "docs/diario",
+            // Il diario unisce solo i file di testo: un binario no.
+            "docs/diario/schema.pdf", "docs/diario/foto.png", "docs/diario/schema.md.bak"] {
             assert!(!is_growing_file(other), "{other} non deve valere come file che cresce");
         }
     }
@@ -3331,8 +3483,13 @@ mod tests {
         ensure_journal_union(&mac).unwrap();
         ensure_journal_union(&mac).unwrap();
         let content = std::fs::read_to_string(&attributes).unwrap();
-        assert_eq!(content, "*.bin binary\ndocs/diario/** merge=union\nCHANGELOG*.md merge=union\ndocs/progetto/*.md merge=union\n");
+        assert_eq!(content, "*.bin binary\ndocs/diario/**/*.md merge=union\nCHANGELOG*.md merge=union\ndocs/progetto/*.md merge=union\n");
         assert_eq!(run(&mac, &["check-attr", "merge", "--", "docs/diario/2026-11.md"]), "docs/diario/2026-11.md: merge: union");
+        // `**/` copre anche le sottocartelle del diario.
+        assert_eq!(run(&mac, &["check-attr", "merge", "--", "docs/diario/2026/11.md"]), "docs/diario/2026/11.md: merge: union");
+        // Un binario del diario non e' testo: `merge=union` lo rovinerebbe.
+        assert_eq!(run(&mac, &["check-attr", "merge", "--", "docs/diario/schema.pdf"]), "docs/diario/schema.pdf: merge: unspecified");
+        assert_eq!(run(&mac, &["check-attr", "merge", "--", "docs/diario/foto.png"]), "docs/diario/foto.png: merge: unspecified");
         assert_eq!(run(&mac, &["check-attr", "merge", "--", "CHANGELOG.md"]), "CHANGELOG.md: merge: union");
         assert_eq!(run(&mac, &["check-attr", "merge", "--", "docs/progetto/architettura.md"]), "docs/progetto/architettura.md: merge: union");
         // Nessun altro file riceve la regola: il codice non si unisce per righe.
@@ -3354,6 +3511,145 @@ mod tests {
         let content = std::fs::read_to_string(mac.join(".git/info/attributes")).unwrap();
         assert!(content.contains("CHANGELOG*.md merge=union"), "{content}");
         assert!(content.contains("docs/progetto/*.md merge=union"), "{content}");
+    }
+
+    #[test]
+    fn the_journal_attributes_of_a_non_utf8_file_survive() {
+        // R-MI-59: `info/attributes` e' un file dell'utente e puo' contenere
+        // byte che non sono UTF-8 (regole scritte a mano in un'altra
+        // codifica). Prima la lettura con `read_to_string` falliva, il
+        // ripiego vuoto faceva riscrivere il file con le sole righe di Studio
+        // e le regole dell'utente sparivano per sempre.
+        let (_root, mac, _win) = pair();
+        ensure_journal_union(&mac).unwrap();
+        let attributes = mac.join(".git/info/attributes");
+        let original: &[u8] = b"*.bin binary\n# caf\xe9: regola dell'utente\n";
+        std::fs::write(&attributes, original).unwrap();
+        ensure_journal_union(&mac).unwrap();
+        let content = std::fs::read(&attributes).unwrap();
+        assert!(
+            content.starts_with(original),
+            "le regole dell'utente sono sparite: {}",
+            String::from_utf8_lossy(&content)
+        );
+        assert!(
+            content.ends_with(b"docs/diario/**/*.md merge=union\nCHANGELOG*.md merge=union\ndocs/progetto/*.md merge=union\n"),
+            "{}",
+            String::from_utf8_lossy(&content)
+        );
+        // La seconda passata riconosce le righe gia' scritte e non riscrive:
+        // il contenuto resta identico, byte non UTF-8 compresi.
+        ensure_journal_union(&mac).unwrap();
+        assert_eq!(std::fs::read(&attributes).unwrap(), content);
+    }
+
+    #[test]
+    fn the_nightly_diary_rule_is_replaced_without_touching_user_rules() {
+        // Le Nightly scrivevano `docs/diario/**`, che metteva in unione per
+        // righe anche i binari del diario: la riga va tolta, le altre restano.
+        let (_root, mac, _win) = pair();
+        ensure_journal_union(&mac).unwrap();
+        let attributes = mac.join(".git/info/attributes");
+        std::fs::write(
+            &attributes,
+            "*.bin binary\ndocs/diario/** merge=union\nCHANGELOG*.md merge=union\ndocs/progetto/*.md merge=union\n",
+        )
+        .unwrap();
+        ensure_journal_union(&mac).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&attributes).unwrap(),
+            "*.bin binary\nCHANGELOG*.md merge=union\ndocs/progetto/*.md merge=union\ndocs/diario/**/*.md merge=union\n"
+        );
+    }
+
+    #[test]
+    fn an_attributes_file_that_cannot_be_read_is_an_error_not_a_rewrite() {
+        // Un errore di lettura non e' «nessuna regola»: il ripiego vuoto
+        // riscriveva il file, perdendo quello che c'era. Solo `NotFound` vale
+        // come file nuovo; qui al posto del file c'e' una cartella, quindi la
+        // lettura fallisce per un motivo diverso dall'assenza.
+        let (_root, mac, _win) = pair();
+        ensure_journal_union(&mac).unwrap();
+        let attributes = mac.join(".git/info/attributes");
+        std::fs::remove_file(&attributes).unwrap();
+        std::fs::create_dir_all(&attributes).unwrap();
+        assert!(ensure_journal_union(&mac).is_err(), "un file illeggibile non si riscrive");
+        assert!(attributes.is_dir(), "l'errore non deve sostituire il percorso");
+    }
+
+    #[test]
+    fn an_automatic_fast_forward_does_not_run_the_project_hooks() {
+        // RV-G6: `git merge` esegue `post-merge`, e un hook lento o appeso
+        // terrebbe presa la `SyncGuard` del repository (con ogni salvataggio
+        // dell'editor in attesa). L'avanzamento automatico non lo esegue.
+        let (_root, mac, win) = pair();
+        for dir in [&mac, &win] {
+            let hook = dir.join(".git/hooks/post-merge");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            run(dir, &["checkout", "-q", "-b", "ahead"]);
+            commit(dir, "b.txt", "b");
+            run(dir, &["checkout", "-q", "main"]);
+        }
+        // Controllo: un merge normale esegue l'hook, quindi l'asserzione
+        // sotto misura davvero la neutralizzazione e non un hook che non
+        // partirebbe comunque.
+        #[cfg(unix)]
+        {
+            let target = run(&win, &["rev-parse", "ahead"]);
+            git(&win, &["merge", "--ff-only", "--quiet", &target]).unwrap();
+            assert!(win.join("hook-ran").exists(), "l'hook di un merge normale deve partire");
+        }
+        let target = run(&mac, &["rev-parse", "ahead"]);
+        merge_fast_forward(&mac, &target).unwrap();
+        assert!(!mac.join("hook-ran").exists(), "l'avanzamento automatico non deve eseguire gli hook");
+        assert_eq!(run(&mac, &["rev-parse", "HEAD"]), target);
+    }
+
+    #[test]
+    fn a_git_that_does_not_answer_stops_at_the_deadline() {
+        // RV-G6: un git appeso non deve tenere la `SyncGuard` (e con lei i
+        // salvataggi dell'editor) all'infinito. L'hook `reference-transaction`
+        // fa da git lento: allo scadere il processo viene abbattuto e il
+        // comando risponde con un errore invece di aspettarlo.
+        let (_root, mac, _win) = pair();
+        let hook = mac.join(".git/hooks/reference-transaction");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Controllo: l'hook gira su questa piattaforma. Se non gira (git senza
+        // sh, o troppo vecchio per `reference-transaction`) non c'e' un modo
+        // portabile di rallentare git qui: il ramo della scadenza resta
+        // coperto dal test diretto di `turn_commit::capture_git_with_timeout`.
+        git(&mac, &["update-ref", "refs/heads/prova-hook", "HEAD"]).unwrap();
+        if !mac.join("hook-ran").exists() { return; }
+        std::fs::write(&hook, "#!/bin/sh\nsleep 60\n").unwrap();
+        {
+            let mut configured = TEST_TIMEOUT.lock().unwrap();
+            *configured = Some((mac.clone(), std::time::Duration::from_millis(300)));
+        }
+        let started = Instant::now();
+        let error = git(&mac, &["update-ref", "refs/heads/scadenza", "HEAD"]).unwrap_err();
+        let elapsed = started.elapsed();
+        if let Ok(mut configured) = TEST_TIMEOUT.lock() { *configured = None; }
+        assert!(error.contains("non ha risposto") || error.contains("did not answer"), "{error}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(30),
+            "la scadenza non e' scattata: {elapsed:?}"
+        );
+        assert!(
+            git_optional(&mac, &["rev-parse", "--verify", "-q", "refs/heads/scadenza"]).unwrap().is_none(),
+            "il riferimento non deve restare creato"
+        );
     }
 
     #[test]

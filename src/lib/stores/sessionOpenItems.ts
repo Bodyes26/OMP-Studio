@@ -138,7 +138,12 @@ export interface OpenItemsView {
  *   firma: si scrive appena la sessione c'e'.
  */
 export class SessionOpenItemsTracker {
-	private lastSignature = '';
+	/**
+	 * Ultima firma scritta, per corsia: una sola firma globale si confrontava
+	 * con quella della corsia vista prima, quindi ogni cambio di corsia (o di
+	 * progetto) riscriveva tutto lo storage con contenuti gia' salvati.
+	 */
+	private lastSignatures = new Map<string, string>();
 	/** Per corsia: tab ereditati alla ripresa e ultimo tab attivo visto. */
 	private inherited = new Map<string, { sessionId: string; files: Set<string>; active: string | null }>();
 
@@ -185,8 +190,8 @@ export class SessionOpenItemsTracker {
 			scope: view.scope
 		};
 		const signature = JSON.stringify([view.projectId, view.laneId, items]);
-		if (signature === this.lastSignature || !view.sessionId) return;
-		this.lastSignature = signature;
+		if (signature === this.lastSignatures.get(key) || !view.sessionId) return;
+		this.lastSignatures.set(key, signature);
 		this.store.remember(view.sessionId, items);
 	}
 }

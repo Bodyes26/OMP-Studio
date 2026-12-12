@@ -53,8 +53,13 @@ pub(crate) struct Peer {
     pub last_seen: Option<u64>,
 }
 
+/// `default` sull'intero struct: un `instances.json` parziale (un campo
+/// aggiunto da una versione nuova, o un file scritto a mano) si carica con gli
+/// stessi valori di una configurazione nuova, invece di far fallire il link
+/// per un campo che manca. Nome e relay sono preferenze, non segreti: il nome
+/// ricade su quello della macchina come alla prima apertura.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct Config {
     pub enabled: bool,
     pub name: String,
@@ -62,11 +67,26 @@ pub(crate) struct Config {
     pub relay_token: String,
     /// Presente solo nei file precedenti o nel ripiego Linux senza Secret
     /// Service. Si cancella solo dopo la verifica della copia nel portachiavi.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     secret_key: String,
     #[serde(skip)]
     resolved_key: Option<SecretKey>,
     pub peers: BTreeMap<String, Peer>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            name: std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
+                .unwrap_or_else(|_| "Studio".to_owned()),
+            relay_url: String::new(),
+            relay_token: String::new(),
+            secret_key: String::new(),
+            resolved_key: None,
+            peers: BTreeMap::new(),
+        }
+    }
 }
 
 /// Accesso al portachiavi di sistema dietro un trait, cosi' i test possono
@@ -126,13 +146,7 @@ impl Config {
                 format!("Configurazione delle istanze non valida: {error}"),
                 format!("Invalid instance configuration: {error}")
             ))?, false),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self {
-                enabled: false,
-                name: std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
-                    .unwrap_or_else(|_| "Studio".to_owned()),
-                relay_url: String::new(), relay_token: String::new(),
-                secret_key: String::new(), resolved_key: None, peers: BTreeMap::new(),
-            }, true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self::default(), true),
             Err(error) => return Err(crate::tr!(
                 format!("Lettura della configurazione delle istanze: {error}"),
                 format!("Reading instance configuration: {error}")
@@ -327,6 +341,21 @@ mod tests {
         assert_eq!(reloaded.secret().unwrap().to_bytes(), [17; 32]);
         assert_eq!(*vault.writes.borrow(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Un file parziale non deve impedire il caricamento: i campi che mancano
+    /// prendono gli stessi valori di una configurazione nuova.
+    #[test]
+    fn a_partial_instances_file_loads_with_the_same_defaults_as_a_fresh_one() {
+        let partial: Config = serde_json::from_str(r#"{"peers":{}}"#).unwrap();
+        assert!(!partial.enabled);
+        assert!(!partial.name.is_empty(), "il nome ricade su quello della macchina");
+        assert!(partial.relay_url.is_empty());
+        assert!(partial.relay_token.is_empty());
+        assert!(partial.peers.is_empty());
+        assert_eq!(partial.name, Config::default().name, "stesso ripiego della prima apertura");
+        let minimal: Config = serde_json::from_str("{}").unwrap();
+        assert!(!minimal.enabled && minimal.name == partial.name);
     }
 
     #[test]
