@@ -19,7 +19,9 @@
 
 #[cfg(unix)]
 mod server;
-#[cfg(test)]
+// Su Windows creare un client si rifiuta (`require_transport`): i test
+// descrivono la funzione che esiste solo dove esiste il socket.
+#[cfg(all(test, unix))]
 mod tests;
 
 use std::collections::HashMap;
