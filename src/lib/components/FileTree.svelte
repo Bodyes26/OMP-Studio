@@ -2077,20 +2077,10 @@
 		transition: var(--transition-control);
 	}
 
-	.search-result-row:hover {
-		background: var(--bg-hover);
-	}
-
-	.search-result-row:focus-visible {
-		background: var(--bg-active);
-	}
-
-	/* Il risultato scelto con le frecce resta acceso anche senza puntatore:
-	   fondo --bg-active e regola di brand a sinistra, mai un contorno pieno,
-	   perche' convive con l'anello di fuoco globale. */
+	.search-result-row:hover,
+	.search-result-row:focus-visible,
 	.search-result-row.selected {
-		background: var(--bg-active);
-		box-shadow: inset 2px 0 0 var(--brand);
+		background: var(--bg-hover);
 	}
 
 	.result-info {

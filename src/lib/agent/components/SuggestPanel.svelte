@@ -306,11 +306,9 @@
 		background: var(--bg-hover);
 	}
 
-	/* La riga scelta non si confonde con l'hover: fondo attivo e regola di
-	   brand a sinistra, la stessa selezione delle righe di ricerca dei file. */
+	/* La riga scelta non si confonde con l'hover: fondo attivo, senza filo colorato. */
 	.suggest-row.active {
 		background: var(--bg-active);
-		box-shadow: inset 2px 0 0 var(--brand);
 	}
 
 	.cmd-row {

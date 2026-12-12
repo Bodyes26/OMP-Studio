@@ -1946,15 +1946,13 @@
 		padding: 0;
 	}
 
-	/* Tessera in focus da tastiera: anello interno d'accento, non un grigio
-	   che si confonde con il filetto del pannello aperto. L'outline globale da
-	   2px su WebKit (macOS) compare anche dopo il click, perche' il fuoco torna
-	   alla tessera da script: qui lo sostituisce un inset che resta dentro la
-	   sagoma. */
+	/* Tessera in focus da tastiera: filetto interno sottile come quello del
+	   pannello aperto. L'outline da 2px della regola globale su WebKit (macOS)
+	   compare anche dopo il click, perche' il fuoco torna alla tessera da script. */
 	.tab:focus-visible,
 	.tab-add:focus-visible {
 		outline: none;
-		box-shadow: inset 0 0 0 2px var(--brand);
+		box-shadow: inset 0 0 0 1px var(--ink-faint);
 	}
 	/* La tessera non ha piu' una larghezza massima: si allarga quando il suo
 	   progetto viene aperto e si stringe quando un altro prende il posto. Il
@@ -2187,22 +2185,6 @@
 
 	.tab.active:hover {
 		background-color: color-mix(in srgb, oklch(var(--proj-l-fill) var(--proj-c-fill) var(--proj-hue)) 18%, transparent);
-	}
-
-	/* Il progetto aperto si riconosce anche senza leggere il nome: un filetto
-	   d'accento sul bordo inferiore. La tinta dice quale progetto, il colore
-	   del tema dice «sei qui», come il focus e le schede di revisione. */
-	.tab.active::after {
-		content: '';
-		position: absolute;
-		left: var(--space-2);
-		right: var(--space-2);
-		bottom: 2px;
-		height: 2px;
-		border-radius: var(--radius-full);
-		background-color: var(--brand);
-		pointer-events: none;
-		z-index: 0;
 	}
 
 	/* Il nome e' l'etichetta del progetto aperto: sale a --ink, mentre le

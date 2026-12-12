@@ -124,11 +124,9 @@
 		background: var(--on-brand);
 	}
 
-	/* Anello esterno: sul fondo --brand dello stato acceso un anello interno
-	   dello stesso colore era invisibile. L'offset di 2 px lo stacca dalla traccia. */
 	.switch-input:focus-visible ~ .switch-track {
 		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		outline-offset: -2px;
 	}
 
 	.switch-label {

@@ -388,10 +388,7 @@
 	}
 
 	.quick-open-row.active {
-		/* Fondo attivo e regola di brand a sinistra, mai un contorno: e' la
-		   selezione gia' usata dalle righe di ricerca dei file. */
-		background: var(--bg-active);
-		box-shadow: inset 2px 0 0 var(--brand);
+		background: var(--bg-hover);
 	}
 
 	/* La pressione si vede subito, come nelle righe dei menu contestuali. */
@@ -404,7 +401,6 @@
 	}
 
 	.quick-open-name {
-		font-weight: 500;
 		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
@@ -421,10 +417,6 @@
 		color: var(--ink-faint);
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
-	}
-
-	.quick-open-row.active .quick-open-path {
-		color: var(--ink-muted);
 	}
 
 	.quick-open-empty {

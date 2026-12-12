@@ -954,7 +954,7 @@ Conferma che nasce da un oggetto preciso e resta attaccata a quell'oggetto (`src
 Classi CSS opt-in definite a livello globale in `src/app.css` per i controlli dell'officina:
 
 - **Approccio opt-in:** nessuna regola distruttiva o reset universale sui tag `<input>`, `<select>` o `<button>`, garantendo che i controlli integrati in Monaco Editor, xterm.js o i canvas non vengano alterati.
-- **Campi `.ui-input` e `.ui-select`:** altezza 30 px, padding orizzontale 8 px (`--space-2`), font UI da 13 px (`--text-body`, peso 450), fondo `--bg-sunken`, bordo `--line`, raggio 6 px (`--radius-md`), caret `--brand-ink`. In hover passano a bordo `--line-strong`; a fuoco contorno esterno a 2 px.
+- **Campi `.ui-input` e `.ui-select`:** altezza 30 px, padding orizzontale 8 px (`--space-2`), font UI da 13 px (`--text-body`, peso 450), fondo `--bg-sunken`, bordo `--line`, raggio 6 px (`--radius-md`), caret `--brand-ink`. In hover passano a bordo `--line-strong`; a fuoco bordo `--brand` con l'anello globale interno.
 - **Pulsanti `.ui-button`:** altezza dal contenuto, padding 5 px 12 px, font UI da 12 px (`--text-label`, peso 540), raggio 6 px (`--radius-md`), gap 8 px. Quattro varianti cromatiche:
   - `.ui-button-secondary`: fondo `--bg-raised`, bordo `--line`, testo `--ink`. Hover: fondo `--bg-hover`, bordo `--line-strong`.
   - `.ui-button-ghost`: fondo e bordo trasparenti, testo `--ink-muted`. Hover: fondo `--bg-hover`, testo `--ink`. È la secondaria accanto a una primaria piena (piede della scheda domanda, proposta di regola).

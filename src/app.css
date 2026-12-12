@@ -814,8 +814,7 @@ svg.lucide {
 
 .ui-input:focus-visible,
 .ui-select:focus-visible {
-  border-color: var(--focus);
-  outline-offset: 2px;
+  border-color: var(--brand);
 }
 
 .ui-input:disabled,

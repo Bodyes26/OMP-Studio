@@ -164,19 +164,13 @@
 		color: var(--ink);
 	}
 
-	/* La riga aperta non e' un hover permanente: fondo --bg-active, bordo
-	   --line-strong e una regola di brand da 2 px a sinistra. Il nome resta
-	   in inchiostro pieno, la tinta la portano la regola e l'icona. */
+	/* La riga aperta non e' un hover permanente: fondo --bg-active e bordo
+	   --line-strong, senza filo colorato. Il nome resta in inchiostro pieno. */
 	.file-row.active {
 		background: var(--bg-active);
 		border-color: var(--line-strong);
-		box-shadow: inset 2px 0 0 var(--brand);
 		color: var(--ink);
 		font-weight: 500;
-	}
-
-	.file-row.active:hover {
-		border-color: color-mix(in srgb, var(--brand) 40%, var(--line-strong));
 	}
 
 	/* Anche a fuoco spento il puntatore non cambia la gerarchia: solo il

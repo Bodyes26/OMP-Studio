@@ -1961,11 +1961,8 @@
 		transition: transform var(--dur-fast) var(--ease-out);
 	}
 
-	/* Editor e controlli sono due zone dello stesso strumento: una riga
-	   sottile e piu' aria in alto separano la barra dal testo senza
-	   aggiungere un secondo riquadro. */
+	/* Un po' piu' d'aria in alto separa la barra dal testo senza linee. */
 	.composer-toolbar {
-		border-top: 1px solid var(--line);
 		padding: 6px 8px 8px;
 	}
 
