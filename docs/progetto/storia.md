@@ -33,3 +33,5 @@ _Tappe e svolte del progetto, comprese le strade abbandonate._
 - 1.8 (2026-10-20): controllo remoto con relay self-hosted e PWA (Gate R44), registro di vita `studio.log` [commit 7e2f519] [commit 85f61c3] [commit 1968acf].
 - 1.9 (2026-10-27): riga corsie sempre presente, loghi dei provider, migrazione a SvelteKit 3, layout dei pannelli ricordati [commit 484607e] [commit f061541] [commit 0183c71].
 - In corso (Unreleased): lavori in background unificati, statistiche da `stats.db`, brief approvati nel Laboratorio [commit 3b06bea] [commit 7ffc4a7].
+
+- 2026-12-12 — Rilasciata la stabile v1.11.0 (Accesso agenti, sincronizzazione multi-macchina, Studio Wrapped, /schedule e il resto di [Unreleased]). Il primo tentativo è fallito sulla build Windows: i test di Accesso agenti giravano anche su Windows, dove la funzione non esiste. Ora sono limitati a unix (commit 95c437f7). Il tag v1.11.0, mai pubblicato, è stato spostato sul commit con la correzione. [sessione 01a26bdb]
