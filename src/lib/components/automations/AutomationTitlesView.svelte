@@ -267,14 +267,14 @@
 		</div>
 
 		{#if backfillSuccessMsg}
-			<div class="status-msg success text-xs">
+			<div class="status-msg success text-xs" role="status">
 				<IconCheck />
 				<span>{backfillSuccessMsg}</span>
 			</div>
 		{/if}
 
 		{#if backfillError}
-			<div class="status-msg error text-xs">
+			<div class="status-msg error text-xs" role="alert">
 				<IconWarning />
 				<span>{backfillError}</span>
 			</div>

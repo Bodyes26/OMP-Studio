@@ -234,6 +234,21 @@
 		background: var(--bg-sunken);
 		position: relative;
 		overflow: hidden;
+		/* Una sessione storica aperta da una chat viva sostituisce il testo:
+		   la dissolvenza dice che e' cambiato qualcosa, la pane resta ferma. */
+		animation: history-route-in 160ms var(--ease-out) both;
+	}
+
+	@keyframes history-route-in {
+		from {
+			opacity: 0;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.history-chat-view {
+			animation: none;
+		}
 	}
 
 	.chat-bar {

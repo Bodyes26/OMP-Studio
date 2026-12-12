@@ -543,7 +543,7 @@
 		border-radius: var(--radius-sm);
 		background: var(--bg-surface);
 		border: 1px solid var(--line-subtle, var(--line));
-		transition: opacity 0.15s ease;
+		transition: opacity var(--dur-fast) var(--ease-out);
 	}
 
 	.allowlist-model-item.dimmed {
@@ -611,7 +611,7 @@
 		gap: 4px;
 		font-size: var(--text-caption);
 		padding: 2px 6px;
-		border-radius: var(--radius-xs);
+		border-radius: var(--radius-sm);
 		white-space: nowrap;
 		--icon-size: 11px;
 	}

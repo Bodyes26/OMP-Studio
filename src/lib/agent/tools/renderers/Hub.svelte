@@ -189,6 +189,7 @@
 		text-decoration: underline;
 		text-decoration-color: var(--line);
 		text-underline-offset: 2px;
+		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	.job-id-btn:hover {

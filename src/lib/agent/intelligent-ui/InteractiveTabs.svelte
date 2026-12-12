@@ -92,7 +92,7 @@
 		color: var(--ink-muted);
 		cursor: pointer;
 		white-space: nowrap;
-		transition: all var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.tab-btn:hover {

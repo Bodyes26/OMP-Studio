@@ -3,7 +3,7 @@
 	import { onMount } from 'svelte';
 	import { renderMermaidSvg } from '#lib/mermaidSvg.ts';
 	import { IconClose, IconZoomIn, IconZoomOut, IconDownload, IconFileImage, IconCheck } from '#lib/icons.ts';
-	import { onThemeChange } from '#lib/theme.ts';
+	import { onThemeChange, tokenHex } from '#lib/theme.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 
@@ -102,18 +102,27 @@
 		panY = (vh - vbH * scale) / 2;
 	}
 
+	/**
+	 * Zoom attorno a un punto della viewport: il cursore per la rotella, il
+	 * centro per i pulsanti. Senza correggere anche il pan, scalare la tela con
+	 * `transform-origin: 0 0` faceva scappare il diagramma verso l'angolo.
+	 */
+	function zoomAt(factor: number, mx?: number, my?: number) {
+		if (!viewportEl) return;
+		const rect = viewportEl.getBoundingClientRect();
+		const px = mx ?? rect.width / 2;
+		const py = my ?? rect.height / 2;
+		const next = clampScale(scale * factor);
+		panX = px - ((px - panX) * next) / scale;
+		panY = py - ((py - panY) * next) / scale;
+		scale = next;
+	}
+
 	function handleWheel(e: WheelEvent) {
 		e.preventDefault();
 		if (!viewportEl) return;
 		const rect = viewportEl.getBoundingClientRect();
-		const mx = e.clientX - rect.left;
-		const my = e.clientY - rect.top;
-		const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-		const next = clampScale(scale * factor);
-		// Zoom centrato sul cursore: il punto sotto il mouse resta fermo.
-		panX = mx - ((mx - panX) * next) / scale;
-		panY = my - ((my - panY) * next) / scale;
-		scale = next;
+		zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - rect.left, e.clientY - rect.top);
 	}
 
 	let dragging = $state(false);
@@ -223,8 +232,9 @@
 		const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
 		const url = URL.createObjectURL(blob);
 		img.onload = () => {
-			const computedBg = getComputedStyle(document.documentElement).getPropertyValue('--bg-base').trim();
-			ctx.fillStyle = computedBg || '#ffffff';
+			// Canvas e parser non leggono `color-mix()`/`oklch()`: il token va
+			// risolto in esadecimale, come fa gia' Mermaid.
+			ctx.fillStyle = tokenHex('--bg-base');
 			ctx.fillRect(0, 0, canvas.width, canvas.height);
 			ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 			URL.revokeObjectURL(url);
@@ -279,7 +289,7 @@
 				<button
 					type="button"
 					class="icon-btn"
-					onclick={() => (scale = clampScale(scale / 1.25))}
+					onclick={() => zoomAt(1 / 1.25)}
 					aria-label={m.viewer_zoom_out()}
 				><IconZoomOut /></button>
 			</Tooltip>
@@ -288,7 +298,7 @@
 				<button
 					type="button"
 					class="icon-btn"
-					onclick={() => (scale = clampScale(scale * 1.25))}
+					onclick={() => zoomAt(1.25)}
 					aria-label={m.viewer_zoom_in()}
 				><IconZoomIn /></button>
 			</Tooltip>
@@ -372,6 +382,15 @@
 		padding: 0 var(--space-1) 0 var(--space-3);
 		border-bottom: 1px solid var(--line);
 		flex-shrink: 0;
+		/* Stessa regola delle altre testate: i controlli scorrono su corsie
+		   strette e la fascia resta alta 32 px. */
+		overflow-x: auto;
+		overflow-y: hidden;
+		scrollbar-width: none;
+	}
+
+	.diagram-toolbar::-webkit-scrollbar {
+		display: none;
 	}
 
 	.diagram-title {

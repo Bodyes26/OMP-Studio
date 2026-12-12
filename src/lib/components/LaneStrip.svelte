@@ -50,6 +50,7 @@
 	import type { LaneProcessInfo } from '#lib/lanes/processSupervisor.ts';
 	import { agentLanes } from '#lib/lanes/agentLanes.svelte.ts';
 	import { badgeReveal } from '#lib/agent/motion.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { provenance } from '#lib/stores/projectMachines.svelte.ts';
 
@@ -148,8 +149,29 @@
 
 	function scrollTabs(delta: number) {
 		if (!tablistTrackEl) return;
-		tablistTrackEl.scrollBy({ left: delta, behavior: 'smooth' });
+		tablistTrackEl.scrollBy({ left: delta, behavior: motionReduced() ? 'auto' : 'smooth' });
 	}
+
+	/** Porta in vista una scheda della striscia senza cambiare il fuoco. */
+	function revealLaneTab(tab: HTMLElement | null) {
+		if (!tab) return;
+		tab.scrollIntoView({
+			behavior: motionReduced() ? 'auto' : 'smooth',
+			block: 'nearest',
+			inline: 'nearest'
+		});
+	}
+
+	// La corsia attiva cambia anche fuori dalla striscia (nuova corsia, rientro
+	// da un'altra vista): la scheda deve entrare in vista da sola, altrimenti
+	// con molte corsie si resta con la selezione nascosta.
+	$effect(() => {
+		const laneId = activeLaneId;
+		if (!tablistTrackEl || !laneId) return;
+		const tab = Array.from(tablistTrackEl.querySelectorAll<HTMLElement>('[data-lane-id]'))
+			.find((el) => el.dataset.laneId === laneId) ?? null;
+		revealLaneTab(tab);
+	});
 
 	$effect(() => {
 		// Ricalcola lo scorrimento quando cambiano le schede visibili
@@ -619,7 +641,10 @@
 			const nextLaneId = targetTab.getAttribute('data-lane-id');
 			if (nextLaneId) {
 				rovingLaneId = nextLaneId;
-				targetTab.focus();
+				// Il fuoco non deve scattare: prima lo si sposta senza scroll,
+				// poi la scheda entra in vista con la transizione condivisa.
+				targetTab.focus({ preventScroll: true });
+				revealLaneTab(targetTab);
 			}
 		}
 	}
@@ -1040,6 +1065,18 @@
 
 	.lane-tablist-track::-webkit-scrollbar {
 		display: none;
+	}
+
+	/* Con movimento ridotto la striscia si sposta senza animazione, anche
+	   quando a guidarla e' un'API di scorrimento. */
+	@media (prefers-reduced-motion: reduce) {
+		.lane-tablist-track {
+			scroll-behavior: auto;
+		}
+	}
+
+	:global(:root[data-animations="false"]) .lane-tablist-track {
+		scroll-behavior: auto;
 	}
 
 	.lane-tablist {

@@ -2,6 +2,19 @@ import { matchesLooseQuery } from '../looseSearch.ts';
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 
 /**
+ * Normalizza un percorso per i confronti della palette: barre avanti e senza
+ * `./` o `/` iniziale. Il catalogo puo' avere migliaia di voci e questa
+ * funzione gira a ogni tasto: due regex per ogni file erano lavoro inutile,
+ * quindi si applicano solo quando servono davvero.
+ */
+function normalizeProjectPath(path: string): string {
+	const slashed = path.includes('\\') ? path.replace(/\\/g, '/') : path;
+	if (slashed.startsWith('./')) return slashed.slice(2);
+	if (slashed.startsWith('/')) return slashed.slice(1);
+	return slashed;
+}
+
+/**
  * Directory di compilazione, cache e rumore da escludere categoricamente
  * dalla ricerca e dai suggerimenti dei file del progetto.
  */
@@ -22,9 +35,16 @@ export const EXCLUDED_DIRS: Record<string, true> = {
 };
 
 export function isExcludedPath(path: string): boolean {
-	const normalized = path.replace(/\\/g, '/');
-	const segments = normalized.split('/');
-	return segments.some((segment) => Boolean(EXCLUDED_DIRS[segment.toLowerCase()]));
+	// Scansione a segmenti senza costruire la stringa normalizzata e il suo
+	// array: la palette la chiama per ogni file del progetto a ogni tasto.
+	let start = 0;
+	for (let i = 0; i <= path.length; i++) {
+		const code = i < path.length ? path.charCodeAt(i) : -1;
+		if (code !== 47 && code !== 92 && code !== -1) continue;
+		if (i > start && EXCLUDED_DIRS[path.slice(start, i).toLowerCase()]) return true;
+		start = i + 1;
+	}
+	return false;
 }
 
 /**
@@ -56,7 +76,7 @@ export function extractTouchedFilesFromTranscript(
 		}
 
 		for (const raw of candidates) {
-			const norm = raw.replace(/\\/g, '/').replace(/^\.?\//, '').trim();
+			const norm = normalizeProjectPath(raw).trim();
 			if (!norm || seen.has(norm) || isExcludedPath(norm)) continue;
 			seen.add(norm);
 			touched.push(norm);
@@ -95,9 +115,9 @@ export function rankFileCandidates(
 	const q = query.trim();
 	const cleanQ = q.toLowerCase();
 
-	const activeNorm = context.activeFile?.replace(/\\/g, '/').replace(/^\.?\//, '') ?? null;
-	const openList = (context.openFiles ?? []).map((f) => f.replace(/\\/g, '/').replace(/^\.?\//, ''));
-	const touchedList = (context.touchedFiles ?? []).map((f) => f.replace(/\\/g, '/').replace(/^\.?\//, ''));
+	const activeNorm = context.activeFile ? normalizeProjectPath(context.activeFile) : null;
+	const openList = (context.openFiles ?? []).map(normalizeProjectPath);
+	const touchedList = (context.touchedFiles ?? []).map(normalizeProjectPath);
 
 	// Set di tutti i file noti (inclusi prioritari non ancora presenti nel catalogo su disco)
 	const seenPaths = new Set<string>();
@@ -122,7 +142,7 @@ export function rankFileCandidates(
 	}
 	// Poi aggiungi i restanti file di progetto
 	for (const f of allFiles) {
-		const norm = f.replace(/\\/g, '/').replace(/^\.?\//, '');
+		const norm = normalizeProjectPath(f);
 		if (norm && !seenPaths.has(norm) && !isExcludedPath(norm)) {
 			seenPaths.add(norm);
 			candidates.push(norm);

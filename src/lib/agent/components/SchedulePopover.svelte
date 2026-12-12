@@ -14,6 +14,7 @@
 	import type { ParkedMessage } from '../scheduledMessage';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import { IconClose, IconSchedule } from '#lib/icons.ts';
+	import { chatReveal } from '../motion';
 
 	let { session, onClose } = $props<{ session: AgentSession; onClose?: () => void }>();
 
@@ -88,7 +89,11 @@
 <svelte:window onkeydown={onKey} />
 
 {#if openDraft}
-<section class="sched" aria-label={m.schedmsg_panel_aria()}>
+<section
+	class="sched"
+	aria-label={m.schedmsg_panel_aria()}
+	transition:chatReveal={{ duration: 200, blur: 4, distance: 2 }}
+>
 	<header class="sched-head">
 		<span class="sched-icon" aria-hidden="true"><IconSchedule /></span>
 		<strong>{m.schedmsg_title()}</strong>
@@ -176,7 +181,11 @@
 </section>
 {:else if parked.length > 0}
 	{@const first = parked[0]}
-	<div class="sched-strip" role="status">
+	<div
+		class="sched-strip"
+		role="status"
+		transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
+	>
 		<span class="sched-icon" aria-hidden="true"><IconSchedule /></span>
 		<span class="sched-strip-text">
 			{first
@@ -229,6 +238,7 @@
 		background: transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
+		transition: var(--transition-control);
 	}
 	.sched-x:hover {
 		background: var(--bg-hover);
@@ -248,6 +258,7 @@
 		font-size: 12px;
 		padding: 4px 10px;
 		cursor: pointer;
+		transition: var(--transition-control);
 	}
 	.sched-mode.on {
 		color: var(--ink);
@@ -271,6 +282,7 @@
 		color: var(--ink);
 		font: inherit;
 		font-size: 13px;
+		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 	.sched-note {
 		margin: 0 0 8px;

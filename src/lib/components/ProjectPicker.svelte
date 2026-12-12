@@ -79,6 +79,7 @@
 	let query = $state('');
 	let index = $state(0);
 	let inputEl = $state<HTMLInputElement | null>(null);
+	let rowsEl = $state<HTMLElement | null>(null);
 	let isCloning = $state(false);
 	let cloningName = $state<string | null>(null);
 	let cloneError = $state<string | null>(null);
@@ -272,6 +273,17 @@
 	const browseItemIndex = $derived(1 + entries.length + availableRemoteRepos.length);
 
 	const selectedIndex = $derived(Math.max(0, Math.min(index, allItems.length - 1)));
+
+	// La voce scelta con le frecce deve restare visibile: l'elenco e' piu' alto
+	// della palette e senza questo la selezione finirebbe fuori dallo schermo.
+	$effect(() => {
+		void selectedIndex;
+		const container = rowsEl;
+		if (!container) return;
+		container
+			.querySelector<HTMLElement>('.row.sel, .entry-row.sel')
+			?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	});
 
 	function toggleMachineFilter(id: string) {
 		machineFilter = machineFilter.includes(id) ? machineFilter.filter((other) => other !== id) : [...machineFilter, id];
@@ -495,6 +507,7 @@
 	}
 
 	function onNewKeydown(e: KeyboardEvent) {
+		if (e.isComposing) return;
 		if (e.key === 'Enter') {
 			e.preventDefault();
 			void createProject();
@@ -553,6 +566,8 @@
 	}
 
 	function onKeydown(e: KeyboardEvent) {
+		// Durante la composizione di un IME frecce e Invio appartengono al testo.
+		if (e.isComposing) return;
 		const total = allItems.length;
 		if (total === 0) return;
 
@@ -562,6 +577,14 @@
 		} else if (e.key === 'ArrowUp') {
 			e.preventDefault();
 			index = selectedIndex <= 0 ? total - 1 : selectedIndex - 1;
+		} else if (e.key === 'Home' && !query && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			// Con del testo nella ricerca Home/End appartengono al cursore
+			// dell'input: intercettarli impedirebbe di selezionare il testo.
+			e.preventDefault();
+			index = 0;
+		} else if (e.key === 'End' && !query && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			e.preventDefault();
+			index = total - 1;
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
 			const currentItem = allItems[selectedIndex];
@@ -726,9 +749,15 @@
 			<input
 				bind:this={inputEl}
 				bind:value={query}
+				oninput={() => (index = 0)}
 				onkeydown={onKeydown}
 				placeholder={m.project_picker_search_all_placeholder()}
 				aria-label={m.project_picker_search_aria()}
+				role="combobox"
+				aria-autocomplete="list"
+				aria-expanded="true"
+				aria-controls="project-picker-rows"
+				aria-activedescendant={`picker-item-${selectedIndex}`}
 				spellcheck="false"
 				disabled={isCloning}
 			/>
@@ -746,13 +775,14 @@
 			<div class="error" role="alert">{cloneError}</div>
 		{/if}
 
-		<div class="rows" role="listbox" aria-label={m.project_picker_list_aria()}>
+		<div class="rows" id="project-picker-rows" role="listbox" aria-label={m.project_picker_list_aria()} bind:this={rowsEl}>
 			{#if error}
 				<div class="error" role="alert">{m.project_picker_read_failed({ root: projectStore.projectRoot, error: String(error) })}</div>
 			{/if}
 
 			<button
 				type="button"
+				id="picker-item-0"
 				class="row new-row"
 				class:sel={selectedIndex === 0}
 				role="option"
@@ -811,6 +841,7 @@
 						{@const isSelected = selectedIndex === itemIndex}
 						{@const entryOpenError = openErrorFor(entry)}
 						<div
+							id={`picker-item-${itemIndex}`}
 							class="row entry-row"
 							class:sel={isSelected}
 							role="option"
@@ -889,6 +920,7 @@
 					{@const isSelected = selectedIndex === itemIndex}
 					<button
 						type="button"
+						id={`picker-item-${itemIndex}`}
 						class="row remote-row"
 						class:sel={isSelected}
 						role="option"
@@ -914,6 +946,7 @@
 			<div class="section-divider"></div>
 			<button
 				type="button"
+				id={`picker-item-${browseItemIndex}`}
 				class="row browse"
 				class:sel={selectedIndex === browseItemIndex}
 				role="option"
@@ -946,8 +979,8 @@
 		position: fixed;
 		top: 64px;
 		left: 50%;
-		transform: translateX(-50%);
-		width: 620px;
+		translate: -50% 0;
+		width: min(620px, calc(100vw - 32px));
 		max-height: calc(100vh - 120px);
 		background: var(--bg-overlay);
 		border: 1px solid var(--line-strong);
@@ -958,8 +991,7 @@
 		flex-direction: column;
 		overflow: hidden;
 		color: var(--ink);
-		animation: rv-lift var(--dur-menu, 150ms) var(--ease-reveal);
-		--dur: var(--dur-menu, 150ms);
+		animation: rv-lift-in var(--dur-menu) var(--ease-reveal) backwards;
 		--blur: 3px;
 	}
 

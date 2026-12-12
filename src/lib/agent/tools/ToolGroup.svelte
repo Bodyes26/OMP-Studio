@@ -19,6 +19,7 @@
 	import { IconCheck, IconChevronRight, IconClose } from '#lib/icons.ts';
 	import { rendererFor } from './registry';
 	import { stopwatchNow, subscribeStopwatch } from './stopwatch.svelte';
+	import { chatReveal } from '../motion';
 	import {
 		categorizeTool,
 		summarizeThinking,
@@ -385,7 +386,7 @@
 		</button>
 
 		{#if isExpanded}
-			<div class="inline-body">
+			<div class="inline-body" transition:chatReveal={{ duration: 210, blur: 4, distance: 2 }}>
 				{#if item.entry.kind === 'tool'}
 					{#if item.entry.intent}
 						<p class="tool-intent">{item.entry.intent}</p>
@@ -484,8 +485,11 @@
 	</button>
 
 	{#if isFullListOpen}
+		<!-- Solo opacita' e sfocatura: piegare l'altezza della lista lascerebbe
+		     lo scorrimento interno in cima invece che sulle chiamate recenti. -->
 		<div
-			class="full-list-container"
+			class="full-list-container rv-blur"
+			style="--dur: 210ms; --blur: 4px;"
 			bind:this={scrollContainerEl}
 			onscroll={handleListScroll}
 			onwheel={(e) => {
@@ -610,6 +614,7 @@
 		display: inline-flex;
 		color: var(--ink-faint);
 		--icon-size: 12px;
+		transition: transform var(--dur-fast) var(--ease-out);
 	}
 
 	.row-chevron.expanded { transform: rotate(90deg); }

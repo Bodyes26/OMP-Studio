@@ -16,6 +16,7 @@
 	} from '#lib/automations/types.ts';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { t, formatDateTime, formatDuration } from '#lib/automations/i18n.ts';
+	import { trapFocus } from '#lib/focusTrap.ts';
 	import AutomationAssistant from './AutomationAssistant.svelte';
 	import ModelField from '#lib/components/models/ModelField.svelte';
 	import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
@@ -412,7 +413,15 @@
 </script>
 
 {#if currentDraft}
-	<div class="wizard-root" role="dialog" aria-modal="true" aria-label={t('wizard_title')}>
+	<!-- L'editor si dichiara modale: il fuoco deve restare dentro finche' e'
+	     aperto, altrimenti Tab raggiunge la vista che sta sotto. -->
+	<div
+		class="wizard-root"
+		role="dialog"
+		aria-modal="true"
+		aria-label={t('wizard_title')}
+		use:trapFocus={{}}
+	>
 		<!-- Barra superiore con badge bozza e chiusura -->
 		<header class="wizard-topbar">
 			<div class="topbar-left">
@@ -804,12 +813,14 @@
 											type="text"
 											class="text-input small mono"
 											placeholder={t('env_var_key')}
+											aria-label={t('env_var_key')}
 											bind:value={newEnvKey}
 										/>
 										<input
 											type="text"
 											class="text-input small"
 											placeholder={t('env_var_val')}
+											aria-label={t('env_var_val')}
 											bind:value={newEnvVal}
 										/>
 										<button type="button" class="small-action-btn" onclick={addEnvVar}>
@@ -842,12 +853,14 @@
 											type="text"
 											class="text-input small mono"
 											placeholder={t('secret_env_name')}
+											aria-label={t('secret_env_name')}
 											bind:value={newSecretEnvName}
 										/>
 										<input
 											type="text"
 											class="text-input small mono"
 											placeholder={t('secret_vault_id')}
+											aria-label={t('secret_vault_id')}
 											bind:value={newSecretVaultId}
 										/>
 										<button type="button" class="small-action-btn" onclick={addSecretRef}>
@@ -1317,7 +1330,7 @@
 		font-size: 0.82rem;
 		font-weight: 500;
 		cursor: pointer;
-		transition: background 0.15s;
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
 	.ai-toggle-btn.active,
@@ -1389,7 +1402,9 @@
 		font-size: 0.84rem;
 		text-align: left;
 		cursor: pointer;
-		transition: all 0.15s;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	.step-btn:hover {
@@ -1480,10 +1495,11 @@
 		font-family: inherit;
 	}
 
-	.text-input:focus,
-	.select-input:focus,
-	.textarea-input:focus {
-		outline: none;
+	.text-input:focus-visible,
+	.select-input:focus-visible,
+	.textarea-input:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
 		border-color: var(--brand);
 	}
 

@@ -199,7 +199,7 @@
 	.goal-icon {
 		display: inline-flex;
 		align-items: center;
-		color: var(--accent);
+		color: var(--brand-ink);
 		--icon-size: 15px;
 	}
 
@@ -215,8 +215,8 @@
 		padding: 1px 7px;
 		border-radius: var(--radius-sm, 4px);
 		border: 1px solid var(--line);
-		background: var(--bg-surface, rgba(255, 255, 255, 0.05));
-		color: var(--ink-secondary);
+		background: var(--bg-raised);
+		color: var(--ink-muted);
 	}
 
 	.goal-status-badge.active {
@@ -258,7 +258,7 @@
 	.goal-objective {
 		font-size: var(--text-xs, 12px);
 		line-height: 1.4;
-		color: var(--ink-secondary);
+		color: var(--ink-muted);
 		display: -webkit-box;
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
@@ -268,8 +268,8 @@
 	}
 
 	.goal-objective:focus-visible {
-		outline: 1px solid var(--accent);
-		border-radius: var(--radius-xs, 2px);
+		outline: 2px solid var(--focus);
+		border-radius: var(--radius-sm);
 	}
 
 	.goal-actions {

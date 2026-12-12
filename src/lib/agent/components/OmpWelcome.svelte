@@ -293,7 +293,7 @@
 		font-size: var(--text-sm, 13px);
 		line-height: 20px;
 		cursor: pointer;
-		transition: all 140ms ease;
+		transition: var(--transition-control);
 		text-align: center;
 	}
 

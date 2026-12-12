@@ -293,8 +293,16 @@ export class TerminalSession {
 		});
 
 		this.resizeObserver = new ResizeObserver(() => {
+			// Primo giro subito: trascinando il divisore la viewport non deve
+			// restare con la larghezza vecchia fine a quando si ferma. I
+			// ridimensionamenti successivi sono coalescenti a 50 ms, cosi' il PTY
+			// non riceve una raffica di resize e la TUI non ridisegna ogni pixel.
+			if (this.resizeTimeout === null) this.fit();
 			clearTimeout(this.resizeTimeout ?? undefined);
-			this.resizeTimeout = window.setTimeout(() => this.fit(), 50);
+			this.resizeTimeout = window.setTimeout(() => {
+				this.resizeTimeout = null;
+				this.fit();
+			}, 50);
 		});
 
 		this.resizeObserver.observe(container);

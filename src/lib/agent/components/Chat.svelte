@@ -439,7 +439,12 @@
 		});
 	}
 
-	function scrollToBottom() {
+	/**
+	 * `smooth` vale solo per il salto chiesto dall'utente: l'autoscroll deve
+	 * restare istantaneo, altrimenti inseguirebbe il testo in arrivo. Con
+	 * movimento ridotto, o mentre l'agente lavora, si salta subito.
+	 */
+	function scrollToBottom(smooth = false) {
 		if (!visible || !scrollEl) return;
 		pinned = true;
 		userScrolledUp = false;
@@ -448,7 +453,11 @@
 			rafId = 0;
 		}
 		const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-		scrollEl.scrollTop = maxScroll;
+		if (smooth && !motionReduced() && !session.isStreaming && !session.backgroundPending) {
+			scrollEl.scrollTo({ top: maxScroll, behavior: 'smooth' });
+		} else {
+			scrollEl.scrollTop = maxScroll;
+		}
 		lastScrollTop = scrollEl.scrollTop;
 	}
 
@@ -804,7 +813,7 @@
 						<button
 							type="button"
 							class="scroll-bottom-btn rv-lift"
-							onclick={scrollToBottom}
+							onclick={() => scrollToBottom(true)}
 							aria-label={m.chat_scroll_to_bottom()}
 							style="--dur: 200ms; --blur: 2px;"
 						>

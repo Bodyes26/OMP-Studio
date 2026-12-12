@@ -101,6 +101,29 @@ describe('indice incrementale del transcript (S5-02)', () => {
 		assert.equal(again.size, 2);
 	});
 
+	it('riusa la mappa heads-up finche\' nessuna chiamata cambia', () => {
+		const index = new TranscriptIndex();
+		const call = headsUp('frase stabile');
+		const question = user('domanda');
+		const entries: Entry[] = [question, assistant('risposta'), call];
+		const first = index.headsUpByTurn(asEntries(entries));
+		assert.equal(first.get(Number(question.id))?.text, 'frase stabile');
+
+		// Nuove entry qualsiasi non toccano le chiamate heads-up gia' viste:
+		// la mappa (richiesta a ogni flush dello streaming) resta la stessa.
+		entries.push(assistant('ancora testo'));
+		assert.equal(index.headsUpByTurn(asEntries(entries)), first);
+		(call.args as Record<string, unknown>).text = 'frase aggiornata';
+		assert.equal(index.headsUpByTurn(asEntries(entries)).get(Number(question.id))?.text, 'frase aggiornata');
+
+		// Il risultato della chiamata arriva sul posto e diventa un errore: la
+		// cache deve accorgersene, altrimenti la frase resterebbe a schermo.
+		call.result = { isError: true, content: [] };
+		const after = index.headsUpByTurn(asEntries(entries));
+		assert.notEqual(after, first);
+		assert.equal(after.size, 0);
+	});
+
 	it('riparte da capo quando una entry viene tolta dal mezzo della storia', () => {
 		const index = new TranscriptIndex();
 		const entries: Entry[] = [user('uno'), todo(902, [{ content: 'x', status: 'in_progress' }]), assistant('a'), assistant('b')];

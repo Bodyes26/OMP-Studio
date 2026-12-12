@@ -100,7 +100,13 @@ function editorSettingsOptions(): monaco.editor.IEditorOptions & monaco.editor.I
 		wordWrap: settings.wordWrap ? 'on' : 'off',
 		tabSize: settings.tabSize,
 		lineNumbers: settings.lineNumbers ? 'on' : 'off',
-		contextmenu: false
+		contextmenu: false,
+		// Con movimento ridotto il cursore non lampeggia in dissolvenza e lo
+		// scorrimento non viene animato: sono movimenti continui dell'editor,
+		// non ingressi, e devono fermarsi insieme al resto dell'app.
+		cursorSmoothCaretAnimation: motionReduced() ? 'off' : 'on',
+		cursorBlinking: motionReduced() ? 'solid' : 'smooth',
+		smoothScrolling: !motionReduced()
 	};
 }
 
@@ -148,9 +154,6 @@ export function getEditorInstance(container: HTMLElement) {
 				horizontalScrollbarSize: 10
 			},
 			padding: { top: 12, bottom: 12 },
-			cursorSmoothCaretAnimation: 'on',
-			cursorBlinking: 'smooth',
-			smoothScrolling: true,
 			glyphMargin: true,
 			lineNumbersMinChars: 3,
 			folding: true
@@ -179,9 +182,6 @@ export function getEditorInstance(container: HTMLElement) {
 				horizontalScrollbarSize: 10
 			},
 			padding: { top: 12, bottom: 12 },
-			cursorSmoothCaretAnimation: 'on',
-			cursorBlinking: 'smooth',
-			smoothScrolling: true,
 			glyphMargin: true,
 			lineNumbersMinChars: 3,
 			folding: true
@@ -229,7 +229,10 @@ export function disposeFileModel(absPath: string) {
 
 export function revealLineInEditor(line: number) {
 	if (!editorInstance || !editorInstance.getModel()) return false;
-	editorInstance.revealLineInCenter(line);
+	editorInstance.revealLineInCenter(
+		line,
+		motionReduced() ? monaco.editor.ScrollType.Immediate : monaco.editor.ScrollType.Smooth
+	);
 	editorInstance.setPosition({ lineNumber: line, column: 1 });
 	// Il salto a una riga arriva da un click dell'utente: se la finestra non e'
 	// in primo piano il click non c'e' stato, e prendersi il fuoco farebbe
@@ -319,8 +322,7 @@ export function createDiffEditorInstance(
 		automaticLayout: true,
 		readOnly,
 		originalEditable: false,
-		renderSideBySide: true,
-		smoothScrolling: true
+		renderSideBySide: true
 	});
 
 	const originalModel = monaco.editor.createModel(originalContent, language);

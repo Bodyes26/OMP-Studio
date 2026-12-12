@@ -193,6 +193,10 @@
 		cursor: pointer;
 	}
 
+	.omitted {
+		transition: color var(--dur-fast) var(--ease-out);
+	}
+
 	.omitted:hover {
 		color: var(--ink);
 	}

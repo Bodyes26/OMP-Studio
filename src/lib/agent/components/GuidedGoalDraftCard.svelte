@@ -394,6 +394,7 @@
 		cursor: pointer;
 		white-space: nowrap;
 		--icon-size: 13px;
+		transition: var(--transition-control);
 	}
 	.gc-btn:hover:not(:disabled) {
 		background: var(--bg-hover);

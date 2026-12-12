@@ -35,7 +35,7 @@
 
 	function contextMenuEvents(node: HTMLElement) {
 		// Anche gli elementi disabilitati restano focalizzabili, come nei menu desktop.
-		requestAnimationFrame(() => {
+		const focusFrame = requestAnimationFrame(() => {
 			const items = getMenuItems();
 			if (items.length > 0) {
 				items[0].focus();
@@ -50,7 +50,9 @@
 			}
 		}
 
-		function onScrollOrResize() {
+		function onScrollOrResize(event: Event) {
+			// Anche End e le frecce fanno scorrere un menu lungo.
+			if (event.target instanceof Node && node.contains(event.target)) return;
 			contextMenu.close();
 		}
 
@@ -60,6 +62,7 @@
 
 		return {
 			destroy() {
+				cancelAnimationFrame(focusFrame);
 				window.removeEventListener('pointerdown', onPointerDownOutside, true);
 				window.removeEventListener('scroll', onScrollOrResize, true);
 				window.removeEventListener('resize', onScrollOrResize);
@@ -268,6 +271,7 @@
 		max-width: min(320px, calc(100vw - 16px));
 		max-height: calc(100vh - 16px);
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		overflow-x: hidden;
 		display: flex;
 		flex-direction: column;

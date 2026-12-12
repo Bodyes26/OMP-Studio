@@ -262,6 +262,7 @@
 						bind:this={searchInput}
 						bind:value={query}
 						placeholder={m.setup2_prov_search_placeholder({ count: String(others.length) })}
+						aria-label={m.setup2_prov_search_placeholder({ count: String(others.length) })}
 					/>
 				</label>
 				<ul class="prov-others-list">
@@ -368,6 +369,7 @@
 														autocomplete="off"
 														spellcheck="false"
 														placeholder={state.promptPlaceholder ?? m.setup2_prov_paste_code()}
+														aria-label={state.promptPlaceholder ?? m.setup2_prov_paste_code()}
 													/>
 													<button type="submit" class="ui-button ui-button-primary ui-button-sm">
 														{m.setup2_prov_confirm()}

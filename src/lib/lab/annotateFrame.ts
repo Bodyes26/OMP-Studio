@@ -6,8 +6,7 @@
 
 import { annotationShapes, type LabFrame, type LabNote } from './visualNotes';
 import { m } from '#lib/paraglide/messages.js';
-
-const MARK = '#e2477f';
+import { tokenHex } from '#lib/theme.ts';
 
 function loadImage(src: string): Promise<HTMLImageElement> {
 	const { promise, resolve, reject } = Promise.withResolvers<HTMLImageElement>();
@@ -31,17 +30,27 @@ export async function renderAnnotatedFrame(
 	if (!ctx) throw new Error(m.l10n_lab_remote_canvas_unavailable());
 	ctx.drawImage(img, 0, 0, frame.width, frame.height);
 
+	// Il canvas non legge `var()`: il colore delle annotazioni e' l'accento
+	// risolto in esadecimale, cosi' segue il tema invece di restare cremisi.
+	const mark = tokenHex('--brand');
+	const onMark = tokenHex('--on-brand');
+	const shadow = tokenHex('--bg-sunken');
+
 	const unit = Math.max(1, frame.scale);
 	for (const shape of annotationShapes(frame, notes)) {
 		ctx.save();
-		ctx.strokeStyle = MARK;
+		ctx.strokeStyle = mark;
 		ctx.lineWidth = 2 * unit;
 		if (shape.kind === 'area') {
 			ctx.setLineDash([6 * unit, 4 * unit]);
-			ctx.fillStyle = 'rgba(226, 71, 127, 0.08)';
+			ctx.fillStyle = mark;
 		}
 		for (const b of shape.boxes) {
-			if (shape.kind === 'area') ctx.fillRect(b.x, b.y, b.width, b.height);
+			if (shape.kind === 'area') {
+				ctx.globalAlpha = 0.08;
+				ctx.fillRect(b.x, b.y, b.width, b.height);
+				ctx.globalAlpha = 1;
+			}
 			ctx.strokeRect(b.x, b.y, b.width, b.height);
 		}
 		ctx.restore();
@@ -53,14 +62,14 @@ export async function renderAnnotatedFrame(
 		const w = Math.max(2 * r, ctx.measureText(label).width + 10 * unit);
 		const x = shape.badge.x - r;
 		const y = shape.badge.y - r;
-		ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+		ctx.shadowColor = shadow;
 		ctx.shadowBlur = 4 * unit;
-		ctx.fillStyle = MARK;
+		ctx.fillStyle = mark;
 		ctx.beginPath();
 		ctx.roundRect(x, y, w, 2 * r, r);
 		ctx.fill();
 		ctx.shadowBlur = 0;
-		ctx.fillStyle = '#ffffff';
+		ctx.fillStyle = onMark;
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		ctx.fillText(label, x + w / 2, y + r + 0.5 * unit);

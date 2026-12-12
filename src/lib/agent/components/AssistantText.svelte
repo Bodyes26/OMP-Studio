@@ -336,6 +336,7 @@
 		cursor: pointer;
 		overflow: hidden;
 		line-height: 0;
+		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.image-btn:hover {

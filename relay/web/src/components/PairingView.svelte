@@ -184,7 +184,7 @@
 	}
 
 	.title {
-		font-size: var(--text-heading);
+		font-size: var(--text-title);
 		font-weight: 600;
 		color: var(--ink);
 		margin: 0 0 var(--space-2) 0;

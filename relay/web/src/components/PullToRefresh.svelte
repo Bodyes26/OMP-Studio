@@ -15,8 +15,17 @@
 
 	let pull = $state(0);
 	let refreshing = $state(false);
+	let visible = $state(false);
 	let startY = 0;
-	let tracking = false;
+	let tracking = $state(false);
+	let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function cancelHide(): void {
+		if (hideTimer) {
+			clearTimeout(hideTimer);
+			hideTimer = null;
+		}
+	}
 
 	function canPullFrom(target: EventTarget | null): boolean {
 		let el = target instanceof Element ? target : null;
@@ -33,6 +42,7 @@
 		if (!document.documentElement.hasAttribute('data-standalone')) return;
 
 		const onStart = (e: TouchEvent) => {
+			cancelHide();
 			tracking = e.touches.length === 1 && !refreshing && canPullFrom(e.target);
 			startY = e.touches[0]?.clientY ?? 0;
 			pull = 0;
@@ -45,6 +55,7 @@
 				return;
 			}
 			pull = Math.min(MAX_PULL, dy * 0.5);
+			visible = true;
 		};
 		const onEnd = () => {
 			if (!tracking) return;
@@ -53,9 +64,16 @@
 				refreshing = true;
 				pull = THRESHOLD / 2;
 				reloadApp();
-			} else {
-				pull = 0;
+				return;
 			}
+			// Il rilascio accompagna l'indicatore a zero invece di farlo
+			// sparire: la transizione ha bisogno che resti montato un istante.
+			pull = 0;
+			cancelHide();
+			hideTimer = setTimeout(() => {
+				hideTimer = null;
+				visible = false;
+			}, 170);
 		};
 
 		document.addEventListener('touchstart', onStart, { passive: true });
@@ -63,6 +81,7 @@
 		document.addEventListener('touchend', onEnd, { passive: true });
 		document.addEventListener('touchcancel', onEnd, { passive: true });
 		return () => {
+			cancelHide();
 			document.removeEventListener('touchstart', onStart);
 			document.removeEventListener('touchmove', onMove);
 			document.removeEventListener('touchend', onEnd);
@@ -71,10 +90,11 @@
 	});
 </script>
 
-{#if pull > 0}
+{#if visible}
 	<div
 		class="ptr"
 		class:spinning={refreshing}
+		class:dragging={tracking}
 		style:transform="translate(-50%, {pull - 20}px)"
 		style:opacity={Math.min(1, pull / (THRESHOLD / 2))}
 		role="status"
@@ -98,6 +118,20 @@
 		background: var(--bg-overlay);
 		color: var(--ink);
 		pointer-events: none;
+		transition:
+			transform 160ms var(--ease-out),
+			opacity 160ms var(--ease-out);
+	}
+
+	/* Durante il gesto l'indicatore segue il dito senza ritardo. */
+	.ptr.dragging {
+		transition: none;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.ptr {
+			transition: none;
+		}
 	}
 	.spinning :global(svg) {
 		animation: ptr-spin 0.8s linear infinite;

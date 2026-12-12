@@ -93,18 +93,11 @@ export function anchoredPopover(node: HTMLElement, options: AnchoredOptions = {}
 		node.removeAttribute('popover');
 	}
 
+	// I valori predefiniti restano nel CSS: leggere lo stile tra due scritture
+	// forzerebbe un ricalcolo a ogni aggiornamento delle opzioni.
 	function applyMotion() {
-		if (current.motion) {
-			const hasMotionClass = node.classList.contains('rv-lift');
-			if (!hasMotionClass) {
-				node.classList.add('rv-lift');
-			}
-			if (!getComputedStyle(node).getPropertyValue('--dur').trim()) {
-				node.style.setProperty('--dur', 'var(--dur-menu, 150ms)');
-			}
-			if (!getComputedStyle(node).getPropertyValue('--blur').trim()) {
-				node.style.setProperty('--blur', '3px');
-			}
+		if (current.motion && !node.classList.contains('anchored-lift')) {
+			node.classList.add('rv-lift', 'anchored-lift');
 		}
 	}
 	applyMotion();
@@ -113,8 +106,10 @@ export function anchoredPopover(node: HTMLElement, options: AnchoredOptions = {}
 		frame = 0;
 		if (current.fixedPosition) {
 			const { left, top } = current.fixedPosition;
-			node.style.left = `${Math.round(Math.max(current.padding, Math.min(left, window.innerWidth - node.offsetWidth - current.padding)))}px`;
-			node.style.top = `${Math.round(Math.max(current.padding, Math.min(top, window.innerHeight - node.offsetHeight - current.padding)))}px`;
+			const maxLeft = window.innerWidth - node.offsetWidth - current.padding;
+			const maxTop = window.innerHeight - node.offsetHeight - current.padding;
+			node.style.left = `${Math.round(Math.max(current.padding, Math.min(left, maxLeft)))}px`;
+			node.style.top = `${Math.round(Math.max(current.padding, Math.min(top, maxTop)))}px`;
 			return;
 		}
 		const anchor = current.anchor;
@@ -256,7 +251,11 @@ export function anchoredPopover(node: HTMLElement, options: AnchoredOptions = {}
 
 	// `scroll` in fase di capture: la barra delle tessere scorre in orizzontale
 	// e non fa bubbling dell'evento fino a window.
-	window.addEventListener('scroll', schedule, true);
+	function onScroll(event: Event) {
+		if (event.target instanceof Node && node.contains(event.target)) return;
+		schedule();
+	}
+	window.addEventListener('scroll', onScroll, true);
 	window.addEventListener('resize', schedule);
 	const observer = new ResizeObserver(schedule);
 	observer.observe(node);
@@ -270,7 +269,7 @@ export function anchoredPopover(node: HTMLElement, options: AnchoredOptions = {}
 		},
 		destroy() {
 			if (frame) cancelAnimationFrame(frame);
-			window.removeEventListener('scroll', schedule, true);
+			window.removeEventListener('scroll', onScroll, true);
 			window.removeEventListener('resize', schedule);
 			observer.disconnect();
 			if (supportsPopover && node.isConnected) {

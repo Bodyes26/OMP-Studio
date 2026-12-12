@@ -2,6 +2,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { fade } from 'svelte/transition';
 	import { trayFold } from '#lib/agent/motion.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { splitTaskText } from '#lib/stores/taskTitle.ts';
 	import { isTaskTitleGenerating } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { IconChevronDown, IconExternalLink, IconPlay, IconSchedule } from '#lib/icons.ts';
@@ -210,13 +211,13 @@
 								<span class="queue-group-dot" style:background={`hsl(${items[0].projectHue} 45% 48%)`}></span>
 								<span>{items[0].projectName}</span>
 								{#key items[0].statusKey}
-									<span class="queue-project-state" class:is-question={items[0].statusKey === 'question'} in:fade={{ duration: 180 }}>{items[0].statusLabel}</span>
+									<span class="queue-project-state" class:is-question={items[0].statusKey === 'question'} in:fade={{ duration: motionReduced() ? 0 : 180 }}>{items[0].statusLabel}</span>
 								{/key}
 								<span class="rail-count">{items.length}</span>
 								<span class:rotated={collapsedProjects.includes(projectKey)} class="parked-chevron"><IconChevronDown /></span>
 							</button>
 							{#if !collapsedProjects.includes(projectKey)}
-							<ol class="global-queue-list queue-group-tasks">
+							<ol class="global-queue-list queue-group-tasks" transition:trayFold>
 					{#each items as item (item.projectId + ':' + item.taskId)}
 						{@const schedule = scheduleStore.labelFor(item.task)}
 						{@const text = splitTaskText(item.task)}
@@ -224,7 +225,7 @@
 						<li class="global-queue-item" data-queue-project={item.projectId} data-queue-task={item.taskId} transition:trayFold>
 							<button type="button" class="queue-task-preview" aria-expanded={expandedTasks.includes(taskKey)} onclick={() => toggleTask(taskKey)}>
 								{#key isTaskTitleGenerating(item.taskId) ? 'generating' : text.headline}
-									<strong class="global-queue-title" class:generating={isTaskTitleGenerating(item.taskId)} in:fade={{ duration: 180 }}>{isTaskTitleGenerating(item.taskId) ? m.companion_title_generating() : text.headline || m.queue_drawer_title_new_task()}</strong>
+									<strong class="global-queue-title" class:generating={isTaskTitleGenerating(item.taskId)} in:fade={{ duration: motionReduced() ? 0 : 180 }}>{isTaskTitleGenerating(item.taskId) ? m.companion_title_generating() : text.headline || m.queue_drawer_title_new_task()}</strong>
 								{/key}
 								<span class="queue-task-body" class:expanded={expandedTasks.includes(taskKey)}>{item.task.prompt}</span>
 							</button>
@@ -284,7 +285,7 @@
 		</button>
 
 		{#if parkedOpen && parked.length > 0}
-			<div class="parked-list">
+			<div class="parked-list" transition:trayFold>
 				{#each parked as p (p.project.id)}
 					<div class="priority-project is-parked">
 						<span class="p-dot" style="--proj-hue: {p.hue}"></span>

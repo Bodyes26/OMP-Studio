@@ -112,9 +112,44 @@
 	let liveProcesses = $state<LaneProcessInfo[]>([]);
 
 	// Stato navigazione interna
-	let activeTab = $state<'files' | 'commits' | 'evidence'>('files');
+	const REVIEW_TABS = ['files', 'commits', 'evidence'] as const;
+	type ReviewTab = (typeof REVIEW_TABS)[number];
+	let activeTab = $state<ReviewTab>('files');
 	let selectedFilePath = $state<string | null>(null);
 	let fileFilter = $state('');
+
+	/** Frecce, Home ed End spostano il fuoco e scelgono la scheda (APG). */
+	function handleTabStripKeydown(event: KeyboardEvent) {
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		const tabs = Array.from(
+			(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')
+		);
+		const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+		if (current < 0) return;
+		let next: number;
+		switch (event.key) {
+			case 'ArrowRight':
+			case 'ArrowDown':
+				next = (current + 1) % tabs.length;
+				break;
+			case 'ArrowLeft':
+			case 'ArrowUp':
+				next = (current - 1 + tabs.length) % tabs.length;
+				break;
+			case 'Home':
+				next = 0;
+				break;
+			case 'End':
+				next = tabs.length - 1;
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		tabs[next]?.focus();
+		const nextTab = REVIEW_TABS[next];
+		if (nextTab) activeTab = nextTab;
+	}
 
 	// Stato visualizzazione Monaco Diff
 	let diffContainerEl: HTMLElement | null = $state(null);
@@ -611,13 +646,14 @@
 					<!-- Colonna sinistra: Tab e navigazione master -->
 					<aside class="master-panel">
 						<!-- Selettore Tab -->
-						<div class="tab-strip" role="tablist">
+						<div class="tab-strip" role="tablist" tabindex="-1" onkeydown={handleTabStripKeydown}>
 							<button
 								type="button"
 								role="tab"
 								class="tab-btn"
 								class:active={activeTab === 'files'}
 								aria-selected={activeTab === 'files'}
+								tabindex={activeTab === 'files' ? 0 : -1}
 								onclick={() => (activeTab = 'files')}
 							>
 								<IconFile />
@@ -629,6 +665,7 @@
 								class="tab-btn"
 								class:active={activeTab === 'commits'}
 								aria-selected={activeTab === 'commits'}
+								tabindex={activeTab === 'commits' ? 0 : -1}
 								onclick={() => (activeTab = 'commits')}
 							>
 								<IconRoleCommit />
@@ -640,6 +677,7 @@
 								class="tab-btn"
 								class:active={activeTab === 'evidence'}
 								aria-selected={activeTab === 'evidence'}
+								tabindex={activeTab === 'evidence' ? 0 : -1}
 								onclick={() => (activeTab = 'evidence')}
 							>
 								<IconTerminal />

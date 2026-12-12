@@ -4,6 +4,7 @@
 	import { machineName } from '#lib/stores/projectMachines.svelte.ts';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { t, formatDateTime } from '#lib/automations/i18n.ts';
+	import { chatReveal } from '#lib/agent/motion.ts';
 	import type { AutomationDefinition, AutomationState } from '#lib/automations/types.ts';
 	import AutomationDetail from './AutomationDetail.svelte';
 	import AutomationTitlesView from './AutomationTitlesView.svelte';
@@ -11,6 +12,7 @@
 	import AutomationImportExportModal from './AutomationImportExportModal.svelte';
 	import AutomationWizard from './AutomationWizard.svelte';
 	import IconAutomation from './IconAutomation.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import {
 		IconSearch,
 		IconPlus,
@@ -44,6 +46,28 @@
 	let showSettingsModal = $state(false);
 	let showIoModal = $state(false);
 	let wizardStartWithAi = $state(false);
+
+	const MAIN_TABS = ['personal', 'titles'] as const;
+	type MainTab = (typeof MAIN_TABS)[number];
+
+	// Le due viste sono schede: frecce, Home ed End spostano il fuoco e
+	// cambiano vista, come il Segmented condiviso. Invio e Spazio restano
+	// affidati al comportamento nativo del bottone.
+	function handleMainTabKeyDown(event: KeyboardEvent) {
+		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+		event.preventDefault();
+		const index = MAIN_TABS.indexOf(activeMainTab);
+		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+		const next: MainTab =
+			event.key === 'Home'
+				? MAIN_TABS[0]
+				: event.key === 'End'
+					? MAIN_TABS[MAIN_TABS.length - 1]
+					: MAIN_TABS[(index + step + MAIN_TABS.length) % MAIN_TABS.length];
+		activeMainTab = next;
+		document.getElementById(`automations-tab-${next}`)?.focus();
+	}
 
 	// Ensure automationsStore is initialized
 	$effect(() => {
@@ -232,21 +256,33 @@
 		<!-- Colonna sinistra: Elenco e Filtri -->
 		<aside class="sidebar-pane">
 			<!-- Selettore gruppi principali: Le tue / Titoli AI -->
-			<div class="tabs-segmented">
+			<div class="tabs-segmented" role="tablist" aria-label={t('view_title')}>
 				<button
 					type="button"
+					id="automations-tab-personal"
 					class="seg-btn"
 					class:active={activeMainTab === 'personal'}
+					role="tab"
+					aria-selected={activeMainTab === 'personal'}
+					aria-controls="automations-panel"
+					tabindex={activeMainTab === 'personal' ? 0 : -1}
 					onclick={() => { activeMainTab = 'personal'; }}
+					onkeydown={handleMainTabKeyDown}
 				>
 					<span>{t('tab_personal')}</span>
 					<span class="count-badge font-mono">{allDefinitions.length}</span>
 				</button>
 				<button
 					type="button"
+					id="automations-tab-titles"
 					class="seg-btn"
 					class:active={activeMainTab === 'titles'}
+					role="tab"
+					aria-selected={activeMainTab === 'titles'}
+					aria-controls="automations-panel"
+					tabindex={activeMainTab === 'titles' ? 0 : -1}
 					onclick={() => { activeMainTab = 'titles'; }}
+					onkeydown={handleMainTabKeyDown}
 				>
 					<span>{t('tab_titles')}</span>
 				</button>
@@ -282,6 +318,7 @@
 						type="text"
 						class="search-input text-xs"
 						placeholder={t('search_placeholder')}
+						aria-label={t('search_placeholder')}
 						bind:value={searchQuery}
 					/>
 					{#if searchQuery}
@@ -300,6 +337,7 @@
 				<div class="filters-row">
 					<select
 						class="filter-select text-xs"
+						aria-label={t('filter_project_label')}
 						value={projectFilter}
 						onchange={(event) => { automationsStore.projectFilter = event.currentTarget.value || null; }}
 					>
@@ -309,7 +347,7 @@
 						{/each}
 					</select>
 
-					<select class="filter-select text-xs" bind:value={statusFilter}>
+					<select class="filter-select text-xs" aria-label={t('filter_state_label')} bind:value={statusFilter}>
 						<option value="all">{t('filter_all_states')}</option>
 						<option value="active">{t('filter_state_active')}</option>
 						<option value="attention">{t('filter_state_needs_attention')}</option>
@@ -319,7 +357,12 @@
 
 				<!-- Lista definizioni -->
 				<div class="definitions-list">
-					{#if filteredDefinitions.length === 0}
+					{#if automationsStore.loading && !snapshot}
+						<div class="list-loading text-xs" role="status" aria-live="polite">
+							<StatusMark status="running" active={true} />
+							<span class="text-shimmer">{t('occ_output_loading')}</span>
+						</div>
+					{:else if filteredDefinitions.length === 0}
 						<div class="empty-list-notice text-xs">
 							<p class="empty-title font-medium">{t('empty_title')}</p>
 							<p class="empty-desc">{t('empty_desc')}</p>
@@ -333,6 +376,8 @@
 								class="def-list-item"
 								class:selected={selectedId === def.id}
 								class:has-attention={needsAttention}
+								aria-current={selectedId === def.id ? 'true' : undefined}
+								in:chatReveal
 								onclick={() => { selectedId = def.id; selectedRunId = null; automationsStore.selectedId = def.id; automationsStore.selectedRunId = null; }}
 							>
 								<div class="item-top">
@@ -383,16 +428,25 @@
 		</aside>
 
 		<!-- Colonna destra: Dettaglio / Contenuto principale -->
-		<main class="content-pane">
-			{#if activeMainTab === 'titles'}
-				<AutomationTitlesView />
+		<div class="content-pane" id="automations-panel" role="tabpanel" aria-labelledby={`automations-tab-${activeMainTab}`}>
+			{#if automationsStore.loading && !snapshot}
+				<div class="loading-state" role="status" aria-live="polite">
+					<StatusMark status="running" active={true} />
+					<span class="text-shimmer">{t('occ_output_loading')}</span>
+				</div>
+			{:else if activeMainTab === 'titles'}
+				<div class="content-swap rv-blur">
+					<AutomationTitlesView />
+				</div>
 			{:else if selectedDefinition}
-				<AutomationDetail
-					definition={selectedDefinition}
-					{selectedRunId}
-					onSelectRun={(runId) => { selectedRunId = runId; automationsStore.selectedRunId = runId; }}
-					{onOpenSession}
-				/>
+				<div class="content-swap rv-blur">
+					<AutomationDetail
+						definition={selectedDefinition}
+						{selectedRunId}
+						onSelectRun={(runId) => { selectedRunId = runId; automationsStore.selectedRunId = runId; }}
+						{onOpenSession}
+					/>
+				</div>
 			{:else}
 				<!-- Stato vuoto selezione -->
 				<div class="empty-selection-view">
@@ -421,7 +475,7 @@
 					</div>
 				</div>
 			{/if}
-		</main>
+		</div>
 	</div>
 
 	<!-- Modali ed Editor Wizard -->
@@ -562,10 +616,13 @@
 		gap: 8px;
 	}
 
+	/* L'altezza viene dal flex del guscio, non da una sottrazione cablata:
+	   con il banner d'errore aperto la testata cresce e le colonne devono
+	   restringersi invece di uscire dal fondo. */
 	.view-layout-a {
 		display: flex;
 		flex: 1;
-		height: calc(100% - 61px);
+		min-height: 0;
 		overflow: hidden;
 	}
 
@@ -605,17 +662,20 @@
 		font-weight: 500;
 		color: var(--ink-muted);
 		cursor: pointer;
-		transition: all var(--dur-fast, 120ms) ease;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	.seg-btn:hover {
 		color: var(--ink);
 	}
 
+	/* Attivo neutro, come il Segmented condiviso: fondo --bg-active e nessuna
+	   ombra: una scheda non galleggia. */
 	.seg-btn.active {
-		background: var(--bg-base);
+		background: var(--bg-active);
 		color: var(--ink);
-		box-shadow: var(--shadow-dock);
 	}
 
 	.count-badge {
@@ -645,8 +705,16 @@
 		border-radius: var(--radius-md);
 		border: 1px solid var(--line);
 		color: var(--ink-muted);
+		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 
+	.search-box:focus-within {
+		border-color: var(--brand);
+		box-shadow: inset 0 0 0 1px var(--brand);
+	}
+
+	/* Il campo vive dentro l'involucro: il fuoco lo dichiara l'involucro con
+	   bordo e anello brand, cosi' il ring non viene tagliato dal bordo tondo. */
 	.search-input {
 		flex: 1;
 		background: transparent;
@@ -675,7 +743,15 @@
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--line);
 		color: var(--ink);
-		outline: none;
+		transition: border-color var(--dur-fast) var(--ease-out);
+	}
+
+	.filter-select:hover {
+		border-color: var(--line-strong);
+	}
+
+	.filter-select:focus-visible {
+		border-color: var(--brand);
 	}
 
 	.definitions-list {
@@ -690,6 +766,34 @@
 		padding: 24px 12px;
 		text-align: center;
 		color: var(--ink-muted);
+	}
+
+	.list-loading {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 12px 4px;
+		color: var(--ink-muted);
+	}
+
+	.loading-state {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-3);
+		height: 100%;
+		min-height: 240px;
+		color: var(--ink-muted);
+		font-size: var(--text-label);
+	}
+
+	/* Cambio di sezione: dissolvenza di 150 ms su opacita' e sfocatura, la
+	   stessa grammatica dei menu. Lo stato finale e' quello naturale. */
+	.content-swap {
+		min-height: 100%;
+		--dur: var(--dur-menu);
+		--blur: 3px;
 	}
 
 	.empty-title {
@@ -712,7 +816,9 @@
 		border: 1px solid var(--line);
 		text-align: left;
 		cursor: pointer;
-		transition: all var(--dur-fast, 120ms) ease;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.def-list-item:hover {
@@ -725,8 +831,10 @@
 		background: color-mix(in srgb, var(--brand) 10%, var(--bg-base));
 	}
 
+	/* L'attenzione la dice il badge con l'icona, non una striscia laterale:
+	   il bordo resta da 1 px e prende solo una tinta del semantico. */
 	.def-list-item.has-attention {
-		border-left: 3px solid var(--warn);
+		border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
 	}
 
 	.item-top {

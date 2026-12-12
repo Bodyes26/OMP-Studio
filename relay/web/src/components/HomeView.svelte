@@ -20,6 +20,7 @@
 	import MachineGlyph from './MachineGlyph.svelte';
 	import { groupGlyph } from '../multiMachine.ts';
 	import { IconMachine } from '../icons.ts';
+	import { listReorder } from '../motion.ts';
 
 	let {
 		onOpenSettings
@@ -109,6 +110,9 @@
 		<ul class="rows" role="list">
 			{#each groups as group (group.key)}
 				{@const glyph = groupGlyph(group)}
+				<!-- Lo stato cambia l'ordine delle righe (R-REM-02): la riga che
+					 sale o scende accompagna lo sguardo invece di teletrasportarsi. -->
+				<li class="project-li" animate:listReorder>
 				<ProjectRow
 					{group}
 					glyph={glyph}
@@ -122,6 +126,7 @@
 						historyGroup = group;
 					}}
 				/>
+				</li>
 			{/each}
 		</ul>
 	{:else}
@@ -171,7 +176,7 @@
 		background: var(--bg-raised);
 		padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 6px;
 		border-bottom: 1px solid var(--line);
-		box-shadow: var(--shadow-sm);
+		box-shadow: var(--shadow-dock);
 	}
 
 	.home-top {
@@ -237,6 +242,12 @@
 
 	.machines-btn:hover {
 		color: var(--ink);
+	}
+
+	.project-li {
+		list-style: none;
+		margin: 0;
+		padding: 0;
 	}
 
 	.rows {

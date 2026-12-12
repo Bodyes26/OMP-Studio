@@ -323,6 +323,7 @@
 		cursor: pointer;
 		white-space: nowrap;
 		--icon-size: 12px;
+		transition: var(--transition-control);
 	}
 	.ask-btn:hover:not(:disabled) {
 		background: var(--bg-hover);

@@ -139,6 +139,8 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent): void {
+		// Durante la composizione di un IME Invio conferma il testo, non la riga.
+		if (event.isComposing) return;
 		switch (event.key) {
 			case 'ArrowDown':
 				event.preventDefault();
@@ -318,6 +320,8 @@
 		min-height: 0;
 		max-height: min(380px, 46vh);
 		overflow-y: auto;
+		/* Lo scorrimento delle voci non si propaga alla pagina sotto la palette. */
+		overscroll-behavior: contain;
 		padding: 0 var(--space-1) var(--space-1);
 	}
 
@@ -345,10 +349,16 @@
 		font-size: var(--text-xs);
 		text-align: left;
 		cursor: pointer;
+		transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease);
 	}
 
 	.quick-open-row.active {
 		background: var(--bg-hover);
+	}
+
+	/* La pressione si vede subito, come nelle righe dei menu contestuali. */
+	.quick-open-row:active {
+		background: var(--bg-active);
 	}
 
 	.quick-open-row.browse {

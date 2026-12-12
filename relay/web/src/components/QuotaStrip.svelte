@@ -176,7 +176,7 @@
 		height: 100%;
 		border-radius: 2px;
 		background: var(--brand);
-		transition: width var(--dur-normal) var(--ease-out);
+		transition: width var(--dur-base) var(--ease-out);
 	}
 
 	.meter-fill.tone-warning {

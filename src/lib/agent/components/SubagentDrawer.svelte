@@ -9,6 +9,7 @@
 	// All'apertura alza la sottoscrizione a `events`, alla chiusura la riporta
 	// a `progress`: `events` inoltra ogni evento annidato di ogni subagent ed e'
 	// costoso durante un fan-out a 32 worker.
+	import { untrack } from 'svelte';
 	import type { AgentSession, SystemChipEntry } from '../session.svelte';
 	import type { AgentMessage, AgentProgress } from '../wire';
 	import { IconSubagents, IconClose } from '#lib/icons.ts';
@@ -254,12 +255,17 @@
 	});
 
 	// Polling con guardia di concorrenza, reset al cambio di subagentId e pulizia al dismount.
+	//
+	// L'effetto dipende dal solo id risolto: leggere `subagent` qui lo faceva
+	// ripartire a ogni aggiornamento di progresso (nuovo oggetto nella lista),
+	// azzerando `messages` e rileggendo il transcript da zero ogni volta. Il
+	// file di sessione e lo stato si leggono dentro il poll, senza tracciare.
 	$effect(() => {
 		const currentId = resolvedSubagentId;
-		const currentSessionFile = subagent?.sessionFile;
 		let fromByte = 0;
 		let isPolling = false;
 		let destroyed = false;
+		let timer: number | null = null;
 
 		// Reset stato locale all'avvio o al cambio di id
 		messages = [];
@@ -272,20 +278,30 @@
 			.send({ type: 'set_subagent_subscription', level: 'events' })
 			.catch((error: unknown) => console.warn('Sottoscrizione subagent:', error));
 
-		async function poll() {
-			if (destroyed || isPolling) return;
+		/** Vero mentre il subagente lavora (o prima che il progresso arrivi). */
+		function liveNow(): boolean {
+			return untrack(() => {
+				const status = subagent?.status;
+				return status === undefined || status === 'running' || status === 'pending';
+			});
+		}
+
+		/** Un giro riuscito legge la coda; `false` se salta il tick (finestra nascosta). */
+		async function poll(): Promise<boolean> {
+			if (destroyed || isPolling) return false;
 			// Salta il tick se la finestra e' nascosta o minimizzata: il drawer e' contenuto visibile
 			// quindi non limitiamo a focus (l'utente puo' osservarlo mentre lavora su un altro schermo).
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
 			isPolling = true;
 			try {
+				const sessionFile = untrack(() => subagent?.sessionFile);
 				const res: SubagentMessagesResponse = await session.client.send({
 					type: 'get_subagent_messages',
 					subagentId: currentId,
-					...(currentSessionFile ? { sessionFile: currentSessionFile } : {}),
+					...(sessionFile ? { sessionFile } : {}),
 					fromByte
 				});
-				if (destroyed) return;
+				if (destroyed) return false;
 				if (res.reset) {
 					messages = [];
 					fromByte = 0;
@@ -297,21 +313,39 @@
 					fromByte = res.nextByte;
 				}
 				errorText = null;
+				return true;
 			} catch (error) {
 				if (!destroyed) {
 					errorText = error instanceof Error ? error.message : String(error);
 				}
+				return false;
 			} finally {
 				isPolling = false;
 			}
 		}
 
-		void poll();
-		const timer = window.setInterval(poll, 1500);
+		function stopPolling() {
+			if (timer !== null) {
+				clearInterval(timer);
+				timer = null;
+			}
+		}
+
+		async function tick() {
+			// Una lettura iniziata prima della conclusione puo' precedere le
+			// ultime scritture. Fermarsi solo dopo una lettura finale stabile.
+			const finalRead = !liveNow();
+			const before = fromByte;
+			const read = await poll();
+			if (read && !destroyed && finalRead && before === fromByte && !liveNow()) stopPolling();
+		}
+
+		void tick();
+		timer = window.setInterval(() => void tick(), 1500);
 
 		return () => {
 			destroyed = true;
-			clearInterval(timer);
+			stopPolling();
 			// Riporta a `progress` alla chiusura per risparmiare banda
 			void session.client
 				.send({ type: 'set_subagent_subscription', level: 'progress' })
@@ -652,6 +686,7 @@
 		padding: var(--space-1) var(--space-2);
 		color: var(--ink);
 		outline: none;
+		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 	.steer-input:focus {
 		border-color: var(--focus);
@@ -662,7 +697,7 @@
 		font-weight: 600;
 		padding: var(--space-1) var(--space-3);
 		background: var(--brand);
-		color: var(--brand-contrast);
+		color: var(--on-brand);
 		border: none;
 		border-radius: var(--radius-md);
 		cursor: pointer;

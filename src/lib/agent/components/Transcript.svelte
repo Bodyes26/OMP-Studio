@@ -18,6 +18,7 @@
 	} from '../session.svelte';
 	import BackgroundWait from './BackgroundWait.svelte';
 	import { chatReveal } from '../motion';
+	import { motionReduced } from '../motionState.svelte';
 	import OmpWelcome from './OmpWelcome.svelte';
 	import ToolGroup, { type ToolGroupEntry } from '../tools/ToolGroup.svelte';
 	import { groupsInExecution, rendererFor } from '../tools/registry';
@@ -387,7 +388,9 @@
 		if (index === undefined) return;
 		const row = transcriptEl.querySelector<HTMLElement>(`[data-display-index="${index}"]`);
 		if (!row) return;
-		row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+		// Con movimento ridotto il salto e' immediato: `scroll-behavior` globale
+		// non governa lo `scrollIntoView` esplicito.
+		row.scrollIntoView({ block: 'center', behavior: motionReduced() ? 'auto' : 'smooth' });
 		row.classList.remove('headsup-flash');
 		void row.offsetWidth;
 		row.classList.add('headsup-flash');

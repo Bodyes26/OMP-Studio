@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { m } from '#lib/paraglide/messages.js';
 	import { lexMarkdown } from '#lib/agent/markdown.ts';
 	import { trayFold } from '#lib/agent/motion.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import StatusMark, { type StatusMarkType } from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import {
@@ -170,6 +171,37 @@
 		onDraftChange(replyEditor.getWireText());
 	}
 
+	// La bozza vive nella conversazione, non nel DOM dell'editor. Cambiando
+	// progetto o stanza il campo va riempito con il testo salvato: senza, la
+	// bozza restava invisibile e l'invio spediva un testo che non si vedeva.
+	// I badge si ricostruiscono dai token, cosi' `@file` e `/comando` restano
+	// riconoscibili come quando sono stati scritti.
+	let hydratedEditor: ComposerEditor | null = null;
+	let hydratedKey = '';
+	$effect(() => {
+		const instance = replyEditor;
+		// La sessione entra nella chiave: quando la corsia cambia chat la bozza
+		// segue la nuova sessione, non resta appesa a quella archiviata.
+		const key = `${convState.projectId}::${convState.laneId}::${convState.snapshot?.sessionId ?? ''}`;
+		if (!instance) {
+			hydratedEditor = null;
+			return;
+		}
+		if (instance === hydratedEditor && key === hydratedKey) return;
+		hydratedEditor = instance;
+		hydratedKey = key;
+		currentTrigger = null;
+		const draft = untrack(() => convState.draft);
+		if (!draft) {
+			instance.clear();
+			return;
+		}
+		const segments = prepareReplyPaste(draft);
+		if (segments) instance.setSegments(segments);
+		else instance.setPlainText(draft);
+	});
+
+	// Dopo l'invio la conversazione azzera la bozza: il campo deve seguire.
 	$effect(() => {
 		if (!convState.draft && replyEditor && replyEditor.getWireText()) {
 			replyEditor.clear();
@@ -263,7 +295,12 @@
 		}
 		void tick().then(() => {
 			if (replyShellEl) {
-				replyShellEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+				// Lo scorrimento animato e' movimento: con la preferenza ridotta
+				// si arriva subito al campo, senza scivolamento.
+				replyShellEl.scrollIntoView({
+					behavior: motionReduced() ? 'auto' : 'smooth',
+					block: 'nearest'
+				});
 			}
 			if (replyEditor) {
 				replyEditor.focusEnd();
@@ -581,7 +618,10 @@
 					<p class="card-reduced-notice">{m.companion_reduced_notice()}</p>
 				{/if}
 				{#if convState.expanded && !isComposerVisible}
-					<div class="floating-reply-pill-wrap" transition:fade={{ duration: 150 }}>
+					<div
+						class="floating-reply-pill-wrap"
+						transition:fade={{ duration: motionReduced() ? 0 : 150 }}
+					>
 						<button
 							type="button"
 							class="floating-reply-btn"
@@ -648,7 +688,7 @@
 		color: var(--ink-muted);
 		background: var(--bg-sunken);
 		border: 1px solid var(--line);
-		border-radius: var(--radius-xs);
+		border-radius: var(--radius-sm);
 		padding: 1px 4px;
 		letter-spacing: 0.04em;
 		margin-left: var(--space-1);

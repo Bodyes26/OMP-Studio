@@ -124,7 +124,7 @@
 		border: 2px solid var(--line);
 		background: var(--bg-raised);
 		color: var(--ink-muted);
-		transition: all var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	/* Stati */

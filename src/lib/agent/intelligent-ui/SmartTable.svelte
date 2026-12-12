@@ -385,7 +385,7 @@
 		font-family: var(--font-mono);
 		cursor: pointer;
 		--icon-size: 12px;
-		transition: all var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.tool-btn:hover {

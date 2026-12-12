@@ -118,6 +118,7 @@
 		border-radius: var(--radius-sm);
 		background: none;
 		color: var(--ink-faint);
+		transition: var(--transition-control);
 		cursor: pointer;
 	}
 

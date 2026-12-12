@@ -5505,8 +5505,9 @@
 		return panelScope('git', status?.branch ?? p.lane.branch ?? '');
 	});
 	const geometryOwner = $derived(JSON.stringify([projectStore.activeId, geometryScope]));
+	let dragGeometry = $state.raw<PanelGeometry | null>(null);
 	const geometry = $derived<PanelGeometry>(
-		projectStore.activeProject?.layout.panelGeometry?.[geometryScope] ?? {
+		dragGeometry ?? projectStore.activeProject?.layout.panelGeometry?.[geometryScope] ?? {
 			left: projectStore.activeProject?.layout.left ?? 260, centerRatio: 0.5, topRatio: 0.5
 		}
 	);
@@ -5709,14 +5710,31 @@
 		dragging = true;
 		draggingWhich = which;
 
-		const onMove = (ev: PointerEvent) => {
-			if (owner !== geometryOwner || vertical !== (effectiveLayout === 'vertical')) {
-				onUp();
-				return;
-			}
-			setPanelSize(which, start + sign * ((which === 'center' && vertical ? ev.clientY : ev.clientX) - coordinate));
+		// Solo l'ultima coordinata di ogni frame cambia la griglia. Le copie del
+		// progetto ricevono la misura definitiva una volta sola, al rilascio.
+		let frame: number | null = null;
+		let value = start;
+		const stillHere = () => owner === geometryOwner && vertical === (effectiveLayout === 'vertical');
+		const paint = () => {
+			frame = null;
+			if (!stillHere()) return;
+			dragGeometry = resizePanel(geometry, which, value, columnsWidth, columnsHeight, vertical, isSidebarCollapsed);
 		};
-		const onUp = () => {
+		const onMove = (ev: PointerEvent) => {
+			if (ev.pointerId !== e.pointerId) return;
+			const next = start + sign * ((which === 'center' && vertical ? ev.clientY : ev.clientX) - coordinate);
+			if (next === value) return;
+			value = next;
+			frame ??= requestAnimationFrame(paint);
+		};
+		const onUp = (ev?: PointerEvent) => {
+			if (ev && ev.pointerId !== e.pointerId) return;
+			if (frame !== null) {
+				cancelAnimationFrame(frame);
+				paint();
+			}
+			if (dragGeometry && stillHere()) savePanelGeometry(dragGeometry);
+			dragGeometry = null;
 			dragging = false;
 			draggingWhich = null;
 			handle.removeEventListener('pointermove', onMove);
@@ -7014,18 +7032,6 @@
 		pointer-events: none;
 		visibility: hidden;
 		transition: visibility 0s linear var(--dur-slow);
-	}
-
-	:root[data-animations="false"] .columns.sidebar-collapsed .col-left,
-	:root[data-animations="false"] .columns.sidebar-collapsed .splitter-left {
-		transition-delay: 0ms !important;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.columns.sidebar-collapsed .col-left,
-		.columns.sidebar-collapsed .splitter-left {
-			transition-delay: 0ms !important;
-		}
 	}
 
 	.col-left {

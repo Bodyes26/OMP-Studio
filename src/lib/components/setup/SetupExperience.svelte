@@ -406,7 +406,12 @@
 								if (e.target === e.currentTarget) confirm = null;
 							}}
 						>
-							<div class="confirm-card rv-lift" role="alertdialog" aria-labelledby="confirm-title">
+							<div
+								class="confirm-card rv-lift"
+								role="alertdialog"
+								aria-labelledby="confirm-title"
+								use:trapFocus={{ initialFocus: '.confirm-cancel' }}
+							>
 								<div id="confirm-title" class="confirm-title">
 									{confirm === 'exit' ? m.setup2_confirm_exit_title() : m.setup2_confirm_tui_title()}
 								</div>
@@ -418,7 +423,7 @@
 									{/if}
 								</p>
 								<div class="confirm-actions">
-									<button type="button" class="ui-button ui-button-ghost" onclick={() => (confirm = null)}>
+									<button type="button" class="ui-button ui-button-ghost confirm-cancel" onclick={() => (confirm = null)}>
 										{m.setup2_btn_cancel()}
 									</button>
 									<button

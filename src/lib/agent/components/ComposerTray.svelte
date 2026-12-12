@@ -113,13 +113,32 @@
 	);
 
 	// --- Statistiche Subagenti ---
-	const runningCount = $derived(subagents.filter((s: AgentProgress) => s.status === 'running').length);
-	const subDoneCount = $derived(subagents.filter((s: AgentProgress) => s.status === 'completed').length);
-	const failedCount = $derived(subagents.filter((s: AgentProgress) => s.status === 'failed' || s.status === 'aborted').length);
-	const waitingCount = $derived(subagents.filter((s: AgentProgress) => s.status === 'pending').length);
-	const subLive = $derived(runningCount > 0 || subagents.some((s: AgentProgress) => s.status === 'pending'));
-	const subCalls = $derived(subagents.reduce((n: number, s: AgentProgress) => n + (s.toolCount ?? (s.recentTools?.length ?? 0)), 0));
-	const subTotalMs = $derived(subagents.reduce((n: number, s: AgentProgress) => n + (s.durationMs ?? 0), 0));
+	// Un solo passaggio: il vassoio si aggiorna a ogni progresso dei worker e
+	// cinque derived separate rileggevano la stessa lista altrettante volte.
+	const subagentStats = $derived.by(() => {
+		let running = 0;
+		let completed = 0;
+		let failed = 0;
+		let pending = 0;
+		let calls = 0;
+		let totalMs = 0;
+		for (const sub of subagents as AgentProgress[]) {
+			if (sub.status === 'running') running += 1;
+			else if (sub.status === 'completed') completed += 1;
+			else if (sub.status === 'failed' || sub.status === 'aborted') failed += 1;
+			if (sub.status === 'pending') pending += 1;
+			calls += sub.toolCount ?? (sub.recentTools?.length ?? 0);
+			totalMs += sub.durationMs ?? 0;
+		}
+		return { running, completed, failed, pending, calls, totalMs };
+	});
+	const runningCount = $derived(subagentStats.running);
+	const subDoneCount = $derived(subagentStats.completed);
+	const failedCount = $derived(subagentStats.failed);
+	const waitingCount = $derived(subagentStats.pending);
+	const subLive = $derived(runningCount > 0 || waitingCount > 0);
+	const subCalls = $derived(subagentStats.calls);
+	const subTotalMs = $derived(subagentStats.totalMs);
 	const subagentsAnnounce = $derived(
 		m.task_row_aggregate_subagents({
 			running: runningCount,

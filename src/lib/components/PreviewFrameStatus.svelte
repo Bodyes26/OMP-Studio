@@ -105,7 +105,9 @@
 		color: var(--ink);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-full);
-		box-shadow: var(--shadow-raise);
+		/* Galleggia sopra l'iframe: usa il token del galleggiamento, non
+		   quello della scheda che chiede una decisione. */
+		box-shadow: var(--shadow-overlay);
 		font-size: var(--text-caption);
 		pointer-events: none;
 		z-index: var(--z-sticky);

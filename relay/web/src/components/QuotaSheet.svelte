@@ -110,6 +110,12 @@
 	}
 </script>
 
+<svelte:window
+	onkeydown={(event) => {
+		if (event.key === 'Escape' && !event.defaultPrevented) onClose();
+	}}
+/>
+
 <div class="backdrop" transition:scrim onclick={(e) => { if (e.target === e.currentTarget) onClose(); }} role="presentation">
 	<div class="sheet" transition:bottomSheet role="dialog" aria-modal="true" aria-label={t('quotaSheetTitle')}>
 		<div class="grip" aria-hidden="true"></div>

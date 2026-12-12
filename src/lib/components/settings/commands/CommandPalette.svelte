@@ -304,6 +304,14 @@
 		background: var(--bg-base);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
+		transition: border-color var(--dur-fast) var(--ease-out);
+	}
+
+	/* Il campo non ha bordo proprio: il fuoco lo dichiara la barra, con bordo
+	   e anello brand, altrimenti la ricerca resterebbe senza indicatore. */
+	.search-bar:focus-within {
+		border-color: var(--brand);
+		box-shadow: inset 0 0 0 1px var(--brand);
 	}
 
 	.search-icon {

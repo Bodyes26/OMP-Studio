@@ -127,11 +127,11 @@
 		left: 0;
 		min-width: 180px;
 		padding: 4px;
-		border: 1px solid var(--border);
+		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		background: var(--bg-raised);
-		box-shadow: var(--shadow-md);
-		z-index: 40;
+		box-shadow: var(--shadow-overlay);
+		z-index: var(--z-overlay);
 	}
 	.row {
 		display: flex;

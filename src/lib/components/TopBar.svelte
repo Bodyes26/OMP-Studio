@@ -387,11 +387,14 @@
 
 	function scrollTabs(delta: number) {
 		if (!tabsTrackEl) return;
-		tabsTrackEl.scrollBy({ left: delta, behavior: 'smooth' });
+		tabsTrackEl.scrollBy({ left: delta, behavior: motionReduced() ? 'auto' : 'smooth' });
 	}
 
 	function handleTabsWheel(e: WheelEvent) {
 		if (!tabsTrackEl) return;
+		// Ctrl+rotella e' il pinch-zoom della WebView: non deve diventare uno
+		// scorrimento orizzontale della barra.
+		if (e.ctrlKey) return;
 		if (e.deltaY && !e.deltaX) {
 			e.preventDefault();
 			tabsTrackEl.scrollLeft += e.deltaY;
@@ -404,7 +407,11 @@
 		if (!activeId || !tabsTrackEl) return;
 		const activeEl = tabsTrackEl.querySelector<HTMLElement>(`[data-tab-id="${activeId}"]`);
 		if (activeEl) {
-			activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+			activeEl.scrollIntoView({
+				behavior: motionReduced() ? 'auto' : 'smooth',
+				block: 'nearest',
+				inline: 'nearest'
+			});
 		}
 		updateScrollState();
 	});
@@ -872,7 +879,15 @@
 			default: return;
 		}
 		event.preventDefault();
-		tabs[next].focus();
+		// Il fuoco non deve trascinare uno scatto secco nella striscia: lo
+		// spostamento visibile lo governa `scrollIntoView`, con la stessa curva
+		// dei pulsanti di scorrimento e il rispetto del movimento ridotto.
+		tabs[next].focus({ preventScroll: true });
+		tabs[next].scrollIntoView({
+			behavior: motionReduced() ? 'auto' : 'smooth',
+			block: 'nearest',
+			inline: 'nearest'
+		});
 	}
 
 	// Riordino manuale della barra: ha senso solo con order === 'fixed'.
@@ -948,6 +963,41 @@
 	function selectProjectOrder(order: ProjectBarOrder) {
 		settingsStore.patchProjectBar({ order });
 		orderMenuOpen = false;
+	}
+
+	/**
+	 * Frecce e Inizio/Fine dentro i menu della barra. Il fuoco si sposta senza
+	 * attivare, come nei menu di `MenuButton` e in `ContextMenu`; Tab resta
+	 * libero e chiude il menu con il focus trap.
+	 */
+	function handleMenuKeydown(event: KeyboardEvent) {
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		const menu = event.currentTarget as HTMLElement;
+		const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+		if (items.length === 0) return;
+		const current = items.indexOf(document.activeElement as HTMLElement);
+		let next: number;
+		switch (event.key) {
+			case 'ArrowDown':
+				next = current < items.length - 1 ? current + 1 : 0;
+				break;
+			case 'ArrowUp':
+				next = current > 0 ? current - 1 : items.length - 1;
+				break;
+			case 'Home':
+				next = 0;
+				break;
+			case 'End':
+				next = items.length - 1;
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		const target = items[next];
+		target?.focus({ preventScroll: true });
+		target?.scrollIntoView({ block: 'nearest' });
 	}
 
 	function queueBadgeTitle(project: Project, queued: number, ready: boolean): string {
@@ -1320,7 +1370,9 @@
 						class="order-popover rv-lift external-popover"
 						role="menu"
 						aria-label={m.topbar_external_files()}
+						tabindex="-1"
 						use:trapFocus={{ onEscape: () => (externalMenuOpen = false) }}
+						onkeydown={handleMenuKeydown}
 					>
 						{#each externalProjects as ext (ext.id)}
 							{@const isActive = projectStore.activeId === ext.id}
@@ -1397,7 +1449,7 @@
 				><IconChevronDown /></button>
 				{#if orderMenuOpen}
 					<button type="button" class="order-backdrop" onclick={() => orderMenuOpen = false} aria-label={m.topbar_sort_menu_close()} tabindex="-1"></button>
-					<div class="order-popover rv-lift" role="menu" aria-label={m.topbar_sort_menu_title()} use:trapFocus={{ onEscape: () => orderMenuOpen = false }}>
+					<div class="order-popover rv-lift" role="menu" tabindex="-1" aria-label={m.topbar_sort_menu_title()} use:trapFocus={{ onEscape: () => orderMenuOpen = false }} onkeydown={handleMenuKeydown}>
 						{#each PROJECT_BAR_ORDER_OPTIONS as option (option.value)}
 							<button
 								type="button"
@@ -1680,6 +1732,18 @@
 
 	.tabs-track::-webkit-scrollbar {
 		display: none;
+	}
+
+	/* Con movimento ridotto la striscia si sposta senza animazione, anche
+	   quando a guidarla e' un'API di scorrimento. */
+	@media (prefers-reduced-motion: reduce) {
+		.tabs-track {
+			scroll-behavior: auto;
+		}
+	}
+
+	:global(:root[data-animations="false"]) .tabs-track {
+		scroll-behavior: auto;
 	}
 
 	.tabs {

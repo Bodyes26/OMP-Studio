@@ -20,7 +20,7 @@
 	.empty-notice {
 		font-family: var(--font-ui);
 		font-size: var(--text-caption);
-		line-height: var(--line-height-caption);
+		line-height: 1.4;
 		color: var(--ink-faint);
 		padding: var(--space-1) 0;
 		user-select: text;

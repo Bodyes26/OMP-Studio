@@ -46,9 +46,9 @@
 	}
 
 	.prompt-text {
-		font-family: var(--font-prose);
+		font-family: var(--font-ui);
 		font-size: var(--text-chat);
-		line-height: var(--line-height-chat);
+		line-height: 1.6;
 		color: var(--ink);
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;

@@ -425,6 +425,13 @@
 		background: var(--bg-base);
 	}
 
+	/* Il campo vive dentro la barra e non ha un bordo proprio: il fuoco lo
+	   dichiara la barra con un anello brand interno, cosi' resta visibile
+	   anche quando l'input e' largo quanto il contenitore. */
+	.search-box:focus-within {
+		box-shadow: inset 0 0 0 2px var(--brand);
+	}
+
 	.search-icon {
 		position: absolute;
 		left: 12px;
@@ -451,8 +458,6 @@
 	.search-input:focus,
 	.search-input:focus-visible {
 		outline: none;
-		box-shadow: none;
-		border: none;
 	}
 
 	.clear-btn {

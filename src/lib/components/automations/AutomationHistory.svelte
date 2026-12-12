@@ -114,6 +114,7 @@
 											class="ui-button ui-button-danger action-xs"
 											onclick={(e) => { e.stopPropagation(); void automationsStore.cancel(run.id); }}
 											title={t('popover_action_stop')}
+											aria-label={t('popover_action_stop')}
 										>
 											<IconStop />
 										</button>
@@ -123,6 +124,7 @@
 											class="ui-button ui-button-secondary action-xs"
 											onclick={(e) => { e.stopPropagation(); void automationsStore.acknowledge(run.id); }}
 											title={t('occ_btn_acknowledge')}
+											aria-label={t('occ_btn_acknowledge')}
 										>
 											<IconCheck />
 										</button>
@@ -132,6 +134,7 @@
 										class="ui-button ui-button-ghost action-xs"
 										onclick={(e) => { e.stopPropagation(); onSelectRun?.(run.id); }}
 										title={t('occ_details_btn')}
+										aria-label={t('occ_details_btn')}
 									>
 										<IconChevronRight />
 									</button>

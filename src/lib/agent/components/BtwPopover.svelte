@@ -397,6 +397,7 @@
 		color: var(--ink-muted);
 		cursor: pointer;
 		--icon-size: 14px;
+		transition: var(--transition-control);
 	}
 	.btw-icon-btn:hover {
 		background: var(--bg-hover);
@@ -430,6 +431,7 @@
 		text-align: left;
 		cursor: pointer;
 		min-width: 0;
+		transition: var(--transition-control);
 	}
 	.btw-hrow:hover,
 	.btw-hrow.on {
@@ -593,6 +595,7 @@
 		outline: none;
 		caret-color: var(--ink);
 		box-sizing: border-box;
+		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 	.btw-field:focus {
 		border-color: var(--brand);
@@ -614,6 +617,7 @@
 		color: var(--bg-base);
 		cursor: pointer;
 		--icon-size: 14px;
+		transition: var(--transition-control);
 	}
 	.btw-send:disabled {
 		opacity: 0.35;

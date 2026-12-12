@@ -379,6 +379,28 @@
 		}
 	}
 
+	/**
+	 * Tasti che spostano il caret senza toccare il testo. Sono gli unici per
+	 * cui il `keyup` deve risincronizzare: dopo un tasto che scrive e' gia'
+	 * arrivato `input`, e ripetere li' la lettura del DOM (con la
+	 * `getBoundingClientRect` del trigger) era lavoro doppio a ogni carattere.
+	 */
+	const CARET_KEYS = new Set([
+		'ArrowLeft',
+		'ArrowRight',
+		'ArrowUp',
+		'ArrowDown',
+		'Home',
+		'End',
+		'PageUp',
+		'PageDown'
+	]);
+
+	function handleKeyUp(e: KeyboardEvent) {
+		if (!CARET_KEYS.has(e.key)) return;
+		sync();
+	}
+
 	function handleKeyDown(e: KeyboardEvent) {
 		// Composizione IME (CJK, tasti morti): i tasti appartengono all'IME,
 		// anche quelli che la palette o il genitore intercetterebbero (Invio
@@ -408,8 +430,8 @@
 			return;
 		}
 
-		// Sincronizzazione preventiva ad ogni pressione di tasto
-		setTimeout(sync, 0);
+		// Il testo e il trigger si rileggono da `input` (e dai metodi che
+		// modificano l'editor); qui non serve un secondo giro a ogni tasto.
 	}
 </script>
 
@@ -431,8 +453,7 @@
 		class="composer-editable"
 		class:disabled
 		oninput={sync}
-		onkeyup={sync}
-		onbeforeinput={() => setTimeout(sync, 0)}
+		onkeyup={handleKeyUp}
 		oncut={() => setTimeout(sync, 0)}
 		onblur={() => publishTrigger(null)}
 		onfocus={sync}

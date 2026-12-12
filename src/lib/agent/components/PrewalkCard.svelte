@@ -271,6 +271,7 @@
 		background: transparent;
 		color: var(--ink-faint);
 		cursor: pointer;
+		transition: var(--transition-control);
 	}
 
 	.close:hover {

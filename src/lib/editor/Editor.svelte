@@ -35,6 +35,7 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { lexMarkdown } from '#lib/agent/markdown.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { renderMermaidSvg, isMermaidFileName, computeMermaidPreviewState } from '#lib/mermaidSvg.ts';
 	import { onThemeChange } from '#lib/theme.ts';
 	import { projectStore, joinProjectPath, isWindows, pathKey, normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
@@ -109,6 +110,7 @@
 	const fileStates = new Map<string, FileState>();
 	const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'bmp', 'ico'];
 
+	let editorRoot = $state<HTMLElement>();
 	let container = $state<HTMLElement>();
 	let diffContainer = $state<HTMLElement>();
 	let splitContainer = $state<HTMLElement>();
@@ -991,6 +993,9 @@
 		void settingsStore.editor.wordWrap;
 		void settingsStore.editor.tabSize;
 		void settingsStore.editor.lineNumbers;
+		// Anche il movimento ridotto si applica a caldo: cursore, scorrimento
+		// fluido e caret animato devono spegnersi senza ricreare l'editor.
+		void settingsStore.accessibility.animations;
 		applyEditorSettings(diffEditorInstance);
 	});
 
@@ -1236,7 +1241,9 @@
 	}
 
 	function scrollTabs(delta: number) {
-		tabsTrackEl?.scrollBy({ left: delta, behavior: 'smooth' });
+		// Con movimento ridotto lo scorrimento e' immediato: una corsa animata
+		// della barra sarebbe proprio cio' che l'utente ha chiesto di evitare.
+		tabsTrackEl?.scrollBy({ left: delta, behavior: motionReduced() ? 'auto' : 'smooth' });
 	}
 
 	function handleTabsWheel(event: WheelEvent) {
@@ -1257,9 +1264,27 @@
 		if (!tabsTrackEl) return;
 		if (active) {
 			const activeEl = tabsTrackEl.querySelector<HTMLElement>(`[data-tab-path="${CSS.escape(active)}"]`);
-			activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+			activeEl?.scrollIntoView({
+				behavior: motionReduced() ? 'auto' : 'smooth',
+				block: 'nearest',
+				inline: 'nearest'
+			});
 		}
 		requestAnimationFrame(updateTabScrollState);
+	});
+
+	// Il testo del file nuovo parte dall'inizio: senza questo, l'anteprima
+	// Markdown o Mermaid ereditava lo scorrimento del file precedente e si
+	// apriva a meta' documento.
+	$effect(() => {
+		void filePath;
+		requestAnimationFrame(() => {
+			editorRoot
+				?.querySelectorAll<HTMLElement>('.markdown-preview-viewport, .mermaid-preview-viewport')
+				.forEach((el) => {
+					el.scrollTop = 0;
+				});
+		});
 	});
 
 	// Il tasto centrale su Windows avvia l'autoscroll: va fermato sul
@@ -1584,24 +1609,58 @@
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 	}
 
+	// Il layout di Monaco costa: un pointermove puo' arrivare piu' volte per
+	// fotogramma e ogni chiamata rilancia misura e ridisegno. Si coalesce a un
+	// solo layout per frame, cosi' il trascinamento resta fluido.
+	let resizeFrame: number | null = null;
+	function scheduleEditorLayout() {
+		if (resizeFrame !== null) return;
+		resizeFrame = requestAnimationFrame(() => {
+			resizeFrame = null;
+			editor?.layout();
+		});
+	}
+
 	function handleResize(event: PointerEvent) {
 		if (!isResizing || !splitContainer) return;
 		const rect = splitContainer.getBoundingClientRect();
 		const relativeY = event.clientY - rect.top;
 		const newPercent = (relativeY / rect.height) * 100;
 		splitPercent = Math.max(20, Math.min(80, newPercent));
+		scheduleEditorLayout();
+	}
+
+	function stopResize(event?: PointerEvent) {
+		isResizing = false;
+		if (event) {
+			const el = event.currentTarget as HTMLElement | null;
+			if (el?.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId);
+		}
+		if (resizeFrame !== null) {
+			cancelAnimationFrame(resizeFrame);
+			resizeFrame = null;
+		}
 		editor?.layout();
 	}
 
-	function stopResize() {
-		isResizing = false;
+	function handleSplitterKeydown(event: KeyboardEvent) {
+		const step = event.shiftKey ? 10 : 2;
+		let next = splitPercent;
+		if (event.key === 'ArrowUp') next -= step;
+		else if (event.key === 'ArrowDown') next += step;
+		else if (event.key === 'Home') next = 20;
+		else if (event.key === 'End') next = 80;
+		else return;
+		event.preventDefault();
+		splitPercent = Math.max(20, Math.min(80, next));
+		scheduleEditorLayout();
 	}
 
 </script>
 
 <svelte:window onkeydowncapture={handleWindowKeydown} />
 
-<div class="editor-wrapper">
+<div class="editor-wrapper" bind:this={editorRoot}>
 	<!-- Barra da 32 px sempre presente (D7): prende il posto della testata di
 	     colonna e resta anche senza schede, cosi' la fascia superiore non salta
 	     quando si apre il primo file. -->
@@ -1693,12 +1752,12 @@
 
 		{#if filePath}
 			<div class="header-actions">
-				{#if isImage && !activeFileError}
-					{#if imageInfo}
-						<span class="image-meta">
-							{imageInfo.width} × {imageInfo.height} px{imageInfo.bytes ? ` · ${formatBytes(imageInfo.bytes)}` : ''}
-						</span>
-					{/if}
+				<!-- Zoom e misure compaiono quando l'immagine e' davvero caricata:
+				     su un file illeggibile i controlli sarebbero morti. -->
+				{#if isImage && !activeFileError && imageInfo}
+					<span class="image-meta">
+						{imageInfo.width} × {imageInfo.height} px{imageInfo.bytes ? ` · ${formatBytes(imageInfo.bytes)}` : ''}
+					</span>
 					<button type="button" class="ui-button ui-button-ghost" onclick={() => imageViewer?.fit()}>
 						{m.viewer_fit()}
 					</button>
@@ -1896,16 +1955,24 @@
 					></div>
 				</div>
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+				<!-- Il separatore e' anche un controllo da tastiera: senza valore e
+				     tasti, chi non usa il puntatore non poteva ridimensionare la
+				     vista. Le frecce muovono del 2%, con Shift del 10%. -->
 				<div
 					class="splitter-bar"
 					class:dragging={isResizing}
 					role="separator"
+					tabindex="0"
 					aria-orientation="horizontal"
+					aria-valuemin={20}
+					aria-valuemax={80}
+					aria-valuenow={Math.round(splitPercent)}
 					aria-label={m.editor_resize_splitter_title()}
 					onpointerdown={startResize}
 					onpointermove={handleResize}
 					onpointerup={stopResize}
 					onpointercancel={stopResize}
+					onkeydown={handleSplitterKeydown}
 				></div>
 				<div class="split-bottom" style="height: {100 - splitPercent}%;">
 					{#if isSvg}
@@ -2100,15 +2167,15 @@
 
 	.readonly-badge {
 		font-size: var(--text-xs);
-		color: var(--text-muted);
+		color: var(--ink-muted);
 		padding: 2px 6px;
-		border: 1px solid var(--border-subtle);
+		border: 1px solid var(--line);
 		border-radius: var(--radius-sm);
 		user-select: none;
 	}
 
 	.save-failed {
-		border-color: var(--status-error);
+		border-color: var(--danger);
 	}
 
 	/* Cella di larghezza fissa: il punto e la X vivono nello stesso posto,

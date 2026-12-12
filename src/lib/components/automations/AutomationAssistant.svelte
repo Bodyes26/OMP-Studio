@@ -164,6 +164,7 @@
 						type="text"
 						class="text-input small mono"
 						placeholder={t('targets_cwd_placeholder')}
+						aria-label={t('targets_cwd_placeholder')}
 						bind:value={customScopeInput}
 					/>
 					<button
@@ -475,7 +476,9 @@
 		font-size: 0.82rem;
 		cursor: pointer;
 		white-space: nowrap;
-		transition: background 0.15s, border-color 0.15s;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.switch-btn:hover {
@@ -541,7 +544,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		transition: all 0.15s;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.scope-proj-btn:hover {
@@ -622,7 +627,9 @@
 		font-size: 0.82rem;
 		text-align: left;
 		cursor: pointer;
-		transition: background 0.15s, border-color 0.15s;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.starter-chip:hover {
@@ -913,8 +920,9 @@
 		line-height: 1.4;
 	}
 
-	.chat-input:focus {
-		outline: none;
+	.chat-input:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
 		border-color: var(--brand);
 	}
 
@@ -929,7 +937,7 @@
 		align-items: center;
 		justify-content: center;
 		cursor: pointer;
-		transition: opacity 0.15s;
+		transition: opacity var(--dur-fast) var(--ease-out);
 		flex-shrink: 0;
 	}
 

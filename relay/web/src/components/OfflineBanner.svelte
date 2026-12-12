@@ -29,12 +29,10 @@
 
 <style>
 	.offline-wrap {
-		padding: var(--space-2) var(--space-4);
+		padding: calc(var(--space-2) + env(safe-area-inset-top, 0px)) var(--space-4) var(--space-2);
 		display: flex;
+		flex-shrink: 0;
 		justify-content: center;
-		position: sticky;
-		top: 44px;
-		z-index: 90;
 		pointer-events: none;
 	}
 

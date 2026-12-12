@@ -44,7 +44,7 @@
 	.queue-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); background: var(--bg-base); }
 	.kind { flex-shrink: 0; color: var(--brand-ink); font: 600 var(--text-trace) var(--font-mono); }
 	.message { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); font-size: var(--text-trace); }
-	button { flex-shrink: 0; border: 0; background: transparent; color: var(--brand-ink); font-size: var(--text-trace); cursor: pointer; padding: var(--space-1); border-radius: var(--radius-md); }
+	button { flex-shrink: 0; border: 0; background: transparent; color: var(--brand-ink); font-size: var(--text-trace); cursor: pointer; padding: var(--space-1); border-radius: var(--radius-md); transition: background-color var(--dur-fast) var(--ease-out); }
 	button:hover { background: var(--bg-hover); }
 	button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 </style>

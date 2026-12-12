@@ -10,6 +10,8 @@ Questo documento è la fonte di verità dei requisiti di prestazione. «Attivo»
 - **P1 — Obiettivo (2026-12-10):** «punta a rendere studio 100 volte più veloce, all'avvio, nella gestione di multi-istanza, nel recupero delle sessioni, nelle anteprime, nella gestione git. Non introdurre recessioni, non togliere funzionalità. Prepara un piano completo.»
 - **P2 — Approvazione (2026-12-10):** nel modulo della stessa sessione l'utente approva tutte le proposte D-P1…D-P6 (gix per le sole letture, librerie delle anteprime dentro Studio, annunci al posto del poll di R-MI-57, tutte le sessioni all'avvio con priorità all'attiva, interruttori per una Nightly, misure Windows con `macchina_esegui`) e sceglie «Approva il piano e implementa tutte le fasi».
 
+- **P3 — Fluidità (2026-12-12):** «rendi questa applicazione 100 volte più fluida, con animazioni, cambi di stato, controlla consistenza su tutte le schermate e interfacce, ogni voce menù, ogni interazione possibile, ogni variabile possibile».
+
 ## Misure di partenza (Mac, 2026-12-09 20:49 → 2026-12-10 08:35, 705 minuti, PC Windows abbinato)
 
 Origine: `~/Library/Logs/sh.omp.studio/perf-trace.log` e `perf-trace.prev.log` (65.885 righe), `studio.log` (12 avvii dal 2026-12-03 al 2026-12-09).
@@ -67,6 +69,7 @@ Raccolte il 2026-12-10 con `macchina_esegui` (D-P6): copia di `%LOCALAPPDATA%\sh
 | PERF-013 | attivo, approvato il 2026-12-10 (P1, P2) | Una modifica in un prototipo del Laboratorio si vede in meno di 300 ms; il runtime non si riavvia se la corsia non cambia e non rilegge l'intero spazio di lavoro. | Modifica di un file su un prototipo di 50 file: un solo file letto, nessun nuovo worker, iframe aggiornato. |
 | PERF-014 | attivo, approvato il 2026-12-10 (P1, P2) | Il consumo di quota non lancia `omp usage` più spesso del necessario: una lettura serve tutti i chiamanti fino alla scadenza, e la lettura dopo un turno resta immediata. | Un'ora a Studio fermo: al massimo 12 coppie `usage`; fine turno: valore aggiornato entro 2 s. |
 | PERF-015 | attivo, approvato il 2026-12-10 (P1, P2) | I traguardi di PERF-003, PERF-004 e PERF-014 sono protetti da test deterministici (contatori di processi e richieste con orologio finto), che falliscono se un nuovo poll li supera. | Un poll aggiunto per errore a 5 s fa fallire il test di budget. |
+| PERF-016 | attivo (P3) | Il movimento segnala i cambiamenti senza accodare lavoro inutile. Con movimento ridotto l'interazione resta completa. | Passare rapidamente tra progetti e corsie, trascinare e rilasciare un divisore, aprire menu e cambiare selezione con mouse e tastiera. Ripetere con animazioni disattivate in Studio e nel sistema. Distinguere tempi misurati, durate grafiche e copertura statica: nessuno da solo dimostra il fattore 100 sull'app. |
 
 ## Cutover
 
@@ -81,6 +84,8 @@ Nessun requisito di altri registri viene rimosso. Precisazioni approvate (P2):
 
 | Data | Requisiti | Scenario e risultato | Prova |
 |---|---|---|---|
+| 2026-12-12 | PERF-016, COL-005 | Verifica parziale. Chromium: menu contestuale di 60 voci fino a Fine ed Esc, scelta saltando una voce disabilitata, digitazione, IME, taglia/incolla, pausa/ripresa, movimento ridotto di sistema e di Studio. Su 20 movimenti del divisore da 260 a 360 px, una sola scrittura al rilascio. In modalità mobile offline a 390 px i pulsanti restano visibili; Macchine e Quote si chiudono con Esc. | Banco temporaneo Vite con componenti reali e gestore del divisore isolato, PWA e 309 smoke test mirati. Il guscio completo non carica i progetti senza IPC Tauri; non verificati tutti gli stati nativi. |
+| 2026-12-12 | PERF-016 | Microprova Node, 100 turni con avviso, 1.000 letture a storia stabile, mediana di 5 serie dopo riscaldamento: ricomposizione completa 58,70 ms, indice 0,92 ms, risultati uguali. Non misura il tempo di rendering dell'app. | Confronto in sessione fra `agentHeadsUp` per turno e `TranscriptIndex.headsUpByTurn`; invalidazione su testo e errore tardivi in `test/transcript-index.test.ts`. |
 | 2026-12-10 | PERF-002 | Raccolti i log delle due piattaforme; il rapporto distingue budget rispettato, superato e traccia insufficiente. Il confronto controllato dopo la modifica non è ancora stato eseguito. | `scripts/perf-report.mjs`, log di questa sessione e rapporti locali `ricerca/prestazioni/`. |
 | 2026-12-10 | PERF-012, ANT-009, ANT-010 | Chromium a rete esterna disabilitata, iframe opaco con CSP di Studio: React e snapshot PNG confermati in 221 ms; eccezione alla riga 4 in 186 ms; errore da timer di 300 ms riportato alla riga 4 in 399 ms. Campione singolo dal frame padre, non tempo dal tool nell'app. | Harness Node/Chromium effimero di questa sessione. |
 | 2026-12-10 | PERF-013 | Compilatore reale su due file: prima compilazione 312 ms, ricompilazione 22 ms; nella stessa cornice sandbox passaggio «Prima» → «Dopo» in 57 ms dalla navigazione. Non include salvataggio, watcher, IPC e pubblicazione. | Harness Node/Chromium effimero di questa sessione. |

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
@@ -25,6 +25,7 @@
 		IconPlus
 	} from '#lib/icons.ts';
 	import { chatReveal } from '#lib/agent/motion.ts';
+	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import PendingRestoreNotice from './PendingRestoreNotice.svelte';
@@ -381,6 +382,15 @@
 			poller.stop();
 		};
 	});
+	// I file del commit si piegano come le cartelle dell'albero: `Lingering`
+	// tiene la lista in vita durante l'uscita a --dur-row, invece di farla
+	// sparire di colpo mentre il chevron ruota.
+	const commitLinger = new Lingering<string>(ROW_EXIT_MS);
+	$effect(() => {
+		commitLinger.update(expandedCommit ?? undefined);
+	});
+	onDestroy(() => commitLinger.dispose());
+
 	function toggleCommit(hash: string) {
 		expandedCommit = expandedCommit === hash ? null : hash;
 	}
@@ -714,30 +724,36 @@
 					</div>
 				</div>
 			</button>
-			{#if expandedCommit === lastCommit.hash}
-				<div class="commit-files">
-					{#each lastCommit.files as f (f.path)}
-						<button
-							type="button"
-							class="file-row sub"
-							title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-							onclick={() => onOpenCommitDiff?.(f.path, lastCommit!.hash, lastCommit!.short)}
-						>
-							<span class="file-status"><GitStatusMark status={f.status} /></span>
-							<div class="file-info">
-								<span class="file-name">{baseName(f.path)}</span>
-								{#if dirName(f.path)}
-									<span class="file-dir">{dirName(f.path)}</span>
+			{#if commitLinger.shown === lastCommit.hash}
+				<div
+					class="commit-files"
+					class:tray-in={!commitLinger.leaving}
+					class:tray-out={commitLinger.leaving}
+				>
+					<div class="tray-fold-inner">
+						{#each lastCommit.files as f (f.path)}
+							<button
+								type="button"
+								class="file-row sub"
+								title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
+								onclick={() => onOpenCommitDiff?.(f.path, lastCommit!.hash, lastCommit!.short)}
+							>
+								<span class="file-status"><GitStatusMark status={f.status} /></span>
+								<div class="file-info">
+									<span class="file-name">{baseName(f.path)}</span>
+									{#if dirName(f.path)}
+										<span class="file-dir">{dirName(f.path)}</span>
+									{/if}
+								</div>
+								{#if f.insertions !== null || f.deletions !== null}
+									<span class="nums">
+										{#if f.insertions}<span class="ins">+{f.insertions}</span>{/if}
+										{#if f.deletions}<span class="del">−{f.deletions}</span>{/if}
+									</span>
 								{/if}
-							</div>
-							{#if f.insertions !== null || f.deletions !== null}
-								<span class="nums">
-									{#if f.insertions}<span class="ins">+{f.insertions}</span>{/if}
-									{#if f.deletions}<span class="del">−{f.deletions}</span>{/if}
-								</span>
-							{/if}
-						</button>
-					{/each}
+							</button>
+						{/each}
+					</div>
 				</div>
 			{/if}
 		{/if}
@@ -765,30 +781,36 @@
 						</div>
 					</div>
 				</button>
-				{#if expandedCommit === c.hash}
-					<div class="commit-files">
-						{#each c.files as f (f.path)}
-							<button
-								type="button"
-								class="file-row sub"
-								title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-								onclick={() => onOpenCommitDiff?.(f.path, c.hash, c.short)}
-							>
-								<span class="file-status"><GitStatusMark status={f.status} /></span>
-								<div class="file-info">
-									<span class="file-name">{baseName(f.path)}</span>
-									{#if dirName(f.path)}
-										<span class="file-dir">{dirName(f.path)}</span>
+				{#if commitLinger.shown === c.hash}
+					<div
+						class="commit-files"
+						class:tray-in={!commitLinger.leaving}
+						class:tray-out={commitLinger.leaving}
+					>
+						<div class="tray-fold-inner">
+							{#each c.files as f (f.path)}
+								<button
+									type="button"
+									class="file-row sub"
+									title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
+									onclick={() => onOpenCommitDiff?.(f.path, c.hash, c.short)}
+								>
+									<span class="file-status"><GitStatusMark status={f.status} /></span>
+									<div class="file-info">
+										<span class="file-name">{baseName(f.path)}</span>
+										{#if dirName(f.path)}
+											<span class="file-dir">{dirName(f.path)}</span>
+										{/if}
+									</div>
+									{#if f.insertions !== null || f.deletions !== null}
+										<span class="nums">
+											{#if f.insertions}<span class="ins">+{f.insertions}</span>{/if}
+											{#if f.deletions}<span class="del">−{f.deletions}</span>{/if}
+										</span>
 									{/if}
-								</div>
-								{#if f.insertions !== null || f.deletions !== null}
-									<span class="nums">
-										{#if f.insertions}<span class="ins">+{f.insertions}</span>{/if}
-										{#if f.deletions}<span class="del">−{f.deletions}</span>{/if}
-									</span>
-								{/if}
-							</button>
-						{/each}
+								</button>
+							{/each}
+						</div>
 					</div>
 				{/if}
 			{/each}
@@ -1294,7 +1316,14 @@
 		line-height: 1.2;
 	}
 
+	/* La piega usa `grid-template-rows` delle classi globali tray: se la
+	   superficie restasse flex, la regola locale vincerebbe e l'altezza non si
+	   piegherebbe. Il flex resta sul contenuto interno. */
 	.commit-files {
+		--dur-tray: var(--dur-row);
+	}
+
+	.commit-files > .tray-fold-inner {
 		display: flex;
 		flex-direction: column;
 	}

@@ -8,7 +8,7 @@
 	import { Lingering, motionReduced, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import { revealEase } from '#lib/agent/motion.ts';
 	import type { TransitionConfig } from 'svelte/transition';
-	import { setContext, getContext, tick } from 'svelte';
+	import { onDestroy, setContext, getContext, tick } from 'svelte';
 	import FileTree from './FileTree.svelte';
 	import { registerSnapshot, pendingSwitch, switchSnapshot, dissolve } from '#lib/switchDissolve.ts';
 	import {
@@ -254,6 +254,13 @@
 	let actionNotice = $state<string | null>(null);
 	let actionNoticeTimer: number | null = null;
 	let trashedFile = false;
+
+	// Ogni nodo ha il suo timer di piega e il suo riscontro di riga: chiusa la
+	// cartella o l'albero, nessuno dei due deve sopravvivere al componente.
+	onDestroy(() => {
+		childrenLinger.dispose();
+		if (actionNoticeTimer !== null) window.clearTimeout(actionNoticeTimer);
+	});
 
 
 	// Una riga chiusa resta nel DOM per tutta la piegatura d'uscita: va

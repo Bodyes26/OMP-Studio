@@ -41,6 +41,13 @@ export class TranscriptIndex {
 
 	/** Chiamate `studio_headsup` per turno (di solito zero o una). */
 	#headsUpByTurn = new Map<number, ToolEntry[]>();
+	/**
+	 * Mappa gia' composta e impronta delle chiamate che puo' cambiarla. Il
+	 * transcript la richiede a ogni flush dello streaming: senza cache si
+	 * ricomponeva a ogni token una mappa che di solito non cambia mai.
+	 */
+	#headsUpCache: HeadsUpLookup | null = null;
+	#headsUpSignature: { call: ToolEntry; text: unknown; message: unknown; failed: boolean }[] = [];
 
 	#reset(): void {
 		this.#cursor = 0;
@@ -51,6 +58,8 @@ export class TranscriptIndex {
 		this.#todoSignature = [];
 		this.#todoTraces = new Map();
 		this.#headsUpByTurn = new Map();
+		this.#headsUpCache = null;
+		this.#headsUpSignature = [];
 	}
 
 	/** Visita le sole entry nuove; riparte da capo se la storia e' stata riscritta. */
@@ -72,6 +81,7 @@ export class TranscriptIndex {
 				if (entry.toolName === 'todo') {
 					this.#todo.push(entry);
 				} else if (isHeadsUpToolEntry(entry)) {
+					this.#headsUpCache = null;
 					const list = this.#headsUpByTurn.get(this.#turn);
 					if (list) list.push(entry);
 					else this.#headsUpByTurn.set(this.#turn, [entry]);
@@ -121,14 +131,29 @@ export class TranscriptIndex {
 		return traces;
 	}
 
-	/** Frasi `studio_headsup` per id del messaggio utente che apre il turno. */
+	/**
+	 * Frasi `studio_headsup` per id del messaggio utente che apre il turno.
+	 * Gli argomenti possono completarsi sul posto: confrontiamo i campi
+	 * letti da agentHeadsUp, non l'identita' degli oggetti che li contengono.
+	 */
 	headsUpByTurn(entries: readonly TranscriptEntry[]): HeadsUpLookup {
 		this.#scan(entries);
+		if (this.#headsUpCache && this.#headsUpSignature.every(({ call, text, message, failed }) =>
+			call.args?.text === text && call.args?.message === message && !!call.result?.isError === failed
+		)) return this.#headsUpCache;
+
 		const map: HeadsUpLookup = new Map();
+		this.#headsUpSignature.length = 0;
 		for (const [turn, calls] of this.#headsUpByTurn) {
+			for (const call of calls) {
+				this.#headsUpSignature.push({
+					call, text: call.args?.text, message: call.args?.message, failed: !!call.result?.isError
+				});
+			}
 			const found = agentHeadsUp(calls);
 			if (found) map.set(turn, found);
 		}
+		this.#headsUpCache = map;
 		return map;
 	}
 }

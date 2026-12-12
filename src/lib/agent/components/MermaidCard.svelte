@@ -352,7 +352,7 @@
 		font-size: var(--text-xs);
 		cursor: pointer;
 		--icon-size: 13px;
-		transition: all var(--dur-fast) var(--ease-out);
+		transition: var(--transition-control);
 	}
 
 	.action-btn:hover {

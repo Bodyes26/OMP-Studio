@@ -31,7 +31,7 @@
 		type SelectedRoleMeta
 	} from './CompanionComposer.svelte';
 	import CompanionCenterReader from './CompanionCenterReader.svelte';
-	import { trayFold } from '#lib/agent/motion.ts';
+	import { REVEAL_EASE_CURVE, trayFold } from '#lib/agent/motion.ts';
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
 	import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
@@ -871,6 +871,40 @@
 		}
 	}
 
+	let readerEl = $state<HTMLElement | null>(null);
+	let readerSwapKey = '';
+	let readerAnim: Animation | null = null;
+
+	// Il cambio di progetto o di stanza dissolve solo la lettura: il pannello
+	// resta montato (la finestra non salta e il fuoco non si perde) e il testo
+	// nuovo compare con la curva di rivelazione, invece di sostituirsi di scatto.
+	$effect(() => {
+		const selecting = Boolean(presentation.selectedProjectId);
+		const key = `${presentation.selectedProjectId ?? ''}:${presentation.selectedLaneId}:${presentation.viewMode}:${presentation.selectedRequestId ?? ''}`;
+		const el = readerEl;
+		if (!el) {
+			readerSwapKey = '';
+			readerAnim?.cancel();
+			readerAnim = null;
+			return;
+		}
+		if (!readerSwapKey) {
+			readerSwapKey = key;
+			return;
+		}
+		if (key === readerSwapKey) return;
+		readerSwapKey = key;
+		// Alla chiusura agisce il piegamento: una dissolvenza in ingresso
+		// riporterebbe in vita la carta proprio mentre se ne va.
+		readerAnim?.cancel();
+		readerAnim = null;
+		if (!selecting || motionReduced()) return;
+		readerAnim = el.animate([{ opacity: 0 }, { opacity: 1 }], {
+			duration: 160,
+			easing: `cubic-bezier(${REVEAL_EASE_CURVE.join(', ')})`
+		});
+	});
+
 	function rememberReadingScroll() {
 		if (!workspaceEl || !currentConvState) return;
 		if (presentation.viewMode === 'question') currentConvState.questionScroll = workspaceEl.scrollTop;
@@ -1182,7 +1216,7 @@
 						{#if selectedProject && currentConvState}
 							<!-- La lettura entra e se ne va piegandosi: con "Ok" la carta
 								 sparisce senza strappo e la colonna si richiude. -->
-							<div transition:trayFold>
+							<div transition:trayFold bind:this={readerEl}>
 								<CompanionCenterReader
 									project={selectedProject}
 									hue={projectHues.get(selectedProject.id) ?? selectedProject.hue}

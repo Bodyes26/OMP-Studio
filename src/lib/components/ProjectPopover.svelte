@@ -671,7 +671,9 @@
 </div>
 
 <style>
-	.project-popover { width: 306px; max-width: calc(100vw - 16px); max-height: min(82vh, var(--anchored-space, 82vh)); padding: 0; margin: 0; color: var(--ink); background: var(--bg-overlay); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-overlay); z-index: var(--z-overlay); overflow: visible; font: 450 var(--text-body, 13px)/1.45 var(--font-ui); transition: left var(--dur-menu) var(--ease-reveal), top var(--dur-menu) var(--ease-reveal); --icon-size: 15px; }
+	/* Niente transizione su `left`/`top`: il pannello e' ancorato e spostarlo
+	   con un'animazione lo faceva inseguire l'ancora durante lo scorrimento. */
+	.project-popover { width: 306px; max-width: calc(100vw - 16px); max-height: min(82vh, var(--anchored-space, 82vh)); padding: 0; margin: 0; color: var(--ink); background: var(--bg-overlay); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-overlay); z-index: var(--z-overlay); overflow: visible; font: 450 var(--text-body, 13px)/1.45 var(--font-ui); --icon-size: 15px; }
 	.project-popover.preview { width: 286px; padding: 16px; }
 	.peek-identity { display: flex; align-items: center; gap: 10px; }
 	.peek-identity strong { font-size: var(--text-body, 13px); font-weight: 550; overflow-wrap: anywhere; }
@@ -700,6 +702,7 @@
 	.group-label { font: 600 var(--text-group-label)/1.4 var(--font-ui); letter-spacing: .05em; text-transform: uppercase; color: var(--ink-faint); padding: 4px 8px; }
 	.choice-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 7px 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background var(--dur-fast) var(--ease-out); }
 	.choice-row:hover:not(:disabled) { background: var(--bg-hover); }
+	.choice-row:active:not(:disabled) { background: var(--bg-active); }
 	.choice-row:disabled { cursor: default; color: var(--ink-faint); }
 	.choice-row :global(.machine-glyph) { color: var(--ink-muted); }
 	.choice-row small, .copy-row small { margin-left: auto; font-size: var(--text-caption); color: var(--ink-faint); }
@@ -734,11 +737,13 @@
 	.link-actions { display: flex; gap: 6px; }
 	.link-action { padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink-muted); font: inherit; cursor: pointer; }
 	.link-action:hover { background: var(--bg-hover); color: var(--ink); }
+	.link-action:active { background: var(--bg-active); }
 	.link-action.primary { border-color: var(--line-strong); color: var(--ink); }
 	.identity-header { padding: 14px 44px 12px 12px; border-bottom: 1px solid var(--line); }
 	.identity-line { display: flex; align-items: center; gap: 6px; min-height: 30px; }
 	.icon-button { width: 30px; height: 30px; padding: 6px; border: 0; background: transparent; color: var(--ink-muted); display: grid; place-items: center; border-radius: var(--radius-md); cursor: pointer; flex: none; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 	.icon-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+	.icon-button:active:not(:disabled) { background: var(--bg-active); }
 	.icon-button:disabled { opacity: .4; cursor: default; }
 	.card-close { position: absolute; top: 10px; right: 10px; z-index: 1; }
 	.color-trigger { width: 25px; padding: 4px; }
@@ -763,13 +768,15 @@
 	.detail-header { padding: 10px 44px 12px 16px; border-bottom: 1px solid var(--line); }
 	.back-button { display: flex; align-items: center; gap: 6px; min-height: 28px; max-width: 100%; margin: 0 0 6px -6px; padding: 4px 6px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-muted); font: inherit; font-size: var(--text-label); cursor: pointer; --icon-size: 14px; transition: background var(--dur-fast) var(--ease-out); }
 	.back-button:hover { background: var(--bg-hover); }
+	.back-button:active { background: var(--bg-active); }
 	.back-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	h2 { margin: 0; font-size: 16px; font-weight: 550; line-height: 1.4; }
-	.view-stage { overflow: auto; max-height: min(65vh, calc(var(--anchored-space, 82vh) - 104px)); scrollbar-width: thin; }
+	.view-stage { overflow: auto; overscroll-behavior: contain; max-height: min(65vh, calc(var(--anchored-space, 82vh) - 104px)); scrollbar-width: thin; }
 	.view-stage.moving { overflow: hidden; overflow: clip; }
 	.home-actions { padding: 6px; }
 	.menu-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 8px; color: var(--ink); font: inherit; font-size: var(--text-body, 13px); text-align: left; background: transparent; border: 0; border-radius: var(--radius-md); cursor: pointer; transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 	.menu-row:hover { background: var(--bg-hover); }
+	.menu-row:active { background: var(--bg-active); }
 	.menu-row > span { min-width: 0; flex: 1; }
 	.menu-row small { color: var(--ink-faint); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
 	.danger { color: var(--ink-muted); }

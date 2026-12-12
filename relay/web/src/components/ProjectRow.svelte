@@ -130,7 +130,7 @@
 	});
 </script>
 
-<li class="project-li">
+<div class="project-row">
 	<button
 		type="button"
 		class="row-btn"
@@ -267,15 +267,9 @@
 			</div>
 		</div>
 	{/if}
-</li>
+</div>
 
 <style>
-	.project-li {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-	}
-
 	.row-btn {
 		display: grid;
 		grid-template-columns: 8px minmax(0, 1fr) auto;
@@ -308,6 +302,11 @@
 		margin-top: 6px;
 		flex-shrink: 0;
 		background: var(--ink-faint);
+		/* Il passaggio in lavoro o in attesa e' un evento del progetto: la
+		   tinta lo accompagna con la durata calma, non con uno scatto. */
+		transition:
+			background-color var(--dur-calm) var(--ease-out),
+			box-shadow var(--dur-calm) var(--ease-out);
 	}
 
 	.status-dot.question {
@@ -348,6 +347,10 @@
 		display: inline-flex;
 		color: var(--ink-muted);
 		flex-shrink: 0;
+	}
+
+	.meta-status {
+		transition: color var(--dur-calm) var(--ease-out);
 	}
 
 	.row-meta {

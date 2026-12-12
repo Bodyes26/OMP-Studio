@@ -5,6 +5,7 @@
   Fedele a src/lib/agent/components/Transcript.svelte di Studio.
 -->
 <script lang="ts">
+	import { prefersReducedMotion } from 'svelte/motion';
 	import { t } from '../../i18n.ts';
 	import type { Feature, RemoteChatMessage } from '../../../../src/protocol.ts';
 	import { groupMessages } from '../../chat/merge.ts';
@@ -64,9 +65,11 @@
 	export function scrollToBottom(smooth = false): void {
 		if (!scrollEl) return;
 		userScrolledUp = false;
+		// Lo scorrimento animato e' movimento: con la preferenza ridotta si
+		// arriva subito in fondo invece di far scivolare la conversazione.
 		scrollEl.scrollTo({
 			top: scrollEl.scrollHeight,
-			behavior: smooth ? 'smooth' : 'auto'
+			behavior: smooth && !prefersReducedMotion.current ? 'smooth' : 'auto'
 		});
 	}
 

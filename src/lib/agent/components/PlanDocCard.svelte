@@ -272,6 +272,7 @@
 		padding: 8px 10px 8px 12px;
 		border-radius: var(--radius-lg);
 		border: 1px solid transparent;
+		transition: var(--transition-control);
 	}
 	.pd-sec.interactive:hover,
 	.pd-sec.interactive:focus-within {
@@ -309,6 +310,7 @@
 		background: transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
+		transition: var(--transition-control);
 	}
 	.pd-ib:hover {
 		background: var(--bg-hover);

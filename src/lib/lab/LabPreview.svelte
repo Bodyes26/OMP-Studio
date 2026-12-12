@@ -49,6 +49,7 @@
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
+	import { rvLift } from '#lib/agent/motion.ts';
 	import { IS_MAC, REVEAL_LABEL } from '#lib/utils/platform.ts';
 	import { letterChordLabel } from '#lib/agent/composerShortcuts.ts';
 
@@ -984,7 +985,7 @@
 
 	<!-- Notifica toast esportazione -->
 	{#if labNotice}
-		<div class="lab-toast" class:is-error={labNotice.kind === 'error'} role="alert">
+		<div class="lab-toast" class:is-error={labNotice.kind === 'error'} role="alert" transition:rvLift={{ duration: 150 }}>
 			{#if labNotice.kind === 'success'}
 				<span class="toast-icon is-success"><IconCheck /></span>
 			{:else}
@@ -1038,7 +1039,7 @@
 			{/if}
 
 			{#if inspectMode !== 'off' && runtime.url}
-				<div class="mode-hint" role="status">
+				<div class="mode-hint" role="status" transition:rvLift={{ duration: 150 }}>
 					{inspectMode === 'point' ? m.lab_view_hint_point() : m.lab_view_hint_area()}
 				</div>
 			{/if}
@@ -1051,6 +1052,7 @@
 					style:top="{popover.y}px"
 					role="dialog"
 					aria-label={m.lab_note_dialog_aria({ n: String(note.n) })}
+					transition:rvLift={{ duration: 150 }}
 				>
 					<div class="np-head">
 						<span class="np-num" class:is-stale={note.stale}>{note.n}</span>
@@ -1184,17 +1186,29 @@
 		height: 32px;
 		min-height: 32px;
 		padding: 0 var(--space-2);
-		background-color: var(--bg-raised);
+		/* D7: la testata dell'anteprima sta sul pozzo come quelle di Editor,
+		   Preview e Diagrammi; le colonne non devono cambiare gradino. */
+		background-color: var(--bg-sunken);
 		border-bottom: 1px solid var(--line);
 		gap: var(--space-1);
+		overflow-x: auto;
+		overflow-y: hidden;
+		/* Una scrollbar visibile dentro la testata la farebbe crescere oltre i
+		   32 px: su schermi stretti si scorre, ma la fascia resta uguale. */
+		scrollbar-width: none;
 		user-select: none;
 		z-index: var(--z-sticky);
+	}
+
+	.lab-toolbar::-webkit-scrollbar {
+		display: none;
 	}
 
 	.toolbar-group {
 		display: flex;
 		align-items: center;
 		gap: 2px;
+		flex-shrink: 0;
 	}
 
 	.toolbar-divider {
@@ -1242,10 +1256,12 @@
 		cursor: not-allowed;
 	}
 
+	/* Attivo neutro, come il Segmented: il brand resta al fuoco e allo
+	   strumento «Indica». */
 	.tool-btn.is-active {
-		background-color: var(--bg-sunken);
+		background-color: var(--bg-active);
 		color: var(--ink);
-		border-color: var(--line);
+		border-color: var(--line-strong);
 		font-weight: 500;
 	}
 
@@ -1272,7 +1288,7 @@
 		margin-left: 2px;
 		border-radius: 8px;
 		background: var(--brand);
-		color: var(--bg-sunken);
+		color: var(--on-brand);
 		font-size: 10px;
 		font-weight: 700;
 		line-height: 16px;
@@ -1323,7 +1339,7 @@
 		padding: 0 4px;
 		border-radius: 9px;
 		background: var(--brand);
-		color: var(--bg-sunken);
+		color: var(--on-brand);
 		font-size: 10.5px;
 		font-weight: 700;
 		line-height: 18px;
@@ -1371,10 +1387,13 @@
 		font-size: 13px;
 		line-height: 1.45;
 		padding: 7px 9px;
-		outline: none;
 	}
 
-	.np-input:focus {
+	/* Il campo vive dentro un popover: senza anello esplicito il fuoco da
+	   tastiera non si vedeva affatto. */
+	.np-input:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 0;
 		border-color: color-mix(in oklch, var(--brand) 55%, transparent);
 	}
 
@@ -1562,10 +1581,14 @@
 	.preview-stage {
 		flex: 1;
 		display: flex;
-		justify-content: center;
+		/* `safe` tiene raggiungibile il bordo sinistro quando il dispositivo
+		   e' piu' largo della corsia. */
+		justify-content: safe center;
 		align-items: stretch;
 		background-color: var(--bg-sunken);
-		overflow: hidden;
+		/* Tablet e mobile restano larghi 768/375 px: su una corsia piu'
+		   stretta la tela scorre invece di tagliare il prototipo. */
+		overflow: auto;
 		position: relative;
 	}
 
@@ -1574,6 +1597,9 @@
 		height: 100%;
 		display: flex;
 		flex-direction: column;
+		/* La larghezza del dispositivo e' un dato, non una proposta: la tela
+		   la scorre invece di comprimerla. */
+		flex: none;
 		background-color: var(--bg-base);
 		overflow: hidden;
 	}

@@ -473,7 +473,10 @@
 		color: var(--ink-muted);
 		font-size: var(--text-label);
 		cursor: pointer;
-		transition: all var(--dur-fast, 120ms) ease;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	.automations-indicator-btn:hover,
@@ -531,7 +534,8 @@
 		border-radius: var(--radius-lg);
 		box-shadow: var(--shadow-overlay);
 		color: var(--ink);
-		z-index: 9999;
+		/* Il popover vive gia' nel top layer nativo (`popover="manual"`):
+		   nessun livello z da inventare. */
 		overflow: hidden;
 	}
 

@@ -22,11 +22,11 @@ export interface SwitchInfo {
 }
 
 /** Durata di un elemento che si dissolve: allineata a --dur-dissolve in app.css. */
-export const DISSOLVE_MS = 300;
+export const DISSOLVE_MS = 180;
 /** Distanza fra un elemento e il successivo nella cascata. */
-const DISSOLVE_STEP_MS = 35;
+const DISSOLVE_STEP_MS = 8;
 /** Tetto del ritardo: oltre, la cascata sembrerebbe un caricamento lento. */
-export const DISSOLVE_MAX_DELAY_MS = 420;
+export const DISSOLVE_MAX_DELAY_MS = 11 * DISSOLVE_STEP_MS;
 /**
  * Tempo entro cui una regione che si monta o riceve dati in ritardo (albero file,
  * file non ancora in cache) conta ancora come parte dello switch.
@@ -34,7 +34,7 @@ export const DISSOLVE_MAX_DELAY_MS = 420;
 const SWITCH_WINDOW_MS = 1500;
 
 const providers = new Map<string, () => unknown>();
-let captured = new Map<string, unknown>();
+const captured = new Map<string, unknown>();
 let current: (SwitchInfo & { at: number }) | null = null;
 let epoch = 0;
 
@@ -50,11 +50,17 @@ export function registerSnapshot(name: string, snapshot: () => unknown): () => v
 }
 
 /**
- * Da chiamare prima che il DOM cambi (un `$effect.pre`): fotografa tutte le
- * regioni registrate e apre la finestra dello switch.
+ * Prima che il DOM cambi (`$effect.pre`), confronta le regioni solo fra corsie:
+ * tra progetti non c'e' continuita' di righe, quindi la fotografia non serve.
  */
 export function markSwitch(kind: SwitchKind): void {
-	captured = new Map();
+	captured.clear();
+	if (motionReduced()) {
+		current = null;
+		return;
+	}
+	current = { kind, epoch: ++epoch, at: Date.now() };
+	if (kind === 'project') return;
 	for (const [name, snapshot] of providers) {
 		try {
 			captured.set(name, snapshot());
@@ -62,14 +68,12 @@ export function markSwitch(kind: SwitchKind): void {
 			// Una fotografia mancata vale come regione senza stato precedente: tutto nuovo.
 		}
 	}
-	epoch += 1;
-	current = { kind, epoch, at: Date.now() };
 }
 
 /** Lo switch in corso, se la finestra e' ancora aperta. */
 export function pendingSwitch(): SwitchInfo | null {
-	if (!current || Date.now() - current.at > SWITCH_WINDOW_MS) return null;
-	return { kind: current.kind, epoch: current.epoch };
+	if (!current || Date.now() - current.at > SWITCH_WINDOW_MS || motionReduced()) return null;
+	return current;
 }
 
 /** Cio' che la regione `name` mostrava quando e' partito l'ultimo switch. */
@@ -85,25 +89,32 @@ export function switchSnapshot<T>(name: string): T | undefined {
  */
 export function dissolve(targets: Iterable<Element>): void {
 	if (motionReduced()) return;
-	let order = 0;
+	// Un solo timer di sicurezza per gruppo, anche se la vista viene smontata.
+	const pending = new Set<HTMLElement>();
+	let timer: number;
+	const finish = (target: HTMLElement) => {
+		target.classList.remove('sw-dissolve');
+		target.style.removeProperty('--sw-delay');
+		target.removeEventListener('animationend', onEnd);
+		target.removeEventListener('animationcancel', onEnd);
+		pending.delete(target);
+		if (!pending.size) window.clearTimeout(timer);
+	};
+	function onEnd(event: AnimationEvent) {
+		if (event.target === event.currentTarget && event.animationName === 'sw-dissolve-in') {
+			finish(event.currentTarget as HTMLElement);
+		}
+	}
 	for (const target of targets) {
-		if (!(target instanceof HTMLElement) || !target.isConnected) continue;
-		const delay = Math.min(order * DISSOLVE_STEP_MS, DISSOLVE_MAX_DELAY_MS);
-		order += 1;
+		if (!(target instanceof HTMLElement) || !target.isConnected || target.classList.contains('sw-dissolve')) continue;
+		const delay = Math.min(pending.size * DISSOLVE_STEP_MS, DISSOLVE_MAX_DELAY_MS);
+		pending.add(target);
 		target.style.setProperty('--sw-delay', `${delay}ms`);
 		target.classList.add('sw-dissolve');
-		const finish = () => {
-			target.classList.remove('sw-dissolve');
-			target.style.removeProperty('--sw-delay');
-			target.removeEventListener('animationend', onEnd);
-			window.clearTimeout(timer);
-		};
-		// L'evento risale dai figli: conta solo la fine dell'animazione dell'elemento.
-		const onEnd = (event: AnimationEvent) => {
-			if (event.target === target) finish();
-		};
 		target.addEventListener('animationend', onEnd);
-		// Rete di sicurezza: se l'elemento esce dal DOM l'evento non arriva.
-		const timer = window.setTimeout(finish, DISSOLVE_MS + delay + 120);
+		target.addEventListener('animationcancel', onEnd);
+	}
+	if (pending.size) {
+		timer = window.setTimeout(() => pending.forEach(finish), DISSOLVE_MS + DISSOLVE_MAX_DELAY_MS + 120);
 	}
 }

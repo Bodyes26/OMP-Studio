@@ -31,7 +31,36 @@
 
 	let { definition, selectedRunId = null, onSelectRun, onOpenSession }: Props = $props();
 
-	let activeDetailTab = $state<'config' | 'history' | 'secrets'>('config');
+	type DetailTab = 'config' | 'history' | 'secrets';
+	let activeDetailTab = $state<DetailTab>('config');
+
+	// Il caveau esiste solo per le regole a comando: le schede seguono il tipo
+	// di azione, e la tastiera salta quelle che non esistono.
+	const detailTabs = $derived<DetailTab[]>(
+		definition.action.kind === 'command' ? ['config', 'history', 'secrets'] : ['config', 'history']
+	);
+
+	function handleTabKeyDown(event: KeyboardEvent) {
+		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+		event.preventDefault();
+		const index = detailTabs.indexOf(activeDetailTab);
+		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+		const next: DetailTab =
+			event.key === 'Home'
+				? detailTabs[0]
+				: event.key === 'End'
+					? detailTabs[detailTabs.length - 1]
+					: detailTabs[(index + step + detailTabs.length) % detailTabs.length];
+		activeDetailTab = next;
+		document.getElementById(`detail-tab-${next}`)?.focus();
+	}
+
+	// Se una regola cambia tipo mentre la si guarda, il caveau non c'e' piu':
+	// tornare alla configurazione evita un pannello vuoto.
+	$effect(() => {
+		if (!detailTabs.includes(activeDetailTab)) activeDetailTab = 'config';
+	});
 	let isRunningNow = $state(false);
 	let showDeleteDialog = $state(false);
 	let deleteHistory = $state(false);
@@ -214,21 +243,33 @@
 	</div>
 
 	<!-- Schede di navigazione interna -->
-	<div class="tabs-nav">
+	<div class="tabs-nav" role="tablist">
 		<button
 			type="button"
+			id="detail-tab-config"
 			class="tab-btn"
 			class:active={activeDetailTab === 'config'}
+			role="tab"
+			aria-selected={activeDetailTab === 'config'}
+			aria-controls="detail-panel"
+			tabindex={activeDetailTab === 'config' ? 0 : -1}
 			onclick={() => { activeDetailTab = 'config'; }}
+			onkeydown={handleTabKeyDown}
 		>
 			<IconRule />
 			<span>{t('detail_tab_config')}</span>
 		</button>
 		<button
 			type="button"
+			id="detail-tab-history"
 			class="tab-btn"
 			class:active={activeDetailTab === 'history'}
+			role="tab"
+			aria-selected={activeDetailTab === 'history'}
+			aria-controls="detail-panel"
+			tabindex={activeDetailTab === 'history' ? 0 : -1}
 			onclick={() => { activeDetailTab = 'history'; }}
+			onkeydown={handleTabKeyDown}
 		>
 			<IconSchedule />
 			<span>{t('detail_tab_history')}</span>
@@ -236,9 +277,15 @@
 		{#if definition.action.kind === 'command'}
 			<button
 				type="button"
+				id="detail-tab-secrets"
 				class="tab-btn"
 				class:active={activeDetailTab === 'secrets'}
+				role="tab"
+				aria-selected={activeDetailTab === 'secrets'}
+				aria-controls="detail-panel"
+				tabindex={activeDetailTab === 'secrets' ? 0 : -1}
 				onclick={() => { activeDetailTab = 'secrets'; }}
+				onkeydown={handleTabKeyDown}
 			>
 				<IconKey />
 				<span>{t('detail_tab_vault')}</span>
@@ -247,9 +294,9 @@
 	</div>
 
 	<!-- Contenuto tab -->
-	<div class="tab-content">
+	<div class="tab-content" id="detail-panel" role="tabpanel" aria-labelledby={`detail-tab-${activeDetailTab}`}>
 		{#if activeDetailTab === 'config'}
-			<div class="config-sections">
+			<div class="config-sections rv-blur tab-pane">
 				<!-- Azione -->
 				<section class="info-card">
 					<h4 class="card-title">{t('detail_section_action')}</h4>
@@ -398,14 +445,16 @@
 				</section>
 			</div>
 		{:else if activeDetailTab === 'history'}
-			<AutomationHistory
-				automationId={definition.id}
-				{selectedRunId}
-				{onSelectRun}
-				{onOpenSession}
-			/>
+			<div class="rv-blur tab-pane">
+				<AutomationHistory
+					automationId={definition.id}
+					{selectedRunId}
+					{onSelectRun}
+					{onOpenSession}
+				/>
+			</div>
 		{:else if activeDetailTab === 'secrets'}
-			<div class="secrets-management-panel">
+			<div class="secrets-management-panel rv-blur tab-pane">
 				<p class="secrets-intro text-xs">
 					{t('detail_secrets_intro')}
 				</p>
@@ -441,12 +490,14 @@
 							type="text"
 							class="ui-input text-xs font-mono"
 							placeholder={t('detail_secret_key_placeholder')}
+							aria-label={t('detail_secret_key_placeholder')}
 							bind:value={newSecretKey}
 						/>
 						<input
 							type="password"
 							class="ui-input text-xs font-mono"
 							placeholder={t('detail_secret_value_placeholder')}
+							aria-label={t('detail_secret_value_placeholder')}
 							bind:value={newSecretValue}
 						/>
 						<button
@@ -603,20 +654,30 @@
 		border-bottom: 2px solid transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
-		transition: all var(--dur-fast, 120ms) ease;
+		transition:
+			color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.tab-btn:hover {
 		color: var(--ink);
 	}
 
+	/* L'indicatore e' la linea brand: l'etichetta resta --ink, come nelle
+	   schede orizzontali condivise. */
 	.tab-btn.active {
-		color: var(--brand-ink);
+		color: var(--ink);
 		border-bottom-color: var(--brand);
 	}
 
 	.tab-content {
 		flex: 1;
+	}
+
+	/* Il pannello entra con la dissolvenza dei menu: 150 ms, 3 px di blur. */
+	.tab-pane {
+		--dur: var(--dur-menu);
+		--blur: 3px;
 	}
 
 	.config-sections {
@@ -637,11 +698,11 @@
 
 	.card-title {
 		margin: 0;
-		font-size: var(--text-caption);
+		font-size: var(--text-group-label);
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
-		color: var(--ink-muted);
+		color: var(--ink-faint);
 	}
 
 	.field-item {

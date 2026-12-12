@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import Tooltip from './Tooltip.svelte';
 
 	export interface ColumnTabItem {
@@ -46,6 +47,14 @@
 		}
 	});
 
+	// La scheda scelta puo' cambiare da tastiera globale o da un'altra vista:
+	// se resta fuori dalla striscia, l'indicatore sparisce.
+	$effect(() => {
+		void selected;
+		const index = tabs.findIndex((tab) => tab.id === selected && !tab.disabled);
+		if (index >= 0) revealTab(tabEls[index] ?? null);
+	});
+
 	const effectiveFocusedId = $derived.by(() => {
 		if (rovingId && tabs.some((t) => t.id === rovingId && !t.disabled)) {
 			return rovingId;
@@ -65,6 +74,16 @@
 		if (id !== selected) {
 			onChange?.(id);
 		}
+	}
+
+	/** Porta una scheda in vista senza animazione quando il movimento e' ridotto. */
+	function revealTab(tab: HTMLButtonElement | null) {
+		if (!tab) return;
+		tab.scrollIntoView({
+			behavior: motionReduced() ? 'auto' : 'smooth',
+			block: 'nearest',
+			inline: 'nearest'
+		});
 	}
 
 	function handleKeyDown(event: KeyboardEvent, index: number) {
@@ -112,7 +131,10 @@
 		const nextTab = tabs[nextIndex];
 		if (nextTab) {
 			rovingId = nextTab.id;
-			tabEls[nextIndex]?.focus();
+			// Prima il fuoco, poi la corsa: un `focus()` semplice farebbe
+			// scattare la striscia e la transizione non si vedrebbe.
+			tabEls[nextIndex]?.focus({ preventScroll: true });
+			revealTab(tabEls[nextIndex]);
 		}
 	}
 </script>

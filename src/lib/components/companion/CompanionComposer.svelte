@@ -583,7 +583,8 @@
 		opacity: 0.6;
 		cursor: pointer;
 		border-radius: var(--radius-full);
-		transition: opacity var(--transition-fast), background-color var(--transition-fast);
+		transition: opacity var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out);
 	}
 
 	.metadata-badge-remove:hover {

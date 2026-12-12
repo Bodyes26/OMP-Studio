@@ -146,6 +146,9 @@
      come un errore di rendering invece che come un evento. */
   --dur-calm: 480ms;  --dur-flash: 600ms;
   --ease-out:      cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-control: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.30, 1);
   --ease-in-out:   cubic-bezier(0.65, 0, 0.35, 1);
   --ease-breathing: cubic-bezier(0.4, 0, 0.2, 1);
@@ -153,7 +156,7 @@
   --ease-reveal: cubic-bezier(0.22, 0.61, 0.36, 1);
   --dur-tray: 420ms;
   /* Dissolvenza mirata dello switch di progetto/corsia (src/lib/switchDissolve.ts). */
-  --dur-dissolve: 300ms;
+  --dur-dissolve: 180ms;
 
   /* Z-index semantico */
   --z-base: 0;     --z-splitter: 10; --z-sticky: 20; --z-topbar: 30;
@@ -164,6 +167,8 @@
   *, *::before, *::after {
     animation: none !important;
     transition-duration: 1ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -172,6 +177,8 @@
 :root[data-animations="false"] *::after {
   animation: none !important;
   transition-duration: 1ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
 }
 
 
@@ -266,7 +273,7 @@
 @keyframes rv-lift-in {
   from {
     opacity: 0;
-    filter: blur(var(--blur, 10px));
+    filter: blur(var(--blur, var(--lift-blur, 10px)));
     transform: translate3d(0, 8px, 0);
   }
 }
@@ -276,7 +283,12 @@
 }
 
 .rv-lift {
-  animation: rv-lift-in var(--dur, var(--dur-reveal)) var(--ease-reveal) backwards;
+  animation: rv-lift-in var(--dur, var(--lift-duration, var(--dur-reveal))) var(--ease-reveal) backwards;
+}
+
+.anchored-lift {
+  --lift-duration: var(--dur-menu);
+  --lift-blur: 3px;
 }
 
 /* Dissolvenza mirata dello switch di progetto/corsia: solo la fase `from`, come ogni
@@ -284,9 +296,8 @@
    della cascata arriva da --sw-delay. */
 @keyframes sw-dissolve-in {
   from {
-    opacity: 0;
-    filter: blur(2px);
-    transform: translateY(4px);
+    opacity: 0.35;
+    transform: translateY(2px);
   }
 }
 
@@ -294,30 +305,26 @@
   animation: sw-dissolve-in var(--dur-dissolve) var(--ease-reveal) var(--sw-delay, 0ms) backwards;
 }
 
-/* Righe di testo di Monaco (decorazioni inline): un inline non ha translate, quindi
-   solo opacita' e sfocatura. La cascata usa dodici classi: 12 x 35ms = 385ms. */
+/* Il testo resta leggibile anche durante la cascata, senza filtri su ogni token. */
 @keyframes sw-dissolve-text-in {
-  from {
-    opacity: 0;
-    filter: blur(2px);
-  }
+  from { opacity: 0.45; }
 }
 
 .sw-dissolve-text {
   animation: sw-dissolve-text-in var(--dur-dissolve) var(--ease-reveal) backwards;
 }
 .sw-l0 { animation-delay: 0ms; }
-.sw-l1 { animation-delay: 35ms; }
-.sw-l2 { animation-delay: 70ms; }
-.sw-l3 { animation-delay: 105ms; }
-.sw-l4 { animation-delay: 140ms; }
-.sw-l5 { animation-delay: 175ms; }
-.sw-l6 { animation-delay: 210ms; }
-.sw-l7 { animation-delay: 245ms; }
-.sw-l8 { animation-delay: 280ms; }
-.sw-l9 { animation-delay: 315ms; }
-.sw-l10 { animation-delay: 350ms; }
-.sw-l11 { animation-delay: 385ms; }
+.sw-l1 { animation-delay: 8ms; }
+.sw-l2 { animation-delay: 16ms; }
+.sw-l3 { animation-delay: 24ms; }
+.sw-l4 { animation-delay: 32ms; }
+.sw-l5 { animation-delay: 40ms; }
+.sw-l6 { animation-delay: 48ms; }
+.sw-l7 { animation-delay: 56ms; }
+.sw-l8 { animation-delay: 64ms; }
+.sw-l9 { animation-delay: 72ms; }
+.sw-l10 { animation-delay: 80ms; }
+.sw-l11 { animation-delay: 88ms; }
 
 /* Apertura/chiusura in altezza con grid-template-rows: il figlio diretto deve
    avere min-height: 0 e overflow: hidden (classe .tray-fold-inner). */
@@ -830,7 +837,8 @@ svg.lucide {
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    scale var(--dur-fast) var(--ease-out);
 }
 
 .ui-button-secondary:hover:not(:disabled) {
@@ -901,7 +909,8 @@ svg.lucide {
   user-select: none;
   transition: background-color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    scale var(--dur-fast) var(--ease-out);
 }
 
 .ui-chip:hover:not(:disabled) {
@@ -1107,7 +1116,16 @@ svg.lucide {
   cursor: pointer;
   --icon-size: 15px;
   transition: background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    scale var(--dur-fast) var(--ease-out);
+}
+
+/* Pressione breve senza spostare i controlli vicini o alterare il focus. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations="false"]) :is(.ui-button, .ui-chip, .composer-icon-btn):enabled:not([aria-disabled="true"]):active {
+    scale: 0.975;
+    transition-duration: 60ms;
+  }
 }
 
 .composer-icon-btn:hover:not(:disabled) {

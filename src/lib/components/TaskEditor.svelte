@@ -1171,8 +1171,8 @@
 	}
 	.machine-choice {
 		padding: 4px 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-pill, 999px);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-full);
 		background: transparent;
 		color: var(--ink-muted);
 		font: inherit;

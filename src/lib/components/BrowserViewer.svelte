@@ -125,6 +125,15 @@
 	let isInspectorOpen = $state(false);
 	type InspectorTab = 'elements' | 'console' | 'network' | 'actions';
 	let activeInspectorTab = $state<InspectorTab>('elements');
+	// La console live cresce mentre l'agente lavora: se l'utente e' gia' in
+	// fondo lo si tiene agganciato, se ha risalito a leggere non gli si ruba
+	// la posizione. Rientrando nella scheda si riparte agganciati.
+	let consoleScroller = $state<HTMLElement | null>(null);
+	let consolePinned = true;
+	function handleConsoleScroll(event: Event) {
+		const el = event.currentTarget as HTMLElement;
+		consolePinned = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+	}
 	const inspectorId = $props.id();
 
 	let inspectedElement = $state<InspectedElementData | null>(null);
@@ -1245,6 +1254,17 @@
 		});
 	});
 
+	// Rientrando nella scheda Console si riparte agganciati al fondo; mentre si
+	// legge piu' in alto, i log che arrivano non spostano la posizione.
+	$effect(() => {
+		if (activeInspectorTab === 'console') consolePinned = true;
+	});
+	$effect(() => {
+		const count = filteredConsoleEntries.length;
+		if (activeInspectorTab !== 'console' || !consoleScroller || count === 0 || !consolePinned) return;
+		consoleScroller.scrollTop = consoleScroller.scrollHeight;
+	});
+
 	// Filtri Network
 	const filteredNetworkEntries = $derived.by(() => {
 		return networkEntries.filter((entry) => {
@@ -1507,12 +1527,16 @@
 				type="button"
 				class="tool-btn privacy-toggle-btn"
 				class:active={activeTab.controller === 'private-user'}
+				aria-pressed={activeTab.controller === 'private-user'}
+				aria-label={activeTab.controller === 'private-user'
+					? m.ui_browserviewer_disattiva_modalita_privata_ripristina_visibilita_utente_standard_8136()
+					: m.ui_browserviewer_attiva_modalita_privata_oscura_transcript_screenshot_e_f83c()}
 				onclick={handleTogglePrivacy}
 				title={activeTab.controller === 'private-user'
 					? m.ui_browserviewer_disattiva_modalita_privata_ripristina_visibilita_utente_standard_8136()
 					: m.ui_browserviewer_attiva_modalita_privata_oscura_transcript_screenshot_e_f83c()}
 			>
-				<IconLock /> {activeTab.controller === 'private-user' ? m.browser_controller_private() : m.browser_controller_private()}
+				<IconLock /> {m.browser_controller_private()}
 			</button>
 		{/if}
 
@@ -2216,7 +2240,7 @@
 						</div>
 					</div>
 
-					<div class="tab-list-scroll">
+					<div class="tab-list-scroll" bind:this={consoleScroller} onscroll={handleConsoleScroll}>
 						{#if filteredConsoleEntries.length === 0}
 							<div class="inspector-empty-state mini">
 								<p class="empty-text">{m.browser_no_console_messages()}</p>
@@ -2403,12 +2427,19 @@
 		background: var(--bg-sunken);
 		overflow-x: auto;
 		overflow-y: hidden;
+		/* La barra deve restare alta 32 px anche quando i controlli non ci
+		   stanno: una scrollbar orizzontale visibile la farebbe crescere. */
+		scrollbar-width: none;
 		white-space: nowrap;
 		border-bottom: 1px solid var(--line);
 		flex-shrink: 0;
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
 		user-select: none;
+	}
+
+	.browser-toolbar::-webkit-scrollbar {
+		display: none;
 	}
 
 	.nav-group,
@@ -2660,7 +2691,9 @@
 		flex: 1;
 		display: flex;
 		align-items: center;
-		justify-content: center;
+		/* `safe` evita che il centraggio renda irraggiungibile il lato sinistro
+		   di una viewport tablet/mobile piu' larga della tela. */
+		justify-content: safe center;
 		padding: var(--space-3);
 		overflow: auto;
 		background: var(--bg-sunken);
@@ -2672,7 +2705,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		max-width: 100%;
+		/* La larghezza del dispositivo e' un dato: non si comprime per stare
+		   nella tela, che scorre. */
+		flex: none;
 		max-height: 100%;
 		background: var(--bg-sunken);
 		border: 1px solid var(--line-strong);

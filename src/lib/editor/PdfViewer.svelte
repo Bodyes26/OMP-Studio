@@ -22,6 +22,12 @@
 		document = null;
 		page = 1;
 		zoom = 1;
+		// Il contenitore resta montato tra un PDF e l'altro: senza azzerarlo il
+		// file nuovo si apriva alla stessa altezza del precedente.
+		if (host) {
+			host.scrollTop = 0;
+			host.scrollLeft = 0;
+		}
 		loading = true;
 		error = null;
 		let cancelled = false;

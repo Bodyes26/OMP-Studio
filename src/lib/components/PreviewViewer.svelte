@@ -80,6 +80,9 @@
 	let missing = $state(false);
 	let loadError = $state<string | null>(null);
 	let copied = $state(false);
+	// Il riscontro «Copiato» vive 1,5 s: senza timer tracciato continuerebbe a
+	// scrivere stato dopo lo smontaggio o su un file diverso.
+	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 	let viewMode = $state<'preview' | 'code'>('preview');
 	// Viewport responsive per testare il prototipo a larghezze diverse.
 	type Device = 'desktop' | 'tablet' | 'mobile';
@@ -105,11 +108,25 @@
 	// Vista codice: stessa evidenziazione Monaco dei blocchi della chat, ma a
 	// pagina intera e senza la cornice a fisarmonica del transcript.
 	let colorizedHtml = $state<string | null>(null);
+	let codeViewEl = $state<HTMLElement | null>(null);
 	let codeLanguage = $derived.by(() => {
 		if (isCurrentSvg) return 'xml';
 		const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
 		return ext === 'htm' ? 'html' : ext;
 	});
+	// Il file nuovo si legge dall'inizio anche quando la vista codice resta
+	// montata: il contenitore non viene ricreato, quindi lo scorrimento vecchio
+	// resterebbe altrimenti al centro del file nuovo.
+	$effect(() => {
+		void filePath;
+		requestAnimationFrame(() => {
+			if (codeViewEl) {
+				codeViewEl.scrollTop = 0;
+				codeViewEl.scrollLeft = 0;
+			}
+		});
+	});
+
 	$effect(() => {
 		if (viewMode !== 'code' || !rawContent) {
 			colorizedHtml = null;
@@ -298,8 +315,10 @@
 		try {
 			await navigator.clipboard.writeText(rawContent);
 			copied = true;
-			setTimeout(() => {
+			if (copyTimer) clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
 				copied = false;
+				copyTimer = null;
 			}, 1500);
 		} catch {
 			// Accesso agli appunti non consentito o non disponibile
@@ -432,7 +451,16 @@
 			publishedKey = null;
 		}
 		lastLoadedKey = key;
-		if (isNewKey) frameLoadedSeq = 0;
+		if (isNewKey) {
+			frameLoadedSeq = 0;
+			// Il file e' cambiato sotto lo stesso pannello: il riscontro del
+			// file precedente non vale piu'.
+			copied = false;
+			if (copyTimer) {
+				clearTimeout(copyTimer);
+				copyTimer = null;
+			}
+		}
 
 		untrack(() => {
 			void load(isNewKey);
@@ -456,6 +484,10 @@
 		if (refreshTimer) {
 			clearTimeout(refreshTimer);
 			refreshTimer = null;
+		}
+		if (copyTimer) {
+			clearTimeout(copyTimer);
+			copyTimer = null;
 		}
 		loadSeq++;
 		activeKey = '';
@@ -541,7 +573,7 @@
 			</button>
 		</div>
 	{:else if viewMode === 'code'}
-		<div class="code-view">
+		<div class="code-view" bind:this={codeViewEl}>
 			{#if colorizedHtml}
 				<pre class="code-pre">{@html colorizedHtml}</pre>
 			{:else}
@@ -600,10 +632,20 @@
 		padding: 0 var(--space-1) 0 var(--space-3);
 		border-bottom: 1px solid var(--line);
 		flex-shrink: 0;
+		/* Su una corsia stretta i controlli scorrono invece di allargare la
+		   testata; la scrollbar resta nascosta per non superare i 32 px. */
+		overflow-x: auto;
+		overflow-y: hidden;
+		scrollbar-width: none;
+	}
+
+	.preview-toolbar::-webkit-scrollbar {
+		display: none;
 	}
 
 	.preview-title {
 		min-width: 0;
+		flex-shrink: 1;
 		max-width: 25ch;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -646,14 +688,18 @@
 	.preview-stage {
 		flex: 1;
 		display: flex;
-		justify-content: center;
+		justify-content: safe center;
 		align-items: stretch;
-		overflow: hidden;
+		/* La larghezza del dispositivo e' fissa (768/390): in una colonna piu'
+		   stretta la tela scorre, non taglia il prototipo. */
+		overflow: auto;
 		padding: var(--space-2);
 	}
 
 	.preview-frame {
 		height: 100%;
+		/* La larghezza del dispositivo non si comprime: la tela scorre. */
+		flex: none;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		background: var(--bg-base);
@@ -664,6 +710,7 @@
 		position: relative;
 		display: flex;
 		height: 100%;
+		flex: none;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		background: var(--bg-base);

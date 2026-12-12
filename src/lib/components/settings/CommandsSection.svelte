@@ -391,7 +391,9 @@
 	/* Ghost visivo durante il trascinamento */
 	.drag-ghost {
 		position: fixed;
-		z-index: 10000;
+		/* Segue il puntatore sopra ogni superficie: il livello e' quello dei
+		   toast, non un numero inventato. L'ombra e' una delle tre a token. */
+		z-index: var(--z-toast);
 		pointer-events: none;
 		display: inline-flex;
 		align-items: center;
@@ -401,7 +403,7 @@
 		color: var(--ink);
 		border: 1px solid var(--brand);
 		border-radius: var(--radius-md);
-		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+		box-shadow: var(--shadow-overlay);
 		font-size: var(--text-xs);
 		font-weight: 500;
 		transform: translate3d(0, 0, 0);

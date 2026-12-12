@@ -519,6 +519,10 @@
 		cursor: pointer;
 	}
 
+	.toggle {
+		transition: color var(--dur-fast) var(--ease-out);
+	}
+
 	.toggle:hover {
 		color: var(--ink);
 	}

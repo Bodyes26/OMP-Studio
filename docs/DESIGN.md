@@ -431,7 +431,7 @@ non in mezzo al racconto.
 | `--dur-row` | 210 ms | Righe che entrano in una lista (`chatReveal`: blur 5 px, 3 px di corsa, altezza da 0, curva `--ease-reveal`). Piegatura delle cartelle dell'albero file (`tray-in`/`tray-out` con `--dur-tray` ridotto a `--dur-row`). |
 | `--dur-slow` | 240 ms | Pannelli e finestre modali (`Dialog` tramite `rvLift` con blur 3 px). |
 | `--dur-tray` | 420 ms | Sezioni che si piegano in altezza (`tray-in`/`tray-out`, blur 6 px). |
-| `--dur-dissolve` | 300 ms | Dissolvenza mirata allo switch di progetto/corsia: righe nuove dell'albero, righe diverse dell'editor, schede nuove, righe visibili della chat (translate 4 px, blur 2 px, cascata da 35 ms con tetto a 420 ms). Le schede della riga corsie entrano a questa durata con scarto di 40 ms ed escono a `--dur-row`. |
+| `--dur-dissolve` | 180 ms | Cambio progetto/corsia: le righe nuove dell'albero e della chat e le etichette delle schede salgono di 2 px. Cascata ogni 8 ms fino a 88 ms, senza sfocatura né attese a testo invisibile. |
 | `--dur-reveal` | 700 ms | Unità di testo dell'agente (`rv-blur`, blur 10 px). |
 
 Le primitive vivono in `src/app.css` e nei moduli di motion dedicati:
@@ -484,7 +484,7 @@ che è cambiato e che si vede, in `--dur-dissolve` con `--ease-reveal`, a cascat
 - **Albero file:** le righe che nello switch non c'erano; tra progetti sono tutte, nome
   della radice compreso, tra corsie solo i file diversi fra i worktree.
 - **Editor:** il testo delle righe visibili diverse da quelle che stavano nella stessa
-  posizione prima (tra progetti tutte), solo opacità e sfocatura, e le etichette delle
+  posizione prima (tra progetti tutte), solo opacità, e le etichette delle
   schede che prima non c'erano.
 - **Chat GUI:** le righe visibili del transcript della chat che torna a schermo.
 - **Riga corsie:** le schede delle corsie che compaiono e scompaiono.
@@ -492,7 +492,7 @@ che è cambiato e che si vede, in `--dur-dissolve` con `--ease-reveal`, a cascat
 Non si muovono mai etichette fisse (File/Git/Agente, Terminale/GUI), composer, vassoio,
 righe invariate e terminale. Vale la From-Only Rule: la classe `.sw-dissolve` dichiara
 solo la partenza e viene tolta a fine animazione. Con movimento ridotto non si anima
-nulla. Le regioni fotografano ciò che mostrano prima dello switch
+nulla. Solo tra corsie le regioni fotografano ciò che mostrano prima dello switch
 (`src/lib/switchDissolve.ts`): senza fotografia, tutto conta come nuovo.
 
 ## Colors

@@ -49,6 +49,7 @@
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
+	import { chatReveal } from '#lib/agent/motion.ts';
 	import {
 		MAX_STAGED_ATTACHMENT_BYTES,
 		base64ToBlob,
@@ -416,6 +417,10 @@
 	);
 
 
+	// La query non invalida la storia. Anche gli argomenti completati in
+	// streaming devono invece aggiornare i suggerimenti alla prossima lettura.
+	const touchedFiles = $derived(extractTouchedFilesFromTranscript(session.entries));
+
 	// Aggiornamento suggerimenti palette
 	$effect(() => {
 		if (!currentTrigger) {
@@ -439,14 +444,15 @@
 				if (
 					!currentTrigger ||
 					currentTrigger.kind !== trigger.kind ||
-					currentTrigger.query !== trigger.query
+					currentTrigger.query !== trigger.query ||
+					projectStore.activeProject?.lane.workspacePath !== projectPath
 				) {
 					return;
 				}
 				const context = {
 					activeFile: projectStore.activeProject?.lane.activeFile,
 					openFiles: projectStore.activeProject?.lane.openFiles,
-					touchedFiles: extractTouchedFilesFromTranscript(session.entries)
+					touchedFiles
 				};
 				suggestItems = fileSuggestions(rankFileCandidates(q, files, context, 8));
 				suggestIndex = 0;
@@ -1174,7 +1180,11 @@
 	<ExtensionWidgets widgets={session.extensionWidgets} placement="aboveEditor" />
 
 	{#if quotaHold}
-		<div class="quota-hold" role="status">
+		<div
+			class="quota-hold"
+			role="status"
+			transition:chatReveal={{ duration: 200, blur: 4, distance: 2 }}
+		>
 			<p class="quota-hold-title">{m.schedmsg_quota_title()}</p>
 			<p class="quota-hold-body">
 				{quotaHold.resetsAt
@@ -1301,7 +1311,10 @@
 
 		<!-- Riquadro allegati (miniature immagini, video e file) -->
 		{#if attachments.length > 0}
-			<div class="attachments-row">
+			<div
+				class="attachments-row"
+				transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
+			>
 				{#each attachments as att (att.id)}
 					<AttachmentThumb
 						attachment={att}
@@ -1313,7 +1326,10 @@
 
 		<!-- Striscia avviso per modelli senza supporto visione -->
 		{#if visualNoVisionWarning}
-			<div class="vision-warning-strip">
+			<div
+				class="vision-warning-strip"
+				transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
+			>
 				<IconWarning />
 				<span>{m.chat_v2_composer_vision_warning({ model: session.model?.name || session.model?.id || m.chat_v2_composer_model_fallback() })}</span>
 				<button type="button" class="change-model-btn" onclick={() => (activeMenu = 'model')}>
@@ -1820,7 +1836,7 @@
 		text-underline-offset: 2px;
 	}
 	.switch-action:hover {
-		color: var(--accent);
+		color: var(--brand-ink);
 	}
 
 	/* Nel top layer (popover="manual") lo sfogliatore non viene tagliato da

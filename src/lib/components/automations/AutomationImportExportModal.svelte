@@ -288,7 +288,9 @@
 		border-bottom: 2px solid transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
-		transition: all var(--dur-fast, 120ms) ease;
+		transition:
+			color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.io-tab-btn:hover {
@@ -376,6 +378,12 @@
 		resize: vertical;
 		outline: none;
 		box-sizing: border-box;
+	}
+
+	/* Anche la vista non modificabile e' un campo: il fuoco deve vedersi. */
+	.json-textarea:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
 	}
 
 	.json-textarea.editable {

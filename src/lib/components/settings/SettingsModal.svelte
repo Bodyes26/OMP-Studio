@@ -229,7 +229,8 @@
 							<span>{m.ui_settingsmodal_caricamento_configurazione_modelli_omp_71c9()}</span>
 						</div>
 					{:else}
-						<div class="tab-panel">
+						{#key modelSettingsStore.activeTab}
+						<div class="tab-panel rv-blur section-pane">
 							{#if modelSettingsStore.activeTab === 'roles'}
 								<RolesTab />
 							{:else if modelSettingsStore.activeTab === 'catalog'}
@@ -238,6 +239,7 @@
 								<ProvidersTab />
 							{/if}
 						</div>
+						{/key}
 					{/if}
 				</div>
 
@@ -280,7 +282,8 @@
 					</div>
 				</div>
 			{:else}
-				<div class="modal-body">
+				{#key settingsStore.section}
+				<div class="modal-body rv-blur section-pane">
 					{#if settingsStore.section === 'general'}
 						<GeneralSection />
 					{:else if settingsStore.section === 'appearance'}
@@ -315,6 +318,7 @@
 						<AgentAccessSection />
 					{/if}
 				</div>
+				{/key}
 			{/if}
 		</div>
 	</div>
@@ -436,6 +440,14 @@
 		overflow-y: auto;
 		background: var(--bg-base);
 		position: relative;
+	}
+
+	/* Cambio di sezione o di scheda Modelli: dissolvenza di 150 ms su opacita'
+	   e sfocatura, la stessa grammatica dei menu. Il pannello e' lo stesso nodo
+	   che scorre, quindi l'altezza non cambia. */
+	.section-pane {
+		--dur: var(--dur-menu);
+		--blur: 3px;
 	}
 
 	.tab-panel {

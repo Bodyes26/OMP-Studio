@@ -175,6 +175,8 @@
   *, *::before, *::after {
     animation: none !important;
     transition-duration: 1ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -786,8 +788,11 @@ svg.lucide {
     transform 90ms var(--ease-out);
 }
 
-.ui-button:active:not(:disabled) {
-  transform: scale(0.97);
+@media (prefers-reduced-motion: no-preference) {
+  :is(.ui-button, .ui-chip):enabled:not([aria-disabled="true"]):active {
+    transform: scale(0.975);
+    transition-duration: 60ms;
+  }
 }
 
 .ui-button-secondary:hover:not(:disabled) {
@@ -859,10 +864,6 @@ svg.lucide {
     border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
     transform 90ms var(--ease-out);
-}
-
-.ui-chip:active:not(:disabled) {
-  transform: scale(0.96);
 }
 
 .ui-chip:hover:not(:disabled) {

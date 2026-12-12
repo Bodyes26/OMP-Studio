@@ -721,14 +721,14 @@
 		gap: 5px;
 	}
 	.mini-provider-name {
-		font-family: var(--font-ui, var(--font-sans));
+		font-family: var(--font-ui);
 		font-size: var(--text-caption);
 		font-weight: 600;
 		color: var(--ink);
 	}
 
 	.mini-provider-email {
-		font-family: var(--font-ui, var(--font-sans));
+		font-family: var(--font-ui);
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
 		overflow: hidden;

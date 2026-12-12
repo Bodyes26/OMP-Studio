@@ -272,6 +272,11 @@
 		color: var(--ink);
 	}
 
+	.menu-button:active:not(:disabled) {
+		background: var(--bg-active);
+		color: var(--ink);
+	}
+
 	.menu-button.active {
 		background: var(--bg-hover);
 		color: var(--ink);
@@ -294,6 +299,7 @@
 		max-height: min(var(--anchored-space, calc(100vh - 24px)), var(--menu-max-height, 560px));
 		overflow-x: hidden;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);
 		border-radius: var(--radius-lg);

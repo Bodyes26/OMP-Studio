@@ -35,8 +35,9 @@ function bezierCoefficients(start: number, end: number): [number, number, number
 	return [3 * start, 3 * end - 6 * start, 3 * start - 3 * end + 1];
 }
 
-const [X1, X2, X3] = bezierCoefficients(REVEAL_EASE_CURVE[0], REVEAL_EASE_CURVE[2]);
-const [Y1, Y2, Y3] = bezierCoefficients(REVEAL_EASE_CURVE[1], REVEAL_EASE_CURVE[3]);
+const curveX = bezierCoefficients(REVEAL_EASE_CURVE[0], REVEAL_EASE_CURVE[2]);
+const curveY = bezierCoefficients(REVEAL_EASE_CURVE[1], REVEAL_EASE_CURVE[3]);
+const [X1, X2, X3] = curveX;
 
 function bezier(coefficients: readonly [number, number, number], t: number): number {
 	return ((coefficients[2] * t + coefficients[1]) * t + coefficients[0]) * t;
@@ -50,12 +51,13 @@ export function revealEase(progress: number): number {
 	if (progress <= 0 || progress >= 1) return progress;
 	let parameter = progress;
 	for (let iteration = 0; iteration < 6; iteration++) {
-		const x = bezier([X1, X2, X3], parameter);
+		const x = bezier(curveX, parameter);
+		if (Math.abs(x - progress) < 1e-8) break;
 		const derivative = (3 * X3 * parameter + 2 * X2) * parameter + X1;
 		if (derivative === 0) break;
 		parameter -= (x - progress) / derivative;
 	}
-	return bezier([Y1, Y2, Y3], parameter);
+	return bezier(curveY, parameter);
 }
 
 /** Ingresso/uscita senza piegare il layout: menu, popover e dialoghi. */
@@ -63,19 +65,19 @@ export function rvLift(
 	node: Element,
 	{ delay = 0, duration, blur = 3, distance, x = 0 }: ChatRevealParams = {}
 ): TransitionConfig {
+	if (motionReduced()) return { duration: 0 };
 	const style = getComputedStyle(node);
-	const reduced = motionReduced();
 	const transform = style.transform === 'none' ? '' : style.transform;
 	const filter = style.filter === 'none' ? '' : style.filter;
 	const opacity = pixels(style.opacity);
 	const y = distance ?? (x !== 0 ? 0 : 8);
 	return {
-		delay: reduced ? 0 : delay,
-		duration: reduced ? 0 : (duration ?? durationToken(
+		delay,
+		duration: duration ?? durationToken(
 			style,
 			style.getPropertyValue('--dur').trim() ? '--dur' : '--dur-slow',
 			240
-		)),
+		),
 		easing: revealEase,
 		css: (t, u) => `
 			opacity: ${t * opacity};
@@ -99,8 +101,9 @@ export function chatReveal(
 		distance = 3
 	}: ChatRevealParams = {}
 ): TransitionConfig {
+	if (motionReduced()) return { duration: 0 };
 	const style = getComputedStyle(node);
-	const opacity = pixels(style.opacity) || 1;
+	const opacity = pixels(style.opacity);
 	const height = pixels(style.height);
 	const paddingTop = pixels(style.paddingTop);
 	const paddingBottom = pixels(style.paddingBottom);
@@ -108,10 +111,9 @@ export function chatReveal(
 	const marginBottom = pixels(style.marginBottom);
 	const borderTopWidth = pixels(style.borderTopWidth);
 	const borderBottomWidth = pixels(style.borderBottomWidth);
-	const reduced = motionReduced();
 	return {
-		delay: reduced ? 0 : delay,
-		duration: reduced ? 0 : (duration ?? durationToken(style, '--dur-row', 210)),
+		delay,
+		duration: duration ?? durationToken(style, '--dur-row', 210),
 		easing: revealEase,
 		css: (t, u) => `
 			overflow: clip;
@@ -137,6 +139,7 @@ export function chatReveal(
  * finestra segue il contenuto fotogramma per fotogramma).
  */
 export function trayFold(node: Element, { delay = 0 }: { delay?: number } = {}): TransitionConfig {
+	if (motionReduced()) return { duration: 0 };
 	return chatReveal(node, {
 		delay,
 		blur: 6,
@@ -166,18 +169,18 @@ export function badgeReveal(
 		scale = 0.82
 	}: BadgeRevealParams = {}
 ): TransitionConfig {
+	if (motionReduced()) return { duration: 0 };
 	const style = getComputedStyle(node);
 	const targetWidth = (node as HTMLElement).offsetWidth || (node as HTMLElement).scrollWidth || pixels(style.width);
 	const paddingLeft = pixels(style.paddingLeft);
 	const paddingRight = pixels(style.paddingRight);
 	const marginLeft = pixels(style.marginLeft);
 	const marginRight = pixels(style.marginRight);
-	const opacity = pixels(style.opacity) || 1;
-	const reduced = motionReduced();
+	const opacity = pixels(style.opacity);
 
 	return {
-		delay: reduced ? 0 : delay,
-		duration: reduced ? 0 : (duration ?? durationToken(style, '--dur-row', 210)),
+		delay,
+		duration: duration ?? durationToken(style, '--dur-row', 210),
 		easing: revealEase,
 		css: (t, u) => `
 			overflow: clip;

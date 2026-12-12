@@ -11,6 +11,7 @@
 <script lang="ts">
 	import { t } from '../../i18n.ts';
 	import { tick } from 'svelte';
+	import { prefersReducedMotion } from 'svelte/motion';
 	import { navigation, type LiveChatRoute } from '../../navigation.svelte.ts';
 	import { connection } from '../../connection.svelte.ts';
 	import { workSheet } from '../../work.svelte.ts';
@@ -38,7 +39,7 @@
 	import { groupForProject, quotaSections as quotaSectionsOf, type ProjectCopy, type ProjectGroup } from '../../multiMachine.ts';
 	import { IconClose, IconMore, IconChevronDown, IconArrowUp, IconArrowDown } from '../../icons.ts';
 	import type { RemoteComposerAttachment } from '../../chat/remoteAttachments.svelte.ts';
-	import { scrim, bottomSheet, dropNotice } from '../../motion.ts';
+	import { scrim, bottomSheet, dropNotice, popFloat } from '../../motion.ts';
 	import { setAgentUiHooks } from '#lib/agent/ui-context.ts';
 	import { PreviewStore, setPreviewContext } from '../../preview.svelte.ts';
 	import PreviewSurface from './PreviewSurface.svelte';
@@ -395,7 +396,12 @@
 	});
 
 	function scrollToAttention(): void {
-		attentionEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		// Il richiamo alla domanda e' utile, ma lo scivolamento e' movimento:
+		// con la preferenza ridotta la vista salta direttamente sulla scheda.
+		attentionEl?.scrollIntoView({
+			behavior: prefersReducedMotion.current ? 'auto' : 'smooth',
+			block: 'center'
+		});
 	}
 
 	// --- Richieste in altri progetti (R-REM-05) -----------------------------------
@@ -660,6 +666,15 @@
 		return items;
 	});
 
+	function handleGlobalKeydown(event: KeyboardEvent): void {
+		// Solo i fogli aperti da questa vista: quota e storico hanno i propri
+		// gestori e non vanno chiusi due volte.
+		if (event.key !== 'Escape' || event.defaultPrevented) return;
+		if (sheet !== 'menu' && sheet !== 'branches') return;
+		event.preventDefault();
+		sheet = null;
+	}
+
 	function pickMenu(id: 'new' | 'branches' | 'history' | 'quota'): void {
 		if (id === 'new') {
 			sheet = null;
@@ -672,6 +687,8 @@
 	const showContextRow = $derived(Boolean(lane?.agent.context) && canSessionControl);
 	const hideChatColumn = $derived(isWide && preview.isOpen && expandPreview);
 </script>
+
+<svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="chat-view safe-top">
 	<header class="chat-bar">
@@ -772,7 +789,7 @@
 				</Transcript>
 
 				{#if pendingAttention && attentionPosition !== 'visible'}
-					<button type="button" class="ask-pill" onclick={scrollToAttention} data-testid="ask-pill">
+					<button type="button" class="ask-pill" onclick={scrollToAttention} data-testid="ask-pill" transition:popFloat>
 						{#if attentionPosition === 'above'}
 							<IconArrowUp />
 						{:else}
@@ -958,6 +975,9 @@
 		background: var(--bg-sunken);
 		display: flex;
 		flex-direction: column;
+		/* Ogni cambio di ramo o di sessione monta una chat nuova: il testo
+		   compare invece di sostituirsi di scatto sotto il pollice. */
+		animation: chat-route-in 160ms var(--ease-out) both;
 		min-width: 0;
 		overflow: hidden;
 	}
@@ -1099,6 +1119,9 @@
 		border-radius: 50%;
 		flex-shrink: 0;
 		background: var(--ink-faint);
+		/* Lo stato del ramo cambia mentre si legge: la tinta ci arriva, non
+		   lampeggia da un colore all'altro in un fotogramma. */
+		transition: background-color var(--dur-calm) var(--ease-out);
 	}
 
 	.branch-dot.question {
@@ -1368,6 +1391,31 @@
 		flex-direction: column;
 		overflow-y: auto;
 		padding-top: 4px;
+		animation: menu-list-in 150ms var(--ease-out) both;
+	}
+
+	/* Anche il passaggio menu -> rami resta dentro lo stesso foglio: senza
+	   questo ingresso il contenuto cambierebbe senza alcun segnale. */
+	@keyframes menu-list-in {
+		from {
+			opacity: 0;
+			transform: translate3d(0, 6px, 0);
+		}
+	}
+
+	@keyframes chat-route-in {
+		from {
+			opacity: 0;
+		}
+	}
+
+	/* La preferenza ridotta vale anche per gli ingressi nati qui: la regola
+	   globale del foglio non copre i fogli che vorrebbero muoversi comunque. */
+	@media (prefers-reduced-motion: reduce) {
+		.chat-view,
+		.menu-list {
+			animation: none;
+		}
 	}
 
 	.menu-item {
@@ -1384,10 +1432,15 @@
 		font-size: 16px;
 		text-align: left;
 		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
 	.menu-item:hover {
 		background: var(--bg-hover);
+	}
+
+	.menu-item:active {
+		background: var(--bg-active);
 	}
 
 	.context-row {
