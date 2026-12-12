@@ -11,6 +11,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-12
+
 ### Added
 - Resuming a session from the history reopens the files and the preview that were open when you left it, next to the tabs already open (none is closed; only a preview is closed, never the built-in browser or a diagram). Tabs that were already open become part of the resumed session's memory only once you use them, so resuming several times no longer piles up the tabs of other sessions. A session resumed in another lane or on another machine reopens no files. The memory stays on this computer, for the 200 most recently used sessions. (RSE-001…RSE-007)
 - Settings → Agent access lets a local agent (Hermes first; an MCP adapter is included) queue work in the projects you choose, start it (in the project's main lane when it is free, otherwise in a new worktree), follow its status, questions and result, and get a PNG snapshot of its previews (the static HTML only when it asks for it), which it can also open in Studio's viewer. It is off by default, goes through a local socket only your user can reach, and each client has its own permissions, projects and revocable credential (256-bit token); confirmations and questions stay with you in Studio. Turning access off or revoking a client also stops requests already in flight: Studio no longer starts, queues or opens anything for them. macOS and Linux only. (R-AGA-01…R-AGA-11, R-AGA-13…R-AGA-19, R-AGA-24)
@@ -218,7 +220,6 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Removed
 - From the project popover only: terminal and external-editor shortcuts, “Close other projects”, and duplicate “New task”/“All queues” links inside the Queue view; terminal, editor, New task and aggregate queue remain on other surfaces. Removals confirmed on 2026-11-13. (TPR-034…036)
-
 ## [1.10.0] - 2026-11-05
 
 ### Added

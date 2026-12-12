@@ -11,6 +11,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-12
+
 ### Added
 - Riprendendo una sessione dallo storico si riaprono i file e l'anteprima che erano aperti quando l'hai lasciata, accanto ai tab già aperti (nessuno viene chiuso; si chiude solo un'anteprima, non il browser interno o un diagramma). I tab che erano già aperti entrano nel ricordo della sessione ripresa solo quando li usi, così riprendere più volte non accumula i tab delle altre sessioni. Una sessione ripresa in un'altra corsia o su un'altra macchina non riapre file. Il ricordo resta su questo computer, per le 200 sessioni usate più di recente. (RSE-001…RSE-007)
 - Impostazioni → Accesso agenti permette a un agente locale (per primo Hermes; è incluso un adapter MCP) di accodare lavori nei progetti scelti, avviarli (nella Principale del progetto se è libera, altrimenti in un worktree nuovo), seguirne stato, domande e risultato e ricevere lo snapshot PNG delle anteprime (l'HTML statico solo se lo chiede), che può anche aprire nel viewer di Studio. È spento di fabbrica, passa da un socket locale accessibile solo al tuo utente, ogni client ha permessi, progetti e credenziale revocabile propri (token a 256 bit); le conferme e le domande restano a te in Studio. Spegnere l'accesso o revocare un client ferma anche le richieste già in corso: Studio non avvia, non accoda e non apre più nulla per loro. Solo macOS e Linux. (R-AGA-01…R-AGA-11, R-AGA-13…R-AGA-19, R-AGA-24)
@@ -218,7 +220,6 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Removed
 - Dal solo popover dei progetti: scorciatoie per terminale ed editor esterno, «Chiudi altri progetti» e collegamenti duplicati «Nuovo task»/«Tutte le code» nella vista Coda; terminale, editor, Nuovo task e coda aggregata restano nelle altre superfici. Rimozioni confermate il 2026-11-13. (TPR-034…036)
-
 ## [1.10.0] - 2026-11-05
 
 ### Added
