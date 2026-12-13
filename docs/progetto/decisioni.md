@@ -67,3 +67,7 @@ PERF-016: negli switch di progetto niente confronto di righe, nelle corsie solo 
 Il π di pietra lega installazione, ingresso e cambio macchina. Nell’area di lavoro si privilegiano testo, selezione e focus; niente rumore di fondo in movimento. Fonte: richiesta utente del 12 dicembre, R-MI-81 e IWN-007. [sessione 01a26a63]
 
 Studio Remote: separare il gesto per aprire la chat da quello per espandere rami e lavori, anche quando si attende una risposta. Conteggio ed elenco derivano dalla stessa coda unita. Durante il ricaricamento la posizione nel blocco distingue i frammenti già inclusi dalle ripetizioni intenzionali. [sessione 01a26eaf]
+
+## Rami: pill, clic e working set
+
+Nessun cap di agenti simultanei: rimossa la conferma dal terzo agente e la coda corsia (RAM-002). [sessione BranchBa]
