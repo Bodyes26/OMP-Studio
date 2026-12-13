@@ -19,6 +19,7 @@ export type SetupStepId =
 	| 'engine'
 	| 'providers'
 	| 'roles'
+	| 'free'
 	| 'appearance'
 	| 'updates'
 	| 'projects'
@@ -29,6 +30,7 @@ export const SETUP_STEPS: SetupStepId[] = [
 	'engine',
 	'providers',
 	'roles',
+	'free',
 	'appearance',
 	'updates',
 	'projects',
@@ -198,9 +200,17 @@ class SetupFlow {
 		return 'roles';
 	}
 
-	/** Il primo passo non ancora fatto, per il ritorno «a metà». */
+	/**
+	 * Il primo passo non ancora fatto, per il ritorno «a metà».
+	 *
+	 * `free` e' facoltativo: chi aveva gia' completato il setup prima che il
+	 * passo esistesse non deve ritrovarcisi davanti. Il progresso salvato non
+	 * contiene infatti `free` fra i passi fatti, ma `completed` dice che il
+	 * primo avvio e' gia' stato chiuso.
+	 */
 	get firstOpenStep(): SetupStepId {
-		return SETUP_STEPS.find((id) => !this.done.includes(id)) ?? 'summary';
+		const completed = this.progress?.completed === true;
+		return SETUP_STEPS.find((id) => !(this.done.includes(id) || (completed && id === 'free'))) ?? 'summary';
 	}
 
 	async readStatus(): Promise<SetupStatus | null> {
@@ -241,9 +251,14 @@ class SetupFlow {
 	 * file con due esiti diversi.
 	 */
 	openAt(mode: SetupMode, step: SetupStepId, done: SetupStepId[] = []) {
+		// Stesso motivo di `firstOpenStep`: un setup gia' completato considera
+		// `free` saltato, cosi' il passo resta raggiungibile dal riepilogo ma non
+		// diventa il punto di ripresa per chi non l'ha mai visto.
+		const allDone =
+			this.progress?.completed === true && !done.includes('free') ? [...done, 'free'] : done;
 		this.mode = mode;
 		this.step = step;
-		this.done = [...done];
+		this.done = [...allDone];
 		this.phase = 'setup';
 		this.githubSkipped = false;
 		this.open = true;

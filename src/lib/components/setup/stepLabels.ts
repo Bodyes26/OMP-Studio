@@ -11,6 +11,7 @@ const LABELS: Record<SetupStepId, () => string> = {
 	engine: () => m.setup2_step_engine(),
 	providers: () => m.setup2_step_providers(),
 	roles: () => m.setup2_step_roles(),
+	free: () => m.setup2_free_step(),
 	appearance: () => m.setup2_step_appearance(),
 	updates: () => m.setup2_step_updates(),
 	projects: () => m.setup2_step_projects(),

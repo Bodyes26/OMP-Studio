@@ -483,17 +483,27 @@ fn blocking_error(error: tokio::task::JoinError) -> GitOpError {
     )
 }
 
-fn assistant_message(system: String, context: String) -> impl Future<Output = Option<String>> {
+fn assistant_message(
+    system: String,
+    context: String,
+    project: std::path::PathBuf,
+) -> impl Future<Output = Option<String>> {
     async move {
-        let model = crate::directives_ops::resolve_assistant_model(None).await;
+        // FREE-021: se l'utente ha spostato i lavori in background sui modelli
+        // gratuiti, il testo nasce da `@free-auto`; il percorso serve alla
+        // sovrapposizione del progetto escluso (FREE-023).
+        let model =
+            crate::directives_ops::resolve_assistant_model_for(Some(&project), None).await;
         let user = "Genera il testo rispettando rigorosamente le regole indicate.";
         let spawned = tokio::task::spawn_blocking(move || {
-            crate::directives_ops::run_ephemeral_omp(
+            crate::directives_ops::run_ephemeral_omp_in_project(
+                Some(&project),
                 &system,
                 Some(&context),
                 user,
                 model.as_deref(),
                 AI_TIMEOUT,
+                None,
             )
         })
         .await;
@@ -519,6 +529,7 @@ pub async fn git_commit_message_suggest(
         ));
     }
     let exclude = args.exclude;
+    let project = dir.clone();
     let summary = tokio::task::spawn_blocking(move || collect_commit_summary(&dir, &exclude))
         .await
         .map_err(blocking_error)??;
@@ -535,7 +546,7 @@ pub async fn git_commit_message_suggest(
     let system = commit_system_prompt(lang);
     let context = commit_context_text(&summary);
 
-    let message = match assistant_message(system, context).await {
+    let message = match assistant_message(system, context, project).await {
         Some(raw) => clean_commit_message(&raw).unwrap_or(fallback),
         None => fallback,
     };
@@ -570,7 +581,7 @@ pub async fn pr_text_suggest(args: PrTextSuggestArgs) -> Result<PrTextSuggestion
     let system = pr_system_prompt(lang);
     let context = pr_context_text(&summary, &branch, &base);
 
-    let suggestion = match assistant_message(system, context).await {
+    let suggestion = match assistant_message(system, context, dir.clone()).await {
         Some(raw) => {
             let mut text = parse_pr_text(&raw).unwrap_or_else(|| fallback.clone());
             if text.body.trim().is_empty() {

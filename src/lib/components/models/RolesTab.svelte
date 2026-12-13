@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { onMount } from 'svelte';
+	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+	import { FREE_ROLE } from '#lib/freeModels/types.ts';
 	import {
 		modelSettingsStore,
 		resolveCatalogModel,
@@ -43,10 +46,25 @@
 	let newExtraContextFile = $state('');
 	let extraContextFileError = $state<string | null>(null);
 
+	// Lo stato del ruolo `free` decide se e' una voce normale o gestita da
+	// Studio: senza la vista caricata non si sa, quindi la si legge subito e
+	// nel frattempo il ruolo resta bloccato invece di offrire una modifica che
+	// Studio sovrascriverebbe.
+	onMount(() => {
+		void freeModelsStore.load();
+	});
+	const freeView = $derived(freeModelsStore.view);
+	const freeUnknown = $derived(freeView === null);
+	const freeManaged = $derived(freeView?.managed ?? false);
+	const freePool = $derived(freeView?.pool ?? []);
+
 	const selectedRole = $derived(
 		modelSettingsStore.configurationRoles.find((r) => r.id === selectedRoleId) || STANDARD_ROLES[0]
 	);
 	const SelectedRoleIcon = $derived(selectedRole.icon);
+	const roleLocked = $derived(
+		selectedRole.id === FREE_ROLE && (freeUnknown || freeManaged)
+	);
 
 	const filteredRoles = $derived.by(() => {
 		const q = roleFilterQuery.trim().toLowerCase();
@@ -294,6 +312,7 @@
 				{@const RoleIcon = role.icon}
 				{@const slashIdx = rawModel.indexOf('/')}
 				{@const modelDisplayName = modelDto?.name || (slashIdx >= 0 ? rawModel.slice(slashIdx + 1) : rawModel)}
+				{@const isFreeRole = role.id === FREE_ROLE && (freeView === null || freeManaged)}
 
 				<button
 					type="button"
@@ -310,7 +329,11 @@
 					<div class="role-nav-meta">
 						<div class="role-nav-top">
 							<span class="role-nav-name">{role.label}</span>
-							{#if !isConfigured}
+							{#if isFreeRole}
+								<Tooltip text={m.free_role_locked_title()}>
+									<StatusMark status={freeView === null ? 'pending' : 'completed'} />
+								</Tooltip>
+							{:else if !isConfigured}
 								<Tooltip text={m.models_roles_not_configured()}>
 									<span class="status-indicator warning"><IconWarning /></span>
 								</Tooltip>
@@ -326,7 +349,15 @@
 						</div>
 
 						<div class="role-nav-bottom">
-							{#if isConfigured}
+							{#if isFreeRole}
+								<span class="role-nav-model truncate">
+									{freeView === null
+										? m.free_loading()
+										: freePool.length > 0
+											? m.free_role_pool_count({ count: freePool.length })
+											: m.free_role_pool_empty()}
+								</span>
+							{:else if isConfigured}
 								<Tooltip text={rawModel}>
 									<span class="role-nav-model truncate">
 										{modelDisplayName}
@@ -396,7 +427,7 @@
 				</div>
 			</div>
 
-			{#if selectedRoleModelRaw}
+			{#if selectedRoleModelRaw && !roleLocked}
 				<Tooltip text={m.ui_rolestab_rimuovi_la_configurazione_per_questo_ruolo_1eaa()}>
 					<button
 						type="button"
@@ -410,6 +441,56 @@
 		</header>
 
 		<div class="detail-scroll-body">
+			{#if roleLocked}
+				<section class="config-section free-role-panel">
+					<div class="section-heading">
+						<h3 class="section-title">{m.free_role_locked_title()}</h3>
+						<span class="section-subtitle">{m.free_role_locked_desc()}</span>
+					</div>
+
+					{#if freeUnknown}
+						<div class="free-role-loading">
+							{#if freeModelsStore.error}
+								<span class="free-role-error">{m.free_refresh_error_title()}: {freeModelsStore.error}</span>
+								<button
+									type="button"
+									class="ui-button ui-button-secondary ui-button-sm"
+									onclick={() => void freeModelsStore.load()}
+								>
+									{m.free_footer_refresh()}
+								</button>
+							{:else}
+								<StatusMark status="running" />
+								<span>{m.free_loading()}</span>
+							{/if}
+						</div>
+					{:else}
+						<div class="free-role-pool">
+							<span class="free-role-count">
+								{freePool.length > 0
+									? m.free_role_pool_count({ count: freePool.length })
+									: m.free_role_pool_empty()}
+							</span>
+							{#if freePool.length > 0}
+								<ul class="free-role-selectors">
+									{#each freePool as selector (selector)}
+										<li class="mono">{selector}</li>
+									{/each}
+								</ul>
+							{/if}
+						</div>
+						<div class="free-role-actions">
+							<button
+								type="button"
+								class="ui-button ui-button-primary"
+								onclick={() => (modelSettingsStore.activeTab = 'free')}
+							>
+								{m.free_role_open_tab()}
+							</button>
+						</div>
+					{/if}
+				</section>
+			{:else}
 			<!-- Sezione 1: Modello Primario -->
 			<section class="config-section">
 				<div class="section-heading">
@@ -867,6 +948,7 @@
 					</div>
 				{/if}
 			</section>
+			{/if}
 		</div>
 	</main>
 
@@ -1259,6 +1341,62 @@
 		flex-direction: column;
 		gap: 8px;
 		max-width: 620px;
+	}
+
+	/* Ruolo `free` gestito da Studio: la configurazione non si modifica a mano,
+	   si legge il pool e si passa alla scheda dei gratuiti. */
+	.free-role-panel {
+		gap: 12px;
+	}
+
+	.free-role-loading {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 32px;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+	}
+
+	.free-role-error {
+		color: var(--danger);
+		overflow-wrap: anywhere;
+	}
+
+	.free-role-pool {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 9px 11px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-raised);
+	}
+
+	.free-role-count {
+		font-size: var(--text-caption);
+		font-weight: 550;
+		color: var(--ink);
+	}
+
+	.free-role-selectors {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+	}
+
+	.free-role-actions {
+		display: flex;
+		gap: var(--space-2);
+	}
+
+	.mono {
+		font-family: var(--font-mono);
 	}
 
 	.section-heading {

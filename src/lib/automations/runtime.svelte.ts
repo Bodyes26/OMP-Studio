@@ -26,6 +26,7 @@ import type {
 import { rawMessagesToTranscriptEntries } from '#lib/remote/historicalCommands.ts';
 import { buildAutomationPrompt, resolveActionModel } from './runtimeHelpers';
 import { promptResultError } from '#lib/agent/settle.ts';
+import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 import { t, formatLocale } from './i18n.ts';
 
 class AutomationRuntimeManager {
@@ -338,8 +339,12 @@ class AutomationRuntimeManager {
 			return;
 		}
 
-		// 1. Risoluzione modello e controllo Pay-As-You-Go
-		const { model, preventPayg, maxCostUsd } = resolveActionModel(action);
+		// 1. Risoluzione modello e controllo Pay-As-You-Go. Lo stato dei modelli
+		// gratuiti decide se `free-auto` esiste: se la vista non è ancora stata
+		// caricata la si chiede ora, senza bloccare a lungo l'esecuzione.
+		if (!freeModelsStore.view) await freeModelsStore.load();
+		const { model, preventPayg, maxCostUsd, notice } = resolveActionModel(action);
+		const noticePrefix = notice ? `${notice}\n\n` : '';
 
 		// 2. Costruzione prompt multiprogetto con preservazione skill/conferme
 		const promptText = buildAutomationPrompt(request.definition, request.targets);
@@ -387,7 +392,7 @@ class AutomationRuntimeManager {
 			await this.sendUpdate({
 				executionId,
 				state: 'error',
-				reason: openErr instanceof Error ? openErr.message : String(openErr)
+				reason: `${noticePrefix}${openErr instanceof Error ? openErr.message : String(openErr)}`
 			});
 			this.activeSessions.delete(executionId);
 			this.activeRequests.delete(executionId);
@@ -448,17 +453,17 @@ class AutomationRuntimeManager {
 					void this.sendUpdate({
 						executionId,
 						state: 'error',
-						reason: lastPromptError,
+						reason: `${noticePrefix}${lastPromptError}`,
 						sessionId: session.sessionId ?? undefined
 					}).then(() => this.finalizeSession(executionId, session));
 					return;
 				}
 
-				const resultText = session.lastAssistantText || undefined;
+				const resultText = [notice, session.lastAssistantText || ''].filter(Boolean).join('\n\n');
 				void this.sendUpdate({
 					executionId,
 					state: 'completed',
-					result: resultText,
+					result: resultText || undefined,
 					sessionId: session.sessionId ?? undefined
 				}).then(() => this.finalizeSession(executionId, session));
 				return;
@@ -514,7 +519,7 @@ class AutomationRuntimeManager {
 				void this.sendUpdate({
 					executionId,
 					state: 'error',
-					reason,
+					reason: `${noticePrefix}${reason}`,
 					sessionId: session.sessionId ?? undefined
 				}).then(() => this.finalizeSession(executionId, session));
 			}
@@ -534,7 +539,7 @@ class AutomationRuntimeManager {
 			await this.sendUpdate({
 				executionId,
 				state: 'error',
-				reason: promptErr instanceof Error ? promptErr.message : String(promptErr),
+				reason: `${noticePrefix}${promptErr instanceof Error ? promptErr.message : String(promptErr)}`,
 				sessionId: session.sessionId ?? undefined
 			});
 			this.finalizeSession(executionId, session);

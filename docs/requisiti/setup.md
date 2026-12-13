@@ -32,6 +32,7 @@ Questa scelta rivede il Gate R11 (`DECISIONS.md`, «il primo avvio ospita il wiz
 | SET-016 | Q2 `github` | Passo **GitHub**, facoltativo e saltabile: collegamento a GitHub. |
 | SET-017 | Q2 `riepilogo` | **Riepilogo** finale con quanto configurato e l'azione «Entra in Studio». |
 | SET-018 | Q3, nota su R3 | Dopo il setup, se non c'è un progetto aperto, Studio mostra la sua schermata vuota «Apri un progetto» con il selettore che elenca i progetti della cartella scelta. |
+| SET-019 | FREE-031 (Q2.5, 2026-12-13) | Passo **Modelli gratuiti**, facoltativo, subito dopo Modello e ruoli: switch «Aggiungi il ruolo free», spiegazione del pool e provider consigliati con il requisito in una riga e il collegamento con il login di SET-011/SET-040. È la stessa impostazione di Impostazioni → Modelli → Gratuiti (FREE-032); a setup già completato il passo risulta saltato e non riapre il primo avvio. |
 
 ## Ritorno e piattaforme
 

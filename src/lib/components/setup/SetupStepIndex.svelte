@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 	import BrandMark from '#lib/ui/BrandMark.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { SETUP_STEPS, setupFlow, type SetupStepId } from '#lib/stores/setupFlow.svelte.ts';
@@ -25,6 +26,11 @@
 		if (id === 'providers') {
 			const count = setupFlow.connectedProviders.length || (status?.credentialProviders.length ?? 0);
 			return count > 0 ? String(count) : null;
+		}
+		if (id === 'free') {
+			const view = freeModelsStore.view;
+			if (!view || !view.settings.enabled) return null;
+			return String(view.pool.length);
 		}
 		if (id === 'appearance' && setupFlow.done.includes('appearance')) return setupFlow.themeName;
 		return null;

@@ -1330,6 +1330,7 @@ mod tests {
                 api_key: None,
                 api: None,
                 models: Vec::new(),
+                ..Default::default()
             },
         );
         custom.insert(
@@ -1339,6 +1340,7 @@ mod tests {
                 api_key: None,
                 api: None,
                 models: Vec::new(),
+                ..Default::default()
             },
         );
         assert_eq!(

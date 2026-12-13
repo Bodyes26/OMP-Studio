@@ -1,7 +1,7 @@
 import { invoke, isTauri, LOCAL_MACHINE } from './ipc.ts';
 import { linkStore } from './link.svelte.ts';
 
-export const categories = ['roles', 'general', 'agents', 'skills', 'rules', 'mcp'] as const;
+export const categories = ['roles', 'general', 'agents', 'skills', 'rules', 'mcp', 'free'] as const;
 export type Category = typeof categories[number];
 interface Preferences { categories: Record<string, Category[]>; pinned: string[] }
 interface Document { category: Category; key: string; text: string | null; updated: number; pinned?: string[] }
@@ -9,6 +9,12 @@ interface Conflict { id: string; machine: string; here: Document; there: Documen
 interface Base { here: string | null; there: string | null }
 const ids = (doc: Document) => `${doc.category}/${doc.key}`;
 const empty = (doc: Document): Document => ({ ...doc, text: null, updated: 0, pinned: undefined });
+/**
+ * Le categorie fatte di file hanno un marcatore con chiave vuota che dice solo
+ * "categoria attiva"; `free` invece e' un documento unico con chiave vuota che
+ * porta il testo delle impostazioni. Per questo la selezione dei documenti veri
+ * guarda anche la categoria.
+ */
 const scope = { machine: LOCAL_MACHINE };
 const storageKey = 'studio-omp-sync-baseline-v1';
 
@@ -115,8 +121,8 @@ class OmpSync {
 		]);
 		const enabled = new Set(remote.filter((d) => !d.key).map((d) => d.category));
 		const shared = new Set(local.filter((d) => !d.key && enabled.has(d.category)).map((d) => d.category));
-		const here = new Map(local.filter((d) => d.key && shared.has(d.category)).map((d) => [ids(d), d]));
-		const there = new Map(remote.filter((d) => d.key && shared.has(d.category)).map((d) => [ids(d), d]));
+		const here = new Map(local.filter((d) => (d.category === 'free' || d.key) && shared.has(d.category)).map((d) => [ids(d), d]));
+		const there = new Map(remote.filter((d) => (d.category === 'free' || d.key) && shared.has(d.category)).map((d) => [ids(d), d]));
 		const conflicts: Conflict[] = [];
 		for (const key of new Set([...here.keys(), ...there.keys()])) {
 			const a = here.get(key) ?? empty(there.get(key)!);

@@ -1,4 +1,5 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
+import { FREE_AUTO_ROLE } from '#lib/freeModels/types.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { load, type Store } from '@tauri-apps/plugin-store';
 import { restartOmpTerminals } from '../terminal/terminalEvents.ts';
@@ -75,6 +76,10 @@ export interface CustomProviderDef {
 	baseUrl: string;
 	apiKey?: string;
 	api?: string;
+	/** `apiKey`, `none` o `oauth`: schema dei provider personalizzati di omp. */
+	auth?: string;
+	/** Scoperta lato omp (`openai-models-list`…), opaca per Studio. */
+	discovery?: Record<string, unknown>;
 	models: CustomModelDef[];
 	/**
 	 * La risposta arriva da un'altra macchina e la chiave e' stata redatta
@@ -188,7 +193,7 @@ class ModelSettingsStore {
 	get isOpen() {
 		return settingsStore.open && settingsStore.section === 'models';
 	}
-	activeTab = $state<'roles' | 'catalog' | 'providers'>('roles');
+	activeTab = $state<'roles' | 'catalog' | 'providers' | 'free'>('roles');
 	
 	loading = $state(false);
 	saving = $state(false);
@@ -236,7 +241,10 @@ class ModelSettingsStore {
 		const extra = new Set([...Object.keys(configured?.modelRoles ?? {}), ...Object.keys(configured?.fallbackChains ?? {})]);
 		return [...STANDARD_ROLES, ...[...extra].filter((id) => !known.has(id)).map((id) => ({
 			id, label: id, abbr: id.slice(0, 2).toUpperCase(), icon: IconRoleDefault, desc: ''
-		}))];
+		}))]
+			// `free-auto` esiste per le automazioni e la sua catena la scrive Studio:
+			// mostrarlo fra i ruoli assegnabili inviterebbe a romperla a mano.
+			.filter((role) => role.id !== FREE_AUTO_ROLE);
 	});
 
 	hasUnsavedChanges = $derived.by(() => {
@@ -325,7 +333,7 @@ class ModelSettingsStore {
 		return source.filter((model) => modelSupportsRole(model, role) && !disabled.has(model.provider));
 	}
 
-	openModal(tab: 'roles' | 'catalog' | 'providers' = 'roles', targetProvider?: string) {
+	openModal(tab: 'roles' | 'catalog' | 'providers' | 'free' = 'roles', targetProvider?: string) {
 		this.activeTab = tab;
 		if (targetProvider) {
 			if (tab === 'catalog') {

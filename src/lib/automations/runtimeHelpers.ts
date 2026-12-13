@@ -8,12 +8,16 @@
 import type { AutomationDefinition, PromptAction, ResolvedAutomationTarget } from './types';
 import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import { splitModelSelector } from '#lib/stores/modelSettingsHelpers.ts';
+import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+import { FREE_AUTO_ROLE, FREE_ROLE } from '#lib/freeModels/types.ts';
 import { t } from './i18n.ts';
 import { canonicalProvider, providersMatchStrict } from '#lib/stores/backgroundJobsHelpers.ts';
 export interface ResolvedModelConfig {
 	model: string;
 	preventPayg: boolean;
 	maxCostUsd?: number | null;
+	/** Scelta cambiata per forza: va mostrata nell'esito dell'esecuzione. */
+	notice?: string;
 }
 
 export interface PaygCheckResult {
@@ -117,6 +121,46 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 
 	if (action.modelMode === 'role') {
 		const roleName = action.model || 'smol';
+		if (roleName === FREE_AUTO_ROLE || roleName === FREE_ROLE) {
+			const view = freeModelsStore.view;
+			if (view?.managed && view.pool.length > 0) {
+				// Si passa il ruolo, non la lista: la catena (pool + eventuale `tiny`)
+				// la scrive Studio, e sotto è l'unico ripiego che omp applica davvero.
+				// I modelli gratuiti non si pagano, quindi il controllo PAYG non c'entra;
+				// il ripiego a pagamento è escluso dal backend quando l'automazione lo vieta.
+				return { model: `@${FREE_AUTO_ROLE}`, preventPayg, maxCostUsd };
+			}
+			// Ruolo non gestito (pool vuoto o funzione spenta): si riparte da `tiny`,
+			// che è il ripiego documentato (FREE-021).
+			const tinyRaw =
+				modelSettingsStore.config?.modelRoles?.tiny ||
+				modelSettingsStore.draftConfig?.modelRoles?.tiny ||
+				modelSettingsStore.config?.modelRoles?.smol ||
+				modelSettingsStore.draftConfig?.modelRoles?.smol;
+			const tiny = tinyRaw
+				? splitModelSelector(tinyRaw, modelSettingsStore.knownSelectors).base.trim() || tinyRaw
+				: '';
+			if (!tiny) {
+				throw new Error(t('runtime_free_unavailable_no_tiny'));
+			}
+			if (preventPayg) {
+				const check = checkModelPayAsYouGo(tiny);
+				if (check.isPayg) {
+					throw new Error(
+						t('payg_model_not_allowed', {
+							model: tiny,
+							reason: check.reason || t('payg_default_reason')
+						})
+					);
+				}
+			}
+			return {
+				model: tiny,
+				preventPayg,
+				maxCostUsd,
+				notice: t('runtime_free_unavailable', { model: tiny })
+			};
+		}
 		const raw =
 			modelSettingsStore.config?.modelRoles?.[roleName] ||
 			modelSettingsStore.draftConfig?.modelRoles?.[roleName] ||

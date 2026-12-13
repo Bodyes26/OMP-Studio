@@ -1,28 +1,60 @@
-//! Registro dei modelli gratuiti per il ruolo `free` (docs/requisiti/modelli-gratuiti.md).
+//! Modelli gratuiti come ruolo `free` gestito da Studio
+//! (docs/requisiti/modelli-gratuiti.md).
 //!
-//! Lo stato e' per macchina (FREE-013): blocchi di regione e quote dipendono da
-//! questa rete e da questo account, quindi il file vive nella cartella dati di Studio.
+//! Tre stati separati: il registro dei modelli e della loro salute, per macchina
+//! (FREE-013); le scelte dell'utente (`settings`); il catalogo dei provider
+//! (`catalog`). Il pool che ne deriva va in `config.yml` di omp (`writer`), che omp
+//! ricarica a caldo. Niente proxy: omp parla direttamente con i provider.
 
+mod catalog;
 mod classify;
+mod observe;
+mod pool;
 mod probe;
+mod providers;
+pub mod settings;
 mod sources;
+mod writer;
 
+pub use observe::observe_frame;
+
+use catalog::{CatalogProvider, ProviderCatalog};
 use classify::ProbeOutcome;
+use pool::RowStatus;
+use settings::FreeModelsSettings;
 use sources::FreeCandidate;
+use writer::{ConflictItem, WriteResult, WrittenConfig};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::LazyLock;
-use std::time::Duration;
-use tauri::{command, AppHandle, Manager};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{command, AppHandle, Emitter, Manager};
 
 const STATE_FILE_NAME: &str = "free-models.json";
+const OVERLAY_DIR_NAME: &str = "free-models";
+const EXCLUDED_OVERLAY: &str = "excluded-project.yml";
+const FREE_AUTO_OVERLAY: &str = "free-auto.yml";
+/// Stessa sovrapposizione senza `tiny` in coda: automazioni che vietano il
+/// pay-as-you-go (FREE-021, AUT-026).
+const FREE_AUTO_ONLY_OVERLAY: &str = "free-auto-only.yml";
 pub const MIN_CONTEXT: u64 = 64_000;
 /// Un modello sparito dal catalogo resta visibile una settimana come «rimosso».
 const MISSING_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Scoperta completa ogni 6 ore (FREE-010); in mezzo si riprovano solo i modelli in
+/// scadenza di prova (quote azzerate, errori temporanei).
+const DISCOVERY_INTERVAL_MS: i64 = 6 * 60 * 60 * 1000;
+const SCHEDULER_FIRST_DELAY: Duration = Duration::from_secs(45);
+const SCHEDULER_TICK: Duration = Duration::from_secs(10 * 60);
+/// Lo stesso errore dello stesso modello arriva piu' volte (avanzamento del
+/// subagente, fine del tentativo): conta una volta sola.
+const FAILURE_DEDUP_MS: i64 = 60 * 1000;
+const RUNTIME_FAILURES_KEPT: usize = 20;
+pub const CHANGED_EVENT: &str = "free-models://changed";
 
 /// Prove per aggiornamento e provider: ogni prova costa due richieste, e OpenRouter
 /// senza crediti ne concede 50 al giorno.
@@ -33,8 +65,15 @@ fn probe_budget(provider: &str) -> usize {
     }
 }
 
-static REFRESH_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+/// Una scoperta o una serie di prove alla volta.
+static CYCLE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// Lettura-modifica-scrittura del file di stato: mai tenuto durante rete o prove.
+static STATE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -53,6 +92,20 @@ pub struct ProbeRecord {
     pub detail: String,
     pub at: i64,
     pub next_after: Option<i64>,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+}
+
+/// Errori visti durante il lavoro (FREE-015): pesano sull'ordine per due ore.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeHealth {
+    #[serde(default)]
+    pub failures: Vec<i64>,
+    #[serde(default)]
+    pub last_outcome: Option<ProbeOutcome>,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +117,8 @@ pub struct FreeModelEntry {
     pub missing_since: Option<i64>,
     pub exclusion: Option<Exclusion>,
     pub probe: Option<ProbeRecord>,
+    #[serde(default)]
+    pub runtime: RuntimeHealth,
 }
 
 impl FreeModelEntry {
@@ -92,6 +147,17 @@ pub struct FreeModelsState {
     pub refreshed_at: Option<i64>,
     pub sources: Vec<SourceReport>,
     pub models: Vec<FreeModelEntry>,
+    /// Ultima scrittura di Studio in `config.yml`; `None` = Studio non gestisce nulla.
+    #[serde(default)]
+    pub written: Option<WrittenConfig>,
+    /// Pool scritto, nell'ordine.
+    #[serde(default)]
+    pub pool: Vec<String>,
+    /// Chiavi cambiate a mano che bloccano la scrittura (FREE-004).
+    #[serde(default)]
+    pub conflict: Option<Vec<ConflictItem>>,
+    #[serde(default)]
+    pub catalog_error: Option<String>,
 }
 
 pub fn exclusion(candidate: &FreeCandidate, today: &str) -> Option<Exclusion> {
@@ -132,23 +198,32 @@ pub fn merge(
         .map(|entry| (entry.candidate.selector.clone(), entry))
         .collect();
 
+    let mut seen = HashSet::new();
     let mut merged: Vec<FreeModelEntry> = discovered
         .into_iter()
+        .filter(|candidate| seen.insert(candidate.selector.clone()))
         .map(|candidate| {
             let exclusion = exclusion(&candidate, &today);
             match by_selector.remove(&candidate.selector) {
-                Some(previous) => FreeModelEntry {
-                    candidate,
-                    missing_since: None,
-                    exclusion,
-                    ..previous
-                },
+                Some(previous) => {
+                    // Il prezzo o le capacita' sono cambiati: la prova vecchia non vale.
+                    let changed = previous.candidate.basis != candidate.basis
+                        || previous.candidate.tools != candidate.tools;
+                    FreeModelEntry {
+                        probe: if changed { None } else { previous.probe },
+                        candidate,
+                        missing_since: None,
+                        exclusion,
+                        ..previous
+                    }
+                }
                 None => FreeModelEntry {
                     candidate,
                     first_seen_at: now_ms,
                     missing_since: None,
                     exclusion,
                     probe: None,
+                    runtime: RuntimeHealth::default(),
                 },
             }
         })
@@ -190,13 +265,21 @@ pub fn probe_plan(models: &[FreeModelEntry], now_ms: i64, force: bool) -> Vec<Ve
     plan.into_iter().map(|(_, selectors)| selectors).collect()
 }
 
-fn record(outcome: ProbeOutcome, detail: String, now: DateTime<Utc>) -> ProbeRecord {
+fn record(outcome: ProbeOutcome, detail: String, now: DateTime<Utc>, latency_ms: Option<u64>) -> ProbeRecord {
     ProbeRecord {
         next_after: classify::next_probe_after(&outcome, now),
         outcome,
         detail,
         at: now.timestamp_millis(),
+        latency_ms,
     }
+}
+
+async fn probe_one(selector: &str) -> ProbeRecord {
+    let started = Instant::now();
+    let (outcome, detail) = probe::probe(selector).await;
+    let latency = (outcome == ProbeOutcome::Ok).then(|| started.elapsed().as_millis() as u64);
+    record(outcome, detail, Utc::now(), latency)
 }
 
 /// Un provider alla volta, in sequenza: rispetta i limiti al minuto e si ferma al
@@ -208,8 +291,7 @@ async fn probe_provider(selectors: Vec<String>) -> Vec<(String, ProbeRecord)> {
         let record = match &shared {
             Some(record) => record.clone(),
             None => {
-                let (outcome, detail) = probe::probe(&selector).await;
-                let record = record(outcome, detail, Utc::now());
+                let record = probe_one(&selector).await;
                 if classify::applies_to_provider(&record.outcome) {
                     shared = Some(record.clone());
                 }
@@ -234,6 +316,9 @@ fn apply_records(models: &mut [FreeModelEntry], mut records: HashMap<String, Pro
         .collect();
     for entry in models.iter_mut() {
         if let Some(record) = records.remove(&entry.candidate.selector) {
+            if record.outcome == ProbeOutcome::Ok {
+                entry.runtime = RuntimeHealth::default();
+            }
             entry.probe = Some(record);
         } else if entry.missing_since.is_none() && entry.exclusion.is_none() {
             if let Some(record) = provider_wide.get(&entry.candidate.provider) {
@@ -243,83 +328,47 @@ fn apply_records(models: &mut [FreeModelEntry], mut records: HashMap<String, Pro
     }
 }
 
-async fn run_probes(state: &mut FreeModelsState, plan: Vec<Vec<String>>) {
+async fn run_probes(plan: Vec<Vec<String>>) -> HashMap<String, ProbeRecord> {
     let mut set = tokio::task::JoinSet::new();
     for selectors in plan {
         set.spawn(probe_provider(selectors));
     }
-    let mut records: HashMap<String, ProbeRecord> = HashMap::new();
+    let mut records = HashMap::new();
     while let Some(joined) = set.join_next().await {
         if let Ok(results) = joined {
             records.extend(results);
         }
     }
-    apply_records(&mut state.models, records);
+    records
 }
 
-async fn discover() -> (Vec<FreeCandidate>, Vec<SourceReport>) {
-    let client = reqwest::Client::builder()
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .user_agent(concat!("OMP-Studio/", env!("CARGO_PKG_VERSION")))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
 
-    let openrouter = async {
-        sources::fetch(&client, sources::OPENROUTER_MODELS_URL)
-            .await
-            .and_then(|body| sources::parse_openrouter(&body))
-    };
-    let kilo = async {
-        sources::fetch(&client, sources::KILO_MODELS_URL)
-            .await
-            .and_then(|body| sources::parse_kilo(&body))
-    };
-    let omp = async {
-        let (catalog, custom) = tokio::join!(
-            crate::models_ops::get_available_models_catalog(),
-            crate::models_ops::get_custom_providers()
-        );
-        let free_only = sources::free_only_providers(&custom?);
-        Ok::<_, String>(sources::from_omp_catalog(&catalog?, &free_only))
-    };
-    let (openrouter, kilo, omp) = tokio::join!(openrouter, kilo, omp);
+// -----------------------------------------------------------------------------
+// Stato su disco
+// -----------------------------------------------------------------------------
 
-    let mut candidates = Vec::new();
-    let mut reports = Vec::new();
-    for (source, result) in [("openrouter", openrouter), ("kilo", kilo), ("omp", omp)] {
-        match result {
-            Ok(found) => {
-                reports.push(SourceReport {
-                    source: source.to_string(),
-                    count: found.len(),
-                    error: None,
-                });
-                candidates.extend(found);
-            }
-            Err(error) => reports.push(SourceReport {
-                source: source.to_string(),
-                count: 0,
-                error: Some(error),
-            }),
-        }
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = DATA_DIR.get() {
+        return Ok(dir.clone());
     }
-    (candidates, reports)
+    app.path().app_data_dir().map_err(|error| {
+        crate::tr!(
+            format!("Cartella dati di Studio non disponibile: {error}"),
+            format!("Studio data folder unavailable: {error}")
+        )
+    })
 }
 
-fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map(|dir| dir.join(STATE_FILE_NAME))
-        .map_err(|error| {
-            crate::tr!(
-                format!("Cartella dati di Studio non disponibile: {error}"),
-                format!("Studio data folder unavailable: {error}")
-            )
-        })
-}
-
-fn load(path: &PathBuf) -> Result<FreeModelsState, String> {
-    match std::fs::read(path) {
+fn load_state_in(dir: &Path) -> Result<FreeModelsState, String> {
+    let path = dir.join(STATE_FILE_NAME);
+    match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
             crate::tr!(
                 format!("JSON {} non valido: {error}", path.display()),
@@ -336,74 +385,779 @@ fn load(path: &PathBuf) -> Result<FreeModelsState, String> {
     }
 }
 
-fn save(path: &PathBuf, state: &FreeModelsState) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
+fn save_state_in(dir: &Path, state: &FreeModelsState) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
-    crate::fs_atomic::atomic_write(path, &bytes)
+    crate::fs_atomic::atomic_write(&dir.join(STATE_FILE_NAME), &bytes)
 }
 
-#[command]
-pub async fn free_models_state(app: AppHandle) -> Result<FreeModelsState, String> {
-    load(&state_path(&app)?)
+// -----------------------------------------------------------------------------
+// Pool e configurazione di omp
+// -----------------------------------------------------------------------------
+
+struct ConfigFacts {
+    mapping: serde_yaml::Mapping,
+    disabled: HashSet<String>,
+    chain_keys: Vec<String>,
+    tiny: Vec<String>,
 }
 
-/// Scopre i modelli gratuiti e prova quelli nuovi o da riprovare. Con `force`
-/// riprova ogni modello idoneo, entro il budget di ogni provider.
-#[command]
-pub async fn free_models_refresh(
-    app: AppHandle,
-    force: Option<bool>,
-) -> Result<FreeModelsState, String> {
-    let _guard = REFRESH_LOCK.lock().await;
-    let path = state_path(&app)?;
-    let previous = load(&path)?;
+fn config_facts() -> Result<ConfigFacts, String> {
+    let agent = crate::models_ops::require_agent_dir()?;
+    let mapping = writer::read_config(&agent)?;
+    Ok(ConfigFacts {
+        disabled: writer::disabled_providers(&mapping).into_iter().collect(),
+        chain_keys: writer::user_chain_keys(&mapping),
+        tiny: writer::resolve_role(&mapping, "tiny"),
+        mapping,
+    })
+}
 
-    let (candidates, sources) = discover().await;
-    let failed: HashSet<String> = sources
-        .iter()
-        .filter(|report| report.error.is_some())
-        .map(|report| report.source.clone())
-        .collect();
-    let now = Utc::now();
-    let mut state = FreeModelsState {
-        refreshed_at: Some(now.timestamp_millis()),
-        sources,
-        models: merge(previous.models, candidates, &failed, now),
-    };
-    let plan = probe_plan(
+fn plan_pool(
+    state: &FreeModelsState,
+    settings: &FreeModelsSettings,
+    catalog: &ProviderCatalog,
+    facts: &ConfigFacts,
+) -> pool::PoolPlan {
+    pool::build(
         &state.models,
-        now.timestamp_millis(),
-        force.unwrap_or(false),
-    );
-    run_probes(&mut state, plan).await;
-    save(&path, &state)?;
-    Ok(state)
+        &pool::PoolContext {
+            settings,
+            catalog,
+            disabled_providers: &facts.disabled,
+            user_chain_keys: &facts.chain_keys,
+            now_ms: Utc::now().timestamp_millis(),
+        },
+    )
+}
+
+/// Ricalcola il pool e lo scrive in `config.yml`. Con un conflitto non scrive nulla e
+/// lo registra nello stato (FREE-004).
+fn apply_config(
+    state: &mut FreeModelsState,
+    settings: &FreeModelsSettings,
+    catalog: &ProviderCatalog,
+    force: bool,
+) -> Result<(), String> {
+    if !settings.enabled && state.written.is_none() {
+        state.pool.clear();
+        state.conflict = None;
+        return Ok(());
+    }
+    let agent = crate::models_ops::require_agent_dir()?;
+    let facts = config_facts()?;
+    let plan = plan_pool(state, settings, catalog, &facts);
+    let desired = writer::Desired {
+        enabled: settings.enabled,
+        free_agent: settings.free_agent,
+        subagent_overrides: &settings.subagent_overrides,
+        pool: &plan.pool,
+        tiny: &facts.tiny,
+    };
+    match writer::apply(&agent, state.written.as_ref(), desired, force)? {
+        WriteResult::Written(snapshot) => {
+            state.pool = if snapshot.is_some() { plan.pool } else { Vec::new() };
+            state.written = snapshot;
+            state.conflict = None;
+            refresh_overlays(&agent, state);
+        }
+        WriteResult::Conflict(items) => state.conflict = Some(items),
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Vista per l'interfaccia
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeModelRow {
+    #[serde(flatten)]
+    pub entry: FreeModelEntry,
+    pub status: RowStatus,
+    pub pinned: bool,
+    /// Voce del catalogo dei provider a cui appartiene il modello.
+    pub catalog_provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigInfo {
+    pub fallback_on: String,
+    pub per_call_model: String,
+    pub tiny: Vec<String>,
+    /// `tiny` e' gia' nel pool: le automazioni non hanno un ripiego diverso (FREE-021).
+    pub tiny_in_pool: bool,
+    pub disabled_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInfo {
+    pub name: String,
+    pub bundled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeModelsView {
+    pub settings: FreeModelsSettings,
+    /// Studio gestisce il ruolo in `config.yml` di questa macchina.
+    pub managed: bool,
+    pub refreshing: bool,
+    pub refreshed_at: Option<i64>,
+    pub sources: Vec<SourceReport>,
+    pub catalog_error: Option<String>,
+    pub catalog_generated_at: String,
+    pub models: Vec<FreeModelRow>,
+    pub pool: Vec<String>,
+    pub conflict: Option<Vec<ConflictItem>>,
+    pub config: Option<ConfigInfo>,
+    pub config_error: Option<String>,
+    pub agents: Vec<AgentInfo>,
+    pub providers: Vec<providers::ProviderView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolChange {
+    pub selector: String,
+    pub name: String,
+    pub status: Option<RowStatus>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeModelsChanged {
+    pub view: FreeModelsView,
+    pub added: Vec<PoolChange>,
+    pub removed: Vec<PoolChange>,
+}
+
+async fn build_view(
+    state: &FreeModelsState,
+    settings: &FreeModelsSettings,
+    catalog: &ProviderCatalog,
+) -> FreeModelsView {
+    let facts = config_facts();
+    let empty_facts = ConfigFacts {
+        mapping: serde_yaml::Mapping::new(),
+        disabled: HashSet::new(),
+        chain_keys: Vec::new(),
+        tiny: Vec::new(),
+    };
+    let (facts_ref, config_error) = match &facts {
+        Ok(facts) => (facts, None),
+        Err(error) => (&empty_facts, Some(error.clone())),
+    };
+    let plan = plan_pool(state, settings, catalog, facts_ref);
+    let mut statuses = plan.statuses;
+    // Senza gestione attiva il pool calcolato e' solo un'anteprima: le posizioni si
+    // mostrano comunque, cosi' l'utente vede cosa entrerebbe.
+    let models: Vec<FreeModelRow> = state
+        .models
+        .iter()
+        .map(|entry| FreeModelRow {
+            status: statuses
+                .remove(&entry.candidate.selector)
+                .unwrap_or(RowStatus::Untested),
+            pinned: settings.pinned.contains(&entry.candidate.selector),
+            catalog_provider: catalog
+                .provider_for_omp(&entry.candidate.provider)
+                .map(|p| p.id.clone()),
+            entry: entry.clone(),
+        })
+        .collect();
+    let config = facts.as_ref().ok().map(|facts| ConfigInfo {
+        fallback_on: writer::fallback_on(&facts.mapping),
+        per_call_model: writer::per_call_model(&facts.mapping),
+        tiny_in_pool: facts.tiny.iter().any(|t| plan.pool.contains(t)),
+        tiny: facts.tiny.clone(),
+        disabled_providers: facts.disabled.iter().cloned().collect(),
+    });
+    let agents = crate::models_ops::require_agent_dir()
+        .map(|dir| writer::subagent_names(&dir))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, bundled)| AgentInfo { name, bundled })
+        .collect();
+    let disabled: Vec<String> = facts_ref.disabled.iter().cloned().collect();
+    let providers = providers::views(catalog, &models, &disabled).await;
+    FreeModelsView {
+        settings: settings.clone(),
+        managed: state.written.is_some(),
+        refreshing: REFRESHING.load(Ordering::Relaxed),
+        refreshed_at: state.refreshed_at,
+        sources: state.sources.clone(),
+        catalog_error: state.catalog_error.clone(),
+        catalog_generated_at: catalog.generated_at.clone(),
+        models,
+        pool: state.pool.clone(),
+        conflict: state.conflict.clone(),
+        config,
+        config_error,
+        agents,
+        providers,
+    }
+}
+
+async fn current_view(app: &AppHandle) -> Result<FreeModelsView, String> {
+    let dir = data_dir(app)?;
+    let state = load_state_in(&dir)?;
+    let settings = settings::load_in(&dir);
+    let catalog = catalog::current(app);
+    Ok(build_view(&state, &settings, &catalog).await)
+}
+
+fn pool_diff(before: &[String], view: &FreeModelsView) -> (Vec<PoolChange>, Vec<PoolChange>) {
+    let row = |selector: &str| view.models.iter().find(|r| r.entry.candidate.selector == selector);
+    let change = |selector: &String| PoolChange {
+        selector: selector.clone(),
+        name: row(selector)
+            .map(|r| r.entry.candidate.name.clone())
+            .unwrap_or_else(|| selector.clone()),
+        status: row(selector).map(|r| r.status.clone()),
+    };
+    let added = view.pool.iter().filter(|s| !before.contains(s)).map(change).collect();
+    let removed = before.iter().filter(|s| !view.pool.contains(s)).map(change).collect();
+    (added, removed)
+}
+
+/// Avvisa l'interfaccia. Con `before` elenca i modelli entrati e usciti dal pool
+/// (FREE-011); senza, manda solo la vista aggiornata.
+async fn emit_changed(app: &AppHandle, before: Option<&[String]>) {
+    if let Ok(view) = current_view(app).await {
+        let (added, removed) = match before {
+            Some(before) => pool_diff(before, &view),
+            None => (Vec::new(), Vec::new()),
+        };
+        let _ = app.emit(CHANGED_EVENT, FreeModelsChanged { view, added, removed });
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Cicli: scoperta, prove, scrittura
+// -----------------------------------------------------------------------------
+
+struct RefreshingGuard;
+
+impl RefreshingGuard {
+    fn start(app: &AppHandle) -> Self {
+        REFRESHING.store(true, Ordering::Relaxed);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { emit_changed(&app, None).await });
+        RefreshingGuard
+    }
+}
+
+impl Drop for RefreshingGuard {
+    fn drop(&mut self) {
+        REFRESHING.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Scoperta (se `discover`), prove dei modelli in scadenza (tutti con `force`),
+/// scrittura del pool. Rete e prove avvengono senza tenere il file di stato.
+async fn run_cycle(app: &AppHandle, discover: bool, force: bool) -> Result<(), String> {
+    let _cycle = CYCLE_LOCK.lock().await;
+    let _refreshing = RefreshingGuard::start(app);
+    let dir = data_dir(app)?;
+    let before = load_state_in(&dir)?.pool;
+
+    let client = http_client();
+    let (catalog, catalog_error) = if discover {
+        catalog::refresh(app, &client).await
+    } else {
+        (catalog::current(app), None)
+    };
+    let discovered = if discover {
+        let custom = crate::models_ops::get_custom_providers().await.unwrap_or_default();
+        Some(sources::discover(&client, &catalog, &custom).await)
+    } else {
+        None
+    };
+
+    let plan = {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        if let Some((candidates, reports)) = discovered {
+            let failed: HashSet<String> = reports
+                .iter()
+                .filter(|report| report.error.is_some())
+                .map(|report| report.source.clone())
+                .collect();
+            let now = Utc::now();
+            state.models = merge(std::mem::take(&mut state.models), candidates, &failed, now);
+            state.sources = reports;
+            state.refreshed_at = Some(now.timestamp_millis());
+            state.catalog_error = catalog_error;
+            if let Err(error) = providers::sync_custom_models(&catalog, &state.models).await {
+                crate::studio_log::warn("free-models", format!("models.yml: {error}"));
+            }
+        }
+        save_state_in(&dir, &state)?;
+        probe_plan(&state.models, Utc::now().timestamp_millis(), force)
+    };
+
+    let records = run_probes(plan).await;
+
+    {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        apply_records(&mut state.models, records);
+        let settings = settings::load_in(&dir);
+        apply_config(&mut state, &settings, &catalog, false)?;
+        save_state_in(&dir, &state)?;
+    }
+    drop(_refreshing);
+    emit_changed(app, Some(&before)).await;
+    Ok(())
+}
+
+/// Ricalcola e scrive il pool senza rete: dopo un cambio di impostazioni, un errore
+/// in uso o il passare del tempo (penalita' scadute).
+async fn reapply(app: &AppHandle, force: bool) -> Result<(), String> {
+    let dir = data_dir(app)?;
+    let before;
+    {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        before = state.pool.clone();
+        let settings = settings::load_in(&dir);
+        apply_config(&mut state, &settings, &catalog::current(app), force)?;
+        save_state_in(&dir, &state)?;
+    }
+    emit_changed(app, Some(&before)).await;
+    Ok(())
+}
+
+fn spawn_cycle(app: &AppHandle, discover: bool, force: bool) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = run_cycle(&app, discover, force).await {
+            crate::studio_log::warn("free-models", format!("aggiornamento: {error}"));
+        }
+    });
+}
+
+/// Avvio: ricorda la cartella dati per i chiamanti senza `AppHandle` e lancia il
+/// ciclo periodico (FREE-010).
+pub fn start(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = DATA_DIR.set(dir);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SCHEDULER_FIRST_DELAY).await;
+        loop {
+            if let Err(error) = tick(&app).await {
+                crate::studio_log::warn("free-models", format!("ciclo periodico: {error}"));
+            }
+            tokio::time::sleep(SCHEDULER_TICK).await;
+        }
+    });
+}
+
+async fn tick(app: &AppHandle) -> Result<(), String> {
+    let dir = data_dir(app)?;
+    let settings = settings::load_in(&dir);
+    let state = load_state_in(&dir)?;
+    if !settings.enabled {
+        return Ok(());
+    }
+    let now = Utc::now().timestamp_millis();
+    let stale = state
+        .refreshed_at
+        .is_none_or(|at| now - at >= DISCOVERY_INTERVAL_MS);
+    if stale {
+        return run_cycle(app, true, false).await;
+    }
+    if state.models.iter().any(|e| e.needs_probe(now, false)) {
+        return run_cycle(app, false, false).await;
+    }
+    reapply(app, false).await
+}
+
+// -----------------------------------------------------------------------------
+// Errori durante il lavoro (FREE-015)
+// -----------------------------------------------------------------------------
+
+/// Esiti che, visti durante il lavoro, tolgono il modello dal pool come una prova.
+/// «Modello non trovato» non c'e': lo dice anche una sessione aperta prima che il
+/// provider entrasse in `models.yml`, che omp non ricarica a caldo; lo decide la prova.
+fn is_hard(outcome: &ProbeOutcome) -> bool {
+    matches!(
+        outcome,
+        ProbeOutcome::PrivacySetting { .. }
+            | ProbeOutcome::AppOnly
+            | ProbeOutcome::RegionBlocked
+            | ProbeOutcome::Gone
+            | ProbeOutcome::Paid
+            | ProbeOutcome::Unconfigured
+            | ProbeOutcome::ProviderDisabled
+            | ProbeOutcome::DailyQuota
+    )
+}
+
+/// Registra l'errore di un modello del pool visto durante il lavoro. Errori duri
+/// (quota, privacy, rimosso, a pagamento) lo tolgono subito; quelli temporanei lo
+/// fanno scendere. La configurazione si riscrive e omp la ricarica.
+pub fn report_failure(selector: String, error: String) {
+    let Some(app) = APP.get().cloned() else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = handle_failure(&app, &selector, &error).await {
+            crate::studio_log::warn("free-models", format!("errore in uso: {e}"));
+        }
+    });
+}
+
+async fn handle_failure(app: &AppHandle, selector: &str, error: &str) -> Result<(), String> {
+    let selector = pool::base_selector(selector);
+    let dir = data_dir(app)?;
+    let before;
+    let changed;
+    {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        if !state.pool.iter().any(|s| s == selector) {
+            return Ok(());
+        }
+        before = state.pool.clone();
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let outcome = classify::classify_failure(error);
+        let detail = probe::clean_output(error);
+        let Some(index) = state
+            .models
+            .iter()
+            .position(|e| e.candidate.selector == selector)
+        else {
+            return Ok(());
+        };
+        {
+            let entry = &state.models[index];
+            let duplicate = entry.runtime.failures.last().is_some_and(|at| now_ms - at < FAILURE_DEDUP_MS)
+                && entry.runtime.last_error.as_deref() == Some(detail.as_str());
+            if duplicate {
+                return Ok(());
+            }
+        }
+        if is_hard(&outcome) {
+            let rec = record(outcome.clone(), detail.clone(), now, None);
+            if classify::applies_to_provider(&outcome) {
+                let provider = state.models[index].candidate.provider.clone();
+                for entry in state.models.iter_mut().filter(|e| e.candidate.provider == provider) {
+                    if entry.missing_since.is_none() && entry.exclusion.is_none() {
+                        entry.probe = Some(rec.clone());
+                    }
+                }
+            } else {
+                state.models[index].probe = Some(rec);
+            }
+        }
+        let entry = &mut state.models[index];
+        entry.runtime.failures.push(now_ms);
+        let excess = entry.runtime.failures.len().saturating_sub(RUNTIME_FAILURES_KEPT);
+        entry.runtime.failures.drain(..excess);
+        entry.runtime.last_outcome = Some(outcome);
+        entry.runtime.last_error = Some(detail);
+
+        let settings = settings::load_in(&dir);
+        apply_config(&mut state, &settings, &catalog::current(app), false)?;
+        changed = state.pool != before;
+        save_state_in(&dir, &state)?;
+    }
+    if changed {
+        emit_changed(app, Some(&before)).await;
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Aiuti per gli altri moduli (avvio di omp, automazioni, lavori in background)
+// -----------------------------------------------------------------------------
+
+fn data_dir_static() -> Option<&'static PathBuf> {
+    DATA_DIR.get()
+}
+
+fn read_state_static() -> Option<(FreeModelsSettings, FreeModelsState)> {
+    let dir = data_dir_static()?;
+    Some((settings::load_in(dir), load_state_in(dir).ok()?))
+}
+
+fn write_overlay(name: &str, overlay: &serde_yaml::Mapping) -> Option<PathBuf> {
+    let dir = data_dir_static()?.join(OVERLAY_DIR_NAME);
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(name);
+    let text = serde_yaml::to_string(&serde_yaml::Value::Mapping(overlay.clone())).ok()?;
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        crate::fs_atomic::atomic_write(&path, text.as_bytes()).ok()?;
+    }
+    Some(path)
+}
+
+/// Le sovrapposizioni gia' date a sessioni aperte vanno riallineate al pool appena
+/// scritto: omp le rilegge a ogni ricarica di `config.yml` e vincono sulle catene.
+fn refresh_overlays(agent: &Path, state: &FreeModelsState) {
+    let Some(dir) = data_dir_static().map(|d| d.join(OVERLAY_DIR_NAME)) else {
+        return;
+    };
+    let Ok(mapping) = writer::read_config(agent) else {
+        return;
+    };
+    if dir.join(EXCLUDED_OVERLAY).exists() {
+        write_overlay(EXCLUDED_OVERLAY, &writer::exclusion_overlay(&mapping, &state.pool));
+    }
+    // Due file distinti: un'automazione che vieta il pay-as-you-go riceve la
+    // catena senza `tiny`, i lavori in background quella completa (FREE-021).
+    for (name, include_tiny) in [(FREE_AUTO_OVERLAY, true), (FREE_AUTO_ONLY_OVERLAY, false)] {
+        if !dir.join(name).exists() {
+            continue;
+        }
+        match writer::free_auto_overlay(&mapping, include_tiny) {
+            Some(overlay) => write_overlay(name, &overlay),
+            // Pool vuoto: la catena senza `tiny` non esiste piu', quindi il file
+            // va tolto invece di restare con il contenuto di un pool precedente.
+            None => {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+        }
+    }
+}
+
+/// Vero se il progetto di `cwd` e' escluso dal ruolo `free` (FREE-023).
+pub fn project_excluded(cwd: &Path) -> bool {
+    read_state_static().is_some_and(|(settings, state)| {
+        state.written.is_some() && settings.excludes_project(cwd)
+    })
+}
+
+/// Sovrapposizione `--config` da aggiungere a ogni omp avviato in un progetto escluso
+/// (chat, corsie, terminale, automazioni, lavori in background). `None` = nessuna.
+pub fn overlay_for_cwd(cwd: &Path) -> Option<PathBuf> {
+    let (settings, state) = read_state_static()?;
+    if state.written.is_none() || !settings.excludes_project(cwd) {
+        return None;
+    }
+    let agent = crate::models_ops::require_agent_dir().ok()?;
+    let mapping = writer::read_config(&agent).ok()?;
+    write_overlay(EXCLUDED_OVERLAY, &writer::exclusion_overlay(&mapping, &state.pool))
+}
+
+/// Sovrapposizione per un omp che gira su `@free-auto` (automazioni, lavori in
+/// background): ripiego attivo con la catena pool + `tiny` (FREE-021). Con
+/// `include_tiny: false` la catena resta nel solo pool gratuito, per le
+/// automazioni che vietano il pay-as-you-go.
+pub fn free_auto_overlay(include_tiny: bool) -> Option<PathBuf> {
+    let (_, state) = read_state_static()?;
+    state.written.as_ref()?;
+    let agent = crate::models_ops::require_agent_dir().ok()?;
+    let mapping = writer::read_config(&agent).ok()?;
+    let name = if include_tiny { FREE_AUTO_OVERLAY } else { FREE_AUTO_ONLY_OVERLAY };
+    write_overlay(name, &writer::free_auto_overlay(&mapping, include_tiny)?)
+}
+
+/// Selettore da usare per i lavori in background di Studio quando l'utente li ha
+/// spostati sui modelli gratuiti (FREE-021): `@free-auto`, salvo progetto escluso.
+pub fn background_model(project: Option<&Path>) -> Option<String> {
+    let (settings, state) = read_state_static()?;
+    let written = state.written.as_ref()?;
+    if !settings.enabled || !settings.background || !written.roles.contains_key(writer::FREE_AUTO_ROLE) {
+        return None;
+    }
+    if project.is_some_and(|p| settings.excludes_project(p)) {
+        return None;
+    }
+    Some(format!("@{}", writer::FREE_AUTO_ROLE))
+}
+
+/// Vero se `model` e' il ruolo gestito da Studio per automazioni o subagenti.
+pub fn is_free_role_selector(model: &str) -> bool {
+    let trimmed = model.trim();
+    trimmed == format!("@{}", writer::FREE_AUTO_ROLE) || trimmed == format!("@{}", writer::FREE_ROLE)
+}
+
+/// Ruoli che `save_model_config` deve lasciare come sono nel file: li scrive solo la
+/// sezione dei modelli gratuiti.
+pub fn owned_roles() -> &'static [&'static str] {
+    match read_state_static() {
+        Some((_, state)) if state.written.is_some() => &writer::OWNED_ROLES,
+        _ => &[],
+    }
+}
+
+/// Le scelte sono arrivate da un'altra macchina: si riscrive il pool locale.
+pub fn on_settings_synced(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let enabled = data_dir(&app).map(|d| settings::load_in(&d).enabled).unwrap_or(false);
+        let empty = data_dir(&app)
+            .and_then(|d| load_state_in(&d))
+            .map(|s| s.models.is_empty())
+            .unwrap_or(true);
+        if enabled && empty {
+            let _ = run_cycle(&app, true, false).await;
+        } else if let Err(error) = reapply(&app, false).await {
+            crate::studio_log::warn("free-models", format!("impostazioni sincronizzate: {error}"));
+        }
+    });
+}
+
+// -----------------------------------------------------------------------------
+// Comandi
+// -----------------------------------------------------------------------------
+
+#[command]
+pub async fn free_models_state(app: AppHandle) -> Result<FreeModelsView, String> {
+    current_view(&app).await
+}
+
+/// Scopre i modelli gratuiti, prova quelli nuovi o da riprovare e scrive il pool. Con
+/// `force` riprova ogni modello idoneo, entro il budget di ogni provider.
+#[command]
+pub async fn free_models_refresh(app: AppHandle, force: Option<bool>) -> Result<FreeModelsView, String> {
+    run_cycle(&app, true, force.unwrap_or(false)).await?;
+    current_view(&app).await
 }
 
 #[command]
-pub async fn free_models_probe(
-    app: AppHandle,
-    selector: String,
-) -> Result<FreeModelsState, String> {
-    let _guard = REFRESH_LOCK.lock().await;
-    let path = state_path(&app)?;
-    let mut state = load(&path)?;
-    let entry = state
-        .models
-        .iter_mut()
-        .find(|entry| entry.candidate.selector == selector)
-        .ok_or_else(|| {
-            crate::tr!(
+pub async fn free_models_probe(app: AppHandle, selector: String) -> Result<FreeModelsView, String> {
+    let dir = data_dir(&app)?;
+    {
+        let state = load_state_in(&dir)?;
+        if !state.models.iter().any(|e| e.candidate.selector == selector) {
+            return Err(crate::tr!(
                 format!("{selector} non e' nel registro dei modelli gratuiti"),
                 format!("{selector} is not in the free model registry")
-            )
-        })?;
-    let (outcome, detail) = probe::probe(&selector).await;
-    entry.probe = Some(record(outcome, detail, Utc::now()));
-    save(&path, &state)?;
-    Ok(state)
+            ));
+        }
+    }
+    let rec = probe_one(&selector).await;
+    let before;
+    {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        before = state.pool.clone();
+        apply_records(&mut state.models, [(selector, rec)].into());
+        let settings = settings::load_in(&dir);
+        apply_config(&mut state, &settings, &catalog::current(&app), false)?;
+        save_state_in(&dir, &state)?;
+    }
+    emit_changed(&app, Some(&before)).await;
+    current_view(&app).await
+}
+
+#[command]
+pub async fn free_models_set_settings(
+    app: AppHandle,
+    settings: FreeModelsSettings,
+) -> Result<FreeModelsView, String> {
+    let settings = settings.normalized();
+    let dir = data_dir(&app)?;
+    let first_discovery = {
+        let _state_lock = STATE_LOCK.lock().await;
+        settings::save(&app, &settings)?;
+        let state = load_state_in(&dir)?;
+        settings.enabled && state.refreshed_at.is_none()
+    };
+    reapply(&app, false).await?;
+    if first_discovery {
+        spawn_cycle(&app, true, false);
+    }
+    current_view(&app).await
+}
+
+/// Risposta al conflitto (FREE-004): `overwrite` riprende le chiavi; altrimenti Studio
+/// smette di gestire il ruolo e lascia le modifiche dell'utente.
+#[command]
+pub async fn free_models_resolve_conflict(app: AppHandle, overwrite: bool) -> Result<FreeModelsView, String> {
+    let dir = data_dir(&app)?;
+    if overwrite {
+        reapply(&app, true).await?;
+    } else {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut settings = settings::load_in(&dir);
+        settings.enabled = false;
+        settings::save(&app, &settings)?;
+        let mut state = load_state_in(&dir)?;
+        state.written = None;
+        state.pool.clear();
+        state.conflict = None;
+        save_state_in(&dir, &state)?;
+    }
+    current_view(&app).await
+}
+
+/// Riabilita un provider in `disabledProviders` su richiesta dell'utente (FREE-006),
+/// poi riprova i suoi modelli.
+#[command]
+pub async fn free_models_enable_provider(app: AppHandle, provider: String) -> Result<FreeModelsView, String> {
+    let agent = crate::models_ops::require_agent_dir()?;
+    writer::enable_provider(&agent, &provider)?;
+    {
+        let dir = data_dir(&app)?;
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        for entry in state.models.iter_mut().filter(|e| e.candidate.provider == provider) {
+            if entry
+                .probe
+                .as_ref()
+                .is_some_and(|p| p.outcome == ProbeOutcome::ProviderDisabled)
+            {
+                entry.probe = None;
+            }
+        }
+        save_state_in(&dir, &state)?;
+    }
+    spawn_cycle(&app, false, false);
+    current_view(&app).await
+}
+
+fn catalog_provider(app: &AppHandle, id: &str) -> Result<CatalogProvider, String> {
+    catalog::current(app).provider(id).cloned().ok_or_else(|| {
+        crate::tr!(
+            format!("Provider {id} sconosciuto nel catalogo dei modelli gratuiti"),
+            format!("Provider {id} unknown in the free model catalog")
+        )
+    })
+}
+
+/// Collega un provider non integrato in omp aggiungendolo a `models.yml` (FREE-006);
+/// i provider integrati si collegano con il login di omp.
+#[command]
+pub async fn free_models_connect_provider(
+    app: AppHandle,
+    provider_id: String,
+    api_key: Option<String>,
+) -> Result<FreeModelsView, String> {
+    let provider = catalog_provider(&app, &provider_id)?;
+    providers::connect(&provider, api_key).await?;
+    spawn_cycle(&app, true, false);
+    current_view(&app).await
+}
+
+#[command]
+pub async fn free_models_disconnect_provider(
+    app: AppHandle,
+    provider_id: String,
+) -> Result<FreeModelsView, String> {
+    let provider = catalog_provider(&app, &provider_id)?;
+    providers::disconnect(&provider).await?;
+    spawn_cycle(&app, true, false);
+    current_view(&app).await
+}
+
+/// Errore di un modello visto dal frontend (sessioni di altre macchine, casi che il
+/// backend non osserva). Lo stesso percorso di `observe_frame`.
+#[command]
+pub async fn free_models_report_failure(selector: String, error: String) -> Result<(), String> {
+    report_failure(selector, error);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -426,11 +1180,27 @@ mod tests {
             text_io: true,
             expires_at: None,
             trains_on_prompts: None,
+            needs_free_account: false,
         }
     }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 13, 21, 0, 0).unwrap()
+    }
+
+    fn ok() -> ProbeRecord {
+        record(ProbeOutcome::Ok, String::new(), now(), Some(900))
+    }
+
+    fn entry(selector: &str, source: &str, probe: Option<ProbeRecord>) -> FreeModelEntry {
+        FreeModelEntry {
+            candidate: candidate(selector, source),
+            first_seen_at: 0,
+            missing_since: None,
+            exclusion: None,
+            probe,
+            runtime: RuntimeHealth::default(),
+        }
     }
 
     fn in_pool(entry: &FreeModelEntry) -> bool {
@@ -469,11 +1239,8 @@ mod tests {
     #[test]
     fn merge_conserva_le_prove_e_non_rimuove_se_la_fonte_e_offline() {
         let probed = FreeModelEntry {
-            candidate: candidate("openrouter/a:free", "openrouter"),
             first_seen_at: 1,
-            missing_since: None,
-            exclusion: None,
-            probe: Some(record(ProbeOutcome::Ok, String::new(), now())),
+            ..entry("openrouter/a:free", "openrouter", Some(ok()))
         };
         let kilo_only = FreeModelEntry {
             candidate: candidate("kilo/b:free", "kilo"),
@@ -504,23 +1271,23 @@ mod tests {
     }
 
     #[test]
+    fn cambio_di_prezzo_o_strumenti_annulla_la_prova() {
+        let previous = vec![entry("openrouter/a", "openrouter", Some(ok()))];
+        let mut changed = candidate("openrouter/a", "openrouter");
+        changed.basis = FreeBasis::DeclaredZeroPrice;
+        let merged = merge(previous, vec![changed], &HashSet::new(), now());
+        assert!(merged[0].probe.is_none(), "va riprovato prima di tornare nel pool");
+    }
+
+    #[test]
     fn piano_di_prova_rispetta_il_budget_di_openrouter() {
-        let models: Vec<FreeModelEntry> = (0..5)
+        let mut models: Vec<FreeModelEntry> = (0..5)
             .map(|i| FreeModelEntry {
-                candidate: candidate(&format!("openrouter/m{i}:free"), "openrouter"),
                 first_seen_at: i,
-                missing_since: None,
-                exclusion: None,
-                probe: None,
+                ..entry(&format!("openrouter/m{i}:free"), "openrouter", None)
             })
-            .chain(std::iter::once(FreeModelEntry {
-                candidate: candidate("opencode-go/x-free", "omp"),
-                first_seen_at: 0,
-                missing_since: None,
-                exclusion: None,
-                probe: Some(record(ProbeOutcome::Ok, String::new(), now())),
-            }))
             .collect();
+        models.push(entry("opencode-go/x-free", "omp", Some(ok())));
         let plan = probe_plan(&models, now().timestamp_millis(), false);
         assert_eq!(
             plan,
@@ -540,24 +1307,16 @@ mod tests {
 
     #[test]
     fn esito_di_provider_raggiunge_i_modelli_fuori_budget() {
-        let entry = |selector: &str, probe: Option<ProbeRecord>| FreeModelEntry {
-            candidate: candidate(selector, "openrouter"),
-            first_seen_at: 0,
-            missing_since: None,
-            exclusion: None,
-            probe,
-        };
-        let ok = record(ProbeOutcome::Ok, String::new(), now());
         let mut models = vec![
-            entry("openrouter/a:free", None),
-            entry("openrouter/b:free", Some(ok.clone())),
+            entry("openrouter/a:free", "openrouter", None),
+            entry("openrouter/b:free", "openrouter", Some(ok())),
             FreeModelEntry {
                 exclusion: Some(Exclusion::NoTools),
-                ..entry("openrouter/c:free", None)
+                ..entry("openrouter/c:free", "openrouter", None)
             },
-            entry("opencode-go/d-free", Some(ok.clone())),
+            entry("opencode-go/d-free", "omp", Some(ok())),
         ];
-        let disabled = record(ProbeOutcome::ProviderDisabled, "off".into(), now());
+        let disabled = record(ProbeOutcome::ProviderDisabled, "off".into(), now(), None);
         apply_records(
             &mut models,
             [("openrouter/a:free".to_string(), disabled.clone())].into(),
@@ -569,9 +1328,9 @@ mod tests {
             "fuori budget, stesso provider"
         );
         assert_eq!(models[2].probe, None, "escluso: nessuna prova da mostrare");
-        assert_eq!(models[3].probe.as_ref(), Some(&ok), "altro provider");
+        assert_eq!(models[3].probe.as_ref(), Some(&ok()), "altro provider");
 
-        let rate = record(ProbeOutcome::RateLimited, String::new(), now());
+        let rate = record(ProbeOutcome::RateLimited, String::new(), now(), None);
         apply_records(
             &mut models,
             [("opencode-go/d-free".to_string(), rate.clone())].into(),
@@ -584,6 +1343,25 @@ mod tests {
     }
 
     #[test]
+    fn prova_riuscita_azzera_gli_errori_in_uso() {
+        let mut flaky = entry("kilo/a:free", "kilo", Some(ok()));
+        flaky.runtime.failures = vec![1, 2, 3];
+        let mut models = vec![flaky];
+        apply_records(&mut models, [("kilo/a:free".to_string(), ok())].into());
+        assert!(models[0].runtime.failures.is_empty());
+    }
+
+    #[test]
+    fn errori_duri_e_temporanei() {
+        for outcome in [ProbeOutcome::DailyQuota, ProbeOutcome::Gone, ProbeOutcome::PrivacySetting { url: None }] {
+            assert!(is_hard(&outcome), "{outcome:?}");
+        }
+        for outcome in [ProbeOutcome::RateLimited, ProbeOutcome::Transient, ProbeOutcome::Unknown, ProbeOutcome::PromptTooLarge] {
+            assert!(!is_hard(&outcome), "{outcome:?}");
+        }
+    }
+
+    #[test]
     fn stato_serializzato_si_rilegge_uguale() {
         let state = FreeModelsState {
             refreshed_at: Some(5),
@@ -593,9 +1371,6 @@ mod tests {
                 error: None,
             }],
             models: vec![FreeModelEntry {
-                candidate: candidate("kilo/b:free", "kilo"),
-                first_seen_at: 1,
-                missing_since: None,
                 exclusion: Some(Exclusion::ContextTooSmall { context: 8 }),
                 probe: Some(record(
                     ProbeOutcome::PrivacySetting {
@@ -603,13 +1378,28 @@ mod tests {
                     },
                     "d".into(),
                     now(),
+                    None,
                 )),
+                ..entry("kilo/b:free", "kilo", None)
             }],
+            written: Some(WrittenConfig::default()),
+            pool: vec!["kilo/b:free".into()],
+            conflict: None,
+            catalog_error: None,
         };
         let json = serde_json::to_vec(&state).unwrap();
         assert_eq!(
             serde_json::from_slice::<FreeModelsState>(&json).unwrap(),
             state
         );
+    }
+
+    #[test]
+    fn stato_della_fase_uno_si_legge_ancora() {
+        let old = r#"{"refreshedAt":1,"sources":[],"models":[{"selector":"kilo/a:free","provider":"kilo","modelId":"a:free","name":"a","source":"kilo","basis":"providerFlag","contextWindow":200000,"tools":true,"textIo":true,"expiresAt":null,"trainsOnPrompts":true,"firstSeenAt":1,"missingSince":null,"exclusion":null,"probe":{"outcome":{"kind":"ok"},"detail":"","at":1,"nextAfter":null}}]}"#;
+        let state: FreeModelsState = serde_json::from_str(old).unwrap();
+        assert!(state.written.is_none());
+        assert!(!state.models[0].candidate.needs_free_account);
+        assert_eq!(state.models[0].probe.as_ref().unwrap().latency_ms, None);
     }
 }

@@ -50,13 +50,31 @@ pub struct TaskDirectiveAiProposal {
 }
 
 /// Risolve il selettore del modello da usare per l'assistente effimero.
-/// Priorità: 1. `model_selector` esplicito se fornito; 2. ruolo `smol` da config; 3. ruolo `default` da config; 4. None.
+/// Priorità: 1. `model_selector` esplicito se fornito; 2. ruolo `free-auto` se
+/// l'utente ha spostato i lavori in background sui modelli gratuiti (FREE-021);
+/// 3. ruolo `smol` da config; 4. ruolo `default` da config; 5. None.
 pub(crate) async fn resolve_assistant_model(model_override: Option<&str>) -> Option<String> {
+    resolve_assistant_model_for(None, model_override).await
+}
+
+/// Come `resolve_assistant_model`, ma un lavoro in background di `project` segue
+/// la scelta dell'utente sui modelli gratuiti (FREE-021): senza un override
+/// esplicito vale `@free-auto`. `project` resta `None` quando il comando non ha
+/// un progetto (direttive, suggerimenti, titoli): la scelta vale lo stesso, salvo
+/// progetto escluso che li' non e' verificabile.
+pub(crate) async fn resolve_assistant_model_for(
+    project: Option<&Path>,
+    model_override: Option<&str>,
+) -> Option<String> {
     if let Some(m) = model_override {
         let trimmed = m.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
+    }
+
+    if let Some(model) = crate::free_models::background_model(project) {
+        return Some(model);
     }
 
     if let Ok(config) = crate::models_ops::get_model_config().await {
@@ -238,18 +256,38 @@ pub(crate) fn run_ephemeral_omp(
     model_selector: Option<&str>,
     timeout: Duration,
 ) -> Result<EphemeralOutcome, String> {
-    run_ephemeral_omp_cancellable(
-        system_prompt,
-        context,
-        user_prompt,
-        model_selector,
-        timeout,
-        None,
-    )
+    run_ephemeral_omp_scoped(None, system_prompt, context, user_prompt, model_selector, timeout, None)
 }
 
 /// Esegue una chiamata effimera a `omp` con supporto facoltativo alla cancellazione tramite `job_id`.
 pub(crate) fn run_ephemeral_omp_cancellable(
+    system_prompt: &str,
+    context: Option<&str>,
+    user_prompt: &str,
+    model_selector: Option<&str>,
+    timeout: Duration,
+    job_id: Option<&str>,
+) -> Result<EphemeralOutcome, String> {
+    run_ephemeral_omp_scoped(None, system_prompt, context, user_prompt, model_selector, timeout, job_id)
+}
+
+/// Chiamata effimera che conosce il progetto: aggiunge la sovrapposizione del
+/// ruolo `free` quando il modello scelto e' un ruolo gratuito (FREE-021) e
+/// quella del progetto escluso quando il percorso e' noto (FREE-023).
+pub(crate) fn run_ephemeral_omp_in_project(
+    project: Option<&Path>,
+    system_prompt: &str,
+    context: Option<&str>,
+    user_prompt: &str,
+    model_selector: Option<&str>,
+    timeout: Duration,
+    job_id: Option<&str>,
+) -> Result<EphemeralOutcome, String> {
+    run_ephemeral_omp_scoped(project, system_prompt, context, user_prompt, model_selector, timeout, job_id)
+}
+
+fn run_ephemeral_omp_scoped(
+    project: Option<&Path>,
     system_prompt: &str,
     context: Option<&str>,
     user_prompt: &str,
@@ -312,6 +350,21 @@ pub(crate) fn run_ephemeral_omp_cancellable(
 
     if let Some(model) = model_selector {
         cmd.arg("--model").arg(model);
+    }
+    // FREE-021: un lavoro in background su un ruolo gratuito deve poter scorrere
+    // la catena del pool (e `tiny`), anche se la configurazione dell'utente ha
+    // spento il ripiego globale.
+    if model_selector.is_some_and(crate::free_models::is_free_role_selector) {
+        if let Some(path) = crate::free_models::free_auto_overlay(true) {
+            cmd.arg("--config").arg(path);
+        }
+    }
+    // FREE-023: in un progetto escluso il ruolo `free` non vale. Per ultima, cosi'
+    // vince sulla catena appena riaccesa.
+    if let Some(project) = project {
+        if let Some(path) = crate::free_models::overlay_for_cwd(project) {
+            cmd.arg("--config").arg(path);
+        }
     }
 
     if let Some(ctx_arg) = context_file_arg {

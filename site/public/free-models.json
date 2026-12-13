@@ -1,0 +1,1784 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-13T21:55:47Z",
+  "providers": [
+    {
+      "id": "kilo",
+      "label": "Kilo Gateway",
+      "status": "active",
+      "recommended": 1,
+      "stability": "rotating",
+      "omp": {
+        "builtinId": "kilo",
+        "custom": {
+          "id": "kilo-free",
+          "baseUrl": "https://api.kilo.ai/api/gateway",
+          "api": "openai-completions",
+          "auth": "none"
+        }
+      },
+      "requirement": {
+        "it": "Nessun account: l'accesso anonimo basta per i modelli gratuiti, 200 richieste l'ora per IP.",
+        "en": "No account: anonymous access covers the free models, 200 requests per hour per IP."
+      },
+      "details": {
+        "it": "Gateway di Kilo con i modelli marcati gratuiti (isFree) serviti anche senza chiave: il provider integrato in omp chiede comunque una credenziale, quindi Studio aggiunge un provider personalizzato «kilo-free» senza autenticazione. Il pool upstream è condiviso fra tutti gli utenti del gateway, quindi un 429 può arrivare prima del limite dichiarato; in quel caso omp passa al modello successivo della catena. I gratuiti sono spesso modelli stealth o in prova e ruotano: la scoperta rilegge il catalogo pubblico a ogni ciclo e propone i nuovi, mentre quelli spariti escono dal pool. Il campo mayTrainOnYourPrompts è true su tutti i gratuiti e non c'è un interruttore per disattivarlo.",
+        "en": "Kilo's gateway serves its free-marked models (isFree) even without a key: omp's built-in provider still asks for a credential, so Studio adds a custom provider «kilo-free» without authentication. The upstream pool is shared by everyone using the gateway, so a 429 can arrive before the published limit; omp then moves to the next model in the chain. Free models are often stealth or trial models and rotate: discovery re-reads the public catalog on every cycle and proposes the new ones, while vanished models leave the pool. mayTrainOnYourPrompts is true on every free model and there is no switch to turn it off."
+      },
+      "limits": {
+        "it": "200 richieste l'ora per IP, nessun limite giornaliero; la finestra di un'ora scorre. Il pool condiviso può rifiutare prima del limite con 429 upstream_provider_shared_pool.",
+        "en": "200 requests per hour per IP, no daily cap; the one-hour window keeps rolling. The shared pool can reject before the limit with 429 upstream_provider_shared_pool."
+      },
+      "privacy": {
+        "text": {
+          "it": "Tutti i modelli gratuiti di Kilo dichiarano mayTrainOnYourPrompts=true: i prompt possono essere usati per l'addestramento. Non esiste un interruttore da attivare o disattivare; per il codice riservato scegli un altro provider.",
+          "en": "Every free Kilo model reports mayTrainOnYourPrompts=true: prompts may be used for training. There is no setting to turn on or off; use another provider for confidential code."
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Nessun blocco per l'Italia; i server sono negli Stati Uniti e la residenza europea è riservata ai piani enterprise.",
+        "en": "No restriction for Italy; servers are in the United States and EU residency is reserved for enterprise plans."
+      },
+      "signupUrl": "https://kilo.ai",
+      "discovery": {
+        "kind": "kilo",
+        "url": "https://api.kilo.ai/api/gateway/models"
+      },
+      "sources": [
+        {
+          "url": "https://kilo.ai/docs/gateway/authentication",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://api.kilo.ai/api/gateway/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "status": "active",
+      "recommended": 2,
+      "stability": "rotating",
+      "omp": {
+        "builtinId": "openrouter"
+      },
+      "requirement": {
+        "it": "Chiave gratuita e «Model training (free models)» attivo in Privacy: 50 richieste al giorno, 1000 dopo 10 $ di crediti acquistati una volta.",
+        "en": "Free key and «Model training (free models)» enabled under Privacy: 50 requests per day, 1000 after buying $10 of credits once."
+      },
+      "details": {
+        "it": "Chiave gratuita senza carta da openrouter.ai/settings/keys. Prima di usare i gratuiti devi attivare «Model training (free models)» in Settings → Privacy: se resta spento, OpenRouter non instrada i modelli gratuiti che usano i prompt per addestramento e risponde 404 «No endpoints found matching your data policy». Il piano gratuito dà 20 richieste al minuto e 50 al giorno, che diventano 1000 al giorno dopo aver acquistato almeno 10 $ di crediti una volta, anche senza spenderli; l'azzeramento è a mezzanotte UTC. I modelli :free sono a rotazione e possono sparire senza preavviso. Il ripiego interno di OpenRouter verso varianti a pagamento viene fatturato, quindi la role free usa solo id :free o openrouter/free.",
+        "en": "Free key without a card from openrouter.ai/settings/keys. Before using free models you must enable «Model training (free models)» under Settings → Privacy: while it is off, OpenRouter filters out free models that train on prompts and answers 404 «No endpoints found matching your data policy». The free plan gives 20 requests per minute and 50 per day, rising to 1000 per day after buying at least $10 of credits once, even unspent; the reset is at midnight UTC. :free models rotate and can disappear without notice. OpenRouter's internal fallback to paid variants is billed, so the free role only uses :free ids or openrouter/free."
+      },
+      "limits": {
+        "it": "20 richieste al minuto e 50 al giorno; 1000 al giorno dopo almeno 10 $ di crediti acquistati una volta. Azzeramento a mezzanotte UTC. GET /api/v1/key riporta le richieste gratuite rimaste senza consumare quota.",
+        "en": "20 requests per minute and 50 per day; 1000 per day after buying at least $10 of credits once. Reset at midnight UTC. GET /api/v1/key reports the remaining free requests without consuming quota."
+      },
+      "privacy": {
+        "text": {
+          "it": "Con «Model training (free models)» attivo i prompt dei modelli gratuiti possono essere usati per l'addestramento: è il prezzo per accedere al pool :free. La conservazione dipende dal provider upstream. Se disattivi l'opzione, OpenRouter non instrada i gratuiti che registrano i prompt e risponde 404.",
+          "en": "With «Model training (free models)» on, prompts sent to free models may be used for training: that is the price of the :free pool. Retention depends on the upstream provider. If you disable it, OpenRouter stops routing free models that log prompts and answers 404."
+        },
+        "settingUrl": "https://openrouter.ai/settings/privacy",
+        "settingLabel": {
+          "it": "Model training (free models)",
+          "en": "Model training (free models)"
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Disponibile in Italia; l'instradamento è globale verso i provider upstream e la residenza europea (eu.openrouter.ai) richiede un piano Business o Enterprise.",
+        "en": "Available in Italy; routing is global across upstream providers, and EU residency (eu.openrouter.ai) requires a Business or Enterprise plan."
+      },
+      "signupUrl": "https://openrouter.ai",
+      "keysUrl": "https://openrouter.ai/settings/keys",
+      "discovery": {
+        "kind": "openRouter",
+        "url": "https://openrouter.ai/api/v1/models"
+      },
+      "sources": [
+        {
+          "url": "https://openrouter.ai/docs/api-reference/limits",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://openrouter.ai/docs/guides/privacy/provider-logging",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://openrouter.ai/api/v1/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "freeai",
+      "label": "FreeAI",
+      "status": "active",
+      "recommended": 3,
+      "stability": "permanent",
+      "omp": {
+        "custom": {
+          "id": "freeai",
+          "baseUrl": "https://www.freeai.com/api/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Account Cheaper Inference gratuito e un token API: 100 richieste al minuto, nessun limite giornaliero.",
+        "en": "Free Cheaper Inference account and an API token: 100 requests per minute, no daily cap."
+      },
+      "details": {
+        "it": "FreeAI è un router che serve solo modelli gratuiti: ogni richiesta va a un modello che il suo provider regala e, se è saturo, passa al gratuito successivo, mai a uno a pagamento. L'account è un Cheaper Inference senza carta; il token si crea in Settings → API e va inserito come chiave del provider «freeai» in models.yml. I modelli automatici auto/coding:free, auto/chat:free e auto/reasoning:free scelgono il miglior gratuito per il compito, ma un router non dichiara quale modello ha risposto: la role free li tiene in fondo. L'elenco /api/v1/models richiede il token, quindi Studio riconosce l'host freeai.com e considera gratuiti tutti i modelli che elenca.",
+        "en": "FreeAI is a router that only serves free models: every request goes to a model its provider gives away and, when that one is saturated, moves to the next free model, never a paid one. The account is a Cheaper Inference account without a card; the token is created under Settings → API and goes into models.yml as the «freeai» provider key. The automatic models auto/coding:free, auto/chat:free and auto/reasoning:free pick the best free model for the job, but a router does not say which model answered, so the free role keeps them at the bottom. /api/v1/models requires the token, so Studio recognises the freeai.com host and treats every listed model as free."
+      },
+      "limits": {
+        "it": "100 richieste al minuto per account, nessun limite giornaliero documentato. Se un modello gratuito è saturo la richiesta passa al successivo, senza contare come errore.",
+        "en": "100 requests per minute per account, no documented daily cap. If a free model is saturated the request moves to the next one instead of failing."
+      },
+      "privacy": {
+        "text": {
+          "it": "Il provider che risponde vede il prompt e alcuni possono addestrarsi sui dati: la pagina dei modelli di FreeAI indica quali. Lo sponsor è una riga fuori dalla chat e non vede i contenuti. Nessuna impostazione da attivare.",
+          "en": "The provider that answers sees the prompt, and some may train on the data: FreeAI's model page says which ones. The sponsor is a line outside the chat and never sees the content. Nothing to enable."
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Accessibile dall'Italia; i dati passano dai provider upstream scelti da FreeAI, in prevalenza negli Stati Uniti.",
+        "en": "Reachable from Italy; data goes through the upstream providers FreeAI picks, mostly in the United States."
+      },
+      "signupUrl": "https://www.freeai.com/signin",
+      "keysUrl": "https://www.freeai.com/settings/api",
+      "discovery": {
+        "kind": "freeOnlyHost",
+        "host": "freeai.com"
+      },
+      "sources": [
+        {
+          "url": "https://www.freeai.com",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://www.freeai.com/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "opencode-go",
+      "label": "OpenCode Go",
+      "status": "active",
+      "recommended": 4,
+      "stability": "rotating",
+      "omp": {
+        "builtinId": "opencode-go"
+      },
+      "requirement": {
+        "it": "Abbonamento OpenCode Go (10 $ al mese) e «Allow paid endpoints that train on request data» attivo nella console OpenCode.",
+        "en": "An OpenCode Go subscription ($10 per month) and «Allow paid endpoints that train on request data» enabled in the OpenCode console."
+      },
+      "details": {
+        "it": "I modelli con suffisso -free rispondono via API solo con un abbonamento OpenCode Go (10 $ al mese, Plus 40 $) e con «Allow paid endpoints that train on request data» attivo nella console OpenCode; senza quel consenso la richiesta torna 400 con il collegamento alla console. L'abbonamento ha limiti a finestre: 5 ore valgono il 20% della quota mensile, la settimana il 50%, con reset del periodo settimanale lunedì alle 00:00 UTC. I modelli -free sono stealth e ruotano, quindi la scoperta li segue per suffisso e i nuovi entrano dopo la prova. OpenCode Zen, l'altro servizio OpenCode, serve i gratuiti solo dentro l'app e via API risponde 403 FreeTierError.",
+        "en": "Models with the -free suffix answer over the API only with an OpenCode Go subscription ($10 per month, Plus $40) and with «Allow paid endpoints that train on request data» enabled in the OpenCode console; without that consent the request fails with 400 and a link to the console. The subscription has windowed limits: 5 hours are 20% of the monthly quota, a week is 50%, with the weekly window resetting Monday 00:00 UTC. -free models are stealth models and rotate, so discovery follows the suffix and new ones join after the probe. OpenCode Zen, the other OpenCode service, serves free models only inside its app and answers 403 FreeTierError over the API."
+      },
+      "limits": {
+        "it": "Nessun limite separato pubblicato per i modelli -free: valgono le finestre dell'abbonamento (5 ore = 20% del mensile, settimana = 50%, reset del periodo settimanale lunedì 00:00 UTC).",
+        "en": "No separate published limit for -free models: the subscription windows apply (5 hours = 20% of the monthly quota, a week = 50%, weekly reset Monday 00:00 UTC)."
+      },
+      "privacy": {
+        "text": {
+          "it": "Con «Allow paid endpoints that train on request data» attivo accetti che i provider del pool possano addestrarsi sui prompt: è il requisito per usare i modelli -free via API, senza il quale arriva 400.",
+          "en": "With «Allow paid endpoints that train on request data» enabled you accept that pool providers may train on prompts: it is the requirement for using -free models over the API, without it you get 400."
+        },
+        "settingUrl": "https://opencode.ai/auth",
+        "settingLabel": {
+          "it": "Allow paid endpoints that train on request data",
+          "en": "Allow paid endpoints that train on request data"
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia; i server sono negli Stati Uniti.",
+        "en": "No declared restriction for Italy; servers are in the United States."
+      },
+      "signupUrl": "https://opencode.ai/zen/go",
+      "keysUrl": "https://opencode.ai/auth",
+      "discovery": {
+        "kind": "ompSuffix"
+      },
+      "sources": [
+        {
+          "url": "https://opencode.ai/docs/console/go",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "requesty",
+      "label": "Requesty",
+      "status": "active",
+      "recommended": 5,
+      "stability": "rotating",
+      "omp": {
+        "custom": {
+          "id": "requesty",
+          "baseUrl": "https://router.requesty.ai/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Chiave gratuita: il piano Free serve solo modelli gratuiti, 200 richieste al giorno e residenza UE inclusa.",
+        "en": "Free key: the Free plan serves free models only, 200 requests per day, EU residency included."
+      },
+      "details": {
+        "it": "Piano Free senza carta: solo modelli gratuiti, 200 richieste al giorno e residenza UE compresa. La chiave si crea nel pannello Requesty e va inserita come provider «requesty» in models.yml. Il catalogo pubblico dichiara prezzo per token, supporto degli strumenti e giorni di conservazione, ed è la fonte della scoperta: entrano solo le voci con input_price e output_price a zero. Attenzione: superata la quota gratuita la stessa chiave continua a funzionare in pay-as-you-go, quindi i consumi diventano a pagamento senza cambiare configurazione.",
+        "en": "Free plan without a card: free models only, 200 requests per day and EU residency included. The key is created in the Requesty panel and goes into models.yml as the «requesty» provider. The public catalog declares a per-token price, tool support and retention days, and it is the discovery source: only entries with input_price and output_price at zero qualify. Beware: once the free quota is exceeded the same key keeps working in pay-as-you-go, so usage becomes billable without any configuration change."
+      },
+      "limits": {
+        "it": "200 richieste al giorno sul piano Free; il reset non è dichiarato. Superata la quota la stessa chiave passa automaticamente a pagamento: controlla l'uso o disattiva il provider quando non ti serve.",
+        "en": "200 requests per day on the Free plan; the reset time is not published. Past the quota the same key switches to pay-as-you-go automatically: watch the usage or disable the provider when not needed."
+      },
+      "privacy": {
+        "text": {
+          "it": "Il piano Free permette ai provider di usare i prompt per l'addestramento, tranne i modelli marcati «Training Permitted Model»; il catalogo indica quanti giorni vengono conservati. Non ci sono interruttori da attivare.",
+          "en": "The Free plan lets providers train on prompts, except for models marked «Training Permitted Model»; the catalog states the retention days. There is nothing to enable."
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Endpoint europeo dedicato https://router.eu.requesty.ai/v1 e residenza UE compresa nel piano Free.",
+        "en": "Dedicated EU endpoint https://router.eu.requesty.ai/v1 and EU residency included in the Free plan."
+      },
+      "signupUrl": "https://app.requesty.ai/api-keys",
+      "keysUrl": "https://app.requesty.ai/api-keys",
+      "discovery": {
+        "kind": "requesty",
+        "url": "https://router.requesty.ai/v1/models"
+      },
+      "sources": [
+        {
+          "url": "https://www.requesty.ai/pricing",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://docs.requesty.ai/features/free-models",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://router.requesty.ai/v1/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "google",
+      "label": "Google AI Studio (Gemini API)",
+      "status": "active",
+      "recommended": 6,
+      "stability": "permanent",
+      "omp": {
+        "builtinId": "google"
+      },
+      "requirement": {
+        "it": "Chiave di Google AI Studio senza carta: quota gratuita sui modelli Flash e Flash-Lite, circa 5 richieste al minuto e 20 al giorno.",
+        "en": "A Google AI Studio key without a card: a free quota on Flash and Flash-Lite models, around 5 requests per minute and 20 per day."
+      },
+      "details": {
+        "it": "Chiave gratuita da Google AI Studio, senza carta. Il livello gratuito vale per modello e i valori esatti si vedono solo in AI Studio: sui Flash i riferimenti noti sono 5 richieste al minuto e 20 al giorno, per progetto e non per chiave, con azzeramento a mezzanotte del Pacifico. In Italia, EEA, Svizzera e Regno Unito i termini «Paid» si applicano anche alla quota gratuita: nessun addestramento sui contenuti, conservazione di 55 giorni per il monitoraggio degli abusi e divieto di erogare l'API a utenti finali in EEA. Fuori da queste regioni il livello gratuito può usare i prompt per migliorare i prodotti. I modelli Pro sono a pagamento e restano fuori dalla role.",
+        "en": "Free key from Google AI Studio, no card. The free tier is per model and the exact numbers appear only in AI Studio: on the Flash models the known reference is 5 requests per minute and 20 per day, per project rather than per key, resetting at midnight Pacific. In Italy, the EEA, Switzerland and the UK the «Paid» terms apply to the free quota too: no training on content, 55-day retention for abuse monitoring, and a ban on serving the API to end users in the EEA. Outside those regions the free tier may use prompts to improve products. Pro models are paid and stay out of the role."
+      },
+      "limits": {
+        "it": "Per modello e per progetto: circa 5 richieste al minuto e 20 al giorno sui Flash (valori AI Studio del 21/10/2026). Azzeramento a mezzanotte del Pacifico (UTC-8 in inverno, UTC-7 in estate).",
+        "en": "Per model and per project: about 5 requests per minute and 20 per day on Flash (AI Studio values from 2026-10-21). Reset at midnight Pacific (UTC-8 in winter, UTC-7 in summer)."
+      },
+      "privacy": {
+        "text": {
+          "it": "In Italia e nel resto di EEA, Svizzera e Regno Unito la quota gratuita segue i termini «Paid»: i contenuti non vengono usati per addestrare i modelli. Fuori da queste regioni il livello gratuito può usare i prompt per migliorare i prodotti. La conservazione per il monitoraggio degli abusi è di 55 giorni.",
+          "en": "In Italy and the rest of the EEA, Switzerland and the UK the free quota follows the «Paid» terms: content is not used to train models. Outside those regions the free tier may use prompts to improve products. Retention for abuse monitoring is 55 days."
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "L'Italia è fra le regioni supportate; i modelli sono serviti a livello globale e il livello gratuito non può essere rivenduto a utenti finali in EEA.",
+        "en": "Italy is among the supported regions; models are served globally and the free tier cannot be resold to end users in the EEA."
+      },
+      "signupUrl": "https://aistudio.google.com/apikey",
+      "keysUrl": "https://aistudio.google.com/apikey",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "google/gemini-3.8-flash",
+          "google/gemini-3.7-flash",
+          "google/gemini-3.6-flash",
+          "google/gemini-3.5-flash",
+          "google/gemini-3.5-flash-lite",
+          "google/gemini-3.1-flash-lite",
+          "google/gemini-2.5-flash",
+          "google/gemini-2.5-flash-lite"
+        ],
+        "requiresFreeAccount": true
+      },
+      "sources": [
+        {
+          "url": "https://ai.google.dev/gemini-api/docs/rate-limits",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://ai.google.dev/gemini-api/docs/pricing",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://ai.google.dev/gemini-api/terms",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "zai",
+      "label": "Z.ai (GLM Flash)",
+      "status": "active",
+      "recommended": 7,
+      "stability": "permanent",
+      "omp": {
+        "builtinId": "zai"
+      },
+      "requirement": {
+        "it": "Chiave Z.ai gratuita: GLM-4.7-Flash, GLM-4.5-Flash e GLM-4.6V-Flash costano zero su ogni account.",
+        "en": "A free Z.ai key: GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash cost zero on every account."
+      },
+      "details": {
+        "it": "Chiave gratuita senza carta da z.ai/manage-apikey/apikey-list. GLM-4.7-Flash, GLM-4.5-Flash e GLM-4.6V-Flash hanno prezzo zero su input, output e cache su ogni account, anche con la fatturazione attiva; GLM-4.7-FlashX, GLM-5.3-Flash e i modelli Pro sono a pagamento e restano fuori dalla role. I limiti di richieste e concorrenza non sono pubblicati: si vedono nella console Z.ai. I termini API escludono l'addestramento sull'End User Content e non prevedono conservazione dei prompt; l'hosting è a Singapore.",
+        "en": "Free key without a card from z.ai/manage-apikey/apikey-list. GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash are priced at zero for input, output and cache on every account, even with billing enabled; GLM-4.7-FlashX, GLM-5.3-Flash and Pro models are paid and stay out of the role. Request and concurrency limits are not published: they show up in the Z.ai console. The API terms exclude training on End User Content and do not retain prompts; hosting is in Singapore."
+      },
+      "limits": {
+        "it": "Limiti di richieste e concorrenza non pubblicati, visibili in https://z.ai/manage-apikey/rate-limits. I Flash non consumano credito; nessun orario di reset documentato.",
+        "en": "Request and concurrency limits are not published, see https://z.ai/manage-apikey/rate-limits. Flash models consume no credit; no documented reset time."
+      },
+      "privacy": {
+        "text": {
+          "it": "I termini API di Z.ai dichiarano nessun addestramento sull'End User Content e nessuna conservazione dei prompt; l'hosting è a Singapore. Nessuna impostazione da attivare.",
+          "en": "Z.ai's API terms state no training on End User Content and no prompt retention; hosting is in Singapore. Nothing to enable."
+        },
+        "trainsOnPrompts": false
+      },
+      "region": {
+        "it": "Disponibile dall'Italia; l'hosting è a Singapore, quindi i dati escono dall'UE.",
+        "en": "Available from Italy; hosting is in Singapore, so data leaves the EU."
+      },
+      "signupUrl": "https://z.ai/manage-apikey/apikey-list",
+      "keysUrl": "https://z.ai/manage-apikey/apikey-list",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "zai/glm-4.7-flash",
+          "zai/glm-4.5-flash",
+          "zai/glm-4.6v-flash"
+        ],
+        "requiresFreeAccount": false
+      },
+      "sources": [
+        {
+          "url": "https://docs.z.ai/guides/overview/pricing",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://docs.z.ai/legal-agreement/privacy-policy",
+          "checkedAt": "2026-09-01"
+        }
+      ]
+    },
+    {
+      "id": "groq",
+      "label": "Groq",
+      "status": "active",
+      "stability": "permanent",
+      "omp": {
+        "builtinId": "groq"
+      },
+      "requirement": {
+        "it": "Chiave gratuita senza carta: 30 richieste al minuto e 1000 al giorno per modello, ridotte a 10 e 100 dal 14 dicembre 2026.",
+        "en": "Free key without a card: 30 requests per minute and 1000 per day per model, cut to 10 and 100 from 14 December 2026."
+      },
+      "details": {
+        "it": "Chiave gratuita senza carta da console.groq.com/keys. Il piano Free vale per modello su gpt-oss-120b, gpt-oss-20b e qwen3.8-27b: 30 richieste al minuto, 1000 al giorno, 8000 token al minuto e 200000 al giorno, con reset giornaliero. Dal 14 dicembre 2026 l'annuncio inviato agli utenti parla di 10 richieste al minuto e 100 al giorno, mentre la tabella dei limiti non è ancora aggiornata. Aggiungere un metodo di pagamento passa al piano Developer, dove gli stessi modelli vengono fatturati; i modelli audio (Whisper, Orpheus) non servono a un subagente e restano fuori. I server sono negli Stati Uniti.",
+        "en": "Free key without a card from console.groq.com/keys. The Free plan is per model on gpt-oss-120b, gpt-oss-20b and qwen3.8-27b: 30 requests per minute, 1000 per day, 8000 tokens per minute and 200000 per day, with a daily reset. From 14 December 2026 the notice sent to users mentions 10 requests per minute and 100 per day, while the rate-limit table has not been updated yet. Adding a payment method moves you to the Developer plan, where the same models are billed; audio models (Whisper, Orpheus) are useless to a subagent and stay out. Servers are in the United States."
+      },
+      "limits": {
+        "it": "Per modello: 30 richieste al minuto, 1000 al giorno, 8000 token al minuto e 200000 al giorno; dal 14/12/2026 gli annunci parlano di 10 richieste al minuto e 100 al giorno. Reset giornaliero, conteggiato a livello di organizzazione.",
+        "en": "Per model: 30 requests per minute, 1000 per day, 8000 tokens per minute and 200000 per day; from 2026-12-14 the notices mention 10 requests per minute and 100 per day. Daily reset, counted at organisation level."
+      },
+      "privacy": {
+        "text": {
+          "it": "Groq non usa i dati dell'API per addestrare. Puoi attivare la conservazione zero (Zero Data Retention) in Data Controls; la conservazione di 30 giorni per il contrasto agli abusi resta in ogni caso.",
+          "en": "Groq does not train on API data. You can enable Zero Data Retention under Data Controls; 30-day retention for abuse prevention still applies."
+        },
+        "settingUrl": "https://console.groq.com/settings/data-controls",
+        "settingLabel": {
+          "it": "Zero Data Retention",
+          "en": "Zero Data Retention"
+        },
+        "trainsOnPrompts": false
+      },
+      "region": {
+        "it": "Disponibile in Italia; server negli Stati Uniti con clausole contrattuali standard.",
+        "en": "Available in Italy; servers in the United States under standard contractual clauses."
+      },
+      "signupUrl": "https://console.groq.com/keys",
+      "keysUrl": "https://console.groq.com/keys",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "groq/openai/gpt-oss-120b",
+          "groq/openai/gpt-oss-20b",
+          "groq/qwen/qwen3.8-27b"
+        ],
+        "requiresFreeAccount": true
+      },
+      "sources": [
+        {
+          "url": "https://console.groq.com/docs/rate-limits",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://console.groq.com/docs/your-data",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "nvidia",
+      "label": "NVIDIA NIM (build.nvidia.com)",
+      "status": "active",
+      "stability": "rotating",
+      "omp": {
+        "builtinId": "nvidia"
+      },
+      "requirement": {
+        "it": "Chiave NVIDIA Developer Program con verifica del telefono: endpoint gratuiti con circa 40 richieste al minuto e 10000 al giorno.",
+        "en": "An NVIDIA Developer Program key with phone verification: free endpoints at about 40 requests per minute and 10000 per day."
+      },
+      "details": {
+        "it": "Chiave gratuita da build.nvidia.com con verifica del numero di telefono, senza carta. Gli endpoint marcati «Free Endpoint» sono pensati per prototipi e valutazione: circa 40 richieste al minuto e 10000 al giorno, senza un tetto mensile pubblicato. Il catalogo non espone prezzi, quindi Studio parte dalle famiglie di modelli aperti servite in prova e la prova scarta ciò che non risponde: alcune chiavi nuove elencano i modelli ma prendono 404 sulle chat. L'uso in produzione richiede NVIDIA AI Enterprise. Le sessioni di prova vengono registrate e usate per migliorare i prodotti, senza un'opzione per disattivarlo.",
+        "en": "Free key from build.nvidia.com with phone verification, no card. Endpoints marked «Free Endpoint» are meant for prototypes and evaluation: about 40 requests per minute and 10000 per day, with no published monthly cap. The catalog exposes no prices, so Studio starts from the open model families served on trial and the probe drops whatever does not answer: some new keys list models but get 404 on chat. Production use requires NVIDIA AI Enterprise. Trial sessions are logged and used to improve products, with no opt-out."
+      },
+      "limits": {
+        "it": "Circa 40 richieste al minuto e 10000 al giorno per account, dichiarate nelle pagine dei modelli; nessun tetto mensile pubblicato. Il traffico può essere limitato senza preavviso.",
+        "en": "About 40 requests per minute and 10000 per day per account, as stated on the model pages; no published monthly cap. Traffic can be throttled without notice."
+      },
+      "privacy": {
+        "text": {
+          "it": "Gli endpoint di prova registrano le sessioni per sicurezza e per migliorare i prodotti NVIDIA: non c'è un'opzione per disattivarlo. Non inviare codice riservato.",
+          "en": "Trial endpoints log sessions for security and to improve NVIDIA products: there is no opt-out. Do not send confidential code."
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia; l'ubicazione dei server non è specificata.",
+        "en": "No declared restriction for Italy; server location is not specified."
+      },
+      "signupUrl": "https://build.nvidia.com/settings/api-keys",
+      "keysUrl": "https://build.nvidia.com/settings/api-keys",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "nvidia/*nemotron*",
+          "nvidia/*gpt-oss*",
+          "nvidia/*qwen*",
+          "nvidia/*deepseek*",
+          "nvidia/*glm*",
+          "nvidia/*llama-3.3*",
+          "nvidia/*kimi*"
+        ],
+        "requiresFreeAccount": false
+      },
+      "sources": [
+        {
+          "url": "https://build.nvidia.com",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://build.nvidia.com/llms.txt",
+          "checkedAt": "2026-11-19"
+        },
+        {
+          "url": "https://mvalentsev.github.io/awesome-free-ai-coding/providers/nvidia-nim",
+          "checkedAt": "2026-12-10"
+        }
+      ]
+    },
+    {
+      "id": "sambanova",
+      "label": "SambaNova Cloud",
+      "status": "active",
+      "stability": "quota",
+      "omp": {
+        "builtinId": "sambanova"
+      },
+      "requirement": {
+        "it": "Chiave senza carta e nessun metodo di pagamento: Free Tier su gpt-oss-120b e gemma-4-31B-it, 20 richieste al giorno per modello.",
+        "en": "A key without a card and no payment method: Free Tier on gpt-oss-120b and gemma-4-31B-it, 20 requests per day per model."
+      },
+      "details": {
+        "it": "Chiave gratuita senza carta da cloud.sambanova.ai. Il Free Tier si attiva solo quando l'account non ha un metodo di pagamento: copre gpt-oss-120b e gemma-4-31B-it con 20 richieste al minuto, 20 al giorno e 200000 token al giorno per modello. Gli altri modelli del catalogo sono Developer Tier e quindi a pagamento; aggiungere una carta cambia piano. SambaNova esclude il Customer Content dai dati d'uso e non lo usa per addestrare; i server sono negli Stati Uniti. Con la quota giornaliera esaurita i modelli smettono di rispondere fino al reset.",
+        "en": "Free key without a card from cloud.sambanova.ai. The Free Tier only applies while the account has no payment method: it covers gpt-oss-120b and gemma-4-31B-it with 20 requests per minute, 20 per day and 200000 tokens per day per model. The other catalog models are Developer Tier and therefore paid; adding a card changes the plan. SambaNova excludes Customer Content from usage data and does not train on it; servers are in the United States. Once the daily quota is used up the models stop answering until the reset."
+      },
+      "limits": {
+        "it": "Per modello: 20 richieste al minuto, 20 al giorno e 200000 token al giorno. Il reset è giornaliero e gli header della risposta riportano il tempo che manca.",
+        "en": "Per model: 20 requests per minute, 20 per day and 200000 tokens per day. The reset is daily and the response headers report the remaining time."
+      },
+      "privacy": {
+        "text": {
+          "it": "SambaNova esclude il Customer Content dai dati d'uso e non lo usa per addestrare. Nessuna impostazione da attivare.",
+          "en": "SambaNova excludes Customer Content from usage data and does not train on it. Nothing to enable."
+        },
+        "trainsOnPrompts": false
+      },
+      "region": {
+        "it": "Disponibile in Italia; i server sono negli Stati Uniti.",
+        "en": "Available in Italy; servers are in the United States."
+      },
+      "signupUrl": "https://cloud.sambanova.ai/apis",
+      "keysUrl": "https://cloud.sambanova.ai/apis",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "sambanova/gpt-oss-120b",
+          "sambanova/gemma-4-31B-it"
+        ],
+        "requiresFreeAccount": true
+      },
+      "sources": [
+        {
+          "url": "https://docs.sambanova.ai/docs/en/models/rate-limits",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "cloudflare-ai-gateway",
+      "label": "Cloudflare Workers AI",
+      "status": "active",
+      "stability": "permanent",
+      "omp": {
+        "builtinId": "cloudflare-ai-gateway"
+      },
+      "requirement": {
+        "it": "Token API Cloudflare e account id: 10000 Neuroni al giorno senza carta.",
+        "en": "A Cloudflare API token and account id: 10000 Neurons per day without a card."
+      },
+      "details": {
+        "it": "Serve un token API e l'account id: omp chiede anche CLOUDFLARE_ACCOUNT_ID perché la base URL contiene l'account. L'allocazione gratuita è di 10000 Neuroni al giorno, con reset a mezzanotte UTC, e 300 richieste al minuto per la generazione di testo: con gpt-oss-120b bastano per circa 314000 token di input al giorno. I modelli frontier (Kimi, GLM-5, DeepSeek V4) richiedono Workers Paid o crediti AI Gateway e restano fuori dalla role; le famiglie più leggere rientrano nell'allocazione. Cloudflare non usa i dati per addestrare e non li conserva. Con i Neuroni esauriti le richieste falliscono fino alla mezzanotte UTC.",
+        "en": "An API token and the account id are required: omp also asks for CLOUDFLARE_ACCOUNT_ID because the base URL contains the account. The free allocation is 10000 Neurons per day, resetting at midnight UTC, plus 300 requests per minute for text generation: with gpt-oss-120b that covers roughly 314000 input tokens per day. Frontier models (Kimi, GLM-5, DeepSeek V4) require Workers Paid or AI Gateway credits and stay out of the role; lighter families fit the allocation. Cloudflare does not train on the data and does not store it. Once the Neurons are used up, requests fail until midnight UTC."
+      },
+      "limits": {
+        "it": "10000 Neuroni al giorno (circa 314000 token di input con gpt-oss-120b), reset a mezzanotte UTC; 300 richieste al minuto per la generazione di testo. I modelli frontier non rientrano nell'allocazione gratuita.",
+        "en": "10000 Neurons per day (roughly 314000 input tokens with gpt-oss-120b), reset at midnight UTC; 300 requests per minute for text generation. Frontier models are not covered by the free allocation."
+      },
+      "privacy": {
+        "text": {
+          "it": "Cloudflare non usa i dati di Workers AI per addestrare e non li conserva. Nessuna impostazione da attivare.",
+          "en": "Cloudflare does not train on Workers AI data and does not store it. Nothing to enable."
+        },
+        "trainsOnPrompts": false
+      },
+      "region": {
+        "it": "Disponibile in Italia; il servizio gira sulla rete globale Cloudflare.",
+        "en": "Available in Italy; the service runs on Cloudflare's global network."
+      },
+      "signupUrl": "https://dash.cloudflare.com/profile/api-tokens",
+      "keysUrl": "https://dash.cloudflare.com/profile/api-tokens",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "cloudflare-ai-gateway/*gpt-oss-*",
+          "cloudflare-ai-gateway/*qwen*",
+          "cloudflare-ai-gateway/*glm-4.7-flash*",
+          "cloudflare-ai-gateway/*llama-3.3-70b*",
+          "cloudflare-ai-gateway/*mistral-small*"
+        ],
+        "requiresFreeAccount": false
+      },
+      "sources": [
+        {
+          "url": "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://developers.cloudflare.com/workers-ai/platform/limits/",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/",
+          "checkedAt": "2026-09-18"
+        }
+      ]
+    },
+    {
+      "id": "cohere",
+      "label": "Cohere (chiave di prova)",
+      "status": "active",
+      "stability": "trial",
+      "omp": {
+        "custom": {
+          "id": "cohere",
+          "baseUrl": "https://api.cohere.ai/compatibility/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Chiave di prova gratuita senza carta: 20 richieste al minuto e 1000 chiamate al mese.",
+        "en": "A free trial key without a card: 20 requests per minute and 1000 calls per month."
+      },
+      "details": {
+        "it": "Chiave di prova gratuita da dashboard.cohere.com/api-keys, senza carta. Il piano trial dà 20 richieste al minuto per modello chat e 1000 chiamate al mese: è pensato per la valutazione, non per la produzione, e non ha un rinnovo giornaliero. Cohere non è integrato in omp, quindi Studio aggiunge un provider «cohere» con l'endpoint compatibile OpenAI. I modelli utili a un agente sono Command A e North Mini Code; embeddings e rerank restano fuori dalla role. Passando a chiavi di produzione le stesse chiamate diventano a pagamento.",
+        "en": "Free trial key from dashboard.cohere.com/api-keys, no card. The trial plan gives 20 requests per minute per chat model and 1000 calls per month: it is meant for evaluation, not production, and has no daily refill. Cohere is not built into omp, so Studio adds a «cohere» provider pointing at the OpenAI-compatible endpoint. The models useful to an agent are Command A and North Mini Code; embeddings and rerank stay out of the role. Moving to production keys makes the same calls billable."
+      },
+      "limits": {
+        "it": "20 richieste al minuto per modello chat; 1000 chiamate al mese per chiave (circa 33 al giorno). Il tetto è mensile, non giornaliero: non c'è un reset quotidiano.",
+        "en": "20 requests per minute per chat model; 1000 calls per month per key (about 33 per day). The cap is monthly, not daily: there is no daily reset."
+      },
+      "privacy": {
+        "text": {
+          "it": "Con una chiave di prova Cohere può usare input e output per ricerca e sviluppo, senza un'opzione chiaramente documentata per disattivarlo. Non inviare codice riservato.",
+          "en": "With a trial key Cohere may use inputs and outputs for research and development, with no clearly documented opt-out. Do not send confidential code."
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Disponibile in Italia; il servizio gira su Google Cloud negli Stati Uniti.",
+        "en": "Available in Italy; the service runs on Google Cloud in the United States."
+      },
+      "signupUrl": "https://dashboard.cohere.com/api-keys",
+      "keysUrl": "https://dashboard.cohere.com/api-keys",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "cohere/command-a*",
+          "cohere/command-r7b*",
+          "cohere/north-mini-code*"
+        ],
+        "requiresFreeAccount": true
+      },
+      "sources": [
+        {
+          "url": "https://docs.cohere.com/docs/rate-limits",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://cohere.com/terms-of-use",
+          "checkedAt": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "ovhcloud",
+      "label": "OVHcloud AI Endpoints",
+      "status": "active",
+      "stability": "permanent",
+      "omp": {
+        "custom": {
+          "id": "ovhcloud",
+          "baseUrl": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+          "api": "openai-completions",
+          "auth": "none"
+        }
+      },
+      "requirement": {
+        "it": "Nessuna chiave e nessun account: 2 richieste al minuto per IP e per modello, con hosting in Francia.",
+        "en": "No key and no account: 2 requests per minute per IP and per model, hosted in France."
+      },
+      "details": {
+        "it": "Endpoint pubblici OVHcloud utilizzabili in modo anonimo, senza registrazione: 33 modelli, strumenti accettati e corpo massimo di 2 MB. Il limite è di 2 richieste al minuto per IP e per modello, quindi va bene come riserva o per compiti brevi, non per un ciclo agentico lungo. Una chiave autenticata alza il limite a 400 richieste al minuto, ma richiede un progetto Public Cloud con metodo di pagamento; in quel caso il provider si collega con la chiave. OVHcloud dichiara che i dati non vengono conservati né condivisi, e l'hosting è a Gravelines, in Francia.",
+        "en": "Public OVHcloud endpoints usable anonymously, without signup: 33 models, tools accepted and a 2 MB body limit. The cap is 2 requests per minute per IP and per model, so it suits a reserve slot or short tasks rather than a long agentic loop. An authenticated key raises the limit to 400 requests per minute but needs a Public Cloud project with a payment method; the provider then connects with that key. OVHcloud states that data is neither stored nor shared, and hosting is in Gravelines, France."
+      },
+      "limits": {
+        "it": "2 richieste al minuto per IP e per modello, corpo massimo 2 MB; nessun limite giornaliero documentato. Con una chiave autenticata (progetto Public Cloud con carta) il limite sale a 400 richieste al minuto.",
+        "en": "2 requests per minute per IP and per model, 2 MB maximum body; no documented daily cap. With an authenticated key (Public Cloud project with a card) the limit rises to 400 requests per minute."
+      },
+      "privacy": {
+        "text": {
+          "it": "OVHcloud dichiara che i dati non vengono conservati né condivisi e che non c'è addestramento. Nessuna impostazione da attivare.",
+          "en": "OVHcloud states that data is neither stored nor shared and that no training happens. Nothing to enable."
+        },
+        "trainsOnPrompts": false
+      },
+      "region": {
+        "it": "Hosting europeo a Gravelines, Francia: i dati restano nell'UE.",
+        "en": "European hosting in Gravelines, France: data stays in the EU."
+      },
+      "signupUrl": "https://www.ovhcloud.com/en/public-cloud/ai-endpoints/",
+      "discovery": {
+        "kind": "anonymousList",
+        "url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models"
+      },
+      "sources": [
+        {
+          "url": "https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-capabilities",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "orcarouter",
+      "label": "OrcaRouter",
+      "status": "advanced",
+      "stability": "rotating",
+      "omp": {
+        "custom": {
+          "id": "orcarouter",
+          "baseUrl": "https://api.orcarouter.ai/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Chiave con account GitHub non appena creato (oppure 20 $ spesi una volta): 10 richieste al minuto e 50 al giorno.",
+        "en": "A key whose GitHub account is not brand new (or $20 spent once): 10 requests per minute and 50 per day."
+      },
+      "details": {
+        "it": "Router con alias gratuiti -free e un modello orcarouter/free. Il requisito è un account GitHub con una certa anzianità per il proprietario del workspace, oppure 20 $ spesi una volta sola: senza, l'accesso ai free viene negato (err_free_access_denied). Dal tier si ottengono 10 richieste al minuto e 50 al giorno a costo zero, 20 e 800 dopo i 20 $, con alcune eccezioni a 50 e 250. C'è anche un tetto sulla lunghezza del prompt, non pubblicato (err_free_prompt_cap). Gli errori sono distinti e non c'è ripiego automatico a modelli a pagamento. OrcaRouter dichiara solo chat_completions: la prova verifica le chiamate a strumenti.",
+        "en": "Router with -free aliases and an orcarouter/free model. The requirement is a GitHub account of some age for the workspace owner, or $20 spent once: otherwise free access is denied (err_free_access_denied). The tier gives 10 requests per minute and 50 per day at zero cost, 20 and 800 after the $20, with some models at 50 and 250. There is also an unpublished prompt-length cap (err_free_prompt_cap). Errors are distinct and there is no automatic fallback to paid models. OrcaRouter only declares chat_completions: the probe checks tool calls."
+      },
+      "limits": {
+        "it": "10 richieste al minuto e 50 al giorno con account GitHub datato; 20 e 800 dopo 20 $ spesi una volta; alcuni modelli hanno 50 richieste al minuto e 250 al giorno. Reset giornaliero UTC e tetto del prompt non pubblicato.",
+        "en": "10 requests per minute and 50 per day with an aged GitHub account; 20 and 800 after $20 spent once; some models get 50 per minute and 250 per day. Daily UTC reset and an unpublished prompt cap."
+      },
+      "privacy": {
+        "text": {
+          "it": "OrcaRouter non dichiara come tratta i dati: valgono le policy dei provider upstream. Nessuna impostazione da attivare.",
+          "en": "OrcaRouter does not declare how it handles data: the upstream providers' policies apply. Nothing to enable."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia; l'operatore ha sede a Singapore.",
+        "en": "No declared restriction for Italy; the operator is based in Singapore."
+      },
+      "signupUrl": "https://www.orcarouter.ai",
+      "discovery": {
+        "kind": "orcaRouter",
+        "url": "https://api.orcarouter.ai/v1/models"
+      },
+      "sources": [
+        {
+          "url": "https://docs.orcarouter.ai/routing/free-models",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://api.orcarouter.ai/api/free-package/public",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "nous",
+      "label": "Nous Portal",
+      "status": "advanced",
+      "stability": "rotating",
+      "omp": {
+        "custom": {
+          "id": "nous",
+          "baseUrl": "https://inference-api.nousresearch.com/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Account Nous Portal gratuito e chiave: i modelli :free sono pochi e cambiano, oggi uno.",
+        "en": "A free Nous Portal account and key: :free models are few and change, today one."
+      },
+      "details": {
+        "it": "Piano Free a costo zero, senza carta e senza crediti: la chiave si crea nel portale Nous e si collega come provider «nous». Entrano solo i modelli con suffisso :free e prezzo zero; oggi è uno solo (upstage/solar-mini-4-5:free, con strumenti e 512K di contesto), quindi conviene tenerlo come riserva. I limiti non sono pubblicati. La Privacy Mode del portale è opzionale: attivala per evitare conservazione e addestramento sui payload.",
+        "en": "Free plan at zero cost, no card and no credits: the key is created in the Nous portal and connects as the «nous» provider. Only models with the :free suffix and a zero price qualify; today there is just one (upstage/solar-mini-4-5:free, with tools and 512K context), so keep it as a reserve. Limits are not published. Privacy Mode in the portal is optional: turn it on to avoid storage and training on payloads."
+      },
+      "limits": {
+        "it": "Limiti non pubblicati. Il piano Free è a costo zero e senza crediti; i modelli :free sono pochi e possono sparire da un giorno all'altro.",
+        "en": "Limits are not published. The Free plan costs nothing and needs no credits; :free models are few and can disappear overnight."
+      },
+      "privacy": {
+        "text": {
+          "it": "Senza Privacy Mode il portale Nous può usare i payload per l'addestramento: attivala nel portale. Nessun altro interruttore.",
+          "en": "Without Privacy Mode the Nous portal may use payloads for training: enable it in the portal. No other switch."
+        },
+        "settingUrl": "https://portal.nousresearch.com",
+        "settingLabel": {
+          "it": "Privacy Mode",
+          "en": "Privacy Mode"
+        },
+        "trainsOnPrompts": true
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia; hosting negli Stati Uniti.",
+        "en": "No declared restriction for Italy; hosting in the United States."
+      },
+      "signupUrl": "https://portal.nousresearch.com",
+      "discovery": {
+        "kind": "nous",
+        "url": "https://inference-api.nousresearch.com/v1/models"
+      },
+      "sources": [
+        {
+          "url": "https://mvalentsev.github.io/awesome-free-ai-coding/providers/nous-portal",
+          "checkedAt": "2026-12-04"
+        },
+        {
+          "url": "https://inference-api.nousresearch.com/v1/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "alibaba-model-studio",
+      "label": "Alibaba Model Studio (Qwen)",
+      "status": "advanced",
+      "stability": "trial",
+      "omp": {
+        "custom": {
+          "id": "alibaba-model-studio",
+          "baseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Chiave Alibaba Cloud Model Studio: 1 milione di token gratuiti per modello per 90 giorni, senza carta.",
+        "en": "An Alibaba Cloud Model Studio key: 1 million free tokens per model for 90 days, no card."
+      },
+      "details": {
+        "it": "I nuovi account ricevono 1 milione di token gratuiti per modello, validi 90 giorni, nella regione Singapore, senza carta; prima dell'attivazione va completata la scheda dell'account. L'endpoint compatibile OpenAI è dashscope-intl e serve le famiglie Qwen, compresi i Qwen Coder utili a un agente. Passati i 90 giorni o la quota, la stessa chiave continua a funzionare a consumo: è una prova, non un piano gratuito permanente. L'hosting è a Singapore e Alibaba non si impegna pubblicamente a non usare i dati per l'addestramento.",
+        "en": "New accounts get 1 million free tokens per model, valid for 90 days, in the Singapore region, without a card; the account profile must be completed before activation. The OpenAI-compatible endpoint is dashscope-intl and serves the Qwen families, including the Qwen Coder models useful to an agent. After 90 days or the quota the same key keeps working on a pay-per-use basis: this is a trial, not a permanent free plan. Hosting is in Singapore and Alibaba makes no public commitment against training on the data."
+      },
+      "limits": {
+        "it": "1 milione di token gratuiti per modello, validi 90 giorni dalla creazione dell'account; durante la prova il limite è di 600 richieste al minuto e 1 milione di token al minuto. Scaduta la quota o i 90 giorni la stessa chiave fattura a consumo.",
+        "en": "1 million free tokens per model, valid for 90 days from account creation; during the trial the cap is 600 requests per minute and 1 million tokens per minute. Once the quota or the 90 days run out the same key bills per use."
+      },
+      "privacy": {
+        "text": {
+          "it": "Alibaba non pubblica per Model Studio un impegno a non usare i dati per l'addestramento e l'hosting è a Singapore: i dati escono dall'UE. Nessuna impostazione da attivare.",
+          "en": "Alibaba publishes no commitment against training on Model Studio data and hosting is in Singapore: data leaves the EU. Nothing to enable."
+        }
+      },
+      "region": {
+        "it": "La quota gratuita è legata alla regione Singapore; nessun blocco per l'Italia, ma i dati escono dall'UE.",
+        "en": "The free quota is tied to the Singapore region; no restriction for Italy, but data leaves the EU."
+      },
+      "signupUrl": "https://www.alibabacloud.com/product/modelstudio",
+      "keysUrl": "https://www.alibabacloud.com/help/en/model-studio/get-api-key",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "alibaba-model-studio/qwen3*"
+        ],
+        "requiresFreeAccount": false
+      },
+      "sources": [
+        {
+          "url": "https://www.alibabacloud.com/help/en/model-studio/new-free-quota",
+          "checkedAt": "2026-11-19"
+        },
+        {
+          "url": "https://www.alibabacloud.com/help/en/model-studio/rate-limit",
+          "checkedAt": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "modelscope",
+      "label": "ModelScope API-Inference",
+      "status": "advanced",
+      "stability": "quota",
+      "omp": {
+        "custom": {
+          "id": "modelscope",
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "api": "openai-completions",
+          "auth": "apiKey"
+        }
+      },
+      "requirement": {
+        "it": "Chiave con account Alibaba Cloud e verifica dell'identità: chiamate gratuite con quota a consumo, servizio dichiarato non commerciale.",
+        "en": "A key with an Alibaba Cloud account and identity verification: free calls on a metered quota, a service declared non-commercial."
+      },
+      "details": {
+        "it": "L'API-Inference di ModelScope si usa con un token creato dopo aver collegato un account Alibaba Cloud e completato la verifica dell'identità (real-name), cosa che per un utente italiano richiede passaporto o documenti accettati dalla piattaforma. Le chiamate gratuite sono conteggiate a consumo (Magicube): il vecchio limite di 2000 chiamate al giorno non compare più nella documentazione ufficiale e il reset è a mezzanotte di Pechino. Il servizio è dichiarato non commerciale, senza garanzie di concorrenza o SLA, e i dati sono trattati in Cina: usalo solo se accetti questi termini.",
+        "en": "ModelScope API-Inference requires a token created after linking an Alibaba Cloud account and completing identity verification (real-name), which for an Italian user means a passport or documents the platform accepts. Free calls are metered (Magicube): the old 2000-calls-per-day figure is no longer in the official documentation and the reset is at midnight Beijing time. The service is declared non-commercial, with no concurrency or SLA guarantees, and data is processed in China: use it only if you accept those terms."
+      },
+      "limits": {
+        "it": "Quota gratuita a consumo con conteggio Magicube; il vecchio limite di 2000 chiamate al giorno non è più nella documentazione ufficiale. Reset a mezzanotte di Pechino (UTC+8).",
+        "en": "Free metered quota counted in Magicube; the old 2000-calls-per-day figure is no longer in the official documentation. Reset at midnight Beijing time (UTC+8)."
+      },
+      "privacy": {
+        "text": {
+          "it": "ModelScope dichiara il servizio non commerciale e non pubblica come tratta i prompt; i dati sono trattati in Cina. Nessuna impostazione da attivare.",
+          "en": "ModelScope declares the service non-commercial and does not publish how it handles prompts; data is processed in China. Nothing to enable."
+        }
+      },
+      "region": {
+        "it": "Servizio in Cina: i dati escono dall'UE e l'account richiede la verifica dell'identità.",
+        "en": "Service in China: data leaves the EU and the account requires identity verification."
+      },
+      "signupUrl": "https://modelscope.cn/my/myaccesstoken",
+      "discovery": {
+        "kind": "ompAllowlist",
+        "ids": [
+          "modelscope/*"
+        ],
+        "requiresFreeAccount": false
+      },
+      "sources": [
+        {
+          "url": "https://www.modelscope.ai/docs/model-service/API-Inference/limits",
+          "checkedAt": "2026-11-19"
+        },
+        {
+          "url": "https://modelscope.cn/headlines/article/795",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "opencode-zen",
+      "label": "OpenCode Zen",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Non usabile: i modelli gratuiti di Zen rispondono solo dentro l'app OpenCode, via API arriva 403.",
+        "en": "Not usable: Zen's free models only answer inside the OpenCode app, the API returns 403."
+      },
+      "details": {
+        "it": "OpenCode Zen serve i propri modelli gratuiti solo al client OpenCode: da qualsiasi altro programma la risposta è 403 FreeTierError, e omp lo dice esplicitamente. Le chiavi di Zen continuano a funzionare per i modelli a pagamento del Console, che però non interessano alla role free. Per questo Zen resta nel catalogo solo come spiegazione.",
+        "en": "OpenCode Zen serves its free models only to the OpenCode client: any other program gets 403 FreeTierError, and omp says so explicitly. Zen keys keep working for the paid Console models, which are irrelevant to the free role. Zen therefore stays in the catalog only as an explanation."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito utilizzabile da Studio: la quota free esiste solo dentro l'app OpenCode.",
+        "en": "No free limit usable from Studio: the free quota exists only inside the OpenCode app."
+      },
+      "privacy": {
+        "text": {
+          "it": "I modelli gratuiti di Zen possono usare i prompt per l'addestramento secondo le regole di OpenCode.",
+          "en": "Zen's free models may use prompts for training under OpenCode's rules."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione geografica dichiarata; server negli Stati Uniti.",
+        "en": "No declared geographic restriction; servers in the United States."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "I gratuiti rispondono solo dentro OpenCode: via API arriva 403 FreeTierError.",
+        "en": "Free models only answer inside OpenCode: the API returns 403 FreeTierError."
+      },
+      "sources": [
+        {
+          "url": "https://opencode.ai/docs/console/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "commandcode",
+      "label": "Command Code",
+      "status": "excluded",
+      "stability": "trial",
+      "requirement": {
+        "it": "Non gratuito via API: i free esistono solo dentro il suo CLI, con un piano da almeno 1 $ al mese.",
+        "en": "Not free over the API: free access only exists inside its CLI, with a plan of at least $1 per month."
+      },
+      "details": {
+        "it": "Command Code include modelli gratuiti solo nel proprio CLI e solo con un abbonamento da almeno 1 $ al mese; l'accesso alla Provider API costa 15 $ al mese in più. Non esiste quindi un percorso gratuito per un agente esterno come omp, e la role free non può usarlo.",
+        "en": "Command Code bundles free models only in its own CLI and only with a subscription of at least $1 per month; Provider API access costs another $15 per month. There is no free path for an external agent such as omp, so the free role cannot use it."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito per l'API: l'uso via API richiede il piano Provider da 15 $ al mese.",
+        "en": "No free API limit: API use requires the $15 per month Provider plan."
+      },
+      "privacy": {
+        "text": {
+          "it": "Command Code non dichiara come tratta i prompt dei modelli gratuiti usati dal CLI.",
+          "en": "Command Code does not declare how it handles prompts for the free models used by the CLI."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia; server negli Stati Uniti.",
+        "en": "No declared restriction for Italy; servers in the United States."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Free solo dentro il CLI con un piano da almeno 1 $/mese; la Provider API costa 15 $/mese in più.",
+        "en": "Free only inside the CLI with a plan of at least $1/month; the Provider API costs an extra $15/month."
+      },
+      "sources": [
+        {
+          "url": "https://commandcode.ai/pricing",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "cline-pass",
+      "label": "Cline (ClinePass)",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Non usabile via API: i modelli gratuiti promozionali esistono solo nell'estensione e nel CLI Cline.",
+        "en": "Not usable over the API: the promotional free models only exist in the Cline extension and CLI."
+      },
+      "details": {
+        "it": "ClinePass include modelli gratuiti in promozione, ma li serve solo all'estensione e al CLI di Cline: l'API non è aperta ad altri client, quindi omp non può usarli. Le voci cline-free del catalogo di omp restano visibili ma non c'è modo di chiamarle gratuitamente da Studio.",
+        "en": "ClinePass bundles promotional free models, but serves them only to the Cline extension and CLI: the API is not open to other clients, so omp cannot use them. The cline-free entries in omp's catalog remain visible but there is no way to call them for free from Studio."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito per l'API: la promozione vale solo dentro gli strumenti Cline.",
+        "en": "No free API limit: the promotion applies only inside Cline's tools."
+      },
+      "privacy": {
+        "text": {
+          "it": "I modelli gratuiti di ClinePass seguono le regole di Cline, non una policy API separata.",
+          "en": "ClinePass free models follow Cline's rules, not a separate API policy."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione geografica dichiarata per l'Italia.",
+        "en": "No declared geographic restriction for Italy."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Free solo nell'estensione e nel CLI Cline, mai via API.",
+        "en": "Free only in the Cline extension and CLI, never over the API."
+      },
+      "sources": [
+        {
+          "url": "https://docs.cline.bot/getting-started/free-models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral La Plateforme",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Nessuna API gratuita: il Free mode non include le chiamate API e le chiavi richiedono la fatturazione.",
+        "en": "No free API: Free mode does not include API calls and keys require billing."
+      },
+      "details": {
+        "it": "La documentazione di Mistral dice che il Free mode non dà accesso all'API: creare una chiave richiede l'attivazione della fatturazione pay-as-you-go, e le chiamate senza credito tornano 402 «code 2314» oppure 429 «code 1300» con limite zero. Una vecchia pagina descriveva una modalità di valutazione gratuita, ma è in conflitto con le regole di fatturazione attuali: finché il conflitto non si risolve, Mistral non può stare nella role free.",
+        "en": "Mistral's documentation says Free mode does not give API access: creating a key requires enabling pay-as-you-go billing, and calls without credit return 402 «code 2314» or 429 «code 1300» with a zero limit. An older page described a free evaluation mode, but it conflicts with the current billing rules: until that conflict is resolved Mistral cannot be in the free role."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito: le chiavi API esistono solo con fatturazione attiva.",
+        "en": "No free limit: API keys only exist with billing enabled."
+      },
+      "privacy": {
+        "text": {
+          "it": "Con la fatturazione attiva valgono i termini a pagamento di Mistral; il free mode senza API non è regolato per l'uso da un agente.",
+          "en": "With billing enabled Mistral's paid terms apply; the API-less free mode is not regulated for agent use."
+        }
+      },
+      "region": {
+        "it": "Servizio europeo, disponibile dall'Italia.",
+        "en": "European service, available from Italy."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Free mode senza API: 402 code 2314 e 429 code 1300 con limite 0; le chiavi richiedono la fatturazione.",
+        "en": "Free mode without an API: 402 code 2314 and 429 code 1300 with a zero limit; keys require billing."
+      },
+      "sources": [
+        {
+          "url": "https://docs.mistral.ai/admin/billing-usage/usage-limits",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://docs.mistral.ai/api/",
+          "checkedAt": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "cerebras",
+      "label": "Cerebras",
+      "status": "excluded",
+      "stability": "trial",
+      "requirement": {
+        "it": "Solo credito di prova: 5 $ una volta, con carta, che scadono dopo 30 giorni.",
+        "en": "Trial credit only: $5 once, with a card, expiring after 30 days."
+      },
+      "details": {
+        "it": "Da ottobre 2026 Cerebras ha sostituito il piano gratuito continuativo con un credito di prova da 5 $, che richiede un metodo di pagamento verificato e scade dopo 30 giorni. Durante la prova gpt-oss-120b ha un contesto di 65K invece di 131K e 5 richieste al minuto. Non è un piano gratuito su cui una role possa contare: alla scadenza tutto si ferma.",
+        "en": "In October 2026 Cerebras replaced its ongoing free tier with a $5 trial credit that requires a verified payment method and expires after 30 days. During the trial gpt-oss-120b has a 65K context instead of 131K and 5 requests per minute. It is not a free plan a role can rely on: everything stops at expiry."
+      },
+      "limits": {
+        "it": "Credito di 5 $ valido 30 giorni; 5 richieste al minuto e 1 milione di token al giorno durante la prova. Scaduto il credito le chiamate falliscono finché non ricarichi.",
+        "en": "$5 credit valid for 30 days; 5 requests per minute and 1 million tokens per day during the trial. Once the credit expires, calls fail until you top up."
+      },
+      "privacy": {
+        "text": {
+          "it": "Cerebras non usa i dati dell'API per addestrare. Il credito di prova non cambia le condizioni sulla privacy.",
+          "en": "Cerebras does not train on API data. The trial credit does not change the privacy terms."
+        }
+      },
+      "region": {
+        "it": "Disponibile in Italia; server negli Stati Uniti.",
+        "en": "Available in Italy; servers in the United States."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "5 $ una tantum con carta, scadono in 30 giorni: è una prova, non un piano gratuito.",
+        "en": "$5 once with a card, expiring in 30 days: a trial, not a free plan."
+      },
+      "sources": [
+        {
+          "url": "https://www.cerebras.ai/pricing",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://inference-docs.cerebras.ai/support/rate-limits",
+          "checkedAt": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "together",
+      "label": "Together AI",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Non gratuito: acquisto minimo di 15 $ e un solo modello a prezzo zero.",
+        "en": "Not free: a $15 minimum purchase and a single zero-priced model."
+      },
+      "details": {
+        "it": "Together richiede un acquisto minimo di 15 $ per usare l'API; nel listino resta un solo modello a prezzo zero (Ternary Bonsai 27B), che non è adatto al lavoro di un subagente. Non esiste quindi un percorso gratuito utile alla role, e i modelli a pagamento non possono entrarci.",
+        "en": "Together requires a $15 minimum purchase to use the API; the price list keeps a single zero-priced model (Ternary Bonsai 27B), which is unsuitable for a subagent's work. There is therefore no free path useful to the role, and paid models cannot join it."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito: serve un acquisto minimo di 15 $ e i modelli hanno prezzi per token.",
+        "en": "No free limit: a $15 minimum purchase is required and models are priced per token."
+      },
+      "privacy": {
+        "text": {
+          "it": "I termini a pagamento di Together valgono per l'API; non c'è un livello gratuito con condizioni diverse.",
+          "en": "Together's paid terms apply to the API; there is no free tier with different terms."
+        }
+      },
+      "region": {
+        "it": "Disponibile in Italia; server negli Stati Uniti.",
+        "en": "Available in Italy; servers in the United States."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Acquisto minimo di 15 $; un solo modello a prezzo zero.",
+        "en": "$15 minimum purchase; a single zero-priced model."
+      },
+      "sources": [
+        {
+          "url": "https://www.together.ai/pricing",
+          "checkedAt": "2026-12-13"
+        },
+        {
+          "url": "https://docs.together.ai/docs/billing-credits",
+          "checkedAt": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face Inference Providers",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Nessun credito per gli account gratuiti: i crediti mensili arrivano solo con PRO da 9 $ al mese.",
+        "en": "No credit for free accounts: monthly credits only come with PRO at $9 per month."
+      },
+      "details": {
+        "it": "Gli account Hugging Face gratuiti non ricevono credito per gli Inference Providers: ogni chiamata al router viene addebitata. Il piano PRO da 9 $ al mese include 2 $ di crediti, che bastano per poche richieste e non sono un piano gratuito. Senza credito l'API risponde con un errore di fatturazione, quindi il provider resta fuori dalla role.",
+        "en": "Free Hugging Face accounts receive no credit for Inference Providers: every router call is billed. The $9 per month PRO plan includes $2 of credits, enough for a handful of requests and not a free plan. Without credit the API answers with a billing error, so the provider stays out of the role."
+      },
+      "limits": {
+        "it": "Nessun credito gratuito; il piano PRO dà 2 $ al mese di crediti che finiscono subito.",
+        "en": "No free credit; the PRO plan gives $2 per month of credits, which run out quickly."
+      },
+      "privacy": {
+        "text": {
+          "it": "Il router Hugging Face gira sui provider upstream scelti: valgono le loro policy, non un livello gratuito di Hugging Face.",
+          "en": "The Hugging Face router runs on the upstream providers it picks: their policies apply, not a Hugging Face free tier."
+        }
+      },
+      "region": {
+        "it": "Disponibile in Italia; l'elaborazione dipende dal provider upstream.",
+        "en": "Available in Italy; processing depends on the upstream provider."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Gli account gratuiti non hanno credito; PRO costa 9 $ e dà 2 $ di crediti al mese.",
+        "en": "Free accounts have no credit; PRO costs $9 and gives $2 of credits per month."
+      },
+      "sources": [
+        {
+          "url": "https://huggingface.co/docs/inference-providers/pricing",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "vercel-ai-gateway",
+      "label": "Vercel AI Gateway",
+      "status": "excluded",
+      "stability": "trial",
+      "requirement": {
+        "it": "Credito di 5 $ ogni 30 giorni, ma con carta obbligatoria e nessun modello a prezzo zero.",
+        "en": "A $5 credit every 30 days, but a card is required and no model is priced at zero."
+      },
+      "details": {
+        "it": "Vercel AI Gateway regala 5 $ di credito ogni 30 giorni su un sottoinsieme di modelli, ma richiede un metodo di pagamento e non espone modelli a prezzo zero: il credito è denaro, non gratuità per costruzione. Esaurito il credito le chiamate si fermano o passano a pagamento, quindi il provider non può stare in una role che non deve mai fatturare.",
+        "en": "Vercel AI Gateway gives $5 of credit every 30 days on a subset of models, but requires a payment method and exposes no zero-priced models: the credit is money, not free-by-construction access. Once the credit is used the calls stop or become billable, so the provider cannot sit in a role that must never bill."
+      },
+      "limits": {
+        "it": "5 $ di credito ogni 30 giorni su un sottoinsieme di modelli; nessun modello a prezzo zero.",
+        "en": "$5 of credit every 30 days on a subset of models; no zero-priced model."
+      },
+      "privacy": {
+        "text": {
+          "it": "Vercel instrada verso i provider upstream: valgono le loro policy.",
+          "en": "Vercel routes to upstream providers: their policies apply."
+        }
+      },
+      "region": {
+        "it": "Disponibile in Italia; l'elaborazione dipende dal provider upstream.",
+        "en": "Available in Italy; processing depends on the upstream provider."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Credito e non prezzo zero, con carta obbligatoria.",
+        "en": "Credit rather than zero price, with a mandatory card."
+      },
+      "sources": [
+        {
+          "url": "https://vercel.com/docs/ai-gateway/pricing",
+          "checkedAt": "2026-11-13"
+        }
+      ]
+    },
+    {
+      "id": "chutes",
+      "label": "Chutes",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Nessun piano gratuito: il free tier è stato chiuso il 15 marzo 2026.",
+        "en": "No free plan: the free tier was closed on 15 March 2026."
+      },
+      "details": {
+        "it": "Chutes ha chiuso il piano gratuito il 15 marzo 2026 e la pagina dei prezzi dichiara che non esiste un free tier. L'API richiede credito prepagato e le chiamate senza saldo falliscono: non c'è nulla da mettere nella role free.",
+        "en": "Chutes closed its free tier on 15 March 2026 and the pricing page states there is no free tier. The API needs prepaid credit and calls without a balance fail: there is nothing to put in the free role."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito: serve credito prepagato.",
+        "en": "No free limit: prepaid credit is required."
+      },
+      "privacy": {
+        "text": {
+          "it": "Non c'è un livello gratuito di cui descrivere la privacy: valgono i termini a pagamento.",
+          "en": "There is no free tier whose privacy could be described: the paid terms apply."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia.",
+        "en": "No declared restriction for Italy."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Free tier chiuso il 15/03/2026.",
+        "en": "Free tier closed on 2026-03-15."
+      },
+      "sources": [
+        {
+          "url": "https://chutes.ai/pricing",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "qwen-portal",
+      "label": "Qwen Portal",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "La quota gratuita OAuth è stata chiusa il 15 aprile 2026.",
+        "en": "The free OAuth quota was closed on 15 April 2026."
+      },
+      "details": {
+        "it": "Il portale Qwen offriva una quota gratuita tramite login OAuth; la promozione è terminata il 15 aprile 2026 e l'accesso resta solo per i piani a pagamento di Alibaba. Per un agente che deve restare a costo zero non c'è più nulla da usare.",
+        "en": "The Qwen portal offered a free quota through OAuth login; the promotion ended on 15 April 2026 and access now only remains for Alibaba's paid plans. For an agent that must stay at zero cost there is nothing left to use."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito dopo la chiusura della quota OAuth.",
+        "en": "No free limit after the OAuth quota closed."
+      },
+      "privacy": {
+        "text": {
+          "it": "Valgono i termini di Alibaba per i piani a pagamento.",
+          "en": "Alibaba's paid-plan terms apply."
+        }
+      },
+      "region": {
+        "it": "Servizio internazionale, disponibile dall'Italia.",
+        "en": "International service, available from Italy."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Quota OAuth gratuita chiusa il 15/04/2026.",
+        "en": "Free OAuth quota closed on 2026-04-15."
+      },
+      "sources": [
+        {
+          "url": "https://portal.qwen.ai",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "novita",
+      "label": "Novita AI",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Nessun modello a prezzo zero: Ling non è più gratuito e i modelli costano per token.",
+        "en": "No zero-priced model: Ling is no longer free and models cost per token."
+      },
+      "details": {
+        "it": "Novita offriva Ling come modello gratuito, ma ora è a pagamento (3000 e 9000 $ per milione di token secondo il listino). Gli altri modelli sono tutti a consumo e non ci sono crediti gratuiti continuativi: il provider è escluso dalla role free.",
+        "en": "Novita used to offer Ling as a free model, but it is now paid ($3000 and $9000 per million tokens on the price list). All other models are metered and there is no ongoing free credit: the provider is excluded from the free role."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito: i modelli sono fatturati per token.",
+        "en": "No free limit: models are billed per token."
+      },
+      "privacy": {
+        "text": {
+          "it": "Valgono le condizioni a pagamento di Novita; non c'è un livello gratuito separato.",
+          "en": "Novita's paid terms apply; there is no separate free tier."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia.",
+        "en": "No declared restriction for Italy."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Ling non è più a prezzo zero; non resta nessun modello gratuito.",
+        "en": "Ling is no longer zero-priced; no free model remains."
+      },
+      "sources": [
+        {
+          "url": "https://api.novita.ai/v3/openai/models",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "siliconflow",
+      "label": "SiliconFlow",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Free solo sulla piattaforma cinese con verifica dell'identità; quella internazionale dà 1 $ di credito.",
+        "en": "Free only on the Chinese platform with identity verification; the international one gives $1 of credit."
+      },
+      "details": {
+        "it": "SiliconFlow offre modelli gratuiti fino a 9 miliardi di parametri solo sul dominio .cn, che richiede la verifica dell'identità cinese (real-name). La piattaforma internazionale .com dà solo 1 $ di credito una volta e poi fattura a consumo. Per un utente italiano il percorso gratuito è di fatto impraticabile, quindi il provider resta fuori.",
+        "en": "SiliconFlow offers free models up to 9 billion parameters only on the .cn domain, which requires Chinese real-name verification. The international .com platform gives just $1 of credit once and then bills per use. For an Italian user the free path is effectively unusable, so the provider stays out."
+      },
+      "limits": {
+        "it": "Nessun limite gratuito praticabile dall'Italia: il free cinese richiede il real-name, quello internazionale è un credito di 1 $.",
+        "en": "No free limit usable from Italy: the Chinese free tier needs real-name verification, the international one is a $1 credit."
+      },
+      "privacy": {
+        "text": {
+          "it": "Sulla piattaforma cinese i dati sono trattati in Cina; su quella internazionale valgono i termini a pagamento.",
+          "en": "On the Chinese platform data is processed in China; on the international one the paid terms apply."
+        }
+      },
+      "region": {
+        "it": "Il livello gratuito è legato alla Cina; dall'Italia resta solo il credito internazionale.",
+        "en": "The free tier is tied to China; from Italy only the international credit remains."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Free ≤9B solo su .cn con real-name cinese; .com dà solo 1 $ di credito.",
+        "en": "Free ≤9B models only on .cn with Chinese real-name; .com gives only $1 of credit."
+      },
+      "sources": [
+        {
+          "url": "https://docs.siliconflow.com/en/userguide/rate-limits/rate-limit-and-upgradation",
+          "checkedAt": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "aihubmix",
+      "label": "AIHubMix",
+      "status": "excluded",
+      "stability": "trial",
+      "requirement": {
+        "it": "Solo 10 chiamate gratuite in tutto, poi serve una ricarica di almeno 1 $.",
+        "en": "Only 10 free calls in total, then a top-up of at least $1 is required."
+      },
+      "details": {
+        "it": "AIHubMix dà 10 chiamate gratuite in totale, dopodiché le quote giornaliere si sbloccano solo con una ricarica di almeno 1 $. Non è un piano gratuito né una prova lunga: una role che deve restare a costo zero non può contare su 10 richieste.",
+        "en": "AIHubMix gives 10 free calls in total; after that the daily quotas only unlock with a top-up of at least $1. It is neither a free plan nor a long trial: a role that must stay at zero cost cannot rely on 10 requests."
+      },
+      "limits": {
+        "it": "10 chiamate gratuite in tutto; dopo serve una ricarica di almeno 1 $.",
+        "en": "10 free calls in total; afterwards a top-up of at least $1 is needed."
+      },
+      "privacy": {
+        "text": {
+          "it": "AIHubMix è un aggregatore: valgono le policy dei provider upstream.",
+          "en": "AIHubMix is an aggregator: the upstream providers' policies apply."
+        }
+      },
+      "region": {
+        "it": "Nessuna restrizione dichiarata per l'Italia.",
+        "en": "No declared restriction for Italy."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "10 chiamate in totale, poi ricarica minima di 1 $.",
+        "en": "10 calls in total, then a $1 minimum top-up."
+      },
+      "sources": [
+        {
+          "url": "https://aihubmix.com/pricing",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "llm7",
+      "label": "LLM7",
+      "status": "excluded",
+      "stability": "quota",
+      "requirement": {
+        "it": "Non usabile: la chat richiede un token, la documentazione è rotta e i limiti sono minimi.",
+        "en": "Not usable: chat requires a token, the documentation is broken and limits are minimal."
+      },
+      "details": {
+        "it": "LLM7 espone un endpoint compatibile OpenAI ma la chat richiede un token, la documentazione non è raggiungibile e i limiti noti sono 10 richieste al minuto, 60 all'ora e 500000 token. Con queste premesse non è una base affidabile per la role free e resta nel catalogo solo come motivo di esclusione.",
+        "en": "LLM7 exposes an OpenAI-compatible endpoint but chat requires a token, the documentation is unreachable and the known limits are 10 requests per minute, 60 per hour and 500000 tokens. On those terms it is not a reliable base for the free role and stays in the catalog only as an exclusion note."
+      },
+      "limits": {
+        "it": "10 richieste al minuto, 60 all'ora e 500000 token, secondo le informazioni disponibili; nessuna documentazione ufficiale raggiungibile.",
+        "en": "10 requests per minute, 60 per hour and 500000 tokens according to available information; no official documentation reachable."
+      },
+      "privacy": {
+        "text": {
+          "it": "LLM7 non pubblica una policy raggiungibile su come tratta i prompt.",
+          "en": "LLM7 publishes no reachable policy on how it handles prompts."
+        }
+      },
+      "region": {
+        "it": "Ubicazione dei server non dichiarata.",
+        "en": "Server location not declared."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Chat con token, documentazione rotta e limiti minimi: non affidabile.",
+        "en": "Token-gated chat, broken docs and minimal limits: not reliable."
+      },
+      "sources": [
+        {
+          "url": "https://docs.llm7.io",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "github-models",
+      "label": "GitHub Models",
+      "status": "dead",
+      "stability": "quota",
+      "requirement": {
+        "it": "Servizio ritirato: API, playground e BYOK sono stati chiusi il 30 luglio 2026.",
+        "en": "Service retired: API, playground and BYOK were shut down on 30 July 2026."
+      },
+      "details": {
+        "it": "GitHub Models è stato ritirato completamente il 30 luglio 2026: l'API di inferenza, il catalogo e il playground non esistono più, e i token GitHub non servono più a chiamare modelli. L'entry resta solo per spiegare perché non compare più fra i provider gratuiti.",
+        "en": "GitHub Models was fully retired on 30 July 2026: the inference API, the catalog and the playground no longer exist, and GitHub tokens can no longer call models. The entry remains only to explain why it no longer appears among free providers."
+      },
+      "limits": {
+        "it": "Nessun limite: il servizio non esiste più.",
+        "en": "No limits: the service no longer exists."
+      },
+      "privacy": {
+        "text": {
+          "it": "Servizio chiuso: non c'è più alcun trattamento dei dati da descrivere.",
+          "en": "Service closed: there is no data processing left to describe."
+        }
+      },
+      "region": {
+        "it": "Non più disponibile in nessuna regione.",
+        "en": "No longer available in any region."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Ritirato il 30/07/2026: API, playground e BYOK chiusi.",
+        "en": "Retired on 2026-07-30: API, playground and BYOK closed."
+      },
+      "sources": [
+        {
+          "url": "https://github.blog/changelog/2026-07-30-github-models-is-being-fully-retired-on-july-30-2026",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    },
+    {
+      "id": "iflow",
+      "label": "iFlow",
+      "status": "dead",
+      "stability": "quota",
+      "requirement": {
+        "it": "Servizio chiuso il 17 aprile 2026.",
+        "en": "Service shut down on 17 April 2026."
+      },
+      "details": {
+        "it": "iFlow ha chiuso il servizio il 17 aprile 2026: gli endpoint non rispondono più e il client non è più mantenuto. L'entry resta solo per non riproporlo come provider gratuito.",
+        "en": "iFlow shut down on 17 April 2026: the endpoints no longer answer and the client is no longer maintained. The entry remains only so it is not proposed as a free provider again."
+      },
+      "limits": {
+        "it": "Nessun limite: il servizio non esiste più.",
+        "en": "No limits: the service no longer exists."
+      },
+      "privacy": {
+        "text": {
+          "it": "Servizio chiuso: non c'è più alcun trattamento dei dati da descrivere.",
+          "en": "Service closed: there is no data processing left to describe."
+        }
+      },
+      "region": {
+        "it": "Non più disponibile in nessuna regione.",
+        "en": "No longer available in any region."
+      },
+      "discovery": {
+        "kind": "none"
+      },
+      "excludedReason": {
+        "it": "Servizio chiuso il 17/04/2026.",
+        "en": "Service shut down on 2026-04-17."
+      },
+      "sources": [
+        {
+          "url": "https://github.com/pomoai/iflow-cli",
+          "checkedAt": "2026-12-13"
+        }
+      ]
+    }
+  ],
+  "modelHints": [
+    {
+      "pattern": "*/qwen*coder*",
+      "boost": 14,
+      "note": {
+        "it": "Qwen Coder: fra i migliori gratuiti per codice e chiamate a strumenti.",
+        "en": "Qwen Coder: among the best free models for code and tool calls."
+      }
+    },
+    {
+      "pattern": "*/deepseek*",
+      "boost": 12,
+      "note": {
+        "it": "Famiglia DeepSeek: ragionamento e codice solidi.",
+        "en": "DeepSeek family: solid reasoning and coding."
+      }
+    },
+    {
+      "pattern": "*/glm-4.7-flash*",
+      "boost": 12,
+      "note": {
+        "it": "GLM-4.7-Flash: 200K di contesto, strumenti e prezzo zero permanente.",
+        "en": "GLM-4.7-Flash: 200K context, tools and a permanent zero price."
+      }
+    },
+    {
+      "pattern": "*/kimi*",
+      "boost": 10
+    },
+    {
+      "pattern": "*/gpt-oss-120b*",
+      "boost": 10
+    },
+    {
+      "pattern": "*/qwen3*",
+      "boost": 8
+    },
+    {
+      "pattern": "google/gemini-*-flash*",
+      "boost": 8,
+      "note": {
+        "it": "Gemini Flash: contesto enorme e buon uso degli strumenti.",
+        "en": "Gemini Flash: huge context and good tool use."
+      }
+    },
+    {
+      "pattern": "*/devstral*",
+      "boost": 8
+    },
+    {
+      "pattern": "*/minimax*",
+      "boost": 6
+    },
+    {
+      "pattern": "*/nemotron*",
+      "boost": 6
+    },
+    {
+      "pattern": "*/glm-*",
+      "boost": 6
+    },
+    {
+      "pattern": "*/mistral-large*",
+      "boost": 6
+    },
+    {
+      "pattern": "*/llama-3.3-70b*",
+      "boost": 4
+    },
+    {
+      "pattern": "*/smollm*",
+      "boost": -12,
+      "note": {
+        "it": "Modello minuscolo: non regge un ciclo agentico.",
+        "en": "Tiny model: it cannot carry an agentic loop."
+      }
+    },
+    {
+      "pattern": "*/tinyllama*",
+      "boost": -12
+    },
+    {
+      "pattern": "*/llama-3.2-1b*",
+      "boost": -10
+    },
+    {
+      "pattern": "*/llama-3.2-3b*",
+      "boost": -8
+    },
+    {
+      "pattern": "*/phi-3*",
+      "boost": -8
+    },
+    {
+      "pattern": "*/gemma-3-4b*",
+      "boost": -8
+    },
+    {
+      "pattern": "*/llama-3-8b*",
+      "boost": -6
+    }
+  ],
+  "denylist": [
+    {
+      "pattern": "*/lyria*",
+      "reason": {
+        "it": "Modello audio per generare musica: non è una chat e non chiama strumenti.",
+        "en": "Audio model that generates music: not a chat model and it cannot call tools."
+      }
+    },
+    {
+      "pattern": "*/whisper*",
+      "reason": {
+        "it": "Trascrizione audio: non è una chat.",
+        "en": "Audio transcription: not a chat model."
+      }
+    },
+    {
+      "pattern": "*/*tts*",
+      "reason": {
+        "it": "Sintesi vocale: non è una chat.",
+        "en": "Text to speech: not a chat model."
+      }
+    },
+    {
+      "pattern": "*/orpheus*",
+      "reason": {
+        "it": "Sintesi vocale: non è una chat.",
+        "en": "Text to speech: not a chat model."
+      }
+    },
+    {
+      "pattern": "*/embed*",
+      "reason": {
+        "it": "Embedding: serve per la ricerca vettoriale, non per un subagente.",
+        "en": "Embedding model: made for vector search, not for a subagent."
+      }
+    },
+    {
+      "pattern": "*/rerank*",
+      "reason": {
+        "it": "Reranking: non produce testo per un agente.",
+        "en": "Reranking: produces no text for an agent."
+      }
+    },
+    {
+      "pattern": "*guard*",
+      "reason": {
+        "it": "Modello di moderazione o guardia: filtra contenuti invece di lavorare.",
+        "en": "Moderation or guard model: filters content instead of working."
+      }
+    },
+    {
+      "pattern": "*/moderation*",
+      "reason": {
+        "it": "Moderazione: non è una chat.",
+        "en": "Moderation: not a chat model."
+      }
+    },
+    {
+      "pattern": "*/image*",
+      "reason": {
+        "it": "Generazione o editing di immagini: non regge il lavoro di un subagente.",
+        "en": "Image generation or editing: unsuitable for a subagent's work."
+      }
+    }
+  ]
+}

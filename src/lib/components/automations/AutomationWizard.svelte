@@ -1,7 +1,7 @@
 <!-- AutomationWizard: Editor a 5 passi per la creazione e modifica delle automazioni.
      Conforme a AUT-019..AUT-024, AUT-044..AUT-051, AUT-060..AUT-062, AUT-074..AUT-078, AUT-099. -->
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, onMount } from 'svelte';
 	import type {
 		AutomationDraft,
 		AutomationDefinition,
@@ -20,6 +20,8 @@
 	import AutomationAssistant from './AutomationAssistant.svelte';
 	import ModelField from '#lib/components/models/ModelField.svelte';
 	import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
+	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+	import { FREE_AUTO_ROLE } from '#lib/freeModels/types.ts';
 	import {
 		IconSparkles,
 		IconCheck,
@@ -59,6 +61,33 @@
 
 	let currentStep = $state(untrack(() => initialStep ?? 0));
 	let isAiMode = $state(untrack(() => startWithAi ?? false));
+
+	// Il ruolo gratuito compare solo se Studio lo sta gestendo davvero (pool
+	// scritto e non vuoto). Un'automazione che lo usa già lo mostra comunque, in
+	// sola lettura, così il valore selezionato non sparisce dal campo.
+	onMount(() => {
+		void freeModelsStore.load();
+	});
+	const freeRoleAvailable = $derived(
+		freeModelsStore.view?.managed === true && (freeModelsStore.view?.pool.length ?? 0) > 0
+	);
+	const actionRole = $derived(
+		currentDraft?.definition.action.kind === 'prompt' ? currentDraft.definition.action.model : ''
+	);
+	const roleOptions = $derived<
+		Array<{ id: string; label: string; disabled?: boolean }>
+	>(
+		actionRole === FREE_AUTO_ROLE || freeRoleAvailable
+			? [
+					...STANDARD_ROLES.map((role) => ({ id: role.id, label: role.label })),
+					{
+						id: FREE_AUTO_ROLE,
+						label: freeRoleAvailable ? t('model_role_free') : t('model_role_free_unavailable'),
+						disabled: !freeRoleAvailable
+					}
+				]
+			: [...STANDARD_ROLES.map((role) => ({ id: role.id, label: role.label }))]
+	);
 
 	$effect(() => {
 		if (initialStep !== undefined) currentStep = initialStep;
@@ -690,10 +719,18 @@
 												bind:value={currentDraft.definition.action.model}
 												onchange={() => markManual('action.model')}
 											>
-												{#each STANDARD_ROLES as r (r.id)}
-													<option value={r.id}>{r.label}</option>
+												{#each roleOptions as r (r.id)}
+													<option value={r.id} disabled={r.disabled}>{r.label}</option>
 												{/each}
 											</select>
+											{#if actionRole === FREE_AUTO_ROLE}
+												<p class="field-hint">
+													{freeRoleAvailable ? t('model_role_free_hint') : t('model_role_free_unavailable')}
+												</p>
+												{#if freeRoleAvailable && !currentDraft.definition.action.allowPayAsYouGo}
+													<p class="field-hint">{t('model_role_free_payg_hint')}</p>
+												{/if}
+											{/if}
 										</div>
 									{:else}
 										<div class="field-group">
@@ -1481,6 +1518,13 @@
 		font-size: 0.84rem;
 		font-weight: 500;
 		color: var(--ink);
+	}
+
+	.field-group .field-hint {
+		margin: 0;
+		font-size: 0.76rem;
+		line-height: 1.35;
+		color: var(--ink-muted);
 	}
 
 	.text-input,

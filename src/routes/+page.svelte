@@ -89,6 +89,8 @@
 	import { ompChangelogStore } from '#lib/stores/ompChangelog.svelte.ts';
 	import type OmpChangelogModalSurface from '#lib/components/OmpChangelogModal.svelte';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
+	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+	import FreePoolNotice from '#lib/components/freeModels/FreePoolNotice.svelte';
 	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
 	import { backgroundJobs } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
@@ -978,6 +980,7 @@
 
 	onMount(() => {
 		void notificationManager.init();
+		void freeModelsStore.ensureListening();
 		laneLanding.init();
 		// I tool `corsia_*` passano dallo stesso percorso del click con Shift.
 		agentLanes.setHost({
@@ -6200,6 +6203,7 @@
 	     avvisi insieme si sovrapponevano. Ora e' un contenitore flex sopra la
 	     barra di stato, e l'ordine lo decide il flusso. -->
 	<div class="toast-stack">
+		<FreePoolNotice />
 		{#if laneStoreNotice && laneStoreNotice !== dismissedLaneStoreNotice}
 			<div class="floating-error-toast" role="alert" in:rvLift={{ duration: 150 }}>
 				<span class="floating-error-icon"><IconCircleAlert /></span>

@@ -301,6 +301,12 @@ pub fn read_model_roles_cached() -> HashMap<String, String> {
     roles
 }
 
+/// Vero per i ruoli che Studio scrive per i modelli gratuiti, con o senza `@`.
+fn is_free_role(model_or_role: &str) -> bool {
+    let trimmed = model_or_role.trim();
+    crate::free_models::is_free_role_selector(&format!("@{}", trimmed.trim_start_matches('@')))
+}
+
 /// Risolve il selettore modello effettivo a partire da ruolo o selettore esplicito.
 pub fn resolve_model_selector(model_or_role: &str, roles: &HashMap<String, String>) -> String {
     let trimmed = model_or_role.trim();
@@ -351,6 +357,19 @@ pub fn evaluate_with_usage(
     policy: &AutomationQuotaPolicy,
     usage_reports: &[Value],
 ) -> QuotaEvaluation {
+    // FREE-021: i ruoli scritti da Studio per i modelli gratuiti non hanno quote
+    // da valutare (e il loro valore e' una lista, non un selettore). Il ripiego
+    // su `tiny` e' gia' nella catena, non e' un consumo da bloccare qui.
+    if is_free_role(model_or_role) {
+        return QuotaEvaluation {
+            allowed: true,
+            provider: None,
+            remaining_pct: Some(100.0),
+            window: None,
+            reason: None,
+            usable_account_id: None,
+        };
+    }
     let roles = read_model_roles_cached();
     let resolved = resolve_model_selector(model_or_role, &roles);
     let resolved_clean = resolved.split(':').next().unwrap_or(&resolved).trim();
@@ -768,6 +787,17 @@ mod tests {
                 }]
             }]
         })
+    }
+
+    #[test]
+    fn i_ruoli_gratuiti_non_hanno_quote_da_valutare() {
+        // Il valore scritto da Studio e' una lista di modelli, non un selettore:
+        // senza il caso esplicito finirebbe in `unknown` e bloccherebbe il giro.
+        for role in ["free", "@free", "free-auto", "@free-auto"] {
+            let evaluation = evaluate_with_usage(role, &AutomationQuotaPolicy::default(), &[]);
+            assert!(evaluation.allowed, "ruolo {role} bloccato: {:?}", evaluation);
+            assert_eq!(evaluation.reason, None);
+        }
     }
 
     #[test]

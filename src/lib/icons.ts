@@ -137,6 +137,9 @@ export { default as IconRoleTask } from '@lucide/svelte/icons/split';
 export { default as IconRoleCommit } from '@lucide/svelte/icons/git-commit-horizontal';
 export { default as IconRoleAdvisor } from '@lucide/svelte/icons/shield-check';
 
+// Ruolo `free`: un regalo per il pool di modelli gratuiti gestito da Studio.
+export { default as IconGift } from '@lucide/svelte/icons/gift';
+
 // Gestione modelli: ciclo Ctrl+P, account, provider e plugin.
 export { default as IconCycle } from '@lucide/svelte/icons/repeat-2';
 export { default as IconAccount } from '@lucide/svelte/icons/circle-user-round';

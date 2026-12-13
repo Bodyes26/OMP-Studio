@@ -167,6 +167,10 @@ pub(crate) struct SessionHub {
     /// interattivo delle automazioni: quello resta preso per tutta la vita
     /// della sessione e bloccherebbe l'avanzamento per sempre.
     running: AtomicBool,
+    /// Ultimo modello noto di questa sessione (FREE-015): `auto_retry_end` non
+    /// porta il modello, e il guasto da segnalare e' quello in uso. Lo aggiorna
+    /// `free_models::observe_frame` leggendo i pochi frame che lo nominano.
+    active_model: Mutex<Option<String>>,
 }
 
 impl SessionHub {
@@ -174,6 +178,7 @@ impl SessionHub {
         Self {
             response_gate: Mutex::new(()),
             running: AtomicBool::new(false),
+            active_model: Mutex::new(None),
             inner: Mutex::new(HubInner {
                 next_seq: 1,
                 backlog: VecDeque::new(),
@@ -194,6 +199,15 @@ impl SessionHub {
     /// che si aggancia vede ogni frame una volta sola.
     pub(crate) fn publish(&self, kind: &str, frame: String) {
         self.track_run(kind, &frame);
+        // FREE-015: ogni frame di ogni sessione passa di qui, quindi e' il posto
+        // giusto per accorgersi di un modello del pool che fallisce. `observe_frame`
+        // esce subito per i tipi che non gli interessano.
+        {
+            let mut active = self.active_model.lock();
+            if let Some(model) = crate::free_models::observe_frame(kind, &frame, active.as_deref()) {
+                *active = Some(model);
+            }
+        }
         let mut inner = self.inner.lock();
         let seq = inner.next_seq;
         inner.next_seq += 1;

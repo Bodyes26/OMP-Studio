@@ -20,7 +20,7 @@ static CONFIG_MUTATION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new((
 #[cfg(test)]
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn mutation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+pub(crate) fn mutation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
     CONFIG_MUTATION_LOCK
         .lock()
         .map_err(|_| {
@@ -32,7 +32,7 @@ fn mutation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
         })
 }
 
-fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml::Mapping>, String> {
+pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml::Mapping>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -302,28 +302,53 @@ impl From<AvailableModel> for ModelDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomModelDef {
     pub id: String,
     pub name: String,
+    // I campi assenti non vengono riscritti: `null` in `models.yml` non e' un
+    // valore valido per omp e "campo assente" significa "lascia com'e'".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomProviderDef {
     pub base_url: String,
+    /// Redatta quando la configurazione arriva da un'altra macchina (RV-L1): il
+    /// valore assente non deve cancellare la chiave gia' presente su questa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
+    /// `apiKey`, `none` o `oauth`: lo schema dei provider personalizzati di omp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    /// Scoperta lato omp (`openai-models-list`…): un valore opaco, perche' omp
+    /// puo' aggiungerne campi senza una nuova release di Studio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<serde_json::Value>,
+    /// Un provider che scopre i modelli da solo (`discovery`) puo' non averne
+    /// nessuno scritto: omp lo accetta e anche la lettura deve.
+    #[serde(default)]
     pub models: Vec<CustomModelDef>,
+    /// Chiavi scritte a mano (headers, compat, requestMetadata…): sopravvivono a
+    /// ogni riscrittura di Studio, che non le conosce.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CustomProvidersFile {
+    #[serde(default)]
     pub providers: HashMap<String, CustomProviderDef>,
 }
 
@@ -592,7 +617,7 @@ fn parse_cache_warming(mapping: &serde_yaml::Mapping) -> String {
     "idle".to_string()
 }
 
-fn yaml_key(name: &str) -> serde_yaml::Value {
+pub(crate) fn yaml_key(name: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(name.to_string())
 }
 
@@ -690,7 +715,7 @@ fn model_config_from_mapping(
     Ok(config)
 }
 
-fn read_model_config_path(path: &Path) -> Result<ModelConfigDto, String> {
+pub(crate) fn read_model_config_path(path: &Path) -> Result<ModelConfigDto, String> {
     match read_yaml_mapping(path)? {
         Some(mapping) => model_config_from_mapping(&mapping, path),
         None => Ok(default_model_config()),
@@ -715,7 +740,7 @@ fn task_error(task: &str, error: impl std::fmt::Display) -> String {
 }
 
 /// Cartella `~/.omp/agent`, unica sede dei file di configurazione di omp.
-fn require_agent_dir() -> Result<PathBuf, String> {
+pub(crate) fn require_agent_dir() -> Result<PathBuf, String> {
     agent_dir().ok_or_else(|| {
         crate::tr!(
             "Impossibile trovare directory ~/.omp/agent",
@@ -868,11 +893,34 @@ pub async fn get_model_config() -> Result<ModelConfigDto, String> {
     .map_err(|e| task_error("get_model_config", e))?
 }
 
+/// Ruoli scritti dalla sezione dei modelli gratuiti: l'editor dei ruoli li ha letti
+/// prima e salverebbe un pool vecchio, quindi restano come sono nel file.
+fn keep_owned_roles(config: &mut ModelConfigDto, current: &ModelConfigDto, owned: &[&str]) {
+    for role in owned {
+        match current.model_roles.get(*role) {
+            Some(value) => config.model_roles.insert(role.to_string(), value.clone()),
+            None => config.model_roles.remove(*role),
+        };
+        match current.fallback_chains.get(*role) {
+            Some(chain) => config.fallback_chains.insert(role.to_string(), chain.clone()),
+            None => config.fallback_chains.remove(*role),
+        };
+    }
+}
+
 #[command]
-pub async fn save_model_config(config: ModelConfigDto) -> Result<(), String> {
+pub async fn save_model_config(mut config: ModelConfigDto) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
-        save_model_config_path(&crate::setup::config_write_path(&agent), &config)
+        let path = crate::setup::config_write_path(&agent);
+        let owned = crate::free_models::owned_roles();
+        if owned.is_empty() {
+            return save_model_config_path(&path, &config);
+        }
+        let _guard = mutation_lock()?;
+        let current = read_model_config_path(&path)?;
+        keep_owned_roles(&mut config, &current, owned);
+        save_model_config_locked(&path, &config)
     })
     .await
     .map_err(|e| task_error("save_model_config", e))?
@@ -1778,7 +1826,9 @@ fn copy_yaml_fields(
 ) {
     for field in fields {
         let key = yaml_key(field);
-        if let Some(value) = source.get(&key) {
+        // `null` da un'altra macchina (o da un campo svuotato) non e' un valore:
+        // omp lo rifiuterebbe e una chiave redatta cancellerebbe il segreto locale.
+        if let Some(value) = source.get(&key).filter(|value| !value.is_null()) {
             target.insert(key, value.clone());
         }
     }
@@ -1917,12 +1967,24 @@ fn merge_custom_providers(
         copy_yaml_fields(
             &mut provider_mapping,
             desired_mapping,
-            &["baseUrl", "apiKey", "api"],
+            &["baseUrl", "apiKey", "api", "auth", "discovery"],
         );
         // Conserva chiavi extra non gestite da Studio (es. timeout, headers) per non troncare config manuali.
         for (k, v) in desired_mapping {
             let ks = k.as_str().unwrap_or("");
-            if !["baseUrl", "apiKey", "api", "models"].contains(&ks) && !provider_mapping.contains_key(k) {
+            if ![
+                "baseUrl",
+                "apiKey",
+                "api",
+                "auth",
+                "discovery",
+                "models",
+                // Campo solo dell'interfaccia: non deve finire in `models.yml`.
+                "hasApiKey",
+            ]
+            .contains(&ks)
+                && !provider_mapping.contains_key(k)
+            {
                 provider_mapping.insert(k.clone(), v.clone());
             }
         }
@@ -2008,6 +2070,58 @@ pub async fn save_custom_providers(data: CustomProvidersFile) -> Result<(), Stri
     })
     .await
     .map_err(|e| task_error("save_custom_providers", e))?
+}
+
+fn remove_custom_provider_from_root(root: &mut serde_yaml::Mapping, provider: &str) -> bool {
+    match root.get_mut(&yaml_key("providers")) {
+        Some(serde_yaml::Value::Mapping(providers)) => {
+            providers.remove(&yaml_key(provider)).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// Toglie un provider da `models.yml` e `models.json` (disconnessione dalla
+/// sezione dei gratuiti). Scrive solo i file che lo contenevano davvero.
+fn remove_custom_provider_paths(
+    json_path: &Path,
+    yml_path: &Path,
+    provider: &str,
+) -> Result<(), String> {
+    let _guard = mutation_lock()?;
+    let json_mapping = read_json_mapping(json_path)?;
+    let yaml_mapping = read_yaml_mapping(yml_path)?;
+
+    if let Some(mapping) = json_mapping {
+        let mut root = json_mapping_to_yaml(mapping, json_path)?;
+        // Una struttura non valida non viene toccata, come nel salvataggio.
+        custom_providers_from_yaml(&root, json_path)?;
+        if remove_custom_provider_from_root(&mut root, provider) {
+            let value = serde_json::to_value(serde_yaml::Value::Mapping(root))
+                .map_err(|error| serialization_error(json_path.display(), error))?;
+            let bytes = serde_json::to_vec_pretty(&value)
+                .map_err(|error| serialization_error(json_path.display(), error))?;
+            atomic_write(json_path, &bytes)?;
+        }
+    }
+    if let Some(mut root) = yaml_mapping {
+        custom_providers_from_yaml(&root, yml_path)?;
+        if remove_custom_provider_from_root(&mut root, provider) {
+            let text = serde_yaml::to_string(&serde_yaml::Value::Mapping(root))
+                .map_err(|error| serialization_error(yml_path.display(), error))?;
+            atomic_write(yml_path, text.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn remove_custom_provider(provider: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let agent = require_agent_dir()?;
+        remove_custom_provider_paths(&agent.join("models.json"), &agent.join("models.yml"), &provider)
+    })
+    .await
+    .map_err(|e| task_error("remove_custom_provider", e))?
 }
 
 // -----------------------------------------------------------------------------
@@ -2742,6 +2856,15 @@ pub async fn check_model_health(
         (roles.unwrap(), fallback_chains.unwrap())
     };
 
+    // I ruoli dei modelli gratuiti li scrive e li valuta la loro sezione: qui
+    // comparirebbero tutti come "non disponibili" e i loro fix riscriverebbero
+    // il pool (FREE-004, FREE-015). Il referto li ignora.
+    let (mut roles_map, mut fallback_map) = (roles_map, fallback_map);
+    for role in crate::free_models::owned_roles() {
+        roles_map.remove(*role);
+        fallback_map.remove(*role);
+    }
+
     let findings = evaluate_model_health(
         roles_map,
         fallback_map,
@@ -3275,6 +3398,13 @@ pub async fn apply_model_fixes(fixes: Vec<ModelFixItem>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
         let path = agent.join("config.yml");
+        let owned = crate::free_models::owned_roles();
+        // Un fix che nomina `free`/`free-auto` riscriverebbe il pool: quei ruoli
+        // hanno gia' le loro azioni nella sezione dei modelli gratuiti (FREE-004).
+        let fixes: Vec<ModelFixItem> = fixes
+            .into_iter()
+            .filter(|fix| !owned.contains(&fix.role.as_str()))
+            .collect();
         mutate_model_config_path(&path, move |config| apply_fixes_to_config(config, fixes))
     })
     .await
@@ -3542,6 +3672,15 @@ pub async fn get_role_suggestions(
     current_primary: Option<String>,
     current_fallbacks: Vec<String>,
 ) -> Result<RoleSuggestionsResponse, String> {
+    // I ruoli del pool gratuito non si suggeriscono e non si sovrascrivono da
+    // qui: il loro contenuto e' il pool scoperto, non una scelta di modello.
+    if crate::free_models::owned_roles().contains(&role_id.trim()) {
+        return Ok(RoleSuggestionsResponse {
+            role_id,
+            primary: Vec::new(),
+            fallback: Vec::new(),
+        });
+    }
     let config = get_model_config().await?;
     let catalog = get_models_catalog().await?;
     let credentials = read_active_credentials()?;
@@ -4130,6 +4269,8 @@ mod tests {
                     base_url: "https://new.example/v1".to_string(),
                     api_key: Some("new-secret".to_string()),
                     api: Some("openai-completions".to_string()),
+                    auth: Some("apiKey".to_string()),
+                    discovery: None,
                     models: vec![CustomModelDef {
                         id: "model-a".to_string(),
                         name: "Model A updated".to_string(),
@@ -4138,6 +4279,7 @@ mod tests {
                         reasoning: Some(true),
                         input: Some(vec!["text".to_string()]),
                     }],
+                    extra: Default::default(),
                 },
             )]),
         }
@@ -5032,6 +5174,92 @@ mod tests {
                 .and_then(|v| v.get("modelExtra"))
                 .and_then(serde_yaml::Value::as_str),
             Some("keep")
+        );
+    }
+
+
+    #[test]
+    fn auth_discovery_e_chiavi_ignote_sopravvivono_al_salvataggio() {
+        let dir = TestDir::new("provider-auth");
+        let json_path = dir.path().join("models.json");
+        let yml_path = dir.path().join("models.yml");
+        fs::write(
+            &yml_path,
+            "providers:\n  ovhcloud:\n    baseUrl: https://old.example/v1\n    apiKey: old-secret\n    api: openai-completions\n    auth: none\n    headers:\n      X-Trace: keep\n    models:\n      - id: gpt-oss-20b\n        name: GPT OSS 20B\n",
+        )
+        .expect("scrittura fixture");
+
+        let mut providers = read_custom_providers_paths(&json_path, &yml_path).expect("lettura");
+        let def = providers.providers.get_mut("ovhcloud").expect("provider");
+        assert_eq!(def.auth.as_deref(), Some("none"));
+        assert_eq!(
+            def.extra.get("headers").and_then(|v| v.get("X-Trace")).and_then(|v| v.as_str()),
+            Some("keep")
+        );
+        def.discovery = Some(serde_json::json!({
+            "type": "openai-models-list",
+            "injectV1": false
+        }));
+        def.api_key = None; // redatta o assente: non deve cancellare nulla
+        save_custom_providers_paths(&json_path, &yml_path, &providers).expect("salvataggio");
+
+        let reread = read_custom_providers_paths(&json_path, &yml_path).expect("rilettura");
+        let def = reread.providers.get("ovhcloud").expect("provider");
+        assert_eq!(def.auth.as_deref(), Some("none"));
+        assert_eq!(
+            def.discovery.as_ref().and_then(|d| d.get("type")).and_then(|v| v.as_str()),
+            Some("openai-models-list")
+        );
+        assert_eq!(
+            def.discovery.as_ref().and_then(|d| d.get("injectV1")).and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            def.extra.get("headers").and_then(|v| v.get("X-Trace")).and_then(|v| v.as_str()),
+            Some("keep")
+        );
+        assert_eq!(
+            def.api_key.as_deref(),
+            Some("old-secret"),
+            "una chiave redatta non cancella quella locale"
+        );
+    }
+
+    #[test]
+    fn rimozione_provider_tocca_solo_il_file_che_lo_contiene() {
+        let dir = TestDir::new("provider-remove");
+        let json_path = dir.path().join("models.json");
+        let yml_path = dir.path().join("models.yml");
+        fs::write(
+            &json_path,
+            r#"{"providers":{"ovhcloud":{"baseUrl":"https://oai.example/v1","models":[]},"altro":{"baseUrl":"https://altro.example/v1","models":[]}},"rootExtra":true}"#,
+        )
+        .expect("scrittura JSON");
+        fs::write(
+            &yml_path,
+            "providers:\n  ovhcloud:\n    baseUrl: https://oai.example/v1\n    models: []\n  altro:\n    baseUrl: https://altro.example/v1\n    models: []\n",
+        )
+        .expect("scrittura YAML");
+
+        remove_custom_provider_paths(&json_path, &yml_path, "sconosciuto").expect("no-op");
+        remove_custom_provider_paths(&json_path, &yml_path, "ovhcloud").expect("rimozione");
+
+        for path in [json_path.as_path(), yml_path.as_path()] {
+            let root = read_yaml_mapping(path).expect("lettura").expect("file");
+            let providers = root
+                .get(yaml_key("providers"))
+                .and_then(serde_yaml::Value::as_mapping)
+                .expect("providers");
+            assert!(providers.get(yaml_key("ovhcloud")).is_none(), "{}", path.display());
+            assert!(providers.get(yaml_key("altro")).is_some(), "{}", path.display());
+        }
+        assert_eq!(
+            read_yaml_mapping(&json_path)
+                .expect("lettura")
+                .expect("file")
+                .get("rootExtra")
+                .and_then(serde_yaml::Value::as_bool),
+            Some(true)
         );
     }
 

@@ -1,0 +1,90 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "stable-diffusion-xl-base-v10",
+      "created": 1730297598,
+      "object": "model",
+      "owned_by": "stabilityai",
+      "pricing": {
+        "currency_unit": "USD",
+        "completion": "0",
+        "image": "0",
+        "prompt": "0",
+        "request": "0",
+        "input_cache_reads": "0",
+        "input_cache_writes": "0"
+      },
+      "context_length": 0,
+      "max_completion_tokens": 0
+    },
+    {
+      "id": "Qwen3-Embedding-8B",
+      "created": 1794929944,
+      "object": "model",
+      "owned_by": "Qwen",
+      "pricing": {
+        "currency_unit": "USD",
+        "completion": "0",
+        "image": "0",
+        "prompt": "0.00000012",
+        "request": "0",
+        "input_cache_reads": "0",
+        "input_cache_writes": "0"
+      },
+      "context_length": 32768,
+      "max_completion_tokens": 0
+    },
+    {
+      "id": "gpt-oss-20b",
+      "created": 1795016032,
+      "object": "model",
+      "owned_by": "OpenAI",
+      "pricing": {
+        "currency_unit": "USD",
+        "completion": "0.00000018",
+        "image": "0",
+        "prompt": "0.00000005",
+        "request": "0",
+        "input_cache_reads": "0",
+        "input_cache_writes": "0"
+      },
+      "context_length": 131072,
+      "max_completion_tokens": 65536
+    },
+    {
+      "id": "solaria-3",
+      "created": 1794911008,
+      "object": "model",
+      "owned_by": "Gladia",
+      "pricing": {
+        "currency_unit": "USD",
+        "completion": "0",
+        "image": "0",
+        "prompt": "0",
+        "request": "0",
+        "input_cache_reads": "0",
+        "input_cache_writes": "0"
+      },
+      "context_length": 0,
+      "max_completion_tokens": 0
+    },
+    {
+      "id": "whisper-large-v3",
+      "created": 1754992184,
+      "object": "model",
+      "owned_by": "OpenAi",
+      "pricing": {
+        "currency_unit": "USD",
+        "completion": "0",
+        "image": "0",
+        "prompt": "0",
+        "request": "0",
+        "input_cache_reads": "0",
+        "input_cache_writes": "0"
+      },
+      "context_length": 0,
+      "max_completion_tokens": 0
+    }
+  ]
+}

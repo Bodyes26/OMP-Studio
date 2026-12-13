@@ -90,7 +90,11 @@ use studio_updater::{
 };
 mod models_ops;
 mod free_models;
-use free_models::{free_models_probe, free_models_refresh, free_models_state};
+use free_models::{
+    free_models_connect_provider, free_models_disconnect_provider, free_models_enable_provider,
+    free_models_probe, free_models_refresh, free_models_report_failure, free_models_resolve_conflict,
+    free_models_set_settings, free_models_state,
+};
 mod provider_auth;
 use provider_auth::{check_provider_authentication, get_provider_authentication_states, record_provider_authentication};
 use models_ops::{
@@ -542,6 +546,12 @@ pub fn run() {
             free_models_state,
             free_models_refresh,
             free_models_probe,
+            free_models_set_settings,
+            free_models_resolve_conflict,
+            free_models_enable_provider,
+            free_models_connect_provider,
+            free_models_disconnect_provider,
+            free_models_report_failure,
             setup_status,
             setup_apply_config,
             setup_detect_tools,
@@ -793,6 +803,10 @@ pub fn run() {
             {
                 let _span = perf_trace::span("startup", "lane_bridge");
                 lane_bridge::start(app.handle().clone());
+            }
+            {
+                let _span = perf_trace::span("startup", "free_models");
+                free_models::start(app.handle());
             }
             {
                 let _span = perf_trace::span("startup", "watchers");

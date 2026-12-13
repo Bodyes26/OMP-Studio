@@ -17,6 +17,7 @@ import { newCommandAction } from './types.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { createAutomationAgent } from './runtime.svelte.ts';
 import { resolveActionModel } from './runtimeHelpers.ts';
+import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 import { automationsStore } from './store.svelte.ts';
 import { t, getLocale } from './i18n.ts';
 
@@ -143,7 +144,9 @@ export class AutomationAssistantController {
 			throw new Error(t('assistant_error_scope_required'));
 		}
 
-		// Risoluzione reale del modello assistente (AUT-026/AUT-060)
+		// Risoluzione reale del modello assistente (AUT-026/AUT-060). La vista dei
+		// modelli gratuiti dice se `free-auto` esiste: se manca, la si chiede ora.
+		if (!freeModelsStore.view) await freeModelsStore.load();
 		const resolved = resolveActionModel({
 			kind: 'prompt',
 			prompt: '',

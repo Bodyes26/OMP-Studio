@@ -1,0 +1,137 @@
+{
+  "data": [
+    {
+      "id": "orcarouter/pod",
+      "object": "model",
+      "created": 0,
+      "owned_by": "orcarouter",
+      "supported_endpoint_types": [
+        "openai",
+        "openai-response",
+        "anthropic",
+        "gemini"
+      ],
+      "context_length": null,
+      "max_completion_tokens": null,
+      "architecture": null,
+      "pricing": null,
+      "supported_parameters": null,
+      "router": {
+        "builtin": true
+      }
+    },
+    {
+      "id": "orcarouter/free",
+      "object": "model",
+      "created": 0,
+      "owned_by": "orcarouter",
+      "supported_endpoint_types": [
+        "openai",
+        "openai-response",
+        "anthropic",
+        "gemini"
+      ],
+      "context_length": null,
+      "max_completion_tokens": null,
+      "architecture": null,
+      "pricing": null,
+      "supported_parameters": null,
+      "router": {
+        "builtin": true
+      }
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash-free",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "DeepSeek",
+      "supported_endpoint_types": [
+        "openai"
+      ],
+      "context_length": null,
+      "max_completion_tokens": null,
+      "architecture": null,
+      "pricing": {
+        "request": "0.000000"
+      },
+      "supported_parameters": null,
+      "router": null
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "DeepSeek",
+      "supported_endpoint_types": [
+        "openai",
+        "openai-response"
+      ],
+      "context_length": 1048576,
+      "max_completion_tokens": 384000,
+      "architecture": {
+        "input_modalities": [
+          "text"
+        ],
+        "output_modalities": null
+      },
+      "pricing": {
+        "prompt": "0.0000006600",
+        "completion": "0.0000019800",
+        "prompt_per_million": "0.660000",
+        "completion_per_million": "1.980000",
+        "input_cache_read": "0.0000000220"
+      },
+      "supported_parameters": [
+        "include_reasoning",
+        "logprobs",
+        "max_tokens",
+        "reasoning",
+        "response_format",
+        "stop",
+        "stream",
+        "stream_options",
+        "temperature",
+        "thinking",
+        "tool_choice",
+        "tools",
+        "top_logprobs",
+        "top_p",
+        "user_id"
+      ],
+      "router": null
+    },
+    {
+      "id": "tencent/hy4-preview-free",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "Tencent",
+      "supported_endpoint_types": [],
+      "context_length": null,
+      "max_completion_tokens": null,
+      "architecture": null,
+      "pricing": {
+        "request": "0.000000"
+      },
+      "supported_parameters": null,
+      "router": null
+    },
+    {
+      "id": "z-ai/glm-5.3-flash-free",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "z-ai",
+      "supported_endpoint_types": [
+        "openai",
+        "anthropic"
+      ],
+      "context_length": null,
+      "max_completion_tokens": null,
+      "architecture": null,
+      "pricing": {
+        "request": "0.000000"
+      },
+      "supported_parameters": null,
+      "router": null
+    }
+  ]
+}

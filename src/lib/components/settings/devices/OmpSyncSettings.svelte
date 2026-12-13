@@ -10,7 +10,7 @@
 	let saving = $state(false);
 	const enabled = $derived(ompSync.preferences.categories[peer.id] ?? []);
 	const conflicts = $derived(ompSync.conflicts.filter((c) => c.machine === peer.id));
-	const labels = [m.omp_sync_roles, m.omp_sync_general, m.omp_sync_agents, m.omp_sync_skills, m.omp_sync_rules, m.omp_sync_mcp];
+	const labels = [m.omp_sync_roles, m.omp_sync_general, m.omp_sync_agents, m.omp_sync_skills, m.omp_sync_rules, m.omp_sync_mcp, m.omp_sync_free];
 	const known = $derived(modelSettingsStore.knownSelectorsFor());
 	const roles = $derived(modelSettingsStore.configFor()?.modelRoles ?? {});
 
@@ -31,6 +31,7 @@
 		{#each categories as category, index (category)}
 			<Switch label={labels[index]()} checked={enabled.includes(category)} onChange={(value) => void perform(() => ompSync.enable(peer.id, category, value))} />
 		{/each}
+		{#if enabled.includes('roles')}<p class="notice">{m.omp_sync_roles_free_local()}</p>{/if}
 	</fieldset>
 	{#if enabled.includes('roles')}
 		<fieldset disabled={saving}>
@@ -44,8 +45,8 @@
 		</fieldset>
 	{/if}
 	{#each conflicts as conflict (conflict.id)}
-		<section aria-label={conflict.here.key}>
-			<strong>{m.omp_sync_conflict({ file: conflict.here.key })}</strong>
+		<section aria-label={conflict.here.key || conflict.here.category}>
+			<strong>{m.omp_sync_conflict({ file: conflict.here.key || conflict.here.category })}</strong>
 			<div class="versions">
 				<div><span>{m.machine_this_computer()}</span><pre>{conflict.here.text ?? m.omp_sync_deleted()}</pre></div>
 				<div><span>{peer.name}</span><pre>{conflict.there.text ?? m.omp_sync_deleted()}</pre></div>

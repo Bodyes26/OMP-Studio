@@ -29,6 +29,7 @@
 	import SummaryStep from './SummaryStep.svelte';
 	import ProvidersStep from './ProvidersStep.svelte';
 	import RolesStep from './RolesStep.svelte';
+	import FreeStep from './FreeStep.svelte';
 	import { saveRoles } from './setupRoles.ts';
 	import { rolesReady, saveRolesStep } from './setupRoleChoices.ts';
 	import './setup.css';
@@ -316,7 +317,7 @@
 							<div class="head-row">
 								<span class="su-meta counter">
 									{m.setup2_step_counter({ current: idx + 1, total: SETUP_STEPS.length })}
-									{#if step === 'github'}
+									{#if step === 'github' || step === 'free'}
 										· {m.setup2_step_optional()}
 									{/if}
 								</span>
@@ -360,6 +361,8 @@
 												<span class="su-trace">{m.setup2_roles_need_provider()}</span>
 											</div>
 										{/if}
+									{:else if step === 'free'}
+										<FreeStep onConnectedChange={onProviderConnected} />
 									{:else if step === 'appearance'}
 										<AppearanceStep />
 									{:else if step === 'updates'}

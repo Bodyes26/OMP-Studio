@@ -7,6 +7,13 @@ use parking_lot::Mutex;
 const LIMIT: usize = 512 * 1024;
 const AGGREGATE: usize = 8 * 1024 * 1024;
 const GENERAL: &[&str] = &["symbolPreset", "colorBlindMode", "cycleOrder", "disabledProviders", "defaultThinkingLevel", "omitThinking"];
+/// Ruoli del pool gratuito (FREE-013, FREE-021): li scrive Studio su questa
+/// macchina e non si sincronizzano mai, come se fossero sempre fissati. Lo stato
+/// di salute e' per macchina; le scelte viaggiano nella categoria `free`.
+const ALWAYS_PINNED: &[&str] = &["free", "free-auto"];
+/// L'agente `free` lo scrive Studio e vive accanto alla configurazione del pool:
+/// copiarlo da un'altra macchina potrebbe solo disallinearlo.
+const STUDIO_AGENT_FILE: &str = "free.md";
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -37,7 +44,29 @@ fn read_prefs(app: &tauri::AppHandle) -> Result<Preferences, String> {
         Err(e) => Err(e.to_string()),
     }
 }
-fn category_ok(category: &str) -> bool { matches!(category, "roles" | "general" | "agents" | "skills" | "rules" | "mcp") }
+fn category_ok(category: &str) -> bool { matches!(category, "roles" | "general" | "agents" | "skills" | "rules" | "mcp" | "free") }
+/// File che la sincronizzazione non tocca mai: sono di Studio, non dell'utente.
+fn syncable_key(category: &str, key: &str) -> bool {
+    !(category == "agents" && key == STUDIO_AGENT_FILE)
+}
+/// Ruoli che restano locali: quelli fissati dall'utente e quelli di Studio.
+fn local_roles(pinned: &BTreeSet<String>) -> BTreeSet<String> {
+    pinned.iter().cloned().chain(ALWAYS_PINNED.iter().map(|role| role.to_string())).collect()
+}
+/// Toglie dal documento condiviso i ruoli che restano su questa macchina.
+fn strip_local_roles(roles: &mut Map<String, Value>, pinned: &BTreeSet<String>) {
+    let local = local_roles(pinned);
+    roles.retain(|role, _| !local.contains(role));
+}
+/// Rimette i valori locali al posto di quelli arrivati da un'altra macchina.
+fn restore_local_roles(roles: &mut Map<String, Value>, local: Option<&Map<String, Value>>, pinned: &BTreeSet<String>) {
+    for role in local_roles(pinned) {
+        roles.remove(&role);
+        if let Some(value) = local.and_then(|map| map.get(&role)) {
+            roles.insert(role, value.clone());
+        }
+    }
+}
 fn agent() -> Result<PathBuf, String> { crate::omp_ops::agent_dir().ok_or_else(|| "omp settings folder unavailable".into()) }
 fn config(root: &Path) -> PathBuf {
     let yml = root.join("config.yml");
@@ -134,7 +163,7 @@ fn read_doc(root: &Path, prefs: &Preferences, category: &str, key: &str) -> Resu
             let mut safe = project_settings(&data, category);
             if category == "roles" {
                 if let Some(roles) = safe.get_mut("modelRoles").and_then(Value::as_object_mut) {
-                    roles.retain(|role, _| !prefs.pinned.contains(role));
+                    strip_local_roles(roles, &prefs.pinned);
                 }
             }
             (Some(serde_json::to_string(&safe).map_err(|e| e.to_string())?), at)
@@ -143,6 +172,37 @@ fn read_doc(root: &Path, prefs: &Preferences, category: &str, key: &str) -> Resu
     };
     let pinned = if category == "roles" { prefs.pinned.clone() } else { BTreeSet::new() };
     Ok(Document { category: category.into(), key: key.into(), text, updated, pinned })
+}
+
+/// Documento della categoria `free`: le scelte dei modelli gratuiti vivono nella
+/// cartella dati di Studio, non in `~/.omp`. Il testo e' il JSON delle
+/// impostazioni, la data quella del file (0 se non c'e' ancora: le impostazioni
+/// predefinite perdono sempre contro una macchina che le ha davvero scritte).
+fn free_settings_doc(app: &tauri::AppHandle) -> Result<Document, String> {
+    let settings = crate::free_models::settings::load(app);
+    let text = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
+    let updated = crate::free_models::settings::path(app)
+        .and_then(|path| std::fs::metadata(path).map_err(|error| error.to_string()))
+        .and_then(|meta| meta.modified().map_err(|error| error.to_string()))
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .map(|at| at.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(Document { category: "free".into(), key: String::new(), text: Some(text), updated, pinned: BTreeSet::new() })
+}
+
+/// Applica le scelte arrivate da un'altra macchina e riscrive il pool locale
+/// (FREE-013: si condivide la scelta, non lo stato di salute).
+fn apply_free_settings(app: &tauri::AppHandle, document: &Document, expected: Option<&str>) -> Result<(), String> {
+    if !document.key.is_empty() { return Err("Invalid omp sync document".into()); }
+    let current = free_settings_doc(app)?;
+    if current.text.as_deref() != expected { return Err("The file changed while synchronizing".into()); }
+    let Some(text) = document.text.as_deref() else { return Err("Invalid omp sync document".into()); };
+    let settings: crate::free_models::settings::FreeModelsSettings =
+        serde_json::from_str(text).map_err(|error| error.to_string())?;
+    crate::free_models::settings::save(app, &settings.normalized())?;
+    crate::free_models::on_settings_synced(app);
+    Ok(())
 }
 fn tree(path: &Path, tail: &str, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
     if depth > 12 || out.len() >= 1_000 { return Err("Too many omp settings files".into()); }
@@ -187,6 +247,15 @@ pub(crate) fn omp_sync_snapshot(app: tauri::AppHandle, request: tauri::ipc::Requ
     let mut docs = Vec::new();
     let mut bytes = 0;
     for category in categories.iter().filter(|c| category_ok(c)) {
+        // `free` ha un solo documento con chiave vuota: la sua presenza dice che
+        // la categoria e' attiva, come il marcatore delle altre.
+        if category.as_str() == "free" {
+            let doc = free_settings_doc(&app)?;
+            bytes += doc.text.as_ref().map_or(0, String::len);
+            if bytes > AGGREGATE { return Err("omp settings exceed the sync size limit".into()); }
+            docs.push(doc);
+            continue;
+        }
         // Il marcatore distingue categoria disattivata da categoria vuota.
         docs.push(Document { category: category.clone(), key: String::new(), text: None, updated: 0, pinned: BTreeSet::new() });
         let mut keys = Vec::new();
@@ -197,6 +266,7 @@ pub(crate) fn omp_sync_snapshot(app: tauri::AppHandle, request: tauri::ipc::Requ
             "mcp" => keys.push("mcp.json".into()),
             _ => keys.push("config.yml".into()),
         }
+        keys.retain(|key| syncable_key(category, key));
         for key in keys {
             let doc = read_doc(&root, &prefs, category, &key)?;
             bytes += doc.text.as_ref().map_or(0, String::len);
@@ -214,6 +284,8 @@ pub(crate) fn omp_sync_apply(app: tauri::AppHandle, request: tauri::ipc::Request
     let prefs = read_prefs(&app)?;
     let category = document.category.as_str();
     if !category_ok(category) || !prefs.categories.get(&peer).is_some_and(|enabled| enabled.contains(category)) { return Err("This sync category is disabled".into()); }
+    if category == "free" { return apply_free_settings(&app, &document, expected.as_deref()); }
+    if !syncable_key(category, &document.key) { return Err("This omp settings file is managed by Studio".into()); }
     let root = agent()?;
     let path = file_for(&root, category, &document.key)?;
     let current = read_doc(&root, &prefs, category, &document.key)?;
@@ -227,10 +299,8 @@ pub(crate) fn omp_sync_apply(app: tauri::AppHandle, request: tauri::ipc::Request
         if category == "roles" {
             let mut roles = incoming.get("modelRoles").and_then(Value::as_object).cloned().unwrap_or_default();
             let local = full.get("modelRoles").and_then(Value::as_object);
-            for role in prefs.pinned.union(&document.pinned) {
-                roles.remove(role);
-                if let Some(value) = local.and_then(|map| map.get(role)) { roles.insert(role.clone(), value.clone()); }
-            }
+            let pinned: BTreeSet<String> = prefs.pinned.union(&document.pinned).cloned().collect();
+            restore_local_roles(&mut roles, local, &pinned);
             full.insert("modelRoles".into(), Value::Object(roles));
         } else if category == "general" {
             for &key in GENERAL {
@@ -261,4 +331,66 @@ pub(crate) fn omp_sync_apply(app: tauri::AppHandle, request: tauri::ipc::Request
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
         crate::fs_atomic::atomic_write(&path, text.as_bytes())
     } else if path.exists() { std::fs::remove_file(path).map_err(|e| e.to_string()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roles(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn i_ruoli_di_studio_e_quelli_fissati_restano_a_casa() {
+        let mut shared = roles(serde_json::json!({
+            "default": "a/b",
+            "scout": "@smol",
+            "free": "kilo/x:free, kilo/y:free",
+            "free-auto": "kilo/x:free, tiny/z"
+        }));
+        let pinned: BTreeSet<String> = ["scout".to_string()].into_iter().collect();
+        strip_local_roles(&mut shared, &pinned);
+        assert_eq!(shared.get("default").and_then(Value::as_str), Some("a/b"));
+        assert!(!shared.contains_key("free"));
+        assert!(!shared.contains_key("free-auto"));
+        assert!(!shared.contains_key("scout"));
+    }
+
+    #[test]
+    fn i_valori_locali_vincono_su_quelli_arrivati() {
+        let local = roles(serde_json::json!({
+            "free": "kilo/locale:free",
+            "default": "locale/modello"
+        }));
+        let mut incoming = roles(serde_json::json!({
+            "free": "kilo/remoto:free",
+            "default": "remoto/modello",
+            "task": "remoto/task"
+        }));
+        restore_local_roles(&mut incoming, Some(&local), &BTreeSet::new());
+        assert_eq!(incoming.get("free").and_then(Value::as_str), Some("kilo/locale:free"));
+        // `default` non e' di Studio ne' fissato: quello che arriva vince.
+        assert_eq!(incoming.get("default").and_then(Value::as_str), Some("remoto/modello"));
+        assert_eq!(incoming.get("task").and_then(Value::as_str), Some("remoto/task"));
+        // Ruolo locale assente da questa macchina: sparisce dal documento.
+        let mut incoming = roles(serde_json::json!({ "free-auto": "x/y" }));
+        restore_local_roles(&mut incoming, None, &BTreeSet::new());
+        assert!(!incoming.contains_key("free-auto"));
+    }
+
+    #[test]
+    fn l_agente_free_non_si_sincronizza() {
+        assert!(!syncable_key("agents", "free.md"));
+        assert!(syncable_key("agents", "scout.md"));
+        assert!(syncable_key("skills", "free.md"));
+        assert!(syncable_key("rules", "AGENTS.md"));
+    }
+
+    #[test]
+    fn la_categoria_free_e_ammessa() {
+        assert!(category_ok("free"));
+        assert!(category_ok("roles"));
+        assert!(!category_ok("unknown"));
+    }
 }

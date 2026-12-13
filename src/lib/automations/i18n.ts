@@ -111,6 +111,10 @@ const DICTIONARY = {
 		model_mode_model: 'Specifica modello esplicito dal catalogo',
 		model_role_label: 'Ruolo AI',
 		model_specific_label: 'Modello dal catalogo',
+		model_role_free: 'Modelli gratuiti (ripiego su tiny)',
+		model_role_free_unavailable: 'Modelli gratuiti (non configurati)',
+		model_role_free_hint: 'Il pool gratuito lo gestisce Studio in Impostazioni → Modelli → Gratuiti.',
+		model_role_free_payg_hint: 'Con il pay-as-you-go vietato il ripiego resta nel solo pool gratuito, senza tiny.',
 		allow_pay_as_you_go: 'Consenti modelli a consumo (Pay-as-you-go)',
 		max_cost_label: 'Tetto di spesa massimo (USD, opzionale)',
 		max_cost_placeholder: 'es. 0.50',
@@ -652,6 +656,8 @@ const DICTIONARY = {
 		runtime_process_exit: 'Processo terminato con codice {code}',
 		runtime_plan_prompt: 'Esegui il controllo pianificato per questa automazione.',
 		runtime_answer_language: 'Rispondi sempre nella lingua dell’interfaccia attiva: italiano.',
+		runtime_free_unavailable: 'Il ruolo free-auto non è configurato: esecuzione sul ruolo tiny ({model}).',
+		runtime_free_unavailable_no_tiny: 'Il ruolo free-auto non è configurato e manca anche il ruolo tiny: nessun modello su cui eseguire.',
 
 		// Risoluzione modelli / tariffazione a consumo
 		payg_reason_oauth_flat: 'Account OAuth flat non configurato o non valido per {provider}.',
@@ -744,6 +750,10 @@ const DICTIONARY = {
 		model_mode_model: 'Specify explicit model from catalog',
 		model_role_label: 'AI Role',
 		model_specific_label: 'Model from catalog',
+		model_role_free: 'Free models (falls back to tiny)',
+		model_role_free_unavailable: 'Free models (not configured)',
+		model_role_free_hint: 'Studio manages the free pool in Settings → Models → Free.',
+		model_role_free_payg_hint: 'With pay-as-you-go forbidden the fallback stays inside the free pool, without tiny.',
 		allow_pay_as_you_go: 'Allow Pay-as-you-go models',
 		max_cost_label: 'Maximum cost cap (USD, optional)',
 		max_cost_placeholder: 'e.g. 0.50',
@@ -1285,6 +1295,8 @@ const DICTIONARY = {
 		runtime_process_exit: 'Process terminated with code {code}',
 		runtime_plan_prompt: 'Run the scheduled check for this automation.',
 		runtime_answer_language: 'Always answer in the currently active interface language: English.',
+		runtime_free_unavailable: 'The free-auto role is not configured: running on the tiny role ({model}).',
+		runtime_free_unavailable_no_tiny: 'The free-auto role is not configured and the tiny role is missing too: no model to run on.',
 
 		// Model resolution / pay-as-you-go billing
 		payg_reason_oauth_flat: 'Flat OAuth account not configured or not valid for {provider}.',

@@ -696,6 +696,14 @@ pub(crate) fn open_session(
     };
 
     let overlay_path = write_overlay();
+    // FREE-023: in un progetto escluso il ruolo `free` non vale nemmeno nel
+    // terminale. La sovrapposizione e' un secondo `--config`, dopo quello del
+    // tema: gli strati successivi vincono.
+    let project_overlay = if cwd.is_empty() {
+        None
+    } else {
+        crate::free_models::overlay_for_cwd(std::path::Path::new(&cwd))
+    };
 
     // Estensione-ponte per la whiteboard dei diagrammi: vive nel repo di
     // Studio (risorsa inclusa nel binario, scritta accanto all'exe alla
@@ -725,6 +733,10 @@ pub(crate) fn open_session(
             "--append-system-prompt".to_string(),
             main_prompt,
         ];
+        if let Some(path) = &project_overlay {
+            launch_args.push("--config".to_string());
+            launch_args.push(path.to_string_lossy().to_string());
+        }
         if let Some(ext) = &extension_arg {
             launch_args.push("-e".to_string());
             launch_args.push(ext.clone());
@@ -798,12 +810,17 @@ pub(crate) fn open_session(
         let shell = std::env::var("SHELL").unwrap_or_else(|_| default_shell.to_string());
         let mut c = CommandBuilder::new(&shell);
         let mut launch = if std::path::Path::new(&omp_path).exists() {
-            format!(
+            let mut launch = format!(
                 "{} --config {} --append-system-prompt {}",
                 sh_quote(&omp_path),
                 sh_quote(&overlay_path.to_string_lossy()),
                 sh_quote(&main_prompt)
-            )
+            );
+            if let Some(path) = &project_overlay {
+                launch.push_str(" --config ");
+                launch.push_str(&sh_quote(&path.to_string_lossy()));
+            }
+            launch
         } else {
             format!("exec {} -l", sh_quote(&shell))
         };

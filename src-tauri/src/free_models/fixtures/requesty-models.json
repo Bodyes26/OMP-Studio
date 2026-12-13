@@ -1,0 +1,115 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "api": "chat",
+      "id": "bedrock/gpt-6.3-astra@us-west-2",
+      "object": "model",
+      "created": 1797109198,
+      "input_price": 0.0000088,
+      "output_price": 0.000044,
+      "pricing": [
+        {
+          "prompt_tokens_threshold": 0,
+          "input_price": 0.0000088,
+          "caching_price": 0.000011,
+          "cached_price": 4.4E-7,
+          "output_price": 0.000044
+        },
+        {
+          "prompt_tokens_threshold": 272000,
+          "input_price": 0.0000176,
+          "caching_price": 0.000022,
+          "cached_price": 8.8E-7,
+          "output_price": 0.000066
+        }
+      ],
+      "max_output_tokens": 128000,
+      "context_window": 1050000,
+      "supports_tool_calling": true,
+      "data_used_for_training": false,
+      "data_retention_days": 0,
+      "geolocation": "us",
+      "deprecation_date": null,
+      "retirement_date": null
+    },
+    {
+      "api": "chat",
+      "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "object": "model",
+      "created": 1786471648,
+      "input_price": 0,
+      "output_price": 0,
+      "pricing": [
+        {
+          "prompt_tokens_threshold": 0,
+          "input_price": 0,
+          "cached_price": 0,
+          "output_price": 0
+        }
+      ],
+      "max_output_tokens": 65536,
+      "context_window": 1048576,
+      "supports_tool_calling": true,
+      "data_used_for_training": true,
+      "data_retention_days": 30,
+      "geolocation": "global",
+      "deprecation_date": null,
+      "retirement_date": null
+    },
+    {
+      "api": "chat",
+      "id": "google/gemma-4-31b-it",
+      "object": "model",
+      "created": 1775148486,
+      "input_price": 0,
+      "output_price": 0,
+      "pricing": [
+        {
+          "prompt_tokens_threshold": 0,
+          "input_price": 0,
+          "cached_price": 0,
+          "output_price": 0
+        }
+      ],
+      "max_output_tokens": 8192,
+      "context_window": 262144,
+      "supports_tool_calling": true,
+      "data_used_for_training": false,
+      "data_retention_days": 30,
+      "geolocation": "global",
+      "deprecation_date": null,
+      "retirement_date": null
+    },
+    {
+      "api": "chat",
+      "id": "teaser/free-tier-trap",
+      "object": "model",
+      "created": 1797109198,
+      "input_price": 0,
+      "output_price": 0,
+      "pricing": [
+        {
+          "prompt_tokens_threshold": 0,
+          "input_price": 0,
+          "cached_price": 0,
+          "output_price": 0
+        },
+        {
+          "prompt_tokens_threshold": 272000,
+          "input_price": 0.0000088,
+          "cached_price": 0.000011,
+          "output_price": 0.000044
+        }
+      ],
+      "max_output_tokens": 128000,
+      "context_window": 1050000,
+      "supports_tool_calling": true,
+      "data_used_for_training": false,
+      "data_retention_days": 0,
+      "geolocation": "global",
+      "deprecation_date": null,
+      "retirement_date": null
+    }
+  ]
+}

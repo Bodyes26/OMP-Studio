@@ -6,8 +6,10 @@
   insieme, e ogni riga porta esattamente dove si cambia quella cosa.
 -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
+	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { SETUP_STEPS, setupFlow, type SetupStepId } from '#lib/stores/setupFlow.svelte.ts';
 	import { stepLabel } from './stepLabels.ts';
@@ -24,7 +26,15 @@
 	);
 
 	const roleCount = $derived(Object.values(setupFlow.rolePicks).filter(Boolean).length);
+	const freeEnabled = $derived(freeModelsStore.view?.settings.enabled === true);
+	const freePool = $derived(freeModelsStore.view?.pool.length ?? 0);
 
+	// Il riepilogo puo' essere il primo passo mostrato (ritorno da un setup gia'
+	// completo): lo stato del ruolo free va letto anche se il passo non e' stato
+	// aperto in questa sessione.
+	onMount(() => {
+		if (!freeModelsStore.view) void freeModelsStore.load();
+	});
 </script>
 
 <ul class="summary">
@@ -60,6 +70,12 @@
 						{/if}
 					{:else}
 						<span class="faint">{m.setup2_summary_roles_none()}</span>
+					{/if}
+				{:else if id === 'free'}
+					{#if freeEnabled}
+						<span>{m.setup2_free_summary_on({ count: String(freePool) })}</span>
+					{:else}
+						<span class="faint">{m.setup2_free_summary_off()}</span>
 					{/if}
 				{:else if id === 'appearance'}
 					<span>{setupFlow.themeName}</span>

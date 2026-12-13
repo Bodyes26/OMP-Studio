@@ -2109,6 +2109,39 @@ pub(crate) fn open_main_session(
         write_gui_overlay(rpc_id)?
     };
 
+    let free_role_model = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| crate::free_models::is_free_role_selector(model));
+    // FREE-021: la sovrapposizione dell'automazione spegne il ripiego globale;
+    // per un ruolo `free`/`free-auto` lo si riaccende con la catena del pool.
+    // Un'automazione che vieta il pay-as-you-go non riceve `tiny` in coda.
+    let free_auto_overlay_path = if is_automation_session && free_role_model.is_some() {
+        let include_tiny = !prevent_payg.unwrap_or(false);
+        // FREE-023 + AUT-026: in un progetto escluso la catena diventerebbe `tiny`,
+        // che il pay-as-you-go vietato non permette. Meglio fermarsi che addebitare.
+        if !include_tiny && crate::free_models::project_excluded(std::path::Path::new(&cwd)) {
+            return Err(crate::tr!(
+                "Questo progetto esclude il ruolo free e l'automazione vieta il pay-as-you-go: nessun modello consentito. Togli l'esclusione o consenti il pay-as-you-go.",
+                "This project excludes the free role and the automation forbids pay-as-you-go: no allowed model. Remove the exclusion or allow pay-as-you-go."
+            ));
+        }
+        match crate::free_models::free_auto_overlay(include_tiny) {
+            Some(path) => Some(path),
+            None if include_tiny => None,
+            // Pool vuoto: l'unica catena disponibile sarebbe `tiny`, cioe' un
+            // modello che l'automazione ha espressamente vietato di pagare.
+            None => {
+                return Err(crate::tr!(
+                    "Nessun modello gratuito disponibile: l'automazione vieta il pay-as-you-go e il ruolo free-auto non ha un pool. Aggiorna i modelli gratuiti nelle impostazioni o consenti il pay-as-you-go.",
+                    "No free model available: the automation forbids pay-as-you-go and free-auto has no pool. Refresh the free models in settings or allow pay-as-you-go."
+                ))
+            }
+        }
+    } else {
+        None
+    };
+
     // Da qui in poi ogni uscita con `?` deve togliere overlay, file pool e
     // token del ponte: senza, restavano nel `%TEMP%` e il token restava
     // valido (S1-rpc-09).
@@ -2134,6 +2167,17 @@ pub(crate) fn open_main_session(
         command.arg("--cwd").arg(&cwd);
     }
     command.arg("--config").arg(&overlay_path);
+    if let Some(path) = &free_auto_overlay_path {
+        command.arg("--config").arg(path);
+    }
+    // FREE-023: in un progetto escluso il ruolo `free` non vale. La sovrapposizione
+    // va per ultima: le liste sostituiscono quelle degli strati precedenti, e deve
+    // vincere anche sulla catena `free-auto` appena riaccesa.
+    if !scratchpad {
+        if let Some(path) = crate::free_models::overlay_for_cwd(std::path::Path::new(&cwd)) {
+            command.arg("--config").arg(path);
+        }
+    }
     if is_read_only {
         // Disabilita discovery estensioni di progetto prima dell'avvio (AUT-086)
         command.arg("--no-extensions");
@@ -2170,7 +2214,12 @@ pub(crate) fn open_main_session(
     }
     if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         command.arg("--model").arg(m);
-        if prevent_payg.unwrap_or(false) {
+        // `--models` vuole selettori concreti, e un ruolo `free`/`free-auto` e' un
+        // alias: il vincolo pay-as-you-go resta comunque imposto da
+        // `OMP_AUTOMATION_NO_PAYG` e dal pool di account senza `apiKeys`. Per i
+        // ruoli gratuiti la catena contiene solo modelli gratuiti (senza `tiny`
+        // quando il pay-as-you-go e' vietato).
+        if prevent_payg.unwrap_or(false) && free_role_model.is_none() {
             command.arg("--models").arg(m);
         }
     }
@@ -2701,6 +2750,10 @@ pub(crate) fn open_lab_session(
     command.arg("--mode").arg("rpc-ui");
     command.arg("--cwd").arg(&resolved_ws_str);
     command.arg("--config").arg(&lab_config_path);
+    // FREE-023 non si applica ai prototipi del Laboratorio: sono bozze autonome
+    // senza progetto ospite, quindi non esiste un progetto che l'utente possa
+    // escludere. Aggiungere la sovrapposizione d'esclusione qui non escluderebbe
+    // nulla e toglierebbe solo il ripiego a chi lavora su un prototipo.
 
     let lab_prompt = build_lab_system_prompt(canonical_project_path.as_deref());
     let lab_system_prompt = format!("{}\n\n{}", crate::pty::STUDIO_SYSTEM_PROMPT, lab_prompt);

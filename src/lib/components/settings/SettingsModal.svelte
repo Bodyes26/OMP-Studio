@@ -9,6 +9,7 @@
 	import RolesTab from '../models/RolesTab.svelte';
 	import CatalogTab from '../models/CatalogTab.svelte';
 	import ProvidersTab from '../models/ProvidersTab.svelte';
+	import FreeModelsTab from '../freeModels/FreeModelsTab.svelte';
 	import ModelHealthModal from '../models/ModelHealthModal.svelte';
 	import GeneralSection from './GeneralSection.svelte';
 	import AppearanceSection from './AppearanceSection.svelte';
@@ -36,6 +37,7 @@
 		{ label: 'omp', items: [
 			{ id: 'models', modelTab: 'catalog', label: m.settings_redo_models() },
 			{ id: 'models', modelTab: 'roles', label: m.settings_models_tab_roles() },
+			{ id: 'models', modelTab: 'free', label: m.free_tab_title() },
 			{ id: 'models', modelTab: 'providers', label: m.settings_models_tab_providers() },
 			{ id: 'stats', label: m.settings_nav_stats() }
 		] },
@@ -163,7 +165,7 @@
 	{/snippet}
 
 	{#snippet actions()}
-		{#if settingsStore.section === 'models'}
+		{#if settingsStore.section === 'models' && modelSettingsStore.activeTab !== 'free'}
 			<Tooltip text={m.ui_settingsmodal_verifica_disponibilita_e_versioni_dei_modelli_configurati_02ef()} placement="bottom">
 				<button
 					type="button"
@@ -223,7 +225,7 @@
 		<div class="section-content">
 			{#if settingsStore.section === 'models'}
 				<div class="modal-body">
-					{#if modelSettingsStore.loading}
+					{#if modelSettingsStore.loading && modelSettingsStore.activeTab !== 'free'}
 						<div class="loading-state">
 							<StatusMark status="running" />
 							<span>{m.ui_settingsmodal_caricamento_configurazione_modelli_omp_71c9()}</span>
@@ -237,6 +239,8 @@
 								<CatalogTab />
 							{:else if modelSettingsStore.activeTab === 'providers'}
 								<ProvidersTab />
+							{:else if modelSettingsStore.activeTab === 'free'}
+								<FreeModelsTab />
 							{/if}
 						</div>
 						{/key}
@@ -245,40 +249,46 @@
 
 				<div class="modal-footer">
 					<div class="footer-left">
-						{#if modelSettingsStore.statusToast}
-							<span class="status-toast rv-blur">{modelSettingsStore.statusToast}</span>
-						{:else if modelSettingsStore.hasUnsavedChanges}
-							<span class="unsaved-badge">
-								<span class="unsaved-dot"></span>
-								<span>{m.settings_models_unsaved_changes()}</span>
-							</span>
+						{#if modelSettingsStore.activeTab !== 'free'}
+							{#if modelSettingsStore.statusToast}
+								<span class="status-toast rv-blur">{modelSettingsStore.statusToast}</span>
+							{:else if modelSettingsStore.hasUnsavedChanges}
+								<span class="unsaved-badge">
+									<span class="unsaved-dot"></span>
+									<span>{m.settings_models_unsaved_changes()}</span>
+								</span>
+							{/if}
 						{/if}
 					</div>
 
 					<div class="footer-right">
-						{#if modelSettingsStore.hasUnsavedChanges}
-							<button
-								type="button"
-								class="ui-button ui-button-secondary"
-								disabled={modelSettingsStore.saving}
-								onclick={() => modelSettingsStore.resetDraft()}
-							>
-								{m.settings_models_reset_draft()}
-							</button>
+						{#if modelSettingsStore.activeTab !== 'free'}
+							{#if modelSettingsStore.hasUnsavedChanges}
+								<button
+									type="button"
+									class="ui-button ui-button-secondary"
+									disabled={modelSettingsStore.saving}
+									onclick={() => modelSettingsStore.resetDraft()}
+								>
+									{m.settings_models_reset_draft()}
+								</button>
+							{/if}
 						{/if}
 						<button type="button" class="ui-button ui-button-secondary" onclick={requestClose}>{m.page_modal_restart_btn_close()}</button>
-						<button
-							type="button"
-							class="ui-button ui-button-primary"
-							disabled={!modelSettingsStore.hasUnsavedChanges || modelSettingsStore.saving}
-							onclick={handleSave}
-						>
-							{#if modelSettingsStore.saving}
-								{m.companion_status_saving()}
-							{:else}
-								{m.ui_settingsmodal_salva_modifiche_891d()}
-							{/if}
-						</button>
+						{#if modelSettingsStore.activeTab !== 'free'}
+							<button
+								type="button"
+								class="ui-button ui-button-primary"
+								disabled={!modelSettingsStore.hasUnsavedChanges || modelSettingsStore.saving}
+								onclick={handleSave}
+							>
+								{#if modelSettingsStore.saving}
+									{m.companion_status_saving()}
+								{:else}
+									{m.ui_settingsmodal_salva_modifiche_891d()}
+								{/if}
+							</button>
+						{/if}
 					</div>
 				</div>
 			{:else}
