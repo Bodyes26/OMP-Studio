@@ -2403,3 +2403,13 @@ Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp
 6. **Colonna Git a una sola azione primaria.** Commit, pubblica, pull/push, PR e merge si presentano in un ordine fisso, come GitHub Desktop; i rami divergenti chiedono rebase o merge, mai una scelta silenziosa. Hook e firma dell'utente si rispettano nei commit manuali (diversamente dai commit automatici di fine turno).
 7. **PR complete solo su GitHub.** `gh` o il token di Studio; per GitLab, Bitbucket, Azure DevOps e Gitea Studio apre la pagina di nuova PR. Dopo ogni merge Studio chiede subito se eliminare il ramo.
 8. **Un solo ambiente per i processi git** (`src-tauri/src/git_env.rs`): niente `GIT_DIR` ereditato, niente prompt su terminale, timeout su hook e rete.
+
+## Modelli gratuiti come ruolo `free`, senza proxy (FREE, 2026-12-13)
+
+**Data:** 2026-12-13
+**Esito:** APPROVATO dall'utente («ok ci sta»); requisiti in `docs/requisiti/modelli-gratuiti.md` (FREE-001…032), ricerca locale in `ricerca/modelli-gratuiti-provider-2026-12-13.md`.
+
+1. **Ruolo, non proxy.** omp ha già il pool: `modelRoles` come lista ordinata, `retry.fallbackChains` per ruolo, `config.yml` ricaricato a caldo. Un proxy locale con un meta-modello avrebbe funzionato solo con Studio aperto, perso gli override `compat` per modello e mostrato `auto` al posto del modello reale. Studio quindi sceglie i modelli e riscrive le sue chiavi.
+2. **Catena sempre esplicita.** Un ruolo senza catena eredita quella di `default`: una chiamata a un modello gratuito è finita su Opus. `free` ha sempre la sua catena, solo gratuita; le automazioni usano `free-auto`, che finisce su `tiny`.
+3. **Gratuito per costruzione o per prezzo dichiarato.** Il catalogo di omp riporta `cost: 0` anche con `pricingStatus: unknown`: da solo non prova nulla.
+4. **Consenso al provider, esclusione in Studio.** La privacy si attiva presso il provider e Studio guida lì; Studio decide solo in quali progetti il ruolo non vale, con una configurazione sovrapposta che non scrive nel repository.
