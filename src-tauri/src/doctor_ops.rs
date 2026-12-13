@@ -387,8 +387,7 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
     // 1. Versione Git
     let mut git_cmd = Command::new("git");
     git_cmd.arg("--version");
-    #[cfg(target_os = "windows")]
-    git_cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut git_cmd);
 
     match git_cmd.output() {
         Ok(output) if output.status.success() => {
@@ -533,8 +532,7 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
             let mut is_repo_cmd = Command::new("git");
             is_repo_cmd.current_dir(repo_dir);
             is_repo_cmd.args(["rev-parse", "--is-inside-work-tree"]);
-            #[cfg(target_os = "windows")]
-            is_repo_cmd.creation_flags(CREATE_NO_WINDOW);
+            crate::git_env::sanitize(&mut is_repo_cmd);
 
             match is_repo_cmd.output() {
                 // Il solo codice d'uscita non basta: `rev-parse
@@ -550,8 +548,7 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
                     let mut branch_cmd = Command::new("git");
                     branch_cmd.current_dir(repo_dir);
                     branch_cmd.args(["rev-parse", "--abbrev-ref", "HEAD"]);
-                    #[cfg(target_os = "windows")]
-                    branch_cmd.creation_flags(CREATE_NO_WINDOW);
+                    crate::git_env::sanitize(&mut branch_cmd);
 
                     let branch_name = branch_cmd
                         .output()
@@ -563,8 +560,7 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
                     let mut status_cmd = Command::new("git");
                     status_cmd.current_dir(repo_dir);
                     status_cmd.args(["status", "--porcelain"]);
-                    #[cfg(target_os = "windows")]
-                    status_cmd.creation_flags(CREATE_NO_WINDOW);
+                    crate::git_env::sanitize(&mut status_cmd);
 
                     // Un `git status` fallito non e' «zero modifiche»: senza il
                     // filtro sul codice d'uscita un errore di git (indice

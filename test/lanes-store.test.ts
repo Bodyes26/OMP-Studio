@@ -133,6 +133,28 @@ describe('lanes.json: parser versionato', () => {
 		assert.equal(parsed.profiles[0].confirmedAt, 99);
 	});
 
+	it('conserva pin e ultimo uso per ramo senza creare corsie', () => {
+		const document = serializeLaneStoreDocument([mainLane()], [], 5, {
+			[PROJECT_ID]: {
+				'feature/x': { pinned: true, pinOrder: 3, lastUsedAt: 123 }
+			}
+		});
+		const parsed = parseLaneStoreDocument(document);
+		assert.ok(parsed);
+		assert.deepEqual(parsed.branchPrefs[PROJECT_ID]['feature/x'], {
+			pinned: true,
+			pinOrder: 3,
+			lastUsedAt: 123
+		});
+		assert.equal(parsed.lanes.length, 1, 'un ramo senza worktree non crea un record');
+
+		const legacy = { ...document };
+		delete legacy.branchPrefs;
+		const parsedLegacy = parseLaneStoreDocument(legacy);
+		assert.ok(parsedLegacy);
+		assert.deepEqual(parsedLegacy.branchPrefs, {});
+	});
+
 	it('rifiuta versioni future senza migrazioni implicite', () => {
 		const document = serializeLaneStoreDocument([mainLane()], [], 1);
 		assert.equal(parseLaneStoreDocument({ ...document, schemaVersion: 2 }), null);

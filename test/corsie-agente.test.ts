@@ -31,10 +31,15 @@ import {
 	corsiaVerboOf,
 	formatStatoText,
 	isCorsiaTool,
+	isValidBranchName,
+	planBranchStart,
 	proposalAgentText,
+	resolveBranchRef,
 	resolveLaneRef,
 	verboAllowedForCaller,
 	CORSIA_VERBI,
+	type BranchEntry,
+	type BranchLaneCandidate,
 	type LaneRefCandidate
 } from '../src/lib/lanes/agentLaneRoutes.ts';
 import {
@@ -166,6 +171,26 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 			assert.match(brokenResult.content[0].text, /502/);
 		});
 
+		it('corsia_avvia inoltra il ramo quando c e', async () => {
+			const original = globalThis.fetch;
+			let body: Record<string, unknown> = {};
+			globalThis.fetch = (async (_url: string, init: RequestInit) => {
+				body = JSON.parse(String(init.body));
+				return new Response(JSON.stringify({ ok: true, text: 'Avviata', details: { corsia: 'wt-7' } }));
+			}) as unknown as typeof fetch;
+			try {
+				const tool = register({ ...BRIDGE, laneId: 'main' }).get('corsia_avvia')!;
+				const result = await tool.execute('call-7', { obiettivo: 'Sistema il login', tipo: 'worktree', ramo: 'feature/login' });
+				assert.deepEqual(body, { obiettivo: 'Sistema il login', tipo: 'worktree', ramo: 'feature/login' });
+				assert.equal(result.isError, undefined);
+				const withoutBranch = await tool.execute('call-8', { obiettivo: 'Sistema il login' });
+				assert.equal(withoutBranch.isError, undefined);
+				assert.equal('ramo' in body, false, 'senza ramo il campo non arriva al bridge');
+			} finally {
+				globalThis.fetch = original;
+			}
+		});
+
 		it('corsia_proponi inoltra il toolCallId e gli argomenti', async () => {
 			const original = globalThis.fetch;
 			let body: Record<string, unknown> = {};
@@ -201,20 +226,30 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 		});
 
 		it('stato e consegna non mostrano comandi git', () => {
+			useLocale('it');
 			const text = formatStatoText([
-				{ laneId: 'wt1', title: 'Login', kind: 'git', state: 'finita', diffstat: computeDiffstat([{ path: 'a.ts', additions: 3, deletions: 1 }]), summary: 'Fatto' },
-				{ laneId: 'coda-1', title: 'Report', kind: 'goal', state: 'in_coda' }
+				{
+					laneId: 'wt1',
+					title: 'Login',
+					kind: 'git',
+					state: 'finita',
+					branch: 'feature/login',
+					placement: 'worktree',
+					diffstat: computeDiffstat([{ path: 'a.ts', additions: 3, deletions: 1 }]),
+					summary: 'Fatto'
+				},
+				{ laneId: 'main', title: 'principale', kind: 'git', state: 'in_corso', branch: 'main', placement: 'primary' }
 			]);
-			assert.match(text, /wt1 \(worktree\) "Login": finita/);
+			assert.match(text, /wt1 \(ramo feature\/login, in worktree\) "Login": finita/);
+			assert.match(text, /main \(ramo main, copia principale\) "principale": in corso/);
 			assert.match(text, /1 file, \+3 -1/);
-			assert.match(text, /coda-1 \(obiettivo\) "Report": in coda/);
 			assert.doesNotMatch(text, /git /);
 			// Il testo segue la lingua dell'interfaccia: si verifica il senso,
 			// non la frase di una lingua sola.
-			assert.match(proposalAgentText('main'), /resta su main|stay on main/);
+			assert.match(proposalAgentText('main'), /copia principale|primary copy/);
 			assert.match(
 				proposalAgentText('worktree', { laneId: 'wt4', title: 'Prova', dispatched: true }),
-				/Principale|Main/
+				/Principale|copia principale|Main/
 			);
 		});
 	});
@@ -351,10 +386,119 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 		it('le chiamate corsia_* hanno etichette proprie', () => {
 			useLocale('it');
 			const summary = categorizeTool({ toolName: 'corsia_proponi', args: { motivo: 'rm -rf dist' } });
-			assert.equal(summary.label, 'Operazione pericolosa, facciamo worktree?');
+			assert.equal(summary.label, 'Operazione pericolosa, la spostiamo su un ramo isolato?');
 			assert.equal(summary.detail, 'rm -rf dist');
-			const avvia = categorizeTool({ toolName: 'corsia_avvia', args: { obiettivo: 'Rifai il login' } });
+			const avvia = categorizeTool({ toolName: 'corsia_avvia', args: { obiettivo: 'Rifai il login', ramo: 'feature/login' } });
 			assert.equal(avvia.label, 'Corsia avviata');
+			assert.equal(avvia.meta, 'feature/login');
+		});
+	});
+
+	describe('8. Ramo esistente in corsia_avvia', () => {
+		const BRANCHES: BranchEntry[] = [
+			{ name: 'main', kind: 'local' },
+			{ name: 'feature/login', kind: 'local' },
+			{ name: 'origin/feature/remote', kind: 'remote' }
+		];
+
+		function lanes(...entries: Array<[string, string | null]>): BranchLaneCandidate[] {
+			return entries.map(([laneId, branch]) => ({ laneId, branch, kind: 'git' as const, status: 'active' }));
+		}
+
+		it('valida i nomi di ramo come check-ref-format', () => {
+			for (const name of ['feature/login', 'fix/a-b_c', 'origin/main', 'release/2026.1']) {
+				assert.equal(isValidBranchName(name), true, name);
+			}
+			for (const name of ['', ' ', '-x', '/x', 'x/', 'x..y', 'a//b', 'a b', 'x.lock', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a\\b', '@', 'a@{1}']) {
+				assert.equal(isValidBranchName(name), false, name);
+			}
+			assert.equal(resolveBranchRef(BRANCHES, 'refs/heads/feature/login').kind, 'found');
+			assert.equal(resolveBranchRef(BRANCHES, 'nope').kind, 'missing');
+			assert.equal(resolveBranchRef(BRANCHES, 'a b').kind, 'invalid');
+		});
+
+		it('il prefisso si toglie solo per un remote noto, il locale vince', () => {
+			// `origin/feature/login` e' lo stesso ramo del locale omonimo.
+			const remotePrefixed = resolveBranchRef(BRANCHES, 'origin/feature/login');
+			assert.equal(remotePrefixed.kind === 'found' && remotePrefixed.entry.name, 'feature/login');
+			// `feature/login` esiste in locale: nessun remoto da scegliere.
+			const local = resolveBranchRef(BRANCHES, 'feature/login');
+			assert.equal(local.kind === 'found' && local.entry.kind, 'local');
+			// `santo/x` non e' un remote: non diventa il locale `x`.
+			const notARemote: BranchEntry[] = [
+				{ name: 'main', kind: 'local' },
+				{ name: 'x', kind: 'local' }
+			];
+			assert.equal(resolveBranchRef(notARemote, 'santo/x').kind, 'missing');
+			// Nome senza remote ma solo remoto esistente: si trova comunque.
+			const remoteOnly = resolveBranchRef(BRANCHES, 'feature/remote');
+			assert.equal(remoteOnly.kind === 'found' && remoteOnly.entry.name, 'origin/feature/remote');
+			assert.equal(remoteOnly.kind === 'found' && remoteOnly.entry.kind, 'remote');
+		});
+
+		it('un ramo con corsia gia aperta riusa quella corsia', () => {
+			useLocale('it');
+			const plan = planBranchStart({
+				ramo: 'feature/login',
+				lanes: lanes(['wt-1', 'feature/login'], ['wt-2', 'feature/altro']),
+				branches: BRANCHES,
+				primaryBranch: 'main',
+				mainIdle: true
+			});
+			assert.deepEqual(plan, { kind: 'reuse', laneId: 'wt-1', branch: 'feature/login', placement: 'worktree' });
+		});
+
+		it('ramo remoto: si apre sul remoto, il locale omonimo vince', () => {
+			const plan = planBranchStart({
+				ramo: 'origin/feature/remote',
+				lanes: [],
+				branches: BRANCHES,
+				primaryBranch: 'main',
+				mainIdle: true
+			});
+			assert.deepEqual(plan, { kind: 'open', branch: 'origin/feature/remote', branchKind: 'remote' });
+			// `origin/feature/login` ricade sul locale `feature/login`.
+			const local = planBranchStart({ ramo: 'origin/feature/login', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: true });
+			assert.deepEqual(local, { kind: 'open', branch: 'feature/login', branchKind: 'local' });
+			// Il nome senza remote trova il remoto quando il locale manca.
+			const remoteOnly = planBranchStart({ ramo: 'feature/remote', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: true });
+			assert.deepEqual(remoteOnly, { kind: 'open', branch: 'origin/feature/remote', branchKind: 'remote' });
+		});
+
+		it('ramo della copia principale: Principale se libera, errore se occupata', () => {
+			useLocale('it');
+			const free = planBranchStart({ ramo: 'main', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: true });
+			assert.deepEqual(free, { kind: 'main', laneId: 'main', branch: 'main' });
+			const busy = planBranchStart({ ramo: 'main', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: false });
+			assert.equal(busy.kind, 'error');
+			assert.match(busy.kind === 'error' ? busy.message : '', /copia principale.*sta lavorando/);
+		});
+
+		it('ramo sconosciuto: errore chiaro, nessuna corsia aperta', () => {
+			useLocale('it');
+			const plan = planBranchStart({ ramo: 'feature/inesistente', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: true });
+			assert.equal(plan.kind, 'error');
+			assert.match(plan.kind === 'error' ? plan.message : '', /non esiste in questo progetto/);
+			const invalid = planBranchStart({ ramo: 'feature/..x', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: true });
+			assert.match(invalid.kind === 'error' ? invalid.message : '', /nome di ramo valido/);
+		});
+
+		it('nessuna coda: con cinque agenti al lavoro il sesto ramo parte subito', () => {
+			const busy = lanes(
+				['wt-1', 'feature/1'],
+				['wt-2', 'feature/2'],
+				['wt-3', 'feature/3'],
+				['wt-4', 'feature/4'],
+				['wt-5', 'feature/5']
+			);
+			const plan = planBranchStart({
+				ramo: 'feature/sesto',
+				lanes: busy,
+				branches: [...BRANCHES, { name: 'feature/sesto', kind: 'local' }],
+				primaryBranch: 'main',
+				mainIdle: false
+			});
+			assert.deepEqual(plan, { kind: 'open', branch: 'feature/sesto', branchKind: 'local' });
 		});
 	});
 });

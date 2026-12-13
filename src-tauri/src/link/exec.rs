@@ -322,7 +322,9 @@ async fn ensure_commit(app: &tauri::AppHandle, job: &Arc<HostJob>, request: &Sta
     let (path, commit) = (job.project_path.clone(), job.commit.clone());
     let present = tokio::task::spawn_blocking(move || {
         if has_commit(&path, &commit) { return true; }
-        let _ = git(&path, &["fetch", "--quiet", "origin"]);
+        // Il commit puo' stare solo sul remoto: la fetch ha la scadenza di
+        // rete e nessun prompt, come gli altri comandi di rete dell'app.
+        let _ = crate::github::sync::fetch_remote_with_timeout(&path, &["fetch", "--quiet", "origin"]);
         has_commit(&path, &commit)
     }).await.map_err(|error| error.to_string())?;
     if present { return Ok(()); }

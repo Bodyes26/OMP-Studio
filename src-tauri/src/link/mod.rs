@@ -3567,7 +3567,10 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("studio-announce-sub-{}", uuid::Uuid::new_v4()));
         let sub = temp.join("pacchetti").join("sito");
         std::fs::create_dir_all(&sub).unwrap();
-        let status = std::process::Command::new("git").args(["init", "-q"]).current_dir(&temp).status().unwrap();
+        let mut init_cmd = std::process::Command::new("git");
+        init_cmd.args(["init", "-q"]).current_dir(&temp);
+        crate::git_env::sanitize(&mut init_cmd);
+        let status = init_cmd.status().unwrap();
         assert!(status.success());
         let outside = std::env::temp_dir().join(format!("studio-announce-none-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&outside).unwrap();

@@ -498,6 +498,7 @@ export function categorizeTool(input: CategorizeToolInput): ToolSummary {
 		case 'corsia_avvia':
 			label = msg.corsia_card_title_avvia();
 			detail = str(args.obiettivo);
+			meta = str(args.ramo);
 			break;
 		case 'corsia_stato':
 			label = msg.corsia_card_title_stato();

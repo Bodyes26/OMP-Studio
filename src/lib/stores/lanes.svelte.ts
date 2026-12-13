@@ -19,6 +19,8 @@ import {
 	pruneClosedDraftLanes,
 	reconcileProjectLanes,
 	serializeLaneStoreDocument,
+	type BranchPref,
+	type BranchPrefsByProject,
 	type LaneArchiveReason,
 	type LaneRecord,
 	type LaneStoreDiscarded,
@@ -70,6 +72,8 @@ function cloneProfile(profile: ProjectWorktreeProfile): ProjectWorktreeProfile {
 class LaneStore {
 	lanes = $state<LaneRecord[]>([]);
 	profiles = $state<ProjectWorktreeProfile[]>([]);
+	/** Pin e ultimo uso per ramo: overlay di Studio, non record di corsia. */
+	branchPrefs = $state<BranchPrefsByProject>({});
 	revision = $state(0);
 	ready = $state(false);
 	loadError = $state<string | null>(null);
@@ -139,6 +143,7 @@ class LaneStore {
 			this.revision = parsed.revision;
 			this.lanes = parsed.lanes;
 			this.profiles = parsed.profiles;
+			this.branchPrefs = parsed.branchPrefs;
 			if (parsed.discarded.lanes > 0 || parsed.discarded.profiles > 0) {
 				console.warn('lanes.json: record non validi scartati', parsed.discarded);
 				this.loadDiscarded = parsed.discarded;
@@ -417,7 +422,8 @@ class LaneStore {
 			const document = serializeLaneStoreDocument(
 				$state.snapshot(this.lanes),
 				$state.snapshot(this.profiles),
-				this.revision
+				this.revision,
+				$state.snapshot(this.branchPrefs)
 			);
 			try {
 				await invoke('lanes_store_write_atomic', { document });
@@ -497,6 +503,55 @@ class LaneStore {
 		);
 		if (!pruned.changed) return;
 		this.lanes = pruned.lanes;
+		await this.persistMutation();
+	}
+
+	/** Preferenza di un ramo; `null` quando il ramo non ne ha ancora una. */
+	branchPref(ownerProjectId: ProjectId, branch: string): BranchPref | null {
+		return this.branchPrefs[ownerProjectId]?.[branch] ?? null;
+	}
+
+	async setBranchPinned(
+		ownerProjectId: ProjectId,
+		branch: string,
+		pinned: boolean,
+		pinOrder?: number
+	): Promise<void> {
+		await this.init();
+		const project = { ...(this.branchPrefs[ownerProjectId] ?? {}) };
+		const current = project[branch] ?? { pinned: false, pinOrder: Number.MAX_SAFE_INTEGER, lastUsedAt: null };
+		if (current.pinned === pinned && (pinOrder === undefined || current.pinOrder === pinOrder)) return;
+		project[branch] = {
+			...current,
+			pinned,
+			pinOrder: pinOrder ?? current.pinOrder
+		};
+		this.branchPrefs = { ...this.branchPrefs, [ownerProjectId]: project };
+		// Il pin e' un overlay: non tocca le corsie ma deve sopravvivere al riavvio.
+		this.assertWritable();
+		await this.persistMutation();
+	}
+
+	async touchBranch(ownerProjectId: ProjectId, branch: string, at = Date.now()): Promise<void> {
+		if (!branch) return;
+		const project = { ...(this.branchPrefs[ownerProjectId] ?? {}) };
+		const current = project[branch] ?? { pinned: false, pinOrder: Number.MAX_SAFE_INTEGER, lastUsedAt: null };
+		// Un secondo clic ravvicinato non deve riscrivere lanes.json.
+		if (current.lastUsedAt !== null && at - current.lastUsedAt < 60_000) return;
+		project[branch] = { ...current, lastUsedAt: at };
+		this.branchPrefs = { ...this.branchPrefs, [ownerProjectId]: project };
+		await this.persistMutation();
+	}
+
+	/** La rinomina di un ramo porta con se' pin e ultimo uso. */
+	async moveBranchPref(ownerProjectId: ProjectId, from: string, to: string): Promise<void> {
+		if (from === to) return;
+		const project = { ...(this.branchPrefs[ownerProjectId] ?? {}) };
+		if (!(from in project)) return;
+		project[to] = project[from];
+		delete project[from];
+		this.branchPrefs = { ...this.branchPrefs, [ownerProjectId]: project };
+		this.assertWritable();
 		await this.persistMutation();
 	}
 

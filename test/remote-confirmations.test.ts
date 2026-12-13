@@ -12,7 +12,6 @@ import assert from 'node:assert/strict';
 
 import {
 	collectRemoteConfirmations,
-	concurrencyWarningOf,
 	confirmationForTask,
 	profileCandidatesOf,
 	respondDispatchCommand,
@@ -20,7 +19,8 @@ import {
 } from '../src/lib/remote/remoteConfirmations.ts';
 import type { RemoteDispatchConfirmation } from '$remote-protocol';
 
-const concurrency: Extract<RemoteDispatchConfirmation, { kind: 'concurrency' }> = {
+/** Voce di un peer piu' vecchio: non deve piu' comparire ne' essere risposta. */
+const legacyConcurrency: Extract<RemoteDispatchConfirmation, { kind: 'concurrency' }> = {
 	id: 'conf-1',
 	kind: 'concurrency',
 	taskId: 'task-1',
@@ -59,7 +59,7 @@ const noCopy = () => null;
 describe('Conferme remote viste da questa finestra (R-MI-78, F5)', () => {
 	it('la snapshot diventa una voce con macchina, progetto e conferma', () => {
 		const entries = collectRemoteConfirmations(
-			{ 'mac-uuid': snapshot([concurrency]) },
+			{ 'mac-uuid': snapshot([localFiles]) },
 			() => 'Mac',
 			() => 'mac::host-proj'
 		);
@@ -70,7 +70,16 @@ describe('Conferme remote viste da questa finestra (R-MI-78, F5)', () => {
 		assert.equal(entry.hostProjectId, 'host-proj');
 		assert.equal(entry.localProjectId, 'mac::host-proj');
 		assert.equal(entry.projectName, 'OMP Studio');
-		assert.equal(entry.confirmation.id, 'conf-1');
+		assert.equal(entry.confirmation.id, 'conf-2');
+	});
+
+	it('una conferma «agenti simultanei» di un peer vecchio viene ignorata', () => {
+		const entries = collectRemoteConfirmations(
+			{ 'mac-uuid': snapshot([legacyConcurrency]) },
+			() => 'Mac',
+			noCopy
+		);
+		assert.deepEqual(entries, []);
 	});
 
 	it('un progetto non in barra resta una voce senza tessera, non sparisce', () => {
@@ -81,7 +90,7 @@ describe('Conferme remote viste da questa finestra (R-MI-78, F5)', () => {
 	});
 
 	it('quando la snapshot ritira la conferma la vista si chiude da sola', () => {
-		const before = collectRemoteConfirmations({ 'mac-uuid': snapshot([concurrency]) }, () => 'Mac', noCopy);
+		const before = collectRemoteConfirmations({ 'mac-uuid': snapshot([localFiles]) }, () => 'Mac', noCopy);
 		assert.equal(before.length, 1);
 		// Risposta altrove: l'host non pubblica piu' la conferma.
 		const after = collectRemoteConfirmations({ 'mac-uuid': snapshot([]) }, () => 'Mac', noCopy);
@@ -92,21 +101,22 @@ describe('Conferme remote viste da questa finestra (R-MI-78, F5)', () => {
 
 	it('due macchine pubblicano due voci distinte, con il nome giusto', () => {
 		const entries = collectRemoteConfirmations(
-			{ 'mac-uuid': snapshot([concurrency]), 'pc-uuid': snapshot([localFiles]) },
+			{ 'mac-uuid': snapshot([localFiles]), 'pc-uuid': snapshot([localFiles]) },
 			(machineId) => (machineId === 'mac-uuid' ? 'Mac' : 'PC'),
 			(machineId) => `${machineId}::host-proj`
 		);
-		assert.deepEqual(entries.map((entry) => `${entry.machineName}:${entry.confirmation.id}`), ['Mac:conf-1', 'PC:conf-2']);
+		assert.deepEqual(entries.map((entry) => `${entry.machineName}:${entry.confirmation.id}`), ['Mac:conf-2', 'PC:conf-2']);
 	});
 
 	it('la conferma di un task su una macchina non vale per l omonimo altrove', () => {
 		const entries = collectRemoteConfirmations(
-			{ 'mac-uuid': snapshot([concurrency, localFiles]) },
+			{ 'mac-uuid': snapshot([legacyConcurrency, localFiles]) },
 			() => 'Mac',
 			noCopy
 		);
 		assert.equal(confirmationForTask(entries, 'mac-uuid', 'task-2')?.confirmation.id, 'conf-2');
-		assert.equal(confirmationForTask(entries, 'pc-uuid', 'task-1'), null);
+		assert.equal(confirmationForTask(entries, 'mac-uuid', 'task-1'), null);
+		assert.equal(confirmationForTask(entries, 'pc-uuid', 'task-2'), null);
 		assert.equal(confirmationForTask(entries, 'mac-uuid', 'task-9'), null);
 	});
 });
@@ -140,14 +150,6 @@ describe('La risposta a una conferma remota (respond_dispatch)', () => {
 });
 
 describe('Le domande remote nei dialoghi desktop (F5)', () => {
-	it('gli agenti simultanei diventano la stessa forma del dialogo locale', () => {
-		const warning = concurrencyWarningOf(concurrency);
-		assert.equal(warning.activeAgents, 2);
-		assert.deepEqual(warning.lanes.map((lane) => lane.isMain), [true, false]);
-		assert.deepEqual(warning.lanes.map((lane) => lane.liveProcess), [true, false]);
-		assert.equal(warning.lanes[1]!.model, null);
-	});
-
 	it('i file locali diventano candidati con la regola del profilo', () => {
 		const candidates = profileCandidatesOf(localFiles);
 		assert.deepEqual(candidates.map((candidate) => candidate.relativePath), ['.env', 'appsettings.Local.json']);

@@ -67,7 +67,7 @@ Esiti:
 | `started` | partito; `laneId` e `destination` |
 | `already_started` | era già partito (risposta a un retry), con la sua `destination` |
 | `starting` | avvio in corso da un'altra chiamata |
-| `needs_confirmation` | Studio chiede una conferma (file locali del worktree, troppi agenti attivi): la dà Maurizio in Studio; il client non può approvare |
+| `needs_confirmation` | Studio chiede una conferma (file locali del worktree): la dà Maurizio in Studio; il client non può approvare. Non esiste più la conferma «troppi agenti attivi» (RAM-002) |
 | `blocked` / `failed` | non partito; il lavoro resta in coda (`isError` nel risultato MCP); `code: "main_blocked"` per la Principale ferma |
 
 Un secondo `start` sullo stesso lavoro non lo avvia due volte: decide lo stato del task (in coda, in partenza, partito) e le chiamate simultanee aspettano la prima.

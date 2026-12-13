@@ -19,6 +19,7 @@
 	} from './monaco';
 	import { classifyFileReadFailure, decideFileReload } from './fileReloadDecision';
 	import { languageForFile } from './languages';
+	import type { EditorDiffRequest } from './editorDiffRequest';
 	import { LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
@@ -80,12 +81,7 @@
 		filePath: string | null;
 		onFileSaved?: () => void;
 		openFileRequest?: { filePath: string; line: number | null; id: number } | null;
-		editorDiffRequest?: {
-			filePath: string;
-			mode: 'working' | 'commit';
-			hash?: string;
-			id: number;
-		} | null;
+		editorDiffRequest?: EditorDiffRequest | null;
 		onPreviewRequest?: (filePath: string) => void;
 		onDirtyFilesChange?: (paths: string[]) => void;
 		readOnly?: boolean;
@@ -128,10 +124,19 @@
 	let pendingDiffFile: string | null = null;
 	let handledEditorDiffRequest = 0;
 	// Contenuto "prima" e "dopo" del diff attivo: working = HEAD vs disco,
-	// commit = genitore del commit vs commit. Null quando il diff non e' di
-	// tipo commit.
-	let diffOriginalOverride: string | null = null;
-	let diffModifiedOverride: string | null = null;
+	// commit = genitore del commit vs commit, base = merge-base vs cartella o
+	// cima del ramo. Null quando il diff non e' di tipo commit/base.
+	// Sono stato reattivo: i contenuti arrivano da git mentre il riquadro e'
+	// gia' montato e devono sostituire il confronto provvisorio.
+	let diffOriginalOverride = $state<string | null>(null);
+	let diffModifiedOverride = $state<string | null>(null);
+	/** Diff rispetto a una base richiesto e in caricamento (scheda compresa). */
+	let baseDiffLoading = false;
+	/** Contenuti pronti per la scheda richiesta: il riquadro si apre appena e' attiva. */
+	let baseDiffReady = $state<{ projectPath: string; path: string } | null>(null);
+	/** Ogni richiesta di diff base ha un id: una risposta lenta di A non deve
+	 *  sovrascrivere il diff chiesto dopo (B, o un confronto con HEAD). */
+	let baseDiffRequestId = 0;
 	let loading = $state(false);
 	let showDiff = $state(false);
 
@@ -630,6 +635,7 @@
 		if (showDiff) {
 			showDiff = false;
 			disposeDiff();
+			clearDiffOverrides();
 		}
 		viewModes = { ...viewModes, [fileKey(projectPath, filePath)]: mode };
 	}
@@ -678,7 +684,9 @@
 			setTimeout(() => editor?.layout(), 10);
 		}
 		dissolveSwitchedLines();
-		if (pendingDiffFile === path) {
+		// Un diff rispetto alla base aspetta i due contenuti da git: mostrarlo
+		// qui userebbe HEAD come lato sinistro per un istante.
+		if (pendingDiffFile === path && !baseDiffLoading) {
 			pendingDiffFile = null;
 			showDiff = true;
 		}
@@ -840,17 +848,73 @@
 		}
 	}
 
+	/**
+	 * Diff rispetto alla base del ramo (merge-base). Lato sinistro sempre dal
+	 * merge-base; lato destro dalla cartella, oppure dalla cima del ramo per i
+	 * file solo committati (la cartella puo' essere su un altro ramo) e vuoto
+	 * per i cancellati, che su disco non esistono.
+	 */
+	async function openBaseDiff(req: EditorDiffRequest, requestId: number) {
+		const path = req.filePath;
+		const baseRev = req.baseRev;
+		if (!projectPath || !baseRev) return;
+		baseDiffLoading = true;
+		pendingDiffFile = path;
+		if (path !== filePath) selectFile(path);
+		try {
+			// Per una rinomina il lato sinistro sta nel percorso vecchio.
+			const rev = (rel: string, r: string) =>
+				invoke<{ content: string; exists: boolean }>('file_git_rev', {
+					projectPath,
+					rel,
+					rev: r,
+					parent: false
+				});
+			const original = rev(req.oldPath ?? path, baseRev);
+			const modified = req.tipRev
+				? rev(path, req.tipRev)
+				: req.deleted
+					? Promise.resolve({ content: '', exists: false })
+					: invoke<{ content: string }>('file_read', { projectPath, rel: path }).then((res) => ({
+							content: res.content,
+							exists: true
+						}));
+			const [oldRes, newRes] = await Promise.all([original, modified]);
+			// Richiesta superata mentre git rispondeva: i contenuti di A non
+			// appartengono piu' alla scheda attiva, si scartano in silenzio.
+			if (requestId !== baseDiffRequestId) return;
+			diffOriginalOverride = oldRes.exists ? oldRes.content : '';
+			diffModifiedOverride = newRes.exists ? newRes.content : '';
+			baseDiffReady = { projectPath, path };
+		} catch (e) {
+			if (requestId !== baseDiffRequestId) return;
+			console.error('Failed to load base diff', e);
+			pendingDiffFile = null;
+			baseDiffReady = null;
+		} finally {
+			// `baseDiffLoading` descrive la richiesta corrente: una risposta
+			// vecchia non deve spegnere quella nuova ancora in volo.
+			if (requestId === baseDiffRequestId) baseDiffLoading = false;
+		}
+	}
+
 	// Il pannello GIT chiede un diff: working usa HEAD vs disco (override a
-	// null), commit usa le due revisioni scaricate da git.
+	// null), commit usa le due revisioni scaricate da git, base il merge-base
+	// del ramo contro la cartella (o la cima del ramo per i soli commit).
 	$effect(() => {
 		const req = editorDiffRequest;
 		if (!req || req.id === handledEditorDiffRequest || !projectPath) return;
 		handledEditorDiffRequest = req.id;
+		// Ogni nuova richiesta invalida un eventuale diff base ancora in volo.
+		baseDiffRequestId += 1;
+		baseDiffLoading = false;
 		if (req.mode === 'commit' && req.hash) {
+			baseDiffReady = null;
 			void openCommitDiff(req.filePath, req.hash);
+		} else if (req.mode === 'base' && req.baseRev) {
+			void openBaseDiff(req, baseDiffRequestId);
 		} else {
-			diffOriginalOverride = null;
-			diffModifiedOverride = null;
+			clearDiffOverrides();
 			pendingDiffFile = req.filePath;
 			if (req.filePath === filePath) {
 				pendingDiffFile = null;
@@ -881,6 +945,17 @@
 		}
 
 		void load(project, path, key);
+	});
+
+	// I contenuti del diff rispetto alla base arrivano da git mentre la scheda
+	// richiesta puo' non essere ancora attiva (o non caricarsi affatto, se il
+	// file e' stato cancellato): il riquadro si apre quando la scheda e' quella
+	// giusta, non quando il file compare su disco.
+	$effect(() => {
+		const ready = baseDiffReady;
+		if (!ready || ready.projectPath !== projectPath || ready.path !== filePath) return;
+		showDiff = true;
+		pendingDiffFile = null;
 	});
 
 	$effect(() => {
@@ -1162,12 +1237,23 @@
 		projectStore.closeAllFiles(projectStore.activeId);
 	}
 
+	/** Il confronto standard e' HEAD vs disco: ogni richiesta esplicita di
+	 *  questo tipo azzera i contenuti scaricati da una base o da un commit. */
+	function clearDiffOverrides() {
+		baseDiffRequestId += 1;
+		baseDiffLoading = false;
+		diffOriginalOverride = null;
+		diffModifiedOverride = null;
+		baseDiffReady = null;
+	}
+
 	function openDiff(path: string) {
 		if (isImageFile(path) || isPdfFile(path)) return;
 		if (path === filePath) {
 			toggleGitDiff();
 			return;
 		}
+		clearDiffOverrides();
 		pendingDiffFile = path;
 		selectFile(path);
 	}
@@ -1175,9 +1261,10 @@
 	function toggleGitDiff() {
 		if (isImage || isPdf || !filePath) return;
 		showDiff = !showDiff;
-		if (!showDiff) {
-			disposeDiff();
-		}
+		if (!showDiff) disposeDiff();
+		// In entrambe le direzioni il confronto standard e' HEAD vs disco: un
+		// diff base in volo non deve riaprire il riquadro appena chiuso.
+		clearDiffOverrides();
 	}
 
 	/** Un `keydown` in cattura sulla finestra: l'unico posto dove vivono le
@@ -1876,7 +1963,7 @@
 				<div class="empty-text">{m.ui_editor_seleziona_un_file_dall_albero_per_modificarlo_96fb()}</div>
 				<div class="empty-hint">{m.ui_editor_ctrl_s_salva_ctrl_w_chiude_la_5466()}</div>
 			</div>
-		{:else if activeFileError}
+		{:else if activeFileError && !showDiff}
 			<div class="empty-state">
 				<div class="empty-text">
 					{#if activeFileError === 'too_large'}

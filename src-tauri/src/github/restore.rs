@@ -786,15 +786,15 @@ mod tests {
             repo
         }
         fn git(&self, dir: &Path, args: &[&str]) -> String {
-            let out = Command::new("git")
-                .current_dir(dir)
+            let mut cmd = Command::new("git");
+            cmd.current_dir(dir)
                 .args(args)
                 .env("GIT_AUTHOR_NAME", "OMP Studio")
                 .env("GIT_AUTHOR_EMAIL", "studio@omp.local")
                 .env("GIT_COMMITTER_NAME", "OMP Studio")
-                .env("GIT_COMMITTER_EMAIL", "studio@omp.local")
-                .output()
-                .unwrap();
+                .env("GIT_COMMITTER_EMAIL", "studio@omp.local");
+            crate::git_env::sanitize(&mut cmd);
+            let out = cmd.output().unwrap();
             assert!(
                 out.status.success(),
                 "git {args:?} in {:?}: {}",

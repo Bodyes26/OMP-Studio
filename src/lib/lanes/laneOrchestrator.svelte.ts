@@ -20,6 +20,10 @@ import { mainLaneReservations, type LaneDispatchSnapshot } from './queueDispatch
 import { applyProfileToLane } from './laneProfile';
 import { m } from '#lib/paraglide/messages.js';
 import { archiveRemoteLane, requestRemoteLane } from './remoteLanes';
+import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
+import { LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
+import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
+import { branchStore } from '#lib/stores/branches.svelte.ts';
 import {
 	MAIN_LANE_ID,
 	type LaneId,
@@ -58,11 +62,48 @@ export type SurfaceSwitchOutcome =
 	| { kind: 'skipped' }
 	| { kind: 'needs_confirmation'; work: SurfaceSwitchWork };
 
+/** Perche' un ramo e' finito in un worktree invece che nella copia principale. */
+export type BranchOpenReason =
+	| 'agent'
+	| 'sync'
+	| 'dirty'
+	| 'busy_process'
+	| 'operation_in_progress'
+	| 'checked_out_elsewhere'
+	| 'requested';
+
+export interface BranchOpenOutcome {
+	kind: 'primary' | 'worktree' | 'noop';
+	laneId: string | null;
+	reason: BranchOpenReason | null;
+}
+
+/** Avviso non bloccante della barra: «Aperto in worktree perche'…». */
+export interface BranchOpenNotice {
+	projectId: string;
+	branch: string;
+	laneId: string | null;
+	reason: BranchOpenReason | 'error';
+	message?: string;
+}
+
+const PRIMARY_FALLBACK_CODES: Readonly<Record<string, true>> = {
+	dirty: true,
+	busy_process: true,
+	operation_in_progress: true,
+	checked_out_elsewhere: true
+};
+
 export class LaneOrchestrator {
 	terminalMeta = $state<Record<string, TerminalMetaEntry>>({});
 	terminalBusy = $state<Record<string, boolean>>({});
 	switchingSurface = $state<Record<string, boolean>>({});
 	agentErrors = $state<Record<string, string | null>>({});
+	/** Ultimo ramo aperto in worktree e perche': la barra lo dice senza bloccare. */
+	branchNotice = $state<BranchOpenNotice | null>(null);
+	private checkoutInFlight = new Set<string>();
+	/** Un'apertura per ramo: il secondo clic di un doppio clic non duplica il lavoro. */
+	private branchOpens = new Map<string, Promise<BranchOpenOutcome>>();
 
 	// Riferimenti alle sessioni terminale vive per ciascuna corsia (laneSessionKey)
 	terminalSessions = new Map<string, TerminalSession>();
@@ -506,6 +547,223 @@ export class LaneOrchestrator {
 			console.error('Copia dei file locali nella corsia adottata fallita:', error);
 		}
 		return record;
+	}
+
+	/**
+	 * Clic su una pill (RAM-004): riusa la collocazione se esiste, altrimenti
+	 * checkout nella copia principale se sicuro, altrimenti worktree.
+	 *
+	 * Le guardie della UI sono solo un filtro rapido: il backend ricontrolla
+	 * dirty, processi, operazione in corso e checkout altrove. Un errore
+	 * tipizzato di quelle famiglie fa scattare il fallback, non un errore rosso.
+	 */
+	openBranch(
+		project: Project,
+		branch: string,
+		options: { forceWorktree?: boolean; primaryBranch?: string | null } = {}
+	): Promise<BranchOpenOutcome> {
+		const key = `${project.id}:${branch.trim()}`;
+		const running = this.branchOpens.get(key);
+		if (running) return running;
+		const promise = this.openBranchOnce(project, branch, options);
+		this.branchOpens.set(key, promise);
+		void promise.finally(() => {
+			if (this.branchOpens.get(key) === promise) this.branchOpens.delete(key);
+		});
+		return promise;
+	}
+
+	private async openBranchOnce(
+		project: Project,
+		branch: string,
+		options: { forceWorktree?: boolean; primaryBranch?: string | null } = {}
+	): Promise<BranchOpenOutcome> {
+		const name = branch.trim();
+		if (!name) return { kind: 'noop', laneId: null, reason: null };
+		const projectLanes = laneStore.lanesFor(project.id as ProjectId);
+		const existing = projectLanes.find(
+			(lane) => lane.kind === 'git' && lane.branch === name && lane.status !== 'archived'
+		);
+		if (existing) {
+			if (existing.status === 'closed' && existing.workspacePath) {
+				// La chiusura vecchia nascondeva la scheda senza toccare il lavoro:
+				// riaprirla e' solo visibilita', nessun comando Git.
+				await laneStore.updateLane(project.id as ProjectId, existing.laneId, {
+					status: 'active',
+					closedAt: null
+				});
+			}
+			await this.switchLane(project.id as ProjectId, existing.laneId);
+			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
+			this.branchNotice = null;
+			return {
+				kind: existing.laneId === MAIN_LANE_ID ? 'primary' : 'worktree',
+				laneId: existing.laneId,
+				reason: null
+			};
+		}
+
+		const primary =
+			options.primaryBranch !== undefined
+				? options.primaryBranch
+				: (branchStore.overviewFor(project)?.primaryBranch ?? null);
+		if (primary === name) {
+			await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
+			this.branchNotice = null;
+			return { kind: 'primary', laneId: MAIN_LANE_ID, reason: null };
+		}
+
+		const blocked = options.forceWorktree ? 'requested' : this.primaryCheckoutReason(project);
+		if (!blocked && project.canonicalProjectPath) {
+			this.checkoutInFlight.add(String(project.id));
+			try {
+				await gitApiFor((project.machineId ?? LOCAL_MACHINE) as MachineId).switchBranch(project.canonicalProjectPath, name);
+				await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+				void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
+				this.branchNotice = null;
+				void branchStore.refresh(project, true);
+				return { kind: 'primary', laneId: MAIN_LANE_ID, reason: null };
+			} catch (error) {
+				if (!isGitOpError(error) || !PRIMARY_FALLBACK_CODES[error.code]) throw error;
+				this.branchNotice = null;
+				return await this.materializeBranch(project, name, error.code as BranchOpenReason);
+			} finally {
+				this.checkoutInFlight.delete(String(project.id));
+			}
+		}
+		return await this.materializeBranch(project, name, blocked as BranchOpenReason);
+	}
+
+	private async materializeBranch(
+		project: Project,
+		branch: string,
+		reason: BranchOpenReason
+	): Promise<BranchOpenOutcome> {
+		const record = await this.openBranchLane(project, { branch, kind: 'local' });
+		this.branchNotice = {
+			projectId: String(project.id),
+			branch,
+			laneId: record.laneId,
+			reason
+		};
+		void laneStore.touchBranch(project.id as ProjectId, branch).catch(() => undefined);
+		void branchStore.refresh(project, true);
+		return { kind: 'worktree', laneId: record.laneId, reason };
+	}
+
+	/**
+	 * Guardie della copia principale che la finestra puo' vedere. Quello che
+	 * non vede (processi, dev server, lock di Git) lo ricontrolla il backend.
+	 */
+	private primaryCheckoutReason(project: Project): BranchOpenReason | null {
+		if (this.checkoutInFlight.has(String(project.id))) return 'sync';
+		if (linkStore.laneBusyRemotely(String(project.id), MAIN_LANE_ID)) return 'agent';
+		const session = sessionRegistry.getLaneSession(project.id, MAIN_LANE_ID);
+		if (
+			session &&
+			(session.isStreaming ||
+				session.isCompacting ||
+				session.settle.running ||
+				session.awaitingRun ||
+				session.hasPendingStartupPrompts ||
+				session.loopActive)
+		) {
+			return 'agent';
+		}
+		return null;
+	}
+
+	/**
+	 * «Porta nella copia principale»: chiude il worktree se pulito, poi fa il
+	 * checkout. Non forza nulla; se il worktree ha processi o file sporchi
+	 * l'azione resta ferma e lo dice.
+	 */
+	async bringBranchToPrimary(project: Project, branch: string): Promise<boolean> {
+		if (!project.canonicalProjectPath) return false;
+		// Le stesse guardie del clic: mai archiviare il worktree per poi
+		// sbattere contro un agente in streaming o una copia sporca.
+		const blocked = this.primaryCheckoutReason(project);
+		const snapshot = gitStateStore.snapshotFor(
+			project.canonicalProjectPath,
+			(project.machineId ?? LOCAL_MACHINE) as MachineId
+		);
+		if (blocked || snapshot?.hasUncommitted) {
+			this.branchNotice = {
+				projectId: String(project.id),
+				branch,
+				laneId: null,
+				reason: 'error',
+				message: m.branch_notice_bring_blocked()
+			};
+			return false;
+		}
+		const lane = laneStore
+			.lanesFor(project.id as ProjectId)
+			.find(
+				(candidate) =>
+					candidate.kind === 'git' &&
+					candidate.laneId !== MAIN_LANE_ID &&
+					candidate.branch === branch
+			);
+		let archived = false;
+		if (lane) {
+			const outcome = await laneStore.archiveLane(project.id as ProjectId, lane.laneId, 'rejected', {});
+			if (outcome.kind !== 'archived') {
+				this.branchNotice = {
+					projectId: String(project.id),
+					branch,
+					laneId: lane.laneId,
+					reason: 'error',
+					message: m.branch_notice_bring_blocked()
+				};
+				return false;
+			}
+			archived = true;
+		}
+		try {
+			await gitApiFor((project.machineId ?? LOCAL_MACHINE) as MachineId).switchBranch(project.canonicalProjectPath, branch);
+			await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+			void laneStore.touchBranch(project.id as ProjectId, branch).catch(() => undefined);
+			this.branchNotice = null;
+			void branchStore.refresh(project, true);
+			return true;
+		} catch (error) {
+			if (archived) {
+				// Il checkout e' fallito dopo la rimozione: si riapre il worktree,
+				// altrimenti «Porta qui» avrebbe perso la corsia.
+				await this
+					.openBranchLane(project, { branch, kind: 'local', activate: false })
+					.catch(() => undefined);
+			}
+			this.branchNotice = {
+				projectId: String(project.id),
+				branch,
+				laneId: null,
+				reason: 'error',
+				message: isGitOpError(error) ? error.message : String(error)
+			};
+			return false;
+		}
+	}
+
+	/** Rinomina del ramo (RAM-006): il nome visibile e' il nome Git. */
+	async renameBranch(project: Project, from: string, to: string): Promise<void> {
+		const name = to.trim();
+		if (!from || !name || from === name || !project.canonicalProjectPath) return;
+		await gitApiFor((project.machineId ?? LOCAL_MACHINE) as MachineId).renameBranch(project.canonicalProjectPath, from, name);
+		for (const lane of laneStore.lanesFor(project.id as ProjectId)) {
+			const patch: { branch?: string; targetBranch?: string } = {};
+			if (lane.branch === from) patch.branch = name;
+			if (lane.targetBranch === from) patch.targetBranch = name;
+			if (patch.branch || patch.targetBranch) {
+				await laneStore.updateLane(project.id as ProjectId, lane.laneId, patch);
+			}
+		}
+		if (project.lane.branch === from) project.lane.branch = name;
+		if (project.lane.targetBranch === from) project.lane.targetBranch = name;
+		await laneStore.moveBranchPref(project.id as ProjectId, from, name);
+		await branchStore.refresh(project, true);
 	}
 
 	/**

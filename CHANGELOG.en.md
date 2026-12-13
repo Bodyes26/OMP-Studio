@@ -11,8 +11,29 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+### Added
+
+- Every git branch is a pill in the branch bar, whether it has a worktree, lives in the main copy or has no folder yet. Clicking opens the branch in the main copy when it is free, otherwise in a worktree with a notice and "Move to main copy". "+N" opens the full searchable list: local, remote and other machines' branches (RAM-001, RAM-004, RAM-005, RAM-017).
+- The Git column is about the active branch: one primary action that follows its state (resolve conflicts, commit, publish branch, pull/push, create PR, merge), commits with an AI-suggested message and excludable files, a rebase-or-merge choice when the branch diverges, and Continue/Abort for operations in progress (RAM-009…012).
+- GitHub pull requests: create with AI-suggested title and description, see checks and reviews, merge. For GitLab, Bitbucket, Azure DevOps and Gitea Studio opens the new pull request page. Local merge of a branch into its base even without checkout, and after every merge Studio asks whether to delete the branch (RAM-013…015).
+- The file tree shows the branch's changes against its base (branch commits, uncommitted and new files, deletions and renames), with the base editable from the Git column (RAM-007, RAM-008).
+- `corsia_avvia` can put an agent to work on an existing branch (RAM-018).
+
+### Changed
+
+- No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
+- The first pill shows the main copy's branch name instead of "Main"; renaming a pill renames the branch (RAM-003, RAM-006).
+- The Git view of the project summary only shows status and points to the Git column.
+
+### Removed
+
+- The "+ → Open branch" menu, replaced by the full branch list.
+- Automatic archiving of adopted branches after integration: Studio asks whether to delete them instead.
+
 ### Fixed
 
+- Git operations always act on the open project even when Studio was started with `GIT_DIR` set, no longer hang on a credential prompt or a stuck hook, and never integrate a branch during a rebase or cherry-pick in progress (RAM-016).
+- An upstream deleted on the remote shows as such instead of "Up to date"; projects opened in a repository subfolder show file status in the file tree.
 - Chat keeps text drafts when switching to the terminal and back. Ctrl+Tab switches projects without picking a suggestion, and confirming a character during composition no longer sends the message.
 - Pending questions work again after reconnecting, and a late answer no longer hides the next question (ASK-003, ASK-009, R-MI-07).
 - When switching machines, a delayed open no longer steals the selection and an expired confirmation cannot authorize a new start (R-MI-11, R-MI-21, R-MI-62).

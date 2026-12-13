@@ -23,13 +23,9 @@
 //!    e preservando il commit della corsia in un branch `omp/restored-*`.
 
 use std::io::Write;
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[cfg(target_os = "windows")]
-use super::CREATE_NO_WINDOW;
 use super::{
     allowlist_paths, blocking_changes, describe_processes, discover_repository, git_args,
     output_detail, path_string, registered_values, require_git, resolve_managed_worktree, run_git,
@@ -198,6 +194,58 @@ fn git_text(cwd: &Path, args: &[&str]) -> Result<String, WorktreeError> {
         crate::tr!("Git ha rifiutato un controllo richiesto dall'integrazione", "Git rejected a check required by the integration"),
     )?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Marcatori di un'operazione Git lasciata a meta' dall'utente. La lista
+/// condivisa e' quella di `copies::operation_name` (merge, rebase,
+/// cherry-pick, revert); il bisect si aggiunge qui perche' sposta HEAD a ogni
+/// `good`/`bad` e la pipeline non deve sovrascriverlo (P0-2, P1-14).
+///
+/// `allowed_merge` e' l'unica eccezione: quando il conflitto va risolto nella
+/// corsia la pipeline lascia lei `MERGE_HEAD` (unendo il target), e il secondo
+/// giro deve poter completare quel merge. Se `MERGE_HEAD` unisce qualcos'altro
+/// e' un merge dell'utente e si rifiuta come le altre operazioni.
+fn pending_operation(dir: &Path, allowed_merge: Option<&str>) -> Option<&'static str> {
+    if let Some(name) = crate::github::copies::operation_name(dir) {
+        if name == "merge" {
+            let ours = allowed_merge.is_some_and(|sha| {
+                crate::github::copies::git_path(dir, "MERGE_HEAD")
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .is_some_and(|text| text.lines().any(|line| line.trim() == sha))
+            });
+            if ours {
+                return None;
+            }
+        }
+        return Some(name);
+    }
+    let bisecting = crate::github::copies::git_path(dir, "BISECT_LOG")
+        .is_some_and(|path| path.exists());
+    bisecting.then_some("bisect")
+}
+
+/// Rifiuto esplicito con il nome dell'operazione e la cartella: l'utente deve
+/// sapere dove concluderla. La pipeline non annulla e non sovrascrive nulla.
+fn operation_in_progress_error(dir: &Path, name: &str) -> WorktreeError {
+    let what = match name {
+        "merge" => crate::tr!("un merge", "a merge"),
+        "rebase" => crate::tr!("un rebase", "a rebase"),
+        "cherry-pick" => crate::tr!("un cherry-pick", "a cherry-pick"),
+        "bisect" => crate::tr!("un bisect", "a bisect"),
+        _ => crate::tr!("un revert", "a revert"),
+    };
+    let folder = dir.to_string_lossy();
+    WorktreeError::new(
+        WorktreeErrorCode::OperationInProgress,
+        crate::tr!(
+            format!(
+                "Integrazione non eseguita: c'è già {what} in corso nella cartella {folder}. Completalo o annullalo prima di integrare."
+            ),
+            format!(
+                "Integration not run: {what} is already in progress in the folder {folder}. Complete or abort it before integrating."
+            )
+        ),
+    )
 }
 
 pub(crate) fn porcelain_files(cwd: &Path) -> Result<Vec<String>, WorktreeError> {
@@ -406,8 +454,7 @@ fn git_without_hooks(cwd: &Path, args: &[&str]) -> Result<std::process::Output, 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut command);
     command.output().map_err(|error| {
         WorktreeError::with_detail(
             WorktreeErrorCode::GitUnavailable,
@@ -666,8 +713,7 @@ fn commit_tree_parents(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut command);
     let mut child = command.spawn().map_err(|error| {
         WorktreeError::with_detail(
             WorktreeErrorCode::GitUnavailable,
@@ -887,8 +933,7 @@ fn git_without_hooks_input(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut command);
     let mut child = command.spawn().map_err(|error| {
         WorktreeError::with_detail(
             WorktreeErrorCode::GitUnavailable,
@@ -1369,6 +1414,20 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         Some(&lane_branch),
         args.target_branch.as_deref(),
     )?;
+    // P0-2: il commit automatico della corsia e `reset --hard`/`read-tree` sul
+    // target sovrascriverebbero un rebase, un cherry-pick, un revert o un
+    // bisect lasciato a meta' dall'utente. `unmerged_paths` vede solo i
+    // conflitti, non un'operazione ferma con albero pulito.
+    let target_head_for_merge =
+        resolve_commit(&context.repository_root, &format!("refs/heads/{target_branch}")).ok();
+    for (dir, allowed_merge) in [
+        (&worktree, target_head_for_merge.as_deref()),
+        (&context.repository_root, None),
+    ] {
+        if let Some(name) = pending_operation(dir, allowed_merge) {
+            return Err(operation_in_progress_error(dir, name));
+        }
+    }
     let message = validate_message(&args.message)?;
     // Prima di qualsiasi commit automatico: con un Git senza `merge-tree
     // --write-tree` la corsia resterebbe committata senza poter integrare.

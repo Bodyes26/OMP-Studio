@@ -379,8 +379,7 @@ pub async fn github_clone_repo(repo_url: String, target_path: String) -> Result<
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        crate::git_env::sanitize(&mut cmd);
         // G5: come per il fetch in background di `sync.rs`, il clone guida un
         // proprio gruppo di processi. All'annullamento si abbatte l'albero
         // intero: `git-upload-pack` (o un helper ssh) non resta vivo a tenere
@@ -917,8 +916,7 @@ pub async fn project_create_new(
         let run_git = |args: &[&str]| -> Result<(), String> {
             let mut cmd = Command::new("git");
             cmd.arg("-C").arg(&target).args(args);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            crate::git_env::sanitize(&mut cmd);
             let out = capture_with_timeout(&mut cmd, GIT_GH_TIMEOUT)
                 .map_err(|e| {
                     crate::tr!(
@@ -1175,10 +1173,10 @@ mod tests {
         let source = root.join("sorgente.git");
         let target = root.join("destinazione");
         let target_str = target.to_string_lossy().to_string();
-        let init = Command::new("git")
-            .args(["init", "-q", "--bare", "-b", "main", source.to_str().unwrap()])
-            .output()
-            .unwrap();
+        let mut init_cmd = Command::new("git");
+        init_cmd.args(["init", "-q", "--bare", "-b", "main", source.to_str().unwrap()]);
+        crate::git_env::sanitize(&mut init_cmd);
+        let init = init_cmd.output().unwrap();
         assert!(init.status.success());
         clone_cancel_flag(&target_str).store(true, Ordering::Release);
 
@@ -1207,13 +1205,13 @@ mod tests {
         // Un figlio portabile che resta in attesa leggendo stdin: `git
         // cat-file --batch` non esce finche' la pipe e' aperta, su ogni
         // sistema. `sleep` non esiste sotto `cmd`, quindi non andava bene.
-        let mut child = Command::new("git")
-            .args(["cat-file", "--batch"])
+        let mut cmd = Command::new("git");
+        cmd.args(["cat-file", "--batch"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(std::process::Stdio::piped());
+        crate::git_env::sanitize(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
         let cancel = AtomicBool::new(true);
         assert!(wait_clone(&mut child, &cancel).is_none(), "l'annullamento deve interrompere");
         let _ = child.kill();

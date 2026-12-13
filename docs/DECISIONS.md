@@ -2389,3 +2389,17 @@ Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp
 2. **Commit di fine turno occupato (D-F2).** Il frontend conserva la base del turno e ritenta (2, 5, 15, 30, 60 s, poi a fine giro delle copie); un turno nuovo eredita i percorsi non ancora committati. Far aspettare il backend fino a 900 s avrebbe bloccato la fine del turno.
 3. **Anteprime del Laboratorio dall'altra macchina (D-F3).** Restano instradabili ma con il permesso File, più un limite di 16 MiB per pubblicazione valido anche in locale: con la sola Lettura un peer poteva sostituire il runtime condiviso delle anteprime o riempire la memoria. Scartato «solo locali» per scelta dell'utente.
 4. **Stage durante spostamenti e pull (D-F4).** L'istantanea conserva anche l'indice, così la partenza ritrova lo stage che la voce di changelog promette; un file tolto con `git rm --cached` ma presente su disco ferma l'operazione con un messaggio invece di essere sovrascritto.
+
+## Rami come unica identità della barra (RAM, 2026-12-13)
+
+**Data:** 2026-12-13
+**Esito:** APPROVATO dall'utente nel modulo della sessione; requisiti in `docs/requisiti/rami.md` (RAM-001…018), analisi in dieci rapporti locali (`local://git-revamp/`).
+
+1. **Pill = ramo, cartella = attributo.** Una pill è un ramo git; copia principale, worktree o nessuna cartella sono la sua «posizione». Era il modello di JetBrains, Tower, Fork e GitKraken; la doppia natura «corsia worktree» contro «branch» esisteva solo in Studio. `laneId` resta la chiave interna di sessioni e processi di una cartella.
+2. **Clic = checkout se sicuro, altrimenti worktree.** La copia principale cambia ramo solo se è pulita, senza agente, terminale occupato od operazione in corso, con le guardie ricontrollate dal backend; in tutti gli altri casi il ramo si apre in un worktree con avviso. Scartato «sempre worktree»: ogni ramo guardato pagherebbe disco e installazione delle dipendenze.
+3. **Nessun limite di agenti.** Tolto il soft-cap di R27 punto 5 e R31 (conferma dal terzo agente, coda di `corsia_avvia`): era un freno percepito come «massimo 3 rami».
+4. **Barra a insieme vivo, pannello completo.** La barra mostra i rami con lavoro o recenti; tutti gli altri (locali, remoti, altre macchine) stanno in un pannello ricercabile: 300 pill non sono utilizzabili.
+5. **Base esplicita e diff three-dot.** La base si risolve con override → upstream diverso → default del remote → nomi convenzionali → ramo della copia principale, mai il ramo corrente per caso; il diff usa il merge-base.
+6. **Colonna Git a una sola azione primaria.** Commit, pubblica, pull/push, PR e merge si presentano in un ordine fisso, come GitHub Desktop; i rami divergenti chiedono rebase o merge, mai una scelta silenziosa. Hook e firma dell'utente si rispettano nei commit manuali (diversamente dai commit automatici di fine turno).
+7. **PR complete solo su GitHub.** `gh` o il token di Studio; per GitLab, Bitbucket, Azure DevOps e Gitea Studio apre la pagina di nuova PR. Dopo ogni merge Studio chiede subito se eliminare il ramo.
+8. **Un solo ambiente per i processi git** (`src-tauri/src/git_env.rs`): niente `GIT_DIR` ereditato, niente prompt su terminale, timeout su hook e rete.

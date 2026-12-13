@@ -1,9 +1,25 @@
 <script lang="ts">
-	import { unintegratedWarning } from '#lib/lanes/laneCleanup.ts';
+	// Barra dei rami (RAM-001, RAM-003, RAM-005, RAM-006, RAM-017).
+	//
+	// Ogni pill e' un ramo: la corsia (worktree o copia principale) e' solo la
+	// sua collocazione. Le pill le deriva `branchPills` dai dati Git e dalle
+	// corsie; qui restano le azioni, la rinomina in linea, i menu e i dialoghi.
+	import { onMount, untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
+	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
-	import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
+	import { branchStore } from '#lib/stores/branches.svelte.ts';
+	import {
+		laneOrchestrator,
+		type BranchOpenReason
+	} from '#lib/lanes/laneOrchestrator.svelte.ts';
+	import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
+	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
+	import { buildBranchPills, type BranchPill, type PeerBranchInput } from '#lib/lanes/branchPills.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
+	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
+	import { machineName, provenance } from '#lib/stores/projectMachines.svelte.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import {
 		MAIN_LANE_ID,
 		type LaneId,
@@ -20,10 +36,11 @@
 		IconChevronRight,
 		IconWarning,
 		IconRename,
-		IconTrash
+		IconTrash,
+		IconPin,
+		IconCheck
 	} from '#lib/icons.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
-	import { projectLaneActions } from '#lib/lanes/laneActions.ts';
 	import { laneCreations, type LaneCreation } from '#lib/lanes/laneCreations.svelte.ts';
 	import {
 		closeLane,
@@ -32,16 +49,9 @@
 		inspectUnintegratedWork,
 		type LaneUnintegratedLoss
 	} from '#lib/lanes/laneLifecycle.ts';
+	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import { renameLane, LANE_TITLE_MAX } from '#lib/lanes/laneNaming.ts';
-	import {
-		fetchWorktreeBranches,
-		type WorktreeBranchEntry,
-		type ProjectLaneActionsOptions
-	} from '#lib/lanes/laneActions.ts';
-	import LaneDispatchDialog from './LaneDispatchDialog.svelte';
-	import LaneProfileDialog from './LaneProfileDialog.svelte';
-	import Dialog from '#lib/ui/Dialog.svelte';
-	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
+	import { labApiFor } from '#lib/lab/api.ts';
 	import {
 		recordAllowlistDecision,
 		reviewProjectProfile,
@@ -52,7 +62,17 @@
 	import { badgeReveal } from '#lib/agent/motion.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
-	import { provenance } from '#lib/stores/projectMachines.svelte.ts';
+	import Dialog from '#lib/ui/Dialog.svelte';
+	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
+	import BranchPanel from './BranchPanel.svelte';
+	import LaneDispatchDialog from './LaneDispatchDialog.svelte';
+	import LaneProfileDialog from './LaneProfileDialog.svelte';
+	import {
+		answerAfterMergeDialog,
+		dismissAfterMergeDialog,
+		subscribeAfterMergeDialog,
+		type AfterMergeDeleteRequest
+	} from '#lib/git/afterMerge.ts';
 
 	let {
 		project,
@@ -67,28 +87,57 @@
 
 	let tablistTrackEl = $state<HTMLElement | null>(null);
 	let tablistEl = $state<HTMLElement | null>(null);
-	let isCreating = $state(false);
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
+	let branchPanelOpen = $state(false);
+	let inlineError = $state<string | null>(null);
 
-	let pendingAdoptBranch = $state<WorktreeBranchEntry | null>(null);
+	/** Stato di rinomina in linea col doppio click. */
+	let renamingKey = $state<string | null>(null);
+	let renameDraft = $state('');
+	let renameInputEl = $state<HTMLInputElement | null>(null);
+
 	/** Profilo tecnico in attesa del consenso una tantum sui file locali (W10). */
 	let profileReview = $state<ProjectProfileReview | null>(null);
+
+	/** Dialogo «Nuovo ramo». */
+	let newBranchOpen = $state(false);
+	let newBranchName = $state('');
+	let newBranchBase = $state('');
+	let newBranchWithAgent = $state(false);
+	let newBranchBusy = $state(false);
+	let newBranchError = $state<string | null>(null);
+	let pendingNewBranch = $state<{ name: string; base: string; withAgent: boolean } | null>(null);
+
+	/** Dialogo di eliminazione del ramo (RAM-015). */
+	let branchDeleteTarget = $state<{
+		pill: BranchPill;
+		alsoRemote: boolean;
+		busy: boolean;
+		error: string | null;
+		/** Il ramo locale e' gia' sparito: e' fallita solo l'eventuale parte remota. */
+		localDeleted?: boolean;
+	} | null>(null);
+
+	/** Domanda dopo merge/PR, aperta anche dalla colonna Git. */
+	let afterMergeRequest = $state<AfterMergeDeleteRequest | null>(null);
+	let afterMergeAlsoRemote = $state(false);
+	let afterMergeBusy = $state(false);
+	let afterMergeError = $state<string | null>(null);
+
 	/**
-	 * Corsia il cui cleanup e' bloccato da processi ancora vivi. `discardUnintegrated`
-	 * conserva il consenso gia' dato alla perdita dei commit per il nuovo tentativo.
+	 * Corsia il cui cleanup e' bloccato da processi vivi. `action` distingue
+	 * l'eliminazione (rimuove anche il ramo) dalla chiusura (tiene il ramo).
 	 */
 	let processBlock = $state<{
 		laneId: LaneId;
 		title: string;
 		processes: LaneProcessInfo[];
 		discardUnintegrated: boolean;
+		action: 'delete' | 'close';
 	} | null>(null);
-	/**
-	 * Bersaglio del dialogo di conferma eliminazione definitiva: worktree, o
-	 * prototipo Lab se c'e' prototypeId. `loss` e' il lavoro mai integrato che
-	 * andrebbe perso: col dialogo che lo dice, la conferma vale come consenso.
-	 */
+
+	/** Bersaglio del dialogo di eliminazione definitiva di prototipo/corsia. */
 	let deleteConfirmTarget = $state<{
 		laneId: LaneId;
 		title: string;
@@ -97,47 +146,144 @@
 		loss?: LaneUnintegratedLoss | null;
 		adopted?: boolean;
 	} | null>(null);
-	/** Ultimo cleanup fallito per lock o rifiuto di Git, per corsia. */
 	let cleanupPending = $state<Record<string, string>>({});
-	/** Errore dell'ultima eliminazione definitiva: resta dentro lo stesso dialogo. */
 	let deleteError = $state<string | null>(null);
-	/** Creazione fallita il cui popover ancorato e' aperto (COM-010). */
 	let creationError = $state<{
 		id: string;
 		kind: 'lane' | 'prototype';
 		anchor: HTMLElement;
 	} | null>(null);
-	/** La voce che il popover d'errore mostra: lo store puo' averla gia' tolta
-	 *  (per esempio quando «Riprova» riesce mentre il popover sta chiudendo). */
+
 	const creationFailure = $derived.by(() => {
 		const target = creationError;
 		return target ? laneCreations.items.find((item) => item.id === target.id) ?? null : null;
 	});
 
-	/** Stato di rinomina in linea col doppio click. */
-	let renamingLaneId = $state<string | null>(null);
-	let renameDraft = $state('');
-	let renameInputEl = $state<HTMLInputElement | null>(null);
-
 	const projectLanes = $derived(laneStore.lanesFor(project.id as ProjectId));
-	// Le corsie secondarie escludono Principale, archiviate e chiuse (Decisione 5)
-	const secondaryLanes = $derived(
-		projectLanes.filter(
-			(l) => l.laneId !== MAIN_LANE_ID && l.status !== 'archived' && l.status !== 'closed'
-		)
-	);
-	const copies = $derived(provenance(project).copies);
-	const siblings = $derived(copies.filter((copy) => copy.project.id !== project.id).flatMap((copy) =>
-		laneStore.lanesFor(copy.project.id as ProjectId)
-			.filter((lane) => lane.laneId !== MAIN_LANE_ID && lane.status !== 'archived' && lane.status !== 'closed')
-			.map((lane) => ({ copy, lane, key: `${copy.project.id}:${lane.laneId}` }))
-	));
-	const activeLaneId = $derived(project.lane.laneId);
+	const overview = $derived(branchStore.overviewFor(project));
+	const branchEntry = $derived(branchStore.entryFor(project));
+	const prefs = $derived(laneStore.branchPrefs[project.id] ?? {});
+	const machine = $derived((project.machineId ?? LOCAL_MACHINE) as typeof LOCAL_MACHINE);
 
-	let rovingLaneId = $state<string>(MAIN_LANE_ID);
+	type BranchOpenNoticeReason = BranchOpenReason | 'error';
+
+	const copies = $derived(provenance(project).copies);
+	const siblings = $derived(
+		copies
+			.filter((copy) => copy.project.id !== project.id)
+			.flatMap((copy) =>
+				laneStore
+					.lanesFor(copy.project.id as ProjectId)
+					.filter(
+						(lane) =>
+							lane.laneId !== MAIN_LANE_ID &&
+							lane.status !== 'archived' &&
+							lane.status !== 'closed' &&
+							(lane.kind === 'lab' || !lane.branch)
+					)
+					.map((lane) => ({ copy, lane, key: `${copy.project.id}:${lane.laneId}` }))
+			)
+	);
+
+	/** Copie peer: corsie materializzate e rami `OnlyPeer` della sincronizzazione. */
+	const peers = $derived.by((): PeerBranchInput[] => {
+		const entries: PeerBranchInput[] = [];
+		for (const copy of copies) {
+			if (copy.project.id === project.id) continue;
+			for (const lane of laneStore.lanesFor(copy.project.id as ProjectId)) {
+				if (!lane.branch || lane.status === 'archived') continue;
+				entries.push({
+					branch: lane.branch,
+					machineId: copy.machineId,
+					machineName: copy.name,
+					online: copy.online,
+					projectId: copy.project.id,
+					laneId: lane.laneId
+				});
+			}
+		}
+		try {
+			for (const branch of copySyncStore.pendingBranches(project)) {
+				if (branch.state !== 'onlyPeer') continue;
+				entries.push({
+					branch: branch.name,
+					machineId: branch.peer,
+					machineName: machineName(branch.peer),
+					online: true,
+					onlyPeer: true
+				});
+			}
+		} catch {
+			// Progetto remoto o sincronizzazione non avviata: la barra vive lo stesso.
+		}
+		const seen = new Set<string>();
+		return entries.filter((entry) => {
+			const key = `${entry.machineId}\u0000${entry.branch}`;
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		});
+	});
+
+	/** Rami sporchi noti dalle letture Git gia' fatte (principale e worktree). */
+	const dirtyBranches = $derived.by((): string[] => {
+		const dirty = new Set<string>();
+		const mainSnapshot = project.canonicalProjectPath
+			? gitStateStore.snapshotFor(project.canonicalProjectPath, machine)
+			: null;
+		if (mainSnapshot?.hasUncommitted && overview?.primaryBranch) {
+			dirty.add(overview.primaryBranch);
+		}
+		for (const lane of projectLanes) {
+			if (!lane.branch || !lane.workspacePath) continue;
+			const snapshot = gitStateStore.snapshotFor(lane.workspacePath, machine);
+			if (snapshot?.hasUncommitted) dirty.add(lane.branch);
+		}
+		return [...dirty];
+	});
+
+	const pills = $derived(
+		buildBranchPills({
+			overview,
+			lanes: projectLanes,
+			activeLaneId: project.lane.laneId,
+			branchPrefs: prefs,
+			peers,
+			dirtyBranches
+		})
+	);
+	const primaryPill = $derived(pills.primary);
+	const fallbackPrimaryLabel = $derived(
+		projectLanes.find((lane) => lane.laneId === MAIN_LANE_ID)?.branch ??
+			m.lanestrip_branch_unknown()
+	);
+
+	let rovingKey = $state<string>(MAIN_LANE_ID);
 
 	$effect(() => {
-		rovingLaneId = activeLaneId;
+		// Le cartelle dei worktree cambiano con le corsie: il token tiene
+		// aggiornati i percorsi degli eventi, `untrack` evita il giro sull'entry.
+		const laneCount = projectLanes.length;
+		void laneCount;
+		untrack(() => branchStore.ensure(project));
+	});
+
+	$effect(() => {
+		const activePill = pills.visible.find((pill) => pill.isActive);
+		rovingKey = activePill?.key ?? project.lane.laneId;
+	});
+
+	onMount(() => {
+		const unsubscribe = subscribeAfterMergeDialog((request) => {
+			if (request) {
+				afterMergeRequest = request;
+				afterMergeAlsoRemote = false;
+				afterMergeError = null;
+			} else if (!afterMergeBusy) {
+				afterMergeRequest = null;
+			}
+		});
+		return unsubscribe;
 	});
 
 	function updateScrollState() {
@@ -152,8 +298,7 @@
 		tablistTrackEl.scrollBy({ left: delta, behavior: motionReduced() ? 'auto' : 'smooth' });
 	}
 
-	/** Porta in vista una scheda della striscia senza cambiare il fuoco. */
-	function revealLaneTab(tab: HTMLElement | null) {
+	function revealTab(tab: HTMLElement | null) {
 		if (!tab) return;
 		tab.scrollIntoView({
 			behavior: motionReduced() ? 'auto' : 'smooth',
@@ -162,464 +307,423 @@
 		});
 	}
 
-	// La corsia attiva cambia anche fuori dalla striscia (nuova corsia, rientro
-	// da un'altra vista): la scheda deve entrare in vista da sola, altrimenti
-	// con molte corsie si resta con la selezione nascosta.
 	$effect(() => {
-		const laneId = activeLaneId;
-		if (!tablistTrackEl || !laneId) return;
-		const tab = Array.from(tablistTrackEl.querySelectorAll<HTMLElement>('[data-lane-id]'))
-			.find((el) => el.dataset.laneId === laneId) ?? null;
-		revealLaneTab(tab);
+		const key = rovingKey;
+		if (!tablistTrackEl || !key) return;
+		const tab =
+			Array.from(tablistTrackEl.querySelectorAll<HTMLElement>('[data-pill-key]')).find(
+				(el) => el.dataset.pillKey === key
+			) ?? null;
+		revealTab(tab);
 	});
 
 	$effect(() => {
-		// Ricalcola lo scorrimento quando cambiano le schede visibili
-		const _ = secondaryLanes.length + siblings.length;
+		const _ = pills.visible.length + siblings.length + laneCreations.items.length;
 		const timer = setTimeout(updateScrollState, 50);
 		return () => clearTimeout(timer);
 	});
 
-	type LaneKindState =
-		| 'attention'
-		| 'conflict'
-		| 'finished'
-		| 'review_ready'
-		| 'working'
-		| 'idle';
-
-	function classifyLaneState(lane: AgentLane | LaneRecord): LaneKindState {
-		const state = laneOrchestrator.laneAgentState(project, lane.laneId);
-		if (lane.status === 'conflict') return 'conflict';
-		if (state === 'attention') return 'attention';
-		if (lane.status === 'review_ready') return 'review_ready';
-		if (state === 'working') return 'working';
-		if (state === 'finished') return 'finished';
-		return 'idle';
+	function labelFor(pill: BranchPill): string {
+		if (pill.detached) return m.lanestrip_branch_detached();
+		return pill.kind === 'lab' ? pill.title : pill.name;
 	}
 
-	const mainRecord = $derived(
-		projectLanes.find((l) => l.laneId === MAIN_LANE_ID) ?? project.lane
-	);
-	const mainDisplayState = $derived(classifyLaneState(mainRecord));
+	function reasonText(pill: BranchOpenNoticeReason): string {
+		switch (pill) {
+			case 'agent':
+				return m.branch_notice_reason_agent();
+			case 'sync':
+				return m.branch_notice_reason_sync();
+			case 'dirty':
+				return m.branch_notice_reason_dirty();
+			case 'busy_process':
+				return m.branch_notice_reason_busy_process();
+			case 'operation_in_progress':
+				return m.branch_notice_reason_operation();
+			case 'checked_out_elsewhere':
+				return m.branch_notice_reason_checked_out();
+			case 'requested':
+				return m.branch_notice_reason_requested();
+			default:
+				return '';
+		}
+	}
+
+	function showError(error: unknown) {
+		inlineError = isGitOpError(error) ? error.message : String(error);
+	}
 
 	function selectLane(targetLaneId: LaneId) {
 		if (project.lane.laneId === targetLaneId) return;
-		rovingLaneId = targetLaneId;
+		rovingKey = targetLaneId;
 		void laneOrchestrator.switchLane(project.id as ProjectId, targetLaneId);
 	}
 
-	/**
-	 * Chiusura reversibile della corsia (nasconde la tab, arresta processi/sessione,
-	 * preserva branch e cartella su disco).
-	 */
-	async function handleCloseLane(targetLaneId: LaneId) {
-		const outcome = await closeLane(project.id as ProjectId, targetLaneId);
-		if (outcome.kind === 'failed') {
-			cleanupPending = { ...cleanupPending, [targetLaneId]: outcome.message };
-		}
-	}
-
-	async function requestDeleteWorktree(
-		targetLaneId: LaneId,
-		title: string,
-		branch?: string,
-		adopted?: boolean
-	) {
-		const loss = await inspectUnintegratedWork(project.id as ProjectId, targetLaneId);
-		deleteError = null;
-		deleteConfirmTarget = {
-			laneId: targetLaneId,
-			title,
-			branch,
-			loss,
-			adopted: adopted ?? false
-		};
-	}
-
-	function requestDeletePrototype(targetLaneId: LaneId, title: string, prototypeId: string) {
-		deleteError = null;
-		deleteConfirmTarget = { laneId: targetLaneId, title, prototypeId };
-	}
-
-	/**
-	 * `corsia_scarta` non cancella mai lavoro mai integrato (ne' un prototipo)
-	 * senza l'utente: apre questo stesso dialogo, con la perdita calcolata qui.
-	 */
-	$effect(() => {
-		const request = agentLanes.deleteRequest;
-		if (!request || request.projectId !== project.id) return;
-		agentLanes.deleteRequest = null;
-		const lane = projectLanes.find((candidate) => candidate.laneId === request.laneId);
-		if (!lane || lane.status === 'archived') return;
-		if (lane.kind === 'lab' && lane.labPrototypeId) {
-			requestDeletePrototype(lane.laneId, lane.title, lane.labPrototypeId);
-		} else {
-			void requestDeleteWorktree(lane.laneId, lane.title, lane.branch ?? undefined, lane.adopted);
-		}
-	});
-
-	async function executeDelete() {
-		const target = deleteConfirmTarget;
-		deleteConfirmTarget = null;
-		deleteError = null;
-		if (!target) return;
-
-		if (target.prototypeId) {
-			const outcome = await deleteLabPrototype(project.id as ProjectId, target.prototypeId);
-			if (outcome.kind === 'failed') {
-				// Il dialogo si riapre con il motivo e «Riprova»: l'errore
-				// appartiene alla conferma che l'ha provocato (COM-003).
-				deleteError = outcome.message;
-				deleteConfirmTarget = target;
+	async function openPill(pill: BranchPill) {
+		inlineError = null;
+		try {
+			if (pill.kind === 'lab' && pill.laneId) {
+				await laneOrchestrator.switchLane(project.id as ProjectId, pill.laneId as LaneId);
+				return;
 			}
-			return;
+			if (pill.detached) {
+				await laneOrchestrator.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+				return;
+			}
+			if (!pill.branch) return;
+			if (pill.peerOnly) {
+				await openPeerBranch(pill.name);
+				return;
+			}
+			await laneOrchestrator.openBranch(project, pill.branch, {
+				primaryBranch: overview?.primaryBranch ?? null
+			});
+		} catch (error) {
+			showError(error);
 		}
-
-		const discardUnintegrated = Boolean(target.loss);
-		const outcome = await deleteWorktreeLane(project.id as ProjectId, target.laneId, {
-			discardUnintegrated
-		});
-		if (outcome.kind === 'unintegrated') {
-			// Commit arrivati dopo l'apertura del dialogo: si richiede la conferma col conto giusto.
-			deleteConfirmTarget = { ...target, loss: outcome.loss };
-			return;
-		}
-		if (outcome.kind === 'processes-active') {
-			processBlock = {
-				laneId: target.laneId,
-				title: target.title,
-				processes: outcome.processes,
-				discardUnintegrated
-			};
-			return;
-		}
-		if (outcome.kind === 'failed') {
-			cleanupPending = { ...cleanupPending, [target.laneId]: outcome.message };
-			return;
-		}
-		const { [target.laneId]: _removed, ...rest } = cleanupPending;
-		cleanupPending = rest;
 	}
 
-	async function confirmStopProcesses() {
-		const pending = processBlock;
-		processBlock = null;
-		if (!pending) return;
-
-		const outcome = await deleteWorktreeLane(project.id as ProjectId, pending.laneId, {
-			stopProcesses: true,
-			discardUnintegrated: pending.discardUnintegrated
-		});
-		if (outcome.kind === 'unintegrated') {
-			deleteConfirmTarget = { laneId: pending.laneId, title: pending.title, loss: outcome.loss };
-			return;
+	async function openPillByName(branch: string) {
+		inlineError = null;
+		try {
+			await laneOrchestrator.openBranch(project, branch, {
+				primaryBranch: overview?.primaryBranch ?? null
+			});
+		} catch (error) {
+			showError(error);
 		}
-		if (outcome.kind === 'failed') {
-			cleanupPending = { ...cleanupPending, [pending.laneId]: outcome.message };
-			return;
-		}
-		const { [pending.laneId]: _removed, ...rest } = cleanupPending;
-		cleanupPending = rest;
 	}
 
-	function startRename(targetLaneId: string, currentTitle: string) {
-		renamingLaneId = targetLaneId;
-		renameDraft = currentTitle;
+	async function openPeer(peer: PeerBranchInput) {
+		if (peer.projectId && peer.laneId) {
+			await onOpenCopy(peer.projectId, peer.laneId);
+			return;
+		}
+		// Mai creare il ramo in silenzio: senza una collocazione qui si spiega
+		// dove vive e si lascia l'azione esplicita «Apri qui».
+		await openPeerBranch(peer.branch);
+	}
+
+	async function openPeerHere(branch: string) {
+		const remote = overview?.remoteBranches.find(
+			(candidate) => candidate.ref === `${candidate.remote}/${branch}`
+		);
+		if (remote) {
+			await trackRemote(remote.ref);
+			return;
+		}
+		await openPeerBranch(branch);
+	}
+
+	async function pinBranch(branch: string, pinned: boolean) {
+		try {
+			await laneStore.setBranchPinned(
+				project.id as ProjectId,
+				branch,
+				pinned,
+				pinned ? Date.now() : Number.MAX_SAFE_INTEGER
+			);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	async function openPeerBranch(branch: string) {
+		const peer = peers.find((entry) => entry.branch === branch && entry.projectId && entry.laneId);
+		if (peer?.projectId && peer.laneId) {
+			await onOpenCopy(peer.projectId, peer.laneId);
+			return;
+		}
+		const machineLabel = peers.find((entry) => entry.branch === branch)?.machineName ?? '?';
+		inlineError = m.branch_notice_peer_only({ branch, machine: machineLabel });
+	}
+
+	async function trackRemote(remoteRef: string) {
+		if (!project.canonicalProjectPath) return;
+		inlineError = null;
+		try {
+			const tracked = await gitApiFor(machine).trackBranch(project.canonicalProjectPath, remoteRef);
+			await branchStore.refresh(project, true);
+			await laneOrchestrator.openBranch(project, tracked.name, {
+				primaryBranch: overview?.primaryBranch ?? null
+			});
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	async function openInWorktree(pill: BranchPill) {
+		if (!pill.branch) return;
+		inlineError = null;
+		try {
+			const lane = projectLanes.find((candidate) => candidate.branch === pill.branch);
+			if (lane) {
+				await laneOrchestrator.switchLane(project.id as ProjectId, lane.laneId);
+				return;
+			}
+			await laneOrchestrator.openBranchLane(project, { branch: pill.branch, kind: 'local' });
+			await branchStore.refresh(project, true);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	async function bringToPrimary(pill: BranchPill) {
+		if (!pill.branch) return;
+		inlineError = null;
+		try {
+			await laneOrchestrator.bringBranchToPrimary(project, pill.branch);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	async function togglePin(pill: BranchPill) {
+		try {
+			await laneStore.setBranchPinned(
+				project.id as ProjectId,
+				pill.name,
+				!pill.isPinned,
+				pill.isPinned ? Number.MAX_SAFE_INTEGER : Date.now()
+			);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	async function closeWorktree(pill: BranchPill) {
+		const lane = pill.lane;
+		if (!lane || lane.laneId === MAIN_LANE_ID) return;
+		inlineError = null;
+		try {
+			const outcome = await laneStore.archiveLane(
+				project.id as ProjectId,
+				lane.laneId as LaneId,
+				'rejected',
+				{}
+			);
+			if (outcome.kind === 'processes-active') {
+				processBlock = {
+					laneId: lane.laneId as LaneId,
+					title: lane.title,
+					processes: outcome.processes,
+					discardUnintegrated: false,
+					action: 'close'
+				};
+				return;
+			}
+			if (outcome.kind === 'cleanup-pending') {
+				inlineError = outcome.diagnosis.message;
+			}
+			await branchStore.refresh(project, true);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	function requestDeleteBranch(pill: BranchPill) {
+		if (!pill.branch || pill.isPrimary || pill.isDefault) return;
+		branchDeleteTarget = { pill, alsoRemote: false, busy: false, error: null };
+	}
+
+	async function executeDeleteBranch() {
+		const target = branchDeleteTarget;
+		if (!target || !target.pill.branch || !project.canonicalProjectPath) return;
+		target.busy = true;
+		target.error = null;
+		try {
+			const remote = deleteRemote();
+			const result = await deleteBranchFlow(project, target.pill.branch, {
+				force: true,
+				remote: target.alsoRemote && remote ? remote : null
+			});
+			if (result.remoteError) {
+				target.localDeleted = true;
+				target.error = result.remoteError;
+				target.busy = false;
+				await branchStore.refresh(project, true);
+				return;
+			}
+			branchDeleteTarget = null;
+			await branchStore.refresh(project, true);
+		} catch (error) {
+			target.error = isGitOpError(error) ? error.message : String(error);
+			target.busy = false;
+		}
+	}
+
+	function deleteRemote(): string | null {
+		return (
+			overview?.remotes.find((remote) => remote.name === 'origin')?.name ??
+			overview?.remotes[0]?.name ??
+			null
+		);
+	}
+
+	function startRename(pill: BranchPill) {
+		if (pill.detached) return;
+		renamingKey = pill.key;
+		renameDraft = pill.kind === 'lab' ? pill.title : pill.name;
 		setTimeout(() => {
-			if (renameInputEl) {
-				renameInputEl.focus();
-				renameInputEl.select();
-			}
+			renameInputEl?.focus();
+			renameInputEl?.select();
 		}, 10);
 	}
 
 	function cancelRename() {
-		renamingLaneId = null;
+		renamingKey = null;
 		renameDraft = '';
 	}
 
-	async function commitRename(targetLaneId: string) {
-		if (renamingLaneId !== targetLaneId) return;
+	async function commitRename(pill: BranchPill) {
+		if (renamingKey !== pill.key) return;
 		const next = renameDraft.trim();
-		renamingLaneId = null;
+		renamingKey = null;
 		renameDraft = '';
 		if (!next) return;
-		try {
-			await renameLane(project.id as ProjectId, targetLaneId as LaneId, next);
-		} catch (err) {
-			console.error('Rinomina corsia fallita:', err);
+		if (pill.kind === 'lab') {
+			if (pill.laneId) {
+				await renameLane(project.id as ProjectId, pill.laneId as LaneId, next).catch(showError);
+			}
+			return;
 		}
+		if (next === pill.name) return;
+		await laneOrchestrator.renameBranch(project, pill.name, next).catch(showError);
 	}
 
-	function handleTabContextMenu(event: MouseEvent, lane: AgentLane | LaneRecord) {
+	function handleContextMenu(event: MouseEvent, pill: BranchPill) {
 		event.preventDefault();
 		event.stopPropagation();
-
 		const items: ContextMenuEntry[] = [];
 
 		items.push({
 			kind: 'item',
-			label: m.lanestrip_action_rename(),
-			icon: IconRename,
-			run: () => {
-				startRename(lane.laneId, lane.title);
-			}
+			label: m.lanestrip_action_open(),
+			icon: IconGitBranch,
+			run: () => void openPill(pill)
 		});
 
-		if (lane.kind === 'lab') {
+		if (pill.kind === 'lab') {
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_action_rename(),
+				icon: IconRename,
+				run: () => startRename(pill)
+			});
 			items.push({
 				kind: 'item',
 				label: m.lanestrip_action_close(),
 				icon: IconClose,
-				run: () => {
-					void handleCloseLane(lane.laneId);
-				}
+				run: () => void closeLane(project.id as ProjectId, pill.laneId as LaneId).then((outcome) => {
+					if (outcome.kind === 'failed') inlineError = outcome.message;
+				})
 			});
-			const prototypeId = lane.labPrototypeId;
-			if (prototypeId) {
+			if (pill.lane?.labPrototypeId) {
+				const prototypeId = pill.lane.labPrototypeId;
 				items.push({ kind: 'separator' });
 				items.push({
 					kind: 'item',
 					label: m.lanestrip_action_delete_prototype(),
 					icon: IconTrash,
 					danger: true,
-					run: () => {
-						requestDeletePrototype(lane.laneId, lane.title, prototypeId);
-					}
+					run: () => requestDeletePrototype(pill.laneId as LaneId, pill.title, prototypeId)
 				});
 			}
-		} else {
-			items.push({
-				kind: 'item',
-				label: m.lanestrip_action_integrate_main(),
-				icon: IconDiff,
-				run: () => {
-					onReviewLane?.(lane);
-				}
-			});
-			items.push({ kind: 'separator' });
-			items.push({
-				kind: 'item',
-				label: lane.adopted
-					? m.l10n_cmp_lane_discard_action()
-					: m.lanestrip_action_delete_worktree(),
-				icon: IconTrash,
-				danger: true,
-				run: () => {
-					void requestDeleteWorktree(
-						lane.laneId,
-						lane.title,
-						lane.branch ?? undefined,
-						lane.adopted
-					);
-				}
-			});
-		}
-
-		contextMenu.open(event, {
-			label: lane.title,
-			items,
-			invoker: event.currentTarget as HTMLElement
-		});
-	}
-
-	async function handleOpenNewMenu(event: MouseEvent) {
-		event.preventDefault();
-		event.stopPropagation();
-		const invoker = event.currentTarget as HTMLElement;
-
-		const actionOptions: ProjectLaneActionsOptions = {
-			onCreateWorktree: () => void handleCreateNewLane(),
-			onOpenBranch: (branch) => void handleOpenBranch(branch),
-			onRequestDelete: (entry) => {
-				if (entry.kind === 'lab') {
-					requestDeletePrototype(entry.laneId, entry.title, entry.prototypeId);
-				} else {
-					void requestDeleteWorktree(entry.laneId, entry.title);
-				}
-			},
-			onProfileReview: (review) => {
-				profileReview = review as ProjectProfileReview;
-			}
-		};
-
-		if (!project.canonicalProjectPath || project.labDraft) {
-			const items = await projectLaneActions(project, actionOptions);
-			contextMenu.open(event, {
-				label: m.lanestrip_tab_new(),
-				items,
-				invoker
-			});
+			contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
 			return;
 		}
 
-		// Mostra subito il menu con lo stato di caricamento dei branch
-		const initialItems = await projectLaneActions(project, {
-			...actionOptions,
-			branchesState: { loading: true, error: null, data: null }
-		});
-		contextMenu.open(event, {
-			label: m.lanestrip_tab_new(),
-			items: initialItems,
-			invoker
-		});
-
-		// Carica i branch asincronamente e aggiorna il menu in tempo reale
-		try {
-			const branchesData = await fetchWorktreeBranches(project.canonicalProjectPath, project.machineId);
-			const updatedItems = await projectLaneActions(project, {
-				...actionOptions,
-				branchesState: { loading: false, error: null, data: branchesData }
-			});
-			contextMenu.updateItems(updatedItems);
-		} catch (err) {
-			console.warn('Caricamento branch fallito per il menu:', err);
-			const errorItems = await projectLaneActions(project, {
-				...actionOptions,
-				branchesState: { loading: false, error: String(err), data: null }
-			});
-			contextMenu.updateItems(errorItems);
+		if (pill.detached) {
+			contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
+			return;
 		}
-	}
 
-	async function handleOpenBranch(branch: WorktreeBranchEntry) {
-		if (isCreating) return;
-		try {
-			const review = await reviewProjectProfile(project);
-			if (review?.needsConsent) {
-				profileReview = review;
-				pendingAdoptBranch = branch;
-				return;
-			}
-		} catch (error) {
-			console.error('Analisi del profilo di progetto fallita:', error);
-		}
-		openBranch(branch);
-	}
-
-	function openBranch(branch: WorktreeBranchEntry) {
-		if (isCreating) return;
-		// La scheda in attesa nasce nella riga corsie prima della chiamata:
-		// il clic ha un posto dove mostrare l'esito anche se la corsia vive
-		// sull'altra macchina (R-MI-88, COM-010).
-		laneCreations.start({
-			projectId: project.id,
-			kind: 'lane',
-			label: m.tm_arrivals_opening_branch({ branch: branch.name }),
-			run: () => runOpenBranch(branch)
-		});
-	}
-
-	async function runOpenBranch(branch: WorktreeBranchEntry) {
-		isCreating = true;
-		try {
-			const record = await laneOrchestrator.openBranchLane(project, {
-				branch: branch.name,
-				kind: branch.kind
-			});
-			rovingLaneId = record.laneId;
-		} finally {
-			isCreating = false;
-		}
-	}
-
-	async function handleCreateNewLane() {
-		if (isCreating) return;
-		await prepareAndCreateLane();
-	}
-
-	async function prepareAndCreateLane() {
-		try {
-			const review = await reviewProjectProfile(project);
-			if (review?.needsConsent) {
-				profileReview = review;
-				pendingAdoptBranch = null;
-				return;
-			}
-		} catch (error) {
-			console.error('Analisi del profilo di progetto fallita:', error);
-		}
-		createLane();
-	}
-
-	async function confirmProfile(accepted: string[]) {
-		const review = profileReview;
-		profileReview = null;
-		const branchToAdopt = pendingAdoptBranch;
-		pendingAdoptBranch = null;
-		if (review) {
-			try {
-				await recordAllowlistDecision(project, {
-					accepted,
-					reviewed: review.pendingCandidates.map((candidate) => candidate.relativePath)
+		if (pill.peerOnly) {
+			const remote = overview?.remoteBranches.find(
+				(candidate) => candidate.ref === `${candidate.remote}/${pill.name}`
+			);
+			if (remote) {
+				items.push({
+					kind: 'item',
+					label: m.branches_open_here(),
+					icon: IconGitBranch,
+					run: () => void trackRemote(remote.ref)
 				});
-			} catch (error) {
-				console.error('Registrazione del consenso sui file locali fallita:', error);
 			}
+			items.push({
+				kind: 'item',
+				label: pill.isPinned ? m.lanestrip_action_unpin() : m.lanestrip_action_pin(),
+				icon: IconPin,
+				run: () => void togglePin(pill)
+			});
+			contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
+			return;
 		}
-		if (branchToAdopt) {
-			openBranch(branchToAdopt);
-		} else {
-			createLane();
-		}
-	}
 
-	function createLane() {
-		if (isCreating) return;
-		laneCreations.start({
-			projectId: project.id,
-			kind: 'lane',
-			label: m.lanestrip_new_worktree(),
-			run: () => runCreateLane()
+		if (!pill.isPrimary && (pill.placement !== 'worktree' || !pill.hasWorktree)) {
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_action_open_worktree(),
+				icon: IconGitBranch,
+				run: () => void openInWorktree(pill)
+			});
+		}
+		if (pill.hasWorktree && pill.lane && pill.laneId !== MAIN_LANE_ID) {
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_action_bring_primary(),
+				icon: IconGitBranch,
+				run: () => void bringToPrimary(pill)
+			});
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_action_close_worktree(),
+				icon: IconClose,
+				run: () => void closeWorktree(pill)
+			});
+		}
+		items.push({ kind: 'separator' });
+		items.push({
+			kind: 'item',
+			label: m.lanestrip_action_rename(),
+			icon: IconRename,
+			run: () => startRename(pill)
 		});
+		items.push({
+			kind: 'item',
+			label: pill.isPinned ? m.lanestrip_action_unpin() : m.lanestrip_action_pin(),
+			icon: IconPin,
+			run: () => void togglePin(pill)
+		});
+		items.push({ kind: 'separator' });
+		const protectedBranch = pill.isPrimary || pill.isDefault;
+		items.push({
+			kind: 'item',
+			label: m.lanestrip_action_delete_branch(),
+			icon: IconTrash,
+			danger: true,
+			disabled: protectedBranch,
+			hint: protectedBranch ? m.lanestrip_branch_delete_protected() : undefined,
+			run: () => requestDeleteBranch(pill)
+		});
+
+		contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
 	}
 
-	async function runCreateLane() {
-		isCreating = true;
-		try {
-			const record = await laneOrchestrator.createNewLane(project);
-			rovingLaneId = record.laneId;
-		} finally {
-			isCreating = false;
-		}
-	}
-
-	/**
-	 * Apre l'errore della creazione fallita sotto la sua scheda: «Riprova» ripete
-	 * lo stesso tentativo e «Scarta» toglie la scheda (COM-010).
-	 */
-	function openCreationError(creation: LaneCreation, anchor: HTMLElement) {
-		if (creation.status !== 'error') return;
-		creationError = { id: creation.id, kind: creation.kind, anchor };
-	}
-
-	async function retryCreation() {
-		const target = creationError;
-		if (!target) return;
-		// Se fallisce di nuovo `AnchoredConfirm` mostra l'esito dentro di se'.
-		await laneCreations.retry(target.id);
-		creationError = null;
-	}
-
-	function discardCreation() {
-		const target = creationError;
-		creationError = null;
-		if (target) laneCreations.discard(target.id);
+	function requestDeletePrototype(laneIdValue: LaneId, title: string, prototypeId: string) {
+		deleteError = null;
+		deleteConfirmTarget = { laneId: laneIdValue, title, prototypeId };
 	}
 
 	function handleTablistKeydown(event: KeyboardEvent) {
 		if (!tablistEl) return;
-		// Le schede di creazione non hanno una corsia da raggiungere: restano
-		// fuori dal giro delle frecce finche' non diventano una corsia vera.
 		const tabs = Array.from(
-			tablistEl.querySelectorAll<HTMLButtonElement>('button[role="tab"][data-lane-id]')
+			tablistEl.querySelectorAll<HTMLButtonElement>('button[role="tab"][data-pill-key]')
 		);
 		if (tabs.length === 0) return;
 
-		const currentIndex = tabs.findIndex((el) => el.getAttribute('data-lane-id') === rovingLaneId);
+		const currentIndex = tabs.findIndex((el) => el.getAttribute('data-pill-key') === rovingKey);
 		let nextIndex = currentIndex;
-
 		if (event.key === 'ArrowRight') {
 			event.preventDefault();
 			nextIndex = (currentIndex + 1) % tabs.length;
@@ -635,18 +739,284 @@
 		} else {
 			return;
 		}
-
 		const targetTab = tabs[nextIndex];
 		if (targetTab) {
-			const nextLaneId = targetTab.getAttribute('data-lane-id');
-			if (nextLaneId) {
-				rovingLaneId = nextLaneId;
-				// Il fuoco non deve scattare: prima lo si sposta senza scroll,
-				// poi la scheda entra in vista con la transizione condivisa.
+			const nextKey = targetTab.getAttribute('data-pill-key');
+			if (nextKey) {
+				rovingKey = nextKey;
 				targetTab.focus({ preventScroll: true });
-				revealLaneTab(targetTab);
+				revealTab(targetTab);
 			}
 		}
+	}
+
+	function handleNewMenu(event: MouseEvent) {
+		event.preventDefault();
+		event.stopPropagation();
+		const invoker = event.currentTarget as HTMLElement;
+		const items: ContextMenuEntry[] = [];
+		if (!project.external) {
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_new_branch(),
+				icon: IconGitBranch,
+				disabled: !project.canonicalProjectPath,
+				run: () => openNewBranchDialog(false)
+			});
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_new_branch_agent(),
+				icon: IconGitBranch,
+				disabled: !project.canonicalProjectPath,
+				run: () => openNewBranchDialog(true)
+			});
+		}
+		if (project.canonicalProjectPath) {
+			items.push({
+				kind: 'item',
+				label: m.lanestrip_new_prototype(),
+				icon: IconLab,
+				run: () => createPrototype()
+			});
+		}
+		items.push({ kind: 'separator' });
+		items.push({
+			kind: 'item',
+			label: m.lanestrip_all_branches(),
+			icon: IconGitBranch,
+			run: () => {
+				branchPanelOpen = true;
+			}
+		});
+		contextMenu.open(event, { label: m.lanestrip_tab_new(), items, invoker });
+	}
+
+	function openNewBranchDialog(withAgent: boolean) {
+		newBranchName = '';
+		newBranchBase = overview?.defaultBranch ?? overview?.primaryBranch ?? '';
+		newBranchWithAgent = withAgent;
+		newBranchError = null;
+		newBranchBusy = false;
+		newBranchOpen = true;
+	}
+
+	async function submitNewBranch() {
+		const name = newBranchName.trim();
+		if (!name) {
+			newBranchError = m.lanestrip_new_branch_name_required();
+			return;
+		}
+		const payload = { name, base: newBranchBase, withAgent: newBranchWithAgent };
+		try {
+			const review = await reviewProjectProfile(project);
+			if (review?.needsConsent) {
+				profileReview = review;
+				pendingNewBranch = payload;
+				newBranchOpen = false;
+				return;
+			}
+		} catch (error) {
+			console.warn('Analisi del profilo di progetto fallita:', error);
+		}
+		await createBranchFrom(payload);
+	}
+
+	async function createBranchFrom(payload: { name: string; base: string; withAgent: boolean }) {
+		if (!project.canonicalProjectPath) return;
+		newBranchBusy = true;
+		newBranchError = null;
+		try {
+			await gitApiFor(machine).createBranch(
+				project.canonicalProjectPath,
+				payload.name,
+				payload.base || null,
+				false
+			);
+			await branchStore.refresh(project, true);
+			await laneOrchestrator.openBranch(project, payload.name, {
+				forceWorktree: payload.withAgent,
+				primaryBranch: overview?.primaryBranch ?? null
+			});
+			newBranchOpen = false;
+			newBranchName = '';
+		} catch (error) {
+			newBranchError = isGitOpError(error) ? error.message : String(error);
+		} finally {
+			newBranchBusy = false;
+		}
+	}
+
+	function createPrototype() {
+		if (!project.canonicalProjectPath) return;
+		const path = project.canonicalProjectPath;
+		laneCreations.start({
+			projectId: project.id,
+			kind: 'prototype',
+			label: m.lanestrip_new_prototype(),
+			run: async () => {
+				const entry = await labApiFor(project).createPrototype(path);
+				await openLabEntry(project.id, entry);
+			}
+		});
+	}
+
+	async function confirmProfile(accepted: string[]) {
+		const review = profileReview;
+		const creation = pendingNewBranch;
+		profileReview = null;
+		pendingNewBranch = null;
+		if (review) {
+			try {
+				await recordAllowlistDecision(project, {
+					accepted,
+					reviewed: review.pendingCandidates.map((candidate) => candidate.relativePath)
+				});
+			} catch (error) {
+				console.error('Registrazione del consenso sui file locali fallita:', error);
+			}
+		}
+		if (creation) await createBranchFrom(creation);
+	}
+
+	function cancelProfile() {
+		profileReview = null;
+		pendingNewBranch = null;
+	}
+
+	function openCreationError(creation: LaneCreation, anchor: HTMLElement) {
+		if (creation.status !== 'error') return;
+		creationError = { id: creation.id, kind: creation.kind, anchor };
+	}
+
+	async function retryCreation() {
+		const target = creationError;
+		if (!target) return;
+		await laneCreations.retry(target.id);
+		creationError = null;
+	}
+
+	function discardCreation() {
+		const target = creationError;
+		creationError = null;
+		if (target) laneCreations.discard(target.id);
+	}
+
+	/**
+	 * `corsia_scarta` non cancella mai lavoro mai integrato senza l'utente:
+	 * apre lo stesso dialogo con la perdita calcolata.
+	 */
+	$effect(() => {
+		const request = agentLanes.deleteRequest;
+		if (!request || request.projectId !== project.id) return;
+		agentLanes.deleteRequest = null;
+		const lane = projectLanes.find((candidate) => candidate.laneId === request.laneId);
+		if (!lane || lane.status === 'archived') return;
+		if (lane.kind === 'lab' && lane.labPrototypeId) {
+			requestDeletePrototype(lane.laneId, lane.title, lane.labPrototypeId);
+		} else {
+			void requestDeleteWorktree(lane.laneId, lane.title, lane.branch ?? undefined, lane.adopted);
+		}
+	});
+
+	async function requestDeleteWorktree(
+		targetLaneId: LaneId,
+		title: string,
+		branch?: string,
+		adopted?: boolean
+	) {
+		const loss = await inspectUnintegratedWork(project.id as ProjectId, targetLaneId);
+		deleteError = null;
+		deleteConfirmTarget = { laneId: targetLaneId, title, branch, loss, adopted: adopted ?? false };
+	}
+
+	async function executeDelete() {
+		const target = deleteConfirmTarget;
+		if (!target) return;
+		deleteError = null;
+		if (target.prototypeId) {
+			const outcome = await deleteLabPrototype(project.id as ProjectId, target.prototypeId);
+			if (outcome.kind === 'failed') {
+				deleteError = outcome.message;
+			} else {
+				deleteConfirmTarget = null;
+			}
+			return;
+		}
+		const discardUnintegrated = Boolean(target.loss);
+		const outcome = await deleteWorktreeLane(project.id as ProjectId, target.laneId, {
+			discardUnintegrated
+		});
+		if (outcome.kind === 'unintegrated') {
+			deleteConfirmTarget = { ...target, loss: outcome.loss };
+			return;
+		}
+		if (outcome.kind === 'processes-active') {
+			processBlock = {
+				laneId: target.laneId,
+				title: target.title,
+				processes: outcome.processes,
+				discardUnintegrated,
+				action: 'delete'
+			};
+			return;
+		}
+		if (outcome.kind === 'failed') {
+			cleanupPending = { ...cleanupPending, [target.laneId]: outcome.message };
+			return;
+		}
+		deleteConfirmTarget = null;
+		const { [target.laneId]: _removed, ...rest } = cleanupPending;
+		cleanupPending = rest;
+	}
+
+	async function confirmStopProcesses() {
+		const pending = processBlock;
+		processBlock = null;
+		if (!pending) return;
+		if (pending.action === 'close') {
+			const outcome = await laneStore.archiveLane(
+				project.id as ProjectId,
+				pending.laneId,
+				'rejected',
+				{ stopProcesses: true }
+			);
+			if (outcome.kind === 'cleanup-pending') inlineError = outcome.diagnosis.message;
+			await branchStore.refresh(project, true);
+			return;
+		}
+		const outcome = await deleteWorktreeLane(project.id as ProjectId, pending.laneId, {
+			stopProcesses: true,
+			discardUnintegrated: pending.discardUnintegrated
+		});
+		if (outcome.kind === 'unintegrated') {
+			deleteConfirmTarget = { laneId: pending.laneId, title: pending.title, loss: outcome.loss };
+			return;
+		}
+		if (outcome.kind === 'failed') {
+			cleanupPending = { ...cleanupPending, [pending.laneId]: outcome.message };
+		}
+	}
+
+	async function confirmAfterMerge() {
+		const request = afterMergeRequest;
+		if (!request) return;
+		afterMergeBusy = true;
+		afterMergeError = null;
+		const outcome = await answerAfterMergeDialog(request.id, afterMergeAlsoRemote);
+		afterMergeBusy = false;
+		if (outcome.error && !outcome.result) {
+			// Locale non riuscito: la domanda resta aperta e si puo' riprovare.
+			afterMergeError = outcome.error;
+			return;
+		}
+		if (outcome.error) inlineError = outcome.error;
+		afterMergeRequest = null;
+	}
+
+	function cancelAfterMerge() {
+		const request = afterMergeRequest;
+		afterMergeRequest = null;
+		if (request) dismissAfterMergeDialog(request.id);
 	}
 </script>
 
@@ -678,97 +1048,130 @@
 			aria-label={m.lanestrip_title()}
 			onkeydown={handleTablistKeydown}
 		>
-			<!-- Tab Principale fissa -->
-			<div
-				class="lane-tab-item"
-				class:selected={activeLaneId === MAIN_LANE_ID}
-				class:attention={mainDisplayState === 'attention' || mainDisplayState === 'conflict'}
-				class:finished={activeLaneId !== MAIN_LANE_ID && (mainDisplayState === 'finished' || mainDisplayState === 'review_ready')}
-			>
-				<button
-					type="button"
-					role="tab"
-					class="lane-tab"
-					class:selected={activeLaneId === MAIN_LANE_ID}
-					aria-selected={activeLaneId === MAIN_LANE_ID}
-					tabindex={rovingLaneId === MAIN_LANE_ID ? 0 : -1}
-					data-lane-id={MAIN_LANE_ID}
-					onclick={() => selectLane(MAIN_LANE_ID)}
-				>
-					<span class="lane-title">{m.lanestrip_tab_main()}</span>
-				</button>
-			</div>
+			{#if pills.visible.length === 0 && !primaryPill && !branchEntry?.overview}
+				<div class="lane-tab-item selected">
+					<button
+						type="button"
+						role="tab"
+						class="lane-tab"
+						class:selected={project.lane.laneId === MAIN_LANE_ID}
+						aria-selected={project.lane.laneId === MAIN_LANE_ID}
+						tabindex={rovingKey === MAIN_LANE_ID ? 0 : -1}
+						data-pill-key={MAIN_LANE_ID}
+						onclick={() => selectLane(MAIN_LANE_ID)}
+					>
+						<span class="lane-type-icon" aria-hidden="true"><IconGitBranch /></span>
+						<span class="lane-title">{fallbackPrimaryLabel}</span>
+						<span class="pill-badge">{m.lanestrip_branch_badge_primary()}</span>
+					</button>
+				</div>
+			{/if}
 
-			<!-- Corsie secondarie -->
-			{#each secondaryLanes as lane, laneIndex (lane.laneId)}
-				{@const laneState = classifyLaneState(lane)}
-				{@const isSelected = activeLaneId === lane.laneId}
-				{@const pendingCleanup =
-					cleanupPending[lane.laneId] ??
-					(lane.recoveryState === 'cleanup_pending' ? m.lanestrip_cleanup_pending() : null)}
-				{@const isLab = lane.kind === 'lab'}
+			{#each pills.visible as pill, pillIndex (pill.key)}
+				{@const laneState = pill.agentState}
+				{@const selected = pill.isActive}
+				{@const pendingCleanup = pill.lane
+					? (cleanupPending[pill.lane.laneId] ??
+						(pill.lane.recoveryState === 'cleanup_pending' ? m.lanestrip_cleanup_pending() : null))
+					: null}
 				<div
 					class="lane-tab-item"
-					class:selected={isSelected}
-					class:attention={laneState === 'attention' || laneState === 'conflict'}
-					class:finished={!isSelected && (laneState === 'finished' || laneState === 'review_ready')}
-					in:badgeReveal={{ duration: 300, blur: 2, delay: laneIndex * 40 }}
+					class:selected
+					class:attention={pill.conflict || laneState === 'attention'}
+					class:finished={!selected && (laneState === 'finished' || pill.reviewReady)}
+					class:lab={pill.kind === 'lab'}
+					in:badgeReveal={{ duration: 300, blur: 2, delay: pillIndex * 40 }}
 					out:badgeReveal={{ duration: 210, blur: 2 }}
 				>
 					<button
 						type="button"
 						role="tab"
 						class="lane-tab"
-						class:selected={isSelected}
-						aria-selected={isSelected}
-						tabindex={rovingLaneId === lane.laneId ? 0 : -1}
-						data-lane-id={lane.laneId}
-						onclick={() => selectLane(lane.laneId)}
-						ondblclick={() => startRename(lane.laneId, lane.title)}
-						oncontextmenu={(e) => handleTabContextMenu(e, lane)}
+						class:selected
+						aria-selected={selected}
+						tabindex={rovingKey === pill.key ? 0 : -1}
+						data-pill-key={pill.key}
+						data-active={selected ? 'true' : undefined}
+						title={pill.kind === 'lab' ? pill.title : pill.name}
+						onclick={(event) => {
+							// Il secondo clic del doppio clic serve alla rinomina, non al checkout.
+							if (event.detail > 1) return;
+							void openPill(pill);
+						}}
+						ondblclick={() => startRename(pill)}
+						oncontextmenu={(event) => handleContextMenu(event, pill)}
 					>
 						<span class="lane-type-icon" aria-hidden="true">
 							{#if laneState === 'working'}
 								<span class="lane-work-ring"></span>
-							{:else if isLab}
+							{:else if pill.kind === 'lab'}
 								<IconLab />
 							{:else}
 								<IconGitBranch />
 							{/if}
 						</span>
-						{#if copies.length > 1}
-							<span title={copies.find((copy) => copy.project.id === project.id)?.name}>
-								<MachineGlyph kind={projectStore.isRemote(project) ? 'remote' : 'here'} size={12} />
+
+						{#if pill.peers.length > 0}
+							<span class="pill-machines">
+								{#each pill.peers.slice(0, 2) as peer (peer.machineId)}
+									<span title={peer.machineName}>
+										<MachineGlyph kind={peer.online ? 'remote' : 'offline'} size={11} />
+									</span>
+								{/each}
+								{#if pill.peers.length > 2}
+									<span class="pill-machines-more">+{pill.peers.length - 2}</span>
+								{/if}
 							</span>
 						{/if}
 
-						{#if renamingLaneId === lane.laneId}
+						{#if renamingKey === pill.key}
 							<input
 								bind:this={renameInputEl}
 								type="text"
 								class="lane-rename-input"
 								bind:value={renameDraft}
-								maxlength={LANE_TITLE_MAX}
-								onkeydown={(e) => {
-									// Le frecce e Home/End servono al cursore del testo, non alla
-									// navigazione fra le tab gestita dal tablist; lo spazio non deve
-									// attivare il pulsante della tab che contiene il campo.
-									e.stopPropagation();
-									if (e.key === 'Enter') {
-										e.preventDefault();
-										void commitRename(lane.laneId);
-									} else if (e.key === 'Escape') {
-										e.preventDefault();
+								maxlength={pill.kind === 'lab' ? LANE_TITLE_MAX : 250}
+								onkeydown={(event) => {
+									// Frecce e Home/End servono al cursore, non alla navigazione.
+									event.stopPropagation();
+									if (event.key === 'Enter') {
+										event.preventDefault();
+										void commitRename(pill);
+									} else if (event.key === 'Escape') {
+										event.preventDefault();
 										cancelRename();
 									}
 								}}
-								onblur={() => void commitRename(lane.laneId)}
-								onclick={(e) => e.stopPropagation()}
+								onblur={() => void commitRename(pill)}
+								onclick={(event) => event.stopPropagation()}
 							/>
 						{:else}
-							<span class="lane-title">{lane.title}</span>
+							<span class="lane-title">{labelFor(pill)}</span>
 						{/if}
 
+						{#if pill.isPinned}
+							<span class="pill-pin" title={m.lanestrip_action_pin()}><IconPin /></span>
+						{/if}
+						{#if pill.isPrimary}
+							<span class="pill-badge primary">{m.lanestrip_branch_badge_primary()}</span>
+						{:else if pill.placement === 'worktree'}
+							<span class="pill-badge">{m.lanestrip_branch_badge_worktree()}</span>
+						{/if}
+						{#if pill.isDefault}
+							<span class="pill-badge default">{m.branches_default_badge()}</span>
+						{/if}
+						{#if pill.merged}
+							<span class="pill-merged" title={m.branches_merged()}><IconCheck /></span>
+						{/if}
+						{#if pill.dirty}
+							<span class="pill-dirty" title={m.branches_dirty()} role="img" aria-label={m.branches_dirty()}></span>
+						{/if}
+						{#if pill.ahead > 0 || pill.behind > 0}
+							<span class="pill-track" aria-label={m.branches_track_summary({ ahead: pill.ahead, behind: pill.behind })}>
+								{#if pill.ahead}<span>↑{pill.ahead}</span>{/if}
+								{#if pill.behind}<span>↓{pill.behind}</span>{/if}
+							</span>
+						{/if}
 						{#if pendingCleanup}
 							<span class="lane-cleanup-warn" title={pendingCleanup} role="img" aria-label={pendingCleanup}>
 								<IconWarning />
@@ -776,17 +1179,16 @@
 						{/if}
 					</button>
 
-					<!-- Pronta per la revisione: l'azione resta nel flusso con l'etichetta,
-					     perche' e' la cosa da fare adesso e non deve dipendere dall'hover. -->
-					{#if !isLab && laneState === 'review_ready'}
+					<!-- Pronta per la revisione: l'azione resta nel flusso con l'etichetta. -->
+					{#if pill.kind !== 'lab' && pill.reviewReady && pill.lane}
 						<button
 							type="button"
 							class="lane-action-btn lane-integrate-btn ready"
 							title={m.lanestrip_action_integrate()}
 							aria-label={m.lanestrip_action_integrate()}
-							onclick={(e) => {
-								e.stopPropagation();
-								onReviewLane?.(lane);
+							onclick={(event) => {
+								event.stopPropagation();
+								onReviewLane?.(pill.lane as LaneRecord);
 							}}
 						>
 							<IconDiff />
@@ -795,38 +1197,58 @@
 					{/if}
 					<div class="lane-tab-actions">
 						<div class="lane-tab-actions-inner">
-							{#if !isLab && laneState !== 'review_ready'}
+							{#if pill.kind !== 'lab' && pill.lane && !pill.reviewReady}
 								<button
 									type="button"
 									class="lane-action-btn lane-integrate-btn"
 									title={m.lanestrip_action_integrate()}
 									aria-label={m.lanestrip_action_integrate()}
-									onclick={(e) => {
-										e.stopPropagation();
-										onReviewLane?.(lane);
+									onclick={(event) => {
+										event.stopPropagation();
+										onReviewLane?.(pill.lane as LaneRecord);
 									}}
 								>
 									<IconDiff />
 								</button>
 							{/if}
-							<button
-								type="button"
-								class="lane-action-btn lane-close-btn"
-								title={m.lanestrip_action_close()}
-								aria-label={m.lanestrip_action_close()}
-								onclick={(e) => {
-									e.stopPropagation();
-									void handleCloseLane(lane.laneId);
-								}}
-							>
-								<IconClose />
-							</button>
+							{#if pill.lane && pill.laneId !== MAIN_LANE_ID}
+								<button
+									type="button"
+									class="lane-action-btn lane-close-btn"
+									title={pill.kind === 'lab' ? m.lanestrip_action_close() : m.lanestrip_action_close_worktree()}
+									aria-label={pill.kind === 'lab' ? m.lanestrip_action_close() : m.lanestrip_action_close_worktree()}
+									onclick={(event) => {
+										event.stopPropagation();
+										if (pill.kind === 'lab') {
+											void closeLane(project.id as ProjectId, pill.laneId as LaneId).then((outcome) => {
+												if (outcome.kind === 'failed') inlineError = outcome.message;
+											});
+										} else {
+											void closeWorktree(pill);
+										}
+									}}
+								>
+									<IconClose />
+								</button>
+							{/if}
 						</div>
 					</div>
 				</div>
 			{/each}
-			<!-- Creazioni in corso o non riuscite: la scheda nasce gia' nella riga
-			     corsie, cosi' il clic ha un posto dove mostrare l'esito (COM-010). -->
+
+			{#if pills.hiddenCount > 0}
+				<button
+					type="button"
+					class="lane-more-btn"
+					title={m.lanestrip_all_branches()}
+					aria-label={m.lanestrip_all_branches()}
+					onclick={() => (branchPanelOpen = true)}
+				>
+					+{pills.hiddenCount}
+				</button>
+			{/if}
+
+			<!-- Creazioni in corso o non riuscite (COM-010). -->
 			{#each laneCreations.forProject(project.id) as creation (creation.id)}
 				<div class="lane-tab-item" class:creation-error={creation.status === 'error'}>
 					<button
@@ -836,12 +1258,8 @@
 						aria-selected="false"
 						aria-disabled={creation.status === 'pending'}
 						tabindex="-1"
+						data-pill-key={creation.id}
 						title={creation.status === 'error'
-							? (creation.kind === 'prototype'
-								? m.lane_creation_prototype_failed()
-								: m.lane_creation_lane_failed())
-							: m.lane_creation_in_progress({ label: creation.label })}
-						aria-label={creation.status === 'error'
 							? (creation.kind === 'prototype'
 								? m.lane_creation_prototype_failed()
 								: m.lane_creation_lane_failed())
@@ -862,14 +1280,20 @@
 					</button>
 				</div>
 			{/each}
+
 			{#each siblings as { copy, lane, key } (key)}
 				<div class="lane-tab-item">
-					<button type="button" role="tab" class="lane-tab" aria-selected="false"
-						tabindex={rovingLaneId === key ? 0 : -1}
-						data-lane-id={key}
+					<button
+						type="button"
+						role="tab"
+						class="lane-tab"
+						aria-selected="false"
+						tabindex={rovingKey === key ? 0 : -1}
+						data-pill-key={key}
 						title={m.lane_on_machine({ lane: lane.title, machine: copy.name })}
 						aria-label={m.lane_on_machine({ lane: lane.title, machine: copy.name })}
-						onclick={() => void onOpenCopy(copy.project.id, lane.laneId)}>
+						onclick={() => void onOpenCopy(copy.project.id, lane.laneId)}
+					>
 						<MachineGlyph kind={!copy.online ? 'offline' : copy.local ? 'here' : 'remote'} size={12} />
 						<span class="lane-title">{lane.title}</span>
 					</button>
@@ -889,22 +1313,215 @@
 		</button>
 	{/if}
 
-	<!-- Pulsante + icon-only senza freccia ne' testo: nascosto per progetti esterni -->
 	{#if !project.external}
 		<button
 			type="button"
 			class="lane-new-btn"
 			title={m.lanestrip_tab_new()}
 			aria-label={m.lanestrip_tab_new()}
-			onclick={handleOpenNewMenu}
-			disabled={isCreating}
+			onclick={handleNewMenu}
 		>
 			<IconPlus />
 		</button>
 	{/if}
 </nav>
 
-<!-- Dialogo conferma eliminazione definitiva worktree -->
+{#if laneOrchestrator.branchNotice && laneOrchestrator.branchNotice.projectId === project.id}
+	{@const notice = laneOrchestrator.branchNotice}
+	<div class="branch-notice" role="status">
+		{#if notice.reason === 'error'}
+			<span class="branch-notice-text error">{notice.message ?? m.branch_notice_bring_blocked()}</span>
+		{:else}
+			<span class="branch-notice-text">
+				{m.lanestrip_branch_notice({
+					branch: notice.branch,
+					reason: reasonText(notice.reason as BranchOpenNoticeReason)
+				})}
+			</span>
+			<button type="button" class="branch-notice-action" onclick={() => void laneOrchestrator.bringBranchToPrimary(project, notice.branch)}>
+				{m.branch_notice_action()}
+			</button>
+		{/if}
+		<button
+			type="button"
+			class="branch-notice-close"
+			aria-label={m.common_cancel()}
+			onclick={() => (laneOrchestrator.branchNotice = null)}
+		>
+			<IconClose />
+		</button>
+	</div>
+{/if}
+
+{#if inlineError}
+	<div class="branch-inline-error" role="alert">
+		<IconWarning />
+		<span>{inlineError}</span>
+		<button type="button" onclick={() => (inlineError = null)} aria-label={m.common_cancel()}>
+			<IconClose />
+		</button>
+	</div>
+{/if}
+
+<BranchPanel
+	open={branchPanelOpen}
+	{project}
+	{overview}
+	prefs={prefs}
+	{peers}
+	loading={branchEntry?.loading ?? false}
+	error={branchEntry?.error ?? null}
+	onClose={() => (branchPanelOpen = false)}
+	onOpen={(branch) => void openPillByName(branch)}
+	onTrack={(ref) => void trackRemote(ref)}
+	onOpenPeer={(peer) => void openPeer(peer)}
+	onOpenHere={(branch) => void openPeerHere(branch)}
+	onTogglePin={(branch, pinned) => void pinBranch(branch, pinned)}
+/>
+
+<!-- Nuovo ramo: nome, base, eventuale worktree per un agente. -->
+<Dialog
+	open={newBranchOpen}
+	title={m.lanestrip_new_branch_title()}
+	onClose={() => (newBranchOpen = false)}
+	initialFocus="#new-branch-name"
+>
+	{#snippet body()}
+		<div class="branch-form">
+			<label for="new-branch-name">{m.lanestrip_new_branch_name()}</label>
+			<input
+				id="new-branch-name"
+				bind:value={newBranchName}
+				type="text"
+				autocomplete="off"
+				spellcheck="false"
+				onkeydown={(event) => {
+					if (event.key === 'Enter') void submitNewBranch();
+				}}
+			/>
+			<label for="new-branch-base">{m.lanestrip_new_branch_base()}</label>
+			<select id="new-branch-base" bind:value={newBranchBase}>
+				<option value="">{m.branches_default_badge()}</option>
+				{#each overview?.branches ?? [] as branch (branch.name)}
+					<option value={branch.name}>{branch.name}</option>
+				{/each}
+			</select>
+			<label class="branch-form-check">
+				<input type="checkbox" bind:checked={newBranchWithAgent} />
+				<span>{m.lanestrip_new_branch_agent()}</span>
+			</label>
+			{#if newBranchError}
+				<p class="branch-form-error" role="alert">
+					{m.lanestrip_new_branch_error({ error: newBranchError })}
+				</p>
+			{/if}
+		</div>
+	{/snippet}
+	{#snippet footer()}
+		<button type="button" class="ui-button ui-button-secondary" onclick={() => (newBranchOpen = false)}>
+			{m.common_cancel()}
+		</button>
+		<button
+			type="button"
+			class="ui-button ui-button-primary"
+			disabled={newBranchBusy}
+			onclick={() => void submitNewBranch()}
+		>
+			{m.lanestrip_new_branch_confirm()}
+		</button>
+	{/snippet}
+</Dialog>
+
+<!-- Elimina ramo: conferma, avviso commit mai integrati, remoto opzionale. -->
+<Dialog
+	open={branchDeleteTarget !== null}
+	onClose={() => (branchDeleteTarget = null)}
+	title={m.lanestrip_branch_delete_title()}
+>
+	{#snippet body()}
+		{#if branchDeleteTarget}
+			<div class="branch-form">
+				<p class="branch-dialog-desc">
+					{m.lanestrip_branch_delete_message({ branch: branchDeleteTarget.pill.name })}
+				</p>
+				{#if !branchDeleteTarget.pill.merged}
+					<p class="branch-dialog-warn" role="alert">
+						<IconWarning />
+						<span>{m.lanestrip_branch_delete_unmerged()}</span>
+					</p>
+				{/if}
+				{#if branchDeleteTarget.pill.hasWorktree}
+					<p class="branch-dialog-hint">{m.lanestrip_branch_delete_worktree_hint()}</p>
+				{/if}
+				{#if deleteRemote()}
+					<label class="branch-form-check">
+						<input type="checkbox" bind:checked={branchDeleteTarget.alsoRemote} />
+						<span>{m.lanestrip_branch_delete_remote({ remote: deleteRemote() ?? '' })}</span>
+					</label>
+				{/if}
+				{#if branchDeleteTarget.error}
+					<p class="branch-form-error" role="alert">{branchDeleteTarget.error}</p>
+				{/if}
+			</div>
+		{/if}
+	{/snippet}
+	{#snippet footer()}
+		<button type="button" class="ui-button ui-button-secondary" onclick={() => (branchDeleteTarget = null)}>
+			{m.common_cancel()}
+		</button>
+		<button
+			type="button"
+			class="ui-button ui-button-danger"
+			disabled={branchDeleteTarget?.busy || branchDeleteTarget?.localDeleted}
+			onclick={() => void executeDeleteBranch()}
+		>
+			{m.lanestrip_branch_delete_confirm()}
+		</button>
+	{/snippet}
+</Dialog>
+
+<!-- RAM-015: dopo un merge (qui o dalla colonna Git) si chiede subito. -->
+<Dialog
+	open={afterMergeRequest !== null}
+	onClose={cancelAfterMerge}
+	title={m.branch_after_merge_title()}
+>
+	{#snippet body()}
+		{#if afterMergeRequest}
+			<div class="branch-form">
+				<p class="branch-dialog-desc">
+					{m.branch_after_merge_message({ branch: afterMergeRequest.branch })}
+				</p>
+				{#if afterMergeRequest.remote}
+					<label class="branch-form-check">
+						<input type="checkbox" bind:checked={afterMergeAlsoRemote} />
+						<span>{m.branch_after_merge_remote({ remote: afterMergeRequest.remote })}</span>
+					</label>
+				{/if}
+				{#if afterMergeError}
+					<p class="branch-form-error" role="alert">
+						{m.branch_after_merge_error({ error: afterMergeError })}
+					</p>
+				{/if}
+			</div>
+		{/if}
+	{/snippet}
+	{#snippet footer()}
+		<button type="button" class="ui-button ui-button-secondary" onclick={cancelAfterMerge}>
+			{m.branch_after_merge_cancel()}
+		</button>
+		<button
+			type="button"
+			class="ui-button ui-button-danger"
+			disabled={afterMergeBusy}
+			onclick={() => void confirmAfterMerge()}
+		>
+			{m.branch_after_merge_confirm()}
+		</button>
+	{/snippet}
+</Dialog>
+
+<!-- Eliminazione definitiva di prototipo o di una corsia richiesta dall'agente. -->
 <Dialog
 	open={Boolean(deleteConfirmTarget)}
 	onClose={() => (deleteConfirmTarget = null)}
@@ -917,7 +1534,7 @@
 >
 	{#snippet body()}
 		{#if deleteConfirmTarget}
-			<p id="lane-delete-desc" class="lane-dialog-desc">
+			<p id="lane-delete-desc" class="branch-dialog-desc">
 				{#if deleteConfirmTarget.prototypeId}
 					{m.lab_delete_dialog_message({ name: deleteConfirmTarget.title })}
 				{:else if deleteConfirmTarget.adopted}
@@ -927,33 +1544,23 @@
 				{/if}
 			</p>
 			{#if !deleteConfirmTarget.prototypeId && deleteConfirmTarget.loss}
-				<p class="lane-dialog-desc lane-dialog-loss" role="alert">
+				<p class="branch-dialog-warn" role="alert">
 					<IconWarning />
-					<span>
-						{unintegratedWarning(deleteConfirmTarget.loss)}
-					</span>
+					<span>{m.lanestrip_branch_delete_unmerged()}</span>
 				</p>
 			{/if}
 			{#if deleteError}
-				<p class="lane-dialog-desc lane-dialog-error" role="alert">
+				<p class="branch-form-error" role="alert">
 					{m.project_tabs_lanes_delete_failed({ error: deleteError })}
 				</p>
 			{/if}
 		{/if}
 	{/snippet}
 	{#snippet footer()}
-		<button
-			type="button"
-			class="ui-button ui-button-secondary"
-			onclick={() => (deleteConfirmTarget = null)}
-		>
+		<button type="button" class="ui-button ui-button-secondary" onclick={() => (deleteConfirmTarget = null)}>
 			{m.lanestrip_delete_dialog_cancel()}
 		</button>
-		<button
-			type="button"
-			class="ui-button ui-button-danger"
-			onclick={() => void executeDelete()}
-		>
+		<button type="button" class="ui-button ui-button-danger" onclick={() => void executeDelete()}>
 			{deleteError
 				? m.surface_error_retry()
 				: deleteConfirmTarget?.adopted
@@ -963,8 +1570,6 @@
 	{/snippet}
 </Dialog>
 
-<!-- Errore di creazione ancorato alla scheda fallita: «Riprova» ripete lo
-     stesso tentativo, «Scarta» toglie la scheda (COM-010). -->
 <AnchoredConfirm
 	open={creationError !== null}
 	anchor={creationError?.anchor ?? null}
@@ -998,10 +1603,7 @@
 	detection={profileReview?.detection ?? null}
 	candidates={profileReview?.pendingCandidates ?? []}
 	onConfirm={(accepted) => void confirmProfile(accepted)}
-	onCancel={() => {
-		profileReview = null;
-		pendingAdoptBranch = null;
-	}}
+	onCancel={cancelProfile}
 />
 
 <style>
@@ -1057,8 +1659,6 @@
 		scrollbar-width: none;
 		-ms-overflow-style: none;
 		min-width: 0;
-		/* Non cresce: il + segue l'ultima corsia invece di finire a destra,
-		   sopra il pulsante della nuova chat. Si restringe solo se le tab traboccano. */
 		flex: 0 1 auto;
 		scroll-behavior: smooth;
 	}
@@ -1067,9 +1667,6 @@
 		display: none;
 	}
 
-	/* Le estremita' sfumate dicono che la riga continua oltre il bordo
-	   visibile: senza, l'ultima corsia sembra tagliata dalla finestra.
-	   La maschera e' solo visiva e non intercetta clic ne' scorrimento. */
 	.lane-tablist-track.fade-left {
 		-webkit-mask-image: linear-gradient(to right, transparent 0, black 12px);
 		mask-image: linear-gradient(to right, transparent 0, black 12px);
@@ -1095,8 +1692,6 @@
 		);
 	}
 
-	/* Con movimento ridotto la striscia si sposta senza animazione, anche
-	   quando a guidarla e' un'API di scorrimento. */
 	@media (prefers-reduced-motion: reduce) {
 		.lane-tablist-track {
 			scroll-behavior: auto;
@@ -1131,18 +1726,12 @@
 		color: var(--ink);
 	}
 
-	/* La corsia scelta non cambia peso del testo: un titolo piu' pesante
-	   allarga la scheda e sposta di lato le corsie vicine. Fondo rialzato,
-	   filetto e icona d'accento bastano a distinguerla. */
 	.lane-tab-item.selected {
 		background-color: var(--bg-raised);
 		color: var(--ink);
 		border-color: var(--line-strong);
 	}
 
-	/* Stato: un segnalino sull'icona della corsia, non un anello sul bordo.
-	   Il filetto della corsia scelta resta quello neutro. Si muove solo il
-	   segnalino che chiede una risposta. */
 	.lane-tab-item.attention .lane-type-icon::after,
 	.lane-tab-item.finished .lane-type-icon::after {
 		content: '';
@@ -1158,7 +1747,8 @@
 	}
 
 	.lane-tab-item.attention .lane-type-icon::after {
-		animation: breathing-amber-ring var(--dur-breathing, 1.9s) var(--ease-breathing, cubic-bezier(0.4, 0, 0.2, 1)) infinite;
+		animation: breathing-amber-ring var(--dur-breathing, 1.9s)
+			var(--ease-breathing, cubic-bezier(0.4, 0, 0.2, 1)) infinite;
 		will-change: opacity;
 	}
 
@@ -1166,8 +1756,6 @@
 		background-color: var(--ink-faint);
 	}
 
-	/* Il segnalino ritaglia il suo alone sul fondo della scheda, non su
-	   quello della striscia: sulla corsia scelta il fondo e' --bg-raised. */
 	.lane-tab-item.selected .lane-type-icon::after {
 		box-shadow: 0 0 0 1.5px var(--bg-raised);
 	}
@@ -1184,9 +1772,6 @@
 		opacity: 1;
 	}
 
-	/* Agente al lavoro: l'anello prende il posto dell'icona. Cambia la forma,
-	   non solo il colore, e non chiama nessuno: l'unico che respira in ambra
-	   resta "serve una risposta". Il quarto in ink e' lo stesso di StatusMark. */
 	.lane-work-ring {
 		box-sizing: border-box;
 		width: 12px;
@@ -1254,8 +1839,74 @@
 		white-space: nowrap;
 	}
 
+	.pill-badge {
+		flex-shrink: 0;
+		padding: 0 4px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--line);
+		font-size: var(--text-meta);
+		line-height: 14px;
+		color: var(--ink-muted);
+	}
+
+	.pill-badge.primary {
+		border-color: var(--brand);
+		color: var(--brand-ink);
+	}
+
+	.pill-badge.default {
+		border-style: dashed;
+	}
+
+	.pill-pin :global(svg),
+	.pill-merged :global(svg) {
+		width: 10px;
+		height: 10px;
+	}
+
+	.pill-pin {
+		display: inline-flex;
+		color: var(--brand-ink);
+		flex-shrink: 0;
+	}
+
+	.pill-merged {
+		display: inline-flex;
+		color: var(--ok, var(--brand));
+		flex-shrink: 0;
+	}
+
+	.pill-dirty {
+		width: 6px;
+		height: 6px;
+		border-radius: var(--radius-full);
+		background: var(--warn);
+		flex-shrink: 0;
+	}
+
+	.pill-track {
+		display: inline-flex;
+		gap: 3px;
+		font-size: var(--text-meta);
+		color: var(--ink-muted);
+		font-variant-numeric: tabular-nums;
+		flex-shrink: 0;
+	}
+
+	.pill-machines {
+		display: inline-flex;
+		align-items: center;
+		gap: 1px;
+		color: var(--ink-muted);
+		flex-shrink: 0;
+	}
+
+	.pill-machines-more {
+		font-size: var(--text-meta);
+	}
+
 	.lane-rename-input {
-		width: 120px;
+		width: 140px;
 		height: 18px;
 		padding: 0 4px;
 		font-size: var(--text-caption);
@@ -1280,11 +1931,6 @@
 		height: 12px;
 	}
 
-	/* Azioni della tab: si aprono in colonna sull'hover o sulla tab
-	   selezionata, con lo stesso `0fr -> 1fr` della rivelazione nella barra
-	   progetti. Nascoste non occupano spazio (a riposo la tab e' larga quanto
-	   il nome) e non si sovrappongono al titolo, che resta leggibile anche con
-	   gli sfondi traslucidi di hover. */
 	.lane-tab-actions {
 		display: grid;
 		grid-template-columns: 0fr;
@@ -1360,7 +2006,6 @@
 		white-space: nowrap;
 	}
 
-	/* Pulsante + compatto (icon-only) */
 	.lane-new-btn {
 		display: inline-flex;
 		align-items: center;
@@ -1399,35 +2044,182 @@
 		height: 13px;
 	}
 
-	.lane-dialog-desc {
+	.lane-more-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		height: 22px;
+		min-width: 28px;
+		padding: 0 5px;
+		margin-left: 2px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-full);
+		background: transparent;
+		color: var(--ink-muted);
+		font: inherit;
+		font-size: var(--text-caption);
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+
+	.lane-more-btn:hover {
+		color: var(--ink);
+		border-color: var(--line-strong);
+		background: var(--bg-hover);
+	}
+
+	.branch-notice {
+		position: absolute;
+		top: 36px;
+		left: var(--space-2);
+		z-index: calc(var(--z-topbar) + 1);
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		max-width: min(720px, 90vw);
+		padding: 5px var(--space-2) 5px var(--space-3);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-md);
+		background: var(--bg-overlay);
+		box-shadow: var(--shadow-overlay);
+		font-size: var(--text-caption);
+		color: var(--ink);
+	}
+
+	.branch-notice-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.branch-notice-text.error {
+		color: var(--danger);
+	}
+
+	.branch-notice-action {
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--bg-raised);
+		color: var(--brand-ink);
+		font: inherit;
+		font-size: var(--text-caption);
+		padding: 1px var(--space-2);
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+
+	.branch-notice-action:hover {
+		border-color: var(--brand);
+	}
+
+	.branch-notice-close,
+	.branch-inline-error button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border: none;
+		background: transparent;
+		color: var(--ink-faint);
+		cursor: pointer;
+		padding: 0;
+		flex-shrink: 0;
+	}
+
+	.branch-inline-error {
+		position: absolute;
+		top: 36px;
+		left: var(--space-2);
+		z-index: calc(var(--z-topbar) + 1);
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		max-width: min(720px, 90vw);
+		padding: 5px var(--space-2) 5px var(--space-3);
+		border: 1px solid var(--danger);
+		border-radius: var(--radius-md);
+		background: var(--bg-overlay);
+		box-shadow: var(--shadow-overlay);
+		font-size: var(--text-caption);
+		color: var(--danger);
+	}
+
+	.branch-inline-error :global(svg),
+	.branch-notice-close :global(svg) {
+		width: 12px;
+		height: 12px;
+	}
+
+	.branch-form {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		min-width: 340px;
+	}
+
+	.branch-form label {
+		font-size: var(--text-label);
+		font-weight: 500;
+		color: var(--ink-muted);
+	}
+
+	.branch-form input[type='text'],
+	.branch-form select {
+		height: 30px;
+		padding: 0 var(--space-2);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--bg-raised);
+		color: var(--ink);
+		font: inherit;
+	}
+
+	.branch-form-check {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.branch-form-check span {
+		font-size: var(--text-body);
+		color: var(--ink);
+	}
+
+	.branch-form-error {
+		margin: 0;
+		color: var(--danger);
+		font-size: var(--text-body);
+	}
+
+	.branch-dialog-desc {
 		margin: 0;
 		font-size: var(--text-body);
 		color: var(--ink-muted);
 		line-height: 1.45;
 	}
-	.lane-dialog-loss {
+
+	.branch-dialog-warn {
 		display: flex;
 		align-items: flex-start;
 		gap: var(--space-2);
-		margin-top: var(--space-2);
+		margin: 0;
 		color: var(--danger);
-		--icon-size: 14px;
+		font-size: var(--text-body);
 	}
-	.lane-dialog-loss :global(svg) {
+
+	.branch-dialog-warn :global(svg) {
+		width: 14px;
+		height: 14px;
 		flex-shrink: 0;
 		margin-top: 2px;
 	}
-	/* L'errore appartiene alla conferma che l'ha provocato: stesso dialogo,
-	   con «Riprova» come azione principale. */
-	.lane-dialog-error {
-		margin-top: var(--space-2);
-		color: var(--danger);
-		font-family: var(--font-mono);
-		font-size: var(--text-meta);
+
+	.branch-dialog-hint {
+		margin: 0;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
 	}
 
-	/* Scheda di una creazione in corso o fallita (COM-010): resta nella riga
-	   corsie, col motivo a un clic. */
 	.lane-tab-item.creation-error {
 		color: var(--danger);
 	}

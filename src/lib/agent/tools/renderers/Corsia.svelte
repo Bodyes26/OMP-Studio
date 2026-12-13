@@ -1,10 +1,11 @@
 <!--
 	Card in chat dei tool `corsia_*` (tranne `corsia_proponi`, che ha la sua).
 	Compatta: titolo per verbo, badge della corsia con l'icona del tipo
-	(ramo per i worktree, beuta per i prototipi, come la LaneStrip), stato con
-	gli stessi anelli della barra corsie e, dove serve, i pulsanti per aprire
-	la corsia o la sua revisione. Legge solo `args` e `result.details`: nessun
-	renderer lancia, un campo mancante e' una riga omessa.
+	(ramo per il codice, beuta per i prototipi, come la LaneStrip), il ramo su
+	cui lavora con la sua cartella, stato con gli stessi anelli della barra
+	corsie e, dove serve, i pulsanti per aprire la corsia o la sua revisione.
+	Legge solo `args` e `result.details`: nessun renderer lancia, un campo
+	mancante e' una riga omessa.
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
@@ -34,8 +35,10 @@
 	const projectId = $derived(str(details.progetto) ?? projectStore.activeId ?? null);
 	const laneId = $derived(str(details.corsia) ?? str(args.corsia) ?? null);
 	const laneTitle = $derived(str(details.titolo) ?? laneId ?? '');
-	const kind = $derived<'lab' | 'worktree'>(
-		str(details.tipo) === 'lab' || verbo === 'consegna' || args.tipo === 'lab' ? 'lab' : 'worktree'
+	const isLab = $derived(str(details.tipo) === 'lab' || verbo === 'consegna' || args.tipo === 'lab');
+	const ramo = $derived(str(details.ramo) ?? str(args.ramo) ?? null);
+	const place = $derived(
+		str(details.cartella) === 'primary' ? m.corsia_place_primary() : str(details.cartella) === 'worktree' ? m.corsia_place_worktree() : null
 	);
 	const outcome = $derived(str(details.stato) ?? str(details.esito) ?? str(details.kind) ?? null);
 
@@ -44,9 +47,8 @@
 	const title = $derived.by(() => {
 		switch (verbo) {
 			case 'avvia':
-				if (outcome === 'in_coda') return m.corsia_card_title_avvia_queued();
 				if (outcome === 'consenso_utente') return m.corsia_card_title_avvia_consent();
-				return m.corsia_card_title_avvia();
+				return ramo ? m.corsia_card_title_avvia_branch() : m.corsia_card_title_avvia();
 			case 'stato':
 				return m.corsia_card_title_stato();
 			case 'risultato':
@@ -72,8 +74,6 @@
 				return m.corsia_state_finita();
 			case 'bloccata':
 				return m.corsia_state_bloccata();
-			case 'in_coda':
-				return m.corsia_state_in_coda();
 			case 'chiusa':
 				return m.corsia_state_chiusa();
 			default:
@@ -101,7 +101,7 @@
 	);
 	const canReview = $derived(
 		Boolean(projectId && laneId) &&
-			kind === 'worktree' &&
+			!isLab &&
 			!failed &&
 			(outcome === 'conflicts' || outcome === 'awaiting_confirm' || (verbo === 'risultato' && Boolean(diffstat)))
 	);
@@ -138,7 +138,7 @@
 				<span class="spin"><IconRefresh /></span>
 			{:else if failed || outcome === 'conflicts' || outcome === 'conferma_utente'}
 				<IconWarning />
-			{:else if outcome === 'in_coda' || outcome === 'queued'}
+			{:else if outcome === 'queued'}
 				<IconQueue />
 			{:else}
 				<IconCheck />
@@ -147,7 +147,7 @@
 		<span class="status-title">{title}</span>
 		{#if laneTitle && verbo !== 'stato'}
 			<span class="badge" title={laneId ?? undefined}>
-				{#if kind === 'lab'}<IconLab />{:else}<IconGitBranch />{/if}
+				{#if isLab}<IconLab />{:else}<IconGitBranch />{/if}
 				<span class="badge-text">{laneTitle}</span>
 			</span>
 		{/if}
@@ -162,8 +162,11 @@
 			{#if str(args.obiettivo)}
 				<p class="goal">{str(args.obiettivo)}</p>
 			{/if}
-			<span class="state-badge" data-state={outcome === 'in_coda' ? 'in_coda' : 'in_corso'}>
-				{stateLabel(outcome === 'in_coda' ? 'in_coda' : 'in_corso')}
+			{#if ramo}
+				<p class="meta">{place ? m.corsia_card_branch_place({ ramo, place }) : m.corsia_card_branch({ ramo })}</p>
+			{/if}
+			<span class="state-badge" data-state="in_corso">
+				{stateLabel(outcome ?? 'in_corso')}
 			</span>
 		{:else if verbo === 'stato'}
 			{#if rows.length === 0}
@@ -174,9 +177,12 @@
 						{@const stat = asRecord(row.diffstat)}
 						<li class="lane-row">
 							<span class="row-icon" aria-hidden="true">
-								{#if row.kind === 'lab'}<IconLab />{:else if row.kind === 'goal'}<IconQueue />{:else}<IconGitBranch />{/if}
+								{#if row.kind === 'lab'}<IconLab />{:else}<IconGitBranch />{/if}
 							</span>
 							<span class="row-title" title={str(row.laneId)}>{str(row.title) ?? str(row.laneId)}</span>
+							{#if str(row.branch)}
+								<span class="row-branch">{str(row.branch)}</span>
+							{/if}
 							<span class="state-badge" data-state={str(row.state)}>{stateLabel(str(row.state))}</span>
 							{#if stat && (num(stat.files) ?? 0) > 0}
 								<span class="row-diff">
@@ -191,6 +197,9 @@
 		{:else if verbo === 'risultato' || verbo === 'fatto'}
 			{#if verbo === 'risultato'}
 				<span class="state-badge" data-state={outcome ?? 'in_corso'}>{stateLabel(outcome ?? undefined)}</span>
+				{#if ramo}
+					<p class="meta">{place ? m.corsia_card_branch_place({ ramo, place }) : m.corsia_card_branch({ ramo })}</p>
+				{/if}
 			{/if}
 			{#if summary}
 				<p class="summary">{summary}</p>
@@ -470,6 +479,16 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		color: var(--ink);
+	}
+
+	.row-branch {
+		font-family: var(--font-mono);
+		font-size: var(--text-meta);
+		color: var(--ink-muted);
+		max-width: 40%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.row-diff {

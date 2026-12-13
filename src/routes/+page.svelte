@@ -66,6 +66,8 @@
 	import { t as automationText, getLocale as automationLocale } from '#lib/automations/i18n.ts';
 	import type { AutomationContext, AutomationProjectRequest } from '#lib/automations/types.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
+	import type { EditorDiffRequest } from '#lib/editor/editorDiffRequest.ts';
+	import type { BranchDiffOpenOptions } from '#lib/git/branchDiffTree.ts';
 	import CloseConfirmModal, { type ProjectCloseTarget } from '#lib/components/CloseConfirmModal.svelte';
 	import QuickOpen from '#lib/components/QuickOpen.svelte';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -154,7 +156,7 @@
 	import { markRemoteSessionSeen } from '#lib/remote/completion.svelte.ts';
 	import { dispatchConfirmationsStore } from '#lib/lanes/dispatchConfirmations.svelte.ts';
 	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
-	import { concurrencyWarningOf, profileCandidatesOf } from '#lib/remote/remoteConfirmations.ts';
+	import { profileCandidatesOf } from '#lib/remote/remoteConfirmations.ts';
 	import { startCopiesForProject } from '#lib/stores/startTargets.ts';
 	import { applyRoleToSession, RoleApplyError } from '#lib/agent/laneRole.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
@@ -166,9 +168,6 @@
 	import { describeLaneProcess } from '#lib/lanes/processSupervisor.ts';
 	import { laneBranchDeleteArgs } from '#lib/lanes/laneCleanup.ts';
 	import {
-		activeLanes,
-		buildConcurrencyWarning,
-		CONCURRENCY_SOFT_CAP,
 		decideAutoDispatch,
 		decideQueueRoute,
 		mainLaneReservations,
@@ -320,7 +319,6 @@
 			})),
 			busyPaths: [...busyPaths],
 			interactiveAgentCount,
-			maxAgentCount: CONCURRENCY_SOFT_CAP,
 			interactiveWaiting: dispatchConfirmationsStore.concurrencyPrompt !== null
 		};
 	}
@@ -599,6 +597,8 @@
 	});
 
 	let leftSection = $state<'files' | 'git' | 'agent'>('files');
+	/** Modalità con cui montare il FileTree dopo «Mostra nel file tree». */
+	let fileTreeInitialMode = $state<'files' | 'branch'>('files');
 
 	// Switch di progetto o di corsia: PRIMA che colonne e chat cambino (`$effect.pre`
 	// precede il template e gli effetti dei figli) le regioni fotografano cio' che
@@ -979,7 +979,6 @@
 	onMount(() => {
 		void notificationManager.init();
 		laneLanding.init();
-		agentLanes.init();
 		// I tool `corsia_*` passano dallo stesso percorso del click con Shift.
 		agentLanes.setHost({
 			dispatchTaskInNewLane: (project, taskId, options) => dispatchAgentTask(project, taskId, options)
@@ -1080,7 +1079,6 @@
 			void unlistenBridge.then((un) => un());
 			laneLanding.dispose();
 			agentLanes.setHost(null);
-			agentLanes.dispose();
 		};
 	});
 	let usageOpen = $state(false);
@@ -1166,12 +1164,7 @@
 
 	// Richiesta di apertura diff proveniente dal pannello GIT: porta il file
 	// nell'editor gia' in modalita' diff, con la revisione giusta.
-	let editorDiffRequest = $state<{
-		filePath: string;
-		mode: 'working' | 'commit';
-		hash?: string;
-		id: number;
-	} | null>(null);
+	let editorDiffRequest = $state<EditorDiffRequest | null>(null);
 	let editorDiffRequestId = 0;
 
 	// Ogni chiave identifica una corsia. PTY e GUI sono adapter alternativi
@@ -2419,12 +2412,11 @@
 					dispatchConfirmationsStore.clearConfirmation(confirmationId);
 					return undefined;
 				}
-				const expected = found.kind === 'concurrency' ? 'confirm' : 'files';
-				if (answer.action !== expected) {
+				if (answer.action !== 'files') {
 					throw new RemoteCommandFailure('rejected', m.l10n_state_remote_confirm_bad_action({ action: answer.action }));
 				}
 				dispatchConfirmationsStore.clearConfirmation(confirmationId);
-				if (found.kind === 'local_files' && answer.action === 'files') {
+				if (answer.action === 'files') {
 					const project = projectStore.projects.find((p) => p.id === projectId);
 					if (project) {
 						try {
@@ -3156,9 +3148,7 @@
 		// Da remoto la Principale occupata porta dritto a un worktree nuovo (Gate R48):
 		// il dialogo che offre la corsia aperta a schermo ha senso solo sul computer.
 		const route: QueueRoute =
-			options.destination && queueRoute.kind === 'prompt'
-				? { kind: 'new-lane', confirmConcurrency: queueRoute.confirmConcurrency }
-				: queueRoute;
+			options.destination && queueRoute.kind === 'prompt' ? { kind: 'new-lane' } : queueRoute;
 
 		if (route.kind === 'main') {
 			const mainLane = laneOrchestrator.mainLaneRecord(project);
@@ -3200,7 +3190,7 @@
 			agentErrors[runtimeKey(project)] = reason;
 			return { kind: 'blocked', reason };
 		}
-		if (route.kind === 'new-lane' && !route.confirmConcurrency) {
+		if (route.kind === 'new-lane') {
 			const outcome = await dispatchInNewLane(project, task, options);
 			if (outcome.kind === 'started') {
 				return {
@@ -3218,35 +3208,22 @@
 			}
 			return { kind: 'failed', message: outcome.message || m.l10n_state_run_task_lane_create_failed() };
 		}
-		// Stato e modello degli agenti attivi: Remote li mostra nella conferma.
-		const activeLaneSummaries = activeLanes(lanes).map((lane) => ({
-			laneId: lane.laneId,
-			title: lane.title,
-			modelLabel: lane.model ? [lane.model.provider, lane.model.id].filter(Boolean).join('/') || null : null,
-			state: lane.busy ? ('working' as const) : ('idle' as const)
-		}));
+		// Resta solo la domanda «la Principale e' occupata: apro una corsia?»,
+		// che non limita il numero di agenti (RAM-002). Nessun soft-cap.
 		const confirmationId = `concurrency:${taskId}`;
 		dispatchConfirmationsStore.setConcurrency({
 			id: confirmationId,
 			projectId,
 			taskId,
-			mode: route.kind === 'prompt' ? 'busy-main' : 'concurrency',
 			taskTitle: taskTitleOf(task),
-			warning: route.confirmConcurrency ? buildConcurrencyWarning(lanes) : null,
-			activeLanes: activeLaneSummaries,
 			follow: options.follow === true,
 			anchorHere: options.anchorHere === true,
-			forceLane:
-				route.kind === 'prompt'
-					? { laneId: project.lane.laneId, title: project.lane.title }
-					: null
+			forceLane: { laneId: project.lane.laneId, title: project.lane.title }
 		});
 		return {
 			kind: 'needs_confirmation',
 			confirmationId,
-			message: route.confirmConcurrency
-				? m.l10n_state_run_task_confirm_concurrency()
-				: m.l10n_state_run_task_confirm_new_lane()
+			message: m.l10n_state_run_task_confirm_new_lane()
 		};
 	}
 
@@ -3568,10 +3545,6 @@
 	 * (i file locali del worktree) arriva dallo stesso canale e si apre da
 	 * sola: lo store tiene l'id, non la voce.
 	 */
-	const remoteConcurrencyConfirmation = $derived.by(() => {
-		const active = remoteConfirmations.active;
-		return active && active.confirmation.kind === 'concurrency' ? active.confirmation : null;
-	});
 	const remoteProfileConfirmation = $derived.by(() => {
 		const active = remoteConfirmations.active;
 		return active && active.confirmation.kind === 'local_files' ? active.confirmation : null;
@@ -4825,12 +4798,23 @@
 		};
 		// «Confronta» della striscia sulle copie divergenti (R-MI-22): apre Git.
 		const onShowGit = () => { leftSection = 'git'; };
+		// La colonna Git chiede di mostrare un file nell'albero: il FileTree
+		// esiste solo con `leftSection === 'files'`, quindi il cambio lo fa la
+		// pagina e gli passa la modalità iniziale (RAM-008).
+		const onFileTreeMode = (event: Event) => {
+			const detail = (event as CustomEvent<{ mode?: string }>).detail;
+			if (detail?.mode !== 'files' && detail?.mode !== 'branch') return;
+			leftSection = 'files';
+			fileTreeInitialMode = detail.mode;
+		};
 		window.addEventListener('studio-project-closed', onProjectClosed);
 		window.addEventListener('studio-show-git', onShowGit);
+		window.addEventListener('filetree-mode', onFileTreeMode);
 		return () => {
 			stopOmpSync();
 			window.removeEventListener('studio-project-closed', onProjectClosed);
 			window.removeEventListener('studio-show-git', onShowGit);
+			window.removeEventListener('filetree-mode', onFileTreeMode);
 		};
 	});
 
@@ -4989,11 +4973,25 @@
 		};
 	});
 
-	function handleGitPanelDiff(filePath: string, mode: 'working' | 'commit', hash?: string) {
+	function handleGitPanelDiff(
+		filePath: string,
+		mode: EditorDiffRequest['mode'],
+		hash?: string,
+		opts?: BranchDiffOpenOptions
+	) {
 		if (!projectStore.activeId) return;
 		projectStore.openFile(projectStore.activeId, filePath);
 		closeActiveSurface();
-		editorDiffRequest = { filePath, mode, hash, id: ++editorDiffRequestId };
+		editorDiffRequest = {
+			filePath,
+			mode,
+			hash,
+			baseRev: opts?.baseRev ?? null,
+			tipRev: opts?.tipRev ?? null,
+			oldPath: opts?.oldPath ?? null,
+			deleted: opts?.deleted ?? false,
+			id: ++editorDiffRequestId
+		};
 	}
 
 	let activeDirtyFiles = $state<string[]>([]);
@@ -6138,9 +6136,7 @@
 	/>
 	<LaneDispatchDialog
 		open={dispatchConfirmationsStore.concurrencyPrompt !== null}
-		mode={dispatchConfirmationsStore.concurrencyPrompt?.mode ?? 'busy-main'}
 		taskTitle={dispatchConfirmationsStore.concurrencyPrompt?.taskTitle ?? ''}
-		warning={dispatchConfirmationsStore.concurrencyPrompt?.warning ?? null}
 		forceLaneTitle={dispatchConfirmationsStore.concurrencyPrompt?.forceLane?.title ?? ''}
 		onConfirm={confirmLaneDispatch}
 		onForce={dispatchConfirmationsStore.concurrencyPrompt?.forceLane ? forceLaneDispatch : undefined}
@@ -6165,15 +6161,6 @@
 	<!-- MI-5 (R-MI-78): le stesse domande quando arrivano dall'altra macchina,
 	     con il suo nome. Spariscono da sole se la snapshot le ritira, cioe' se
 	     qualcuno ha gia' risposto altrove. -->
-	<LaneDispatchDialog
-		open={remoteConcurrencyConfirmation !== null}
-		mode="concurrency"
-		machine={remoteConfirmationMachine}
-		taskTitle={remoteConcurrencyConfirmation?.taskTitle ?? ''}
-		warning={remoteConcurrencyConfirmation ? concurrencyWarningOf(remoteConcurrencyConfirmation) : null}
-		onConfirm={() => void answerRemoteConfirmation({ action: 'confirm' })}
-		onCancel={() => void answerRemoteConfirmation({ action: 'cancel' })}
-	/>
 	<LaneProfileDialog
 		open={remoteProfileConfirmation !== null}
 		machine={remoteConfirmationMachine}
@@ -6384,7 +6371,10 @@
 					<ColumnTabs
 						tabs={sidebarTabs}
 						selected={leftSection}
-						onChange={(id) => (leftSection = id as typeof leftSection)}
+						onChange={(id) => {
+							leftSection = id as typeof leftSection;
+							if (id === 'files') fileTreeInitialMode = 'files';
+						}}
 						onSelect={(id) => {
 							// Il punto ambra sulla scheda Git si riapre anche quando
 							// Git e' gia' la scheda attiva (COM-006).
@@ -6429,6 +6419,7 @@
 								<FileTree
 									projectPath={proj.lane.workspacePath}
 									name={proj.name}
+									initialMode={fileTreeInitialMode}
 									onFileSelect={(file: string) => {
 										projectStore.openFile(proj.id, file);
 										closeActiveSurface();
@@ -6436,7 +6427,8 @@
 											labCenterView = 'editor';
 										}
 									}}
-									onFileDiff={(path: string) => handleGitPanelDiff(path, 'working')}
+									onFileDiff={(path: string, opts?: BranchDiffOpenOptions) =>
+										handleGitPanelDiff(path, opts?.baseRev ? 'base' : 'working', undefined, opts)}
 									dirtyFilePaths={activeDirtyFiles}
 									onPathRenamed={(from: string, to: string, isDir: boolean) => projectStore.renamePath(proj.id, from, to, isDir)}
 									onPathTrashed={(path: string, isDir: boolean) => projectStore.trashPath(proj.id, path, isDir)}

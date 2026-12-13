@@ -92,17 +92,33 @@ interface StoredProfileV1 {
 	confirmedAt: number | null;
 }
 
+/**
+ * Preferenze per ramo (pin e ultimo uso), opzionali e sparse. Sono un overlay
+ * di Studio, non un record di corsia: un ramo senza worktree non ha una lane,
+ * ma puo' comunque essere fissato o essere stato aperto di recente (RAM-005).
+ */
+export interface BranchPref {
+	pinned: boolean;
+	pinOrder: number;
+	lastUsedAt: number | null;
+}
+
+export type BranchPrefsByProject = Record<string, Record<string, BranchPref>>;
+
 export interface LaneStoreDocument {
 	schemaVersion: typeof LANE_STORE_SCHEMA_VERSION;
 	revision: number;
 	lanes: StoredLaneV1[];
 	profiles: StoredProfileV1[];
+	/** Assente nei documenti scritti prima della revisione dei rami. */
+	branchPrefs?: BranchPrefsByProject;
 }
 
 export interface ParsedLaneStore {
 	revision: number;
 	lanes: LaneRecord[];
 	profiles: ProjectWorktreeProfile[];
+	branchPrefs: BranchPrefsByProject;
 	/**
 	 * Record scartati perche' non validi o duplicati. Gli altri restano
 	 * caricati: un solo record illeggibile non deve far sparire tutte le corsie.
@@ -435,7 +451,38 @@ export function parseLaneStoreDocument(value: unknown): ParsedLaneStore | null {
 		profiles.push(profile);
 	}
 
-	return { revision: source.revision as number, lanes, profiles, discarded };
+	return { revision: source.revision as number, lanes, profiles, branchPrefs: parseBranchPrefs(source.branchPrefs), discarded };
+}
+
+/**
+ * Le preferenze sono un overlay: una voce malformata si perde, non invalida il
+ * documento ne' le corsie. La forma attesa e' progetto -> ramo -> preferenza.
+ */
+function parseBranchPrefs(value: unknown): BranchPrefsByProject {
+	const root = object(value);
+	if (!root) return {};
+	const result: BranchPrefsByProject = {};
+	for (const [projectKey, rawProject] of Object.entries(root)) {
+		const project = object(rawProject);
+		if (!project || !projectKey.trim()) continue;
+		const branches: Record<string, BranchPref> = {};
+		for (const [branch, rawPref] of Object.entries(project)) {
+			if (!branch.trim()) continue;
+			const pref = object(rawPref);
+			if (!pref) continue;
+			const lastUsedAt = nullableTimestamp(pref.lastUsedAt);
+			branches[branch] = {
+				pinned: pref.pinned === true,
+				pinOrder:
+					typeof pref.pinOrder === 'number' && Number.isFinite(pref.pinOrder)
+						? pref.pinOrder
+						: Number.MAX_SAFE_INTEGER,
+				lastUsedAt: lastUsedAt === undefined ? null : lastUsedAt
+			};
+		}
+		if (Object.keys(branches).length > 0) result[projectKey] = branches;
+	}
+	return result;
 }
 
 /**
@@ -473,11 +520,29 @@ export function pruneClosedDraftLanes(
 export function serializeLaneStoreDocument(
 	lanes: readonly LaneRecord[],
 	profiles: readonly ProjectWorktreeProfile[],
-	revision: number
+	revision: number,
+	branchPrefs: BranchPrefsByProject = {}
 ): LaneStoreDocument {
 	return {
 		schemaVersion: LANE_STORE_SCHEMA_VERSION,
 		revision,
+		branchPrefs: Object.fromEntries(
+			Object.entries(branchPrefs)
+				.filter(([, branches]) => Object.keys(branches).length > 0)
+				.map(([projectKey, branches]) => [
+					projectKey,
+					Object.fromEntries(
+						Object.entries(branches).map(([branch, pref]) => [
+							branch,
+							{
+								pinned: pref.pinned === true,
+								pinOrder: pref.pinOrder,
+								lastUsedAt: pref.lastUsedAt
+							}
+						])
+					)
+				])
+		),
 		lanes: lanes.map((lane) => ({
 			projectId: lane.projectId,
 			laneId: lane.laneId,

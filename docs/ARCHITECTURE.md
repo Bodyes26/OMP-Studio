@@ -211,7 +211,7 @@ lib/
     TopBar.svelte       Barra progetti con tessere riordinabili, badge coda, chip usage e setup
     LaneStrip.svelte    Riga corsie, sempre visibile (con la sola Principale se non ci sono corsie secondarie); le schede entrano e escono con `badgeReveal`
     LaneReviewModal.svelte Revisione e integrazione di una corsia isolata
-    LaneDispatchDialog.svelte Conferma di corsia, soft-cap e arresto processi
+    LaneDispatchDialog.svelte Conferma di corsia e arresto processi
     LaneProfileDialog.svelte Consenso una tantum sui file locali del worktree
     FileTree.svelte     Albero file pigro con filtro incrementale
     GitPanel.svelte     Pannello Git: branch, diff modifiche, commit recenti e sessioni
@@ -437,10 +437,12 @@ Un task con `schedule` non e' preso dall'auto-avvio classico: ha il suo candidat
 
 ### 5.4 Corsie di lavoro (Gate R27)
 
-Un progetto resta una tessera. Una corsia (`AgentLane`) e' il workspace su cui gira un agente: `Principale` usa la radice canonica del repository, una corsia secondaria usa un worktree Git fratello.
+Un progetto resta una tessera. La barra dei rami mostra un pill per ramo git (RAM-001): la cartella del ramo (copia principale, worktree o nessuna) e' un attributo. Una corsia (`AgentLane`) e' la cartella materializzata su cui girano agente e terminale: la corsia `main` usa la radice canonica e segue il ramo in checkout, una corsia secondaria usa un worktree Git fratello. Le pill si derivano da `git_branches_overview` (`src-tauri/src/git_branches/`, `src/lib/lanes/branchPills.ts`); il clic su un ramo senza cartella fa checkout nella copia principale se `git_branch_switch` lo consente, altrimenti apre un worktree (`laneOrchestrator.openBranch`).
+
+- **Comandi git per ramo.** `src-tauri/src/git_branches/` (overview, switch, create, rename, delete, track, base, diff three-dot, commit, pull, push, operazioni in corso, merge sui ref o nella cartella), `src-tauri/src/github/pulls.rs` (PR GitHub, URL di nuova PR per gli altri provider), `src-tauri/src/git_ai.rs` (messaggi proposti). Errori tipizzati `{code,message,detail}`; contratto frontend in `src/lib/git/api.ts`, sempre con la macchina esplicita. Ogni processo git nasce da `src-tauri/src/git_env.rs`.
 
 - **Percorso.** `worktree_create` risolve la radice Git anche se e' aperta una sottocartella, crea `<genitore>/.omp-wt-<slug>-<laneId>` e il branch `omp/lane-<laneId>` ancorato allo SHA di `HEAD` confermato. Il sottopercorso operativo (la cartella che l'utente aveva aperta) viene ricostruito dentro il worktree. La rimozione rifiuta percorsi non registrati da Studio, traversal, worktree sporchi e alberi di processi ancora vivi. Non esiste `--force`.
-- **Coda.** `.omp/tasks.json` resta nella radice canonica. Il click manda il task a Principale se e' libera; se Principale lavora, Studio chiede una corsia nuova. Maiusc+click la crea senza dialogo. L'auto-dispatch occupa al massimo uno slot worktree per progetto, finche' quella corsia non e' integrata o rifiutata; una corsia creata a mano sospende l'auto-avvio. Dal terzo agente simultaneo compare un avviso con modelli, provider e processi vivi.
+- **Coda.** `.omp/tasks.json` resta nella radice canonica. Il click manda il task a Principale se e' libera; se Principale lavora, Studio chiede una corsia nuova. Maiusc+click la crea senza dialogo. L'auto-dispatch occupa al massimo uno slot worktree per progetto, finche' quella corsia non e' integrata o rifiutata; una corsia creata a mano sospende l'auto-avvio. Non c'e' limite di agenti simultanei (RAM-002).
 - **Sessione.** La chiave e' `lane:<projectKey>:<laneId>`. PTY e RPC di corsie diverse non condividono transcript, abort ne' handoff. Terminale e GUI della stessa corsia restano un solo processo, ripreso con `--resume`.
 - **Routing.** `ask`, select, confirm e wizard sono vincolati a `projectId` + `laneId`. Un payload senza bersaglio univoco fallisce chiuso. Una domanda in background non cambia progetto, non ruba il fuoco e non entra nella chat attiva.
 - **Superfici.** Diagrammi, anteprime e tab del Browser Live si legano alla corsia tramite `laneId` o tramite la radice del worktree, non con `cwd.startsWith(projectPath)`: i worktree sono cartelle sorelle, non sottocartelle.

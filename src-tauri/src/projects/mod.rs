@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1202,8 +1200,7 @@ async fn is_git_worktree(canonical_base: &Path, timeout: Duration) -> bool {
     let mut cmd = tokio::process::Command::new("git");
     cmd.current_dir(canonical_base);
     cmd.args(["rev-parse", "--is-inside-work-tree"]);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
+    crate::git_env::sanitize_async(&mut cmd);
     cmd.kill_on_drop(true);
     match tokio::time::timeout(timeout, cmd.output()).await {
         // Il solo codice d'uscita non basta: `rev-parse --is-inside-work-tree`
@@ -1232,8 +1229,7 @@ async fn run_git_grep(
         "-e",
         candidate,
     ]);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
+    crate::git_env::sanitize_async(&mut cmd);
     cmd.kill_on_drop(true);
 
     let output = match tokio::time::timeout(timeout_remaining, cmd.output()).await {
@@ -1620,9 +1616,7 @@ pub async fn file_git_head(project_path: String, rel: String) -> Result<GitHeadC
         let mut cmd = Command::new("git");
         cmd.current_dir(&project_path);
         cmd.args(args);
-
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        crate::git_env::sanitize(&mut cmd);
 
         match cmd.output() {
             Ok(output) if output.status.success() => {
@@ -1809,8 +1803,7 @@ pub(crate) fn run_git(project_path: &str, args: &[&str]) -> Option<Vec<u8>> {
     if git_read_only(args) {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    crate::git_env::sanitize(&mut cmd);
     let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
@@ -2369,8 +2362,7 @@ fn run_git_checked(project_path: &str, args: &[&str]) -> Result<Vec<u8>, String>
     let mut cmd = Command::new("git");
     cmd.current_dir(project_path);
     cmd.args(args);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    crate::git_env::sanitize(&mut cmd);
     let output = cmd.output().map_err(|error| {
         crate::tr!(
             format!("Git non disponibile: {error}"),
@@ -2465,8 +2457,7 @@ fn read_git_blob(project_path: &str, commit: &str, rel: &str) -> Result<GitRevCo
     let mut cmd = Command::new("git");
     cmd.current_dir(project_path);
     cmd.args(args);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    crate::git_env::sanitize(&mut cmd);
     let output = cmd.output().map_err(|error| {
         crate::tr!(
             format!("Git non disponibile: {error}"),
@@ -2529,129 +2520,6 @@ pub async fn file_git_rev(
     .await
     .map_err(|e| task_error("file_git_rev", e))?
 }
-
-#[derive(Serialize)]
-pub struct GitBranch {
-    pub name: String,
-    pub current: bool,
-}
-
-fn git_branch_list_sync(project_path: &str) -> Result<Vec<GitBranch>, String> {
-    // PF-G4: elenco dei rami locali in processo, con la CLI come ripiego.
-    if let Some(branches) = crate::git_read::local_branches(Path::new(project_path)) {
-        return Ok(branches
-            .into_iter()
-            .map(|(name, current)| GitBranch { name, current })
-            .collect());
-    }
-    let Some(out) = run_git(
-        project_path,
-        &["branch", "--list", "--format=%(HEAD)%00%(refname:short)"],
-    ) else {
-        return Ok(Vec::new());
-    };
-    let mut branches = Vec::new();
-    for line in String::from_utf8_lossy(&out).lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(2, '\u{0}');
-        let head = parts.next().unwrap_or(" ");
-        let name = parts.next().unwrap_or("").trim().to_string();
-        if name.is_empty() {
-            continue;
-        }
-        branches.push(GitBranch {
-            current: head == "*",
-            name,
-        });
-    }
-    Ok(branches)
-}
-
-/// Elenco dei branch locali. `current` marca quello attivo.
-#[command]
-pub async fn git_branch_list(project_path: String) -> Result<Vec<GitBranch>, String> {
-    tokio::task::spawn_blocking(move || git_branch_list_sync(&project_path))
-        .await
-        .map_err(|e| task_error("git_branch_list", e))?
-}
-
-/// Checkout di un branch esistente. Rifiuta se ci sono modifiche non
-/// committate: l'agente potrebbe stare lavorando e un checkout le
-/// mescolerebbe con il branch di destinazione.
-#[command]
-pub async fn git_branch_checkout(project_path: String, name: String) -> Result<(), String> {
-    if crate::automations::is_project_locked(&project_path, None) {
-        return Err(crate::tr!(
-            format!(
-                "Impossibile cambiare branch: il progetto '{}' e' occupato da un'automazione attiva (AUT-042)",
-                project_path
-            ),
-            format!(
-                "Cannot switch branch: project '{}' is busy with a running automation (AUT-042)",
-                project_path
-            )
-        ));
-    }
-    let status = project_git_status(project_path.clone()).await?;
-    if !status.statuses.is_empty() {
-        return Err(crate::tr!(
-            "Ci sono modifiche non committate: committale o scartale prima di cambiare branch",
-            "There are uncommitted changes: commit or discard them before switching branch"
-        )
-        .to_string());
-    }
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(&project_path);
-        cmd.args(["checkout", &name]);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
-        let out = cmd.output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| task_error("git_branch_checkout", e))?
-}
-
-#[command]
-pub async fn git_branch_create(project_path: String, name: String) -> Result<(), String> {
-    if crate::automations::is_project_locked(&project_path, None) {
-        return Err(crate::tr!(
-            format!(
-                "Impossibile creare il branch: il progetto '{}' e' occupato da un'automazione attiva (AUT-042)",
-                project_path
-            ),
-            format!(
-                "Cannot create the branch: project '{}' is busy with a running automation (AUT-042)",
-                project_path
-            )
-        ));
-    }
-    let trimmed = name.trim().to_string();
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.starts_with('-') {
-        return Err(crate::tr!("Nome di branch non valido", "Invalid branch name").to_string());
-    }
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(&project_path);
-        cmd.args(["checkout", "-b", &trimmed]);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
-        let out = cmd.output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| task_error("git_branch_create", e))?
-}
-
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedFile {
@@ -3015,7 +2883,7 @@ mod tests {
     use super::resolve_parent_dir;
     use super::{
         content_search_within, count_untracked_text_lines, file_git_rev, file_write, fuzzy_match_str,
-        git_branch_list_sync, git_diff_stats_sync, git_last_commit, git_last_commit_sync,
+        git_diff_stats_sync, git_last_commit, git_last_commit_sync,
         git_recent_commits, is_git_worktree,
         merge_name_status_numstat, parse_git_diff_stats, path_create_directory, path_create_file,
         path_rename, project_canonicalize_child_dir_sync, project_files_list,
@@ -3220,20 +3088,19 @@ mod tests {
     #[test]
     fn un_repository_nudo_non_e_una_cartella_di_lavoro() {
         let root = temp_dir("bare-diff");
-        let ok = std::process::Command::new("git")
-            .current_dir(&root)
-            .args(["init", "-q", "--bare"])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        let mut init = std::process::Command::new("git");
+        init.current_dir(&root).args(["init", "-q", "--bare"]);
+        crate::git_env::sanitize(&mut init);
+        let ok = init.status().map(|status| status.success()).unwrap_or(false);
         assert!(ok, "git init --bare fallito");
 
         // Prova che il caso ha davvero la forma descritta: uscita 0, stdout `false`.
-        let probe = std::process::Command::new("git")
+        let mut probe_cmd = std::process::Command::new("git");
+        probe_cmd
             .current_dir(&root)
-            .args(["rev-parse", "--is-inside-work-tree"])
-            .output()
-            .unwrap();
+            .args(["rev-parse", "--is-inside-work-tree"]);
+        crate::git_env::sanitize(&mut probe_cmd);
+        let probe = probe_cmd.output().unwrap();
         assert!(probe.status.success(), "il bare repo esce comunque con 0");
         assert_eq!(probe.stdout.trim_ascii(), b"false");
 
@@ -3414,12 +3281,10 @@ mod tests {
     fn git_ignored_riduce_le_cartelle_e_salta_i_file_non_ignorati() {
         let root = temp_dir("git-ignored");
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(args)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(&root).args(args);
+            crate::git_env::sanitize(&mut cmd);
+            let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
             assert!(ok, "git {:?} fallito", args);
         };
         git(&["init", "-q"]);
@@ -3469,11 +3334,7 @@ mod tests {
         let git = || {
             let mut command = std::process::Command::new("git");
             command.current_dir(&repo.0);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
-            }
+            crate::git_env::sanitize(&mut command);
             command
         };
         let init = git().args(["-c", "init.defaultRefFormat=files", "init", "-q", "--initial-branch=main", "--object-format=sha1"]).output().unwrap();
@@ -3527,11 +3388,7 @@ mod tests {
     fn git_fixture(dir: &std::path::Path, args: &[&str]) -> String {
         let mut command = std::process::Command::new("git");
         command.current_dir(dir);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
+        crate::git_env::sanitize(&mut command);
         let output = command.args(args).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8_lossy(&output.stdout).trim().to_string()
@@ -4568,37 +4425,4 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// PF-G4: l'elenco dei rami in processo (gix) coincide con `git branch`,
-    /// `current` compreso, anche con branch che differiscono per maiuscole.
-    #[test]
-    fn branch_list_in_processo_equivale_alla_cli() {
-        let root = temp_dir("git-branch-gix");
-        git_fixture(&root, &["init", "-q", "--initial-branch=main"]);
-        fs::write(root.join("a.txt"), "uno\n").unwrap();
-        git_fixture(&root, &["add", "-A"]);
-        git_fixture(&root, &["-c", "user.name=P", "-c", "user.email=p@e", "commit", "-q", "-m", "primo"]);
-        // Un solo branch con maiuscole: due nomi che differiscono solo per la
-        // cassa non coesistono su un filesystem che la ignora (R-MI-35 nasce
-        // fra macchine diverse).
-        git_fixture(&root, &["branch", "Feature"]);
-        git_fixture(&root, &["branch", "altro"]);
-        git_fixture(&root, &["checkout", "-q", "Feature"]);
-
-        let from_gix = git_branch_list_sync(root.to_str().unwrap()).unwrap();
-        let raw = git_fixture(&root, &["branch", "--list", "--format=%(HEAD)%00%(refname:short)"]);
-        let mut expected: Vec<(String, bool)> = raw
-            .lines()
-            .filter_map(|line| {
-                let (head, name) = line.split_once('\u{0}')?;
-                Some((name.trim().to_string(), head == "*"))
-            })
-            .collect();
-        expected.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut got: Vec<(String, bool)> = from_gix.into_iter().map(|b| (b.name, b.current)).collect();
-        got.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(got, expected);
-        assert!(got.iter().any(|(name, current)| name == "Feature" && *current));
-
-        let _ = fs::remove_dir_all(&root);
-    }
 }

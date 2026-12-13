@@ -1,0 +1,58 @@
+# Rami (branch, worktree, colonna Git) — registro dei requisiti
+
+## Stato del documento
+
+Requisiti approvati il 2026-12-13 nella conversazione che avvia la revisione della gestione dei rami. Implementazione in corso nella stessa conversazione; nessuna verifica sul percorso reale ancora registrata.
+
+Supera, per la gestione dei rami: la decisione R27 punto 5 (avviso dal terzo agente simultaneo), la parte di R31 sul soft-cap, la vista Git del popover di progetto (TPR-018…022 di `tab-progetti.md`, ridotti a riepilogo) e il modello «corsia = worktree» di ARCHITECTURE §5.4. Le corsie del Laboratorio restano come sono.
+
+## Fonte
+
+Utente, 2026-12-13: «dobbiamo revampare la gestione branch git su studio, perché non sopporto che ci sia differenza tra branch di git e le pill dei worktree, facciamo pure così: ogni branch è una pill nella barra dei rami, che sia un worktree o un semplice branch: al lato pratico tanto non cambia nulla, il filetree può funzionare tenendo le differenze del ramo rispetto alla sua base, possiamo quindi rivedere anche la colonna Git per ristrutturarla meglio, mostrare informazioni e soprattutto azioni rilevanti rispetto al ramo dove sono, se ci sono file modificati da committare e renderlo semplice, se c'è da pullare o pushare, fare merge o pr. togliamo pure il limite di 3 rami, diamo libertà ad averne quanti se ne vuole. […] la multi-istanza, repo remote, repo locali devo poter fare tutto super professionale, prendi riferimenti da altri ADE».
+
+Utente, stessa data: «hai pieno accesso a tutto l'intero codice […] se c'è roba che dici "prima facevamo così, quindi bisognerebbe modificarlo", modificalo pure».
+
+Scelte dell'utente nella stessa data, via `ask` (dopo l'analisi in `local://git-revamp/`, riferimenti a JetBrains, Tower, Fork, GitKraken, VS Code, GitHub Desktop, Conductor, Graphite): clic = checkout se sicuro altrimenti worktree; barra = rami vivi più pannello completo; commit semplice con messaggio proposto dall'AI; pull fast-forward e scelta esplicita se divergono; PR GitHub completa, altri provider via pagina web; dopo il merge chiedere subito se eliminare il ramo; rinomina pill = rinomina ramo; `corsia_avvia` accetta un ramo esistente; rimozioni confermate (sotto).
+
+## Requisiti
+
+| ID | Stato | Requisito | Scenario concreto |
+|---|---|---|---|
+| RAM-001 | attivo | Ogni ramo git è una pill della barra dei rami. Worktree o checkout principale sono un attributo della pill (la sua cartella), non un tipo diverso. | Repo con `main` nella copia principale, `feature/x` senza cartella e `omp/lane-wt-2` in worktree: tre pill dello stesso tipo, con il badge della cartella. |
+| RAM-002 | attivo | Nessun limite al numero di rami né di agenti simultanei: niente conferma dal terzo agente, niente coda automatica di `corsia_avvia` per numero. | Avviare cinque agenti in cinque rami parte subito, senza dialoghi. |
+| RAM-003 | attivo | La prima pill mostra il nome del ramo della copia principale con badge «copia principale», non «Principale». HEAD staccato è uno stato esplicito. | Copia principale su `develop`: la prima pill dice `develop`. |
+| RAM-004 | attivo | Clic su una pill senza cartella: checkout nella copia principale se è sicuro (pulita, nessun agente, terminale o dev server, nessuna operazione git in corso, ramo non occupato altrove); altrimenti worktree automatico con avviso e azione «Porta nella copia principale». Le guardie si ricontrollano nel backend. | Copia principale sporca, clic su `feature/x`: si apre un worktree, i file sporchi restano su `main`. |
+| RAM-005 | attivo | La barra mostra i rami vivi (copia principale, attivo, pin, con cartella, con agente o terminale, modificati, in conflitto, recenti ≤14 giorni, tuoi); gli altri sono dietro «+N» in un pannello completo ricercabile (locali, remoti di ogni remote, altre macchine). | Repo con 300 rami: la barra ne mostra 8, «+292» apre l'elenco con ricerca. |
+| RAM-006 | attivo | Rinominare una pill rinomina il ramo git (`git branch -m`), metadati compresi. | Doppio clic su `feature/x`, nome `feature/login`: `git branch` mostra `feature/login`. |
+| RAM-007 | attivo | Ogni ramo ha una base (override dell'utente → upstream diverso dal ramo → default del remote → main/master/trunk/develop → ramo della copia principale), modificabile; il diff del ramo è three-dot sul merge-base. | `feature/x` nato da `develop`: la base mostrata è `develop` dopo l'override, non `main`. |
+| RAM-008 | attivo | Il file tree ha la modalità «modifiche del ramo rispetto alla base» (commit del ramo + non committato + non tracciati), con i file eliminati visibili e un'intestazione base/avanti/indietro/file/righe. | `feature/x` con 3 commit e 1 file sporco: il tree marca i 4 file, anche quello cancellato. |
+| RAM-009 | attivo | La colonna Git è centrata sul ramo attivo e propone una sola azione primaria contestuale (Risolvi conflitti → Commit → Pubblica ramo → Pull/Push/Sincronizza → Crea PR → Merge) con le secondarie a portata; ogni azione disabilitata dice perché. | Ramo pubblicato, pulito, 2 commit avanti: azione primaria «Push». |
+| RAM-010 | attivo | Commit semplice: un campo messaggio proposto dall'AI e modificabile, tutti i file per default con possibilità di escluderne, «Commit» e «Commit e push». Hook e firma configurati dall'utente vengono rispettati; il loro errore si mostra. | Due file modificati, «Commit e push»: un commit con entrambi, poi push. |
+| RAM-011 | attivo | Pull: fast-forward automatico; se locale e remoto divergono Studio chiede «Rebase» o «Merge», mai in silenzio. Conflitti: stato con «Continua»/«Annulla», mai lasciati a metà senza segnalarli. | Locale 1 avanti e 2 indietro: Pull mostra la scelta Rebase/Merge. |
+| RAM-012 | attivo | «Pubblica ramo» per un ramo senza upstream (`push -u` sul remote scelto); push sempre con refspec esplicita; force solo esplicito e con lease. Upstream sparito mostrato come tale. | Ramo nuovo: azione primaria «Pubblica ramo»; dopo, «Crea PR». |
+| RAM-013 | attivo | PR su GitHub (gh o token): crea (titolo e descrizione proposti dall'AI, bozza opzionale), stato con check e review, merge (merge/squash/rebase). Per GitLab, Bitbucket, Azure DevOps, Gitea e self-hosted Studio apre la pagina di nuova PR nel browser. | Ramo pubblicato su GitHub: «Crea PR» apre la PR e la colonna mostra i check. |
+| RAM-014 | attivo | Merge locale del ramo nella sua base/target (fast-forward, merge commit o squash), anche con la base non in checkout; conflitti risolti nel ramo, mai sulla base. Repo senza remote: merge locale sì, publish e PR no. | Repo locale, `feature/x` pulito: «Merge in main» sposta `main` senza checkout. |
+| RAM-015 | attivo | Dopo un merge (locale o PR) Studio chiede subito se eliminare il ramo (locale e, a scelta, remoto); il ramo della copia principale e il default non sono mai eliminabili. | PR unita: dialog «Eliminare feature/x? ☐ anche su origin». |
+| RAM-016 | attivo | Robustezza: nessuna variabile `GIT_DIR`/`GIT_WORK_TREE` ereditata, nessun prompt su terminale, timeout su comandi con hook e di rete, nessuna mutazione con rebase/merge/cherry-pick/revert in corso, repo in sottocartella, rami con `/` e unicode, upstream sparito. | Studio lanciato da un hook con `GIT_DIR` impostato: le azioni agiscono sul progetto aperto. |
+| RAM-017 | attivo | Multi-istanza: un ramo presente su più macchine è una pill con il glifo di ciascuna; un ramo solo su un'altra macchina non si crea in silenzio («Apri qui» esplicito); le azioni su cartelle e rami girano sulla macchina che li possiede. | Ramo `fix/a` solo sul Mac: dal PC la pill ha il glifo Mac e «Apri qui». |
+| RAM-018 | attivo | Gli strumenti agente `corsia_*` parlano di rami: `corsia_avvia` accetta un ramo esistente; l'agente lavora in una cartella isolata quando la copia principale è occupata. | «Lavora su feature/x»: `corsia_avvia` con `ramo: feature/x` apre la pill del ramo e avvia l'agente lì. |
+
+## Rimozioni confermate
+
+Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
+
+| Cosa | Esito | Destinazione |
+|---|---|---|
+| Conferma «dal terzo agente» e coda di `corsia_avvia` oltre 2 agenti (`CONCURRENCY_SOFT_CAP`) | rimossa | RAM-002 |
+| Etichetta fissa «Principale» | sostituita | RAM-003 |
+| Menu «+ → Apri branch» | sostituito | pannello completo, RAM-005 |
+| Vista Git del popover progetto (checkout + pull-ff della sola Principale, TPR-018…022) | ridotta a riepilogo con rimando alla colonna Git | RAM-009 |
+| Archiviazione automatica dopo l'integrazione dei rami adottati | sostituita | RAM-015 |
+
+## Verifiche
+
+| Data | Requisiti | Scenario | Esito | Prova |
+|---|---|---|---|---|
+| 2026-12-13 | RAM-004, RAM-006, RAM-007, RAM-008 (backend), RAM-010…016 | Repository temporanei: overview con remote/default/upstream sparito/worktree, precedenza della base, switch rifiutato con copia sporca o ramo occupato, rename con metadati, delete protetto/non integrato/con lease, diff three-dot con non committati, rinomine ed eliminati, commit con esclusioni dalla radice e hook che fallisce, pull ff/divergente/conflitto con autostash, push con `-u` e rifiuto non fast-forward, merge sui ref ff/squash/conflitto con target intatto, continua/annulla anche per squash, PR (parsing URL, compare URL, mappatura gh), `GIT_DIR` ereditato rimosso | superata (test automatici) | `cargo test --lib` 1006/1006 (`git_branches` 31, `pulls` 16, `git_ai` 9, `git_env`) |
+| 2026-12-13 | RAM-002, RAM-003, RAM-005, RAM-009, RAM-017, RAM-018 (logica) | Regole dell'insieme vivo e «+N», etichetta della prima pill, HEAD staccato, rami solo su un'altra macchina, macchina a stati dell'azione primaria (29 casi), `corsia_avvia` con ramo esistente, nessuna coda oltre due agenti | superata (test automatici) | `npm test` 2372/2372, `npm run check` 0 errori |
+| — | tutti | Percorso reale nell'app desktop (clic sulle pill, commit, push, PR, merge, file tree a base, Windows) | da eseguire | La build desktop non si avvia da agente (AGENTS.md §5); `process_has_live_children` per Windows non compilato su questa macchina |

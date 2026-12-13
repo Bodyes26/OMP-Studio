@@ -3712,12 +3712,13 @@ mod tests {
 
     /// Sessione GUI con un processo vero ma innocuo al posto di omp.
     fn sessione_di_prova(lane: &str, session_id: &str, adoptable: bool) -> RpcSession {
-        let child = Command::new("git")
+        let mut dummy_cmd = Command::new("git");
+        dummy_cmd
             .arg("--version")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("git disponibile nei test");
+            .stderr(Stdio::null());
+        crate::git_env::sanitize(&mut dummy_cmd);
+        let child = dummy_cmd.spawn().expect("git disponibile nei test");
         RpcSession {
             child: Arc::new(Mutex::new(child)),
             stdin: Arc::new(Mutex::new(None)),
@@ -3967,13 +3968,14 @@ mod tests {
         std::fs::write(&config, "tools:\n  approvalMode: yolo\n").unwrap();
 
         // Un processo qualsiasi che scrive una riga ed esce fa da omp.
-        let mut child = Command::new("git")
+        let mut dummy_cmd = Command::new("git");
+        dummy_cmd
             .arg("--version")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("git disponibile nei test");
+            .stderr(Stdio::piped());
+        crate::git_env::sanitize(&mut dummy_cmd);
+        let mut child = dummy_cmd.spawn().expect("git disponibile nei test");
         let stdout = child.stdout.take().unwrap();
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let child = Arc::new(Mutex::new(child));

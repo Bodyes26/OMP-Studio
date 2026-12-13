@@ -194,7 +194,6 @@ export interface AutomationContext {
 	projects: AutomationProject[];
 	busyPaths: string[];
 	interactiveAgentCount: number;
-	maxAgentCount: number;
 	interactiveWaiting: boolean;
 }
 export interface AutomationAiRequest {

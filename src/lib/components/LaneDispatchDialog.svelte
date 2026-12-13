@@ -2,27 +2,23 @@
 	// Conferma del routing della coda verso una corsia isolata (Gate R27 / PLAN W09)
 	// e dell'arresto dei processi prima del cleanup (PLAN W11).
 	//
-	// Tre sole domande, tutte superabili:
+	// Due sole domande, tutte superabili:
 	// 1. `Principale` e' al lavoro: avviare il task in una nuova corsia, oppure
 	//    forzarlo nella corsia aperta quando per l'utente l'agente ha finito.
-	// 2. Soft-cap: dal terzo agente simultaneo mostra modelli/provider impegnati
-	//    e le corsie con un processo omp ancora vivo prima di confermare.
-	// 3. Cleanup bloccato: la corsia ha processi vivi; l'unica via avanti e'
-	//    arrestarli esplicitamente.
+	// 2. Cleanup bloccato: la corsia ha processi vivi; l'unica via avanti e'
+	//    arrestarli esplicitamente. Nessun soft-cap di agenti (RAM-002).
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
 	import { IconClose, IconWarning, IconPlus, IconGitBranch } from '#lib/icons.ts';
-	import type { ConcurrencyWarning } from '#lib/lanes/queueDispatch.ts';
 	import { describeLaneProcess, type LaneProcessInfo } from '#lib/lanes/processSupervisor.ts';
 
 	let {
 		open = false,
 		mode = 'busy-main',
 		taskTitle = '',
-		warning = null,
 		laneTitle = '',
 		processes = [],
 		forceLaneTitle = '',
@@ -33,9 +29,8 @@
 		onCancel
 	}: {
 		open?: boolean;
-		mode?: 'busy-main' | 'concurrency' | 'processes';
+		mode?: 'busy-main' | 'processes';
 		taskTitle?: string;
-		warning?: ConcurrencyWarning | null;
 		laneTitle?: string;
 		processes?: LaneProcessInfo[];
 		/** Corsia aperta a schermo, bersaglio dell'avvio forzato. */
@@ -56,11 +51,7 @@
 	const waiting = $derived(Boolean(machine) && remoteConfirmations.responding);
 
 	const dialogTitle = $derived(
-		mode === 'busy-main'
-			? m.lane_dispatch_busy_title()
-			: mode === 'processes'
-				? m.lane_dispatch_processes_title()
-				: m.lane_dispatch_concurrency_title()
+		mode === 'busy-main' ? m.lane_dispatch_busy_title() : m.lane_dispatch_processes_title()
 	);
 
 	const forceLabel = $derived(
@@ -94,13 +85,9 @@
 
 	{#snippet body()}
 		<p class="dialog-question">
-			{#if mode === 'busy-main'}
-				{m.lane_dispatch_busy_question()}
-			{:else if mode === 'processes'}
-				{m.lane_dispatch_processes_question({ title: laneTitle })}
-			{:else}
-				{m.lane_dispatch_concurrency_question({ count: (warning?.activeAgents ?? 0) + 1 })}
-			{/if}
+			{mode === 'busy-main'
+				? m.lane_dispatch_busy_question()
+				: m.lane_dispatch_processes_question({ title: laneTitle })}
 		</p>
 
 		{#if machine}
@@ -113,23 +100,6 @@
 				<Tooltip text={taskTitle} placement="bottom">
 					<span class="task-title">{taskTitle}</span>
 				</Tooltip>
-			</div>
-		{/if}
-
-		{#if warning}
-			<div class="lanes-box">
-				<span class="label">{m.lane_dispatch_active_agents({ count: warning.activeAgents })}</span>
-				<ul>
-					{#each warning.lanes as lane (lane.title)}
-						<li>
-							<span class="lane-title">{lane.isMain ? m.lanestrip_tab_main() : lane.title}</span>
-							<span class="lane-model">{lane.model ?? m.lane_dispatch_model_unknown()}</span>
-							{#if lane.liveProcess}
-								<span class="lane-process">{m.lane_dispatch_live_process()}</span>
-							{/if}
-						</li>
-					{/each}
-				</ul>
 			</div>
 		{/if}
 
@@ -310,12 +280,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	.lane-process {
-		flex: 0 0 auto;
-		font-size: var(--text-caption);
-		color: var(--warn);
 	}
 
 	.hint {

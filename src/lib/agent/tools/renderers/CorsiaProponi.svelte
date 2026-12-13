@@ -1,9 +1,10 @@
 <!--
 	Card di `corsia_proponi`: l'agente chiede se spostare un'operazione
-	rischiosa in un worktree. Non e' la domanda generica di `ask`: titolo
-	fisso, il motivo dell'agente e due sole pillole. Il tool resta bloccato
-	nel bridge finche' l'utente non clicca; dopo il clic la card mostra la
-	scelta (anche quando il risultato del tool e' ormai arrivato).
+	rischiosa su un ramo separato, in una cartella isolata. Non e' la domanda
+	generica di `ask`: titolo fisso, il motivo dell'agente e due sole pillole.
+	Il tool resta bloccato nel bridge finche' l'utente non clicca; dopo il clic
+	la card mostra la scelta (anche quando il risultato del tool e' ormai
+	arrivato).
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';

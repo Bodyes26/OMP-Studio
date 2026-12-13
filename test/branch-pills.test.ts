@@ -1,0 +1,238 @@
+/**
+ * Pill dei rami: working set (RAM-005), copia principale (RAM-003), HEAD
+ * staccato, rami solo-peer (RAM-017) e conteggio del «+N».
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildBranchPills, type PillLaneInput } from '../src/lib/lanes/branchPills.ts';
+import type { BranchInfo, BranchOverview } from '../src/lib/git/api.ts';
+
+const NOW = 1_800_000_000_000;
+const DAY = 24 * 60 * 60 * 1000;
+
+function branch(name: string, overrides: Partial<BranchInfo> = {}): BranchInfo {
+	return {
+		name,
+		tip: `${name}-tip`,
+		committerDate: Math.floor((NOW - 200 * DAY) / 1000),
+		authorEmail: 'altro@example.com',
+		subject: name,
+		upstream: null,
+		upstreamGone: false,
+		ahead: 0,
+		behind: 0,
+		worktreePath: null,
+		isPrimary: false,
+		lockedReason: null,
+		prunableReason: null,
+		studio: {
+			laneId: null,
+			managed: false,
+			adopted: false,
+			baseCommit: null,
+			targetBranch: null,
+			integratedCommit: null
+		},
+		baseRef: 'main',
+		baseSource: 'default',
+		mergedIntoBase: false,
+		isDefault: false,
+		...overrides
+	};
+}
+
+function overview(branches: BranchInfo[], overrides: Partial<BranchOverview> = {}): BranchOverview {
+	return {
+		repoRoot: '/repos/app',
+		projectSubpath: '',
+		primaryCheckoutPath: '/repos/app',
+		primaryBranch: 'main',
+		primaryDetached: false,
+		unborn: false,
+		defaultBranch: 'main',
+		remotes: [],
+		userEmail: 'tizio@example.com',
+		operation: null,
+		branches,
+		remoteBranches: [],
+		...overrides
+	};
+}
+
+function lane(id: string, branchName: string | null, overrides: Partial<PillLaneInput> = {}): PillLaneInput {
+	return {
+		laneId: id,
+		title: branchName ?? id,
+		branch: branchName,
+		kind: 'git',
+		status: 'active',
+		workspacePath: `/repos/.omp-wt-${id}`,
+		agentState: 'idle',
+		...overrides
+	};
+}
+
+describe('pill dei rami', () => {
+	it('la prima pill e\' il ramo della copia principale, non «Principale»', () => {
+		const pills = buildBranchPills({
+			overview: overview([
+				branch('develop', { isPrimary: true }),
+				branch('main', { isDefault: true })
+			], { primaryBranch: 'develop' }),
+			lanes: [lane('main', 'develop', { workspacePath: '/repos/app' })],
+			activeLaneId: 'main',
+			now: NOW
+		});
+
+		assert.equal(pills.primary?.label, 'develop');
+		assert.equal(pills.primary?.placement, 'primary');
+		assert.equal(pills.visible[0]?.label, 'develop');
+		assert.notEqual(pills.primary?.label, 'Principale');
+	});
+
+	it('recenti, tuoi, attivi, sporchi e con agente restano visibili; gli altri vanno dietro +N', () => {
+		const branches = [
+			branch('main', { isDefault: true }),
+			branch('fissa'),
+			branch('attiva'),
+			branch('agente'),
+			branch('sporca'),
+			branch('recente', { committerDate: Math.floor((NOW - DAY) / 1000) }),
+			branch('mia', {
+				authorEmail: 'tizio@example.com',
+				committerDate: Math.floor((NOW - 10 * DAY) / 1000)
+			}),
+			branch('vecchia'),
+			branch('altro-vecchio')
+		];
+		const pills = buildBranchPills({
+			overview: overview(branches),
+			lanes: [
+				lane('main', 'main', { workspacePath: '/repos/app' }),
+				lane('wt-attiva', 'attiva'),
+				lane('wt-agente', 'agente', { agentState: 'working' })
+			],
+			activeLaneId: 'wt-attiva',
+			branchPrefs: { fissa: { pinned: true, pinOrder: 1, lastUsedAt: null } },
+			dirtyBranches: ['sporca'],
+			now: NOW,
+			softCap: 2
+		});
+
+		const names = pills.visible.map((pill) => pill.name);
+		for (const expected of ['main', 'fissa', 'attiva', 'agente', 'sporca', 'recente', 'mia']) {
+			assert.ok(names.includes(expected), `${expected} deve restare nella barra`);
+		}
+		assert.equal(pills.hiddenCount, 2);
+		assert.equal(pills.totalBranchCount, branches.length);
+		assert.equal(pills.visibleBranchCount, branches.length - 2);
+	});
+
+	it('con centinaia di rami vecchi la barra mostra solo la principale e conta il resto', () => {
+		const branches = [branch('main', { isDefault: true })];
+		for (let index = 0; index < 19; index++) branches.push(branch(`vecchio-${index}`));
+		const pills = buildBranchPills({
+			overview: overview(branches),
+			lanes: [lane('main', 'main', { workspacePath: '/repos/app' })],
+			activeLaneId: 'main',
+			now: NOW
+		});
+
+		assert.equal(pills.visible.length, 1);
+		assert.equal(pills.visible[0]?.name, 'main');
+		assert.equal(pills.hiddenCount, 19);
+	});
+
+	it('repo senza commit: la prima pill e\' comunque il ramo della copia principale', () => {
+		const pills = buildBranchPills({
+			overview: overview([], {
+				unborn: true,
+				primaryBranch: 'main',
+				defaultBranch: 'main'
+			}),
+			lanes: [lane('main', null, { workspacePath: '/repos/app' })],
+			activeLaneId: 'main',
+			now: NOW
+		});
+
+		assert.equal(pills.primary?.name, 'main');
+		assert.equal(pills.primary?.placement, 'primary');
+		assert.equal(pills.primary?.isActive, true);
+		assert.equal(pills.visible[0]?.name, 'main');
+	});
+
+	it('la principale e\' attiva anche senza il record della corsia', () => {
+		const pills = buildBranchPills({
+			overview: overview([branch('main', { isDefault: true })]),
+			lanes: [],
+			activeLaneId: 'main',
+			now: NOW
+		});
+
+		assert.equal(pills.primary?.isActive, true);
+	});
+
+	it('HEAD staccato e\' una pill esplicita, senza badge di copia principale', () => {
+		const pills = buildBranchPills({
+			overview: overview([branch('main')], {
+				primaryBranch: null,
+				primaryDetached: true
+			}),
+			lanes: [lane('main', null, { workspacePath: '/repos/app' })],
+			activeLaneId: 'main',
+			now: NOW
+		});
+
+		assert.equal(pills.primary?.detached, true);
+		assert.equal(pills.primary?.label, 'HEAD');
+		assert.equal(pills.detached?.kind, 'detached');
+		assert.equal(pills.visible[0]?.detached, true);
+	});
+
+	it('un ramo solo su un\'altra macchina e\' una pill peer-only, mai creata in silenzio', () => {
+		const pills = buildBranchPills({
+			overview: overview([branch('main', { isDefault: true })]),
+			lanes: [lane('main', 'main', { workspacePath: '/repos/app' })],
+			activeLaneId: 'main',
+			peers: [
+				{
+					branch: 'fix/solo-mac',
+					machineId: 'mac-1',
+					machineName: 'Mac di Tizio',
+					online: true,
+					onlyPeer: true
+				}
+			],
+			now: NOW
+		});
+
+		const peer = pills.all.find((pill) => pill.name === 'fix/solo-mac');
+		assert.ok(peer);
+		assert.equal(peer.peerOnly, true);
+		assert.equal(peer.placement, 'none');
+		assert.deepEqual(peer.peers.map((entry) => entry.machineName), ['Mac di Tizio']);
+		assert.ok(pills.visible.some((pill) => pill.name === 'fix/solo-mac'));
+	});
+
+	it('il cap morbido limita solo i rami opzionali, non pin, worktree o laboratorio', () => {
+		const branches = [
+			branch('main', { isDefault: true }),
+			branch('recente-1', { committerDate: Math.floor((NOW - DAY) / 1000) }),
+			branch('recente-2', { committerDate: Math.floor((NOW - 2 * DAY) / 1000) }),
+			branch('recente-3', { committerDate: Math.floor((NOW - 3 * DAY) / 1000) })
+		];
+		const pills = buildBranchPills({
+			overview: overview(branches),
+			lanes: [
+				lane('main', 'main', { workspacePath: '/repos/app' }),
+				lane('lab-1', null, { kind: 'lab', title: 'Prototipo', workspacePath: '/lab/1' })
+			],
+			activeLaneId: 'main',
+			now: NOW,
+			softCap: 2
+		});
+
+		assert.equal(pills.hiddenCount, 1);
+		assert.ok(pills.visible.some((pill) => pill.kind === 'lab' && pill.title === 'Prototipo'));
+	});
+});

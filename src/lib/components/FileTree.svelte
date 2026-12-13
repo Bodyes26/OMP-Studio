@@ -41,6 +41,13 @@
 		IconSearch
 	} from '#lib/icons.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
+	import BranchChangesView from './filetree/BranchChangesView.svelte';
+	import { branchDiffStore } from '#lib/git/branchDiff.svelte.ts';
+	import {
+		buildDirStatusMap,
+		remapRepoPaths,
+		type BranchDiffOpenOptions
+	} from '#lib/git/branchDiffTree.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import { joinProjectPath, isWindows, normalizeProjectPath } from '#lib/utils/paths.ts';
@@ -65,6 +72,8 @@
 		setSize = 1,
 		onFileSelect,
 		onFileDiff,
+		/** Vista iniziale al montaggio: «Mostra nel file tree» dalla colonna Git. */
+		initialMode = 'files',
 		dirtyFilePaths = [],
 		onPathRenamed,
 		onPathTrashed
@@ -77,7 +86,8 @@
 		posInSet?: number,
 		setSize?: number,
 		onFileSelect?: (path: string) => void,
-		onFileDiff?: (path: string) => void,
+		onFileDiff?: (path: string, options?: BranchDiffOpenOptions) => void,
+		initialMode?: 'files' | 'branch',
 		dirtyFilePaths?: string[],
 		onPathRenamed?: (from: string, to: string, isDir: boolean) => void,
 		onPathTrashed?: (path: string, isDir: boolean) => void
@@ -141,6 +151,10 @@
 	// Percorsi esclusi da .gitignore: le cartelle ignorate per intero arrivano
 	// come voce unica, quindi un nodo e' ignorato se lo e' lui o un antenato.
 	const NO_IGNORED: ReadonlySet<string> = new Set();
+	/** Sottopercorso del progetto dentro il repository Git ('' = radice). */
+	let projectSubpath = $state('');
+	// Gli ignorati di `git ls-files` arrivano gia' relativi alla cartella del
+	// progetto (git li stampa rispetto alla cwd), a differenza di `git status`.
 	let rootIgnored = $state<ReadonlySet<string>>(NO_IGNORED);
 	const parentIgnored = getContext<() => ReadonlySet<string>>('gitIgnoredCtx');
 	const getIgnored = () =>
@@ -162,7 +176,13 @@
 
 	let isIgnored = $derived(isPathIgnored(relPath));
 
-	let rootGitStatuses = $state<Record<string, string>>({});
+	let rootGitStatusesRaw = $state<Record<string, string>>({});
+	/** Gli stati di `git status` sono relativi alla radice del repository; le
+	 * righe dell'albero usano i percorsi del progetto aperto. */
+	const rootGitStatuses = $derived(remapRepoPaths(rootGitStatusesRaw, projectSubpath));
+	/** Roll-up delle cartelle calcolato una volta per cambio di stato: prima
+	 * ogni riga scandiva tutte le voci per prefisso (O(righe × file)). */
+	const rootDirStatuses = $derived(buildDirStatusMap(rootGitStatuses));
 
 	const parentGitStatuses = getContext<() => Record<string, string>>('gitStatusesCtx');
 	// Il contesto va installato in modo sincrono, ma il valore della prop
@@ -172,6 +192,19 @@
 		level === 0 ? rootGitStatuses : (parentGitStatuses ? parentGitStatuses() : {});
 	setContext('gitStatusesCtx', getGitStatuses);
 	let gitStatuses = $derived(getGitStatuses());
+
+	const EMPTY_DIR_STATUSES: ReadonlyMap<string, string> = new Map();
+	const parentDirStatuses = getContext<() => ReadonlyMap<string, string>>('gitDirStatusesCtx');
+	const getDirStatuses = () =>
+		level === 0 ? rootDirStatuses : (parentDirStatuses ? parentDirStatuses() : EMPTY_DIR_STATUSES);
+	setContext('gitDirStatusesCtx', getDirStatuses);
+	let dirStatuses = $derived(getDirStatuses());
+
+	/** Vista dell'albero: filesystem reale oppure modifiche del ramo (RAM-008). */
+	// La prop e' volutamente solo iniziale: dopo il montaggio comanda l'utente
+	// (o l'evento `filetree-mode` della colonna Git).
+	// svelte-ignore state_referenced_locally
+	let viewMode = $state<'files' | 'branch'>(initialMode);
 
 	// Dissolvenza mirata dello switch: la radice fotografa le righe a schermo prima
 	// che il genitore la rimonti ({#key} in +page.svelte); a caricamento finito
@@ -420,7 +453,7 @@
 			});
 			if (snapshot) {
 				lastGitStatusLoadedAt = Date.now();
-				rootGitStatuses = snapshot.statuses || {};
+				rootGitStatusesRaw = snapshot.statuses || {};
 				rootIgnored = snapshot.ignored.length > 0 ? new Set(snapshot.ignored) : NO_IGNORED;
 				return;
 			}
@@ -429,11 +462,11 @@
 				invoke<string[]>('project_git_ignored', { projectPath }).catch(() => [] as string[])
 			]);
 			lastGitStatusLoadedAt = Date.now();
-			rootGitStatuses = res.statuses || {};
+			rootGitStatusesRaw = res.statuses || {};
 			rootIgnored = ignored.length > 0 ? new Set(ignored) : NO_IGNORED;
 		} catch {
 			// Progetto non git o comando fallito: lo stato git degrada a vuoto
-			rootGitStatuses = {};
+			rootGitStatusesRaw = {};
 			rootIgnored = NO_IGNORED;
 		}
 	}
@@ -444,6 +477,10 @@
 		if (level === 0 && projectPath) {
 			if (lastLoadedPath !== projectPath) {
 				lastLoadedPath = projectPath;
+				projectSubpath = '';
+				// La vista iniziale richiesta dal montaggio (colonna Git) non deve
+				// essere sovrascritta dal primo giro dell'effetto.
+				viewMode = initialMode;
 				clearSearch();
 				loaded = false;
 				loadError = null;
@@ -454,6 +491,12 @@
 				}
 			}
 			void loadGitStatus(true);
+			// Il sottopercorso serve a riportare gli stati di git sulla radice
+			// del repository sui percorsi del progetto: una lettura per progetto,
+			// poi la memoria dello store.
+			void branchDiffStore.ensureOverview(projectPath, backend.machine).then((overview) => {
+				if (overview) projectSubpath = overview.projectSubpath ?? '';
+			});
 
 			const handleGitRefresh = (event: Event) => {
 				const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
@@ -475,8 +518,23 @@
 				void loadGitStatus(true);
 			};
 
+			// La colonna Git chiede la vista «modifiche del ramo»: il cambio vale
+			// per questa radice, senza toccare le altre lane montate.
+			const handleViewMode = (event: Event) => {
+				const detail = (event as CustomEvent<{
+					mode?: string;
+					projectPath?: string;
+					machine?: string;
+				}>).detail;
+				if (detail?.mode !== 'files' && detail?.mode !== 'branch') return;
+				if (detail.projectPath && normalizeProjectPath(detail.projectPath).toLowerCase() !== normalizeProjectPath(projectPath).toLowerCase()) return;
+				if (detail.machine && detail.machine !== backend.machine) return;
+				viewMode = detail.mode;
+			};
+
 			window.addEventListener('git-status-refresh', handleGitRefresh);
 			window.addEventListener('focus', handleFocus);
+			window.addEventListener('filetree-mode', handleViewMode);
 
 			return () => {
 				if (searchTimer !== null) {
@@ -485,35 +543,19 @@
 				}
 				window.removeEventListener('git-status-refresh', handleGitRefresh);
 				window.removeEventListener('focus', handleFocus);
+				window.removeEventListener('filetree-mode', handleViewMode);
 			};
 		}
 	});
 	let fileStatus = $derived.by(() => {
-		const statuses = gitStatuses;
-		if (!statuses || Object.keys(statuses).length === 0) return null;
-
-		if (!isDir) {
-			return statuses[relPath] || null;
-		}
-
-		const prefix = relPath === "" ? "" : relPath + "/";
-		let hasModified = false;
-		let hasUntracked = false;
-
-		for (const [path, code] of Object.entries(statuses)) {
-			if (relPath === "" || path.startsWith(prefix)) {
-				if (code === 'U') {
-					hasUntracked = true;
-				} else {
-					hasModified = true;
-				}
-			}
-		}
-
-		if (hasModified) return 'M';
-		if (hasUntracked) return 'U';
-		return null;
+		if (isDir) return dirStatuses.get(relPath) ?? null;
+		return gitStatuses[relPath] || null;
 	});
+
+	/** Stato della riga di un risultato di ricerca (file o cartella). */
+	function statusForResult(path: string, isDirectory: boolean): string | null {
+		return isDirectory ? (dirStatuses.get(path) ?? null) : (gitStatuses[path] || null);
+	}
 
 	function getStatusTitle(status: string | null, isDirectory: boolean): string {
 		if (!status) return '';
@@ -1300,7 +1342,7 @@
 
 		const fullPath = joinProjectPath(projectPath, res.path);
 		const revealLabel = REVEAL_LABEL;
-		const resStatus = gitStatuses[res.path] || null;
+		const resStatus = statusForResult(res.path, res.is_dir);
 
 		const items: ContextMenuEntry[] = [
 			{
@@ -1387,13 +1429,38 @@
 	class:tree-root={level === 0}
 	bind:this={nodeEl}
 	out:trashOutro|global
-	role={level === 0 && !searchQuery.trim() ? "tree" : undefined}
+	role={level === 0 && viewMode === 'files' && !searchQuery.trim() ? "tree" : undefined}
 	aria-label={level === 0 ? m.l10n_cmp_filetree_aria({ name }) : undefined}
-	tabindex={level === 0 && !searchQuery.trim() ? -1 : undefined}
-	onkeydown={level === 0 && !searchQuery.trim() ? handleTreeKeyDown : undefined}
-	oncontextmenu={level === 0 && !searchQuery.trim() ? handleRootContainerContextMenu : undefined}
+	tabindex={level === 0 && viewMode === 'files' && !searchQuery.trim() ? -1 : undefined}
+	onkeydown={level === 0 && viewMode === 'files' && !searchQuery.trim() ? handleTreeKeyDown : undefined}
+	oncontextmenu={level === 0 && viewMode === 'files' && !searchQuery.trim() ? handleRootContainerContextMenu : undefined}
 >
 	{#if level === 0}
+		<!-- Selettore della vista: filesystem reale oppure modifiche del ramo
+		     rispetto alla base (RAM-008). Resta in cima in entrambe le viste. -->
+		<div class="tree-view-bar" role="group" aria-label={m.file_tree_view_aria()}>
+			<button
+				type="button"
+				aria-pressed={viewMode === 'files'}
+				class="view-tab"
+				class:active={viewMode === 'files'}
+				onclick={() => { viewMode = 'files'; }}
+			>
+				{m.file_tree_view_files()}
+			</button>
+			<button
+				type="button"
+				aria-pressed={viewMode === 'branch'}
+				class="view-tab"
+				class:active={viewMode === 'branch'}
+				onclick={() => { viewMode = 'branch'; }}
+			>
+				{m.file_tree_view_branch()}
+			</button>
+		</div>
+	{/if}
+
+	{#if level === 0 && viewMode === 'files'}
 		<!-- Barra di ricerca file sempre visibile in cima al pannello FILE -->
 		<div class="tree-search-bar">
 			<div class="search-input-wrapper">
@@ -1444,7 +1511,9 @@
 		</div>
 	{/if}
 
-	{#if level === 0 && searchQuery.trim()}
+	{#if level === 0 && viewMode === 'branch'}
+		<BranchChangesView projectPath={projectPath} machine={backend.machine} {onFileDiff} />
+	{:else if level === 0 && searchQuery.trim()}
 		<!-- Vista Lista Risultati Ricerca -->
 		<div class="search-results" id="file-search-results" role="listbox" aria-label={m.file_tree_results_aria()}>
 			{#if searchLoading && searchResults.length === 0}
@@ -1464,7 +1533,7 @@
 				</div>
 			{:else}
 				{#each searchResults as res, i (res.path)}
-					{@const resStatus = gitStatuses[res.path] || null}
+					{@const resStatus = statusForResult(res.path, res.is_dir)}
 					{@const isSelected = i === selectedSearchIndex}
 					{@const parentDir = getParentDirectory(res.path)}
 					<button
@@ -1950,6 +2019,46 @@
 	.load-error .retry-btn:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
+	}
+
+	/* Selettore vista: due sole scelte, stesso peso visivo della ricerca sotto. */
+	.tree-view-bar {
+		display: flex;
+		gap: 2px;
+		padding: 4px var(--space-2) 0;
+		background: var(--bg-base);
+		flex-shrink: 0;
+	}
+
+	.view-tab {
+		flex: 1;
+		height: 20px;
+		padding: 0 6px;
+		background: transparent;
+		border: none;
+		border-radius: var(--radius-sm);
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+		font-size: var(--text-meta);
+		cursor: pointer;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		transition: var(--transition-control);
+	}
+
+	.view-tab:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.view-tab.active {
+		background: var(--bg-active);
+		color: var(--ink);
+	}
+
+	.view-tab:focus-visible {
+		outline-offset: -2px;
 	}
 
 	/* Barra di ricerca file */

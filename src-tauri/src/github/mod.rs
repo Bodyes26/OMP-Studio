@@ -2,6 +2,7 @@ pub mod actions;
 pub mod copies;
 pub mod auth;
 pub mod identity;
+pub mod pulls;
 pub mod repos;
 pub mod restore;
 pub mod sync;

@@ -16,8 +16,6 @@
 //! sincronizzazione. Chi la trova occupata riprova per un paio di secondi e
 //! poi risponde `busy` invece di far fallire il turno.
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -25,9 +23,6 @@ use std::time::{Duration, Instant};
 // `no_hooks_path` vive in `copies`: la usano anche gli avanzamenti automatici
 // delle copie, e una sola definizione evita che le due regole divergano.
 use super::copies::{is_busy_in_backend, no_hooks_path, operation_in_progress, SyncGuard};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Quante volte si riprova un git che scrive prima di dichiarare l'indice
 /// occupato. Con l'attesa sotto sono un paio di secondi.
@@ -132,6 +127,9 @@ fn run_git(
 ) -> Result<Vec<u8>, String> {
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
+    // Prima di ogni `env`: toglie gli override ereditati senza cancellare le
+    // variabili che il chiamante passa in `extra`.
+    crate::git_env::sanitize(&mut cmd);
     // Nessun override di `core.autocrlf` (RV-G2): forzarlo a `false` faceva
     // memorizzare i byte CRLF del working tree come blob. Su Windows, dove Git
     // nasce con `autocrlf=true`, ogni file toccato dall'agente finiva nel
@@ -151,8 +149,6 @@ fn run_git(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
     // Il timeout serve ai commit lanciati dall'utente o dall'agente con hook o
     // firma (RV-G6): oltre due minuti il commit e' appeso a una richiesta di
     // credenziali che nessuno vedra' mai, e il `SyncGuard` resta preso. La
@@ -1026,12 +1022,10 @@ mod tests {
             repo
         }
         fn run(&self, args: &[&str]) -> String {
-            let out = Command::new("git")
-                .current_dir(&self.0)
-                .args(args)
-                .envs(STUDIO_IDENTITY)
-                .output()
-                .unwrap();
+            let mut cmd = Command::new("git");
+            cmd.current_dir(&self.0).args(args).envs(STUDIO_IDENTITY);
+            crate::git_env::sanitize(&mut cmd);
+            let out = cmd.output().unwrap();
             assert!(
                 out.status.success(),
                 "git {args:?}: {}",
@@ -1249,13 +1243,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("studio-bare-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(Command::new("git")
-            .current_dir(&dir)
-            .args(["init", "-q", "--bare"])
-            .output()
-            .unwrap()
-            .status
-            .success());
+        let mut init_cmd = crate::git_env::command(&dir);
+        init_cmd.args(["init", "-q", "--bare"]);
+        assert!(init_cmd.output().unwrap().status.success());
         // Il comando esce con 0 e stampa `false`: e' il caso che ingannava.
         assert!(!is_repository(&dir));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1587,12 +1577,12 @@ mod tests {
         }
         repo.write("a.txt", "cambiato");
         repo.run(&["add", "a.txt"]);
-        let out = Command::new("git")
-            .current_dir(&repo.0)
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&repo.0)
             .args(["commit", "-m", "commit dell'utente"])
-            .envs(STUDIO_IDENTITY)
-            .output()
-            .unwrap();
+            .envs(STUDIO_IDENTITY);
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().unwrap();
         assert!(!out.status.success(), "l'hook doveva fermare il commit dell'utente");
         assert!(
             repo.0.join(".git/hook-ran").exists(),
@@ -1741,6 +1731,7 @@ mod tests {
         repo.commit_all("base");
         let mut cmd = Command::new("git");
         cmd.current_dir(&repo.0).args(["hash-object", "--stdin-paths"]);
+        crate::git_env::sanitize(&mut cmd);
         let out = capture_git_with_timeout(&mut cmd, Some(b"a.txt\n"), Duration::from_secs(30))
             .unwrap()
             .expect("nessun timeout");
@@ -2021,7 +2012,7 @@ mod debug_probe {
     fn probe() {
         let dir = std::env::temp_dir().join(format!("studio-probe-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let g = |args: &[&str]| { let o = Command::new("git").current_dir(&dir).args(args).envs(STUDIO_IDENTITY).output().unwrap(); String::from_utf8_lossy(&o.stdout).trim().to_string() };
+        let g = |args: &[&str]| { let mut c = Command::new("git"); c.current_dir(&dir).args(args).envs(STUDIO_IDENTITY); crate::git_env::sanitize(&mut c); let o = c.output().unwrap(); String::from_utf8_lossy(&o.stdout).trim().to_string() };
         g(&["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("vecchio.txt"), "contenuto").unwrap();
         g(&["add", "-A"]); g(&["commit", "-q", "-m", "base"]);

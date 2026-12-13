@@ -13,9 +13,7 @@ import type {
 	RemoteDispatchAnswer,
 	RemoteDispatchConfirmation
 } from '$remote-protocol';
-import type { ConcurrencyWarning } from '#lib/lanes/queueDispatch.ts';
 import type { CandidateRule, UntrackedCandidate } from '#lib/lanes/stackDetector.ts';
-import { MAIN_LANE_ID } from '#lib/types/lanes.ts';
 
 /** Una conferma in sospeso su un'altra macchina, pronta da mostrare. */
 export interface RemoteConfirmationEntry {
@@ -59,6 +57,10 @@ export function collectRemoteConfirmations(
 		for (const project of host.state?.projects ?? []) {
 			if (!project.dispatchConfirmations || project.dispatchConfirmations.length === 0) continue;
 			for (const confirmation of project.dispatchConfirmations) {
+				// Le macchine aggiornate non pubblicano piu' la conferma «agenti
+				// simultanei» (RAM-002). Una voce di un peer piu' vecchio non viene
+				// mostrata ne' risposta da questa finestra.
+				if (confirmation.kind !== 'local_files') continue;
 				entries.push({
 					machineId,
 					machineName: machineName(machineId),
@@ -91,21 +93,6 @@ export function confirmationForTask(
 	return entries.find(
 		(entry) => entry.machineId === machineId && entry.confirmation.taskId === taskId
 	) ?? null;
-}
-
-/** La domanda «agenti simultanei» nella forma del dialogo desktop. */
-export function concurrencyWarningOf(
-	confirmation: Extract<RemoteDispatchConfirmation, { kind: 'concurrency' }>
-): ConcurrencyWarning {
-	return {
-		activeAgents: confirmation.activeLanes.length,
-		lanes: confirmation.activeLanes.map((lane) => ({
-			title: lane.title,
-			isMain: lane.laneId === MAIN_LANE_ID,
-			model: lane.modelLabel,
-			liveProcess: lane.state === 'working'
-		}))
-	};
 }
 
 /**

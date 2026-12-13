@@ -13,13 +13,12 @@
 // 4. Auto-dispatch: un solo slot worktree automatico per progetto, occupato
 //    fino ad archiviazione (integrazione o rifiuto). Corsie manuali attive
 //    mettono in pausa l'auto-avvio.
-// 5. Soft-cap: dal terzo agente simultaneo la creazione richiede conferma.
+// 5. Nessun cap di agenti: la conferma «dal terzo agente» e' stata rimossa
+//    (RAM-002). La conferma che resta e' quella per aprire una corsia quando
+//    la copia principale e' occupata, che non limita il numero.
 
 import { normalizeProjectPath } from '#lib/utils/paths.ts';
 import { MAIN_LANE_ID, type LaneOrigin, type LaneStatus } from '#lib/types/lanes.ts';
-
-/** Agenti simultanei oltre i quali la creazione chiede conferma esplicita. */
-export const CONCURRENCY_SOFT_CAP = 2;
 
 export interface LaneDispatchSnapshot {
 	laneId: string;
@@ -56,8 +55,8 @@ export interface QueueRouteInput {
 
 export type QueueRoute =
 	| { kind: 'main' }
-	| { kind: 'new-lane'; confirmConcurrency: boolean }
-	| { kind: 'prompt'; confirmConcurrency: boolean }
+	| { kind: 'new-lane' }
+	| { kind: 'prompt' }
 	| { kind: 'blocked'; reason: 'no-worktree-support' }
 	| { kind: 'blocked'; reason: 'main-blocked'; detail: string };
 
@@ -87,12 +86,6 @@ export type AutoDispatchDecision =
 	| { kind: 'main' }
 	| { kind: 'new-lane' }
 	| { kind: 'wait'; reason: AutoDispatchHold };
-
-export interface ConcurrencyWarning {
-	/** Agenti gia' attivi, quello in arrivo escluso. */
-	activeAgents: number;
-	lanes: Array<{ title: string; isMain: boolean; model: string | null; liveProcess: boolean }>;
-}
 
 export interface QueueRootResolution {
 	path: string | null;
@@ -140,37 +133,6 @@ export function resolveQueueRoot(
 	return { path: canonical, redirected };
 }
 
-/** Vero quando l'agente in arrivo sarebbe il terzo (o oltre) del progetto. */
-export function shouldWarnConcurrency(activeAgentCount: number): boolean {
-	return activeAgentCount >= CONCURRENCY_SOFT_CAP;
-}
-
-function formatModel(lane: LaneDispatchSnapshot): string | null {
-	const provider = lane.model?.provider?.trim() || '';
-	const id = lane.model?.id?.trim() || '';
-	if (provider && id) return `${provider}/${id}`;
-	return id || provider || null;
-}
-
-/**
- * Riepilogo mostrato prima di superare il soft-cap: modelli/provider impegnati
- * e corsie con un processo omp ancora vivo.
- */
-export function buildConcurrencyWarning(
-	lanes: readonly LaneDispatchSnapshot[]
-): ConcurrencyWarning {
-	const active = activeLanes(lanes);
-	return {
-		activeAgents: active.length,
-		lanes: active.map((lane) => ({
-			title: lane.title,
-			isMain: lane.laneId === MAIN_LANE_ID,
-			model: formatModel(lane),
-			liveProcess: lane.liveProcess === true
-		}))
-	};
-}
-
 /**
  * Click (o `Shift` + click) su un task in coda.
  *
@@ -180,11 +142,10 @@ export function buildConcurrencyWarning(
  */
 export function decideQueueRoute(input: QueueRouteInput): QueueRoute {
 	const active = activeLanes(input.lanes);
-	const confirmConcurrency = shouldWarnConcurrency(active.length);
 
 	if (input.shiftKey) {
 		if (!input.worktreeCapable) return { kind: 'blocked', reason: 'no-worktree-support' };
-		return { kind: 'new-lane', confirmConcurrency };
+		return { kind: 'new-lane' };
 	}
 	if (!isMainBusy(active)) return { kind: 'main' };
 	if (input.unattended) {
@@ -192,7 +153,7 @@ export function decideQueueRoute(input: QueueRouteInput): QueueRoute {
 		if (blocked) return { kind: 'blocked', reason: 'main-blocked', detail: blocked };
 	}
 	if (!input.worktreeCapable) return { kind: 'blocked', reason: 'no-worktree-support' };
-	return { kind: 'prompt', confirmConcurrency };
+	return { kind: 'prompt' };
 }
 
 /**

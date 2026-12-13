@@ -89,6 +89,8 @@ pub struct GitStateSnapshot {
     pub is_git: bool,
     pub branch: String,
     pub upstream: Option<String>,
+    #[serde(default)]
+    pub upstream_gone: bool,
     pub ahead: u32,
     pub behind: u32,
     pub incoming_commits: Vec<CommitSummary>,
@@ -121,6 +123,7 @@ impl GitStateSnapshot {
             is_git: false,
             branch: String::new(),
             upstream: None,
+            upstream_gone: false,
             ahead: 0,
             behind: 0,
             incoming_commits: Vec::new(),
@@ -299,22 +302,15 @@ pub(crate) fn git_paths(root: &Path) -> Option<GitPaths> {
     Some(GitPaths { git_dir, common_dir, work_tree })
 }
 
-/// Unico punto da cui questo modulo lancia `git`: su Windows senza
-/// `CREATE_NO_WINDOW` ogni lettura dello stato (watcher e poll del frontend)
-/// apriva una finestra di console.
+/// Unico punto da cui questo modulo lancia `git` (watcher e poll del frontend):
+/// `git_env` toglie gli override ereditati e nasconde la console su Windows.
 fn git_output(root: &Path, args: &[&str]) -> Option<std::process::Output> {
     note_spawn();
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(root)
-        .args(args)
+    let mut cmd = crate::git_env::command(root);
+    cmd.args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     cmd.output().ok()
 }
 
@@ -566,6 +562,7 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
         is_git: true,
         branch: status.branch,
         upstream: status.upstream,
+        upstream_gone: status.upstream_gone,
         ahead: status.ahead,
         behind: status.behind,
         incoming_commits: Vec::new(),
@@ -673,6 +670,10 @@ pub async fn snapshot_with(root: &Path, force: bool) -> Result<GitStateSnapshot,
 pub(crate) struct StatusRead {
     branch: String,
     upstream: Option<String>,
+    /// L'upstream e' configurato ma il suo rif non esiste piu' (branch
+    /// cancellato sul remoto): porcelain v2 omette `branch.ab`, e senza questo
+    /// flag la UI mostrava «Aggiornato» (P1-2).
+    upstream_gone: bool,
     ahead: u32,
     behind: u32,
     head_commit: Option<String>,
@@ -720,6 +721,7 @@ pub(crate) fn parse_status_v2(raw: &[u8]) -> StatusRead {
     StatusRead {
         branch: info.branch,
         upstream: info.upstream,
+        upstream_gone: info.upstream_gone,
         ahead: info.ahead,
         behind: info.behind,
         head_commit: info.head_commit,
@@ -1468,21 +1470,18 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-            .expect("git");
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().expect("git");
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     fn merge_conflict(root: &Path, branch: &str) {
-        let out = Command::new("git")
-            .current_dir(root)
-            .args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "merge", "--no-edit", branch])
-            .output()
-            .unwrap();
+        let mut cmd = Command::new("git");
+        cmd.current_dir(root).args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "merge", "--no-edit", branch]);
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().unwrap();
         assert_eq!(
             out.status.code(), Some(1),
             "merge {branch}: {}", String::from_utf8_lossy(&out.stderr)
@@ -1695,12 +1694,10 @@ mod tests {
     }
 
     fn git_out(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-            .unwrap();
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 

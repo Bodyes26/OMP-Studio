@@ -440,8 +440,6 @@ pub struct AutomationContext {
     #[serde(default)]
     pub interactive_agent_count: usize,
     #[serde(default)]
-    pub max_agent_count: usize,
-    #[serde(default)]
     pub interactive_waiting: bool,
 }
 

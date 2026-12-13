@@ -92,15 +92,36 @@ commands.allow = [
     "git_current_branch",
     "git_working_numstat",
     "git_diff_stats",
-    "git_branch_list",
+
     "git_state_snapshot",
     "git_state_refresh",
     "git_state_unwatch",
     "git_state_watch",
     "git_state_fingerprint",
     "git_state_fingerprints",
-    "git_branch_checkout",
-    "git_branch_create"
+
+    "git_branches_overview",
+    "git_branch_switch",
+    "git_branch_create_v2",
+    "git_branch_rename",
+    "git_branch_delete",
+    "git_branch_track",
+    "git_branch_set_base",
+    "git_branch_diff",
+    "git_commit",
+    "git_pull",
+    "git_push",
+    "git_operation_state",
+    "git_operation_continue",
+    "git_operation_abort",
+    "git_merge_into",
+    "git_merge_in_place",
+    "pr_capability",
+    "pr_status",
+    "pr_create",
+    "pr_merge",
+    "git_commit_message_suggest",
+    "pr_text_suggest"
 ]
 
 [[permission]]

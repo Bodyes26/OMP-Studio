@@ -55,8 +55,8 @@ use rpc::{
 };
 mod projects;
 use projects::{
-    file_git_head, file_git_rev, file_read, file_read_bytes, file_write, git_branch_checkout,
-    git_branch_create, git_branch_list, git_current_branch, git_diff_stats,
+    file_git_head, file_git_rev, file_read, file_read_bytes, file_write, git_current_branch,
+    git_diff_stats,
     git_last_commit, git_recent_commits, git_working_numstat, path_create_directory,
     path_create_file, path_rename, path_trash, preview_file, project_content_search,
     project_files_list, project_files_search, project_git_ignored, project_git_status,
@@ -116,8 +116,11 @@ mod window_icon;
 mod perf_trace;
 use perf_trace::perf_trace_append;
 mod perf_flags;
+mod git_env;
+mod git_ai;
 mod git_read;
 mod git_state;
+pub mod git_branches;
 use git_state::{
     git_state_fingerprint, git_state_fingerprints, git_state_refresh, git_state_snapshot, git_state_unwatch,
     git_state_watch,
@@ -432,9 +435,28 @@ pub fn run() {
             git_state_fingerprint,
             git_state_fingerprints,
             file_git_rev,
-            git_branch_list,
-            git_branch_checkout,
-            git_branch_create,
+            git_branches::commands::git_branches_overview,
+            git_branches::commands::git_branch_switch,
+            git_branches::commands::git_branch_create_v2,
+            git_branches::commands::git_branch_rename,
+            git_branches::commands::git_branch_delete,
+            git_branches::commands::git_branch_track,
+            git_branches::commands::git_branch_set_base,
+            git_branches::commands::git_branch_diff,
+            git_branches::commands::git_commit,
+            git_branches::commands::git_pull,
+            git_branches::commands::git_push,
+            git_branches::commands::git_operation_state,
+            git_branches::commands::git_operation_continue,
+            git_branches::commands::git_operation_abort,
+            git_branches::commands::git_merge_into,
+            git_branches::commands::git_merge_in_place,
+            github::pulls::pr_capability,
+            github::pulls::pr_status,
+            github::pulls::pr_create,
+            github::pulls::pr_merge,
+            git_ai::git_commit_message_suggest,
+            git_ai::pr_text_suggest,
             preview_file,
             project_tasks_read,
             project_tasks_write,

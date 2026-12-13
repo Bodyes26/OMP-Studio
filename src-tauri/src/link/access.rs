@@ -317,7 +317,11 @@ mod tests {
         let needle = format!("fn {command}(");
         let start = source.find(&needle)?;
         // Deve essere un comando: l'attributo sta appena sopra.
-        let before = &source[start.saturating_sub(400)..start];
+        // I commenti contengono caratteri non ASCII («»): la finestra deve
+        // partire su un confine di carattere.
+        let mut from = start.saturating_sub(400);
+        while !source.is_char_boundary(from) { from += 1; }
+        let before = &source[from..start];
         if !before.contains("tauri::command") && !before.contains("#[command]") { return None; }
         let open = start + needle.len() - 1;
         let mut depth = 0usize;

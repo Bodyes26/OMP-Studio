@@ -7,7 +7,7 @@
  * 2. La corsia visibile non riceve task che non le sono stati assegnati.
  * 3. Auto-dispatch: un solo slot worktree automatico per progetto, occupato
  *    fino ad archiviazione; le corsie manuali sospendono l'auto-avvio.
- * 4. Soft-cap dal terzo agente simultaneo, con modelli e processi attivi.
+ * 4. Nessun soft-cap: il terzo agente parte come il secondo (RAM-002).
  * 5. La coda resta ancorata alla radice canonica anche quando la spedizione
  *    avviene dentro un worktree.
  * 6. Lo storico distingue i lanci `main` dai lanci `worktree`.
@@ -19,12 +19,10 @@ import { linkStore } from '../src/lib/backend/link.svelte.ts';
 import { LaneOrchestrator } from '../src/lib/lanes/laneOrchestrator.svelte.ts';
 import type { Project } from '../src/lib/stores/projects.svelte.ts';
 import {
-	buildConcurrencyWarning,
 	decideAutoDispatch,
 	decideQueueRoute,
 	mainLaneReservations,
 	resolveQueueRoot,
-	shouldWarnConcurrency,
 	type LaneDispatchSnapshot
 } from '../src/lib/lanes/queueDispatch.ts';
 import {
@@ -109,7 +107,7 @@ describe('W09 — Routing della coda verso le corsie', () => {
 			assert.deepEqual(decideAutoDispatch(routeInput('auto')), { kind: 'new-lane' });
 
 			working = true;
-			assert.deepEqual(decideQueueRoute(routeInput('manual')), { kind: 'prompt', confirmConcurrency: false });
+			assert.deepEqual(decideQueueRoute(routeInput('manual')), { kind: 'prompt' });
 		});
 
 		it('ignora lo stato prima del montaggio ma protegge il terminale in attesa di risposta', (t) => {
@@ -127,7 +125,7 @@ describe('W09 — Routing della coda verso le corsie', () => {
 			assert.deepEqual(route(), { kind: 'main' });
 
 			orchestrator.updateTerminalMeta(orchestrator.runtimeKey(project.id, project.lane.laneId), { inputPending: true });
-			assert.deepEqual(route(), { kind: 'prompt', confirmConcurrency: false });
+			assert.deepEqual(route(), { kind: 'prompt' });
 		});
 
 		it('un avvio senza finestra non aggira il testo a meta nel terminale della Principale (R-AGA-24)', (t) => {
@@ -166,7 +164,7 @@ describe('W09 — Routing della coda verso le corsie', () => {
 				lanes: [mainLane()],
 				worktreeCapable: true
 			});
-			assert.deepEqual(route, { kind: 'new-lane', confirmConcurrency: false });
+			assert.deepEqual(route, { kind: 'new-lane' });
 		});
 
 		it('non puo\' isolare un progetto senza radice canonica', () => {
@@ -300,30 +298,13 @@ describe('W09 — Routing della coda verso le corsie', () => {
 		});
 	});
 
-	describe('4. Soft-cap dal terzo agente', () => {
-		it('scatta solo dal terzo agente simultaneo', () => {
-			assert.equal(shouldWarnConcurrency(1), false);
-			assert.equal(shouldWarnConcurrency(2), true);
-		});
-
-		it('il click chiede conferma quando la corsia sarebbe la terza', () => {
-			const lanes = [mainLane({ busy: true }), workLane('wt-1')];
+	describe('4. Nessun soft-cap dal terzo agente', () => {
+		it('il click crea una corsia senza conferma anche con agenti gia\' attivi', () => {
+			const lanes = [mainLane({ busy: true }), workLane('wt-1'), workLane('wt-2')];
 			const route = decideQueueRoute({ shiftKey: true, lanes, worktreeCapable: true });
-			assert.deepEqual(route, { kind: 'new-lane', confirmConcurrency: true });
+			assert.deepEqual(route, { kind: 'new-lane' });
 		});
 
-		it('il riepilogo elenca modelli, provider e processi attivi', () => {
-			const warning = buildConcurrencyWarning([
-				mainLane({ busy: true, liveProcess: true, model: { provider: 'anthropic', id: 'opus' } }),
-				workLane('wt-1', { model: { provider: 'openai', id: 'gpt-5' }, liveProcess: false }),
-				workLane('wt-2', { status: 'archived' })
-			]);
-			assert.equal(warning.activeAgents, 2);
-			assert.deepEqual(warning.lanes, [
-				{ title: 'Principale', isMain: true, model: 'anthropic/opus', liveProcess: true },
-				{ title: 'Worktree wt-1', isMain: false, model: 'openai/gpt-5', liveProcess: false }
-			]);
-		});
 	});
 
 	describe('5. Coda ancorata alla radice canonica', () => {
@@ -450,7 +431,7 @@ describe('Destinazione predefinita degli avvii senza finestra (telefono, accesso
 
 	it('Principale occupata da un agente: worktree nuovo (il dialogo non serve a chi avvia da fuori)', () => {
 		const route = decideQueueRoute({ unattended: true, lanes: [mainLane({ busy: true })], worktreeCapable: true });
-		assert.deepEqual(route, { kind: 'prompt', confirmConcurrency: false });
+		assert.deepEqual(route, { kind: 'prompt' });
 	});
 
 	it('Principale ferma per quota: blocco con il motivo invece di un worktree a sorpresa', () => {
@@ -461,7 +442,7 @@ describe('Destinazione predefinita degli avvii senza finestra (telefono, accesso
 			detail: 'Quota esaurita'
 		});
 		// Al computer resta il dialogo di sempre; l'auto-avvio aspetta.
-		assert.deepEqual(decideQueueRoute({ lanes, worktreeCapable: true }), { kind: 'prompt', confirmConcurrency: false });
+		assert.deepEqual(decideQueueRoute({ lanes, worktreeCapable: true }), { kind: 'prompt' });
 		assert.deepEqual(decideAutoDispatch({ lanes, worktreeCapable: true }), { kind: 'wait', reason: 'main-blocked' });
 	});
 
@@ -474,7 +455,7 @@ describe('Destinazione predefinita degli avvii senza finestra (telefono, accesso
 		assert.equal(mainLaneReservations.tryReserve(PROJECT_ID, 'task-a'), true);
 		try {
 			// Il secondo avvio vede la Principale occupata e va in un worktree.
-			assert.deepEqual(route(), { kind: 'prompt', confirmConcurrency: false });
+			assert.deepEqual(route(), { kind: 'prompt' });
 			assert.equal(mainLaneReservations.tryReserve(PROJECT_ID, 'task-b'), false);
 			assert.equal(mainLaneReservations.tryReserve(PROJECT_ID, 'task-a'), true, 'la stessa consegna non si blocca da sola');
 			mainLaneReservations.release(PROJECT_ID, 'task-b');

@@ -44,29 +44,6 @@ pub(crate) fn local_heads(path: &Path) -> Option<Vec<(String, String)>> {
     Some(heads)
 }
 
-/// Branch locali con `current` come `git branch --list --format=%(HEAD)`.
-/// Su HEAD staccato nessun branch e' corrente, come stampa git.
-pub(crate) fn local_branches(path: &Path) -> Option<Vec<(String, bool)>> {
-    let repo = open(path)?;
-    let head = repo.head().ok()?;
-    // Su HEAD staccato `git branch --list` aggiunge la voce
-    // `(HEAD detached at <breve>)`: ricostruirla qui sarebbe una copia
-    // imperfetta, quindi si lascia la CLI (caso raro, nessun processo caldo).
-    if head.is_detached() {
-        return None;
-    }
-    let current = head.referent_name().map(|name| name.shorten().to_string());
-    let mut branches = Vec::new();
-    for reference in repo.references().ok()?.local_branches().ok()? {
-        let reference = reference.ok()?;
-        let name = reference.name().shorten().to_string();
-        let is_current = current.as_deref() == Some(name.as_str());
-        branches.push((name, is_current));
-    }
-    branches.sort_by(|a, b| a.0.cmp(&b.0));
-    Some(branches)
-}
-
 /// `rev-parse --abbrev-ref HEAD`: il nome breve del branch, `HEAD` quando e'
 /// staccato. `None` se il repository non si apre.
 pub(crate) fn head_branch(path: &Path) -> Option<String> {
@@ -202,12 +179,10 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-            .expect("git");
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().expect("git");
         assert!(
             out.status.success(),
             "git {args:?}: {}",
@@ -217,11 +192,10 @@ mod tests {
     }
 
     fn git_ok(dir: &Path, args: &[&str]) -> bool {
-        Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+        crate::git_env::sanitize(&mut cmd);
+        cmd.output()
             .map(|out| out.status.success())
             .unwrap_or(false)
     }
@@ -270,26 +244,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lane);
         assert!(git_ok(&root, &["worktree", "add", "-q", lane.to_str().unwrap(), "-b", "lane"]));
         assert_eq!(local_heads(&lane).expect("gix worktree"), cli_heads(&root));
-
-        // Elenco dei rami con `current`: stesso risultato di `git branch`.
-        let expected: Vec<(String, bool)> = git(&root, &["branch", "--list", "--format=%(HEAD)%00%(refname:short)"])
-            .lines()
-            .filter_map(|line| {
-                let (head, name) = line.split_once('\u{0}')?;
-                Some((name.trim().to_owned(), head == "*"))
-            })
-            .collect();
-        let mut actual = local_branches(&root).expect("gix branch");
-        actual.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut expected_sorted = expected;
-        expected_sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(actual, expected_sorted);
-        assert!(actual.iter().any(|(name, current)| name == "main" && *current));
-
-        // HEAD staccato: gix declina (la voce `(HEAD detached at ...)` di
-        // `git branch` non si ricostruisce a mano) e chi chiama usa la CLI.
-        assert!(git_ok(&root, &["checkout", "-q", "--detach", "HEAD"]));
-        assert_eq!(local_branches(&root), None);
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&lane);
@@ -355,11 +309,12 @@ mod tests {
             &root,
             &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "principale"]
         ));
-        let merge = Command::new("git")
+        let mut merge_cmd = Command::new("git");
+        merge_cmd
             .current_dir(&root)
-            .args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "merge", "--no-edit", "ramo"])
-            .output()
-            .unwrap();
+            .args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "merge", "--no-edit", "ramo"]);
+        crate::git_env::sanitize(&mut merge_cmd);
+        let merge = merge_cmd.output().unwrap();
         assert_eq!(
             merge.status.code(), Some(1),
             "merge in conflitto: {}", String::from_utf8_lossy(&merge.stderr)

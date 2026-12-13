@@ -27,17 +27,12 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 use crate::link::{call_peer_background, call_peer_background_with_timeout, PeerBody};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Limite di sicurezza per un pacchetto (R-MI-33). Il trasferimento va a
 /// pezzi, quindi non serve piu' il tetto di 60 MB imposto dalla singola
@@ -222,18 +217,29 @@ fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>
 fn git_output(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<std::process::Output, String> {
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
+    // Prima di ogni `env`: `sanitize` toglie gli override ereditati, non
+    // quelli che il chiamante passa qui. Un `GIT_INDEX_FILE` per l'indice
+    // temporaneo dell'istantanea (S11-G1) cancellato dopo `envs` farebbe
+    // leggere l'indice vero, e il disco non tornerebbe piu' distinto dallo
+    // stage.
+    crate::git_env::sanitize(&mut cmd);
     cmd.args(["-c", "core.filemode=false"])
         .current_dir(dir).args(args).envs(env.iter().copied())
-        .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0");
+        .env("LC_ALL", "C").env("LANGUAGE", "C");
+    // Nessun prompt su terminale: queste operazioni girano dentro un giro
+    // automatico e un git senza TTY aspetterebbe per sempre (P1-13).
+    crate::git_env::no_terminal_prompt(&mut cmd);
     // Le letture in polling non devono contendere `index.lock` con gli agenti
     // che committano nello stesso repository (S8-08); le scritture lo lasciano.
     if read_only(args) { cmd.env("GIT_OPTIONAL_LOCKS", "0"); }
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
     // Scadenza e pipe drenate dalla stessa funzione dei commit di fine turno:
     // allo scadere l'albero viene abbattuto, quindi al ritorno non resta un
     // git appeso a tenere la `SyncGuard`.
-    let timeout = git_timeout(dir);
+    let timeout = if args.first() == Some(&"fetch") {
+        git_timeout_or(dir, crate::git_env::NETWORK_TIMEOUT)
+    } else {
+        git_timeout(dir)
+    };
     let output = match super::turn_commit::capture_git_with_timeout(&mut cmd, stdin, timeout) {
         Ok(Some(out)) => out,
         Ok(None) => return Err(git_timeout_error(args, timeout)),
@@ -250,6 +256,13 @@ fn git_output(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u
 /// La scadenza di un git per `dir`. In produzione e' `GIT_TIMEOUT`; i test la
 /// abbassano per una sola cartella (`TEST_TIMEOUT`).
 fn git_timeout(dir: &Path) -> std::time::Duration {
+    git_timeout_or(dir, GIT_TIMEOUT)
+}
+
+/// Scadenza con un ripiego diverso: un `fetch` parla con un'altra macchina e
+/// prende quella di rete (`git_env::NETWORK_TIMEOUT`), gli altri comandi
+/// quella locale.
+fn git_timeout_or(dir: &Path, fallback: std::time::Duration) -> std::time::Duration {
     #[cfg(test)]
     if let Ok(configured) = TEST_TIMEOUT.lock() {
         if let Some((path, timeout)) = configured.as_ref() {
@@ -259,7 +272,7 @@ fn git_timeout(dir: &Path) -> std::time::Duration {
         }
     }
     let _ = dir;
-    GIT_TIMEOUT
+    fallback
 }
 
 /// Errore di un git che non ha risposto entro `timeout` (RV-G6).
@@ -330,8 +343,7 @@ fn git_allow_failure(dir: &Path, args: &[&str]) -> Result<(bool, Vec<u8>), Strin
         .current_dir(dir).args(args)
         .env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0");
     if read_only(args) { cmd.env("GIT_OPTIONAL_LOCKS", "0"); }
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut cmd);
     // Anche questa lettura ha la scadenza: `merge-tree` su un repository
     // grande e' lento, ma un git fermo non deve tenere la guardia del
     // repository (e l'attesa dei salvataggi) all'infinito.
@@ -1890,8 +1902,7 @@ fn git_bulk(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, 
         .env("LANGUAGE", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut cmd);
     match super::turn_commit::capture_git_with_timeout(&mut cmd, input, SNAPSHOT_READ_TIMEOUT) {
         Ok(Some(out)) if out.status.success() => Ok(out.stdout),
         Ok(Some(out)) => Err(git_failure(args, &out)),
@@ -2745,7 +2756,10 @@ mod tests {
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git").current_dir(dir).args(args).envs(STUDIO_IDENTITY).output().unwrap();
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir).args(args).envs(STUDIO_IDENTITY);
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -3161,12 +3175,12 @@ mod tests {
         fetch_into(&win, &mac, "mac");
         let local = commit(&lane, "shared.txt", "local\n");
         // Merge in conflitto lasciato aperto nella corsia.
-        let merge = Command::new("git")
-            .current_dir(&lane)
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&lane)
             .args(["merge", "refs/studio/mac/heads/lane"])
-            .envs(STUDIO_IDENTITY)
-            .output()
-            .unwrap();
+            .envs(STUDIO_IDENTITY);
+        crate::git_env::sanitize(&mut cmd);
+        let merge = cmd.output().unwrap();
         assert!(!merge.status.success(), "il merge doveva confliggere");
         assert!(git(&lane, &["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok());
         let unmerged_before = run(&lane, &["ls-files", "-u"]);

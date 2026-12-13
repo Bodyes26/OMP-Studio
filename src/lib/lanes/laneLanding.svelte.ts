@@ -22,6 +22,7 @@ import { m } from '#lib/paraglide/messages.js';
 import { laneBranchDeleteArgs, worktreeErrorMessage } from './laneCleanup';
 import { landingNeedsUserConfirm } from './integrationGate';
 import { landRemoteLane } from './remoteLanes';
+import { confirmDeleteBranchAfterMerge } from '#lib/git/afterMerge.ts';
 
 export type LandCaller =
 	| { kind: 'gui' }
@@ -753,6 +754,18 @@ export class LaneLandingService {
 			const laneRecord = laneStore.lanesFor(project.id as ProjectId).find((l) => l.laneId === laneId);
 			const laneTitle = laneRecord?.title ?? laneId;
 			const targetBranch = laneRecord?.targetBranch ?? 'main';
+			const branch = laneRecord?.branch ?? '';
+			// RAM-015: un ramo dell'utente (o adottato) non si archivia ne' si
+			// cancella da solo. Resta visibile con il suo worktree; la domanda
+			// «Eliminare <ramo>?» la pone la barra dei rami. L'auto-cleanup resta
+			// solo per i nomi generati da Studio, che nessuno ha scelto.
+			const studioGenerated = laneRecord?.adopted !== true && branch.startsWith('omp/lane-');
+			if (!studioGenerated) {
+				if (branch && project.canonicalProjectPath) {
+					void confirmDeleteBranchAfterMerge(project.canonicalProjectPath, branch);
+				}
+				return;
+			}
 			try {
 				const session = sessionRegistry.getLaneSession(project.id, laneId);
 				if (session) {

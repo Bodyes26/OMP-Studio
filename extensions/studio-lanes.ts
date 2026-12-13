@@ -244,14 +244,16 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		if (enabled.has(definition.name)) pi.registerTool(definition);
 	};
 
-	register<{ obiettivo?: string; tipo?: string; profilo?: string; macchina?: string }>({
+	register<{ obiettivo?: string; tipo?: string; ramo?: string; profilo?: string; macchina?: string }>({
 		name: "corsia_avvia",
 		label: tr("Avvia corsia", "Start lane"),
 		description:
-			"Apre una corsia di Studio e le affida un obiettivo come primo compito: Studio crea il worktree isolato (tipo 'worktree') " +
-			"o un prototipo del Laboratorio (tipo 'lab') e ci fa partire un agente dedicato. " +
+			"Apre una corsia di Studio e le affida un obiettivo come primo compito. Con 'ramo' l'agente lavora su un ramo che esiste gia': " +
+			"se quel ramo ha una corsia aperta ci lavora il suo agente, se e' il ramo della copia principale lavora sulla Principale, " +
+			"altrimenti Studio apre una cartella isolata (worktree) su quel ramo e, per un ramo remoto, lo traccia in locale. " +
+			"Senza 'ramo' nasce un ramo nuovo (omp/lane-*) in una cartella isolata; con tipo 'lab' nasce un prototipo del Laboratorio. " +
+			"Ogni richiesta parte subito: non c'e' coda ne' limite di agenti simultanei, quindi non ritentare. " +
 			"Usalo solo se l'utente ha chiesto esplicitamente una corsia o ha accettato una proposta di corsia_proponi: mai di tua iniziativa e mai in silenzio. " +
-			"Oltre il limite di agenti simultanei la richiesta resta 'in coda' e parte da sola quando si libera un posto: non ritentare. " +
 			"Restituisce l'id della corsia da usare con gli altri tool corsia_*. " +
 			NO_GIT,
 		parameters: z.object({
@@ -261,6 +263,13 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 			tipo: z
 				.enum(["worktree", "lab"])
 				.describe("'worktree' per lavoro sul codice del progetto, 'lab' per un prototipo UI nel Laboratorio."),
+			ramo: z
+				.string()
+				.optional()
+				.describe(
+					"Ramo esistente su cui far lavorare l'agente: locale (es. 'feature/login') o remoto (es. 'origin/feature/login'). " +
+						"Se non esiste il tool risponde con un errore: non inventare nomi. Ometti per aprire un ramo nuovo."
+				),
 			profilo: z
 				.string()
 				.optional()
@@ -272,8 +281,14 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 			const obiettivo = cleanText(params?.obiettivo);
 			if (!obiettivo) return errorResult(tr("Il parametro 'obiettivo' e' obbligatorio.", "The 'obiettivo' parameter is required."));
 			const tipo = params?.tipo === "lab" ? "lab" : "worktree";
+			const ramo = cleanText(params?.ramo);
 			const macchina = cleanText(params?.macchina);
-			return callBridge(env, "avvia", { obiettivo, tipo, profilo: cleanText(params?.profilo), ...(macchina ? { macchina } : {}) }, signal);
+			return callBridge(
+				env,
+				"avvia",
+				{ obiettivo, tipo, profilo: cleanText(params?.profilo), ...(ramo ? { ramo } : {}), ...(macchina ? { macchina } : {}) },
+				signal
+			);
 		}
 	});
 
@@ -281,7 +296,8 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		name: "corsia_stato",
 		label: tr("Stato corsie", "Lane status"),
 		description:
-			"Elenca le corsie del progetto con il loro stato (in corso, finita, bloccata, in coda), i file toccati e il diffstat. " +
+			"Elenca le corsie del progetto con il loro ramo, la cartella in cui vive (copia principale o worktree), lo stato " +
+			"(in corso, finita, bloccata), i file toccati e il diffstat. " +
 			"Usalo per sapere a che punto sono le corsie prima di leggerne il risultato o integrarle.",
 		parameters: z.object({}),
 		approval: "read",
@@ -311,7 +327,7 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		name: "corsia_integra",
 		label: tr("Integra corsia", "Merge lane"),
 		description:
-			"Integra il lavoro di una corsia worktree nel branch di destinazione. Se il merge e' pulito Studio integra subito " +
+			"Integra il lavoro di una corsia nel ramo di destinazione. Se il merge e' pulito Studio integra subito " +
 			"(un solo commit squash) e chiude la corsia, senza chiedere conferma. Se ci sono conflitti NON li risolvi tu: " +
 			"Studio restituisce l'elenco dei file in conflitto, segna la corsia come in attesa dell'utente e gli apre la revisione; " +
 			"riferisci all'utente e non ritentare. Puo' rispondere 'in coda' se il branch di destinazione e' occupato: riparte da solo. " +
@@ -333,7 +349,7 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		name: "corsia_chiudi",
 		label: tr("Chiudi corsia", "Close lane"),
 		description:
-			"Chiude una corsia in modo reversibile: ferma il suo agente e i processi, la toglie dalla barra e conserva branch e cartella " +
+			"Chiude una corsia in modo reversibile: ferma il suo agente e i processi, la toglie dalla barra e conserva ramo e cartella " +
 			"(l'utente puo' riaprirla). Per i prototipi del Laboratorio chiude la scheda e lascia intatte le revisioni.",
 		parameters: z.object({
 			corsia: z.string().describe("Id (o titolo) della corsia da chiudere.")
@@ -350,7 +366,7 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		name: "corsia_scarta",
 		label: tr("Scarta corsia", "Discard lane"),
 		description:
-			"Elimina definitivamente una corsia (worktree e branch, o il prototipo del Laboratorio). Se la corsia contiene lavoro " +
+			"Elimina definitivamente una corsia (il suo ramo con la cartella, o il prototipo del Laboratorio). Se la corsia contiene lavoro " +
 			"mai integrato, o e' un prototipo, Studio non cancella nulla: avvisa e chiede conferma all'utente nella sua finestra. " +
 			"In quel caso riferisci all'utente e non ritentare.",
 		parameters: z.object({
@@ -405,10 +421,10 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		label: tr("Proponi corsia", "Propose lane"),
 		description:
 			"Prima di un'operazione pericolosa o sperimentale sul working tree (refactoring esteso, cancellazioni, migrazioni, " +
-			"aggiornamenti di dipendenze, prove distruttive) chiedi all'utente se spostare il lavoro in un worktree isolato. " +
-			"Studio mostra una card con due scelte e il tool ATTENDE il clic: 'Crea nuovo worktree' crea la corsia e ci sposta il lavoro " +
+			"aggiornamenti di dipendenze, prove distruttive) chiedi all'utente se spostare il lavoro su un ramo separato, in una cartella isolata. " +
+			"Studio mostra una card con due scelte e il tool ATTENDE il clic: 'Apri un ramo isolato' crea la corsia e ci sposta il lavoro " +
 			"(ricevi l'id; con 'obiettivo' l'agente della corsia parte subito, senza la corsia si apre vuota all'utente: in entrambi i casi " +
-			"tu NON esegui l'operazione sulla Principale), 'No, resta su main' risponde 'resta su main' e prosegui qui. " +
+			"tu NON esegui l'operazione nella copia principale), 'No, resta qui' rifiuta e prosegui dove sei. " +
 			"Non creare mai corsie in silenzio: questa e' la strada per proporle. " +
 			NO_GIT,
 		parameters: z.object({

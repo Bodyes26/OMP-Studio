@@ -12,8 +12,8 @@
 // - l'agente non tocca mai git: nessun percorso di worktree o comando nei testi;
 // - integrazione pulita automatica; con conflitti la corsia passa all'utente
 //   (revisione aperta), l'agente non risolve nulla;
-// - oltre il soft-cap `corsia_avvia` mette l'obiettivo nella coda del progetto
-//   e lo avvia quando si libera un posto;
+// - `corsia_avvia` accetta un ramo esistente e parte subito: nessuna coda e
+//   nessun limite di agenti simultanei (RAM-002, RAM-018);
 // - scartare lavoro mai integrato chiede sempre conferma nella finestra della GUI.
 
 import { invoke } from '#lib/backend/ipc.ts';
@@ -27,11 +27,18 @@ import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { laneOrchestrator } from './laneOrchestrator.svelte';
 import { laneLanding, type LandCaller } from './laneLanding.svelte';
 import { closeLane, deleteWorktreeLane, inspectUnintegratedWork } from './laneLifecycle';
-import { activeLanes, shouldWarnConcurrency } from './queueDispatch';
+import { fetchWorktreeBranches } from './branchFilter';
 import { labApiFor } from '#lib/lab/api.ts';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
 import { peekLabRuntime } from '#lib/lab/runtime.svelte.ts';
-import { laneId as toLaneId, workspacePath, MAIN_LANE_ID, type LaneId, type ProjectId } from '#lib/types/lanes.ts';
+import {
+	laneId as toLaneId,
+	workspacePath,
+	MAIN_LANE_ID,
+	type AgentLane,
+	type LaneId,
+	type ProjectId
+} from '#lib/types/lanes.ts';
 import { m } from '#lib/paraglide/messages.js';
 import {
 	buildLabHandoffPackage,
@@ -43,10 +50,12 @@ import {
 	formatStatoText,
 	listPaths,
 	parseCorsiaVerbo,
+	planBranchStart,
 	proposalAgentText,
 	resolveLaneRef,
 	verboAllowedForCaller,
 	type AgentLaneRow,
+	type BranchLaneCandidate,
 	type CorsiaVerbo,
 	type Diffstat,
 	type ProposalChoice
@@ -92,15 +101,6 @@ export interface AgentLaneHost {
 	): Promise<AgentLaneDispatchOutcome>;
 }
 
-/** Obiettivo in attesa di un posto libero (oltre il soft-cap). */
-export interface QueuedAgentGoal {
-	id: string;
-	projectId: string;
-	taskId: string;
-	obiettivo: string;
-	queuedAt: number;
-}
-
 export interface PendingLaneProposal {
 	/** Chiave della card: `toolCallId` della chiamata, o `requestId` se manca. */
 	key: string;
@@ -127,9 +127,6 @@ export interface LaneUiRequest {
 	nonce: number;
 }
 
-const QUEUE_STORAGE_KEY = 'omp-studio.agentLaneQueue';
-const QUEUE_TICK_MS = 10_000;
-
 function text(value: unknown): string | null {
 	return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
@@ -153,33 +150,21 @@ class AgentLaneService {
 	proposals = $state<Record<string, PendingLaneProposal>>({});
 	/** Scelte gia' fatte: la card mostra l'esito anche dopo la risposta. */
 	resolvedProposals = $state<Record<string, ResolvedLaneProposal>>({});
-	/** Obiettivi di `corsia_avvia` oltre il soft-cap. */
-	queue = $state<QueuedAgentGoal[]>([]);
 	/** La pagina apre `LaneReviewModal` su questa corsia (conflitti da `corsia_integra`). */
 	reviewRequest = $state<LaneUiRequest | null>(null);
 	/** La `LaneStrip` del progetto apre il suo dialogo di eliminazione (`corsia_scarta`). */
 	deleteRequest = $state<LaneUiRequest | null>(null);
 
 	private host: AgentLaneHost | null = null;
-	private timer: ReturnType<typeof setInterval> | null = null;
-	private draining = false;
 	private nonce = 0;
 
-	init(): void {
-		if (this.timer !== null) return;
-		this.loadQueue();
-		// A finestra nascosta la coda non gira: riparte al ritorno, come gli
-		// altri giri periodici (S7-05).
-		this.timer = setInterval(() => {
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			void this.processQueue();
-		}, QUEUE_TICK_MS);
-	}
+	/**
+	 * La pagina chiama ancora `init`/`dispose` all'avvio e alla chiusura: da
+	 * quando non esiste piu' una coda di obiettivi non c'e' nulla da avviare.
+	 */
+	init(): void {}
 
-	dispose(): void {
-		if (this.timer !== null) clearInterval(this.timer);
-		this.timer = null;
-	}
+	dispose(): void {}
 
 	setHost(host: AgentLaneHost | null): void {
 		this.host = host;
@@ -191,10 +176,6 @@ class AgentLaneService {
 
 	requestDelete(projectId: string, laneId: string): void {
 		this.deleteRequest = { projectId, laneId, nonce: ++this.nonce };
-	}
-
-	queuedFor(projectId: string): QueuedAgentGoal[] {
-		return this.queue.filter((goal) => goal.projectId === projectId);
 	}
 
 	/* ------------------------------------------------------- router --- */
@@ -332,6 +313,7 @@ class AgentLaneService {
 		const obiettivo = text(body.obiettivo);
 		if (!obiettivo) return { ok: false, text: m.l10n_state_lane_required_field({ field: 'obiettivo' }) };
 		const profilo = text(body.profilo);
+		const ramo = text(body.ramo);
 		const machine = text(body.macchina);
 		if (machine) {
 			const matches = provenance(project).copies.filter((copy) => copy.machineId === machine || copy.name.toLowerCase() === machine.toLowerCase());
@@ -339,37 +321,136 @@ class AgentLaneService {
 			if (body.tipo === 'lab' && matches[0].project.id !== project.id) return { ok: false, text: m.lane_machine_lab_local() };
 			project = matches[0].project;
 		}
-		if (body.tipo === 'lab') return this.avviaLab(project, obiettivo, profilo);
+		if (body.tipo === 'lab') {
+			if (ramo) return { ok: false, text: m.l10n_state_lane_branch_lab_conflict() };
+			return this.avviaLab(project, obiettivo, profilo);
+		}
 
 		if (!project.canonicalProjectPath) {
 			return { ok: false, text: m.l10n_state_lane_no_git_lane() };
 		}
+		if (ramo) return this.avviaOnBranch(project, ramo, obiettivo);
+
+		// Nessun ramo nominato: corsia nuova su un ramo nuovo, subito (RAM-002).
 		const created = await this.createGoalTask(project, obiettivo, profilo);
 		if ('error' in created) return { ok: false, text: created.error };
-
-		if (this.overSoftCap(project)) {
-			const goal: QueuedAgentGoal = {
-				id: `coda-${crypto.randomUUID().slice(0, 8)}`,
-				projectId: project.id,
-				taskId: created.taskId,
-				obiettivo,
-				queuedAt: Date.now()
-			};
-			this.queue = [...this.queue, goal];
-			this.saveQueue();
-			return {
-				ok: true,
-				text: m.l10n_state_lane_queued_soft_cap({ id: goal.id }),
-				details: { stato: 'in_coda', obiettivoId: goal.id, taskId: created.taskId }
-			};
-		}
 		return this.startGoal(project, created.taskId, { follow: false });
 	}
 
-	/** Oltre il soft-cap la GUI chiede conferma; l'agente invece mette in coda. */
-	private overSoftCap(project: Project): boolean {
-		const snapshots = laneOrchestrator.laneDispatchSnapshots(project);
-		return shouldWarnConcurrency(activeLanes(snapshots).length);
+	/**
+	 * `corsia_avvia` con un ramo esistente (RAM-018): corsia gia' aperta sul
+	 * ramo -> ci lavora il suo agente; ramo della copia principale -> Principale
+	 * se libera; altro ramo -> cartella isolata aperta sul ramo (con tracking se
+	 * e' un remoto). Ogni esito parte subito: nessuna coda.
+	 */
+	private async avviaOnBranch(project: Project, ramo: string, obiettivo: string): Promise<BridgeResponse> {
+		if (!project.canonicalProjectPath) return { ok: false, text: m.l10n_state_lane_no_git_lane() };
+		const list = await fetchWorktreeBranches(project.canonicalProjectPath, project.machineId).catch(() => null);
+		if (!list) return { ok: false, text: m.l10n_state_lane_branch_list_failed() };
+		// Una Principale in attesa dell'utente non e' libera: il nuovo compito
+		// cancellerebbe la domanda aperta.
+		const mainState = laneOrchestrator.laneAgentState(project, MAIN_LANE_ID);
+		const plan = planBranchStart({
+			ramo,
+			lanes: this.lanes(project).map(
+				(lane): BranchLaneCandidate => ({ laneId: lane.laneId, branch: lane.branch, kind: lane.kind, status: lane.status })
+			),
+			branches: list.branches,
+			primaryBranch: list.primaryBranch,
+			mainIdle: mainState !== 'working' && mainState !== 'attention'
+		});
+		if (plan.kind === 'error') return { ok: false, text: plan.message };
+
+		if (plan.kind === 'main') {
+			// Sempre la Principale, non la corsia che l'utente sta guardando.
+			return this.promptLane(project, laneOrchestrator.mainLaneRecord(project), obiettivo, plan.branch, 'primary');
+		}
+		if (plan.kind === 'reuse') {
+			const lane =
+				plan.laneId === MAIN_LANE_ID
+					? laneOrchestrator.mainLaneRecord(project)
+					: this.lanes(project).find((candidate) => candidate.laneId === plan.laneId);
+			if (!lane) return { ok: false, text: m.l10n_state_lane_not_found({ ref: plan.laneId, choices: describeLaneChoices(this.lanes(project)) }) };
+			return this.promptLane(project, lane, obiettivo, plan.branch, plan.placement);
+		}
+		try {
+			// Ramo locale libero: lo stesso percorso del clic sulla pill (RAM-004),
+			// checkout nella copia principale se e' sicuro, altrimenti worktree con
+			// avviso. Un remoto o una copia su un'altra macchina passano invece
+			// dalla cartella isolata, che sa tracciare il ramo remoto.
+			if (plan.branchKind === 'local' && !projectStore.isRemote(project)) {
+				const outcome = await laneOrchestrator.openBranch(project, plan.branch);
+				if (outcome.kind === 'noop' || !outcome.laneId) {
+					return { ok: false, text: m.l10n_state_lane_start_failed({ message: plan.branch }), details: { ramo: plan.branch } };
+				}
+				const lane =
+					outcome.laneId === MAIN_LANE_ID
+						? laneOrchestrator.mainLaneRecord(project)
+						: this.lanes(project).find((candidate) => candidate.laneId === outcome.laneId);
+				if (!lane) {
+					return {
+						ok: false,
+						text: m.l10n_state_lane_not_found({ ref: outcome.laneId, choices: describeLaneChoices(this.lanes(project)) })
+					};
+				}
+				return this.promptLane(project, lane, obiettivo, plan.branch, outcome.kind === 'primary' ? 'primary' : 'worktree');
+			}
+			const lane = await laneOrchestrator.openBranchLane(project, {
+				branch: plan.branch,
+				kind: plan.branchKind,
+				origin: 'manual',
+				surface: 'gui',
+				activate: false
+			});
+			return this.promptLane(project, lane, obiettivo, lane.branch ?? plan.branch, 'worktree');
+		} catch (error) {
+			return {
+				ok: false,
+				text: m.l10n_state_lane_start_failed({ message: errorMessage(error) }),
+				details: { ramo: plan.branch }
+			};
+		}
+	}
+
+	/**
+	 * Affida l'obiettivo all'agente di una corsia gia' esistente. Il testo e'
+	 * l'obiettivo stesso: nessun task in coda, cosi' la coda del progetto non
+	 * porta un secondo lavoro mai partito.
+	 */
+	private async promptLane(
+		project: Project,
+		lane: LaneRecord | AgentLane,
+		obiettivo: string,
+		ramo: string,
+		placement: 'worktree' | 'primary'
+	): Promise<BridgeResponse> {
+		const details = {
+			stato: 'in_corso',
+			corsia: lane.laneId,
+			titolo: lane.title,
+			tipo: 'ramo',
+			ramo,
+			cartella: placement
+		};
+		try {
+			const session = laneOrchestrator.getOrCreateAgentSession(project, lane);
+			await session.ensureOpen(null);
+			// Su un turno gia' in corso il compito entra dopo, senza interrompere.
+			const delivery = await session.prompt(obiettivo, [], session.isStreaming ? 'followUp' : 'steer');
+			if (delivery === 'failed' || delivery === 'empty') throw new Error('prompt non consegnato');
+		} catch (error) {
+			return {
+				ok: false,
+				text: m.l10n_state_lane_lane_prompt_failed({ ramo, id: lane.laneId, error: errorMessage(error) }),
+				details
+			};
+		}
+		const place = placement === 'primary' ? m.l10n_state_lane_place_primary() : m.l10n_state_lane_place_worktree();
+		return {
+			ok: true,
+			text: m.l10n_state_lane_branch_started({ ramo, id: lane.laneId, place }),
+			details
+		};
 	}
 
 	/** Il profilo e' un ruolo modello di Studio: ne eredita modello e thinking. */
@@ -427,7 +508,14 @@ class AgentLaneService {
 			return {
 				ok: true,
 				text: m.l10n_state_lane_started({ id, title: outcome.lane.title }),
-				details: { stato: 'in_corso', corsia: id, titolo: outcome.lane.title, tipo: 'worktree' }
+				details: {
+					stato: 'in_corso',
+					corsia: id,
+					titolo: outcome.lane.title,
+					tipo: 'ramo',
+					ramo: outcome.lane.branch ?? null,
+					cartella: 'worktree'
+				}
 			};
 		}
 		if (outcome.kind === 'awaiting-consent') {
@@ -522,14 +610,13 @@ class AgentLaneService {
 					title: lane.title,
 					kind: 'git' as const,
 					state,
+					branch: lane.branch,
+					placement: lane.laneId === MAIN_LANE_ID ? ('primary' as const) : ('worktree' as const),
 					diffstat: inspection ? computeDiffstat(inspection.files) : null,
 					summary: lane.agentSummary ?? null
 				};
 			})
 		);
-		for (const goal of this.queuedFor(project.id)) {
-			rows.push({ laneId: `${prefix}${goal.id}`, title: goal.obiettivo.slice(0, 60), kind: 'goal', state: 'in_coda' });
-		}
 		return { ok: true, text: formatStatoText(rows), details: { corsie: rows } };
 	}
 
@@ -618,7 +705,9 @@ class AgentLaneService {
 			details: {
 				corsia: lane.laneId,
 				titolo: lane.title,
-				tipo: 'worktree',
+				tipo: 'ramo',
+				ramo: lane.branch,
+				cartella: lane.laneId === MAIN_LANE_ID ? 'primary' : 'worktree',
 				stato: state,
 				riassunto: summary,
 				diffstat: stat,
@@ -698,7 +787,7 @@ class AgentLaneService {
 		return {
 			ok: true,
 			text: m.l10n_state_lane_closed_ok({ id: lane.laneId, title: lane.title }),
-			details: { corsia: lane.laneId, titolo: lane.title, tipo: lane.kind === 'lab' ? 'lab' : 'worktree', esito: 'chiusa' }
+			details: { corsia: lane.laneId, titolo: lane.title, tipo: lane.kind === 'lab' ? 'lab' : 'ramo', ramo: lane.branch, esito: 'chiusa' }
 		};
 	}
 
@@ -706,7 +795,7 @@ class AgentLaneService {
 		const found = this.resolve(project, ref);
 		if ('error' in found) return found.error;
 		const lane = found.lane;
-		const base = { corsia: lane.laneId, titolo: lane.title, tipo: lane.kind === 'lab' ? 'lab' : 'worktree' };
+		const base = { corsia: lane.laneId, titolo: lane.title, tipo: lane.kind === 'lab' ? 'lab' : 'ramo', ramo: lane.branch };
 
 		if (lane.kind === 'lab') {
 			// Un prototipo eliminato perde tutte le revisioni: decide sempre l'utente.
@@ -903,7 +992,7 @@ class AgentLaneService {
 		if (!project.canonicalProjectPath) return { error: m.l10n_state_lane_project_no_git() };
 		try {
 			if (proposal.obiettivo) {
-				// Il clic dell'utente e' gia' la conferma: niente soft-cap ne' coda.
+				// Il clic dell'utente e' gia' la conferma: parte subito, senza coda.
 				const created = await this.createGoalTask(project, proposal.obiettivo, null);
 				if ('error' in created) return { error: created.error };
 				if (!this.host) return { error: m.l10n_state_lane_not_ready_short() };
@@ -931,66 +1020,6 @@ class AgentLaneService {
 		}
 	}
 
-	/* --------------------------------------------- coda obiettivi --- */
-
-	/** Avvia gli obiettivi in coda quando il progetto torna sotto il soft-cap. */
-	async processQueue(): Promise<void> {
-		if (this.draining || this.queue.length === 0 || !this.host) return;
-		this.draining = true;
-		try {
-			for (const goal of [...this.queue]) {
-				const project = projectStore.projects.find((p) => p.id === goal.projectId);
-				if (!project) continue;
-				const task = taskStore.taskById(goal.taskId);
-				// Spedito a mano, cancellato o modificato in "in corso": non e' piu' nostro.
-				if (!task || task.status !== 'queued') {
-					this.dropGoal(goal.id);
-					continue;
-				}
-				if (this.overSoftCap(project)) continue;
-				this.dropGoal(goal.id);
-				const response = await this.startGoal(project, goal.taskId, { follow: false });
-				sessionRegistry
-					.getMainSession(project.id)
-					?.pushNotice(
-						response.ok ? 'info' : 'warning',
-						m.l10n_state_lane_goal_queued({ text: response.text }),
-						'studio'
-					);
-			}
-		} finally {
-			this.draining = false;
-		}
-	}
-
-	private dropGoal(goalId: string): void {
-		this.queue = this.queue.filter((goal) => goal.id !== goalId);
-		this.saveQueue();
-	}
-
-	private loadQueue(): void {
-		try {
-			if (typeof localStorage === 'undefined') return;
-			const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
-			const parsed: unknown = raw ? JSON.parse(raw) : [];
-			if (!Array.isArray(parsed)) return;
-			this.queue = parsed.filter(
-				(item): item is QueuedAgentGoal =>
-					item && typeof item === 'object' && typeof item.id === 'string' && typeof item.taskId === 'string' && typeof item.projectId === 'string'
-			);
-		} catch (error) {
-			console.warn('[agentLanes] Coda obiettivi illeggibile:', error);
-		}
-	}
-
-	private saveQueue(): void {
-		try {
-			if (typeof localStorage === 'undefined') return;
-			localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(this.queue));
-		} catch (error) {
-			console.warn('[agentLanes] Salvataggio coda obiettivi fallito:', error);
-		}
-	}
 }
 
 /**

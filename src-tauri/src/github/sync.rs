@@ -1,14 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +41,11 @@ pub struct GitUpstreamStatus {
     /// File con modifiche non committate, per il riassunto della divergenza.
     #[serde(default)]
     pub changed_files: u32,
+    /// L'upstream e' configurato ma il suo rif non esiste piu' (branch
+    /// cancellato sul remoto). Porcelain v2 omette `branch.ab`: senza il
+    /// campo la barra mostrava «Aggiornato» (P1-2).
+    #[serde(default)]
+    pub upstream_gone: bool,
 }
 
 pub(crate) fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -59,8 +59,7 @@ pub(crate) fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     if read_only(args) {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut cmd);
 
     let out = cmd
         .output()
@@ -121,17 +120,14 @@ impl GitRawOutput {
 fn run_git_raw(dir: &Path, args: &[&str]) -> Result<GitRawOutput, String> {
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = Command::new("git");
+    crate::git_env::sanitize(&mut cmd);
     cmd.current_dir(dir);
     cmd.args(args);
-    cmd.env("LC_ALL", "C");
-    cmd.env("LANGUAGE", "C");
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.stdin(std::process::Stdio::null());
+    crate::git_env::english(&mut cmd);
+    crate::git_env::no_terminal_prompt(&mut cmd);
     if read_only(args) {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd
         .output()
         .map_err(|e| {
@@ -190,7 +186,6 @@ fn unmerged_files(dir: &Path, output: &str) -> Vec<String> {
 /// Dieci minuti: oltre, un repository cosi' grande o una linea cosi' lenta non
 /// stanno comunque finendo da soli.
 ///
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 // Solo per i test: la scadenza di rete si prova davvero, ma con una durata
 // breve. E' `thread_local` perche' i test girano in parallelo e un valore
@@ -205,7 +200,8 @@ fn network_timeout() -> Duration {
     if let Some(override_value) = NETWORK_TIMEOUT_OVERRIDE.with(|value| value.get()) {
         return override_value;
     }
-    NETWORK_TIMEOUT
+    // Unica scadenza di rete dell'app: quella di `git_env` (P1-13).
+    crate::git_env::NETWORK_TIMEOUT
 }
 
 /// Durata in forma breve per i messaggi: «45 secondi», «10 minuti».
@@ -235,14 +231,14 @@ fn run_git_network(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutput>, St
 }
 
 fn run_git_network_inner(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutput>, String> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(dir);
+    // Rete avviata dall'utente: nessun prompt su terminale (senza TTY git
+    // aspetterebbe per sempre), messaggi in inglese e una scadenza esplicita.
+    // La finestra grafica dei credential helper resta ammessa: l'utente e'
+    // presente e puo' rispondere (P1-13).
+    let mut cmd = crate::git_env::command(dir);
     cmd.args(args);
-    cmd.env("LC_ALL", "C");
-    cmd.env("LANGUAGE", "C");
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::english(&mut cmd);
+    crate::git_env::no_terminal_prompt(&mut cmd);
     let out = crate::github::auth::capture_with_timeout(&mut cmd, network_timeout())
         .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     Ok(out.map(|out| GitRawOutput {
@@ -250,6 +246,36 @@ fn run_git_network_inner(dir: &Path, args: &[&str]) -> Result<Option<GitRawOutpu
         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).to_string(),
     }))
+}
+
+/// Fetch dal remoto con la scadenza di rete e senza prompt: per i flussi che
+/// devono procurarsi un commit prima di usarlo (link remoto).
+pub(crate) fn fetch_remote_with_timeout(dir: &Path, args: &[&str]) -> Result<(), String> {
+    match run_git_network(dir, args) {
+        Ok(Some(out)) if out.success => Ok(()),
+        Ok(Some(out)) => {
+            let text = out.combined();
+            Err(if text.trim().is_empty() {
+                format!("git {} failed", args.join(" "))
+            } else {
+                text
+            })
+        }
+        Ok(None) => Err(crate::tr!(
+            format!(
+                "git {} non ha risposto entro {} secondi",
+                args.join(" "),
+                human_duration(network_timeout())
+            ),
+            format!(
+                "git {} did not answer within {} seconds",
+                args.join(" "),
+                human_duration(network_timeout())
+            )
+        )
+        .to_string()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Messaggio per un'operazione dell'utente in corso (RV-G3).
@@ -578,17 +604,13 @@ fn run_git_fetch_background_with_timeout(dir: &Path, timeout: Duration) -> Resul
     let args = ["-c", "gc.auto=0", "-c", &ssh_cfg_arg, "fetch", "--prune", "--no-auto-gc"];
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
 
-    let mut cmd = Command::new("git");
-    cmd.current_dir(dir);
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.env("GCM_INTERACTIVE", "Never");
+    // Fetch in background: nessun prompt di alcun tipo, nemmeno la finestra
+    // grafica dei credential helper, che comparirebbe senza che l'utente
+    // l'abbia chiesta.
+    let mut cmd = crate::git_env::command(dir);
     cmd.env("GIT_SSH_COMMAND", &ssh_cmd);
-    cmd.env("GIT_ASKPASS", "");
-    cmd.env("SSH_ASKPASS", "");
-    cmd.env("SSH_ASKPASS_REQUIRE", "never");
+    crate::git_env::no_prompt_at_all(&mut cmd);
     cmd.args(args);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -755,6 +777,9 @@ pub(crate) fn parse_commit_log(raw: &str) -> Vec<CommitSummary> {
 pub(crate) struct GitPorcelainV2BranchInfo {
     pub branch: String,
     pub upstream: Option<String>,
+    /// Upstream configurato ma senza rif: porcelain v2 omette `branch.ab`
+    /// proprio in questo caso (P1-2).
+    pub upstream_gone: bool,
     pub ahead: u32,
     pub behind: u32,
     pub has_uncommitted: bool,
@@ -775,6 +800,7 @@ pub(crate) fn parse_porcelain_v2_branch(raw: &str) -> GitPorcelainV2BranchInfo {
     let mut upstream = None;
     let mut ahead = 0;
     let mut behind = 0;
+    let mut has_ab = false;
     let mut has_uncommitted = false;
     let mut head_commit = None;
     let mut changed_files = 0u32;
@@ -801,6 +827,7 @@ pub(crate) fn parse_porcelain_v2_branch(raw: &str) -> GitPorcelainV2BranchInfo {
                     upstream = Some(u_clean.to_string());
                 }
             } else if let Some(ab) = header.strip_prefix("branch.ab ") {
+                has_ab = true;
                 for part in ab.split_whitespace() {
                     if let Some(a) = part.strip_prefix('+') {
                         ahead = a.parse::<u32>().unwrap_or(0);
@@ -823,6 +850,9 @@ pub(crate) fn parse_porcelain_v2_branch(raw: &str) -> GitPorcelainV2BranchInfo {
 
     GitPorcelainV2BranchInfo {
         branch,
+        // Senza `branch.ab` un upstream configurato non ha piu' il suo rif:
+        // git omette il confronto invece di stampare zeri (P1-2).
+        upstream_gone: upstream.is_some() && !has_ab,
         upstream,
         ahead,
         behind,
@@ -881,6 +911,7 @@ pub(crate) fn upstream_status_blocking(project_path: &str) -> Result<GitUpstream
         root_commit: state.root_commit,
         head_commit: state.head_commit,
         changed_files: state.changed_files,
+        upstream_gone: state.upstream_gone,
     })
 }
 
@@ -1046,18 +1077,34 @@ pub(crate) fn execute_pending_remote_deletions(repo_dir: &Path) {
 
     let mut remaining = Vec::new();
     for branch in branches {
-        match run_git_in(repo_dir, &["push", "origin", "--delete", &branch]) {
-            Ok(_) => {}
-            Err(err) => {
-                let err_lower = err.to_ascii_lowercase();
-                if err_lower.contains("remote ref does not exist")
-                    || (err_lower.contains("unable to delete") && err_lower.contains("remote ref"))
-                {
-                    // Branch gia' rimosso sul remote
-                } else {
-                    eprintln!("Warning: eliminazione remota differita fallita per '{branch}': {err}");
-                    remaining.push(branch);
-                }
+        // P1-13: era un `run_git_in` senza prompt disattivati e senza
+        // scadenza, e la finestra di credenziali poteva comparire dopo che
+        // l'utente aveva gia' letto «push completato». Stesso percorso di rete
+        // degli altri push, con la sua scadenza.
+        let failure = match run_git_network(repo_dir, &["push", "origin", "--delete", &branch]) {
+            Ok(Some(out)) if out.success => None,
+            Ok(Some(out)) => Some(out.combined()),
+            Ok(None) => Some(crate::tr!(
+                format!(
+                    "git push --delete {branch} non ha risposto entro {} secondi",
+                    human_duration(network_timeout())
+                ),
+                format!(
+                    "git push --delete {branch} did not answer within {} seconds",
+                    human_duration(network_timeout())
+                )
+            ).to_string()),
+            Err(err) => Some(err),
+        };
+        if let Some(err) = failure {
+            let err_lower = err.to_ascii_lowercase();
+            if err_lower.contains("remote ref does not exist")
+                || (err_lower.contains("unable to delete") && err_lower.contains("remote ref"))
+            {
+                // Branch gia' rimosso sul remote
+            } else {
+                eprintln!("Warning: eliminazione remota differita fallita per '{branch}': {err}");
+                remaining.push(branch);
             }
         }
     }
@@ -1212,8 +1259,7 @@ mod tests {
     fn run_git_test_cmd(cwd: &Path, args: &[&str]) -> std::process::Output {
         let mut command = Command::new("git");
         command.current_dir(cwd).args(args);
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATE_NO_WINDOW);
+        crate::git_env::sanitize(&mut command);
         let output = command
             .output()
             .expect("git deve essere disponibile nell'ambiente di test");
@@ -1235,8 +1281,7 @@ mod tests {
         command.stdin(std::process::Stdio::piped());
         command.stdout(std::process::Stdio::piped());
         command.stderr(std::process::Stdio::piped());
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATE_NO_WINDOW);
+        crate::git_env::sanitize(&mut command);
         let mut child = command
             .spawn()
             .expect("git deve essere disponibile nell'ambiente di test");
@@ -1745,11 +1790,9 @@ mod tests {
         fs::write(setup.work_b.join("initial.txt"), "versione locale\n").unwrap();
         run_git_test_cmd(&setup.work_b, &["commit", "-am", "local edit"]);
         run_git_test_cmd(&setup.work_b, &["fetch"]);
-        let rebase = Command::new("git")
-            .current_dir(&setup.work_b)
-            .args(["rebase", "origin/main"])
-            .output()
-            .unwrap();
+        let mut rebase_cmd = crate::git_env::command(&setup.work_b);
+        rebase_cmd.args(["rebase", "origin/main"]);
+        let rebase = rebase_cmd.output().unwrap();
         assert!(
             !rebase.status.success(),
             "il rebase deve fermarsi sul conflitto"
@@ -1981,6 +2024,60 @@ mod tests {
         assert!(!info.has_uncommitted);
     }
 
+    /// P1-2: con l'upstream sparito porcelain v2 omette `branch.ab` e il
+    /// parser riportava zero indietro, cioe' «Aggiornato». Il caso si prova
+    /// su un repository vero: un clone con tracking, poi il rif remoto
+    /// cancellato a mano (come quando il branch sparisce sul remoto).
+    #[test]
+    fn test_upstream_sparito_non_e_allineato() {
+        let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "omp-studio-sync-gone-{}-{seq}",
+            std::process::id()
+        ));
+        remove_dir_all_force(&root);
+        fs::create_dir_all(&root).unwrap();
+        let remote = root.join("remote.git");
+        let work = root.join("work");
+
+        run_git_test_cmd(
+            &root,
+            &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()],
+        );
+        run_git_test_cmd(
+            &root,
+            &["clone", "-q", remote.to_str().unwrap(), work.to_str().unwrap()],
+        );
+        run_git_test_cmd(&work, &["config", "user.email", "prova@example.com"]);
+        run_git_test_cmd(&work, &["config", "user.name", "Prova"]);
+        fs::write(work.join("file.txt"), "contenuto\n").unwrap();
+        run_git_test_cmd(&work, &["add", "file.txt"]);
+        run_git_test_cmd(&work, &["commit", "-qm", "base"]);
+        run_git_test_cmd(&work, &["push", "-q", "-u", "origin", "main"]);
+
+        let before = parse_porcelain_v2_branch(&run_git_in(
+            &work,
+            &["status", "--porcelain=v2", "--branch"],
+        )
+        .unwrap());
+        assert_eq!(before.upstream.as_deref(), Some("origin/main"));
+        assert!(!before.upstream_gone, "con il rif presente non e' sparito");
+
+        run_git_test_cmd(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        let after = parse_porcelain_v2_branch(&run_git_in(
+            &work,
+            &["status", "--porcelain=v2", "--branch"],
+        )
+        .unwrap());
+        assert_eq!(after.upstream.as_deref(), Some("origin/main"));
+        assert!(after.upstream_gone, "l'upstream sparito deve essere segnalato");
+        assert_eq!((after.ahead, after.behind), (0, 0));
+
+        let status = upstream_status_blocking(work.to_str().unwrap()).unwrap();
+        assert!(status.upstream_gone, "anche il DTO deve portare il segnale");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[tokio::test]
     async fn test_shallow_repo_has_no_root_commit_identity() {
         let setup = setup_test_repos();
@@ -2054,11 +2151,9 @@ mod tests {
         run_git_test_cmd(&setup.work_b, &["fetch", "--quiet"]);
         // `merge` senza `--abort` lascia MERGE_HEAD e gli stadi di conflitto,
         // esattamente come l'utente a meta' della risoluzione.
-        let merge = Command::new("git")
-            .current_dir(&setup.work_b)
-            .args(["merge", "origin/main"])
-            .output()
-            .unwrap();
+        let mut merge_cmd = crate::git_env::command(&setup.work_b);
+        merge_cmd.args(["merge", "origin/main"]);
+        let merge = merge_cmd.output().unwrap();
         assert!(!merge.status.success(), "il merge doveva confliggere");
         let merge_head = setup.work_b.join(".git/MERGE_HEAD");
         assert!(merge_head.exists());

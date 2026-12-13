@@ -89,7 +89,6 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			const projects = projectOrder.list.filter((project) => !project.machineId || project.machineId === 'local');
 			const localIds = new Set(projects.map((project) => String(project.id)));
 			// Dipendenze reattive per le conferme di avvio
-			const _pendingConcurrency = dispatchConfirmationsStore.concurrencyPrompt;
 			const _pendingProfile = dispatchConfirmationsStore.profilePrompt;
 			const activeId = projectStore.activeId;
 			const lanes = laneStore.lanes.filter((lane) => localIds.has(lane.projectId));

@@ -111,16 +111,154 @@ export function describeLaneChoices(lanes: readonly LaneRefCandidate[]): string 
 	return `${m.l10n_state_lanes_header()}\n${open.map((lane) => `- ${lane.laneId}: ${lane.title}`).join('\n')}`;
 }
 
+/* ------------------------------------------------ rami (RAM-018) --- */
+
+/** Ramo come lo racconta `worktree_list_branches`: locale o `remote/nome`. */
+export interface BranchEntry {
+	name: string;
+	kind: 'local' | 'remote';
+}
+
+export interface BranchLaneCandidate {
+	laneId: string;
+	branch: string | null;
+	kind: 'git' | 'lab';
+	status: string;
+}
+
+export type BranchStartPlan =
+	| { kind: 'reuse'; laneId: string; branch: string; placement: 'worktree' | 'primary' }
+	| { kind: 'main'; laneId: typeof MAIN_LANE_ID; branch: string }
+	| { kind: 'open'; branch: string; branchKind: 'local' | 'remote' }
+	| { kind: 'error'; message: string };
+
+/**
+ * Regole di `check-ref-format` che un nome di ramo deve rispettare. Servono
+ * prima di passare il nome a Git: un errore di sintassi spiegato all'agente e'
+ * meglio del rifiuto grezzo del comando.
+ */
+export function isValidBranchName(name: string): boolean {
+	const branch = name.trim();
+	if (!branch || branch === '@') return false;
+	if (branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/')) return false;
+	if (branch.endsWith('.') || branch.endsWith('.lock')) return false;
+	if (branch.includes('..') || branch.includes('//') || branch.includes('@{') || branch.includes('@}')) return false;
+	// Spazi, caratteri di controllo e i metacaratteri che Git rifiuta.
+	if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(branch)) return false;
+	return branch.split('/').every((part) => part.length > 0 && !part.startsWith('.'));
+}
+
+/** Nome locale di un ramo remoto (`origin/feature/x` -> `feature/x`). */
+function localBranchName(entry: BranchEntry): string {
+	if (entry.kind !== 'remote') return entry.name;
+	const slash = entry.name.indexOf('/');
+	return slash >= 0 ? entry.name.slice(slash + 1) : entry.name;
+}
+
+/** Nomi dei remote noti, ricavati dai rami remoti (`origin/feature/x` -> `origin`). */
+function knownRemotes(branches: readonly BranchEntry[]): Set<string> {
+	const names = new Set<string>();
+	for (const entry of branches) {
+		if (entry.kind !== 'remote') continue;
+		const slash = entry.name.indexOf('/');
+		if (slash > 0) names.add(entry.name.slice(0, slash));
+	}
+	return names;
+}
+
+/**
+ * Trova il ramo nominato dall'agente. `refs/heads/` e `refs/remotes/` sono
+ * accettati perche' l'agente li vede nei comandi. Il prefisso di un ramo si
+ * toglie solo quando e' davvero un remote conosciuto (`origin/feature/x` ->
+ * `feature/x`): un ramo che si chiama `feature/x` non e' il locale `x`.
+ * Un nome senza remote trova il remoto omonimo se il locale manca, cosi'
+ * l'agente puo' scrivere il nome che vede nella barra.
+ */
+export function resolveBranchRef(
+	branches: readonly BranchEntry[],
+	ramo: string
+): { kind: 'found'; entry: BranchEntry } | { kind: 'invalid' } | { kind: 'missing' } {
+	const wanted = ramo.trim().replace(/^refs\/heads\//, '').replace(/^refs\/remotes\//, '');
+	if (!wanted || !isValidBranchName(wanted)) return { kind: 'invalid' };
+	const exact = branches.find((entry) => entry.name === wanted);
+	if (exact) return { kind: 'found', entry: exact };
+	const remotes = knownRemotes(branches);
+	const slash = wanted.indexOf('/');
+	const prefix = slash > 0 ? wanted.slice(0, slash) : '';
+	if (prefix && remotes.has(prefix)) {
+		const local = branches.find((entry) => entry.kind === 'local' && entry.name === wanted.slice(slash + 1));
+		if (local) return { kind: 'found', entry: local };
+	}
+	for (const remote of remotes) {
+		const found = branches.find((entry) => entry.kind === 'remote' && entry.name === `${remote}/${wanted}`);
+		if (found) return { kind: 'found', entry: found };
+	}
+	return { kind: 'missing' };
+}
+
+export interface BranchStartInput {
+	ramo: string;
+	/** Corsie del progetto: una gia' aperta sul ramo viene riusata, mai duplicata. */
+	lanes: readonly BranchLaneCandidate[];
+	branches: readonly BranchEntry[];
+	/** Ramo in checkout nella copia principale. */
+	primaryBranch: string;
+	mainIdle: boolean;
+}
+
+/**
+ * Dove far partire l'agente per un ramo esistente (RAM-018): corsia gia'
+ * aperta -> li'; ramo della copia principale -> Principale se libera; altro
+ * ramo -> cartella isolata. Nessun caso mette la richiesta in coda (RAM-002):
+ * o parte subito, o l'errore dice all'agente cosa riferire all'utente.
+ */
+export function planBranchStart(input: BranchStartInput): BranchStartPlan {
+	const found = resolveBranchRef(input.branches, input.ramo);
+	if (found.kind === 'invalid') {
+		return { kind: 'error', message: m.l10n_state_lane_branch_invalid({ ramo: input.ramo.trim() }) };
+	}
+	if (found.kind === 'missing') {
+		return {
+			kind: 'error',
+			message: m.l10n_state_lane_branch_unknown({ ramo: input.ramo.trim(), primary: input.primaryBranch || 'main' })
+		};
+	}
+	const entry = found.entry;
+	const localName = localBranchName(entry);
+	const lane = input.lanes.find(
+		(candidate) =>
+			candidate.kind === 'git' &&
+			candidate.status !== 'closed' &&
+			candidate.status !== 'archived' &&
+			(candidate.branch === entry.name || candidate.branch === localName)
+	);
+	if (lane) {
+		return {
+			kind: 'reuse',
+			laneId: lane.laneId,
+			branch: lane.branch ?? localName,
+			placement: lane.laneId === MAIN_LANE_ID ? 'primary' : 'worktree'
+		};
+	}
+	// Il ramo della copia principale non puo' avere una seconda cartella: ci
+	// lavora il suo agente, e se e' occupato lo decide l'utente.
+	if (entry.name === input.primaryBranch || localName === input.primaryBranch) {
+		return input.mainIdle
+			? { kind: 'main', laneId: MAIN_LANE_ID, branch: input.primaryBranch }
+			: { kind: 'error', message: m.l10n_state_lane_branch_primary_busy({ ramo: input.primaryBranch }) };
+	}
+	return { kind: 'open', branch: entry.name, branchKind: entry.kind };
+}
+
 /* -------------------------------------------------- stato sintetico --- */
 
 /** Stato di una corsia come lo legge l'agente della Principale. */
-export type AgentLaneState = 'in_corso' | 'finita' | 'bloccata' | 'in_coda' | 'chiusa';
+export type AgentLaneState = 'in_corso' | 'finita' | 'bloccata' | 'chiusa';
 
 export const AGENT_LANE_STATE_LABEL: Record<AgentLaneState, string> = {
 	in_corso: 'in corso',
 	finita: 'finita',
 	bloccata: 'bloccata',
-	in_coda: 'in coda',
 	chiusa: 'chiusa'
 };
 
@@ -190,18 +328,36 @@ export function listPaths(paths: readonly string[], limit = 12): string {
 export interface AgentLaneRow {
 	laneId: string;
 	title: string;
-	kind: 'git' | 'lab' | 'goal';
+	kind: 'git' | 'lab';
 	state: AgentLaneState;
 	diffstat?: Diffstat | null;
+	/** Ramo della corsia (assente per i prototipi). */
+	branch?: string | null;
+	/** Dove vive il ramo: cartella isolata o copia principale. */
+	placement?: 'worktree' | 'primary' | null;
 	/** Per i prototipi: messaggio dell'ultima revisione. */
 	revision?: string | null;
 	summary?: string | null;
 }
 
+/** Etichetta della riga: `ramo <nome>, in worktree`, oppure `prototipo`. */
+function rowKindLabel(row: AgentLaneRow): string {
+	if (row.kind === 'lab') return 'prototipo';
+	const branch = row.branch?.trim();
+	const label = branch ? m.l10n_state_lane_row_branch({ ramo: branch }) : m.l10n_state_lane_row_branch_unknown();
+	const place =
+		row.placement === 'primary'
+			? m.l10n_state_lane_place_primary()
+			: row.placement === 'worktree'
+				? m.l10n_state_lane_place_worktree()
+				: null;
+	return place ? `${label}, ${place}` : label;
+}
+
 export function formatStatoText(rows: readonly AgentLaneRow[]): string {
 	if (rows.length === 0) return m.l10n_state_lanes_none_open_or_queued();
 	const lines = rows.map((row) => {
-		const kind = row.kind === 'lab' ? 'prototipo' : row.kind === 'goal' ? 'obiettivo' : 'worktree';
+		const kind = rowKindLabel(row);
 		const parts = [`- ${row.laneId} (${kind}) "${row.title}": ${AGENT_LANE_STATE_LABEL[row.state]}`];
 		if (row.kind === 'git') {
 			parts.push(`  diff: ${formatDiffstat(row.diffstat)}`);

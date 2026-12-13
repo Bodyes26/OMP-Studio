@@ -17,6 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+/// Cap delle automazioni AI concorrenti. Non dipende dalle corsie aperte:
+/// il vecchio `maxAgentCount` era il soft-cap delle corsie, rimosso (RAM-002).
+const AUTOMATION_GLOBAL_AI_CAP: usize = 2;
+
 pub struct Engine {
     app: AppHandle,
     storage: Arc<Storage>,
@@ -146,7 +150,7 @@ impl Engine {
 
         let active_ai = self.running_ai_executions.lock().len();
         let mut titles = self.active_titles.lock();
-        if !title_slot_admissible(&ctx, active_ai, titles.len(), automation_waiting) {
+        if !title_slot_admissible(active_ai, titles.len(), automation_waiting) {
             return false;
         }
 
@@ -1102,19 +1106,15 @@ impl Engine {
 
         let ctx = self.context.read().clone();
 
-        // 1. Precedenza interattiva (AUT-041)
-        if ctx.interactive_waiting
-            || (ctx.max_agent_count > 0 && ctx.interactive_agent_count >= ctx.max_agent_count)
-        {
+        // 1. Precedenza interattiva (AUT-041). Nessun cap di agenti di
+        // prodotto (RAM-002): conta solo una persona in attesa davanti a Studio.
+        if ctx.interactive_waiting {
             return Ok(false);
         }
 
-        // 2. Cap globale AI (AUT-041, AUT-044)
-        let global_ai_cap = if ctx.max_agent_count > 0 {
-            ctx.max_agent_count
-        } else {
-            2
-        };
+        // 2. Cap globale AI delle automazioni (AUT-041, AUT-044), indipendente
+        // dal numero di corsie aperte.
+        let global_ai_cap = AUTOMATION_GLOBAL_AI_CAP;
         let total_ai_usage = ctx.interactive_agent_count
             + self.pending_ai_requests.lock().len()
             + self.active_titles.lock().len();
@@ -1260,8 +1260,7 @@ impl Engine {
         let ctx = self.context.read().clone();
 
         // Controllo priorita' interattivo (AUT-041)
-        let interactive_blocked = ctx.interactive_waiting
-            || (ctx.max_agent_count > 0 && ctx.interactive_agent_count >= ctx.max_agent_count);
+        let interactive_blocked = ctx.interactive_waiting;
 
         let mut active_cmds = self.running_commands.lock().len();
 
@@ -1343,11 +1342,7 @@ impl Engine {
                         );
                     }
                     AutomationAction::Prompt(pa) => {
-                        let global_ai_cap = if ctx.max_agent_count > 0 {
-                            ctx.max_agent_count
-                        } else {
-                            2
-                        };
+                        let global_ai_cap = AUTOMATION_GLOBAL_AI_CAP;
                         let running_ai = self.running_ai_executions.lock().len();
                         let total_ai_usage = ctx.interactive_agent_count
                             + running_ai
@@ -2444,7 +2439,6 @@ fn release_owned_lock_keys(
 /// cap agenti lo teneva in attesa finche' una non si fermava. Restano i titoli
 /// seriali, la precedenza delle automazioni AI personali e il loro cap.
 fn title_slot_admissible(
-    ctx: &AutomationContext,
     active_ai: usize,
     active_titles: usize,
     automation_waiting: bool,
@@ -2452,11 +2446,7 @@ fn title_slot_admissible(
     if active_titles > 0 || automation_waiting {
         return false;
     }
-    let global_ai_cap = if ctx.max_agent_count > 0 {
-        ctx.max_agent_count
-    } else {
-        2
-    };
+    let global_ai_cap = AUTOMATION_GLOBAL_AI_CAP;
     active_ai + active_titles < global_ai_cap
 }
 
@@ -2464,27 +2454,17 @@ fn title_slot_admissible(
 mod tests {
     use super::*;
 
-    fn ctx(interactive: usize, waiting: bool) -> AutomationContext {
-        AutomationContext {
-            interactive_agent_count: interactive,
-            max_agent_count: 2,
-            interactive_waiting: waiting,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn titolo_ammesso_con_agenti_interattivi_al_cap() {
-        assert!(title_slot_admissible(&ctx(2, false), 0, 0, false));
-        assert!(title_slot_admissible(&ctx(5, true), 0, 0, false));
+    fn titolo_ammesso_senza_altri_titoli() {
+        assert!(title_slot_admissible(0, 0, false));
     }
 
     #[test]
     fn titoli_seriali_e_dopo_le_automazioni_ai() {
-        assert!(!title_slot_admissible(&ctx(0, false), 0, 1, false));
-        assert!(!title_slot_admissible(&ctx(0, false), 0, 0, true));
-        assert!(!title_slot_admissible(&ctx(0, false), 2, 0, false));
-        assert!(title_slot_admissible(&ctx(0, false), 1, 0, false));
+        assert!(!title_slot_admissible(0, 1, false));
+        assert!(!title_slot_admissible(0, 0, true));
+        assert!(!title_slot_admissible(2, 0, false));
+        assert!(title_slot_admissible(1, 0, false));
     }
 
     #[test]

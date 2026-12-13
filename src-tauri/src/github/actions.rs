@@ -66,8 +66,7 @@ fn get_project_github_slug(project_path: &Path) -> Option<(String, String)> {
     let mut cmd = Command::new("git");
     cmd.current_dir(project_path);
     cmd.args(["remote", "get-url", "origin"]);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::git_env::sanitize(&mut cmd);
 
     let out = capture_with_timeout(&mut cmd, GIT_GH_TIMEOUT).ok()??;
     if !out.status.success() {

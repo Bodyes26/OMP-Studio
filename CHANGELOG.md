@@ -11,8 +11,29 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+### Added
+
+- Ogni ramo git è una pill della barra dei rami, che abbia un worktree, stia nella copia principale o non abbia ancora una cartella. Il clic apre il ramo nella copia principale se è libera, altrimenti in un worktree con l'avviso e «Porta nella copia principale». «+N» apre l'elenco completo con ricerca: rami locali, remoti e delle altre macchine (RAM-001, RAM-004, RAM-005, RAM-017).
+- La colonna Git è dedicata al ramo attivo: un'azione principale che segue lo stato (risolvi conflitti, commit, pubblica ramo, pull/push, crea PR, merge), commit con messaggio proposto dall'AI e file escludibili, scelta tra rebase e merge quando il ramo diverge, operazioni in corso con «Continua» e «Annulla» (RAM-009…012).
+- Pull request su GitHub: creazione con titolo e descrizione proposti dall'AI, stato di check e review, merge. Per GitLab, Bitbucket, Azure DevOps e Gitea Studio apre la pagina di nuova PR. Merge locale del ramo nella sua base anche senza checkout, e dopo ogni merge Studio chiede se eliminare il ramo (RAM-013…015).
+- Il file tree mostra le modifiche del ramo rispetto alla sua base (commit del ramo, file non committati e nuovi, eliminati e rinominati), con la base modificabile dalla colonna Git (RAM-007, RAM-008).
+- `corsia_avvia` può far lavorare un agente su un ramo esistente (RAM-018).
+
+### Changed
+
+- Nessun limite di agenti simultanei: il terzo agente parte subito, senza conferma e senza coda (RAM-002).
+- La prima pill mostra il nome del ramo della copia principale invece di «Principale»; rinominare una pill rinomina il ramo (RAM-003, RAM-006).
+- La vista Git del riepilogo di progetto mostra solo lo stato e rimanda alla colonna Git.
+
+### Removed
+
+- Il menu «+ → Apri branch», sostituito dall'elenco completo dei rami.
+- L'archiviazione automatica dei rami adottati dopo l'integrazione: Studio chiede invece se eliminarli.
+
 ### Fixed
 
+- Le operazioni git agiscono sempre sul progetto aperto anche se Studio è stato avviato con `GIT_DIR` impostato, non restano appese a una richiesta di credenziali o a un hook bloccato e non integrano un ramo durante un rebase o un cherry-pick in corso (RAM-016).
+- Un upstream cancellato sul remote compare come tale invece di «Aggiornato»; i progetti aperti in una sottocartella del repository mostrano lo stato dei file nel file tree.
 - La chat conserva la bozza di testo passando al terminale e tornando alla GUI. Ctrl+Tab cambia progetto senza scegliere un suggerimento e la conferma di un carattere in composizione non invia il messaggio.
 - Una domanda in corso torna utilizzabile dopo il ricollegamento e una risposta in ritardo non nasconde la domanda successiva (ASK-003, ASK-009, R-MI-07).
 - Cambiando macchina, un’apertura in ritardo non ruba la selezione e una conferma scaduta non autorizza un nuovo avvio (R-MI-11, R-MI-21, R-MI-62).

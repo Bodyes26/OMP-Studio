@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{LazyLock, Mutex};
@@ -11,8 +9,6 @@ use tauri::command;
 
 const WORKTREE_PREFIX: &str = ".omp-wt-";
 const LANE_BRANCH_PREFIX: &str = "omp/lane-";
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 static WORKTREE_MUTATION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -65,8 +61,7 @@ pub fn git_version() -> Option<(u32, u32, u32)> {
     *VERSION.get_or_init(|| {
         let mut command = Command::new("git");
         command.arg("--version");
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATE_NO_WINDOW);
+        crate::git_env::sanitize(&mut command);
         let output = command.output().ok()?;
         if !output.status.success() {
             return None;
@@ -113,6 +108,9 @@ pub enum WorktreeErrorCode {
     TargetMoved,
     CheckoutMismatch,
     ConflictsPresent,
+    /// Merge, rebase, cherry-pick, revert o bisect gia' in corso: la pipeline
+    /// non sovrascrive il lavoro dell'utente.
+    OperationInProgress,
     LaneDivergedAfterIntegrate,
     MessageInvalid,
     ConfirmationRequired,
@@ -353,10 +351,14 @@ fn git_args(args: &[&str]) -> Vec<OsString> {
 
 fn run_git(cwd: &Path, args: &[OsString]) -> Result<Output, WorktreeError> {
     let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
-    let mut command = Command::new("git");
-    command.current_dir(cwd).args(args);
-    #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
+    // `git_env` toglie gli override ereditati (`GIT_DIR` e simili) e nasconde la
+    // console su Windows: senza, un hook o un terminale che lancia Studio
+    // facevano scrivere ogni comando nel repository sbagliato (P0-1).
+    let mut command = crate::git_env::command(cwd);
+    command.args(args);
+    // Senza TTY git aspetterebbe per sempre credenziali che nessuno puo'
+    // inserire; le catture di output non hanno un terminale.
+    crate::git_env::no_terminal_prompt(&mut command);
     command.output().map_err(|error| {
         WorktreeError::with_detail(
             WorktreeErrorCode::GitUnavailable,
@@ -364,6 +366,38 @@ fn run_git(cwd: &Path, args: &[OsString]) -> Result<Output, WorktreeError> {
             error.to_string(),
         )
     })
+}
+
+/// Come `run_git`, ma con la scadenza dei comandi che possono eseguire un hook
+/// dell'utente (`worktree add`, `checkout`): un hook appeso non deve tenere il
+/// lock globale delle mutazioni worktree all'infinito (P0-3).
+fn run_git_with_timeout(cwd: &Path, args: &[OsString]) -> Result<Output, WorktreeError> {
+    let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
+    let mut command = crate::git_env::command(cwd);
+    command.args(args);
+    crate::git_env::no_terminal_prompt(&mut command);
+    let timeout = crate::git_env::LOCAL_HOOK_TIMEOUT;
+    match crate::github::auth::capture_with_timeout(&mut command, timeout) {
+        Ok(Some(output)) => Ok(output),
+        Ok(None) => Err(WorktreeError::new(
+            WorktreeErrorCode::GitCommandFailed,
+            crate::tr!(
+                format!(
+                    "Git non ha risposto entro {} secondi: un hook del repository o una richiesta di credenziali e' rimasto appeso",
+                    timeout.as_secs()
+                ),
+                format!(
+                    "Git did not answer within {} seconds: a repository hook or a credential request was stuck",
+                    timeout.as_secs()
+                )
+            ),
+        )),
+        Err(error) => Err(WorktreeError::with_detail(
+            WorktreeErrorCode::GitUnavailable,
+            crate::tr!("Git non e' disponibile", "Git is not available"),
+            error.to_string(),
+        )),
+    }
 }
 
 fn output_detail(output: &Output) -> String {
@@ -380,7 +414,24 @@ fn require_git(
     code: WorktreeErrorCode,
     message: impl Into<String>,
 ) -> Result<Output, WorktreeError> {
-    let output = run_git(cwd, args)?;
+    reject_failed(run_git(cwd, args)?, code, message)
+}
+
+/// Variante con scadenza per i comandi che eseguono hook dell'utente.
+fn require_git_with_timeout(
+    cwd: &Path,
+    args: &[OsString],
+    code: WorktreeErrorCode,
+    message: impl Into<String>,
+) -> Result<Output, WorktreeError> {
+    reject_failed(run_git_with_timeout(cwd, args)?, code, message)
+}
+
+fn reject_failed(
+    output: Output,
+    code: WorktreeErrorCode,
+    message: impl Into<String>,
+) -> Result<Output, WorktreeError> {
     if output.status.success() {
         Ok(output)
     } else {
@@ -725,31 +776,42 @@ fn validate_target_branch(
     Ok(value.to_string())
 }
 
+/// Percorso da byte grezzi di git: su Unix si conservano i byte (un percorso
+/// non-UTF-8 resta il percorso vero), altrove si perde il minimo.
+fn git_path_bytes(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).to_string())
+    }
+}
+
+/// `git worktree list --porcelain -z`: ogni attributo e' un campo terminato da
+/// NUL e un NUL in piu' chiude il record. Si legge sui byte e non su una
+/// `String`: un percorso non-UTF-8 non deve far cadere l'intero elenco —
+/// la barra corsie resterebbe in errore per un worktree che non c'entra
+/// (P1-9). Con `-z` nemmeno un percorso con newline spezza il record.
 fn parse_porcelain(stdout: &[u8]) -> Result<Vec<PorcelainWorktree>, WorktreeError> {
-    let text = String::from_utf8(stdout.to_vec()).map_err(|error| {
-        WorktreeError::with_detail(
-            WorktreeErrorCode::GitCommandFailed,
-            crate::tr!("Git ha restituito un elenco worktree non valido", "Git returned an invalid worktree list"),
-            error.to_string(),
-        )
-    })?;
     let mut worktrees = Vec::new();
     let mut current: Option<PorcelainWorktree> = None;
 
-    for raw_line in text.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.is_empty() {
+    for field in stdout.split(|byte| *byte == 0) {
+        if field.is_empty() {
             if let Some(entry) = current.take() {
                 worktrees.push(entry);
             }
             continue;
         }
-        if let Some(path) = line.strip_prefix("worktree ") {
+        if let Some(path) = field.strip_prefix(b"worktree ") {
             if let Some(entry) = current.take() {
                 worktrees.push(entry);
             }
             current = Some(PorcelainWorktree {
-                path: PathBuf::from(path),
+                path: git_path_bytes(path),
                 ..PorcelainWorktree::default()
             });
             continue;
@@ -760,6 +822,8 @@ fn parse_porcelain(stdout: &[u8]) -> Result<Vec<PorcelainWorktree>, WorktreeErro
                 crate::tr!("Formato porcelain dei worktree inatteso", "Unexpected worktree porcelain format"),
             ));
         };
+        let text = String::from_utf8_lossy(field);
+        let line = text.trim_end_matches(['\r', '\n']);
         if let Some(commit) = line.strip_prefix("HEAD ") {
             if !commit.bytes().all(|byte| byte == b'0') {
                 entry.commit = Some(commit.to_string());
@@ -794,7 +858,7 @@ fn porcelain_worktrees(
 ) -> Result<Vec<PorcelainWorktree>, WorktreeError> {
     let output = require_git(
         &context.repository_root,
-        &git_args(&["worktree", "list", "--porcelain"]),
+        &git_args(&["worktree", "list", "--porcelain", "-z"]),
         WorktreeErrorCode::GitCommandFailed,
         crate::tr!("Impossibile elencare i worktree Git", "Cannot list the Git worktrees"),
     )?;
@@ -1403,7 +1467,9 @@ fn create_sync(args: CreateWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         ));
     }
 
-    require_git(
+    // `worktree add` esegue `post-checkout`: un hook lento non deve tenere il
+    // lock globale delle mutazioni (P0-3).
+    require_git_with_timeout(
         &context.repository_root,
         &[
             OsString::from("worktree"),
@@ -1623,7 +1689,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
                         ),
                     ));
                 }
-                require_git(
+                require_git_with_timeout(
                     &context.repository_root,
                     &[
                         OsString::from("worktree"),
@@ -1645,7 +1711,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
                         ),
                     ));
                 }
-                require_git(
+                require_git_with_timeout(
                     &context.repository_root,
                     &[
                         OsString::from("worktree"),
@@ -3168,7 +3234,10 @@ fn inspect_review_sync(
         match merge_base {
             Ok(m) if m.status.success() => {
                 let sha = String::from_utf8_lossy(&m.stdout).trim().to_string();
-                if sha.len() == 40 {
+                // SHA-1 e SHA-256: un repository con oggetti a 64 esadecimali
+                // avrebbe scartato il merge-base vero e il diff della corsia
+                // sarebbe partito da una base sbagliata (P1-10).
+                if matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                     sha
                 } else {
                     registered_base_commit
@@ -3599,8 +3668,7 @@ mod tests {
     fn test_git(cwd: &Path, args: &[&str]) -> Output {
         let mut command = Command::new("git");
         command.current_dir(cwd).args(args);
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATE_NO_WINDOW);
+        crate::git_env::sanitize(&mut command);
         let output = command
             .output()
             .expect("git deve essere disponibile nei test");
@@ -4380,6 +4448,76 @@ mod tests {
         assert!(!repo.root.join("untracked-lane.txt").exists());
     }
 
+
+    /// P0-1: `GIT_DIR`/`GIT_WORK_TREE` ereditati dal processo padre (un hook,
+    /// un terminale che lancia Studio) non devono spostare un comando git su
+    /// un altro repository. Si impostano sul `Command`, come li erediterebbe
+    /// il figlio, e `sanitize` deve toglierli.
+    #[test]
+    fn git_dir_ereditato_non_cambia_repository() {
+        let repo = repository(true);
+        let other = repository(true);
+        let expected = String::from_utf8_lossy(
+            &test_git(&repo.root, &["rev-parse", "--show-toplevel"]).stdout,
+        )
+        .trim()
+        .to_string();
+
+        let mut command = Command::new("git");
+        command
+            .current_dir(&repo.root)
+            .args(["rev-parse", "--show-toplevel"])
+            .env("GIT_DIR", other.root.join(".git"))
+            .env("GIT_WORK_TREE", &other.root);
+        crate::git_env::sanitize(&mut command);
+        let out = command.output().expect("git nei test");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            expected,
+            "GIT_DIR ereditato ha spostato il comando sul repository sbagliato"
+        );
+    }
+
+    /// P0-2: con un rebase a meta' nella corsia (o un merge nel checkout
+    /// principale) la pipeline non deve committare ne' spostare il target.
+    #[test]
+    fn integrazione_rifiutata_con_operazione_in_corso() {
+        let repo = repository(true);
+        let created = create_sync(create_args(&repo, "rb02")).unwrap();
+        let worktree = PathBuf::from(&created.worktree_path);
+        commit_file(&worktree, "nota-rb.txt", "corsia\n", "lavoro corsia");
+        let target_before = sha_of(&repo.root);
+
+        let rebase_dir = crate::github::copies::git_path(&worktree, "rebase-merge")
+            .expect("percorso rebase-merge della corsia");
+        fs::create_dir_all(&rebase_dir).unwrap();
+        let error = lane_integrate::land_sync(land_request(
+            &repo,
+            &created.worktree_path,
+            "rb02",
+            "Obiettivo",
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, WorktreeErrorCode::OperationInProgress);
+        assert_eq!(sha_of(&repo.root), target_before, "il target non deve muoversi");
+        assert!(!repo.root.join("nota-rb.txt").exists());
+        fs::remove_dir_all(&rebase_dir).unwrap();
+
+        let merge_head = crate::github::copies::git_path(&repo.root, "MERGE_HEAD")
+            .expect("percorso MERGE_HEAD del checkout principale");
+        fs::write(&merge_head, format!("{target_before}\n")).unwrap();
+        let error = lane_integrate::land_sync(land_request(
+            &repo,
+            &created.worktree_path,
+            "rb02",
+            "Obiettivo",
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, WorktreeErrorCode::OperationInProgress);
+        assert_eq!(sha_of(&repo.root), target_before, "il target non deve muoversi");
+        let _ = fs::remove_file(&merge_head);
+    }
 
     fn subjects_of(cwd: &Path) -> Vec<String> {
         String::from_utf8_lossy(&test_git(cwd, &["log", "--format=%s"]).stdout)

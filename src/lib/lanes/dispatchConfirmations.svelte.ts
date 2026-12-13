@@ -6,18 +6,14 @@
  * Rispondere su una superficie chiude immediatamente la conferma anche sull'altra.
  */
 
-import type { RemoteDispatchConfirmation, RemoteAgentState } from '$remote-protocol';
-import type { ConcurrencyWarning } from '#lib/lanes/queueDispatch.ts';
+import type { RemoteDispatchConfirmation } from '$remote-protocol';
 import type { ProjectProfileReview } from '#lib/lanes/laneProfile.ts';
 
 export interface ConcurrencyPrompt {
 	id: string;
 	projectId: string;
 	taskId: string;
-	mode: 'busy-main' | 'concurrency';
 	taskTitle: string;
-	warning: ConcurrencyWarning | null;
-	activeLanes: Array<{ laneId: string; title: string; modelLabel: string | null; state: RemoteAgentState }>;
 	forceLane: { laneId: string; title: string } | null;
 	follow: boolean;
 	/**
@@ -71,12 +67,8 @@ class DispatchConfirmationsStore {
 	}
 
 	findConfirmation(confirmationId: string):
-		| { kind: 'concurrency'; prompt: ConcurrencyPrompt }
 		| { kind: 'local_files'; prompt: ProfilePrompt }
 		| null {
-		if (this.concurrencyPrompt?.id === confirmationId) {
-			return { kind: 'concurrency', prompt: this.concurrencyPrompt };
-		}
 		if (this.profilePrompt?.id === confirmationId) {
 			return { kind: 'local_files', prompt: this.profilePrompt };
 		}
@@ -85,19 +77,8 @@ class DispatchConfirmationsStore {
 
 	getConfirmationsForProject(projectId: string): RemoteDispatchConfirmation[] {
 		const result: RemoteDispatchConfirmation[] = [];
-		if (
-			this.concurrencyPrompt &&
-			this.concurrencyPrompt.projectId === projectId &&
-			this.concurrencyPrompt.mode === 'concurrency'
-		) {
-			result.push({
-				id: this.concurrencyPrompt.id,
-				kind: 'concurrency',
-				taskId: this.concurrencyPrompt.taskId,
-				taskTitle: this.concurrencyPrompt.taskTitle,
-				activeLanes: this.concurrencyPrompt.activeLanes
-			});
-		}
+		// Nessuna conferma «agenti simultanei»: l'host pubblica solo i file
+		// locali del worktree (RAM-002).
 		if (this.profilePrompt && this.profilePrompt.projectId === projectId) {
 			result.push({
 				id: this.profilePrompt.id,

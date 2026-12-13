@@ -15,12 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
 /// Intervallo di polling Git di sicurezza ridotto a 1 minuto (quando non vi sono eventi filesystem su .git o in worktree con gitdir esterno).
 const GIT_POLL_INTERVAL_MS: i64 = 60_000;
 
@@ -989,17 +983,10 @@ fn run_git_bounded(
     args: &[&str],
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(cwd);
+    let mut cmd = crate::git_env::command(cwd);
     cmd.args(args);
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.env("GCM_INTERACTIVE", "Never");
-    cmd.env("LC_ALL", "C");
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::git_env::no_prompt_at_all(&mut cmd);
+    crate::git_env::english(&mut cmd);
 
     let mut child = cmd
         .stdout(std::process::Stdio::piped())

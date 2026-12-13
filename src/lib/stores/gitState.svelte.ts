@@ -49,6 +49,8 @@ export interface GitStateSnapshot {
 	isGit: boolean;
 	branch: string;
 	upstream: string | null;
+	/** Upstream configurato ma con il rif sparito sul remoto (RAM-016). */
+	upstreamGone?: boolean;
 	ahead: number;
 	behind: number;
 	incomingCommits: {

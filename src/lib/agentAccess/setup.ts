@@ -192,19 +192,12 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			};
 		},
 		confirmationFor: (projectId, taskId) => {
-			for (const id of [`local_files:${taskId}`, `concurrency:${taskId}`]) {
-				const found = dispatchConfirmationsStore.findConfirmation(id);
-				if (!found || found.prompt.projectId !== projectId) continue;
-				return {
-					id,
-					kind: found.kind,
-					message:
-						found.kind === 'local_files'
-							? m.l10n_state_run_task_profile_consent()
-							: m.l10n_state_run_task_confirm_concurrency()
-				};
-			}
-			return null;
+			// Nessun soft-cap di agenti (RAM-002): l'unica conferma che il
+			// dispatcher puo' ancora chiedere e' il consenso sui file locali.
+			const id = `local_files:${taskId}`;
+			const found = dispatchConfirmationsStore.findConfirmation(id);
+			if (!found || found.prompt.projectId !== projectId) return null;
+			return { id, kind: found.kind, message: m.l10n_state_run_task_profile_consent() };
 		},
 		// Stesso dispatcher della coda e del telefono, destinazione predefinita:
 		// Principale se libera, worktree nuovo se un altro agente ci lavora.
