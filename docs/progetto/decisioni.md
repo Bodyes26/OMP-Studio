@@ -65,3 +65,5 @@ Abbinamento in rete locale confermato su entrambi gli schermi; commit di fine tu
 PERF-016: negli switch di progetto niente confronto di righe, nelle corsie solo differenze; testo sempre visibile. I divisori aggiornano la resa una volta per frame e salvano al rilascio, per evitare scritture sulle copie a ogni evento. Fonte: richiesta di fluidità del 12 dicembre e prove in docs/requisiti/prestazioni.md. [sessione 01a26a47]
 
 Il π di pietra lega installazione, ingresso e cambio macchina. Nell’area di lavoro si privilegiano testo, selezione e focus; niente rumore di fondo in movimento. Fonte: richiesta utente del 12 dicembre, R-MI-81 e IWN-007. [sessione 01a26a63]
+
+Studio Remote: separare il gesto per aprire la chat da quello per espandere rami e lavori, anche quando si attende una risposta. Conteggio ed elenco derivano dalla stessa coda unita. Durante il ricaricamento la posizione nel blocco distingue i frammenti già inclusi dalle ripetizioni intenzionali. [sessione 01a26eaf]
