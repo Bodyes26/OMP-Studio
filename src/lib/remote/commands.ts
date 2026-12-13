@@ -831,7 +831,7 @@ export async function handleRemoteCommand(
 }
 
 export interface RemoteCommandSetupOptions {
-	clearAttentionRequest?: (projectId: string, laneId: string | null) => void;
+	clearAttentionRequest?: (projectId: string, laneId: string | null, requestId: string) => void;
 }
 
 /**
@@ -876,7 +876,7 @@ export function createRemotePromptResolver(options: RemoteCommandSetupOptions = 
 			laneId: laneId ?? undefined
 		});
 		if (handled) {
-			options.clearAttentionRequest?.(projectId, laneId);
+			options.clearAttentionRequest?.(projectId, laneId, requestId);
 			return true;
 		}
 		return false;

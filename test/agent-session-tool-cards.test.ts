@@ -83,6 +83,23 @@ function toolCard(session: Session, toolCallId: string) {
 }
 
 describe('Card dei tool (S4-09)', () => {
+	it('una chat remota aperta a metà esecuzione riceve la card finale, la chiusura non ferma il desktop', async () => {
+		const { session, client } = await openSession('/tmp/card-remote');
+		client.emit({ type: 'agent_start' });
+		client.emit({ type: 'turn_start' });
+		client.emit({ type: 'tool_execution_start', toolCallId: 'live', toolName: 'bash', args: { command: 'ls' } });
+		const outputs: Array<string | null | undefined> = [];
+		const stop = session.subscribeRemoteChat((event) => {
+			if (event.kind === 'message') outputs.push(event.message.tool?.output);
+		});
+		client.emit({ type: 'tool_execution_end', toolCallId: 'live', toolName: 'bash',
+			result: { content: [{ type: 'text', text: 'file.txt' }] } });
+		stop();
+		client.emit({ type: 'tool_execution_start', toolCallId: 'local', toolName: 'bash', args: { command: 'pwd' } });
+		assert.deepEqual(outputs, ['file.txt']);
+		assert.equal(toolCard(session, 'local')?.running, true);
+	});
+
 	it('una card finita esce dall indice delle vive: un update in ritardo non la riscrive', async () => {
 		const { session, client } = await openSession('/tmp/card-potata');
 		client.emit({ type: 'agent_start' });

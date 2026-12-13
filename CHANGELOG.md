@@ -12,6 +12,13 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ## [Unreleased]
 
 ### Fixed
+
+- La chat conserva la bozza di testo passando al terminale e tornando alla GUI. Ctrl+Tab cambia progetto senza scegliere un suggerimento e la conferma di un carattere in composizione non invia il messaggio.
+- Una domanda in corso torna utilizzabile dopo il ricollegamento e una risposta in ritardo non nasconde la domanda successiva (ASK-003, ASK-009, R-MI-07).
+- Cambiando macchina, un’apertura in ritardo non ruba la selezione e una conferma scaduta non autorizza un nuovo avvio (R-MI-11, R-MI-21, R-MI-62).
+- Studio Remote separa l’apertura della chat da quella di rami e lavori, conta una sola volta i lavori replicati e distingue le copie offline (R-REM-03, R-REM-17, R-REM-18, R-REM-19).
+- Studio Remote conserva le bozze per macchina e ramo, riallinea la diretta allo storico e riprova le connessioni bloccate. Se il lavoro è già stato creato, riprovare l’avvio non ne crea un altro (R-REM-05, R-REM-09, R-REM-20, R-REM-22).
+- Hermes e gli altri client MCP ricevono risposte lunghe complete e distinguono le letture da riprovare dalle azioni con esito incerto. Ridurre i permessi ferma anche i comandi ancora in attesa (R-AGA-04, R-AGA-05, R-AGA-14).
 - Con omp 19.5 o successivo (dove le modifiche ai file usano il formato `@@:open`) il Laboratorio non blocca più ogni modifica dopo l'approvazione del brief, la modalità Piano lascia di nuovo modificare il file del piano con `edit`, la scheda di una modifica in corso mostra il file e l'avviso di fine turno riconosce i file delicati toccati.
 
 ## [1.11.0] - 2026-12-12

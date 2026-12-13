@@ -228,7 +228,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	/** Spegnimento o revoca arrivati mentre il comando era in volo: niente effetti (RV11-19). */
 	async function stillAllowed(event: AgentCommandEvent): Promise<void> {
 		if (await ctx.commandAlive(event.commandId)) return;
-		throw new AgentAccessFailure('studio_unavailable', 'Agent access was turned off or this client was revoked', {
+		throw new AgentAccessFailure('studio_unavailable', 'Agent access was disabled, revoked or restricted', {
 			outcome: 'none'
 		});
 	}

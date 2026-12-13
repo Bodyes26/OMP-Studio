@@ -104,7 +104,7 @@ export function applyChatEvent(
 ): RemoteChatMessage[] {
 	if (event.kind === 'message') {
 		const norm = normalizeMessage(event.message);
-		const idx = messages.findIndex((m) => m.id === norm.id);
+		const idx = messages.at(-1)?.id === norm.id ? messages.length - 1 : messages.findIndex((m) => m.id === norm.id);
 		if (idx >= 0) {
 			const next = [...messages];
 			next[idx] = norm;
@@ -114,34 +114,29 @@ export function applyChatEvent(
 	}
 
 	if (event.kind === 'delta') {
-		const idx = messages.findIndex((m) => m.id === event.messageId);
+		// In streaming quasi tutti i frammenti riguardano la coda, anche dopo molte pagine.
+		const idx = messages.at(-1)?.id === event.messageId
+			? messages.length - 1
+			: messages.findIndex((m) => m.id === event.messageId);
 		const blockType = event.block ?? 'text';
-
-		if (idx < 0) {
-			// Messaggio assistente nuovo iniziato via delta
-			const newMsg: RemoteChatMessage = {
-				id: event.messageId,
-				role: 'assistant',
-				text: blockType === 'text' ? event.text : '',
-				toolName: null,
-				timestamp: Date.now(),
-				blocks: [{ type: blockType, text: event.text }]
-			};
-			return [...messages, newMsg];
-		}
-
-		const existing = messages[idx];
+		const existing: RemoteChatMessage = idx >= 0 ? messages[idx] : {
+			id: event.messageId, role: 'assistant', text: '', toolName: null, timestamp: Date.now()
+		};
 		const blocks = existing.blocks ? [...existing.blocks] : [];
 
 		if (event.index !== undefined) {
-			// Indice di blocco esplicito
+			// Il primo frammento ricevuto dopo una riconnessione puo' non essere il primo blocco.
+			if (!Number.isSafeInteger(event.index) || event.index < 0 || event.index > 30_000) return messages;
 			while (blocks.length <= event.index) {
 				blocks.push({ type: blockType, text: '' });
 			}
 			const target = blocks[event.index];
+			// Una pagina puo' includere solo l'inizio di un lotto di delta.
+			const overlap = event.offset === undefined ? 0 : Math.max(0, target.text.length - event.offset);
+			if (overlap >= event.text.length) return messages;
 			blocks[event.index] = {
-				type: target.type || blockType,
-				text: target.text + event.text
+				type: target.text ? target.type : blockType,
+				text: target.text + event.text.slice(overlap)
 			};
 		} else if (blocks.length > 0 && blocks[blocks.length - 1].type === blockType) {
 			// Accoda all'ultimo blocco se dello stesso tipo
@@ -156,10 +151,10 @@ export function applyChatEvent(
 		}
 
 		// Aggiorna anche il testo complessivo (solo parti text)
-		const newText = blocks
-			.filter((b) => b.type === 'text')
-			.map((b) => b.text)
-			.join('');
+		let newText = '';
+		for (const block of blocks) {
+			if (block.type === 'text') newText += block.text;
+		}
 
 		const updated: RemoteChatMessage = {
 			...existing,
@@ -167,6 +162,7 @@ export function applyChatEvent(
 			blocks
 		};
 
+		if (idx < 0) return [...messages, updated];
 		const next = [...messages];
 		next[idx] = updated;
 		return next;
@@ -284,7 +280,7 @@ export function groupMessages(messages: RemoteChatMessage[]): {
 		items.push({
 			kind: 'tool-group',
 			id: `tg-${currentToolBatch[0].id}`,
-			messages: [...currentToolBatch],
+			messages: currentToolBatch,
 			summary
 		});
 		currentToolBatch = [];

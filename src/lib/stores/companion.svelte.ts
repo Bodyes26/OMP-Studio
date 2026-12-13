@@ -329,8 +329,8 @@ class CompanionStore {
 	}
 
 	/** Rimuove la richiesta di attenzione quando risolta. Converge come `setAttentionRequest`. */
-	clearAttentionRequest(projectId: string, laneId?: string | null) {
-		const next = removeAttentionRequest(this.attentionRequests, projectId, laneId);
+	clearAttentionRequest(projectId: string, laneId?: string | null, requestId?: string) {
+		const next = removeAttentionRequest(this.attentionRequests, projectId, laneId, requestId);
 		if (!next) return;
 		this.attentionRequests = next;
 		this.broadcastState();
@@ -344,14 +344,15 @@ class CompanionStore {
 		requestId?: string | null,
 		sessionId?: string | null
 	) {
-		this.clearAttentionRequest(projectId, laneId);
+		if (!requestId) this.clearAttentionRequest(projectId, laneId);
 		if (requestId && promptBus.hasPending(requestId)) {
 			const handled = await promptBus.resolveRequest(requestId, response as PromptAnswer, {
 				projectId,
 				laneId: laneId ?? undefined,
 				sessionId: sessionId ?? undefined
 			});
-			if (handled) return;
+			if (handled) this.clearAttentionRequest(projectId, laneId, requestId);
+			return;
 		}
 		if (requestId) {
 			// Una domanda scaduta e sostituita da una nuova nella stessa corsia:
@@ -391,10 +392,9 @@ class CompanionStore {
 	/** Invia la risposta all'agente tramite requestId esatto su PromptBus (first-response-wins). */
 	async respondPrompt(requestId: string, answer: PromptAnswer, laneId?: string | null): Promise<boolean> {
 		const req = promptBus.getRequest(requestId);
-		if (req) {
-			this.clearAttentionRequest(req.projectId, req.laneId ?? laneId);
-		}
-		return await promptBus.resolveRequest(requestId, answer, { laneId: laneId ?? undefined });
+		const handled = await promptBus.resolveRequest(requestId, answer, { laneId: laneId ?? undefined });
+		if (handled && req) this.clearAttentionRequest(req.projectId, req.laneId ?? laneId, requestId);
+		return handled;
 	}
 	/** Aggiorna la bozza del modulo su PromptBus e nello stato locale. */
 	updateFormDraft(requestId: string, draft: AskFormDraft) {

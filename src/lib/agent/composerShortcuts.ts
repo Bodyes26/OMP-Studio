@@ -35,6 +35,34 @@ export function letterChordLabel(isMac: boolean): string {
 	return isMac ? '⌃+⌥' : 'Alt';
 }
 
+/**
+ * Ctrl+Tab / Ctrl+Shift+Tab (Cmd+Tab non arriva qui: lo prende il sistema):
+ * il cambio progetto e' del guscio. Va riconosciuto prima della palette dei
+ * suggerimenti, che altrimenti intercetta Tab e sceglie una voce mentre il
+ * guscio cambia progetto.
+ */
+export function isShellProjectTab(e: ModifierState & { key: string }): boolean {
+	return e.key === 'Tab' && (e.ctrlKey || e.metaKey);
+}
+
+/**
+ * Vero per un campo di testo dentro il composer (ricerca modello, percorso
+ * dello sfogliatore allegati, editor del loop): li' i tasti appartengono al
+ * campo e le scorciatoie della GUI non devono rubarli. L'editor
+ * contenteditable del composer non e' un campo da proteggere: e' la superficie
+ * dove Invio, Alt+lettera e Ctrl+lettera valgono.
+ */
+export function isComposerTextField(el: unknown): boolean {
+	if (!el || typeof el !== 'object') return false;
+	const node = el as { tagName?: unknown; isContentEditable?: unknown; closest?: unknown };
+	const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+	if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+	if (node.isContentEditable === true) return false;
+	return typeof node.closest === 'function'
+		? Boolean((node.closest as (selector: string) => unknown)('input, textarea'))
+		: false;
+}
+
 // Lettere che con Ctrl+Alt (Ctrl+Opzione su Mac) aprono pannelli del guscio
 // (src/routes/+page.svelte). Su Mac la stessa combinazione e' anche quella
 // delle scorciatoie del composer: le due si separano per fuoco.

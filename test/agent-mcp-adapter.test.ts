@@ -1,13 +1,13 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
-import { createServer, type Server } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 
-import { callTool, listTools } from '../agent-mcp/studio-mcp.mjs';
+import { callStudio, callTool, listTools, loadCredential } from '../agent-mcp/studio-mcp.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOKEN = 'a'.repeat(64);
@@ -32,6 +32,12 @@ function credential(name: string, socket: string): string {
 	const path = join(dir, `${name}.json`);
 	writeFileSync(path, JSON.stringify({ version: 1, hostId: 'host-1', socket, clientId: 'c-test', clientName: 'Hermes test', token: TOKEN }));
 	return path;
+}
+
+function listen(server: Server, socket: string): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	server.listen(socket, resolve);
+	return promise;
 }
 
 /** Finto Studio: risponde con `reply` e registra le richieste. */
@@ -73,6 +79,87 @@ describe('adapter MCP di Studio', () => {
 		const error = errorOf(result);
 		assert.equal(error.code, 'studio_unavailable');
 		assert.equal(error.outcome, 'none');
+	});
+
+	it('un timeout di lettura e ripetibile, quello di un\'azione resta sconosciuto', async () => {
+		const socket = join(dir, 'hang.sock');
+		const server = createServer(() => {});
+		await listen(server, socket);
+		try {
+			const loaded = loadCredential(credential('hang', socket));
+			if (!loaded.ok) assert.fail('la credenziale deve caricarsi');
+			const read = await callStudio(loaded.credential, 'get_job', {}, 50);
+			assert.equal(read.ok, false);
+			assert.equal(read.error.code, 'timeout');
+			assert.equal(read.error.outcome, 'none');
+			assert.match(String(read.error.message), /read can be repeated/);
+			const write = await callStudio(loaded.credential, 'enqueue', {}, 50);
+			assert.equal(write.ok, false);
+			assert.equal(write.error.code, 'timeout');
+			assert.equal(write.error.outcome, 'unknown');
+			assert.match(String(write.error.message), /idempotencyKey/);
+		} finally {
+			server.close();
+		}
+	});
+
+	it('una credenziale con socket vuoto e rifiutata senza chiamare Studio', async () => {
+		const path = join(dir, 'empty-socket.json');
+		writeFileSync(path, JSON.stringify({ version: 1, hostId: 'host-1', socket: '', clientId: 'c-test', token: TOKEN }));
+		const result = (await callTool('studio_status', {}, { OMP_STUDIO_MCP_CREDENTIAL: path }, ['node', 'x'])) as ToolResult;
+		assert.equal(errorOf(result).code, 'unauthenticated');
+	});
+
+	it('un tool sconosciuto risponde con un errore strutturato, non un errore di protocollo', async () => {
+		const result = (await callTool('studio_shell', {}, {}, ['node', 'x'])) as ToolResult;
+		const error = errorOf(result);
+		assert.equal(error.code, 'unsupported');
+		assert.equal(error.outcome, 'none');
+	});
+
+	it('tiene separate le risposte di chiamate simultanee, anche fuori ordine', async () => {
+		const socket = join(dir, 'parallel.sock');
+		// La risposta di get_job resta in attesa finche' status non ha risposto:
+		// le due chiamate si completano in ordine inverso, senza attese a tempo.
+		let slow: Socket | null = null;
+		let fastDone = false;
+		const flushSlow = () => {
+			if (!fastDone || !slow) return;
+			const connection = slow;
+			slow = null;
+			connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { marker: 'slow' } })}\n`);
+		};
+		const server = createServer((connection) => {
+			createInterface({ input: connection }).once('line', (line) => {
+				const request = JSON.parse(line) as Record<string, unknown>;
+				if (request.op === 'get_job') {
+					slow = connection;
+					flushSlow();
+					return;
+				}
+				fastDone = true;
+				connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { marker: 'fast' } })}\n`);
+				flushSlow();
+			});
+		});
+		await listen(server, socket);
+		try {
+			const env = { OMP_STUDIO_MCP_CREDENTIAL: credential('parallel', socket) };
+			const [jobs, status] = await Promise.all([
+				callTool('studio_get_job', { projectId: '/p', jobId: 'j1' }, env, ['node', 'x']),
+				callTool('studio_status', {}, env, ['node', 'x'])
+			]);
+			const jobResult = jobs as ToolResult;
+			const statusResult = status as ToolResult;
+			const jobMeta = jobResult.structuredContent ?? {};
+			const statusMeta = statusResult.structuredContent ?? {};
+			assert.equal(jobMeta.marker, 'slow');
+			assert.equal(jobMeta.jobId, undefined);
+			assert.equal(statusMeta.marker, 'fast');
+			assert.ok(statusMeta.capabilities);
+		} finally {
+			server.close();
+		}
 	});
 
 	it('passa gli errori strutturati di Studio e non espone mai il token', async () => {
@@ -125,6 +212,32 @@ describe('adapter MCP di Studio', () => {
 		}
 	});
 
+	it('un messaggio JSON valido ma non JSON-RPC non chiude l\'adapter', async () => {
+		const child = spawn(process.execPath, [join(ROOT, 'agent-mcp', 'studio-mcp.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
+		const lines = createInterface({ input: child.stdout });
+		const replies: Record<string, unknown>[] = [];
+		const got = Promise.withResolvers<void>();
+		const exited = Promise.withResolvers<number | null>();
+		lines.on('line', (line) => {
+			replies.push(JSON.parse(line) as Record<string, unknown>);
+			if (replies.length === 2) got.resolve();
+		});
+		child.on('exit', exited.resolve);
+		child.stdin.write('null\n');
+		child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' })}\n`);
+		const first = await Promise.race([got.promise.then(() => 'replies' as const), exited.promise.then(() => 'exit' as const)]);
+		assert.equal(first, 'replies', 'l\'adapter non deve terminare su un messaggio non valido');
+		child.stdin.end();
+		assert.equal(await exited.promise, 0);
+		assert.equal(replies[0].id, null);
+		const invalid = replies[0].error;
+		assert.equal(typeof invalid, 'object');
+		assert.ok(invalid !== null && 'code' in invalid);
+		assert.equal(invalid.code, -32600);
+		assert.equal(replies[1].id, 3);
+		assert.deepEqual(replies[1].result, {});
+	});
+
 	it('parla MCP su stdio: handshake ed elenco dei tool, nessun tool generico', async () => {
 		const child = spawn(process.execPath, [join(ROOT, 'agent-mcp', 'studio-mcp.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
 		const lines = createInterface({ input: child.stdout });
@@ -149,6 +262,34 @@ describe('adapter MCP di Studio', () => {
 });
 
 describe('adapter MCP di Studio: chiusura di stdin', () => {
+	it('consegna una risposta grande anche se il client chiude stdin subito', async () => {
+		const blob = 'x'.repeat(1024 * 1024);
+		const socket = join(dir, 'large.sock');
+		const server = createServer((connection) => {
+			createInterface({ input: connection }).once('line', () => {
+				connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { frontendReady: true, blob } })}\n`);
+			});
+		});
+		await listen(server, socket);
+		try {
+			const child = spawn(process.execPath, [join(ROOT, 'agent-mcp', 'studio-mcp.mjs')], {
+				stdio: ['pipe', 'pipe', 'inherit'],
+				env: { OMP_STUDIO_MCP_CREDENTIAL: credential('large', socket) }
+			});
+			let out = '';
+			child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+			child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'studio_status', arguments: {} } })}\n`);
+			const exited = Promise.withResolvers<number | null>();
+			child.on('exit', exited.resolve);
+			const code = await exited.promise;
+			assert.equal(code, 0);
+			const reply = JSON.parse(out.trim()) as { id: number; result: ToolResult };
+			assert.equal(reply.id, 9);
+			assert.equal(reply.result.structuredContent?.blob, blob);
+		} finally {
+			server.close();
+		}
+	});
 	it('risponde alle chiamate in corso anche se il client chiude stdin subito', async () => {
 		const socket = join(dir, 'slow.sock');
 		const server = createServer((connection) => {

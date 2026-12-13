@@ -340,6 +340,10 @@ I comandi che le istanze di Studio si scambiano sul collegamento fra computer (`
 
 **Accettazione:** un `write_queue` inviato al relay da un dispositivo abbinato torna rifiutato e non scrive nulla; lo stesso comando arrivato a Studio dal bridge del relay viene rifiutato.
 
+## Verifiche mirate del 2026-12-13
+
+R-REM-03/05/09/17–22 — WebKit, componenti reali a 320 px con dati di prova: una voce per il lavoro replicato, ramo offline disabilitato, ramo online apre la destinazione scelta e invio del testo al gestore. Superati `relay/web/test/{chat,connection,multiMachine,work}.test.ts` (sovrapposizione storico/diretta, timeout, coda e ritentativo) e `relay/test/{chat,multiMachine,task-delivery}.test.ts`. Non è una prova su telefono fisico abbinato.
+
 ## R-REM-25 — Codice del telefono generato dal desktop
 
 **Fonti:** F31 del registro multi-istanza (2026-11-23). Precisa R-REM-16.

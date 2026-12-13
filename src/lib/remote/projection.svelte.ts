@@ -8,6 +8,7 @@
  */
 
 import { buildHostState, buildLaneStates, type LaneStateInput } from './projection';
+import { snapshotPublisher } from './snapshotPublisher';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { remoteStore } from './remoteStore.svelte';
 import { remoteBridge } from './bridge';
@@ -62,21 +63,12 @@ function laneStateRow(
 	};
 }
 
-/** Attesa massima della pubblicazione: oltre, lo stato parte comunque (S3-link-front-10). */
-const PROJECTION_MAX_WAIT_MS = 1500;
-
 /**
  * Avvia la sincronizzazione continua dello stato verso il relay.
  * Restituisce una funzione per arrestare l'effetto e annullare timer pendenti.
  */
 export function startRemoteProjection(options: RemoteProjectionOptions = {}): () => void {
-	let lastPublishedJson = '';
-	let publishing = Promise.resolve();
-	let disposed = false;
-	// Codice della WebView: il timer e' quello del browser, non il tipo di Node.
-	let debounceTimer: number | null = null;
-	/** Quando e' arrivato il primo evento della raffica: l'attesa massima parte da qui. */
-	let burstStartedAt = 0;
+	const publisher = snapshotPublisher();
 	let themeAnchors = $state(getCurrentAnchors());
 	const unlistenTheme = onThemeChange(() => {
 		themeAnchors = getCurrentAnchors();
@@ -89,9 +81,7 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			const phoneEnabled = enabled && paired;
 			const desktopEnabled = linkStore.status.enabled;
 			if (!phoneEnabled && !desktopEnabled) {
-				window.clearTimeout(debounceTimer ?? undefined);
-				debounceTimer = null;
-				lastPublishedJson = '';
+				publisher.reset();
 				return;
 			}
 
@@ -312,44 +302,27 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				openItems
 			};
 			const desktopJson = desktopEnabled ? JSON.stringify(desktopState) : '';
-			const json = JSON.stringify([phoneEnabled ? hostState : null, desktopJson]);
-			if (json === lastPublishedJson) return;
-
-			// Debounce con attesa massima (S3-link-front-10): con eventi piu'
-			// fitti del debounce la pubblicazione aspettava una pausa che non
-			// arrivava mai, e l'altra macchina restava su uno stato vecchio.
-			const burstNow = Date.now();
-			if (debounceTimer === null) burstStartedAt = burstNow;
-			window.clearTimeout(debounceTimer ?? undefined);
-			const wait = Math.max(0, Math.min(400, burstStartedAt + PROJECTION_MAX_WAIT_MS - burstNow));
-			debounceTimer = window.setTimeout(() => {
-				debounceTimer = null;
-				burstStartedAt = 0;
-				publishing = publishing.then(async () => {
-					if (disposed) return;
-					try {
-						await Promise.all([
-							...(phoneEnabled ? [remoteBridge.publishState(hostState)] : []),
-							...(desktopEnabled ? [invoke('link_publish_state', { state: desktopJson })] : [])
-						]);
-						lastPublishedJson = json;
-					} catch (err) {
-						console.warn('[remote] publishState fallito:', err);
-					}
-				});
-			}, wait);
-
-			return () => {
-				window.clearTimeout(debounceTimer ?? undefined);
-				debounceTimer = null;
-			};
+			// desktopState contiene gia' hostState: basta distinguere i destinatari.
+			const key = desktopEnabled ? (phoneEnabled ? 'both:' : 'desktop:') + desktopJson
+				: JSON.stringify(hostState);
+			publisher.schedule(key, async () => {
+				if (phoneEnabled && desktopEnabled) {
+					const results = await Promise.allSettled([
+						remoteBridge.publishState(hostState),
+						invoke('link_publish_state', { state: desktopJson })
+					]);
+					for (const result of results) if (result.status === 'rejected') throw result.reason;
+				} else if (phoneEnabled) {
+					await remoteBridge.publishState(hostState);
+				} else {
+					await invoke('link_publish_state', { state: desktopJson });
+				}
+			});
 		});
 	});
 
 	return () => {
-		disposed = true;
-		window.clearTimeout(debounceTimer ?? undefined);
-		debounceTimer = null;
+		publisher.reset();
 		cleanupRoot();
 		unlistenTheme();
 	};

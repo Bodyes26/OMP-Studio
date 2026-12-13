@@ -156,6 +156,18 @@ describe('R-REM-17: un elenco solo, un progetto una volta sola', () => {
 });
 
 describe('R-REM-18: apertura ed espansione', () => {
+	it('espande anche un solo ramo spento senza coda, invece di entrare in una chat irraggiungibile', () => {
+		const solo = groupProjects([host('h-mac', false)], hostStates).find((group) => group.name === 'Only Mac')!;
+		expect(decideGroupOpenTarget(solo)).toEqual({ action: 'expand' });
+	});
+
+	it('cerca solo la copia richiesta senza identità e ignora snapshot di host rimossi', () => {
+		const states = { a: { state: state([project({ id: 'same' })]) }, b: { state: state([project({ id: 'same' })]) } };
+		const both = [host('a', true), host('b', true)];
+		expect(groupForProject(both, states, 'b', 'same')).toEqual(groupProjects(both, states)[1]);
+		expect(groupForProject([both[0]!], states, 'b', 'same')).toBeNull();
+	});
+
 	it('apre la copia che aspetta una risposta, non l’ultima usata', () => {
 		const both = [host('h-mac', true, 'Mac'), host('h-pc', true, 'PC')];
 		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
@@ -189,6 +201,18 @@ describe('R-REM-18: apertura ed espansione', () => {
 });
 
 describe('R-REM-19: coda unica con la macchina del lavoro', () => {
+	it('non ripropone un avvio già effettuato e rispetta la successiva rimessa in coda', () => {
+		const states = {
+			a: { state: state([project({ id: 'a', identity: 'repo', tasks: [task({ id: 't', updatedAt: 10 })] })]) },
+			b: { state: state([project({ id: 'b', identity: 'repo', tasks: [task({ id: 't', updatedAt: 11, status: 'dispatching' })] })]) }
+		};
+		const both = [host('a', true), host('b', true)];
+		const group = groupForProject(both, states, 'a', 'a')!;
+		expect(mergedTasks(group)).toEqual([]);
+		group.copies[0]!.project.tasks![0]!.updatedAt = 12;
+		expect(mergedTasks(group).map(({ copy }) => copy.hostId)).toEqual(['a']);
+	});
+
 	it('tiene la copia più recente di ogni lavoro', () => {
 		const shared = groupProjects(hosts, hostStates).find((group) => group.isShared)!;
 		const tasks = mergedTasks(shared);

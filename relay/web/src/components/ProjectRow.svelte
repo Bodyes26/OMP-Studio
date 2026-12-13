@@ -17,8 +17,7 @@
 		getWorkingProviders,
 		laneLabel,
 		normalizeProvider,
-		providerDisplayName,
-		queuedTaskCount
+		providerDisplayName
 	} from '../projectHelpers.ts';
 	import {
 		decideGroupOpenTarget,
@@ -71,12 +70,13 @@
 		}
 	}
 	const machines = $derived(machineOptions(group));
-	const isExpandable = $derived(lanes.length > 1 || tasks.length > 0 || deferred.length > 0);
+	const target = $derived(decideGroupOpenTarget(group));
 	const status = $derived(group.status);
 
 	// Riga meta: stato, contesto, coda e macchine, come R-REM-02.
 	const contextText = $derived.by(() => {
-		const waiting = lanes.find((entry) => entry.status === 'question');
+		const waiting = lanes.find((entry) => entry.copy.online && entry.status === 'question')
+			?? lanes.find((entry) => entry.status === 'question');
 		if (waiting) {
 			const summary = getLaneSummary(waiting.copy.project, waiting.lane);
 			return group.isShared
@@ -86,7 +86,7 @@
 		const working = lanes.filter((entry) => entry.status === 'working');
 		if (working.length > 1) return t('branchesWorking', { count: working.length });
 		const first = working[0] ?? lanes[0];
-		return first ? getLaneSummary(first.copy.project, first.lane) : '';
+		return first ? getLaneSummary(first.copy.project, first.lane, false) : '';
 	});
 
 	const statusLabel = $derived(
@@ -97,9 +97,7 @@
 				: t('projectStatusIdle')
 	);
 
-	const queuedCount = $derived(
-		group.copies.reduce((sum, copy) => sum + queuedTaskCount(copy.project), 0)
-	);
+	const queuedCount = $derived(tasks.length);
 
 	// Percentuali dei provider in uso, ognuna presa dalla macchina che la pubblica (R-REM-23).
 	const providerTokens = $derived.by(() => {
@@ -140,7 +138,6 @@
 				onToggleExpand();
 				return;
 			}
-			const target = decideGroupOpenTarget(group);
 			if (target.action === 'chat') {
 				onOpenBranch(target.hostId, target.projectId, target.laneId);
 			} else {
@@ -148,7 +145,7 @@
 			}
 		}}
 		data-testid={`project-${group.key}`}
-		aria-expanded={isExpandable ? isExpanded : undefined}
+		aria-expanded={target.action === 'expand' || isExpanded ? isExpanded : undefined}
 	>
 		<span class="status-dot {status}" aria-hidden="true"></span>
 
@@ -160,9 +157,15 @@
 				</span>
 			</span>
 			<span class="row-meta">
-				<span class="meta-status {status}-text">{statusLabel}</span>
-				<span class="meta-sep">·</span>
-				<span class="meta-ctx">{contextText}</span>
+				{#if group.reachable}
+					<span class="meta-status {status}-text">{statusLabel}</span>
+				{:else}
+					<span class="meta-offline">{t('offline')}</span>
+				{/if}
+				{#if contextText}
+					<span class="meta-sep">·</span>
+					<span class="meta-ctx">{contextText}</span>
+				{/if}
 				{#if queuedCount > 0}
 					<span class="meta-sep">·</span>
 					<span class="meta-queue">{t('queuedWorkCount', { count: queuedCount })}</span>
@@ -180,24 +183,30 @@
 						{/each}
 					</span>
 				{/if}
-				{#if !group.reachable}
-					<span class="meta-sep">·</span>
-					<span class="meta-offline">{t('offline')}</span>
-				{/if}
 			</span>
 		</span>
 
+	</button>
+	<button
+		type="button"
+		class="details-toggle"
+		aria-label={t('projectDetails', { name: group.name })}
+		aria-expanded={isExpanded}
+		onclick={onToggleExpand}
+	>
 		<span class="chev" class:rot={isExpanded} aria-hidden="true">›</span>
 	</button>
 
-	{#if isExpandable && isExpanded}
+	{#if isExpanded}
 		<div class="expand-pane" transition:accordionFold>
 			<!-- Rami di tutte le copie, ognuno con la sua macchina (R-REM-18) -->
 			<div class="branches-list">
-				{#each lanes as entry (entry.copy.hostId + ':' + entry.lane.id)}
+				{#each lanes as entry (JSON.stringify([entry.copy.hostId, entry.copy.project.id, entry.lane.id]))}
+					{@const summary = getLaneSummary(entry.copy.project, entry.lane, false)}
 					<button
 						type="button"
 						class="branch-item"
+						disabled={!entry.copy.online}
 						onclick={() => onOpenBranch(entry.copy.hostId, entry.copy.project.id, entry.lane.id)}
 						data-testid={`branch-${entry.copy.hostId}-${entry.lane.id}`}
 					>
@@ -213,18 +222,24 @@
 							</span>
 							<span class="branch-meta">
 								<span class="status-dot-mini {entry.status}" aria-hidden="true"></span>
-								<span class="meta-status {entry.status}-text">
-									{entry.status === 'question'
-										? t('projectStatusQuestion')
-										: entry.status === 'working'
-											? t('projectStatusWorking')
-											: t('laneStatusReady')}
-								</span>
-								<span class="meta-sep">·</span>
-								<span class="meta-summary">{getLaneSummary(entry.copy.project, entry.lane)}</span>
+								{#if !entry.copy.online}
+									<span class="meta-offline">{t('offline')}</span>
+								{:else}
+									<span class="meta-status {entry.status}-text">
+										{entry.status === 'question'
+											? t('projectStatusQuestion')
+											: entry.status === 'working'
+												? t('projectStatusWorking')
+												: t('laneStatusReady')}
+									</span>
+								{/if}
+								{#if summary}
+									<span class="meta-sep">·</span>
+									<span class="meta-summary">{summary}</span>
+								{/if}
 							</span>
 						</span>
-						<span class="chev" aria-hidden="true">›</span>
+						{#if entry.copy.online}<span class="chev" aria-hidden="true">›</span>{/if}
 					</button>
 				{/each}
 			</div>
@@ -270,9 +285,30 @@
 </div>
 
 <style>
+	.project-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 44px;
+	}
+
+	.details-toggle {
+		background: transparent;
+		border: none;
+		border-bottom: 1px solid var(--line);
+		cursor: pointer;
+	}
+
+	.details-toggle[aria-expanded='true'] {
+		background: var(--bg-sunken);
+		border-bottom-color: transparent;
+	}
+
+	.branch-item:disabled {
+		cursor: default;
+	}
+
 	.row-btn {
 		display: grid;
-		grid-template-columns: 8px minmax(0, 1fr) auto;
+		grid-template-columns: 8px minmax(0, 1fr);
 		column-gap: 12px;
 		width: 100%;
 		text-align: left;
@@ -414,6 +450,7 @@
 	}
 
 	.expand-pane {
+		grid-column: 1 / -1;
 		padding: 0 12px 10px 32px;
 		background: var(--bg-sunken);
 		border-bottom: 1px solid var(--line);

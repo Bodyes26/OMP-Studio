@@ -378,6 +378,16 @@ describe('accesso agenti: stato, cursore e domande', () => {
 		assert.equal(next.job.result?.summary, 'Done: the card is ready');
 	});
 
+	it('legge gli aggiornamenti di sessioni oltre il limite di argomenti del motore JS', async () => {
+		const fx = fixture();
+		const jobId = await enqueueAndStart(fx);
+		const history = Array.from({ length: 150_000 }, (_, i) => user(i + 1));
+		fx.sessions.set('wt-1', session([...history, assistant(150_001, 'Done')]));
+		const cursor = encodeCursor({ boot: 'boot-1', session: 'sess-1', seq: 150_000 });
+		const next = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId, cursor }));
+		assert.deepEqual(next.updates.map((update) => update.seq), [150_001]);
+	});
+
 	it('segnala il cursore scaduto dopo un riavvio e restituisce lo snapshot', async () => {
 		const fx = fixture();
 		const jobId = await enqueueAndStart(fx);

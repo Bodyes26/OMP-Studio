@@ -117,6 +117,7 @@
 			transition:bottomSheet
 			role="dialog"
 			aria-modal="true"
+			aria-busy={workSheet.busy}
 			aria-label={editing ? t('workEditTitle') : t('workNewTitle')}
 			data-testid="work-sheet"
 		>
@@ -132,6 +133,7 @@
 						<button
 							type="button"
 							class="icon-btn"
+							disabled={workSheet.busy}
 							onclick={() => (workSheet.view = 'menu')}
 							aria-label={t('workActionsTitle')}
 							title={t('workActionsTitle')}
@@ -140,7 +142,7 @@
 							<IconMore />
 						</button>
 					{/if}
-					<button type="button" class="icon-btn" onclick={() => workSheet.close()} aria-label={t('close')} title={t('close')}>
+					<button type="button" class="icon-btn" disabled={workSheet.busy} onclick={() => workSheet.close()} aria-label={t('close')} title={t('close')}>
 						<IconClose />
 					</button>
 				</header>
@@ -152,7 +154,7 @@
 					rows="3"
 					placeholder={t('workPromptPlaceholder')}
 					aria-label={t('workPromptPlaceholder')}
-					readonly={workSheet.promptLocked || workSheet.loading}
+					readonly={workSheet.promptLocked || workSheet.loading || workSheet.busy}
 					data-testid="work-prompt"
 				></textarea>
 				{#if workSheet.promptLocked}
@@ -185,6 +187,7 @@
 									<button
 										type="button"
 										class="thumb-remove"
+										disabled={workSheet.busy}
 										onclick={() => workSheet.removeExistingImage(index)}
 										aria-label={t('workRemoveImage', { name: String(index + 1) })}
 									>
@@ -198,6 +201,7 @@
 									<button
 										type="button"
 										class="thumb-remove"
+										disabled={workSheet.busy}
 										onclick={() => workSheet.removeNewImage(image.id)}
 										aria-label={t('workRemoveImage', { name: image.name })}
 									>
@@ -208,7 +212,7 @@
 						</div>
 
 						{#if directives.length > 0}
-							<button type="button" class="chip" onclick={() => (workSheet.view = 'directives')} data-testid="work-directives">
+							<button type="button" class="chip" disabled={workSheet.busy} onclick={() => (workSheet.view = 'directives')} data-testid="work-directives">
 								{workSheet.directiveIds.length > 0
 									? t('workDirectivesCount', { count: workSheet.directiveIds.length })
 									: t('workDirectives')}
@@ -221,7 +225,7 @@
 					<button
 						type="button"
 						class="chip"
-						disabled={editing}
+						disabled={editing || workSheet.busy}
 						onclick={() => (workSheet.view = 'project')}
 						aria-label={t('workProject')}
 						data-testid="work-project"
@@ -239,7 +243,7 @@
 						class="chip"
 						class:on={workSheet.newWorktree}
 						aria-pressed={workSheet.newWorktree}
-						disabled={!workSheet.canStart}
+						disabled={!workSheet.canStart || workSheet.busy}
 						onclick={() => (workSheet.newWorktree = !workSheet.newWorktree)}
 						data-testid="work-worktree"
 					>
@@ -249,6 +253,7 @@
 						<button
 							type="button"
 							class="chip"
+							disabled={workSheet.busy || workSheet.loading}
 							onclick={() => (workSheet.view = 'machine')}
 							aria-label={t('workMachineChoose')}
 							data-testid="work-machine"

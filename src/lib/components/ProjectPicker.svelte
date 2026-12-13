@@ -70,6 +70,7 @@
 
 	function openErrorFor(entry: PickerEntry): string | null {
 		for (const copy of entry.copies) {
+			if (copy.state === 'open') continue;
 			const errorText = openErrors[openKey(copy.machineId, copy.path)];
 			if (errorText) return errorText;
 		}
@@ -97,7 +98,7 @@
 	const openKeys = $derived(
 		new Set(
 			projectStore.projects
-				.filter((p) => !p.external)
+				.filter((p) => !p.external && (!p.machineId || p.machineId === LOCAL_MACHINE))
 				.flatMap((p) => (p.canonicalProjectPath ? [p.canonicalProjectPath] : []))
 				.map((path) => path.toLowerCase())
 		)
@@ -374,16 +375,19 @@
 			openErrors = next;
 		}
 		pendingOpen = { machineId, path, key };
+		const request = pendingOpen;
 		try {
 			await linkStore.command(machineId, { kind: 'open_project', path });
 		} catch (e) {
+			if (pendingOpen !== request) return;
 			pendingOpen = null;
 			openErrors = { ...openErrors, [key]: m.tm_picker_open_failed({ error: String(e) }) };
 			return;
 		}
+		if (pendingOpen !== request) return;
 		openTimer = window.setTimeout(() => {
 			openTimer = null;
-			if (pendingOpen?.key !== key) return;
+			if (pendingOpen !== request) return;
 			pendingOpen = null;
 			openErrors = { ...openErrors, [key]: m.tm_picker_open_timeout({ machine: machineName(machineId) }) };
 		}, 20_000);
@@ -393,7 +397,7 @@
 	// progetti della finestra (snapshot remoto), non appena il comando risponde.
 	$effect(() => {
 		const pending = pendingOpen;
-		if (!pending) return;
+		if (!open || !pending) return;
 		const found = projectStore.projects.find(
 			(project) => project.machineId === pending.machineId && sameMachinePath(project.canonicalProjectPath, pending.path)
 		);
@@ -465,6 +469,12 @@
 				void githubStore.loadRemoteRepos();
 			}
 		});
+		// Esc annulla la navigazione locale, non il comando gia' ricevuto dall'host.
+		return () => {
+			pendingOpen = null;
+			window.clearTimeout(openTimer ?? undefined);
+			openTimer = null;
+		};
 	});
 
 	// Il fuoco segue la vista: l'input giusto esiste solo dopo il montaggio

@@ -12,6 +12,7 @@ register('./session-svelte-loader.mjs', import.meta.url);
 // per questo il modulo si carica qui e non con un import statico.
 const { AgentSession } = await import('../src/lib/agent/session.svelte.ts');
 const { ASK_FORM_TITLE_PREFIX } = await import('../src/lib/agent/askForm.ts');
+const { promptBus } = await import('../src/lib/agent/promptBus.ts');
 
 class FeedClient {
 	id = 'feed';
@@ -63,6 +64,28 @@ function withWindow<T>(run: () => T): T {
 }
 
 describe('modulo ask in arrivo', () => {
+	it('dopo il riaggancio conserva la bozza e accetta una sola risposta esplicita', async () => {
+		const client = new FeedClient();
+		const session = new AgentSession({ cwd: '/tmp/ask-rebind', client: client as unknown as OmpRpcClient });
+		const id = 'req-rebind';
+		const ask = () => {
+			client.emit({ type: 'agent_start' });
+			client.emit({ type: 'tool_execution_start', toolCallId: 'call-r', toolName: 'ask', args: {} });
+			client.emit({ type: 'extension_ui_request', id, method: 'editor', ...formRequest('call-r', []) });
+		};
+		ask();
+		promptBus.updateFormDraft(id, { data: { scelta: 'Mac' }, annotations: [], other: {} });
+		client.emit({ type: 'studio_rebind', rpcId: 7 });
+		assert.equal(promptBus.hasPending(id), false);
+		ask();
+		assert.equal(session.pendingUi?.formDraft?.data.scelta, 'Mac');
+		assert.deepEqual(client.responses, []);
+		const answer = { action: 'submit' as const, data: { scelta: 'Mac' }, annotations: [] };
+		assert.equal(await session.submitAskForm(answer), true);
+		assert.equal(await session.submitAskForm(answer), false);
+		assert.equal(client.responses.length, 1);
+	});
+
 	it('apre il modulo con un blocco mermaid', () => {
 		const client = new FeedClient();
 		const session = new AgentSession({ cwd: '/tmp/ask-mermaid', client: client as unknown as OmpRpcClient });

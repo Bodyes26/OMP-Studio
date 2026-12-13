@@ -51,6 +51,15 @@ describe('chat message normalization & old host fallback', () => {
 });
 
 describe('chat event merging', () => {
+	it('reconciles partial batches with history without losing repeated words', () => {
+		const messages = applyChatEvent([], { kind: 'delta', messageId: 'm', index: 0, offset: 0, text: 'ciao ci' });
+		const batch = { kind: 'delta' as const, messageId: 'm', index: 0, offset: 5, text: 'ciao' };
+		const merged = applyChatEvent(messages, batch);
+		expect(merged[0].text).toBe('ciao ciao');
+		expect(applyChatEvent(merged, batch)[0].text).toBe('ciao ciao');
+		expect(applyChatEvent(merged, { ...batch, offset: 9, text: 'ciao' })[0].text).toBe('ciao ciaociao');
+	});
+
 	it('replaces existing message with same id on message event', () => {
 		const initial: RemoteChatMessage[] = [
 			{ id: '1', role: 'user', text: 'hi', toolName: null, timestamp: 100 },
@@ -115,6 +124,15 @@ describe('chat event merging', () => {
 
 		expect(step1[0].text).toBe('Hello world');
 		expect(step1[0].blocks).toEqual([{ type: 'text', text: 'Hello world' }]);
+	});
+
+	it('keeps late thinking out of the answer when reconnecting mid-message', () => {
+		const first = applyChatEvent([], { kind: 'delta', messageId: 'm', index: 1, text: 'Ris' });
+		const late = applyChatEvent(first, { kind: 'delta', messageId: 'm', index: 0, block: 'thinking', text: 'Analisi' });
+		const final = applyChatEvent(late, { kind: 'delta', messageId: 'm', index: 1, text: 'posta' });
+		expect(final[0].text).toBe('Risposta');
+		expect(final[0].blocks).toEqual([{ type: 'thinking', text: 'Analisi' }, { type: 'text', text: 'Risposta' }]);
+		expect(first[0].text).toBe('Ris');
 	});
 
 	it('handles thinking and text block deltas with index routing', () => {

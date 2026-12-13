@@ -414,18 +414,41 @@ describe('remote command handling', () => {
 });
 
 describe('RemoteStore lifecycle', () => {
+	it('keeps a live connection when an older startup snapshot arrives late', async () => {
+		const started = Promise.withResolvers<void>();
+		const snapshot = Promise.withResolvers<RemoteStore['status']>();
+		let emit!: (status: RemoteStore['status']) => void;
+		const store = new RemoteStore({
+			...remoteBridge,
+			status: () => {
+				started.resolve();
+				return snapshot.promise;
+			},
+			onStatus: async (listener) => {
+				emit = listener;
+				return () => {};
+			}
+		});
+		const old = store.status;
+		const pending = store.init();
+		await started.promise;
+		emit({ ...old, enabled: true, paired: true, connection: 'connected' });
+		snapshot.resolve(old);
+		await pending;
+		assert.equal(store.status.connection, 'connected');
+		store.destroy();
+	});
+
 	it('destroy during init leaves no listener', async () => {
 		let unlistenCalled = false;
 		const unlistenFn = () => {
 			unlistenCalled = true;
 		};
-		const statusResolvers = Promise.withResolvers<null>();
 		const onStatusCalled = Promise.withResolvers<void>();
 		const onStatusResolvers = Promise.withResolvers<void>();
 
 		const mockBridge = {
 			...remoteBridge,
-			status: () => statusResolvers.promise,
 			onStatus: () => {
 				onStatusCalled.resolve();
 				return onStatusResolvers.promise.then(() => unlistenFn);
@@ -435,8 +458,6 @@ describe('RemoteStore lifecycle', () => {
 		const store = new RemoteStore(mockBridge);
 		const initPromise = store.init();
 
-		// Risolvi status() affinche' init() arrivi alla registrazione onStatus()
-		statusResolvers.resolve(null);
 		await onStatusCalled.promise;
 
 		// Distruggi lo store mentre onStatus() e' in volo

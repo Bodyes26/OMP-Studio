@@ -19,9 +19,14 @@ const SERVER_INFO = { name: 'omp-studio', title: 'OMP Studio', version: '1.0.0' 
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
-/** Attese lato adapter: quelle di Studio piu' un margine per il socket. */
+/**
+ * Attese lato adapter: quelle di Studio (status/elenchi 10 s, get_job 15 s,
+ * enqueue/abort/open/close 30 s, present 20 s, snapshot 45 s, create 60 s,
+ * start 90 s) piu' un margine per il socket. Senza margine l'adapter
+ * scadrebbe per primo e riporterebbe l'esito sbagliato.
+ */
 const OP_TIMEOUT_MS = {
-	status: 10_000,
+	status: 15_000,
 	list_projects: 15_000,
 	list_lanes: 15_000,
 	list_jobs: 15_000,
@@ -35,6 +40,24 @@ const OP_TIMEOUT_MS = {
 	open_project: 35_000,
 	create_project: 65_000,
 	close_project: 35_000
+};
+
+/**
+ * Operazioni senza effetti, come le classifica Studio: se la risposta manca
+ * dopo l'invio, non e' cambiato niente e la chiamata si puo' ripetere
+ * (AGENT-ACCESS.md, «Errori»).
+ */
+const READ_ONLY_OPS = new Set(['status', 'list_projects', 'list_lanes', 'list_jobs', 'get_job', 'preview_snapshot', 'search_projects']);
+
+/** Cosa dire al client quando scade un'azione che cambia qualcosa: niente retry alla cieca. */
+const TIMEOUT_ADVICE = {
+	enqueue: 'Retry studio_enqueue_job with the same idempotencyKey, or check studio_list_jobs',
+	start: 'Read studio_get_job (same jobId) before retrying studio_start_job',
+	abort: 'Read studio_get_job before retrying studio_abort_job',
+	present_preview: 'Check the preview in Studio before retrying',
+	open_project: 'Check the project state with studio_search_projects before retrying',
+	create_project: 'Check studio_search_projects before retrying',
+	close_project: 'Check the project state before retrying'
 };
 
 const hostIdProp = {
@@ -297,7 +320,15 @@ export function loadCredential(path) {
 	} catch {
 		return failure('unauthenticated', 'Credential file missing or unreadable (revoked in Studio?)');
 	}
-	if (!parsed || typeof parsed.token !== 'string' || typeof parsed.clientId !== 'string' || typeof parsed.socket !== 'string') {
+	if (
+		!parsed ||
+		typeof parsed.token !== 'string' ||
+		!parsed.token ||
+		typeof parsed.clientId !== 'string' ||
+		!parsed.clientId ||
+		typeof parsed.socket !== 'string' ||
+		!parsed.socket
+	) {
 		return failure('unauthenticated', 'Credential file is not a Studio agent credential');
 	}
 	return { ok: true, credential: parsed };
@@ -309,6 +340,10 @@ export function callStudio(credential, op, args, timeoutMs = OP_TIMEOUT_MS[op] ?
 		let settled = false;
 		let sent = false;
 		let buffer = '';
+		let receivedBytes = 0;
+		// Una lettura senza risposta non ha effetti; un'azione che cambia
+		// qualcosa ha esito sconosciuto e va verificata prima di ripeterla.
+		const afterSendOutcome = () => (READ_ONLY_OPS.has(op) ? 'none' : 'unknown');
 		const finish = (value) => {
 			if (settled) return;
 			settled = true;
@@ -318,31 +353,39 @@ export function callStudio(credential, op, args, timeoutMs = OP_TIMEOUT_MS[op] ?
 		};
 		const socket = createConnection(credential.socket);
 		const timer = setTimeout(() => {
-			finish(
-				sent
-					? failure('timeout', 'Studio did not answer in time; the outcome is unknown. Read the job again before retrying.', 'unknown')
-					: failure('studio_unavailable', 'Could not reach Studio in time')
-			);
+			if (!sent) {
+				finish(failure('studio_unavailable', 'Could not reach Studio in time'));
+				return;
+			}
+			if (READ_ONLY_OPS.has(op)) {
+				finish(failure('timeout', `Studio did not answer '${op}' in time; the read can be repeated.`, 'none'));
+				return;
+			}
+			const advice = TIMEOUT_ADVICE[op] ?? 'Read the state again before retrying';
+			finish(failure('timeout', `Studio did not answer '${op}' in time; the outcome is unknown. ${advice}.`, 'unknown'));
 		}, timeoutMs);
 		socket.setEncoding('utf8');
 		socket.on('connect', () => {
 			const request = { v: 1, id: `${op}-${Date.now()}`, clientId: credential.clientId, token: credential.token, op, args };
-			socket.write(`${JSON.stringify(request)}\n`, () => {
-				sent = true;
-			});
+			// Da qui la richiesta puo' essere arrivata a Studio: se non risponde
+			// non e' piu' garantito che non sia successo niente.
+			sent = true;
+			socket.write(`${JSON.stringify(request)}\n`);
 		});
 		socket.on('data', (chunk) => {
-			buffer += chunk;
-			if (buffer.length > MAX_RESPONSE_BYTES) {
-				finish(failure('failed', 'Studio response too large', 'unknown'));
+			// Il limite e' in byte: il testo UTF-8 puo' pesare piu' dei caratteri.
+			receivedBytes += Buffer.byteLength(chunk, 'utf8');
+			if (receivedBytes > MAX_RESPONSE_BYTES) {
+				finish(failure('failed', 'Studio response too large', afterSendOutcome()));
 				return;
 			}
+			buffer += chunk;
 			const newline = buffer.indexOf('\n');
 			if (newline < 0) return;
 			try {
 				finish(JSON.parse(buffer.slice(0, newline)));
 			} catch {
-				finish(failure('failed', 'Unreadable answer from Studio', sent ? 'unknown' : 'none'));
+				finish(failure('failed', 'Unreadable answer from Studio', sent ? afterSendOutcome() : 'none'));
 			}
 		});
 		socket.on('error', (error) => {
@@ -355,10 +398,10 @@ export function callStudio(credential, op, args, timeoutMs = OP_TIMEOUT_MS[op] ?
 				);
 				return;
 			}
-			finish(failure(sent ? 'failed' : 'studio_unavailable', `Socket error: ${error.code ?? error.message}`, sent ? 'unknown' : 'none'));
+			finish(failure(sent ? 'failed' : 'studio_unavailable', `Socket error: ${error.code ?? error.message}`, sent ? afterSendOutcome() : 'none'));
 		});
 		socket.on('end', () => {
-			if (!settled) finish(failure('failed', 'Studio closed the connection without answering', sent ? 'unknown' : 'none'));
+			if (!settled) finish(failure('failed', 'Studio closed the connection without answering', sent ? afterSendOutcome() : 'none'));
 		});
 	});
 }
@@ -370,7 +413,7 @@ function textContent(value) {
 /** Risposta di Studio → risultato MCP: testo JSON, contenuto strutturato, immagini. */
 export function toToolResult(tool, response, args) {
 	if (!response || response.ok !== true) {
-		const error = response?.error ?? { code: 'failed', message: 'No answer', outcome: 'unknown' };
+		const error = response?.error ?? { code: 'failed', message: 'No answer', outcome: READ_ONLY_OPS.has(tool.op) ? 'none' : 'unknown' };
 		const payload = { error, hostId: response?.hostId ?? null };
 		return { content: [textContent(payload)], structuredContent: payload, isError: true };
 	}
@@ -410,11 +453,23 @@ export function toToolResult(tool, response, args) {
 
 export async function callTool(name, args, env = process.env, argv = process.argv) {
 	const tool = TOOLS.find((candidate) => candidate.name === name);
-	if (!tool) return { content: [textContent({ error: { code: 'unsupported', message: `Unknown tool ${name}` } })], isError: true };
+	const request = args ?? {};
+	if (!tool) {
+		const error = { code: 'unsupported', message: `Unknown tool ${name}`, outcome: 'none' };
+		const payload = { error, hostId: null };
+		return { content: [textContent(payload)], structuredContent: payload, isError: true };
+	}
 	const loaded = loadCredential(credentialPath(argv, env));
-	if (!loaded.ok) return toToolResult(tool, loaded, args ?? {});
-	const response = await callStudio(loaded.credential, tool.op, args ?? {});
-	return toToolResult(tool, response, args ?? {});
+	if (!loaded.ok) return toToolResult(tool, loaded, request);
+	try {
+		const response = await callStudio(loaded.credential, tool.op, request);
+		return toToolResult(tool, response, request);
+	} catch (error) {
+		// Un guasto dell'adapter non deve diventare un errore di protocollo
+		// senza codice: il client riceve comunque un esito strutturato.
+		const outcome = READ_ONLY_OPS.has(tool.op) ? 'none' : 'unknown';
+		return toToolResult(tool, failure('failed', `Adapter error: ${error?.message ?? error}`, outcome), request);
+	}
 }
 
 export function listTools() {
@@ -428,8 +483,18 @@ function send(message) {
 }
 
 async function handleMessage(message) {
+	// JSON valido ma non un oggetto (null, numero, stringa, array): non deve
+	// far cadere l'adapter, il client aspetta un errore JSON-RPC.
+	if (!message || typeof message !== 'object' || Array.isArray(message)) {
+		send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+		return;
+	}
 	const { id, method, params } = message;
 	const isRequest = id !== undefined && id !== null;
+	if (typeof method !== 'string') {
+		if (isRequest) send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } });
+		return;
+	}
 	try {
 		switch (method) {
 			case 'initialize': {
@@ -482,10 +547,18 @@ function main() {
 		}
 		const call = handleMessage(message);
 		pending.add(call);
-		void call.finally(() => pending.delete(call));
+		// Un eventuale rifiuto e' gia' gestito dentro handleMessage; qui si
+		// toglie solo la chiamata dall'insieme senza lasciare rifiuti orfani.
+		const done = () => pending.delete(call);
+		void call.then(done, done);
 	});
 	lines.on('close', () => {
-		void Promise.allSettled([...pending]).then(() => process.exit(0));
+		// Non usare process.exit: troncherebbe le risposte ancora nel buffer
+		// di stdout (snapshot PNG o HTML grandi). Con exitCode il processo
+		// termina da solo dopo averle consegnate al client.
+		void Promise.allSettled([...pending]).then(() => {
+			process.exitCode = 0;
+		});
 	});
 }
 

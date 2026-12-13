@@ -165,6 +165,10 @@ Piano: `docs/PLAN.md`, «Correzioni pre-1.11.0». Test scritti prima della corre
 
 ASK-001 e ASK-004 richiedono `omp 19.2.0` o successivo: il parser `tools/html-form/*` esiste da quella versione e il ripiego su `pi-tui/html-form` è stato tolto perché su omp 19.3 faceva rifiutare l'intera estensione. Sotto la soglia la domanda fallisce con un errore esplicito che chiede di aggiornare omp; Studio intanto propone l'aggiornamento dal chip e dal passo Motore (SET-010, SET-021). Prova automatica: `setup::tests::versione_minima_di_omp`, `test/studio-ask-media.test.ts`; scenario reale su 19.1, 19.2 e 19.3 da eseguire.
 
+## Verifiche mirate del 2026-12-13
+
+ASK-003/004/009 — `test/ask-form-session.test.ts`, `test/prompt-bus.test.ts` e `test/companion-attention.test.ts` superati: ripresa della domanda dopo un riaggancio e risposta tardiva mentre è già presente la domanda successiva. Non verificato il passaggio fra due macchine fisiche.
+
 ## Blocchi di omp 19.4 nel modulo (T11-O2, T11-O3, 2026-12-01)
 
 omp 19.4 aggiunge al parser HTML due forme che Studio non conosceva, e per entrambe il difetto era visibile all'utente.

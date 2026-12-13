@@ -84,6 +84,10 @@
 	export function clear(): void {
 		if (editorEl) {
 			editorEl.innerHTML = '';
+			// Il testo e' sparito per volonta' dell'app: una composizione IME
+			// rimasta aperta non ricevera' piu' il suo compositionend e
+			// bloccherebbe Invio per sempre.
+			isComposing = false;
 			sync();
 		}
 	}
@@ -100,6 +104,9 @@
 	export function setSegments(segs: ComposerSegment[]): void {
 		if (!editorEl) return;
 		renderSegmentsToDom(segs, editorEl);
+		// Sostituzione programmatica del documento (bozza riletta, coda
+		// ripristinata): la composizione in corso non puo' piu' chiudersi.
+		isComposing = false;
 		sync();
 	}
 

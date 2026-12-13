@@ -7,7 +7,13 @@ import assert from 'node:assert/strict';
 import { STUDIO_SLASH_COMMANDS } from '../src/lib/agent/commands.ts';
 import { choosePasteContent, findSlashCommand, remainingAfterSend, routeComposerSubmit } from '../src/lib/agent/composerSubmit.ts';
 import { segmentsToWireText } from '../src/lib/agent/composerDoc.ts';
-import { composerChord, letterChordLabel, yieldsToShellShortcut } from '../src/lib/agent/composerShortcuts.ts';
+import {
+	composerChord,
+	isComposerTextField,
+	isShellProjectTab,
+	letterChordLabel,
+	yieldsToShellShortcut
+} from '../src/lib/agent/composerShortcuts.ts';
 
 describe('Composer: instradamento dei comandi /', () => {
 	it('ogni comando e alias del catalogo di Studio passa dal guscio', () => {
@@ -78,6 +84,41 @@ describe('Composer: modificatori delle scorciatoie', () => {
 		assert.equal(composerChord(keys({ altKey: true, ctrlKey: true, metaKey: true }), true), null);
 		assert.equal(composerChord(keys({ metaKey: true }), true), 'command');
 		assert.equal(letterChordLabel(true), '⌃+⌥');
+	});
+});
+
+describe('Composer: Tab e campi di testo', () => {
+	const tab = (mods: Partial<{ altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>) => ({
+		key: 'Tab',
+		altKey: false,
+		ctrlKey: false,
+		metaKey: false,
+		shiftKey: false,
+		...mods
+	});
+
+	it('Ctrl+Tab resta al guscio anche con la palette aperta, Shift compreso', () => {
+		// La palette dei suggerimenti intercetta Tab: senza questa precedenza
+		// Ctrl+Tab sceglieva una voce e cambiava progetto nello stesso tasto.
+		assert.equal(isShellProjectTab(tab({ ctrlKey: true })), true);
+		assert.equal(isShellProjectTab(tab({ ctrlKey: true, shiftKey: true })), true);
+		assert.equal(isShellProjectTab(tab({ metaKey: true })), true);
+		assert.equal(isShellProjectTab(tab({})), false);
+		assert.equal(isShellProjectTab({ ...tab({}), key: 'Enter' }), false);
+	});
+
+	it('i campi dentro il composer tengono i loro tasti, l\'editor no', () => {
+		const field = (tagName: string, extra: Record<string, unknown> = {}) => ({ tagName, ...extra });
+		assert.equal(isComposerTextField(field('INPUT')), true);
+		assert.equal(isComposerTextField(field('textarea')), true);
+		// L'editor contenteditable del composer e' la superficie delle scorciatoie.
+		assert.equal(isComposerTextField(field('DIV', { isContentEditable: true })), false);
+		assert.equal(isComposerTextField(field('BUTTON')), false);
+		assert.equal(isComposerTextField(null), false);
+		assert.equal(
+			isComposerTextField({ tagName: 'SPAN', closest: (selector: string) => selector.includes('input') }),
+			true
+		);
 	});
 });
 

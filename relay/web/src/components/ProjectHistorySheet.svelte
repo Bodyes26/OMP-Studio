@@ -5,6 +5,7 @@
   Una macchina spenta lo dice in testa invece di far fallire lo storico.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { RemoteSessionSummary, RemoteSessionPage } from '../../../src/protocol.ts';
 	import { t, getFormatLocale } from '../i18n.ts';
 	import { connection } from '../connection.svelte.ts';
@@ -24,6 +25,7 @@
 
 	interface SessionRow {
 		hostId: string;
+		projectId: string;
 		hostName: string;
 		online: boolean;
 		session: RemoteSessionSummary;
@@ -37,7 +39,6 @@
 	let isLoading = $state(false);
 	let isLoadingMore = $state(false);
 	let errorMessage = $state<string | null>(null);
-	let searchTimer: number | null = null;
 	let activeRequestGen = 0;
 
 	const copies = $derived(reachableCopies(group));
@@ -58,17 +59,23 @@
 	/** Almeno una copia ha ancora pagine indietro. */
 	const hasMore = $derived(Object.values(cursors).some((cursor) => cursor !== null));
 
+	// Non ricaricare lo storico ad ogni token dello snapshot della macchina.
+	const copyKey = $derived(JSON.stringify(copies.map((copy) => [copy.hostId, copy.project.id])));
 	$effect(() => {
-		void fetchHistory(false);
+		void copyKey;
+		const query = searchQuery.trim();
+		const load = () => untrack(() => void fetchHistory(false));
+		const timer = query ? window.setTimeout(load, 300) : null;
+		if (!query) load();
+		else {
+			isLoading = true;
+			isLoadingMore = false;
+		}
+		return () => {
+			activeRequestGen++;
+			if (timer !== null) clearTimeout(timer);
+		};
 	});
-
-	function handleSearchInput(event: Event): void {
-		searchQuery = (event.target as HTMLInputElement).value;
-		if (searchTimer) clearTimeout(searchTimer);
-		searchTimer = window.setTimeout(() => {
-			void fetchHistory(false);
-		}, 300);
-	}
 
 	/** Interroga in parallelo le copie raggiungibili e unisce per data. */
 	async function fetchHistory(append = false): Promise<void> {
@@ -98,7 +105,8 @@
 		try {
 			const responses = await Promise.allSettled(
 				targets.map(async (copy) => {
-					const before = append ? (cursors[copy.hostId] ?? null) : null;
+					const key = `${copy.hostId}\0${copy.project.id}`;
+					const before = append ? (cursors[key] ?? null) : null;
 					// Una copia senza altre pagine non viene richiesta di nuovo.
 					if (append && before === null) return { copy, page: undefined };
 					const page = (await connection.sendCommand(copy.hostId, {
@@ -116,6 +124,7 @@
 
 			const merged: SessionRow[] = append ? [...sessions] : [];
 			const nextCursors: Record<string, string | null> = append ? { ...cursors } : {};
+			const seen = new Set(merged.map((row) => row.session.sessionId));
 			let failures = 0;
 			for (const result of responses) {
 				if (result.status !== 'fulfilled') {
@@ -123,13 +132,16 @@
 					continue;
 				}
 				const { copy, page } = result.value;
-				if (!append) nextCursors[copy.hostId] = null;
+				const key = `${copy.hostId}\0${copy.project.id}`;
+				if (!append) nextCursors[key] = null;
 				if (!page || !Array.isArray(page.sessions)) continue;
-				nextCursors[copy.hostId] = page.before ?? null;
+				nextCursors[key] = page.before ?? null;
 				for (const session of page.sessions) {
-					if (merged.some((row) => row.session.sessionId === session.sessionId)) continue;
+					if (seen.has(session.sessionId)) continue;
+					seen.add(session.sessionId);
 					merged.push({
 						hostId: copy.hostId,
+						projectId: copy.project.id,
 						hostName: copy.hostName,
 						online: copy.online,
 						session
@@ -158,7 +170,7 @@
 	function handleOpenSession(row: SessionRow): void {
 		navigation.openChat({
 			hostId: row.hostId,
-			projectId: group.copies.find((copy) => copy.hostId === row.hostId)?.project.id ?? group.primary.project.id,
+			projectId: row.projectId,
 			sessionId: row.session.sessionId,
 			sessionTitle: row.session.title || row.session.prompt.slice(0, 40),
 			isHistory: true
@@ -210,8 +222,7 @@
 				type="search"
 				class="search-input"
 				placeholder={t('projectHistorySearchPlaceholder')}
-				value={searchQuery}
-				oninput={handleSearchInput}
+				bind:value={searchQuery}
 				aria-label={t('projectHistorySearchPlaceholder')}
 			/>
 		</div>

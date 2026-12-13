@@ -266,29 +266,15 @@ export function upsertAttentionRequest(
 export function removeAttentionRequest(
 	list: readonly AttentionRequest[],
 	projectId: string,
-	laneId?: string | null
+	laneId?: string | null,
+	requestId?: string
 ): AttentionRequest[] | null {
 	const pKey = projectId.toLowerCase();
-	if (laneId !== undefined && laneId !== null) {
-		const lKey = laneId.toLowerCase();
-		if (
-			!list.some(
-				(entry) =>
-					entry.projectId.toLowerCase() === pKey &&
-					(entry.laneId ?? 'main').toLowerCase() === lKey
-			)
-		) {
-			return null;
-		}
-		return list.filter(
-			(entry) =>
-				!(
-					entry.projectId.toLowerCase() === pKey &&
-					(entry.laneId ?? 'main').toLowerCase() === lKey
-				)
-		);
-	}
-	if (!list.some((entry) => entry.projectId.toLowerCase() === pKey)) return null;
-	return list.filter((entry) => entry.projectId.toLowerCase() !== pKey);
+	const lKey = laneId?.toLowerCase();
+	const matches = (entry: AttentionRequest) =>
+		entry.projectId.toLowerCase() === pKey &&
+		(lKey == null || (entry.laneId ?? 'main').toLowerCase() === lKey) &&
+		(requestId === undefined || entry.pendingUi?.requestId === requestId);
+	return list.some(matches) ? list.filter((entry) => !matches(entry)) : null;
 }
 

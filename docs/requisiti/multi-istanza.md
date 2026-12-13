@@ -1111,6 +1111,10 @@ Review statica di `5ddc92bf..ad5957dd` e piano `docs/PLAN.md` («terza review e 
 
 **Limiti noti accettati:** il manifest è locale, quindi una catena che parte da una copia remota (finestra su una macchina, chat su un'altra, destinazione su una terza) resta al rifiuto certo di prima, senza perdita di dati; le modifiche solo in stage non viaggiano con «Porta qui le modifiche». Il rinomino delle voci `Altre istanze` → `Dispositivi` è solo nei testi.
 
+## Verifiche mirate del 2026-12-13
+
+R-MI-07/11/21/62/85 — Superati `link::host::` (10 casi, inclusa la conferma scaduta), `test/ask-form-session.test.ts`, `test/picker-entries.test.ts`, `test/session-move-safety.test.ts` e `test/snapshot-publisher.test.ts` (aggiornamenti continui e trasporto lento). Verifica statica del cambio copia durante un'apertura tardiva. Le 100 revisioni di scenario non sostituiscono una prova di carico o di interruzione tra due desktop fisici.
+
 ## Correzioni del 2026-12-03 (quarta review pre-1.11.0)
 
 Review statica di `v1.10.0..40cf94ff` e piano `docs/PLAN.md` («quarta review», decisioni D-F1…D-F4 approvate il 2026-12-03; D-F3 con l'alternativa «permesso File»). I difetti non cambiano i requisiti esistenti; le correzioni le riportano al comportamento richiesto. Prove: test mirati delle fette, poi `verify:nightly -- --full`; le prove reali a due macchine sono in `PLAN.md` § 9.

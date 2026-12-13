@@ -1799,7 +1799,7 @@
 	 * Attivare la copia di arrivo tocca a `continueSessionOn`: se lo spostamento
 	 * è prenotato o già in corso, qui non si anticipa nulla.
 	 */
-	async function resumeTransferredChat(project: Project, laneId: LaneRecord['laneId'], sessionId: string, model: string | null) {
+	async function resumeTransferredChat(fromId: string, project: Project, laneId: LaneRecord['laneId'], sessionId: string, model: string | null) {
 		await laneOrchestrator.switchLane(project.id as ProjectId, laneId);
 		let target = projectStore.projects.find((copy) => copy.id === project.id);
 		if (target?.lane.surface === 'terminal') {
@@ -1812,7 +1812,8 @@
 		const session = agentSessionFor(target, lane);
 		await session.reopen(sessionId, { modelOverride: model });
 		if (!await session.waitUntilReady(15_000) || session.sessionId !== sessionId) throw new Error(m.session_move_resume_failed());
-		projectStore.setActive(target.id);
+		// Il trasferimento termina anche in background, senza rubare il progetto scelto nel frattempo.
+		if (projectStore.activeId === fromId) projectStore.setActive(target.id);
 	}
 
 	/**
@@ -1891,14 +1892,18 @@
 			const result = plan.decision === 'instant'
 				? await runInstantCopySwitch(from, to)
 				: await runCopySwitch(from, to);
-			if (result === 'instant') projectStore.setActive(to.id);
+			if (result === 'instant') {
+				if (projectStore.activeId !== from.id) return;
+				if (to.machineId && to.machineId !== LOCAL_MACHINE && !linkStore.machineFor(to.machineId)?.online) return;
+				projectStore.setActive(to.id);
+			}
 			// Bloccato, annullato o prenotato: la finestra resta dove l'utente
 			// sta guardando, senza fasi inventate.
 			if (result !== 'instant' && result !== 'moved') return;
 			updateTransit(transitKey, { phase: 'open' });
 			await showLaneOfCopy(to, plan.laneId);
 			await arrivalReady(to);
-			if (!plan.sessionId) return;
+			if (!plan.sessionId || projectStore.activeId !== to.id) return;
 			updateTransit(transitKey, { phase: 'resume' });
 			await handleResumeSession(to.id, plan.sessionId);
 		} finally {
@@ -1977,12 +1982,9 @@
 			}
 		}
 		const result = await continueSessionOn(from, to, registeredSessionFor(from), async ({ sessionId, lane, model }) => {
-			await resumeTransferredChat(to, lane, sessionId, model);
+			await resumeTransferredChat(from.id, to, lane, sessionId, model);
 			window.dispatchEvent(new CustomEvent('studio-sessions-refresh', { detail: { projectPath: to.canonicalProjectPath, sessionId } }));
 		});
-		// Solo una chat vuota passa senza spostare nulla: qui si attiva la copia.
-		// Uno spostamento vero l'ha già attivata da sé (`resumeTransferredChat`).
-		if (result === 'instant') projectStore.setActive(to.id);
 		// Bloccato o annullato: la corsia resta dove l'utente la stava guardando.
 		// Passare alla GUI prima di sapere l'esito la lasciava in GUI per sempre
 		// (S3-18); `deferred`/`pending` prenotano il cambio e restano in GUI
@@ -2528,7 +2530,7 @@
 		};
 		register(
 			setupRemoteCommands(remoteExecutor, {
-				clearAttentionRequest: (pId, lId) => companionStore.clearAttentionRequest(pId, lId)
+				clearAttentionRequest: (pId, lId, requestId) => companionStore.clearAttentionRequest(pId, lId, requestId)
 			})
 		);
 		register(

@@ -68,6 +68,12 @@ test('remove converge quando il progetto non ha richieste pendenti', () => {
 	assert.equal(removeAttentionRequest([buildRequest()], 'proj-altro'), null);
 });
 
+test('una risposta tardiva non nasconde la domanda successiva della stessa corsia', () => {
+	const current = buildRequest({ laneId: 'main' });
+	assert.equal(removeAttentionRequest([current], 'proj-1', 'main', 'req-8'), null);
+	assert.deepEqual(removeAttentionRequest([current], 'proj-1', 'main', 'req-9'), []);
+});
+
 test('remove restituisce un elenco nuovo solo quando rimuove davvero', () => {
 	const list = [buildRequest(), buildRequest({ projectId: 'proj-2' })];
 	const next = removeAttentionRequest(list, 'proj-1');

@@ -28,6 +28,7 @@ interface PendingDelta {
 	messageId: string;
 	block: RemoteChatBlock['type'];
 	index: number;
+	offset?: number;
 	text: string;
 	timer: number | null;
 }
@@ -42,7 +43,7 @@ function deltaKey(
 	block: RemoteChatBlock['type'],
 	index: number
 ): string {
-	return `${projectId}:${laneId}:${messageId}:${block}:${index}`;
+	return `${projectId}\0${laneId}\0${messageId}\0${block}\0${index}`;
 }
 
 function flushDeltaByKey(key: string): void {
@@ -59,26 +60,29 @@ function flushDeltaByKey(key: string): void {
 			messageId: pending.messageId,
 			text: pending.text,
 			block: pending.block,
-			index: pending.index
+			index: pending.index,
+			offset: pending.offset
 		});
 	}
 }
 
 export function flushDeltasForMessage(projectId: string, laneId: string, messageId: string): void {
-	const prefix = `${projectId}:${laneId}:${messageId}:`;
-	for (const key of Array.from(pendingDeltas.keys())) {
+	const prefix = `${projectId}\0${laneId}\0${messageId}\0`;
+	for (const key of pendingDeltas.keys()) {
 		if (key.startsWith(prefix)) {
 			flushDeltaByKey(key);
 		}
 	}
 }
 
-function flushAllDeltasForLane(projectId: string, laneId: string): void {
-	const prefix = `${projectId}:${laneId}:`;
-	for (const key of Array.from(pendingDeltas.keys())) {
-		if (key.startsWith(prefix)) {
-			flushDeltaByKey(key);
-		}
+// Dopo reset o disiscrizione i frammenti appartengono alla vecchia vista.
+// La nuova riceve lo storico: ripubblicarli ora duplicherebbe la coda del testo.
+function discardLaneDeltas(laneKey: string): void {
+	const prefix = `${laneKey}\0`;
+	for (const [key, pending] of pendingDeltas) {
+		if (!key.startsWith(prefix)) continue;
+		clearTimeout(pending.timer ?? undefined);
+		pendingDeltas.delete(key);
 	}
 }
 
@@ -102,7 +106,8 @@ export function queueDelta(
 	messageId: string,
 	text: string,
 	block: RemoteChatBlock['type'] = 'text',
-	index = 0
+	index = 0,
+	offset?: number
 ): void {
 	// Delta thinking inviati solo se il relay dichiara chat_rich
 	if (block === 'thinking' && !remoteStore.status.relayFeatures?.includes('chat_rich')) {
@@ -118,6 +123,7 @@ export function queueDelta(
 			messageId,
 			block,
 			index,
+			offset,
 			text: '',
 			timer: null
 		};
@@ -149,7 +155,8 @@ function attachSessionWatcher(projectId: string, laneId: string): () => void {
 				event.messageId,
 				event.text,
 				event.block ?? 'text',
-				event.index ?? 0
+				event.index ?? 0,
+				event.offset
 			);
 			return;
 		}
@@ -162,7 +169,7 @@ function attachSessionWatcher(projectId: string, laneId: string): () => void {
 		}
 
 		if (event.kind === 'reset') {
-			flushAllDeltasForLane(projectId, effectiveLaneId);
+			discardLaneDeltas(`${projectId}\0${effectiveLaneId}`);
 			void remoteBridge.publishChatEvent(projectId, effectiveLaneId, event);
 		}
 	});
@@ -172,23 +179,22 @@ function syncWatchedLanes(lanes: RemoteLaneRef[]): void {
 	const targetKeys = new Set<string>();
 	for (const l of lanes) {
 		const effLane = (!l.laneId || l.laneId === 'main') ? 'main' : l.laneId;
-		targetKeys.add(`${l.projectId}:${effLane}`);
+		targetKeys.add(`${l.projectId}\0${effLane}`);
 	}
 
 	// Disattiva corsie non piu' seguite
-	for (const [key, unlisten] of Array.from(watchedLanes.entries())) {
+	for (const [key, unlisten] of watchedLanes) {
 		if (!targetKeys.has(key)) {
 			unlisten();
 			watchedLanes.delete(key);
-			const [pId, lId] = key.split(':');
-			flushAllDeltasForLane(pId, lId);
+			discardLaneDeltas(key);
 		}
 	}
 
 	// Attiva nuove corsie seguite
 	for (const l of lanes) {
 		const effLane = (!l.laneId || l.laneId === 'main') ? 'main' : l.laneId;
-		const key = `${l.projectId}:${effLane}`;
+		const key = `${l.projectId}\0${effLane}`;
 		if (!watchedLanes.has(key)) {
 			const unlisten = attachSessionWatcher(l.projectId, effLane);
 			watchedLanes.set(key, unlisten);
@@ -214,8 +220,9 @@ export async function initRemoteChat(): Promise<() => void> {
 	// Se una nuova sessione viene creata mentre la corsia e' tra quelle seguite, collegala
 	const unlistenCreated = sessionRegistry.onSessionCreated((session) => {
 		const laneId = session.laneId ?? 'main';
-		const key = `${session.projectKey}:${laneId}`;
+		const key = `${session.projectKey}\0${laneId}`;
 		if (watchedLanes.has(key)) {
+			discardLaneDeltas(key);
 			// Ricollega watcher con la nuova istanza di sessione
 			const prevUnlisten = watchedLanes.get(key);
 			prevUnlisten?.();

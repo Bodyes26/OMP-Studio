@@ -82,6 +82,8 @@ Citazione dalla richiesta del 2026-12-08 (seguito della review notturna):
 
 ## Prove
 
+2026-12-13 — R-AGA-04/05/14. Superati `agent_access::` (25 casi), `test/agent-access.test.ts` (anche 150.001 voci) e `test/agent-mcp-adapter.test.ts` (socket di prova, timeout e risposte lunghe). `agent-mcp/smoke.mjs`: 14 strumenti, accesso senza credenziale respinto. Non prova un turno autenticato di Hermes.
+
 Le prove vengono registrate qui con data, scenario ed esito.
 
 - **2026-12-08, Rust** — `cargo test --lib agent_access`, 13 test verdi: accesso spento di fabbrica; token mai nella configurazione né nello stato, file credenziale 0600 e cartella 0700; credenziale assente, sconosciuta o revocata → `unauthenticated`; accesso spento → `studio_unavailable`; permesso mancante → `forbidden`; progetto non ammesso → `project_not_allowed`; host diverso → `wrong_host`; operazione sconosciuta → `unsupported`; finestra non pronta → `not_ready` senza comandi alla finestra; timeout → `outcome: unknown`; ricarica della finestra libera i comandi in attesa; socket 0600 che sparisce allo spegnimento; **adapter Node vero contro socket vero** (not_ready, round trip con il client autenticato, forbidden, project_not_allowed, revoca anche con copia del token, accesso spento).

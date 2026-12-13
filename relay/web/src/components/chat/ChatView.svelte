@@ -48,10 +48,21 @@
 
 	const wireLaneId = $derived(route.laneId === 'main' ? null : route.laneId);
 
-	let messages = $state<RemoteChatMessage[]>([]);
+	// Lista sempre riassegnata in modo immutabile (merge e eventi restituiscono
+	// un array nuovo): `$state.raw` evita un proxy profondo a ogni delta di
+	// streaming, che e' il percorso piu' caldo della chat.
+	let messages = $state.raw<RemoteChatMessage[]>([]);
 	let beforeCursor = $state<string | null>(null);
 	let loadingHistory = $state(false);
 	let loadingOlder = $state(false);
+	// Una risposta di `chat_history` arrivata dopo un reset, una riconnessione o
+	// un'altra richiesta non deve sostituire lo stato piu' recente.
+	let initialHistoryToken = 0;
+	let olderHistoryToken = 0;
+	// Eventi live ricevuti mentre una sostituzione completa e' in volo: la
+	// fotografia puo' essere precedente all'evento, quindi vanno riapplicati
+	// sopra la fotografia (senza duplicare i delta che contiene gia').
+	let pendingReplaceEvents: RemoteChatEvent[] | null = null;
 	let errorMessage = $state<string | null>(null);
 	let transcriptRef = $state<ReturnType<typeof Transcript> | null>(null);
 	let activeImageModal = $state<{ url: string; mimeType?: string } | null>(null);
@@ -485,8 +496,90 @@
 		}
 	}
 
+	function contentSize(message: RemoteChatMessage): number {
+		const blocks = message.blocks ?? [];
+		if (blocks.length > 0) return blocks.reduce((sum, block) => sum + block.text.length, 0);
+		return message.text?.length ?? 0;
+	}
+
+	/**
+	 * Riapplica un evento live sopra la fotografia dello storico. Un evento
+	 * `message` porta il messaggio intero: se la fotografia ne ha gia' una
+	 * versione piu' avanzata non si torna indietro. Un delta viene invece
+	 * applicato solo se il blocco di destinazione non termina gia' con lo
+	 * stesso testo (la fotografia poteva includerlo): cosi' la risposta non
+	 * sparisce e non viene duplicata.
+	 */
+	function applyLiveEventAfterSnapshot(messages: RemoteChatMessage[], event: RemoteChatEvent): RemoteChatMessage[] {
+		if (event.kind === 'message') {
+			const index = messages.findIndex((message) => message.id === event.message.id);
+			if (index >= 0) {
+				const current = messages[index];
+				const currentTool = current.tool?.status;
+				const incomingTool = event.message.tool?.status;
+				// Un tool passa da running all'esito: l'evento chiude il lavoro anche
+				// se la sua sintesi e' piu' corta della fotografia.
+				if (current.role === 'tool' && currentTool === 'running' &&
+					incomingTool !== undefined && incomingTool !== 'running') {
+					return applyChatEvent(messages, event);
+				}
+				if (contentSize(current) >= contentSize(event.message)) return messages;
+			}
+			return applyChatEvent(messages, event);
+		}
+		if (event.kind === 'delta') {
+			// Solo gli host precedenti non indicano la posizione nel blocco.
+			if (event.offset !== undefined) return applyChatEvent(messages, event);
+			const index = messages.findIndex((message) => message.id === event.messageId);
+			if (index >= 0) {
+				const message = messages[index];
+				const blocks = message.blocks ?? [];
+				const blockType = event.block ?? 'text';
+				let target = event.index;
+				if (target === undefined && blocks.length > 0 && blocks[blocks.length - 1].type === blockType) {
+					target = blocks.length - 1;
+				}
+				// Il delta e' gia' in coda alla fotografia: riapplicarlo lo duplicherebbe.
+				if (target !== undefined && blocks[target]?.text.endsWith(event.text)) return messages;
+				if (target === undefined) {
+					// Ragionamento e testo possono interlacciarsi: la fotografia puo'
+					// aver gia' incluso il delta in un blocco dello stesso tipo che non
+					// e' piu' l'ultimo. Senza indice esplicito lo si cerca prima di
+					// creare un blocco nuovo.
+					for (let i = blocks.length - 1; i >= 0; i--) {
+						if (blocks[i].type === blockType && blocks[i].text.endsWith(event.text)) return messages;
+					}
+				}
+			}
+			return applyChatEvent(messages, event);
+		}
+		return messages;
+	}
+
+	/**
+	 * Sostituisce lo storico conservando gli eventi arrivati mentre la richiesta
+	 * era in volo. La fotografia e' nota fino a un certo punto; gli eventi
+	 * successivi la completano senza ripetere cio' che conteneva gia'.
+	 */
+	function replaceHistoryKeepingLive(
+		page: RemoteChatPage,
+		buffered: RemoteChatEvent[] | null
+	): { messages: RemoteChatMessage[]; before: string | null } {
+		const merged = applyChatPage(messages, page, 'replace');
+		let next = merged.messages;
+		for (const event of buffered ?? []) next = applyLiveEventAfterSnapshot(next, event);
+		return { messages: next, before: merged.before };
+	}
+
 	async function loadInitialHistory(): Promise<void> {
 		if (!canChat) return;
+		const token = ++initialHistoryToken;
+		// Un caricamento del fondo pagina in volo appartiene allo stato precedente:
+		// la risposta verra' scartata e il pulsante deve tornare disponibile.
+		olderHistoryToken++;
+		loadingOlder = false;
+		const buffered: RemoteChatEvent[] = [];
+		pendingReplaceEvents = buffered;
 		historyReady = false;
 		loadingHistory = true;
 		errorMessage = null;
@@ -498,21 +591,28 @@
 				before: null,
 				limit: 50
 			})) as RemoteChatPage | undefined;
+			if (token !== initialHistoryToken) return;
 			if (res && Array.isArray(res.messages)) {
-				const merged = applyChatPage(messages, res, 'replace');
+				const merged = replaceHistoryKeepingLive(res, buffered);
 				messages = merged.messages;
 				beforeCursor = merged.before;
 				historyReady = true;
 			}
 		} catch (err: unknown) {
-			errorMessage = messageOf(err, t('chatLoadError'));
+			if (token === initialHistoryToken) errorMessage = messageOf(err, t('chatLoadError'));
 		} finally {
-			loadingHistory = false;
+			if (token === initialHistoryToken) {
+				loadingHistory = false;
+				if (pendingReplaceEvents === buffered) pendingReplaceEvents = null;
+			}
 		}
 	}
 
 	async function loadOlderMessages(): Promise<void> {
-		if (!beforeCursor || loadingOlder || !canChat) return;
+		// Durante una sostituzione completa il cursore appartiene alla vista che
+		// sta per essere rimpiazzata: accodare li' mescolerebbe due storici.
+		if (!beforeCursor || loadingOlder || loadingHistory || !canChat) return;
+		const token = ++olderHistoryToken;
 		loadingOlder = true;
 		errorMessage = null;
 		try {
@@ -523,15 +623,16 @@
 				before: beforeCursor,
 				limit: 50
 			})) as RemoteChatPage | undefined;
+			if (token !== olderHistoryToken) return;
 			if (res && Array.isArray(res.messages)) {
 				const merged = applyChatPage(messages, res, 'prepend');
 				messages = merged.messages;
 				beforeCursor = merged.before;
 			}
 		} catch (err: unknown) {
-			errorMessage = messageOf(err, t('chatLoadOlderError'));
+			if (token === olderHistoryToken) errorMessage = messageOf(err, t('chatLoadOlderError'));
 		} finally {
-			loadingOlder = false;
+			if (token === olderHistoryToken) loadingOlder = false;
 		}
 	}
 
@@ -539,11 +640,14 @@
 		if (event.kind === 'reset') {
 			messages = [];
 			beforeCursor = null;
+			historyReady = false;
 			preview.reset();
+			// Il nuovo caricamento invalida da solo le risposte in volo.
 			void loadInitialHistory();
 			void fetchComposerCatalog();
 			return;
 		}
+		pendingReplaceEvents?.push(event);
 		messages = applyChatEvent(messages, event);
 	}
 
@@ -603,19 +707,25 @@
 				laneId: wireLaneId
 			});
 		} catch (err: unknown) {
+			// L'errore resta a schermo nel composer: non c'e' una bozza da
+			// conservare, quindi non serve rilanciare (eviterebbe una promessa
+			// rifiutata senza gestore).
 			errorMessage = messageOf(err, t('chatStopError'));
-			throw err;
 		}
 	}
 
 	$effect(() => {
 		if (connection.status !== 'connected') return;
+		// Iscrizione prima della fotografia: nessuna finestra senza ascolto.
+		const unlisten = connection.subscribeChat(route.hostId, route.projectId, route.laneId, handleIncomingChatEvent);
 		void loadInitialHistory();
 		void fetchComposerCatalog();
-		const unlisten = connection.subscribeChat(route.hostId, route.projectId, route.laneId, (ev) => {
-			handleIncomingChatEvent(ev);
-		});
-		return () => unlisten();
+		return () => {
+			initialHistoryToken++;
+			olderHistoryToken++;
+			pendingReplaceEvents = null;
+			unlisten();
+		};
 	});
 
 	// --- Navigazione fra rami e chiusure ------------------------------------------

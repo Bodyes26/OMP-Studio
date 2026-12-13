@@ -101,6 +101,19 @@ pub(super) struct PendingAction {
     pub peer: Option<String>,
 }
 
+// Il futuro puo' terminare per timeout o essere abbandonato durante la disconnessione.
+// In entrambi i casi la finestra non deve piu' trovare un comando eseguibile.
+struct ActionGuard<'a> {
+    actions: &'a Mutex<HashMap<String, PendingAction>>,
+    id: &'a str,
+}
+
+impl Drop for ActionGuard<'_> {
+    fn drop(&mut self) {
+        self.actions.lock().remove(self.id);
+    }
+}
+
 /// Un comando in attesa e' ancora eseguibile finche' la voce esiste e, se
 /// l'ha chiesto un peer, quell'abbinamento e' ancora vivo con il
 /// collegamento acceso. Pura, per provarla senza Tauri ne' rete.
@@ -217,11 +230,11 @@ impl Runtime {
         let command_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.actions.lock().insert(command_id.clone(), PendingAction { result: tx, peer: peer.clone() });
+        let _guard = ActionGuard { actions: &self.actions, id: &command_id };
         // MI-12: la scadenza si decide prima di cedere il comando all'evento.
         let timeout = command_timeout(&kind);
         let event = json!({ "commandId": command_id, "device": { "id": peer.as_deref().unwrap_or(&self.id), "name": name }, "command": command });
         if let Err(error) = self.app.emit_to("main", "link:command", &event) {
-            self.actions.lock().remove(&command_id);
             let error = json!(error.to_string());
             trace.done(trace_outcome(error.as_str()));
             return Err(error);
@@ -505,12 +518,19 @@ impl Runtime {
             // emit_str_to inserisce JSON nel trasporto WebView: dati del peer
             // non validati diventerebbero codice anziche' una semplice notifica.
             validate_json(&state)?;
-            self.peer_states.lock().insert(peer.clone(), state.clone());
             let mut payload = String::with_capacity(prefix.len() + state.len() + 1);
             payload.push_str(&prefix);
             payload.push_str(&state);
             payload.push('}');
+            // Una connessione sostituita puo' avere gia' letto l'ultimo frame.
+            // Ordina controllo e pubblicazione rispetto a register sullo stesso peer.
+            let connections = self.connections.lock();
+            if !connections.get(&peer).is_some_and(|entry| entry.connection.stable_id() == connection.stable_id()) {
+                return Ok(());
+            }
+            self.peer_states.lock().insert(peer.clone(), state);
             self.app.emit_str_to("main", "link:host_state", payload).map_err(|error| error.to_string())?;
+            drop(connections);
             if first_state {
                 first_state = false;
                 self.app.emit_to("main", &format!("link:resync:{peer}"), ())
@@ -539,6 +559,17 @@ pub(crate) async fn link_host_states(app: tauri::AppHandle, manager: tauri::Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timed_out_action_no_longer_accepts_a_late_confirmation() {
+        let actions = Mutex::new(HashMap::new());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        actions.lock().insert("start".into(), PendingAction { result: tx, peer: Some("pc".into()) });
+        let guard = ActionGuard { actions: &actions, id: "start" };
+        drop(guard);
+        assert!(actions.lock().remove("start").is_none());
+        assert_eq!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed));
+    }
+
     #[test]
     fn peer_state_cannot_escape_the_json_event_payload() {
         assert!(validate_json(r#"{"name":"a 'quoted' project","path":"C:\\work"}"#).is_ok());

@@ -396,6 +396,35 @@ async fn revoking_or_disabling_cancels_commands_in_flight() {
     assert_eq!(error_code(&second.await.unwrap()), "studio_unavailable");
 }
 
+#[tokio::test]
+async fn narrowing_client_access_stops_pending_and_pre_dispatch_requests() {
+    for remove_scope in [true, false] {
+        let fx = fixture("restrict-client");
+        let (id, token) = enabled_client(&fx, &[Scope::Start], &["/demo"]);
+        fx.access.set_frontend_ready(true);
+        let principal = fx.access.authenticate(&id, &token).unwrap();
+        let access = fx.access.clone();
+        let args = json!({ "projectId": "/demo", "jobId": "j1" });
+        let request = line(&id, &token, "start", args.clone());
+        let reply = tokio::spawn(async move { access.handle_line(&request).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while fx.events.lock().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let command = fx.events.lock()[0].command_id.clone();
+        fx.access.update_client(&id, &[Scope::Start, Scope::Read], &[], true).unwrap();
+        assert!(fx.access.command_alive(&command));
+        let scopes = if remove_scope { vec![Scope::Read] } else { vec![Scope::Start, Scope::Read] };
+        fx.access.update_client(&id, &scopes, &["/other".into()], remove_scope).unwrap();
+        assert!(!fx.access.command_alive(&command));
+        assert_eq!(error_code(&reply.await.unwrap()), "studio_unavailable");
+        let stale = fx.access.dispatch(Op::Start, args, &principal, fx.access.host_id()).await;
+        assert_eq!(stale.unwrap_err().code, "studio_unavailable");
+        assert_eq!(fx.events.lock().len(), 1);
+    }
+}
+
 /// RV11-24: un projectId con caratteri di controllo o troppo lungo si
 /// rifiuta prima di qualsiasi effetto e non finisce nel log.
 #[tokio::test]

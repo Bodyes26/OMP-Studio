@@ -265,11 +265,8 @@ class WorkSheetStore {
 		this.projectId = projectId && projects.some((p) => p.id === projectId) ? projectId : (projects[0]?.id ?? '');
 		// La macchina proposta e' l'ultima usata (R-REM-20): su un progetto
 		// presente su una macchina sola non c'e' nulla da scegliere.
-		const group = this.group;
-		const proposed = group ? proposedMachine(group) : null;
-		if (proposed && this.canChooseMachine) this.applyMachine(proposed.id);
 		this.isOpen = true;
-		void this.loadCatalog();
+		this.selectProjectMachine();
 	}
 
 	async openTask({ hostId, projectId, taskId }: { hostId: string; projectId: string; taskId: string }): Promise<void> {
@@ -380,13 +377,14 @@ class WorkSheetStore {
 		if (!this.has('lane_config') || !this.projectId) return;
 		const seq = this.openSeq;
 		const projectId = this.projectId;
+		const hostId = this.hostId;
 		try {
-			const catalog = (await connection.sendCommand(this.hostId, {
+			const catalog = (await connection.sendCommand(hostId, {
 				kind: 'composer_catalog',
 				projectId,
 				laneId: null
 			})) as RemoteComposerCatalog;
-			if (seq === this.openSeq && projectId === this.projectId) this.catalog = catalog;
+			if (seq === this.openSeq && hostId === this.hostId && projectId === this.projectId) this.catalog = catalog;
 		} catch (err) {
 			// Senza catalogo restano scrittura, coda e avvio: ruolo e modello seguono il progetto.
 			console.warn('[WorkSheet] Catalogo non disponibile:', err);
@@ -395,14 +393,26 @@ class WorkSheetStore {
 
 	// --- Modifiche del modulo ------------------------------------------------
 
+	private selectProjectMachine(): void {
+		this.machineId = null;
+		const group = this.group;
+		const proposed = group && this.canChooseMachine ? proposedMachine(group) : null;
+		const previousHost = this.hostId;
+		if (proposed) this.applyMachine(proposed.id);
+		// Se cambia host, applyMachine ha gia' richiesto il catalogo della nuova copia.
+		if (previousHost === this.hostId) void this.loadCatalog();
+	}
+
 	setProject(projectId: string): void {
-		if (this.mode !== 'new') return;
+		if (this.mode !== 'new' || this.busy) return;
+		this.view = 'main';
+		if (projectId === this.projectId) return;
+		this.openSeq++;
 		this.projectId = projectId;
 		this.catalog = null;
-		// Le direttive appartengono al catalogo del progetto precedente.
+		// Le direttive e la destinazione appartengono al progetto precedente.
 		this.directiveIds = [];
-		this.view = 'main';
-		void this.loadCatalog();
+		this.selectProjectMachine();
 	}
 
 	/**
@@ -741,6 +751,12 @@ class WorkSheetStore {
 						schedule: null
 					})) as { taskId: string };
 					this.taskId = created.taskId;
+					// La creazione e' confermata: se l'avvio fallisce si ritenta sullo
+					// stesso lavoro, senza crearne un secondo.
+					this.hostId = target.hostId;
+					this.projectId = target.project.id;
+					this.mode = 'edit';
+					this.captureBaseline();
 					const outcome = (await connection.sendCommand(target.hostId, {
 						kind: 'run_task',
 						projectId: target.project.id,

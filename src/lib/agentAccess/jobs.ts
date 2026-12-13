@@ -464,12 +464,14 @@ export function readUpdates(
 ): UpdatesRead {
 	const sessionId = session?.sessionId ?? '';
 	const entries = session?.entries ?? [];
-	const maxSeq = entries.length > 0 ? Math.max(...entries.map((entry) => entry.id)) : -1;
 	const fresh = (seq: number) => encodeCursor({ boot: bootId, session: sessionId, seq });
 	if (cursor === undefined || cursor === null || cursor === '') {
 		// Prima lettura: si parte dall'inizio della sessione del lavoro.
 		return collect(entries, -1, bootId, sessionId, limit, false);
 	}
+	// Le sessioni lunghe possono superare il limite di argomenti di Math.max.
+	let maxSeq = -1;
+	for (const entry of entries) if (entry.id > maxSeq) maxSeq = entry.id;
 	const decoded = decodeCursor(cursor);
 	const expired =
 		!decoded ||

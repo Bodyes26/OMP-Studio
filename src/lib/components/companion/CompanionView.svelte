@@ -1040,8 +1040,8 @@
 			)?.pendingUi?.requestId;
 		if (targetReqId) {
 			const handled = await promptBus.cancelRequest(targetReqId, { projectId, laneId });
-			companionStore.clearAttentionRequest(projectId, laneId);
-			if (handled) return;
+			if (handled) companionStore.clearAttentionRequest(projectId, laneId, targetReqId);
+			return;
 		}
 		await companionStore.respondUi(projectId, { action: 'cancel' }, laneId, targetReqId);
 	}

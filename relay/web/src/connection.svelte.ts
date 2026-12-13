@@ -7,6 +7,7 @@ import {
 	PROTOCOL,
 	CloseCode,
 	HEARTBEAT_TIMEOUT_MS,
+	HELLO_TIMEOUT_MS,
 	COMMAND_TIMEOUT_MS,
 	type ClientFrame,
 	type RelayToClientFrame,
@@ -27,6 +28,29 @@ import { t, getLanguage } from './i18n.ts';
 
 export type AppConnectionStatus = 'checking' | 'unpaired' | 'connecting' | 'connected' | 'disconnected';
 
+/**
+ * Oltre questo tempo una WebSocket ancora in CONNECTING e' persa. Il desktop
+ * usa lo stesso limite: senza, un cambio di rete o un relay irraggiungibile
+ * lascerebbero la PWA in "connecting" per sempre, perche' il watchdog parte
+ * solo a socket aperto e nessun nuovo tentativo viene programmato.
+ */
+const CONNECT_TIMEOUT_MS = 15_000;
+
+/**
+ * Il relay chiude chi non manda `hello` entro HELLO_TIMEOUT_MS. Qui si aspetta
+ * il doppio per coprire un invio lento, ma non i 70 s del watchdog: un socket
+ * aperto senza `welcome` non deve sembrare connesso piu' a lungo del necessario.
+ */
+const WELCOME_TIMEOUT_MS = HELLO_TIMEOUT_MS * 2;
+
+/**
+ * Un'altra connessione dello stesso dispositivo ha vinto il posto (tetto di
+ * socket per dispositivo). Un nuovo tentativo immediato scalcerebbe a sua
+ * volta un'altra scheda, in un ping-pong senza fine: si riprova dopo questo
+ * tempo o su un gesto esplicito.
+ */
+const REPLACED_RETRY_MS = 60_000;
+
 export interface PendingCommandState {
 	commandId: string;
 	hostId: string;
@@ -36,7 +60,7 @@ export interface PendingCommandState {
 	reject: (err: CommandError) => void;
 }
 
-class RemoteConnectionManager {
+export class RemoteConnectionManager {
 	status = $state<AppConnectionStatus>('checking');
 	device = $state<DeviceInfo | null>(null);
 	relayInfo = $state<RelayInfo | null>(null);
@@ -47,9 +71,26 @@ class RemoteConnectionManager {
 	pendingCommands = $state<Record<string, { hostId: string; command: RemoteCommand }>>({});
 
 	get isOffline(): boolean {
-		return this.failedAttempts >= OFFLINE_BANNER_THRESHOLD && this.status !== 'connected';
+		return (
+			this.replaced ||
+			(this.failedAttempts >= OFFLINE_BANNER_THRESHOLD && this.status !== 'connected')
+		);
 	}
 	private ws: WebSocket | null = null;
+	private readonly connectTimeoutMs: number;
+	private readonly welcomeTimeoutMs: number;
+	private connectTimer: number | null = null;
+	private welcomeTimer: number | null = null;
+	/** Il socket e' stato chiuso perche' un'altra connessione del dispositivo ha vinto. */
+	private replaced = $state(false);
+	/** `init` e' idempotente: l'effetto Svelte puo' rieseguirsi senza duplicare i listener. */
+	private initialized = false;
+	/**
+	 * Identita' dell'ultima verifica della sessione. Un `checkSession` lento puo'
+	 * rispondere dopo che online/visibility hanno gia' aperto un socket: senza
+	 * questo contatore la risposta tardiva lo chiuderebbe per aprirne un altro.
+	 */
+	private sessionCheckId = 0;
 	/** Watchdog dell'attesa in ingresso, con la logica di sospensione estratta. */
 	private readonly watchdog = new InboundWatchdog({
 		timeoutMs: HEARTBEAT_TIMEOUT_MS,
@@ -65,8 +106,15 @@ class RemoteConnectionManager {
 	private backoffTimer: number | null = null;
 	private chatListeners = new Map<string, Set<(event: RemoteChatEvent) => void>>();
 	private activeChatSubscriptions = new Set<string>();
+
+	constructor(options: { connectTimeoutMs?: number; welcomeTimeoutMs?: number } = {}) {
+		this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+		this.welcomeTimeoutMs = options.welcomeTimeoutMs ?? WELCOME_TIMEOUT_MS;
+	}
+
 	init(): void {
-		if (typeof window === 'undefined') return;
+		if (typeof window === 'undefined' || this.initialized) return;
+		this.initialized = true;
 
 		this.checkSession();
 
@@ -78,7 +126,11 @@ class RemoteConnectionManager {
 				// trattenere i frame: al ritorno il conteggio dell'attesa riparte
 				// da ora, altrimenti il watchdog chiuderebbe un collegamento sano.
 				if (this.ws && this.ws.readyState === WebSocket.OPEN) this.watchdog.resume();
-				if (this.status !== 'connected' && this.status !== 'unpaired') {
+				if (
+					this.status !== 'connected' &&
+					this.status !== 'unpaired' &&
+					this.status !== 'checking'
+				) {
 					this.reconnectImmediate();
 				}
 			} else {
@@ -87,27 +139,38 @@ class RemoteConnectionManager {
 		});
 
 		window.addEventListener('online', () => {
-			if (this.status !== 'connected' && this.status !== 'unpaired') {
+			if (
+				this.status !== 'connected' &&
+				this.status !== 'unpaired' &&
+				this.status !== 'checking'
+			) {
 				this.reconnectImmediate();
 			}
 		});
 	}
 
 	async checkSession(): Promise<void> {
+		const checkId = ++this.sessionCheckId;
 		this.status = 'checking';
 		try {
 			const res = await fetch(API.session);
+			// Un evento online/visibility o un logout possono aver gia' preso in
+			// carico la connessione: la risposta vecchia non deve toccare nulla.
+			if (checkId !== this.sessionCheckId) return;
 			if (res.ok) {
 				const data = (await res.json()) as { device: DeviceInfo };
+				if (checkId !== this.sessionCheckId) return;
 				this.device = data.device;
 				this.connectSocket();
 			} else if (res.status === 401) {
 				this.status = 'unpaired';
+				this.resetRelayState();
 			} else {
 				this.status = 'disconnected';
 				this.scheduleReconnect();
 			}
 		} catch {
+			if (checkId !== this.sessionCheckId) return;
 			this.status = 'disconnected';
 			this.scheduleReconnect();
 		}
@@ -148,15 +211,19 @@ class RemoteConnectionManager {
 		}
 		this.device = null;
 		this.status = 'unpaired';
-		this.hosts = [];
-		this.hostStates = {};
+		this.resetRelayState();
 		this.closeSocket();
 	}
 
 	private connectSocket(): void {
+		// Da qui in poi una verifica della sessione ancora in volo e' superata:
+		// la connessione la governa questo tentativo.
+		this.sessionCheckId += 1;
+		this.cancelBackoff();
 		if (this.ws) {
 			this.closeSocket();
 		}
+		this.replaced = false;
 
 		this.status = 'connecting';
 		const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -165,9 +232,17 @@ class RemoteConnectionManager {
 		try {
 			const socket = new WebSocket(url);
 			this.ws = socket;
+			// Una socket che resta in CONNECTING non fa partire il watchdog e non
+			// incrementa i tentativi: senza questo limite la PWA sembrerebbe
+			// "connecting" per sempre e non mostrerebbe mai l'avviso offline.
+			this.connectTimer = window.setTimeout(
+				() => this.failHandshake(socket),
+				this.connectTimeoutMs
+			) as unknown as number;
 
 			socket.onopen = () => {
 				if (this.ws !== socket) return;
+				this.clearConnectTimer();
 				// Dichiara gli stati gia' in memoria: il relay rimanda solo cio' che
 				// e' cambiato, invece dell'intero insieme a ogni riconnessione.
 				const snapshots = Object.entries(this.hostStates).map(([hostId, entry]) => ({
@@ -181,6 +256,12 @@ class RemoteConnectionManager {
 					...(snapshots.length > 0 ? { snapshots } : {})
 				};
 				socket.send(JSON.stringify(helloFrame));
+				// Il relay risponde con `welcome` subito dopo `hello`; un socket
+				// aperto che non lo riceve non e' utilizzabile.
+				this.welcomeTimer = window.setTimeout(
+					() => this.failHandshake(socket),
+					this.welcomeTimeoutMs
+				) as unknown as number;
 				this.resetWatchdog();
 			};
 
@@ -198,11 +279,14 @@ class RemoteConnectionManager {
 			socket.onclose = (event) => {
 				if (this.ws !== socket) return;
 				this.ws = null;
+				this.clearHandshakeTimers();
 				this.clearWatchdog();
 				this.rejectPendingCommandsOnDisconnect();
+				this.sessionCheckId += 1;
 				if (event.code === CloseCode.unauthorized || event.code === CloseCode.revoked) {
 					this.device = null;
 					this.status = 'unpaired';
+					this.resetRelayState();
 					return;
 				}
 
@@ -218,6 +302,17 @@ class RemoteConnectionManager {
 					return;
 				}
 
+				if (event.code === CloseCode.replaced) {
+					// Un altro socket dello stesso dispositivo ha vinto il posto.
+					// Ricollegarsi subito lo scalcerebbe a sua volta: si aspetta,
+					// lasciando comunque il riprova manuale e gli eventi online o
+					// di ritorno in primo piano.
+					this.replaced = true;
+					this.status = 'disconnected';
+					this.scheduleReconnect(REPLACED_RETRY_MS);
+					return;
+				}
+
 				this.failedAttempts++;
 				this.status = 'disconnected';
 				this.scheduleReconnect();
@@ -227,15 +322,36 @@ class RemoteConnectionManager {
 				// Il fallimento scatenera' onclose
 			};
 		} catch {
+			this.clearHandshakeTimers();
 			this.failedAttempts++;
 			this.status = 'disconnected';
 			this.scheduleReconnect();
 		}
 	}
 
+	/**
+	 * La socket non ha completato `open` o non ha ricevuto `welcome` entro i
+	 * limiti: la si abbandona subito, senza attendere il watchdog da 70 s.
+	 */
+	private failHandshake(socket: WebSocket): void {
+		if (this.ws !== socket) return;
+		this.ws = null;
+		this.clearHandshakeTimers();
+		try {
+			socket.close();
+		} catch {
+			// gia' chiusa dal browser
+		}
+		this.failedAttempts++;
+		this.status = 'disconnected';
+		this.scheduleReconnect();
+	}
+
 	private handleFrame(frame: RelayToClientFrame): void {
 		switch (frame.type) {
 			case 'welcome': {
+				this.clearWelcomeTimer();
+				this.replaced = false;
 				this.status = 'connected';
 				this.failedAttempts = 0;
 				this.device = frame.device;
@@ -332,35 +448,57 @@ class RemoteConnectionManager {
 		this.watchdog.stop();
 	}
 
-	private scheduleReconnect(): void {
+	private scheduleReconnect(delayMs: number = calculateBackoffDelay(this.failedAttempts)): void {
 		if (this.backoffTimer) return;
-		const delay = calculateBackoffDelay(this.failedAttempts);
 		this.backoffTimer = window.setTimeout(() => {
 			this.backoffTimer = null;
 			this.connectSocket();
-		}, delay) as unknown as number;
+		}, delayMs) as unknown as number;
 	}
 
 	reconnectImmediate(): void {
-		if (this.backoffTimer) {
-			clearTimeout(this.backoffTimer);
-			this.backoffTimer = null;
-		}
+		this.cancelBackoff();
 		this.connectSocket();
 	}
 
+	private cancelBackoff(): void {
+		if (!this.backoffTimer) return;
+		clearTimeout(this.backoffTimer);
+		this.backoffTimer = null;
+	}
+
+	private clearConnectTimer(): void {
+		if (this.connectTimer === null) return;
+		clearTimeout(this.connectTimer);
+		this.connectTimer = null;
+	}
+
+	private clearWelcomeTimer(): void {
+		if (this.welcomeTimer === null) return;
+		clearTimeout(this.welcomeTimer);
+		this.welcomeTimer = null;
+	}
+
+	private clearHandshakeTimers(): void {
+		this.clearConnectTimer();
+		this.clearWelcomeTimer();
+	}
+
 	private closeSocket(): void {
+		// Un logout o una sostituzione esplicita supera una verifica di sessione
+		// ancora in volo: la sua risposta non deve riaprire la connessione.
+		this.sessionCheckId += 1;
+		this.clearHandshakeTimers();
 		this.clearWatchdog();
-		if (this.backoffTimer) {
-			clearTimeout(this.backoffTimer);
-			this.backoffTimer = null;
-		}
+		this.cancelBackoff();
 		if (this.ws) {
 			const s = this.ws;
 			this.ws = null;
 			s.close();
-			this.rejectPendingCommandsOnDisconnect();
 		}
+		// Anche senza socket (per esempio dopo un handshake fallito) nessuna
+		// richiesta pendente deve restare appesa fino alla scadenza.
+		this.rejectPendingCommandsOnDisconnect();
 	}
 
 	private rejectPendingCommandsOnDisconnect(): void {
@@ -379,6 +517,17 @@ class RemoteConnectionManager {
 	}
 
 	/**
+	 * Una revoca o un logout non deve lasciare in memoria progetti e stati della
+	 * sessione precedente: al prossimo abbinamento la PWA riparte da `welcome`.
+	 */
+	private resetRelayState(): void {
+		this.hosts = [];
+		this.hostStates = {};
+		this.relayInfo = null;
+		this.replaced = false;
+	}
+
+	/**
 	 * Esito del comando: si risolve con `data` (vedi `RemoteCommandData`), che i
 	 * comandi senza dati lasciano `undefined`.
 	 */
@@ -387,46 +536,54 @@ class RemoteConnectionManager {
 		command: RemoteCommand,
 		options?: { deferIfOffline?: boolean }
 	): Promise<unknown> {
-		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+		const socket = this.ws;
+		if (!socket || socket.readyState !== WebSocket.OPEN) {
 			throw { code: 'host_offline', message: t('errRelayNotConnected') } as CommandError;
 		}
 
 		const commandId = crypto.randomUUID();
+		const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+		const timeoutTimer = setTimeout(() => {
+			this.pendingMap.delete(commandId);
+			delete this.pendingCommands[commandId];
+			reject({ code: 'timeout', message: t('errNoResponse') } as CommandError);
+		}, COMMAND_TIMEOUT_MS);
 
-		return new Promise<unknown>((resolve, reject) => {
-			const timeoutTimer = setTimeout(() => {
-				this.pendingMap.delete(commandId);
-				delete this.pendingCommands[commandId];
-				reject({ code: 'timeout', message: t('errNoResponse') } as CommandError);
-			}, COMMAND_TIMEOUT_MS);
+		const pending: PendingCommandState = {
+			commandId,
+			hostId,
+			command,
+			startedAt: Date.now(),
+			resolve: (data) => {
+				clearTimeout(timeoutTimer);
+				resolve(data);
+			},
+			reject: (err) => {
+				clearTimeout(timeoutTimer);
+				reject(err);
+			}
+		};
+		this.pendingMap.set(commandId, pending);
+		this.pendingCommands[commandId] = { hostId, command };
 
-			this.pendingMap.set(commandId, {
-				commandId,
-				hostId,
-				command,
-				startedAt: Date.now(),
-				resolve: (data) => {
-					clearTimeout(timeoutTimer);
-					resolve(data);
-				},
-				reject: (err) => {
-					clearTimeout(timeoutTimer);
-					reject(err);
-				}
-			});
+		const frame: ClientFrame = {
+			type: 'command',
+			commandId,
+			hostId,
+			command,
+			...(options?.deferIfOffline ? { deferIfOffline: true } : {})
+		};
 
-			this.pendingCommands[commandId] = { hostId, command };
-
-			const frame: ClientFrame = {
-				type: 'command',
-				commandId,
-				hostId,
-				command,
-				...(options?.deferIfOffline ? { deferIfOffline: true } : {})
-			};
-
-			this.ws?.send(JSON.stringify(frame));
-		});
+		try {
+			socket.send(JSON.stringify(frame));
+		} catch {
+			// Se l'invio fallisce la richiesta non e' mai partita: si toglie
+			// subito dalla mappa invece di lasciarla 30 s in attesa.
+			this.pendingMap.delete(commandId);
+			delete this.pendingCommands[commandId];
+			pending.reject({ code: 'host_offline', message: t('errRelayConnectionLost') } as CommandError);
+		}
+		return promise;
 	}
 
 	/**

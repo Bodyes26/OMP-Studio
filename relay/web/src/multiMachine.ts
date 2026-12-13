@@ -88,9 +88,10 @@ function lastUsed(copy: ProjectCopy): number {
 }
 
 /** Copie di tutti i progetti pubblicati, anche quelle di macchine spente (ultimo stato noto). */
-export function collectCopies(
+function collectCopies(
 	hosts: readonly HostSummary[],
-	hostStates: Record<string, { state: HostState }>
+	hostStates: Record<string, { state: HostState }>,
+	target?: RemoteProject
 ): ProjectCopy[] {
 	const copies: ProjectCopy[] = [];
 	for (const host of hosts) {
@@ -101,6 +102,7 @@ export function collectCopies(
 			? snapshot.state.linkPeerIds
 			: null;
 		for (const project of snapshot.state.projects) {
+			if (target && (target.identity ? project.identity !== target.identity : project !== target)) continue;
 			copies.push({
 				hostId: host.id,
 				hostName: host.name,
@@ -124,7 +126,6 @@ export function groupProjects(
 	hosts: readonly HostSummary[],
 	hostStates: Record<string, { state: HostState }>
 ): ProjectGroup[] {
-	const order: string[] = [];
 	const buckets = new Map<string, ProjectCopy[]>();
 
 	for (const copy of collectCopies(hosts, hostStates)) {
@@ -135,37 +136,32 @@ export function groupProjects(
 			bucket.push(copy);
 		} else {
 			buckets.set(key, [copy]);
-			order.push(key);
 		}
 	}
 
-	const groups = order.map((key) => {
-		const copies = buckets.get(key)!;
-		// Ordine stabile prima dell'uso: la macchina che pubblica per prima.
-		copies.sort((a, b) => lastUsed(b) - lastUsed(a));
-		const identity = copies[0]!.project.identity ?? null;
-		const primary = pickOpenCopyOf(copies);
-		const status = copies.reduce<ProjectStatus>((worst, copy) => {
-			const current = getProjectStatusOf(copy);
-			return getProjectPriorityOf(current) < getProjectPriorityOf(worst) ? current : worst;
-		}, 'idle');
-		return {
-			key,
-			identity,
-			name: primary.project.name,
-			copies,
-			primary,
-			status,
-			lastUsedAt: primary.project.lastUsedAt ?? null,
-			isShared: copies.length > 1,
-			reachable: copies.some((copy) => copy.online)
-		} satisfies ProjectGroup;
-	});
+	const groups: ProjectGroup[] = [];
+	for (const [key, copies] of buckets) groups.push(buildGroup(key, copies));
+	return groups.sort((a, b) => getProjectPriorityOf(a.status) - getProjectPriorityOf(b.status));
+}
 
-	return groups
-		.map((group, index) => ({ group, index, priority: getProjectPriorityOf(group.status) }))
-		.sort((a, b) => a.priority - b.priority || a.index - b.index)
-		.map((item) => item.group);
+function buildGroup(key: string, copies: ProjectCopy[]): ProjectGroup {
+	copies.sort((a, b) => lastUsed(b) - lastUsed(a));
+	const primary = pickOpenCopyOf(copies);
+	const status = copies.reduce<ProjectStatus>((worst, copy) => {
+		const current = getProjectStatusOf(copy);
+		return getProjectPriorityOf(current) < getProjectPriorityOf(worst) ? current : worst;
+	}, 'idle');
+	return {
+		key,
+		identity: primary.project.identity ?? null,
+		name: primary.project.name,
+		copies,
+		primary,
+		status,
+		lastUsedAt: primary.project.lastUsedAt ?? null,
+		isShared: copies.length > 1,
+		reachable: copies.some((copy) => copy.online)
+	};
 }
 
 /**
@@ -178,12 +174,11 @@ export function groupForProject(
 	hostId: string,
 	projectId: string
 ): ProjectGroup | null {
-	for (const group of groupProjects(hosts, hostStates)) {
-		if (group.copies.some((copy) => copy.hostId === hostId && copy.project.id === projectId)) {
-			return group;
-		}
-	}
-	return null;
+	// Chat e pannello lavoro non devono ricostruire e ordinare l'intera home a ogni snapshot.
+	const target = hostStates[hostId]?.state.projects.find((project) => project.id === projectId);
+	if (!target || !hosts.some((host) => host.id === hostId)) return null;
+	const copies = collectCopies(target.identity ? hosts : hosts.filter((host) => host.id === hostId), hostStates, target);
+	return buildGroup(target.identity ? `id:${target.identity}` : `h:${hostId}:${projectId}`, copies);
 }
 
 /** Stato di una copia: richiesta, lavoro o ferma. */
@@ -207,7 +202,7 @@ function getProjectPriorityOf(status: ProjectStatus): number {
  * vale l'ordine puro, cosi' la riga resta quella del lavoro da riprendere.
  */
 function pickOpenCopyOf(copies: readonly ProjectCopy[]): ProjectCopy {
-	const ranked = [...copies].sort((a, b) => lastUsed(b) - lastUsed(a));
+	const ranked = copies;
 	return (
 		ranked.find((copy) => copy.online && getProjectStatusOf(copy) === 'question') ??
 		ranked.find((copy) => copy.online) ??
@@ -218,7 +213,7 @@ function pickOpenCopyOf(copies: readonly ProjectCopy[]): ProjectCopy {
 
 /** La copia che la riga rappresenta (R-REM-18): prima chi aspetta, poi l'ultima usata. */
 export function pickOpenCopy(group: ProjectGroup): ProjectCopy {
-	return pickOpenCopyOf(group.copies);
+	return group.primary;
 }
 
 /** Rami di tutte le copie, ognuno con la macchina che lo possiede. */
@@ -279,10 +274,9 @@ export function decideGroupOpenTarget(group: ProjectGroup): GroupOpenTarget {
 	// Due richieste su due copie si mostrano entrambe: aprire l'una
 	// nasconderebbe l'altra (R-REM-18). La coda e' quella unica, gia' dedotta.
 	const totalLanes = group.copies.reduce((sum, copy) => sum + copy.project.lanes.length, 0);
-	const totalQueue = mergedTasks(group).length;
-	if (totalLanes === 1 && totalQueue === 0) {
+	if (totalLanes === 1 && mergedTasks(group).length === 0) {
 		const copy = group.copies.find((candidate) => candidate.project.lanes.length === 1);
-		if (copy) {
+		if (copy?.online) {
 			return {
 				action: 'chat',
 				hostId: copy.hostId,
@@ -301,22 +295,19 @@ export function decideGroupOpenTarget(group: ProjectGroup): GroupOpenTarget {
  */
 export function mergedTasks(group: ProjectGroup): TaskEntry[] {
 	const byId = new Map<string, TaskEntry>();
-	const order: string[] = [];
 	for (const copy of group.copies) {
 		for (const task of copy.project.tasks ?? []) {
-			if (task.status !== 'queued') continue;
-			const existing = byId.get(task.id);
-			if (!existing) {
+			const previous = byId.get(task.id)?.task;
+			const stamp = task.updatedAt ?? 0;
+			const priorStamp = previous?.updatedAt ?? 0;
+			// Una replica in ritardo non deve riproporre «Avvia» per un lavoro gia' partito.
+			if (!previous || stamp > priorStamp ||
+				(stamp === priorStamp && previous.status === 'queued' && task.status !== 'queued')) {
 				byId.set(task.id, { task, copy });
-				order.push(task.id);
-				continue;
 			}
-			const existingAt = existing.task.updatedAt ?? 0;
-			const candidateAt = task.updatedAt ?? 0;
-			if (candidateAt > existingAt) byId.set(task.id, { task, copy });
 		}
 	}
-	return order.map((id) => byId.get(id)!).filter(Boolean);
+	return Array.from(byId.values()).filter(({ task }) => task.status === 'queued');
 }
 
 /** La macchina del lavoro: `undefined` quando il lavoro segue l'auto-avvio. */

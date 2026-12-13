@@ -561,6 +561,16 @@ export class PromptBus {
 		}
 	}
 
+	/** Il rebind perde il canale, non equivale a una risposta o a un annullamento. */
+	detachForRebind(requestId: string): void {
+		const request = this.requests.get(requestId);
+		if (request?.status !== 'pending' || this.resolvingRequests.has(requestId)) return;
+		this.requests.delete(requestId);
+		this.formDrafts.delete(requestId);
+		this.saveToStorage();
+		this.notifySubscribers();
+	}
+
 	/**
 	 * Annulla una richiesta pendente.
 	 *

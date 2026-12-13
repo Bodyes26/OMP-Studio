@@ -717,6 +717,14 @@ export class AgentSession {
 		};
 	}
 
+	private publishRemoteEntry(entry: TranscriptEntry): void {
+		// Senza telefoni in ascolto evitiamo di ricostruire diff, output e anteprime.
+		// Chi si collega dopo riceve lo storico dalla stessa proiezione.
+		if (!this.remoteChatListeners.size) return;
+		const message = entryToRemoteMessage(entry, { live: true });
+		if (message) this.emitRemoteChat({ kind: 'message', message });
+	}
+
 	emitRemoteChat(event: RemoteChatEvent): void {
 		for (const listener of this.remoteChatListeners) {
 			try {
@@ -3132,7 +3140,7 @@ export class AgentSession {
 			this.attachEventQueue = [];
 			this.transcriptLoad = null;
 			this.deltaBatcher.clear();
-			this.clearPendingUi();
+			this.clearPendingUi(true);
 			this.resetLiveSessionState();
 			return;
 		}
@@ -3286,13 +3294,7 @@ export class AgentSession {
 						messageTs: message.timestamp,
 						loopGiro
 					});
-					const userMsg = entryToRemoteMessage(createdUser, { live: true });
-					if (userMsg) {
-						this.emitRemoteChat({
-							kind: 'message',
-							message: userMsg
-						});
-					}
+					this.publishRemoteEntry(createdUser);
 				} else if (message.role === 'assistant') {
 					if (!this.isStreaming || this.isAborting) return;
 					// `push` restituisce l'istanza dentro l'array reattivo: tenere
@@ -3362,13 +3364,7 @@ export class AgentSession {
 							(b) => (b.type === 'text' && b.text.trim().length > 0) || b.type === 'image'
 						);
 					}
-					const assistantMsg = entryToRemoteMessage(this.assistantEntry);
-					if (assistantMsg) {
-						this.emitRemoteChat({
-							kind: 'message',
-							message: assistantMsg
-						});
-					}
+					this.publishRemoteEntry(this.assistantEntry);
 					this.assistantEntry = null;
 				}
 				this.activeAssistantId = null;
@@ -3415,13 +3411,7 @@ export class AgentSession {
 						this.activateFormUi(deferred.id, deferred.formRequest, entry);
 					}
 				}
-				const startToolMsg = entryToRemoteMessage(entry);
-				if (startToolMsg) {
-					this.emitRemoteChat({
-						kind: 'message',
-						message: startToolMsg
-					});
-				}
+				this.publishRemoteEntry(entry);
 				// Riga di attivita' per la companion: l'intento dichiarato dice
 				// cosa sta facendo l'agente, il nome del tool e' il ripiego.
 				this.activityLine = {
@@ -3452,13 +3442,7 @@ export class AgentSession {
 					if (typeof event.toolCallId === 'string') this.toolEntries.delete(event.toolCallId);
 					this.backgroundJobs = observeSessionJobs(this.backgroundJobs, entry.toolName, entry.args, entry.result?.details);
 					this.refreshWaitContexts();
-					const endToolMsg = entryToRemoteMessage(entry);
-					if (endToolMsg) {
-						this.emitRemoteChat({
-							kind: 'message',
-							message: endToolMsg
-						});
-					}
+					this.publishRemoteEntry(entry);
 				}
 				if (
 					entry &&
@@ -4743,7 +4727,8 @@ export class AgentSession {
 					messageId: remoteMessageId(entry),
 					text: delta,
 					block: kind as 'text' | 'thinking',
-					index
+					index,
+					offset: existing?.type === kind ? existing.text.length - delta.length : 0
 				});
 			}
 		}
@@ -5175,7 +5160,10 @@ export class AgentSession {
 
 	private activateFormUi(id: string, formRequest: AskFormRequest, runningAsk?: ToolEntry): void {
 		const toolCallId = formRequest.toolCallId;
-		const initialDraft = formRequest.draft ?? createAskFormDraft(formRequest);
+		const saved = this.rebindDraft;
+		this.rebindDraft = null;
+		const initialDraft = (saved?.id === id && saved.toolCallId === toolCallId ? saved.draft : undefined)
+			?? formRequest.draft ?? createAskFormDraft(formRequest);
 
 		this.pendingUi = {
 			kind: 'ask',
@@ -5231,13 +5219,24 @@ export class AgentSession {
 		return value;
 	}
 
-	private clearPendingUi() {
+	private rebindDraft: { id: string; toolCallId: string; draft: AskFormDraft } | null = null;
+
+	private clearPendingUi(rebind = false) {
 		const reqId = this.pendingUi?.requestId;
+		if (!rebind) this.rebindDraft = null;
+		if (rebind && reqId && promptBus.hasPending(reqId)) {
+			// L'hub puo' ripetere la stessa domanda dopo una ripresa fuori dalla coda.
+			// Non marcare il suo id come chiuso: la prima risposta deve ancora arrivare.
+			const draft = promptBus.getFormDraft(reqId) ?? this.pendingUi?.formDraft;
+			const toolCallId = this.pendingUi?.toolCallId;
+			this.rebindDraft = draft && toolCallId ? { id: reqId, toolCallId, draft } : null;
+			promptBus.detachForRebind(reqId);
+		}
 		this.pendingUi = null;
 		this.askDraft = null;
 		this.deferredFormUiRequest = null;
 		if (this.agentState === 'attention') this.agentState = this.isStreaming ? 'working' : 'idle';
-		if (reqId && promptBus.hasPending(reqId)) {
+		if (!rebind && reqId && promptBus.hasPending(reqId)) {
 			// Chiusura locale: il bus non deve richiamare il responder, che
 			// risponderebbe `cancelled` a omp per una richiesta gia' chiusa.
 			void promptBus.cancelRequest(reqId, undefined, true);
@@ -5999,13 +5998,7 @@ export class AgentSession {
 				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
 				messageTs: Date.now()
 			}) as UserEntry);
-			const optimisticUserMsg = entryToRemoteMessage(this.optimisticUser, { live: true });
-			if (optimisticUserMsg) {
-				this.emitRemoteChat({
-					kind: 'message',
-					message: optimisticUserMsg
-				});
-			}
+			this.publishRemoteEntry(this.optimisticUser);
 		}
 		// Un prompt a sessione ferma avvia un run, ma omp risponde gia'
 		// all'ammissione, prima di `agent_start`: fino ad allora la sessione

@@ -67,6 +67,18 @@ pub enum Scope {
     Manage,
 }
 
+// L'aggiunta di permessi non invalida richieste gia' autorizzate con meno diritti.
+fn retains_access(
+    previous_scopes: &[Scope],
+    previous_projects: &[String],
+    previous_all: bool,
+    current: &ClientRecord,
+) -> bool {
+    previous_scopes.iter().all(|scope| current.scopes.contains(scope))
+        && (current.all_projects
+            || (!previous_all && previous_projects.iter().all(|id| current.projects.contains(id))))
+}
+
 /// Identita' di un client registrata da Maurizio in Impostazioni.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -676,7 +688,18 @@ impl AgentAccess {
         next.clients[index].all_projects = all_projects;
         self.save_config(&next)?;
         let name = next.clients[index].name.clone();
+        let previous = &config.clients[index];
+        let reduced = !retains_access(
+            &previous.scopes,
+            &previous.projects,
+            previous.all_projects,
+            &next.clients[index],
+        );
         *config = next;
+        if reduced {
+            self.cancel_pending(Some(id));
+        }
+        drop(config);
         if widened {
             crate::studio_log::info(
                 "agent-access",
@@ -743,7 +766,7 @@ impl AgentAccess {
             if let Some((_, sender)) = pending.remove(&id) {
                 let _ = sender.send(Err(json!({
                     "code": "studio_unavailable",
-                    "message": "Agent access was turned off or this client was revoked while the request was in flight; read the job state again",
+                    "message": "Agent access was disabled, revoked or restricted while the request was in flight; read the job state again",
                     "outcome": "unknown"
                 })));
             }
@@ -980,6 +1003,18 @@ impl AgentAccess {
         let command_id = uuid::Uuid::new_v4().to_string();
         let (sender, receiver) = oneshot::channel();
         {
+            // Ordine config -> pending come in update_client. Una restrizione fra
+            // autenticazione e consegna non deve sfuggire a cancel_pending.
+            let config = self.config.lock();
+            if !config.enabled || !config.clients.iter().any(|client| {
+                client.id == principal.id
+                    && retains_access(&principal.scopes, &principal.projects, principal.all_projects, client)
+            }) {
+                return Err(AccessError::none(
+                    "studio_unavailable",
+                    "Agent access changed before dispatch; check permissions and retry",
+                ));
+            }
             let mut pending = self.pending.lock();
             if !self.frontend_ready.load(Ordering::SeqCst) {
                 return Err(AccessError::none(

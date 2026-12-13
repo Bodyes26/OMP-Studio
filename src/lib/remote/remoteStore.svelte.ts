@@ -53,23 +53,13 @@ export class RemoteStore {
 		this.initialized = true;
 		const generation = ++this.initGeneration;
 
-		try {
-			const initial = await this.bridge.status();
-			if (generation !== this.initGeneration) return;
-			if (initial) {
-				this.status = initial;
-			}
-		} catch (err) {
-			if (generation !== this.initGeneration) return;
-			// Se il backend Rust e' in fase di implementazione o il comando non risponde,
-			// mantieni disabled e registra l'avviso.
-			console.warn('[remote] remote_get_status non disponibile:', err);
-		}
-
+		// Prima l'ascolto: la connessione puo' cambiare mentre lo snapshot e' in viaggio.
+		let receivedStatus = false;
 		try {
 			const unlisten = await this.bridge.onStatus((status) => {
 				if (generation !== this.initGeneration) return;
 				if (status) {
+					receivedStatus = true;
 					this.status = status;
 				}
 			});
@@ -88,6 +78,15 @@ export class RemoteStore {
 		} catch (err) {
 			if (generation !== this.initGeneration) return;
 			console.warn('[remote] ascoltatore remote://status non registrato:', err);
+		}
+
+		if (receivedStatus) return;
+		try {
+			const initial = await this.bridge.status();
+			if (initial && generation === this.initGeneration && !receivedStatus) this.status = initial;
+		} catch (err) {
+			if (generation !== this.initGeneration) return;
+			console.warn('[remote] remote_get_status non disponibile:', err);
 		}
 	}
 

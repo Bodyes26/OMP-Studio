@@ -81,11 +81,6 @@ export function laneLabel(lane: RemoteLane): string {
 	return lane.kind === 'main' ? t('laneMain') : lane.title;
 }
 
-/** Lavori ancora in coda: quelli in avvio o gia' partiti si seguono nella chat. */
-export function queuedTaskCount(project: RemoteProject): number {
-	return (project.tasks ?? []).filter((task) => task.status === 'queued').length;
-}
-
 /**
  * Nome del provider come lo riconosce l'utente, lo stesso dei loghi di Studio:
  * Claude per Anthropic, ChatGPT per OpenAI, Gemini per Google.
@@ -103,7 +98,7 @@ export function providerDisplayName(raw: string | null | undefined): string {
 /**
  * Restituisce la sintesi leggibile dell'attivita o dello stato di una corsia.
  */
-export function getLaneSummary(project: RemoteProject, lane: RemoteLane): string {
+export function getLaneSummary(project: RemoteProject, lane: RemoteLane, includeStatus = true): string {
 	const att = project.attention?.find(
 		(a) => a.laneId === lane.id || (lane.kind === 'main' && a.laneId === null)
 	);
@@ -119,6 +114,7 @@ export function getLaneSummary(project: RemoteProject, lane: RemoteLane): string
 	if (lane.session?.title) {
 		return lane.session.title;
 	}
+	if (!includeStatus) return '';
 	if (lane.agent.state === 'working' || lane.agent.state === 'background') {
 		return t('projectStatusWorking');
 	}

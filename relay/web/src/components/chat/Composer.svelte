@@ -25,7 +25,8 @@
 	import AttachButton from './AttachButton.svelte';
 	import ConfigChips from '../work/ConfigChips.svelte';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
-	import { createCommandBadgeElement, type ComposerTrigger } from '#lib/agent/composerDoc.ts';
+	import { createCommandBadgeElement, segmentsToWireText, type ComposerTrigger } from '#lib/agent/composerDoc.ts';
+	import { composerDraftStore } from '../../remoteDrafts.svelte.ts';
 
 	let {
 		isWorking = false,
@@ -96,6 +97,23 @@
 
 	let slashToken = $state<ComposerTrigger | null>(null);
 	let suggestIndex = $state(0);
+	// Composizione IME in corso: il testo non e' ancora confermato, quindi non
+	// va spedito ne' conservato come bozza in questa forma.
+	let isComposing = $state(false);
+	let draftRestored = false;
+
+	// Il composer viene smontato cambiando progetto o ramo: al ritorno la bozza
+	// salvata rientra nell'editor (senza rubare il fuoco, che aprirebbe la
+	// tastiera virtuale). La macchina fa parte della chiave: le copie dello
+	// stesso progetto hanno corsie distinte.
+	$effect(() => {
+		const editor = editorRef;
+		if (!editor || draftRestored) return;
+		draftRestored = true;
+		const saved = composerDraftStore.getDraft(hostId, projectId, laneId);
+		if (!saved || saved.length === 0 || !editor.getIsBlank()) return;
+		editor.setSegments(saved);
+	});
 
 	const currentRole = $derived(role || 'default');
 	const canSendWhileBusy = $derived(isWorking && canSessionControl);
@@ -138,6 +156,8 @@
 	);
 
 	async function handleSubmit(): Promise<void> {
+		// Invio durante la composizione IME conferma il carattere, non il messaggio.
+		if (isComposing) return;
 		const text = inputText.trim();
 		const currentAttachments = [...attachmentMgr.attachments];
 		if (!canSubmit) return;
@@ -147,6 +167,7 @@
 			await onSend(text, whileBusy, currentAttachments);
 			inputText = '';
 			slashToken = null;
+			composerDraftStore.deleteDraft(hostId, projectId, laneId);
 			attachmentMgr.clear();
 			editorRef?.clear();
 		} catch (error) {
@@ -157,13 +178,35 @@
 	}
 
 	async function handleStop(): Promise<void> {
-		if (isStopping || !canSessionControl) return;
+		if (isStopping || disabled || !canSessionControl) return;
 		isStopping = true;
 		try {
 			await onStop();
 		} finally {
 			isStopping = false;
 		}
+	}
+
+	function isSkillName(name: string): boolean {
+		return availableCommands.some((command) => command.name === name && command.kind === 'skill');
+	}
+
+	function handleInput(): void {
+		if (!editorRef) {
+			inputText = '';
+			return;
+		}
+		// Una sola lettura del DOM per battuta: serve sia al pulsante sia alla bozza.
+		const segments = editorRef.getSegments();
+		inputText = segmentsToWireText(segments, isSkillName);
+		// A composizione conclusa si conserva il testo confermato, mai il
+		// candidato che l'IME sta ancora mostrando.
+		if (!isComposing) composerDraftStore.setDraft(hostId, projectId, laneId, segments);
+	}
+
+	function handleCompositionEnd(): void {
+		isComposing = false;
+		handleInput();
 	}
 
 	function handleKeydown(e: KeyboardEvent): boolean {
@@ -234,6 +277,8 @@
 		ondrop={handleDrop}
 		onfocusin={() => (hasFocus = true)}
 		onfocusout={handleFocusOut}
+		oncompositionstart={() => (isComposing = true)}
+		oncompositionend={handleCompositionEnd}
 		role="region"
 		aria-label={t('composerRegion')}
 	>
@@ -262,7 +307,7 @@
 					triggers={['/']}
 					onSend={() => void handleSubmit()}
 					onFilesPaste={(files) => { if (!disabled && canSessionControl && !isSending) void attachmentMgr.addFiles(files); }}
-					onInput={() => { inputText = editorRef?.getWireText((name) => availableCommands.some((command) => command.name === name && command.kind === 'skill')) ?? ''; }}
+					onInput={handleInput}
 					onTriggerChange={(trigger) => { slashToken = trigger; suggestIndex = 0; }}
 					onKeydownFilter={handleKeydown}
 				/>
@@ -272,7 +317,7 @@
 				<button
 					type="button"
 					class="round-btn stop-btn"
-					disabled={isStopping}
+					disabled={isStopping || disabled}
 					onclick={handleStop}
 					title={t('stopButton')}
 					aria-label={t('stopButton')}

@@ -82,6 +82,8 @@ Nessun requisito di altri registri viene rimosso. Precisazioni approvate (P2):
 
 ## Verifiche
 
+2026-12-13 — PERF-002, misure parziali su Mac (mediana di cinque ripetizioni dopo riscaldamento, ms prima → dopo). Bun: 500 ricerche di un progetto fra 2 × 150 copie, 53,60 → 1,90; 1.000 frammenti su 2.500 messaggi, 12,38 → 5,29. Node: 200 coppie inizio/fine strumento con 12 KB di output senza ascoltatori Remote, 1,91 → 0,23. Misure isolate, non latenza complessiva della GUI né verifica Windows.
+
 | Data | Requisiti | Scenario e risultato | Prova |
 |---|---|---|---|
 | 2026-12-12 | PERF-016, COL-005 | Verifica parziale. Chromium: menu contestuale di 60 voci fino a Fine ed Esc, scelta saltando una voce disabilitata, digitazione, IME, taglia/incolla, pausa/ripresa, movimento ridotto di sistema e di Studio. Su 20 movimenti del divisore da 260 a 360 px, una sola scrittura al rilascio. In modalità mobile offline a 390 px i pulsanti restano visibili; Macchine e Quote si chiudono con Esc. | Banco temporaneo Vite con componenti reali e gestore del divisore isolato, PWA e 309 smoke test mirati. Il guscio completo non carica i progetti senza IPC Tauri; non verificati tutti gli stati nativi. |

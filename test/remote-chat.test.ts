@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
 	remoteChatHistory,
+	initRemoteChat,
 	queueDelta,
 	flushDeltasForMessage,
 	remoteGetArtifact,
@@ -442,6 +443,31 @@ describe('remote chat history & session commands', () => {
 		assert.equal(entryToRemoteMessage(user)!.text, 'Sistema il login');
 	});
 
+	it('switching a watched lane cancels only its pending fragments, even for composite project ids', async (t) => {
+		mockBrowserTimers(t);
+		let watch!: Parameters<typeof remoteBridge.onChatWatch>[0];
+		t.mock.method(remoteBridge, 'onChatWatch', async (handler: typeof watch) => {
+			watch = handler;
+			return () => {};
+		});
+		t.mock.method(remoteBridge, 'onStatus', async () => () => {});
+		const delivered: string[] = [];
+		t.mock.method(remoteBridge, 'publishChatEvent', async (projectId: string) => {
+			delivered.push(projectId);
+		});
+		const stop = await initRemoteChat();
+		t.after(stop);
+		const first = { projectId: 'host::project', laneId: 'main' };
+		const second = { projectId: 'host', laneId: ':project:main' };
+		watch({ lanes: [first, second] });
+		queueDelta(first.projectId, first.laneId, 'e_1', 'old');
+		queueDelta(second.projectId, second.laneId, 'e_1', 'current');
+		watch({ lanes: [second] });
+		watch({ lanes: [first, second] });
+		t.mock.timers.tick(151);
+		assert.deepEqual(delivered, [second.projectId]);
+	});
+
 	it('per-block delta batching order preserves FIFO without mixing blocks', (t) => {
 		mockBrowserTimers(t);
 		const published: { projectId: string; laneId: string; event: RemoteChatEvent }[] = [];
@@ -457,8 +483,8 @@ describe('remote chat history & session commands', () => {
 
 			queueDelta('p-order', 'main', 'msg-fifo', 'pensiero A ', 'thinking', 0);
 			queueDelta('p-order', 'main', 'msg-fifo', 'pensiero B', 'thinking', 0);
-			queueDelta('p-order', 'main', 'msg-fifo', 'risposta 1 ', 'text', 1);
-			queueDelta('p-order', 'main', 'msg-fifo', 'risposta 2', 'text', 1);
+			queueDelta('p-order', 'main', 'msg-fifo', 'risposta 1 ', 'text', 1, 23);
+			queueDelta('p-order', 'main', 'msg-fifo', 'risposta 2', 'text', 1, 34);
 
 			flushDeltasForMessage('p-order', 'main', 'msg-fifo');
 
@@ -476,6 +502,7 @@ describe('remote chat history & session commands', () => {
 				// 2. Text batch index 1
 				assert.equal(second.block, 'text');
 				assert.equal(second.index, 1);
+				assert.equal(second.offset, 23);
 				assert.equal(second.text, 'risposta 1 risposta 2');
 			}
 		} finally {

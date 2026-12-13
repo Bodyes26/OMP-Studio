@@ -43,7 +43,7 @@
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { splitModelSelector, resolveActiveRole, supportedThinkingLevels, resolveCatalogModel } from '#lib/stores/modelSettingsHelpers.ts';
 	import { shortcutsModalStore } from '#lib/stores/shortcutsModal.svelte.ts';
-	import { isTypingSurface } from '#lib/agent/askFocus.ts';
+	import { isImeComposing, isTypingSurface } from '#lib/agent/askFocus.ts';
 	import { resolveContextWindow } from '#lib/agent/contextReport.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
@@ -61,13 +61,24 @@
 		uniquePaths,
 		type DroppedImage
 	} from '#lib/agent/chatDrop.ts';
-	import { untrack, type Snippet } from 'svelte';
+	import { tick, untrack, type Snippet } from 'svelte';
 	import { routeComposerSubmit, remainingAfterSend } from '#lib/agent/composerSubmit.ts';
+	import {
+		composerDraft,
+		forgetComposerDraft,
+		rememberComposerDraft
+	} from '#lib/agent/composerDraft.ts';
 	import { limitsForModel, usageWindow } from '#lib/agent/scheduledMessage.ts';
 	import { scheduledMessages } from '#lib/agent/scheduledMessages.svelte.ts';
 	import { quotaStore } from '#lib/stores/quota.svelte.ts';
 	import { TwoStepStop } from '#lib/agent/twoStepStop.ts';
-	import { composerChord, isPlanToggleChord, yieldsToShellShortcut } from '#lib/agent/composerShortcuts.ts';
+	import {
+		composerChord,
+		isComposerTextField,
+		isPlanToggleChord,
+		isShellProjectTab,
+		yieldsToShellShortcut
+	} from '#lib/agent/composerShortcuts.ts';
 	import { IS_MAC } from '#lib/utils/platform.ts';
 	import { m } from '#lib/paraglide/messages.js';
 
@@ -721,12 +732,19 @@
 			activeMenu = name;
 			return;
 		}
-		if (onSlashCommand?.(`/${name}`)) return;
 		if (name === 'new') {
-			clear();
+			// La nuova chat non eredita la bozza: il percorso da testo
+			// («/new» + Invio) la consuma in handleSubmit; Alt+N e la scelta
+			// dalla palette devono fare lo stesso, altrimenti il testo vecchio
+			// ricompare nella chat appena nata. Gli allegati restano, come per
+			// gli altri comandi di Studio.
+			clearDraftText();
+			if (onSlashCommand?.(`/${name}`)) return;
 			if (onNewChat) onNewChat();
 			else void session.newSession();
+			return;
 		}
+		if (onSlashCommand?.(`/${name}`)) return;
 	}
 
 	// Livelli offerti dalla sessione: «auto» esiste solo per task e ruoli. Si
@@ -800,6 +818,11 @@
 
 	// Filtro tasti editor
 	function handleKeydownFilter(e: KeyboardEvent): boolean {
+		// Ctrl+Tab e Ctrl+Shift+Tab sono del guscio (progetto successivo /
+		// precedente): il controllo viene prima della palette, che con Tab
+		// sceglierebbe una voce mentre il guscio cambia progetto.
+		if (isShellProjectTab(e)) return false;
+
 		if (e.altKey && e.key === 'ArrowUp' && isDraftEmpty()) {
 			const chip = session.lastQueuedMessage();
 			if (chip) {
@@ -821,10 +844,6 @@
 			if (action) return true;
 		}
 
-		// Ctrl+Tab e Ctrl+Shift+Tab sono del guscio (progetto successivo /
-		// precedente): ne' i suggerimenti ne' il livello di thinking devono mangiarseli.
-		if (e.key === 'Tab' && (e.ctrlKey || e.metaKey)) return false;
-
 		if (e.key === 'Tab' && e.shiftKey) {
 			e.preventDefault();
 			cycleThinkingLevel();
@@ -838,9 +857,14 @@
 	// perche' valgono anche con il fuoco fuori dal composer; chi scrive in un'altra
 	// superficie (Monaco, terminale, AskCard) tiene i propri tasti.
 	function handleWindowKeydown(e: KeyboardEvent) {
-		if (!visible || e.defaultPrevented || e.isComposing) return;
+		// `isImeComposing` copre anche WebView2/Safari, che consegnano il tasto
+		// di conferma della composizione con `isComposing` gia' falso.
+		if (!visible || e.defaultPrevented || isImeComposing(e)) return;
 		const activeEl = document.activeElement;
 		const insideComposer = !!rootEl && activeEl instanceof Node && rootEl.contains(activeEl);
+		// Dentro il composer ci sono anche campi veri (ricerca modello,
+		// percorso allegati, editor del loop): li' i tasti sono del campo.
+		if (insideComposer && isComposerTextField(activeEl)) return;
 		if (!insideComposer && (isTypingSurface(e.target) || isTypingSurface(activeEl))) return;
 		if (settingsStore.open || modelSettingsStore.isOpen || shortcutsModalStore.isOpen) return;
 
@@ -945,7 +969,7 @@
 			return;
 		}
 		if (attachments.length > 0) session.flashNotice('info', m.schedmsg_attachments_stay());
-		editorRef?.clear();
+		clearDraftText();
 	}
 
 	async function handleSubmit(isAlt = false) {
@@ -961,8 +985,7 @@
 			if (route.kind === 'studio' && onSlashCommand?.(route.raw)) {
 				// Il comando consuma solo il testo: allegati e immagini restano per
 				// il prossimo messaggio invece di sparire senza essere mai partiti.
-				if (editorRef) editorRef.clear();
-				currentTrigger = null;
+				clearDraftText();
 				quotaHold = null;
 				return;
 			}
@@ -1054,20 +1077,58 @@
 		return (!editorRef || editorRef.getIsEmpty()) && attachments.length === 0 && !session.btw.quote && labNoteCount === 0;
 	}
 
+	/**
+	 * Il testo del composer vive nel DOM del contenteditable, che sparisce
+	 * quando Chat viene smontato (passaggio GUI -> Terminale): si conserva
+	 * per corsia al primo `input` e si rilegge alla rimonta. Il deposito e'
+	 * solo testo: gli allegati hanno dati e URL legati al componente.
+	 */
+	function draftKey(): string {
+		// La stessa corsia esiste anche sulle copie del progetto in altre
+		// macchine: la bozza dell'una non deve comparire nell'altra.
+		return `${session.sessionKey}:${session.machineId ?? ''}`;
+	}
+
+	function rememberDraft(): void {
+		if (!editorRef) return;
+		rememberComposerDraft(draftKey(), editorRef.getWireText(isSkillCommand));
+	}
+
+	/** Consuma la bozza (invio riuscito, comando, nuova chat): non deve tornare. */
+	function clearDraftText(): void {
+		editorRef?.clear();
+		currentTrigger = null;
+		forgetComposerDraft(draftKey());
+	}
+
+	// Rilettura alla rimonta, dopo che il contenteditable del figlio esiste.
+	let draftRestored = false;
+	$effect(() => {
+		const editor = editorRef;
+		if (!editor || draftRestored) return;
+		draftRestored = true;
+		const saved = composerDraft(draftKey());
+		if (!saved) return;
+		void tick().then(() => {
+			// Solo su un editor ancora vuoto: un testo arrivato nel frattempo
+			// (es. `insertComposerText` all'apertura) ha la precedenza.
+			if (editor !== editorRef || !editor.getIsEmpty()) return;
+			editor.setPlainText(saved, isSkillCommand);
+		});
+	});
+
 
 	export function clear(): void {
-		if (editorRef) editorRef.clear();
+		clearDraftText();
 		releaseAttachments(attachments);
 		attachments = [];
-		currentTrigger = null;
 	}
 
 	/** Dopo l'invio restano gli allegati aggiunti mentre la richiesta era in volo. */
 	function clearAfterSend(sent: ComposerAttachment[]): void {
-		if (editorRef) editorRef.clear();
+		clearDraftText();
 		releaseAttachments(sent);
 		attachments = remainingAfterSend(attachments, sent);
-		currentTrigger = null;
 	}
 
 	export function focus(): void {
@@ -1346,7 +1407,10 @@
 			onFilesPaste={(files) => void addFiles(files)}
 			onTriggerChange={(tr) => (currentTrigger = tr)}
 			onKeydownFilter={handleKeydownFilter}
-			onInput={() => (draftRevision += 1)}
+			onInput={() => {
+				draftRevision += 1;
+				rememberDraft();
+			}}
 		/>
 
 		<!-- Barra inferiore: controlli modello, ruolo, allegati, contesto, invio -->

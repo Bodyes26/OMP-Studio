@@ -824,7 +824,8 @@ export interface RemoteChatPage {
  */
 export type RemoteChatEvent =
 	| { kind: 'message'; message: RemoteChatMessage }
-	| { kind: 'delta'; messageId: string; text: string; block?: RemoteChatBlock['type']; index?: number }
+	/** offset: posizione UTF-16 nel blocco prima del frammento, per sovrapporre storico e diretta. */
+	| { kind: 'delta'; messageId: string; text: string; block?: RemoteChatBlock['type']; index?: number; offset?: number }
 	| { kind: 'reset' };
 
 export interface RemoteFolder {

@@ -12,6 +12,13 @@ released: items are closed into a version via `npm run release -- <version>`.
 ## [Unreleased]
 
 ### Fixed
+
+- Chat keeps text drafts when switching to the terminal and back. Ctrl+Tab switches projects without picking a suggestion, and confirming a character during composition no longer sends the message.
+- Pending questions work again after reconnecting, and a late answer no longer hides the next question (ASK-003, ASK-009, R-MI-07).
+- When switching machines, a delayed open no longer steals the selection and an expired confirmation cannot authorize a new start (R-MI-11, R-MI-21, R-MI-62).
+- Studio Remote separates opening chat from expanding branches and work, counts replicated tasks once and identifies offline copies (R-REM-03, R-REM-17, R-REM-18, R-REM-19).
+- Studio Remote keeps drafts per machine and branch, reconciles live chat with history and retries stalled connections. Retrying a start after confirmed creation no longer creates a second task (R-REM-05, R-REM-09, R-REM-20, R-REM-22).
+- Hermes and other MCP clients receive complete long replies and can distinguish retryable reads from actions with uncertain outcomes. Reducing permissions also stops pending commands (R-AGA-04, R-AGA-05, R-AGA-14).
 - With omp 19.5 or later (where file edits use the `@@:open` format) the Lab no longer blocks every edit after the brief is approved, Plan mode again lets `edit` change the plan file, the card of an edit in progress shows its file, and the end-of-turn note recognizes sensitive files that were touched.
 
 ## [1.11.0] - 2026-12-12
