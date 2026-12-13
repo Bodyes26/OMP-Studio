@@ -213,8 +213,9 @@ export function editedPaths(entry: ToolEntry): string[] {
 	if (Array.isArray(args.paths)) for (const p of args.paths) push(p);
 	const input = str(args.input);
 	if (input) {
-		// Formato hashline di omp: ogni blocco apre con `[percorso#...]`.
-		for (const match of input.matchAll(/^\[([^#\]\n]+)/gm)) push(match[1]);
+		// Intestazioni di file di omp: `@@:open percorso` (sloppy, predefinito da
+		// omp 19.5) o `[percorso#...]` (hashline).
+		for (const match of input.matchAll(/^(?:\[([^#\]\n]+)|@@:open ([^\n]+?)[ \t\r]*$)/gm)) push(match[1] ?? match[2]);
 	}
 	return out;
 }

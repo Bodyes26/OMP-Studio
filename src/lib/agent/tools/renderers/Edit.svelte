@@ -19,13 +19,15 @@
 	let { args, result, running = false }: ToolRenderProps = $props();
 
 	const details = $derived(asRecord(result?.details));
-	// Mentre e' in corso omp non manda ancora `path`/`file`: solo `args.input`
-	// nella forma `[percorso#tag]...` (intestazione del blocco letto). E' l'unico
+	// Mentre e' in corso omp non manda ancora `path`/`file`: solo `args.input`,
+	// che apre con l'intestazione del file (`@@:open percorso` in sloppy, il modo
+	// predefinito da omp 19.5, o `[percorso#tag]` in hashline). E' l'unico
 	// indizio disponibile del file toccato finche' il risultato non arriva.
 	const inputPath = $derived.by(() => {
 		const input = str(args.input);
 		if (!input) return undefined;
-		return /^\[([^#\]]+)/.exec(input)?.[1];
+		const match = /^(?:\[([^#\]]+)|@@:open ([^\n]+?)[ \t\r]*$)/m.exec(input);
+		return match ? (match[1] ?? match[2]) : undefined;
 	});
 	const filePath = $derived(str(details?.path) ?? str(args.path) ?? str(args.file) ?? inputPath ?? '');
 	const diffText = $derived(str(details?.diff));

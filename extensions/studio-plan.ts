@@ -22,7 +22,7 @@
 // I testi dei prompt sono adattati da oh-my-pi (MIT, Copyright (c) 2025 Mario
 // Zechner, (c) 2025-2026 Can Boluk, (c) 2026 Stencil Labs, Inc.):
 // packages/coding-agent/src/prompts/system/plan-mode-active.md e
-// plan-mode-subagent.md, versione 19.2.1. Vanno riallineati quando upstream li
+// plan-mode-subagent.md, versione 19.6.0. Vanno riallineati quando upstream li
 // cambia (controllo di release dei comandi, docs/COMMANDS.md). L'adattamento:
 // la sottomissione adatta il `propose` di omp 19.1 (comando bash quando bash c'e',
 // tool altrimenti) e la `resolve { action: "apply" }` di 19.0 in una chiamata a
@@ -420,6 +420,78 @@ function unwrapHashline(raw: string): string {
 }
 
 /**
+ * Dialetto dell'`input` del tool `edit`, letto dalla sola prima sezione come
+ * `patchInputDialect` di omp (`@oh-my-pi/pi-utils/edit-input-paths`, 19.6):
+ * `sloppy` (`@@:open path`, modo predefinito da omp 19.5), `historical_sloppy`
+ * (`*** Edit File:`), `apply_patch` (`*** Add/Update/Delete File:`).
+ * `undefined` e' l'hashline (`[path#TAG]`) o un input non riconosciuto.
+ */
+export type EditInputDialect = "sloppy" | "historical_sloppy" | "apply_patch";
+
+const SLOPPY_START = /^(?:[ \t]*\r?\n)*@@:(?:begin(?=\r?\n|$)|open(?= |\r?\n|$))/;
+const STARRED_START =
+	/^(?:[ \t]*\r?\n)*(?:\*{3}[ \t]+Begin Patch[ \t]*\r?\n(?:[ \t]*\r?\n)*)?\*{3}[ \t]+(Edit|Add|Update|Delete)[ \t]+File:/i;
+
+export function editInputDialect(input: string): EditInputDialect | undefined {
+	if (SLOPPY_START.test(input)) return "sloppy";
+	const header = STARRED_START.exec(input);
+	if (!header) return undefined;
+	return header[1].toLowerCase() === "edit" ? "historical_sloppy" : "apply_patch";
+}
+
+/** Percorso di un'intestazione: le virgolette JSON permettono spazi e `all` finale. */
+function decodeHeaderPath(raw: string): string | undefined {
+	if (!raw.startsWith('"')) return raw || undefined;
+	try {
+		const path: unknown = JSON.parse(raw);
+		return typeof path === "string" && path !== "" ? path : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * File nominati dalle intestazioni dell'`input` di `edit`, mai dalle righe del
+ * corpo: un `@@:open` o un `*** Update File:` scritti come testo dentro una
+ * modifica non contano. Ricalca `patchInputPaths` di omp; in piu' legge le
+ * intestazioni hashline `[path#TAG]`, che omp tratta in un parser a parte.
+ */
+export function editInputPaths(input: string): string[] {
+	const paths: string[] = [];
+	const dialect = editInputDialect(input);
+	if (dialect === "sloppy") {
+		// Solo LF separa le righe: `^` multilinea vedrebbe anche CR e U+2028.
+		for (const match of input.matchAll(/(?:^|\n)(@@:open [^\n]*|@@:end\r?(?=\n|$))/g)) {
+			if (match[1].startsWith("@@:end")) break;
+			const raw = match[1].slice(8).trim();
+			// `@@:open <path> all` non nomina un file da solo: resta senza percorso (fail-closed).
+			if (/(?:^|\s)all$/i.test(raw)) continue;
+			const path = decodeHeaderPath(raw);
+			if (path !== undefined) paths.push(path);
+		}
+	} else if (dialect === "historical_sloppy") {
+		for (const match of input.matchAll(/(?:^|\n)\*{3}[ \t]+Edit[ \t]+File:[ \t]*([^\n]+)/gi)) {
+			const path = decodeHeaderPath(match[1].trim().replace(/\s+all$/i, ""));
+			if (path !== undefined) paths.push(path);
+		}
+	} else if (dialect === "apply_patch") {
+		for (const match of input.matchAll(/(?:^|\n)\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) ([^\n]+)/g)) {
+			const path = match[1].trim();
+			if (path) paths.push(path);
+		}
+	} else {
+		for (const line of input.split(/\r?\n/)) {
+			const header = /^\[(?:(.+)#[0-9A-Fa-f]{4}|([^#\]]+))\]$/.exec(line.trim());
+			if (!header) continue;
+			let path = (header[1] ?? header[2]).trim();
+			if (path.length > 1 && (path[0] === '"' || path[0] === "'") && path.endsWith(path[0])) path = path.slice(1, -1).trim();
+			if (path) paths.push(path);
+		}
+	}
+	return paths;
+}
+
+/**
  * Percorso reale anche per file non ancora creati: risolve il `realpath` del
  * primo antenato esistente e vi riappende i segmenti mancanti. Serve alla
  * guardia del Piano, perche' un `resolve` solo lessicale non vede un
@@ -484,16 +556,16 @@ export function collectWriteTargets(input: Record<string, unknown>): { paths: st
 		if (record.op === "delete") forbidden = "delete";
 		if (typeof record.rename === "string" || typeof record.move === "string") forbidden = "rename";
 	}
-	// `apply_patch`: i file stanno nelle intestazioni della patch.
+	// `edit` a testo (sloppy, patch, hashline): i file stanno nelle intestazioni.
 	const patch = typeof input.input === "string" ? input.input : typeof input.patch === "string" ? input.patch : "";
 	if (patch) {
-		for (const line of patch.split(/\r?\n/)) {
-			const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line.trim());
-			if (header) {
-				paths.push(header[2].trim());
-				if (header[1] === "Delete") forbidden = "delete";
+		paths.push(...editInputPaths(patch));
+		// Solo una patch sposta o cancella file; in sloppy quelle righe sarebbero testo.
+		if (editInputDialect(patch) === "apply_patch") {
+			for (const line of patch.split(/\r?\n/)) {
+				if (/^\*\*\* Delete File: /.test(line.trim())) forbidden = "delete";
+				if (/^\*\*\* Move to: /.test(line.trim())) forbidden = "rename";
 			}
-			if (/^\*\*\* Move to: /.test(line.trim())) forbidden = "rename";
 		}
 	}
 	return { paths, forbidden };

@@ -6,7 +6,7 @@
 // come `extension_ui_request` di tipo `editor` con il titolo che inizia con
 // `studio-plan-review:` (meta JSON) e il piano come testo precompilato; la
 // risposta e' la decisione JSON. Testi dei prompt di esecuzione adattati da
-// oh-my-pi 19.2.1 (MIT): prompts/system/plan-mode-approved.md e
+// oh-my-pi 19.6.0 (MIT): prompts/system/plan-mode-approved.md e
 // plan-mode-compact-instructions.md (identici a 19.0.0; cambia solo il testo
 // del Piano attivo, in extensions/studio-plan.ts).
 
@@ -493,7 +493,18 @@ export function headingsFromToolArgs(args: unknown): string[] {
 	const visit = (value: unknown) => {
 		if (typeof value === 'string') {
 			let inFence = false;
+			// Sotto `@@:find` (edit sloppy) c'e' il testo vecchio: i suoi titoli non sono scritti.
+			let inFind = false;
 			for (const line of value.split(/\r?\n/)) {
+				if (line === '@@:find') {
+					inFind = true;
+					continue;
+				}
+				if (/^@@:(?:repn?|before|after|begin|end|open(?: .*)?)$/.test(line)) {
+					inFind = false;
+					continue;
+				}
+				if (inFind) continue;
 				if (FENCE_RE.test(line)) inFence = !inFence;
 				if (inFence) continue;
 				// Il formato hashline antepone `+`/`N:` alle righe: si toglie.

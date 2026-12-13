@@ -11,6 +11,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+### Fixed
+- Con omp 19.5 o successivo (dove le modifiche ai file usano il formato `@@:open`) il Laboratorio non blocca più ogni modifica dopo l'approvazione del brief, la modalità Piano lascia di nuovo modificare il file del piano con `edit`, la scheda di una modifica in corso mostra il file e l'avviso di fine turno riconosce i file delicati toccati.
+
 ## [1.11.0] - 2026-12-12
 
 ### Added

@@ -79,7 +79,7 @@ import { randomUUID } from "node:crypto";
 // 19.2.1), quindi una sola copia basta per entrambe e una correzione di
 // sicurezza non puo' divergere. Il re-export li tiene raggiungibili da chi
 // importava questa estensione.
-import { isLabBriefApprovedOnDisk, normalizePathForBinding } from "./studio-plan.ts";
+import { editInputDialect, editInputPaths, isLabBriefApprovedOnDisk, normalizePathForBinding } from "./studio-plan.ts";
 export { isLabBriefApprovedOnDisk, normalizePathForBinding };
 
 /* ------------------------------------------------------------- interfacce */
@@ -471,8 +471,9 @@ export function stripWildcards(raw: string): string {
 
 /**
  * Estrae tutti i percorsi di destinazione presenti nel testo del tool `edit`:
- * - Intestazioni hashline `[PATH#TAG]`
- * - Comandi di spostamento `MV DEST`
+ * - Intestazioni di file in ogni dialetto di omp (`editInputPaths`): sloppy
+ *   `@@:open PATH`, patch `*** Update File:`/`Move to:`, hashline `[PATH#TAG]`
+ * - Comandi di spostamento hashline `MV DEST`
  * - Parametro `path`, `filePath` o `file` esplicito nell'oggetto parametri
  */
 export function extractEditPaths(input: unknown, params?: Record<string, unknown>): string[] {
@@ -489,20 +490,11 @@ export function extractEditPaths(input: unknown, params?: Record<string, unknown
 	}
 
 	if (typeof input === "string") {
-		const lines = input.split(/\r?\n/);
+		paths.push(...editInputPaths(input));
+		// `MV DEST` esiste solo nell'hashline: negli altri dialetti sarebbe testo del file.
+		const lines = editInputDialect(input) === undefined ? input.split(/\r?\n/) : [];
 		for (const rawLine of lines) {
 			const line = rawLine.trim();
-
-			// Intestazione [PATH#TAG] o [PATH]
-			const headerMatch = line.match(/^\[(.*?)(?:#[0-9a-fA-F]{4,})?\]$/);
-			if (headerMatch) {
-				let p = headerMatch[1].trim();
-				if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
-					p = p.slice(1, -1).trim();
-				}
-				if (p) paths.push(p);
-				continue;
-			}
 
 			// MV DEST (con o senza virgolette)
 			const mvMatch = line.match(/^MV\s+(.+)$/);
@@ -905,7 +897,7 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				if (extractedPaths.length === 0) {
 					return {
 						block: true,
-						reason: "Tool 'edit' bloccato: nessun percorso riconoscibile nell'input (mancano intestazioni [PATH#TAG] o MV DEST)."
+						reason: "Tool 'edit' bloccato: nessun percorso riconoscibile nell'input (mancano intestazioni @@:open PATH, [PATH#TAG] o MV DEST)."
 					};
 				}
 

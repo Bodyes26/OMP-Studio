@@ -40,6 +40,7 @@ import studioPlanExtension, {
 	PLAN_STATUS_KEY,
 	PLAN_SUBMIT_TOOL,
 	decisionResultText,
+	editInputPaths,
 	evaluatePlanToolCall,
 	isGuiHost,
 	isPlanWritablePath,
@@ -326,6 +327,19 @@ describe('Estensione studio-plan: guardia di scrittura', () => {
 		assert.ok(blocked({ toolName: 'edit', input: { path: 'local://x-plan.md', edits: [{ op: 'update', rename: 'local://y.md' }] } }));
 		assert.ok(blocked({ toolName: 'edit', input: { path: 'local://x-plan.md', edits: [{ op: 'delete' }] } }));
 		assert.ok(blocked({ toolName: 'edit', input: { input: '*** Begin Patch\n*** Update File: src/a.ts\n*** End Patch' } }));
+	});
+
+	// omp 19.5 rende `sloppy` il modo predefinito di `edit`: il file sta in `@@:open`.
+	it('legge i file delle modifiche sloppy, hashline e patch', () => {
+		const allowed = (input: string) => evaluatePlanToolCall({ toolName: 'edit', input: { input } }, cwd, true) === undefined;
+		assert.ok(allowed('@@:open local://x-plan.md\n@@:find\n## A\n@@:rep\n## B\n'));
+		assert.ok(allowed('[local://x-plan.md#AB12]\n+ riga'));
+		assert.ok(!allowed('@@:open local://x-plan.md\n@@:find\na\n@@:rep\nb\n@@:open src/a.ts\n@@:find\nc\n@@:rep\nd'));
+		// Righe del corpo che somigliano a intestazioni non nominano file.
+		assert.deepEqual(editInputPaths('@@:open "a b.md"\n@@:find\nx\n@@:rep\n\\@@:open src/z.ts\n*** Delete File: src/y.ts\n'), ['a b.md']);
+		assert.ok(allowed('@@:open local://x-plan.md\n@@:find\nx\n@@:rep\n*** Delete File: src/y.ts\n*** Move to: src/z.ts'));
+		assert.ok(!allowed('*** Begin Patch\n*** Delete File: local://x-plan.md\n*** End Patch'));
+		assert.deepEqual(editInputPaths('@@:open a.ts\n@@:find\nx\n@@:rep\ny\n@@:end\n@@:open b.ts'), ['a.ts']);
 	});
 
 	it('rifiuta .omp/plans che e\' un symlink fuori dal progetto', () => {

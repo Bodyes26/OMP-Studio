@@ -11,6 +11,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+### Fixed
+- With omp 19.5 or later (where file edits use the `@@:open` format) the Lab no longer blocks every edit after the brief is approved, Plan mode again lets `edit` change the plan file, the card of an edit in progress shows its file, and the end-of-turn note recognizes sensitive files that were touched.
+
 ## [1.11.0] - 2026-12-12
 
 ### Added
