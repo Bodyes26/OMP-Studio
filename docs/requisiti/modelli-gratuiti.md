@@ -11,7 +11,9 @@
   4. feed curato: «non sarebbe male [...] cerca pure altri provider e vedi di inserire anche le specifiche che servono per i vari provider, tipo openrouter devi avere 10€ di credito per limiti più alti, opencode serve abbonamento go, orcarouter devi avere account validato ecc deve essere tutto spiegato»;
   5. setup: «metterla come opzione per l'utente nel setup iniziale, dopo aver impostato i provider e modelli iniziali, chiedere con uno switch se vuole aggiungere il ruolo "free" con una breve spiegazione di cosa fa e consigli di provider da impostare che di solito danno modelli gratuiti. Questa sarà poi la stessa impostazione che dici di mettere nelle impostazioni».
 
-Stato di tutti gli ID: **attivo**, approvato il 2026-12-13, **non implementato**, **non verificato**. I fatti di omp su cui poggiano sono in «Fatti verificati».
+- **Q3**, messaggio dell'utente del 2026-12-13: «ho trovato anche freeai.com da aggiungere ai provider. Comunque sì procedi».
+
+Stato di tutti gli ID: **attivo**, approvato il 2026-12-13. La fase 1 (registro, fonti, prova) è implementata dal 2026-12-13 nel backend (`src-tauri/src/free_models/`), senza interfaccia e senza scrittura della configurazione di omp: copre in parte FREE-002, FREE-003, FREE-010, FREE-011, FREE-012 e FREE-013. Gli altri ID non sono implementati. I fatti di omp su cui poggiano sono in «Fatti verificati».
 
 ## Registro
 
@@ -20,7 +22,7 @@ Stato di tutti gli ID: **attivo**, approvato il 2026-12-13, **non implementato**
 | ID | Fonte | Requisito e scenario concreto |
 |---|---|---|
 | FREE-001 | Q1; P1 | Studio mantiene un ruolo `free` nella configurazione di omp: `modelRoles.free` con il pool in ordine e `retry.fallbackChains.free` sempre presente, anche con un solo modello. Un ruolo senza catena propria eredita quella di `default`: senza la catena, un subagente gratuito finirebbe sul modello principale. Nessun proxy locale: il ruolo funziona anche con omp lanciato fuori da Studio e la vista dei subagenti mostra il modello reale. |
-| FREE-002 | Q1; P1 | Mai a pagamento. Un modello entra nel pool solo se è gratuito per costruzione (`:free`, `-free` o la regola del provider nel catalogo, FREE-030) oppure se l'API del provider ne dichiara esplicitamente il prezzo zero. `cost: 0` con `pricingStatus: unknown` nel catalogo di omp non basta. Il prezzo si ricontrolla prima di ogni scrittura della configurazione. Su OpenRouter si usano solo id `:free` o `openrouter/free`: un ripiego da `:free` verso varianti a pagamento viene fatturato. |
+| FREE-002 | Q1; P1 | Mai a pagamento. Un modello entra nel pool solo se è gratuito per costruzione oppure se l'API del provider ne dichiara esplicitamente il prezzo zero su ogni voce (come gli stealth di OpenRouter senza `:free`). È gratuito per costruzione un modello `:free` o `-free`, con `isFree` su Kilo, di un provider che serve solo modelli gratuiti come FreeAI, o che segue la regola del provider nel catalogo (FREE-030). Un prezzo variabile (`-1`), a scaglioni (`overrides`) o assente esclude il modello. `cost: 0` con `pricingStatus: unknown` nel catalogo di omp non basta. Il prezzo si ricontrolla prima di ogni scrittura della configurazione. Studio non usa mai il parametro `models` di OpenRouter: il ripiego che offre verso varianti a pagamento viene fatturato. |
 | FREE-003 | Q1; P1 | Nel pool entrano solo modelli che reggono il lavoro di un subagente: chiamata a strumenti superata nella prova (FREE-012), testo in ingresso e in uscita, contesto almeno di 64k token. |
 | FREE-004 | P1 | Studio scrive solo le chiavi che possiede (`modelRoles.free`, `modelRoles.free-auto`, le due catene, l'agente `free` e gli override che l'utente attiva) e ricorda l'ultimo valore scritto. Se l'utente le ha modificate a mano, Studio non sovrascrive: segnala la differenza e chiede. Le altre chiavi di `config.yml` restano identiche byte per byte. |
 | FREE-005 | Q1; P1 | Studio offre un agente `free` (compiti generici su modelli gratuiti), che l'agente principale può scegliere, e un interruttore per ogni tipo di subagente esistente (`scout`, `sonic`…) che lo fa girare su `@free`. Se `task.perCallModel` è attivo, `@free` è fra i modelli ammessi. Con il pool vuoto l'agente `free` e gli override vengono sospesi (`task.disabledAgents`), così l'agente principale non lo sceglie per poi fallire. |
@@ -73,11 +75,24 @@ Stato di tutti gli ID: **attivo**, approvato il 2026-12-13, **non implementato**
 | Configurazione di progetto in `<progetto>/.omp/config.yml`, merge profondo, le liste si sostituiscono; può impostare `modelRoles.free`, `task.agentModelOverrides`, `task.disabledAgents`. Esiste la sovrapposizione `--config`. | Sorgente (`#ae`, `ro`) e prove | FREE-023 |
 | I modelli `-free` di OpenCode Go rispondono via API da omp solo con l'impostazione privacy attiva (400 con il collegamento alla console). Nella ricerca risultavano «solo dentro OpenCode»: vale per Zen [INFERENZA, non provato], non per Go. | Stessa chiamata `omp -p` | FREE-022, FREE-030 |
 
-Da provare in fase 1: che la sovrapposizione `--config` valga anche per i subagenti del processo (FREE-023).
+| La prova con un solo strumento (`--no-tools --tools read`) e la sovrapposizione `retry.enabled: false`, `retry.modelFallback: false` non passa ad altri modelli. `opencode-go/muse-ember-1.1-free` ha letto il file in 5 s, `opencode-go/iceman-contributor-free` si è fermato in 3 s sul 400 di privacy. | Prova reale `omp -p` in `/tmp/free-probe` | FREE-012 |
+| Il provider `kilo` integrato in omp chiede una chiave anche per i modelli gratuiti («No API key found for kilo»), mentre il gateway li serve senza account. L'uso anonimo richiede un provider personalizzato con `auth: none`. | Stessa prova | FREE-006, FREE-030 |
+| omp segnala senza stato HTTP i propri errori locali: «Provider "openrouter" is disabled. Remove "openrouter" from disabledProviders…» e «Model "…" not found» (catalogo di omp non ancora aggiornato). | Prova reale `omp -p` | FREE-006, FREE-012 |
+
+Da provare prima di FREE-023: che la sovrapposizione `--config` valga anche per i subagenti del processo.
 
 ## Ricerca sui provider
 
-Rapporto completo, con fonti e date, in `ricerca/modelli-gratuiti-provider-2026-12-13.md` (locale, non versionato). Base del feed di FREE-030: provider utilizzabili (Kilo anonimo, OpenRouter, OpenCode Go, Requesty, OrcaRouter, Nous, Google AI Studio, Z.ai, NVIDIA, Groq, Cloudflare Workers AI, SambaNova, Cohere, OVHcloud, ModelScope) ed esclusi con motivo (Command Code, Cline, Mistral, Cerebras, Together, Hugging Face, Vercel, Chutes, GitHub Models, iFlow, Qwen Portal, Novita, SiliconFlow fuori dalla Cina).
+Rapporto completo, con fonti e date, in `ricerca/modelli-gratuiti-provider-2026-12-13.md` (locale, non versionato). Base del feed di FREE-030: provider utilizzabili (Kilo anonimo, OpenRouter, OpenCode Go, FreeAI, Requesty, OrcaRouter, Nous, Google AI Studio, Z.ai, NVIDIA, Groq, Cloudflare Workers AI, SambaNova, Cohere, OVHcloud, ModelScope) ed esclusi con motivo (Command Code, Cline, Mistral, Cerebras, Together, Hugging Face, Vercel, Chutes, GitHub Models, iFlow, Qwen Portal, Novita, SiliconFlow fuori dalla Cina).
+
+**FreeAI** (Q3; sito www.freeai.com letto il 2026-12-13):
+- API compatibile OpenAI su `https://www.freeai.com/api/v1`, con un token creato da Impostazioni → API.
+- Accesso con un account Cheaper Inference, senza carta.
+- 100 richieste al minuto per account, nessun limite giornaliero.
+- Instrada solo verso modelli gratuiti: se uno è saturo passa al gratuito successivo, mai a uno a pagamento.
+- Modelli automatici `auto/coding:free`, `auto/chat:free`, `auto/reasoning:free`, oppure qualunque gratuito per nome. L'elenco `/api/v1/models` richiede il token.
+- Privacy: il provider che risponde vede il prompt e alcuni possono addestrarsi sui dati; la pagina dei modelli dice quali.
+- Non è integrato in omp: si collega come provider personalizzato in `models.yml`. Studio ne riconosce l'host e tratta come gratuiti tutti i suoi modelli.
 
 ## Rapporti con altri registri
 
@@ -87,4 +102,7 @@ Rapporto completo, con fonti e date, in `ricerca/modelli-gratuiti-provider-2026-
 
 ## Verifiche
 
-Nessuna verifica di implementazione.
+| Data | ID | Scenario | Esito | Prova |
+|---|---|---|---|---|
+| 2026-12-13 | FREE-002, FREE-003, FREE-011, FREE-012 | Test Rust del modulo `free_models` su estratti reali dei cataloghi OpenRouter e Kilo, sul catalogo di omp con un provider FreeAI e sugli errori reali di omp e dei provider. Unione con fonte offline, budget delle prove, esito di provider esteso ai modelli fuori budget, nuova prova alla mezzanotte UTC | Verdi | `cargo test --lib free_models`, sessione corrente |
+| 2026-12-13 | FREE-010, FREE-012 | Scoperta e prova reali su questa macchina con un test temporaneo, poi rimosso. OpenRouter 14 gratuiti, Kilo 11, catalogo omp 3 | Lyria esclusi per assenza di strumenti. `opencode-go/muse-ember-1.1-free` e `subq-savant-1.4-free` nel pool. `iceman-contributor-free` in attesa dell'impostazione privacy, con il collegamento alla console. OpenRouter «disabilitato», Kilo «senza credenziali». Questa prova ha mostrato che l'esito di provider non raggiungeva i modelli fuori budget: corretto e coperto dal test | Output del test temporaneo, sessione corrente |

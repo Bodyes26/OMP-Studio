@@ -89,6 +89,8 @@ use studio_updater::{
     StudioUpdaterState,
 };
 mod models_ops;
+mod free_models;
+use free_models::{free_models_probe, free_models_refresh, free_models_state};
 mod provider_auth;
 use provider_auth::{check_provider_authentication, get_provider_authentication_states, record_provider_authentication};
 use models_ops::{
@@ -537,6 +539,9 @@ pub fn run() {
             set_subagent_model_settings,
             get_agent_model_overrides,
             remove_agent_model_override,
+            free_models_state,
+            free_models_refresh,
+            free_models_probe,
             setup_status,
             setup_apply_config,
             setup_detect_tools,
