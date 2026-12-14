@@ -16,12 +16,6 @@ use std::time::Duration;
 use super::auth::{capture_with_timeout, find_authorized_gh_binary, get_saved_token};
 use crate::git_branches::error::{GitOpError, GitOpErrorCode};
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// `gh` e' veloce ma va in rete: oltre questo limite il processo viene ucciso.
 const GH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Creazione e merge della PR possono attendere la risposta di GitHub piu' a lungo.
