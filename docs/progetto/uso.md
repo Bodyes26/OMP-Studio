@@ -47,3 +47,5 @@ Per mandare un messaggio più tardi, nella chat scrivi /schedule (oppure fissi �
 In Impostazioni → Statistiche, Studio Wrapped apre il racconto annuale dell’attività di omp su questo computer. Scegli l’anno e usa i pulsanti o le frecce ← e →; Esc torna alle statistiche. «Salva PNG» scrive in Download una cartolina con soli aggregati. Il calendario è UTC e non viene consultata nessuna macchina abbinata. [sessione 01a23bc5]
 
 Elimina ramo libera anche il worktree creato da Studio rimasto senza corsia aperta. Se segnala file ignorati, spostali fuori dalla cartella indicata prima di riprovare. [sessione 01a27394]
+
+Per vedere i file cambiati rispetto alla base apri Git sul ramo interessato. Nella barra il nome segue il ramo in uso: passa sul nome per distinguere chat principale, cartella separata o ramo senza agente. Chiudi conserva la cartella e il lavoro; riapri dall’elenco dei rami o da Corsie e prototipi → Chiuse. [sessione 01a27492]
