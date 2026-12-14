@@ -37,6 +37,8 @@ Scelte dell'utente nella stessa data, via `ask` (dopo l'analisi in `local://git-
 | RAM-017 | attivo | Multi-istanza: un ramo presente su più macchine è una pill con il glifo di ciascuna; un ramo solo su un'altra macchina non si crea in silenzio («Apri qui» esplicito); le azioni su cartelle e rami girano sulla macchina che li possiede. | Ramo `fix/a` solo sul Mac: dal PC la pill ha il glifo Mac e «Apri qui». |
 | RAM-018 | attivo | Gli strumenti agente `corsia_*` parlano di rami: `corsia_avvia` accetta un ramo esistente; l'agente lavora in una cartella isolata quando la copia principale è occupata. | «Lavora su feature/x»: `corsia_avvia` con `ramo: feature/x` apre la pill del ramo e avvia l'agente lì. |
 
+2026-12-14, RAM-015/016 — Utente: «un ramo "lane-wt-2" che non riesco a chiudere». Se Git vede ancora un worktree creato da Studio ma la corsia non è aperta, l'eliminazione del ramo deve liberare il checkout pulito senza toccare cartelle esterne o perdere file locali, inclusi quelli ignorati.
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
@@ -53,6 +55,7 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|---|
+| 2026-12-14 | RAM-015, RAM-016 | Eliminazione senza corsia da sottocartella: rifiuto con file non tracciato o ignorato, rimozione di ramo e worktree una volta pulito | superata nel backend, non provata dalla UI | `cargo test --lib` mirato, 8/8, incluso `eliminazione_ramo_senza_corsia_preserva_file_locali_e_libera_il_checkout_pulito` |
 | 2026-12-13 | RAM-004, RAM-006, RAM-007, RAM-008 (backend), RAM-010…016 | Repository temporanei: overview con remote/default/upstream sparito/worktree, precedenza della base, switch rifiutato con copia sporca o ramo occupato, rename con metadati, delete protetto/non integrato/con lease, diff three-dot con non committati, rinomine ed eliminati, commit con esclusioni dalla radice e hook che fallisce, pull ff/divergente/conflitto con autostash, push con `-u` e rifiuto non fast-forward, merge sui ref ff/squash/conflitto con target intatto, continua/annulla anche per squash, PR (parsing URL, compare URL, mappatura gh), `GIT_DIR` ereditato rimosso | superata (test automatici) | `cargo test --lib` 1006/1006 (`git_branches` 31, `pulls` 16, `git_ai` 9, `git_env`) |
 | 2026-12-13 | RAM-002, RAM-003, RAM-005, RAM-009, RAM-017, RAM-018 (logica) | Regole dell'insieme vivo e «+N», etichetta della prima pill, HEAD staccato, rami solo su un'altra macchina, macchina a stati dell'azione primaria (29 casi), `corsia_avvia` con ramo esistente, nessuna coda oltre due agenti | superata (test automatici) | `npm test` 2372/2372, `npm run check` 0 errori |
 | — | tutti | Percorso reale nell'app desktop (clic sulle pill, commit, push, PR, merge, file tree a base, Windows) | da eseguire | La build desktop non si avvia da agente (AGENTS.md §5); `process_has_live_children` per Windows non compilato su questa macchina |

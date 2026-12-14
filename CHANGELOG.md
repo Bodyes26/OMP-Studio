@@ -33,6 +33,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Puoi eliminare un ramo anche se la corsia è già chiusa ma la sua cartella è ancora presente. Studio rimuove solo le proprie cartelle pulite e ti avvisa se ci sono file ignorati da salvare (RAM-015, RAM-016).
 - Il passo «Modelli gratuiti» del setup e le preferenze di sincronizzazione mostrano i testi in italiano e inglese; le modifiche al pool vengono salvate nell'ordine in cui le fai (FREE-031, FREE-032).
 - Le operazioni git agiscono sempre sul progetto aperto anche se Studio è stato avviato con `GIT_DIR` impostato, non restano appese a una richiesta di credenziali o a un hook bloccato e non integrano un ramo durante un rebase o un cherry-pick in corso (RAM-016).
 - Un upstream cancellato sul remote compare come tale invece di «Aggiornato»; i progetti aperti in una sottocartella del repository mostrano lo stato dei file nel file tree.

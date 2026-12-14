@@ -2231,6 +2231,46 @@ fn remove_orphan_folder(
     prune_worktrees(context)
 }
 
+/// Senza una corsia aperta non c'e' consenso a fermare processi, eliminare
+/// copie locali o ripulire cartelle non piu' registrate.
+pub(crate) fn remove_branch_checkout(
+    project: &str,
+    path: &str,
+    branch: &str,
+) -> Result<(), WorktreeError> {
+    let _mutation = worktree_mutation_lock();
+    if crate::automations::is_project_locked(project, None)
+        || crate::automations::is_project_locked(path, None)
+    {
+        return Err(project_or_worktree_locked_error());
+    }
+    let context = discover_repository(project)?;
+    let (root, entry) = resolve_managed_worktree(&context, path)?;
+    if entry.branch.as_deref() != Some(branch)
+        || config_get(&context, branch, "ompStudioAdopted")?
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Err(not_listed_error());
+    }
+    // Git rimuove anche i file ignorati senza chiedere conferma.
+    let ignored = require_git(
+        &root,
+        &git_args(&["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]),
+        WorktreeErrorCode::GitCommandFailed,
+        crate::tr!("Impossibile controllare i file ignorati", "Cannot check ignored files"),
+    )?;
+    if !ignored.stdout.is_empty() {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::DirtyWorktree,
+            format!("{}: {path}", crate::tr!(
+                "Sposta i file ignorati prima di eliminare il ramo",
+                "Move ignored files out before deleting the branch"
+            )),
+        ));
+    }
+    remove_registered(&context, root, entry, false, &[])
+}
+
 fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
     let _mutation = worktree_mutation_lock();
     let context = discover_repository(&args.project_path)?;
@@ -2264,6 +2304,20 @@ fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
             return Err(err);
         }
     };
+    let allowlisted = match entry.branch.as_deref() {
+        Some(branch) => allowlist_paths(&context, branch)?,
+        None => Vec::new(),
+    };
+    remove_registered(&context, canonical_path, entry, args.stop_processes, &allowlisted)
+}
+
+fn remove_registered(
+    context: &RepositoryContext,
+    canonical_path: PathBuf,
+    entry: PorcelainWorktree,
+    stop_processes: bool,
+    allowlisted: &[String],
+) -> Result<(), WorktreeError> {
     if entry.locked_reason.is_some() {
         return Err(WorktreeError::with_detail(
             WorktreeErrorCode::WorktreeLocked,
@@ -2271,24 +2325,21 @@ fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
             entry.locked_reason.unwrap_or_default(),
         ));
     }
-    let allowlisted = match entry.branch.as_deref() {
-        Some(branch) => allowlist_paths(&context, branch)?,
-        None => Vec::new(),
-    };
-
-    if args.stop_processes {
+    if stop_processes {
         // Prima il controllo delle modifiche: fermare i processi per poi
         // rifiutare la rimozione interromperebbe il lavoro dell'utente per nulla.
-        ensure_clean_for_removal(&canonical_path, &allowlisted)?;
+        ensure_clean_for_removal(&canonical_path, allowlisted)?;
         if stop_or_refuse_processes(&canonical_path, true)? {
             // I processi appena fermati potevano aver scritto ancora qualcosa.
-            ensure_clean_for_removal(&canonical_path, &allowlisted)?;
+            ensure_clean_for_removal(&canonical_path, allowlisted)?;
         }
     } else {
         stop_or_refuse_processes(&canonical_path, false)?;
-        ensure_clean_for_removal(&canonical_path, &allowlisted)?;
+        ensure_clean_for_removal(&canonical_path, allowlisted)?;
     }
-    remove_allowlist_copies(&canonical_path, &allowlisted)?;
+    if !allowlisted.is_empty() {
+        remove_allowlist_copies(&canonical_path, allowlisted)?;
+    }
 
     let output = run_git(
         &context.repository_root,
@@ -2318,7 +2369,7 @@ fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
         ));
     }
 
-    prune_worktrees(&context)
+    prune_worktrees(context)
 }
 
 // ---------------------------------------------------------------------------
@@ -4020,6 +4071,28 @@ mod tests {
         })
         .unwrap();
         assert!(!Path::new(&created.worktree_path).exists());
+    }
+
+    #[test]
+    fn eliminazione_ramo_senza_corsia_preserva_file_locali_e_libera_il_checkout_pulito() {
+        let repo = repository(true);
+        let created = create_sync(create_args(&repo, "wt-2")).unwrap();
+        let root = Path::new(&created.worktree_path);
+        let project = path_string(&repo.nested).unwrap();
+        let delete = |force| crate::git_branches::ops::delete_branch(
+            &project, "omp/lane-wt-2", force, None,
+        );
+        let local = root.join("prova.html");
+        fs::write(&local, "locale").unwrap();
+        assert!(delete(true).is_err());
+        assert_eq!(fs::read_to_string(&local).unwrap(), "locale");
+        fs::write(repo.root.join(".git/info/exclude"), "prova.html\n").unwrap();
+        assert!(delete(true).is_err());
+        assert_eq!(fs::read_to_string(&local).unwrap(), "locale");
+        fs::remove_file(local).unwrap();
+        assert!(delete(false).unwrap().deleted_local);
+        assert!(!root.exists());
+        assert!(!crate::git_branches::ref_exists(&repo.root, "refs/heads/omp/lane-wt-2"));
     }
 
     #[test]

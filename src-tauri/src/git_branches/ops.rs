@@ -365,14 +365,6 @@ pub(crate) fn delete_branch(
         )
     };
 
-    for entry in worktrees(&root)? {
-        if entry.branch.as_deref() == Some(name) {
-            return Err(protected(
-                crate::tr!("e' in checkout in una cartella", "it is checked out in a folder"),
-                Some(super::path_string(&entry.path)),
-            ));
-        }
-    }
     let view = overview::build(&root, project, false)?;
     if view.default_branch.as_deref() == Some(name) {
         return Err(protected(
@@ -381,6 +373,17 @@ pub(crate) fn delete_branch(
         ));
     }
     let info = view.branches.iter().find(|info| info.name == name);
+    let occupied = info.and_then(|info| info.worktree_path.as_deref());
+    if let Some(path) = occupied {
+        if !info.is_some_and(|b| !b.is_primary && b.studio.managed && !b.studio.adopted)
+            || same_path(&root, Path::new(path))
+        {
+            return Err(protected(
+                crate::tr!("e' in checkout in una cartella", "it is checked out in a folder"),
+                Some(path.to_string()),
+            ));
+        }
+    }
     let reference = info
         .and_then(|info| info.base_ref.clone())
         .or_else(|| info.and_then(|info| info.upstream.clone()))
@@ -413,6 +416,26 @@ pub(crate) fn delete_branch(
                 ));
             }
         }
+    }
+
+    // Una corsia chiusa puo' non essere piu' nello store, ma occupare ancora
+    // il ramo in Git. Liberarla solo dopo aver verificato l'integrazione.
+    if let Some(path) = occupied {
+        if !force && !receipt && reference_ref.is_none() {
+            return Err(protected(
+                crate::tr!("integrazione non verificabile", "cannot verify integration"),
+                Some(path.to_string()),
+            ));
+        }
+        if let Some(operation) = operation_at(&git_dir(Path::new(path))?) {
+            return Err(operation_error(operation));
+        }
+        crate::projects::worktrees::remove_branch_checkout(project_path, path, name)
+            .map_err(|err| GitOpError {
+                code: GitOpErrorCode::Protected,
+                message: err.message,
+                detail: err.detail,
+            })?;
     }
 
     // Verificato l'integrazione nella base (o presente la ricevuta), `-D` e'
