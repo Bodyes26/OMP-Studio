@@ -24,9 +24,9 @@ export function queueFreeAction<T>(task: () => Promise<T | null>): Promise<T | n
 export function mutateSettings(
 	compute: (current: FreeModelsSettings) => Partial<FreeModelsSettings>
 ): Promise<FreeModelsView | null> {
-	return queueFreeAction(() => {
+	return queueFreeAction(async () => {
 		const current = freeModelsStore.settings;
-		if (!current) return Promise.resolve(null);
+		if (!current) return null;
 		const view = await freeModelsStore.setSettings(compute(current));
 		if (!view) {
 			// Lo store aggiorna la vista in modo ottimistico: se il backend rifiuta,

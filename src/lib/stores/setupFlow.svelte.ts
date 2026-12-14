@@ -254,7 +254,7 @@ class SetupFlow {
 		// Stesso motivo di `firstOpenStep`: un setup gia' completato considera
 		// `free` saltato, cosi' il passo resta raggiungibile dal riepilogo ma non
 		// diventa il punto di ripresa per chi non l'ha mai visto.
-		const allDone =
+		const allDone: SetupStepId[] =
 			this.progress?.completed === true && !done.includes('free') ? [...done, 'free'] : done;
 		this.mode = mode;
 		this.step = step;

@@ -63,7 +63,7 @@ export function exclusionText(exclusion: Exclusion): string {
 			return m.free_status_expired({ date: formatDay(exclusion.on) });
 		default: {
 			// Nuova variante del backend: il tipo `never` ferma il compilatore.
-			const exhaustive: never = exclusion.kind;
+			const exhaustive: never = exclusion;
 			return exhaustive;
 		}
 	}
@@ -93,7 +93,7 @@ export function probeTone(outcome: ProbeOutcome | null | undefined): StatusTone 
 		case 'unknown':
 			return 'danger';
 		default: {
-			const exhaustive: never = outcome.kind;
+			const exhaustive: never = outcome;
 			return exhaustive;
 		}
 	}
@@ -137,7 +137,7 @@ export function rowStatusText(status: RowStatus): string {
 		case 'needsFreeAccount':
 			return m.free_status_needs_free_account();
 		default: {
-			const exhaustive: never = status.kind;
+			const exhaustive: never = status;
 			return exhaustive;
 		}
 	}
@@ -175,7 +175,7 @@ export function rowStatusTone(status: RowStatus): StatusTone {
 		case 'providerDisabled':
 			return 'muted';
 		default: {
-			const exhaustive: never = status.kind;
+			const exhaustive: never = status;
 			return exhaustive;
 		}
 	}
@@ -211,7 +211,7 @@ export function poolDepartureReason(status: RowStatus | null): string {
 		case 'untested':
 			return m.free_notice_removed_fallback();
 		default: {
-			const exhaustive: never = status.kind;
+			const exhaustive: never = status;
 			return exhaustive;
 		}
 	}

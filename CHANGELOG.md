@@ -33,6 +33,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Il passo «Modelli gratuiti» del setup e le preferenze di sincronizzazione mostrano i testi in italiano e inglese; le modifiche al pool vengono salvate nell'ordine in cui le fai (FREE-031, FREE-032).
 - Le operazioni git agiscono sempre sul progetto aperto anche se Studio è stato avviato con `GIT_DIR` impostato, non restano appese a una richiesta di credenziali o a un hook bloccato e non integrano un ramo durante un rebase o un cherry-pick in corso (RAM-016).
 - Un upstream cancellato sul remote compare come tale invece di «Aggiornato»; i progetti aperti in una sottocartella del repository mostrano lo stato dei file nel file tree.
 - La chat conserva la bozza di testo passando al terminale e tornando alla GUI. Ctrl+Tab cambia progetto senza scegliere un suggerimento e la conferma di un carattere in composizione non invia il messaggio.

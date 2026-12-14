@@ -36,7 +36,7 @@ pub enum ProbeOutcome {
 
 fn http_status(text: &str) -> Option<u16> {
     text.lines().find_map(|line| {
-        let head = line.trim_start().split_whitespace().next()?;
+        let head = line.split_whitespace().next()?;
         let code = head.trim_end_matches(':').parse::<u16>().ok()?;
         (100..600).contains(&code).then_some(code)
     })

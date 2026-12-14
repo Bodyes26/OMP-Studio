@@ -215,7 +215,7 @@ pub struct PoolPlan {
     pub statuses: HashMap<String, RowStatus>,
 }
 
-pub fn build(models: &[FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPlan {
+pub fn build<'a>(models: &'a [FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPlan {
     let mut statuses = HashMap::new();
     let mut healthy = Vec::new();
     let mut degraded = Vec::new();
@@ -244,7 +244,7 @@ pub fn build(models: &[FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPlan {
             .position(|p| *p == entry.candidate.selector)
             .unwrap_or(usize::MAX)
     };
-    let sort = |list: &mut Vec<&FreeModelEntry>| {
+    let sort = |list: &mut [&FreeModelEntry]| {
         list.sort_by(|a, b| {
             pin_rank(a)
                 .cmp(&pin_rank(b))
@@ -258,18 +258,14 @@ pub fn build(models: &[FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPlan {
                 .then_with(|| a.candidate.selector.cmp(&b.candidate.selector))
         });
     };
-    let arrange = |mut list: Vec<&FreeModelEntry>| -> Vec<&FreeModelEntry> {
+    let arrange = |mut list: Vec<&'a FreeModelEntry>| {
         sort(&mut list);
         let (pinned, rest): (Vec<_>, Vec<_>) =
             list.into_iter().partition(|e| pin_rank(e) != usize::MAX);
-        pinned.into_iter().chain(interleave(rest)).collect()
+        pinned.into_iter().chain(interleave(rest))
     };
 
-    let ordered: Vec<&FreeModelEntry> = arrange(healthy)
-        .into_iter()
-        .chain(arrange(degraded))
-        .chain(arrange(quota))
-        .collect();
+    let ordered = arrange(healthy).chain(arrange(degraded)).chain(arrange(quota));
 
     let mut pool = Vec::new();
     for entry in ordered {

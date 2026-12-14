@@ -229,9 +229,8 @@ fn new_custom_provider(base_url: &str, api: &str) -> CustomProviderDef {
 /// scoperta non vedrebbe nulla. Gli id concreti dell'elenco (i glob non sono
 /// nomi di modello) diventano voci modificabili dall'utente nei Modelli.
 fn add_allowlist_models(models: &mut Vec<CustomModelDef>, ids: &[String]) {
-    let mut known: HashSet<&str> = models.iter().map(|model| model.id.as_str()).collect();
     for id in ids.iter().filter(|id| !id.contains('*')) {
-        if known.insert(id.as_str()) {
+        if !models.iter().any(|model| model.id == *id) {
             models.push(CustomModelDef {
                 id: id.clone(),
                 name: id.clone(),

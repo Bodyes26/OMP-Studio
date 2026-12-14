@@ -801,9 +801,9 @@ pub(crate) fn branch_diff_context(
     }))
 }
 
-fn ref_index(
-    root: &Path,
-) -> Result<(HashMap<String, String>, HashMap<String, String>), GitOpError> {
+type RefTips = HashMap<String, String>;
+
+fn ref_index(root: &Path) -> Result<(RefTips, RefTips), GitOpError> {
     let output = super::run_git(
         root,
         &[

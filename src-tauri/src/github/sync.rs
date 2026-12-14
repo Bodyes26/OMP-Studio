@@ -180,13 +180,6 @@ fn unmerged_files(dir: &Path, output: &str) -> Vec<String> {
     files
 }
 
-/// Quanto si concede a un pull o a un fetch di rete (RV-G4). Senza limite un
-/// ssh che chiede la passphrase o una rete morta tenevano il thread e il
-/// `SyncGuard` per sempre, e i giri delle copie rispondevano `busy` a vuoto.
-/// Dieci minuti: oltre, un repository cosi' grande o una linea cosi' lenta non
-/// stanno comunque finendo da soli.
-///
-
 // Solo per i test: la scadenza di rete si prova davvero, ma con una durata
 // breve. E' `thread_local` perche' i test girano in parallelo e un valore
 // globale li renderebbe intermittenti.
@@ -195,6 +188,8 @@ thread_local! {
     static NETWORK_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
+/// Limita pull e fetch di rete: un SSH in attesa di credenziali non deve
+/// trattenere `SyncGuard` per sempre (RV-G4).
 fn network_timeout() -> Duration {
     #[cfg(test)]
     if let Some(override_value) = NETWORK_TIMEOUT_OVERRIDE.with(|value| value.get()) {

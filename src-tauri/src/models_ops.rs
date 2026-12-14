@@ -2073,9 +2073,9 @@ pub async fn save_custom_providers(data: CustomProvidersFile) -> Result<(), Stri
 }
 
 fn remove_custom_provider_from_root(root: &mut serde_yaml::Mapping, provider: &str) -> bool {
-    match root.get_mut(&yaml_key("providers")) {
+    match root.get_mut(yaml_key("providers")) {
         Some(serde_yaml::Value::Mapping(providers)) => {
-            providers.remove(&yaml_key(provider)).is_some()
+            providers.remove(yaml_key(provider)).is_some()
         }
         _ => false,
     }

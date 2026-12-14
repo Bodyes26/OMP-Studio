@@ -920,7 +920,9 @@ fn refresh_overlays(agent: &Path, state: &FreeModelsState) {
             continue;
         }
         match writer::free_auto_overlay(&mapping, include_tiny) {
-            Some(overlay) => write_overlay(name, &overlay),
+            Some(overlay) => {
+                write_overlay(name, &overlay);
+            }
             // Pool vuoto: la catena senza `tiny` non esiste piu', quindi il file
             // va tolto invece di restare con il contenuto di un pool precedente.
             None => {

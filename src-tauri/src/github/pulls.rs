@@ -9,7 +9,6 @@
 //! finestra di credenziali comparsa da sola bloccherebbe la UI per sempre.
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -39,22 +38,20 @@ const GH_PR_FIELDS: &str = "number,url,title,state,isDraft,baseRefName,headRefNa
 // `GitOpError` e `GitOpErrorCode` vivono in `git_branches::error`: un solo tipo
 // per tutti i comandi Git, cosi' la UI confronta i codici senza stringhe.
 
-fn blocking<T, F>(job: F) -> impl Future<Output = Result<T, GitOpError>>
+async fn blocking<T, F>(job: F) -> Result<T, GitOpError>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    async move {
-        tokio::task::spawn_blocking(job).await.map_err(|e| {
-            GitOpError::new(
-                GitOpErrorCode::Git,
-                crate::tr!(
-                    format!("Attivita' in background interrotta: {e}"),
-                    format!("Background activity interrupted: {e}")
-                ),
-            )
-        })
-    }
+    tokio::task::spawn_blocking(job).await.map_err(|e| {
+        GitOpError::new(
+            GitOpErrorCode::Git,
+            crate::tr!(
+                format!("Attivita' in background interrotta: {e}"),
+                format!("Background activity interrupted: {e}")
+            ),
+        )
+    })
 }
 
 // ─── Provider e parsing dell'URL del remote ──────────────────────────────
@@ -477,10 +474,9 @@ async fn parent_full_name(repo: &RemoteRepo, dir: &Path, slug: &str) -> Option<S
         let dir = dir.to_path_buf();
         let host = repo.host.clone();
         let slug = slug.to_string();
-        match blocking(move || gh_parent_slug(&gh, &dir, &host, &slug)).await {
+        if let Ok(Ok(parent)) = blocking(move || gh_parent_slug(&gh, &dir, &host, &slug)).await {
             // gh ha risposto: il risultato e' definitivo.
-            Ok(Ok(parent)) => return parent,
-            _ => {}
+            return parent;
         }
     }
     if repo.host.eq_ignore_ascii_case("github.com") {
@@ -1407,7 +1403,7 @@ fn parse_pr_url(text: &str) -> Option<(String, u64)> {
         let Some(idx) = line.find("http") else { continue };
         let url = line[idx..]
             .trim()
-            .trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | '"' | '\''))
+            .trim_end_matches(['.', ',', ')', '"', '\''])
             .to_string();
         if let Some((_, tail)) = url.rsplit_once("/pull/") {
             if let Ok(number) = tail.parse::<u64>() {

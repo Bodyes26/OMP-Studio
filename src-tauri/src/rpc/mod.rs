@@ -2124,7 +2124,7 @@ pub(crate) fn open_main_session(
             return Err(crate::tr!(
                 "Questo progetto esclude il ruolo free e l'automazione vieta il pay-as-you-go: nessun modello consentito. Togli l'esclusione o consenti il pay-as-you-go.",
                 "This project excludes the free role and the automation forbids pay-as-you-go: no allowed model. Remove the exclusion or allow pay-as-you-go."
-            ));
+            ).to_owned());
         }
         match crate::free_models::free_auto_overlay(include_tiny) {
             Some(path) => Some(path),
@@ -2135,7 +2135,7 @@ pub(crate) fn open_main_session(
                 return Err(crate::tr!(
                     "Nessun modello gratuito disponibile: l'automazione vieta il pay-as-you-go e il ruolo free-auto non ha un pool. Aggiorna i modelli gratuiti nelle impostazioni o consenti il pay-as-you-go.",
                     "No free model available: the automation forbids pay-as-you-go and free-auto has no pool. Refresh the free models in settings or allow pay-as-you-go."
-                ))
+                ).to_owned());
             }
         }
     } else {

@@ -7,7 +7,6 @@
 use crate::directives_ops::EphemeralOutcome;
 use crate::git_branches::error::{GitOpError, GitOpErrorCode};
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
@@ -483,34 +482,27 @@ fn blocking_error(error: tokio::task::JoinError) -> GitOpError {
     )
 }
 
-fn assistant_message(
-    system: String,
-    context: String,
-    project: std::path::PathBuf,
-) -> impl Future<Output = Option<String>> {
-    async move {
-        // FREE-021: se l'utente ha spostato i lavori in background sui modelli
-        // gratuiti, il testo nasce da `@free-auto`; il percorso serve alla
-        // sovrapposizione del progetto escluso (FREE-023).
-        let model =
-            crate::directives_ops::resolve_assistant_model_for(Some(&project), None).await;
-        let user = "Genera il testo rispettando rigorosamente le regole indicate.";
-        let spawned = tokio::task::spawn_blocking(move || {
-            crate::directives_ops::run_ephemeral_omp_in_project(
-                Some(&project),
-                &system,
-                Some(&context),
-                user,
-                model.as_deref(),
-                AI_TIMEOUT,
-                None,
-            )
-        })
-        .await;
-        match spawned {
-            Ok(Ok(EphemeralOutcome::Ok(text))) => Some(text),
-            _ => None,
-        }
+async fn assistant_message(system: String, context: String, project: PathBuf) -> Option<String> {
+    // FREE-021: se l'utente ha spostato i lavori in background sui modelli
+    // gratuiti, il testo nasce da `@free-auto`; il percorso serve alla
+    // sovrapposizione del progetto escluso (FREE-023).
+    let model = crate::directives_ops::resolve_assistant_model_for(Some(&project), None).await;
+    let user = "Genera il testo rispettando rigorosamente le regole indicate.";
+    let spawned = tokio::task::spawn_blocking(move || {
+        crate::directives_ops::run_ephemeral_omp_in_project(
+            Some(&project),
+            &system,
+            Some(&context),
+            user,
+            model.as_deref(),
+            AI_TIMEOUT,
+            None,
+        )
+    })
+    .await;
+    match spawned {
+        Ok(Ok(EphemeralOutcome::Ok(text))) => Some(text),
+        _ => None,
     }
 }
 

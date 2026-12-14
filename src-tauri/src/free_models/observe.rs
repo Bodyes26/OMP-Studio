@@ -82,6 +82,7 @@ struct AutoRetryEndFrame<'a> {
 
 #[derive(Deserialize)]
 struct MessageEndFrame<'a> {
+    #[serde(borrow)]
     message: Option<AssistantMessagePeek<'a>>,
 }
 
@@ -96,11 +97,13 @@ struct AssistantMessagePeek<'a> {
 
 #[derive(Deserialize)]
 struct SubagentProgressFrame<'a> {
+    #[serde(borrow)]
     payload: Option<SubagentPayloadPeek<'a>>,
 }
 
 #[derive(Deserialize)]
 struct SubagentPayloadPeek<'a> {
+    #[serde(borrow)]
     progress: Option<AgentProgressPeek<'a>>,
 }
 
@@ -108,9 +111,9 @@ struct SubagentPayloadPeek<'a> {
 struct AgentProgressPeek<'a> {
     #[serde(rename = "resolvedModel")]
     resolved_model: Option<&'a str>,
-    #[serde(rename = "retryState")]
+    #[serde(borrow, rename = "retryState")]
     retry_state: Option<RetryErrorPeek<'a>>,
-    #[serde(rename = "retryFailure")]
+    #[serde(borrow, rename = "retryFailure")]
     retry_failure: Option<RetryErrorPeek<'a>>,
 }
 

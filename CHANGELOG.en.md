@@ -33,6 +33,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- The Free models setup step and sync preferences show their labels in English and Italian; pool edits are saved in the order you make them (FREE-031, FREE-032).
 - Git operations always act on the open project even when Studio was started with `GIT_DIR` set, no longer hang on a credential prompt or a stuck hook, and never integrate a branch during a rebase or cherry-pick in progress (RAM-016).
 - An upstream deleted on the remote shows as such instead of "Up to date"; projects opened in a repository subfolder show file status in the file tree.
 - Chat keeps text drafts when switching to the terminal and back. Ctrl+Tab switches projects without picking a suggestion, and confirming a character during composition no longer sends the message.

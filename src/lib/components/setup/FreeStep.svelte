@@ -28,12 +28,10 @@
 	import { MIN_CODE_LENGTH, SetupLoginStore, copyToClipboard } from './setupLogin.svelte.ts';
 	import { FEATURED_PROVIDERS, type SetupAuthKind } from './setupProviders.ts';
 
-	let {
-		onConnectedChange
-	}: $props<{
+	let { onConnectedChange }: {
 		/** Gli id collegati risalgono al guscio, che li usa nel riepilogo e nei ruoli. */
 		onConnectedChange?: (ids: string[]) => void;
-	}>();
+	} = $props();
 
 	const login = new SetupLoginStore();
 
