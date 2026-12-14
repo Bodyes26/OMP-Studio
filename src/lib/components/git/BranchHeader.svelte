@@ -2,8 +2,9 @@
 	/**
 	 * Testata della colonna Git (RAM-003, RAM-007, RAM-012).
 	 *
-	 * Il ramo e' l'identita': nome, cartella in cui e' materializzato (copia
-	 * principale o worktree), base modificabile e upstream con i conteggi.
+	 * Il ramo e' l'identita': nome, base modificabile e upstream con i
+	 * conteggi. La cartella in cui vive e il confronto stanno altrove, cosi'
+	 * la testata resta corta anche con molti rami.
 	 * La base e' un override dell'utente: il menu mostra le basi proposte e
 	 * permette di togliere l'override.
 	 */
@@ -18,14 +19,12 @@
 		IconWarning
 	} from '#lib/icons.ts';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
-	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import type { BaseSource, RemoteProvider } from '#lib/git/api.ts';
 
 	let {
 		branch,
-		placement,
-		placementPath,
 		baseRef,
 		baseSource,
 		baseCandidates,
@@ -43,8 +42,6 @@
 		onToggleIncoming
 	}: {
 		branch: string;
-		placement: 'primary' | 'worktree' | null;
-		placementPath: string | null;
 		baseRef: string | null;
 		baseSource: BaseSource;
 		baseCandidates: string[];
@@ -78,15 +75,6 @@
 		<span class="branch-icon" aria-hidden="true"><IconGitBranch /></span>
 		<span class="branch-name" title={branch || undefined}>{detached ? m.gitcol_detached() : branch || '—'}</span>
 		{#if busy}<StatusMark status="running" />{/if}
-		{#if placement}
-			<Tooltip text={placementPath ?? ''}>
-				<span class="placement-badge">
-					{placement === 'primary' ? m.gitcol_placement_primary() : m.gitcol_placement_worktree()}
-				</span>
-			</Tooltip>
-		{:else if !detached && branch}
-			<span class="placement-badge">{m.gitcol_placement_none()}</span>
-		{/if}
 	</div>
 
 	{#if !detached && branch}
@@ -102,8 +90,8 @@
 				onClose={() => (baseMenuOpen = false)}
 			>
 				{#snippet trigger()}
-					<span class="base-label">{m.gitcol_base_label({ base: baseRef ?? m.gitcol_base_unknown() })}</span>
-					<span class="base-source">{sourceLabel(baseSource)}</span>
+					<span class="base-label">{baseRef ? m.gitcol_base_label({ base: baseRef }) : m.gitcol_base_menu_title()}</span>
+					{#if baseRef && baseSource !== 'none'}<span class="base-source">{sourceLabel(baseSource)}</span>{/if}
 					<span class="base-caret" aria-hidden="true"><IconChevronDown /></span>
 				{/snippet}
 				<div class="menu-title">{m.gitcol_base_menu_title()}</div>
@@ -226,17 +214,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	.placement-badge {
-		flex-shrink: 0;
-		padding: 0 6px;
-		height: 16px;
-		line-height: 16px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-full);
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
 	}
 
 	.meta-row {

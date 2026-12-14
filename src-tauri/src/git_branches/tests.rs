@@ -157,6 +157,28 @@ fn path_str(path: &Path) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn checkout_esterno_sposta_head_ma_non_il_worktree_delegato() {
+    let fixture = fixture("agent-switch");
+    let root = &fixture.root;
+    init_repo(root, "main");
+    write_file(root, "app/file.txt", "base\n");
+    commit_all(root, "base");
+    let app = root.join("app");
+    let child = fixture.container.join("delegato");
+    git_in(root, &["worktree", "add", "-q", "-b", "delegato", &path_str(&child)]);
+    git_in(&app, &["branch", "feature"]);
+    for name in ["main", "feature"] {
+        if name == "feature" {
+            git_in(&app, &["switch", "feature"]);
+        }
+        let view = overview::overview(&path_str(&app)).unwrap();
+        assert_eq!(view.primary_branch.as_deref(), Some(name));
+        assert_eq!(crate::git_state::snapshot_blocking(&app, true).unwrap().branch, name);
+        assert_eq!(current(&child), "delegato");
+    }
+}
+
+#[test]
 fn overview_espone_default_upstream_sparito_e_worktree() {
     let fixture = fixture("overview");
     let bare = fixture.container.join("remote.git");
@@ -989,6 +1011,28 @@ fn merge_into_squash_scrive_la_ricevuta_e_il_ramo_diventa_eliminabile() {
         .status
         .code()
         != Some(0));
+}
+
+#[test]
+fn la_ricevuta_non_autorizza_la_perdita_di_commit_successivi() {
+    let fixture = fixture("stale-receipt");
+    let root = &fixture.root;
+    init_repo(root, "main");
+    write_file(root, "file.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "file.txt", "prima\n");
+    commit_all(root, "prima");
+    git_in(root, &["checkout", "-q", "main"]);
+    ops::merge_into(&path_str(root), "feature", "main", MergeMode::Squash, None).unwrap();
+    git_in(root, &["checkout", "-q", "feature"]);
+    write_file(root, "file.txt", "dopo\n");
+    commit_all(root, "dopo");
+    git_in(root, &["checkout", "-q", "main"]);
+    let tip = branch_tip(root, "feature");
+    let error = ops::delete_branch(&path_str(root), "feature", false, None).unwrap_err();
+    assert_eq!(error.code, GitOpErrorCode::NotMerged);
+    assert_eq!(branch_tip(root, "feature"), tip);
 }
 
 #[test]

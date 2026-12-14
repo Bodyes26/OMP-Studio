@@ -12,6 +12,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
 	import { IconCheck, IconChevronDown, IconMore, IconRefresh } from '#lib/icons.ts';
@@ -22,6 +23,8 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import PendingRestoreNotice from './PendingRestoreNotice.svelte';
 	import BranchHeader from './git/BranchHeader.svelte';
+	import BranchChangesView from './git/BranchChangesView.svelte';
+	import { hasBranchComparison, type BranchDiffOpenOptions } from '#lib/git/branchDiffTree.ts';
 	import OperationBanner from './git/OperationBanner.svelte';
 	import CommitBox from './git/CommitBox.svelte';
 	import type { CommitFileRow, CommitInfo } from './git/types.ts';
@@ -58,11 +61,14 @@
 	let {
 		projectPath,
 		onOpenWorkingDiff,
-		onOpenCommitDiff
+		onOpenCommitDiff,
+		onOpenBranchDiff
 	}: {
 		projectPath: string;
 		onOpenWorkingDiff?: (path: string) => void;
 		onOpenCommitDiff?: (path: string, hash: string, short: string) => void;
+		/** Diff rispetto alla base del ramo, dal confronto nella colonna. */
+		onOpenBranchDiff?: (path: string, options?: BranchDiffOpenOptions) => void;
 	} = $props();
 
 	const backend = useProjectBackend();
@@ -135,14 +141,18 @@
 
 	let lastLocalAt = 0;
 	let booted = false;
+	let localRequest = 0;
+	let observedHead: string | undefined;
+	// Cambia a ogni aggiornamento esplicito: il confronto ramo/base salta
+	// l'attesa dello store, come le altre sezioni della colonna.
+	let changesRefreshToken = $state(0);
 
 	const normalizedKey = $derived(pathKey(projectPath));
 	const restoreState = $derived(pendingRestore.forPath(projectPath));
 	const snapshot = $derived(gitStateStore.snapshotFor(projectPath, backend.machine));
 
 	const branchName = $derived.by(() => {
-		const fromState = snapshot?.branch ?? '';
-		if (fromState) return fromState;
+		if (snapshot) return snapshot.branch;
 		const ov = overview;
 		if (!ov) return '';
 		return ov.branches.find((b) => b.worktreePath && pathKey(b.worktreePath) === normalizedKey)?.name ?? '';
@@ -165,13 +175,6 @@
 				pathKey(overview?.primaryCheckoutPath ?? '') === normalizedKey)
 	);
 	const isDefault = $derived(current?.isDefault ?? false);
-	const placement = $derived<'primary' | 'worktree' | null>(
-		current?.worktreePath
-			? current.isPrimary
-				? 'primary'
-				: 'worktree'
-			: null
-	);
 	const remotes = $derived(overview?.remotes ?? []);
 	// Il remote di pubblicazione e di eliminazione: origin, altrimenti l'unico
 	// remote. Con piu' remote e nessun origin la scelta e' dell'utente.
@@ -275,19 +278,21 @@
 		const target = projectPath;
 		if (!target) return;
 		if (!force && Date.now() - lastLocalAt < 1500) return;
+		const request = ++localRequest;
+		const isCurrent = () => request === localRequest && sameProject(target);
 		refreshing = true;
 		try {
 			const [ov, ops] = await Promise.all([
 				api.overview(target),
 				api.operationState(target).catch(() => null)
 			]);
-			if (!sameProject(target)) return;
+			if (!isCurrent()) return;
 			overview = ov;
 			operationState = ops;
 			notGit = false;
 			readError = null;
 			const state = await gitStateStore.load(target, { machine: backend.machine, force });
-			if (!sameProject(target)) return;
+			if (!isCurrent()) return;
 			if (state) {
 				fallbackStatuses = null;
 				fallbackNumstat = null;
@@ -302,27 +307,29 @@
 						{ projectPath: target }
 					).catch(() => null)
 				]);
-				if (!sameProject(target)) return;
+				if (!isCurrent()) return;
 				fallbackStatuses = statusResult?.statuses ?? {};
 				fallbackNumstat = numstatResult ?? {};
 			}
 			const name =
-				state?.branch ||
-				ov.branches.find((b) => b.worktreePath && pathKey(b.worktreePath) === pathKey(target))?.name ||
+				state?.branch ??
+				ov.branches.find((b) => b.worktreePath && pathKey(b.worktreePath) === pathKey(target))?.name ??
 				'';
 			const info = ov.branches.find((b) => b.name === name) ?? null;
 			const [diffResult, lastResult, recentResult] = await Promise.all([
-				name ? api.diff(target, name, info?.baseRef ?? null, false).catch(() => null) : Promise.resolve(null),
+				hasBranchComparison(name, info?.baseRef)
+					? api.diff(target, name, info?.baseRef ?? null, false).catch(() => null)
+					: null,
 				invoke<CommitInfo | null>('git_last_commit', { projectPath: target }).catch(() => null),
 				invoke<CommitInfo[]>('git_recent_commits', { projectPath: target, limit: 10 }).catch(() => [])
 			]);
-			if (!sameProject(target)) return;
+			if (!isCurrent()) return;
 			diff = diffResult ?? null;
 			lastCommit = lastResult ?? null;
 			commits = recentResult ?? [];
 			lastLocalAt = Date.now();
 		} catch (error) {
-			if (!sameProject(target)) return;
+			if (!isCurrent()) return;
 			const failure = uiError(error);
 			if (/not a git repository|non (e|è) un repository/i.test(failure.text)) {
 				notGit = true;
@@ -331,7 +338,7 @@
 				readError = failure;
 			}
 		} finally {
-			if (sameProject(target)) {
+			if (isCurrent()) {
 				refreshing = false;
 				loading = false;
 			}
@@ -361,26 +368,31 @@
 			if (cap.api) {
 				status = await api.prStatus(target, name).catch(() => undefined);
 			}
-			if (!sameProject(target)) return;
+			if (!sameProject(target) || key !== prKey) return;
 			capability = cap;
 			if (status !== undefined) pr = status;
 			prLoaded = true;
 			prError = null;
 		} catch (error) {
-			if (!sameProject(target)) return;
+			if (!sameProject(target) || key !== prKey) return;
 			if (!capability) {
 				capability = { provider: primaryRemote?.provider ?? 'other', api: false, compareUrl: null };
 			}
 			prLoaded = true;
 			prError = force ? uiError(error).text : null;
 		} finally {
-			prLoading = false;
+			if (key === prKey) prLoading = false;
 		}
 	}
 
 	async function refreshAll(force = true) {
 		await refreshLocal(force);
 		await refreshPr(force);
+	}
+
+	async function refreshAllExplicit() {
+		await refreshAll(true);
+		changesRefreshToken += 1;
 	}
 
 	$effect(() => {
@@ -420,6 +432,27 @@
 			window.clearInterval(prTimer);
 			poller.stop();
 		};
+	});
+
+	// Un checkout nella stessa cartella non rimonta la colonna. Nessuna
+	// conferma o risposta in volo deve passare dal vecchio ramo al nuovo.
+	$effect(() => {
+		const head = snapshot?.branch;
+		if (head === undefined || head === observedHead) return;
+		const changed = observedHead !== undefined;
+		observedHead = head;
+		if (!changed) return;
+		diff = null;
+		prKey = '';
+		pr = null;
+		prLoading = false;
+		prLoaded = false;
+		capability = null;
+		prError = null;
+		excluded = [];
+		mergeDialogOpen = createPrOpen = deleteDialogOpen = false;
+		publishRemoteOpen = forcePushOpen = pullChoiceOpen = abortOpen = false;
+		untrack(() => void refreshAll(true));
 	});
 
 	const commitLinger = new Lingering<string>(ROW_EXIT_MS);
@@ -631,6 +664,9 @@
 		mergeDialogOpen = false;
 		const target = branchName;
 		const base = baseRef;
+		// La cima nota prima del merge: la domanda di eliminazione vale solo se
+		// il ramo e' ancora quello che abbiamo appena unito.
+		const tip = current?.tip;
 		if (!target || !base) return;
 		const merged = await perform('merge', async () => {
 			const result = await api.mergeInto(projectPath, target, base, mode, null);
@@ -651,19 +687,34 @@
 		});
 		// Merge appena verificato: la domanda usa il percorso canonico, che e'
 		// l'unico su cui il helper riconosce il progetto (le corsie sono worktree).
-		if (merged) await confirmDeleteBranchAfterMerge(canonicalPathFor(projectPath), target);
+		if (merged) {
+			await confirmDeleteBranchAfterMerge(canonicalPathFor(projectPath), target, {
+				machine: backend.machine,
+				expectedTip: tip
+			});
+		}
 	}
 
 	/** Stesso percorso della barra: chiude il worktree che tiene il ramo, poi
 	 * cancella dal percorso canonico. `force` solo dopo un merge verificato. */
 	function projectForPath(path: string): Project | null {
 		const key = pathKey(path);
+		// Stesso percorso su due macchine sono due copie diverse: la domanda
+		// dopo il merge deve riferirsi alla copia su cui il merge e' avvenuto.
+		const sameMachine = (candidate: Project) =>
+			(candidate.machineId ?? LOCAL_MACHINE) === backend.machine;
 		return (
 			projectStore.projects.find(
-				(candidate) => candidate.lane.workspacePath && pathKey(candidate.lane.workspacePath) === key
+				(candidate) =>
+					sameMachine(candidate) &&
+					candidate.lane.workspacePath &&
+					pathKey(candidate.lane.workspacePath) === key
 			) ??
 			projectStore.projects.find(
-				(candidate) => candidate.canonicalProjectPath && pathKey(candidate.canonicalProjectPath) === key
+				(candidate) =>
+					sameMachine(candidate) &&
+					candidate.canonicalProjectPath &&
+					pathKey(candidate.canonicalProjectPath) === key
 			) ??
 			null
 		);
@@ -682,7 +733,11 @@
 		const target = branchName;
 		const project = projectForPath(projectPath);
 		if (!target || !project || running) return;
-		const force = mergedIntoBase || pr?.state === 'merged';
+		// Un PR unita su GitHub non basta: il ramo locale deve essere ancora
+		// quello che la PR ha unito (la storia puo' essere proseguita dopo).
+		const prMergedHere =
+			pr?.state === 'merged' && Boolean(pr.headSha) && pr.headSha === current?.tip;
+		const force = mergedIntoBase || prMergedHere;
 		const remote = deleteRemote ? (defaultRemote?.name ?? null) : null;
 		await perform('delete', async () => {
 			const result = await deleteBranchFlow(project, target, { force, remote });
@@ -788,7 +843,12 @@
 			actionNotice = m.gitcol_pr_merged();
 			return true;
 		});
-		if (merged) await confirmDeleteBranchAfterMerge(canonicalPathFor(projectPath), target);
+		if (merged) {
+			await confirmDeleteBranchAfterMerge(canonicalPathFor(projectPath), target, {
+				machine: backend.machine,
+				expectedTip: currentPr.headSha ?? undefined
+			});
+		}
 	}
 
 	function laneSession() {
@@ -855,14 +915,6 @@
 			operationState = state;
 			actionNotice = m.gitcol_operation_aborted();
 		});
-	}
-
-	function showBranchInFileTree() {
-		window.dispatchEvent(
-			new CustomEvent('filetree-mode', {
-				detail: { mode: 'branch', projectPath, machine: backend.machine }
-			})
-		);
 	}
 
 	function primaryLabel(kind: PrimaryKind): string {
@@ -985,7 +1037,7 @@
 	{:else if readError}
 		<div class="git-error" role="alert">
 			<span class="git-error-text" title={readError.detail ?? readError.text}>{readError.text}</span>
-			<button type="button" class="ui-button ui-button-secondary retry-btn" onclick={() => void refreshAll(true)}>
+			<button type="button" class="ui-button ui-button-secondary retry-btn" onclick={() => void refreshAllExplicit()}>
 				{m.git_btn_retry()}
 			</button>
 		</div>
@@ -994,8 +1046,6 @@
 	{:else}
 		<BranchHeader
 			branch={branchName}
-			{placement}
-			placementPath={current?.worktreePath ?? null}
 			{baseRef}
 			{baseSource}
 			{baseCandidates}
@@ -1028,6 +1078,16 @@
 		{/if}
 
 		<div class="primary-block">
+			{#if primary.kind === 'none'}
+				<button
+					type="button"
+					class="ui-button ui-button-secondary primary-btn"
+					disabled={refreshing || running !== null}
+					onclick={() => void refreshAllExplicit()}
+				>
+					<IconRefresh />{m.gitcol_menu_refresh()}
+				</button>
+			{:else}
 			<button
 				type="button"
 				class="ui-button ui-button-primary primary-btn"
@@ -1037,6 +1097,7 @@
 			>
 				{#if running}<StatusMark status="running" />{:else}{primaryLabel(primary.kind)}{/if}
 			</button>
+			{/if}
 			<MenuButton
 				open={moreMenuOpen}
 				ariaLabel={m.gitcol_menu_more()}
@@ -1143,7 +1204,7 @@
 					disabled={refreshing}
 					onclick={() => {
 						moreMenuOpen = false;
-						void refreshAll(true);
+						void refreshAllExplicit();
 					}}
 				>
 					<IconRefresh />{m.gitcol_menu_refresh()}
@@ -1201,24 +1262,14 @@
 				onOpenDiff={(path) => onOpenWorkingDiff?.(path)}
 			/>
 
-			{#if diff && baseRef}
+			{#if !detached && hasBranchComparison(branchName, baseRef)}
 				<div class="vs-base">
-					<div class="section-label">
-						<span>{m.gitcol_vs_base_title()}</span>
-						<button
-							type="button"
-							class="tree-btn"
-							title={m.gitcol_open_branch_tree()}
-							onclick={showBranchInFileTree}
-						>
-							{m.gitcol_open_branch_tree()}
-						</button>
-					</div>
-					{#if diff.unavailable}
+					<div class="section-label">{m.gitcol_vs_base_title()}</div>
+					{#if diff?.unavailable}
 						<div class="vs-base-line muted">{m.gitcol_vs_base_unavailable({ reason: diff.unavailable })}</div>
-					{:else}
+					{:else if diff}
 						<div class="vs-base-line">
-							{m.gitcol_vs_base({ ahead: diff.ahead, behind: diff.behind, base: baseRef })}
+							{m.gitcol_vs_base({ ahead: diff.ahead, behind: diff.behind, base: baseRef ?? '' })}
 							<span class="vs-diffstat">+{diff.additions} −{diff.deletions}</span>
 						</div>
 						{#if diff.commits.length > 0}
@@ -1232,9 +1283,15 @@
 							</div>
 						{/if}
 					{/if}
+					<BranchChangesView
+						{projectPath}
+						machine={backend.machine}
+						branch={branchName}
+						baseRef={baseRef ?? ''}
+						refreshToken={changesRefreshToken}
+						onFileDiff={(path, options) => onOpenBranchDiff?.(path, options)}
+					/>
 				</div>
-			{:else if baseRef && !detached}
-				<div class="vs-base-line muted">{m.gitcol_vs_base_none()}</div>
 			{/if}
 		{/if}
 
@@ -1865,22 +1922,6 @@
 	.vs-base {
 		padding-bottom: var(--space-1);
 		border-bottom: 1px solid var(--line);
-	}
-
-	.tree-btn {
-		margin-left: auto;
-		padding: 0 4px;
-		background: none;
-		border: none;
-		border-radius: var(--radius-sm);
-		color: var(--ink-faint);
-		font-size: var(--text-caption);
-		cursor: pointer;
-	}
-
-	.tree-btn:hover {
-		color: var(--ink);
-		background: var(--bg-hover);
 	}
 
 	.vs-base-line {

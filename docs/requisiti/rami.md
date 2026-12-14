@@ -39,6 +39,16 @@ Scelte dell'utente nella stessa data, via `ask` (dopo l'analisi in `local://git-
 
 2026-12-14, RAM-015/016 — Utente: «un ramo "lane-wt-2" che non riesco a chiudere». Se Git vede ancora un worktree creato da Studio ma la corsia non è aperta, l'eliminazione del ramo deve liberare il checkout pulito senza toccare cartelle esterne o perdere file locali, inclusi quelli ignorati.
 
+### Semplificazione del 2026-12-14
+
+Utente: «modifiche del ramo l'avrei visto nella colonna Git», «altri progetti anche con origin non su github hanno branch o worktree e non riesco a chiuderli nè aprirli», «l'agente deve poter aprire rami, chiuderli, fare lavori in parallelo […] includere quel lavoro e chiuderli».
+
+| ID | Stato | Requisito | Scenario concreto |
+|---|---|---|---|
+| RAM-019 | attivo, sostituisce la presentazione di RAM-001/003/008/017 | I dettagli della cartella e della macchina non ingombrano la barra. Il confronto vive in Git, non nel navigatore dei file. | Su `main` ordinario si legge il nome, senza confronto con sé stesso. Su `feature` si esaminano i file rispetto alla base in Git. |
+| RAM-020 | attivo, precisa RAM-004/005/015/018 | Aprire, chiudere e riaprire non richiede GitHub e non significa eliminare. Gli agenti possono lavorare in parallelo, integrare e chiudere. | Due rami in cartelle distinte con origin non GitHub: riaprire un lavoro senza perdere file e integrare quello pronto senza interferire con l'altro. |
+| RAM-021 | attivo, precisa RAM-003/018 | Utente, 2026-12-14: «quel ramo viene visto ma l'agente ci sta lavorando dalla interfaccia che dice ancora main». La sessione appartiene alla cartella, non al nome del ramo. | `git branch feature` non crea un agente. Con `git switch feature` nella stessa cartella, selezione, stato dell'agente e modifiche passano a `feature` senza cambiare chat. Una delega in worktree ha un agente indipendente. |
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
@@ -55,6 +65,8 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|---|
+| 2026-12-14 | RAM-019…021 | `main`, apertura di `feature/login`, diff di `login.ts`, chiusura e riapertura dalla chat, due conferme «Mantieni», checkout di `fix/export` nella stessa cartella | superata in WebKit con IPC simulato, non desktop | Prova sui componenti Svelte con Vite: barra e colonna Git mostrano `fix/export`, confronto aggiornato, chat principale e delega distinte. `npm test` mirato: 256/256. |
+| 2026-12-14 | RAM-020, RAM-021 | Creazione di un ramo, checkout esterno da sottocartella e due worktree integrati su origin non GitHub | superata su repository temporanei reali; non provati due computer fisici o due modelli live | `checkout_esterno_sposta_head_ma_non_il_worktree_delegato`, `integra_e_chiude_due_lavori_paralleli_con_origin_non_github`, `push_non_elimina_rami_remoti_accodati_da_versioni_precedenti` |
 | 2026-12-14 | RAM-015, RAM-016 | Eliminazione senza corsia da sottocartella: rifiuto con file non tracciato o ignorato, rimozione di ramo e worktree una volta pulito | superata nel backend, non provata dalla UI | `cargo test --lib` mirato, 8/8, incluso `eliminazione_ramo_senza_corsia_preserva_file_locali_e_libera_il_checkout_pulito` |
 | 2026-12-13 | RAM-004, RAM-006, RAM-007, RAM-008 (backend), RAM-010…016 | Repository temporanei: overview con remote/default/upstream sparito/worktree, precedenza della base, switch rifiutato con copia sporca o ramo occupato, rename con metadati, delete protetto/non integrato/con lease, diff three-dot con non committati, rinomine ed eliminati, commit con esclusioni dalla radice e hook che fallisce, pull ff/divergente/conflitto con autostash, push con `-u` e rifiuto non fast-forward, merge sui ref ff/squash/conflitto con target intatto, continua/annulla anche per squash, PR (parsing URL, compare URL, mappatura gh), `GIT_DIR` ereditato rimosso | superata (test automatici) | `cargo test --lib` 1006/1006 (`git_branches` 31, `pulls` 16, `git_ai` 9, `git_env`) |
 | 2026-12-13 | RAM-002, RAM-003, RAM-005, RAM-009, RAM-017, RAM-018 (logica) | Regole dell'insieme vivo e «+N», etichetta della prima pill, HEAD staccato, rami solo su un'altra macchina, macchina a stati dell'azione primaria (29 casi), `corsia_avvia` con ramo esistente, nessuna coda oltre due agenti | superata (test automatici) | `npm test` 2372/2372, `npm run check` 0 errori |

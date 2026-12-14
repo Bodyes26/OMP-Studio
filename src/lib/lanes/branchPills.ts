@@ -60,6 +60,11 @@ export interface BranchPillInput {
 	peers?: readonly PeerBranchInput[];
 	/** Rami sporchi secondo lo stato Git gia' letto dalla finestra. */
 	dirtyBranches?: readonly string[];
+	/**
+	 * Rami chiusi dall'utente nella barra: restano nel modello e nell'elenco
+	 * completo, ma non tornano visibili da soli (RAM-020).
+	 */
+	dismissedBranches?: readonly string[];
 	now?: number;
 	/** Cap morbido dei rami opzionali (recenti/tuoi), non dell'insieme visibile. */
 	softCap?: number;
@@ -96,6 +101,8 @@ export interface BranchPill {
 	isRecent: boolean;
 	hasWorktree: boolean;
 	peerOnly: boolean;
+	/** Nascosto dalla barra: chiuso dall'utente o worktree di una corsia chiusa. */
+	dismissed: boolean;
 	peers: PillMachine[];
 	lane: PillLaneInput | null;
 }
@@ -104,7 +111,7 @@ export interface BranchPills {
 	primary: BranchPill | null;
 	detached: BranchPill | null;
 	visible: BranchPill[];
-	/** Rami dietro «+N»: i Lab restano sempre visibili e non si contano qui. */
+	/** Rami dietro «+N», compresi i nascosti: i Lab restano sempre visibili. */
 	hiddenCount: number;
 	visibleBranchCount: number;
 	totalBranchCount: number;
@@ -142,8 +149,8 @@ function machineOf(peer: PeerBranchInput): PillMachine {
  *
  * Regole (modello 09 §4, §6.1, §7):
  * - identita' = nome del ramo; `laneId` resta solo la collocazione;
- * - il ramo in HEAD della copia principale e' la prima pill, con badge
- *   «copia principale», e non si chiama mai «Principale» (RAM-003);
+ * - il ramo in HEAD segue la chat principale anche dopo un checkout
+ *   esterno a Studio (RAM-003, RAM-021);
  * - un ramo con worktree o con agente/terminale vivo, sporco, in revisione o
  *   in conflitto resta sempre visibile; recenti e «tuoi» riempiono il cap
  *   morbido; il resto finisce dietro «+N» (RAM-005);
@@ -156,6 +163,14 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 	const opened = input.lanes.filter(
 		(lane) => lane.status !== 'archived' && lane.status !== 'closed'
 	);
+	// Un ramo chiuso dall'utente o il cui worktree appartiene a una corsia
+	// chiusa non e' un ramo vivo: la barra lo tiene fuori finche' non lo si
+	// riapre dall'elenco completo. Cosi' la chiusura non elimina nulla e non
+	// fa ricomparire subito la pill per le regole dei recenti o del worktree.
+	const dismissed = new Set(input.dismissedBranches ?? []);
+	for (const lane of input.lanes) {
+		if (lane.status === 'closed' && lane.branch) dismissed.add(lane.branch);
+	}
 	const mainLane = opened.find((lane) => lane.laneId === 'main') ?? null;
 	const worktreeByBranch = new Map<string, PillLaneInput>();
 	for (const lane of opened) {
@@ -194,8 +209,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 		const pref = prefs[name] ?? {};
 		const peers = (peerByBranch.get(name) ?? []).map(machineOf);
 		const author = normalizedEmail(info.authorEmail);
-		const machineLane =
-			lane ?? (isPrimary && mainLane ? mainLane : null);
+		const machineLane = isPrimary ? mainLane : lane;
 		const activeLaneId = input.activeLaneId;
 		return {
 			key: `branch:${name}`,
@@ -232,6 +246,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 				withinDays(pref.lastUsedAt, RECENT_DAYS, now),
 			hasWorktree: placement === 'worktree',
 			peerOnly: false,
+			dismissed: dismissed.has(name),
 			peers,
 			lane: machineLane
 		};
@@ -257,6 +272,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 			kind: 'branch',
 			placement: 'primary',
 			isPrimary: true,
+			dismissed: false,
 			isDefault: overview.defaultBranch === name,
 			laneId: 'main',
 			title: mainLane?.title ?? name,
@@ -282,6 +298,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 			laneId: lane.laneId,
 			placement: 'worktree',
 			hasWorktree: true,
+			dismissed: dismissed.has(name),
 			isActive: lane.laneId === input.activeLaneId,
 			conflict: lane.status === 'conflict',
 			reviewReady: lane.status === 'review_ready' || lane.status === 'integrating',
@@ -304,6 +321,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 			kind: 'branch',
 			placement: 'none',
 			peerOnly: true,
+			dismissed: dismissed.has(name),
 			isRecent: true,
 			isPinned: prefs[name]?.pinned === true,
 			peers: peers.map(machineOf),
@@ -346,6 +364,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 			title: mainLane?.title ?? 'HEAD',
 			placement: 'primary',
 			isPrimary: true,
+			dismissed: false,
 			isActive: input.activeLaneId === 'main',
 			agentState: mainLane?.agentState ?? 'unknown',
 			dirty: dirty.has('HEAD'),
@@ -357,8 +376,15 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 		pills.find((pill) => pill.isPrimary) ?? detachedPill ?? null;
 	const branchPills = pills.filter((pill) => pill !== primaryPill);
 
+	// Il pin e la corsia aperta sono scelte esplicite: battono la chiusura.
+	// L'attivita' della pill non basta a riaprirla, altrimenti una corsia
+	// chiusa tornerebbe appena il progetto la seleziona.
+	const hiddenByDismiss = (pill: BranchPill): boolean =>
+		pill.dismissed && !pill.isPinned && !pill.lane;
+
 	const alwaysVisible = (pill: BranchPill): boolean =>
-		pill.isActive ||
+		!hiddenByDismiss(pill) &&
+		(pill.isActive ||
 		pill.isPinned ||
 		pill.hasWorktree ||
 		pill.agentState === 'working' ||
@@ -367,11 +393,14 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 		pill.reviewReady ||
 		pill.conflict ||
 		pill.peers.length > 0 ||
-		pill.peerOnly;
+		pill.peerOnly);
 
 	const optional = branchPills
 		.filter(
-			(pill) => !alwaysVisible(pill) && (pill.isRecent || pill.isMine)
+			(pill) =>
+				!hiddenByDismiss(pill) &&
+				!alwaysVisible(pill) &&
+				(pill.isRecent || pill.isMine)
 		)
 		.sort(
 			(a, b) =>
@@ -387,7 +416,8 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 		.sort((a, b) => a.pinOrder - b.pinOrder || a.name.localeCompare(b.name));
 	const active = branchPills.filter((pill) => pill.isActive && !pill.isPinned);
 	const worktrees = branchPills.filter(
-		(pill) => pill.hasWorktree && !pill.isPinned && !pill.isActive
+		(pill) =>
+			!hiddenByDismiss(pill) && pill.hasWorktree && !pill.isPinned && !pill.isActive
 	);
 	// Sporchi, agenti al lavoro, conflitti e rami con una collocazione peer:
 	// sempre visibili anche senza pin o worktree (RAM-005 §7.1).
@@ -400,7 +430,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 			!pill.peerOnly
 	);
 	const peerOnly = branchPills.filter(
-		(pill) => pill.peerOnly && !pill.isPinned && !pill.isActive
+		(pill) => pill.peerOnly && !hiddenByDismiss(pill) && !pill.isPinned && !pill.isActive
 	);
 	const visibleSet = new Set<string>(
 		[primaryPill, ...pinned, ...active, ...worktrees, ...liveOverlays, ...optionalVisible, ...peerOnly]
@@ -467,6 +497,7 @@ function emptyPill(name: string, now: number): BranchPill {
 		isRecent: false,
 		hasWorktree: false,
 		peerOnly: false,
+		dismissed: false,
 		peers: [],
 		lane: null
 	};

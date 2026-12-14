@@ -1,14 +1,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	fetchLaneWorktreeListed,
 	fetchUnintegratedLoss,
+	gitLaneServesBranch,
 	laneBranchDeleteArgs,
+	laneBranchMatches,
+	laneWorktreeListed,
+	localBranchName,
 	recoverInterruptedIntegrations,
 	resolveStuckIntegration,
 	unintegratedLoss,
 	worktreeErrorCode,
 	worktreeErrorMessage,
-	type LaneCommandInvoker
+	type LaneCommandInvoker,
+	type LaneWorktreeInvoker
 } from '../src/lib/lanes/laneCleanup.ts';
 import { landingNeedsUserConfirm } from '../src/lib/lanes/integrationGate.ts';
 import {
@@ -147,6 +153,43 @@ describe('integrazione: conferma dopo conflitto', () => {
 		assert.equal(landingNeedsUserConfirm(false, 'conflict'), true);
 		assert.equal(landingNeedsUserConfirm(true, 'review_ready'), true);
 		assert.equal(landingNeedsUserConfirm(false, 'review_ready'), false);
+	});
+});
+
+describe('rami non GitHub: nome locale e riuso della corsia', () => {
+	it('accetta il ramo di qualsiasi remote, non solo origin/', () => {
+		assert.equal(localBranchName('upstream/feature/x', 'remote'), 'feature/x');
+		assert.equal(localBranchName('origin/feature/x', 'remote'), 'feature/x');
+		assert.equal(localBranchName('feature/x', 'local'), 'feature/x');
+		assert.equal(laneBranchMatches('feature/x', 'upstream/feature/x', 'remote'), true);
+		assert.equal(laneBranchMatches('feature/x', 'feature/x', 'local'), true);
+		assert.equal(laneBranchMatches('feature/x', 'origin/feature/x', 'remote'), true);
+		assert.equal(laneBranchMatches('other', 'feature/x', 'remote'), false);
+		assert.equal(laneBranchMatches(null, 'feature/x', 'remote'), false);
+	});
+
+	it('il record della copia principale non serve un ramo cambiato da terminale', () => {
+		assert.equal(gitLaneServesBranch({ laneId: 'main', branch: 'main' }, 'main', 'feature'), false);
+		assert.equal(gitLaneServesBranch({ laneId: 'main', branch: 'feature' }, 'feature', 'feature'), true);
+		assert.equal(gitLaneServesBranch({ laneId: 'wt-1', branch: 'feature' }, 'feature', 'main'), true);
+	});
+});
+
+describe('worktree adottati: la presenza la dice solo Git', () => {
+	it('riconosce la corsia per id o percorso, anche con forme diverse', () => {
+		assert.equal(laneWorktreeListed([{ laneId: 'wt-2', workspacePath: '/tmp/wt' }], 'wt-2', '/altro'), true);
+		assert.equal(laneWorktreeListed([{ laneId: null, workspacePath: '/repo/../wt/' }], 'wt-2', '/repo/../wt'), true);
+		assert.equal(laneWorktreeListed([{ laneId: 'wt-1', workspacePath: '/a' }], 'wt-2', '/b'), false);
+		assert.equal(laneWorktreeListed([], 'wt-2', '/b'), false);
+	});
+
+	it('una lista non leggibile non fa credere sparito il worktree', async () => {
+		const unreadable = (async () => {
+			throw new Error('git non disponibile');
+		}) as unknown as LaneWorktreeInvoker;
+		assert.equal(await fetchLaneWorktreeListed(unreadable, '/repo', 'wt-1', '/wt'), true);
+		const empty = (async () => []) as unknown as LaneWorktreeInvoker;
+		assert.equal(await fetchLaneWorktreeListed(empty, '/repo', 'wt-1', '/wt'), false);
 	});
 });
 

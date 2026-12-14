@@ -6,7 +6,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
-	import { IconCheck, IconGitBranch, IconPin } from '#lib/icons.ts';
+	import { IconCheck, IconEyeOff, IconGitBranch, IconPin, IconViewPreview } from '#lib/icons.ts';
 	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import type { BranchOverview, BranchInfo, RemoteBranchInfo } from '#lib/git/api.ts';
 	import { formatRelativeDate } from '#lib/lanes/laneActions.ts';
@@ -18,6 +18,7 @@
 		overview,
 		prefs = {},
 		peers = [],
+		hidden = [],
 		loading = false,
 		error = null,
 		onClose,
@@ -25,13 +26,16 @@
 		onTrack,
 		onOpenPeer,
 		onOpenHere,
-		onTogglePin
+		onTogglePin,
+		onToggleVisibility
 	}: {
 		open: boolean;
 		project: Project;
 		overview: BranchOverview | null;
 		prefs?: Readonly<Record<string, { pinned?: boolean; lastUsedAt?: number | null }>>;
 		peers?: readonly PeerBranchInput[];
+		/** Rami chiusi dalla barra: restano qui e si possono rimettere. */
+		hidden?: readonly string[];
 		loading?: boolean;
 		error?: string | null;
 		onClose: () => void;
@@ -40,6 +44,8 @@
 		onOpenPeer: (peer: PeerBranchInput) => void;
 		onOpenHere: (branch: string) => void;
 		onTogglePin: (branch: string, pinned: boolean) => void;
+		/** `visible` e' il nuovo stato richiesto per la barra. */
+		onToggleVisibility: (branch: string, visible: boolean) => void;
 	} = $props();
 
 	let search = $state('');
@@ -59,22 +65,24 @@
 		return name.toLowerCase().includes(lowerSearch) || (author ?? '').toLowerCase().includes(lowerSearch);
 	}
 
+	const hiddenSet = $derived(new Set(hidden));
 	const locals = $derived(
 		(overview?.branches ?? []).filter((branch) => matches(branch.name, branch.authorEmail))
 	);
-	const recentAll = $derived(
-		locals.filter(
-			(branch) =>
-				now - branch.committerDate * 1000 <= 14 * DAY ||
-				(prefs[branch.name]?.lastUsedAt ?? 0) > now - 14 * DAY
-		)
-	);
+	// I nascosti hanno un gruppo proprio: fuori dagli altri, altrimenti la
+	// stessa riga comparirebbe piu' volte e il ripristino sarebbe ambiguo.
+	const visible = $derived(locals.filter((branch) => !hiddenSet.has(branch.name)));
+	const hiddenRows = $derived(locals.filter((branch) => hiddenSet.has(branch.name)));
+	function isRecent(branch: BranchInfo) {
+		return now - branch.committerDate * 1000 <= 14 * DAY ||
+			(prefs[branch.name]?.lastUsedAt ?? 0) > now - 14 * DAY;
+	}
+	const worktrees = $derived(visible.filter((branch) => Boolean(branch.worktreePath)));
+	const free = $derived(visible.filter((branch) => !branch.worktreePath));
+	const recentAll = $derived(free.filter(isRecent));
 	const recent = $derived(recentAll.slice(0, recentLimit));
-	const worktrees = $derived(locals.filter((branch) => Boolean(branch.worktreePath)));
-	const integrated = $derived(locals.filter((branch) => branch.mergedIntoBase));
-	const active = $derived(
-		locals.filter((branch) => !branch.mergedIntoBase && !branch.worktreePath)
-	);
+	const integrated = $derived(free.filter((branch) => branch.mergedIntoBase && !isRecent(branch)));
+	const active = $derived(free.filter((branch) => !branch.mergedIntoBase && !isRecent(branch)));
 
 	const remoteGroups = $derived.by(() => {
 		const byRemote = new Map<string, RemoteBranchInfo[]>();
@@ -122,6 +130,7 @@
 
 {#snippet branchRow(branch: BranchInfo)}
 	{@const pinned = prefs[branch.name]?.pinned === true}
+	{@const isHidden = hiddenSet.has(branch.name)}
 	<div class="branch-row-wrap" class:current={branch.isPrimary}>
 		<button type="button" class="branch-row" onclick={() => rowClick(branch.name)}>
 			<span class="branch-name">
@@ -132,8 +141,11 @@
 				{:else if branch.worktreePath}
 					<span class="branch-badge">{m.branches_worktree_badge()}</span>
 				{/if}
-				{#if branch.isDefault}
+				{#if branch.isDefault && !branch.isPrimary}
 					<span class="branch-badge default">{m.branches_default_badge()}</span>
+				{/if}
+				{#if isHidden}
+					<span class="branch-badge">{m.branches_hidden_badge()}</span>
 				{/if}
 				{#if branch.mergedIntoBase}
 					<span class="branch-merged" title={m.branches_merged()}><IconCheck /></span>
@@ -152,6 +164,26 @@
 				<span class="branch-date">{formatRelativeDate(branch.committerDate * 1000)}</span>
 			</span>
 		</button>
+		{#if !branch.isPrimary && (isHidden || !branch.worktreePath)}
+			<button
+				type="button"
+				class="branch-pin branch-visibility"
+				class:active={isHidden}
+				aria-pressed={isHidden}
+				title={isHidden ? m.branches_show_in_bar() : m.branches_hide_from_bar()}
+				aria-label={isHidden ? m.branches_show_in_bar() : m.branches_hide_from_bar()}
+				onclick={(event) => {
+					event.stopPropagation();
+					onToggleVisibility(branch.name, isHidden);
+				}}
+			>
+				{#if isHidden}
+					<IconViewPreview />
+				{:else}
+					<IconEyeOff />
+				{/if}
+			</button>
+		{/if}
 		<button
 			type="button"
 			class="branch-pin"
@@ -237,10 +269,19 @@
 				<p class="branch-empty">{m.branches_loading()}</p>
 			{:else if error}
 				<p class="branch-empty branch-error" role="alert">{error}</p>
-			{:else if !overview?.branches.length}
+			{:else if !overview?.branches.length && !remoteGroups.length && !peerGroups.length}
 				<p class="branch-empty">{m.branches_empty()}</p>
 			{:else}
 				<div class="branch-groups">
+					{#if hiddenRows.length > 0}
+						<section class="branch-group">
+							<h3>{m.branches_group_hidden()} · {hiddenRows.length}</h3>
+							{#each hiddenRows as branch (branch.name)}
+								{@render branchRow(branch)}
+							{/each}
+						</section>
+					{/if}
+
 					{#if recent.length > 0}
 						<section class="branch-group">
 							<h3>{m.branches_group_recent()}</h3>

@@ -344,4 +344,23 @@ describe('filtro branch per il menu Apri branch (filterOpenableBranches)', () =>
 		assert.ok(names.includes('feat-external-worktree'), 'worktree esterno adottabile deve essere incluso');
 		assert.equal(openable.length, 3);
 	});
+
+	it('riconosce rami e target su un remote che non si chiama origin', () => {
+		const upstream: WorktreeListBranchesOutcome = {
+			primaryBranch: 'main',
+			branches: [
+				{ name: 'main', kind: 'local', checkedOutPath: '/repos/app', isPrimaryCheckout: true, managedLaneId: null },
+				{ name: 'upstream/main', kind: 'remote', checkedOutPath: null, isPrimaryCheckout: false, managedLaneId: null },
+				{ name: 'upstream/feat-open', kind: 'remote', checkedOutPath: null, isPrimaryCheckout: false, managedLaneId: null },
+				{ name: 'upstream/feat-free', kind: 'remote', checkedOutPath: null, isPrimaryCheckout: false, managedLaneId: null }
+			]
+		};
+		const openLanes = [secondaryLane('wt-open', '/repos/wt-open')];
+		openLanes[0].branch = 'feat-open';
+
+		const names = filterOpenableBranches(upstream, openLanes).map((entry) => entry.name);
+		assert.ok(!names.includes('upstream/main'), 'il target sul remote non-origin va escluso');
+		assert.ok(!names.includes('upstream/feat-open'), 'il ramo gia aperto va escluso sul remote');
+		assert.deepEqual(names, ['upstream/feat-free']);
+	});
 });

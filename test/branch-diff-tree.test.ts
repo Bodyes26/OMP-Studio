@@ -4,6 +4,7 @@ import {
 	baseName,
 	buildBranchTree,
 	buildDirStatusMap,
+	hasBranchComparison,
 	normalizeSubpath,
 	remapRepoPaths,
 } from '../src/lib/git/branchDiffTree.ts';
@@ -170,5 +171,22 @@ describe('Albero delle modifiche del ramo', () => {
 		const empty = buildBranchTree([]);
 		assert.equal(empty.fileCount, 0);
 		assert.deepEqual(empty.children, []);
+	});
+});
+
+describe('Confronto del ramo con la base', () => {
+	it('esiste solo con una base diversa dal ramo', () => {
+		assert.equal(hasBranchComparison('feature/x', 'main'), true);
+		assert.equal(hasBranchComparison('main', 'main'), false);
+		assert.equal(hasBranchComparison('main', ' origin/main '), true);
+		assert.equal(hasBranchComparison(' feature/x ', 'main'), true);
+	});
+
+	it('non esiste senza base o con nomi vuoti', () => {
+		assert.equal(hasBranchComparison('feature/x', null), false);
+		assert.equal(hasBranchComparison('feature/x', ''), false);
+		assert.equal(hasBranchComparison('', 'main'), false);
+		assert.equal(hasBranchComparison(null, 'main'), false);
+		assert.equal(hasBranchComparison('  ', '  '), false);
 	});
 });

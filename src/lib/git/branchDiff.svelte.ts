@@ -19,6 +19,8 @@ import {
 
 export interface BranchChangesState {
 	branch: string | null;
+	/** Base richiesta (override compreso): distingue due letture dello stesso ramo. */
+	baseRef: string | null;
 	diff: BranchDiff | null;
 	loading: boolean;
 	error: string | null;
@@ -29,8 +31,8 @@ export interface BranchChangesState {
 const MIN_INTERVAL_MS = 2_000;
 const OVERVIEW_RETRY_MS = 30_000;
 
-function emptyState(branch: string | null): BranchChangesState {
-	return { branch, diff: null, loading: false, error: null, errorCode: null, loadedAt: 0 };
+function emptyState(branch: string | null, baseRef: string | null): BranchChangesState {
+	return { branch, baseRef, diff: null, loading: false, error: null, errorCode: null, loadedAt: 0 };
 }
 
 class BranchDiffStore {
@@ -42,6 +44,7 @@ class BranchDiffStore {
 	private overviewFailedAt = new Map<string, number>();
 	private pending = new Map<string, Promise<void>>();
 	private pendingBranch = new Map<string, string>();
+	private pendingBase = new Map<string, string>();
 	private timers = new Map<string, number>();
 	private lastLoad = new Map<string, number>();
 
@@ -100,44 +103,64 @@ class BranchDiffStore {
 		projectPath: string,
 		machine: MachineId,
 		branch: string | null,
-		options: { now?: boolean } = {}
+		options: { now?: boolean; baseRef?: string | null } = {}
 	): Promise<void> {
 		if (!projectPath) return Promise.resolve();
 		const key = gitStateKey(machine, projectPath);
+		const requestedBase = options.baseRef ?? null;
+		const requestedBaseKey = requestedBase ?? '';
 		const running = this.pending.get(key);
 		if (running) {
-			// Un altro ramo richiesto mentre la lettura e' in corso: si rilegge
-			// appena finisce, altrimenti la vista mostrerebbe il ramo precedente.
-			if ((this.pendingBranch.get(key) ?? '') !== (branch ?? '')) {
-				return running.then(() => this.load(projectPath, machine, branch, { now: true }));
+			// Un altro ramo o un'altra base mentre la lettura e' in corso: si
+			// rilegge appena finisce, altrimenti la vista mostrerebbe il confronto
+			// precedente.
+			if (
+				(this.pendingBranch.get(key) ?? '') !== (branch ?? '') ||
+				(this.pendingBase.get(key) ?? '') !== requestedBaseKey
+			) {
+				return running.then(() =>
+					this.load(projectPath, machine, branch, { ...options, now: true })
+				);
 			}
 			return running;
 		}
+		const previous = this.states[key];
+		// Cambio ramo o base: e' un gesto esplicito, non si aspetta il timer.
+		const changed =
+			(previous?.branch ?? null) !== branch ||
+			(previous?.baseRef ?? null) !== requestedBase;
 		const wait = MIN_INTERVAL_MS - (Date.now() - (this.lastLoad.get(key) ?? 0));
-		if (!options.now && wait > 0) {
-			this.schedule(key, wait, projectPath, machine, branch);
+		if (!options.now && !changed && wait > 0) {
+			this.schedule(key, wait, projectPath, machine, branch, requestedBase);
 			return Promise.resolve();
 		}
+		// Il gesto esplicito non deve essere sovrascritto dal timer di una
+		// richiesta precedente, magari con un'altra base.
+		this.clearTimer(key);
 		this.lastLoad.set(key, Date.now());
 		this.pendingBranch.set(key, branch ?? '');
-		const previous = this.states[key];
+		this.pendingBase.set(key, requestedBaseKey);
 		if (!branch) {
-			this.states[key] = emptyState(null);
+			this.states[key] = emptyState(null, requestedBase);
 			return Promise.resolve();
 		}
 		this.states[key] = {
 			branch,
-			diff: previous?.diff ?? null,
+			baseRef: requestedBase,
+			// Una base diversa rende vecchio il diff: non si mostra il confronto
+			// sbagliato mentre arriva quello nuovo.
+			diff: previous?.baseRef === requestedBase ? (previous?.diff ?? null) : null,
 			loading: true,
 			error: null,
 			errorCode: null,
 			loadedAt: previous?.loadedAt ?? 0
 		};
 		const request = this.apiFor(machine)
-			.diff(projectPath, branch, null, true)
+			.diff(projectPath, branch, requestedBase, true)
 			.then((diff) => {
 				this.states[key] = {
 					branch,
+					baseRef: requestedBase,
 					diff,
 					loading: false,
 					error: null,
@@ -149,6 +172,7 @@ class BranchDiffStore {
 				const typed = isGitOpError(error) ? error : null;
 				this.states[key] = {
 					branch,
+					baseRef: requestedBase,
 					// Il diff precedente resta leggibile: l'errore si mostra sopra.
 					diff: this.states[key]?.diff ?? null,
 					loading: false,
@@ -160,6 +184,7 @@ class BranchDiffStore {
 			.finally(() => {
 				this.pending.delete(key);
 				this.pendingBranch.delete(key);
+				this.pendingBase.delete(key);
 			});
 		this.pending.set(key, request);
 		return request;
@@ -170,14 +195,22 @@ class BranchDiffStore {
 		wait: number,
 		projectPath: string,
 		machine: MachineId,
-		branch: string | null
+		branch: string | null,
+		baseRef: string | null
 	): void {
 		if (this.timers.has(key)) return;
 		const timer = window.setTimeout(() => {
 			this.timers.delete(key);
-			void this.load(projectPath, machine, branch, { now: true });
+			void this.load(projectPath, machine, branch, { now: true, baseRef });
 		}, Math.max(wait, 0));
 		this.timers.set(key, timer);
+	}
+
+	private clearTimer(key: string): void {
+		const timer = this.timers.get(key);
+		if (timer === undefined) return;
+		window.clearTimeout(timer);
+		this.timers.delete(key);
 	}
 }
 

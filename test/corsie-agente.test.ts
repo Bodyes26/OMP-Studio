@@ -191,6 +191,31 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 			}
 		});
 
+		it('tipo e corsia restano facoltativi come promesso dalla descrizione', async () => {
+			const original = globalThis.fetch;
+			const bodies: Record<string, unknown>[] = [];
+			const urls: string[] = [];
+			globalThis.fetch = (async (url: string, init: RequestInit) => {
+				urls.push(String(url));
+				bodies.push(JSON.parse(String(init.body)));
+				return new Response(JSON.stringify({ ok: true, text: 'Fatto', details: {} }));
+			}) as unknown as typeof fetch;
+			try {
+				const tools = register({ ...BRIDGE, laneId: 'main' });
+				// Il modello puo' omettere 'tipo': l'esecuzione usa gia' worktree.
+				const started = await tools.get('corsia_avvia')!.execute('call-9', { obiettivo: 'Sistema il login' });
+				assert.equal(started.isError, undefined);
+				assert.equal(bodies[0].tipo, 'worktree');
+				// Una sola corsia aperta: integrare senza nominarla non e' un errore.
+				const merged = await tools.get('corsia_integra')!.execute('call-10', { messaggio: 'Unisci il login' });
+				assert.equal(merged.isError, undefined);
+				assert.equal(urls[1], 'http://127.0.0.1:4321/v1/corsie/integra');
+				assert.deepEqual(bodies[1], { messaggio: 'Unisci il login' });
+			} finally {
+				globalThis.fetch = original;
+			}
+		});
+
 		it('corsia_proponi inoltra il toolCallId e gli argomenti', async () => {
 			const original = globalThis.fetch;
 			let body: Record<string, unknown> = {};
@@ -448,6 +473,62 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 			assert.deepEqual(plan, { kind: 'reuse', laneId: 'wt-1', branch: 'feature/login', placement: 'worktree' });
 		});
 
+		it('una corsia chiusa sul ramo si riapre invece di duplicare il lavoro', () => {
+			useLocale('it');
+			const reopen = (branch: string, status: string) =>
+				planBranchStart({
+					ramo: branch,
+					lanes: [{ laneId: 'wt-2', branch, kind: 'git' as const, status }],
+					branches: BRANCHES,
+					primaryBranch: 'main',
+					mainIdle: true
+				});
+			// La chiusura conserva ramo e cartella: riaprire e' un cambio di stato.
+			assert.deepEqual(reopen('feature/login', 'closed'), {
+				kind: 'reuse',
+				laneId: 'wt-2',
+				branch: 'feature/login',
+				placement: 'worktree',
+				reopen: true
+			});
+			// Su un ramo remoto aprire una seconda corsia sarebbe anche un errore
+			// del backend: il worktree della corsia chiusa e' ancora registrato.
+			const remote = reopen('feature/remote', 'closed');
+			assert.equal(remote.kind === 'reuse' && remote.reopen, true);
+			// Un'archiviata non torna in vita: il lavoro non c'e' piu'.
+			assert.deepEqual(reopen('feature/login', 'archived'), {
+				kind: 'open',
+				branch: 'feature/login',
+				branchKind: 'local'
+			});
+			// Con una corsia attiva e una chiusa sullo stesso ramo vince l'attiva.
+			const both = planBranchStart({
+				ramo: 'feature/login',
+				lanes: [
+					{ laneId: 'wt-2', branch: 'feature/login', kind: 'git', status: 'closed' },
+					{ laneId: 'wt-3', branch: 'feature/login', kind: 'git', status: 'active' }
+				],
+				branches: BRANCHES,
+				primaryBranch: 'main',
+				mainIdle: true
+			});
+			assert.deepEqual(both, { kind: 'reuse', laneId: 'wt-3', branch: 'feature/login', placement: 'worktree' });
+		});
+
+		it('i rami remoti valgono per ogni remote, non solo origin', () => {
+			const remotes: BranchEntry[] = [
+				{ name: 'main', kind: 'local' },
+				{ name: 'upstream/feature/x', kind: 'remote' },
+				{ name: 'gitlab/fix/y', kind: 'remote' }
+			];
+			assert.equal(resolveBranchRef(remotes, 'upstream/feature/x').kind, 'found');
+			assert.equal(resolveBranchRef(remotes, 'fix/y').kind, 'found');
+			assert.deepEqual(
+				planBranchStart({ ramo: 'upstream/feature/x', lanes: [], branches: remotes, primaryBranch: 'main', mainIdle: true }),
+				{ kind: 'open', branch: 'upstream/feature/x', branchKind: 'remote' }
+			);
+		});
+
 		it('ramo remoto: si apre sul remoto, il locale omonimo vince', () => {
 			const plan = planBranchStart({
 				ramo: 'origin/feature/remote',
@@ -472,6 +553,34 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 			const busy = planBranchStart({ ramo: 'main', lanes: [], branches: BRANCHES, primaryBranch: 'main', mainIdle: false });
 			assert.equal(busy.kind, 'error');
 			assert.match(busy.kind === 'error' ? busy.message : '', /copia principale.*sta lavorando/);
+		});
+
+		it('dopo un git switch esterno il ramo di main si legge da Git, non dal record (RAM-021)', () => {
+			useLocale('it');
+			const branches: BranchEntry[] = [
+				{ name: 'main', kind: 'local' },
+				{ name: 'develop', kind: 'local' },
+				{ name: 'feature/x', kind: 'local' }
+			];
+			const staleMain = [{ laneId: 'main', branch: 'main', kind: 'git' as const, status: 'active' }];
+			// Il checkout reale e' develop: li' il lavoro resta nella chat, anche
+			// se il record di main dice ancora 'main'.
+			assert.deepEqual(
+				planBranchStart({ ramo: 'develop', lanes: staleMain, branches, primaryBranch: 'develop', mainIdle: true }),
+				{ kind: 'main', laneId: 'main', branch: 'develop' }
+			);
+			// main non e' piu' il checkout: il vecchio record non deve riusare la
+			// chat di main, serve una cartella isolata sul ramo.
+			assert.deepEqual(
+				planBranchStart({ ramo: 'main', lanes: staleMain, branches, primaryBranch: 'develop', mainIdle: true }),
+				{ kind: 'open', branch: 'main', branchKind: 'local' }
+			);
+			// Lo stesso vale per un ramo qualsiasi rimasto nel record vecchio.
+			const staleOther = [{ laneId: 'main', branch: 'feature/x', kind: 'git' as const, status: 'active' }];
+			assert.deepEqual(
+				planBranchStart({ ramo: 'feature/x', lanes: staleOther, branches, primaryBranch: 'develop', mainIdle: true }),
+				{ kind: 'open', branch: 'feature/x', branchKind: 'local' }
+			);
 		});
 
 		it('ramo sconosciuto: errore chiaro, nessuna corsia aperta', () => {

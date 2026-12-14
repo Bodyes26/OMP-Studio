@@ -11,6 +11,7 @@
 //    poi cancella workspace e voce d'indice; se il workspace resta bloccato la voce resta.
 
 import { invoke } from '#lib/backend/ipc.ts';
+import { deleteRemoteWorktree, setRemoteLaneClosed } from './remoteLanes';
 import {
 	MAIN_LANE_ID,
 	createMainLane,
@@ -27,10 +28,12 @@ import { openLabEntry } from './laneActions';
 import { labApi, labApiFor } from '#lib/lab/api.ts';
 import { m } from '#lib/paraglide/messages.js';
 import {
+	fetchLaneWorktreeListed,
 	fetchUnintegratedLoss,
 	laneBranchDeleteArgs,
 	needsDiscardConsent,
 	UNKNOWN_LOSS,
+	worktreeErrorCode,
 	worktreeErrorMessage,
 	type LaneUnintegratedLoss
 } from './laneCleanup';
@@ -61,6 +64,30 @@ export type DeleteLabOutcome = { kind: 'deleted' } | { kind: 'failed'; message: 
 
 function isTauri(): boolean {
 	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * Operazioni per corsia in ordine di arrivo: chiusura, riapertura ed
+ * eliminazione della stessa corsia non si incrociano (doppio clic, UI e
+ * agente insieme). Un'operazione fallita non ferma le successive.
+ */
+const laneOperations = new Map<string, Promise<unknown>>();
+
+function runLaneOperation<T>(
+	projectId: ProjectId,
+	targetLaneId: LaneId,
+	action: () => Promise<T>
+): Promise<T> {
+	const key = `${projectId}\u0000${targetLaneId}`;
+	const previous = laneOperations.get(key) ?? Promise.resolve();
+	const run = previous.then(action, action);
+	laneOperations.set(key, run);
+	void run
+		.finally(() => {
+			if (laneOperations.get(key) === run) laneOperations.delete(key);
+		})
+		.catch(() => undefined);
+	return run;
 }
 
 /**
@@ -144,7 +171,14 @@ export async function listClosedLanes(project: Project): Promise<ClosedLaneEntry
  * - se attiva, riporta il progetto alla Principale;
  * - per corsie Lab, aggiorna anche lo status 'closed' nell'indice.
  */
-export async function closeLane(
+export function closeLane(
+	projectId: ProjectId,
+	targetLaneId: LaneId
+): Promise<CloseLaneOutcome> {
+	return runLaneOperation(projectId, targetLaneId, () => closeLaneNow(projectId, targetLaneId));
+}
+
+async function closeLaneNow(
 	projectId: ProjectId,
 	targetLaneId: LaneId
 ): Promise<CloseLaneOutcome> {
@@ -156,6 +190,25 @@ export async function closeLane(
 	const lane = laneStore.lanesFor(projectId).find((l) => l.laneId === targetLaneId);
 	if (!lane) {
 		return { kind: 'failed', message: m.lane_error_not_found() };
+	}
+	if (lane.status === 'archived') {
+		return { kind: 'failed', message: m.lane_error_not_found() };
+	}
+	// Chiusura reversibile e idempotente: un secondo clic non ferma di nuovo i
+	// processi ne' riscrive lo stato.
+	if (lane.status === 'closed') return { kind: 'closed' };
+
+	if (lane.kind === 'git' && project && projectStore.isRemote(project)) {
+		try {
+			await setRemoteLaneClosed(project, targetLaneId, true);
+		} catch (error) {
+			return { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
+		}
+		if (project.lane.laneId === targetLaneId) {
+			const main = laneStore.lanesFor(projectId).find((row) => row.laneId === MAIN_LANE_ID);
+			projectStore.setProjectLane(projectId, main ?? createMainLane(projectId, project.canonicalProjectPath, project.lane.surface));
+		}
+		return { kind: 'closed' };
 	}
 
 	// 1. Dispone la sessione omp se presente
@@ -213,12 +266,25 @@ export async function closeLane(
  * - Git: status 'active', closedAt null, switch;
  * - Lab: aggiorna l'indice e usa openLabEntry.
  */
-export async function reopenLane(project: Project, entry: ClosedLaneEntry): Promise<void> {
+export function reopenLane(project: Project, entry: ClosedLaneEntry): Promise<void> {
+	return runLaneOperation(entry.projectId, entry.laneId, () => reopenLaneNow(project, entry));
+}
+
+async function reopenLaneNow(project: Project, entry: ClosedLaneEntry): Promise<void> {
 	if (entry.kind === 'git') {
-		await laneStore.updateLane(entry.projectId, entry.laneId, {
-			status: 'active',
-			closedAt: null
-		});
+		const lane = laneStore
+			.lanesFor(entry.projectId)
+			.find((candidate) => candidate.laneId === entry.laneId);
+		// Un record archiviato nel frattempo non torna in vita: la voce chiusa
+		// era vecchia e il lavoro e' gia' stato eliminato o integrato.
+		if (!lane || lane.kind !== 'git' || lane.status === 'archived') {
+			throw new Error(m.lane_error_not_found());
+		}
+		if (lane.status === 'closed') {
+			// La riapertura e' dello store: riusa o ricrea il worktree locale e
+			// inoltra alla macchina proprietaria per una corsia remota.
+			await laneStore.reopenLane(project, entry.laneId);
+		}
 		await laneOrchestrator.switchLane(entry.projectId, entry.laneId);
 		return;
 	}
@@ -252,6 +318,47 @@ export async function inspectUnintegratedWork(
 }
 
 /**
+ * Riporta una corsia a una cartella utilizzabile dopo che il worktree e' stato
+ * rimosso ma il ramo non e' stato eliminato. Passa dallo store, che ricrea il
+ * worktree dal ramo con lo stesso id di corsia; se non ci riesce la corsia
+ * resta chiusa e recuperabile, mai puntata a una cartella inesistente.
+ */
+export async function restoreWorktreeLane(project: Project, targetLaneId: LaneId): Promise<boolean> {
+	const ownerProjectId = project.id as ProjectId;
+	const lane = laneStore.lanesFor(ownerProjectId).find((candidate) => candidate.laneId === targetLaneId);
+	if (!lane || lane.kind === 'lab' || !lane.branch) return false;
+	// Una corsia gia' archiviata non torna con la sola visibilita': si riapre
+	// il ramo in una corsia nuova (locale o sulla macchina proprietaria).
+	if (lane.status === 'archived') {
+		try {
+			await laneOrchestrator.openBranchLane(project, {
+				branch: lane.branch,
+				kind: 'local',
+				activate: false
+			});
+			return true;
+		} catch (error) {
+			console.warn('[restoreWorktreeLane] Riapertura del ramo non riuscita:', error);
+			return false;
+		}
+	}
+	await laneStore
+		.updateLane(ownerProjectId, targetLaneId, {
+			status: 'closed',
+			closedAt: lane.closedAt ?? Date.now(),
+			recoveryState: 'cleanup_pending'
+		})
+		.catch(() => undefined);
+	try {
+		await laneStore.reopenLane(project, targetLaneId);
+		return true;
+	} catch (error) {
+		console.warn('[restoreWorktreeLane] Ripristino del worktree non riuscito:', error);
+		return false;
+	}
+}
+
+/**
  * Elimina definitivamente un worktree secondario (aperto o chiuso):
  * 0. Senza `discardUnintegrated`, se il branch ha commit mai integrati non
  *    tocca nulla e restituisce `unintegrated`: il chiamante chiede il consenso;
@@ -261,7 +368,17 @@ export async function inspectUnintegratedWork(
  * Se uno dei passaggi fallisce, la corsia resta viva e recuperabile (cleanup_pending):
  * un nuovo tentativo riparte dal punto 1.
  */
-export async function deleteWorktreeLane(
+export function deleteWorktreeLane(
+	ownerProjectId: ProjectId,
+	targetLaneId: LaneId,
+	options: { stopProcesses?: boolean; discardUnintegrated?: boolean } = {}
+): Promise<DeleteLaneOutcome> {
+	return runLaneOperation(ownerProjectId, targetLaneId, () =>
+		deleteWorktreeLaneNow(ownerProjectId, targetLaneId, options)
+	);
+}
+
+async function deleteWorktreeLaneNow(
 	ownerProjectId: ProjectId,
 	targetLaneId: LaneId,
 	options: { stopProcesses?: boolean; discardUnintegrated?: boolean } = {}
@@ -274,8 +391,22 @@ export async function deleteWorktreeLane(
 	if (!lane) {
 		return { kind: 'failed', message: m.lane_error_not_found() };
 	}
+	// Gia' eliminata: un secondo clic (o UI e agente insieme) non ripete la
+	// rimozione ne' rischia di colpire un'altra corsia con lo stesso id.
+	if (lane.status === 'archived') return { kind: 'deleted' };
 
 	const project = projectStore.projects.find((p) => p.id === ownerProjectId);
+	if (project && projectStore.isRemote(project)) {
+		try {
+			const result = await deleteRemoteWorktree(project, targetLaneId, options);
+			if (result.kind === 'deleted' && project.lane.laneId === targetLaneId) {
+				await laneOrchestrator.switchLane(ownerProjectId, MAIN_LANE_ID);
+			}
+			return result;
+		} catch (error) {
+			return { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
+		}
+	}
 	const discardUnintegrated = options.discardUnintegrated === true;
 
 	// 0. Il controllo precede la rimozione del worktree: rifiutare dopo,
@@ -286,6 +417,7 @@ export async function deleteWorktreeLane(
 	}
 
 	// 1. Rimuovi la cartella del worktree su disco
+	let worktreeRemoved = false;
 	if (isTauri() && project?.canonicalProjectPath && lane.workspacePath) {
 		try {
 			await invoke('worktree_remove', {
@@ -295,6 +427,7 @@ export async function deleteWorktreeLane(
 					stopProcesses: options.stopProcesses === true
 				}
 			}, { machine: project.machineId });
+			worktreeRemoved = true;
 		} catch (error) {
 			const diagnosis = classifyWorktreeRemovalError(error);
 			if (diagnosis.failure === 'processes-active') {
@@ -303,12 +436,30 @@ export async function deleteWorktreeLane(
 					.catch(() => [] as LaneProcessInfo[]);
 				return { kind: 'processes-active', processes };
 			}
-			if (lane.recoveryState !== 'cleanup_pending') {
-				await laneStore.updateLane(ownerProjectId, targetLaneId, {
-					recoveryState: 'cleanup_pending'
-				});
+			// Git non elenca piu' la cartella (tipico di un worktree adottato
+			// fuori dalle cartelle Studio): la rimozione e' gia' avvenuta e il
+			// backend non sa piu' riconoscerla. Senza questa lettura la corsia
+			// resterebbe bloccata per sempre in `cleanup_pending`.
+			// Solo `invalid_path` puo' significare "cartella gia' sparita";
+			// gli altri errori restano da riprovare senza archiviare nulla.
+			const stillListed =
+				worktreeErrorCode(error) !== 'invalid_path' ||
+				!(await fetchLaneWorktreeListed(
+					(command, args) => invoke(command, args, { machine: project.machineId }),
+					project.canonicalProjectPath,
+					lane.laneId,
+					lane.workspacePath
+				));
+			if (!stillListed) {
+				worktreeRemoved = true;
+			} else {
+				if (lane.recoveryState !== 'cleanup_pending') {
+					await laneStore.updateLane(ownerProjectId, targetLaneId, {
+						recoveryState: 'cleanup_pending'
+					});
+				}
+				return { kind: 'failed', message: diagnosis.message };
 			}
-			return { kind: 'failed', message: diagnosis.message };
 		}
 	}
 
@@ -326,6 +477,11 @@ export async function deleteWorktreeLane(
 				await laneStore.updateLane(ownerProjectId, targetLaneId, {
 					recoveryState: 'cleanup_pending'
 				});
+			}
+			// Il worktree e' gia' stato rimosso ma il ramo resta: va ricreato,
+			// altrimenti la corsia resterebbe attiva su una cartella inesistente.
+			if (worktreeRemoved && project) {
+				await restoreWorktreeLane(project, targetLaneId);
 			}
 			// Il riepilogo non aveva visto lavoro da perdere ma il backend si':
 			// si chiede il consenso invece di lasciare la corsia bloccata.

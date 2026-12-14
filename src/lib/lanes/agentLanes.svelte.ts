@@ -24,6 +24,7 @@ import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
 import { roleConfigFromSelector } from '#lib/components/taskRoleConfig.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
+import { applyRoleToSession } from '#lib/agent/laneRole.ts';
 import { laneOrchestrator } from './laneOrchestrator.svelte';
 import { laneLanding, type LandCaller } from './laneLanding.svelte';
 import { closeLane, deleteWorktreeLane, inspectUnintegratedWork } from './laneLifecycle';
@@ -58,6 +59,7 @@ import {
 	type BranchLaneCandidate,
 	type CorsiaVerbo,
 	type Diffstat,
+	type LaneStartProvenance,
 	type ProposalChoice
 } from './agentLaneRoutes';
 
@@ -219,10 +221,9 @@ class AgentLaneService {
 				this.openProposal(project, payload, body);
 				return;
 			}
-			const response = await this.dispatch(verbo, project, payload, body);
-			// La card in chat ha bisogno del progetto per "Apri" e "Revisiona".
-			response.details = { ...(response.details ?? {}), progetto: project.id };
-			await this.respond(payload.requestId, response);
+			// `dispatch` allega il progetto su cui ha davvero agito: quando la
+			// corsia vive su un'altra macchina il progetto non e' il chiamante.
+			await this.respond(payload.requestId, await this.dispatch(verbo, project, payload, body));
 		} catch (error) {
 			await this.respond(payload.requestId, {
 				ok: false,
@@ -244,43 +245,57 @@ class AgentLaneService {
 		}
 	}
 
-	private dispatch(
+	private async dispatch(
 		verbo: Exclude<CorsiaVerbo, 'proponi'>,
 		project: Project,
 		payload: CorsieBridgePayload,
 		body: Record<string, unknown>
 	): Promise<BridgeResponse> {
 		const reference = text(body.corsia);
+		// Progetto su cui dispatch agisce davvero: puo' essere una copia diversa
+		// da quella del chiamante quando la corsia e' nominata con `macchina::id`.
+		let effective = project;
 		if (reference && (verbo === 'risultato' || verbo === 'integra' || verbo === 'chiudi' || verbo === 'scarta')) {
 			const [machine, laneId] = reference.split('::');
 			if (laneId) {
 				const target = provenance(project).copies.find((copy) => copy.machineId === machine);
-				if (!target?.online) return Promise.resolve({ ok: false, text: m.lane_machine_unavailable({ machine }) });
-				project = target.project;
+				if (!target?.online) {
+					return this.withProject(effective, { ok: false, text: m.lane_machine_unavailable({ machine }) });
+				}
+				effective = target.project;
 				body = { ...body, corsia: laneId };
 			} else if (!this.lanes(project).some((lane) => lane.laneId === reference)) {
 				const matches = projectGroup(project).filter((copy) => this.lanes(copy).some((lane) => lane.laneId === reference));
-				if (matches.length === 1) project = matches[0];
+				if (matches.length === 1) effective = matches[0];
 			}
 		}
 		switch (verbo) {
 			case 'avvia':
-				return this.avvia(project, body);
+				return this.withProject(effective, await this.avvia(effective, body));
 			case 'stato':
-				return this.groupStatus(project);
+				return this.withProject(effective, await this.groupStatus(effective));
 			case 'risultato':
-				return this.risultato(project, text(body.corsia));
+				return this.withProject(effective, await this.risultato(effective, text(body.corsia)));
 			case 'integra':
-				return this.integra(project, payload, body);
+				return this.withProject(effective, await this.integra(effective, payload, body));
 			case 'chiudi':
-				return this.chiudi(project, text(body.corsia));
+				return this.withProject(effective, await this.chiudi(effective, text(body.corsia)));
 			case 'scarta':
-				return this.scarta(project, text(body.corsia));
+				return this.withProject(effective, await this.scarta(effective, text(body.corsia)));
 			case 'consegna':
-				return this.consegna(project, text(body.prototipo));
+				return this.withProject(effective, await this.consegna(effective, text(body.prototipo)));
 			case 'fatto':
-				return this.fatto(project, payload.callerLaneId, text(body.riassunto));
+				return this.withProject(effective, await this.fatto(effective, payload.callerLaneId, text(body.riassunto)));
 		}
+	}
+
+	/**
+	 * La card in chat ha bisogno del progetto per "Apri" e "Revisiona": e' il
+	 * progetto dove dispatch ha agito, non necessariamente il chiamante.
+	 */
+	private withProject(project: Project, response: BridgeResponse): BridgeResponse {
+		response.details = { ...(response.details ?? {}), progetto: project.id };
+		return response;
 	}
 
 	private lanes(project: Project): LaneRecord[] {
@@ -315,6 +330,9 @@ class AgentLaneService {
 		const profilo = text(body.profilo);
 		const ramo = text(body.ramo);
 		const machine = text(body.macchina);
+		// La copia del chiamante serve a `proceedInPrimary`: un ramo in checkout
+		// altrove non puo' far restare il lavoro in questa chat.
+		const callerProject = project;
 		if (machine) {
 			const matches = provenance(project).copies.filter((copy) => copy.machineId === machine || copy.name.toLowerCase() === machine.toLowerCase());
 			if (matches.length !== 1 || !matches[0].online) return { ok: false, text: m.lane_machine_unavailable({ machine }) };
@@ -329,7 +347,7 @@ class AgentLaneService {
 		if (!project.canonicalProjectPath) {
 			return { ok: false, text: m.l10n_state_lane_no_git_lane() };
 		}
-		if (ramo) return this.avviaOnBranch(project, ramo, obiettivo);
+		if (ramo) return this.avviaOnBranch(project, ramo, obiettivo, profilo, callerProject);
 
 		// Nessun ramo nominato: corsia nuova su un ramo nuovo, subito (RAM-002).
 		const created = await this.createGoalTask(project, obiettivo, profilo);
@@ -338,18 +356,25 @@ class AgentLaneService {
 	}
 
 	/**
-	 * `corsia_avvia` con un ramo esistente (RAM-018): corsia gia' aperta sul
-	 * ramo -> ci lavora il suo agente; ramo della copia principale -> Principale
-	 * se libera; altro ramo -> cartella isolata aperta sul ramo (con tracking se
-	 * e' un remoto). Ogni esito parte subito: nessuna coda.
+	 * `corsia_avvia` con un ramo (RAM-018) e' una DELEGA: l'obiettivo va a un
+	 * agente separato, in background, e non sposta mai la vista del
+	 * coordinatore. Il ramo della copia principale non ha una seconda cartella:
+	 * li' il lavoro resta nella chat stessa e l'agente lo prosegue senza un
+	 * secondo agente. Un ramo con una corsia (anche chiusa) riusa la sua
+	 * cartella; se l'agente e' occupato la delega si rifiuta, non si accoda
+	 * (RAM-002). Ogni altro ramo nasce in una cartella isolata, con tracking se
+	 * e' un remoto.
 	 */
-	private async avviaOnBranch(project: Project, ramo: string, obiettivo: string): Promise<BridgeResponse> {
+	private async avviaOnBranch(
+		project: Project,
+		ramo: string,
+		obiettivo: string,
+		profilo: string | null,
+		callerProject: Project
+	): Promise<BridgeResponse> {
 		if (!project.canonicalProjectPath) return { ok: false, text: m.l10n_state_lane_no_git_lane() };
 		const list = await fetchWorktreeBranches(project.canonicalProjectPath, project.machineId).catch(() => null);
 		if (!list) return { ok: false, text: m.l10n_state_lane_branch_list_failed() };
-		// Una Principale in attesa dell'utente non e' libera: il nuovo compito
-		// cancellerebbe la domanda aperta.
-		const mainState = laneOrchestrator.laneAgentState(project, MAIN_LANE_ID);
 		const plan = planBranchStart({
 			ramo,
 			lanes: this.lanes(project).map(
@@ -357,44 +382,51 @@ class AgentLaneService {
 			),
 			branches: list.branches,
 			primaryBranch: list.primaryBranch,
-			mainIdle: mainState !== 'working' && mainState !== 'attention'
+			// Il chiamante e' sempre la Principale (i permessi del bridge lo
+			// impongono): il suo turno in corso non e' un conflitto. Qui non si
+			// apre un secondo agente, quindi non c'e' nulla da occupare.
+			mainIdle: true
 		});
 		if (plan.kind === 'error') return { ok: false, text: plan.message };
 
 		if (plan.kind === 'main') {
-			// Sempre la Principale, non la corsia che l'utente sta guardando.
-			return this.promptLane(project, laneOrchestrator.mainLaneRecord(project), obiettivo, plan.branch, 'primary');
+			// Stesso checkout: il lavoro resta in questa chat, ma solo se la copia
+			// principale e' quella del chiamante.
+			if (project.id !== callerProject.id) {
+				return { ok: false, text: m.l10n_state_lane_branch_primary_elsewhere({ ramo: plan.branch }) };
+			}
+			return this.proceedInPrimary(project, plan.branch);
 		}
 		if (plan.kind === 'reuse') {
-			const lane =
-				plan.laneId === MAIN_LANE_ID
-					? laneOrchestrator.mainLaneRecord(project)
-					: this.lanes(project).find((candidate) => candidate.laneId === plan.laneId);
+			let lane = this.lanes(project).find((candidate) => candidate.laneId === plan.laneId);
 			if (!lane) return { ok: false, text: m.l10n_state_lane_not_found({ ref: plan.laneId, choices: describeLaneChoices(this.lanes(project)) }) };
-			return this.promptLane(project, lane, obiettivo, plan.branch, plan.placement);
-		}
-		try {
-			// Ramo locale libero: lo stesso percorso del clic sulla pill (RAM-004),
-			// checkout nella copia principale se e' sicuro, altrimenti worktree con
-			// avviso. Un remoto o una copia su un'altra macchina passano invece
-			// dalla cartella isolata, che sa tracciare il ramo remoto.
-			if (plan.branchKind === 'local' && !projectStore.isRemote(project)) {
-				const outcome = await laneOrchestrator.openBranch(project, plan.branch);
-				if (outcome.kind === 'noop' || !outcome.laneId) {
-					return { ok: false, text: m.l10n_state_lane_start_failed({ message: plan.branch }), details: { ramo: plan.branch } };
-				}
-				const lane =
-					outcome.laneId === MAIN_LANE_ID
-						? laneOrchestrator.mainLaneRecord(project)
-						: this.lanes(project).find((candidate) => candidate.laneId === outcome.laneId);
-				if (!lane) {
+			// Riusare la cartella non significa interrompere chi ci sta lavorando:
+			// un secondo incarico sullo stesso agente confonderebbe due obiettivi.
+			if (laneOrchestrator.laneBusy(project, lane)) {
+				return {
+					ok: false,
+					text: m.l10n_state_lane_branch_lane_busy({ ramo: plan.branch, id: lane.laneId })
+				};
+			}
+			let provenienza: 'corsia_esistente' | 'corsia_riaperta' = 'corsia_esistente';
+			if (plan.reopen) {
+				try {
+					lane = await laneStore.reopenLane(project, lane.laneId);
+				} catch (error) {
 					return {
 						ok: false,
-						text: m.l10n_state_lane_not_found({ ref: outcome.laneId, choices: describeLaneChoices(this.lanes(project)) })
+						text: m.l10n_state_lane_start_failed({ message: errorMessage(error) }),
+						details: { ramo: plan.branch, corsia: lane.laneId }
 					};
 				}
-				return this.promptLane(project, lane, obiettivo, plan.branch, outcome.kind === 'primary' ? 'primary' : 'worktree');
+				provenienza = 'corsia_riaperta';
 			}
+			return this.promptLane(project, lane, obiettivo, plan.branch, plan.placement, profilo, provenienza);
+		}
+		try {
+			// Delega su un ramo che non e' nella copia principale: sempre una
+			// cartella separata in background. Anche con la copia principale
+			// pulita un checkout li' sposterebbe il lavoro del coordinatore.
 			const lane = await laneOrchestrator.openBranchLane(project, {
 				branch: plan.branch,
 				kind: plan.branchKind,
@@ -402,7 +434,7 @@ class AgentLaneService {
 				surface: 'gui',
 				activate: false
 			});
-			return this.promptLane(project, lane, obiettivo, lane.branch ?? plan.branch, 'worktree');
+			return this.promptLane(project, lane, obiettivo, lane.branch ?? plan.branch, 'worktree', profilo, 'worktree_nuovo');
 		} catch (error) {
 			return {
 				ok: false,
@@ -410,6 +442,28 @@ class AgentLaneService {
 				details: { ramo: plan.branch }
 			};
 		}
+	}
+
+	/**
+	 * Il ramo richiesto e' gia' in checkout nella copia principale: nessuna
+	 * corsia da aprire e nessun secondo agente. L'agente prosegue qui, come
+	 * farebbe dopo un semplice checkout.
+	 */
+	private proceedInPrimary(project: Project, ramo: string): BridgeResponse {
+		const lane = laneOrchestrator.mainLaneRecord(project);
+		return {
+			ok: true,
+			text: m.l10n_state_lane_branch_primary_here({ ramo }),
+			details: {
+				stato: 'qui',
+				corsia: lane.laneId,
+				titolo: lane.title,
+				tipo: 'ramo',
+				ramo,
+				cartella: 'primary',
+				provenienza: 'copia_principale'
+			}
+		};
 	}
 
 	/**
@@ -422,33 +476,52 @@ class AgentLaneService {
 		lane: LaneRecord | AgentLane,
 		obiettivo: string,
 		ramo: string,
-		placement: 'worktree' | 'primary'
+		placement: 'worktree' | 'primary',
+		profilo: string | null,
+		provenienza: LaneStartProvenance
 	): Promise<BridgeResponse> {
+		// Gli id delle corsie sono per copia (`wt-1`): su una macchina diversa da
+		// questa il riferimento deve portare la macchina, altrimenti un
+		// `corsia_chiudi` successivo colpirebbe la corsia omonima locale.
+		const laneRef =
+			project.machineId && project.machineId !== 'local' ? `${project.machineId}::${lane.laneId}` : lane.laneId;
 		const details = {
 			stato: 'in_corso',
+			// `corsia` resta l'id semplice: la card lo usa per aprire la pill.
 			corsia: lane.laneId,
+			...(laneRef !== lane.laneId ? { riferimento: laneRef } : {}),
 			titolo: lane.title,
 			tipo: 'ramo',
 			ramo,
-			cartella: placement
+			cartella: placement,
+			provenienza
 		};
 		try {
 			const session = laneOrchestrator.getOrCreateAgentSession(project, lane);
 			await session.ensureOpen(null);
+			if (profilo) {
+				// Il ruolo vale anche per un ramo esistente: senza, `profilo`
+				// resterebbe un parametro muto del tool.
+				await applyRoleToSession(session, profilo, {
+					ensureLoaded: () => modelSettingsStore.ensureMachineModels(project.machineId),
+					getModelConfig: () => modelSettingsStore.configFor(project.machineId),
+					getKnownSelectors: () => modelSettingsStore.knownSelectorsFor(project.machineId)
+				});
+			}
 			// Su un turno gia' in corso il compito entra dopo, senza interrompere.
 			const delivery = await session.prompt(obiettivo, [], session.isStreaming ? 'followUp' : 'steer');
 			if (delivery === 'failed' || delivery === 'empty') throw new Error('prompt non consegnato');
 		} catch (error) {
 			return {
 				ok: false,
-				text: m.l10n_state_lane_lane_prompt_failed({ ramo, id: lane.laneId, error: errorMessage(error) }),
+				text: m.l10n_state_lane_lane_prompt_failed({ ramo, id: laneRef, error: errorMessage(error) }),
 				details
 			};
 		}
 		const place = placement === 'primary' ? m.l10n_state_lane_place_primary() : m.l10n_state_lane_place_worktree();
 		return {
 			ok: true,
-			text: m.l10n_state_lane_branch_started({ ramo, id: lane.laneId, place }),
+			text: m.l10n_state_lane_branch_started({ ramo, id: laneRef, place }),
 			details
 		};
 	}
@@ -514,7 +587,8 @@ class AgentLaneService {
 					titolo: outcome.lane.title,
 					tipo: 'ramo',
 					ramo: outcome.lane.branch ?? null,
-					cartella: 'worktree'
+					cartella: 'worktree',
+					provenienza: 'worktree_nuovo' satisfies LaneStartProvenance
 				}
 			};
 		}

@@ -1146,7 +1146,10 @@
 			{@const queueStyle = settingsStore.projectBar.queueBadge}
 			{@const gitDiff = p.lane.kind !== 'lab' && p.lane.workspacePath ? gitDiffStore.forPath(p.lane.workspacePath) : null}
 			{@const gitDiffLabel = gitDiff && hasGitChanges(gitDiff) ? ` · Git +${gitDiff.additions} -${gitDiff.deletions}` : ''}
-			{@const upstream = p.canonicalProjectPath ? githubStore.upstreamByPath[normalizeProjectPath(p.canonicalProjectPath).toLowerCase()] : null}
+			{@const upstream = p.lane.kind === 'git' && p.lane.workspacePath
+				? gitStateStore.snapshotFor(p.lane.workspacePath, p.machineId ?? LOCAL_MACHINE)
+					?? githubStore.upstreamByPath[normalizeProjectPath(p.lane.workspacePath).toLowerCase()]
+				: null}
 			{@const upstreamLabel = (settingsStore.github.showUpstreamBadges && upstream)
 				? (upstream.behind > 0 ? m.topbar_upstream_behind_aria({ count: upstream.behind }) : '') +
 				  (upstream.ahead > 0 ? m.topbar_upstream_ahead_aria({ count: upstream.ahead }) : '')

@@ -1,4 +1,5 @@
 import { invoke } from '#lib/backend/ipc.ts';
+import { setRemoteLaneClosed } from '#lib/lanes/remoteLanes.ts';
 import {
 	MAIN_LANE_ID,
 	type AgentSurface,
@@ -27,8 +28,12 @@ import {
 	type WorktreeInfo
 } from './lanePersistence';
 import {
+	fetchLaneWorktreeListed,
 	laneBranchDeleteArgs,
+	laneBranchMatches,
+	localBranchName,
 	recoverInterruptedIntegrations,
+	worktreeErrorCode,
 	worktreeErrorMessage,
 	type InterruptedIntegration
 } from '#lib/lanes/laneCleanup.ts';
@@ -698,6 +703,76 @@ class LaneStore {
 		if (options.activate !== false) projectStore.setProjectLane(project.id, record);
 		return record;
 	}
+	/** Corsia Git gia' registrata per questo ramo, se c'e'. */
+	laneForBranch(
+		ownerProjectId: ProjectId,
+		branch: string,
+		kind: 'local' | 'remote'
+	): LaneRecord | undefined {
+		return this.lanesFor(ownerProjectId).find(
+			(lane) =>
+				lane.kind === 'git' &&
+				lane.laneId !== MAIN_LANE_ID &&
+				lane.status !== 'archived' &&
+				laneBranchMatches(lane.branch, branch, kind)
+		);
+	}
+
+	/**
+	 * Riapre una corsia chiusa senza perdere file (RAM-020): se il worktree
+	 * c'e' ancora lo riusa, se e' sparito lo ricrea dal ramo mantenendo lo
+	 * stesso id di corsia (pin, storia e registro non si duplicano). Se Git
+	 * non riesce a ricrearlo la corsia resta chiusa e l'errore arriva a chi
+	 * ha chiesto la riapertura: mai una vista su una cartella inesistente.
+	 */
+	async reopenLane(project: Project, targetLaneId: LaneId): Promise<LaneRecord> {
+		await this.init();
+		const remote = projectStore.isRemote(project);
+		if (!remote) this.assertWritable();
+		const lane = this.lanesFor(project.id as ProjectId).find(
+			(candidate) => candidate.laneId === targetLaneId
+		);
+		if (!lane || lane.kind !== 'git' || lane.status === 'archived') {
+			throw new Error(m.lane_error_not_found());
+		}
+		if (lane.status !== 'closed') return lane;
+		if (remote) return setRemoteLaneClosed(project, targetLaneId, false);
+
+		let patch: LanePatch = { status: 'active', closedAt: null, recoveryState: 'registered' };
+		if (this.isTauri && project.canonicalProjectPath && lane.branch) {
+			try {
+				const info = await invoke<WorktreeInfo>(
+					'worktree_attach_branch',
+					{
+						args: {
+							projectPath: project.canonicalProjectPath,
+							branch: lane.branch,
+							laneId: lane.laneId,
+							kind: 'local'
+						}
+					},
+					{ machine: project.machineId }
+				);
+				patch = {
+					...patch,
+					workspacePath: workspacePath(info.workspacePath),
+					branch: info.branch ?? lane.branch,
+					baseCommit: info.baseCommit ?? lane.baseCommit,
+					headCommit: info.commit ?? lane.headCommit,
+					targetBranch: info.targetBranch ?? lane.targetBranch,
+					adopted: info.adopted === true
+				};
+			} catch (error) {
+				throw new Error(worktreeErrorMessage(error, m.lane_error_not_found()));
+			}
+		}
+		await this.updateLane(project.id as ProjectId, targetLaneId, patch);
+		if (patch.branch) {
+			void this.touchBranch(project.id as ProjectId, patch.branch).catch(() => undefined);
+		}
+		return this.lanesFor(project.id as ProjectId).find((candidate) => candidate.laneId === targetLaneId) ?? lane;
+	}
+
 	async openBranchLane(
 		project: Project,
 		options: {
@@ -709,14 +784,25 @@ class LaneStore {
 		}
 	): Promise<LaneRecord> {
 		await this.init();
-		this.assertWritable();
+		if (!projectStore.isRemote(project)) this.assertWritable();
 		if (!project.canonicalProjectPath) {
 			throw new Error(m.lane_error_create_without_path());
 		}
 
-		const existing = this.lanesFor(project.id);
+		// Una corsia gia' registrata per lo stesso ramo si riusa. Aprirne una
+		// seconda creava due record per una sola cartella e il backend, per un
+		// ramo gia' gestito, rifiutava l'apertura: la pill restava senza esito.
+		const existing = this.laneForBranch(project.id as ProjectId, options.branch, options.kind);
+		if (existing) {
+			const record =
+				existing.status === 'closed' ? await this.reopenLane(project, existing.laneId) : existing;
+			if (options.activate !== false) projectStore.setProjectLane(project.id, record);
+			return record;
+		}
+
+		const allLanes = this.lanesFor(project.id);
 		let maxNum = 0;
-		for (const l of existing) {
+		for (const l of allLanes) {
 			const matchTitle = l.title.match(/^Worktree\s+(\d+)$/i);
 			if (matchTitle) {
 				const n = parseInt(matchTitle[1], 10);
@@ -730,16 +816,17 @@ class LaneStore {
 		}
 		let nextNum = maxNum + 1;
 		let targetLaneId = laneId(`wt-${nextNum}`);
-		while (existing.some((l) => l.laneId === targetLaneId)) {
+		while (allLanes.some((l) => l.laneId === targetLaneId)) {
 			nextNum += 1;
 			targetLaneId = laneId(`wt-${nextNum}`);
 		}
 
-		const cleanBranchName = options.branch.replace(/^origin\//, '');
+		const cleanBranchName = localBranchName(options.branch, options.kind);
 		let wsPath: string;
 		let branch = cleanBranchName;
 		let baseCommit = 'HEAD';
 		let targetBranch = 'main';
+		let adopted = false;
 
 		if (this.isTauri) {
 			const info = await invoke<WorktreeInfo>('worktree_attach_branch', {
@@ -754,6 +841,7 @@ class LaneStore {
 			branch = info.branch ?? cleanBranchName;
 			if (info.baseCommit) baseCommit = info.baseCommit;
 			if (info.targetBranch) targetBranch = info.targetBranch;
+			adopted = info.adopted === true;
 		} else {
 			wsPath = `${project.canonicalProjectPath}/.mock-wt-${targetLaneId}`;
 		}
@@ -783,7 +871,7 @@ class LaneStore {
 			labPrototypeId: null,
 			closedAt: null,
 			titleLocked: true,
-			adopted: true
+			adopted
 		};
 
 		await this.upsertLane(record);
@@ -855,11 +943,28 @@ class LaneStore {
 						.catch(() => [] as LaneProcessInfo[]);
 					return { kind: 'processes-active', processes, diagnosis };
 				}
-				if (lane.recoveryState !== 'cleanup_pending') {
-					lane.recoveryState = 'cleanup_pending';
-					await this.persistMutation();
+				// Solo `invalid_path` puo' significare "cartella gia' sparita";
+				// gli altri errori (lock, permessi, Git) restano da riprovare.
+				const stillListed =
+					worktreeErrorCode(error) !== 'invalid_path' ||
+					!project?.canonicalProjectPath ||
+					!lane.workspacePath
+						? true
+						: await fetchLaneWorktreeListed(
+								(command, args) => invoke(command, args, { machine: project.machineId }),
+								project.canonicalProjectPath,
+								lane.laneId,
+								lane.workspacePath
+							);
+				if (stillListed) {
+					if (lane.recoveryState !== 'cleanup_pending') {
+						lane.recoveryState = 'cleanup_pending';
+						await this.persistMutation();
+					}
+					return { kind: 'cleanup-pending', diagnosis };
 				}
-				return { kind: 'cleanup-pending', diagnosis };
+				// Git non elenca piu' la cartella: la rimozione e' gia' avvenuta
+				// e solo Git puo' dirlo. Si prosegue con l'archiviazione.
 			}
 		}
 

@@ -694,7 +694,7 @@ costi, contatori) usa `tabular-nums`.
 - **Officina.** Le tre colonne, la barra progetti e le larghezze per progetto restano
   quelle di `PRODUCT.md`. Il ritmo resta sulla scala a 4 px: righe `4px 8px`,
   pannelli 12 px, popover 16 px, gruppi in popover 24 px.
-- **Barra dei rami.** Sempre presente sotto la barra progetti, alta 34 px: la prima pill è il ramo della copia principale (badge «copia principale»), poi i rami vivi, «+N» per l'elenco completo e il «+», così passare da un progetto all'altro non sposta le colonne. Le schede delle corsie secondarie entrano e escono con `badgeReveal` (300 ms con scarto di 40 ms in ingresso, `--dur-row` in uscita, blur 2 px).
+- **Barra dei rami.** Sempre presente sotto la barra progetti, alta 34 px. Nome del ramo, non una sequenza di badge: cartella e macchina locale sono dettagli, le altre copie si distinguono quando servono. La X chiude senza eliminare; l’elenco completo permette di riaprire. Il confronto con la base vive in Git, non nell'albero dei file. Nessun confronto del ramo predefinito con sé stesso (RAM-019/020).
 **The Fused-Header Rule (D7).** Le testate delle viste della colonna centrale (Editor, TaskEditor, PreviewViewer, DiagramViewer) sono alte 32 px, sul pozzo (`--bg-sunken`), con bordo inferiore da 1 px (`--line`) e trigger/pulsanti a 28 px. Non si impilano sopra un `.col-header`: prendono il suo posto e allineano la fascia superiore dell'app alle colonne laterali (`ColumnTabs` e switch TERMINAL/GUI a 32 px). Nelle corsie Laboratorio resta una testata da 32 px dedicata allo switch Anteprima/Editor con `Segmented` in modalità `tablist`.
 **The Action-Point Rule.** Ciò che è vivo adesso sta dove l'utente agisce. Il racconto
 ne conserva una riga sola, espandibile su richiesta.

@@ -1,9 +1,11 @@
 <!--
-  BranchChangesView.svelte — vista «modifiche del ramo» dell'albero file (RAM-008).
+  BranchChangesView.svelte — file del ramo rispetto alla base, nella colonna Git.
 
-  Mostra il diff three-dot del ramo sul merge-base (commit del ramo + lavoro non
+  Mostra il diff three-dot sul merge-base (commit del ramo + lavoro non
   committato + non tracciati), raggruppato per cartella, con stato, +/- e
   indicatore del non committato. Un clic apre il diff rispetto alla base.
+  La vista esiste solo con una base vera: su un ramo senza base, o sul ramo
+  default che sarebbe la base di se stesso, non c'e' nulla da confrontare.
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
@@ -15,28 +17,34 @@
 	import {
 		baseName,
 		buildBranchTree,
+		hasBranchComparison,
 		type BranchDiffOpenOptions,
 		type TreeFile,
 		type TreeNode
 	} from '#lib/git/branchDiffTree.ts';
 	import type { GitStatusRefreshDetail } from '#lib/stores/gitDiff.svelte.ts';
-	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { normalizeProjectPath } from '#lib/utils/paths.ts';
 
 	let {
 		projectPath,
 		machine,
+		branch,
+		baseRef,
+		refreshToken = 0,
 		onFileDiff
 	}: {
 		projectPath: string;
 		machine: MachineId;
+		branch: string;
+		baseRef: string;
+		/** Cambia a ogni «Aggiorna» esplicito della colonna Git. */
+		refreshToken?: number;
 		onFileDiff?: (path: string, options?: BranchDiffOpenOptions) => void;
 	} = $props();
 
-	// Il ramo e' quello della cartella osservata (la lane), non il default del
-	// repository; lo stato unico dice anche quando il repository non c'e'.
-	const snapshot = $derived(gitStateStore.snapshotFor(projectPath, machine));
-	const branch = $derived(snapshot?.branch ?? '');
+	// La base arriva dalla colonna Git: e' la stessa scelta mostrata nella
+	// testata, cosi' il confronto e il menu della base non divergono.
+	const comparable = $derived(hasBranchComparison(branch, baseRef));
 	const branchState = $derived(branchDiffStore.stateFor(projectPath, machine));
 	const diff = $derived(branchState?.diff ?? null);
 	const mergeBase = $derived(diff?.mergeBase ?? null);
@@ -49,7 +57,8 @@
 	}
 
 	function reload() {
-		void branchDiffStore.load(projectPath, machine, branch || null, { now: true });
+		if (!comparable) return;
+		void branchDiffStore.load(projectPath, machine, branch, { baseRef, now: true });
 	}
 
 	function openDiff(file: TreeFile) {
@@ -74,12 +83,28 @@
 		return `${renamed}${stateLabel}\n${file.path}`;
 	}
 
-	// Prima lettura e cambio ramo: lo store fonde le richieste ravvicinate.
+	// Prima lettura, cambio ramo e cambio base: lo store fonde le richieste
+	// ravvicinate e usa la base scelta qui, non quella predefinita del backend.
 	$effect(() => {
 		const path = projectPath;
 		const br = branch;
-		if (!path) return;
-		void branchDiffStore.load(path, machine, br || null);
+		const base = baseRef;
+		if (!path || !hasBranchComparison(br, base)) return;
+		void branchDiffStore.load(path, machine, br, { baseRef: base });
+	});
+
+	// «Aggiorna» della colonna e' un gesto esplicito: salta l'attesa dello
+	// store, cosi' il confronto non resta indietro rispetto alle altre sezioni.
+	// Il primo valore e' la fotografia del montaggio; poi cambia solo il gesto.
+	// svelte-ignore state_referenced_locally
+	let seenRefreshToken = refreshToken;
+	$effect(() => {
+		const token = refreshToken;
+		if (token === seenRefreshToken) return;
+		seenRefreshToken = token;
+		if (hasBranchComparison(branch, baseRef)) {
+			void branchDiffStore.load(projectPath, machine, branch, { baseRef, now: true });
+		}
 	});
 
 	// Lo stato Git arriva gia' come `git-status-refresh` (anche dagli eventi
@@ -87,7 +112,8 @@
 	$effect(() => {
 		const path = projectPath;
 		const br = branch;
-		if (!path) return;
+		const base = baseRef;
+		if (!path || !hasBranchComparison(br, base)) return;
 		const handleGitRefresh = (event: Event) => {
 			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
 			if (detail?.machine && machine !== LOCAL_MACHINE && detail.machine !== machine) return;
@@ -99,10 +125,10 @@
 			) {
 				return;
 			}
-			void branchDiffStore.load(path, machine, br || null);
+			void branchDiffStore.load(path, machine, br, { baseRef: base });
 		};
 		const handleFocus = () => {
-			void branchDiffStore.load(path, machine, br || null);
+			void branchDiffStore.load(path, machine, br, { baseRef: base });
 		};
 		window.addEventListener('git-status-refresh', handleGitRefresh);
 		window.addEventListener('focus', handleFocus);
@@ -175,75 +201,47 @@
 	{/if}
 {/snippet}
 
-<div class="branch-changes">
-	{#if !snapshot}
-		<div class="loading-state">
-			<StatusMark status="running" />
-			<span>{m.common_loading()}</span>
-		</div>
-	{:else if !snapshot.isGit}
-		<p class="empty-state">{m.file_tree_branch_not_repo()}</p>
-	{:else if !branch}
-		<p class="empty-state">{m.file_tree_branch_no_branch()}</p>
-	{:else if !diff && branchState?.error}
-		<div class="error-state" role="alert">
-			<span>{m.file_tree_branch_error({ message: branchState?.error })}</span>
-			<button type="button" class="retry-btn" onclick={reload}>{m.file_tree_retry()}</button>
-		</div>
-	{:else if !diff}
-		<div class="loading-state">
-			<StatusMark status="running" />
-			<span>{m.common_loading()}</span>
-		</div>
-	{:else if diff.unavailable}
-		<p class="empty-state">{m.file_tree_branch_unavailable({ reason: diff.unavailable })}</p>
-	{:else}
-		<div class="branch-header" title={diff.mergeBase ?? undefined}>
-			{m.file_tree_branch_header({
-				base: diff.baseRef ?? m.file_tree_branch_no_base(),
-				ahead: diff.ahead,
-				behind: diff.behind,
-				files: tree?.fileCount ?? 0,
-				additions: tree?.additions ?? 0,
-				deletions: tree?.deletions ?? 0
-			})}
-		</div>
-		{#if branchState?.error}
-			<div class="error-banner" role="alert">
+{#if comparable}
+	<div class="branch-changes">
+		{#if !diff && branchState?.error}
+			<div class="error-state" role="alert">
 				<span>{m.file_tree_branch_error({ message: branchState?.error })}</span>
 				<button type="button" class="retry-btn" onclick={reload}>{m.file_tree_retry()}</button>
 			</div>
-		{/if}
-		{#if tree && tree.fileCount > 0}
-			<div class="branch-tree" role="group" aria-label={m.file_tree_branch_tree_aria({ branch })}>
-				{#each tree.children as child (child.path)}
-					{@render node(child, 0)}
-				{/each}
+		{:else if !diff}
+			<div class="loading-state">
+				<StatusMark status="running" />
+				<span>{m.common_loading()}</span>
 			</div>
+		{:else if diff.unavailable}
+			<p class="empty-state">{m.file_tree_branch_unavailable({ reason: diff.unavailable })}</p>
 		{:else}
-			<p class="empty-state">{m.file_tree_branch_empty()}</p>
+			{#if branchState?.error}
+				<div class="error-banner" role="alert">
+					<span>{m.file_tree_branch_error({ message: branchState?.error })}</span>
+					<button type="button" class="retry-btn" onclick={reload}>{m.file_tree_retry()}</button>
+				</div>
+			{/if}
+			{#if tree && tree.fileCount > 0}
+				<div class="branch-tree" role="group" aria-label={m.file_tree_branch_tree_aria({ branch })}>
+					{#each tree.children as child (child.path)}
+						{@render node(child, 0)}
+					{/each}
+				</div>
+			{:else}
+				<p class="empty-state">{m.file_tree_branch_empty()}</p>
+			{/if}
 		{/if}
-	{/if}
-</div>
+	</div>
+{/if}
 
 <style>
+	/* Incorporata nella colonna Git: non crea un secondo scroll, scorre la
+	   colonna. Il confronto e' un blocco sotto la testata del ramo. */
 	.branch-changes {
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		flex: 1;
-		overflow: auto;
-	}
-
-	.branch-header {
-		padding: 3px var(--space-2);
-		font-size: var(--text-meta);
-		color: var(--ink-muted);
-		border-bottom: 1px solid var(--line);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 
 	.branch-tree {

@@ -251,7 +251,11 @@ pub(crate) fn build(
         let Some(name) = record.full_name.strip_prefix("refs/heads/") else {
             continue;
         };
-        let config = studio.get(name).cloned().unwrap_or_default();
+        let mut config = studio.get(name).cloned().unwrap_or_default();
+        // La ricevuta dello squash non copre il lavoro aggiunto dopo il merge.
+        if config.integrated_source.as_deref() != Some(record.object_name.as_str()) {
+            config.integrated_commit = None;
+        }
         let (upstream_gone, ahead, behind) = parse_track(record.upstream_track.as_deref());
         let base = resolve_base(
             &context,

@@ -20,6 +20,7 @@ import { mainLaneReservations, type LaneDispatchSnapshot } from './queueDispatch
 import { applyProfileToLane } from './laneProfile';
 import { m } from '#lib/paraglide/messages.js';
 import { archiveRemoteLane, requestRemoteLane } from './remoteLanes';
+import { gitLaneServesBranch, localBranchName } from './laneCleanup.ts';
 import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
 import { LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
@@ -102,8 +103,24 @@ export class LaneOrchestrator {
 	/** Ultimo ramo aperto in worktree e perche': la barra lo dice senza bloccare. */
 	branchNotice = $state<BranchOpenNotice | null>(null);
 	private checkoutInFlight = new Set<string>();
-	/** Un'apertura per ramo: il secondo clic di un doppio clic non duplica il lavoro. */
-	private branchOpens = new Map<string, Promise<BranchOpenOutcome>>();
+	/**
+	 * Aperture per ramo in ordine di arrivo. Clic, agente e richiesta remota
+	 * sullo stesso ramo non creano due corsie ne' due checkout: la seconda
+	 * attende la prima e poi riusa cio' che esiste.
+	 */
+	private branchOpenQueue = new Map<string, Promise<unknown>>();
+
+	private enqueueBranchOpen<T>(key: string, action: () => Promise<T>): Promise<T> {
+		const previous = this.branchOpenQueue.get(key) ?? Promise.resolve();
+		const run = previous.then(action, action);
+		this.branchOpenQueue.set(key, run);
+		void run
+			.finally(() => {
+				if (this.branchOpenQueue.get(key) === run) this.branchOpenQueue.delete(key);
+			})
+			.catch(() => undefined);
+		return run;
+	}
 
 	// Riferimenti alle sessioni terminale vive per ciascuna corsia (laneSessionKey)
 	terminalSessions = new Map<string, TerminalSession>();
@@ -520,7 +537,23 @@ export class LaneOrchestrator {
 		}
 		return record;
 	}
-	async openBranchLane(
+	openBranchLane(
+		project: Project,
+		options: {
+			branch: string;
+			kind: 'local' | 'remote';
+			surface?: AgentSurface;
+			origin?: LaneOrigin;
+			activate?: boolean;
+		}
+	): Promise<LaneRecord> {
+		// Il nome locale unisce il clic (`feature/x`) e il ramo remoto
+		// (`upstream/feature/x`): e' la stessa cartella e la stessa corsia.
+		const key = `${project.id}\u0000${localBranchName(options.branch, options.kind)}`;
+		return this.enqueueBranchOpen(key, () => this.openBranchLaneNow(project, options));
+	}
+
+	private async openBranchLaneNow(
 		project: Project,
 		options: {
 			branch: string;
@@ -536,7 +569,13 @@ export class LaneOrchestrator {
 			}, options.activate !== false);
 		}
 		await this.saveLaneSnapshot(project).catch(() => undefined);
+		// Un ramo gia' aperto o chiuso viene riusato dallo store: copiare di
+		// nuovo l'allowlist sopra i file esistenti cambierebbe il lavoro locale.
+		const reused = Boolean(
+			laneStore.laneForBranch(project.id as ProjectId, options.branch, options.kind)
+		);
 		const record = await laneStore.openBranchLane(project, options);
+		if (reused) return record;
 		try {
 			const outcomes = await applyProfileToLane(project, record);
 			const rejected = outcomes.filter((outcome) => outcome.status === 'rejected');
@@ -562,15 +601,10 @@ export class LaneOrchestrator {
 		branch: string,
 		options: { forceWorktree?: boolean; primaryBranch?: string | null } = {}
 	): Promise<BranchOpenOutcome> {
-		const key = `${project.id}:${branch.trim()}`;
-		const running = this.branchOpens.get(key);
-		if (running) return running;
-		const promise = this.openBranchOnce(project, branch, options);
-		this.branchOpens.set(key, promise);
-		void promise.finally(() => {
-			if (this.branchOpens.get(key) === promise) this.branchOpens.delete(key);
-		});
-		return promise;
+		const name = branch.trim();
+		return this.enqueueBranchOpen(`${project.id}\u0000${name}`, () =>
+			this.openBranchOnce(project, name, options)
+		);
 	}
 
 	private async openBranchOnce(
@@ -580,18 +614,28 @@ export class LaneOrchestrator {
 	): Promise<BranchOpenOutcome> {
 		const name = branch.trim();
 		if (!name) return { kind: 'noop', laneId: null, reason: null };
+		// Il ramo davvero in checkout nella copia principale ha la precedenza
+		// sui nomi persistiti: dopo un `git switch -c` da terminale il record
+		// della corsia main e' vecchio e non deve dirottare il clic.
+		const primary = branchStore.overviewFor(project)?.primaryBranch ?? options.primaryBranch ?? null;
+		if (primary === name) {
+			await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
+			this.branchNotice = null;
+			return { kind: 'primary', laneId: MAIN_LANE_ID, reason: null };
+		}
+
 		const projectLanes = laneStore.lanesFor(project.id as ProjectId);
 		const existing = projectLanes.find(
-			(lane) => lane.kind === 'git' && lane.branch === name && lane.status !== 'archived'
+			(lane) =>
+				lane.kind === 'git' &&
+				lane.status !== 'archived' &&
+				gitLaneServesBranch(lane, name, primary)
 		);
 		if (existing) {
-			if (existing.status === 'closed' && existing.workspacePath) {
-				// La chiusura vecchia nascondeva la scheda senza toccare il lavoro:
-				// riaprirla e' solo visibilita', nessun comando Git.
-				await laneStore.updateLane(project.id as ProjectId, existing.laneId, {
-					status: 'active',
-					closedAt: null
-				});
+			if (existing.status === 'closed') {
+				// Riusa la cartella o la ricrea dal ramo: nessun file perso.
+				await laneStore.reopenLane(project, existing.laneId);
 			}
 			await this.switchLane(project.id as ProjectId, existing.laneId);
 			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
@@ -601,17 +645,6 @@ export class LaneOrchestrator {
 				laneId: existing.laneId,
 				reason: null
 			};
-		}
-
-		const primary =
-			options.primaryBranch !== undefined
-				? options.primaryBranch
-				: (branchStore.overviewFor(project)?.primaryBranch ?? null);
-		if (primary === name) {
-			await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
-			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
-			this.branchNotice = null;
-			return { kind: 'primary', laneId: MAIN_LANE_ID, reason: null };
 		}
 
 		const blocked = options.forceWorktree ? 'requested' : this.primaryCheckoutReason(project);
@@ -640,7 +673,9 @@ export class LaneOrchestrator {
 		branch: string,
 		reason: BranchOpenReason
 	): Promise<BranchOpenOutcome> {
-		const record = await this.openBranchLane(project, { branch, kind: 'local' });
+		// Gia' dentro la coda di questo ramo: la versione pubblica attenderebbe
+		// se stessa.
+		const record = await this.openBranchLaneNow(project, { branch, kind: 'local' });
 		this.branchNotice = {
 			projectId: String(project.id),
 			branch,

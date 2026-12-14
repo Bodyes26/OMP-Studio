@@ -1144,9 +1144,9 @@ impl Runtime {
             // in uscita ne' in entrata. Senza annunci non c'e' battito con le
             // impronte, quindi niente `git-state-beat/1` (RV11-03).
             capabilities: if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) {
-                Vec::new()
+                vec!["lane-visibility/1".to_owned()]
             } else {
-                vec![CAPABILITY_GIT_STATE.to_owned(), CAPABILITY_GIT_STATE_BEAT.to_owned()]
+                vec![CAPABILITY_GIT_STATE.to_owned(), CAPABILITY_GIT_STATE_BEAT.to_owned(), "lane-visibility/1".to_owned()]
             } })
     }
 

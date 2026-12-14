@@ -126,8 +126,21 @@ export interface BranchLaneCandidate {
 	status: string;
 }
 
+/**
+ * Percorso reale con cui l'agente e' partito: lo decide il codice che ha
+ * eseguito l'avvio, non una deduzione dalla barra.
+ */
+export type LaneStartProvenance = 'copia_principale' | 'corsia_esistente' | 'corsia_riaperta' | 'worktree_nuovo';
+
 export type BranchStartPlan =
-	| { kind: 'reuse'; laneId: string; branch: string; placement: 'worktree' | 'primary' }
+	| {
+			kind: 'reuse';
+			laneId: string;
+			branch: string;
+			placement: 'worktree' | 'primary';
+			/** La corsia era chiusa: va riaperta, non duplicata (la cartella esiste ancora). */
+			reopen?: boolean;
+	  }
 	| { kind: 'main'; laneId: typeof MAIN_LANE_ID; branch: string }
 	| { kind: 'open'; branch: string; branchKind: 'local' | 'remote' }
 	| { kind: 'error'; message: string };
@@ -208,9 +221,10 @@ export interface BranchStartInput {
 
 /**
  * Dove far partire l'agente per un ramo esistente (RAM-018): corsia gia'
- * aperta -> li'; ramo della copia principale -> Principale se libera; altro
- * ramo -> cartella isolata. Nessun caso mette la richiesta in coda (RAM-002):
- * o parte subito, o l'errore dice all'agente cosa riferire all'utente.
+ * aperta (anche se chiusa: si riapre) -> li'; ramo della copia principale ->
+ * Principale se libera; altro ramo -> cartella isolata. Nessun caso mette la
+ * richiesta in coda (RAM-002): o parte subito, o l'errore dice all'agente cosa
+ * riferire all'utente.
  */
 export function planBranchStart(input: BranchStartInput): BranchStartPlan {
 	const found = resolveBranchRef(input.branches, input.ramo);
@@ -225,27 +239,38 @@ export function planBranchStart(input: BranchStartInput): BranchStartPlan {
 	}
 	const entry = found.entry;
 	const localName = localBranchName(entry);
-	const lane = input.lanes.find(
+	// La copia principale si riconosce dal ramo che Git ha davvero in checkout
+	// (`primaryBranch`), non dal ramo persistito nella corsia `main`: dopo un
+	// `git switch` esterno il record e' vecchio e riuserebbe la chat di main per
+	// un ramo che non c'e' piu'. Il suo ramo non puo' avere una seconda cartella:
+	// ci lavora il suo agente, e se e' occupato lo decide l'utente.
+	if (entry.name === input.primaryBranch || localName === input.primaryBranch) {
+		return input.mainIdle
+			? { kind: 'main', laneId: MAIN_LANE_ID, branch: input.primaryBranch }
+			: { kind: 'error', message: m.l10n_state_lane_branch_primary_busy({ ramo: input.primaryBranch }) };
+	}
+	// La corsia `main` non entra mai nel confronto per ramo: la sua cartella e'
+	// gia' coperta dal controllo sulla copia principale qui sopra.
+	const matching = input.lanes.filter(
 		(candidate) =>
 			candidate.kind === 'git' &&
-			candidate.status !== 'closed' &&
+			candidate.laneId !== MAIN_LANE_ID &&
 			candidate.status !== 'archived' &&
 			(candidate.branch === entry.name || candidate.branch === localName)
 	);
+	// Una corsia chiusa conserva ramo e cartella (la chiusura e' reversibile):
+	// riaprirla e' l'unico modo di riprendere quel lavoro. Aprirne una seconda
+	// sul ramo creerebbe un doppione e, per un ramo remoto, il backend
+	// rifiuterebbe il worktree gia' registrato (BranchCollision).
+	const lane = matching.find((candidate) => candidate.status !== 'closed') ?? matching[0];
 	if (lane) {
 		return {
 			kind: 'reuse',
 			laneId: lane.laneId,
 			branch: lane.branch ?? localName,
-			placement: lane.laneId === MAIN_LANE_ID ? 'primary' : 'worktree'
+			placement: 'worktree',
+			...(lane.status === 'closed' ? { reopen: true } : {})
 		};
-	}
-	// Il ramo della copia principale non puo' avere una seconda cartella: ci
-	// lavora il suo agente, e se e' occupato lo decide l'utente.
-	if (entry.name === input.primaryBranch || localName === input.primaryBranch) {
-		return input.mainIdle
-			? { kind: 'main', laneId: MAIN_LANE_ID, branch: input.primaryBranch }
-			: { kind: 'error', message: m.l10n_state_lane_branch_primary_busy({ ramo: input.primaryBranch }) };
 	}
 	return { kind: 'open', branch: entry.name, branchKind: entry.kind };
 }

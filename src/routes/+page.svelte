@@ -130,6 +130,7 @@
 	import { providersMatch } from '#lib/quota/providers.ts';
 	import { onDestroy } from 'svelte';
 	import { gitDiffStore } from '#lib/stores/gitDiff.svelte.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { normalizeProjectPath, projectStore, type AgentState, type Project } from '#lib/stores/projects.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { rulesStore } from '#lib/stores/rules.svelte.ts';
@@ -162,6 +163,7 @@
 	import { startCopiesForProject } from '#lib/stores/startTargets.ts';
 	import { applyRoleToSession, RoleApplyError } from '#lib/agent/laneRole.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
+	import { closeLane as closeHostLane, deleteWorktreeLane } from '#lib/lanes/laneLifecycle.ts';
 	import {
 		laneOrchestrator,
 		type SurfaceSwitchOutcome,
@@ -599,8 +601,6 @@
 	});
 
 	let leftSection = $state<'files' | 'git' | 'agent'>('files');
-	/** Modalità con cui montare il FileTree dopo «Mostra nel file tree». */
-	let fileTreeInitialMode = $state<'files' | 'branch'>('files');
 
 	// Switch di progetto o di corsia: PRIMA che colonne e chat cambino (`$effect.pre`
 	// precede il template e gli effetti dei figli) le regioni fotografano cio' che
@@ -2482,6 +2482,31 @@
 					});
 					return { outcome: { ...outcome } };
 				}
+				if (action.op === 'visibility' || action.op === 'delete_worktree') {
+					const lane = laneStore.lanesFor(owner.id as LaneRecord['projectId']).find((row) => row.laneId === action.target);
+					if (!lane || lane.kind !== 'git' || lane.laneId === MAIN_LANE_ID || lane.status === 'archived') {
+						throw new Error(m.lane_error_not_found());
+					}
+					if (action.op === 'visibility' && action.closed === false) {
+						return { lane: { ...await laneStore.reopenLane(owner, lane.laneId) } };
+					}
+					if (lane.status === 'integrating' || laneOrchestrator.laneBusy(owner, lane)) {
+						throw new Error(m.l10n_state_lane_branch_lane_busy({ ramo: lane.branch ?? lane.title, id: lane.laneId }));
+					}
+					if (action.op === 'delete_worktree') {
+						const outcome = await deleteWorktreeLane(lane.projectId, lane.laneId, {
+							stopProcesses: action.stopProcesses === true,
+							discardUnintegrated: action.discardUnintegrated === true
+						});
+						return { lane: { ...lane }, outcome: { ...outcome } };
+					}
+					if (action.closed !== true) throw new Error(m.lane_error_not_found());
+					if (lane.status !== 'closed') {
+						const result = await closeHostLane(lane.projectId, lane.laneId);
+						if (result.kind === 'failed') throw new Error(result.message);
+					}
+					return { lane: { ...lane } };
+				}
 				const surface = action.op === 'archive' ? undefined : action.surface;
 				const origin = action.op === 'archive' ? undefined : action.origin as LaneRecord['origin'] | undefined;
 				if (action.op === 'create') {
@@ -2494,6 +2519,7 @@
 					});
 					return { lane: { ...lane } };
 				}
+				if (action.op !== 'archive') throw new Error(m.lane_error_not_found());
 				const outcome = await laneOrchestrator.archiveLane(
 					owner.id as LaneRecord['projectId'],
 					action.laneId as LaneRecord['laneId'],
@@ -4801,23 +4827,12 @@
 		};
 		// «Confronta» della striscia sulle copie divergenti (R-MI-22): apre Git.
 		const onShowGit = () => { leftSection = 'git'; };
-		// La colonna Git chiede di mostrare un file nell'albero: il FileTree
-		// esiste solo con `leftSection === 'files'`, quindi il cambio lo fa la
-		// pagina e gli passa la modalità iniziale (RAM-008).
-		const onFileTreeMode = (event: Event) => {
-			const detail = (event as CustomEvent<{ mode?: string }>).detail;
-			if (detail?.mode !== 'files' && detail?.mode !== 'branch') return;
-			leftSection = 'files';
-			fileTreeInitialMode = detail.mode;
-		};
 		window.addEventListener('studio-project-closed', onProjectClosed);
 		window.addEventListener('studio-show-git', onShowGit);
-		window.addEventListener('filetree-mode', onFileTreeMode);
 		return () => {
 			stopOmpSync();
 			window.removeEventListener('studio-project-closed', onProjectClosed);
 			window.removeEventListener('studio-show-git', onShowGit);
-			window.removeEventListener('filetree-mode', onFileTreeMode);
 		};
 	});
 
@@ -5576,10 +5591,38 @@
 		untrack(() => stopPanelDrag?.());
 	});
 
-	const isGitAvailable = $derived(
-		!projectStore.activeProject?.external ||
-		gitDiffStore.forPath(projectStore.activeProject.lane.workspacePath ?? '').isRepo
-	);
+	// La scheda Git dipende dal repository vero, non dalla cache delle
+	// statistiche: una cache fredda non deve far rimbalzare la colonna su File.
+	const isGitAvailable = $derived.by(() => {
+		const project = projectStore.activeProject;
+		if (!project) return true;
+		if (!project.external) return true;
+		const path = project.lane.workspacePath ?? '';
+		const snapshot = gitStateStore.snapshotFor(path, project.machineId ?? LOCAL_MACHINE);
+		if (snapshot) return snapshot.isGit;
+		// Nessuna lettura dello stato unico: vale la cache delle statistiche solo
+		// se e' recente, altrimenti si aspetta invece di nascondere la scheda.
+		return gitDiffStore.wasRefreshedRecently(path)
+			? gitDiffStore.forPath(path).isRepo
+			: true;
+	});
+
+	// Al cambio di cartella la disponibilita' Git si legge subito sul percorso
+	// nuovo (corsia worktree compresa): senza, la prima schermata userebbe lo
+	// stato della cartella precedente.
+	let gitAvailabilityKey = '';
+	$effect(() => {
+		const project = projectStore.activeProject;
+		const path = project?.lane.workspacePath ?? '';
+		if (!path) return;
+		const machine = project?.machineId ?? LOCAL_MACHINE;
+		const key = `${machine}\u0000${path}`;
+		if (gitAvailabilityKey === key) return;
+		gitAvailabilityKey = key;
+		if (!gitStateStore.snapshotFor(path, machine)) {
+			void gitStateStore.load(path, { machine, background: true });
+		}
+	});
 
 	const sidebarGitAttention = $derived.by(() => {
 		const path = projectStore.activeProject?.lane.workspacePath;
@@ -5608,9 +5651,16 @@
 	]);
 
 	$effect(() => {
-		if (!isGitAvailable && leftSection === 'git') {
-			leftSection = 'files';
-		}
+		if (leftSection !== 'git') return;
+		const project = projectStore.activeProject;
+		if (!project?.external) return;
+		// Solo una lettura vera puo' dire che la cartella non e' un repository:
+		// con la cache fredda la colonna resta dov'e' (nessun rimbalzo su File).
+		const snapshot = gitStateStore.snapshotFor(
+			project.lane.workspacePath ?? '',
+			project.machineId ?? LOCAL_MACHINE
+		);
+		if (snapshot && !snapshot.isGit) leftSection = 'files';
 	});
 
 	// Lo switch della colonna destra usa la stessa primitiva delle schede di
@@ -6377,7 +6427,6 @@
 						selected={leftSection}
 						onChange={(id) => {
 							leftSection = id as typeof leftSection;
-							if (id === 'files') fileTreeInitialMode = 'files';
 						}}
 						onSelect={(id) => {
 							// Il punto ambra sulla scheda Git si riapre anche quando
@@ -6423,7 +6472,6 @@
 								<FileTree
 									projectPath={proj.lane.workspacePath}
 									name={proj.name}
-									initialMode={fileTreeInitialMode}
 									onFileSelect={(file: string) => {
 										projectStore.openFile(proj.id, file);
 										closeActiveSurface();
@@ -6445,6 +6493,8 @@
 								projectPath={proj.lane.workspacePath}
 								onOpenWorkingDiff={(p) => handleGitPanelDiff(p, 'working')}
 								onOpenCommitDiff={(p, hash) => handleGitPanelDiff(p, 'commit', hash)}
+								onOpenBranchDiff={(p, opts) =>
+									handleGitPanelDiff(p, opts?.baseRev ? 'base' : 'working', undefined, opts)}
 							/>
 						{/key}
 					{:else if proj.canonicalProjectPath}

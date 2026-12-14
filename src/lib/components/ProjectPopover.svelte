@@ -6,7 +6,7 @@
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { companionStore } from '#lib/stores/companion.svelte.ts';
-	import { githubStore } from '#lib/stores/github.svelte.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { gitDiffStore } from '#lib/stores/gitDiff.svelte.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 	import { MAIN_LANE_ID, type AgentLane, type ProjectId } from '#lib/types/lanes.ts';
@@ -121,11 +121,15 @@
 	const isDraft = $derived(Boolean(project.labDraft));
 	const isScratchpad = $derived(!project.canonicalProjectPath && !isDraft);
 	const hasWorkspace = $derived(Boolean(project.canonicalProjectPath) && !isDraft && !project.external);
-	const canGit = $derived(hasWorkspace && gitDiffStore.forPath(project.canonicalProjectPath!).isRepo !== false);
+	const gitPath = $derived(project.lane.kind === 'git' ? project.lane.workspacePath ?? project.canonicalProjectPath : null);
+	const upstream = $derived(gitPath ? gitStateStore.snapshotFor(gitPath, project.machineId ?? LOCAL_MACHINE) : null);
+	const canGit = $derived(hasWorkspace && gitPath && (upstream?.isGit ?? gitDiffStore.forPath(gitPath).isRepo));
+	$effect(() => {
+		if (hasWorkspace && gitPath) void gitDiffStore.load(gitPath);
+	});
 	const hue = $derived(project.colorMode === 'custom' ? project.hue : autoHue);
 	const queueCount = $derived(project.canonicalProjectPath ? taskStore.tasksFor(project.canonicalProjectPath).length : 0);
-	const upstream = $derived(project.canonicalProjectPath ? githubStore.upstreamByPath[normalizeProjectPath(project.canonicalProjectPath).toLowerCase()] : null);
-	const lanes = $derived(laneStore.lanesFor(project.id as ProjectId).filter(l => l.laneId !== MAIN_LANE_ID && l.status !== 'archived'));
+	const lanes = $derived(laneStore.lanesFor(project.id as ProjectId).filter(l => l.laneId !== MAIN_LANE_ID && l.status !== 'archived' && l.status !== 'closed'));
 	const attention = $derived(companionStore.attentionRequests.find(r => r.projectId === project.id));
 	const realProjects = $derived(projectStore.projects.filter(p => p.canonicalProjectPath && !p.labDraft && !p.external));
 	const position = $derived(projectOrder.list.findIndex(p => p.id === project.id));
@@ -595,7 +599,7 @@
 						{/if}
 					</div>
 				{:else if view === 'queue'}<div class="detail-content"><ProjectQueueView {project} {onRunTask} {onEditTask} {canRunTask} {runReason} onClose={closePanel} /></div>
-				{:else if view === 'git'}<div class="detail-content"><ProjectGitView {project} /></div>
+				{:else if view === 'git'}<div class="detail-content"><ProjectGitView {project} onClose={closePanel} /></div>
 				{:else if view === 'lanes'}<div class="detail-content"><ProjectLanesView {project} onClose={closePanel} {onReviewLane} /></div>
 				{:else if view === 'machines'}
 					<div class="detail-content machines">

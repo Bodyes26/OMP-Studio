@@ -64,6 +64,7 @@ Motivazione iniziale, utente 2026-11-12: «il popover compare all'hover ma i men
 | TPR-028 | Q20, 2026-11-13, scelta `inline_loss_details` | Per lavoro non integrato restare sulla stessa riga ma mostrare esplicitamente la perdita al posto del solo Sei sicuro?, ad esempio Perdi 2 commit. Il consenso è riferito alla corsia e ai dati correnti; conservare la rilettura/protezione esistente se il lavoro da perdere cambia. Mai interpretare un'ispezione fallita come assenza di lavoro. |
 | TPR-029 | Q16 e Q20–Q21 | Eliminazione definitiva solo dopo conferma esplicita entro la finestra valida. Processi attivi, workspace bloccato o altri fallimenti mantengono la voce e mostrano l'esito; nessuna falsa eliminazione riuscita. Conservare le garanzie esistenti di rimozione worktree/branch e di prototipo/revisioni. |
 | TPR-030 | Q21, 2026-11-13: «opzione per i branch aperti di chiuderli [...] finestra di merge [...] chiudendo i prototipi lab» | X sulle aperte: worktree apre la finestra esistente Revisiona e integra, senza merge o chiusura automatica; Lab chiude reversibilmente e compare tra le chiuse, senza eliminare lavoro/revisioni. Cestino delle chiuse separato dalla X delle aperte. |
+| TPR-030a | 2026-12-14, RAM-020: «non riesco a chiuderli nè aprirli» | Sposta la revisione di TPR-030 su un pulsante dedicato. X chiude reversibilmente anche il worktree; la riga in Chiuse lo riapre. Nessuna eliminazione implicita. |
 
 ## Riordino e chiusura progetto
 

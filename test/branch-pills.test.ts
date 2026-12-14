@@ -73,6 +73,31 @@ function lane(id: string, branchName: string | null, overrides: Partial<PillLane
 }
 
 describe('pill dei rami', () => {
+	it('segue il checkout dell’agente senza assegnare la sua chat ai rami solo creati', () => {
+		const lanes = [
+			lane('main', 'main', { workspacePath: '/repos/app', agentState: 'working' }),
+			lane('wt-2', 'delegato', { agentState: 'attention' })
+		];
+		for (const head of ['main', 'feature']) {
+			const pills = buildBranchPills({
+				overview: overview(['main', 'feature', 'delegato'].map((name) =>
+					branch(name, { isPrimary: name === head, isDefault: name === 'main' })
+				), { primaryBranch: head }),
+				activeLaneId: 'main', lanes, now: NOW
+			});
+			assert.equal(pills.primary?.name, head);
+			assert.equal(pills.primary?.laneId, 'main');
+			assert.equal(pills.primary?.agentState, 'working');
+			assert.deepEqual(pills.all.filter((p) => p.isActive).map((p) => p.name), [head]);
+			const idle = pills.all.find((p) => p.name === (head === 'main' ? 'feature' : 'main'));
+			assert.equal(idle?.laneId, null);
+			assert.equal(idle?.agentState, 'unknown');
+			const delegated = pills.all.find((p) => p.name === 'delegato');
+			assert.equal(delegated?.laneId, 'wt-2');
+			assert.equal(delegated?.agentState, 'attention');
+		}
+	});
+
 	it('la prima pill e\' il ramo della copia principale, non «Principale»', () => {
 		const pills = buildBranchPills({
 			overview: overview([
@@ -212,6 +237,54 @@ describe('pill dei rami', () => {
 		assert.equal(peer.placement, 'none');
 		assert.deepEqual(peer.peers.map((entry) => entry.machineName), ['Mac di Tizio']);
 		assert.ok(pills.visible.some((pill) => pill.name === 'fix/solo-mac'));
+	});
+
+	it('un ramo chiuso nella barra non torna per recente o worktree finche\' non lo si riapre', () => {
+		const pills = buildBranchPills({
+			overview: overview([
+				branch('main', { isDefault: true }),
+				branch('recente', { committerDate: Math.floor((NOW - DAY) / 1000) }),
+				branch('con-worktree', {
+					worktreePath: '/repos/.omp-wt-chiuso',
+					committerDate: Math.floor((NOW - DAY) / 1000)
+				})
+			]),
+			lanes: [
+				lane('main', 'main', { workspacePath: '/repos/app' }),
+				lane('wt-chiuso', 'con-worktree', {
+					status: 'closed',
+					workspacePath: '/repos/.omp-wt-chiuso'
+				})
+			],
+			activeLaneId: 'main',
+			dismissedBranches: ['recente'],
+			now: NOW,
+			softCap: 4
+		});
+
+		const names = pills.visible.map((pill) => pill.name);
+		assert.ok(!names.includes('recente'), 'il ramo nascosto non torna per recente');
+		assert.ok(!names.includes('con-worktree'), 'il worktree chiuso non torna in barra');
+		assert.equal(pills.hiddenCount, 2);
+		assert.ok(pills.all.some((pill) => pill.name === 'recente' && pill.dismissed));
+		assert.ok(pills.all.some((pill) => pill.name === 'con-worktree' && pill.dismissed));
+	});
+
+	it('il pin esplicito riporta in barra un ramo chiuso', () => {
+		const pills = buildBranchPills({
+			overview: overview([
+				branch('main', { isDefault: true }),
+				branch('recente', { committerDate: Math.floor((NOW - DAY) / 1000) })
+			]),
+			lanes: [lane('main', 'main', { workspacePath: '/repos/app' })],
+			activeLaneId: 'main',
+			branchPrefs: { recente: { pinned: true, pinOrder: 1, lastUsedAt: null } },
+			dismissedBranches: ['recente'],
+			now: NOW
+		});
+
+		assert.ok(pills.visible.some((pill) => pill.name === 'recente'));
+		assert.equal(pills.hiddenCount, 0);
 	});
 
 	it('il cap morbido limita solo i rami opzionali, non pin, worktree o laboratorio', () => {

@@ -21,6 +21,8 @@
 		IconWarning
 	} from '#lib/icons.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import { provenance } from '#lib/stores/projectMachines.svelte.ts';
+	import { listClosedLanes, reopenLane } from '#lib/lanes/laneLifecycle.ts';
 	import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 	import { agentLanes } from '#lib/lanes/agentLanes.svelte.ts';
 	import { corsiaVerboOf, type AgentLaneState } from '#lib/lanes/agentLaneRoutes.ts';
@@ -32,9 +34,22 @@
 	const verbo = $derived(corsiaVerboOf(name));
 	const details = $derived(asRecord(result?.details) ?? {});
 	const failed = $derived(result?.isError === true);
-	const projectId = $derived(str(details.progetto) ?? projectStore.activeId ?? null);
-	const laneId = $derived(str(details.corsia) ?? str(args.corsia) ?? null);
-	const laneTitle = $derived(str(details.titolo) ?? laneId ?? '');
+	const reference = $derived(str(details.riferimento) ?? str(details.corsia) ?? str(args.corsia) ?? '');
+	const separator = $derived(reference.indexOf('::'));
+	const laneId = $derived(reference.slice(separator < 0 ? 0 : separator + 2));
+	const owner = $derived.by(() => {
+		const id = str(details.progetto) ?? projectStore.activeId;
+		const project = projectStore.projects.find((item) => item.id === id);
+		if (!project || separator < 0) return project;
+		const machine = reference.slice(0, separator);
+		return provenance(project).copies.find((copy) => copy.machineId === machine && copy.online)?.project;
+	});
+	const projectId = $derived(owner?.id);
+	const lane = $derived(owner && laneId ? laneOrchestrator.laneRecord(owner, laneId) : undefined);
+	let openError = $state('');
+	let opening = $state(false);
+	const laneTitle = $derived(str(details.titolo) ?? laneId);
+	const sameChat = $derived(verbo === 'avvia' && details.provenienza === 'copia_principale');
 	const isLab = $derived(str(details.tipo) === 'lab' || verbo === 'consegna' || args.tipo === 'lab');
 	const ramo = $derived(str(details.ramo) ?? str(args.ramo) ?? null);
 	const place = $derived(
@@ -48,6 +63,7 @@
 		switch (verbo) {
 			case 'avvia':
 				if (outcome === 'consenso_utente') return m.corsia_card_title_avvia_consent();
+				if (sameChat) return m.corsia_card_same_chat();
 				return ramo ? m.corsia_card_title_avvia_branch() : m.corsia_card_title_avvia();
 			case 'stato':
 				return m.corsia_card_title_stato();
@@ -92,7 +108,7 @@
 
 	const canOpen = $derived(
 		Boolean(projectId && laneId) &&
-			!failed &&
+			!failed && !sameChat && lane && lane.status !== 'archived' &&
 			outcome !== 'scartata' &&
 			outcome !== 'chiusa' &&
 			outcome !== 'integrated' &&
@@ -108,9 +124,25 @@
 	const canConfirmDelete = $derived(Boolean(projectId && laneId) && verbo === 'scarta' && outcome === 'conferma_utente');
 
 	async function openLane() {
-		if (!projectId || !laneId) return;
-		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
-		await laneOrchestrator.switchLane(projectId as ProjectId, laneId as LaneId);
+		const project = owner;
+		const target = lane;
+		if (!project || !target || opening) return;
+		opening = true;
+		openError = '';
+		try {
+			if (target.status === 'closed') {
+				const entry = (await listClosedLanes(project)).find((item) => item.laneId === target.laneId);
+				if (!entry) throw new Error(m.lane_error_not_found());
+				await reopenLane(project, entry);
+			} else {
+				await laneOrchestrator.switchLane(project.id as ProjectId, target.laneId as LaneId);
+			}
+			if (projectStore.activeId !== project.id) projectStore.setActive(project.id);
+		} catch (error) {
+			openError = error instanceof Error ? error.message : String(error);
+		} finally {
+			opening = false;
+		}
 	}
 
 	function openReview() {
@@ -145,7 +177,7 @@
 			{/if}
 		</span>
 		<span class="status-title">{title}</span>
-		{#if laneTitle && verbo !== 'stato'}
+		{#if laneTitle && !sameChat && verbo !== 'stato' && laneTitle !== ramo}
 			<span class="badge" title={laneId ?? undefined}>
 				{#if isLab}<IconLab />{:else}<IconGitBranch />{/if}
 				<span class="badge-text">{laneTitle}</span>
@@ -165,9 +197,11 @@
 			{#if ramo}
 				<p class="meta">{place ? m.corsia_card_branch_place({ ramo, place }) : m.corsia_card_branch({ ramo })}</p>
 			{/if}
-			<span class="state-badge" data-state="in_corso">
-				{stateLabel(outcome ?? 'in_corso')}
-			</span>
+			{#if !sameChat}
+				<span class="state-badge" data-state={outcome ?? 'in_corso'}>
+					{stateLabel(outcome ?? 'in_corso')}
+				</span>
+			{/if}
 		{:else if verbo === 'stato'}
 			{#if rows.length === 0}
 				<p class="muted">{m.corsia_card_no_lanes()}</p>
@@ -267,6 +301,7 @@
 			<p class="muted">{resultText(result)}</p>
 		{/if}
 
+		{#if openError}<p class="error-text" role="alert">{openError}</p>{/if}
 		{#if canOpen || canReview || canConfirmDelete}
 			<div class="card-actions">
 				{#if canConfirmDelete}
@@ -280,7 +315,7 @@
 					</button>
 				{/if}
 				{#if canOpen}
-					<button type="button" class="ui-button ui-button-secondary" onclick={() => void openLane()}>
+					<button type="button" class="ui-button ui-button-secondary" disabled={opening} onclick={() => void openLane()}>
 						{m.corsia_card_open()}
 					</button>
 				{/if}

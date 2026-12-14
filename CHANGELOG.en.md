@@ -17,13 +17,13 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Every git branch is a pill in the branch bar, whether it has a worktree, lives in the main copy or has no folder yet. Clicking opens the branch in the main copy when it is free, otherwise in a worktree with a notice and "Move to main copy". "+N" opens the full searchable list: local, remote and other machines' branches (RAM-001, RAM-004, RAM-005, RAM-017).
 - The Git column is about the active branch: one primary action that follows its state (resolve conflicts, commit, publish branch, pull/push, create PR, merge), commits with an AI-suggested message and excludable files, a rebase-or-merge choice when the branch diverges, and Continue/Abort for operations in progress (RAM-009…012).
 - GitHub pull requests: create with AI-suggested title and description, see checks and reviews, merge. For GitLab, Bitbucket, Azure DevOps and Gitea Studio opens the new pull request page. Local merge of a branch into its base even without checkout, and after every merge Studio asks whether to delete the branch (RAM-013…015).
-- The file tree shows the branch's changes against its base (branch commits, uncommitted and new files, deletions and renames), with the base editable from the Git column (RAM-007, RAM-008).
-- `corsia_avvia` can put an agent to work on an existing branch (RAM-018).
+- Compare a branch with its chosen base in the Git column, including new, deleted, renamed and uncommitted files. The file tree stays focused on navigation (RAM-007, RAM-008, RAM-019).
+- `corsia_avvia` can assign an existing branch to a separate agent, even without GitHub. Switching branches in the same folder keeps the chat and moves the activity indicator to the checked-out branch (RAM-018, RAM-020, RAM-021).
 
 ### Changed
 
 - No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
-- The first pill shows the main copy's branch name instead of "Main"; renaming a pill renames the branch (RAM-003, RAM-006).
+- The branch bar shows names without redundant badges. Renaming a tab renames the branch; closing it keeps your work (RAM-003, RAM-006, RAM-019, RAM-020).
 - The Git view of the project summary only shows status and points to the Git column.
 
 ### Removed
@@ -33,6 +33,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- The Git summary follows the active branch. In the project menu, X closes the worktree and “Review and integrate” stays separate (RAM-019, TPR-030a).
+- Reopen existing worktrees without duplicating them, including with remotes other than `origin`. On updated paired machines, closing and reopening a worktree persists on the machine hosting the project (RAM-020).
+- Each merged branch gets its own confirmation. Pushing no longer deletes remote branches, and a previous merge does not authorize discarding new commits (RAM-015, RAM-020).
 - You can delete a branch even when its lane is closed but its worktree remains. Studio removes only its own clean worktrees and warns you about ignored files to save first (RAM-015, RAM-016).
 - The Free models setup step and sync preferences show their labels in English and Italian; pool edits are saved in the order you make them (FREE-031, FREE-032).
 - Git operations always act on the open project even when Studio was started with `GIT_DIR` set, no longer hang on a credential prompt or a stuck hook, and never integrate a branch during a rebase or cherry-pick in progress (RAM-016).

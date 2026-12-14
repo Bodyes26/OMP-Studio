@@ -27,13 +27,16 @@ export interface BranchesMenuState {
 
 /**
  * Filtra i branch visualizzabili nel menu "Apri branch":
- * - esclude HEAD e origin/HEAD
+ * - esclude HEAD e <remote>/HEAD
  * - esclude il branch correntemente checked out in Principale
  * - esclude il branch principale (target) del repository (es. main)
  * - esclude branch gia' associati a un'altra corsia Studio aperta
  * - include branch locali disponibili
  * - include branch remoti non ancora tracciati localmente (es. origin/feat-c)
  * - include worktree esterni adottabili in place
+ *
+ * Il nome del remote non e' per forza `origin`: un repository con `upstream`
+ * deve riconoscere lo stesso ramo e il target anche li' (RAM-020).
  */
 export function filterOpenableBranches(
 	outcome: WorktreeListBranchesOutcome,
@@ -47,19 +50,16 @@ export function filterOpenableBranches(
 	}
 
 	const primary = outcome.primaryBranch.trim();
-	const primaryRemote = `origin/${primary}`;
 
 	return outcome.branches.filter((b) => {
-		if (b.name === 'HEAD' || b.name === 'origin/HEAD' || b.name.endsWith('/HEAD')) {
-			return false;
-		}
+		if (b.name === 'HEAD' || b.name.endsWith('/HEAD')) return false;
 		if (b.isPrimaryCheckout) return false;
-		if (b.name === primary || b.name === primaryRemote) return false;
-		if (b.managedLaneId) return false;
+		// `remote/branch`: il primo segmento e' il remote, non sempre `origin`.
+		// Senza slash la slice restituisce il nome intero.
 		const localName =
-			b.kind === 'remote' && b.name.startsWith('origin/')
-				? b.name.slice('origin/'.length)
-				: b.name;
+			b.kind === 'remote' ? b.name.slice(b.name.indexOf('/') + 1) : b.name;
+		if (localName === primary) return false;
+		if (b.managedLaneId) return false;
 		if (openBranches.has(localName) || openBranches.has(b.name)) return false;
 		return true;
 	});

@@ -15,9 +15,9 @@
 	import { projectStore, normalizeProjectPath, type Project } from '#lib/stores/projects.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 
-	let { project }: { project: Project } = $props();
+	let { project, onClose }: { project: Project; onClose: () => void } = $props();
 
-	const path = $derived(project.canonicalProjectPath ?? project.lane.workspacePath ?? '');
+	const path = $derived(project.lane.workspacePath ?? project.canonicalProjectPath ?? '');
 	const machine = $derived(project.machineId ?? LOCAL_MACHINE);
 	const api = $derived(gitApiFor(machine));
 	const snapshot = $derived(path ? gitStateStore.snapshotFor(path, machine) : null);
@@ -31,47 +31,51 @@
 	let reading = $state(false);
 	let error = $state<string | null>(null);
 
-	async function read(target: string) {
-		if (!target) return;
+	let request = 0;
+	async function read(target: string, owner: string) {
+		const id = ++request;
 		reading = true;
+		error = null;
+		pr = null;
 		try {
-			const state = await gitStateStore.load(target, { machine, force: true });
-			if (!state || target !== path) return;
-			error = null;
-			// La PR si legge solo quando il ramo ha un upstream: senza remoto
-			// non esiste una PR e la chiamata all'API sarebbe sprecata.
-			const status =
-				state.branch && state.upstream
-					? await api.prStatus(target, state.branch).catch(() => null)
-					: null;
-			if (target !== path) return;
-			pr = status;
-		} catch (failure) {
-			if (target !== path) return;
-			error = failure instanceof Error ? failure.message : String(failure);
+			const state = await gitStateStore.load(target, { machine: owner, force: true });
+			if (id !== request) return;
+			if (!state) {
+				error = m.git_remote_status_error();
+				return;
+			}
+			if (state.repoSlug && state.branch && state.upstream && !state.upstreamGone) {
+				const status = await api.prStatus(target, state.branch).catch(() => null);
+				if (id === request && state.branch === branch) pr = status;
+			}
 		} finally {
-			reading = false;
+			if (id === request) reading = false;
 		}
 	}
 
 	$effect(() => {
 		const target = path;
+		const owner = machine;
 		if (!target) return;
-		void untrack(() => read(target));
+		void untrack(() => read(target, owner));
 		const onRefresh = (event: Event) => {
 			const detail = (event as CustomEvent<{ projectPath?: string; machine?: string }>).detail;
 			if (detail?.projectPath && normalizeProjectPath(detail.projectPath).toLowerCase() !== normalizeProjectPath(target).toLowerCase()) {
 				return;
 			}
 			if (detail?.machine && detail.machine !== machine) return;
-			void read(target);
+			void read(target, owner);
 		};
 		window.addEventListener('git-status-refresh', onRefresh);
-		return () => window.removeEventListener('git-status-refresh', onRefresh);
+		return () => {
+			request++;
+			window.removeEventListener('git-status-refresh', onRefresh);
+		};
 	});
 
 	function openGitColumn() {
 		if (projectStore.activeProject?.id !== project.id) projectStore.setActive(project.id);
+		onClose();
 		window.dispatchEvent(new CustomEvent('studio-show-git'));
 	}
 </script>
@@ -85,8 +89,11 @@
 	{#if !path}
 		<p class="reason">{m.project_tabs_git_no_project()}</p>
 	{:else}
+		{#if snapshot?.isGit}
 		<div class="row counts">
-			{#if upstream}
+			{#if upstream && snapshot.upstreamGone}
+				<span class="muted">{m.gitcol_upstream_gone({ upstream })}</span>
+			{:else if upstream}
 				<span class="upstream" title={upstream}>{upstream}</span>
 				{#if behind > 0}
 					<span class="div"><IconArrowDown />{behind}</span>
@@ -125,6 +132,11 @@
 			</div>
 		{/if}
 
+		{:else if reading}
+			<StatusMark status="running" />
+		{:else if snapshot}
+			<p class="reason">{m.git_no_repo()}</p>
+		{/if}
 		{#if error}<p class="reason error">{error}</p>{/if}
 
 		<button type="button" class="ui-button ui-button-secondary open-column" onclick={openGitColumn}>

@@ -405,6 +405,7 @@ pub(crate) struct StudioConfig {
     pub base_ref: Option<String>,
     /// Ricevuta di integrazione (squash/merge registrato da Studio).
     pub integrated_commit: Option<String>,
+    pub integrated_source: Option<String>,
 }
 
 /// Tutte le chiavi `branch.<nome>.ompStudio*` in un solo processo: con 300
@@ -445,6 +446,7 @@ pub(crate) fn studio_config(root: &Path) -> Result<std::collections::HashMap<Str
             "ompstudiotargetbranch" => entry.target_branch = Some(value),
             "ompstudiobaseref" => entry.base_ref = Some(value),
             "ompstudiointegratedcommit" => entry.integrated_commit = Some(value),
+            "ompstudiointegratedsource" => entry.integrated_source = Some(value),
             _ => {}
         }
     }

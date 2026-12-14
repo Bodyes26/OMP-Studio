@@ -45,8 +45,37 @@ function entryKey(path: string, machine: MachineId): string {
 	return `${machine}|${normalizeProjectPath(path).toLowerCase()}`;
 }
 
+/**
+ * Rami tolti dalla barra dall'utente (RAM-020). La chiusura non tocca Git:
+ * vive qui, per progetto, e sopravvive al riavvio come le altre preferenze di
+ * interfaccia. L'elenco completo li mostra e li puo' rimettere in barra.
+ */
+const HIDDEN_STORAGE_KEY = 'omp.branch-pills.hidden.v1';
+
+function readHiddenBranches(): Record<string, Record<string, number>> {
+	if (typeof localStorage === 'undefined') return {};
+	try {
+		const parsed = JSON.parse(localStorage.getItem(HIDDEN_STORAGE_KEY) ?? '{}') as unknown;
+		if (!parsed || typeof parsed !== 'object') return {};
+		const result: Record<string, Record<string, number>> = {};
+		for (const [projectKey, branches] of Object.entries(parsed as Record<string, unknown>)) {
+			if (!branches || typeof branches !== 'object') continue;
+			const entries: Record<string, number> = {};
+			for (const [branch, at] of Object.entries(branches as Record<string, unknown>)) {
+				if (typeof at === 'number' && Number.isFinite(at)) entries[branch] = at;
+			}
+			if (Object.keys(entries).length > 0) result[projectKey] = entries;
+		}
+		return result;
+	} catch {
+		// localStorage illeggibile o pieno: la barra funziona senza preferenze.
+		return {};
+	}
+}
+
 class BranchStore {
 	entries = $state<Record<string, BranchEntry>>({});
+	private hidden = $state<Record<string, Record<string, number>>>(readHiddenBranches());
 	private listenersStarted = false;
 	private remoteListeners = new Map<string, () => void>();
 	private lastLoad = new Map<string, number>();
@@ -65,6 +94,38 @@ class BranchStore {
 
 	overviewFor(project: Project): BranchOverview | null {
 		return this.entryFor(project)?.overview ?? null;
+	}
+
+	/** Rami nascosti dalla barra: restano apribili dall'elenco completo. */
+	hiddenBranches(project: Project): readonly string[] {
+		return Object.keys(this.hidden[String(project.id)] ?? {});
+	}
+
+	hideBranch(project: Project, branch: string): void {
+		if (!branch) return;
+		const projectKey = String(project.id);
+		const current = this.hidden[projectKey] ?? {};
+		if (current[branch]) return;
+		this.hidden = { ...this.hidden, [projectKey]: { ...current, [branch]: Date.now() } };
+		this.saveHidden();
+	}
+
+	showBranch(project: Project, branch: string): void {
+		const projectKey = String(project.id);
+		const current = this.hidden[projectKey];
+		if (!current?.[branch]) return;
+		const { [branch]: _shown, ...rest } = current;
+		this.hidden = { ...this.hidden, [projectKey]: rest };
+		this.saveHidden();
+	}
+
+	private saveHidden(): void {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			localStorage.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(this.hidden));
+		} catch {
+			// Spazio esaurito o storage bloccato: la scelta vale per la sessione.
+		}
 	}
 
 	/** Prima lettura del progetto: idempotente, chiamabile da un `$effect`. */
@@ -202,9 +263,13 @@ class BranchStore {
 		const rootKey = normalizeProjectPath(root).toLowerCase();
 		for (const [key, entry] of Object.entries(this.entries)) {
 			if (entry.machine !== machine) continue;
-			const matches = entry.paths.some(
-				(path) => normalizeProjectPath(path).toLowerCase() === rootKey
-			);
+			// Il watcher notifica la radice Git anche per progetti aperti
+			// da una sottocartella e per i rispettivi worktree.
+			const matches = entry.paths.some((path) => {
+				const normalized = normalizeProjectPath(path).toLowerCase();
+				return normalized === rootKey || (normalized.startsWith(rootKey) &&
+					(normalized[rootKey.length] === '/' || normalized[rootKey.length] === '\\'));
+			});
 			if (!matches) continue;
 			this.scheduleReload(key);
 		}

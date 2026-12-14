@@ -478,17 +478,51 @@ fn git_path_arg(path: &Path) -> OsString {
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let left = path_string(left).unwrap_or_else(|_| left.to_string_lossy().into_owned());
-        let right = path_string(right).unwrap_or_else(|_| right.to_string_lossy().into_owned());
-        left.replace('/', "\\")
-            .eq_ignore_ascii_case(&right.replace('/', "\\"))
+    // Prima si risolvono link e forme alternative (`/tmp` contro
+    // `/private/tmp` su macOS): un worktree elencato da Git con una forma
+    // diversa da quella registrata da Studio sembrava sparito e apertura e
+    // chiusura rifiutavano la cartella giusta.
+    if left == right {
+        return true;
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        left == right
+    // Anche macOS puo' usare un volume case-sensitive. Non unificare due
+    // cartelle diverse abbassando il case prima di una rimozione.
+    matches!((left.canonicalize(), right.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Un rifiuto di scrittura nella cartella di destinazione e' quasi sempre un
+/// problema di autorizzazioni (genitore in sola lettura, sandbox macOS, volume
+/// di rete): il dettaglio di git da solo non dice quale cartella concedere.
+/// Il codice resta quello di git, cambia il messaggio.
+fn explain_destination_failure(error: WorktreeError, destination: &Path) -> WorktreeError {
+    let detail = error.detail.clone().unwrap_or_default().to_ascii_lowercase();
+    let denied = [
+        "permission denied",
+        "access is denied",
+        "accesso negato",
+        "operation not permitted",
+        "not permitted",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle));
+    if !denied {
+        return error;
     }
+    let folder = destination.parent().unwrap_or(destination);
+    WorktreeError::with_detail(
+        error.code,
+        crate::tr!(
+            format!(
+                "Non c'e' il permesso di creare il worktree accanto al repository ({}): concedi la scrittura alla cartella o sposta il progetto",
+                folder.display()
+            ),
+            format!(
+                "No permission to create the worktree next to the repository ({}): allow writing to the folder or move the project",
+                folder.display()
+            )
+        ),
+        error.detail.unwrap_or_default(),
+    )
 }
 
 /// `label_it`/`label_en` sono l'etichetta del percorso nelle due lingue: il
@@ -729,6 +763,66 @@ fn validate_base_commit(context: &RepositoryContext, value: &str) -> Result<Stri
         ));
     }
     Ok(resolved)
+}
+
+/// Base da registrare quando si RIAPRE una corsia Studio: quella originale,
+/// non il tip attuale. Registrare il tip farebbe credere a Studio che il ramo
+/// non porti lavoro proprio e la eliminazione potrebbe ripiegare su `-D`
+/// sopra commit mai integrati.
+fn reopen_base_commit(
+    context: &RepositoryContext,
+    branch: &str,
+    worktree: &Path,
+    target_branch: &str,
+) -> Result<String, WorktreeError> {
+    if let Some(base) = config_get(context, branch, "ompStudioBaseCommit")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        let output = run_git(
+            &context.repository_root,
+            &[
+                OsString::from("rev-parse"),
+                OsString::from("--verify"),
+                OsString::from("--quiet"),
+                OsString::from(format!("{base}^{{commit}}")),
+            ],
+        )?;
+        if output.status.success() {
+            let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !resolved.is_empty() {
+                return Ok(resolved);
+            }
+        }
+    }
+    // Base assente o non piu' risolvibile: il punto di fusione con il target
+    // rende visibile ogni commit proprio del ramo.
+    let target = format!("refs/heads/{target_branch}");
+    let merge_base = run_git(
+        worktree,
+        &[OsString::from("merge-base"), OsString::from(&target), OsString::from("HEAD")],
+    )?;
+    if merge_base.status.success() {
+        let resolved = String::from_utf8_lossy(&merge_base.stdout).trim().to_string();
+        if !resolved.is_empty() {
+            return Ok(resolved);
+        }
+    }
+    let tip = run_git(
+        &context.repository_root,
+        &[
+            OsString::from("rev-parse"),
+            OsString::from("--verify"),
+            OsString::from(&target),
+        ],
+    )?;
+    if tip.status.success() {
+        let resolved = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+        if !resolved.is_empty() {
+            return Ok(resolved);
+        }
+    }
+    resolve_head_commit(worktree)
 }
 
 fn resolve_head_commit(cwd: &Path) -> Result<String, WorktreeError> {
@@ -1144,28 +1238,21 @@ fn registered_values_from(
     )
 }
 
-/// Branch di corsia registrato da Studio per la cartella `root`, con il nome
-/// atteso `.omp-wt-<repo>-<corsia>`: e' la prova che una cartella che Git non
-/// elenca piu' (o che non esiste piu') era davvero un worktree di Studio.
+/// Branch di corsia registrato da Studio per la cartella `root`: la prova che
+/// una cartella che Git non elenca piu' (o che non esiste piu') era davvero un
+/// worktree di Studio. Bastano il namespace dei nomi, il branch di corsia e la
+/// registrazione che punta proprio a `root`: l'id corsia nella cartella puo'
+/// essere quello vecchio dopo una riapertura (RAM-020).
 fn registration_for_root(
     context: &RepositoryContext,
     root: &Path,
 ) -> Result<Option<String>, WorktreeError> {
-    let file_name = root.file_name().and_then(|name| name.to_str());
+    if !is_studio_worktree_name(context, root) {
+        return Ok(None);
+    }
     for (branch, registration) in branch_registrations(context)? {
-        let (managed, lane_id, _, _) = registered_values_from(Some(&registration), root);
-        let Some(lane_id) = lane_id.filter(|_| managed) else {
-            continue;
-        };
-        let expected_name = format!(
-            "{}{}-{}",
-            WORKTREE_PREFIX,
-            repository_slug(&context.repository_name),
-            lane_id
-        );
-        if branch == format!("{}{}", LANE_BRANCH_PREFIX, lane_id)
-            && file_name == Some(expected_name.as_str())
-        {
+        let (managed, _, _, _) = registered_values_from(Some(&registration), root);
+        if managed && branch.starts_with(LANE_BRANCH_PREFIX) {
             return Ok(Some(branch));
         }
     }
@@ -1284,28 +1371,41 @@ fn list_branches_sync(args: ListBranchesArgs) -> Result<BranchListOutcome, Workt
         .filter(|l| !l.is_empty())
         .collect();
 
-    // Branch remoti da origin
-    let remote_output = run_git(
-        &context.repository_root,
-        &git_args(&["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"]),
-    )?;
-    let remote_names: Vec<String> = if remote_output.status.success() {
-        let text = String::from_utf8_lossy(&remote_output.stdout);
-        text.lines()
-            .map(|l| l.trim_end_matches('\r').trim().to_string())
-            .filter(|name| {
-                if name.is_empty() || name == "origin/HEAD" || name.ends_with("/HEAD") {
-                    return false;
-                }
-                if let Some(short) = name.strip_prefix("origin/") {
-                    !local_names.iter().any(|loc| loc == short)
-                } else {
-                    true
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
+    // Branch remoti di OGNI remote: il nome del remote non e' un dettaglio del
+    // provider (origin puo' essere GitLab, un server aziendale o un percorso
+    // locale). Fissare `refs/remotes/origin` rendeva invisibili e non apribili
+    // i rami degli altri remote.
+    let remote_names: Vec<String> = {
+        // Ref completa e non `:short`: con un locale che contiene `/` il nome
+        // abbreviato diventerebbe ambiguo (`remotes/upstream/x`).
+        let output = run_git(
+            &context.repository_root,
+            &git_args(&["for-each-ref", "--format=%(refname)", "refs/remotes"]),
+        )?;
+        if !output.status.success() {
+            Vec::new()
+        } else {
+            let text = String::from_utf8_lossy(&output.stdout);
+            text.lines()
+                .filter_map(|line| {
+                    line.trim_end_matches('\r')
+                        .trim()
+                        .strip_prefix("refs/remotes/")
+                })
+                .filter_map(|name| {
+                    let (remote, short) = name.split_once('/')?;
+                    if remote.is_empty() || short.is_empty() || short == "HEAD" {
+                        return None;
+                    }
+                    // Un ramo remoto coperto da un ramo locale omonimo non e'
+                    // una cosa da aprire: il locale e' gia' quello.
+                    if local_names.iter().any(|local| local == short) {
+                        return None;
+                    }
+                    Some(name.to_string())
+                })
+                .collect()
+        }
     };
 
     let mut branches = Vec::new();
@@ -1405,12 +1505,8 @@ fn create_sync(args: CreateWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
     let context = discover_repository(&args.project_path)?;
     ensure_repository_has_commit(&context)?;
     let inspection = inspect_sync_with_context(&context)?;
-    if inspection.head_state == RepositoryHeadState::Detached {
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::DetachedHead,
-            crate::tr!("Il repository e' in detached HEAD: selezionare un branch target prima di creare la corsia", "The repository is in detached HEAD: select a target branch before creating the lane"),
-        ));
-    }
+    // Il target e' esplicito e validato piu' sotto: un checkout principale
+    // staccato non impedisce di lavorare in una corsia isolata (RAM-020).
     if inspection.head_state == RepositoryHeadState::Unborn {
         return Err(WorktreeError::new(
             WorktreeErrorCode::NoCommits,
@@ -1481,7 +1577,8 @@ fn create_sync(args: CreateWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         ],
         WorktreeErrorCode::GitCommandFailed,
         crate::tr!("Git non ha creato il worktree", "Git did not create the worktree"),
-    )?;
+    )
+    .map_err(|error| explain_destination_failure(error, &path))?;
 
     let canonical_path = match path.canonicalize() {
         Ok(path) => path,
@@ -1541,17 +1638,72 @@ fn create_sync(args: CreateWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
     })
 }
 
+/// `remote/nome` -> `(remote, nome)` sui remote davvero configurati.
+///
+/// Il nome del remote non e' per forza `origin`: un repository puo' venire da
+/// GitLab, da un server aziendale o da una cartella locale, e il remote puo'
+/// chiamarsi `upstream`. Fissare `origin/` rendeva non apribili i rami degli
+/// altri remote. Con piu' prefissi possibili vince il piu' lungo.
+fn split_remote_branch(
+    context: &RepositoryContext,
+    branch: &str,
+) -> Result<(String, String), WorktreeError> {
+    let output = require_git(
+        &context.repository_root,
+        &git_args(&["remote"]),
+        WorktreeErrorCode::GitCommandFailed,
+        crate::tr!("Impossibile leggere i remote del repository", "Cannot read the repository remotes"),
+    )?;
+    let mut candidate: Option<(String, String)> = None;
+    for remote in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|remote| !remote.is_empty())
+    {
+        let prefix = format!("{remote}/");
+        let Some(short) = branch.strip_prefix(&prefix).filter(|short| !short.is_empty()) else {
+            continue;
+        };
+        let longer = candidate
+            .as_ref()
+            .map(|(best, _)| remote.len() > best.len())
+            .unwrap_or(true);
+        if longer {
+            candidate = Some((remote.to_string(), short.to_string()));
+        }
+    }
+    let Some((remote, short)) = candidate else {
+        return Err(WorktreeError::with_detail(
+            WorktreeErrorCode::InvalidPath,
+            crate::tr!("Ramo remoto non valido", "Invalid remote branch"),
+            branch.to_string(),
+        ));
+    };
+    let reference = format!("refs/remotes/{remote}/{short}");
+    let exists = run_git(
+        &context.repository_root,
+        &[
+            OsString::from("show-ref"),
+            OsString::from("--verify"),
+            OsString::from("--quiet"),
+            OsString::from(&reference),
+        ],
+    )?;
+    if !exists.status.success() {
+        return Err(WorktreeError::with_detail(
+            WorktreeErrorCode::InvalidPath,
+            crate::tr!("Il ramo remoto non esiste", "The remote branch does not exist"),
+            format!("{remote}/{short}"),
+        ));
+    }
+    Ok((remote, short))
+}
+
 fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> {
     let _mutation = worktree_mutation_lock();
     let context = discover_repository(&args.project_path)?;
     ensure_repository_has_commit(&context)?;
     let inspection = inspect_sync_with_context(&context)?;
-    if inspection.head_state == RepositoryHeadState::Detached {
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::DetachedHead,
-            crate::tr!("Il repository e' in detached HEAD: selezionare un branch target prima di adottare il branch", "The repository is in detached HEAD: select a target branch before adopting the branch"),
-        ));
-    }
     if inspection.head_state == RepositoryHeadState::Unborn {
         return Err(WorktreeError::new(
             WorktreeErrorCode::NoCommits,
@@ -1559,21 +1711,61 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         ));
     }
 
-    let target_branch = inspection
-        .current_branch
-        .clone()
-        .unwrap_or_else(|| "main".to_string());
-    let target_branch = validate_target_branch(&context, &target_branch)?;
     let lane_id = validate_lane_id(&args.lane_id)?.to_string();
 
-    let local_branch = match args.kind {
-        BranchKind::Remote => args
-            .branch
-            .strip_prefix("origin/")
-            .unwrap_or(&args.branch)
-            .to_string(),
-        BranchKind::Local => args.branch.clone(),
+    // Il ramo remoto porta il nome del SUO remote, non sempre `origin/`.
+    let remote_target = match args.kind {
+        BranchKind::Remote => Some(split_remote_branch(&context, args.branch.trim())?),
+        BranchKind::Local => None,
     };
+    let local_branch = match &remote_target {
+        Some((_, short)) => short.clone(),
+        None => args.branch.clone(),
+    };
+
+    let registrations = branch_registrations(&context)?;
+    let registration = registrations.get(&local_branch);
+    let registered_managed = registration
+        .and_then(|reg| reg.managed.as_deref())
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let registered_adopted = registration
+        .and_then(|reg| reg.adopted.as_deref())
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let registered_path = registration
+        .and_then(|reg| reg.worktree.as_deref())
+        .map(Path::new);
+
+    // Target dell'integrazione: per una corsia Studio gia' registrata vale
+    // quello originale (la copia principale puo' nel frattempo essere passata
+    // su un altro ramo); altrimenti il ramo della copia principale, poi quello
+    // registrato e infine il ramo convenzionale. Con HEAD staccato non si
+    // rifiuta a priori: si usa il target registrato (RAM-020).
+    let registered_target = config_get(&context, &local_branch, "ompStudioTargetBranch")?
+        .filter(|value| branch_exists(&context, value).unwrap_or(false));
+    let stored_target = if registered_managed {
+        registered_target.clone()
+    } else {
+        None
+    };
+    let target_candidate = stored_target
+        .or_else(|| inspection.current_branch.clone())
+        .or(registered_target)
+        .or_else(|| {
+            ["main", "master", "trunk", "develop"]
+                .into_iter()
+                .find(|name| branch_exists(&context, name).unwrap_or(false))
+                .map(str::to_string)
+        })
+        .ok_or_else(|| {
+            WorktreeError::new(
+                WorktreeErrorCode::DetachedHead,
+                crate::tr!(
+                    "Il repository e' in detached HEAD e non ha un ramo target: seleziona o crea un ramo prima di aprire la corsia",
+                    "The repository is in detached HEAD and has no target branch: select or create a branch before opening the lane"
+                ),
+            )
+        })?;
+    let target_branch = validate_target_branch(&context, &target_candidate)?;
 
     require_git(
         &context.repository_root,
@@ -1600,26 +1792,37 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         ));
     }
 
-    let registrations = branch_registrations(&context)?;
-    if let Some(reg) = registrations.get(&local_branch) {
-        if reg.managed.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-            return Err(WorktreeError::new(
-                WorktreeErrorCode::BranchCollision,
-                crate::tr!(
-                    format!("Il branch '{}' e' gia' gestito in un'altra corsia Studio", local_branch),
-                    format!("Branch '{}' is already managed by another Studio lane", local_branch)
-                ),
-            ));
-        }
-    }
-
     let worktrees = porcelain_worktrees(&context)?;
     let existing_wt = worktrees
         .into_iter()
         .find(|wt| wt.branch.as_deref() == Some(&local_branch));
+    let existing_canonical = existing_wt
+        .as_ref()
+        .map(|wt| wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone()));
+
+    if registered_managed {
+        // Riapertura di una corsia Studio rimasta senza voce nello store: il
+        // worktree esiste ancora e il branch e' suo. Si riusa, non si rifiuta
+        // (RAM-020: riaprire senza perdere file). Il conflitto resta vero solo
+        // se la registrazione punta a un'ALTRA cartella ancora esistente:
+        // sono due copie fisiche dello stesso ramo e adottarne una
+        // distruggerebbe il lavoro dell'altra.
+        if let (Some(registered), Some(existing)) = (registered_path, existing_canonical.as_deref())
+        {
+            if registered.exists() && !same_path(registered, existing) {
+                return Err(WorktreeError::new(
+                    WorktreeErrorCode::BranchCollision,
+                    crate::tr!(
+                        format!("Il branch '{}' e' gia' gestito da un altro worktree Studio", local_branch),
+                        format!("Branch '{}' is already managed by another Studio worktree", local_branch)
+                    ),
+                ));
+            }
+        }
+    }
 
     if let Some(existing) = existing_wt {
-        // Adozione in-place di un worktree esterno gia' presente
+        // Adozione in-place di un worktree gia' presente (Studio o esterno)
         let canonical_path = existing.path.canonicalize().unwrap_or_else(|_| existing.path.clone());
         if same_path(&canonical_path, &context.repository_root) {
             return Err(WorktreeError::new(
@@ -1634,7 +1837,11 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
                 crate::tr!("Il worktree esistente non contiene la sottocartella aperta in Studio", "The existing worktree does not contain the folder opened in Studio"),
             ));
         }
-        let base_commit = resolve_head_commit(&canonical_path)?;
+        let base_commit = if registered_managed {
+            reopen_base_commit(&context, &local_branch, &canonical_path, &target_branch)?
+        } else {
+            resolve_head_commit(&canonical_path)?
+        };
         register_worktree(
             &context,
             &local_branch,
@@ -1643,7 +1850,12 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             &target_branch,
             &canonical_path,
         )?;
-        config_set(&context, &local_branch, "ompStudioAdopted", "true")?;
+        // Un worktree creato da Studio resta suo (non «adottato»: liberarlo in
+        // sicurezza alla chiusura); un worktree esterno diventa adottato.
+        let adopted = registered_adopted || !registered_managed;
+        if adopted {
+            config_set(&context, &local_branch, "ompStudioAdopted", "true")?;
+        }
 
         Ok(WorktreeInfo {
             worktree_path: path_string(&canonical_path)?,
@@ -1658,7 +1870,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             target_branch: Some(target_branch),
             locked_reason: existing.locked_reason,
             prunable_reason: existing.prunable_reason,
-            adopted: true,
+            adopted,
         })
     } else {
         // Creazione di un nuovo worktree isolato sotto context.parent
@@ -1699,7 +1911,8 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
                     ],
                     WorktreeErrorCode::GitCommandFailed,
                     crate::tr!("Git non ha creato il worktree per il branch locale", "Git did not create the worktree for the local branch"),
-                )?;
+                )
+                .map_err(|error| explain_destination_failure(error, &path))?;
             }
             BranchKind::Remote => {
                 if branch_exists(&context, &local_branch)? {
@@ -1711,6 +1924,15 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
                         ),
                     ));
                 }
+                let Some((remote, short)) = remote_target.as_ref() else {
+                    return Err(WorktreeError::new(
+                        WorktreeErrorCode::InvalidPath,
+                        crate::tr!("Ramo remoto non valido", "Invalid remote branch"),
+                    ));
+                };
+                // Ref completa: un tag omonimo non deve mai essere scambiato
+                // per il ramo remoto.
+                let reference = format!("refs/remotes/{remote}/{short}");
                 require_git_with_timeout(
                     &context.repository_root,
                     &[
@@ -1720,11 +1942,12 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
                         OsString::from("-b"),
                         OsString::from(&local_branch),
                         git_path_arg(&path),
-                        OsString::from(&args.branch),
+                        OsString::from(&reference),
                     ],
                     WorktreeErrorCode::GitCommandFailed,
                     crate::tr!("Git non ha creato il worktree per il branch remoto", "Git did not create the worktree for the remote branch"),
-                )?;
+                )
+                .map_err(|error| explain_destination_failure(error, &path))?;
             }
         }
 
@@ -1763,7 +1986,11 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             ));
         }
 
-        let base_commit = resolve_head_commit(&canonical_path)?;
+        let base_commit = if registered_managed {
+            reopen_base_commit(&context, &local_branch, &canonical_path, &target_branch)?
+        } else {
+            resolve_head_commit(&canonical_path)?
+        };
         if let Err(error) = register_worktree(
             &context,
             &local_branch,
@@ -1776,10 +2003,13 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             let _ = prune_worktrees(&context);
             return Err(error);
         }
-        if let Err(error) = config_set(&context, &local_branch, "ompStudioAdopted", "true") {
-            let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&canonical_path)]);
-            let _ = prune_worktrees(&context);
-            return Err(error);
+        let adopted = registered_adopted || !registered_managed;
+        if adopted {
+            if let Err(error) = config_set(&context, &local_branch, "ompStudioAdopted", "true") {
+                let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&canonical_path)]);
+                let _ = prune_worktrees(&context);
+                return Err(error);
+            }
         }
 
         Ok(WorktreeInfo {
@@ -1795,7 +2025,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             target_branch: Some(target_branch),
             locked_reason: None,
             prunable_reason: None,
-            adopted: true,
+            adopted,
         })
     }
 }
@@ -1830,19 +2060,17 @@ pub(crate) fn resolve_managed_worktree(
             crate::tr!("Il checkout principale non e' una corsia", "The main checkout is not a lane"),
         ));
     }
-    let lane_id = managed_lane_id(context, &canonical_path, &entry)?;
+    let _lane_id = managed_lane_id(context, &canonical_path, &entry)?;
     let branch = entry.branch.as_deref().unwrap_or_default();
     let is_adopted = config_get(context, branch, "ompStudioAdopted")?
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
 
     if !is_adopted {
-        let expected_name = format!(
-            "{}{}-{}",
-            WORKTREE_PREFIX,
-            repository_slug(&context.repository_name),
-            lane_id
-        );
-        if canonical_path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
+        // Lo spazio dei nomi Studio, non l'id corsia esatto: dopo una
+        // riapertura (RAM-020) la cartella conserva l'id con cui era nata,
+        // mentre la registrazione porta il nuovo. Pretendere l'uguaglianza
+        // rendeva il worktree riaperto impossibile da chiudere.
+        if !is_studio_worktree_name(context, &canonical_path) {
             return Err(WorktreeError::new(
                 WorktreeErrorCode::UnsafeWorktreePath,
                 crate::tr!("Il nome del worktree non corrisponde alla registrazione Studio", "The worktree name does not match the Studio registration"),
@@ -1861,6 +2089,20 @@ pub(crate) fn resolve_managed_worktree(
     Ok((canonical_path, entry))
 }
 
+/// Nome nel namespace dei worktree creati da Studio (`.omp-wt-<repo>-...`),
+/// senza pretendere l'id corsia corrente: la cartella nata con un id resta
+/// valida quando la corsia viene riaperta con un id nuovo.
+fn is_studio_worktree_name(context: &RepositoryContext, path: &Path) -> bool {
+    let prefix = format!(
+        "{}{}-",
+        WORKTREE_PREFIX,
+        repository_slug(&context.repository_name)
+    );
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.len() > prefix.len() && name.starts_with(&prefix))
+}
+
 fn not_listed_error() -> WorktreeError {
     WorktreeError::new(
         WorktreeErrorCode::UnmanagedWorktree,
@@ -1875,6 +2117,31 @@ fn listed_worktree(
     Ok(porcelain_worktrees(context)?
         .into_iter()
         .find(|entry| same_path(&entry.path, root)))
+}
+
+/// Worktree elencato da Git che contiene `supplied` (la radice o la
+/// sottocartella del workspace aperto). Serve a distinguere un worktree
+/// esterno, che l'utente puo' chiudere, da una cartella qualsiasi, che non si
+/// tocca mai.
+fn listed_worktree_for_supplied(
+    context: &RepositoryContext,
+    supplied: &str,
+) -> Result<Option<(PathBuf, PorcelainWorktree)>, WorktreeError> {
+    let supplied = validate_supplied_path(supplied)?;
+    let supplied_canonical = canonical_directory(supplied, "Percorso worktree", "worktree path")?;
+    for entry in porcelain_worktrees(context)? {
+        let canonical = entry
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| entry.path.clone());
+        if canonical == supplied_canonical
+            || (!context.relative_subpath.as_os_str().is_empty()
+                && canonical.join(&context.relative_subpath) == supplied_canonical)
+        {
+            return Ok(Some((canonical, entry)));
+        }
+    }
+    Ok(None)
 }
 
 fn managed_lane_id(
@@ -2132,14 +2399,8 @@ fn remove_missing_worktree(
     let Some(entry) = listed_worktree(context, root)? else {
         return prune_worktrees(context);
     };
-    let lane_id = managed_lane_id(context, root, &entry)?;
-    let expected_name = format!(
-        "{}{}-{}",
-        WORKTREE_PREFIX,
-        repository_slug(&context.repository_name),
-        lane_id
-    );
-    if root.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
+    managed_lane_id(context, root, &entry)?;
+    if !is_studio_worktree_name(context, root) {
         return Err(WorktreeError::new(
             WorktreeErrorCode::UnsafeWorktreePath,
             crate::tr!("Il nome del worktree non corrisponde alla registrazione Studio", "The worktree name does not match the Studio registration"),
@@ -2231,6 +2492,93 @@ fn remove_orphan_folder(
     prune_worktrees(context)
 }
 
+/// Chiusura di un worktree esterno elencato da Git: rimuove la sola cartella,
+/// pulita, senza toccare il branch (i commit restano nel repository comune) e
+/// senza scrivere metadati Studio. Modifiche, file non tracciati e file
+/// ignorati bloccano la chiusura: chiudere non deve mai significare perdere
+/// file.
+fn remove_external_worktree(
+    context: &RepositoryContext,
+    root: PathBuf,
+    entry: PorcelainWorktree,
+    stop_processes: bool,
+) -> Result<(), WorktreeError> {
+    if same_path(&root, &context.repository_root) {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::UnmanagedWorktree,
+            crate::tr!("Il checkout principale non e' un worktree da chiudere", "The main checkout is not a worktree to close"),
+        ));
+    }
+    if entry.locked_reason.is_some() {
+        return Err(WorktreeError::with_detail(
+            WorktreeErrorCode::WorktreeLocked,
+            crate::tr!("Il worktree e' bloccato da Git e non puo' essere rimosso", "The worktree is locked by Git and cannot be removed"),
+            entry.locked_reason.unwrap_or_default(),
+        ));
+    }
+    if entry.branch.is_none() {
+        return Err(not_listed_error());
+    }
+    ensure_clean_for_removal(&root, &[])?;
+    // `git status` non elenca i file ignorati, ma `worktree remove` li
+    // cancella insieme alla cartella: vanno spostati prima, come per la
+    // liberazione di un ramo.
+    let ignored = require_git(
+        &root,
+        &git_args(&[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ]),
+        WorktreeErrorCode::GitCommandFailed,
+        crate::tr!("Impossibile controllare i file ignorati", "Cannot check ignored files"),
+    )?;
+    if !ignored.stdout.is_empty() {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::DirtyWorktree,
+            crate::tr!(
+                "Il worktree esterno contiene file ignorati: spostali prima di chiuderlo",
+                "The external worktree contains ignored files: move them before closing it"
+            ),
+        ));
+    }
+    if stop_or_refuse_processes(&root, stop_processes)? {
+        // Ricontrolla anche gli ignorati scritti alla chiusura del processo.
+        return remove_external_worktree(context, root, entry, false);
+    }
+    let output = run_git(
+        &context.repository_root,
+        &[
+            OsString::from("worktree"),
+            OsString::from("remove"),
+            OsString::from("--"),
+            git_path_arg(&root),
+        ],
+    )?;
+    if !output.status.success() {
+        let detail = output_detail(&output);
+        let lower = detail.to_ascii_lowercase();
+        let code = if lower.contains("lock")
+            || lower.contains("in use")
+            || lower.contains("permission denied")
+            || lower.contains("accesso negato")
+        {
+            WorktreeErrorCode::WorktreeInUse
+        } else {
+            WorktreeErrorCode::GitCommandFailed
+        };
+        return Err(WorktreeError::with_detail(
+            code,
+            crate::tr!("Git ha rifiutato la chiusura sicura del worktree; nessun --force e' stato usato", "Git refused the safe worktree close; no --force was used"),
+            detail,
+        ));
+    }
+    prune_worktrees(context)
+}
+
 /// Senza una corsia aperta non c'e' consenso a fermare processi, eliminare
 /// copie locali o ripulire cartelle non piu' registrate.
 pub(crate) fn remove_branch_checkout(
@@ -2296,6 +2644,22 @@ fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
     let (canonical_path, entry) = match resolve_managed_worktree(&context, &worktree_path) {
         Ok(resolved) => resolved,
         Err(err) => {
+            // Worktree elencato da Git ma senza registrazione Studio: e' un
+            // worktree esterno e chiuderlo non richiede GitHub. Si rimuove
+            // solo la cartella pulita; branch e file locali restano intatti
+            // (RAM-020).
+            if let Some((root, entry)) =
+                listed_worktree_for_supplied(&context, &worktree_path)?
+            {
+                let managed = match entry.branch.as_deref() {
+                    Some(branch) => config_get(&context, branch, "ompStudioManaged")?
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true")),
+                    None => false,
+                };
+                if !managed {
+                    return remove_external_worktree(&context, root, entry, args.stop_processes);
+                }
+            }
             if let Ok(root) = confined_lane_root(&context, &worktree_path) {
                 if listed_worktree(&context, &root)?.is_none() {
                     return remove_orphan_folder(&context, &root, args.stop_processes);
@@ -4017,14 +4381,53 @@ mod tests {
     }
 
     fn create_remote_branch(repo: &TestRepository, remote_bare_name: &str, branch: &str, sha: &str) {
+        create_remote_branch_in(repo, "origin", remote_bare_name, branch, sha);
+    }
+
+    /// Crea il ramo nel bare e il ref di tracking del remote indicato: un
+    /// repository puo' avere piu' remote e non devono chiamarsi `origin`.
+    fn create_remote_branch_in(
+        repo: &TestRepository,
+        remote: &str,
+        remote_bare_name: &str,
+        branch: &str,
+        sha: &str,
+    ) {
         let bare = repo.container.join(remote_bare_name);
         let bare_ref = bare.join("refs").join("heads").join(branch);
         fs::create_dir_all(bare_ref.parent().unwrap()).unwrap();
         fs::write(bare_ref, format!("{}\n", sha)).unwrap();
 
-        let tracking_ref = repo.root.join(".git").join("refs").join("remotes").join("origin").join(branch);
+        let tracking_ref = repo
+            .root
+            .join(".git")
+            .join("refs")
+            .join("remotes")
+            .join(remote)
+            .join(branch);
         fs::create_dir_all(tracking_ref.parent().unwrap()).unwrap();
         fs::write(tracking_ref, format!("{}\n", sha)).unwrap();
+    }
+
+    /// Secondo remote bare dentro il container del test, con URL locale (un
+    /// server non GitHub si comporta allo stesso modo davanti a Git).
+    fn add_bare_remote(repo: &TestRepository, name: &str) -> PathBuf {
+        let bare_name = format!("{}_{}.git", name, "remote");
+        test_git(
+            &repo.container,
+            &[
+                "-c",
+                "init.defaultRefFormat=files",
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                "--object-format=sha1",
+                &bare_name,
+            ],
+        );
+        let bare = repo.container.join(&bare_name);
+        add_remote(&repo.root, name, &path_string(&bare).unwrap());
+        bare
     }
 
     fn create_args(repo: &TestRepository, lane_id: &str) -> CreateWorktreeArgs {
@@ -4264,8 +4667,30 @@ mod tests {
         test_git(&detached.root, &["checkout", "--detach"]);
         let inspection = inspect_sync(&path_string(&detached.root).unwrap()).unwrap();
         assert_eq!(inspection.head_state, RepositoryHeadState::Detached);
-        let create_error = create_sync(create_args(&detached, "detached-03")).unwrap_err();
-        assert_eq!(create_error.code, WorktreeErrorCode::DetachedHead);
+        // Il target e' esplicito: una copia principale staccata non impedisce
+        // di creare una corsia isolata (RAM-020).
+        let created = create_sync(create_args(&detached, "detached-03")).unwrap();
+        assert_eq!(created.branch.as_deref(), Some("omp/lane-detached-03"));
+        assert!(Path::new(&created.worktree_path).exists());
+        let mut bogus = create_args(&detached, "detached-04");
+        bogus.target_branch = "inesistente".to_string();
+        let create_error = create_sync(bogus).unwrap_err();
+        assert_eq!(create_error.code, WorktreeErrorCode::InvalidTargetBranch);
+
+        // Senza target esplicito ne' ramo convenzionale l'apertura resta un
+        // errore dichiarato, non un target inventato.
+        let lone = repository(true);
+        create_test_branch(&lone.root, "feat-solo");
+        test_git(&lone.root, &["checkout", "--detach"]);
+        test_git(&lone.root, &["branch", "-D", "main"]);
+        let errors = attach_sync(AttachWorktreeArgs {
+            project_path: path_string(&lone.root).unwrap(),
+            branch: "feat-solo".to_string(),
+            lane_id: "detached-05".to_string(),
+            kind: BranchKind::Local,
+        })
+        .unwrap_err();
+        assert_eq!(errors.code, WorktreeErrorCode::DetachedHead);
     }
 
     fn write_file(path: &Path, contents: &str) {
@@ -5063,6 +5488,42 @@ mod tests {
         req.target_branch = Some("inesistente".to_string());
         let err = lane_integrate::land_sync(req).unwrap_err();
         assert_eq!(err.code, WorktreeErrorCode::InvalidTargetBranch);
+    }
+
+    #[test]
+    fn integra_e_chiude_due_lavori_paralleli_con_origin_non_github() {
+        let repo = repository_with_remote();
+        let start = |id| {
+            let mut args = create_args(&repo, id);
+            args.project_path = path_string(&repo.root).unwrap();
+            create_sync(args).unwrap()
+        };
+        let a = start("job-a");
+        let b = start("job-b");
+        for (lane, name) in [(&a, "a.txt"), (&b, "b.txt")] {
+            fs::write(Path::new(&lane.worktree_path).join(name), name).unwrap();
+            assert!(!repo.root.join(name).exists());
+        }
+        for (lane, id, name) in [(&a, "job-a", "a.txt"), (&b, "job-b", "b.txt")] {
+            let outcome = lane_integrate::land_sync(land_request(
+                &repo, &lane.worktree_path, id, "Integra lavoro",
+            )).unwrap();
+            assert!(matches!(outcome, WorktreeLandOutcome::Integrated { .. }));
+            remove_sync(remove_request(&repo, &lane.workspace_path)).unwrap();
+            lane_integrate::delete_lane_branch_sync(delete_branch_request(&repo, id, true, false))
+                .unwrap();
+            assert!(!Path::new(&lane.worktree_path).exists());
+            assert!(!lane_branch_exists(&repo, &format!("omp/lane-{id}")));
+            assert_eq!(fs::read_to_string(repo.root.join(name)).unwrap(), name);
+            if id == "job-a" {
+                assert!(!repo.root.join("b.txt").exists());
+                assert_eq!(
+                    fs::read_to_string(Path::new(&b.worktree_path).join("b.txt")).unwrap(),
+                    "b.txt"
+                );
+            }
+        }
+        assert_eq!(fs::read_to_string(repo.root.join("a.txt")).unwrap(), "a.txt");
     }
 
     /// Due worktree vivi insieme: file distinti, main pulito, niente junction
@@ -5942,7 +6403,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellazione_remota_differita_registrata_ed_eseguita() {
+    fn integra_ramo_adottato_senza_programmare_eliminazioni_remote() {
         let repo = repository_with_remote();
         let commit = repo.commit.clone().unwrap();
         create_test_branch(&repo.root, "feat-del");
@@ -5964,24 +6425,13 @@ mod tests {
             "land del",
         ))
         .unwrap();
-        match outcome {
-            WorktreeLandOutcome::Integrated {
-                pending_remote_delete,
-                ..
-            } => {
-                assert!(pending_remote_delete.contains(&"feat-del".to_string()));
-            }
-            other => panic!("Atteso Integrated, ottenuto {:?}", other),
-        };
-
-        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
-        let pending = lane_integrate::get_pending_remote_deletions(&context).unwrap();
-        assert!(pending.contains(&"feat-del".to_string()));
-
-        crate::github::sync::execute_pending_remote_deletions(&repo.root);
-
-        let pending_after = lane_integrate::get_pending_remote_deletions(&context).unwrap();
-        assert!(!pending_after.contains(&"feat-del".to_string()));
+        assert!(matches!(outcome, WorktreeLandOutcome::Integrated { .. }));
+        let pending = run_git(
+            &repo.root,
+            &git_args(&["config", "--local", "--get-all", "omp-studio.pendingRemoteDelete"]),
+        ).unwrap();
+        assert_eq!(pending.status.code(), Some(1));
+        assert!(lane_branch_exists(&repo, "feat-del"));
     }
 
     #[test]
@@ -6013,6 +6463,296 @@ mod tests {
             .unwrap();
         assert_eq!(remote_entry.kind, BranchKind::Remote);
         assert!(remote_entry.checked_out_path.is_none());
+    }
+
+    #[test]
+    fn elenca_i_rami_remoti_di_ogni_remote_non_solo_origin() {
+        let repo = repository_with_remote();
+        let commit = repo.commit.clone().unwrap();
+        add_bare_remote(&repo, "upstream");
+        create_remote_branch_in(&repo, "upstream", "upstream_remote.git", "solo-upstream", &commit);
+        create_remote_branch(&repo, "bare_remote.git", "solo-origin", &commit);
+
+        let outcome = list_branches_sync(ListBranchesArgs {
+            project_path: path_string(&repo.root).unwrap(),
+        })
+        .unwrap();
+
+        let upstream = outcome
+            .branches
+            .iter()
+            .find(|entry| entry.name == "upstream/solo-upstream")
+            .expect("il ramo del remote non origin deve comparire");
+        assert_eq!(upstream.kind, BranchKind::Remote);
+        let origin = outcome
+            .branches
+            .iter()
+            .find(|entry| entry.name == "origin/solo-origin")
+            .expect("il ramo di origin deve restare elencato");
+        assert_eq!(origin.kind, BranchKind::Remote);
+        assert!(!outcome
+            .branches
+            .iter()
+            .any(|entry| entry.name.ends_with("/HEAD")));
+    }
+
+    #[test]
+    fn attach_ramo_remoto_di_remote_non_origin_crea_tracking() {
+        let repo = repository_with_remote();
+        let commit = repo.commit.clone().unwrap();
+        add_bare_remote(&repo, "upstream");
+        create_remote_branch_in(&repo, "upstream", "upstream_remote.git", "feat-up", &commit);
+
+        let created = attach_sync(AttachWorktreeArgs {
+            project_path: path_string(&repo.nested).unwrap(),
+            branch: "upstream/feat-up".to_string(),
+            lane_id: "at08".to_string(),
+            kind: BranchKind::Remote,
+        })
+        .unwrap();
+
+        assert_eq!(created.branch.as_deref(), Some("feat-up"));
+        assert!(Path::new(&created.worktree_path).exists());
+        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
+        assert!(branch_exists(&context, "feat-up").unwrap());
+        let remote = test_git(&repo.root, &["config", "--get", "branch.feat-up.remote"]);
+        assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), "upstream");
+        let merge = test_git(&repo.root, &["config", "--get", "branch.feat-up.merge"]);
+        assert_eq!(
+            String::from_utf8_lossy(&merge.stdout).trim(),
+            "refs/heads/feat-up"
+        );
+    }
+
+    #[test]
+    fn riapertura_di_worktree_studio_senza_corsia_e_poi_chiusura() {
+        let repo = repository(true);
+        let created = create_sync(create_args(&repo, "rp01")).unwrap();
+        let worktree = PathBuf::from(&created.worktree_path);
+        assert!(worktree.exists());
+        // Lavoro proprio della corsia, non integrato nella base.
+        commit_file(&worktree, "lavoro-corsia.txt", "non integrato\n", "lavoro corsia");
+        // Nel frattempo la copia principale e' passata su un altro ramo: il
+        // target originale della corsia non deve cambiare in silenzio.
+        test_git(&repo.root, &["checkout", "-q", "-b", "sviluppo"]);
+
+        // Lo store delle corsie ha perso la voce: la pill del ramo riapre il
+        // worktree esistente con un id nuovo invece di rifiutare con
+        // BranchCollision.
+        let reopened = attach_sync(AttachWorktreeArgs {
+            project_path: path_string(&repo.nested).unwrap(),
+            branch: "omp/lane-rp01".to_string(),
+            lane_id: "rp02".to_string(),
+            kind: BranchKind::Local,
+        })
+        .unwrap();
+
+        assert_eq!(reopened.worktree_path, created.worktree_path);
+        assert_eq!(reopened.lane_id.as_deref(), Some("rp02"));
+        assert!(!reopened.adopted, "un worktree Studio non diventa adottato");
+        // La base resta quella di creazione, non il tip con il commit nuovo:
+        // registrare il tip farebbe credere che la corsia non abbia lavoro.
+        assert_eq!(reopened.base_commit.as_deref(), repo.commit.as_deref());
+        assert_eq!(
+            reopened.target_branch.as_deref(),
+            Some("main"),
+            "il target registrato vince sul ramo corrente della copia principale"
+        );
+        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
+        assert_eq!(
+            config_get(&context, "omp/lane-rp01", "ompStudioLaneId")
+                .unwrap()
+                .as_deref(),
+            Some("rp02")
+        );
+
+        // La chiusura passa dal nome con l'id VECCHIO della cartella: non deve
+        // essere scambiata per un worktree estraneo.
+        remove_sync(RemoveWorktreeArgs {
+            project_path: path_string(&repo.nested).unwrap(),
+            worktree_path: reopened.workspace_path.clone(),
+            stop_processes: false,
+        })
+        .unwrap();
+        assert!(!worktree.exists());
+        assert!(
+            branch_exists(&context, "omp/lane-rp01").unwrap(),
+            "chiudere il worktree non elimina il branch"
+        );
+
+        // Il commit proprio non integrato non si elimina senza consenso
+        // esplicito, nemmeno dopo una riapertura.
+        let refused = lane_integrate::delete_lane_branch_sync(
+            lane_integrate::DeleteLaneBranchArgs {
+                project_path: path_string(&repo.root).unwrap(),
+                lane_id: "rp02".to_string(),
+                confirm: true,
+                discard_unintegrated: false,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, WorktreeErrorCode::ConfirmationRequired);
+    }
+
+    #[test]
+    fn chiude_un_worktree_esterno_pulito_senza_toccare_il_branch() {
+        let repo = repository(true);
+        create_test_branch(&repo.root, "feat-ext");
+        let external = repo.container.join("worktree-esterno");
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                path_string(&external).unwrap().as_str(),
+                "feat-ext",
+            ],
+        );
+
+        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
+        assert_eq!(
+            config_get(&context, "feat-ext", "ompStudioManaged").unwrap(),
+            None,
+            "un worktree esterno non e' registrato da Studio"
+        );
+        let child = external.join("sottocartella");
+        fs::create_dir(&child).unwrap();
+        assert!(remove_sync(RemoveWorktreeArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            worktree_path: path_string(&child).unwrap(),
+            stop_processes: false,
+        }).is_err());
+        assert!(external.is_dir());
+
+        remove_sync(RemoveWorktreeArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            worktree_path: path_string(&external).unwrap(),
+            stop_processes: false,
+        })
+        .unwrap();
+
+        assert!(!external.exists());
+        assert!(
+            branch_exists(&context, "feat-ext").unwrap(),
+            "il branch del worktree esterno resta intatto"
+        );
+    }
+
+    #[test]
+    fn non_chiude_un_worktree_esterno_con_file_locali() {
+        let repo = repository(true);
+        create_test_branch(&repo.root, "feat-ext-dirty");
+        let external = repo.container.join("worktree-esterno-sporco");
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                path_string(&external).unwrap().as_str(),
+                "feat-ext-dirty",
+            ],
+        );
+
+        let untracked = external.join("appunti.txt");
+        fs::write(&untracked, "da conservare").unwrap();
+        let blocked = remove_sync(RemoveWorktreeArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            worktree_path: path_string(&external).unwrap(),
+            stop_processes: false,
+        })
+        .unwrap_err();
+        assert_eq!(blocked.code, WorktreeErrorCode::DirtyWorktree);
+        assert!(untracked.exists(), "nessun file locale viene eliminato");
+
+        fs::remove_file(&untracked).unwrap();
+        let exclude = repo.root.join(".git").join("info").join("exclude");
+        let mut current = fs::read_to_string(&exclude).unwrap_or_default();
+        current.push_str("ignorato.txt\n");
+        fs::write(&exclude, current).unwrap();
+        let ignored = external.join("ignorato.txt");
+        fs::write(&ignored, "ignorato ma locale").unwrap();
+        let blocked = remove_sync(RemoveWorktreeArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            worktree_path: path_string(&external).unwrap(),
+            stop_processes: false,
+        })
+        .unwrap_err();
+        assert_eq!(blocked.code, WorktreeErrorCode::DirtyWorktree);
+        assert!(ignored.exists(), "nessun file ignorato viene eliminato");
+    }
+
+    #[test]
+    fn apre_e_crea_worktree_anche_con_copia_principale_staccata() {
+        let repo = repository(true);
+        create_test_branch(&repo.root, "feat-det");
+        let external = repo.container.join("worktree-staccato");
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                path_string(&external).unwrap().as_str(),
+                "feat-det",
+            ],
+        );
+        test_git(&repo.root, &["checkout", "--detach"]);
+
+        let attached = attach_sync(AttachWorktreeArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            branch: "feat-det".to_string(),
+            lane_id: "at09".to_string(),
+            kind: BranchKind::Local,
+        })
+        .unwrap();
+        assert_eq!(attached.branch.as_deref(), Some("feat-det"));
+        assert!(attached.adopted);
+        assert_eq!(attached.target_branch.as_deref(), Some("main"));
+
+        // Anche la creazione ha un target esplicito: HEAD staccato non basta
+        // per rifiutare una corsia isolata.
+        let created = create_sync(create_args(&repo, "det01")).unwrap();
+        assert_eq!(created.branch.as_deref(), Some("omp/lane-det01"));
+        assert!(Path::new(&created.worktree_path).exists());
+    }
+
+    #[test]
+    fn stesso_percorso_accetta_forme_equivalenti() {
+        // Un percorso che non esiste non viene canonicalizzato: il confronto
+        // resta letterale e non inventa uguaglianze.
+        assert!(!same_path(
+            Path::new("/percorso/inesistente-a"),
+            Path::new("/percorso/inesistente-b")
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            // `/tmp` e' un link a `/private/tmp`: git puo' restituire l'una o
+            // l'altra forma per lo stesso worktree.
+            assert!(same_path(Path::new("/tmp"), Path::new("/private/tmp")));
+        }
+    }
+
+    #[test]
+    fn errore_di_permesso_nella_destinazione_spiega_la_cartella() {
+        let denied = WorktreeError::with_detail(
+            WorktreeErrorCode::GitCommandFailed,
+            crate::tr!("Git non ha creato il worktree", "Git did not create the worktree"),
+            "fatal: could not create work tree dir: Permission denied",
+        );
+        let mapped = explain_destination_failure(denied, Path::new("/tmp/genitore/.omp-wt-x"));
+        assert_eq!(mapped.code, WorktreeErrorCode::GitCommandFailed);
+        assert!(
+            mapped.message.contains("/tmp/genitore"),
+            "il messaggio deve dire quale cartella non e' scrivibile: {}",
+            mapped.message
+        );
+
+        let other = WorktreeError::with_detail(
+            WorktreeErrorCode::GitCommandFailed,
+            crate::tr!("Git non ha creato il worktree", "Git did not create the worktree"),
+            "fatal: some other failure",
+        );
+        let untouched = explain_destination_failure(other, Path::new("/tmp/genitore/.omp-wt-x"));
+        assert!(!untouched.message.contains("/tmp/genitore"));
     }
 
     #[test]

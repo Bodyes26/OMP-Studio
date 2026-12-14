@@ -1044,76 +1044,12 @@ fn push_with_network(dir: &Path) -> Result<String, String> {
             text
         });
     }
-    execute_pending_remote_deletions(dir);
     let stdout = out.stdout.trim();
     Ok(if stdout.is_empty() {
         crate::tr!("Push completato con successo", "Push completed successfully").to_string()
     } else {
         stdout.to_string()
     })
-}
-
-pub(crate) fn execute_pending_remote_deletions(repo_dir: &Path) {
-    let output = match run_git_in(
-        repo_dir,
-        &["config", "--local", "--get-all", "omp-studio.pendingRemoteDelete"],
-    ) {
-        Ok(out) => out,
-        Err(_) => return,
-    };
-    let branches: Vec<String> = output
-        .lines()
-        .map(|l| l.trim_end_matches('\r').trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-    if branches.is_empty() {
-        return;
-    }
-
-    let mut remaining = Vec::new();
-    for branch in branches {
-        // P1-13: era un `run_git_in` senza prompt disattivati e senza
-        // scadenza, e la finestra di credenziali poteva comparire dopo che
-        // l'utente aveva gia' letto «push completato». Stesso percorso di rete
-        // degli altri push, con la sua scadenza.
-        let failure = match run_git_network(repo_dir, &["push", "origin", "--delete", &branch]) {
-            Ok(Some(out)) if out.success => None,
-            Ok(Some(out)) => Some(out.combined()),
-            Ok(None) => Some(crate::tr!(
-                format!(
-                    "git push --delete {branch} non ha risposto entro {} secondi",
-                    human_duration(network_timeout())
-                ),
-                format!(
-                    "git push --delete {branch} did not answer within {} seconds",
-                    human_duration(network_timeout())
-                )
-            ).to_string()),
-            Err(err) => Some(err),
-        };
-        if let Some(err) = failure {
-            let err_lower = err.to_ascii_lowercase();
-            if err_lower.contains("remote ref does not exist")
-                || (err_lower.contains("unable to delete") && err_lower.contains("remote ref"))
-            {
-                // Branch gia' rimosso sul remote
-            } else {
-                eprintln!("Warning: eliminazione remota differita fallita per '{branch}': {err}");
-                remaining.push(branch);
-            }
-        }
-    }
-
-    let _ = run_git_in(
-        repo_dir,
-        &["config", "--local", "--unset-all", "omp-studio.pendingRemoteDelete"],
-    );
-    for branch in remaining {
-        let _ = run_git_in(
-            repo_dir,
-            &["config", "--local", "--add", "omp-studio.pendingRemoteDelete", &branch],
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1424,6 +1360,17 @@ mod tests {
             work_b: container.join("work_b"),
             container,
         }
+    }
+
+    #[test]
+    fn push_non_elimina_rami_remoti_accodati_da_versioni_precedenti() {
+        let setup = setup_test_repos();
+        let root = &setup.work_a;
+        run_git_test_cmd(root, &["push", "origin", "HEAD:refs/heads/feature"]);
+        run_git_test_cmd(root, &["config", "omp-studio.pendingRemoteDelete", "feature"]);
+        push_with_network(root).unwrap();
+        let remote = run_git_in(root, &["ls-remote", "--heads", "origin", "feature"]).unwrap();
+        assert!(remote.contains("refs/heads/feature"));
     }
 
     #[tokio::test]

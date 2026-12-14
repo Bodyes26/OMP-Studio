@@ -41,13 +41,8 @@
 		IconSearch
 	} from '#lib/icons.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
-	import BranchChangesView from './filetree/BranchChangesView.svelte';
 	import { branchDiffStore } from '#lib/git/branchDiff.svelte.ts';
-	import {
-		buildDirStatusMap,
-		remapRepoPaths,
-		type BranchDiffOpenOptions
-	} from '#lib/git/branchDiffTree.ts';
+	import { buildDirStatusMap, remapRepoPaths } from '#lib/git/branchDiffTree.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import { joinProjectPath, isWindows, normalizeProjectPath } from '#lib/utils/paths.ts';
@@ -72,8 +67,6 @@
 		setSize = 1,
 		onFileSelect,
 		onFileDiff,
-		/** Vista iniziale al montaggio: «Mostra nel file tree» dalla colonna Git. */
-		initialMode = 'files',
 		dirtyFilePaths = [],
 		onPathRenamed,
 		onPathTrashed
@@ -86,8 +79,7 @@
 		posInSet?: number,
 		setSize?: number,
 		onFileSelect?: (path: string) => void,
-		onFileDiff?: (path: string, options?: BranchDiffOpenOptions) => void,
-		initialMode?: 'files' | 'branch',
+		onFileDiff?: (path: string) => void,
 		dirtyFilePaths?: string[],
 		onPathRenamed?: (from: string, to: string, isDir: boolean) => void,
 		onPathTrashed?: (path: string, isDir: boolean) => void
@@ -199,12 +191,6 @@
 		level === 0 ? rootDirStatuses : (parentDirStatuses ? parentDirStatuses() : EMPTY_DIR_STATUSES);
 	setContext('gitDirStatusesCtx', getDirStatuses);
 	let dirStatuses = $derived(getDirStatuses());
-
-	/** Vista dell'albero: filesystem reale oppure modifiche del ramo (RAM-008). */
-	// La prop e' volutamente solo iniziale: dopo il montaggio comanda l'utente
-	// (o l'evento `filetree-mode` della colonna Git).
-	// svelte-ignore state_referenced_locally
-	let viewMode = $state<'files' | 'branch'>(initialMode);
 
 	// Dissolvenza mirata dello switch: la radice fotografa le righe a schermo prima
 	// che il genitore la rimonti ({#key} in +page.svelte); a caricamento finito
@@ -478,9 +464,6 @@
 			if (lastLoadedPath !== projectPath) {
 				lastLoadedPath = projectPath;
 				projectSubpath = '';
-				// La vista iniziale richiesta dal montaggio (colonna Git) non deve
-				// essere sovrascritta dal primo giro dell'effetto.
-				viewMode = initialMode;
 				clearSearch();
 				loaded = false;
 				loadError = null;
@@ -518,23 +501,8 @@
 				void loadGitStatus(true);
 			};
 
-			// La colonna Git chiede la vista «modifiche del ramo»: il cambio vale
-			// per questa radice, senza toccare le altre lane montate.
-			const handleViewMode = (event: Event) => {
-				const detail = (event as CustomEvent<{
-					mode?: string;
-					projectPath?: string;
-					machine?: string;
-				}>).detail;
-				if (detail?.mode !== 'files' && detail?.mode !== 'branch') return;
-				if (detail.projectPath && normalizeProjectPath(detail.projectPath).toLowerCase() !== normalizeProjectPath(projectPath).toLowerCase()) return;
-				if (detail.machine && detail.machine !== backend.machine) return;
-				viewMode = detail.mode;
-			};
-
 			window.addEventListener('git-status-refresh', handleGitRefresh);
 			window.addEventListener('focus', handleFocus);
-			window.addEventListener('filetree-mode', handleViewMode);
 
 			return () => {
 				if (searchTimer !== null) {
@@ -543,7 +511,6 @@
 				}
 				window.removeEventListener('git-status-refresh', handleGitRefresh);
 				window.removeEventListener('focus', handleFocus);
-				window.removeEventListener('filetree-mode', handleViewMode);
 			};
 		}
 	});
@@ -1429,38 +1396,13 @@
 	class:tree-root={level === 0}
 	bind:this={nodeEl}
 	out:trashOutro|global
-	role={level === 0 && viewMode === 'files' && !searchQuery.trim() ? "tree" : undefined}
+	role={level === 0 && !searchQuery.trim() ? "tree" : undefined}
 	aria-label={level === 0 ? m.l10n_cmp_filetree_aria({ name }) : undefined}
-	tabindex={level === 0 && viewMode === 'files' && !searchQuery.trim() ? -1 : undefined}
-	onkeydown={level === 0 && viewMode === 'files' && !searchQuery.trim() ? handleTreeKeyDown : undefined}
-	oncontextmenu={level === 0 && viewMode === 'files' && !searchQuery.trim() ? handleRootContainerContextMenu : undefined}
+	tabindex={level === 0 && !searchQuery.trim() ? -1 : undefined}
+	onkeydown={level === 0 && !searchQuery.trim() ? handleTreeKeyDown : undefined}
+	oncontextmenu={level === 0 && !searchQuery.trim() ? handleRootContainerContextMenu : undefined}
 >
 	{#if level === 0}
-		<!-- Selettore della vista: filesystem reale oppure modifiche del ramo
-		     rispetto alla base (RAM-008). Resta in cima in entrambe le viste. -->
-		<div class="tree-view-bar" role="group" aria-label={m.file_tree_view_aria()}>
-			<button
-				type="button"
-				aria-pressed={viewMode === 'files'}
-				class="view-tab"
-				class:active={viewMode === 'files'}
-				onclick={() => { viewMode = 'files'; }}
-			>
-				{m.file_tree_view_files()}
-			</button>
-			<button
-				type="button"
-				aria-pressed={viewMode === 'branch'}
-				class="view-tab"
-				class:active={viewMode === 'branch'}
-				onclick={() => { viewMode = 'branch'; }}
-			>
-				{m.file_tree_view_branch()}
-			</button>
-		</div>
-	{/if}
-
-	{#if level === 0 && viewMode === 'files'}
 		<!-- Barra di ricerca file sempre visibile in cima al pannello FILE -->
 		<div class="tree-search-bar">
 			<div class="search-input-wrapper">
@@ -1511,9 +1453,7 @@
 		</div>
 	{/if}
 
-	{#if level === 0 && viewMode === 'branch'}
-		<BranchChangesView projectPath={projectPath} machine={backend.machine} {onFileDiff} />
-	{:else if level === 0 && searchQuery.trim()}
+	{#if level === 0 && searchQuery.trim()}
 		<!-- Vista Lista Risultati Ricerca -->
 		<div class="search-results" id="file-search-results" role="listbox" aria-label={m.file_tree_results_aria()}>
 			{#if searchLoading && searchResults.length === 0}
@@ -2019,46 +1959,6 @@
 	.load-error .retry-btn:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
-	}
-
-	/* Selettore vista: due sole scelte, stesso peso visivo della ricerca sotto. */
-	.tree-view-bar {
-		display: flex;
-		gap: 2px;
-		padding: 4px var(--space-2) 0;
-		background: var(--bg-base);
-		flex-shrink: 0;
-	}
-
-	.view-tab {
-		flex: 1;
-		height: 20px;
-		padding: 0 6px;
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		font-family: var(--font-ui);
-		font-size: var(--text-meta);
-		cursor: pointer;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		transition: var(--transition-control);
-	}
-
-	.view-tab:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-
-	.view-tab.active {
-		background: var(--bg-active);
-		color: var(--ink);
-	}
-
-	.view-tab:focus-visible {
-		outline-offset: -2px;
 	}
 
 	/* Barra di ricerca file */

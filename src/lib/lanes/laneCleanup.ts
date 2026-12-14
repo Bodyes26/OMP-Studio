@@ -115,6 +115,104 @@ export function laneBranchDeleteArgs(
 	return { args };
 }
 
+/**
+ * Nome locale di un ramo a partire dalla selezione: un ramo remoto porta il
+ * nome del SUO remote (`upstream/feature/x`), non sempre `origin/`. Fissare
+ * `origin/` rendeva non apribili i rami dei remote non chiamati cosi'.
+ */
+export function localBranchName(branch: string, kind: 'local' | 'remote'): string {
+	const trimmed = branch.trim();
+	if (kind !== 'remote') return trimmed;
+	const slash = trimmed.indexOf('/');
+	return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+/**
+ * Vero se la registrazione di corsia corrisponde al ramo richiesto. Il record
+ * puo' portare il nome locale (`feature/x`) mentre la richiesta arriva dal
+ * ramo remoto (`upstream/feature/x`): senza questa normalizzazione la pill
+ * aprirebbe una seconda corsia sullo stesso ramo e il backend la rifiuterebbe.
+ */
+export function laneBranchMatches(
+	candidate: string | null,
+	requested: string,
+	kind: 'local' | 'remote'
+): boolean {
+	if (!candidate) return false;
+	const wanted = requested.trim();
+	return candidate === wanted || candidate === localBranchName(wanted, kind);
+}
+
+/**
+ * Vero se il record della copia principale puo' servire il ramo richiesto.
+ * Il record `main` conserva l'ultimo nome persistito: dopo un `git switch -c`
+ * fatto da terminale e' vecchio, e usarlo porterebbe la vista sul ramo
+ * sbagliato. Il ramo davvero in checkout (primaryBranch) ha sempre ragione.
+ */
+export function gitLaneServesBranch(
+	lane: { laneId: string; branch: string | null },
+	requested: string,
+	primaryBranch: string | null
+): boolean {
+	if (lane.laneId === 'main') return requested === primaryBranch && lane.branch === requested;
+	return lane.branch === requested;
+}
+
+/** Worktree minimo letto da `worktree_list`, sufficiente a riconoscere la corsia. */
+export interface ListedWorktree {
+	laneId?: string | null;
+	workspacePath: string;
+}
+
+function comparableWorktreePath(path: string): string {
+	return path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Vero se `worktree_list` elenca ancora la cartella della corsia. Serve dopo
+ * una rimozione fallita con `invalid_path`: un worktree adottato fuori dalle
+ * cartelle `.omp-wt-*` non e' piu' riconoscibile dal backend quando la
+ * cartella sparita, e la corsia resterebbe bloccata per sempre. Solo una
+ * lista Git riuscita e senza la corsia prova che il lavoro e' gia' libero;
+ * in caso di dubbio si continua a considerarlo presente.
+ */
+export function laneWorktreeListed(
+	worktrees: readonly ListedWorktree[],
+	targetLaneId: string,
+	workspacePath: string | null
+): boolean {
+	const path = workspacePath ? comparableWorktreePath(workspacePath) : null;
+	for (const worktree of worktrees) {
+		if (worktree.laneId && worktree.laneId === targetLaneId) return true;
+		if (path && comparableWorktreePath(worktree.workspacePath) === path) return true;
+	}
+	return false;
+}
+
+export type LaneWorktreeInvoker = <T>(
+	command: 'worktree_list',
+	args: Record<string, unknown>
+) => Promise<T>;
+
+/**
+ * Legge da Git se il worktree della corsia esiste ancora. `true` anche quando
+ * la lista non e' leggibile: una corsia non si archivia per un errore di
+ * lettura, si archivia solo quando Git dice che la cartella non c'e' piu'.
+ */
+export async function fetchLaneWorktreeListed(
+	invoke: LaneWorktreeInvoker,
+	projectPath: string,
+	targetLaneId: string,
+	workspacePath: string | null
+): Promise<boolean> {
+	try {
+		const listed = await invoke<ListedWorktree[]>('worktree_list', { args: { projectPath } });
+		return laneWorktreeListed(listed, targetLaneId, workspacePath);
+	} catch {
+		return true;
+	}
+}
+
 export type StuckIntegrationResolution = 'integrated' | 'review_ready';
 
 /**

@@ -7,7 +7,9 @@
  * remoto solo su richiesta esplicita. Il ramo della copia principale e il
  * default non sono mai eliminabili.
  */
-import { isGitOpError, type BranchDeleteResult } from '#lib/git/api.ts';
+import { gitApiFor, isGitOpError, type BranchDeleteResult } from '#lib/git/api.ts';
+import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+import { m } from '#lib/paraglide/messages.js';
 import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
 import { branchStore } from '#lib/stores/branches.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
@@ -16,6 +18,7 @@ import type { ProjectId } from '#lib/types/lanes.ts';
 
 export interface AfterMergeDeleteRequest {
 	id: string;
+	projectName: string;
 	/** Radice canonica del repository, anche quando il merge arriva da un worktree. */
 	projectPath: string;
 	branch: string;
@@ -34,25 +37,28 @@ type Listener = (request: AfterMergeDeleteRequest | null) => void;
 interface PendingRequest {
 	request: AfterMergeDeleteRequest;
 	project: Project;
+	tip: string;
+	busy: boolean;
 	resolve: (result: BranchDeleteResult | null) => void;
 }
 
-let pending: PendingRequest | null = null;
+const queue: PendingRequest[] = [];
 const listeners = new Set<Listener>();
 let sequence = 0;
 
 function notify(): void {
-	const current = pending?.request ?? null;
+	const current = queue[0]?.request ?? null;
 	for (const listener of listeners) listener(current);
 }
 
 /** Il progetto si riconosce dalla radice o dalla cartella di una sua corsia. */
-function projectForPath(projectPath: string): Project | null {
-	const key = normalizeProjectPath(projectPath).toLowerCase();
+function projectForPath(projectPath: string, machine: string): Project | null {
+	const key = normalizeProjectPath(projectPath);
 	for (const project of projectStore.projects) {
+		if ((project.machineId ?? LOCAL_MACHINE) !== machine) continue;
 		if (
 			project.canonicalProjectPath &&
-			normalizeProjectPath(project.canonicalProjectPath).toLowerCase() === key
+			normalizeProjectPath(project.canonicalProjectPath) === key
 		) {
 			return project;
 		}
@@ -61,7 +67,7 @@ function projectForPath(projectPath: string): Project | null {
 			.find(
 				(candidate) =>
 					candidate.workspacePath &&
-					normalizeProjectPath(candidate.workspacePath).toLowerCase() === key
+					normalizeProjectPath(candidate.workspacePath) === key
 			);
 		if (lane) return project;
 	}
@@ -71,7 +77,7 @@ function projectForPath(projectPath: string): Project | null {
 /** Il componente che mostra la domanda si iscrive qui; la riceve subito se c'e'. */
 export function subscribeAfterMergeDialog(listener: Listener): () => void {
 	listeners.add(listener);
-	listener(pending?.request ?? null);
+	listener(queue[0]?.request ?? null);
 	return () => listeners.delete(listener);
 }
 
@@ -79,59 +85,35 @@ export function subscribeAfterMergeDialog(listener: Listener): () => void {
  * Chiede all'utente se eliminare `branch` dopo il merge. Risolve con l'esito
  * della cancellazione, o `null` se l'utente annulla o il ramo e' protetto.
  *
- * Con `remote` assente usa `origin` o il primo remote: la casella «anche su
- * <remote>» ha senso solo se un remote esiste davvero.
+ * Una conferma non deve mai coprire i commit di un altro agente arrivati dopo.
  */
 export async function confirmDeleteBranchAfterMerge(
 	projectPath: string,
 	branch: string,
-	options: { remote?: string | null } = {}
+	options: { machine?: string; expectedTip?: string } = {}
 ): Promise<BranchDeleteResult | null> {
-	const project = projectForPath(projectPath);
-	// Progetto chiuso o percorso sconosciuto: nessuna barra a cui chiedere e
-	// nessuna protezione del default verificabile. Non si cancella nulla.
-	if (!project?.canonicalProjectPath) return null;
+	const project = projectForPath(projectPath, options.machine ?? LOCAL_MACHINE);
+	if (!project?.canonicalProjectPath || !branch || !listeners.size) return null;
 	const canonicalPath = project.canonicalProjectPath;
-	let overview = branchStore.overviewFor(project);
-	// La domanda puo' arrivare prima che la barra abbia letto i rami (per
-	// esempio da un merge in colonna Git): la protezione del default e del
-	// ramo della copia principale non deve dipendere dall'ordine di montaggio.
-	if (!overview) {
-		await branchStore.refresh(project, true);
-		overview = branchStore.overviewFor(project);
-	}
-	const info = overview?.branches.find((candidate) => candidate.name === branch) ?? null;
-	if (
-		!branch.trim() ||
-		info?.isDefault ||
-		(branch === overview?.primaryBranch && !overview?.primaryDetached)
-	) {
-		return null;
-	}
-	const remote =
-		options.remote !== undefined
-			? options.remote
-			: (overview?.remotes.find((candidate) => candidate.name === 'origin')?.name ??
-				overview?.remotes[0]?.name ??
-				null);
-	// Una domanda gia' aperta per lo stesso ramo non si duplica: il merge
-	// locale e quello della PR possono arrivare a pochi millisecondi.
-	if (pending?.request.branch === branch && pending.request.projectPath === canonicalPath) {
-		return null;
-	}
-	// Nessuna barra montata (progetto chiuso): non c'e' a chi chiedere e la
-	// promessa non deve restare appesa per sempre.
-	if (listeners.size === 0) return null;
-	pending?.resolve(null);
+	await branchStore.refresh(project, true);
+	const overview = branchStore.overviewFor(project);
+	const info = overview?.branches.find((candidate) => candidate.name === branch);
+	if (!overview || !info || info.isDefault || info.isPrimary || !listeners.size) return null;
+	if (options.expectedTip && info.tip !== options.expectedTip) return null;
+	if (queue.some((entry) => entry.project.id === project.id && entry.request.branch === branch)) return null;
+	const remote = overview.remoteBranches.find(
+		(ref) => ref.name === branch && ref.ref === info.upstream && ref.tip === info.tip
+	)?.remote ?? null;
 	const request: AfterMergeDeleteRequest = {
 		id: `merge-delete:${++sequence}`,
+		projectName: project.name,
 		projectPath: canonicalPath,
 		branch,
 		remote
 	};
 	const { promise, resolve } = Promise.withResolvers<BranchDeleteResult | null>();
-	pending = { request, project, resolve };
-	notify();
+	queue.push({ request, project, tip: info.tip, busy: false, resolve });
+	if (queue.length === 1) notify();
 	return await promise;
 }
 
@@ -143,16 +125,26 @@ export async function answerAfterMergeDialog(
 	id: string,
 	alsoRemote: boolean
 ): Promise<AfterMergeOutcome> {
-	const entry = pending;
-	if (!entry || entry.request.id !== id) return { result: null, error: null };
+	const entry = queue[0];
+	if (!entry || entry.request.id !== id || entry.busy) return { result: null, error: null };
+	entry.busy = true;
 	try {
+		const { projectPath, branch, remote } = entry.request;
+		const view = await gitApiFor(entry.project.machineId ?? LOCAL_MACHINE).overview(projectPath);
+		const current = view.branches.find((item) => item.name === branch);
+		if (!current || current.isDefault || current.isPrimary || current.tip !== entry.tip ||
+			(alsoRemote && remote && !view.remoteBranches.some(
+				(ref) => ref.remote === remote && ref.name === branch && ref.tip === entry.tip
+			))) {
+			return { result: null, error: m.branch_after_merge_changed() };
+		}
 		// Force: il merge e' stato verificato da chi ha aperto la domanda. Il
 		// backend non riconosce sempre squash/rebase dalla sola ancestry.
 		const result = await deleteBranchFlow(entry.project, entry.request.branch, {
 			force: true,
 			remote: alsoRemote ? entry.request.remote : null
 		});
-		pending = null;
+		queue.shift();
 		entry.resolve(result);
 		void branchStore.refresh(entry.project, true);
 		notify();
@@ -160,13 +152,15 @@ export async function answerAfterMergeDialog(
 	} catch (error) {
 		const message = isGitOpError(error) ? error.message : String(error);
 		return { result: null, error: message };
+	} finally {
+		entry.busy = false;
 	}
 }
 
 export function dismissAfterMergeDialog(id: string): void {
-	if (!pending || pending.request.id !== id) return;
-	const entry = pending;
-	pending = null;
+	const entry = queue[0];
+	if (!entry || entry.request.id !== id || entry.busy) return;
+	queue.shift();
 	notify();
 	entry.resolve(null);
 }

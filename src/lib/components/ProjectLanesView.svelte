@@ -9,9 +9,7 @@
 	// 1. Creazione: si riusano i flussi esistenti (worktree con il consenso una
 	//    tantum sul profilo tecnico, prototipo con l'indice del Laboratorio).
 	//    Nessun secondo form di creazione dentro la card.
-	// 2. Aperte: si escludono Principale, chiuse e archiviate. La X su un worktree
-	//    apre la revisione esistente senza chiudere ne' integrare nulla; la X su
-	//    un prototipo lo chiude in modo reversibile, con errore visibile.
+	// 2. La X chiude reversibilmente. La revisione e' separata (TPR-030a).
 	// 3. Chiuse: elenco reale da `listClosedLanes`. La riga riapre la corsia; il
 	//    cestino chiede conferma SULLA STESSA RIGA per 5 s, poi annulla da solo.
 	// 4. Ogni operazione asincrona cattura progetto e destinatario prima di
@@ -53,7 +51,7 @@
 		type ProjectId
 	} from '#lib/types/lanes.ts';
 	import type { LaneRecord } from '#lib/stores/lanePersistence.ts';
-	import { IconClose, IconGitBranch, IconLab, IconTrash } from '#lib/icons.ts';
+	import { IconClose, IconDiff, IconGitBranch, IconLab, IconTrash } from '#lib/icons.ts';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import LaneProfileDialog from './LaneProfileDialog.svelte';
@@ -533,12 +531,20 @@
 		onClose();
 	}
 
-	async function closeLabLane(lane: AgentLane | LaneRecord) {
+	async function closeOpenLane(lane: AgentLane | LaneRecord) {
 		if (busyKey) return;
+		if (lane.kind === 'git' && agentStateOf(lane) === 'working') {
+			notice = m.lane_landing_agent_busy();
+			return;
+		}
+		if (lane.status === 'integrating') {
+			notice = m.lanereview_integrating();
+			return;
+		}
 		const ownerId: ProjectId = project.id;
 		const targetLaneId: LaneId = lane.laneId;
 		const startedAt = project.id;
-		busyKey = laneKey('lab', targetLaneId);
+		busyKey = laneKey(lane.kind, targetLaneId);
 		notice = null;
 		try {
 			const outcome = await closeLane(ownerId, targetLaneId);
@@ -716,7 +722,8 @@
 					{#each openLanes as lane (laneKey(lane.kind, lane.laneId))}
 						{@const isLab = lane.kind === 'lab'}
 						{@const state = agentStateOf(lane)}
-						{@const busy = busyKey === laneKey(lane.kind, lane.laneId)}
+						{@const busy = busyKey !== null}
+						{@const closeLabel = isLab ? m.project_tabs_lanes_close_lab_tooltip() : m.project_tabs_lanes_close_git_tooltip()}
 						<li class="lane-row">
 							<button
 								type="button"
@@ -742,24 +749,21 @@
 									{agentStateLabel[state]}
 								</span>
 							</button>
-							<Tooltip
-								placement="right-start"
-								text={isLab
-									? m.project_tabs_lanes_close_lab_tooltip()
-									: m.project_tabs_lanes_review_tooltip()}
-							>
+							{#if !isLab && onReviewLane}
+								<Tooltip placement="right-start" text={m.project_tabs_lanes_review_tooltip()}>
+									<button type="button" class="lane-action" disabled={busy}
+										aria-label={m.project_tabs_lanes_review_tooltip()} onclick={() => reviewLane(lane)}>
+										<IconDiff />
+									</button>
+								</Tooltip>
+							{/if}
+							<Tooltip placement="right-start" text={closeLabel}>
 								<button
 									type="button"
 									class="lane-action"
 									disabled={busy}
-									aria-label={isLab
-										? m.project_tabs_lanes_close_lab_tooltip()
-										: m.project_tabs_lanes_review_tooltip()}
-									onclick={(event) => {
-										event.stopPropagation();
-										if (isLab) void closeLabLane(lane);
-										else reviewLane(lane);
-									}}
+									aria-label={closeLabel}
+									onclick={() => void closeOpenLane(lane)}
 								>
 									<IconClose />
 								</button>

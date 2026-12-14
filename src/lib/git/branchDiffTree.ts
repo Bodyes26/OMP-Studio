@@ -92,6 +92,19 @@ export function buildDirStatusMap(statuses: Record<string, string>): Map<string,
 	return out;
 }
 
+/**
+ * C'e' qualcosa da confrontare? Senza base, o sul ramo default che sarebbe la
+ * base di se stesso, il diff non aggiunge nulla e la colonna non lo mostra.
+ */
+export function hasBranchComparison(
+	branch: string | null | undefined,
+	baseRef: string | null | undefined
+): boolean {
+	const name = branch?.trim() ?? '';
+	const base = baseRef?.trim() ?? '';
+	return Boolean(name && base && name !== base);
+}
+
 /** Come aprire il diff di un file del ramo: la base e' il merge-base. */
 export interface BranchDiffOpenOptions {
 	baseRev?: string | null;

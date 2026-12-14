@@ -249,8 +249,10 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		label: tr("Avvia corsia", "Start lane"),
 		description:
 			"Apre una corsia di Studio e le affida un obiettivo come primo compito. Con 'ramo' l'agente lavora su un ramo che esiste gia': " +
-			"se quel ramo ha una corsia aperta ci lavora il suo agente, se e' il ramo della copia principale lavora sulla Principale, " +
-			"altrimenti Studio apre una cartella isolata (worktree) su quel ramo e, per un ramo remoto, lo traccia in locale. " +
+			"se quel ramo ha una corsia, anche chiusa, riusa quella cartella e riapre la corsia senza perdere file; se il suo agente e' " +
+			"occupato risponde con un errore, non accoda. Se e' il ramo gia' in checkout nella copia principale, il lavoro resta nella " +
+			"chat della Principale. Per ogni altro ramo apre una cartella isolata (worktree) in background, senza spostare la vista, " +
+			"e, se il ramo e' remoto, lo traccia in locale. " +
 			"Senza 'ramo' nasce un ramo nuovo (omp/lane-*) in una cartella isolata; con tipo 'lab' nasce un prototipo del Laboratorio. " +
 			"Ogni richiesta parte subito: non c'e' coda ne' limite di agenti simultanei, quindi non ritentare. " +
 			"Usalo solo se l'utente ha chiesto esplicitamente una corsia o ha accettato una proposta di corsia_proponi: mai di tua iniziativa e mai in silenzio. " +
@@ -262,7 +264,8 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 				.describe("Cosa deve fare l'agente della corsia, scritto come un compito completo e autosufficiente."),
 			tipo: z
 				.enum(["worktree", "lab"])
-				.describe("'worktree' per lavoro sul codice del progetto, 'lab' per un prototipo UI nel Laboratorio."),
+				.optional()
+				.describe("'worktree' (predefinito) per lavoro sul codice del progetto, 'lab' per un prototipo UI nel Laboratorio."),
 			ramo: z
 				.string()
 				.optional()
@@ -273,7 +276,10 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 			profilo: z
 				.string()
 				.optional()
-				.describe("Ruolo modello dell'agente della corsia (es. 'default', 'plan', 'smol', 'slow'). Ometti per il predefinito del progetto."),
+				.describe(
+					"Ruolo modello dell'agente della corsia (es. 'default', 'plan', 'smol', 'slow'), applicato anche a un ramo esistente. " +
+						"Ometti per il predefinito del progetto."
+				),
 			macchina: z.string().optional().describe("Nome o ID della macchina con una copia del progetto. Se omessa, usa la macchina della sessione.")
 		}),
 		approval: "write",
@@ -334,14 +340,18 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 			"Usalo solo quando l'utente chiede di integrare, mai di tua iniziativa a fine lavoro. " +
 			NO_GIT,
 		parameters: z.object({
-			corsia: z.string().describe("Id (o titolo) della corsia da integrare."),
+			corsia: z
+				.string()
+				.optional()
+				.describe("Id (o titolo) della corsia da integrare. Ometti solo se c'e' una sola corsia aperta."),
 			messaggio: z.string().describe("Messaggio del commit squash nel branch di destinazione: cosa cambia per l'utente.")
 		}),
 		approval: "write",
 		async execute(_id, params, signal) {
 			const messaggio = cleanText(params?.messaggio);
 			if (!messaggio) return errorResult(tr("Il parametro 'messaggio' e' obbligatorio.", "The 'messaggio' parameter is required."));
-			return callBridge(env, "integra", { corsia: cleanText(params?.corsia), messaggio }, signal);
+			const corsia = cleanText(params?.corsia);
+			return callBridge(env, "integra", corsia ? { corsia, messaggio } : { messaggio }, signal);
 		}
 	});
 
@@ -349,8 +359,9 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		name: "corsia_chiudi",
 		label: tr("Chiudi corsia", "Close lane"),
 		description:
-			"Chiude una corsia in modo reversibile: ferma il suo agente e i processi, la toglie dalla barra e conserva ramo e cartella " +
-			"(l'utente puo' riaprirla). Per i prototipi del Laboratorio chiude la scheda e lascia intatte le revisioni.",
+			"Chiude una corsia in modo reversibile: ferma il suo agente e i processi, la toglie dalla barra e conserva ramo e cartella. " +
+			"Non elimina nulla: la stessa corsia si riapre con corsia_avvia indicando il suo ramo. Per i prototipi del Laboratorio " +
+			"chiude la scheda e lascia intatte le revisioni.",
 		parameters: z.object({
 			corsia: z.string().describe("Id (o titolo) della corsia da chiudere.")
 		}),

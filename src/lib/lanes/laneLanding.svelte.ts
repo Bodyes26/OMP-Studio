@@ -54,7 +54,6 @@ export type LandResult =
 			laneHead: string;
 			files: string[];
 			agentText: string;
-			pendingRemoteDelete?: string[];
 	  }
 	| {
 			kind: 'already_integrated';
@@ -99,7 +98,6 @@ export interface WorktreeLandOutcomeIntegrated {
 	targetBranch: string;
 	laneHead: string;
 	files: string[];
-	pendingRemoteDelete?: string[];
 }
 
 export interface WorktreeLandOutcomeAlreadyIntegrated {
@@ -168,7 +166,6 @@ export interface LaneLandingRecord {
 	commit?: string;
 	previousTarget?: string;
 	files?: string[];
-	pendingRemoteDelete?: string[];
 	error?: WorktreeErrorPayload;
 	isUndoing?: boolean;
 	undoError?: string;
@@ -216,6 +213,7 @@ export class LaneLandingService {
 
 	private timer: number | null = null;
 	private isResuming = false;
+	private readonly landing = new Set<string>();
 	private initialized = false;
 
 	init(): void {
@@ -404,7 +402,6 @@ export class LaneLandingService {
 		commit?: string;
 		previousTarget?: string;
 		files?: string[];
-		pendingRemoteDelete?: string[];
 		error?: WorktreeErrorPayload;
 		reason?: 'target_overlap' | 'main_busy';
 		message?: string;
@@ -423,7 +420,6 @@ export class LaneLandingService {
 			previousTarget: params.previousTarget,
 			files: params.files,
 			error: params.error,
-			pendingRemoteDelete: params.pendingRemoteDelete,
 			reason: params.reason,
 			message: params.message,
 			worktreePath: params.worktreePath
@@ -443,6 +439,20 @@ export class LaneLandingService {
 	 * Pipeline di atterraggio (land) in un clic.
 	 */
 	async land(project: Project, laneId: LaneId, opts: LandOptions): Promise<LandResult> {
+		const key = `${project.id}\0${laneId}`;
+		if (this.landing.has(key)) {
+			const message = m.lanereview_integrating();
+			return { kind: 'error', error: { code: 'integrating', message }, agentText: message };
+		}
+		this.landing.add(key);
+		try {
+			return await this.landOnce(project, laneId, opts);
+		} finally {
+			this.landing.delete(key);
+		}
+	}
+
+	private async landOnce(project: Project, laneId: LaneId, opts: LandOptions): Promise<LandResult> {
 		if (projectStore.isRemote(project)) {
 			try {
 				return await landRemoteLane(project, {
@@ -457,7 +467,8 @@ export class LaneLandingService {
 			.lanesFor(project.id as ProjectId)
 			.find((candidate) => candidate.laneId === laneId);
 
-		if (!lane || !lane.workspacePath || lane.kind === 'lab') {
+		if (!lane?.workspacePath || lane.kind === 'lab' || laneId === 'main' ||
+			lane.status === 'closed' || lane.status === 'archived') {
 			const errPayload: WorktreeErrorPayload = {
 				code: 'lane_not_supported',
 				message:
@@ -516,9 +527,10 @@ export class LaneLandingService {
 			);
 		}
 
-		// 3. Gestione sessione corsia
+		// Anche quando integra il coordinatore, l'RPC inattivo del figlio
+		// occupa la cartella. Solo chi integra se stesso deve restare vivo.
 		let exemptOwners: ExemptOwner[] | undefined;
-		if (opts.caller.kind === 'gui') {
+		if (opts.caller.kind === 'gui' || opts.caller.callerLaneId !== laneId) {
 			const laneSession = sessionRegistry.getLaneSession(project.id, laneId);
 			if (laneSession) {
 				if (laneSession.isStreaming) {
@@ -532,7 +544,12 @@ export class LaneLandingService {
 						agentText: errPayload.message
 					};
 				}
-				await sessionRegistry.disposeSession(laneSession);
+				try {
+					await sessionRegistry.disposeSession(laneSession);
+				} catch (error) {
+					const parsed = parseWorktreeError(error);
+					return { kind: 'error', error: parsed, agentText: parsed.message };
+				}
 			}
 		} else {
 			exemptOwners = [{ kind: opts.caller.kind, ownerId: opts.caller.ownerId }];
@@ -591,7 +608,7 @@ export class LaneLandingService {
 
 			const isCallerOwnLane =
 				opts.caller.kind !== 'gui' && opts.caller.callerLaneId === laneId;
-			this.schedulePostLandCleanup(project, laneId, isCallerOwnLane);
+			this.schedulePostLandCleanup(project, laneId, isCallerOwnLane, outcome.laneHead);
 
 			this.createCard({
 				projectId: project.id,
@@ -601,22 +618,15 @@ export class LaneLandingService {
 				kind: 'integrated',
 				commit: outcome.commit,
 				previousTarget: outcome.previousTarget,
-				files: outcome.files,
-				pendingRemoteDelete: outcome.pendingRemoteDelete
+				files: outcome.files
 			});
 
 			const shortCommit = outcome.commit.slice(0, 7);
-			let agentText: string = m.l10n_state_landing_integrated({
+			const agentText = m.l10n_state_landing_integrated({
 				branch: outcome.targetBranch,
 				commit: shortCommit,
 				count: outcome.files.length
 			});
-			if (outcome.pendingRemoteDelete && outcome.pendingRemoteDelete.length > 0) {
-				const remoteNotices = outcome.pendingRemoteDelete
-					.map((b) => m.l10n_state_landing_remote_delete({ branch: b }))
-					.join(', ');
-				agentText += ` (${remoteNotices})`;
-			}
 
 			return {
 				kind: 'integrated',
@@ -625,7 +635,6 @@ export class LaneLandingService {
 				targetBranch: outcome.targetBranch,
 				laneHead: outcome.laneHead,
 				files: outcome.files,
-				pendingRemoteDelete: outcome.pendingRemoteDelete,
 				agentText
 			};
 		}
@@ -748,25 +757,31 @@ export class LaneLandingService {
 	private schedulePostLandCleanup(
 		project: Project,
 		laneId: LaneId,
-		isCallerOwnLane: boolean
+		isCallerOwnLane: boolean,
+		expectedTip?: string
 	): void {
 		const doCleanup = async () => {
 			const laneRecord = laneStore.lanesFor(project.id as ProjectId).find((l) => l.laneId === laneId);
-			const laneTitle = laneRecord?.title ?? laneId;
-			const targetBranch = laneRecord?.targetBranch ?? 'main';
-			const branch = laneRecord?.branch ?? '';
+			if (!laneRecord || laneRecord.status !== 'integrating') return;
+			const laneTitle = laneRecord.title;
+			const targetBranch = laneRecord.targetBranch ?? 'main';
+			const branch = laneRecord.branch ?? '';
 			// RAM-015: un ramo dell'utente (o adottato) non si archivia ne' si
 			// cancella da solo. Resta visibile con il suo worktree; la domanda
 			// «Eliminare <ramo>?» la pone la barra dei rami. L'auto-cleanup resta
 			// solo per i nomi generati da Studio, che nessuno ha scelto.
-			const studioGenerated = laneRecord?.adopted !== true && branch.startsWith('omp/lane-');
-			if (!studioGenerated) {
-				if (branch && project.canonicalProjectPath) {
-					void confirmDeleteBranchAfterMerge(project.canonicalProjectPath, branch);
-				}
-				return;
-			}
+			const studioGenerated = !laneRecord.adopted && branch === `omp/lane-${laneId}`;
 			try {
+				if (!studioGenerated) {
+					// Anche «Mantieni il ramo» deve lasciare una corsia riutilizzabile.
+					await laneStore.updateLane(project.id as ProjectId, laneId, { status: 'active' });
+					if (branch && project.canonicalProjectPath) {
+						void confirmDeleteBranchAfterMerge(project.canonicalProjectPath, branch, {
+							machine: project.machineId, expectedTip
+						});
+					}
+					return;
+				}
 				const session = sessionRegistry.getLaneSession(project.id, laneId);
 				if (session) {
 					await sessionRegistry.disposeSession(session);

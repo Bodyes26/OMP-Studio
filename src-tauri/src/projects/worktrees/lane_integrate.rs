@@ -55,15 +55,11 @@ pub enum WorktreeLandOutcome {
         target_branch: String,
         lane_head: String,
         files: Vec<String>,
-        #[serde(default)]
-        pending_remote_delete: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     AlreadyIntegrated {
         commit: String,
         target_branch: String,
-        #[serde(default)]
-        pending_remote_delete: Vec<String>,
     },
     Conflicts {
         files: Vec<String>,
@@ -778,56 +774,6 @@ fn commit_tree(
     commit_tree_parents(cwd, tree, &[parent], message)
 }
 
-fn ref_exists(cwd: &Path, reference: &str) -> Result<bool, WorktreeError> {
-    let output = run_git(cwd, &git_args(&["rev-parse", "-q", "--verify", reference]))?;
-    Ok(output.status.success())
-}
-
-pub(crate) const PENDING_REMOTE_DELETE_KEY: &str = "omp-studio.pendingRemoteDelete";
-
-pub(crate) fn get_pending_remote_deletions(
-    context: &super::RepositoryContext,
-) -> Result<Vec<String>, WorktreeError> {
-    let output = run_git(
-        &context.repository_root,
-        &git_args(&["config", "--local", "--get-all", PENDING_REMOTE_DELETE_KEY]),
-    )?;
-    if output.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    if !output.status.success() {
-        return Ok(Vec::new());
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(text
-        .lines()
-        .map(|l| l.trim_end_matches('\r').trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect())
-}
-
-pub(crate) fn add_pending_remote_delete(
-    context: &super::RepositoryContext,
-    branch: &str,
-) -> Result<(), WorktreeError> {
-    let existing = get_pending_remote_deletions(context)?;
-    if existing.iter().any(|b| b == branch) {
-        return Ok(());
-    }
-    let output = run_git(
-        &context.repository_root,
-        &git_args(&["config", "--local", "--add", PENDING_REMOTE_DELETE_KEY, branch]),
-    )?;
-    if !output.status.success() {
-        return Err(WorktreeError::with_detail(
-            WorktreeErrorCode::GitCommandFailed,
-            crate::tr!("Impossibile registrare la cancellazione remota differita", "Cannot record the deferred remote deletion"),
-            output_detail(&output),
-        ));
-    }
-    Ok(())
-}
-
 /// Sincronizzazione del checkout fallita. `touched` dice se il working tree
 /// puo' essere gia' stato modificato (errore durante o dopo `reset`/`read-tree`)
 /// o se il fallimento e' avvenuto nei controlli preliminari, a disco intatto.
@@ -1464,11 +1410,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
                 return Ok(WorktreeLandOutcome::AlreadyIntegrated {
                     commit: receipt.commit,
                     target_branch,
-                    pending_remote_delete: if is_adopted {
-                        get_pending_remote_deletions(&context)?
-                    } else {
-                        Vec::new()
-                    },
                 });
             }
         }
@@ -1522,11 +1463,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
             return Ok(WorktreeLandOutcome::AlreadyIntegrated {
                 commit: receipt.commit,
                 target_branch,
-                pending_remote_delete: if is_adopted {
-                    get_pending_remote_deletions(&context)?
-                } else {
-                    Vec::new()
-                },
             });
         }
     }
@@ -1749,23 +1685,12 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         ));
     }
 
-    let pending_remote_delete = if is_adopted {
-        let remote_ref = format!("refs/remotes/origin/{lane_branch}");
-        if ref_exists(&context.repository_root, &remote_ref)? {
-            add_pending_remote_delete(&context, &lane_branch)?;
-        }
-        get_pending_remote_deletions(&context)?
-    } else {
-        Vec::new()
-    };
-
     Ok(WorktreeLandOutcome::Integrated {
         commit: new_commit,
         previous_target: target_sha,
         target_branch,
         lane_head,
         files: changed,
-        pending_remote_delete,
     })
 }
 
