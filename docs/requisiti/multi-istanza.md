@@ -165,6 +165,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-88 | 2 | Attivo, approvato il 2026-12-03 (F37); estende R-MI-76 | 2026-12-03 TM-7…TM-10: avvio task con «Avvio su ‹macchina›…» e doppio clic ignorato (`taskStartPending.svelte.ts`), controllo dell'origine solo sulla copia che esegue; «Apri su ‹macchina›» con riga in attesa; chiusura remota ottimistica; file provvisori (`fileTreeProvisional.ts`), branch, Push con fase, scheda in salvataggio; corsie con scheda in creazione; conferme remote, aggiornamenti e Dispositivi con stato in corso e ripristino (`utils/optimistic.ts`) | 2026-12-03: `copy-task-start`, `tm-file-tree-provisional`, `tm-device-actions`, `remote-confirmations`, `peer-update`, `omp-peer-update` verdi; scenari a due macchine da fare |
 | R-MI-89 | 2 | Attivo, approvato il 2026-12-03 (F37) | 2026-12-03 TM-11, TM-13: posti separati sull'host per gesti (8) e fondo (4) scelti da `x-studio-priority`; `copy_sync_heads`, quota e upstream periodico dichiarati di fondo e sospesi mentre un gesto aspetta; bundle delle copie a pezzi da 4 MB di fondo | 2026-12-03: `cargo test link::` (gesto servito con il fondo pieno), `github::copies` 72 superati; misura con R-MI-82 da fare |
 | R-MI-90 | 2 | Attivo, approvato il 2026-12-03 (F37) | 2026-12-03 TM-12: sonda Ping dopo 3 s di gesto senza risposta, connessione chiusa se il Ping non torna in 3 s e nessun byte arriva; `link_reconnect_now` (focus, rete, visibilità) e risveglio riconosciuto dal salto dell'orologio | 2026-12-03: `cargo test link::` (gesto fermo chiuso entro 6 s, fondo mai sondato, salto dell'orologio); prova col PC sospeso da fare |
+| R-MI-91 | 2 | Attivo, richiesta del 2026-12-15 | Ripresa automatica della vista all'avvio | 2026-12-15: `test/project-copies.test.ts` supera riepilogo tardivo, precedenza della domanda, sessione disconnessa e turno concluso. Prova GUI Windows–Mac da eseguire: nel browser manca `getCurrentWindow` di Tauri. |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -947,6 +948,12 @@ Quando la copia di questa macchina non può avanzare o unirsi da sola (conflitto
   **Accettazione:** clic durante un giro di sincronizzazione grande: tempo del comando vicino a quello senza sincronizzazione (misurato con R-MI-82). **Errore da evitare:** gesto in coda dietro al polling.
 - **R-MI-90 — Macchina spenta riconosciuta in pochi secondi, ritorno immediato.** Se un gesto non riceve risposta per 3 s Studio verifica subito il collegamento e, se l'altra macchina non risponde, la segna non raggiungibile entro pochi secondi; al risveglio, al cambio di rete o al ritorno della finestra in primo piano la riconnessione parte subito.
   **Accettazione:** PC sospeso mentre si guarda un suo progetto: entro ~6 s dal primo clic il PC risulta non raggiungibile; al risveglio del Mac il primo clic funziona. **Errore da evitare:** 30–60 s di chip verde con comandi persi.
+
+## R-MI-91 — Riprendere il lavoro remoto all'avvio
+
+**Fonte:** utente, 2026-12-15: «se quel progetto su un'altra macchina ha una sessione in corso si aprisse di nuovo quella sessione in corso», «sul mac sta lavorando su questo progetto, lo apro!».
+
+**Scenario:** aprire Studio su Windows con lo stesso progetto al lavoro sul Mac. Anche se il riepilogo arriva dopo il ripristino locale, Studio indica macchina e progetto e mostra la corsia in corso o in attesa di risposta. Non trasferisce la sessione né le modifiche locali. Nessun salto per dati in cache o dopo che l'utente ha iniziato a lavorare qui.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 

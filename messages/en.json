@@ -1299,6 +1299,7 @@
   "machines_tile_syncing": "synchronization in progress",
   "machines_alert_offline": "{name} unreachable",
   "machines_alert_online": "{name} back online",
+  "machines_alert_resume": "A session for {project} is running on {machine}. Opening it here.",
   "machines_alert_advanced": "{count} commits arrived from {name}",
   "machines_alert_journal": "Journal, changelog and project docs merged with {name}",
   "machines_alert_merged": "Copies merged with {name}",

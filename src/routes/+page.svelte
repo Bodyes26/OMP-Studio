@@ -94,6 +94,7 @@
 	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
 	import { backgroundJobs } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
+	import { startupRemoteLane } from '#lib/stores/projectCopies.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 	import { notifyTaskStartOutcome } from '#lib/stores/taskStartNotice.ts';
@@ -1864,6 +1865,47 @@
 		}
 		await switchCopy(from, to, destination);
 	}
+
+	// R-MI-91: il ripristino sceglie solo la vista, non e' un cambio macchina
+	// manuale (switchCopy porterebbe le modifiche locali sul lavoro in corso).
+	let restoringView = $state(true);
+	let restoredProjectId: string | undefined;
+	$effect(() => {
+		if (!projectStore.ready || !restoringView) return;
+		const timer = window.setTimeout(() => { restoringView = false; }, 60_000);
+		return () => window.clearTimeout(timer);
+	});
+
+	$effect(() => {
+		if (!projectStore.ready || !restoringView) return;
+		const local = projectStore.activeProject;
+		restoredProjectId ??= local?.id;
+		if (!local || local.id !== restoredProjectId || local.external || projectStore.isRemote(local)
+			|| local.lane.surface !== 'gui' || local.lane.agentState === 'working' || local.lane.agentState === 'attention'
+			|| registeredSessionFor(local)?.hasPendingStartupPrompts) {
+			restoringView = false;
+			return;
+		}
+		if (!linkStore.status.peers.some((peer) => peer.online && linkStore.hasResponded(peer.id))) return;
+		for (const copy of projectOrder.copiesOf(local)) {
+			const machine = copy.machineId;
+			if (!machine || !copy.hostProjectId || !linkStore.machineFor(machine)?.online || !linkStore.hasResponded(machine)) continue;
+			const host = linkStore.hosts[machine];
+			if (!host) continue;
+			const laneId = startupRemoteLane(host, copy.hostProjectId, (id) => laneOf(copy, id)?.surface === 'gui');
+			if (!laneId) continue;
+			restoringView = false;
+			untrack(() => {
+				projectStore.restoredCopy = { remoteId: copy.id, localId: local.id };
+				projectStore.setActive(copy.id);
+				void showLaneOfCopy(copy, laneId);
+				machineAlertFeed.announce(m.machines_alert_resume({
+					project: local.label?.trim() || local.name, machine: machineName(machine)
+				}));
+			});
+			return;
+		}
+	});
 
 	/** Mostra la corsia richiesta sulla copia gia' attiva. */
 	async function showLaneOfCopy(copy: Project, laneId: string | null | undefined): Promise<void> {
@@ -6101,10 +6143,11 @@
 </script>
 
 <svelte:window
-	onkeydown={handleKeydown}
+	onkeydown={(event) => { restoringView = false; handleKeydown(event); }}
+	oninput={() => { restoringView = false; }}
 	onkeyup={() => projectJumpHints.reset()}
 	onblur={() => projectJumpHints.reset()}
-	onpointerdown={() => projectJumpHints.reset()}
+	onpointerdown={() => { restoringView = false; projectJumpHints.reset(); }}
 />
 
 <div class="app-layout">

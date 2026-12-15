@@ -7,7 +7,28 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { divergenceReasons, divergenceSignature, inUseCopy, nextOnlineCopy, tileCopy, type CopyGitState } from '../src/lib/stores/projectCopies.ts';
+import { divergenceReasons, divergenceSignature, inUseCopy, nextOnlineCopy, startupRemoteLane, tileCopy, type CopyGitState } from '../src/lib/stores/projectCopies.ts';
+
+describe('Ripresa all’avvio (R-MI-91)', () => {
+	const main = { projectId: 'p', laneId: 'main', agentState: 'working', attention: false, headsUp: null, turn: 1 } as const;
+	const work = { ...main, laneId: 'fix', attention: true };
+	const sessions = [main, work].map(({ projectId, laneId }) => ({ projectId, laneId, rpcId: 7, sessionId: laneId }));
+	const visible = () => true;
+
+	it('aspetta il riepilogo e apre la corsia che chiede una risposta prima della principale al lavoro', () => {
+		assert.equal(startupRemoteLane({ sessions: [] }, 'p', visible), undefined);
+		const host = { sessions, laneStates: [main, work] };
+		assert.equal(startupRemoteLane(host, 'p', visible), 'fix');
+		assert.equal(startupRemoteLane(host, 'p', id => id !== 'fix'), 'main');
+		assert.equal(startupRemoteLane(host, 'other', visible), undefined);
+	});
+
+	it('ignora cache, sessioni disconnesse e turni conclusi', () => {
+		assert.equal(startupRemoteLane({ sessions: [], laneStates: [main] }, 'p', visible), undefined);
+		assert.equal(startupRemoteLane({ sessions: [{ ...sessions[0], rpcId: null }], laneStates: [main] }, 'p', visible), undefined);
+		assert.equal(startupRemoteLane({ sessions, laneStates: [{ ...main, agentState: 'finished' }] }, 'p', visible), undefined);
+	});
+});
 
 const copy = (over: Partial<CopyGitState> = {}): CopyGitState => ({
 	branch: 'main',

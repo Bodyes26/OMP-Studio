@@ -1299,6 +1299,7 @@
   "machines_tile_syncing": "sincronizzazione in corso",
   "machines_alert_offline": "{name} non raggiungibile",
   "machines_alert_online": "{name} di nuovo in linea",
+  "machines_alert_resume": "Sessione in corso su {machine} per {project}. La apro qui.",
   "machines_alert_advanced": "{count} commit arrivati da {name}",
   "machines_alert_merged": "Copie unite con {name}",
   "machines_alert_journal": "Diario, changelog e documenti uniti con {name}",

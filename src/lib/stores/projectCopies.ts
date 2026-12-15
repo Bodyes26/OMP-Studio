@@ -6,6 +6,27 @@
  */
 
 import { pathKey } from '#lib/utils/paths.ts';
+import type { DesktopHostSnapshot } from '#lib/backend/host.ts';
+
+/** R-MI-91: lo stato salvato di una corsia non basta a provare che omp sia vivo. */
+export function startupRemoteLane(
+	host: Pick<DesktopHostSnapshot, 'laneStates' | 'sessions' | 'reduced'>,
+	projectId: string,
+	canShow: (laneId: string) => boolean
+): string | undefined {
+	if (host.reduced) return;
+	let working: string | undefined;
+	for (const state of host.laneStates ?? []) {
+		if (state.projectId !== projectId) continue;
+		const waiting = state.attention || state.agentState === 'attention';
+		if (!waiting && state.agentState !== 'working') continue;
+		if (!host.sessions.some((s) => s.projectId === projectId && s.laneId === state.laneId && s.rpcId != null)) continue;
+		if (!canShow(state.laneId)) continue;
+		if (waiting) return state.laneId;
+		working ??= state.laneId;
+	}
+	return working;
+}
 
 /** Stato di una copia nel glifo: in uso, in linea, spenta. */
 export type CopyMark = 'use' | 'on' | 'off';

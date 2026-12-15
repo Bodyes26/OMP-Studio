@@ -165,6 +165,8 @@ function writeTabsSnapshot(activeId: string | null, projects: readonly Project[]
 class ProjectStore {
 	projects = $state<Project[]>([]);
 	activeId = $state<string | null>(null);
+	// R-MI-91: la copia remota non esiste ancora al prossimo avvio.
+	restoredCopy: { remoteId: string; localId: string } | null = null;
 	projectRoot = $state<string>('');
 	/** Vero quando i progetti persistiti sono stati letti dal disco: prima di
 	 *  allora `projects` e' vuoto perche' non si sa ancora niente, non perche'
@@ -577,7 +579,9 @@ class ProjectStore {
 		await this.store.set('projects', toSave);
 		await this.store.set('projectMetadata', metaToSave);
 		const active = this.projects.find((p) => p.id === this.activeId);
-		await this.store.set('activeProjectId', active && !this.isRemote(active) ? this.activeId : null);
+		const localId = active && !this.isRemote(active) ? active.id
+			: active && this.restoredCopy?.remoteId === active.id ? this.restoredCopy.localId : null;
+		await this.store.set('activeProjectId', localId);
 		await this.store.set('projectRoot', this.projectRoot);
 		await this.store.set('hiddenRemoteProjects', $state.snapshot(this.hiddenRemote));
 		await this.store.save();
