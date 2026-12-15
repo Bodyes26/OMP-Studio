@@ -19,7 +19,7 @@
 		type TaskDirective,
 		type TaskDirectiveSnapshot
 	} from '#lib/stores/taskDirectives.ts';
-	import { rankFrequentTaskModelConfigurations, sameFieldValue } from '#lib/stores/taskSerialization.ts';
+	import { rankFrequentTaskModelConfigurations } from '#lib/stores/taskSerialization.ts';
 	import { freshGeneratedTitle } from '#lib/stores/taskTitle.ts';
 	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
@@ -68,6 +68,15 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { roleConfigFromSelector } from './taskRoleConfig';
+	import {
+		DEFAULT_TASK_OPTIONS,
+		changedDraftGroups,
+		copyTaskImages,
+		copyTaskOptions,
+		shouldApplyRoleDefault,
+		syncEditorDraft,
+		type ExternalTaskDraft
+	} from './taskEditorDraft';
 	import ScheduleChip from './schedule/ScheduleChip.svelte';
 	import { choiceMachineId, taskPinnedTo, type MachineChoice } from '#lib/agent/machineChoice.ts';
 	import {
@@ -110,18 +119,23 @@
 
 	type RoleChoice = 'default' | 'smol' | 'plan' | 'slow' | 'custom';
 	const ROLE_CHOICES: RoleChoice[] = ['default', 'smol', 'plan', 'slow', 'custom'];
-	const DEFAULT_OPTIONS: StudioTaskOptions = { role: 'default', thinkingLevel: 'auto', includeEditorContext: true };
 
 	let prompt = $state('');
 	let attachedImages = $state<ImageContent[]>([]);
-	let options = $state<StudioTaskOptions>({ ...DEFAULT_OPTIONS });
-	// Cio' che l'editor ha caricato dal task: il confronto dice se l'utente ha
-	// cambiato davvero immagini e opzioni, o se sono solo i valori di partenza
-	// rimandati a ogni tasto (S11-Q3).
+	let options = $state<StudioTaskOptions>({ ...DEFAULT_TASK_OPTIONS });
+	// Cio' che l'editor ha caricato o salvato da ultimo: il confronto dice se
+	// l'utente ha cambiato davvero un gruppo, o se sono solo i valori di
+	// partenza rimandati a ogni tasto (S11-Q3). Gli aggiornamenti esterni si
+	// adottano solo sui gruppi non sporchi.
+	let baselinePrompt = '';
 	let baselineImages: ImageContent[] = [];
-	let baselineOptions: StudioTaskOptions = { ...DEFAULT_OPTIONS };
+	let baselineOptions: StudioTaskOptions = { ...DEFAULT_TASK_OPTIONS };
 
-	let lastTaskId = '';
+	let lastTaskKey = '';
+	// Una scelta esplicita di modello o ragionamento non si fa piu' toccare
+	// dal default asincrono del ruolo.
+	let userChoseConfiguration = false;
+	let userEditedContent = false;
 	// Durante il caricamento della bozza l'editor emette input: non sono modifiche.
 	let loadingDraft = false;
 	let deleteArmed = $state(false);
@@ -298,15 +312,16 @@
 		void modelSettingsStore.ensureLoaded();
 	});
 
-	// Carica la bozza nell'editor e mette il fuoco in fondo al cambio di task.
-	$effect(() => {
-		const editor = editorRef;
-		if (!editor || task.id === lastTaskId) return;
-		lastTaskId = task.id;
-		attachedImages = task.images ? [...task.images] : [];
-		options = task.options ? { ...task.options } : { ...DEFAULT_OPTIONS };
-		baselineImages = [...attachedImages];
-		baselineOptions = { ...options };
+	const draftKey = () => `${task.projectPath}\u0000${task.id}`;
+
+	function loadDraft(editor: ComposerEditor) {
+		attachedImages = copyTaskImages(task.images);
+		options = copyTaskOptions(task.options);
+		baselinePrompt = task.prompt;
+		baselineImages = copyTaskImages(attachedImages);
+		baselineOptions = copyTaskOptions(options);
+		userChoseConfiguration = false;
+		userEditedContent = false;
 		deleteArmed = false;
 		currentTrigger = null;
 		activeMenu = null;
@@ -314,24 +329,86 @@
 		editor.setPlainText(task.prompt, isSkill);
 		loadingDraft = false;
 		prompt = task.prompt;
+	}
+
+	// Carica la bozza nell'editor e mette il fuoco in fondo al cambio di task.
+	$effect(() => {
+		const editor = editorRef;
+		const key = draftKey();
+		if (!editor || key === lastTaskKey) return;
+		lastTaskKey = key;
+		untrack(() => loadDraft(editor));
 		void tick().then(() => editor.focusEnd());
 	});
+
+	// Un'altra copia o un comando esterno puo' aggiornare lo stesso task mentre
+	// l'editor e' aperto: si adotta solo cio' che l'utente non sta modificando.
+	$effect(() => {
+		const external: ExternalTaskDraft = {
+			prompt: task.prompt,
+			images: task.images,
+			options: task.options
+		};
+		const key = draftKey();
+		untrack(() => syncDraftFromTask(key, external));
+	});
+
+	function syncDraftFromTask(key: string, external: ExternalTaskDraft) {
+		if (key !== lastTaskKey) return;
+		const result = syncEditorDraft(
+			{ prompt, images: attachedImages, options },
+			{ prompt: baselinePrompt, images: baselineImages, options: baselineOptions },
+			external,
+			{ content: userEditedContent, options: userChoseConfiguration }
+		);
+		// Se la replica diverge dopo il salvataggio, conserva la scelta visibile
+		// e confrontala col nuovo dato al prossimo input, chiusura o avvio.
+		baselinePrompt = result.baseline.prompt;
+		baselineImages = result.baseline.images;
+		baselineOptions = result.baseline.options;
+		if (result.contentAdopted) {
+			const nextPrompt = result.local.prompt;
+			const promptChanged = nextPrompt !== prompt;
+			attachedImages = result.local.images;
+			if (promptChanged) {
+				prompt = nextPrompt;
+				const editor = editorRef;
+				if (editor) {
+					loadingDraft = true;
+					editor.setPlainText(nextPrompt, isSkill);
+					loadingDraft = false;
+				}
+			}
+		}
+		if (result.optionsAdopted) {
+			options = result.local.options;
+		}
+	}
 
 	function saveTask() {
 		// L'editor rimanda anche immagini e opzioni a ogni tasto: al gruppo si
 		// dice solo cio' che l'utente ha davvero cambiato, altrimenti un
 		// salvataggio a vuoto batterebbe la modifica fatta altrove sullo stesso
-		// lavoro (S11-Q3). Il confronto e' lo stesso dello store, che copre
-		// anche i comandi remoti.
-		const imagesChanged = !sameFieldValue(baselineImages, attachedImages);
-		const optionsChanged = !sameFieldValue(baselineOptions, options);
+		// lavoro (S11-Q3). Il confronto e' con l'ultimo valore caricato o
+		// salvato, non con quello iniziale: dopo una scelta di modello i tasti
+		// successivi non ritimbrerebbero il gruppo delle opzioni.
+		const changed = changedDraftGroups(
+			{ prompt, images: attachedImages, options },
+			{ prompt: baselinePrompt, images: baselineImages, options: baselineOptions }
+		);
+		if (!changed.content && !changed.options) return;
+		if (changed.content) userEditedContent = true;
 		taskStore.updateTask(
 			task.id,
 			prompt,
-			imagesChanged ? attachedImages : undefined,
-			optionsChanged ? options : undefined
+			changed.images ? copyTaskImages(attachedImages) : undefined,
+			changed.options ? copyTaskOptions(options) : undefined,
+			task.projectPath
 		);
-		requestTaskTitle(task.id);
+		baselinePrompt = prompt;
+		if (changed.images) baselineImages = copyTaskImages(attachedImages);
+		if (changed.options) baselineOptions = copyTaskOptions(options);
+		if (changed.content) requestTaskTitle(task.id, task.projectPath);
 	}
 
 	function handleEditorInput() {
@@ -453,7 +530,7 @@
 	function updateMachine(machineId: string | null) {
 		// Passa dallo store: e' li' che `local` diventa l'id assoluto della
 		// macchina e che il campo prende il proprio istante (S11-Q2/Q3).
-		taskStore.setTaskMachine(task.id, machineId);
+		taskStore.setTaskMachine(task.id, machineId, task.projectPath);
 	}
 
 	/**
@@ -479,6 +556,7 @@
 			options.modelSelector = model;
 			options.thinkingLevel = thinking;
 		}
+		userChoseConfiguration = roleId === 'custom' || Boolean(options.modelSelector);
 		saveTask();
 	}
 
@@ -487,7 +565,7 @@
 	// effettivi del ruolo, cosi' i controlli mostrano subito cio' che verra' usato.
 	$effect(() => {
 		const role = options.role;
-		if (!role || role === 'custom' || options.modelSelector) return;
+		if (!role || !shouldApplyRoleDefault(options, userChoseConfiguration)) return;
 		const { model, thinking } = resolveRoleConfig(role);
 		if (!model) return;
 		options.modelSelector = model;
@@ -496,18 +574,21 @@
 	});
 
 	function handleModelSelect(selector: string) {
+		userChoseConfiguration = true;
 		options.modelSelector = selector;
 		syncRoleToConfiguration(selector, options.thinkingLevel || 'auto');
 		saveTask();
 	}
 
 	function handleThinkingChange(level: string) {
+		userChoseConfiguration = true;
 		options.thinkingLevel = level;
 		syncRoleToConfiguration(options.modelSelector || '', level);
 		saveTask();
 	}
 
 	function applyFrequentConfiguration(modelSelector: string, thinkingLevel: string) {
+		userChoseConfiguration = true;
 		options.modelSelector = modelSelector;
 		options.thinkingLevel = thinkingLevel;
 		syncRoleToConfiguration(modelSelector, thinkingLevel);
@@ -591,13 +672,13 @@
 	function chooseReset() {
 		const schedule = scheduleStore.buildReset(task, 'user');
 		if (!schedule) return;
-		taskStore.setSchedule(task.id, schedule);
+		taskStore.setSchedule(task.id, schedule, task.projectPath);
 		activeMenu = null;
 		customOpen = false;
 	}
 
 	function chooseAt(at: number) {
-		taskStore.setSchedule(task.id, buildAtSchedule(at, Date.now()));
+		taskStore.setSchedule(task.id, buildAtSchedule(at, Date.now()), task.projectPath);
 		activeMenu = null;
 		customOpen = false;
 	}
@@ -621,7 +702,7 @@
 	}
 
 	function removeSchedule() {
-		taskStore.setSchedule(task.id, undefined);
+		taskStore.setSchedule(task.id, undefined, task.projectPath);
 		activeMenu = null;
 		customOpen = false;
 	}
@@ -637,7 +718,7 @@
 
 	function closeEditor() {
 		saveTask();
-		if (!hasContent) taskStore.deleteTask(task.id);
+		if (!hasContent) taskStore.deleteTask(task.id, task.projectPath);
 		presentedTaskId = null;
 		activeMenu = null;
 		customOpen = false;
@@ -662,7 +743,7 @@
 	function requestDelete() {
 		if (deleteArmed) {
 			window.clearTimeout(deleteTimer ?? undefined);
-			taskStore.deleteTask(task.id);
+			taskStore.deleteTask(task.id, task.projectPath);
 			presentedTaskId = null;
 			onClose();
 			return;

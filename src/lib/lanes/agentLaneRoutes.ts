@@ -26,7 +26,8 @@ export const CORSIA_VERBI = [
 	'scarta',
 	'consegna',
 	'fatto',
-	'proponi'
+	'proponi',
+	'revisione'
 ] as const;
 
 export type CorsiaVerbo = (typeof CORSIA_VERBI)[number];
@@ -362,6 +363,7 @@ export interface AgentLaneRow {
 	placement?: 'worktree' | 'primary' | null;
 	/** Per i prototipi: messaggio dell'ultima revisione. */
 	revision?: string | null;
+	briefPending?: boolean;
 	summary?: string | null;
 }
 
@@ -389,6 +391,7 @@ export function formatStatoText(rows: readonly AgentLaneRow[]): string {
 			const paths = listPaths(row.diffstat?.paths ?? []);
 			if (paths) parts.push(`  file: ${paths}`);
 		}
+		if (row.briefPending) parts.push(m.lane_brief_pending({ lane: row.laneId }));
 		if (row.kind === 'lab' && row.revision) parts.push(`  ultima revisione: ${row.revision}`);
 		if (row.summary) parts.push(`  riassunto: ${firstLine(row.summary)}`);
 		return parts.join('\n');

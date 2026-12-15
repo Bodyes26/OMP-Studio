@@ -49,6 +49,8 @@ Utente: «modifiche del ramo l'avrei visto nella colonna Git», «altri progetti
 | RAM-020 | attivo, precisa RAM-004/005/015/018 | Aprire, chiudere e riaprire non richiede GitHub e non significa eliminare. Gli agenti possono lavorare in parallelo, integrare e chiudere. | Due rami in cartelle distinte con origin non GitHub: riaprire un lavoro senza perdere file e integrare quello pronto senza interferire con l'altro. |
 | RAM-021 | attivo, precisa RAM-003/018 | Utente, 2026-12-14: «quel ramo viene visto ma l'agente ci sta lavorando dalla interfaccia che dice ancora main». La sessione appartiene alla cartella, non al nome del ramo. | `git branch feature` non crea un agente. Con `git switch feature` nella stessa cartella, selezione, stato dell'agente e modifiche passano a `feature` senza cambiare chat. Una delega in worktree ha un agente indipendente. |
 
+**RAM-022 · attivo · 2026-12-15.** Utente: «non avevo poi modo di tornare al main se non con la combinazione ctrl+alt+->». Con un Lab aperto dall'agente, anche senza dati Git o durante il caricamento, la prima scheda permette di tornare alla chat della copia principale con un clic, senza checkout. Quando arriva HEAD la scheda mostra il ramo effettivo o HEAD staccato, una sola volta.
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
@@ -64,7 +66,8 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 ## Verifiche
 
 | Data | Requisiti | Scenario | Esito | Prova |
-|---|---|---|---|---|
+|---|---|---|---|
+| 2026-12-15 | RAM-022 | Lab attivo senza dati Git nella barra: prima scheda presente e clic sulla Principale; arrivo di HEAD senza duplicazioni | superata in WebKit con IPC simulato | Fixture Svelte `LaneStrip` con `LaneStrip.svelte` e store reali; `npm test -- --file branch-pills.test.ts`; prova desktop da ripetere in app. |
 | 2026-12-14 | RAM-019…021 | `main`, apertura di `feature/login`, diff di `login.ts`, chiusura e riapertura dalla chat, due conferme «Mantieni», checkout di `fix/export` nella stessa cartella | superata in WebKit con IPC simulato, non desktop | Prova sui componenti Svelte con Vite: barra e colonna Git mostrano `fix/export`, confronto aggiornato, chat principale e delega distinte. `npm test` mirato: 256/256. |
 | 2026-12-14 | RAM-020, RAM-021 | Creazione di un ramo, checkout esterno da sottocartella e due worktree integrati su origin non GitHub | superata su repository temporanei reali; non provati due computer fisici o due modelli live | `checkout_esterno_sposta_head_ma_non_il_worktree_delegato`, `integra_e_chiude_due_lavori_paralleli_con_origin_non_github`, `push_non_elimina_rami_remoti_accodati_da_versioni_precedenti` |
 | 2026-12-14 | RAM-015, RAM-016 | Eliminazione senza corsia da sottocartella: rifiuto con file non tracciato o ignorato, rimozione di ramo e worktree una volta pulito | superata nel backend, non provata dalla UI | `cargo test --lib` mirato, 8/8, incluso `eliminazione_ramo_senza_corsia_preserva_file_locali_e_libera_il_checkout_pulito` |

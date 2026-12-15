@@ -2,7 +2,7 @@
 //
 // Un tool per verbo (`corsia_avvia`, `corsia_stato`, `corsia_risultato`,
 // `corsia_integra`, `corsia_chiudi`, `corsia_scarta`, `corsia_consegna`,
-// `corsia_fatto`, `corsia_proponi`). L'agente dice COSA vuole; il COME (branch,
+// `corsia_fatto`, `corsia_proponi`, `corsia_revisione`). L'agente dice COSA vuole; il COME (branch,
 // worktree, commit, merge, pulizia) resta a Studio, che riusa gli stessi flussi
 // della GUI tramite il bridge HTTP loopback `/v1/corsie/<verbo>`.
 //
@@ -85,7 +85,8 @@ export type CorsiaVerbo =
 	| "scarta"
 	| "consegna"
 	| "fatto"
-	| "proponi";
+	| "proponi"
+	| "revisione";
 
 export type CorsiaToolName = `corsia_${CorsiaVerbo}`;
 
@@ -123,7 +124,8 @@ export function corsiaToolsFor(env: CorsieEnvironment): CorsiaToolName[] {
 		"corsia_chiudi",
 		"corsia_scarta",
 		"corsia_consegna",
-		"corsia_proponi"
+		"corsia_proponi",
+		"corsia_revisione"
 	];
 }
 
@@ -455,6 +457,27 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 				{ motivo, obiettivo: cleanText(params?.obiettivo), toolCallId },
 				signal
 			);
+		}
+	});
+
+	register<{ prototipo?: string }>({
+		name: "corsia_revisione",
+		label: tr("Revisione brief", "Brief review"),
+		description:
+			"Mostra in questa chat la revisione del brief in attesa di un prototipo del Laboratorio e ATTENDE la decisione dell'utente nella scheda di Studio: " +
+			"puo' approvare (conservando la cronologia o compattando), chiedere modifiche con un commento o chiudere senza approvare. " +
+			"Non approva mai da solo: l'approvazione e' un clic dell'utente in Studio e passa dalla guardia del brief. " +
+			"Non risponde ad altre domande del prototipo (ask, conferme): quelle restano all'utente nella chat del prototipo. " +
+			"Usalo quando l'agente Lab e' fermo sulla revisione del brief e l'utente vuole gestirla senza cambiare chat. " +
+			NO_GIT,
+		parameters: z.object({
+			prototipo: z.string().describe("Id del prototipo (p-AAAAMMGG-xxxxxx), della sua corsia (lab-...) o titolo.")
+		}),
+		approval: "write",
+		async execute(toolCallId, params, signal) {
+			const prototipo = cleanText(params?.prototipo);
+			if (!prototipo) return errorResult(tr("Il parametro 'prototipo' e' obbligatorio.", "The 'prototipo' parameter is required."));
+			return callBridge(env, "revisione", { prototipo, toolCallId }, signal);
 		}
 	});
 

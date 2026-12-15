@@ -696,4 +696,120 @@ describe('Piano: orchestrazione del controller', () => {
 		assert.ok(calls.includes('send:/studio-plan off'));
 		assert.ok(calls.includes('entry:exit'));
 	});
+
+	/* Decisioni chieste dalla Principale via `corsia_revisione`: stesso
+	   percorso del Lab, ma con la decisione gia' cliccata e senza perdere la
+	   cronologia finche' l'utente non sceglie la compattazione. */
+
+	const labReview = { ...review, planFilePath: '.lab/brief.md', kind: 'lab' as const };
+
+	function labSession() {
+		const fixture = fakeSession({
+			isStreaming: true,
+			labConfig: { prototypeId: 'p-lab-1', projectPath: null }
+		});
+		const session = fixture.session as Record<string, unknown>;
+		const values: string[] = [];
+		session.client = {
+			send: async (command: { type: string; message?: string }) => {
+				fixture.calls.push(command.type === 'prompt' ? `send:${command.message}` : `send:${command.type}`);
+				return {};
+			},
+			respondUi: async (response: { value: string }) => {
+				values.push(response.value);
+				fixture.calls.push(`respond:${JSON.parse(response.value).action}`);
+			}
+		};
+		session.waitForIdle = async () => {
+			fixture.calls.push('waitForIdle');
+			(fixture.session.entries as unknown[]).push({
+				kind: 'tool',
+				toolName: 'studio_plan_submit',
+				result: { details: { savedPath: '.lab/brief.md', planContent: labReview.content } }
+			});
+			return true;
+		};
+		return { ...fixture, session: fixture.session as Record<string, unknown>, values };
+	}
+
+	it('approvazione dalla Principale: conserva la cronologia e consegna il brief all\'agente Lab', async () => {
+		const { calls, plan, values } = labSession();
+		plan.openReview('req-lab-1', labReview);
+		const outcome = await plan.approveForHost('keep', 'req-lab-1');
+		assert.deepEqual(outcome, { ok: true, action: 'approve', mode: 'keep', savedPath: '.lab/brief.md' });
+		assert.deepEqual(JSON.parse(values[0]), {
+			action: 'approve',
+			mode: 'keep',
+			autosave: true
+		});
+		assert.equal(calls.includes('compact'), false, 'keep non compatta la cronologia');
+		assert.equal(calls.includes('newSession'), false);
+		assert.ok(calls.includes('prompt:Brief approved.'));
+		assert.equal(plan.briefApproved, true);
+		assert.equal(plan.active, false);
+		assert.equal(plan.review, null);
+	});
+
+	it('approvazione dalla Principale: la modalita\' compatta resta disponibile', async () => {
+		const { calls, plan, values } = labSession();
+		plan.openReview('req-lab-2', labReview);
+		const outcome = await plan.approveForHost('compact', 'req-lab-2');
+		assert.equal(outcome.ok, true);
+		assert.equal(outcome.mode, 'compact');
+		assert.equal(JSON.parse(values[0]).mode, 'compact');
+		assert.ok(calls.includes('compact'));
+		assert.ok(calls.includes('prompt:Brief approved.'));
+		assert.equal(calls.includes('newSession'), false);
+	});
+
+	it('approvazione dalla Principale: il contenuto visto deve essere quello ancora in revisione', async () => {
+		const { calls, plan } = labSession();
+		plan.openReview('req-lab-content', labReview);
+		plan.saveSectionBody(planCards.docs[plan.review!.docId].id, plan.openDoc!.doc.sections[0].id, 'Sezione cambiata dopo');
+		const outcome = await plan.approveForHost('keep', 'req-lab-content', labReview.content);
+		assert.equal(outcome.ok, false);
+		assert.match(outcome.error ?? '', /cambiato|changed/);
+		assert.equal(calls.some((call) => call.startsWith('respond:')), false);
+		assert.ok(plan.review, 'la revisione resta aperta');
+	});
+
+	it('approvazione dalla Principale: una scheda vecchia non decide una revisione diversa', async () => {
+		const { calls, plan } = labSession();
+		plan.openReview('req-lab-3', labReview);
+		const stale = await plan.approveForHost('keep', 'req-altra');
+		assert.equal(stale.ok, false);
+		assert.match(stale.error ?? '', /Nessun piano da rivedere|No plan to review/);
+		assert.equal(plan.review?.requestId, 'req-lab-3');
+		assert.equal(calls.some((call) => call.startsWith('respond:')), false);
+		const noReview = await fakeSession().plan.approveForHost('keep');
+		assert.equal(noReview.ok, false);
+	});
+
+	it('chiedi modifiche dalla Principale: il commento arriva all\'agente e la guardia resta', async () => {
+		const { calls, plan, values } = labSession();
+		plan.openReview('req-lab-4', labReview);
+		const outcome = await plan.refineForHost('Usa il calendario delle prenotazioni', 'req-lab-4');
+		assert.deepEqual(outcome, { ok: true, action: 'refine' });
+		assert.deepEqual(JSON.parse(values[0]), {
+			action: 'refine',
+			feedback: 'Usa il calendario delle prenotazioni'
+		});
+		assert.ok(calls.includes('respond:refine'));
+		assert.equal(plan.review, null);
+		assert.equal(plan.briefApproved, false);
+		const empty = await labSession().plan.refineForHost('   ');
+		assert.equal(empty.ok, false);
+	});
+
+	it('chiudi revisione dalla Principale: nessuna approvazione e guardia intatta', async () => {
+		const { calls, plan } = labSession();
+		plan.openReview('req-lab-5', labReview);
+		const outcome = await plan.cancelForHost('req-lab-5');
+		assert.deepEqual(outcome, { ok: true, action: 'cancel' });
+		assert.ok(calls.includes('respond:cancel'));
+		assert.equal(plan.review, null);
+		assert.equal(plan.briefApproved, false);
+		const stale = await plan.cancelForHost('req-lab-5');
+		assert.equal(stale.ok, false);
+	});
 });

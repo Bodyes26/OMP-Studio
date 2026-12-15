@@ -25,6 +25,7 @@ import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.sv
 import { roleConfigFromSelector } from '#lib/components/taskRoleConfig.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { applyRoleToSession } from '#lib/agent/laneRole.ts';
+import type { PlanReviewActionOutcome } from '#lib/agent/planController.svelte.ts';
 import { laneOrchestrator } from './laneOrchestrator.svelte';
 import { laneLanding, type LandCaller } from './laneLanding.svelte';
 import { closeLane, deleteWorktreeLane, inspectUnintegratedWork } from './laneLifecycle';
@@ -122,6 +123,42 @@ export interface ResolvedLaneProposal {
 	error?: string;
 }
 
+export type PlanReviewMode = 'compact' | 'keep';
+
+/** Revisione del brief di un prototipo Lab mostrata nella chat della Principale. */
+export interface PendingPlanReview {
+	/** Chiave della card: `toolCallId` della chiamata, o `requestId` se manca. */
+	key: string;
+	requestId: string;
+	projectId: string;
+	laneId: string;
+	laneTitle: string;
+	prototypeId: string | null;
+	/** Id della richiesta `editor` di omp: distingue una revisione nuova da quella gia' decisa. */
+	planRequestId: string;
+	title: string;
+	planFilePath: string;
+	/** Testo del brief mostrato all'utente: l'approvazione passa dalla sua lettura. */
+	content: string;
+	createdAt: number;
+	resolving: boolean;
+}
+
+export type PlanReviewChoice =
+	| { action: 'approve'; mode: PlanReviewMode }
+	| { action: 'refine'; feedback: string }
+	| { action: 'cancel' };
+
+export interface ResolvedPlanReview {
+	key: string;
+	action: 'approve' | 'refine' | 'cancel';
+	ok: boolean;
+	mode?: PlanReviewMode;
+	savedPath?: string | null;
+	error?: string;
+	warning?: string;
+}
+
 /** Richiesta alla GUI di aprire un dialogo esistente su una corsia. */
 export interface LaneUiRequest {
 	projectId: string;
@@ -152,6 +189,10 @@ class AgentLaneService {
 	proposals = $state<Record<string, PendingLaneProposal>>({});
 	/** Scelte gia' fatte: la card mostra l'esito anche dopo la risposta. */
 	resolvedProposals = $state<Record<string, ResolvedLaneProposal>>({});
+	/** Revisioni del brief Lab in attesa di un clic nella chat della Principale. */
+	planReviews = $state<Record<string, PendingPlanReview>>({});
+	/** Esiti gia' cliccati: la card resta come riepilogo. */
+	resolvedPlanReviews = $state<Record<string, ResolvedPlanReview>>({});
 	/** La pagina apre `LaneReviewModal` su questa corsia (conflitti da `corsia_integra`). */
 	reviewRequest = $state<LaneUiRequest | null>(null);
 	/** La `LaneStrip` del progetto apre il suo dialogo di eliminazione (`corsia_scarta`). */
@@ -216,9 +257,14 @@ class AgentLaneService {
 				});
 				return;
 			}
-			// `proponi` risponde solo al clic dell'utente.
+			// `proponi` e `revisione` rispondono solo al clic dell'utente.
 			if (verbo === 'proponi') {
 				this.openProposal(project, payload, body);
+				return;
+			}
+			if (verbo === 'revisione') {
+				const immediate = await this.openPlanReview(project, payload, body);
+				if (immediate) await this.respond(payload.requestId, immediate);
 				return;
 			}
 			// `dispatch` allega il progetto su cui ha davvero agito: quando la
@@ -246,7 +292,7 @@ class AgentLaneService {
 	}
 
 	private async dispatch(
-		verbo: Exclude<CorsiaVerbo, 'proponi'>,
+		verbo: Exclude<CorsiaVerbo, 'proponi' | 'revisione'>,
 		project: Project,
 		payload: CorsieBridgePayload,
 		body: Record<string, unknown>
@@ -674,6 +720,7 @@ class AgentLaneService {
 						title: lane.title,
 						kind: 'lab' as const,
 						state,
+						briefPending: !prefix && sessionRegistry.getLaneSession(project.id, lane.laneId)?.plan.approvalOpen,
 						revision: entry?.lastRevision?.message ?? null,
 						summary: lane.agentSummary ?? null
 					};
@@ -721,6 +768,9 @@ class AgentLaneService {
 			const runtime = peekLabRuntime(project.id, lane.laneId);
 			const revision = entry?.lastRevision ?? null;
 			const lines = [header, summaryText];
+			if (sessionRegistry.getLaneSession(project.id, lane.laneId)?.plan.approvalOpen) {
+				lines.push(m.lane_brief_pending({ lane: lane.laneId }));
+			}
 			if (entry?.summary) lines.push(m.l10n_state_lane_prototype_summary({ summary: entry.summary }));
 			lines.push(
 				revision
@@ -1057,6 +1107,260 @@ class AgentLaneService {
 		const { [key]: _done, ...rest } = this.proposals;
 		this.proposals = rest;
 		this.resolvedProposals = { ...this.resolvedProposals, [key]: resolved };
+	}
+
+	/* ----------------------------------------------------- revisione --- */
+
+	/**
+	 * Mostra nella chat della Principale la revisione del brief di un prototipo
+	 * Lab. Torna `null` quando la scheda e' aperta e aspetta il clic; altrimenti
+	 * la risposta immediata per il bridge. Non tocca le altre domande (`ask`).
+	 */
+	private async openPlanReview(
+		project: Project,
+		payload: CorsieBridgePayload,
+		body: Record<string, unknown>
+	): Promise<BridgeResponse | null> {
+		const reply = (response: BridgeResponse): BridgeResponse => this.withProject(project, response);
+		const ref = text(body.prototipo);
+		if (!ref) return reply({ ok: false, text: m.l10n_state_lane_required_field({ field: 'prototipo' }) });
+
+		const labLanes = this.lanes(project).filter((lane) => lane.kind === 'lab');
+		const resolved = resolveLaneRef(labLanes, ref);
+		if (resolved.kind === 'ambiguous') {
+			return reply({
+				ok: false,
+				text: `Piu' prototipi si chiamano "${ref}": usa l'id.\n${resolved.matches.map((lane) => `- ${lane.laneId}: ${lane.title}`).join('\n')}`
+			});
+		}
+		if (resolved.kind === 'missing') {
+			const other = resolveLaneRef(this.lanes(project).filter((lane) => lane.kind === 'git'), ref);
+			if (other.kind === 'found') {
+				return reply({ ok: false, text: m.l10n_state_lane_plan_review_not_lab({ ref }) });
+			}
+			return reply({
+				ok: false,
+				text: m.l10n_state_lane_not_found({ ref, choices: describeLaneChoices(labLanes) })
+			});
+		}
+		const lane = resolved.lane;
+		const baseDetails = {
+			corsia: lane.laneId,
+			titolo: lane.title,
+			prototipo: lane.labPrototypeId ?? null
+		};
+		if (lane.status === 'closed' || lane.status === 'archived') {
+			return reply({
+				ok: true,
+				text: m.l10n_state_lane_plan_review_lane_closed({ title: lane.title }),
+				details: { ...baseDetails, stato: 'corsia_chiusa' }
+			});
+		}
+		const session = sessionRegistry.getLaneSession(project.id, lane.laneId);
+		if (!session) {
+			return reply({
+				ok: true,
+				text: m.l10n_state_lane_plan_review_no_session({ title: lane.title }),
+				details: { ...baseDetails, stato: 'nessuna_sessione' }
+			});
+		}
+		const plan = session.plan;
+		const review = plan.review;
+		const doc = plan.openDoc;
+		if (!plan.isLab || !review || !doc) {
+			if (session.pendingUi) {
+				// Guardia esplicita: la domanda resta all'utente nel prototipo.
+				return reply({
+					ok: true,
+					text: m.l10n_state_lane_plan_review_other_question({ title: lane.title }),
+					details: { ...baseDetails, stato: 'altra_domanda' }
+				});
+			}
+			return reply({
+				ok: true,
+				text: m.l10n_state_lane_plan_review_none({ title: lane.title }),
+				details: { ...baseDetails, stato: 'nessuna_revisione' }
+			});
+		}
+
+		const key = text(body.toolCallId) ?? payload.requestId;
+		if (!body.toolCallId || this.planReviews[key] || this.resolvedPlanReviews[key]) {
+			return reply({ ok: false, text: m.l10n_state_lane_plan_review_failed_generic() });
+		}
+		const alreadyOpen = Object.values(this.planReviews).some(
+			(item) =>
+				item.projectId === project.id &&
+				item.laneId === lane.laneId &&
+				item.planRequestId === review.requestId
+		);
+		if (alreadyOpen) {
+			return reply({
+				ok: false,
+				text: m.l10n_state_lane_plan_review_already_open({ title: lane.title }),
+				details: { ...baseDetails, stato: 'gia_aperta' }
+			});
+		}
+		this.planReviews = {
+			...this.planReviews,
+			[key]: {
+				key,
+				requestId: payload.requestId,
+				projectId: project.id,
+				laneId: lane.laneId,
+				laneTitle: lane.title,
+				prototypeId: lane.labPrototypeId ?? null,
+				planRequestId: review.requestId,
+				title: doc.request.title,
+				planFilePath: doc.request.planFilePath,
+				content: plan.finalContent(doc),
+				createdAt: Date.now(),
+				resolving: false
+			}
+		};
+		return null;
+	}
+
+	// Se l'utente decide direttamente nel Lab, libera anche l'agente chiamante.
+	// Non inoltrare mai una decisione ad un'altra richiesta o dopo il timeout.
+	watchPlanReviews(): () => void {
+		let next = Infinity;
+		for (const pending of Object.values(this.planReviews)) {
+			if (pending.resolving) continue;
+			const session = sessionRegistry.getLaneSession(pending.projectId, pending.laneId);
+			const remaining = pending.createdAt + 30 * 60_000 - Date.now();
+			if (remaining > 0 && session?.plan.review?.requestId === pending.planRequestId) {
+				next = Math.min(next, remaining);
+				continue;
+			}
+			const { [pending.key]: _old, ...rest } = this.planReviews;
+			this.planReviews = rest;
+			void this.respond(pending.requestId, { ok: false, text: m.plan_review_none() });
+		}
+		const timer = Number.isFinite(next) ? setTimeout(() => this.watchPlanReviews(), next) : undefined;
+		return () => clearTimeout(timer);
+	}
+	/** Clic dell'utente sulla scheda di revisione mostrata nella chat della Principale. */
+	async resolvePlanReview(key: string, decision: PlanReviewChoice): Promise<void> {
+		const pending = this.planReviews[key];
+		if (!pending || pending.resolving) return;
+		const feedback = decision.action === 'refine' ? decision.feedback.trim() : '';
+		if (decision.action === 'refine' && !feedback) return;
+		this.planReviews = { ...this.planReviews, [key]: { ...pending, resolving: true } };
+
+		const mode: PlanReviewMode | undefined =
+			decision.action === 'approve' ? (decision.mode === 'compact' ? 'compact' : 'keep') : undefined;
+		const baseDetails = {
+			corsia: pending.laneId,
+			titolo: pending.laneTitle,
+			prototipo: pending.prototypeId,
+			progetto: pending.projectId
+		};
+		const failed = (error?: string): { resolved: ResolvedPlanReview; response: BridgeResponse } => {
+			const message = error || m.l10n_state_lane_plan_review_failed_generic();
+			return {
+				resolved: {
+					key,
+					action: decision.action,
+					ok: false,
+					error: message,
+					...(mode ? { mode } : {})
+				},
+				response: {
+					ok: false,
+					text: m.l10n_state_lane_plan_review_failed({ error: message }),
+					details: { ...baseDetails, azione: decision.action, esito: 'errore', errore: message }
+				}
+			};
+		};
+
+		const project = projectStore.projects.find((p) => p.id === pending.projectId);
+		const session = project ? sessionRegistry.getLaneSession(pending.projectId, pending.laneId) : undefined;
+		let resolved: ResolvedPlanReview;
+		let response: BridgeResponse;
+		if (!session) {
+			({ resolved, response } = failed(
+				m.l10n_state_lane_plan_review_session_gone({ title: pending.laneTitle })
+			));
+		} else {
+			try {
+				let outcome: PlanReviewActionOutcome;
+				if (decision.action === 'approve') {
+					outcome = await session.plan.approveForHost(
+						mode ?? 'keep',
+						pending.planRequestId,
+						pending.content
+					);
+					if (outcome.ok) {
+						const modeLabel =
+							mode === 'compact'
+								? m.l10n_state_lane_plan_review_mode_compact()
+								: m.l10n_state_lane_plan_review_mode_keep();
+						resolved = {
+							key,
+							action: 'approve',
+							ok: true,
+							mode: mode ?? 'keep',
+							savedPath: outcome.savedPath ?? null
+						};
+						response = {
+							ok: true,
+							text: m.l10n_state_lane_plan_review_approved({
+								title: pending.laneTitle,
+								mode: modeLabel
+							}),
+							details: {
+								...baseDetails,
+								azione: 'approva',
+								esito: 'approvato',
+								modalita: mode ?? 'keep',
+								brief: outcome.savedPath ?? null
+							}
+						};
+					} else {
+						({ resolved, response } = failed(outcome.error));
+					}
+				} else if (decision.action === 'refine') {
+					outcome = await session.plan.refineForHost(
+						feedback,
+						pending.planRequestId,
+						pending.content
+					);
+					if (outcome.ok) {
+						resolved = { key, action: 'refine', ok: true };
+						response = {
+							ok: true,
+							text: m.l10n_state_lane_plan_review_refined({ title: pending.laneTitle }),
+							details: { ...baseDetails, azione: 'modifiche', esito: 'inviate' }
+						};
+					} else {
+						({ resolved, response } = failed(outcome.error));
+					}
+				} else {
+					outcome = await session.plan.cancelForHost(pending.planRequestId);
+					if (outcome.ok) {
+						resolved = { key, action: 'cancel', ok: true };
+						response = {
+							ok: true,
+							text: m.l10n_state_lane_plan_review_closed({ title: pending.laneTitle }),
+							details: { ...baseDetails, azione: 'chiudi', esito: 'chiusa' }
+						};
+					} else {
+						({ resolved, response } = failed(outcome.error));
+					}
+				}
+			} catch (error) {
+				({ resolved, response } = failed(errorMessage(error)));
+			}
+		}
+
+		const delivered = await this.respond(pending.requestId, response);
+		if (!delivered && resolved.ok) {
+			// La decisione resta valida: il bridge non ascolta piu' (attesa scaduta o agente fermato).
+			resolved = { ...resolved, warning: m.l10n_state_lane_agent_no_longer_waiting() };
+		}
+		const { [key]: _done, ...rest } = this.planReviews;
+		this.planReviews = rest;
+		this.resolvedPlanReviews = { ...this.resolvedPlanReviews, [key]: resolved };
 	}
 
 	private async createProposedLane(

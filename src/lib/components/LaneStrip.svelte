@@ -262,10 +262,9 @@
 			dismissedBranches: hiddenBranches
 		})
 	);
-	const primaryPill = $derived(pills.primary);
 	const fallbackPrimaryLabel = $derived(
 		primaryHead || projectLanes.find((lane) => lane.laneId === MAIN_LANE_ID)?.branch ||
-			m.lanestrip_branch_unknown()
+			m.lanestrip_tab_main()
 	);
 
 	let rovingKey = $state<string>(MAIN_LANE_ID);
@@ -403,10 +402,14 @@
 		inlineError = isGitOpError(error) ? error.message : String(error);
 	}
 
-	function selectLane(targetLaneId: LaneId) {
-		if (project.lane.laneId === targetLaneId) return;
-		rovingKey = targetLaneId;
-		void laneOrchestrator.switchLane(project.id as ProjectId, targetLaneId);
+	async function selectPrimary() {
+		if (project.lane.laneId === MAIN_LANE_ID) return;
+		inlineError = null;
+		try {
+			await laneOrchestrator.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+		} catch (error) {
+			showError(error);
+		}
 	}
 
 	async function openPill(pill: BranchPill) {
@@ -1155,8 +1158,9 @@
 			aria-label={m.lanestrip_title()}
 			onkeydown={handleTablistKeydown}
 		>
-			{#if pills.visible.length === 0 && !primaryPill && !branchEntry?.overview}
-				<div class="lane-tab-item selected">
+			<!-- La chat principale esiste anche se Git non risponde e i Lab sono gia' visibili. -->
+			{#if !pills.primary}
+				<div class="lane-tab-item" class:selected={project.lane.laneId === MAIN_LANE_ID}>
 					<button
 						type="button"
 						role="tab"
@@ -1166,7 +1170,7 @@
 						tabindex={rovingKey === MAIN_LANE_ID ? 0 : -1}
 						data-pill-key={MAIN_LANE_ID}
 						title={`${fallbackPrimaryLabel} · ${m.lanestrip_branch_badge_primary()}`}
-						onclick={() => selectLane(MAIN_LANE_ID)}
+						onclick={selectPrimary}
 					>
 						<span class="lane-title">{fallbackPrimaryLabel}</span>
 					</button>

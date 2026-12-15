@@ -13,6 +13,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- While the Lab agent waits for the brief, you can review and approve it (keeping the history or compacting), request changes or close it right from the main chat. The Lab agent resumes from your choice without switching chats or automatic approvals (R-LAB-09).
 - On startup, Studio announces and opens the restored project's active session on another machine, even if the connection takes a while (R-MI-91).
 
 - Free models as a `free` role: Studio discovers the free models of OpenRouter, Kilo, OpenCode Go, FreeAI, Requesty and the other providers in its catalog, tests each with a real tool call and keeps the pool in `modelRoles.free` with its own fallback chain, without a proxy. Models leave on their own when the free period ends, the price changes, they disappear or are blocked in your region; when a daily quota runs out they drop to the bottom until the reset, and an error during work moves the broken model before the next subagent. Includes a `free` agent, switches to run `scout`, `sonic` and the other subagents on free models, automations and background jobs on `free-auto` with a fallback to `tiny`, and excluded projects. Turn it on in the new “Free models” setup step or in Settings → Models → Free, where every provider explains requirements, limits, privacy and region (FREE-001…032).
@@ -35,6 +36,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- With a Lab prototype active, the first bar tab always returns to the main chat even if Git data has not arrived yet (RAM-022).
+- The subagents tray appears as soon as they start working, even if the initial subscription times out while omp is busy or after the chat realigns (VSUB-009).
+- Writing a task and choosing its model is no longer interrupted by synchronization with another copy: text, choice and screen stay stable; reloads and host summaries neither drop newly created work nor bring removed tasks back (R-MI-92).
 - If a remote chat shows an ended session while the same lane is active on the other machine, Studio reconnects and restores the messages without starting a second agent (R-MI-07).
 - The Git summary follows the active branch. In the project menu, X closes the worktree and “Review and integrate” stays separate (RAM-019, TPR-030a).
 - Reopen existing worktrees without duplicating them, including with remotes other than `origin`. On updated paired machines, closing and reopening a worktree persists on the machine hosting the project (RAM-020).

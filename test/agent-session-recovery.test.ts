@@ -58,6 +58,8 @@ class FakeClient {
 	/** Sessioni chieste a `open`: serve alle prove sulla ripresa superata. */
 	opened: (string | null)[] = [];
 	pageResponder: () => Promise<{ messages?: unknown[]; totalMessages?: number }> = async () => ({ messages: [] });
+	subagentsResponder: () => Promise<{ subagents?: unknown[] }> = async () => ({ subagents: [] });
+	failSubscriptions = 0;
 
 	onEvent(handler: (event: AgentSessionEvent) => void): () => void {
 		this.handler = handler;
@@ -74,6 +76,11 @@ class FakeClient {
 		this.sent.push(command.type);
 		if (command.type === 'get_messages_page') return (await this.pageResponder()) as T;
 		if (command.type === 'get_state') return { sessionId: 'S', isStreaming: false } as T;
+		if (command.type === 'get_subagents') return (await this.subagentsResponder()) as T;
+		if (command.type === 'set_subagent_subscription' && this.failSubscriptions > 0) {
+			this.failSubscriptions -= 1;
+			throw new Error('No response to "set_subagent_subscription" within 8s');
+		}
 		return {} as T;
 	}
 
@@ -175,6 +182,8 @@ describe('Insediamento (S4-01, S1-rpc-04, S14-06)', () => {
 
 		assert.ok(client.sent.includes('get_messages_page'), 'lo storico deve essere stato chiesto comunque');
 		assert.deepEqual(userTexts(session), ['storico']);
+		// Il comando fallisce sempre: la riaffermazione ha un timer attivo.
+		await session.close();
 	});
 });
 
@@ -614,6 +623,57 @@ describe('Errori attesi del trasporto (S4-03, D1, C6)', () => {
 			['set_subagent_subscription'],
 			'un solo comando al passaggio a non visibile'
 		);
+	});
+});
+
+describe('Vassoio dei subagenti live (VSUB-009)', () => {
+	it('lo snapshot di get_subagents appiattisce progress e mostra subagenti gia in corso all insediamento', async () => {
+		const { session, client } = openSession('/tmp/subagenti-snapshot');
+		client.subagentsResponder = async () => ({
+			subagents: [{
+				id: 's1',
+				index: 0,
+				agent: 'task',
+				status: 'running',
+				progress: { id: 's1', status: 'running', lastIntent: 'Esamino', toolCount: 4 }
+			}]
+		});
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && session.subagents.length === 1, 'snapshot applicato');
+		assert.equal(session.subagents[0]?.lastIntent, 'Esamino');
+		assert.equal(session.subagents[0]?.agent, 'task');
+		assert.equal(session.subagents[0]?.toolCount, 4);
+	});
+
+	it('riafferma la sottoscrizione scaduta con omp occupato', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const { session, client } = openSession('/tmp/subagenti-retry');
+		client.failSubscriptions = 1;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'insediamento');
+		const calls = () => client.sent.filter((type) => type === 'set_subagent_subscription').length;
+		await until(() => calls() === 1, 'primo tentativo');
+		await flush();
+		t.mock.timers.tick(15_000);
+		await until(() => calls() === 2, 'secondo tentativo confermato');
+	});
+
+	it('uno snapshot vecchio non riporta indietro un esito live gia concluso', async () => {
+		const { session, client } = openSession('/tmp/subagenti-terminale');
+		const gate = deferred<{ subagents?: unknown[] }>();
+		client.subagentsResponder = () => gate.promise;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'insediamento');
+		client.emit({ type: 'subagent_lifecycle', payload: { id: 's1', index: 0, agent: 'task', status: 'started' } });
+		client.emit({
+			type: 'subagent_progress',
+			payload: { id: 's1', progress: { id: 's1', status: 'completed', lastIntent: 'Fatto' } }
+		});
+		gate.resolve({ subagents: [{ id: 's1', index: 0, status: 'running', progress: { id: 's1', status: 'running' } }] });
+		await until(() => session.subagents.length === 1, 'snapshot elaborato');
+		await flush();
+		assert.equal(session.subagents[0]?.status, 'completed');
+		assert.equal(session.subagents[0]?.lastIntent, 'Fatto');
 	});
 });
 

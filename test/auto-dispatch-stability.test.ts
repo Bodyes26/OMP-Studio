@@ -469,6 +469,33 @@ function harness(overrides: Partial<AutoDispatchDeps> = {}): Harness {
 
 const TASK_A: AutoDispatchCandidate = { projectId: 'p1', taskId: 'a', newLane: false };
 
+it('aprire la bozza disarma il timer, senza fermare le altre code', async () => {
+	const h = harness();
+	const other = { projectId: 'p2', taskId: 'b', newLane: true };
+	h.eligible.set('p1', TASK_A);
+	h.eligible.set('p2', other);
+	h.effect();
+	await h.clock.advance(2000);
+	h.arbiter.sync([TASK_A, other], TASK_A.taskId);
+	await h.clock.advance(3000);
+	assert.deepEqual(h.dispatched, [other]);
+	h.arbiter.sync([TASK_A], null);
+	await h.clock.advance(2500);
+	assert.deepEqual(h.dispatched, [other, TASK_A]);
+});
+
+it('aprire il task durante la verifica asincrona ne impedisce la spedizione', async () => {
+	const h = harness({ verify: async () => {
+		h.arbiter.sync([TASK_A], TASK_A.taskId);
+		return true;
+	} });
+	h.eligible.set('p1', TASK_A);
+	h.effect();
+	await h.clock.advance(2500);
+	assert.equal(h.dispatched.length, 0);
+	assert.equal(h.arbiter.isLocked('p1'), false);
+});
+
 describe('auto-avvio: periodo di stabilita\' e lock', () => {
 	it('un `ready` di un istante (fra due giri di tool) non spedisce nulla', async () => {
 		const h = harness();

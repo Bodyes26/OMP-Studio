@@ -569,9 +569,57 @@ const RUN_STALE_MS = 20_000;
  *  ancora, non si insiste (D1: un avviso al massimo per evento). */
 const ACCESSORY_RETRY_MS = 15_000;
 
+/**
+ * La sottoscrizione ai subagenti e' stato idempotente lato omp, ma con il
+ * processo occupato il comando puo' scadere prima di essere applicato e il
+ * livello resta quello vecchio (`off` all'avvio). Si riafferma finche' omp
+ * non lo conferma, con attesa crescente e tetto per non rafficare.
+ */
+const SUBAGENT_SUBSCRIPTION_RETRY_MS = 15_000;
+const SUBAGENT_SUBSCRIPTION_RETRY_MAX_MS = 60_000;
+
 /** Livello di sottoscrizione ai subagenti: `off` a chat non visibile (S14-04). */
 const SUBAGENT_SUBSCRIPTION_VISIBLE: SubagentSubscription = 'progress';
 const SUBAGENT_SUBSCRIPTION_HIDDEN: SubagentSubscription = 'off';
+
+/**
+ * `get_subagents` risponde con `SubagentSnapshot`: campi identita' e stato in
+ * cima e il record `AgentProgress` sotto `progress`. Il vassoio lavora su un
+ * solo oggetto piatto; tenerli separati faceva sparire attivita' e modello al
+ * ritorno sulla chat. Accetta anche una voce gia' piatta.
+ */
+function normalizeSubagentSnapshot(raw: unknown): AgentProgress | null {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	const entry = raw as Record<string, unknown>;
+	const nested =
+		entry.progress && typeof entry.progress === 'object' && !Array.isArray(entry.progress)
+			? (entry.progress as Record<string, unknown>)
+			: undefined;
+	const merged: Record<string, unknown> = {};
+	for (const source of [nested, entry]) {
+		if (!source) continue;
+		for (const [key, value] of Object.entries(source)) {
+			if (key === 'progress' || value === undefined) continue;
+			merged[key] = value;
+		}
+	}
+	const id = typeof merged.id === 'string' && merged.id.length > 0 ? merged.id : undefined;
+	if (!id) return null;
+	merged.id = id;
+	if (typeof merged.status === 'string') {
+		const status = merged.status;
+		if (
+			status !== 'pending' &&
+			status !== 'running' &&
+			status !== 'completed' &&
+			status !== 'failed' &&
+			status !== 'aborted'
+		) {
+			delete merged.status;
+		}
+	}
+	return merged as AgentProgress;
+}
 
 function textOf(blocks: ContentBlock[] | string | undefined): string {
 	if (!blocks) return '';
@@ -707,12 +755,12 @@ export class AgentSession {
 		// Una superficie remota chiede i progressi di questa chat: la
 		// sottoscrizione deve restare accesa anche a chat non visibile (C4).
 		if (this.remoteChatListeners.size === 1 && !this.viewVisible && this.isReady) {
-			void this.sendAccessory({ type: 'set_subagent_subscription', level: SUBAGENT_SUBSCRIPTION_VISIBLE }, 'vista remota');
+			this.applySubagentSubscription('vista remota');
 		}
 		return () => {
 			this.remoteChatListeners.delete(listener);
 			if (this.remoteChatListeners.size === 0 && !this.viewVisible && this.isReady) {
-				void this.sendAccessory({ type: 'set_subagent_subscription', level: SUBAGENT_SUBSCRIPTION_HIDDEN }, 'vista remota');
+				this.applySubagentSubscription('vista remota');
 			}
 		};
 	}
@@ -1159,6 +1207,17 @@ export class AgentSession {
 	private accessoryRetryTimers: number[] = [];
 	/** Guasti di preferenza gia' mostrati (uno per tipo, non per sessione). */
 	private reportedAccessoryFailures = new Set<string>();
+	/** Ultimo livello di sottoscrizione confermato da omp per questa epoca. */
+	private appliedSubagentSubscription: { epoch: number; level: SubagentSubscription } | null = null;
+	/** Un solo timer di ritentativo: l'ultimo livello richiesto vince. */
+	private subscriptionRetryTimer: number | null = null;
+	private subscriptionRetryDelayMs = SUBAGENT_SUBSCRIPTION_RETRY_MS;
+	private subscriptionRequestSeq = 0;
+	/** Ultimo evento live per subagente: distingue uno snapshot vecchio da uno recente. */
+	private subagentTouchSeq = new Map<string, number>();
+	private subagentEventSeq = 0;
+	private subagentRefresh: Promise<void> | null = null;
+	private subagentRefreshQueued = false;
 	/** La chat di questa sessione e' a schermo: vedi `setViewVisible`. */
 	private viewVisible = true;
 	/** Ricostruzione rinviata a fine run (compattazione a run vivo, S4-05). */
@@ -1684,7 +1743,11 @@ export class AgentSession {
 		this.isCompacting = false;
 		this.agentState = 'unknown';
 		this.subagents = [];
+		this.subagentTouchSeq.clear();
 		this.backgroundJobs = [];
+		this.appliedSubagentSubscription = null;
+		this.subagentRefresh = null;
+		this.subagentRefreshQueued = false;
 		this.attachGeneration++;
 		this.viewSeq++;
 		this.abortedRun = false;
@@ -1704,6 +1767,7 @@ export class AgentSession {
 		for (const timer of this.accessoryRetryTimers) window.clearTimeout(timer);
 		this.accessoryRetryTimers = [];
 		this.accessoryRetried.clear();
+		this.clearSubagentSubscriptionRetry();
 		// Il task in attesa dell'insediamento torna in coda: il suo testo vive
 		// solo nel prompt perduto (D2, ARCHITECTURE §5.3).
 		this.dropStartupPrompts('chiusura');
@@ -1828,6 +1892,10 @@ export class AgentSession {
 		if (generation !== this.attachGeneration) return;
 
 		this.isAttached = true;
+		// Dopo il replay degli eventi accodati lo snapshot e' l'unica fonte per
+		// i subagenti gia' in corso all'insediamento (reload, riaggancio, rebind):
+		// omp non rimanda lifecycle gia' emessi cambiando sottoscrizione.
+		if (this.subagentSubscriptionLevel() !== 'off') void this.refreshSubagents();
 		if (this.unavailableResumeModel && this.resumedFallbackModel) {
 			const failed = this.unavailableResumeModel;
 			const fallback = this.resumedFallbackModel;
@@ -1895,11 +1963,7 @@ export class AgentSession {
 	 * registro di Studio senza diventare un avviso (D1).
 	 */
 	private syncOnAttach(): void {
-		const subscription = this.subagentSubscriptionLevel();
-		void this.sendAccessory(
-			{ type: 'set_subagent_subscription', level: subscription },
-			'nuovo insediamento'
-		);
+		this.applySubagentSubscription('nuovo insediamento', true);
 		void this.sendAccessory({ type: 'set_ask_dialog', enabled: true }, 'nuovo insediamento');
 		void this.applyQueueModes();
 		void this.applyCacheWarming();
@@ -2454,26 +2518,190 @@ export class AgentSession {
 		if (this.viewVisible === visible) return;
 		this.viewVisible = visible;
 		if (!this.isReady) return;
-		const level = this.subagentSubscriptionLevel();
-		void this.sendAccessory({ type: 'set_subagent_subscription', level }, 'vista della chat');
+		this.applySubagentSubscription('vista della chat');
 		if (visible) void this.refreshSubagents();
 	}
 
+	/**
+	 * Riafferma il livello di sottoscrizione ai subagenti. Il comando e'
+	 * idempotente: se scade mentre omp e' occupato il livello resta quello
+	 * vecchio (`off` all'avvio), quindi si ritenta finche' omp non lo conferma.
+	 * Una conferma riallinea anche l'elenco, per recuperare gli eventi di
+	 * avvio persi mentre il livello era `off`.
+	 */
+	private applySubagentSubscription(label: string, force = false): void {
+		const epoch = this.client.epoch;
+		const desired = this.subagentSubscriptionLevel();
+		if (
+			!force &&
+			this.appliedSubagentSubscription?.epoch === epoch &&
+			this.appliedSubagentSubscription.level === desired
+		) {
+			this.clearSubagentSubscriptionRetry();
+			return;
+		}
+		this.clearSubagentSubscriptionRetry();
+		this.subscriptionRetryDelayMs = SUBAGENT_SUBSCRIPTION_RETRY_MS;
+		void this.sendSubagentSubscription(desired, epoch, label);
+	}
+
+	private async sendSubagentSubscription(
+		level: SubagentSubscription,
+		epoch: number,
+		label: string
+	): Promise<void> {
+		const seq = ++this.subscriptionRequestSeq;
+		const ok = await this.sendAccessory({ type: 'set_subagent_subscription', level }, label);
+		if (seq !== this.subscriptionRequestSeq || epoch !== this.client.epoch) return;
+		if (!ok) {
+			const current = this.subagentSubscriptionLevel();
+			if (current !== level) {
+				this.applySubagentSubscription('vista della chat');
+				return;
+			}
+			this.scheduleSubagentSubscriptionRetry(level, epoch, label);
+			return;
+		}
+		this.appliedSubagentSubscription = { epoch, level };
+		this.subscriptionRetryDelayMs = SUBAGENT_SUBSCRIPTION_RETRY_MS;
+		this.clearSubagentSubscriptionRetry();
+		const current = this.subagentSubscriptionLevel();
+		if (current !== level) {
+			this.applySubagentSubscription('vista della chat');
+			return;
+		}
+		if (level !== 'off' && this.isAttached) void this.refreshSubagents();
+	}
+
+	private scheduleSubagentSubscriptionRetry(
+		level: SubagentSubscription,
+		epoch: number,
+		label: string
+	): void {
+		if (this.subscriptionRetryTimer !== null) return;
+		if (this.subagentSubscriptionLevel() !== level) return;
+		const delay = this.subscriptionRetryDelayMs;
+		this.subscriptionRetryDelayMs = Math.min(delay * 2, SUBAGENT_SUBSCRIPTION_RETRY_MAX_MS);
+		const seq = this.subscriptionRequestSeq;
+		this.subscriptionRetryTimer = window.setTimeout(() => {
+			this.subscriptionRetryTimer = null;
+			if (seq !== this.subscriptionRequestSeq || epoch !== this.client.epoch) return;
+			if (!this.isReady || this.exited) return;
+			if (this.subagentSubscriptionLevel() !== level) return;
+			if (
+				this.appliedSubagentSubscription?.epoch === epoch &&
+				this.appliedSubagentSubscription.level === level
+			) {
+				return;
+			}
+			void this.sendSubagentSubscription(level, epoch, label);
+		}, delay);
+	}
+
+	private clearSubagentSubscriptionRetry(): void {
+		if (this.subscriptionRetryTimer === null) return;
+		window.clearTimeout(this.subscriptionRetryTimer);
+		this.subscriptionRetryTimer = null;
+	}
+
 	/** Riallinea l'elenco dei subagenti a quello che omp conosce adesso. */
-	private async refreshSubagents(): Promise<void> {
+	private refreshSubagents(): Promise<void> {
+		// Una sola lettura in volo: le richieste concorrenti (ritorno alla
+		// vista, conferma della sottoscrizione, insediamento) si accodano a un
+		// secondo giro, cosi' una risposta vecchia non scavalca una nuova.
+		if (this.subagentRefresh) {
+			this.subagentRefreshQueued = true;
+			return this.subagentRefresh;
+		}
+		const run = (async () => {
+			do {
+				this.subagentRefreshQueued = false;
+				await this.fetchSubagentsOnce();
+			} while (this.subagentRefreshQueued && this.isReady && !this.exited);
+		})();
+		this.subagentRefresh = run;
+		void run.finally(() => {
+			if (this.subagentRefresh === run) this.subagentRefresh = null;
+		});
+		return run;
+	}
+
+	private async fetchSubagentsOnce(): Promise<void> {
+		const epoch = this.client.epoch;
+		const generation = this.attachGeneration;
+		const requestSeq = this.subagentEventSeq;
 		try {
-			const data = await this.client.send<{ subagents?: AgentProgress[] }>({ type: 'get_subagents' });
-			if (!Array.isArray(data?.subagents)) return;
-			const next = data.subagents.filter((agent) => agent && typeof agent === 'object');
-			// Le voci che omp non riporta piu' sono chiuse: l'elenco locale e'
-			// quello che serve alle superfici non visibili.
-			this.subagents = next;
-			this.refreshWaitContexts();
+			const data = await this.client.send<{ subagents?: unknown[] }>({ type: 'get_subagents' });
+			if (epoch !== this.client.epoch || generation !== this.attachGeneration) return;
+			if (this.exited || !this.isReady || !Array.isArray(data?.subagents)) return;
+			this.reconcileSubagentSnapshots(data.subagents, requestSeq);
 		} catch (error) {
 			if (!isExpectedTransportError(error)) {
 				studioLog.warn('session', `elenco subagenti non letto: ${this.reason(error)}`);
 			}
 		}
+	}
+
+	/**
+	 * Fonde lo snapshot di `get_subagents` (soli subagenti ancora tracciati da
+	 * omp) con le voci live. Un esito gia' terminale non torna indietro, una
+	 * voce aggiornata da un evento dopo la richiesta non viene scartata ne'
+	 * sovrascritta da uno snapshot partito prima, e una voce non terminale che
+	 * omp non riporta piu' sparisce invece di restare un falso «al lavoro».
+	 */
+	private reconcileSubagentSnapshots(rawList: unknown[], requestSeq: number): void {
+		const snapshots: AgentProgress[] = [];
+		for (const raw of rawList) {
+			const normalized = normalizeSubagentSnapshot(raw);
+			if (normalized) snapshots.push(normalized);
+		}
+		const byId = new Map<string, AgentProgress>();
+		for (const snapshot of snapshots) {
+			if (snapshot.id && !byId.has(snapshot.id)) byId.set(snapshot.id, snapshot);
+		}
+		const next: AgentProgress[] = [];
+		const seen = new Set<string>();
+		for (const current of this.subagents) {
+			const id = current.id;
+			if (!id) {
+				next.push(current);
+				continue;
+			}
+			if (
+				current.status === 'completed' ||
+				current.status === 'failed' ||
+				current.status === 'aborted'
+			) {
+				next.push(current);
+				seen.add(id);
+				continue;
+			}
+			const incoming = byId.get(id);
+			if (!incoming) {
+				if ((this.subagentTouchSeq.get(id) ?? 0) > requestSeq) {
+					next.push(current);
+					seen.add(id);
+				}
+				continue;
+			}
+			seen.add(id);
+			if ((this.subagentTouchSeq.get(id) ?? 0) > requestSeq) {
+				next.push(current);
+			} else {
+				next.push({ ...current, ...incoming, id });
+			}
+		}
+		for (const incoming of snapshots) {
+			const id = incoming.id;
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			next.push(incoming);
+		}
+		this.subagents = next;
+		for (const id of Array.from(this.subagentTouchSeq.keys())) {
+			if (!seen.has(id)) this.subagentTouchSeq.delete(id);
+		}
+		this.refreshWaitContexts();
 	}
 
 	/**
@@ -3064,7 +3292,9 @@ export class AgentSession {
 				continue;
 			}
 			if (message.role === 'custom' || message.role === 'developer') {
-				const entry = this.classifiedEntry(message);
+				// Lo storico non e' lavoro vivo: un risultato di subagente gia'
+				// concluso resta nel transcript ma non popola il vassoio.
+				const entry = this.classifiedEntry(message, false);
 				if (entry) {
 					entries.push(entry);
 				}
@@ -4293,7 +4523,7 @@ export class AgentSession {
 	 * disegnare. Unico punto di verita': live e replay storico devono produrre
 	 * la stessa cosa, altrimenti riprendere una sessione cambia quello che vedi.
 	 */
-	private classifiedEntry(message: AgentMessage): TranscriptEntry | null {
+	private classifiedEntry(message: AgentMessage, live = true): TranscriptEntry | null {
 		const dedupKey = noticeDedupKey({
 			role: message.role,
 			customType: message.customType,
@@ -4322,7 +4552,7 @@ export class AgentSession {
 
 		switch (classified.kind) {
 			case 'subagent-result': {
-				this.reconcileSubagentsFromJobs(classified.jobs);
+				if (live) this.reconcileSubagentsFromJobs(classified.jobs);
 				this.backgroundJobs = finishSessionJobs(this.backgroundJobs, classified.jobs);
 				this.refreshWaitContexts();
 				return {
@@ -4406,6 +4636,7 @@ export class AgentSession {
 					candidate.id === key ||
 					(Boolean(job.jobId) && candidate.jobId === job.jobId)
 			);
+			this.subagentTouchSeq.set(key, ++this.subagentEventSeq);
 			if (existing === -1) {
 				const entry: AgentProgress = {
 					id: key,
@@ -4593,6 +4824,11 @@ export class AgentSession {
 		this.stopRunWatch();
 		this.settle = { ...INITIAL_SETTLE };
 		this.subagents = [];
+		this.subagentTouchSeq.clear();
+		this.subagentRefresh = null;
+		this.subagentRefreshQueued = false;
+		this.appliedSubagentSubscription = null;
+		this.clearSubagentSubscriptionRetry();
 		this.backgroundJobs = [];
 		this.applyRunActivity(runActivityReset(this.runActivity, Date.now()));
 	}
@@ -4843,6 +5079,9 @@ export class AgentSession {
 			sessionFile: payload.sessionFile,
 			parentToolCallId: payload.parentToolCallId
 		};
+		// `task` e `assignment` stanno alla radice del payload, non in `progress`.
+		if (typeof payload.task === 'string') base.task = payload.task;
+		if (typeof payload.assignment === 'string') base.assignment = payload.assignment;
 		const progress: AgentProgress = payload.progress
 			? { ...base, ...payload.progress }
 			: {
@@ -4856,6 +5095,7 @@ export class AgentSession {
 				};
 		const key = progress.id ?? payload.id;
 		if (!key) return;
+		this.subagentTouchSeq.set(key, ++this.subagentEventSeq);
 		const existing = this.subagents.findIndex((candidate) => candidate.id === key);
 		if (existing === -1) this.subagents.push({ ...progress, id: key });
 		// `retryState` assente nel progress vuol dire retry concluso: il merge per
@@ -6646,6 +6886,7 @@ export class AgentSession {
 		this.clearHeadsUp();
 		this.optimisticUser = null;
 		this.subagents = [];
+		this.subagentTouchSeq.clear();
 		this.todoPhases = [];
 		this.todoReminder = null;
 		this.renderedCustomKeys.clear();

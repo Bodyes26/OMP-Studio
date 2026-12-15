@@ -12,6 +12,7 @@ import AstGrep from './renderers/AstGrep.svelte';
 import Bash from './renderers/Bash.svelte';
 import Corsia from './renderers/Corsia.svelte';
 import CorsiaProponi from './renderers/CorsiaProponi.svelte';
+import CorsiaRevisione from './renderers/CorsiaRevisione.svelte';
 import Browser from './renderers/Browser.svelte';
 import Debug from './renderers/Debug.svelte';
 import Edit from './renderers/Edit.svelte';
@@ -60,6 +61,7 @@ const REGISTRY: Record<string, ToolRenderer> = {
 	corsia_consegna: CORSIA,
 	corsia_fatto: CORSIA,
 	corsia_proponi: { component: CorsiaProponi, expandable: true, groupInExecution: false },
+	corsia_revisione: { component: CorsiaRevisione, expandable: true, groupInExecution: false },
 	debug: { component: Debug, expandable: true },
 	edit: { component: Edit, expandable: true },
 	eval: { component: Eval, expandable: true },

@@ -76,8 +76,24 @@ const taskTitlesQueue: string[] = [];
 const taskTitlesQueued = new Set<string>();
 const failedFor = new Map<string, string>();
 const cancelledFor = new Map<string, string>();
-let runningTask = $state<{ taskId: string; hash: string } | null>(null);
+let runningTask = $state<{ taskId: string; projectPath?: string; hash: string } | null>(null);
 let generatingIds = $state<string[]>([]);
+
+function taskTitleKey(taskId: string, projectPath?: string): string {
+	// Due copie dello stesso progetto possono avere lo stesso id task: il
+	// percorso tiene separati attesa, titolo e fallimento.
+	return projectPath ? `${normalizeProjectPath(projectPath).toLowerCase()}\u0000${taskId}` : taskId;
+}
+
+function taskIdFromTitleKey(key: string): string {
+	const separator = key.indexOf('\u0000');
+	return separator >= 0 ? key.slice(separator + 1) : key;
+}
+
+function projectPathFromTitleKey(key: string): string | undefined {
+	const separator = key.indexOf('\u0000');
+	return separator >= 0 ? key.slice(0, separator) : undefined;
+}
 
 // === Stato delle sessionTitles ===
 interface SessionTitleJobItem {
@@ -143,8 +159,8 @@ let isInitialized = false;
 function syncGeneratingState(): void {
 	const current = Array.from(
 		new Set([
-			...settling.keys(),
-			...taskTitlesQueued,
+			...Array.from(settling.keys(), taskIdFromTitleKey),
+			...Array.from(taskTitlesQueued, taskIdFromTitleKey),
 			...(runningTask ? [runningTask.taskId] : [])
 		])
 	);
@@ -180,10 +196,15 @@ export function getGeneratingTaskTitleIds(): readonly string[] {
 }
 
 // === Regole e trigger per taskTitles ===
-function wantsTaskTitle(taskId: string): boolean {
+function findTaskForTitle(taskId: string, projectPath?: string) {
+	return projectPath ? taskStore.taskInProject(projectPath, taskId) : taskStore.taskById(taskId);
+}
+
+function wantsTaskTitle(taskId: string, projectPath?: string): boolean {
 	if (windowLabel !== 'main') return false;
 	if (!settingsStore.backgroundJobs.enabled || !settingsStore.backgroundJobs.jobs.taskTitles.enabled) return false;
-	const task = taskStore.taskById(taskId);
+	const key = taskTitleKey(taskId, projectPath);
+	const task = findTaskForTitle(taskId, projectPath);
 	if (!task || task.status !== 'queued' || !task.prompt.trim()) return false;
 	// AUT-093: preserva manuali - se il task ha già un titolo manuale (titleHash === 'manual' o !titleHash con title presente), non rigenerare
 	if (task.title && (!task.titleHash || task.titleHash === 'manual')) {
@@ -192,49 +213,55 @@ function wantsTaskTitle(taskId: string): boolean {
 	const hash = promptHash(task.prompt);
 	return (
 		freshGeneratedTitle(task) === null &&
-		failedFor.get(taskId) !== hash &&
-		cancelledFor.get(taskId) !== hash
+		failedFor.get(key) !== hash &&
+		cancelledFor.get(key) !== hash
 	);
 }
 
-export function requestTaskTitle(taskId: string): void {
+export function requestTaskTitle(taskId: string, projectPath?: string): void {
 	if (windowLabel !== 'main') return;
-	if (!wantsTaskTitle(taskId)) {
-		if (settling.has(taskId) || taskTitlesQueued.has(taskId)) {
-			clearTimeout(settling.get(taskId));
-			settling.delete(taskId);
-			taskTitlesQueued.delete(taskId);
-			const idx = taskTitlesQueue.indexOf(taskId);
+	const resolved = findTaskForTitle(taskId, projectPath);
+	const scopePath = projectPath ?? resolved?.projectPath;
+	const key = taskTitleKey(taskId, scopePath);
+	if (!wantsTaskTitle(taskId, scopePath)) {
+		if (settling.has(key) || taskTitlesQueued.has(key)) {
+			clearTimeout(settling.get(key));
+			settling.delete(key);
+			taskTitlesQueued.delete(key);
+			const idx = taskTitlesQueue.indexOf(key);
 			if (idx >= 0) taskTitlesQueue.splice(idx, 1);
 			syncGeneratingState();
 		}
 		return;
 	}
 
-	const task = taskStore.taskById(taskId);
+	const task = resolved;
 	if (!task) return;
 	const hash = promptHash(task.prompt);
 
-	if (runningTask?.taskId === taskId && runningTask.hash === hash) {
-		if (settling.has(taskId)) {
-			clearTimeout(settling.get(taskId));
-			settling.delete(taskId);
+	if (runningTask?.taskId === taskId && runningTask.projectPath === scopePath && runningTask.hash === hash) {
+		if (settling.has(key)) {
+			clearTimeout(settling.get(key));
+			settling.delete(key);
 			syncGeneratingState();
 		}
 		return;
 	}
 
-	clearTimeout(settling.get(taskId));
+	clearTimeout(settling.get(key));
 	settling.set(
-		taskId,
+		key,
 		setTimeout(() => {
-			settling.delete(taskId);
-			if (taskTitlesQueued.has(taskId) || (runningTask?.taskId === taskId && runningTask.hash === hash)) {
+			settling.delete(key);
+			if (
+				taskTitlesQueued.has(key) ||
+				(runningTask?.taskId === taskId && runningTask.projectPath === scopePath && runningTask.hash === hash)
+			) {
 				syncGeneratingState();
 				return;
 			}
-			taskTitlesQueued.add(taskId);
-			taskTitlesQueue.push(taskId);
+			taskTitlesQueued.add(key);
+			taskTitlesQueue.push(key);
 			syncGeneratingState();
 			void drain();
 		}, getTaskQuietDelayMs())
@@ -245,8 +272,15 @@ export function requestTaskTitle(taskId: string): void {
 function sweepUntitledTasks(): void {
 	if (windowLabel !== 'main') return;
 	for (const task of taskStore.tasks) {
-		if (settling.has(task.id) || taskTitlesQueued.has(task.id) || runningTask?.taskId === task.id) continue;
-		if (wantsTaskTitle(task.id)) requestTaskTitle(task.id);
+		const key = taskTitleKey(task.id, task.projectPath);
+		if (
+			settling.has(key) ||
+			taskTitlesQueued.has(key) ||
+			(runningTask?.taskId === task.id && runningTask.projectPath === task.projectPath)
+		) {
+			continue;
+		}
+		if (wantsTaskTitle(task.id, task.projectPath)) requestTaskTitle(task.id, task.projectPath);
 	}
 }
 
@@ -490,20 +524,22 @@ function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
 
 // === Esecutore dei singoli job ===
 async function executeTaskTitles(): Promise<boolean> {
-	const taskId = taskTitlesQueue[0];
-	if (!taskId) return true;
+	const key = taskTitlesQueue[0];
+	if (!key) return true;
+	const taskId = taskIdFromTitleKey(key);
+	const projectPath = projectPathFromTitleKey(key);
 
-	if (!wantsTaskTitle(taskId)) {
+	if (!wantsTaskTitle(taskId, projectPath)) {
 		taskTitlesQueue.shift();
-		taskTitlesQueued.delete(taskId);
+		taskTitlesQueued.delete(key);
 		syncGeneratingState();
 		return true;
 	}
 
-	const task = taskStore.taskById(taskId);
+	const task = findTaskForTitle(taskId, projectPath);
 	if (!task) {
 		taskTitlesQueue.shift();
-		taskTitlesQueued.delete(taskId);
+		taskTitlesQueued.delete(key);
 		syncGeneratingState();
 		return true;
 	}
@@ -524,9 +560,9 @@ async function executeTaskTitles(): Promise<boolean> {
 	}
 
 	taskTitlesQueue.shift();
-	taskTitlesQueued.delete(taskId);
+	taskTitlesQueued.delete(key);
 
-	runningTask = { taskId, hash };
+	runningTask = { taskId, projectPath, hash };
 	runningJobId = 'taskTitles';
 	runningState = {
 		label: prompt.trim().slice(0, 36) || taskId,
@@ -570,23 +606,23 @@ async function executeTaskTitles(): Promise<boolean> {
 	runningJobId = null;
 	runningState = null;
 
-	const current = taskStore.taskById(taskId);
+	const current = findTaskForTitle(taskId, projectPath);
 	if (!current || promptHash(current.prompt) !== hash) {
 		syncGeneratingState();
 		return true;
 	}
 
-	clearTimeout(settling.get(taskId));
-	settling.delete(taskId);
+	clearTimeout(settling.get(key));
+	settling.delete(key);
 
 	if (wasCancelled) {
-		cancelledFor.set(taskId, hash);
+		cancelledFor.set(key, hash);
 		lastRun.taskTitles = { at: Date.now(), ok: false, detail: 'cancelled' };
 	} else if (title) {
-		taskStore.setTaskTitle(taskId, title, hash);
+		taskStore.setTaskTitle(taskId, title, hash, projectPath);
 		lastRun.taskTitles = { at: Date.now(), ok: true };
 	} else {
-		failedFor.set(taskId, hash);
+		failedFor.set(key, hash);
 		lastRun.taskTitles = { at: Date.now(), ok: false, detail: 'no title' };
 	}
 	syncGeneratingState();

@@ -52,7 +52,8 @@ export function mergeHostQueue<T extends ReplicableTask>(
 	host: readonly T[],
 	edits: ReadonlySet<string>,
 	removed: RemovedTasks,
-	spec?: FieldMergeSpec<T>
+	spec?: FieldMergeSpec<T>,
+	knownHostIds?: ReadonlySet<string>
 ): HostMergeOutcome<T> {
 	const localById = new Map(local.map((task) => [task.id, task]));
 	const nextEdits = new Set<string>();
@@ -79,6 +80,13 @@ export function mergeHostQueue<T extends ReplicableTask>(
 	}
 	for (const task of local) {
 		if (seen.has(task.id)) continue;
+		const removedAt = removed[task.id];
+		const lifecycle = spec ? spec.lifecycleAt(task) : lifecycleWithoutSpec(task);
+		if (typeof removedAt === 'number' && removedAt >= lifecycle) continue;
+		// L'host l'aveva pubblicato e ora non piu': e' una cancellazione (o un
+		// avvio) dell'host, autoritativa; una modifica locale in coda non lo
+		// riporta in vita.
+		if (knownHostIds?.has(task.id)) continue;
 		if (!edits.has(task.id)) continue;
 		result.push(task);
 		nextEdits.add(task.id);

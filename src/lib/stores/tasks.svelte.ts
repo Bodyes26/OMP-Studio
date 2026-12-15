@@ -451,7 +451,21 @@ class TaskStore {
 			}
 			const local = tasks.filter((task) => task.projectPath === entry.key);
 			const previousEdits = new Set(queue.edits);
-			const outcome = mergeHostQueue(local, host, queue.edits, this.removed[entry.key] ?? {}, STUDIO_TASK_FIELD_SPEC);
+			// Un task scritto qui e non ancora consegnato (creazione o modifica
+			// in attesa del salvataggio differito) va considerato una modifica
+			// locale: altrimenti il primo riepilogo dell'host lo scambia per un
+			// task cancellato altrove e lo fa sparire mentre lo si scrive.
+			for (const task of local) {
+				if (queue.known.get(task.id) !== JSON.stringify(task)) queue.edits.add(task.id);
+			}
+			const outcome = mergeHostQueue(
+				local,
+				host,
+				queue.edits,
+				this.removed[entry.key] ?? {},
+				STUDIO_TASK_FIELD_SPEC,
+				new Set(queue.known.keys())
+			);
 			const edits = outcome.edits;
 			queue.edits = edits;
 			// L'host ha pubblicato un task che qui era ancora in attesa: è la
@@ -854,13 +868,18 @@ class TaskStore {
 			// rimetterebbero in coda. Conta solo cio' che era sul disco: un task
 			// in memoria non ancora scritto non e' stato cancellato da nessuno.
 			const previous = this.lastWritten.get(key);
-			const wasOnDisk = previous ? parseProjectTasksFile(previous, key).map((task) => task.id) : [];
+			const previousTasks = previous ? parseProjectTasksFile(previous, key) : [];
+			const wasOnDisk = previousTasks.map((task) => task.id);
 			const onDisk = new Set(fromDisk.map((task) => task.id));
 			gone = wasOnDisk.filter((id) => !onDisk.has(id));
 			const written = this.fileContent(key, fromDisk);
 			changed = previous !== written;
 			this.lastWritten.set(key, written);
-			this.tasks = mergeReloadedTasks(this.tasks, key, fromDisk);
+			this.tasks = mergeReloadedTasks(this.tasks, key, fromDisk, {
+				previousDisk: previous !== undefined ? previousTasks : undefined,
+				removed: this.removed[key] ?? {},
+				spec: STUDIO_TASK_FIELD_SPEC
+			});
 			if (gone.length > 0) this.noteRemoved(projectPath, gone);
 		});
 		// Replica (F19): anche un task aggiunto o modificato da fuori (tool di
@@ -1203,8 +1222,26 @@ class TaskStore {
 		return task;
 	}
 
+	/**
+	 * Ricerca per id. Con `projectPath` la corrispondenza e' anche sul percorso
+	 * normalizzato: due copie dello stesso task su progetti diversi non si
+	 * scambiano le modifiche.
+	 */
+	private findTask(id: string | null | undefined, projectPath?: string): StudioTask | undefined {
+		if (!id) return undefined;
+		if (projectPath !== undefined) {
+			const key = projectKey(projectPath);
+			return this.tasks.find((task) => task.id === id && task.projectPath === key);
+		}
+		return this.tasks.find((task) => task.id === id);
+	}
+
 	taskById(id: string | null | undefined): StudioTask | undefined {
-		return id ? this.tasks.find((task) => task.id === id) : undefined;
+		return this.findTask(id);
+	}
+
+	taskInProject(projectPath: string, id: string | null | undefined): StudioTask | undefined {
+		return this.findTask(id, projectPath);
 	}
 
 	tasksFor(projectPath: string): StudioTask[] {
@@ -1269,8 +1306,8 @@ class TaskStore {
 		return total;
 	}
 
-	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions) {
-		const task = this.taskById(id);
+	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		const promptChanged = task.prompt !== prompt;
 		// L'editor passa sempre immagini e opzioni: senza il confronto ogni
@@ -1301,8 +1338,8 @@ class TaskStore {
 		this.touch([task], groups);
 		this.saveProject(task.projectPath);
 	}
-	updatePrompt(id: string, prompt: string) {
-		this.updateTask(id, prompt);
+	updatePrompt(id: string, prompt: string, projectPath?: string) {
+		this.updateTask(id, prompt, undefined, undefined, projectPath);
 	}
 
 	/**
@@ -1311,8 +1348,8 @@ class TaskStore {
 	 * — il TaskEditor scrive il campo e salva — quindi muove `updatedAt` e la
 	 * replica la porta alle altre copie.
 	 */
-	setTaskMachine(id: string, machineId: string | null) {
-		const task = this.taskById(id);
+	setTaskMachine(id: string, machineId: string | null, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		// L'id assoluto del collegamento, non `local` (S11-Q2): la prima replica
 		// non deve portare un id che sull'altra macchina vale «io».
@@ -1329,8 +1366,8 @@ class TaskStore {
 	 * `hash`. `updatedAt` resta fermo: il titolo e' un dato derivato e non
 	 * deve contare come modifica dell'utente.
 	 */
-	setTaskTitle(id: string, title: string, hash: string) {
-		const task = this.taskById(id);
+	setTaskTitle(id: string, title: string, hash: string, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		task.title = title;
 		task.titleHash = hash;
@@ -1341,8 +1378,8 @@ class TaskStore {
 	 * Programma un task o ne toglie la programmazione (`undefined`). Non e'
 	 * una modifica del prompt: titolo e `updatedAt` restano dove sono.
 	 */
-	setSchedule(id: string, schedule: TaskSchedule | undefined) {
-		const task = this.taskById(id);
+	setSchedule(id: string, schedule: TaskSchedule | undefined, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		if (schedule) task.schedule = { ...schedule };
 		else delete task.schedule;
@@ -1432,11 +1469,15 @@ class TaskStore {
 		return task;
 	}
 
-	deleteTask(id: string) {
-		const task = this.taskById(id);
+	deleteTask(id: string, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		const path = task.projectPath;
-		this.tasks = this.tasks.filter((candidate) => candidate.id !== id);
+		// Solo la copia di questo progetto: un omonimo id in un'altra copia
+		// (specchio remoto) non va cancellato.
+		this.tasks = this.tasks.filter(
+			(candidate) => !(candidate.id === id && candidate.projectPath === path)
+		);
 		this.noteRemoved(path, [id]);
 		this.reindex(path);
 		this.saveProject(path);
@@ -1501,8 +1542,8 @@ class TaskStore {
 		this.saveProject(source.projectPath);
 	}
 
-	markDispatching(id: string) {
-		const task = this.taskById(id);
+	markDispatching(id: string, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		task.status = 'dispatching';
 		// Lo stato e' una transizione (S11-Q3): una copia che ha ancora la voce
@@ -1511,8 +1552,8 @@ class TaskStore {
 		this.saveProject(task.projectPath);
 	}
 
-	rollbackDispatch(id: string) {
-		const task = this.taskById(id);
+	rollbackDispatch(id: string, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		task.status = 'queued';
 		stampTaskFields(task, ['state'], logicalClock.now());
@@ -1525,8 +1566,8 @@ class TaskStore {
 	 * la corsia che lo ha eseguito: e' l'unica traccia che resta quando il
 	 * worktree viene rimosso dopo l'integrazione.
 	 */
-	completeDispatch(id: string, sessionId: string, lane?: TaskRunLaneContext) {
-		const task = this.taskById(id);
+	completeDispatch(id: string, sessionId: string, lane?: TaskRunLaneContext, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		this.origins = this.origins.filter((origin) =>
 			origin.projectPath !== task.projectPath || origin.sessionId !== sessionId
@@ -1563,7 +1604,11 @@ class TaskStore {
 			sessionId
 		});
 		const path = task.projectPath;
-		this.tasks = this.tasks.filter((candidate) => candidate.id !== id);
+		// Solo la voce di questa coda: lo stesso id in un'altra copia (o
+		// specchio) resta dov'e'.
+		this.tasks = this.tasks.filter(
+			(candidate) => !(candidate.id === id && candidate.projectPath === path)
+		);
 		// L'avvio toglie il task dalla coda: senza il segno la copia di
 		// un'altra macchina lo rimetteva «queued» e partiva una seconda volta.
 		this.noteRemoved(path, [id]);

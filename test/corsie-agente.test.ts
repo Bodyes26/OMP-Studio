@@ -91,6 +91,7 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 	describe('1. Permessi per chiamante', () => {
 		it('la Principale vede tutti i verbi tranne fatto', () => {
 			const tools = corsiaToolsFor({ ...BRIDGE, laneId: 'main' });
+			assert.ok(tools.includes('corsia_revisione'));
 			assert.deepEqual(
 				[...tools].sort(),
 				CORSIA_VERBI.filter((v) => v !== 'fatto').map((v) => `corsia_${v}`).sort()
@@ -132,6 +133,7 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 				corsia_scarta: 'write',
 				corsia_consegna: 'write',
 				corsia_proponi: 'read',
+				corsia_revisione: 'write',
 				macchina_esegui: 'exec',
 				macchina_stato: 'read',
 				macchina_risultato: 'read',
@@ -234,6 +236,35 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 				globalThis.fetch = original;
 			}
 		});
+
+		it('corsia_revisione inoltra prototipo e toolCallId e resta solo della Principale', async () => {
+			const original = globalThis.fetch;
+			let url = '';
+			let body: Record<string, unknown> = {};
+			globalThis.fetch = (async (address: string, init: RequestInit) => {
+				url = String(address);
+				body = JSON.parse(String(init.body));
+				return new Response(
+					JSON.stringify({ ok: true, text: 'Brief approvato', details: { azione: 'approva', modalita: 'keep' } })
+				);
+			}) as unknown as typeof fetch;
+			try {
+				const tool = register({ ...BRIDGE, laneId: 'main' }).get('corsia_revisione')!;
+				const result = await tool.execute('call-77', { prototipo: 'p-20260101-abc123' });
+				assert.equal(url, `http://127.0.0.1:4321/v1/corsie/revisione`);
+				assert.deepEqual(body, { prototipo: 'p-20260101-abc123', toolCallId: 'call-77' });
+				assert.equal(result.isError, undefined);
+				assert.equal(result.details?.verbo, 'revisione');
+				const missing = await tool.execute('call-78', { prototipo: '  ' });
+				assert.equal(missing.isError, true, 'prototipo vuoto non arriva al bridge');
+				assert.equal(register({ ...BRIDGE, laneId: 'wt1' }).has('corsia_revisione'), false);
+				assert.equal(register({ ...BRIDGE, laneId: 'lab-p-1', labSession: true }).has('corsia_revisione'), false);
+				assert.match(tool.description, /Non approva mai da solo/);
+				assert.match(tool.description, /Non risponde ad altre domande/);
+			} finally {
+				globalThis.fetch = original;
+			}
+		});
 	});
 
 	describe('3. Nessuna istruzione git per l\'agente', () => {
@@ -250,6 +281,14 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 			assert.match(avvia.description, /mai di tua iniziativa e mai in silenzio/);
 		});
 
+		it('lo stato indica come sbloccare solo il Lab con il brief in attesa', () => {
+			const status = formatStatoText([
+				{ laneId: 'lab-a', title: 'A', kind: 'lab', state: 'bloccata', briefPending: true },
+				{ laneId: 'lab-b', title: 'B', kind: 'lab', state: 'bloccata' }
+			]);
+			assert.match(status, /corsia_revisione.*lab-a/);
+			assert.equal(status.match(/corsia_revisione/g)?.length, 1);
+		});
 		it('stato e consegna non mostrano comandi git', () => {
 			useLocale('it');
 			const text = formatStatoText([
@@ -416,6 +455,12 @@ describe('Gate R43 — tool corsia_* guidati dall\'agente', () => {
 			const avvia = categorizeTool({ toolName: 'corsia_avvia', args: { obiettivo: 'Rifai il login', ramo: 'feature/login' } });
 			assert.equal(avvia.label, 'Corsia avviata');
 			assert.equal(avvia.meta, 'feature/login');
+			const revisione = categorizeTool({
+				toolName: 'corsia_revisione',
+				args: { prototipo: 'p-20260101-abc123' }
+			});
+			assert.equal(revisione.label, 'Revisione del brief');
+			assert.equal(revisione.detail, 'p-20260101-abc123');
 		});
 	});
 

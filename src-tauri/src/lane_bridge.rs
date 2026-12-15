@@ -2,7 +2,7 @@
 //!
 //! Espone un router minimale su `127.0.0.1:<port>` riservato ai processi figli
 //! (estensione `studio-lanes.ts`, tool `corsia_*`):
-//! `POST /v1/corsie/{avvia,stato,risultato,integra,chiudi,scarta,consegna,fatto,proponi}`.
+//! `POST /v1/corsie/{avvia,stato,risultato,integra,chiudi,scarta,consegna,fatto,proponi,revisione}`.
 //! `POST /v1/lane/integrate` resta come alias retrocompatibile di `integra`.
 //! L'autenticazione avviene tramite token per-sessione confrontato in tempo
 //! costante; il proprietario del token decide i permessi: un agente dentro una
@@ -46,10 +46,11 @@ pub enum CorsiaRoute {
     Consegna,
     Fatto,
     Proponi,
+    Revisione,
 }
 
 impl CorsiaRoute {
-    pub const ALL: [CorsiaRoute; 9] = [
+    pub const ALL: [CorsiaRoute; 10] = [
         CorsiaRoute::Avvia,
         CorsiaRoute::Stato,
         CorsiaRoute::Risultato,
@@ -59,6 +60,7 @@ impl CorsiaRoute {
         CorsiaRoute::Consegna,
         CorsiaRoute::Fatto,
         CorsiaRoute::Proponi,
+        CorsiaRoute::Revisione,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +74,7 @@ impl CorsiaRoute {
             CorsiaRoute::Consegna => "consegna",
             CorsiaRoute::Fatto => "fatto",
             CorsiaRoute::Proponi => "proponi",
+            CorsiaRoute::Revisione => "revisione",
         }
     }
 
@@ -107,6 +110,7 @@ impl CorsiaRoute {
             CorsiaRoute::Consegna => Some("prototipo"),
             CorsiaRoute::Fatto => Some("riassunto"),
             CorsiaRoute::Proponi => Some("motivo"),
+            CorsiaRoute::Revisione => Some("prototipo"),
         }
     }
 
@@ -115,7 +119,7 @@ impl CorsiaRoute {
     /// farebbero fallire la proposta mentre la card e' ancora a schermo.
     pub fn response_timeout(self) -> Duration {
         match self {
-            CorsiaRoute::Proponi => Duration::from_secs(30 * 60),
+            CorsiaRoute::Proponi | CorsiaRoute::Revisione => Duration::from_secs(30 * 60),
             _ => Duration::from_secs(180),
         }
     }
@@ -1258,6 +1262,7 @@ mod tests {
             "scarta",
             "consegna",
             "proponi",
+            "revisione",
             "risultato",
         ] {
             let denied = parse(post(
@@ -1293,8 +1298,9 @@ mod tests {
     }
 
     #[test]
-    fn proponi_aspetta_l_utente_piu_a_lungo() {
+    fn proponi_e_revisione_aspettano_l_utente_piu_a_lungo() {
         assert!(CorsiaRoute::Proponi.response_timeout() >= Duration::from_secs(600));
+        assert!(CorsiaRoute::Revisione.response_timeout() >= Duration::from_secs(600));
         assert_eq!(
             CorsiaRoute::Integra.response_timeout(),
             Duration::from_secs(180)

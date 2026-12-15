@@ -73,6 +73,18 @@ function lane(id: string, branchName: string | null, overrides: Partial<PillLane
 }
 
 describe('pill dei rami', () => {
+	it('con Lab attivo e HEAD non in elenco la copia peer non duplica la principale', () => {
+		const pills = buildBranchPills({
+			overview: overview([], { unborn: true }),
+			lanes: [lane('lab-1', null, { kind: 'lab' })],
+			activeLaneId: 'lab-1',
+			peers: [{ branch: 'main', machineId: 'mac', machineName: 'Mac', online: true }]
+		});
+		assert.deepEqual(pills.visible.map(p => [p.laneId, p.isActive]), [
+			['main', false], ['lab-1', true]
+		]);
+		assert.equal(pills.primary?.peers[0]?.machineId, 'mac');
+	});
 	it('segue il checkout dell’agente senza assegnare la sua chat ai rami solo creati', () => {
 		const lanes = [
 			lane('main', 'main', { workspacePath: '/repos/app', agentState: 'working' }),

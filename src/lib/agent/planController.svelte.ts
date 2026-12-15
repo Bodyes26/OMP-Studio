@@ -73,6 +73,15 @@ export interface PlanHandoffState {
 	kind?: 'lab';
 }
 
+/** Esito di una decisione sulla revisione chiesta da un'altra chat (`corsia_revisione`). */
+export interface PlanReviewActionOutcome {
+	ok: boolean;
+	action: 'approve' | 'refine' | 'cancel';
+	error?: string;
+	mode?: PlanExecMode;
+	savedPath?: string | null;
+}
+
 /**
  * Ganci verso il guscio (+page.svelte): creare una corsia e riprendere una
  * sessione sono cose della pagina, non della sessione.
@@ -421,23 +430,56 @@ export class PlanController {
 
 	/** «Chiedi modifiche»: commenti ed eliminazioni tornano all'agente; resta in Piano. */
 	async refine(): Promise<boolean> {
+		return (await this.refineCore()).ok;
+	}
+
+	/** «Chiedi modifiche» chiesta da un'altra chat, con commento libero. */
+	async refineForHost(
+		feedback: string,
+		expectedRequestId?: string,
+		expectedContent?: string
+	): Promise<PlanReviewActionOutcome> {
+		const mismatch = this.hostReviewMismatch(expectedRequestId, expectedContent);
+		if (mismatch) return { ok: false, action: 'refine', error: mismatch };
+		return this.refineCore(feedback, expectedRequestId, expectedContent);
+	}
+
+	private async refineCore(
+		extraFeedback?: string,
+		expectedRequestId?: string,
+		expectedContent?: string
+	): Promise<PlanReviewActionOutcome> {
 		const doc = this.openDoc;
-		if (!doc) return false;
-		const feedback = buildRefineFeedback(doc.doc, doc.comments, new Set(doc.deleted), {
+		const mismatch = this.hostReviewMismatch(expectedRequestId, expectedContent);
+		if (!doc || mismatch) return { ok: false, action: 'refine', error: mismatch ?? messages.plan_review_none() };
+		const collected = buildRefineFeedback(doc.doc, doc.comments, new Set(doc.deleted), {
 			intro: messages.plan_refine_intro(),
 			deleted: messages.plan_refine_deleted()
 		});
+		const feedback = [collected, extraFeedback?.trim()].filter(Boolean).join('\n\n');
 		const content = this.editedContent(doc);
 		if (!feedback && content === undefined) {
 			this.session.flashNotice('info', messages.plan_refine_empty());
-			return false;
+			return { ok: false, action: 'refine', error: messages.plan_refine_empty() };
 		}
 		const sent = await this.respond({ action: 'refine', feedback, content }, 'refining');
 		// Con la sessione ferma (`/plan-review`) l'estensione manda il commento
 		// come messaggio: la bolla prende il badge. Nel turno torna come
 		// risultato dello strumento e la bolla non c'e'.
 		if (sent && feedback) this.planPrompts = [...this.planPrompts, feedback];
-		return sent;
+		return sent
+			? { ok: true, action: 'refine' }
+			: { ok: false, action: 'refine', error: messages.plan_handoff_not_sent() };
+	}
+
+	/** Chiude la revisione senza decidere (guardia e brief restano attivi). */
+	async cancelForHost(expectedRequestId?: string): Promise<PlanReviewActionOutcome> {
+		const mismatch = this.hostReviewMismatch(expectedRequestId);
+		if (mismatch) return { ok: false, action: 'cancel', error: mismatch };
+		const sent = await this.respond({ action: 'cancel' }, 'closed');
+		return sent
+			? { ok: true, action: 'cancel' }
+			: { ok: false, action: 'cancel', error: messages.plan_handoff_not_sent() };
 	}
 
 	/** «Salva ed esci»: copia del piano/brief, Piano spento (salvo Lab), nuova sessione solo fuori dal Lab. */
@@ -476,16 +518,53 @@ export class PlanController {
 
 	/** «Approva ed esegui» (Ctrl+Invio): passaggio di compito sulla strada scelta. */
 	async approve(): Promise<void> {
+		await this.approveCore(this.execMode);
+	}
+
+	/**
+	 * Approvazione richiesta dalla chat della Principale (`corsia_revisione`):
+	 * stesso passaggio della scheda del Lab, con la decisione gia' cliccata
+	 * dall'utente. `expectedRequestId` impedisce di applicare una scheda
+	 * rimasta aperta a una revisione diversa nel frattempo.
+	 */
+	async approveForHost(
+		mode: PlanExecMode,
+		expectedRequestId?: string,
+		expectedContent?: string
+	): Promise<PlanReviewActionOutcome> {
+		const mismatch = this.hostReviewMismatch(expectedRequestId, expectedContent);
+		if (mismatch) return { ok: false, action: 'approve', error: mismatch };
+		return this.approveCore(mode, expectedRequestId, expectedContent);
+	}
+
+	/** Rifiuti comuni alle decisioni chieste da un'altra chat. */
+	private hostReviewMismatch(expectedRequestId?: string, expectedContent?: string): string | null {
 		const doc = this.openDoc;
-		if (!doc || this.busy) return;
+		if (!this.review || !doc) return messages.plan_review_none();
+		if (expectedRequestId && this.review.requestId !== expectedRequestId) return messages.plan_review_none();
+		if (expectedContent !== undefined && this.finalContent(doc) !== expectedContent) {
+			return messages.plan_review_changed();
+		}
+		if (this.busy || this.handingOff) return messages.plan_review_busy();
+		return null;
+	}
+
+	private async approveCore(
+		requestedMode: PlanExecMode,
+		expectedRequestId?: string,
+		expectedContent?: string
+	): Promise<PlanReviewActionOutcome> {
+		const doc = this.openDoc;
+		const mismatch = this.hostReviewMismatch(expectedRequestId, expectedContent);
+		if (!doc || mismatch) return { ok: false, action: 'approve', error: mismatch ?? messages.plan_review_none() };
 		this.busy = true;
 		this.handingOff = true;
 		const session = this.session;
 		const isLab = this.isLab;
 		// Nel Lab si ammettono solo 'compact' e 'keep', con default 'compact'
 		const mode: PlanExecMode = isLab
-			? (this.execMode === 'keep' ? 'keep' : 'compact')
-			: this.execMode;
+			? (requestedMode === 'keep' ? 'keep' : 'compact')
+			: requestedMode;
 		// Nel Lab il modello lo sceglie l'utente (all'avvio o a meta' corsa):
 		// l'approvazione del brief non propone ne' applica un ruolo.
 		const role = isLab ? '' : this.execRole;
@@ -522,6 +601,12 @@ export class PlanController {
 		};
 		this.pushEntry('handoff', handoffId);
 		let approvalConfirmed = false;
+		let outcome: PlanReviewActionOutcome = {
+			ok: false,
+			action: 'approve',
+			mode,
+			error: messages.plan_handoff_not_sent()
+		};
 		try {
 			const fromTurn = this.review?.fromTurn ?? false;
 			step('save', 'running');
@@ -613,6 +698,7 @@ export class PlanController {
 			if (delivery !== 'sent' && delivery !== 'deferred') throw new Error(messages.plan_handoff_not_sent());
 			step('deliver', 'done', isLab ? 'brief approvato' : messages.plan_step_deliver_detail());
 			card.status = 'done';
+			outcome = { ok: true, action: 'approve', mode, savedPath: card.savedPath };
 		} catch (error) {
 			card.status = 'failed';
 			card.error = error instanceof Error ? error.message : String(error);
@@ -632,10 +718,12 @@ export class PlanController {
 				}
 			}
 			session.pushNotice('error', messages.plan_handoff_failed({ error: card.error }), 'studio');
+			outcome = { ok: false, action: 'approve', mode, error: card.error };
 		} finally {
 			this.handingOff = false;
 			this.busy = false;
 		}
+		return outcome;
 	}
 
 	/** «Torna alla sessione di pianificazione» dalla card del passaggio. */

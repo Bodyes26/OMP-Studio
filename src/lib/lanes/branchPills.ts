@@ -267,6 +267,7 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 		// Repository appena inizializzato (unborn) o principale non ancora
 		// elencata: la prima pill resta il ramo della copia principale (RAM-003).
 		const name = overview.primaryBranch;
+		localNames.add(name);
 		pills.push({
 			...emptyPill(name, now),
 			kind: 'branch',

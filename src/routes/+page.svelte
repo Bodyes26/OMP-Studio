@@ -1243,8 +1243,9 @@
 	const activeSwitching = $derived(laneOrchestrator.activeSwitching);
 	const agentErrors = laneOrchestrator.agentErrors;
 	let viewingImage = $state<{ data: string; mimeType: string } | null>(null);
-	let taskEditorId = $state<string | null>(null);
+	let taskEditorTarget = $state<{ id: string; path: string } | null>(null);
 	let reviewingLane = $state<AgentLane | LaneRecord | null>(null);
+	$effect(() => agentLanes.watchPlanReviews());
 	let movedChat = $state<{ machine: string; transcript: string; onContinue?: () => Promise<void> } | null>(null);
 
 	/**
@@ -1268,12 +1269,12 @@
 		reviewingLane = null;
 		await laneLanding.askLaneToResolveConflicts(project.id, lane.laneId, prompt);
 	}
-	const taskEditor = $derived(taskStore.taskById(taskEditorId));
+	// La replica conserva l'id: l'ordine degli specchi cambia a ogni riepilogo.
+	// L'editor appartiene alla coda scelta all'apertura, non al primo id trovato.
 	const activeTaskEditor = $derived(
-		taskEditor
-		&& projectStore.activeProject?.canonicalProjectPath
-		&& taskEditor.projectPath === normalizeProjectPath(projectStore.activeProject.canonicalProjectPath).toLowerCase()
-			? taskEditor
+		taskEditorTarget && projectStore.activeProject?.canonicalProjectPath
+		&& taskEditorTarget.path === normalizeProjectPath(projectStore.activeProject.canonicalProjectPath).toLowerCase()
+			? taskStore.taskInProject(taskEditorTarget.path, taskEditorTarget.id)
 			: undefined
 	);
 
@@ -2901,12 +2902,11 @@
 
 	function openNewTask(projectPath: string) {
 		const task = taskStore.createTask(projectPath);
-		taskEditorId = task.id;
-		closeActiveSurface();
+		openTask(task.id, task.projectPath);
 	}
 
-	function openTask(taskId: string) {
-		taskEditorId = taskId;
+	function openTask(taskId: string, projectPath: string) {
+		taskEditorTarget = { id: taskId, path: normalizeProjectPath(projectPath).toLowerCase() };
 		closeActiveSurface();
 	}
 
@@ -2916,10 +2916,12 @@
 	 * si cambia stanza e poi si apre il task.
 	 */
 	function openTaskOfProject(projectId: string, taskId: string) {
+		const path = projectStore.projects.find((project) => project.id === projectId)?.canonicalProjectPath;
+		if (!path) return;
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
 		queueOpen = false;
 		leftSection = 'agent';
-		openTask(taskId);
+		openTask(taskId, path);
 	}
 
 	/**
@@ -3043,7 +3045,7 @@
 		// La copia giusta della coda, come in `startTaskFlow`: l'etichetta della
 		// macchina deve venire dal task che parte davvero.
 		const scoped = project?.canonicalProjectPath
-			? taskStore.tasksFor(project.canonicalProjectPath).find((candidate) => candidate.id === taskId)
+			? taskStore.taskInProject(project.canonicalProjectPath, taskId)
 			: undefined;
 		const task = scoped ?? taskStore.taskById(taskId);
 		const outcome = await runTaskStart(taskId, taskStartMachineLabel(project, task, options), () =>
@@ -3076,7 +3078,7 @@
 		// specchio di un'altra macchina, e avviare quella sbagliata toglierebbe il
 		// lavoro dalla coda di chi non lo esegue (S11-Q2).
 		const scoped = project?.canonicalProjectPath
-			? taskStore.tasksFor(project.canonicalProjectPath).find((candidate) => candidate.id === taskId)
+			? taskStore.taskInProject(project.canonicalProjectPath, taskId)
 			: undefined;
 		const task = scoped ?? taskStore.taskById(taskId);
 		if (!project?.canonicalProjectPath || !task) {
@@ -3456,7 +3458,7 @@
 
 		terminalBusy[key] = true;
 		agentErrors[key] = null;
-		taskStore.markDispatching(taskId);
+		taskStore.markDispatching(taskId, task.projectPath);
 
 		try {
 			const surface = isVisibleLane ? project.lane.surface : lane.surface;
@@ -3518,9 +3520,9 @@
 				if (!resolvedSid) {
 					throw new Error(m.ui_ts_terminal_omp_non_ha_ancora_pubblicato_la_sessione_494e());
 				}
-				taskStore.completeDispatch(taskId, resolvedSid, laneContext);
+				taskStore.completeDispatch(taskId, resolvedSid, laneContext, task.projectPath);
 				taskStore.setView(queue.path, 'sessions');
-				if (taskEditorId === taskId) taskEditorId = null;
+				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) taskEditorTarget = null;
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: queue.path, sessionId: resolvedSid }
 				}));
@@ -3536,9 +3538,9 @@
 						}
 					: undefined;
 				const session = await term.startTask(fullPrompt, configuration);
-				taskStore.completeDispatch(taskId, session.sessionId, laneContext);
+				taskStore.completeDispatch(taskId, session.sessionId, laneContext, task.projectPath);
 				taskStore.setView(queue.path, 'sessions');
-				if (taskEditorId === taskId) taskEditorId = null;
+				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) taskEditorTarget = null;
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: queue.path, sessionId: session.sessionId }
 				}));
@@ -3552,7 +3554,7 @@
 					// ignora se la sessione non e' reperibile
 				}
 			}
-			taskStore.rollbackDispatch(taskId);
+			taskStore.rollbackDispatch(taskId, task.projectPath);
 			agentErrors[key] = error instanceof Error ? error.message : String(error);
 			return false;
 		} finally {
@@ -3973,7 +3975,8 @@
 				newLane: candidate.newLane,
 				laneId: candidate.newLane ? undefined : MAIN_LANE_ID
 			});
-			const task = taskStore.taskById(candidate.taskId);
+			const path = projectStore.projects.find((project) => project.id === candidate.projectId)?.canonicalProjectPath;
+			const task = path ? taskStore.taskInProject(path, candidate.taskId) : undefined;
 			// Solo i tentativi che hanno creato una corsia restano fuori
 			// dall'auto-avvio: riprovarli genererebbe un secondo worktree per
 			// lo stesso lavoro. Un fallimento su `Principale` non lascia
@@ -3993,7 +3996,8 @@
 			const candidate = autoDispatchCandidateFor(project);
 			if (candidate) candidates.push(candidate);
 		}
-		untrack(() => autoDispatchArbiter.sync(candidates));
+		const editingTaskId = activeTaskEditor?.id ?? null;
+		untrack(() => autoDispatchArbiter.sync(candidates, editingTaskId));
 	});
 
 	onDestroy(() => autoDispatchArbiter.dispose());
@@ -4016,7 +4020,7 @@
 		const key = runtimeKey(project, lane.laneId);
 		terminalBusy[key] = true;
 		agentErrors[key] = null;
-		taskStore.markDispatching(task.id);
+		taskStore.markDispatching(task.id, task.projectPath);
 		try {
 			const isVisibleLane = projectStore.activeId === project.id && project.lane.laneId === lane.laneId;
 			const surface = isVisibleLane ? project.lane.surface : lane.surface;
@@ -4035,14 +4039,14 @@
 				await term.resumeSession(resume.sessionId);
 				await term.sendRunCommand('/retry');
 			}
-			taskStore.deleteTask(task.id);
+			taskStore.deleteTask(task.id, task.projectPath);
 			companionStore.clearAttentionRequest(project.id, lane.laneId);
 			window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 				detail: { projectPath: project.canonicalProjectPath, sessionId: resume.sessionId }
 			}));
 			return true;
 		} catch (error) {
-			taskStore.rollbackDispatch(task.id);
+			taskStore.rollbackDispatch(task.id, task.projectPath);
 			// Niente secondo giro automatico: errore a vista, «Avvia» resta li'.
 			scheduleRunner.markFailed(task.id);
 			agentErrors[key] = error instanceof Error ? error.message : String(error);
@@ -6551,7 +6555,7 @@
 							currentSessionId={terminalMeta[runtimeKey(proj)]?.sessionId ?? null}
 							onCreateTask={() => openNewTask(proj.canonicalProjectPath!)}
 							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey })}
-							onEditTask={(taskId) => openTask(taskId)}
+							onEditTask={(taskId) => openTask(taskId, proj.canonicalProjectPath!)}
 							sessionCopies={sessionCopiesFor(proj)}
 							pendingSessionId={pendingResumeSessionId}
 							onResumeSession={(sessionId, machineId) => {
@@ -6672,7 +6676,7 @@
 							task={activeTaskEditor}
 							session={registeredSessionFor(projectStore.activeProject) ?? null}
 							guiHosts={guiHosts}
-							onClose={() => taskEditorId = null}
+							onClose={() => taskEditorTarget = null}
 							onRunTask={(taskId: string, { newLane }) => void handleRunTask(projectStore.activeProject!.id, taskId, { shiftKey: newLane })}
 							onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
 							machines={projectStore.activeProject ? machineChoicesFor(projectStore.activeProject) : []}

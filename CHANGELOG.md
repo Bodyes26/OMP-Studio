@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- Mentre l'agente del Laboratorio aspetta il brief, puoi rivederlo, approvarlo conservando la cronologia oppure con compattazione, chiedere modifiche o chiuderlo direttamente dalla chat principale. L'agente Lab riparte dalla scelta fatta, senza cambiare chat né approvazioni automatiche (R-LAB-09).
 - All'avvio Studio segnala e apre la sessione in corso su un'altra macchina per il progetto ripristinato, anche se il collegamento arriva dopo (R-MI-91).
 
 - Modelli gratuiti come ruolo `free`: Studio scopre i modelli gratuiti di OpenRouter, Kilo, OpenCode Go, FreeAI, Requesty e degli altri provider del catalogo, li prova con una vera chiamata a uno strumento e tiene il pool in `modelRoles.free` con la sua catena, senza proxy. I modelli escono da soli quando finisce il periodo gratuito, cambiano prezzo, spariscono o sono bloccati nella regione; con la quota giornaliera esaurita scendono in fondo fino al reset, e un errore durante il lavoro sposta il modello guasto prima del subagente successivo. Agente `free`, interruttori per far girare `scout`, `sonic` e gli altri subagenti sui gratuiti, automazioni e lavori in background su `free-auto` con ripiego su `tiny`, progetti esclusi. Si attiva dal nuovo passo «Modelli gratuiti» del setup o da Impostazioni → Modelli → Gratuiti, dove ogni provider spiega requisiti, limiti, privacy e regione (FREE-001…032).
@@ -35,6 +36,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Con un prototipo del Laboratorio attivo, la prima scheda della barra riporta sempre alla chat principale anche se i dati Git non sono ancora arrivati (RAM-022).
+- Il vassoio dei subagenti compare appena iniziano a lavorare, anche se la sottoscrizione iniziale scade con omp occupato o dopo un riallineamento della chat (VSUB-009).
+- Descrivere un task e scegliere il modello non viene più interrotto dalla sincronizzazione con un'altra copia: il testo, la scelta e la schermata restano stabili; riletture e riepiloghi dell'host non perdono lavori appena creati né fanno risorgere rimossi (R-MI-92).
 - Se la chat remota mostra una sessione terminata ma la stessa corsia è attiva sull’altra macchina, Studio si ricollega e recupera i messaggi senza avviare un secondo agente (R-MI-07).
 - Il riepilogo Git segue il ramo attivo. Nel menu progetto la X chiude il worktree e «Revisiona e integra» resta un'azione separata (RAM-019, TPR-030a).
 - Riapri i worktree esistenti senza duplicarli, anche con remoti diversi da `origin`. Sulle macchine abbinate aggiornate la chiusura e la riapertura restano salvate sulla macchina che ospita il progetto (RAM-020).

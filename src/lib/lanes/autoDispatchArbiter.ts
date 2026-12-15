@@ -78,6 +78,7 @@ export class AutoDispatchArbiter {
 	private readonly cooldownUntil = new Map<string, number>();
 	/** Progetti la cui ri-verifica ha appena detto «non fermo»: niente `get_state` a raffica. */
 	private readonly verifyHoldUntil = new Map<string, number>();
+	private editingTaskId: string | null = null;
 	private disposed = false;
 	private readonly deps: AutoDispatchDeps;
 
@@ -89,11 +90,14 @@ export class AutoDispatchArbiter {
 	 * Candidati idonei *adesso*, uno per progetto. Chiamato dall'effetto a
 	 * ogni cambiamento: non scrive stato reattivo, arma e disarma timer.
 	 */
-	sync(candidates: readonly AutoDispatchCandidate[]): void {
+	sync(candidates: readonly AutoDispatchCandidate[], editingTaskId: string | null = null): void {
 		if (this.disposed) return;
+		this.editingTaskId = editingTaskId;
 		const now = this.deps.now();
 		const seen = new Set<string>();
 		for (const candidate of candidates) {
+			// Una bozza aperta non si spedisce, nemmeno dalla sua copia replicata.
+			if (candidate.taskId === editingTaskId) continue;
 			if (this.locked.has(candidate.projectId)) {
 				seen.add(candidate.projectId);
 				continue;
@@ -167,7 +171,8 @@ export class AutoDispatchArbiter {
 		let resyncAfterMs = 0;
 		try {
 			const quietNow = await this.deps.verify(candidate);
-			if (this.disposed) return;
+			// L'editor puo' essersi aperto mentre si attendeva la risposta RPC.
+			if (this.disposed || candidate.taskId === this.editingTaskId) return;
 			if (!quietNow || !this.deps.stillEligible(candidate)) {
 				// Lo stato autorevole dice che non e' fermo: nessun invio. Se il
 				// cancello locale resta aperto (snapshot uguale) l'effetto non si

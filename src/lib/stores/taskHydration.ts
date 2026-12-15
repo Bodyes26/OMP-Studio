@@ -1,4 +1,6 @@
-import type { StudioTask } from './taskSerialization';
+import type { FieldMergeSpec } from './queueReplication';
+import { mergeTaskPair } from './queueReplication';
+import { sameFieldValue, taskLifecycleAt, type StudioTask } from './taskSerialization';
 
 /**
  * Registro di idratazione delle code di progetto.
@@ -84,26 +86,87 @@ export function mergeHydratedTasks(current: StudioTask[], persisted: StudioTask[
 	return current.concat(persisted.filter((task) => !known.has(task.id)));
 }
 
+export interface ReloadMergeOptions {
+	/** Task cosi' come stavano sull'ultima copia del disco vista da questa finestra. */
+	previousDisk?: readonly StudioTask[];
+	/** Rimozioni note (replica): un task rimosso altrove non torna dal disco. */
+	removed?: Readonly<Record<string, number>>;
+	/** Fusione per gruppo di campi: conserva le modifiche locali non ancora scritte. */
+	spec?: FieldMergeSpec<StudioTask>;
+}
+
 /**
  * Unisce lo stato su disco letto da reloadProject con i task in memoria.
  *
- * Il disco e' autoritativo: qualsiasi task rimosso esternamente non deve
- * risorgere. Si conservano solo eventuali task in stato `dispatching`, che
- * non risiedono piu' nel file ma sono in volo verso l'agente.
+ * Il disco e' autoritativo per i task che erano gia' sul disco: una rimozione
+ * esterna non fa risorgere nulla e una modifica fatta altrove sostituisce la
+ * copia vecchia. Con `previousDisk` si distinguono i task mai scritti (nati
+ * qui mentre il salvataggio era in ritardo: restano) e le modifiche locali non
+ * ancora scritte, unite per gruppo con `spec`. Senza `previousDisk` vale il
+ * comportamento storico: disco pieno, solo `dispatching` conservato.
  */
 export function mergeReloadedTasks(
 	current: StudioTask[],
 	projectKey: string,
-	fromDisk: StudioTask[]
+	fromDisk: StudioTask[],
+	options: ReloadMergeOptions = {}
 ): StudioTask[] {
-	const dispatching = current.filter(
-		(task) => task.projectPath === projectKey && task.status === 'dispatching'
+	const projectTasks = current.filter((task) => task.projectPath === projectKey);
+	const currentById = new Map(projectTasks.map((task) => [task.id, task]));
+	const previousById = new Map(
+		(options.previousDisk ?? [])
+			.filter((task) => task.projectPath === projectKey)
+			.map((task) => [task.id, task])
 	);
-	const diskIds = new Set(fromDisk.map((task) => task.id));
-	const keptDispatching = dispatching.filter((task) => !diskIds.has(task.id));
-	const merged = fromDisk.concat(keptDispatching);
-	merged.forEach((task, index) => {
+	const isRemoved = (task: StudioTask): boolean => {
+		const at = options.removed?.[task.id];
+		return typeof at === 'number' && at >= taskLifecycleAt(task);
+	};
+	const result: StudioTask[] = [];
+	const seen = new Set<string>();
+	for (const diskTask of fromDisk) {
+		if (isRemoved(diskTask)) continue;
+		seen.add(diskTask.id);
+		const memory = currentById.get(diskTask.id);
+		if (!memory) {
+			result.push(diskTask);
+			continue;
+		}
+		if (!options.previousDisk) {
+			result.push(diskTask);
+			continue;
+		}
+		const previous = previousById.get(diskTask.id);
+		// Nato in memoria e gia' sul disco: il disco ha l'ultima parola, ma con
+		// lo spec si fondono i gruppi toccati solo in memoria.
+		if (!previous) {
+			if (!options.spec) result.push(diskTask);
+			else if (isRemoved(memory)) continue;
+			else result.push(mergeTaskPair(diskTask, memory, options.spec));
+			continue;
+		}
+		const memoryChanged = !sameFieldValue(previous, memory);
+		if (!memoryChanged || !options.spec) {
+			result.push(diskTask);
+			continue;
+		}
+		if (isRemoved(memory)) continue;
+		result.push(mergeTaskPair(diskTask, memory, options.spec));
+	}
+	for (const task of projectTasks) {
+		if (seen.has(task.id) || isRemoved(task)) continue;
+		if (task.status === 'dispatching') {
+			result.push(task);
+			continue;
+		}
+		// Con lo snapshot del disco precedente, un task mai visto li' e' un
+		// lavoro nato qui non ancora salvato: non e' una cancellazione esterna.
+		if (options.previousDisk && !previousById.has(task.id)) {
+			result.push(task);
+		}
+	}
+	result.forEach((task, index) => {
 		task.position = index;
 	});
-	return current.filter((task) => task.projectPath !== projectKey).concat(merged);
+	return current.filter((task) => task.projectPath !== projectKey).concat(result);
 }

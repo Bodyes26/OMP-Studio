@@ -532,6 +532,10 @@ export function categorizeTool(input: CategorizeToolInput): ToolSummary {
 			label = msg.corsia_proposal_title();
 			detail = str(args.motivo);
 			break;
+		case 'corsia_revisione':
+			label = msg.corsia_card_title_revisione();
+			detail = str(details?.titolo) ?? str(args.prototipo);
+			break;
 
 		default: {
 			// MCP tool o fallback sconosciuto

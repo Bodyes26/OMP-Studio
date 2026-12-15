@@ -166,6 +166,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-89 | 2 | Attivo, approvato il 2026-12-03 (F37) | 2026-12-03 TM-11, TM-13: posti separati sull'host per gesti (8) e fondo (4) scelti da `x-studio-priority`; `copy_sync_heads`, quota e upstream periodico dichiarati di fondo e sospesi mentre un gesto aspetta; bundle delle copie a pezzi da 4 MB di fondo | 2026-12-03: `cargo test link::` (gesto servito con il fondo pieno), `github::copies` 72 superati; misura con R-MI-82 da fare |
 | R-MI-90 | 2 | Attivo, approvato il 2026-12-03 (F37) | 2026-12-03 TM-12: sonda Ping dopo 3 s di gesto senza risposta, connessione chiusa se il Ping non torna in 3 s e nessun byte arriva; `link_reconnect_now` (focus, rete, visibilità) e risveglio riconosciuto dal salto dell'orologio | 2026-12-03: `cargo test link::` (gesto fermo chiuso entro 6 s, fondo mai sondato, salto dell'orologio); prova col PC sospeso da fare |
 | R-MI-91 | 2 | Attivo, richiesta del 2026-12-15 | Ripresa automatica della vista all'avvio | 2026-12-15: `test/project-copies.test.ts` supera riepilogo tardivo, precedenza della domanda, sessione disconnessa e turno concluso. Prova GUI Windows–Mac da eseguire: nel browser manca `getCurrentWindow` di Tauri. |
+| R-MI-92 | 2 | Attivo, richiesta del 2026-12-15 | Bozza del TaskEditor e scelta modello stabili sotto sync, scritture legate a percorso+id, riletture e coda remota senza perdere lavori nuovi o far risorgere rimossi | 2026-12-15: `test/task-editor-draft.test.ts` (7 casi) e `test/task-editor-sync.test.ts` (8 casi: id uguale su due copie, reload con bozza nuova e modifiche locali, cancellazioni autoritative, specchio host) verdi con `tasks-store`, `queue-replication` e `remote-queue`; `npm run check` 0 errori; fixture WebKit del TaskEditor chiuso su replica con un clic Sync restato aperto. Prova GUI con due macchine da fare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -958,6 +959,12 @@ Quando la copia di questa macchina non può avanzare o unirsi da sola (conflitto
 **Fonte:** utente, 2026-12-15: «se quel progetto su un'altra macchina ha una sessione in corso si aprisse di nuovo quella sessione in corso», «sul mac sta lavorando su questo progetto, lo apro!».
 
 **Scenario:** aprire Studio su Windows con lo stesso progetto al lavoro sul Mac. Anche se il riepilogo arriva dopo il ripristino locale, Studio indica macchina e progetto e mostra la corsia in corso o in attesa di risposta. Non trasferisce la sessione né le modifiche locali. Nessun salto per dati in cache o dopo che l'utente ha iniziato a lavorare qui.
+
+## R-MI-92 — La bozza del task e la scelta del modello non si perdono sotto sync
+
+**Fonte:** utente, 2026-12-15: «Durante scrittura task e scelta modello Studio cambia il modello o chiude schermata».
+
+**Scenario:** su un progetto condiviso o su una copia remota, aprire il TaskEditor e scrivere il prompt mentre si sceglie un modello. Un aggiornamento legittimo che arriva dall'altra copia, una rilettura del file o il primo riepilogo dell'host non chiude l'editor, non azzera il testo, non riporta il modello al default del ruolo e non fa sparire il task appena creato. I campi non modificati qui recepiscono l'aggiornamento esterno; i gruppi in modifica restano locali finché non si salvano. Le scritture, il titolo e le transizioni colpiscono solo la copia con lo stesso percorso e id; le cancellazioni esterne e dell'host restano autoritative e una rimozione remota non risorge. La prova reale con due installazioni resta da fare.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 

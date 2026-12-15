@@ -157,7 +157,7 @@
 	// l'intera lista e ogni modifica altrui riavvierebbe l'attesa.
 	$effect(() => {
 		void [task.prompt, task.title, task.titleHash, task.status, settingsStore.backgroundJobs.enabled, settingsStore.backgroundJobs.jobs.taskTitles.enabled];
-		untrack(() => requestTaskTitle(task.id));
+		untrack(() => requestTaskTitle(task.id, task.projectPath));
 	});
 
 	// "Leggi tutto" appare solo quando il contenuto eccede le 3 righe (altezza massima di collasso).

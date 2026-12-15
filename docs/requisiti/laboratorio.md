@@ -22,6 +22,7 @@ Citazioni dell'utente dalla discussione del 2026-10-28:
 - **F9 — Consegna Nightly senza suite di test:** «procedi con l'implementazione completa» e «Non fare test [...] Quando hai finito il codice mi fai il flow di pubblicazione nightly». Questa autorizzazione riguarda la consegna del codice e la pubblicazione, non attesta il superamento degli scenari di accettazione.
 - **F10 — Modello scelto dall'utente (2026-10-30):** «quando approvo il brief del lab non deve propormi di cambiare modello, deve tenere quello che ho lasciato, sta a me all'inizio del lab impostare il modello che voglio o cambiarlo io a metà corsa quando voglio, non deve forzarmi lì».
 - **F11 — Screenshot nella domanda (2026-11-02):** «al tool ask devo poter allegare un'immagine come nota [...] quando chiede screenshot serve poterlo aggiungere direttamente lì invece di dover rispondere e poi fare nuovo messaggio di steer per l'immagine».
+- **F12 — Revisione del brief gestibile dalla Principale (2026-12-15):** «Quando agente del progetto apre con corsia_avvia un prototipo Lab deve poterlo gestire anche se agente Lab fermo su avvio piano approvato con scelta compattare o tenere cronologia. Traccia bridge, plan mode e risposte, rendi gestibile senza bypassare autorizzazioni o altre domande, privilegia conservare cronologia.» Precisazione del coordinamento: «Ensure main can surface and complete the actual review without blind approval. True user approval via Studio necessary (R-LAB-02), no need to change chats, allow refine and mode.»
 
 Le fonti complete sono nella conversazione di progetto del 2026-10-28. Le citazioni abbreviate sopra conservano il significato della decisione; i dettagli verificabili sono definiti nei requisiti seguenti.
 
@@ -39,6 +40,7 @@ Le fonti complete sono nella conversazione di progetto del 2026-10-28. Le citazi
 | R-LAB-06 | Attivo, approvato il 2026-10-28 | Implementato | Scenario completo non eseguito |
 | R-LAB-07 | Attivo, approvato il 2026-10-28 | Implementato | Scenario completo non eseguito |
 | R-LAB-08 | Attivo, approvato il 2026-10-28 | Implementato | Scenario completo non eseguito |
+| R-LAB-09 | Attivo, approvato il 2026-12-15 | Implementato | Verifica mirata automatica superata il 2026-12-15; scenario desktop completo non eseguito |
 
 ### Mappa dell'implementazione
 
@@ -46,6 +48,7 @@ Le fonti complete sono nella conversazione di progetto del 2026-10-28. Le citazi
 - **R-LAB-02:** approvazione e salvataggio atomico in `studio-plan.ts`, guardia condivisa in `studio-lab.ts`, revisione esistente in `src/lib/agent/planController.svelte.ts` e componenti `Plan*`. Marker protetto `.lab/.brief-approved.json`, legato a prototipo, workspace e progetto ospite; la sola presenza del brief non sblocca le scritture.
 - **R-LAB-03:** modalità Lab e compattazione in `src/lib/agent/planMode.ts`, `planController.svelte.ts` e `PlanApprovalCard.svelte`.
 - **R-LAB-02, R-LAB-07, R-LAB-08:** revisioni, snapshot e pulizia dei marker in `src-tauri/src/lab/`; consegna coerente con la revisione in `src/lib/lanes/agentLanes.svelte.ts` e `agentLaneRoutes.ts`.
+- **R-LAB-09:** verbo `revisione` del bridge in `src-tauri/src/lane_bridge.rs`; tool `corsia_revisione` in `extensions/studio-lanes.ts`; scheda in attesa, risoluzione e guardia sulle altre domande in `src/lib/lanes/agentLanes.svelte.ts`; decisioni dalla Principale in `src/lib/agent/planController.svelte.ts`; resa in `src/lib/agent/tools/renderers/CorsiaRevisione.svelte`.
 
 **Cutover dei prototipi preesistenti:** sorgenti e revisioni restano intatti. Senza marker di approvazione valido la prossima richiesta entra nel Piano obbligatorio; il brief ricostruisce il contesto anche se esiste già codice. Duplicazione, ripristino di revisione e cambio di progetto ospite non concedono automaticamente l'approvazione.
 
@@ -54,6 +57,7 @@ Le fonti complete sono nella conversazione di progetto del 2026-10-28. Le citazi
 - **Runtime reale `omp/18.13.2`, sessione RPC Lab effimera:** caricamento delle estensioni riuscito; stato pubblicato `enabled: true`, `kind: lab`, `briefApproved: false`. `/studio-plan off` produce l'avviso di approvazione obbligatoria e lascia il Piano attivo. Nessuna richiesta al modello e nessuna costruzione di prototipo in questa osservazione.
 - **Componenti reali in Vite:** resa del documento a sei sezioni e della scheda di approvazione con sole opzioni `compact` e `keep`, archivio obbligatorio e selezione `compact` predefinita. Il clic seleziona `keep`; la freccia sinistra ritorna a `compact`. Dati dimostrativi e collegamento nativo simulato solo per la resa: non è una prova end-to-end della generazione o del salvataggio su disco.
 - **Limite:** non eseguite suite di test né gli scenari completi GestioneFlotta, autori delle varianti, ripristino e approvazione dopo riavvio. La compilazione dell'installer appartiene alla pipeline Nightly e non sostituisce queste prove.
+- **Verifica mirata del 2026-12-15 (R-LAB-09):** `npm test -- --file corsie-agente.test.ts --file plan-mode.test.ts --prepared` superato (77/77). Copre: percorso del tool e permessi (solo Principale), serializzazione del verbo, decisioni dalla Principale con `keep` senza compattazione, `compact` con compattazione, commento di modifica senza sblocco, chiusura senza approvazione, scheda vecchia rifiutata su una revisione diversa o su contenuto cambiato e revisione assente. La scheda `CorsiaRevisione` è stata resa in WebKit con fixture Svelte e mostra il brief, «Conserva la cronologia», «Compatta e continua», «Approva e continua», «Chiedi modifiche» e «Chiudi senza approvare». `cargo check` del bridge è riuscito con soli avvisi preesistenti; il percorso desktop con omp reale e clic nella scheda resta da provare.
 
 ## R-LAB-01 — Ricognizione del progetto da parte dell'agente Lab
 
@@ -157,6 +161,20 @@ Il prompt comunica il percorso assoluto reale del progetto ospite, distinguendol
 Una bozza libera non finge di avere un progetto: omette la ricognizione del repository e costruisce il brief dall'intervista e dagli eventuali riferimenti allegati. Conserva approvazione obbligatoria, ricette, confini di scrittura e le due strade di esecuzione del Lab. Un progetto associato ma privo di storico non è una bozza libera: vale R-LAB-01.
 
 **Accettazione:** aprire una bozza senza progetto, specificare utenti, obiettivo e interazioni e completare l'intervista. Nessuna ricerca di un repository inesistente; la costruzione resta bloccata fino all'approvazione e parte usando il brief concordato.
+
+## R-LAB-09 — Revisione del brief gestibile dalla chat della Principale
+
+**Fonti:** F12.
+
+Quando l'agente del progetto ha aperto un prototipo Lab con `corsia_avvia` e l'agente Lab è fermo sulla revisione del brief (la scheda con compattazione o cronologia), la Principale può chiamare `corsia_revisione` indicando il prototipo per id, corsia `lab-...` o titolo. Studio mostra nella chat della Principale il contenuto reale del brief e attende la decisione dell'utente nella stessa finestra, senza cambiare chat:
+
+- **Approva e continua:** l'approvazione passa dalla risposta alla richiesta `editor` originale e dalla guardia dell'estensione (`.lab/brief.md` e marker); la via predefinita conserva la cronologia (`keep`), la compattazione resta selezionabile. Poi parte lo stesso passaggio di compito del Lab: `compact` solo se scelto, quindi il prompt di costruzione nella stessa sessione e workspace.
+- **Chiedi modifiche:** il commento scritto nella scheda torna all'agente come `refine`; il brief resta non approvato e le scritture restano bloccate.
+- **Chiudi senza approvare:** chiude la revisione come `cancel`; guardia e brief restano attivi e l'agente Lab resta fermo.
+
+Lo strumento non approva mai da solo: il bridge resta in attesa del clic dell'utente nella scheda di Studio. Una risposta ad `ask` non vale come approvazione. Il percorso tratta soltanto la revisione del Piano: se l'agente Lab è fermo su un'altra domanda o conferma (`ask`, `form`, `confirm`), la scheda non viene aperta e nulla viene inoltrato, annullato o risposto. Le schede rimaste aperte su una revisione diversa o su un contenuto cambiato nel frattempo vengono rifiutate tramite l'id della richiesta e il testo mostrato; una seconda scheda per la stessa revisione e le corsie non Lab sono rifiutate con un messaggio esplicito. Non si creano nuove sessioni o corsie.
+
+**Accettazione:** con l'agente Lab fermo sulla revisione del brief, la Principale chiama `corsia_revisione`: la scheda nella sua chat mostra lo stesso brief. Senza clic non cambia nulla. Con «Approva e continua» e `keep` la cronologia resta integra e la costruzione parte; con `compact` la sessione viene compattata; con «Chiedi modifiche» il commento arriva all'agente e la guardia resta chiusa; con «Chiudi senza approvare» il brief resta non approvato. Con una domanda `ask` in attesa lo strumento spiega che non la gestisce e non manda risposte.
 
 ## Esclusioni approvate
 
