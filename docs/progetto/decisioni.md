@@ -79,3 +79,5 @@ La scoperta dei gratuiti e' guidata dal feed `free-models.json`: ogni provider d
 RAM-019…021, 2026-12-14. La chat appartiene alla cartella di lavoro, non al nome del ramo: un checkout segue HEAD nella stessa chat, creare un riferimento non assegna un agente. Solo la delega a una cartella separata apre un lavoro indipendente. Chiusura reversibile ed eliminazione esplicita sono gesti distinti. Un push non esegue eliminazioni differite. [sessione 01a27492]
 
 R-MI-07: per recuperare una chat remota terminata vale il processo confermato dalla macchina proprietaria per progetto e corsia, non la conversazione memorizzata dal viewer. Se il processo non esiste più, il riaggancio non ne crea uno nuovo. [sessione 01a27907]
+
+NLC-011 — Usare il profilo Cargo nightly su tutte le piattaforme solo per le Nightly: meno ottimizzazione del codice applicativo in cambio di build più brevi. Stabile invariata. In CI compilare e verificare separatamente sullo stesso commit, con pubblicazione subordinata a tutti i controlli. [sessione 01a27a6e]
