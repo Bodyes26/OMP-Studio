@@ -84,3 +84,5 @@ Prima della 1.11.0 stabile: eseguire le prove reali a due macchine (Mac + Window
 Multistanza, rischi da riprodurre sulle macchine abbinate: avvio remoto con esito ignoto seguito da auto-avvio locale, sincronizzazione Git con percorsi uguali, coda eventi satura e riavvio host mentre Hermes legge un lavoro prima del caricamento della coda. Non sono risultati di una prova di carico. [sessione 01a26eaf]
 
 Mille — quali idee entreranno nel piano di Studio? Attendere il JSON esportato dal browser con le scelte e le modifiche richieste. Nessuna delle 1.000 proposte è approvata solo perché inclusa nel mazzo. [sessione 01a27b0a]
+
+La selezione da valutare ora è «50 / Solo OMP Studio». Mille rimane consultabile, con voti indipendenti. Criterio per le proposte: beneficio diretto per chi usa Studio o passa da Hermes, nessuna modifica richiesta a omp o Pi, nessuna regia manuale dei subagenti. Non promuovere le proposte a requisiti senza una scelta esplicita. [sessione 01a27b0a]
