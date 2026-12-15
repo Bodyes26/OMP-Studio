@@ -82,3 +82,5 @@ Quali modifiche grafiche della Nightly 57fcff24 restano? Il resto di 57fcff24 (�
 Prima della 1.11.0 stabile: eseguire le prove reali a due macchine (Mac + Windows) dei R-MI citati nel changelog, oppure dichiararle non provate nelle note di rilascio. Certificato Apple Development da rinnovare entro il 2027-04-18. [sessione 01a26b30]
 
 Multistanza, rischi da riprodurre sulle macchine abbinate: avvio remoto con esito ignoto seguito da auto-avvio locale, sincronizzazione Git con percorsi uguali, coda eventi satura e riavvio host mentre Hermes legge un lavoro prima del caricamento della coda. Non sono risultati di una prova di carico. [sessione 01a26eaf]
+
+Mille — quali idee entreranno nel piano di Studio? Attendere il JSON esportato dal browser con le scelte e le modifiche richieste. Nessuna delle 1.000 proposte è approvata solo perché inclusa nel mazzo. [sessione 01a27b0a]
