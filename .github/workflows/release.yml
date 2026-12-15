@@ -29,6 +29,7 @@ jobs:
       release_tag: ${{ steps.check.outputs.release_tag }}
       is_candidate: ${{ steps.check.outputs.is_candidate }}
       target_sha: ${{ steps.check.outputs.target_sha }}
+      version: ${{ steps.check.outputs.version }}
     steps:
       - name: Checkout del candidato
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +55,7 @@ jobs:
           TARGET_SHA=$(git rev-parse HEAD)
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
           VERSION=$(node -p 'require("./package.json").version')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           if [ "$BUILD_ONLY" = "true" ]; then
             echo "release_tag=" >> "$GITHUB_OUTPUT"
             echo "is_candidate=false" >> "$GITHUB_OUTPUT"
@@ -78,9 +80,80 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.target_sha }}
 
+  # Test e lint Rust su runner separati dai bundle, in parallelo per sistema
+  # operativo. Il job non dipende dal gate frontend: la pubblicazione resta
+  # vincolata a tutti i risultati.
+  test:
+    name: Test e lint Rust ${{ matrix.name }}
+    needs: resolve
+    env:
+      # Runner effimeri: riduce link, peso del target debug e tempo di
+      # caricamento della cache, senza toccare il debug locale ne' il bundle.
+      CARGO_PROFILE_DEV_DEBUG: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+          - name: macOS
+            os: macos-15
+          - name: Linux x64
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout del commit verificato
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.target_sha }}
+
+      # Node serve al test Rust dell'adattatore Node; Bun e le dipendenze
+      # frontend non servono a `cargo test`/`clippy` e non si installano qui.
+      - name: Installa Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # Stessa versione della Nightly: cambiarla in entrambi i workflow, insieme.
+      - name: Installa Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # branch stable, 2026-08-05
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+
+      - name: Installa dipendenze di sistema Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      # Cache del profilo dev condivisa con nightly.yml: test e clippy usano
+      # lo stesso toolchain, gli stessi comandi e lo stesso Cargo.lock (la
+      # chiave di rust-cache normalizza la versione del workspace). Il target
+      # e' separato dalla cache dei bundle.
+      - name: Cache Cargo per test e lint
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-tests
+          workspaces: src-tauri -> target
+          cache-on-failure: true
+
+      - name: Test del backend Rust
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Lint del backend Rust
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  # Bundle separati dai test: partono subito dopo resolve, in parallelo con
+  # gate e test, cosi' il gate frontend non aggiunge ~180s a ogni piattaforma.
   build:
     name: Build ${{ matrix.name }}
-    needs: [resolve, gate]
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +196,6 @@ jobs:
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # branch stable, 2026-08-05
         with:
           toolchain: "1.100.0"
-          components: clippy
 
       - name: Installa dipendenze di sistema Linux
         if: runner.os == 'Linux'
@@ -140,23 +212,19 @@ jobs:
         if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-      # Cache di registro e target Cargo, come nella Nightly: le dipendenze
-      # dell'albero Tauri sono decine di minuti di compilazione per sistema.
-      - name: Cache Cargo
+      # Cache del bundle stabile, separata dai test e dalla Nightly: il profilo
+      # `release` (opt-level 3, Thin LTO) produce artefatti incompatibili con
+      # `nightly`. La chiave distinta per sistema operativo permette il riuso
+      # fra run stabili successivi con le stesse dipendenze.
+      - name: Cache Cargo per i bundle
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-${{ matrix.artifact_name }}
+          shared-key: release-bundle
           workspaces: src-tauri -> target
           cache-on-failure: true
 
       - name: Installa le dipendenze
         run: bun install --frozen-lockfile
-
-      - name: Test del backend Rust
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Lint del backend Rust
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Importa il certificato di firma macOS
         if: runner.os == 'macOS'
@@ -360,7 +428,9 @@ jobs:
 
   publish:
     name: Pubblica release
-    needs: [resolve, gate, build]
+    # Pubblicazione vincolata a tutti i gate e a tutti i bundle, non solo a
+    # una parte: un gate fallito o un test rosso non promuove nulla.
+    needs: [resolve, gate, test, build]
     if: github.event_name != 'workflow_dispatch' || !inputs.build_only
     permissions:
       contents: write
@@ -380,6 +450,25 @@ jobs:
 
       - name: Installa Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Verifica commit e versione risolti
+        shell: bash
+        env:
+          TARGET_SHA: ${{ needs.resolve.outputs.target_sha }}
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA=$(git rev-parse HEAD)
+          if [ "$ACTUAL_SHA" != "$TARGET_SHA" ]; then
+            echo "::error::Il checkout di pubblicazione ($ACTUAL_SHA) non corrisponde al commit risolto ($TARGET_SHA)"
+            exit 1
+          fi
+          ACTUAL_VERSION=$(node -p 'require("./package.json").version')
+          if [ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::La versione del checkout ($ACTUAL_VERSION) non corrisponde a quella risolta ($EXPECTED_VERSION)"
+            exit 1
+          fi
+          echo "Release $EXPECTED_VERSION da $ACTUAL_SHA"
 
       - name: Scarica tutti gli installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

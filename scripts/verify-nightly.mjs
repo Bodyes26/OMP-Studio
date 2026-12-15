@@ -229,49 +229,57 @@ export async function verifyNightly(options = {}) {
 	let compiledRustArtifacts = null;
 	let compiledRustToolchain = null;
 	let rustFingerprintBefore = null;
+	let firstBranchError = null;
 
 	// =========================================================================
 	// Esecuzione rami paralleli: Ramo Frontend + Ramo Rust
 	// =========================================================================
 
 	const runFrontendBranch = async () => {
-		// 1. Gate Icone (strict)
-		const iconStart = performance.now();
-		const iconScript = join(root, 'scripts', 'check-icons.mjs');
-		await spawnNodeStep([iconScript, '--strict'], { cwd: root, signal: localSignal, stdio });
-		gates.icons = {
-			status: 'passed',
-			durationMs: performance.now() - iconStart
-		};
-
-		// 2. Gate Catalogo Comandi live (MAI cache tra run)
-		if (skipCommandCheck) {
-			gates.commands = { status: 'skipped' };
-		} else {
-			const cmdStart = performance.now();
-			const cmdScript = join(root, 'scripts', 'check-commands.mjs');
-			await spawnNodeStep(
-				['--no-warnings', '--experimental-strip-types', cmdScript],
-				{ cwd: root, signal: localSignal, stdio }
-			);
-			gates.commands = {
-				status: 'passed',
-				durationMs: performance.now() - cmdStart
-			};
-		}
-
-		// 3. Gate Setup grafico di omp (impronta dei sorgenti upstream, SET-043; MAI cache tra run)
-		if (skipSetupFlowCheck) {
-			gates.setupFlow = { status: 'skipped' };
-		} else {
-			const setupStart = performance.now();
-			const setupScript = join(root, 'scripts', 'check-setup-flow.mjs');
-			await spawnNodeStep([setupScript], { cwd: root, signal: localSignal, stdio });
-			gates.setupFlow = {
-				status: 'passed',
-				durationMs: performance.now() - setupStart
-			};
-		}
+		// 1-3. Gate indipendenti in parallelo: icone, catalogo comandi live e setup
+		// grafico di omp. Non condividono file generati; catalogo e setup restano
+		// eseguiti ad ogni run senza cache.
+		const independentGates = [
+			async () => {
+				const start = performance.now();
+				const script = join(root, 'scripts', 'check-icons.mjs');
+				await spawnNodeStep([script, '--strict'], { cwd: root, signal: localSignal, stdio });
+				return { status: 'passed', durationMs: performance.now() - start };
+			},
+			async () => {
+				if (skipCommandCheck) return { status: 'skipped' };
+				const start = performance.now();
+				const script = join(root, 'scripts', 'check-commands.mjs');
+				await spawnNodeStep(
+					['--no-warnings', '--experimental-strip-types', script],
+					{ cwd: root, signal: localSignal, stdio }
+				);
+				return { status: 'passed', durationMs: performance.now() - start };
+			},
+			async () => {
+				if (skipSetupFlowCheck) return { status: 'skipped' };
+				const start = performance.now();
+				const script = join(root, 'scripts', 'check-setup-flow.mjs');
+				await spawnNodeStep([script], { cwd: root, signal: localSignal, stdio });
+				return { status: 'passed', durationMs: performance.now() - start };
+			}
+		];
+		let independentError = null;
+		const independentResults = await Promise.allSettled(
+			independentGates.map((gate) =>
+				gate().catch((error) => {
+					independentError ??= error;
+					firstBranchError ??= error;
+					abortController.abort();
+					throw error;
+				})
+			)
+		);
+		const gateNames = ['icons', 'commands', 'setupFlow'];
+		independentResults.forEach((result, index) => {
+			if (result.status === 'fulfilled') gates[gateNames[index]] = result.value;
+		});
+		if (independentError) throw independentError;
 
 		// 4. Gate JS (Typecheck + Smoke test JS)
 		const jsStart = performance.now();
@@ -319,18 +327,9 @@ export async function verifyNightly(options = {}) {
 			gates.relay = { status: 'passed', durationMs: performance.now() - relayStart };
 
 			const jsDuration = performance.now() - jsStart;
-			const frontendFingerprintAfter = computeFrontendFingerprint(root);
-
-			// Mutazione accertata tra fingerprint validi: fallimento immediato
-			if (
-				frontendFingerprintBefore !== null &&
-				frontendFingerprintBefore !== frontendFingerprintAfter
-			) {
-				throw new Error('Mutazione concorrente dei sorgenti rilevata durante l\'esecuzione del gate Frontend.');
-			}
-
-			// Salva in cache solo se il fingerprint è certificato
-			if (frontendFingerprintBefore !== null && frontendFingerprintAfter !== null) {
+			// La coerenza col fingerprint iniziale si controlla una sola volta a fine
+			// preflight, dopo entrambi i rami: evita una seconda lettura completa qui.
+			if (frontendFingerprintBefore !== null) {
 				gatesToCache.frontend = {
 					fingerprint: frontendFingerprintBefore,
 					details: { durationMs: jsDuration }
@@ -376,23 +375,11 @@ export async function verifyNightly(options = {}) {
 		} else {
 			// Esecuzione runtime degli harness e dei doctest
 			const rustResult = await runRustTests(root, compiled, { signal: localSignal, stdio });
-			const rustFingerprintAfter = computeRustFingerprint(root, {
-				artifacts: compiled.executables,
-				toolchain: compiled.toolchain
-			});
-
-			// Mutazione accertata tra fingerprint validi: fallimento immediato
-			if (
-				rustFingerprintBefore !== null &&
-				rustFingerprintBefore !== rustFingerprintAfter
-			) {
-				throw new Error('Mutazione concorrente dei sorgenti rilevata durante l\'esecuzione del gate Rust.');
-			}
 
 			const totalRustDuration = compiled.compileDurationMs + rustResult.runtimeDurationMs;
 
-			// Salva in cache solo se il fingerprint è certificato
-			if (rustFingerprintBefore !== null && rustFingerprintAfter !== null) {
+			// La coerenza col fingerprint iniziale si controlla a fine preflight.
+			if (rustFingerprintBefore !== null) {
 				gatesToCache.rust = {
 					fingerprint: rustFingerprintBefore,
 					details: {
@@ -417,15 +404,15 @@ export async function verifyNightly(options = {}) {
 
 	// Aggancio del catch a ciascun ramo per invocare immediatamente abort sui compagni in volo,
 	// e successivo Promise.allSettled per garantire drain/chiusura completa di entrambi.
+	const trackFailure = (promise) =>
+		promise.catch((err) => {
+			firstBranchError ??= err;
+			abortController.abort();
+			throw err;
+		});
 	const branchesWithAbort = [
-		runFrontendBranch().catch((err) => {
-			abortController.abort();
-			throw err;
-		}),
-		runRustBranch().catch((err) => {
-			abortController.abort();
-			throw err;
-		})
+		trackFailure(runFrontendBranch()),
+		trackFailure(runRustBranch())
 	];
 
 	const results = await Promise.allSettled(branchesWithAbort);
@@ -434,8 +421,9 @@ export async function verifyNightly(options = {}) {
 	if (failedResult) {
 		abortController.abort();
 		invalidateGates(root, ['rust', 'frontend']);
-		failedResult.reason.verification = { ok: false, totalDurationMs: performance.now() - overallStart, gates };
-		throw failedResult.reason;
+		const failure = firstBranchError ?? failedResult.reason;
+		failure.verification = { ok: false, totalDurationMs: performance.now() - overallStart, gates };
+		throw failure;
 	}
 
 	// =========================================================================

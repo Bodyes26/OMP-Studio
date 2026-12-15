@@ -119,12 +119,13 @@ codegen-units = 16
 # 2026-12-03, «panic in a function that cannot unwind» su tokio-rt-worker).
 strip = true
 
-# Profilo delle nightly Windows (scripts/publish-nightly.mjs, workflow nightly):
+# Profilo delle nightly (build locali e CI su Windows, macOS e Linux):
 # tempo di compilazione prima di velocita' e dimensione. Eredita da release
 # strip e assenza di debug info/assertions: non e' una build dev.
 # Il crate dell'app non viene ottimizzato (opt-level 0, niente LTO); le
 # dipendenze restano a opt-level 2 e, compilate una volta, si riusano fra le
-# nightly. Misure in ricerca/nightly-windows-profili-2026-09-30.md:
+# nightly, con incremental attivo per le ricompilazioni successive.
+# Misure Windows in ricerca/nightly-windows-profili-2026-09-30.md:
 # compilazione Rust da 4m43s (opt-level 1) a 1m34s. La release stabile non cambia.
 [profile.nightly]
 inherits = "release"

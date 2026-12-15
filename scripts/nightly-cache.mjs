@@ -56,15 +56,19 @@ function fileEntries(root, files) {
 	});
 }
 
-function receipt(root, entries) {
+function receipt(root, entries, envSig) {
 	return digest(JSON.stringify([
 		CACHE_SCHEMA_VERSION, realpathSync(root), process.platform, process.arch,
-		process.version, process.execArgv, environmentSignature(),
+		process.version, process.execArgv, envSig ?? environmentSignature(),
 		entries.sort(([a], [b]) => a.localeCompare(b))
 	]));
 }
 
 export function computeFrontendFingerprint(root) {
+	return computeFrontendFingerprintDetails(root).receipt;
+}
+
+export function computeFrontendFingerprintDetails(root) {
 	try {
 		// La documentazione del progetto (in particolare il diario reale) non
 		// e una fixture dei test. Le fixture Markdown sotto test/ restano incluse.
@@ -74,22 +78,8 @@ export function computeFrontendFingerprint(root) {
 			const path = join(root, 'node_modules', name);
 			entries.push([`installed:${name}`, existsSync(path) ? digest(readFileSync(path)) : '<absent>']);
 		}
-		return receipt(root, entries);
-	} catch {
-		return null;
-	}
-}
-
-export function computeFrontendFingerprintDetails(root) {
-	try {
-		const inputs = sourceFiles(root).filter((name) => !name.startsWith('docs/') && !/^[^/]+\.md$/i.test(name));
-		const entries = fileEntries(root, inputs);
-		for (const name of ['.package-lock.json', '.modules.yaml']) {
-			const path = join(root, 'node_modules', name);
-			entries.push([`installed:${name}`, existsSync(path) ? digest(readFileSync(path)) : '<absent>']);
-		}
 		const envSig = environmentSignature();
-		const rec = receipt(root, entries);
+		const rec = receipt(root, entries, envSig);
 		return { receipt: rec, entries, envSig };
 	} catch (e) {
 		return { receipt: null, error: e?.message || String(e) };

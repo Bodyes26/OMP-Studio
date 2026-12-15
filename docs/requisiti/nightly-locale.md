@@ -2,7 +2,7 @@
 
 ## Ambito e fonti
 
-Obiettivo: ridurre il tempo dalla modifica alla disponibilita dell'installer Nightly locale Windows, comprese le verifiche che precedono `npm run nightly`. Non ottimizzare le build cloud degli altri OS, non modificare Sophos e non ridurre implicitamente la copertura.
+Obiettivo: ridurre il tempo dalla modifica alla disponibilita dell'installer Nightly locale Windows, comprese le verifiche che precedono `npm run nightly`. Non ottimizzare le build cloud degli altri OS, non modificare Sophos e non ridurre implicitamente la copertura. Estensione esplicita 2026-12-15: nuovo incarico cloud per accelerare anche il run GitHub della build per l'altro sistema operativo, senza rimuovere funzionalita' all'applicazione (vedi NLC-011).
 
 Fonti utente, 2026-11-05, sessione corrente:
 - **F1:** «la build nightly a fare tutti i test che fa ci mette veramente una vita»; «preparare degli script standard che eseguono un po' di test in parallelo per accelerare».
@@ -11,6 +11,7 @@ Fonti utente, 2026-11-05, sessione corrente:
 - **F4:** «queste ottimizzazioni consigliate mi piacciono»; «invece di chiamare 10 volte git per dieci cose diverse si invoca una sola volta».
 - **F5:** «ok prepara un plan completo per tutte le ottimizzazioni».
 - **F6:** «ok procedi pure»: approvata l'esecuzione del piano NL0…NL8, senza autorizzare commit, push o pubblicazione.
+- **F7:** 2026-12-15, sessione corrente: «rendere i tempi di build 10 volte più veloci, anche sul run github quando viene eseguita la build per l'altro sistema operativo, senza togliere nessuna funzionalità all'applicazione». Estende esplicitamente l'ambito al cloud per il nuovo incarico; non autorizza commit, push o pubblicazione.
 
 F4 approva la direzione; F5 richiede il piano; F6 ne approva l'esecuzione. L'approvazione non prova implementazione o verifica e non autorizza a pubblicare.
 
@@ -25,9 +26,10 @@ F4 approva la direzione; F5 richiede il piano; F6 ne approva l'esecuzione. L'app
 | NLC-005 | F1, F2, F4 | attivo; direzione approvata | Parallelismo limitato e misurato, rispettando file generati, singleton e lock Cargo. | Le traduzioni sono preparate una volta; i test JS isolati per processo e il ramo Rust non corrompono risorse condivise; nessun comando Cargo contende la stessa target directory con un altro comando Cargo. |
 | NLC-006 | F4, F5; proposta tecnica derivata | attivo; progettato, non implementato | Riutilizzare esiti Rust riusciti solo quando tutti gli input rilevanti sono identici e la prova e completa; input sconosciuti o prova invalida obbligano al controllo completo. | Una modifica solo frontend puo riusare la verifica nativa; cambiare build.rs, dipendenza, test incluso, toolchain o configurazione la invalida. |
 | NLC-007 | F2, F4; vincolo di correttezza | attivo; progettato, non implementato | Conservare gli scenari comportamentali, inclusi Git/worktree reali, ed errori bloccanti; non sostituire operazioni verificate con mock o skip silenziosi. | Un pull fast-forward reale riesce; repository dirty/untracked e conflitti mantengono i rifiuti previsti; un gate fallito impedisce la pubblicazione. |
-| NLC-008 | F2, F5 | attivo; approvato come perimetro | Non modificare build cloud, piattaforme distribuite, configurazione Sophos o comportamento Git di produzione per accelerare i test. | Il flusso continua a distribuire le stesse piattaforme; i repository di lavoro e le impostazioni globali Git non vengono alterati dalle fixture. |
+| NLC-008 | F2, F5; estensione F7 | attivo; perimetro esteso esclusivamente al nuovo incarico cloud del 2026-12-15 | Non modificare build cloud, piattaforme distribuite, configurazione Sophos o comportamento Git di produzione per accelerare i test. Per il nuovo incarico cloud e' ammessa l'ottimizzazione del run GitHub per l'altro sistema operativo, senza cambiare piattaforme distribuite, build stabile, Sophos o comportamento Git di produzione. | Il flusso continua a distribuire le stesse piattaforme; i repository di lavoro e le impostazioni globali Git non vengono alterati dalle fixture. |
 | NLC-009 | F4, F5; vincolo operativo | attivo; progettato, non implementato | Preservare lavoro parcheggiato, versioni stabili, autorizzazione esplicita a pubblicare e identita del commit/installer. | Preparazione locale senza commit; dry-run non carica asset; un errore ripristina le versioni; modifica durante i controlli invalida la prova. |
 | NLC-010 | F1, F2, F5 | attivo; direzione approvata | Scegliere le ottimizzazioni con confronti locali omogenei, senza promettere durate non misurate. | Report prima/dopo sullo stesso scenario e toolchain, con cache fredda/calda distinte, numero di processi e risultati funzionali. |
+| NLC-011 | F7 | attivo; obiettivo 10× non verificato | Obiettivo di riduzione dei tempi di build 10× a parita' di scenario, anche sul run GitHub per l'altro sistema operativo, senza togliere funzionalita'. | Confronto omogeneo sul medesimo scenario; baseline run GitHub 49541272414: 31m42s, fasi macOS Cargo 619+584s e Windows test 454s. Nessuna verifica futura dichiarata come eseguita. |
 
 Nessun requisito esistente viene rimosso o sostituito. Il piano operativo e in `../PLAN.md`, sezione «Nightly locale Windows — accelerazione delle verifiche e del rilascio».
 
@@ -41,6 +43,7 @@ Nessun requisito esistente viene rimosso o sostituito. Il piano operativo e in `
 | 2026-11-05 | `cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run` | 55,4 s complessivi, 54,92 s Cargo; successo, 16 warning; nessun test eseguito. | Output nella sessione corrente. Non rappresenta il tempo dell'intera suite. |
 | 2026-11-05 | Help del test harness Rust | I test sono paralleli per default; `RUST_TEST_THREADS` non impostata nell'ambiente osservato. | Eseguibile lib-test esistente, opzioni `--list` e `--help`, sessione corrente. |
 | 2026-11-03 | Sei scenari Git/worktree dopo ottimizzazione fixture | 284 s complessivi, 221 processi Git, nessuna manutenzione automatica; pull a seed pronto 22,3 s. | `../diario/2026-11.md`, sessione 01a1a066. Misura storica, non rieseguita qui. |
+| 2026-12-15 | Run GitHub `49541272414` (baseline cloud per l'altro OS) | 31m42s complessivi; fasi macOS Cargo 619+584s, Windows test 454s. | Baseline riferita dall'utente in sessione; non rieseguita qui e non dichiarata come verifica dell'ottimizzazione. |
 
 Fallimento noto da correggere prima del confronto verde: `test/studio-docs.test.ts:272`, confronto percorso Windows lungo/alias 8.3. Non eliminarlo ne trasformarlo in uno skip.
 

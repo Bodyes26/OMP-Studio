@@ -1,8 +1,9 @@
 name: Gate di qualita
 
-# Gate unico riusato da Nightly e Release: nessun installer viene compilato o
-# promosso se uno di questi controlli fallisce. I gate Rust girano dentro i job
-# di build, sulla stessa macchina che produce l'artefatto.
+# Gate unico riusato da Nightly e Release: nessun installer viene promosso se
+# uno di questi controlli fallisce. I gate Rust (test e clippy) e i bundle
+# girano in job paralleli separati per sistema operativo; la pubblicazione li
+# richiede tutti.
 
 on:
   workflow_call:

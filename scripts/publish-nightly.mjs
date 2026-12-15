@@ -24,8 +24,9 @@ import {
 	unlinkSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import {
 	WORKER_MANIFEST,
 	WORKER_STAGING,
@@ -260,23 +261,41 @@ async function buildInstaller(platform) {
 // esce dal passo in corso e il finally rimette i quattro file di versione
 // alla versione stabile. Senza, restavano sulla versione nightly.
 let interrupted = false;
-for (const signal of ['SIGINT', 'SIGTERM']) {
-	process.on(signal, () => {
-		if (interrupted) return;
-		interrupted = true;
-		abortController.abort(new Error(`Interrotto da ${signal}`));
-		console.error(`\n${signal} ricevuto: interrompo e ripristino i file di versione...`);
-	});
+function installSignalHandlers() {
+	for (const signal of ['SIGINT', 'SIGTERM']) {
+		process.on(signal, () => {
+			if (interrupted) return;
+			interrupted = true;
+			abortController.abort(new Error(`Interrotto da ${signal}`));
+			console.error(`\n${signal} ricevuto: interrompo e ripristino i file di versione...`);
+		});
+	}
+}
+
+// Una sola chiamata Git restituisce sia lo stato del working tree sia HEAD:
+// evita due processi per lo stesso controllo prima e dopo il preflight.
+function readWorkingTreeSnapshot() {
+	const res = spawnSync('git', ['status', '--porcelain=v2', '--branch'], { cwd: ROOT, encoding: 'utf8' });
+	if (res.error || res.status !== 0) {
+		return { error: true, message: res.error?.message || `git status terminato con codice ${res.status}` };
+	}
+	const lines = String(res.stdout || '').split(/\r?\n/);
+	const oidLine = lines.find((line) => line.startsWith('# branch.oid '));
+	const oid = oidLine ? oidLine.slice('# branch.oid '.length).trim() : '';
+	return {
+		error: false,
+		sha: oid && oid !== '(initial)' ? oid : null,
+		dirty: lines.filter((line) => line && !line.startsWith('# ')).join('\n')
+	};
 }
 
 // L'installer locale deve corrispondere al commit dichiarato in nightly.json,
 // che e' anche quello compilato in cloud per gli altri sistemi operativi.
-function assertCleanWorkingTree(opts) {
-	const res = spawnSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' });
-	if (res.error || res.status !== 0) {
+function assertCleanWorkingTree(opts, snapshot = readWorkingTreeSnapshot()) {
+	if (snapshot.error) {
 		throw new Error('Impossibile leggere lo stato git del working tree');
 	}
-	const dirty = res.stdout.trim();
+	const dirty = snapshot.dirty;
 	if (!dirty) return;
 	if (opts.allowDirty && opts.dryRun) {
 		console.warn('Attenzione: working tree con modifiche non committate (--allow-dirty).');
@@ -287,7 +306,8 @@ function assertCleanWorkingTree(opts) {
 	);
 }
 
-function getCommitSha() {
+function getCommitSha(snapshot = null) {
+	if (snapshot?.sha) return snapshot.sha;
 	const res = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
 	if (res.error) {
 		throw new Error(`Impossibile determinare il commit git corrente: ${res.error.message}`);
@@ -332,13 +352,13 @@ function useMacSigningIdentity() {
 	process.env.APPLE_SIGNING_IDENTITY = identity;
 }
 
-function getPlatformConfig() {
-	switch (process.platform) {
+// Profilo Cargo `nightly` su tutte le piattaforme locali (stessa scelta del
+// workflow cloud): compilazione piu' rapida a parita' di funzionalita'. Tauri
+// scrive il bundle sotto `target/nightly`; la release stabile resta invariata.
+export function getPlatformConfig(platform = process.platform) {
+	switch (platform) {
 		case 'win32':
-			// Profilo Cargo `nightly` e NSIS zlib: compilazione e packaging piu'
-			// rapidi in cambio di un installer piu' grande (vedi il commento del
-			// profilo in src-tauri/Cargo.toml). Tauri legge `--profile` dagli
-			// argomenti passati a cargo e scrive il bundle in target/nightly.
+			// NSIS zlib sul profilo nightly: installatore piu' grande ma piu' rapido.
 			return {
 				key: 'windows',
 				name: 'Windows x64',
@@ -355,27 +375,23 @@ function getPlatformConfig() {
 				extensions: ['.exe']
 			};
 		case 'darwin':
-			useMacSigningIdentity();
-			// Con CI=true (impostata anche da alcuni terminali e agenti) il bundler di
-			// Tauri salta lo script Finder del DMG: niente sfondo ne' posizioni delle icone.
-			process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
 			return {
 				key: 'macos',
 				name: 'macOS',
-				bundleArgs: ['--bundles', 'dmg'],
-				bundleDir: join(ROOT, 'src-tauri', 'target', 'release', 'bundle', 'dmg'),
+				bundleArgs: ['--bundles', 'dmg', '--', '--profile', 'nightly'],
+				bundleDir: join(ROOT, 'src-tauri', 'target', 'nightly', 'bundle', 'dmg'),
 				extensions: ['.dmg']
 			};
 		case 'linux':
 			return {
 				key: 'linux',
 				name: 'Linux',
-				bundleArgs: ['--bundles', 'deb,appimage'],
-				bundleDir: join(ROOT, 'src-tauri', 'target', 'release', 'bundle'),
+				bundleArgs: ['--bundles', 'deb,appimage', '--', '--profile', 'nightly'],
+				bundleDir: join(ROOT, 'src-tauri', 'target', 'nightly', 'bundle'),
 				extensions: ['.deb', '.AppImage', '.appimage']
 			};
 		default:
-			throw new Error(`Piattaforma non supportata per build locale: ${process.platform}`);
+			throw new Error(`Piattaforma non supportata per build locale: ${platform}`);
 	}
 }
 
@@ -385,13 +401,12 @@ function findInstallers(platformConfig, version, buildStartTime) {
 		throw new Error(`Directory bundle non trovata: ${dir}`);
 	}
 
-	function scanDir(currentDir) {
-		let results = [];
+	function scanDir(currentDir, results = []) {
 		const entries = readdirSync(currentDir, { withFileTypes: true });
 		for (const entry of entries) {
 			const fullPath = join(currentDir, entry.name);
 			if (entry.isDirectory()) {
-				results = results.concat(scanDir(fullPath));
+				scanDir(fullPath, results);
 			} else if (entry.isFile()) {
 				const matchesExt = platformConfig.extensions.some((ext) =>
 					entry.name.toLowerCase().endsWith(ext.toLowerCase())
@@ -447,6 +462,7 @@ async function main() {
 		printHelp();
 		return;
 	}
+	installSignalHandlers();
 	await withNightlyLock(ROOT, () => publish(opts), { signal: abortController.signal });
 }
 
@@ -456,8 +472,12 @@ async function publish(opts) {
 	// gia' al commit esatto: il preflight l'ha fatto il coordinatore sullo stesso
 	// commit, e qui non si ripete (R-MI-37).
 	if (opts.worker && !opts.buildId) throw new Error('--worker richiede --build-id');
-	if (!opts.worker) assertCleanWorkingTree(opts);
-	const commitSha = getCommitSha();
+	let initialTree = null;
+	if (!opts.worker) {
+		initialTree = readWorkingTreeSnapshot();
+		assertCleanWorkingTree(opts, initialTree);
+	}
+	const commitSha = getCommitSha(initialTree);
 	if (!opts.worker) {
 		const verification = await verifyNightly({
 			root: ROOT,
@@ -469,10 +489,17 @@ async function publish(opts) {
 		});
 		printSummary(verification);
 
-		assertCleanWorkingTree(opts);
-		if (getCommitSha() !== commitSha) {
+		const verifiedTree = readWorkingTreeSnapshot();
+		assertCleanWorkingTree(opts, verifiedTree);
+		if (getCommitSha(verifiedTree) !== commitSha) {
 			throw new Error('Commit cambiato durante il preflight: pubblicazione interrotta.');
 		}
+	}
+	// Con CI=true (impostata anche da alcuni terminali e agenti) il bundler di
+	// Tauri salta lo script Finder del DMG: niente sfondo ne' posizioni delle icone.
+	if (process.platform === 'darwin') {
+		useMacSigningIdentity();
+		process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
 	}
 	const platform = getPlatformConfig();
 	const buildId = normalizeBuildId(opts.buildId);
@@ -545,11 +572,17 @@ async function publish(opts) {
 			console.log(`\nSalto la compilazione (--skip-build).`);
 		}
 		// Installer grafico Windows: sostituisce il setup NSIS mantenendone il nome.
-		// Idempotente, quindi vale anche con --skip-build.
+		// Idempotente, quindi vale anche con --skip-build. L'elenco si riusa poi
+		// per lo staging, senza una seconda scansione della cartella bundle.
+		let rawInstallers = null;
 		if (platform.key === 'windows') {
 			const start = performance.now();
-			for (const setup of findInstallers(platform, version, buildStartTime)) {
+			rawInstallers = findInstallers(platform, version, buildStartTime);
+			for (const setup of rawInstallers) {
 				wrapWindowsInstaller({ setupPath: setup.path, profile: 'nightly' });
+				const stats = statSync(setup.path);
+				setup.size = stats.size;
+				setup.mtimeMs = stats.mtimeMs;
 			}
 			timings.push({ fase: 'Installer grafico', secondi: ((performance.now() - start) / 1000).toFixed(1) });
 		}
@@ -584,7 +617,7 @@ async function publish(opts) {
 		}
 
 		// 3. Individuazione installer e preparazione staging piatto con nomi normalizzati a punti
-		const rawInstallers = findInstallers(platform, version, buildStartTime);
+		if (!rawInstallers) rawInstallers = findInstallers(platform, version, buildStartTime);
 		const counterparts = rawInstallers.flatMap((installer) => {
 			const path = `${installer.path}.sig`;
 			if (!existsSync(path)) return [];
@@ -845,7 +878,10 @@ async function publish(opts) {
 	}
 }
 
-main().catch((err) => {
-	console.error(`\nErrore durante la pubblicazione nightly:`, err.message || err);
-	process.exit(1);
-});
+const isDirectExecution = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isDirectExecution) {
+	main().catch((err) => {
+		console.error(`\nErrore durante la pubblicazione nightly:`, err.message || err);
+		process.exit(1);
+	});
+}

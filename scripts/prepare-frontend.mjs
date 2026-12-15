@@ -6,12 +6,118 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killProcessTree } from './nightly-rust.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+const PARAGLIDE_ARGS = [
+	'compile',
+	'--project', './project.inlang',
+	'--outdir', './src/lib/paraglide',
+	'--strategy', 'baseLocale',
+	'--emit-ts-declarations',
+	'--output-structure', 'locale-modules',
+	'--disable-async-local-storage'
+];
+const CACHE_VERSION = 1;
+
+function sha256(content) {
+	return createHash('sha256').update(content).digest('hex');
+}
+
+function hashFile(filePath) {
+	return sha256(readFileSync(filePath));
+}
+
+function listTree(root, base) {
+	const entries = [];
+	const walk = (dir) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+			if (entry.name === '.DS_Store') continue;
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) walk(full);
+			else if (entry.isFile()) entries.push(relative(base, full).split(sep).join('/'));
+		}
+	};
+	if (existsSync(root)) walk(root);
+	return entries;
+}
+
+function hashOutputs(targetRoot) {
+	const outdir = join(targetRoot, 'src', 'lib', 'paraglide');
+	const outputs = {};
+	for (const rel of listTree(outdir, outdir)) outputs[rel] = hashFile(join(outdir, rel));
+	return outputs;
+}
+
+function hashInputs(targetRoot) {
+	const hash = createHash('sha256');
+	hash.update(`prepare-frontend-paraglide-v${CACHE_VERSION}\0`);
+	hash.update(JSON.stringify(PARAGLIDE_ARGS));
+	hash.update('\0');
+	for (const pkg of [
+		['@inlang', 'paraglide-js', 'package.json'],
+		['@inlang', 'plugin-message-format', 'package.json'],
+		['@inlang', 'plugin-message-format', 'dist', 'index.js'],
+		['@inlang', 'sdk', 'package.json']
+	]) {
+		const filePath = join(targetRoot, 'node_modules', ...pkg);
+		hash.update(`${pkg.join('/')}:${existsSync(filePath) ? hashFile(filePath) : 'missing'}\0`);
+	}
+	const addTree = (relDir, skipDirs = []) => {
+		const base = join(targetRoot, relDir);
+		hash.update(`tree:${relDir}\0`);
+		const walk = (dir) => {
+			for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+				if (entry.name === '.DS_Store') continue;
+				if (entry.isDirectory()) {
+					if (skipDirs.includes(entry.name)) continue;
+					walk(join(dir, entry.name));
+				} else if (entry.isFile()) {
+					const rel = relative(base, join(dir, entry.name)).split(sep).join('/');
+					hash.update(`${rel}:${hashFile(join(dir, entry.name))}\0`);
+				}
+			}
+		};
+		if (existsSync(base)) walk(base);
+	};
+	addTree('project.inlang', ['cache', '.lix']);
+	addTree('messages');
+	return hash.digest('hex');
+}
+
+function cacheFilePath(targetRoot) {
+	return join(targetRoot, 'node_modules', '.cache', 'omp-studio', 'prepare-frontend-paraglide.json');
+}
+
+function paraglideIsCurrent(targetRoot, digest) {
+	try {
+		const cached = JSON.parse(readFileSync(cacheFilePath(targetRoot), 'utf8'));
+		if (cached?.version !== CACHE_VERSION || cached?.inputsDigest !== digest || typeof cached.outputs !== 'object' || cached.outputs === null) return false;
+		const current = hashOutputs(targetRoot);
+		const keys = Object.keys(current);
+		if (keys.length !== Object.keys(cached.outputs).length) return false;
+		return keys.every((key) => cached.outputs[key] === current[key]);
+	} catch {
+		return false;
+	}
+}
+
+function recordParaglideCache(targetRoot, digest) {
+	try {
+		const cachePath = cacheFilePath(targetRoot);
+		mkdirSync(dirname(cachePath), { recursive: true });
+		const tmp = `${cachePath}.${process.pid}.tmp`;
+		writeFileSync(tmp, JSON.stringify({ version: CACHE_VERSION, inputsDigest: digest, outputs: hashOutputs(targetRoot) }));
+		renameSync(tmp, cachePath);
+	} catch {
+		// La cache e' solo un'ottimizzazione: un errore non deve bloccare la preparazione.
+	}
+}
 
 function execStep(executable, args, { cwd, signal, label, stdio }) {
 	signal?.throwIfAborted();
@@ -55,24 +161,24 @@ export async function prepareFrontend(root, { signal, stdio = 'inherit' } = {}) 
 		throw new Error(`[prepare-frontend] svelte-kit non trovato in ${svelteKitBin}`);
 	}
 
+	signal?.throwIfAborted();
+
 	// 1. Paraglide compile
 	// Nei controlli ogni processo Node importa i messaggi: migliaia di moduli
 	// piccoli moltiplicano l'I/O sotto antivirus. Il bundle produzione resta
 	// al plugin Vite, con la sua struttura per messaggio e il tree-shaking.
-	await execStep(
-		process.execPath,
-		[
-			paraglideBin,
-			'compile',
-			'--project', './project.inlang',
-			'--outdir', './src/lib/paraglide',
-			'--strategy', 'baseLocale',
-			'--emit-ts-declarations',
-			'--output-structure', 'locale-modules',
-			'--disable-async-local-storage'
-		],
-		{ cwd: targetRoot, signal, stdio, label: 'Paraglide compile' }
-	);
+	// Il riuso salta la compilazione solo se impronta degli input e contenuto
+	// di ogni file generato coincidono: un file rimosso/ripristinato o
+	// corrotto obbliga sempre a ricompilare.
+	const inputsDigest = hashInputs(targetRoot);
+	if (!paraglideIsCurrent(targetRoot, inputsDigest)) {
+		await execStep(
+			process.execPath,
+			[paraglideBin, ...PARAGLIDE_ARGS],
+			{ cwd: targetRoot, signal, stdio, label: 'Paraglide compile' }
+		);
+		recordParaglideCache(targetRoot, inputsDigest);
+	}
 
 	// 2. SvelteKit sync
 	await execStep(
