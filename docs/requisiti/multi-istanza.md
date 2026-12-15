@@ -236,6 +236,10 @@ Restano della macchina da cui si guarda, per loro natura: finestra, tema e prefe
 
 Mentre W guida un progetto, la finestra di M resta aperta e utilizzabile sullo stesso progetto. Entrambe vedono lo stesso stato in tempo reale: messaggi, strumenti, todo, corsie, coda. Una domanda dell'agente compare su entrambe e la prima risposta la chiude ovunque. Ciò che parte da solo (avvio della coda, programmazioni, automazioni, integrazione delle corsie) parte una volta sola.
 
+**Scenario di regressione, 2026-12-15:** «Non deve mai capitare che su un progetto multi-istanza io veda due cose diverse tra due maccchine entrambe online». Windows guarda già la corsia `main` del Mac ma mostra «La sessione omp è terminata». Se il Mac conferma un processo vivo sulla stessa corsia, Windows deve riagganciarsi e ricostruire la chat senza inviare un prompt né creare un secondo processo.
+
+**Verifica 2026-12-15:** superata la regressione in `test/agent-session-recovery.test.ts` (uscita, conferma tardiva, storico e turno attivo senza nuovo prompt). Superato `rpc::tests::riaggancio_remoto_rifiuta_id_scaduto_o_di_altra_corsia_e_ripete_ready` (identità, ripresa e messaggi successivi). Resta da verificare sulle due finestre native Windows e macOS aggiornate.
+
 F16 precisa che «Nuova chat» e la ripresa dallo storico su una finestra portano anche l'altra sulla stessa conversazione della corsia. La macchina M resta l'unica autorità delle esecuzioni automatiche: W non avvia una seconda coda, programmazione o automazione.
 
 **Accettazione:** con il progetto aperto su entrambe, un prompt inviato da W compare su M mentre arriva la risposta; una domanda risposta da M sparisce da W; un task in coda con avvio automatico parte una volta e crea un solo worktree.

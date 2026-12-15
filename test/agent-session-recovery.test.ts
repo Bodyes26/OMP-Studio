@@ -20,6 +20,7 @@ import type { AgentSessionEvent } from '../src/lib/agent/wire.ts';
 register('./session-svelte-loader.mjs', import.meta.url);
 // L'import statico precederebbe la registrazione del compilatore delle rune.
 const { AgentSession } = await import('../src/lib/agent/session.svelte.ts');
+const { linkStore } = await import('../src/lib/backend/link.svelte.ts');
 const { SessionRegistry } = await import('../src/lib/agent/sessionRegistry.ts');
 const { PromptBus, promptBus } = await import('../src/lib/agent/promptBus.ts');
 const { isExpectedTransportError } = await import('../src/lib/agent/transportErrors.ts');
@@ -105,6 +106,54 @@ const assistantTexts = (session: Session) =>
 	session.entries
 		.filter((entry) => entry.kind === 'assistant')
 		.map((entry) => (entry as { blocks: { text: string }[] }).blocks.map((block) => block.text).join(''));
+
+describe('R-MI-07: Windows segue il processo del Mac', () => {
+	it('dopo exit aspetta la stessa corsia online e ricostruisce turno e storico senza rilanciare il prompt', async (t) => {
+		const machine = 'mac-test';
+		const client = new FakeClient();
+		const session = new AgentSession({ machineId: machine, projectKey: 'site', cwd: '/work/site', client: client as unknown as OmpRpcClient });
+		const previousPeers = linkStore.status.peers;
+		t.after(() => {
+			linkStore.status.peers = previousPeers;
+			delete linkStore.hosts[machine];
+			delete linkStore.responded[machine];
+		});
+		linkStore.status.peers = [{ id: machine, online: true } as typeof previousPeers[number]];
+		const live = { projectId: 'site', laneId: 'main', rpcId: 8, sessionId: 'S' };
+		linkStore.hosts[machine] = { sessions: [live] } as typeof linkStore.hosts[string];
+		client.isOpen = false;
+		client.emit({ type: 'studio_exit', code: 0, stderr: [] });
+		assert.equal(session.exited, true);
+		await session.recoverRemoteExit();
+		linkStore.responded[machine] = true;
+		linkStore.hosts[machine].sessions = [{ ...live, laneId: 'other' }, { ...live, projectId: 'other' }, { ...live, rpcId: null }];
+		await session.recoverRemoteExit();
+		assert.deepEqual(client.opened, []);
+		linkStore.hosts[machine].sessions = [live];
+		client.pageResponder = async () => ({ messages: [{ role: 'user', content: 'lavoro sul Mac', timestamp: 1 }] });
+		const original = client.send.bind(client);
+		client.send = async (command: { type: string }) => command.type === 'get_state'
+			? { sessionId: 'S', isStreaming: true } as never : original(command);
+		let attached: number | undefined;
+		const open = client.open.bind(client);
+		client.open = async (cwd, resume, opts?: { attachRpcId?: number }) => {
+			attached = opts?.attachRpcId;
+			await open(cwd, resume);
+		};
+		await Promise.all([session.recoverRemoteExit(), session.recoverRemoteExit()]);
+		assert.equal(attached, 8);
+		assert.deepEqual(client.opened, [null]);
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached && userTexts(session).length > 0, 'la chat remota deve tornare visibile');
+		assert.equal(session.exited, false);
+		assert.equal(session.isStreaming, true);
+		assert.equal(session.agentState, 'working');
+		assert.deepEqual(userTexts(session), ['lavoro sul Mac']);
+		assert.ok(!session.entries.some((entry) => entry.kind === 'notice'));
+		assert.ok(!client.sent.includes('prompt'));
+		await session.close();
+	});
+});
 
 describe('Insediamento (S4-01, S1-rpc-04, S14-06)', () => {
 	it('un comando accessorio fallito non salta la ricostruzione dello storico', async () => {

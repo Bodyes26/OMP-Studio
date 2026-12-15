@@ -2200,7 +2200,10 @@
 			const activeSession = registeredSessionFor(p);
 			if (p.machineId && offlineMachines.has(p.machineId)) continue;
 			if (p.lane.surface === 'gui' && activeSession) {
-				if (!activeSession.exited) {
+				if (activeSession.exited) {
+					void activeSession.recoverRemoteExit()
+						.catch((error) => studioLog.warn('session', `riaggancio ${p.name} non riuscito: ${String(error)}`));
+				} else {
 					const isCurrentProject = p.id === projectStore.activeId;
 					const hasPendingWork =
 						(p.canonicalProjectPath ? taskStore.pendingCountFor(p.canonicalProjectPath) > 0 : false) ||

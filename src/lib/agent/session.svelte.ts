@@ -1097,6 +1097,30 @@ export class AgentSession {
 	private stateRefresh: Promise<void> | null = null;
 	private reconcilePending = false;
 	private opening: Promise<void> | null = null;
+	private lastRecoveryTarget: { rpcId: number | null } | undefined;
+
+	private get remoteTarget() {
+		if (this.machineId === LOCAL_MACHINE || this.labConfig || this.automationConfig ||
+			!linkStore.hasResponded(this.machineId) || !linkStore.machineFor(this.machineId)?.online) return;
+		const host = linkStore.hosts[this.machineId];
+		if (!host || host.reduced) return;
+		return host.sessions.find((s) => s.projectId === this.hostProjectId &&
+			s.laneId === this.laneId && s.rpcId != null);
+	}
+
+	/** R-MI-07: una fine processo non chiude la corsia sulla macchina proprietaria. */
+	async recoverRemoteExit(): Promise<void> {
+		if (!this.exited || this.reopening || this.client.isOpen) return;
+		const target = this.remoteTarget;
+		if (!target || target === this.lastRecoveryTarget) return;
+		// Un exit puo' arrivare nel replay prima che rpc_open sia rientrato.
+		if (this.opening) {
+			await this.opening;
+			return this.recoverRemoteExit();
+		}
+		this.lastRecoveryTarget = target;
+		await this.open(null, { tail: false, followHost: 'recover' });
+	}
 	/**
 	 * Sessione che l'apertura in volo sta riprendendo (`null` = sessione
 	 * nuova). Serve a distinguere «la stessa apertura, chiesta due volte» da
@@ -1457,7 +1481,7 @@ export class AgentSession {
 			await this.opening;
 			return;
 		}
-		await this.open(resume, { tail: opts?.tail });
+		await this.open(resume, { tail: opts?.tail, followHost: 'auto' });
 	}
 
 	/**
@@ -1519,7 +1543,7 @@ export class AgentSession {
 		}
 	}
 
-	async open(resume?: string | null, opts?: { modelOverride?: string | null; tail?: boolean }) {
+	async open(resume?: string | null, opts?: { modelOverride?: string | null; tail?: boolean; followHost?: 'auto' | 'recover' }) {
 		if (this.client.isOpen) return;
 		const requestedResume = resume ?? null;
 		const modelOverride = opts?.modelOverride ?? null;
@@ -1558,8 +1582,9 @@ export class AgentSession {
 		// istanza) e di ogni cambio di superficie.
 		this.unsubscribeEvent ??= this.client.onEvent((event) => this.reduce(event));
 
+		const recovering = opts?.followHost === 'recover';
 		const opening = (async () => {
-			this.exited = false;
+			if (!recovering) this.exited = false;
 			this.requestedResume = requestedResume;
 			this.clearPrewalkState();
 			try {
@@ -1569,7 +1594,7 @@ export class AgentSession {
 				// se la macchina e' spenta la promessa si risolve subito e
 				// l'apertura fallisce in modo ordinato, poi si riapre al ritorno
 				// in linea (vedi `+page.svelte`).
-				if (this.machineId !== LOCAL_MACHINE) await linkStore.whenResponded(this.machineId);
+				if (this.machineId !== LOCAL_MACHINE && !recovering) await linkStore.whenResponded(this.machineId);
 				if (this.labConfig) {
 					await this.client.openLab({
 						workspacePath: this.cwd,
@@ -1586,7 +1611,13 @@ export class AgentSession {
 					const project = projectStore.projects.find((p) => p.id === this.projectKey);
 					const isWorktreeLane = Boolean(this.laneId && this.laneId !== 'main');
 					const continueLast = isWorktreeLane && (project?.worktreeResumeChat ?? true);
-					await this.client.open(this.cwd, requestedResume, {
+					// La memoria del viewer puo' indicare una chat precedente. Dopo il
+					// primo riepilogo conta il processo vivo, non quel resume.
+					const attachRpcId = opts?.followHost ? this.remoteTarget?.rpcId : null;
+					if (recovering && attachRpcId == null) return;
+					if (attachRpcId != null) this.requestedResume = null;
+					await this.client.open(this.cwd, attachRpcId != null ? null : requestedResume, {
+						attachRpcId: attachRpcId ?? undefined,
 						laneId: this.laneId ?? null,
 						projectId: this.hostProjectId,
 						continueLast,
@@ -1730,7 +1761,15 @@ export class AgentSession {
 			// Solo `get_state` e' bloccante: senza di lui la chat non sa cosa
 			// mostrare. Un suo fallimento e' un avviso solo, e la sessione resta
 			// utilizzabile (i prompt partono, lo storico no).
-			await this.refreshState();
+			const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
+			if (generation !== this.attachGeneration) return;
+			// Il replay fresco non include agent_start. Gli eventi successivi
+			// sono ancora in coda: questo snapshot non puo' scavalcare agent_end.
+			if (state?.isStreaming && typeof state.isSettled !== 'boolean') {
+				this.settle = settleOnAgentStart(this.settle);
+			}
+			this.applyState(state);
+			if (this.isStreaming) this.markWorking();
 		} catch (error) {
 			notice = messages.ui_ts_session_insediamento_della_sessione_non_completato_value1_bce4({ value1: this.reason(error) });
 		}
@@ -3193,6 +3232,14 @@ export class AgentSession {
 					return;
 				}
 				this.readyEpoch = this.client.epoch;
+				if (this.exited && this.lastRecoveryTarget) {
+					this.resetLiveSessionState();
+					this.sessionId = null;
+					this.sessionFile = null;
+					this.sessionName = null;
+				}
+				this.exited = false;
+				this.lastRecoveryTarget = undefined;
 				this.requestedResume = null;
 				this.isReady = true;
 				if (this.openReadySpanEnd) {

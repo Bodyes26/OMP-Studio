@@ -35,6 +35,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Se la chat remota mostra una sessione terminata ma la stessa corsia è attiva sull’altra macchina, Studio si ricollega e recupera i messaggi senza avviare un secondo agente (R-MI-07).
 - Il riepilogo Git segue il ramo attivo. Nel menu progetto la X chiude il worktree e «Revisiona e integra» resta un'azione separata (RAM-019, TPR-030a).
 - Riapri i worktree esistenti senza duplicarli, anche con remoti diversi da `origin`. Sulle macchine abbinate aggiornate la chiusura e la riapertura restano salvate sulla macchina che ospita il progetto (RAM-020).
 - Dopo più integrazioni ogni ramo ha la propria conferma. Un push non elimina rami remoti e una vecchia integrazione non autorizza a scartare nuovi commit (RAM-015, RAM-020).

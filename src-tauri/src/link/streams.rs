@@ -276,8 +276,11 @@ impl Runtime {
         self: &Arc<Self>, machine: String, window: String, command: String, args: Value, surface: Surface,
     ) -> Result<u64, String> {
         let key = uuid::Uuid::new_v4().to_string();
+        // Il riepilogo indica un processo preciso. Usare la ripresa per id
+        // anche al primo collegamento: se e' gia' uscito non crearne un altro.
+        let target = args.get("attachRpcId").and_then(Value::as_u64);
         let subscription = Arc::new(Subscription {
-            machine, window, command, id: AtomicU64::new(0), token: Mutex::new(String::new()),
+            machine, window, command, id: AtomicU64::new(target.unwrap_or(0)), token: Mutex::new(String::new()),
             sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::SeqCst),
             host_instance: Mutex::new(String::new()),
             closed: AtomicBool::new(false), cancelled: tokio::sync::Notify::new(),
@@ -368,6 +371,13 @@ impl Runtime {
                             // quello giusto, si riapre per argomenti e con la
                             // posizione di ripresa azzerata (S1-rpc-03).
                             let opened = if opened.instance_changed {
+                                if target.is_some() {
+                                    if let Some(frame) = exit_frame(&subscription.command, opened.id) {
+                                        let _ = surface.deliver(frame);
+                                    }
+                                    subscription.close();
+                                    break;
+                                }
                                 after = None;
                                 match runtime.start_subscription(&subscription, &args, None, false).await {
                                     Ok(fresh) => fresh,
@@ -492,7 +502,10 @@ pub(super) fn open_remote_surface(app: &tauri::AppHandle, command: &str, args: V
             let manager = app.state::<crate::rpc::RpcManager>();
             if let Some(id) = session_id {
                 let consumer = crate::rpc::NewConsumer::sink(owner.clone(), Box::new(outbox));
-                if let Ok(attached) = manager.attach(id, consumer, after.map_or(Resume::Fresh, Resume::After)) {
+                let expected = if args.get("attachRpcId").is_some() {
+                    Some(lane_of(&args).ok_or("Missing remote lane")?)
+                } else { None };
+                if let Ok(attached) = manager.attach(id, consumer, after.map_or(Resume::Fresh, Resume::After), expected) {
                     return Ok((id, attached.continued));
                 }
                 // L'aggancio ha consumato il sink: se non e' andato, la

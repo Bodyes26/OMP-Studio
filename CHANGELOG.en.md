@@ -35,6 +35,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- If a remote chat shows an ended session while the same lane is active on the other machine, Studio reconnects and restores the messages without starting a second agent (R-MI-07).
 - The Git summary follows the active branch. In the project menu, X closes the worktree and “Review and integrate” stays separate (RAM-019, TPR-030a).
 - Reopen existing worktrees without duplicating them, including with remotes other than `origin`. On updated paired machines, closing and reopening a worktree persists on the machine hosting the project (RAM-020).
 - Each merged branch gets its own confirmation. Pushing no longer deletes remote branches, and a previous merge does not authorize discarding new commits (RAM-015, RAM-020).

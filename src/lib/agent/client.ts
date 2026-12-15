@@ -175,9 +175,10 @@ export class OmpRpcClient {
 		cwd: string,
 		resume?: string | null,
 		opts?: {
-			laneId?: string | null;
-			projectId?: string | null;
-			continueLast?: boolean;
+ 			laneId?: string | null;
+ 			projectId?: string | null;
+ 			attachRpcId?: number;
+ 			continueLast?: boolean;
 			model?: string | null;
 			automationOrigin?: string | null;
 			readOnly?: boolean;
@@ -192,6 +193,7 @@ export class OmpRpcClient {
 			resume: resume ?? null,
 			laneId: opts?.laneId ?? null,
 			projectId: opts?.projectId ?? null,
+			...(opts?.attachRpcId != null ? { attachRpcId: opts.attachRpcId } : {}),
 			continueLast: opts?.continueLast ?? false,
 			model: opts?.model ?? null,
 			automationOrigin: opts?.automationOrigin ?? null,

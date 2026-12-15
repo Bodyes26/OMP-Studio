@@ -407,9 +407,20 @@ impl RpcManager {
         rpc_id: u64,
         consumer: NewConsumer,
         resume: Resume,
+        expected_lane: Option<(String, String)>,
     ) -> Result<hub::Attached, String> {
         let sessions = self.sessions.lock();
         let session = sessions.get(&rpc_id).ok_or_else(|| session_missing(rpc_id))?;
+        // Gli id numerici ripartono dopo un riavvio dell'host.
+        if let Some((project, lane)) = expected_lane {
+            if !session.adoptable || session.scope != "main"
+                || session.project_id.as_deref() != Some(project.as_str())
+                || session.lane_id.as_deref().unwrap_or("main") != lane
+                || session.killed.load(Ordering::SeqCst)
+            {
+                return Err(session_missing(rpc_id));
+            }
+        }
         let sink = (consumer.make_sink)();
         session.hub.detach_owner(&consumer.owner);
         session.hub.attach(sink, Some(consumer.owner), resume)
@@ -3820,6 +3831,31 @@ mod tests {
             NewConsumer::channel(channel.clone(), owner.to_string()),
         )
         .ok()
+    }
+
+    #[test]
+    fn riaggancio_remoto_rifiuta_id_scaduto_o_di_altra_corsia_e_ripete_ready() {
+        let manager = RpcManager::new();
+        let session = sessione_di_prova("main", "chat-2", true);
+        let hub = session.hub.clone();
+        hub.publish("ready", r#"{"type":"ready"}"#.into());
+        manager.sessions.lock().insert(8, session);
+        let (windows, received) = channel_di_prova();
+        let attach = |id, project: &str, lane: &str| {
+            manager.attach(
+                id,
+                NewConsumer::channel(windows.clone(), "link:pc:main".into()),
+                Resume::Fresh,
+                Some((project.into(), lane.into())),
+            )
+        };
+        assert!(attach(7, "site", "main").is_err());
+        assert!(attach(8, "other", "main").is_err());
+        assert!(attach(8, "site", "other").is_err());
+        assert!(received.lock().is_empty());
+        attach(8, "site", "main").unwrap();
+        hub.publish("message_end", r#"{"type":"message_end"}"#.into());
+        assert_eq!(received.lock().len(), 2);
     }
 
     /// Un'altra finestra (o istanza) apre la stessa corsia mentre la prima e'
