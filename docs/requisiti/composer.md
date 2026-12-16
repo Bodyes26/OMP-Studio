@@ -10,6 +10,9 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F4: «l’anteprima di quello che parte va benissimo nel salvataggio dei task o come info prima di mandare un messaggio diretto in chat».
 - F5: «per allegati evoluti sono d’accordo con tutto», in riferimento alla proposta B della stessa discussione.
 - F6: «la scrittura intelligente possiamo anche valutare più possibilità […] tipo jev»; riferimento: https://shapeshiftui.vercel.app/. Non autorizza l'invio di bozze a servizi esterni.
+- F7: «possiamo sempre metterlo facoltativo come configurazione per l'utente».
+- F8: «invertirei le due colonne editor e chat, per mettere centrale la GUI così anche i collegamenti tra task, sessioni e chat sono più vicini mentalmente».
+- F9: «si salvi in automatico tipo bozza di task se era una chat vuota ed era un primo messaggio», mentre la risposta «diventa una bolla fluttuante e blurra la chat sottostante che ritorna quando chiudo il task che avevo aperto e salvo».
 
 ## Requisiti attivi e prove da eseguire
 
@@ -22,6 +25,10 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-005 | F5 | Preparare immagini e catture con ritaglio, oscuramento, annotazioni numerate, nomi, OCR e contesto selezionabile. | Oscurare un nome, correggere l'OCR, segnare due punti. Nella copia inviata e nei dati di accompagnamento non ricompare il nome; sorgente invariato. |
 | CMP-006 | F5 | Scegliere pagine PDF, righe di log, colonne e porzioni di file; per il codice distinguere percorso, contenuto e selezione. | Da un PDF di 40 pagine selezionare 2 e 19, poi un intervallo di log e due colonne. Controllare che gli esclusi non arrivino nel messaggio. |
 | CMP-007 | F2, F5 | Citare messaggi, strumenti, task e progetti senza eseguire azioni sugli originali. | Citare due passaggi, un comando fallito e un task di B: ordine e rientri conservati, coda e progetto attivo invariati. |
+| CMP-008 | F7 | Modello decisionale facoltativo e configurabile, non vincolato a Jev. | Senza provider decisionale scrivere, allegare e salvare un task senza inviare la bozza a un classificatore remoto. |
+| CMP-009 | F8 | Disposizione di riferimento: barra laterale, chat GUI con composer, editor. Rispettare COL-001…008. | Dalla coda laterale aprire un task nella colonna centrale mantenendo visibile il codice a destra. |
+| CMP-010 | F9 | Aprendo un altro task con un primo messaggio non inviato, conservarlo automaticamente come bozza non eseguibile del progetto. | In chat vuota scrivere con due foto, aprire e salvare un task esistente. Il primo messaggio è recuperabile con le foto; nessun avvio né invio implicito. |
+| CMP-011 | F9 | In una conversazione avviata la risposta sospesa diventa una bolla fluttuante; la chat sottostante si sfoca. Al salvataggio e chiusura del task si torna alla conversazione e alla risposta. | Selezionare testo in una risposta con foto, aprire e salvare un task. Ritrovare chat, testo, selezione e foto senza invio. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -35,6 +42,9 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 ## Decisioni aperte
 
-- S06/S35: mentre si modifica un task esistente, come proteggere la bozza chat? Sospensione, ripresa, durata e allegati. Lo spostamento fra progetti proposto da S06 è escluso da F2.
+- S06/S35, CMP-010…011: il primo messaggio torna automaticamente nel campo o resta fra le bozze? Dove si ritrova e per quanto tempo? Definire annullamento, errore di salvataggio e passaggio tra task. Lo spostamento fra progetti proposto da S06 è escluso da F2.
+- CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
 - S01/S02, F6: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, frasi negative, immagini riordinate e riferimenti ambigui. Decidere cosa diventa badge, cosa resta suggerimento e quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
+
+Riferimenti consultati il 2026-12-16: [OpenCode Go](https://opencode.ai/docs/go#decision-models) elenca Jev, Gemini Decision e GPT 6 Luna Decision. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) documenta l'API, non dimostra l'inclusione nell'abbonamento ChatGPT. Nessuna prova con credenziali utente.
