@@ -116,3 +116,5 @@ R5.1 risolta: le citazioni seguono la foto e aggiornano gli ordinali. Da decider
 CMP-030/032: come segnalare un allegato ancora presente dopo la rimozione della sua ultima citazione, senza aggiungere una barra permanente? [sessione 01a27e12]
 
 CMP-033/034: una selezione attiva ma non richiamata resta solo locale? Caso: dieci schede e una selezione residua mentre si risponde «sì, procedi». [sessione 01a27e12]
+
+Risolto CMP-035: anche senza citazione esplicita, della selezione attiva si inviano soltanto file e intervallo di righe. [sessione 01a27e12]
