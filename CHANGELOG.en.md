@@ -26,6 +26,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
+- When you cycle through projects with Ctrl+Tab, Ctrl+Shift+Tab or the number jump while holding the modifier, tabs and chat follow every step, while the file tree, editor, Lab previews and Git reads start only for the project you stop on, when you release the key. Projects you pass through no longer prepare anything, and meanwhile the tree and editor show neutral rows, never another project's content (PERF-017).
 - Command catalog aligned with omp 19.7: new `/refresh` applies pending context changes right away; `/modelpreset` explains that the preset applies to new sessions and adds `clear`; `/reload-plugins` points to `/refresh` for context changes.
 - The Plan and Lab guard reads `edit` changes like omp 19.7: no `@@:begin`/`@@:end`, and patches wrapped in `<<EOF` are recognized.
 - The branch bar shows names without redundant badges. Renaming a tab renames the branch; closing it keeps your work (RAM-003, RAM-006, RAM-019, RAM-020).
@@ -50,6 +51,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 - Git operations always act on the open project even when Studio was started with `GIT_DIR` set, no longer hang on a credential prompt or a stuck hook, and never integrate a branch during a rebase or cherry-pick in progress (RAM-016).
 - An upstream deleted on the remote shows as such instead of "Up to date"; projects opened in a repository subfolder show file status in the file tree.
 - Chat keeps text drafts when switching to the terminal and back. Ctrl+Tab switches projects without picking a suggestion, and confirming a character during composition no longer sends the message.
+- Switching projects quickly, the editor no longer flashes the file of the project you left, and a slow read from a project you passed through no longer replaces the file of the project you stop on (PERF-017).
+- If you were typing in chat when you switch projects, what you type right after goes to the composer of the chat you land on instead of the file filter (PERF-017).
 - Pending questions work again after reconnecting, and a late answer no longer hides the next question (ASK-003, ASK-009, R-MI-07).
 - When switching machines, a delayed open no longer steals the selection and an expired confirmation cannot authorize a new start (R-MI-11, R-MI-21, R-MI-62).
 - Studio Remote separates opening chat from expanding branches and work, counts replicated tasks once and identifies offline copies (R-REM-03, R-REM-17, R-REM-18, R-REM-19).

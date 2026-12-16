@@ -224,6 +224,8 @@
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
 	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { markSwitch } from '#lib/switchDissolve.ts';
+	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
+	import ColumnPlaceholder from '#lib/components/ColumnPlaceholder.svelte';
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
 	import { openPaths, externalOpenState } from '#lib/externalOpen.svelte.ts';
 	import ExternalFilesPanel from '#lib/components/ExternalFilesPanel.svelte';
@@ -607,18 +609,34 @@
 	// precede il template e gli effetti dei figli) le regioni fotografano cio' che
 	// mostrano, cosi' la dissolvenza mirata anima solo cio' che risulta diverso.
 	// Il primo valore e il caricamento iniziale dei progetti non sono uno switch.
+	// Lo stesso punto avvisa `projectSettle` (PERF-017): un cambio arrivato
+	// mentre il precedente non si era assestato fa parte di una serie, quindi
+	// niente dissolvenza; il fuoco del composer passa alla chat che compare.
 	let lastSwitchKey: string | null = null;
 	let lastSwitchProject: string | null = null;
 	$effect.pre(() => {
 		const projectId = projectStore.activeId;
 		const laneId = projectStore.activeProject?.lane.laneId ?? null;
 		const key = `${projectId}:${laneId}`;
-		if (lastSwitchProject !== null && projectId !== null && key !== lastSwitchKey) {
-			markSwitch(projectId !== lastSwitchProject ? 'project' : 'lane');
-		}
+		untrack(() => {
+			if (lastSwitchProject !== null && projectId !== null && key !== lastSwitchKey) {
+				const kind = projectId !== lastSwitchProject ? 'project' : 'lane';
+				const burst = projectSettle.pending;
+				const focused = document.activeElement;
+				projectSettle.noteChatFocus(
+					kind === 'project' && focused instanceof Element && focused.closest('.chat-surface .composer-root') !== null
+				);
+				markSwitch(kind, !burst);
+			}
+			projectSettle.follow(projectId);
+		});
 		lastSwitchKey = key;
 		lastSwitchProject = projectId;
 	});
+	/** Il progetto attivo, solo quando le sue viste sono montate (PERF-017). */
+	const settledProject = $derived(
+		projectSettle.id === projectStore.activeId ? projectStore.activeProject : null
+	);
 	const currentLaneSurface = $derived.by(() => {
 		const proj = projectStore.activeProject;
 		if (!proj) {
@@ -891,9 +909,10 @@
 		}
 	});
 
-	// Quando l'utente passa a un altro progetto, idrata immediatamente la coda e le sue corsie
+	// Quando l'utente si ferma su un altro progetto, idrata la coda e le sue
+	// corsie; le tessere solo attraversate non leggono nulla (PERF-017).
 	$effect(() => {
-		const active = projectStore.activeProject;
+		const active = settledProject;
 		if (active?.canonicalProjectPath && !active.external) {
 			void taskStore.loadProject(active.canonicalProjectPath);
 			void laneStore.reconcileProject(active.id, active.canonicalProjectPath);
@@ -2205,7 +2224,9 @@
 					void activeSession.recoverRemoteExit()
 						.catch((error) => studioLog.warn('session', `riaggancio ${p.name} non riuscito: ${String(error)}`));
 				} else {
-					const isCurrentProject = p.id === projectStore.activeId;
+					// Precedenza al progetto su cui ci si ferma: una tessera solo
+					// attraversata resta nella coda di preriscaldamento (PERF-017).
+					const isCurrentProject = p.id === projectSettle.id;
 					const hasPendingWork =
 						(p.canonicalProjectPath ? taskStore.pendingCountFor(p.canonicalProjectPath) > 0 : false) ||
 						promptBus.getPendingsForProject(p.id).length > 0 ||
@@ -2760,10 +2781,10 @@
 		}
 	});
 
-	// Quando cambia il progetto attivo, azzera l'alert se la finestra ha il focus
+	// Quando ci si ferma su un progetto, azzera l'alert se la finestra ha il
+	// focus: una tessera attraversata non conta come vista (PERF-017).
 	$effect(() => {
-		const activeId = projectStore.activeId;
-		if (activeId) {
+		if (settledProject) {
 			notificationManager.checkFocusAcknowledgement();
 		}
 	});
@@ -5611,8 +5632,9 @@
 	const centerMin = $derived(effectiveLayout === 'vertical' ? panelBounds.topMin : panelBounds.centerMin);
 	const centerMax = $derived(effectiveLayout === 'vertical' ? panelBounds.topMax : panelBounds.centerMax);
 
+	// Solo per il progetto su cui ci si ferma (PERF-017).
 	$effect(() => {
-		const p = projectStore.activeProject;
+		const p = settledProject;
 		const path = p?.lane.kind === 'git' && !p.external ? p.lane.workspacePath : null;
 		if (path) untrack(() => { void githubStore.loadUpstreamStatus(path); });
 	});
@@ -5620,7 +5642,7 @@
 	// Assicura .omp/preview.md alla prima attivazione del progetto nella sessione (ANT-001)
 	const ensuredPreviewPaths = new Set<string>();
 	$effect(() => {
-		const project = projectStore.activeProject;
+		const project = settledProject;
 		const path = project?.canonicalProjectPath;
 		// Una copia remota ha le sue regole sulla macchina che la possiede: qui
 		// il percorso non esiste e il comando fallirebbe a ogni attivazione.
@@ -5932,7 +5954,9 @@
 	function jumpToProject(digit: number) {
 		const tiles = projectOrder.unified;
 		const index = projectJumpIndex(digit, tiles.length);
-		if (index !== null) projectStore.setActive(tiles[index].id);
+		if (index === null) return;
+		projectSettle.hold();
+		projectStore.setActive(tiles[index].id);
 	}
 
 	/**
@@ -6033,6 +6057,8 @@
 		if (cycle !== null) {
 			if (shellModalOpen()) return;
 			e.preventDefault();
+			// Ctrl resta premuto fra un Tab e l'altro: si assesta al rilascio.
+			projectSettle.hold();
 			cycleProject(cycle);
 			return;
 		}
@@ -6141,6 +6167,7 @@
 				projectStore.shiftProject(projects[idx].id, e.key === 'ArrowRight' ? 1 : -1);
 				return;
 			}
+			projectSettle.hold();
 			cycleProject(e.key === 'ArrowRight' ? 1 : -1);
 		} else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey) {
 			e.preventDefault();
@@ -6152,9 +6179,12 @@
 <svelte:window
 	onkeydown={(event) => { restoringView = false; handleKeydown(event); }}
 	oninput={() => { restoringView = false; }}
-	onkeyup={() => projectJumpHints.reset()}
-	onblur={() => projectJumpHints.reset()}
-	onpointerdown={() => { restoringView = false; projectJumpHints.reset(); }}
+	onkeyup={(event) => {
+		projectJumpHints.reset();
+		if (!event.ctrlKey && !event.metaKey) projectSettle.release();
+	}}
+	onblur={() => { projectJumpHints.reset(); projectSettle.release(); }}
+	onpointerdown={() => { restoringView = false; projectJumpHints.reset(); projectSettle.release(); }}
 />
 
 <div class="app-layout">
@@ -6499,8 +6529,10 @@
 					tabindex="0"
 				>
 					<SurfaceBoundary name="sidebar">
-					{#if projectStore.activeProject}
-						{@const proj = projectStore.activeProject}
+					{#if projectStore.activeProject && !settledProject}
+						<ColumnPlaceholder kind="rows" />
+					{:else if settledProject}
+						{@const proj = settledProject}
 					{#key `${proj.id}:${proj.machineId ?? 'local'}`}
 					<ProjectScope machine={proj.machineId}>
 					{#if !proj.lane.workspacePath}
@@ -6667,50 +6699,52 @@
 							{/if}
 						</div>
 					</div>
-				{:else if projectStore.activeProject}
-					{@const active = projectStore.activeProject}
+				{:else if projectStore.activeProject && !settledProject}
+					<ColumnPlaceholder kind="editor" />
+				{:else if settledProject}
+					{@const active = settledProject}
 					{#key `${active.id}:${active.machineId ?? 'local'}`}
 					<ProjectScope machine={active.machineId}>
 					{#if activeTaskEditor}
 						<TaskEditor
 							task={activeTaskEditor}
-							session={registeredSessionFor(projectStore.activeProject) ?? null}
+							session={registeredSessionFor(active) ?? null}
 							guiHosts={guiHosts}
 							onClose={() => taskEditorTarget = null}
-							onRunTask={(taskId: string, { newLane }) => void handleRunTask(projectStore.activeProject!.id, taskId, { shiftKey: newLane })}
+							onRunTask={(taskId: string, { newLane }) => void handleRunTask(active.id, taskId, { shiftKey: newLane })}
 							onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
-							machines={projectStore.activeProject ? machineChoicesFor(projectStore.activeProject) : []}
-							project={projectStore.activeProject ?? null}
+							machines={machineChoicesFor(active)}
+							project={active}
 						/>
 					{:else if diagramOpen}
 						<DiagramViewer
-							projectPath={projectStore.activeProject.lane.workspacePath ?? ''}
+							projectPath={active.lane.workspacePath ?? ''}
 							initialDiagram={currentLaneSurface.diagramPayload}
-							laneId={projectStore.activeProject.lane.laneId}
-							projectId={projectStore.activeProject.id}
+							laneId={active.lane.laneId}
+							projectId={active.id}
 							onClose={() => closeActiveSurface()}
 						/>
 					{:else if previewFile}
 						<PreviewViewer
-							projectPath={projectStore.activeProject.lane.workspacePath ?? ''}
+							projectPath={active.lane.workspacePath ?? ''}
 							filePath={previewFile}
 							revision={currentLaneSurface.previewRevision}
 							onClose={() => closeActiveSurface()}
 						/>
 					{:else if browserOpen}
 						<BrowserViewer
-							session={registeredSessionFor(projectStore.activeProject) ?? null}
-							projectPath={projectStore.activeProject.lane.workspacePath ?? ''}
+							session={registeredSessionFor(active) ?? null}
+							projectPath={active.lane.workspacePath ?? ''}
 							onClose={() => closeActiveSurface()}
 						/>
 					{:else if EditorComponent}
 						<SurfaceBoundary name="editor">
 							<EditorComponent
-								projectPath={projectStore.activeProject.lane.workspacePath ?? ''}
-								filePaths={projectStore.activeProject.lane.openFiles}
-								filePath={projectStore.activeProject.lane.activeFile}
-								readOnly={Boolean(projectStore.activeProject.canonicalProjectPath && automationsStore.projectIsReserved(projectStore.activeProject.canonicalProjectPath, projectStore.activeProject.machineId ?? LOCAL_MACHINE))}
-								openFileRequest={terminalOpenRequest?.projectId === projectStore.activeProject.id ? terminalOpenRequest : null}
+								projectPath={active.lane.workspacePath ?? ''}
+								filePaths={active.lane.openFiles}
+								filePath={active.lane.activeFile}
+								readOnly={Boolean(active.canonicalProjectPath && automationsStore.projectIsReserved(active.canonicalProjectPath, active.machineId ?? LOCAL_MACHINE))}
+								openFileRequest={terminalOpenRequest?.projectId === active.id ? terminalOpenRequest : null}
 								editorDiffRequest={editorDiffRequest}
 								onDirtyFilesChange={(paths: string[]) => (activeDirtyFiles = paths)}
 								onPreviewRequest={(fp: string) => {
@@ -6734,7 +6768,7 @@
 					{#each mountedLanes as lane (lane.laneId)}
 						{#if lane.kind === 'lab' && lane.workspacePath && lane.labPrototypeId}
 							{@const isLaneActive = p.id === projectStore.activeId && p.lane.laneId === lane.laneId}
-							{@const visible = !automationWorkspaceOpen && isLaneActive && labCenterView === 'preview'}
+							{@const visible = !automationWorkspaceOpen && isLaneActive && labCenterView === 'preview' && projectSettle.id === p.id}
 							<div
 								class="lab-preview-layer"
 								class:visible
@@ -6828,6 +6862,7 @@
 								<Chat
 									session={laneOrchestrator.getOrCreateAgentSession(p, lane)}
 									visible={isLaneActive}
+									settled={projectSettle.id === p.id}
 									onOpenFile={(filePath, line) => handleTerminalOpenFile(p.id, filePath, line ?? null)}
 									onOpenDiff={lane.kind === 'lab' ? undefined : (filePath) => void handleChatOpenDiff(p.id, filePath)}
 									onOpenImage={(data, mimeType) => (viewingImage = { data, mimeType })}

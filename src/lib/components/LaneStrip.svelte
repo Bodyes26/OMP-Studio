@@ -9,6 +9,7 @@
 	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 	import { branchStore } from '#lib/stores/branches.svelte.ts';
+	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
 	import {
 		laneOrchestrator,
 		type BranchOpenReason
@@ -276,6 +277,9 @@
 		void owner.canonicalProjectPath;
 		void owner.machineId;
 		for (const lane of projectLanes) void lane.workspacePath;
+		// Una tessera solo attraversata mostra i rami gia' noti senza
+		// rileggerli: la lettura parte quando ci si ferma (PERF-017).
+		if (projectSettle.id !== owner.id) return;
 		untrack(() => branchStore.ensure(owner));
 	});
 

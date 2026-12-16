@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
+	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { countQueuedAcrossCopies } from '#lib/stores/remoteQueue.ts';
@@ -485,10 +486,11 @@
 		}
 	}
 
-	// Ricarica il progetto inattivo appena diventa attivo
+	// Ricarica il progetto inattivo quando ci si ferma su di lui: una tessera
+	// solo attraversata da tastiera non rilegge git (PERF-017).
 	let previousActiveId: string | null = null;
 	$effect(() => {
-		const currentActiveId = projectStore.activeId;
+		const currentActiveId = projectSettle.id;
 		if (currentActiveId && currentActiveId !== previousActiveId) {
 			const isFirstRun = previousActiveId === null;
 			previousActiveId = currentActiveId;
@@ -584,7 +586,9 @@
 		// per loro non può contare sul record o sullo snapshot) si risolve
 		// prima dello stato git delle altre.
 		const projects = projectStore.projects;
-		const activeId = projectStore.activeId;
+		// Il progetto assestato, non quello attraversato: ogni passo di uno
+		// scorrimento rifarebbe coda, poller e ascoltatori (PERF-017).
+		const activeId = projectSettle.id;
 		// Una copia che sparisce (macchina scollegata, scheda chiusa) e poi
 		// torna va riletta: senza questo il segno restava per sempre.
 		const present = new Set<string>(projects.map((p) => p.id));

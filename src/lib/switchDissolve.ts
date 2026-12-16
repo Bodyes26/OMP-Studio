@@ -52,10 +52,13 @@ export function registerSnapshot(name: string, snapshot: () => unknown): () => v
 /**
  * Prima che il DOM cambi (`$effect.pre`), confronta le regioni solo fra corsie:
  * tra progetti non c'e' continuita' di righe, quindi la fotografia non serve.
+ * `animate` falso (cambio arrivato mentre il precedente era ancora in corso)
+ * spegne la dissolvenza: scorrendo rapidamente non si accoda movimento che
+ * nessuno vedrebbe (PERF-016, PERF-017).
  */
-export function markSwitch(kind: SwitchKind): void {
+export function markSwitch(kind: SwitchKind, animate = true): void {
 	captured.clear();
-	if (motionReduced()) {
+	if (!animate || motionReduced()) {
 		current = null;
 		return;
 	}

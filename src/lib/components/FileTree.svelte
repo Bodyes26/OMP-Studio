@@ -464,7 +464,9 @@
 			if (lastLoadedPath !== projectPath) {
 				lastLoadedPath = projectPath;
 				projectSubpath = '';
-				clearSearch();
+				// Senza fuoco: al cambio di progetto il tasto successivo e' di chi
+				// lo stava ricevendo (il composer), non del filtro (PERF-017).
+				resetSearch();
 				loaded = false;
 				loadError = null;
 				entries = [];
@@ -1195,7 +1197,7 @@
 		}, 150);
 	}
 
-	function clearSearch() {
+	function resetSearch() {
 		searchQuery = '';
 		if (searchTimer !== null) {
 			window.clearTimeout(searchTimer);
@@ -1205,6 +1207,10 @@
 		searchLoading = false;
 		searchError = null;
 		selectedSearchIndex = 0;
+	}
+
+	function clearSearch() {
+		resetSearch();
 		searchInputRef?.focus();
 	}
 

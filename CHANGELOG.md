@@ -26,6 +26,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - Nessun limite di agenti simultanei: il terzo agente parte subito, senza conferma e senza coda (RAM-002).
+- Scorrendo i progetti con Ctrl+Tab, Ctrl+Maiusc+Tab o il salto per numero tenendo premuto il modificatore, tessere e chat seguono ogni passo, mentre albero dei file, editor, anteprime del Laboratorio e letture Git partono solo per il progetto su cui ti fermi, al rilascio. I progetti attraversati non preparano più nulla e nel frattempo albero ed editor mostrano righe neutre, mai il contenuto di un altro progetto (PERF-017).
 - Catalogo comandi allineato a omp 19.7: nuovo `/refresh` per applicare subito le modifiche in attesa al contesto; `/modelpreset` spiega che il preset vale per le nuove sessioni e aggiunge `clear`; `/reload-plugins` rimanda a `/refresh` per le modifiche al contesto.
 - La guardia di Piano e Laboratorio legge le modifiche di `edit` come omp 19.7: senza `@@:begin`/`@@:end` e con le patch dentro `<<EOF`.
 - La barra mostra i nomi dei rami senza badge ridondanti. Rinominare una scheda rinomina il ramo; chiuderla non elimina il lavoro (RAM-003, RAM-006, RAM-019, RAM-020).
@@ -50,6 +51,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - Le operazioni git agiscono sempre sul progetto aperto anche se Studio è stato avviato con `GIT_DIR` impostato, non restano appese a una richiesta di credenziali o a un hook bloccato e non integrano un ramo durante un rebase o un cherry-pick in corso (RAM-016).
 - Un upstream cancellato sul remote compare come tale invece di «Aggiornato»; i progetti aperti in una sottocartella del repository mostrano lo stato dei file nel file tree.
 - La chat conserva la bozza di testo passando al terminale e tornando alla GUI. Ctrl+Tab cambia progetto senza scegliere un suggerimento e la conferma di un carattere in composizione non invia il messaggio.
+- Passando rapidamente fra progetti, l'editor non mostra più per un istante il file del progetto lasciato, e una lettura lenta di un progetto attraversato non sostituisce più il file del progetto su cui ti fermi (PERF-017).
+- Se stavi scrivendo in chat quando cambi progetto, il testo che scrivi subito dopo finisce nel composer della chat d'arrivo invece che nel filtro dei file (PERF-017).
 - Una domanda in corso torna utilizzabile dopo il ricollegamento e una risposta in ritardo non nasconde la domanda successiva (ASK-003, ASK-009, R-MI-07).
 - Cambiando macchina, un’apertura in ritardo non ruba la selezione e una conferma scaduta non autorizza un nuovo avvio (R-MI-11, R-MI-21, R-MI-62).
 - Studio Remote separa l’apertura della chat da quella di rami e lavori, conta una sola volta i lavori replicati e distingue le copie offline (R-REM-03, R-REM-17, R-REM-18, R-REM-19).

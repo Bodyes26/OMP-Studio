@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import * as monaco from 'monaco-editor';
 	import {
 		disposeFileModel,
@@ -968,7 +968,7 @@
 		const host = container;
 		if (!host) return;
 
-		editor = getEditorInstance(host);
+		editor = untrack(() => getEditorInstance(host, projectPath || undefined));
 		const disposables: { dispose: () => void }[] = [];
 
 		// Nessun `addCommand` qui: Monaco viene ricreato quando cambia il
@@ -1105,6 +1105,13 @@
 		disposeDiff();
 		stopResize();
 		void invoke('file_watch_set', { owner: editorOwnerId, paths: [] });
+		// Il Monaco e' uno solo e passa all'editor del progetto successivo: una
+		// lettura di questo arrivata dopo lo smontaggio aggiorna la cache dei
+		// file, ma non deve agganciare il suo modello ne' le sue decorazioni
+		// all'editor dell'altro progetto (PERF-017).
+		requestedKey = null;
+		loadedKey = null;
+		editor = null;
 	});
 
 	async function saveFileByPath(targetPath: string) {

@@ -16,6 +16,7 @@
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
 	import { pendingSwitch, dissolve } from '#lib/switchDissolve.ts';
+	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
 	import { currentTransit, subscribeTransit } from '#lib/agent/machineTransit.ts';
 	import { machineName } from '#lib/stores/projectMachines.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
@@ -74,6 +75,7 @@
 	let {
 		session,
 		visible = true,
+		settled = true,
 		readOnly = false,
 		onOpenFile,
 		onOpenDiff,
@@ -88,6 +90,12 @@
 	} = $props<{
 		session: AgentSession;
 		visible?: boolean;
+		/**
+		 * Il progetto della chat e' quello su cui l'utente si e' fermato
+		 * (PERF-017). Una chat a schermo ma non assestata si mostra soltanto:
+		 * niente sottoscrizioni ne' letture finche' lo scorrimento continua.
+		 */
+		settled?: boolean;
 		readOnly?: boolean;
 		onOpenFile?: (path: string, line?: number | null) => void;
 		onOpenDiff?: (path: string) => void;
@@ -154,7 +162,17 @@
 	// progressi dei subagenti non servono: la sottoscrizione passa a `off` e non
 	// viaggia un frame; al ritorno si riallinea l'elenco.
 	$effect(() => {
-		session.setViewVisible(visible);
+		session.setViewVisible(visible && settled);
+	});
+	// Arrivando su questa chat da un cambio di progetto partito da un
+	// composer, il fuoco passa al composer subito, senza aspettare
+	// l'assestamento: la chat lasciata e' nascosta e il tasto scritto appena
+	// dopo il cambio non deve andare perso (PERF-017).
+	$effect(() => {
+		if (!visible || readOnly) return;
+		if (projectSettle.takeChatFocus() && document.hasFocus()) {
+			void svelteTick().then(() => composerRef?.focus());
+		}
 	});
 	// Ganci condivisi passati via contesto: i componenti annidati non hanno
 	// bisogno di callback inoltrate a mano.

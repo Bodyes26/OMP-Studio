@@ -14,6 +14,7 @@ import {
 } from './activeEditor';
 import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 import { DISSOLVE_MAX_DELAY_MS, DISSOLVE_MS } from '#lib/switchDissolve.ts';
+import { joinProjectPath, pathKey } from '#lib/utils/paths.ts';
 
 export type { EditorSelectionInfo, ActiveEditorInfo };
 
@@ -141,7 +142,21 @@ function attachModel(path: string, model: monaco.editor.ITextModel) {
 	if (state) editorInstance.restoreViewState(state);
 }
 
-export function getEditorInstance(container: HTMLElement) {
+/** Il file sta sotto la radice del progetto (stesso separatore di `joinProjectPath`). */
+function underRoot(absPath: string, root: string): boolean {
+	const child = pathKey(joinProjectPath(root, 'x'));
+	return pathKey(absPath).startsWith(child.slice(0, -1));
+}
+
+/**
+ * `ownerRoot` e' il progetto dell'editor che chiede l'istanza: un modello
+ * agganciato da un altro progetto non passa al nuovo contenitore, altrimenti
+ * cambiando progetto il file lasciato resterebbe a schermo finche' arriva il
+ * proprio (PERF-017).
+ */
+export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
+	const ours = (path: string | null): path is string =>
+		path !== null && (ownerRoot === undefined || underRoot(path, ownerRoot));
 	if (!editorInstance) {
 		initMonaco();
 		editorInstance = monaco.editor.create(container, {
@@ -158,7 +173,7 @@ export function getEditorInstance(container: HTMLElement) {
 			lineNumbersMinChars: 3,
 			folding: true
 		});
-		const pending = activePath ? models.get(activePath) : undefined;
+		const pending = ours(activePath) ? models.get(activePath) : undefined;
 		if (pending && activePath) attachModel(activePath, pending);
 	} else if (editorInstance.getContainerDomNode() !== container) {
 		clearGutterDebounce();
@@ -167,7 +182,7 @@ export function getEditorInstance(container: HTMLElement) {
 		// modello vuoto proprio che `dispose()` distrugge insieme all'editor:
 		// ripassarlo a `create` lancia "Model is disposed!" dentro l'effetto
 		// Svelte, e Svelte smette di aggiornare tutta l'interfaccia.
-		const carriedPath = attachedPath;
+		const carriedPath = ours(attachedPath) ? attachedPath : null;
 		const carriedModel = carriedPath ? (models.get(carriedPath) ?? null) : null;
 		stashViewState();
 		editorInstance.dispose();
@@ -192,7 +207,7 @@ export function getEditorInstance(container: HTMLElement) {
 			if (carriedState) editorInstance.restoreViewState(carriedState);
 		} else {
 			attachedPath = null;
-			const pending = activePath ? models.get(activePath) : undefined;
+			const pending = ours(activePath) ? models.get(activePath) : undefined;
 			if (pending && activePath) attachModel(activePath, pending);
 		}
 	}
