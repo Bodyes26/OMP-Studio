@@ -29,6 +29,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F19: «lo farà omp come agente invece che studio in automatico […] ed è così per la maggior parte delle richieste». Esempio: chiedere di salvare un nuovo task in coda, non di eseguire il lavoro descritto.
 
+- F20: «sì C assolutamente», conferma della proposta ibrida R5: miniatura e nome all’incolla, parole originali nelle citazioni, richiamo per nome e più riferimenti allo stesso allegato.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -65,6 +67,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-025 | F18 | Se il controllo non è concluso, il primo Invio lascia visibile il messaggio, indica la classificazione in corso e mostra sul pulsante «Premi nuovamente Invio per mandare così». Al completamento inviare il messaggio strutturato senza un altro gesto. La sola classificazione non autorizza l’invio. | Con risposta ritardata, premere una volta: nessuna partenza anticipata, poi un solo messaggio strutturato. Senza Invio la bozza resta nel campo. |
 | CMP-026 | F18 | Una seconda pressione distinta durante l’attesa invia subito il messaggio originale senza applicare l’interpretazione pendente. Nessun doppio invio o effetto tardivo sulla bozza successiva. | Premere due volte rapidamente, poi scrivere una nuova bozza e far arrivare la classificazione precedente: un solo invio grezzo, nuova bozza invariata. Tenere premuto Invio non vale come seconda pressione. |
 | CMP-027 | F19 | Se si invia subito l’originale, anche una richiesta operativa può passare a omp: preservare l’intenzione completa. Studio non esegue in parallelo né in ritardo l’azione delegata. | Dettare «Salvami un task per domani per correggere il login» e premere due volte Invio durante il controllo. omp riceve la richiesta di accodare, non il solo «correggere il login». Verificare un solo task, nessuna esecuzione immediata della correzione e nessun secondo salvataggio da Studio. |
+| CMP-028 | F20 | All’incolla il badge mostra miniatura e nome automatico o personalizzato. I riferimenti riconosciuti nel testo mostrano la miniatura e conservano le parole scritte o dettate. Il nome assegnato permette di richiamare la foto più volte senza duplicarla. | Incollare due foto, chiamare la prima «Mac», poi dettare «Confronta la prima immagine con la seconda e torna a Mac». «la prima immagine» e «Mac» aprono la stessa foto. Nel messaggio inviato compaiono solo due allegati. |
 
 ## Passaggio proposto, non ancora eseguito
 
