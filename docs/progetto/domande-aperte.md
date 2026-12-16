@@ -104,3 +104,5 @@ Composer CMP-017/018: come distinguere il comando naturale iniziale dal contenut
 CMP-019/020: confermati comandi multipli e contenuto da HEX. Quando creare il ramo di un task differito, al salvataggio o alla partenza? [sessione 01a27e12]
 
 CMP-022 risolto: ramo alla partenza. CMP-023: distinguere in locale testo semplice da dettato complesso; decidere cosa fa Invio se la preparazione non è pronta. [sessione 01a27e12]
+
+CMP-025/026: risolta l’attesa con il secondo Invio. Se il riconoscimento cambia l’azione da inviare in chat a salvare un task o programmare, vale ancora il primo Invio? [sessione 01a27e12]
