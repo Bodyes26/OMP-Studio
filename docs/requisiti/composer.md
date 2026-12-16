@@ -49,6 +49,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F29: «si gestisce la maniglia che divide editor e chat […] se voglio, mi allargo quella […] nella colonna dell’editore e basta». R6.1: basta il divisore esistente, senza espansione dedicata.
 
+- F30: «va bene b», approvazione della proposta B per R6.2: annotazione rapida e Studio Design nella stessa colonna editor, con strumenti contestuali e passaggio esplicito alla lavagna. Studio Design resta un progetto separato (S12).
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -133,6 +135,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | ID | Fonte | Requisito | Scenario |
 | --- | --- | --- | --- |
 | CMP-045 | F29 | La modifica dell’immagine si apre nella colonna dell’editor, lasciando utilizzabile il composer. Per avere più spazio si usa il divisore esistente (COL-004/005), senza modale né comando dedicato a tutto schermo. | Aprire la modifica dal badge di una foto, allargare l’editor trascinando la maniglia e continuare a scrivere in chat senza perdere bozza o annotazioni. |
+| CMP-046 | F30 | L’annotazione rapida funziona senza Studio Design. Nella stessa colonna, «Apri in Studio Design» porta esplicitamente immagine e annotazioni sulla lavagna completa, senza modale. Condividere gli oggetti di annotazione con il Laboratorio (S62) senza vincolare il motore di layout di S12. | Segnare due punti su una foto e scrivere in chat. Verificare l’invio senza aprire Design. In una seconda prova passare a Design: la bozza resta accessibile e i due punti si possono spostare separatamente conservando i riferimenti. La censura confermata non è un livello rimovibile. |
 
 ## Passaggio proposto, non ancora eseguito
 
