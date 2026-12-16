@@ -96,3 +96,5 @@ Composer, precisazione utente del 16/12: il progetto resta fisso. Come conservar
 Composer CMP-010…011: risolta la distinzione tra primo messaggio e risposta. Alla chiusura del task il primo messaggio va ripristinato nel campo o lasciato tra le bozze? Per la risposta è previsto il ritorno automatico. [sessione 01a27e12]
 
 CMP-012 — Sede delle bozze decisa: sezione della coda task. Resta da scegliere se, chiuso il task, riaprire automaticamente anche il primo messaggio nel composer. [sessione 01a27e12]
+
+Risolta la domanda su CMP-012: il primo messaggio non si riapre da solo (CMP-013/014). Per la scrittura intelligente resta da distinguere il riconoscimento automatico dai suggerimenti da confermare. [sessione 01a27e12]
