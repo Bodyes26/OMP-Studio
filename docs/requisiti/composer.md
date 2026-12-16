@@ -39,6 +39,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F24: «almeno il riferimento di quello selezionato deve esserci, ma proprio solo tipo "riferimento selezionato da riga X a Y di file.txt" sempre ovviamente mostrato come tag nel messaggio in gui, non voglio il testo completo».
 
+- F25: «se è solo tipo ABC che sono due parole, me lo metti con una grafica apposta ma in linea», per più righe «un testo scritto tipo un po' più piccolino, come quote», «al massimo due righe […] si può espandere con un click, però se no di default è compatta». Le venti parole sono un esempio, non una soglia fissa.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -93,6 +95,13 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-033 | F23 | Aprire un file non equivale a citarlo. Studio può usare le schede aperte per suggerire riferimenti locali, senza aggiungerne automaticamente l’elenco al messaggio. | Con dieci file aperti inviare «sì, procedi» e poi citare un solo file. Controllare il primo prompt ricevuto da omp, non soltanto la bolla: nessun elenco nel primo caso, solo il file richiamato nel secondo. Ripetere con invio grezzo. |
 | CMP-034 | F23 | Per file, simbolo o selezione richiamati usare per impostazione predefinita un riferimento dinamico con percorso e coordinate pertinenti, senza copiare tutto il file. Permettere di fissare esplicitamente un’istantanea del contenuto scelto. | Preparare due task sullo stesso blocco, uno dinamico e uno con istantanea. Modificare il codice prima della partenza: il primo punta al codice corrente, il secondo conserva l’estratto originale distinguibile da quello attuale. |
 | CMP-035 | F24 | Una selezione attiva nell’editor aggiunge automaticamente alla richiesta solo il riferimento al file e alle righe iniziale e finale, anche senza richiamo nel testo. Mostrare il riferimento come tag nel composer e nel messaggio inviato in GUI. Non includere il testo selezionato. L’istantanea di CMP-034 richiede una scelta esplicita. | Con dieci schede aperte selezionare le righe 12–27 di `file.txt` e inviare «sì, procedi». In GUI compare il tag `file.txt · righe 12–27`. Il prompt ricevuto da omp indica file e intervallo senza codice né elenco delle altre schede. Con la stessa selezione ripetere l’invio grezzo. Senza selezione, il solo cursore non aggiunge il tag. |
+
+## Citazioni nel composer — requisiti attivi, da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-036 | F25 | Una citazione breve resta nella frase con uno stile riconoscibile. Una citazione più lunga o su più righe forma un blocco di testo leggermente più piccolo, sopra il relativo commento e nel punto di inserimento. | Citare «opzione B» dentro una frase, poi un passaggio di circa venti parole e una selezione su più righe. Solo la citazione breve resta in linea; ciascun commento segue il proprio blocco. |
+| CMP-037 | F25 | Il blocco mostra al massimo due righe per impostazione predefinita. Se il contenuto eccede lo spazio, un clic espande la citazione completa. Il limite riguarda la visualizzazione, non l’estratto conservato. | In un composer stretto citare sei righe: se ne vedono due. Espandere e leggere tutte e sei, poi ricomprimere senza perdere testo né modificare la risposta. |
 
 ## Passaggio proposto, non ancora eseguito
 
