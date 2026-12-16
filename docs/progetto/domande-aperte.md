@@ -92,3 +92,5 @@ Ruoli e preset di omp (dalla 19.6.1): con modelPreset impostato i ruoli effettiv
 Composer (S01–S08): adottare una bozza strutturata con riferimenti stabili agli allegati, condividendo anteprima e conversione con S35/S37? Da concordare durata delle bozze e comportamento dei riferimenti dopo il riordino. [sessione 01a27e12]
 
 Composer, precisazione utente del 16/12: il progetto resta fisso. Come conservare la bozza chat quando dalla coda si modifica un task esistente nello stesso campo? Jev è solo da valutare, non autorizzato a ricevere bozze. [sessione 01a27e12]
+
+Composer CMP-010…011: risolta la distinzione tra primo messaggio e risposta. Alla chiusura del task il primo messaggio va ripristinato nel campo o lasciato tra le bozze? Per la risposta è previsto il ritorno automatico. [sessione 01a27e12]
