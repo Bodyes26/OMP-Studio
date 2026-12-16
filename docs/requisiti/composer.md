@@ -27,6 +27,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F17: «se scrivo un messaggio un po' lungo o i primi riconoscimenti trovano possibili comandi facciamo partire il controllo intelligente»; «il messaggio è breve e il riconoscimento non trova nulla quindi lo manda subito».
 - F18: «teniamo il messaggio lì con nel composer indicando chiaramente che sta facendo classificazione», pulsante «premi nuovamente invio per mandare così»; «se premo di nuovo invio manda il messaggio grezzo», altrimenti «manderà il messaggio strutturato quando ha finito».
 
+- F19: «lo farà omp come agente invece che studio in automatico […] ed è così per la maggior parte delle richieste». Esempio: chiedere di salvare un nuovo task in coda, non di eseguire il lavoro descritto.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -62,6 +64,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-024 | F17 | Con assistenza attiva, avviare il controllo durante la composizione se il messaggio è lungo oppure se il riconoscimento locale individua possibili comandi. | Provare un dettato lungo inserito in blocco e «Task al reset con Opus» breve. In entrambi i casi il controllo si attiva anche se Invio segue subito l’inserimento. |
 | CMP-025 | F18 | Se il controllo non è concluso, il primo Invio lascia visibile il messaggio, indica la classificazione in corso e mostra sul pulsante «Premi nuovamente Invio per mandare così». Al completamento inviare il messaggio strutturato senza un altro gesto. La sola classificazione non autorizza l’invio. | Con risposta ritardata, premere una volta: nessuna partenza anticipata, poi un solo messaggio strutturato. Senza Invio la bozza resta nel campo. |
 | CMP-026 | F18 | Una seconda pressione distinta durante l’attesa invia subito il messaggio originale senza applicare l’interpretazione pendente. Nessun doppio invio o effetto tardivo sulla bozza successiva. | Premere due volte rapidamente, poi scrivere una nuova bozza e far arrivare la classificazione precedente: un solo invio grezzo, nuova bozza invariata. Tenere premuto Invio non vale come seconda pressione. |
+| CMP-027 | F19 | Se si invia subito l’originale, anche una richiesta operativa può passare a omp: preservare l’intenzione completa. Studio non esegue in parallelo né in ritardo l’azione delegata. | Dettare «Salvami un task per domani per correggere il login» e premere due volte Invio durante il controllo. omp riceve la richiesta di accodare, non il solo «correggere il login». Verificare un solo task, nessuna esecuzione immediata della correzione e nessun secondo salvataggio da Studio. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -78,7 +81,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
 - CMP-019/020/022: come scegliere nome e base se omessi, gestire collisioni e mantenere il contesto se il ramo cambia. Nessuna autorizzazione implicita a commit, push o merge.
-- CMP-024…026: definire soglia, modifica della bozza in attesa, errore del classificatore e risultato che cambia azione (task, programmazione, ramo). Distinguere la preparazione del prompt dal Prewalk della sessione (PRW-001…006).
+- CMP-024…027: definire soglia, modifica della bozza in attesa, errore del classificatore e impostazioni che devono precedere il turno (es. scelta del modello). La delega a omp non autorizza due esecutori. Distinguere la preparazione del prompt dal Prewalk della sessione (PRW-001…006).
 - S01/S02, CMP-015…019: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, correzioni, negazioni, immagini riordinate e riferimenti ambigui. Decidere quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
 
