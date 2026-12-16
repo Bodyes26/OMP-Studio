@@ -94,3 +94,5 @@ Composer (S01–S08): adottare una bozza strutturata con riferimenti stabili agl
 Composer, precisazione utente del 16/12: il progetto resta fisso. Come conservare la bozza chat quando dalla coda si modifica un task esistente nello stesso campo? Jev è solo da valutare, non autorizzato a ricevere bozze. [sessione 01a27e12]
 
 Composer CMP-010…011: risolta la distinzione tra primo messaggio e risposta. Alla chiusura del task il primo messaggio va ripristinato nel campo o lasciato tra le bozze? Per la risposta è previsto il ritorno automatico. [sessione 01a27e12]
+
+CMP-012 — Sede delle bozze decisa: sezione della coda task. Resta da scegliere se, chiuso il task, riaprire automaticamente anche il primo messaggio nel composer. [sessione 01a27e12]
