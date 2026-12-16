@@ -128,3 +128,5 @@ Risposte degli agenti: oltre a file e anteprime, valutare collegamenti diretti a
 R5.10/11 approvati. R6: dove aprire gli strumenti immagine e cosa conservare nelle bozze dopo la censura? [sessione 01a27e12]
 
 R6.1 risolta la collocazione (CMP-045). R6.2: come collegare i punti numerati al testo senza interrompere il dettato? [sessione 01a27e12]
+
+R6.2 / S12 / S62: condividere strumenti e riferimenti delle annotazioni, con passaggio facoltativo dallo screenshot a una tavola Design? Distinguere materiale da inviare e documento modificabile. [sessione 01a27e12]
