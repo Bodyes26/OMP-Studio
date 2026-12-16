@@ -21,6 +21,9 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F14: «Esatto proprio quelloooo […] quando faccio dettato […] mi riconosce più cose possibili, anche tipo dire di fare il lavoro su un altro branch e crea il git tutto tutto». Confermata la proposta C: comandi multipli iniziali e contenuto nello stesso dettato, con recupero del testo originale.
 
+- F15: «rendere un prompt più strutturato e con i riferimenti già impostati per partire subito col lavoro con l’agente principale». Per la creazione del ramo: «quando parte il lavoro quindi B».
+- F16: «non vorrei […] un rallentamento […] per quel 90% delle volte che sto rispondendo brevemente a una chat o sto facendo una richiesta semplice che voglio vada diretta». Tenere pronto un modello rapido tramite omp è un’ipotesi da valutare, non una scelta tecnica.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -50,6 +53,9 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-018 | F13 | «Programma l'invio al reset» apre sopra il campo il pannello di `/schedule` con «Al reset» preselezionato. Nessun invio o programmazione implicita. Restano validi MSG-001…006. | Pronunciare il comando, controllare la selezione, chiudere senza confermare: nessun messaggio programmato e nessun comando al modello. |
 | CMP-019 | F14 | Interpretare insieme, anche da un unico inserimento HEX, modalità, modello, ragionamento, direttive e programmazione iniziali. Precompilare i controlli modificabili, conservare la richiesta e i vincoli. Annullare l'interpretazione ripristina il dettato originale. | «Salva come task, usa Opus con ragionamento alto, fai una ricerca online sulle alternative a Monaco». Preparare il task con Ricerca, preservando la richiesta di ricerca. Nessun avvio. Provare anche «Programma l'invio al reset, riprendi il lavoro sul composer». |
 | CMP-020 | F14 | Riconoscere il lavoro su altro ramo dello stesso progetto e predisporre realmente il ramo esistente o crearne uno nuovo per l'esecuzione, non solo aggiungere una frase al prompt. Rispettare RAM-004/007/016/017/018/021. La dettatura da sola non modifica Git. | Dettare un task su un nuovo ramo da main mentre la copia principale è occupata. All'esecuzione verificare ramo, base e cartella effettivi dell'agente, senza toccare il lavoro in corso. Ripetere con ramo esistente senza duplicarlo. |
+| CMP-021 | F15 | Studio prepara per l’agente principale una prima richiesta strutturata con riferimenti risolti e vincoli conservati. Distingue la configurazione applicata dalle istruzioni ancora da eseguire. | Da un dettato su un task, un file e un ramo controllare il primo messaggio ricevuto da omp: riferimenti univoci utilizzabili senza ricerca preliminare, nessun comando duplicato né vincolo perso. |
+| CMP-022 | F15 | Per un task su un nuovo ramo, creare il ramo e l’eventuale worktree solo alla partenza effettiva. | Salvare un task al reset: nessuna modifica Git. Annullarlo non lascia cartelle. Alla partenza di un altro task verificare la cartella e il ramo prima del primo prompt. |
+| CMP-023 | F1, F16 | Risposte brevi e richieste semplici vanno direttamente all’agente, senza un turno preliminare di classificazione, anche se il modello facoltativo è configurato. | Con classificatore lento o offline inviare «sì, procedi» e una richiesta semplice in chat nuova. Confrontare tempi fino all’inoltro con funzione spenta e verificare zero richieste al classificatore. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -65,7 +71,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
-- CMP-019/020: quando creare il ramo, come scegliere nome e base se omessi, gestire collisioni e mantenere il contesto se il ramo cambia. Nessuna autorizzazione implicita a commit, push o merge.
+- CMP-019/020/022: come scegliere nome e base se omessi, gestire collisioni e mantenere il contesto se il ramo cambia. Nessuna autorizzazione implicita a commit, push o merge.
+- CMP-021/023: quali segnali locali giustificano il modello rapido? Definire Invio durante l'analisi di un dettato completo, soprattutto se contiene istruzioni operative. Distinguere la preparazione del prompt dal Prewalk della sessione (PRW-001…006).
 - S01/S02, CMP-015…019: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, correzioni, negazioni, immagini riordinate e riferimenti ambigui. Decidere quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
 
