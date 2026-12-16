@@ -118,3 +118,5 @@ CMP-030/032: come segnalare un allegato ancora presente dopo la rimozione della 
 CMP-033/034: una selezione attiva ma non richiamata resta solo locale? Caso: dieci schede e una selezione residua mentre si risponde «sì, procedi». [sessione 01a27e12]
 
 Risolto CMP-035: anche senza citazione esplicita, della selezione attiva si inviano soltanto file e intervallo di righe. [sessione 01a27e12]
+
+R5.6: formato adattivo concordato (CMP-036/037). Da distinguere il clic che espande la citazione dal comando per tornare alla fonte. [sessione 01a27e12]
