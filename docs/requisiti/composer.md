@@ -41,6 +41,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F25: «se è solo tipo ABC che sono due parole, me lo metti con una grafica apposta ma in linea», per più righe «un testo scritto tipo un po' più piccolino, come quote», «al massimo due righe […] si può espandere con un click, però se no di default è compatta». Le venti parole sono un esempio, non una soglia fissa.
 
+- F26: «se la risposta arriva da hermes e non da me, deve poterlo fare in qualche modo, quindi forse con il chiocciola a tutti i riferimenti». Approvata la palette unificata; sintassi MCP da concordare.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -103,6 +105,13 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-036 | F25 | Una citazione breve resta nella frase con uno stile riconoscibile. Una citazione più lunga o su più righe forma un blocco di testo leggermente più piccolo, sopra il relativo commento e nel punto di inserimento. | Citare «opzione B» dentro una frase, poi un passaggio di circa venti parole e una selezione su più righe. Solo la citazione breve resta in linea; ciascun commento segue il proprio blocco. |
 | CMP-037 | F25 | Il blocco mostra al massimo due righe per impostazione predefinita. Se il contenuto eccede lo spazio, un clic espande la citazione completa. Il limite riguarda la visualizzazione, non l’estratto conservato. | In un composer stretto citare sei righe: se ne vedono due. Espandere e leggere tutte e sei, poi ricomprimere senza perdere testo né modificare la risposta. |
 
+## Riferimenti condivisi — requisiti attivi, da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-038 | F26 | Una sola palette `@` cerca file, cartelle, simboli, task, messaggi, risultati degli strumenti, rami, commit e allegati disponibili. Distinguere le categorie e inserire il riferimento scelto senza eseguire l’oggetto citato. | Cercare `@composer` con un file e un task omonimi. Citare il task senza avviarlo e il file senza allegarne automaticamente il contenuto. |
+| CMP-039 | F26 | Anche Hermes via MCP deve poter indicare riferimenti senza usare la palette. A parità di oggetto autorizzato, il riferimento ha lo stesso significato e lo stesso badge in Studio. Nessun accesso implicito a dati o azioni ulteriori (R-AGA-04/05/13/16). | Confrontare una citazione GUI e una da Hermes allo stesso oggetto autorizzato. Verificare che un titolo ambiguo non selezioni un oggetto arbitrario e che un riferimento fuori ambito non esponga dati. |
+
 ## Passaggio proposto, non ancora eseguito
 
 | ID | Esito previsto | Destinazione o vincolo |
@@ -114,6 +123,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | PERF-007, PERF-017 | Mantenuto | Digitazione disponibile all'avvio, cambio rapido di progetto senza mescolare bozze né perdere focus. |
 
 ## Decisioni aperte
+
+- CMP-038/039: concordare sintassi testuale e identificatori MCP, ricerca consentita e gestione dei riferimenti non risolti. Distinguere il prompt di un lavoro da un seguito nella chat o dalla risposta a un modulo Ask.
 
 - CMP-033…035: come gestire riferimenti dinamici non più risolvibili.
 
