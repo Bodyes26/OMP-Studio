@@ -35,6 +35,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F22: «vorrei evitare duplicazione di informazioni e creare rumore visivo […] se c'è un solo file basta il badge nel testo […] C dai ma appunto che non sia rumoroso visivamente». Variante discreta della raccolta espandibile R5.3.
 
+- F23: «sì secondo me ci sta la distinzione, anche perché ora capita quando magari ho 10 file aperti nell'editor me li include sempre nel messaggio ma non volevo». Confermata R5.4: riferimento dinamico predefinito e istantanea facoltativa.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -82,6 +84,13 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-031 | F21 | Gli ordinali espliciti dettati prima delle foto creano badge tratteggiati con pulsante di inserimento. L’incolla riempie il primo posto disponibile; si può anche scegliere direttamente il badge da riempire. | Dettare «la prima immagine e la seconda» prima di allegare. Incollare due foto in sequenza. Ripetere riempiendo prima il secondo badge con un clic e poi incollando la prima foto: nessun duplicato né scambio. |
 | CMP-032 | F1, F22 | Con un solo allegato citato basta il badge nel testo. Da due allegati distinti, anche di tipo diverso, offrire una raccolta espandibile discreta senza ripetere miniature, nomi o peso a raccolta chiusa. Contare gli allegati, non le citazioni. | Citare due volte la stessa foto: nessun riepilogo. Aggiungere un PDF: il conteggio indica due e la raccolta mostra entrambi su richiesta. Rimuovere il PDF: resta solo la foto nel testo. |
 
+## Contesto editor — requisiti attivi, da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-033 | F23 | Aprire un file non equivale a citarlo. Studio può usare le schede aperte per suggerire riferimenti locali, senza aggiungerne automaticamente l’elenco al messaggio. | Con dieci file aperti inviare «sì, procedi» e poi citare un solo file. Controllare il primo prompt ricevuto da omp, non soltanto la bolla: nessun elenco nel primo caso, solo il file richiamato nel secondo. Ripetere con invio grezzo. |
+| CMP-034 | F23 | Per file, simbolo o selezione richiamati usare per impostazione predefinita un riferimento dinamico con percorso e coordinate pertinenti, senza copiare tutto il file. Permettere di fissare esplicitamente un’istantanea del contenuto scelto. | Preparare due task sullo stesso blocco, uno dinamico e uno con istantanea. Modificare il codice prima della partenza: il primo punta al codice corrente, il secondo conserva l’estratto originale distinguibile da quello attuale. |
+
 ## Passaggio proposto, non ancora eseguito
 
 | ID | Esito previsto | Destinazione o vincolo |
@@ -93,6 +102,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | PERF-007, PERF-017 | Mantenuto | Digitazione disponibile all'avvio, cambio rapido di progetto senza mescolare bozze né perdere focus. |
 
 ## Decisioni aperte
+
+- CMP-033/034: stabilire se una selezione attiva non citata debba mai entrare nel prompt e come gestire riferimenti dinamici non più risolvibili.
 
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
