@@ -47,6 +47,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F28: «Sì, mi torna tutto. Direi che possiamo chiudere R5 e passare a R6.» Approvati R5.10 e R5.11: collegamenti nelle risposte e selezione durante lo streaming. Chiusa la raccolta R5, non l’implementazione né la verifica. R6 parte da CMP-005/006.
 
+- F29: «si gestisce la maniglia che divide editor e chat […] se voglio, mi allargo quella […] nella colonna dell’editore e basta». R6.1: basta il divisore esistente, senza espansione dedicata.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -126,6 +128,12 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-043 | F28 | Un commit identificato apre il suo diff Git; un percorso riconosciuto delle impostazioni apre la sezione indicata. Nelle risposte usare riferimenti espliciti o risolti localmente, senza classificatore remoto. URL come link, comandi copiabili ma mai eseguiti al clic. | Aprire dalla risposta il diff di un commit precedente e poi Impostazioni → Accesso agenti. Copiare un comando senza eseguirlo. |
 | CMP-044 | F28 | La selezione resta stabile durante lo streaming, anche fra paragrafi, elenchi e badge. Si può copiare con Ctrl/Cmd+C o trascinare l’estratto nel composer per citarlo. | Selezionare dal primo paragrafo a una voce di elenco mentre continuano ad arrivare frammenti. Copiare e trascinare: stesso estratto, senza testo aggiunto né apertura del badge attraversato. |
 
+## Allegati evoluti — requisiti attivi, da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-045 | F29 | La modifica dell’immagine si apre nella colonna dell’editor, lasciando utilizzabile il composer. Per avere più spazio si usa il divisore esistente (COL-004/005), senza modale né comando dedicato a tutto schermo. | Aprire la modifica dal badge di una foto, allargare l’editor trascinando la maniglia e continuare a scrivere in chat senza perdere bozza o annotazioni. |
+
 ## Passaggio proposto, non ancora eseguito
 
 | ID | Esito previsto | Destinazione o vincolo |
@@ -138,7 +146,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 ## Decisioni aperte
 
-- R6, CMP-005: decidere dove si modificano le immagini e cosa rimane modificabile dopo aver applicato una censura.
+- R6, CMP-005/045: definire gli strumenti, il collegamento tra annotazioni e testo e cosa rimane modificabile dopo aver applicato una censura.
 
 - CMP-038/039: concordare sintassi testuale e identificatori MCP, ricerca consentita e gestione dei riferimenti non risolti. Distinguere il prompt di un lavoro da un seguito nella chat o dalla risposta a un modulo Ask.
 
