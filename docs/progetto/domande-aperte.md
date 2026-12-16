@@ -110,3 +110,5 @@ CMP-025/026: risolta l’attesa con il secondo Invio. Se il riconoscimento cambi
 CMP-027 chiarisce il caso task: omp può accodarlo dal messaggio grezzo. Distinguere le scelte che precedono il turno, come il modello del turno corrente. [sessione 01a27e12]
 
 R5, CMP-028: scelta la forma ibrida dei badge. Se cambia l’ordine delle immagini, come mantenere coerenti le citazioni ordinali già scritte? [sessione 01a27e12]
+
+R5.1 risolta: le citazioni seguono la foto e aggiornano gli ordinali. Da decidere il comportamento di Invio con una foto ancora mancante. [sessione 01a27e12]
