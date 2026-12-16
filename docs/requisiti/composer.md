@@ -37,6 +37,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F23: «sì secondo me ci sta la distinzione, anche perché ora capita quando magari ho 10 file aperti nell'editor me li include sempre nel messaggio ma non volevo». Confermata R5.4: riferimento dinamico predefinito e istantanea facoltativa.
 
+- F24: «almeno il riferimento di quello selezionato deve esserci, ma proprio solo tipo "riferimento selezionato da riga X a Y di file.txt" sempre ovviamente mostrato come tag nel messaggio in gui, non voglio il testo completo».
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -90,6 +92,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | --- | --- | --- | --- |
 | CMP-033 | F23 | Aprire un file non equivale a citarlo. Studio può usare le schede aperte per suggerire riferimenti locali, senza aggiungerne automaticamente l’elenco al messaggio. | Con dieci file aperti inviare «sì, procedi» e poi citare un solo file. Controllare il primo prompt ricevuto da omp, non soltanto la bolla: nessun elenco nel primo caso, solo il file richiamato nel secondo. Ripetere con invio grezzo. |
 | CMP-034 | F23 | Per file, simbolo o selezione richiamati usare per impostazione predefinita un riferimento dinamico con percorso e coordinate pertinenti, senza copiare tutto il file. Permettere di fissare esplicitamente un’istantanea del contenuto scelto. | Preparare due task sullo stesso blocco, uno dinamico e uno con istantanea. Modificare il codice prima della partenza: il primo punta al codice corrente, il secondo conserva l’estratto originale distinguibile da quello attuale. |
+| CMP-035 | F24 | Una selezione attiva nell’editor aggiunge automaticamente alla richiesta solo il riferimento al file e alle righe iniziale e finale, anche senza richiamo nel testo. Mostrare il riferimento come tag nel composer e nel messaggio inviato in GUI. Non includere il testo selezionato. L’istantanea di CMP-034 richiede una scelta esplicita. | Con dieci schede aperte selezionare le righe 12–27 di `file.txt` e inviare «sì, procedi». In GUI compare il tag `file.txt · righe 12–27`. Il prompt ricevuto da omp indica file e intervallo senza codice né elenco delle altre schede. Con la stessa selezione ripetere l’invio grezzo. Senza selezione, il solo cursore non aggiunge il tag. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -103,7 +106,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 ## Decisioni aperte
 
-- CMP-033/034: stabilire se una selezione attiva non citata debba mai entrare nel prompt e come gestire riferimenti dinamici non più risolvibili.
+- CMP-033…035: come gestire riferimenti dinamici non più risolvibili.
 
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
