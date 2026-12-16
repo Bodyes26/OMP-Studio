@@ -98,3 +98,5 @@ Composer CMP-010…011: risolta la distinzione tra primo messaggio e risposta. A
 CMP-012 — Sede delle bozze decisa: sezione della coda task. Resta da scegliere se, chiuso il task, riaprire automaticamente anche il primo messaggio nel composer. [sessione 01a27e12]
 
 Risolta la domanda su CMP-012: il primo messaggio non si riapre da solo (CMP-013/014). Per la scrittura intelligente resta da distinguere il riconoscimento automatico dai suggerimenti da confermare. [sessione 01a27e12]
+
+Composer CMP-017/018: come distinguere il comando naturale iniziale dal contenuto quando HEX inserisce entrambi nello stesso dettato? Oggetti certi e dubbi distinti in CMP-015/016. [sessione 01a27e12]
