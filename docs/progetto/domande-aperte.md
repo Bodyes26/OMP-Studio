@@ -114,3 +114,5 @@ R5, CMP-028: scelta la forma ibrida dei badge. Se cambia l’ordine delle immagi
 R5.1 risolta: le citazioni seguono la foto e aggiornano gli ordinali. Da decidere il comportamento di Invio con una foto ancora mancante. [sessione 01a27e12]
 
 CMP-030/032: come segnalare un allegato ancora presente dopo la rimozione della sua ultima citazione, senza aggiungere una barra permanente? [sessione 01a27e12]
+
+CMP-033/034: una selezione attiva ma non richiamata resta solo locale? Caso: dieci schede e una selezione residua mentre si risponde «sì, procedi». [sessione 01a27e12]
