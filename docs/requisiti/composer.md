@@ -16,6 +16,9 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F10: «sì ci sta le bozza siano una sezione della coda task», conferma della proposta A per i primi messaggi sospesi.
 - F11: «Sì, mi torna tutto», conferma della proposta di lasciare il primo messaggio in Bozze e il campo libero alla chiusura del task, ripristinare automaticamente la risposta dalla bolla e conservare le bozze oltre il riavvio senza scadenza.
 
+- F12: «non voglio che il composer si modifichi come shapeshift […] riconoscere in tempo reale la scrittura e fornire strumenti apposta». «la prima immagine» o l'immagine incollata «diventa un badge in quella posizione del testo» con popover «sostituisci, censura ecc»; «per i riconoscimenti dubbi va bene una sottolineatura di suggerimento».
+- F13: «da composer vuoto […] “salva come task” e allora il composer e la chat si aggiornano» per preparare un nuovo task; «“programma l'invio al reset” […] modifica il composer per far comparire sopra la gestione di schedulazione».
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -35,6 +38,15 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-013 | F11 | Alla chiusura del task il primo messaggio resta in Bozze e il composer torna vuoto. Una risposta sospesa torna invece automaticamente nel campo della sua conversazione. | Aprire e chiudere un task prima da una chat nuova, poi durante una risposta. Solo nel secondo caso il campo si ripopola; nessun invio. |
 | CMP-014 | F11 | Le bozze del progetto conservano contenuto e allegati dopo il riavvio, senza scadenza automatica, fino all'uso o all'eliminazione esplicita. | Riavviare Studio e riaprire una bozza con due foto. Ritrovare testo e foto nello stesso ordine; la sola riapertura non consuma la bozza. |
 
+## Scrittura intelligente — requisiti attivi, da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-015 | F1, F12 | Riconoscimento in tempo reale nel testo, non trasformazione generale della chat. Un'immagine incollata al cursore o un riferimento certo diventa un badge in quel punto. Il badge apre gli strumenti dell'immagine in un popover. | Incollare fra due parole e continuare a scrivere. Con due foto scrivere «la prima immagine». Aprire il badge: si può sostituire o censurare la foto corretta senza duplicare l'allegato né cambiare modalità. |
+| CMP-016 | F12 | Un riferimento dubbio resta testo con una sottolineatura di suggerimento, senza associazione automatica. | Con due foto plausibili scrivere «quella con l’errore». Ignorare il suggerimento: nessuna foto scelta al posto dell'utente, testo invariato. |
+| CMP-017 | F3, F13 | Da campo vuoto un comando esplicito in linguaggio naturale può cambiare modalità. «Salva come task» prepara nella chat e nel composer un nuovo task del progetto, senza salvarlo né avviarlo. | Digitare il comando da solo: compaiono le opzioni del task, la coda resta invariata. Citare il comando in una spiegazione non cambia modalità. |
+| CMP-018 | F13 | «Programma l'invio al reset» apre sopra il campo il pannello di `/schedule` con «Al reset» preselezionato. Nessun invio o programmazione implicita. Restano validi MSG-001…006. | Pronunciare il comando, controllare la selezione, chiudere senza confermare: nessun messaggio programmato e nessun comando al modello. |
+
 ## Passaggio proposto, non ancora eseguito
 
 | ID | Esito previsto | Destinazione o vincolo |
@@ -49,7 +61,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
-- S01/S02, F6: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, frasi negative, immagini riordinate e riferimenti ambigui. Decidere cosa diventa badge, cosa resta suggerimento e quali dati possono uscire prima dell'invio.
+- S01/S02, CMP-015…018: definire il confine del comando iniziale, il trattamento del testo successivo e l'annullamento. Confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, negazioni e immagini riordinate. Decidere quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
 
 Riferimenti consultati il 2026-12-16: [OpenCode Go](https://opencode.ai/docs/go#decision-models) elenca Jev, Gemini Decision e GPT 6 Luna Decision. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) documenta l'API, non dimostra l'inclusione nell'abbonamento ChatGPT. Nessuna prova con credenziali utente.
