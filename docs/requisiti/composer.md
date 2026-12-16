@@ -51,7 +51,15 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F30: «va bene b», approvazione della proposta B per R6.2: annotazione rapida e Studio Design nella stessa colonna editor, con strumenti contestuali e passaggio esplicito alla lavagna. Studio Design resta un progetto separato (S12).
 
-## Requisiti attivi e prove da eseguire
+- F31: «sì, mi torna questa logica», proposta R6.2: clic per segnare, doppio clic per commentare, riferimenti anche prima dei punti.
+- F32: «Assolutamente sì entrambe le possibilità però la scorciatoia globale ci sta assolutamente», R6.3: cattura Studio, finestra o area e incolla nativo.
+- F33: «si può escludere completamente il punto dell’Ocr» e «la censura intelligente non è una cosa che mi interessa».
+- F34: «guardami sto PDF, guardami questo Excel […] se l’è sempre gestito l’agente e secondo me ha senso che continui ad essere così». Documenti interi, senza selettori dedicati.
+- F35: «Che sia io a deciderlo» (proposta R7.2/3: livelli, slider e precedenze); «Sì, perfetto, lo immaginavo proprio così» (R7.4: modalità e valori iniziali).
+- F36: «quando ho aperto un progetto per la prima volta» e «dalle impostazioni rapide del progetto […] col clic col tasto destro nella top bar»; «sicuramente è uno strumento di ispezione», approvazione R7.5.
+- F37: «nel momento in cui lo attivi, scegli il modello […] un modello, fallback che vuole»; «Sì, sì, va bene» alla proposta R8.1…3: avviso unico, consumi, prestazioni e configurazione semplice o avanzata.
+
+## Requisiti e prove da eseguire — attivi salvo sostituzioni indicate
 
 | ID | Fonte | Requisito | Scenario |
 | --- | --- | --- | --- |
@@ -59,8 +67,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-002 | F2 | Il composer GUI resta nel progetto corrente. Nessun invio ad altra chat di progetto né trasferimento della bozza ad altro progetto dal composer. Companion invariato. | In A citare B, cambiare progetto e tornare. La bozza resta di A; né la citazione né il cambio preparano un invio a B. |
 | CMP-003 | F3 | Nello stesso campo si sceglie esplicitamente di preparare un task del progetto, con tutte le opzioni oggi disponibili. Obiettivo: un solo ingresso, senza schermata separata. | Da testo e due immagini passare a task, configurare modello e direttive, tornare indietro senza perdita né invio. Verificare anche la stabilità durante sincronizzazione (R-MI-92). |
 | CMP-004 | F4 | Anteprima di quanto prepara Studio al salvataggio dei task e su richiesta prima dell'invio diretto. Distinguere le parti risolte solo all'avvio. | Con direttive e immagini confrontare anteprima e richiesta preparata. Chiudere l'anteprima non invia. Non attribuire a Studio le istruzioni interne del provider. |
-| CMP-005 | F5 | Preparare immagini e catture con ritaglio, oscuramento, annotazioni numerate, nomi, OCR e contesto selezionabile. | Oscurare un nome, correggere l'OCR, segnare due punti. Nella copia inviata e nei dati di accompagnamento non ricompare il nome; sorgente invariato. |
-| CMP-006 | F5 | Scegliere pagine PDF, righe di log, colonne e porzioni di file; per il codice distinguere percorso, contenuto e selezione. | Da un PDF di 40 pagine selezionare 2 e 19, poi un intervallo di log e due colonne. Controllare che gli esclusi non arrivino nel messaggio. |
+| CMP-005 | F5, F33 | Sostituito il 2026-12-16 da CMP-047…049. La proposta iniziale comprendeva OCR e annotazioni. | La prova di correzione OCR non si applica; resta la verifica della copia oscurata. |
+| CMP-006 | F5, F34 | Sostituito il 2026-12-16 da CMP-050 e CMP-034/035. La proposta iniziale comprendeva selettori di pagine, righe e colonne. | Al posto dell’estrazione parziale verificare documenti interi e selezione del codice nell’editor. |
 | CMP-007 | F2, F5 | Citare messaggi, strumenti, task e progetti senza eseguire azioni sugli originali. | Citare due passaggi, un comando fallito e un task di B: ordine e rientri conservati, coda e progetto attivo invariati. |
 | CMP-008 | F7 | Modello decisionale facoltativo e configurabile, non vincolato a Jev. | Senza provider decisionale scrivere, allegare e salvare un task senza inviare la bozza a un classificatore remoto. |
 | CMP-009 | F8 | Disposizione di riferimento: barra laterale, chat GUI con composer, editor. Rispettare COL-001…008. | Dalla coda laterale aprire un task nella colonna centrale mantenendo visibile il codice a destra. |
@@ -137,6 +145,33 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-045 | F29 | La modifica dell’immagine si apre nella colonna dell’editor, lasciando utilizzabile il composer. Per avere più spazio si usa il divisore esistente (COL-004/005), senza modale né comando dedicato a tutto schermo. | Aprire la modifica dal badge di una foto, allargare l’editor trascinando la maniglia e continuare a scrivere in chat senza perdere bozza o annotazioni. |
 | CMP-046 | F30 | L’annotazione rapida funziona senza Studio Design. Nella stessa colonna, «Apri in Studio Design» porta esplicitamente immagine e annotazioni sulla lavagna completa, senza modale. Condividere gli oggetti di annotazione con il Laboratorio (S62) senza vincolare il motore di layout di S12. | Segnare due punti su una foto e scrivere in chat. Verificare l’invio senza aprire Design. In una seconda prova passare a Design: la bozza resta accessibile e i due punti si possono spostare separatamente conservando i riferimenti. La censura confermata non è un livello rimovibile. |
 
+## R6 — Allegati, requisiti attivi da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-047 | F5, F30, F33 | Ritaglio, nomi, frecce, riquadri, ellissi, note e censura manuale opaca. Annullamento durante la modifica, anteprima della copia definitiva senza pixel coperti né metadati originali. Niente OCR o censura automatica. | Oscurare un nome su un PNG ad alta densità. Riaprire la copia destinata all’agente e verificare che il nome non sia recuperabile, anche passando a Design. Sorgente invariata. |
+| CMP-048 | F31 | Clic per numerare, doppio clic per inserire anche il richiamo nel composer. Punti e aree richiamabili tramite dettato, trascinamento o `@`, anche con testo scritto prima. Evidenziazione reciproca, numeri coerenti e legenda ordinata. | Dettare due punti, associarli sulla foto, aggiungere il terzo con doppio clic e spostarlo. Verificare un solo screenshot e tre riferimenti corretti, senza doppio segnalino. |
+| CMP-049 | F32 | Cattura di Studio, area o finestra anche esterna con scorciatoia globale configurabile. Resta l’incolla da strumenti nativi. Nessun invio implicito. | Su Mac e Windows catturare un’altra app con Studio in background, poi incollare uno screenshot nativo. Entrambi modificabili prima dell’invio. |
+| CMP-050 | F34 | Allegare documenti interi, inclusi Excel, Word e PDF, senza selettori di porzioni. Resta distinta la selezione in Monaco. | Allegare un foglio di lavoro e un PDF multipagina, verificare che l’agente possa accedere ai documenti completi. |
+
+## R7 — Miglioramento e ispezione, requisiti attivi da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-051 | F35 | Riscrittura separata dalla classificazione. Disattivata, su richiesta (predefinita), automatica per messaggi complessi o sempre. Livello iniziale B. | Un «sì» passa diretto salvo riscrittura su Sempre. In modalità manuale la classificazione da sola non riscrive il testo. |
+| CMP-052 | F35 | A Ripulisci corregge il dettato, B Migliora precisa terminologia e struttura, C Potenzia propone aggiunte distinguibili da quanto richiesto. Preservare vincoli, badge e allegati. | «Migliora al massimo» usa C, «ripulisci soltanto» usa A e «manda così» evita la riscrittura, senza cambiare preferenze. |
+| CMP-053 | F35 | Slider Originale/A/B/C visibile durante la revisione. Ogni versione parte dall’originale, è riutilizzabile e conserva le correzioni manuali. | Correggere B, passare a C e tornare a B: correzione intatta e nessuna nuova richiesta per B. |
+| CMP-054 | F35, F36 | Precedenza singola richiesta, progetto, globale. Eredità dinamica. Se almeno una funzione è attiva globalmente, offrire la scelta alla prima apertura o creazione; dal menu contestuale del progetto in topbar si cambia o si ripristina l’eredità. | Impostare B globale, A sul progetto e C per un solo invio. Tornare ad A, poi ereditare e cambiare il globale. Nessun invito iniziale con entrambe le funzioni spente. |
+| CMP-055 | F36 | Ispezione facoltativa nella colonna editor per chat e task: originale, elaborato, confronto e richiesta effettiva di Studio. Distinguere direttive, riferimenti, allegati e impostazioni operative. Stime di token, peso, contesto e costo solo con dati disponibili. | Confrontare le versioni di un task al reset: distinguere dati noti e risolti alla partenza. Chiudere senza inviare. Nessun costo zero inventato. |
+
+## R8 — Assistente, requisiti attivi da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-056 | F37 | Configurazione dedicata con modello generativo condiviso oppure, in modalità avanzata, classificatore e riscrittore separati. Ripieghi compatibili e ragionamento dove supportato. Avviso unico alla prima attivazione sull’elaborazione prima dell’invio e sul consumo di token, senza livelli di privacy aggiuntivi. | Provare modello unico e coppia decisionale/generativo. Un modello solo decisionale non riceve richieste di riscrittura. Disabilitare l’assistente mantiene l’invio ordinario. |
+| CMP-057 | F37 | Separare nelle statistiche le richieste e i consumi dell’assistente da quelli dell’agente principale, distinguendo attività senza doppi conteggi. | Classificare, migliorare e inviare: confrontare con gli utilizzi comunicati dal provider, inclusa una bozza mai inviata. |
+| CMP-058 | F37 | Nessuna chiamata per carattere; riuso a parità di contenuto e contesto, annullamento delle analisi superate. Nessuna interferenza con il turno principale né perdita della bozza in caso di errore. | Durante lo streaming modificare un dettato, cambiare progetto e simulare risposta tardiva e indisponibilità. Misurare digitazione e invio rispetto all’assistente spento. Nessuna modifica alla nuova bozza. |
+
 ## Passaggio proposto, non ancora eseguito
 
 | ID | Esito previsto | Destinazione o vincolo |
@@ -149,7 +184,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 ## Decisioni aperte
 
-- R6, CMP-005/045: definire gli strumenti, il collegamento tra annotazioni e testo e cosa rimane modificabile dopo aver applicato una censura.
+- CMP-049: confermare come individuare il composer di arrivo con più finestre o progetti aperti.
 
 - CMP-038/039: concordare sintassi testuale e identificatori MCP, ricerca consentita e gestione dei riferimenti non risolti. Distinguere il prompt di un lavoro da un seguito nella chat o dalla risposta a un modulo Ask.
 
@@ -159,7 +194,6 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
 - CMP-019/020/022: come scegliere nome e base se omessi, gestire collisioni e mantenere il contesto se il ramo cambia. Nessuna autorizzazione implicita a commit, push o merge.
 - CMP-024…027: definire soglia, modifica della bozza in attesa, errore del classificatore e impostazioni che devono precedere il turno (es. scelta del modello). La delega a omp non autorizza due esecutori. Distinguere la preparazione del prompt dal Prewalk della sessione (PRW-001…006).
-- S01/S02, CMP-015…019: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, correzioni, negazioni, immagini riordinate e riferimenti ambigui. Decidere quali dati possono uscire prima dell'invio.
-- S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
+- S01/S02, CMP-015…019/056…058: confrontare regole locali, modelli decisionali e generativi su dettati italiani con HEX, correzioni, negazioni e riferimenti ambigui. Misurare latenza e consumi prima della scelta tecnica.
 
 Riferimenti consultati il 2026-12-16: [OpenCode Go](https://opencode.ai/docs/go#decision-models) elenca Jev, Gemini Decision e GPT 6 Luna Decision. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) documenta l'API, non dimostra l'inclusione nell'abbonamento ChatGPT. Nessuna prova con credenziali utente.
