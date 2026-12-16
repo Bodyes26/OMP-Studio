@@ -106,3 +106,5 @@ CMP-019/020: confermati comandi multipli e contenuto da HEX. Quando creare il ra
 CMP-022 risolto: ramo alla partenza. CMP-023: distinguere in locale testo semplice da dettato complesso; decidere cosa fa Invio se la preparazione non è pronta. [sessione 01a27e12]
 
 CMP-025/026: risolta l’attesa con il secondo Invio. Se il riconoscimento cambia l’azione da inviare in chat a salvare un task o programmare, vale ancora il primo Invio? [sessione 01a27e12]
+
+CMP-027 chiarisce il caso task: omp può accodarlo dal messaggio grezzo. Distinguere le scelte che precedono il turno, come il modello del turno corrente. [sessione 01a27e12]
