@@ -716,12 +716,12 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 			{ zone: 'statusLine', form: 'icon' }
 		],
 		defaultPlacement: null,
-		argsHint: '[list|save|switch|delete] [name]',
+		argsHint: '[list|save|switch|clear|delete] [name]',
 		text: {
 			it: {
 				title: 'Preset di modelli',
 				summary:
-					'Salva, applica ed elenca preset nominati di configurazione dei ruoli modello e dei livelli di thinking.',
+					'Salva, sceglie ed elenca preset nominati di ruoli modello e livelli di thinking. Il preset scelto vale per le nuove sessioni; i ruoli che non specifica restano quelli configurati.',
 				benefits: [
 					'Passa all’istante da un assetto di sviluppo quotidiano economico a uno ad altissimo ragionamento.',
 					'Configura in un colpo solo i ruoli default, smol, slow e advisor.'
@@ -737,7 +737,11 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 					},
 					{
 						command: '/modelpreset switch deep-review',
-						note: 'Applica il preset alla sessione corrente'
+						note: 'Usa il preset per le nuove sessioni, senza riscrivere i ruoli configurati'
+					},
+					{
+						command: '/modelpreset clear',
+						note: 'Torna ai ruoli configurati, senza preset'
 					}
 				],
 				whenToUse:
@@ -746,7 +750,7 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 			en: {
 				title: 'Model presets',
 				summary:
-					'Saves, applies, and manages named presets of model roles and thinking levels.',
+					'Saves, selects, and lists named presets of model roles and thinking levels. The selected preset applies to new sessions; roles it omits keep their configured models.',
 				benefits: [
 					'Instantly toggles between curated configurations for fast daily edits versus heavy reasoning.',
 					'Updates default, smol, slow, and advisor roles together in a single command.'
@@ -762,7 +766,11 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 					},
 					{
 						command: '/modelpreset switch deep-review',
-						note: 'Apply a previously saved preset to the active session'
+						note: 'Use the preset for new sessions without rewriting the configured roles'
+					},
+					{
+						command: '/modelpreset clear',
+						note: 'Return to the configured roles, without a preset'
 					}
 				],
 				whenToUse:

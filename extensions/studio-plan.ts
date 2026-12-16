@@ -421,19 +421,26 @@ function unwrapHashline(raw: string): string {
 
 /**
  * Dialetto dell'`input` del tool `edit`, letto dalla sola prima sezione come
- * `patchInputDialect` di omp (`@oh-my-pi/pi-utils/edit-input-paths`, 19.6):
+ * `patchInputDialect` di omp (`@oh-my-pi/pi-utils/edit-input-paths`, 19.7):
  * `sloppy` (`@@:open path`, modo predefinito da omp 19.5), `historical_sloppy`
- * (`*** Edit File:`), `apply_patch` (`*** Add/Update/Delete File:`).
+ * (`*** Edit File:`), `apply_patch` (`*** Add/Update/Delete File:`, anche
+ * dentro un `<<EOF` con intestazione rientrata).
  * `undefined` e' l'hashline (`[path#TAG]`) o un input non riconosciuto.
  */
 export type EditInputDialect = "sloppy" | "historical_sloppy" | "apply_patch";
 
-const SLOPPY_START = /^(?:[ \t]*\r?\n)*@@:(?:begin(?=\r?\n|$)|open(?= |\r?\n|$))/;
+// Da omp 19.7 `@@:begin`/`@@:end` non esistono piu': `edit` rifiuta le intestazioni `@@:` sconosciute.
+const SLOPPY_START = /^(?:[ \t]*\r?\n)*@@:open(?= |\r?\n|$)/;
+// Come il parser apply_patch: `<<EOF` facoltativo (la chiusura puo' essere ancora in streaming),
+// poi `*** Begin Patch` e una prima intestazione che il parser rifila prima del confronto.
+const APPLY_PATCH_START =
+	/^\s*(?:<<(?:EOF|'EOF'|"EOF")\r?\n[ \t]*)?\*{3} Begin Patch[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*\*{3} (?:Add|Update|Delete) File:/;
 const STARRED_START =
 	/^(?:[ \t]*\r?\n)*(?:\*{3}[ \t]+Begin Patch[ \t]*\r?\n(?:[ \t]*\r?\n)*)?\*{3}[ \t]+(Edit|Add|Update|Delete)[ \t]+File:/i;
 
 export function editInputDialect(input: string): EditInputDialect | undefined {
 	if (SLOPPY_START.test(input)) return "sloppy";
+	if (APPLY_PATCH_START.test(input)) return "apply_patch";
 	const header = STARRED_START.exec(input);
 	if (!header) return undefined;
 	return header[1].toLowerCase() === "edit" ? "historical_sloppy" : "apply_patch";
@@ -461,8 +468,7 @@ export function editInputPaths(input: string): string[] {
 	const dialect = editInputDialect(input);
 	if (dialect === "sloppy") {
 		// Solo LF separa le righe: `^` multilinea vedrebbe anche CR e U+2028.
-		for (const match of input.matchAll(/(?:^|\n)(@@:open [^\n]*|@@:end\r?(?=\n|$))/g)) {
-			if (match[1].startsWith("@@:end")) break;
+		for (const match of input.matchAll(/(?:^|\n)(@@:open [^\n]*)/g)) {
 			const raw = match[1].slice(8).trim();
 			// `@@:open <path> all` non nomina un file da solo: resta senza percorso (fail-closed).
 			if (/(?:^|\s)all$/i.test(raw)) continue;
@@ -475,8 +481,13 @@ export function editInputPaths(input: string): string[] {
 			if (path !== undefined) paths.push(path);
 		}
 	} else if (dialect === "apply_patch") {
-		for (const match of input.matchAll(/(?:^|\n)\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) ([^\n]+)/g)) {
-			const path = match[1].trim();
+		// Il corpo di un Update finisce solo a un'intestazione in colonna zero: le righe rientrate
+		// che le somigliano sono contesto. `Move to:` vale solo in colonna zero.
+		let inUpdate = false;
+		for (const match of input.matchAll(/(?:^|\n)([ \t]*)\*\*\* (?:(Add|Update|Delete) File:|Move to:) ([^\n]+)/g)) {
+			if (match[1] && (inUpdate || !match[2])) continue;
+			if (match[2]) inUpdate = match[2] === "Update";
+			const path = match[3].trim();
 			if (path) paths.push(path);
 		}
 	} else {

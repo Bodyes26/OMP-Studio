@@ -339,7 +339,13 @@ describe('Estensione studio-plan: guardia di scrittura', () => {
 		assert.deepEqual(editInputPaths('@@:open "a b.md"\n@@:find\nx\n@@:rep\n\\@@:open src/z.ts\n*** Delete File: src/y.ts\n'), ['a b.md']);
 		assert.ok(allowed('@@:open local://x-plan.md\n@@:find\nx\n@@:rep\n*** Delete File: src/y.ts\n*** Move to: src/z.ts'));
 		assert.ok(!allowed('*** Begin Patch\n*** Delete File: local://x-plan.md\n*** End Patch'));
-		assert.deepEqual(editInputPaths('@@:open a.ts\n@@:find\nx\n@@:rep\ny\n@@:end\n@@:open b.ts'), ['a.ts']);
+		// omp 19.7: `@@:end` non chiude piu' la modifica, quindi il secondo `@@:open` conta.
+		assert.deepEqual(editInputPaths('@@:open a.ts\n@@:find\nx\n@@:rep\ny\n@@:end\n@@:open b.ts'), ['a.ts', 'b.ts']);
+		assert.ok(!allowed('<<EOF\n*** Begin Patch\n  *** Update File: src/a.ts\n*** End Patch\nEOF'));
+		assert.deepEqual(
+			editInputPaths('*** Begin Patch\n*** Update File: local://x-plan.md\n  *** Delete File: src/y.ts\n*** End Patch'),
+			['local://x-plan.md']
+		);
 	});
 
 	it('rifiuta .omp/plans che e\' un symlink fuori dal progetto', () => {

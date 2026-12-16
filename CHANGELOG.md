@@ -26,6 +26,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - Nessun limite di agenti simultanei: il terzo agente parte subito, senza conferma e senza coda (RAM-002).
+- Catalogo comandi allineato a omp 19.7: nuovo `/refresh` per applicare subito le modifiche in attesa al contesto; `/modelpreset` spiega che il preset vale per le nuove sessioni e aggiunge `clear`; `/reload-plugins` rimanda a `/refresh` per le modifiche al contesto.
+- La guardia di Piano e Laboratorio legge le modifiche di `edit` come omp 19.7: senza `@@:begin`/`@@:end` e con le patch dentro `<<EOF`.
 - La barra mostra i nomi dei rami senza badge ridondanti. Rinominare una scheda rinomina il ramo; chiuderla non elimina il lavoro (RAM-003, RAM-006, RAM-019, RAM-020).
 - La vista Git del riepilogo di progetto mostra solo lo stato e rimanda alla colonna Git.
 

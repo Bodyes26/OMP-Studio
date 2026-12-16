@@ -26,6 +26,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
+- Command catalog aligned with omp 19.7: new `/refresh` applies pending context changes right away; `/modelpreset` explains that the preset applies to new sessions and adds `clear`; `/reload-plugins` points to `/refresh` for context changes.
+- The Plan and Lab guard reads `edit` changes like omp 19.7: no `@@:begin`/`@@:end`, and patches wrapped in `<<EOF` are recognized.
 - The branch bar shows names without redundant badges. Renaming a tab renames the branch; closing it keeps your work (RAM-003, RAM-006, RAM-019, RAM-020).
 - The Git view of the project summary only shows status and points to the Git column.
 

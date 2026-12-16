@@ -1016,7 +1016,7 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 				title: 'Ricarica plugin',
 				summary: 'Ricarica a caldo tutti i plugin abilitati senza dover riavviare il processo di omp.',
 				benefits: [
-					'Aggiorna immediatamente comandi slash, agenti, skill e configurazioni MCP',
+					'Aggiorna comandi slash, agenti, skill e configurazioni MCP; le modifiche al contesto del modello arrivano al prossimo aggiornamento o con /refresh',
 					'Evita di dover chiudere e riaprire la sessione dopo modifiche ai file dei plugin',
 					'Invalida le cache di discovery riallineando il runtime allo stato su disco'
 				],
@@ -1029,7 +1029,7 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 				title: 'Reload Plugins',
 				summary: 'Hot-reload all enabled plugins and their capabilities without restarting omp.',
 				benefits: [
-					'Immediately refreshes custom slash commands, sub-agents, skills, and MCP definitions',
+					'Refreshes custom slash commands, sub-agents, skills, and MCP definitions; model context changes apply at the next refresh or with /refresh',
 					'Eliminates the need to restart your session after updating plugin files',
 					'Invalidates cached discovery trees to match updated on-disk package files'
 				],
@@ -1037,6 +1037,40 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 					{ command: '/reload-plugins', note: 'Reload all plugins and synchronize capabilities into the session' }
 				],
 				whenToUse: 'After installing, removing, or developing plugin code to apply changes immediately.'
+			}
+		}
+	},
+	{
+		id: 'refresh',
+		origin: 'omp',
+		category: 'context',
+		icon: 'IconRefresh',
+		control: 'action',
+		supported: [...STATUS_LINE_PLACEMENTS],
+		defaultPlacement: null,
+		text: {
+			it: {
+				title: 'Applica modifiche al contesto',
+				summary:
+					'Applica subito le modifiche in attesa a impostazioni, skill, strumenti, MCP e file di istruzioni, che altrimenti aspettano il prossimo aggiornamento del contesto.',
+				benefits: [
+					'Rende effettive le modifiche senza aspettare che la cache del prompt scada',
+					'Non fa nulla se il contesto è già aggiornato'
+				],
+				examples: [{ command: '/refresh', note: 'Applica ora le modifiche in attesa, al costo di un cache break' }],
+				whenToUse:
+					'Dopo aver cambiato skill, strumenti, server MCP o AGENTS.md a sessione aperta, quando ti servono subito.'
+			},
+			en: {
+				title: 'Apply context changes',
+				summary:
+					'Applies pending changes to settings, skills, tools, MCP, and instruction files now instead of waiting for the next context refresh.',
+				benefits: [
+					'Makes changes effective without waiting for the prompt cache to expire',
+					'Does nothing when the context is already current'
+				],
+				examples: [{ command: '/refresh', note: 'Apply pending changes now at the cost of one cache break' }],
+				whenToUse: 'After changing skills, tools, MCP servers, or AGENTS.md mid-session when you need them right away.'
 			}
 		}
 	},
