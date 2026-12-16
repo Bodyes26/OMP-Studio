@@ -88,3 +88,5 @@ Mille — quali idee entreranno nel piano di Studio? Attendere il JSON esportato
 La selezione da valutare ora è «50 / Solo OMP Studio». Mille rimane consultabile, con voti indipendenti. Criterio per le proposte: beneficio diretto per chi usa Studio o passa da Hermes, nessuna modifica richiesta a omp o Pi, nessuna regia manuale dei subagenti. Non promuovere le proposte a requisiti senza una scelta esplicita. [sessione 01a27b0a]
 
 Ruoli e preset di omp (dalla 19.6.1): con modelPreset impostato i ruoli effettivi delle nuove sessioni vengono dal preset, ma Studio (models_ops.rs, compositore, Ruoli, corsie) legge solo modelRoles. Va gestito modelPreset? [sessione 01a27d86]
+
+Composer (S01–S08): adottare una bozza strutturata con riferimenti stabili agli allegati, condividendo anteprima e conversione con S35/S37? Da concordare durata delle bozze e comportamento dei riferimenti dopo il riordino. [sessione 01a27e12]
