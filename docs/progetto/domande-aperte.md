@@ -122,3 +122,5 @@ Risolto CMP-035: anche senza citazione esplicita, della selezione attiva si invi
 R5.6: formato adattivo concordato (CMP-036/037). Da distinguere il clic che espande la citazione dal comando per tornare alla fonte. [sessione 01a27e12]
 
 CMP-039: distinguere riferimenti nei nuovi incarichi MCP dai seguiti nella stessa conversazione. La V1 non risponde ad Ask né approva conferme. [sessione 01a27e12]
+
+Risposte degli agenti: oltre a file e anteprime, valutare collegamenti diretti al diff di un commit e alle sezioni delle impostazioni, emersi nello storico. [sessione 01a27e12]
