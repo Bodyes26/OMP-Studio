@@ -126,3 +126,5 @@ CMP-039: distinguere riferimenti nei nuovi incarichi MCP dai seguiti nella stess
 Risposte degli agenti: oltre a file e anteprime, valutare collegamenti diretti al diff di un commit e alle sezioni delle impostazioni, emersi nello storico. [sessione 01a27e12]
 
 R5.10/11 approvati. R6: dove aprire gli strumenti immagine e cosa conservare nelle bozze dopo la censura? [sessione 01a27e12]
+
+R6.1 risolta la collocazione (CMP-045). R6.2: come collegare i punti numerati al testo senza interrompere il dettato? [sessione 01a27e12]
