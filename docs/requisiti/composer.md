@@ -14,6 +14,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F8: «invertirei le due colonne editor e chat, per mettere centrale la GUI così anche i collegamenti tra task, sessioni e chat sono più vicini mentalmente».
 - F9: «si salvi in automatico tipo bozza di task se era una chat vuota ed era un primo messaggio», mentre la risposta «diventa una bolla fluttuante e blurra la chat sottostante che ritorna quando chiudo il task che avevo aperto e salvo».
 - F10: «sì ci sta le bozza siano una sezione della coda task», conferma della proposta A per i primi messaggi sospesi.
+- F11: «Sì, mi torna tutto», conferma della proposta di lasciare il primo messaggio in Bozze e il campo libero alla chiusura del task, ripristinare automaticamente la risposta dalla bolla e conservare le bozze oltre il riavvio senza scadenza.
 
 ## Requisiti attivi e prove da eseguire
 
@@ -31,6 +32,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-010 | F9 | Aprendo un altro task con un primo messaggio non inviato, conservarlo automaticamente come bozza non eseguibile del progetto. | In chat vuota scrivere con due foto, aprire e salvare un task esistente. Il primo messaggio è recuperabile con le foto; nessun avvio né invio implicito. |
 | CMP-011 | F9 | In una conversazione avviata la risposta sospesa diventa una bolla fluttuante; la chat sottostante si sfoca. Al salvataggio e chiusura del task si torna alla conversazione e alla risposta. | Selezionare testo in una risposta con foto, aprire e salvare un task. Ritrovare chat, testo, selezione e foto senza invio. |
 | CMP-012 | F9, F10 | La coda task del progetto ha una sezione Bozze, distinta dai lavori eseguibili. Riaprire e sospendere lo stesso primo messaggio aggiorna la stessa voce. Le risposte sospese restano nella conversazione. | Interrompere un primo messaggio, riprenderlo da Bozze, aggiungere una foto e interromperlo di nuovo. Compare una sola voce aggiornata, esclusa dall'avvio automatico. Una risposta in bolla non aggiunge voci. |
+| CMP-013 | F11 | Alla chiusura del task il primo messaggio resta in Bozze e il composer torna vuoto. Una risposta sospesa torna invece automaticamente nel campo della sua conversazione. | Aprire e chiudere un task prima da una chat nuova, poi durante una risposta. Solo nel secondo caso il campo si ripopola; nessun invio. |
+| CMP-014 | F11 | Le bozze del progetto conservano contenuto e allegati dopo il riavvio, senza scadenza automatica, fino all'uso o all'eliminazione esplicita. | Riavviare Studio e riaprire una bozza con due foto. Ritrovare testo e foto nello stesso ordine; la sola riapertura non consuma la bozza. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -44,7 +47,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 ## Decisioni aperte
 
-- S06/S35, CMP-010…012: alla chiusura del task il primo messaggio resta solo in Bozze o si riapre anche nel campo? Definire durata, annullamento, errore di salvataggio e passaggio tra task. Lo spostamento fra progetti proposto da S06 è escluso da F2.
+- S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
 - S01/S02, F6: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, frasi negative, immagini riordinate e riferimenti ambigui. Decidere cosa diventa badge, cosa resta suggerimento e quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
