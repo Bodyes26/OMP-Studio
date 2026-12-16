@@ -124,3 +124,5 @@ R5.6: formato adattivo concordato (CMP-036/037). Da distinguere il clic che espa
 CMP-039: distinguere riferimenti nei nuovi incarichi MCP dai seguiti nella stessa conversazione. La V1 non risponde ad Ask né approva conferme. [sessione 01a27e12]
 
 Risposte degli agenti: oltre a file e anteprime, valutare collegamenti diretti al diff di un commit e alle sezioni delle impostazioni, emersi nello storico. [sessione 01a27e12]
+
+R5.10/11 approvati. R6: dove aprire gli strumenti immagine e cosa conservare nelle bozze dopo la censura? [sessione 01a27e12]
