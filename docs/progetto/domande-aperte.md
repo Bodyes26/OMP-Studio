@@ -108,3 +108,5 @@ CMP-022 risolto: ramo alla partenza. CMP-023: distinguere in locale testo sempli
 CMP-025/026: risolta l’attesa con il secondo Invio. Se il riconoscimento cambia l’azione da inviare in chat a salvare un task o programmare, vale ancora il primo Invio? [sessione 01a27e12]
 
 CMP-027 chiarisce il caso task: omp può accodarlo dal messaggio grezzo. Distinguere le scelte che precedono il turno, come il modello del turno corrente. [sessione 01a27e12]
+
+R5, CMP-028: scelta la forma ibrida dei badge. Se cambia l’ordine delle immagini, come mantenere coerenti le citazioni ordinali già scritte? [sessione 01a27e12]
