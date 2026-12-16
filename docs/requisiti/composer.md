@@ -19,6 +19,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F12: «non voglio che il composer si modifichi come shapeshift […] riconoscere in tempo reale la scrittura e fornire strumenti apposta». «la prima immagine» o l'immagine incollata «diventa un badge in quella posizione del testo» con popover «sostituisci, censura ecc»; «per i riconoscimenti dubbi va bene una sottolineatura di suggerimento».
 - F13: «da composer vuoto […] “salva come task” e allora il composer e la chat si aggiornano» per preparare un nuovo task; «“programma l'invio al reset” […] modifica il composer per far comparire sopra la gestione di schedulazione».
 
+- F14: «Esatto proprio quelloooo […] quando faccio dettato […] mi riconosce più cose possibili, anche tipo dire di fare il lavoro su un altro branch e crea il git tutto tutto». Confermata la proposta C: comandi multipli iniziali e contenuto nello stesso dettato, con recupero del testo originale.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -46,6 +48,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-016 | F12 | Un riferimento dubbio resta testo con una sottolineatura di suggerimento, senza associazione automatica. | Con due foto plausibili scrivere «quella con l’errore». Ignorare il suggerimento: nessuna foto scelta al posto dell'utente, testo invariato. |
 | CMP-017 | F3, F13 | Da campo vuoto un comando esplicito in linguaggio naturale può cambiare modalità. «Salva come task» prepara nella chat e nel composer un nuovo task del progetto, senza salvarlo né avviarlo. | Digitare il comando da solo: compaiono le opzioni del task, la coda resta invariata. Citare il comando in una spiegazione non cambia modalità. |
 | CMP-018 | F13 | «Programma l'invio al reset» apre sopra il campo il pannello di `/schedule` con «Al reset» preselezionato. Nessun invio o programmazione implicita. Restano validi MSG-001…006. | Pronunciare il comando, controllare la selezione, chiudere senza confermare: nessun messaggio programmato e nessun comando al modello. |
+| CMP-019 | F14 | Interpretare insieme, anche da un unico inserimento HEX, modalità, modello, ragionamento, direttive e programmazione iniziali. Precompilare i controlli modificabili, conservare la richiesta e i vincoli. Annullare l'interpretazione ripristina il dettato originale. | «Salva come task, usa Opus con ragionamento alto, fai una ricerca online sulle alternative a Monaco». Preparare il task con Ricerca, preservando la richiesta di ricerca. Nessun avvio. Provare anche «Programma l'invio al reset, riprendi il lavoro sul composer». |
+| CMP-020 | F14 | Riconoscere il lavoro su altro ramo dello stesso progetto e predisporre realmente il ramo esistente o crearne uno nuovo per l'esecuzione, non solo aggiungere una frase al prompt. Rispettare RAM-004/007/016/017/018/021. La dettatura da sola non modifica Git. | Dettare un task su un nuovo ramo da main mentre la copia principale è occupata. All'esecuzione verificare ramo, base e cartella effettivi dell'agente, senza toccare il lavoro in corso. Ripetere con ramo esistente senza duplicarlo. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -61,7 +65,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
-- S01/S02, CMP-015…018: definire il confine del comando iniziale, il trattamento del testo successivo e l'annullamento. Confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, negazioni e immagini riordinate. Decidere quali dati possono uscire prima dell'invio.
+- CMP-019/020: quando creare il ramo, come scegliere nome e base se omessi, gestire collisioni e mantenere il contesto se il ramo cambia. Nessuna autorizzazione implicita a commit, push o merge.
+- S01/S02, CMP-015…019: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, correzioni, negazioni, immagini riordinate e riferimenti ambigui. Decidere quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
 
 Riferimenti consultati il 2026-12-16: [OpenCode Go](https://opencode.ai/docs/go#decision-models) elenca Jev, Gemini Decision e GPT 6 Luna Decision. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) documenta l'API, non dimostra l'inclusione nell'abbonamento ChatGPT. Nessuna prova con credenziali utente.
