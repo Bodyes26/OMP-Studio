@@ -45,6 +45,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F27: «va messa anche nelle risposte»; «devo poter citare un pezzo adesso non posso selezionare il testo»; «cliccabile che mi apre file nell’editor o che posso aprire l’anteprima e quindi mi apre la pagina dell’anteprima». Priorità a file e anteprime nelle risposte di omp e Hermes.
 
+- F28: «Sì, mi torna tutto. Direi che possiamo chiudere R5 e passare a R6.» Approvati R5.10 e R5.11: collegamenti nelle risposte e selezione durante lo streaming. Chiusa la raccolta R5, non l’implementazione né la verifica. R6 parte da CMP-005/006.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -121,6 +123,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-040 | F27 | Nelle risposte si può selezionare, copiare e citare una parte del testo, anche attraverso riferimenti interattivi. La selezione non attiva i collegamenti. | Selezionare dalla metà di una frase alla successiva attraversando un badge file. Copiare e citare: solo il passaggio scelto, nome del file leggibile una volta, nessuna apertura dell’editor. |
 | CMP-041 | F27 | Nelle risposte di omp e Hermes i riferimenti univoci a file sono badge in linea. Un clic apre il file nell’editor alla riga o all’intervallo indicato, se presente. Nessuna apertura arbitraria tra omonimi. | Con due file omonimi, cliccare il percorso completo con riga e verificare file e posizione. Il solo nome ambiguo non seleziona il primo risultato. |
 | CMP-042 | F27 | Un riferimento a un’anteprima identificata riapre con un clic la pagina corrispondente in Studio, non il sorgente HTML né l’ultima anteprima per convenienza. | Generare due anteprime, tornare alla prima risposta e aprire il suo badge. Verificare che si veda la prima anteprima, anche se la seconda è quella attiva. |
+| CMP-043 | F28 | Un commit identificato apre il suo diff Git; un percorso riconosciuto delle impostazioni apre la sezione indicata. Nelle risposte usare riferimenti espliciti o risolti localmente, senza classificatore remoto. URL come link, comandi copiabili ma mai eseguiti al clic. | Aprire dalla risposta il diff di un commit precedente e poi Impostazioni → Accesso agenti. Copiare un comando senza eseguirlo. |
+| CMP-044 | F28 | La selezione resta stabile durante lo streaming, anche fra paragrafi, elenchi e badge. Si può copiare con Ctrl/Cmd+C o trascinare l’estratto nel composer per citarlo. | Selezionare dal primo paragrafo a una voce di elenco mentre continuano ad arrivare frammenti. Copiare e trascinare: stesso estratto, senza testo aggiunto né apertura del badge attraversato. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -134,7 +138,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 ## Decisioni aperte
 
-- CMP-040…042: valutare commit e sezioni delle impostazioni come ulteriori collegamenti, senza trasformare ogni termine tecnico in un badge.
+- R6, CMP-005: decidere dove si modificano le immagini e cosa rimane modificabile dopo aver applicato una censura.
 
 - CMP-038/039: concordare sintassi testuale e identificatori MCP, ricerca consentita e gestione dei riferimenti non risolti. Distinguere il prompt di un lavoro da un seguito nella chat o dalla risposta a un modulo Ask.
 
