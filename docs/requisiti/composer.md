@@ -24,6 +24,9 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F15: «rendere un prompt più strutturato e con i riferimenti già impostati per partire subito col lavoro con l’agente principale». Per la creazione del ramo: «quando parte il lavoro quindi B».
 - F16: «non vorrei […] un rallentamento […] per quel 90% delle volte che sto rispondendo brevemente a una chat o sto facendo una richiesta semplice che voglio vada diretta». Tenere pronto un modello rapido tramite omp è un’ipotesi da valutare, non una scelta tecnica.
 
+- F17: «se scrivo un messaggio un po' lungo o i primi riconoscimenti trovano possibili comandi facciamo partire il controllo intelligente»; «il messaggio è breve e il riconoscimento non trova nulla quindi lo manda subito».
+- F18: «teniamo il messaggio lì con nel composer indicando chiaramente che sta facendo classificazione», pulsante «premi nuovamente invio per mandare così»; «se premo di nuovo invio manda il messaggio grezzo», altrimenti «manderà il messaggio strutturato quando ha finito».
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -55,7 +58,10 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-020 | F14 | Riconoscere il lavoro su altro ramo dello stesso progetto e predisporre realmente il ramo esistente o crearne uno nuovo per l'esecuzione, non solo aggiungere una frase al prompt. Rispettare RAM-004/007/016/017/018/021. La dettatura da sola non modifica Git. | Dettare un task su un nuovo ramo da main mentre la copia principale è occupata. All'esecuzione verificare ramo, base e cartella effettivi dell'agente, senza toccare il lavoro in corso. Ripetere con ramo esistente senza duplicarlo. |
 | CMP-021 | F15 | Studio prepara per l’agente principale una prima richiesta strutturata con riferimenti risolti e vincoli conservati. Distingue la configurazione applicata dalle istruzioni ancora da eseguire. | Da un dettato su un task, un file e un ramo controllare il primo messaggio ricevuto da omp: riferimenti univoci utilizzabili senza ricerca preliminare, nessun comando duplicato né vincolo perso. |
 | CMP-022 | F15 | Per un task su un nuovo ramo, creare il ramo e l’eventuale worktree solo alla partenza effettiva. | Salvare un task al reset: nessuna modifica Git. Annullarlo non lascia cartelle. Alla partenza di un altro task verificare la cartella e il ramo prima del primo prompt. |
-| CMP-023 | F1, F16 | Risposte brevi e richieste semplici vanno direttamente all’agente, senza un turno preliminare di classificazione, anche se il modello facoltativo è configurato. | Con classificatore lento o offline inviare «sì, procedi» e una richiesta semplice in chat nuova. Confrontare tempi fino all’inoltro con funzione spenta e verificare zero richieste al classificatore. |
+| CMP-023 | F1, F16, F17 | Le richieste brevi senza segnali di comando vanno direttamente all’agente, senza un turno preliminare di classificazione, anche se il modello facoltativo è configurato. | Con classificatore lento o offline inviare «sì, procedi» e una richiesta breve e semplice in chat nuova. Confrontare tempi fino all’inoltro con funzione spenta e verificare zero richieste al classificatore. |
+| CMP-024 | F17 | Con assistenza attiva, avviare il controllo durante la composizione se il messaggio è lungo oppure se il riconoscimento locale individua possibili comandi. | Provare un dettato lungo inserito in blocco e «Task al reset con Opus» breve. In entrambi i casi il controllo si attiva anche se Invio segue subito l’inserimento. |
+| CMP-025 | F18 | Se il controllo non è concluso, il primo Invio lascia visibile il messaggio, indica la classificazione in corso e mostra sul pulsante «Premi nuovamente Invio per mandare così». Al completamento inviare il messaggio strutturato senza un altro gesto. La sola classificazione non autorizza l’invio. | Con risposta ritardata, premere una volta: nessuna partenza anticipata, poi un solo messaggio strutturato. Senza Invio la bozza resta nel campo. |
+| CMP-026 | F18 | Una seconda pressione distinta durante l’attesa invia subito il messaggio originale senza applicare l’interpretazione pendente. Nessun doppio invio o effetto tardivo sulla bozza successiva. | Premere due volte rapidamente, poi scrivere una nuova bozza e far arrivare la classificazione precedente: un solo invio grezzo, nuova bozza invariata. Tenere premuto Invio non vale come seconda pressione. |
 
 ## Passaggio proposto, non ancora eseguito
 
@@ -72,7 +78,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - S06/S35, CMP-010…014: definire errore di salvataggio e passaggio tra task in modifica. Lo spostamento fra progetti proposto da S06 è escluso da F2.
 - CMP-009: distinguere la disposizione di riferimento da un cambio del predefinito per nuove installazioni. Non sovrascrivere preferenze esistenti.
 - CMP-019/020/022: come scegliere nome e base se omessi, gestire collisioni e mantenere il contesto se il ramo cambia. Nessuna autorizzazione implicita a commit, push o merge.
-- CMP-021/023: quali segnali locali giustificano il modello rapido? Definire Invio durante l'analisi di un dettato completo, soprattutto se contiene istruzioni operative. Distinguere la preparazione del prompt dal Prewalk della sessione (PRW-001…006).
+- CMP-024…026: definire soglia, modifica della bozza in attesa, errore del classificatore e risultato che cambia azione (task, programmazione, ramo). Distinguere la preparazione del prompt dal Prewalk della sessione (PRW-001…006).
 - S01/S02, CMP-015…019: confrontare regole locali, classificazione locale e Jev facoltativo su dettati italiani con HEX, correzioni, negazioni, immagini riordinate e riferimenti ambigui. Decidere quali dati possono uscire prima dell'invio.
 - S08/S37/S40: definire dettaglio dell'anteprima, controlli locali, eventuale revisione a consumo e stime. Nessuna scelta di modello approvata.
 
