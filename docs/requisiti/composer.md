@@ -31,6 +31,8 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 
 - F20: «sì C assolutamente», conferma della proposta ibrida R5: miniatura e nome all’incolla, parole originali nelle citazioni, richiamo per nome e più riferimenti allo stesso allegato.
 
+- F21: «sì perfetto mi torna tutto ottimo ragionamento», conferma della proposta R5.1 su identità, riordino, modifica, spostamento, eliminazione, annullamento e badge in attesa di immagini.
+
 ## Requisiti attivi e prove da eseguire
 
 | ID | Fonte | Requisito | Scenario |
@@ -68,6 +70,14 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-026 | F18 | Una seconda pressione distinta durante l’attesa invia subito il messaggio originale senza applicare l’interpretazione pendente. Nessun doppio invio o effetto tardivo sulla bozza successiva. | Premere due volte rapidamente, poi scrivere una nuova bozza e far arrivare la classificazione precedente: un solo invio grezzo, nuova bozza invariata. Tenere premuto Invio non vale come seconda pressione. |
 | CMP-027 | F19 | Se si invia subito l’originale, anche una richiesta operativa può passare a omp: preservare l’intenzione completa. Studio non esegue in parallelo né in ritardo l’azione delegata. | Dettare «Salvami un task per domani per correggere il login» e premere due volte Invio durante il controllo. omp riceve la richiesta di accodare, non il solo «correggere il login». Verificare un solo task, nessuna esecuzione immediata della correzione e nessun secondo salvataggio da Studio. |
 | CMP-028 | F20 | All’incolla il badge mostra miniatura e nome automatico o personalizzato. I riferimenti riconosciuti nel testo mostrano la miniatura e conservano le parole scritte o dettate. Il nome assegnato permette di richiamare la foto più volte senza duplicarla. | Incollare due foto, chiamare la prima «Mac», poi dettare «Confronta la prima immagine con la seconda e torna a Mac». «la prima immagine» e «Mac» aprono la stessa foto. Nel messaggio inviato compaiono solo due allegati. |
+
+## Immagini nel testo — requisiti attivi, da verificare
+
+| ID | Fonte | Requisito | Scenario |
+| --- | --- | --- | --- |
+| CMP-029 | F21 | Ogni citazione segue l’immagine, non la posizione. Riordino e inserimento aggiornano gli ordinali; la rinomina aggiorna i riferimenti per nome. Spostare un badge nel testo non cambia la foto citata. | Citare «la prima immagine» (Mac) e «la seconda» (Windows), inserire una foto in testa: diventano «la seconda immagine» e «la terza». «Mac» resta invariato finché non si rinomina la foto. Trascinare la citazione e verificare la stessa associazione nell’anteprima di invio. |
+| CMP-030 | F21 | Sostituzione, censura e annotazione si riflettono in tutti i badge della foto. Cancellare una citazione non elimina l’allegato. Eliminare l’allegato segnala i riferimenti mancanti; annullare ripristina i collegamenti. | Citare due volte Mac, sostituire e censurare la foto: entrambe le miniature mostrano la copia aggiornata. Cancellare una citazione, poi eliminare Mac: il richiamo rimasto non passa a Windows. Annullare l’eliminazione e riaprire Mac dal richiamo. |
+| CMP-031 | F21 | Gli ordinali espliciti dettati prima delle foto creano badge tratteggiati con pulsante di inserimento. L’incolla riempie il primo posto disponibile; si può anche scegliere direttamente il badge da riempire. | Dettare «la prima immagine e la seconda» prima di allegare. Incollare due foto in sequenza. Ripetere riempiendo prima il secondo badge con un clic e poi incollando la prima foto: nessun duplicato né scambio. |
 
 ## Passaggio proposto, non ancora eseguito
 
