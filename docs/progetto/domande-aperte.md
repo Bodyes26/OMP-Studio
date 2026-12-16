@@ -90,3 +90,5 @@ La selezione da valutare ora è «50 / Solo OMP Studio». Mille rimane consultab
 Ruoli e preset di omp (dalla 19.6.1): con modelPreset impostato i ruoli effettivi delle nuove sessioni vengono dal preset, ma Studio (models_ops.rs, compositore, Ruoli, corsie) legge solo modelRoles. Va gestito modelPreset? [sessione 01a27d86]
 
 Composer (S01–S08): adottare una bozza strutturata con riferimenti stabili agli allegati, condividendo anteprima e conversione con S35/S37? Da concordare durata delle bozze e comportamento dei riferimenti dopo il riordino. [sessione 01a27e12]
+
+Composer, precisazione utente del 16/12: il progetto resta fisso. Come conservare la bozza chat quando dalla coda si modifica un task esistente nello stesso campo? Jev è solo da valutare, non autorizzato a ricevere bozze. [sessione 01a27e12]
