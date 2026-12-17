@@ -108,6 +108,9 @@ enum CaptureStart {
     // Su macOS la selezione e' nativa e non passa mai dall'overlay di Studio.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Overlay,
+    // Solo macOS segnala l'annullamento esplicito: l'overlay di Windows
+    // chiude l'operazione da se'.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Cancelled,
 }
 
@@ -1245,7 +1248,8 @@ mod win_capture {
         if lines == 0 {
             return Err("GetDIBits failed".to_string());
         }
-        for pixel in buffer.chunks_exact_mut(4) {
+        let (pixels, _) = buffer.as_chunks_mut::<4>();
+        for pixel in pixels {
             let blue = pixel[0];
             let green = pixel[1];
             let red = pixel[2];
