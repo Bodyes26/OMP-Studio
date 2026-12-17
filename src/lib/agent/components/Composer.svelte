@@ -12,19 +12,14 @@
 	import {
 		SUGGEST_WIDTH,
 		commandSuggestions,
-		fileSuggestions,
 		isSkillName,
 		suggestKeyAction
 	} from '#lib/agent/suggestItems.ts';
-	import {
-		loadProjectFiles,
-		rankFileCandidates,
-		extractTouchedFilesFromTranscript,
-		computeCaretAnchorLeft,
-		type RankedFileItem
-	} from '#lib/agent/fileMention.ts';
+	import { computeCaretAnchorLeft } from '#lib/agent/fileMention.ts';
+	import { reconcileDraft } from '../reconcileDraft.ts';
 	import {
 		parsePlainTextToSegments,
+		segmentsToWireText,
 		createFileBadgeElement,
 		createCommandBadgeElement,
 		type ComposerSegment,
@@ -92,7 +87,15 @@
 	import RoleMenu, { type RoleAssignment } from './RoleMenu.svelte';
 	import ContextPanel from './ContextPanel.svelte';
 	import AttachMenu from './AttachMenu.svelte';
-	import AttachmentThumb, { type ComposerAttachment } from './AttachmentThumb.svelte';
+	import type { ComposerAttachment } from './AttachmentThumb.svelte';
+	import ComposerCollection from './ComposerCollection.svelte';
+	import PromptAssist from './PromptAssist.svelte';
+	import SelectionTag from './SelectionTag.svelte';
+	import { taskHandoff, registerComposer, type TaskSeed } from '../taskHandoff.svelte.ts';
+	import { saveProjectDraft, deleteProjectDraft, type ProjectDraft } from '../projectDrafts.svelte.ts';
+	import { inspectPrompt } from '../inspection.svelte.ts';
+	import { referenceSuggestions } from '../referencePalette.ts';
+	import { requestCapture, isCaptureTarget } from '../capture.ts';
 	import SuggestPanel, { type SuggestionItem } from './SuggestPanel.svelte';
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import ComposerNoticeStrip from './ComposerNoticeStrip.svelte';
@@ -117,6 +120,7 @@
 	import { renderAnnotatedFrame } from '#lib/lab/annotateFrame.ts';
 	import { resolveLayout, itemsInZone, partitionToolbar } from '#lib/agent/commandCatalog/layout.ts';
 	import { COMMAND_MANIFEST } from '#lib/agent/commandCatalog/manifest/index.ts';
+	import { resolveCommandText } from '../commandCatalog/text.ts';
 	import type { CommandManifestEntry } from '#lib/agent/commandCatalog/types.ts';
 	import { flip } from 'svelte/animate';
 	import { scale } from 'svelte/transition';
@@ -132,7 +136,11 @@
 		IconPlan,
 		IconAside,
 		IconClose,
-		IconQuote
+		IconQuote,
+		IconCamera,
+		IconListTodo,
+		IconViewPreview,
+		IconChevronDown
 	} from '#lib/icons.ts';
 	import { btwQuotePreview, withBtwQuote } from '#lib/agent/btw.ts';
 	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
@@ -145,6 +153,8 @@
 		onNewChat,
 		onBeforeFirstPrompt,
 		shellOverride,
+		dock,
+		ask,
 		machineChoices = [],
 		onPickMachine
 	} = $props<{
@@ -162,6 +172,13 @@
 		 * il composer in modalita' ripetizione. La bozza resta nell'editor nascosto.
 		 */
 		shellOverride?: Snippet;
+		/** Stato della sessione fuso nel bordo superiore del riquadro: nessuna barra staccata. */
+		dock?: Snippet;
+		/**
+		 * Domanda aperta: prende il posto di editor e barra nello stesso riquadro.
+		 * La bozza resta montata e nascosta, cosi' la risposta non la perde.
+		 */
+		ask?: Snippet;
 		/**
 		 * Macchine su cui il progetto esiste, per l'indicatore sotto il composer
 		 * (R-MI-13). Vuoto o una sola voce: niente indicatore, la domanda non si
@@ -190,7 +207,7 @@
 	let rootEl = $state<HTMLDivElement | null>(null);
 	let editorRef = $state<ReturnType<typeof ComposerEditor> | null>(null);
 	let controlsStripEl = $state<HTMLDivElement | null>(null);
-	type MenuKind = 'attach' | 'role' | 'model' | 'thinking' | 'context' | 'sendMode' | null;
+	type MenuKind = 'mode' | 'attach' | 'role' | 'model' | 'thinking' | 'context' | 'sendMode' | null;
 	let activeMenu = $state<MenuKind>(null);
 	/** Sfogliatore aperto dal menu allega: `files` o `folders`. */
 	let attachPalette = $state<'files' | 'folders' | null>(null);
@@ -230,6 +247,142 @@
 	}
 
 	let attachments = $state<ComposerAttachment[]>([]);
+	let collection = $state<ComposerCollection>();
+	let assist = $state<PromptAssist>();
+	let waiting = $state(false);
+	let imagePicker = $state<HTMLInputElement>();
+	let restoredDraftId: string | undefined;
+	let savedSelection: unknown;
+	let attachmentSelection: unknown;
+	let taskSourceRevision = -1;
+	const suspended = $derived(taskHandoff.session === session);
+	const standardChat = $derived(!session.labConfig && !!switchFrom?.canonicalProjectPath && !switchFrom.external);
+	const interactive = $derived(visible && !suspended && !shellOverride && projectStore.activeId === session.projectKey);
+	async function suspend() {
+		if (!editorRef || isDraftEmpty()) return null;
+		savedSelection = editorRef.saveSelection();
+		const text = editorRef.getWireText(isSkillCommand);
+		if (session.entries.some((e: TranscriptEntry) => e.kind === 'user') || session.btw.quote || labNoteCount) {
+			return text.trim().slice(0, 110) || m.cmp_collection({count:attachments.length});
+		}
+		const revision = draftRevision;
+		const items = attachments;
+		const id = await saveProjectDraft({
+			projectId:session.projectKey, sessionKey:draftKey(), id:restoredDraftId, text,
+			attachments:$state.snapshot(items), segments:editorRef.getSegments()
+		});
+		if (revision !== draftRevision || items !== attachments) {
+			restoredDraftId = id;
+			throw new Error(m.cmp_changed());
+		}
+		restoredDraftId = undefined;
+		clear();
+		return null;
+	}
+
+	function consumeStoredDraft() {
+		if (!restoredDraftId) return;
+		const id = restoredDraftId;
+		restoredDraftId = undefined;
+		void deleteProjectDraft(id).catch(error => session.flashNotice('error',m.cmp_draft_error({error:String(error)})));
+	}
+
+	async function restoreStoredDraft(draft: ProjectDraft) {
+		if (!interactive || !editorRef || draft.projectId !== session.projectKey) return;
+		if (draft.sessionKey !== draftKey()) { session.flashNotice('warning', m.cmp_other_lane()); return; }
+		if (restoredDraftId === draft.id) { focus(); return; }
+		if (!isDraftEmpty()) {
+			if (await suspend()) { session.flashNotice('warning',m.cmp_finish_first()); return; }
+			if (!interactive || !editorRef) return;
+		}
+		attachments = draft.attachments;
+		restoredDraftId = draft.id;
+		await tick();
+		if (draft.segments.length) editorRef?.setSegments(draft.segments);
+		else editorRef?.setPlainText(draft.text, isSkillCommand);
+		editorRef?.focusEnd();
+	}
+
+	function prepareTask(seed: Omit<TaskSeed,'attachments'>) {
+		if (!standardChat || !interactive || submitting) return;
+		activeMenu = null;
+		savedSelection = editorRef?.saveSelection();
+		taskSourceRevision = draftRevision;
+		taskHandoff.prepare?.(session, {...seed,attachments:$state.snapshot(attachments)});
+	}
+
+	$effect(() => registerComposer(session,{
+		suspend,
+		resume() {
+			void tick().then(() => {
+				if (!interactive) return;
+				focus();
+				if (savedSelection) editorRef?.restoreSelection(savedSelection);
+				savedSelection = undefined;
+			});
+		},
+		consume() {
+			if (taskSourceRevision !== draftRevision) return;
+			consumeStoredDraft();
+			clear();
+		},
+		returnToChat(seed) {
+			const retained = new Set(seed.attachments.map(item => item.url));
+			releaseAttachments(attachments.filter(a => !retained.has(a.url)));
+			attachments = seed.attachments;
+			void tick().then(() => {
+				if (editorRef?.getWireText(isSkillCommand) !== seed.text) replaceDraft(seed.text);
+				editorRef?.focusEnd();
+			});
+		},
+		restore:restoreStoredDraft
+	}));
+
+	$effect(() => {
+		if (!interactive) return;
+		function quote(event: Event) { editorRef?.insertQuote((event as CustomEvent<{text:string}>).detail.text); }
+		function capture(event: Event) {
+			if (!isCaptureTarget(rootEl)) return;
+			void addFiles([(event as CustomEvent<File>).detail]);
+		}
+		function captureError(event: Event) {
+			if (!isCaptureTarget(rootEl)) return;
+			session.flashNotice('error',String((event as CustomEvent).detail || ''));
+		}
+		window.addEventListener('studio-quote',quote);
+		window.addEventListener('studio-capture',capture);
+		window.addEventListener('studio-capture-error',captureError);
+		return () => {
+			window.removeEventListener('studio-quote',quote);
+			window.removeEventListener('studio-capture',capture);
+			window.removeEventListener('studio-capture-error',captureError);
+		};
+	});
+
+	function replaceDraft(body: string) {
+		editorRef?.setSegments(reconcileDraft(currentSegments, body,isSkillCommand));
+	}
+
+	function captureImage(mode:'studio'|'area'|'window') {
+		activeMenu = null;
+		void requestCapture(mode).catch(error => session.flashNotice('error',String(error)));
+	}
+
+	function addDocuments(text:string, items: readonly ComposerAttachment[]) {
+		const paths = items.filter(a => a.path && a.kind !== 'image').map(a => `- ${a.path}`).join('\n');
+		return !paths ? text : text ? `${text}\n\n${m.chat_v2_composer_attachments_block()}\n${paths}` : paths;
+	}
+
+	function inspect() {
+		activeMenu = null;
+		const quote = session.btw.quote;
+		const prepared = quote ? withBtwQuote(quote.markdown,wireDraft) : wireDraft;
+		inspectPrompt({
+			original:wireDraft, prepared:session.withEditorContext(addDocuments(prepared,attachments)), attachments,
+			details:[activeRole,session.model?.name ?? session.model?.id,session.thinkingLevel].filter((v): v is string => !!v),
+			estimatedTokens:draftTokensEstimate,context:resolveContextWindow(session.contextUsage,session.model?.contextWindow)
+		});
+	}
 	// Note visive del Laboratorio («Indica e disegna»): solo nelle corsie Lab.
 	const labNotes = $derived(session.labConfig ? labVisualNotesFor(session) : null);
 	const labNoteCount = $derived(labNotes?.notes.length ?? 0);
@@ -295,7 +448,17 @@
 	const partitioned = $derived(partitionToolbar(toolbarPins));
 	const toolbarLeftPins = $derived(partitioned.left);
 	const toolbarRightPins = $derived(partitioned.right);
-	const toolbarCenterPins = $derived(partitioned.center);
+	// Prima le scelte del turno. I comandi di modalita' rimangono nel menu
+	// Chat quando tutte le pillole non starebbero accanto a modello e invio.
+	let toolbarWidth = $state(0);
+	const foldedPins = $derived(standardChat && toolbarWidth < 960
+		? partitioned.center.filter(pin => !pin.id.startsWith('ctl.') &&
+			(pin.id !== 'plan' || !session.plan.active) &&
+			(pin.id !== 'btw' || (!session.btw.open && !session.btw.busy)))
+		: []);
+	const toolbarCenterPins = $derived(foldedPins.length
+		? partitioned.center.filter(pin => !foldedPins.includes(pin))
+		: partitioned.center);
 	const manifestMap = $derived(new Map(COMMAND_MANIFEST.map((entry) => [entry.id, entry])));
 
 	/**
@@ -428,9 +591,6 @@
 	);
 
 
-	// La query non invalida la storia. Anche gli argomenti completati in
-	// streaming devono invece aggiornare i suggerimenti alla prossima lettura.
-	const touchedFiles = $derived(extractTouchedFilesFromTranscript(session.entries));
 
 	// Aggiornamento suggerimenti palette
 	$effect(() => {
@@ -442,32 +602,20 @@
 
 		const q = currentTrigger.query;
 		if (currentTrigger.kind === '@') {
-			const projectPath = projectStore.activeProject?.lane.workspacePath;
-			if (!projectPath) {
-				suggestItems = [];
-				return;
-			}
-
 			const trigger = currentTrigger;
-			void loadProjectFiles(projectPath, projectStore.machineOfPath(projectPath)).then((files) => {
-				// Una risposta arrivata dopo altri tasti non deve sovrascrivere
-				// la palette della query corrente (o riaprirne una chiusa).
-				if (
-					!currentTrigger ||
-					currentTrigger.kind !== trigger.kind ||
-					currentTrigger.query !== trigger.query ||
-					projectStore.activeProject?.lane.workspacePath !== projectPath
-				) {
-					return;
-				}
-				const context = {
-					activeFile: projectStore.activeProject?.lane.activeFile,
-					openFiles: projectStore.activeProject?.lane.openFiles,
-					touchedFiles
-				};
-				suggestItems = fileSuggestions(rankFileCandidates(q, files, context, 8));
-				suggestIndex = 0;
-			});
+			const target = session;
+			let stale = false;
+			const files = attachments;
+			const timer = setTimeout(() => {
+				void referenceSuggestions(target,q,files).then(items => {
+					if (stale || currentTrigger !== trigger || target !== session) return;
+					suggestItems = items;
+					suggestIndex = 0;
+				}).catch(() => {
+					if (!stale && currentTrigger === trigger) suggestItems = [];
+				});
+			}, q ? 65 : 0);
+			return () => { stale = true; clearTimeout(timer); };
 		} else {
 			suggestItems = commandSuggestions(allCommands, q);
 			suggestIndex = 0;
@@ -490,6 +638,7 @@
 		draftRevision;
 		return editorRef?.getSegments() ?? [];
 	});
+	const wireDraft = $derived(segmentsToWireText(currentSegments, isSkillCommand));
 	const activeCmdSeg = $derived(currentSegments.find((s) => s.t === 'cmd') as { t: 'cmd'; name: string } | undefined);
 	const activeCmdDef = $derived.by(() => {
 		if (!activeCmdSeg) return null;
@@ -520,26 +669,32 @@
 	);
 	const visualNoVisionWarning = $derived(hasVisualAttachments && !modelSupportsImages(session.model));
 
+	async function insertAsset(id: ComposerAttachment['id']) {
+		await tick();
+		if (!editorRef || !attachments.some(a => a.id === id)) return;
+		const result = editorRef.insertAttachment(id);
+		if (result?.kind !== 'filled-slot') return;
+		const from = attachments.findIndex(a => a.id === id);
+		const to = Math.min(attachments.length-1, result.ordinal-1);
+		if (from < 0 || from === to) return;
+		const next = attachments.slice();
+		next.splice(to,0,...next.splice(from,1));
+		attachments = next;
+	}
 	// Aggiunta file generici e immagini
 	export async function addFiles(files: FileList | File[]): Promise<void> {
 		const list = Array.from(files);
 		for (const file of list) {
+			let inserted: ComposerAttachment | undefined;
 			if (isImageFile(file)) {
 				const prep = await prepareImage(file);
 				if ('data' in prep) {
-					attachments = [
-						...attachments,
-						{
-							id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-							kind: 'image',
-							name: file.name,
-							size: file.size,
-							url: `data:${prep.mimeType};base64,${prep.data}`,
-							mimeType: prep.mimeType,
-							base64: prep.data,
-							tokens: 1600
-						}
-					];
+					inserted = {
+						id: crypto.randomUUID(), kind:'image', name:file.name,
+						size:Math.floor(prep.data.length * .75),
+						url:`data:${prep.mimeType};base64,${prep.data}`,
+						mimeType:prep.mimeType, base64:prep.data, tokens:1600
+					};
 				} else {
 					session.flashNotice('warning', prep.error);
 				}
@@ -566,24 +721,21 @@
 						machine: session.machineId
 					});
 					const objUrl = isVideo ? URL.createObjectURL(file) : undefined;
-					attachments = [
-						...attachments,
-						{
-							id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-							kind: isVideo ? 'video' : 'file',
-							name: staged.name,
-							size: staged.size,
-							url: objUrl,
-							path: staged.path,
-							tokens: isVideo ? 9000 : Math.min(40000, Math.round(staged.size / 4))
-						}
-					];
+					inserted = {
+						id:crypto.randomUUID(), kind:isVideo ? 'video' : 'file', name:staged.name,
+						size:staged.size, url:objUrl, path:staged.path,
+						tokens:isVideo ? 9000 : Math.min(40000, Math.round(staged.size / 4))
+					};
 				} catch (err) {
 					session.flashNotice(
 						'error',
 						m.chat_v2_composer_attachment_failed({ error: err instanceof Error ? err.message : String(err) })
 					);
 				}
+			}
+			if (inserted) {
+				attachments = [...attachments,inserted];
+				await insertAsset(inserted.id);
 			}
 		}
 	}
@@ -598,13 +750,19 @@
 	export async function addPaths(paths: readonly string[]): Promise<void> {
 		const list = uniquePaths(paths);
 		if (list.length === 0 || !editorRef) return;
-		editorRef.insertBadges(list.map((path) => createFileBadgeElement(path)));
 		for (const path of list) {
-			if (isPreviewableImagePath(path)) await attachImageFromPath(path);
+			if (isPreviewableImagePath(path)) {
+				const added = await attachImageFromPath(path);
+				if (added) {
+					await insertAsset(added.id);
+					continue;
+				}
+			}
+			editorRef?.insertBadges([createFileBadgeElement(path)]);
 		}
 	}
 
-	async function attachImageFromPath(path: string): Promise<void> {
+	async function attachImageFromPath(path: string): Promise<ComposerAttachment | undefined> {
 		const name = pathBaseName(path);
 		try {
 			const image = await invoke<DroppedImage>('chat_attachment_read_image', { path });
@@ -627,6 +785,7 @@
 					tokens: 1600
 				}
 			];
+			return attachments[attachments.length-1];
 		} catch (err) {
 			const code = readImageErrorCode(err);
 			// Il file resta citato per percorso: oltre 5 MB lo si dice, un file
@@ -688,10 +847,6 @@
 		return () => document.removeEventListener('pointerdown', onPointerDown, true);
 	});
 
-	function removeAttachment(id: string | number) {
-		releaseAttachments(attachments.filter((a) => a.id === id));
-		attachments = attachments.filter((a) => a.id !== id);
-	}
 
 	/** Gli URL blob dei video tengono in memoria l'intero file finche' non si revocano. */
 	function releaseAttachments(list: readonly ComposerAttachment[]): void {
@@ -710,6 +865,12 @@
 			const badge = createFileBadgeElement(item.item.path);
 			editorRef.replaceTrigger(badge, currentTrigger);
 			currentTrigger = null;
+		} else if (item.kind === 'reference') {
+			const selected = item.category === 'attachment' ? attachments.find(a => String(a.id) === item.id) : undefined;
+			editorRef.replaceTrigger(null,currentTrigger);
+			currentTrigger = null;
+			if (selected) editorRef.insertAttachment(selected.id,{forceInline:true});
+			else editorRef.insertReference(item.label,item.wire);
 		} else if (item.kind === 'cmd') {
 			const cmd = item.command;
 			const isImmediate =
@@ -859,7 +1020,7 @@
 	function handleWindowKeydown(e: KeyboardEvent) {
 		// `isImeComposing` copre anche WebView2/Safari, che consegnano il tasto
 		// di conferma della composizione con `isComposing` gia' falso.
-		if (!visible || e.defaultPrevented || isImeComposing(e)) return;
+		if (!visible || suspended || e.defaultPrevented || isImeComposing(e)) return;
 		const activeEl = document.activeElement;
 		const insideComposer = !!rootEl && activeEl instanceof Node && rootEl.contains(activeEl);
 		// Dentro il composer ci sono anche campi veri (ricerca modello,
@@ -972,17 +1133,18 @@
 		clearDraftText();
 	}
 
-	async function handleSubmit(isAlt = false) {
-		if (!editorRef || submitting || isDraftEmpty()) return;
+	async function handleSubmit(isAlt = false, prepared?: string) {
+		if (!editorRef || submitting || suspended || isDraftEmpty()) return;
+		if (prepared === undefined && !skipQuotaGate && !wireDraft.trimStart().startsWith('/') && assist?.submit(isAlt)) return;
 		submitting = true;
 		// Un nuovo invio chiude l'esito precedente, errori compresi.
 		session.dismissComposerNotice();
 		try {
-			let wireText = editorRef.getWireText(isSkillCommand);
+			let wireText = prepared ?? editorRef.getWireText(isSkillCommand);
 			// I comandi di Studio passano dal guscio prima di omp; cio' che il
 			// guscio non riconosce (skill, comandi delle estensioni) va a omp.
 			const route = routeComposerSubmit(wireText);
-			if (route.kind === 'studio' && onSlashCommand?.(route.raw)) {
+			if (prepared === undefined && route.kind === 'studio' && onSlashCommand?.(route.raw)) {
 				// Il comando consuma solo il testo: allegati e immagini restano per
 				// il prossimo messaggio invece di sparire senza essere mai partiti.
 				clearDraftText();
@@ -1008,6 +1170,7 @@
 				? onBeforeFirstPrompt
 				: undefined;
 			const sent = [...attachments];
+			const sentRevision = draftRevision;
 			// «Usa nel messaggio»: la citazione della domanda a margine entra
 			// nel contesto solo adesso, in testa al messaggio inviato.
 			const quote = session.btw.quote;
@@ -1038,13 +1201,7 @@
 					})
 				);
 			}
-			const stagedNonImages = sent.filter((a) => a.path && a.kind !== 'image');
-			if (stagedNonImages.length > 0) {
-				const pathsBlock = stagedNonImages.map((a) => `- ${a.path}`).join('\n');
-				wireText = wireText
-					? `${wireText}\n\n${m.chat_v2_composer_attachments_block()}\n${pathsBlock}`
-					: pathsBlock;
-			}
+			wireText = addDocuments(wireText,sent);
 			const imagesToSend: ImageContent[] = sent
 				.filter((a) => a.kind === 'image' && a.base64)
 				.map((a) => ({ type: 'image', data: a.base64!, mimeType: a.mimeType || 'image/jpeg' }));
@@ -1057,7 +1214,7 @@
 			const clearSent = () => {
 				if (cleared) return;
 				cleared = true;
-				clearAfterSend(sent);
+				if (draftRevision === sentRevision) clearAfterSend(sent);
 				if (quote && session.btw.quote === quote) session.btw.clearQuote();
 				sentNotes?.clear();
 			};
@@ -1119,6 +1276,7 @@
 
 
 	export function clear(): void {
+		collection?.reset();
 		clearDraftText();
 		releaseAttachments(attachments);
 		attachments = [];
@@ -1126,6 +1284,8 @@
 
 	/** Dopo l'invio restano gli allegati aggiunti mentre la richiesta era in volo. */
 	function clearAfterSend(sent: ComposerAttachment[]): void {
+		consumeStoredDraft();
+		collection?.reset();
 		clearDraftText();
 		releaseAttachments(sent);
 		attachments = remainingAfterSend(attachments, sent);
@@ -1233,7 +1393,7 @@
 
 <!-- Il trascinamento dal sistema operativo arriva come evento nativo di
      Tauri e lo gestisce Chat.svelte (addPaths): i gestori HTML non ricevono file. -->
-<div bind:this={rootEl} class="composer-root" class:hidden={!visible}>
+<div bind:this={rootEl} class="composer-root" class:hidden={!visible && !ask}>
 	<ComposerNoticeStrip {session} />
 	{#if !shellOverride}
 		<PrewalkCard {session} models={availableModels} {roleAssignments} />
@@ -1325,7 +1485,11 @@
 	{/if}
 
 	<!-- Riquadro principale del composer (nascosto, non smontato, sotto /loop) -->
-	<div class="composer-shell" class:dragging={dropTarget} class:planmode={planActive} class:shell-hidden={Boolean(shellOverride)}>
+	<div class="composer-shell" class:fresh={!hasAssistantTurn && !session.isStreaming} class:dragging={dropTarget} class:planmode={planActive} class:shell-hidden={Boolean(shellOverride) && !ask} class:answering={Boolean(ask)}>
+		{#if dock}{@render dock()}{/if}
+		{#if ask}
+			<div class="composer-ask-slot">{@render ask()}</div>
+		{/if}
 		<!-- Striscia informativa per comando/skill attivo con argomenti -->
 		{#if activeCmdDef}
 			<div class="cmd-strip rv-blur" style="--dur: 200ms; --blur: 4px;">
@@ -1370,19 +1534,38 @@
 			<LabNotesQueue notes={labNotes} />
 		{/if}
 
-		<!-- Riquadro allegati (miniature immagini, video e file) -->
-		{#if attachments.length > 0}
-			<div
-				class="attachments-row"
-				transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
-			>
-				{#each attachments as att (att.id)}
-					<AttachmentThumb
-						attachment={att}
-						onRemove={() => removeAttachment(att.id)}
-					/>
-				{/each}
-			</div>
+		<ComposerCollection
+			bind:this={collection}
+			bind:attachments
+			covered={currentSegments.some(s => (s.t === 'attachment' || s.t === 'attachmentRef') && s.id === attachments[0]?.id)}
+			onMention={text => editorRef?.insertPlainText(text)}
+			onInsert={id => {
+				if (attachmentSelection) editorRef?.restoreSelection(attachmentSelection);
+				editorRef?.insertAttachment(id,{forceInline:true});
+			}}
+			onError={reason => session.flashNotice('error',reason)}
+		/>
+		<input hidden type="file" accept="image/*" bind:this={imagePicker} onchange={() => {
+			if (!imagePicker?.files?.length) return;
+			void addFiles(Array.from(imagePicker.files));
+			imagePicker.value = '';
+		}} />
+		{#if standardChat && interactive}
+			<PromptAssist
+				bind:this={assist}
+				bind:waiting
+				{session}
+				projectId={session.projectKey}
+				text={wireDraft}
+				onTask={prepareTask}
+				onSchedule={body => {
+					scheduledMessages.open(session.sessionKey,{mode:'reset',text:body,custom:'',clock:'',invalid:''});
+					if (attachments.length) session.flashNotice('info',m.schedmsg_attachments_stay());
+				}}
+				onReady={(body,alt) => void handleSubmit(alt,body)}
+				onReplace={replaceDraft}
+			/>
+			<SelectionTag {session} />
 		{/if}
 
 		<!-- Striscia avviso per modelli senza supporto visione -->
@@ -1402,6 +1585,12 @@
 		<!-- Editor di testo a badge contenteditable -->
 		<ComposerEditor
 			bind:this={editorRef}
+			{attachments}
+			onAttachmentClick={(id,anchor) => {
+				attachmentSelection = editorRef?.saveSelection();
+				collection?.open(id,anchor);
+			}}
+			onMissingImage={() => imagePicker?.click()}
 			placeholder={placeholderText}
 			onSend={(isAlt) => handleSubmit(isAlt)}
 			onFilesPaste={(files) => void addFiles(files)}
@@ -1414,9 +1603,40 @@
 		/>
 
 		<!-- Barra inferiore: controlli modello, ruolo, allegati, contesto, invio -->
-		<div class="composer-toolbar">
+		<div class="composer-toolbar" bind:clientWidth={toolbarWidth}>
 			<!-- Azioni primarie fisse a sinistra: allegati e menzione @ (secondo il layout) -->
 			<div class="toolbar-left">
+				{#if standardChat}
+					<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="204px" className="composer-mode"
+						onToggle={() => activeMenu = activeMenu === 'mode' ? null : 'mode'} onClose={() => activeMenu = null}>
+						{#snippet trigger()}Chat <span class="chevron-indicator"><IconChevronDown /></span>{/snippet}
+						{#snippet children()}
+							<div class="mode-items">
+								<button type="button" role="menuitem" onclick={() => prepareTask({text:wireDraft})}><IconListTodo />{m.cmp_to_task()}</button>
+								<button type="button" role="menuitem" disabled={!canSend} onclick={inspect}><IconViewPreview />{m.cmp_inspect()}</button>
+								<button type="button" role="menuitem" disabled={!wireDraft.trim()} onclick={() => {activeMenu=null;assist?.improve()}}><IconSparkles />{m.cmp_improve()}</button>
+								{#if foldedPins.length}
+									<div class="mode-rule"></div>
+									{#each foldedPins as pin (pin.id)}
+										{@const entry = manifestMap.get(pin.id)}
+										{#if entry && (pin.id !== 'btw' || showBtwButton)}
+											<button type="button" role="menuitem"
+												disabled={pin.id === 'plan' ? session.plan.handingOff : isPinnedCommandDisabled(entry)}
+												onclick={() => {
+													activeMenu = null;
+													if (pin.id === 'btw') session.btw.toggle();
+													else if (pin.id === 'plan') void session.plan.toggle();
+													else handlePinnedCommand(entry);
+												}}>
+												{resolveCommandText(entry).title}
+											</button>
+										{/if}
+									{/each}
+								{/if}
+							</div>
+						{/snippet}
+					</MenuButton>
+				{/if}
 				{#each toolbarLeftPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
@@ -1442,6 +1662,13 @@
 										onPickFiles={() => openAttachPalette('files')}
 										onPickFolder={() => openAttachPalette('folders')}
 									/>
+									{#if session.machineId === LOCAL_MACHINE}
+										<div class="mode-items">
+											<button type="button" role="menuitem" onclick={() => captureImage('area')}><IconCamera />{m.cmp_area()}</button>
+											<button type="button" role="menuitem" onclick={() => captureImage('window')}><IconCamera />{m.cmp_window()}</button>
+											<button type="button" role="menuitem" onclick={() => captureImage('studio')}><IconCamera />{m.cmp_studio()}</button>
+										</div>
+									{/if}
 								{/snippet}
 							</MenuButton>
 						{:else if pin.id === 'ctl.mention'}
@@ -1537,7 +1764,7 @@
 								open={activeMenu === 'role'}
 								title={m.chat_v2_composer_role_title()}
 								hasPopup="listbox"
-								width="420px"
+								width="300px"
 								onToggle={() => (activeMenu = activeMenu === 'role' ? null : 'role')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -1606,7 +1833,7 @@
 								title={m.chat_v2_composer_thinking_title()}
 								hasPopup="dialog"
 								contentRole="dialog"
-								width="320px"
+								width="224px"
 								onToggle={() => (activeMenu = activeMenu === 'thinking' ? null : 'thinking')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -1649,6 +1876,12 @@
 
 			<!-- Parte destra: Finestra di contesto e Pulsante Invio/Stop -->
 			<div class="toolbar-right">
+				{#if standardChat && canSend}
+					<div class="draft-actions" transition:chatReveal={{duration:150,distance:2}}>
+						<button type="button" class="composer-icon-btn" title={m.cmp_improve()} aria-label={m.cmp_improve()} disabled={!wireDraft.trim()} onclick={() => assist?.improve()}><IconSparkles /></button>
+						<button type="button" class="composer-icon-btn" title={m.cmp_inspect()} aria-label={m.cmp_inspect()} onclick={inspect}><IconViewPreview /></button>
+					</div>
+				{/if}
 				{#each toolbarRightPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
@@ -1745,6 +1978,9 @@
 					</button>
 				{/if}
 				<span class="sr-only" aria-live="polite">{stopArmed ? m.chat_v2_composer_stop_armed_announce() : ''}</span>
+				{#if waiting}
+					<button class="send-original" type="button" onclick={() => handleSubmit(false)}>{m.cmp_send_original()}</button>
+				{/if}
 				<div class="send-split-group">
 						<button
 							type="button"
@@ -1940,6 +2176,27 @@
 		display: none;
 	}
 
+	/* La domanda sostituisce editor e barra; il dock di stato resta visibile. */
+	/* :global perche' i figli vengono anche da altri componenti (editor, dock). */
+	.composer-shell.answering > :global(:not(.composer-ask-slot):not(.composer-dock)) {
+		display: none !important;
+	}
+
+	.composer-ask-slot {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		animation: ask-in 260ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+	}
+
+	@keyframes ask-in {
+		from { opacity: 0; transform: translateY(6px); filter: blur(3px); }
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.composer-ask-slot { animation: none; }
+	}
+
 	.cmd-strip {
 		display: flex;
 		align-items: center;
@@ -1977,13 +2234,6 @@
 	.cmd-strip-hint {
 		color: var(--ink-faint);
 		margin-left: auto;
-	}
-
-	.attachments-row {
-		display: flex;
-		gap: var(--space-2);
-		overflow-x: auto;
-		padding: 10px 14px 2px;
 	}
 
 	.vision-warning-strip {
@@ -2026,8 +2276,41 @@
 	}
 
 	/* Un po' piu' d'aria in alto separa la barra dal testo senza linee. */
-	.composer-toolbar {
-		padding: 6px 8px 8px;
+	.composer-toolbar { padding: 6px 10px 10px; gap:4px }
+	.composer-shell {
+		border-radius:calc(var(--radius-2xl) + 3px);
+		--editor-min-height:36px;
+		--editor-max-height:clamp(96px,32vh,360px);
+	}
+	.composer-shell.fresh {--editor-min-height:62px; --text-chat:var(--text-lg)}
+	.composer-shell :global(.composer-editable) {transition:min-height var(--dur-slow) var(--ease-out)}
+	@container (max-width:380px) {
+		.composer-shell.fresh {--editor-min-height:44px;--text-chat:var(--text-prose)}
+	}
+	.composer-shell:focus-within {box-shadow:var(--shadow-dock),0 0 0 2px color-mix(in oklab,var(--brand) 9%,transparent)}
+	.toolbar-left :global(.menu-button.composer-mode) {background:var(--bg-hover);color:var(--ink);gap:4px;font-weight:500;border-radius:var(--radius-md)}
+	.mode-items {display:grid;padding:4px;--icon-size:15px}
+	.mode-rule {height:1px;margin:4px 6px;background:var(--line)}
+	.mode-items button {display:flex;align-items:center;gap:9px;padding:8px 10px;background:none;border:0;border-radius:var(--radius-md);color:var(--ink);cursor:pointer;font-size:var(--text-body);transition:background var(--dur-fast) var(--ease-out)}
+	.mode-items button:hover {background:var(--bg-hover)}
+	.mode-items button:disabled {opacity:.45;cursor:default}
+	.draft-actions {display:flex}
+	.send-original {position:absolute;bottom:calc(100% + 6px);right:0;border:1px solid var(--line);border-radius:var(--radius-xl);padding:7px 12px;color:var(--brand-ink);background:var(--bg-raised);font-size:var(--text-label);box-shadow:var(--shadow-dock);cursor:pointer;z-index:2}
+	@container (max-width:660px) {
+		.draft-actions,.toolbar-right .context-numbers,.btw-pill-label {display:none}
+		.toolbar-controls-strip .model-name-label {max-width:100px}
+		.toolbar-controls-strip :global(.menu-button) {padding-inline:5px}
+	}
+	@container (min-width:471px) and (max-width:565px) {
+		.role-name,.thinking-label {display:none}
+	}
+	@container (max-width:470px) {
+		.composer-toolbar {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px}
+		.toolbar-controls-strip {grid-row:1;grid-column:1/-1}
+		.toolbar-left,.toolbar-right {grid-row:2}
+		.toolbar-left {min-width:0;overflow-x:auto;scrollbar-width:none}
+		.toolbar-divider {display:none}
+		.toolbar-controls-strip .role-name,.toolbar-controls-strip .thinking-label {display:inline}
 	}
 
 	.toolbar-left {
@@ -2262,8 +2545,7 @@
 	}
 
 	.thinking-popover {
-		padding: var(--space-3) var(--space-4) var(--space-4);
-		--slider-ring: var(--bg-raised);
+		padding: 10px 15px 15px;
 	}
 
 	.thinking-unsupported {
@@ -2349,7 +2631,7 @@
 	.send-split-group {
 		display: flex;
 		align-items: center;
-		background: var(--ink);
+		background: var(--brand);
 		border-radius: var(--radius-full);
 		overflow: hidden;
 	}
@@ -2362,8 +2644,9 @@
 			opacity var(--dur-fast) var(--ease-out),
 			scale var(--dur-fast) var(--ease-out);
 	}
+	.send-btn.main {background:var(--brand);color:var(--on-brand);width:32px;height:32px}
 	.send-btn.main:hover:not(:disabled) {
-		background: color-mix(in oklab, var(--ink) 88%, var(--bg-base));
+		background: color-mix(in oklab, var(--brand) 88%, var(--ink));
 	}
 	.send-btn.stop:hover {
 		background: color-mix(in oklab, var(--danger) 88%, var(--bg-base));
@@ -2430,8 +2713,8 @@
 		height: 28px;
 		/* Piu' spazio a destra: la pillola arrotonda l'estremita' del chevron. */
 		padding: 0 7px 0 4px;
-		background: var(--ink);
-		color: var(--bg-base);
+		background: var(--brand);
+		color: var(--on-brand);
 		border: none;
 		border-radius: 0;
 		border-left: 1px solid color-mix(in oklch, var(--bg-base) 25%, transparent);

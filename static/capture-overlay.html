@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OMP Studio Capture</title>
+<style>
+	:root {
+		--capture-accent: #8ab4ff;
+		--capture-ink: #f4f6fb;
+		--capture-panel: rgba(16, 18, 24, 0.86);
+		--capture-dim: rgba(8, 10, 14, 0.42);
+	}
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		background: transparent;
+		user-select: none;
+		cursor: crosshair;
+		font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+	}
+	body.mode-window { cursor: pointer; }
+	#shade {
+		position: fixed;
+		inset: 0;
+		background: var(--capture-dim);
+		pointer-events: none;
+	}
+	#shade.hidden { display: none; }
+	#selection {
+		position: fixed;
+		display: none;
+		border: 2px solid var(--capture-accent);
+		border-radius: 2px;
+		box-shadow: 0 0 0 100vmax var(--capture-dim);
+		pointer-events: none;
+	}
+	#window-highlight {
+		position: fixed;
+		display: none;
+		border: 2px solid var(--capture-accent);
+		border-radius: 14px;
+		background: rgba(138, 180, 255, 0.08);
+		pointer-events: none;
+	}
+	#hint {
+		position: fixed;
+		top: 22px;
+		left: 50%;
+		transform: translateX(-50%);
+		padding: 9px 16px;
+		border-radius: 999px;
+		background: var(--capture-panel);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		color: var(--capture-ink);
+		font-size: 13px;
+		line-height: 1.35;
+		letter-spacing: 0.01em;
+		box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+		pointer-events: none;
+		max-width: min(80vw, 560px);
+		text-align: center;
+	}
+	#size, #window-label {
+		position: fixed;
+		display: none;
+		padding: 4px 8px;
+		border-radius: 6px;
+		background: var(--capture-panel);
+		color: var(--capture-ink);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		pointer-events: none;
+		max-width: min(60vw, 420px);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	#window-label {
+		padding: 5px 10px;
+		font-size: 12px;
+	}
+	#error {
+		display: none;
+		position: fixed;
+		inset: auto 0 32px 0;
+		margin: 0 auto;
+		width: fit-content;
+		max-width: 80vw;
+		padding: 8px 14px;
+		border-radius: 8px;
+		background: var(--capture-panel);
+		color: var(--capture-ink);
+		font-size: 13px;
+		pointer-events: none;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		* { transition: none !important; animation: none !important; }
+	}
+</style>
+</head>
+<body>
+<div id="shade" aria-hidden="true"></div>
+<div id="selection" aria-hidden="true"></div>
+<div id="window-highlight" aria-hidden="true"></div>
+<div id="hint" role="status"></div>
+<div id="size" aria-hidden="true"></div>
+<div id="window-label" aria-hidden="true"></div>
+<div id="error" role="alert"></div>
+<script>
+(() => {
+	const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke
+		? window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__)
+		: null;
+	const shade = document.getElementById('shade');
+	const selection = document.getElementById('selection');
+	const highlight = document.getElementById('window-highlight');
+	const hint = document.getElementById('hint');
+	const sizeLabel = document.getElementById('size');
+	const windowLabel = document.getElementById('window-label');
+	const errorBox = document.getElementById('error');
+
+	let context = null;
+	let committing = false;
+	let dragging = false;
+	let startX = 0;
+	let startY = 0;
+	let currentX = 0;
+	let currentY = 0;
+	let hovered = null;
+
+	function showError(message) {
+		errorBox.textContent = message;
+		errorBox.style.display = message ? 'block' : 'none';
+	}
+
+	function cancel() {
+		if (committing) return;
+		committing = true;
+		if (invoke) {
+			invoke('capture_overlay_cancel').catch(() => window.close());
+		} else {
+			window.close();
+		}
+	}
+
+	function rectFromPoints(x1, y1, x2, y2) {
+		const left = Math.max(0, Math.min(x1, x2));
+		const top = Math.max(0, Math.min(y1, y2));
+		const right = Math.min(window.innerWidth, Math.max(x1, x2));
+		const bottom = Math.min(window.innerHeight, Math.max(y1, y2));
+		return {
+			x: left,
+			y: top,
+			width: Math.max(0, right - left),
+			height: Math.max(0, bottom - top)
+		};
+	}
+
+	function drawSelection() {
+		const rect = rectFromPoints(startX, startY, currentX, currentY);
+		selection.style.display = 'block';
+		selection.style.left = rect.x + 'px';
+		selection.style.top = rect.y + 'px';
+		selection.style.width = rect.width + 'px';
+		selection.style.height = rect.height + 'px';
+		shade.classList.add('hidden');
+		sizeLabel.style.display = 'block';
+		sizeLabel.textContent = Math.round(rect.width) + ' x ' + Math.round(rect.height);
+		const sizeX = Math.min(window.innerWidth - 120, Math.max(8, rect.x + 10));
+		const sizeY = rect.y >= 32 ? rect.y - 26 : Math.min(window.innerHeight - 28, rect.y + rect.height + 6);
+		sizeLabel.style.left = sizeX + 'px';
+		sizeLabel.style.top = sizeY + 'px';
+		return rect;
+	}
+
+	function updateHover(event) {
+		if (!context || context.mode !== 'window' || !context.windows) return;
+		const x = event.clientX;
+		const y = event.clientY;
+		const found = context.windows.find((win) =>
+			x >= win.x && x <= win.x + win.width && y >= win.y && y <= win.y + win.height
+		);
+		if (found) {
+			hovered = found;
+			highlight.style.display = 'block';
+			highlight.style.left = found.x + 'px';
+			highlight.style.top = found.y + 'px';
+			highlight.style.width = found.width + 'px';
+			highlight.style.height = found.height + 'px';
+			windowLabel.textContent = found.title || '';
+			windowLabel.style.display = found.title ? 'block' : 'none';
+			const labelX = Math.min(window.innerWidth - 260, Math.max(8, found.x + 8));
+			const labelY = found.y >= 32 ? found.y - 28 : Math.min(window.innerHeight - 28, found.y + 8);
+			windowLabel.style.left = labelX + 'px';
+			windowLabel.style.top = labelY + 'px';
+		} else {
+			hovered = null;
+			highlight.style.display = 'none';
+			windowLabel.style.display = 'none';
+		}
+	}
+
+	function commitArea(rect) {
+		if (!invoke || committing) return;
+		if (rect.width < 4 || rect.height < 4) {
+			selection.style.display = 'none';
+			shade.classList.remove('hidden');
+			sizeLabel.style.display = 'none';
+			return;
+		}
+		committing = true;
+		invoke('capture_overlay_commit', {
+			mode: 'area',
+			hwnd: null,
+			x: rect.x,
+			y: rect.y,
+			width: rect.width,
+			height: rect.height
+		}).catch((error) => {
+			committing = false;
+			showError(typeof error === 'string' ? error : 'Cattura non riuscita');
+		});
+	}
+
+	function commitWindow(win) {
+		if (!invoke || committing || !win) return;
+		committing = true;
+		invoke('capture_overlay_commit', {
+			mode: 'window',
+			hwnd: win.hwnd,
+			x: 0,
+			y: 0,
+			width: 0,
+			height: 0
+		}).catch((error) => {
+			committing = false;
+			showError(typeof error === 'string' ? error : 'Cattura non riuscita');
+		});
+	}
+
+	window.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			cancel();
+		}
+	});
+	window.addEventListener('contextmenu', (event) => {
+		event.preventDefault();
+		cancel();
+	});
+
+	window.addEventListener('pointerdown', (event) => {
+		if (!context || context.mode !== 'area' || event.button !== 0 || committing) return;
+		event.preventDefault();
+		dragging = true;
+		startX = Math.max(0, Math.min(window.innerWidth, event.clientX));
+		startY = Math.max(0, Math.min(window.innerHeight, event.clientY));
+		currentX = startX;
+		currentY = startY;
+		selection.style.display = 'none';
+		sizeLabel.style.display = 'none';
+	});
+	window.addEventListener('pointermove', (event) => {
+		if (!context) return;
+		if (context.mode === 'area') {
+			if (!dragging) return;
+			currentX = Math.max(0, Math.min(window.innerWidth, event.clientX));
+			currentY = Math.max(0, Math.min(window.innerHeight, event.clientY));
+			drawSelection();
+		} else {
+			updateHover(event);
+		}
+	});
+	window.addEventListener('pointerup', (event) => {
+		if (!context) return;
+		if (context.mode === 'area') {
+			if (!dragging) return;
+			dragging = false;
+			currentX = Math.max(0, Math.min(window.innerWidth, event.clientX));
+			currentY = Math.max(0, Math.min(window.innerHeight, event.clientY));
+			const rect = drawSelection();
+			commitArea(rect);
+		} else if (context.mode === 'window' && event.button === 0) {
+			if (!hovered) updateHover(event);
+			commitWindow(hovered);
+		}
+	});
+	window.addEventListener('pointercancel', () => {
+		if (dragging) {
+			dragging = false;
+			selection.style.display = 'none';
+			shade.classList.remove('hidden');
+			sizeLabel.style.display = 'none';
+		}
+	});
+
+	function start() {
+		if (!invoke) {
+			showError('Overlay capture non disponibile');
+			return;
+		}
+		invoke('capture_overlay_context').then((ctx) => {
+			context = ctx;
+			document.body.classList.toggle('mode-window', ctx.mode === 'window');
+			hint.textContent = ctx.hint || '';
+		}).catch((error) => {
+			showError(typeof error === 'string' ? error : 'Overlay capture non disponibile');
+			setTimeout(cancel, 900);
+		});
+	}
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', start, { once: true });
+	} else {
+		start();
+	}
+})();
+</script>
+</body>
+</html>

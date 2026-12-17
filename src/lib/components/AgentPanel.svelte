@@ -9,6 +9,8 @@
 	import { taskStore, type AgentView } from '#lib/stores/tasks.svelte.ts';
 	import { rulesStore } from '#lib/stores/rules.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
+	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import ProjectDraftsList from './ProjectDraftsList.svelte';
 	import { isLaneRoutable, type AutomationBlock, type AutomationGate } from '#lib/agent/automationGate.ts';
 	import QueueTaskItem from './QueueTaskItem.svelte';
 	import MissedScheduleBanner from './schedule/MissedScheduleBanner.svelte';
@@ -21,6 +23,7 @@
 
 	let {
 		projectPath,
+		projectId = null,
 		gate,
 		actionError,
 		currentSessionId,
@@ -36,6 +39,8 @@
 		pendingSessionId = null
 	}: {
 		projectPath: string;
+		/** Id del progetto per le bozze; se manca si ricava dal percorso. */
+		projectId?: string | null;
 		gate: AutomationGate;
 		actionError: string | null;
 		currentSessionId: string | null;
@@ -58,6 +63,17 @@
 	} = $props();
 
 	const tasks = $derived(taskStore.tasksFor(projectPath).filter((t) => t.status !== 'dispatching'));
+	const draftProjectId = $derived.by(() => {
+		if (projectId) return projectId;
+		// Senza id esplicito si preferisce la copia attiva (o locale): una gemella
+		// remota con lo stesso percorso non deve mostrare le bozze sbagliate.
+		const active = projectStore.activeProject;
+		if (active?.canonicalProjectPath === projectPath) return active.id;
+		const local = projectStore.projects.find(
+			(project) => !project.machineId && project.canonicalProjectPath === projectPath
+		);
+		return local?.id ?? projectPath;
+	});
 	const view = $derived(isExternal ? 'sessions' : taskStore.viewFor(projectPath));
 	const frictionCount = $derived(rulesStore.suggestionsFor(projectPath).length);
 	const isCardView = $derived((settingsStore.appearance.queueView ?? 'compact') === 'cards');
@@ -248,6 +264,7 @@
 			<!-- Reset passato a Studio chiuso: i task programmati aspettano una scelta. -->
 			<MissedScheduleBanner {tasks} />
 
+			<div class="queue-scroll">
 			<ul class="queue-list" class:queue-cards={isCardView} aria-label={m.queue_drawer_heading()}>
 				{#if tasks.length === 0}
 					<li class="empty-task-container">
@@ -294,6 +311,10 @@
 					{/each}
 				{/if}
 			</ul>
+			<!-- Le bozze restano fuori dalla lista eseguibile: nessun avvio, solo
+			     ripristino nel composer ed eliminazione esplicita (CMP-010..014). -->
+			<ProjectDraftsList projectIds={[draftProjectId]} />
+			</div>
 		</div>
 	{:else if view === 'sessions'}
 		<div id="panel-agent-sessions" role="tabpanel" aria-labelledby="tab-agent-sessions" class="panel-tab-body">
@@ -495,13 +516,21 @@
 		min-height: 0;
 	}
 
+	.queue-scroll {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		display: flex;
+		flex-direction: column;
+	}
+
 	.queue-list {
 		list-style: none;
 		margin: 0;
 		padding: 0 0 var(--space-2) 0;
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
+		flex: none;
 	}
 
 	.queue-list.queue-cards {

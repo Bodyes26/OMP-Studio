@@ -15,6 +15,15 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - Mentre l'agente del Laboratorio aspetta il brief, puoi rivederlo, approvarlo conservando la cronologia oppure con compattazione, chiedere modifiche o chiuderlo direttamente dalla chat principale. L'agente Lab riparte dalla scelta fatta, senza cambiare chat né approvazioni automatiche (R-LAB-09).
 - All'avvio Studio segnala e apre la sessione in corso su un'altra macchina per il progetto ripristinato, anche se il collegamento arriva dopo (R-MI-91).
+- Composer rinnovato: allegati e immagini diventano badge nel punto del testo, con riferimenti per nome o ordinale («la seconda foto»), posti tratteggiati da riempire, citazioni brevi in linea e lunghe a blocco ripiegabile, raccolta degli allegati con rinomina, sostituzione e annulla (CMP-015…016, CMP-028…037).
+- Palette `@` unificata per file, cartelle, rami, commit, task, anteprime, messaggi e simboli, con riferimenti `@ref:` validi anche via MCP (CMP-038, CMP-039).
+- Menu «Chat» nel composer con Prepara task, Anteprima della richiesta e Migliora; sotto i 960 px le modalità vi confluiscono, mentre ruolo, modello e ragionamento restano visibili (CMP-004, CMP-055).
+- «Prepara task» apre il task sopra la chat senza metterlo in coda: si salva o si avvia solo con un gesto esplicito, e «Torna alla chat» riporta testo e allegati (CMP-003, CMP-019).
+- Assistente della richiesta facoltativo: comandi dettati («salva come task», «programma al reset», modello, ragionamento, ramo), classificazione dei messaggi lunghi e riscrittura a tre livelli con confronto; il doppio Invio manda il testo così com'è e i messaggi brevi non passano mai dal modello (CMP-008, CMP-017…027, CMP-051…058).
+- Bozze dei primi messaggi conservate per progetto e riapribili dall'elenco (CMP-010…014).
+- Editor foto nella colonna: punti numerati, aree, frecce, note, ritaglio e censura definitiva, con richiami `@foto[nome#n]` nel testo (CMP-045…048).
+- Cattura dello schermo dal composer e da scorciatoia globale configurabile: Studio, area o finestra (CMP-049).
+- Nella conversazione: richiesta precedente fissata in alto a destra, tacche cronologiche accanto alla barra di scorrimento con anteprima e salto, riferimenti a file, righe, anteprime, commit e impostazioni come pillole cliccabili, selezione con «Cita / Copia» stabile anche durante lo streaming (CMP-040…044).
 
 - Modelli gratuiti come ruolo `free`: Studio scopre i modelli gratuiti di OpenRouter, Kilo, OpenCode Go, FreeAI, Requesty e degli altri provider del catalogo, li prova con una vera chiamata a uno strumento e tiene il pool in `modelRoles.free` con la sua catena, senza proxy. I modelli escono da soli quando finisce il periodo gratuito, cambiano prezzo, spariscono o sono bloccati nella regione; con la quota giornaliera esaurita scendono in fondo fino al reset, e un errore durante il lavoro sposta il modello guasto prima del subagente successivo. Agente `free`, interruttori per far girare `scout`, `sonic` e gli altri subagenti sui gratuiti, automazioni e lavori in background su `free-auto` con ripiego su `tiny`, progetti esclusi. Si attiva dal nuovo passo «Modelli gratuiti» del setup o da Impostazioni → Modelli → Gratuiti, dove ogni provider spiega requisiti, limiti, privacy e regione (FREE-001…032).
 - Ogni ramo git è una pill della barra dei rami, che abbia un worktree, stia nella copia principale o non abbia ancora una cartella. Il clic apre il ramo nella copia principale se è libera, altrimenti in un worktree con l'avviso e «Porta nella copia principale». «+N» apre l'elenco completo con ricerca: rami locali, remoti e delle altre macchine (RAM-001, RAM-004, RAM-005, RAM-017).
@@ -25,6 +34,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- La domanda dell'agente prende il posto del composer nello stesso riquadro, e obiettivo, todo, subagenti e coda vivono nel bordo superiore del composer invece che in una barra separata; niente più contatori a zero.
+- Nuovo ordine predefinito delle colonne: File, Agente, Editor (CMP-009).
 - Nessun limite di agenti simultanei: il terzo agente parte subito, senza conferma e senza coda (RAM-002).
 - Scorrendo i progetti con Ctrl+Tab, Ctrl+Maiusc+Tab o il salto per numero tenendo premuto il modificatore, tessere e chat seguono ogni passo, mentre albero dei file, editor, anteprime del Laboratorio e letture Git partono solo per il progetto su cui ti fermi, al rilascio. I progetti attraversati non preparano più nulla e nel frattempo albero ed editor mostrano righe neutre, mai il contenuto di un altro progetto (PERF-017).
 - Catalogo comandi allineato a omp 19.7: nuovo `/refresh` per applicare subito le modifiche in attesa al contesto; `/modelpreset` spiega che il preset vale per le nuove sessioni e aggiunge `clear`; `/reload-plugins` rimanda a `/refresh` per le modifiche al contesto.

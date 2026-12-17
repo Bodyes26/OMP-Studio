@@ -7,11 +7,12 @@
 	import { themeStore } from '#lib/stores/theme.svelte.ts';
 	import {
 		settingsStore,
+		DEFAULT_SETTINGS,
 		type LayoutMode,
 		type QueueViewVariant,
 	} from '#lib/stores/settings.svelte.ts';
 	import { activeQuotaStore } from '#lib/stores/activeQuota.svelte.ts';
-	import { DEFAULT_COLUMN_ORDER, filesOnRight, moveColumn, type ColumnRole } from '#lib/panelGeometry.ts';
+	import { filesOnRight, moveColumn, type ColumnRole } from '#lib/panelGeometry.ts';
 	import { THEME_GROUPS, THEMES, swatchesFor, anchorsFor, type ThemeMode } from '#lib/theme.ts';
 	import { IconCheck, IconSearch, IconClose, IconChevronLeft, IconChevronRight } from '#lib/icons.ts';
 	import Switch from '#lib/ui/Switch.svelte';
@@ -54,7 +55,7 @@
 	}
 
 	const columnOrder = $derived(settingsStore.general.columnOrder);
-	const isDefaultColumnOrder = $derived(columnOrder.every((role, i) => role === DEFAULT_COLUMN_ORDER[i]));
+	const isDefaultColumnOrder = $derived(columnOrder.every((role, i) => role === DEFAULT_SETTINGS.general.columnOrder[i]));
 	// Le classi delle anteprime in miniatura: la chat usa il tono del terminale gia' esistente.
 	const MINI_CLASS: Record<ColumnRole, string> = { files: 'side', editor: 'editor', agent: 'terminal' };
 	const columnLabel = (role: ColumnRole) => role === 'files'
@@ -221,7 +222,7 @@
 				type="button"
 				class="ui-button ui-button-secondary"
 				disabled={isDefaultColumnOrder}
-				onclick={() => settingsStore.patchGeneral({ columnOrder: [...DEFAULT_COLUMN_ORDER] })}
+				onclick={() => settingsStore.patchGeneral({ columnOrder: [...DEFAULT_SETTINGS.general.columnOrder] })}
 			>{m.settings_appearance_columns_reset()}</button>
 		</div>
 		<ol class="column-order" aria-label={m.settings_appearance_columns_aria()}>

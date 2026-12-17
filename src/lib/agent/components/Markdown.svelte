@@ -29,10 +29,15 @@
 		onOpenFile
 	}: {
 		tokens?: Token[];
-		onOpenFile?: (path: string) => void;
+		onOpenFile?: (path: string, line?: number | null) => void;
 	} = $props();
+
+	function plainInlineTokens(text: string): Token[] {
+		return [{ type: 'text', raw: text, text } as Token];
+	}
 </script>
 
+<div class="markdown-scope" data-quote-scope>
 {#each tokens as token, i (`${i}:${token.type}`)}
 	{#if token.type === 'heading'}
 		{#if token.depth === 1}
@@ -148,7 +153,7 @@
 			{#if 'tokens' in token && token.tokens && token.tokens.length > 0}
 				<MarkdownInline tokens={token.tokens} {onOpenFile} />
 			{:else}
-				{token.text}
+				<MarkdownInline tokens={plainInlineTokens(token.text)} {onOpenFile} />
 			{/if}
 		</div>
 	{:else if 'tokens' in token && token.tokens}
@@ -156,9 +161,10 @@
 			<MarkdownInline tokens={token.tokens} {onOpenFile} />
 		</div>
 	{:else if 'text' in token && typeof token.text === 'string'}
-		<p class="paragraph">{token.text}</p>
+		<p class="paragraph"><MarkdownInline tokens={plainInlineTokens(token.text)} {onOpenFile} /></p>
 	{/if}
 {/each}
+</div>
 
 <style>
 	.heading {
@@ -261,8 +267,13 @@
 	/* L'ultimo blocco dentro una voce di elenco o una citazione non aggiunge
 	   margine: il distacco lo danno gia' la rotaia e il margine della voce. */
 	.item-content > :global(:last-child),
-	.blockquote > :global(:last-child) {
+	.blockquote > :global(:last-child),
+	:global(.markdown-scope) > :global(:last-child) {
 		margin-bottom: 0;
+	}
+
+	.markdown-scope {
+		display: contents;
 	}
 
 

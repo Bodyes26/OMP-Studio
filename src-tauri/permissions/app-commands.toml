@@ -311,7 +311,9 @@ commands.allow = [
 identifier = "allow-prompt-suggestions"
 description = "Generazione dei suggerimenti di risposta nel composer: chiamata effimera al modello leggero configurato"
 commands.allow = [
-    "generate_prompt_suggestions"
+    "generate_prompt_suggestions",
+    "run_prompt_helper",
+    "cancel_prompt_helper"
 ]
 
 [[permission]]
@@ -568,6 +570,17 @@ commands.allow = [
     "exec_job_cancel"
 ]
 
+[[permission]]
+identifier = "allow-capture"
+description = "Catture dello schermo, selezione di area o finestra e scorciatoia globale configurabile"
+commands.allow = [
+    "capture_request",
+    "capture_set_shortcut",
+    "capture_overlay_context",
+    "capture_overlay_commit",
+    "capture_overlay_cancel"
+]
+
 [[set]]
 identifier = "studio-app"
 description = "Comandi nativi del guscio Studio, escluso l'updater che ha un set dedicato"
@@ -590,6 +603,7 @@ permissions = [
     "allow-rules-and-skills",
     "allow-task-directives",
     "allow-prompt-suggestions",
+    "allow-capture",
     "allow-lane-naming",
     "allow-task-titles",
     "allow-project-docs",

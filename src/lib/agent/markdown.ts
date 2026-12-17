@@ -8,6 +8,7 @@
 
 import { Marked, marked, type Token, type Tokens } from 'marked';
 import { findFileMentions, matchFileMentionAt } from './fileMentionSyntax.ts';
+import { findReferences, parseReferenceAt, type ReferenceKind as CanonicalReferenceKind } from './referenceSyntax.ts';
 
 export type { Token, Tokens };
 
@@ -280,6 +281,21 @@ export interface CommandMentionToken {
 	name: string;
 }
 
+/** Riferimento canonico `@ref:<tipo>:<locator>` condiviso con palette e MCP. */
+export interface CanonicalReferenceToken {
+	type: 'canonicalReference';
+	raw: string;
+	kind: CanonicalReferenceKind;
+	locator: string;
+}
+
+/** Citazione breve «...» inserita dal composer nel messaggio utente. */
+export interface InlineQuoteToken {
+	type: 'inlineQuote';
+	raw: string;
+	text: string;
+}
+
 // Istanza separata: le menzioni valgono solo nel testo scritto dall'utente
 // (bolle, anteprime dei task), non nelle risposte del modello o dei tool.
 // Come estensione di marked, e non come passata sul testo, la menzione vince
@@ -289,15 +305,54 @@ const mentionMarked = new Marked({
 	breaks: true,
 	extensions: [
 		{
+			name: 'canonicalReference',
+			level: 'inline',
+			start: (src: string) => findReferences(src)[0]?.start,
+			tokenizer(src: string): CanonicalReferenceToken | undefined {
+				const match = parseReferenceAt(src, 0);
+				if (!match) return undefined;
+				return {
+					type: 'canonicalReference',
+					raw: match.raw,
+					kind: match.kind,
+					locator: match.locator
+				};
+			}
+		},
+		{
 			name: 'fileMention',
 			level: 'inline',
 			start: (src: string) => findFileMentions(src)[0]?.start,
 			tokenizer(src: string, tokens: Token[]): FileMentionToken | undefined {
+				// `@ref:` e' un riferimento canonico, non un percorso di file.
+				if (src.startsWith('@ref:')) return undefined;
 				// La @ vale solo a inizio testo o dopo uno spazio (niente email).
 				const previous = tokens.at(-1)?.raw;
 				if (previous && !/\s$/.test(previous)) return undefined;
 				const match = matchFileMentionAt(src);
 				return match ? { type: 'fileMention', raw: match.raw, path: match.path } : undefined;
+			}
+		},
+		{
+			name: 'inlineQuote',
+			level: 'inline',
+			start: (src: string) => {
+				let from = src.indexOf('«');
+				while (from >= 0) {
+					const close = src.indexOf('»', from + 1);
+					if (close < 0) return undefined;
+					if (!src.slice(from + 1, close).includes('\n')) return from;
+					from = src.indexOf('«', from + 1);
+				}
+				return undefined;
+			},
+			tokenizer(src: string): InlineQuoteToken | undefined {
+				if (src.charCodeAt(0) !== 0xab /* « */) return undefined;
+				const close = src.indexOf('»', 1);
+				if (close < 0) return undefined;
+				const inner = src.slice(1, close);
+				if (inner.includes('\n') || !inner.trim()) return undefined;
+				return { type: 'inlineQuote', raw: src.slice(0, close + 1), text: inner };
 			}
 		},
 		{

@@ -163,7 +163,7 @@
 	z-index: var(--z-sticky);
 	display: flex;
 	flex-direction: column;
-	gap: var(--space-1);
+	gap: var(--space-2);
 	padding-top: var(--space-3);
 	background: var(--bg-sunken);
 }
@@ -180,40 +180,146 @@
 	--editor-max-height: 160px;
 }
 
-.composer-attachments {
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--space-2);
-	padding: 10px 14px 0;
+/* Il campo del nuovo task segue la direzione Conversazione III: una sagoma
+   piu' ampia, aria fra testo e controlli e pulsanti in linea. Il container
+   misura il campo, non la finestra: le query restano corrette anche quando
+   la Companion viene ridimensionata. */
+.quick-task-section .composer-area {
+	container-type: inline-size;
+	container-name: companion-composer;
 }
 
-.composer-divider {
+.quick-task-section .composer-area > .composer-shell {
+	--quick-task-radius: calc(var(--radius-2xl) + var(--space-2));
+	border-color: var(--line-strong);
+	border-radius: var(--quick-task-radius);
+	outline: 4px solid transparent;
+	outline-offset: 0;
+	transition:
+		border-color var(--dur-fast) var(--ease-out),
+		box-shadow var(--dur-base) var(--ease-out),
+		outline-color var(--dur-fast) var(--ease-out);
+}
+
+.quick-task-section .composer-area > .composer-shell:focus-within {
+	border-color: var(--brand);
+	outline-color: color-mix(in oklch, var(--brand) 16%, transparent);
+	box-shadow: var(--shadow-raise);
+}
+
+.quick-task-section .composer-area > .composer-shell.dragging {
+	border-color: var(--brand-ink);
+	box-shadow: inset 0 0 0 2px color-mix(in oklch, var(--brand) 25%, transparent);
+}
+
+.quick-task-section .composer-drop-overlay {
+	border-radius: inherit;
+}
+
+.quick-task-section .composer-attachments {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-3) var(--space-4) 0;
+}
+
+.quick-task-section .composer-divider {
 	flex: none;
 	width: 1px;
-	height: 16px;
+	height: 18px;
 	margin: 0 var(--space-1);
 	background: var(--line);
 }
 
-/* I suggerimenti insegnano la sintassi: si stringono prima dell'invio. */
-.token-hints {
-	flex: 1;
+.quick-task-section .composer-toolbar {
 	display: flex;
 	align-items: center;
-	gap: var(--space-1);
-	min-width: 0;
-	overflow: hidden;
+	flex-wrap: wrap;
+	column-gap: 3px;
+	row-gap: var(--space-1);
+	padding: var(--space-1) var(--space-3) var(--space-3);
 }
 
-.token-hint {
+.quick-task-section .composer-toolbar-left {
+	display: inline-flex;
+	align-items: center;
+	gap: 1px;
 	flex: none;
 }
 
-.token-char {
-	margin-right: 3px;
+.quick-task-section .composer-toolbar .composer-icon-btn {
+	width: 34px;
+	height: 34px;
+	border-radius: var(--radius-lg);
+	--icon-size: 16px;
+}
+
+.quick-task-section .composer-toolbar-end {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: var(--space-1) var(--space-2);
+	flex: 0 1 auto;
+	margin-left: auto;
+	min-width: 0;
+	max-width: 100%;
+}
+
+/* I suggerimenti insegnano la sintassi: pillole in linea che scorrono quando
+   lo spazio non basta, senza schiacciare mai il salvataggio. */
+.quick-task-section .token-hints {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	flex: 1 1 140px;
+	min-width: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+}
+
+.quick-task-section .token-hints::-webkit-scrollbar {
+	display: none;
+}
+
+.quick-task-section .token-hints > * {
+	flex: none;
+}
+
+.quick-task-section .token-hint {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+	min-height: 28px;
+	max-width: none;
+	padding: 2px var(--space-2);
+	border-color: transparent;
+	background: transparent;
+	color: var(--ink-muted);
+	font-size: var(--text-caption);
+	line-height: 1.4;
+	white-space: nowrap;
+}
+
+.quick-task-section .token-hint:hover:not(:disabled) {
+	border-color: var(--line);
+	background: var(--bg-hover);
+	color: var(--ink);
+}
+
+.quick-task-section .token-char {
+	margin-right: 0;
 	font-family: var(--font-mono);
 	font-weight: 600;
 	color: var(--ink-faint);
+}
+
+.quick-task-section .token-hint:hover:not(:disabled) .token-char {
+	color: var(--ink-muted);
 }
 
 /* Righe di traccia sotto il campo: stato, esito, errori, note del parse.
@@ -221,6 +327,10 @@
 .composer-notes {
 	display: flex;
 	flex-direction: column;
+}
+
+.composer-notes:empty {
+	display: none;
 }
 
 .composer-note {
@@ -799,20 +909,95 @@
 }
 
 .action-submit {
-	min-height: 28px;
-	padding: 4px 10px;
+	--icon-size: 15px;
+	min-height: 34px;
+	padding: 0 var(--space-4);
 	gap: 6px;
-	font-size: var(--text-label);
+	border-radius: var(--radius-full);
+	font-size: var(--text-body);
+	font-weight: 550;
+	line-height: 1.2;
 	white-space: nowrap;
 	flex: none;
 }
 
 .capture-destination {
-	font-size: var(--text-caption);
+	display: inline-flex;
+	align-items: center;
+	min-width: 0;
+	max-width: 100%;
+	min-height: 28px;
+	padding: 0 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-full);
 	color: var(--ink-muted);
-	margin-left: auto;
-	margin-right: 8px;
+	font-size: var(--text-label);
+	line-height: 1.4;
+}
+
+.capture-destination-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* In poco spazio i controlli restano tutti raggiungibili: prima si stringono
+   icone e pulsanti, poi i suggerimenti mostrano il solo simbolo (il nome
+   resta nell'aria-label e nel tooltip). */
+@container companion-composer (max-width: 480px) {
+	.quick-task-section .composer-toolbar {
+		padding-inline: var(--space-2);
+		column-gap: 2px;
+	}
+
+	.quick-task-section .composer-toolbar .composer-icon-btn {
+		width: 32px;
+		height: 32px;
+	}
+
+	.quick-task-section .action-submit {
+		min-height: 32px;
+		padding-inline: var(--space-3);
+	}
+
+	.quick-task-section .composer-toolbar .metadata-badge {
+		max-width: 180px;
+	}
+}
+
+@container companion-composer (max-width: 410px) {
+	.quick-task-section .composer-toolbar {
+		padding-inline: var(--space-2);
+	}
+
+	.quick-task-section .composer-toolbar .composer-icon-btn {
+		width: 30px;
+		height: 30px;
+	}
+
+	.quick-task-section .token-hint {
+		min-width: 28px;
+		padding-inline: var(--space-2);
+		justify-content: center;
+	}
+
+	.quick-task-section .token-hint-label {
+		display: none;
+	}
+
+	.quick-task-section .composer-divider {
+		margin-inline: 2px;
+	}
+
+	.quick-task-section .action-submit {
+		min-height: 30px;
+		padding-inline: var(--space-3);
+	}
+
+	.quick-task-section .composer-toolbar .metadata-badge {
+		max-width: 150px;
+	}
 }
 
 @media (max-width: 768px) {

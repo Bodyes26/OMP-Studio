@@ -20,7 +20,14 @@ import {
 import type { StreamingBehavior, QueueMode, InterruptMode, CacheWarmingMode } from '#lib/agent/wire.ts';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { broadcastToWindows, listenFromWindows } from './windowBridge';
-import { DEFAULT_COLUMN_ORDER, readColumnOrder, type ColumnRole } from '#lib/panelGeometry.ts';
+import { readColumnOrder, type ColumnRole } from '#lib/panelGeometry.ts';
+import {
+	DEFAULT_CAPTURE_SHORTCUT,
+	isCaptureMode,
+	sanitizeCaptureShortcut,
+	type CaptureMode
+} from '#lib/shortcuts/captureShortcut.ts';
+export type { CaptureMode };
 import type { ComposerLayout, PinnedCommand, ComposerZone, ComposerForm } from '#lib/agent/commandCatalog/types.ts';
 import {
 	type BackgroundJobId,
@@ -80,7 +87,7 @@ export type ChatReveal = 'blur' | 'stream' | 'final';
 export type { StreamingBehavior, QueueMode, InterruptMode, CacheWarmingMode };
 
 
-export type SettingsSection = 'general' | 'appearance' | 'accessibility' | 'notifications' | 'projectBar' | 'workspace' | 'tasks' | 'models' | 'suggestions' | 'companion' | 'github' | 'doctor' | 'commands' | 'devices' | 'agentAccess' | 'backgroundJobs' | 'stats';
+export type SettingsSection = 'general' | 'appearance' | 'accessibility' | 'notifications' | 'projectBar' | 'workspace' | 'tasks' | 'models' | 'suggestions' | 'companion' | 'capture' | 'github' | 'doctor' | 'commands' | 'devices' | 'agentAccess' | 'backgroundJobs' | 'stats';
 /** Dispositivo da aprire nel dettaglio della sezione «Dispositivi» (R-MI-52). */
 export type DeviceTarget = { kind: 'computer' | 'phone'; id: string };
 /** Stile del messaggio della notifica di sistema. */
@@ -221,6 +228,16 @@ export interface SuggestionSettings {
 	timeoutMs: number;
 }
 
+/** Cattura schermo (CMP-049): scorciatoia globale e modo scelto dalla scorciatoia. */
+export interface CaptureSettings {
+	/** Registra la scorciatoia globale a livello di sistema. */
+	enabled: boolean;
+	/** Acceleratore canonico accettato da `global_hotkey`. */
+	shortcut: string;
+	/** Modo usato dalla scorciatoia globale; gli altri restano nel menu del composer. */
+	defaultMode: CaptureMode;
+}
+
 export interface StudioSettings {
 	projectBar: ProjectBarSettings;
 	editor: EditorSettings;
@@ -234,6 +251,7 @@ export interface StudioSettings {
 	notifications: NotificationSettings;
 	accessibility: AccessibilitySettings;
 	appearance: AppearanceSettings;
+	capture: CaptureSettings;
 	github: GithubSettings;
 	composerLayout: ComposerLayout | null;
 }
@@ -295,7 +313,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		chatReveal: 'blur',
 		showInternalAgentMessages: false,
 		layoutMode: 'auto',
-		columnOrder: [...DEFAULT_COLUMN_ORDER],
+		columnOrder: ['files', 'agent', 'editor'],
 		sidebarCollapsed: false,
 		labSidebarCollapsed: true,
 		defaultStreamingBehavior: 'steer',
@@ -324,6 +342,11 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		},
 		queueView: 'compact',
 		companionSpotlightDismiss: 'esc-only'
+	},
+	capture: {
+		enabled: true,
+		shortcut: DEFAULT_CAPTURE_SHORTCUT,
+		defaultMode: 'area'
 	},
 	composerLayout: null
 };
@@ -413,6 +436,7 @@ export function parseSettings(value: unknown): StudioSettings {
 	const notif = (record.notifications && typeof record.notifications === 'object' ? record.notifications : {}) as Record<string, unknown>;
 	const access = (record.accessibility && typeof record.accessibility === 'object' ? record.accessibility : {}) as Record<string, unknown>;
 	const appearance = (record.appearance && typeof record.appearance === 'object' ? record.appearance : {}) as Record<string, unknown>;
+	const capture = (record.capture && typeof record.capture === 'object' ? record.capture : {}) as Record<string, unknown>;
 	const quotaChip = (appearance.quotaChip && typeof appearance.quotaChip === 'object' ? appearance.quotaChip : {}) as Record<string, unknown>;
 	const quotaPopover = (appearance.quotaPopover && typeof appearance.quotaPopover === 'object' ? appearance.quotaPopover : {}) as Record<string, unknown>;
 	const d = DEFAULT_SETTINGS;
@@ -471,7 +495,7 @@ export function parseSettings(value: unknown): StudioSettings {
 			chatReveal: pick(general.chatReveal, ['blur', 'stream', 'final'] as const, d.general.chatReveal),
 			showInternalAgentMessages: bool(general.showInternalAgentMessages, d.general.showInternalAgentMessages),
 			layoutMode: pick(general.layoutMode, ['auto', 'horizontal', 'vertical'] as const, d.general.layoutMode),
-			columnOrder: readColumnOrder(general.columnOrder) ?? [...DEFAULT_COLUMN_ORDER],
+			columnOrder: readColumnOrder(general.columnOrder) ?? [...d.general.columnOrder],
 			sidebarCollapsed: bool(general.sidebarCollapsed, d.general.sidebarCollapsed),
 			labSidebarCollapsed: bool(general.labSidebarCollapsed, d.general.labSidebarCollapsed),
 			defaultStreamingBehavior: pick(
@@ -513,6 +537,11 @@ export function parseSettings(value: unknown): StudioSettings {
 				['esc-only', 'esc-and-blur'] as const,
 				d.appearance.companionSpotlightDismiss
 			),
+		},
+		capture: {
+			enabled: bool(capture.enabled, d.capture.enabled),
+			shortcut: sanitizeCaptureShortcut(capture.shortcut, d.capture.shortcut),
+			defaultMode: isCaptureMode(capture.defaultMode) ? capture.defaultMode : d.capture.defaultMode
 		},
 		composerLayout: sanitizeComposerLayout(record.composerLayout)
 	};
@@ -571,8 +600,11 @@ class SettingsStore {
 		queueView: DEFAULT_SETTINGS.appearance.queueView,
 		companionSpotlightDismiss: DEFAULT_SETTINGS.appearance.companionSpotlightDismiss
 	});
+	capture = $state<CaptureSettings>({ ...DEFAULT_SETTINGS.capture });
 	github = $state<GithubSettings>({ ...DEFAULT_SETTINGS.github });
 	composerLayout = $state<ComposerLayout | null>(DEFAULT_SETTINGS.composerLayout);
+	/** Errore dell'ultima registrazione della scorciatoia globale, mostrato nelle impostazioni. */
+	captureShortcutError = $state<string | null>(null);
 	/** Vero quando il disco e' stato letto: prima di allora valgono i default. */
 	ready = $state(false);
 
@@ -640,6 +672,13 @@ class SettingsStore {
 		this.ready = true;
 		perfMark('boot', 'settings ready');
 
+		// La cattura si iscrive quando lo store e' pronto: caricare il modulo
+		// da qui evita di dover ricordare l'inizializzazione in +page e lascia
+		// comunque una sola registrazione nel backend.
+		void import('#lib/agent/capture.ts')
+			.then((module) => module.initCapture())
+			.catch(() => {});
+
 		// La Companion e' una webview separata con la propria copia di questo
 		// store: senza questo ascolto una preferenza cambiata nel centro
 		// impostazioni (per esempio il layout della Companion) arriverebbe solo
@@ -663,9 +702,11 @@ class SettingsStore {
 		this.notifications = parsed.notifications;
 		this.accessibility = parsed.accessibility;
 		this.appearance = parsed.appearance;
+		this.capture = parsed.capture;
 		this.github = parsed.github;
 		this.composerLayout = parsed.composerLayout;
 		cacheSnapshot(parsed);
+		this.notifyCaptureSync();
 	}
 
 	private save = debounce(async () => {
@@ -683,6 +724,7 @@ class SettingsStore {
 			general: $state.snapshot(this.general),
 			accessibility: $state.snapshot(this.accessibility),
 			appearance: $state.snapshot(this.appearance),
+			capture: $state.snapshot(this.capture),
 			github: $state.snapshot(this.github),
 			composerLayout: $state.snapshot(this.composerLayout)
 		};
@@ -816,6 +858,52 @@ class SettingsStore {
 	patchCompanionSpotlightDismiss(companionSpotlightDismiss: CompanionSpotlightDismiss) {
 		this.appearance.companionSpotlightDismiss = companionSpotlightDismiss;
 		this.save();
+	}
+
+	patchCapture(patch: Partial<CaptureSettings>) {
+		if (patch.enabled !== undefined) this.capture.enabled = patch.enabled;
+		if (patch.shortcut !== undefined) {
+			this.capture.shortcut = sanitizeCaptureShortcut(patch.shortcut);
+		}
+		if (patch.defaultMode !== undefined && isCaptureMode(patch.defaultMode)) {
+			this.capture.defaultMode = patch.defaultMode;
+		}
+		this.save();
+		this.notifyCaptureSync();
+	}
+
+	/**
+	 * Il backend registra la scorciatoia su richiesta del frontend: chi la
+	 * possiede (`agent/capture.ts`) si iscrive qui e riceve subito lo stato
+	 * corrente, poi ogni modifica. Senza iscritti la preferenza resta salvata
+	 * e verra' applicata appena il modulo si inizializza.
+	 */
+	registerCaptureSync(
+		handler: (settings: CaptureSettings) => Promise<{ ok: boolean; error?: string } | void> | void
+	): void {
+		this.captureSyncHandler = handler;
+		this.notifyCaptureSync();
+	}
+
+	private captureSyncHandler:
+		| ((settings: CaptureSettings) => Promise<{ ok: boolean; error?: string } | void> | void)
+		| null = null;
+	private captureSyncSeq = 0;
+
+	private notifyCaptureSync(): void {
+		const handler = this.captureSyncHandler;
+		if (!handler) return;
+		const seq = ++this.captureSyncSeq;
+		const snapshot: CaptureSettings = { ...$state.snapshot(this.capture) };
+		void Promise.resolve(handler(snapshot))
+			.then((result) => {
+				if (seq !== this.captureSyncSeq) return;
+				this.captureShortcutError = result && !result.ok ? (result.error ?? null) : null;
+			})
+			.catch((error) => {
+				if (seq !== this.captureSyncSeq) return;
+				this.captureShortcutError = error instanceof Error ? error.message : String(error);
+			});
 	}
 
 	setTaskDirectives(directives: TaskDirective[]) {
@@ -1067,6 +1155,10 @@ class SettingsStore {
 		}
 		if (section === 'companion') {
 			this.appearance.companionSpotlightDismiss = DEFAULT_SETTINGS.appearance.companionSpotlightDismiss;
+		}
+		if (!section || section === 'capture') {
+			this.capture = { ...DEFAULT_SETTINGS.capture };
+			this.notifyCaptureSync();
 		}
 		if (!section || section === 'github') this.github = { ...DEFAULT_SETTINGS.github };
 		if (!section || section === 'backgroundJobs') {

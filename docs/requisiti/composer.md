@@ -59,6 +59,16 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 - F36: «quando ho aperto un progetto per la prima volta» e «dalle impostazioni rapide del progetto […] col clic col tasto destro nella top bar»; «sicuramente è uno strumento di ispezione», approvazione R7.5.
 - F37: «nel momento in cui lo attivi, scegli il modello […] un modello, fallback che vuole»; «Sì, sì, va bene» alla proposta R8.1…3: avviso unico, consumi, prestazioni e configurazione semplice o avanzata.
 
+- F38, 2026-12-16: «il mio primo messaggio fosse comunque visibile in alto a destra […] tipo time machine», «Togliamo poi la scritta "Studio" e il logo sopra ogni messaggio e il modello lo lasciamo vicino alle statistiche».
+- F39, 2026-12-16: «la domanda […] sostituisce il composer», «coda 0 non vorrei mai vederlo», «nell'icona preferisco le barre tipo ricezione cellulare», «manca anche il logo del provider vicino al modello». Proposta Conversazione III approvata come direzione, non come vincolo sulle dimensioni.
+- F40, 2026-12-16: «tieni a mente anche il motion design, tutto bello animato fluido nulla a scatto». Adattare anche colonna stretta e dettati lunghi direttamente nell'app.
+
+| ID | Fonte | Requisito attivo | Scenario da verificare |
+| --- | --- | --- | --- |
+| CMP-059 | F38 | Richiesta del turno ancorata quando fuori vista, tacche navigabili per messaggio, identità del modello nel riepilogo. | Attraversare una risposta con 150 operazioni, saltare al turno precedente e tornare alla domanda senza duplicazioni. |
+| CMP-060 | F39 | Stato integrato solo se popolato; domanda sostitutiva. Ruolo, modello con logo, barre e slider compatto nei colori del tema. | Accodare e ritirare l'ultimo messaggio, aprire una domanda e cambiare livello con tastiera e trascinamento. |
+| CMP-061 | F40 | Transizioni fluide e riducibili, controlli raggiungibili anche in poco spazio. | Ridimensionare mentre si compongono 500 parole con cinque foto; ripetere a movimento ridotto. |
+
 ## Requisiti e prove da eseguire — attivi salvo sostituzioni indicate
 
 | ID | Fonte | Requisito | Scenario |
@@ -172,7 +182,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-057 | F37 | Separare nelle statistiche le richieste e i consumi dell’assistente da quelli dell’agente principale, distinguendo attività senza doppi conteggi. | Classificare, migliorare e inviare: confrontare con gli utilizzi comunicati dal provider, inclusa una bozza mai inviata. |
 | CMP-058 | F37 | Nessuna chiamata per carattere; riuso a parità di contenuto e contesto, annullamento delle analisi superate. Nessuna interferenza con il turno principale né perdita della bozza in caso di errore. | Durante lo streaming modificare un dettato, cambiare progetto e simulare risposta tardiva e indisponibilità. Misurare digitazione e invio rispetto all’assistente spento. Nessuna modifica alla nuova bozza. |
 
-## Passaggio proposto, non ancora eseguito
+## Passaggio nell'app — nessuna dismissione autorizzata
 
 | ID | Esito previsto | Destinazione o vincolo |
 | --- | --- | --- |
@@ -181,6 +191,24 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | COM-005, COM-011 | Mantenuto | Continuità fra macchine e scelta di file sulla macchina della sessione non sono invio ad altro progetto. |
 | ASK-006, ASK-009, ASK-013, ASK-014 | Mantenuto | Note e foto delle domande restano associate alla richiesta, non diventano messaggi della chat. |
 | PERF-007, PERF-017 | Mantenuto | Digitazione disponibile all'avvio, cambio rapido di progetto senza mescolare bozze né perdere focus. |
+
+## Stato dell'implementazione (2026-12-17)
+
+Implementato nel codice dell'app; verificato con `npm run check` (0 errori), `npm test` (2538/2538), `cargo check` e test Rust di `prompt_helper_ops`/`capture`, più harness Vite con IPC simulato (`ricerca/compose-preview.html`).
+
+| ID | Stato | Verifica eseguita |
+| --- | --- | --- |
+| CMP-003, CMP-019 | Implementato: task preparato in overlay, non in coda fino a Salva/Avvia | Harness: apertura da seme, titolo dal testo, «Torna alla chat» |
+| CMP-015…016, CMP-028…037 | Implementato (badge, ordinali, posti, citazioni) | Test `composer-doc`, `composer-draft`; nessuna prova visiva con 5 foto |
+| CMP-038, CMP-039 | Implementato (`@ref:`) | Test `reference-syntax`, `reference-palette` |
+| CMP-040…044 | Implementato (pillole, citazione, selezione in streaming) | Test `markdown-references`; harness: pillola file con riga |
+| CMP-045…048 | Implementato; passaggio a Studio Design predisposto, non verificato (S12 assente) | Test `photo-editor` (17) |
+| CMP-008, CMP-017…027, CMP-051…058 | Implementato | Test `prompt-intent`, `composer-assistant-store`, test Rust; nessuna chiamata reale al modello |
+| CMP-049 | Implementato; overlay area/finestra non provato su macchina reale | `cargo check`, test `capture` |
+| Domanda al posto del composer, dock integrato | Implementato | Harness: domanda nel riquadro, riduzione nel bordo superiore |
+| Timeline e richiesta fissata | Implementato | Test `timeline`; harness: richiesta fissata a destra, tacche |
+
+Restano da provare nell'app reale: composer stretto con chat standard (raccolta delle modalità nel menu «Chat»), messaggio di 500 parole con 5 foto, movimento ridotto.
 
 ## Decisioni aperte
 

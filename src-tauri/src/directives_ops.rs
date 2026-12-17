@@ -8,10 +8,10 @@
 
 use crate::omp_ops::{get_omp_binary, open_readonly_db};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::Read;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -157,15 +157,51 @@ pub fn extract_json_payload(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Guardia per garantire la cancellazione automatica di un file temporaneo su qualsiasi via d'uscita (Drop).
-struct TempFileGuard {
-    path: std::path::PathBuf,
+/// Cartella temporanea privata (0700 su Unix, nome casuale UUID) rimossa a
+/// fine chiamata su qualsiasi via d'uscita: il file di contesto e l'eventuale
+/// cwd isolata non sono indovinabili ne' condivisibili con altri processi.
+struct TempDirGuard {
+    path: PathBuf,
 }
 
-impl Drop for TempFileGuard {
+impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir_all(&self.path);
     }
+}
+
+fn private_temp_dir() -> Result<PathBuf, String> {
+    for _ in 0..4 {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-studio-ephemeral-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.mode(0o700);
+            builder.create(&dir)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&dir);
+        match created {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(crate::tr!(
+                    format!("Creazione cartella temporanea fallita: {}", error),
+                    format!("Creating the temporary directory failed: {}", error)
+                )
+                .to_string());
+            }
+        }
+    }
+    Err(crate::tr!(
+        "Creazione cartella temporanea fallita: collisione ripetuta",
+        "Creating the temporary directory failed: repeated collision"
+    )
+    .to_string())
 }
 
 /// Esito di una chiamata effimera a `omp`.
@@ -191,7 +227,25 @@ struct ActiveJobHandle {
 static ACTIVE_BACKGROUND_JOBS: LazyLock<Mutex<HashMap<String, ActiveJobHandle>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Annullamenti arrivati prima che il processo fosse registrato (corsa tra
+/// invocazione e annullamento del frontend): coda corta e limitata.
+static PRE_CANCELLED_JOBS: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+const MAX_PRE_CANCELLED_JOBS: usize = 64;
+
+fn take_pre_cancelled_job(job_id: &str) -> bool {
+    let mut pending = PRE_CANCELLED_JOBS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(index) = pending.iter().position(|id| id == job_id) {
+        let _ = pending.remove(index);
+        return true;
+    }
+    false
+}
+
 /// Interrompe un job in background abbattendo l'albero dei processi se ancora in esecuzione.
+/// Se il job non e' ancora registrato ricorda l'annullamento per l'avvio imminente.
 pub(crate) fn cancel_background_job(job_id: &str) -> bool {
     let handle = {
         let mut map = ACTIVE_BACKGROUND_JOBS
@@ -211,6 +265,15 @@ pub(crate) fn cancel_background_job(job_id: &str) -> bool {
         }
         true
     } else {
+        let mut pending = PRE_CANCELLED_JOBS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !pending.iter().any(|id| id == job_id) {
+            while pending.len() >= MAX_PRE_CANCELLED_JOBS {
+                pending.pop_front();
+            }
+            pending.push_back(job_id.to_string());
+        }
         false
     }
 }
@@ -286,6 +349,32 @@ pub(crate) fn run_ephemeral_omp_in_project(
     run_ephemeral_omp_scoped(project, system_prompt, context, user_prompt, model_selector, timeout, job_id)
 }
 
+/// Chiamata effimera isolata per classificatore/riscrittore del composer:
+/// stesso processo, pipe e annullamento delle altre chiamate effimere, ma in
+/// una cartella di lavoro temporanea privata (nessun file del progetto) e con
+/// argomenti extra verificati (es. `--mode json`, `--no-extensions`).
+pub(crate) fn run_ephemeral_omp_isolated(
+    system_prompt: &str,
+    context: Option<&str>,
+    user_prompt: &str,
+    model_selector: Option<&str>,
+    timeout: Duration,
+    job_id: Option<&str>,
+    extra_args: &[&str],
+) -> Result<EphemeralOutcome, String> {
+    run_ephemeral_omp_inner(
+        None,
+        system_prompt,
+        context,
+        user_prompt,
+        model_selector,
+        timeout,
+        job_id,
+        true,
+        extra_args,
+    )
+}
+
 fn run_ephemeral_omp_scoped(
     project: Option<&Path>,
     system_prompt: &str,
@@ -295,6 +384,37 @@ fn run_ephemeral_omp_scoped(
     timeout: Duration,
     job_id: Option<&str>,
 ) -> Result<EphemeralOutcome, String> {
+    run_ephemeral_omp_inner(
+        project,
+        system_prompt,
+        context,
+        user_prompt,
+        model_selector,
+        timeout,
+        job_id,
+        false,
+        &[],
+    )
+}
+
+// Un solo runner condiviso da direttive e assistente: i parametri sono le sue varianti.
+#[allow(clippy::too_many_arguments)]
+fn run_ephemeral_omp_inner(
+    project: Option<&Path>,
+    system_prompt: &str,
+    context: Option<&str>,
+    user_prompt: &str,
+    model_selector: Option<&str>,
+    timeout: Duration,
+    job_id: Option<&str>,
+    isolated: bool,
+    extra_args: &[&str],
+) -> Result<EphemeralOutcome, String> {
+    if let Some(id) = job_id {
+        if take_pre_cancelled_job(id) {
+            return Ok(EphemeralOutcome::Cancelled);
+        }
+    }
     // Guardia difensiva: se la combinazione di system_prompt e user_prompt supera 24.000 byte,
     // restituiamo un errore esplicito in italiano spiegando che il contenuto voluminoso va passato
     // nel contesto su file temporaneo, anziche' far fallire CreateProcessW con os error 206.
@@ -310,31 +430,43 @@ fn run_ephemeral_omp_scoped(
         .to_string());
     }
 
-    // Se context e' presente, viene scritto in un file temporaneo con nome univoco.
-    // La guardia TempFileGuard ne assicura la cancellazione automatica su qualsiasi via d'uscita.
-    let (_guard, context_file_arg) = if let Some(ctx) = context.filter(|c| !c.trim().is_empty()) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let pid = std::process::id();
-        let filename = format!("omp-studio-ctx-{}-{}.md", now, pid);
-        let temp_path = std::env::temp_dir().join(filename);
-
-        std::fs::write(&temp_path, ctx)
-            .map_err(|e| {
-        crate::tr!(
-            format!("Scrittura file temporaneo di contesto fallita: {}", e),
-            format!("Writing the context temporary file failed: {}", e)
-        )
-    })?;
-
-        let normalized_path = temp_path.to_string_lossy().replace('\\', "/");
-        let arg = format!("@{}", normalized_path);
-        let guard = TempFileGuard { path: temp_path };
-        (Some(guard), Some(arg))
+    // Cartella temporanea privata solo quando serve: file di contesto e/o cwd
+    // isolata. La guardia la rimuove su qualsiasi via d'uscita.
+    let has_context = context.is_some_and(|c| !c.trim().is_empty());
+    let temp_dir = if has_context || isolated {
+        let dir = private_temp_dir()?;
+        let guard = TempDirGuard { path: dir.clone() };
+        Some((dir, guard))
     } else {
-        (None, None)
+        None
+    };
+    let context_file_arg = if let Some((dir, _guard)) = temp_dir.as_ref() {
+        match context.filter(|c| !c.trim().is_empty()) {
+            Some(ctx) => {
+                let temp_path = dir.join("context.md");
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp_path)
+                    .map_err(|e| {
+                        crate::tr!(
+                            format!("Scrittura file temporaneo di contesto fallita: {}", e),
+                            format!("Writing the context temporary file failed: {}", e)
+                        )
+                    })?;
+                file.write_all(ctx.as_bytes()).map_err(|e| {
+                    crate::tr!(
+                        format!("Scrittura file temporaneo di contesto fallita: {}", e),
+                        format!("Writing the context temporary file failed: {}", e)
+                    )
+                })?;
+                let normalized_path = temp_path.to_string_lossy().replace('\\', "/");
+                Some(format!("@{}", normalized_path))
+            }
+            None => None,
+        }
+    } else {
+        None
     };
 
     let omp_path = get_omp_binary();
@@ -346,6 +478,15 @@ fn run_ephemeral_omp_scoped(
     cmd.arg("--no-skills");
     cmd.arg("--no-rules");
     cmd.arg("--no-title");
+    for arg in extra_args {
+        cmd.arg(arg);
+    }
+    if isolated {
+        cmd.env("OMP_SKIP_SETUP", "1");
+        if let Some((dir, _guard)) = temp_dir.as_ref() {
+            cmd.current_dir(dir);
+        }
+    }
     cmd.arg("--system-prompt").arg(system_prompt);
 
     if let Some(model) = model_selector {
@@ -379,6 +520,12 @@ fn run_ephemeral_omp_scoped(
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+
+    if let Some(id) = job_id {
+        if take_pre_cancelled_job(id) {
+            return Ok(EphemeralOutcome::Cancelled);
+        }
     }
 
     let mut child = cmd
@@ -443,6 +590,12 @@ fn run_ephemeral_omp_scoped(
     } else {
         None
     };
+    // Annullamento arrivato tra il controllo iniziale e la registrazione.
+    if let Some(id) = job_id {
+        if take_pre_cancelled_job(id) {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    }
 
     let deadline = Instant::now() + timeout;
     let mut was_cancelled = false;

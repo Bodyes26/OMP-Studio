@@ -202,6 +202,13 @@
 
 	let speedBusy = $state(false);
 	let contextMenuOpen = $state(false);
+	let overflowOpen = $state(false);
+	let overflowContextOpen = $state(false);
+
+	function closeOverflow() {
+		overflowOpen = false;
+		overflowContextOpen = false;
+	}
 
 	/**
 	 * Rapida e lenta sono livelli di servizio alternativi: accenderne uno spegne
@@ -236,7 +243,6 @@
 	// Misurazione dinamica dell'overflow tramite ResizeObserver
 	// --------------------------------------------------------------------------
 	let lineEl = $state<HTMLDivElement | null>(null);
-	let overflowOpen = $state(false);
 	let overflowCutIndex = $state<number>(-1); // -1 = tutto a schermo senza overflow
 
 	const widthCache = new Map<string, number>();
@@ -549,8 +555,11 @@
 			>
 				<ComposerOverflowMenu
 					open={overflowOpen}
-					onToggle={() => (overflowOpen = !overflowOpen)}
-					onClose={() => (overflowOpen = false)}
+					onToggle={() => {
+						overflowOpen = !overflowOpen;
+						overflowContextOpen = false;
+					}}
+					onClose={closeOverflow}
 				>
 					{#each overflowPins as pin (pin.id)}
 						{#if pin.id === 'fast'}
@@ -559,7 +568,7 @@
 								class="overflow-menu-item"
 								class:is-active={session.fastModeEnabled}
 								onclick={() => {
-									overflowOpen = false;
+									closeOverflow();
 									void toggleSpeed('fast');
 								}}
 							>
@@ -572,7 +581,7 @@
 								class="overflow-menu-item"
 								class:is-active={session.slowModeEnabled}
 								onclick={() => {
-									overflowOpen = false;
+									closeOverflow();
 									void toggleSpeed('slow');
 								}}
 							>
@@ -585,7 +594,7 @@
 								class="overflow-menu-item"
 								class:is-active={prewalkState !== 'off'}
 								onclick={() => {
-									overflowOpen = false;
+									closeOverflow();
 									togglePrewalkCard();
 								}}
 							>
@@ -612,12 +621,72 @@
 							<div class="overflow-menu-item">
 								<span>${totalCost < 0.01 ? totalCost.toFixed(4) : totalCost.toFixed(2)}</span>
 							</div>
+						{:else if pin.id === 'ctl.context'}
+							<!-- Il contesto in overflow apre lo stesso pannello: non deve
+							     finire in un prompt /ctl.context. -->
+							<MenuButton
+								open={overflowContextOpen}
+								title={m.chat_v2_composer_context_title()}
+								tooltip={session.cacheWarmingInFlight
+									? `${m.chat_v2_composer_context_title()} · ${m.chat_v2_composer_modes_cache_in_flight({ phase: session.cacheWarmingInFlight.phase })}`
+									: undefined}
+								hasPopup="dialog"
+								contentRole="dialog"
+								align="right"
+								width="320px"
+								className="overflow-context-menu"
+								onToggle={() => (overflowContextOpen = !overflowContextOpen)}
+								onClose={() => (overflowContextOpen = false)}
+							>
+								{#snippet trigger()}
+									{@const maxCtx = resolveContextWindow(session.contextUsage, session.model?.contextWindow)}
+									{@const used = (session.contextUsage?.tokens || 0) + draftTokens}
+									{@const pct = Math.min(1, used / maxCtx)}
+									{@const C = 2 * Math.PI * 7}
+									<span class="overflow-context-trigger">
+										<span class="context-ring-wrap">
+											<svg viewBox="0 0 18 18" class="context-ring" aria-hidden="true">
+												<circle cx="9" cy="9" r="7" fill="none" stroke="var(--line)" stroke-width="2.2" />
+												<circle
+													cx="9"
+													cy="9"
+													r="7"
+													fill="none"
+													stroke={pct > 0.85 ? 'var(--danger)' : pct > 0.6 ? 'var(--warn)' : 'var(--ink)'}
+													stroke-width="2.2"
+													stroke-linecap="round"
+													stroke-dasharray={C}
+													stroke-dashoffset={C * (1 - pct)}
+												/>
+											</svg>
+											{#if session.cacheWarmingInFlight}
+												<span class="context-warming-dot" aria-hidden="true"></span>
+											{/if}
+										</span>
+										<span class="overflow-context-label">{m.chat_v2_composer_context_title()}</span>
+										<span class="context-numbers font-mono tabular-nums">
+											{formatTokens(used)}<span class="context-max">/{formatTokens(maxCtx)}</span>
+										</span>
+									</span>
+								{/snippet}
+								{#snippet children()}
+									<ContextPanel
+										{session}
+										cacheWarmingMode={settingsStore.general.cacheWarming}
+										{draftTokens}
+										onCompact={() => {
+											closeOverflow();
+											void session.requestCompact();
+										}}
+									/>
+								{/snippet}
+							</MenuButton>
 						{:else if pin.id === 'ctl.mention'}
 							<button
 								type="button"
 								class="overflow-menu-item"
 								onclick={() => {
-									overflowOpen = false;
+									closeOverflow();
 									onInsertMention?.();
 								}}
 							>
@@ -627,17 +696,25 @@
 						{:else}
 							{@const entry = manifestMap.get(pin.id)}
 							{#if entry}
-								<button
-									type="button"
-									class="overflow-menu-item"
-									disabled={isPinnedDisabled(entry)}
-									onclick={() => {
-										overflowOpen = false;
-										onActivateCommand?.(entry);
-									}}
-								>
-									<span>/{entry.id}</span>
-								</button>
+								<!-- Un controllo generico non e' un comando: non mandarlo
+								     al modello come /id. I comandi restano attivabili. -->
+								{#if entry.origin === 'control'}
+									<div class="overflow-menu-item" role="status">
+										<span>/{entry.id}</span>
+									</div>
+								{:else}
+									<button
+										type="button"
+										class="overflow-menu-item"
+										disabled={isPinnedDisabled(entry)}
+										onclick={() => {
+											closeOverflow();
+											onActivateCommand?.(entry);
+										}}
+									>
+										<span>/{entry.id}</span>
+									</button>
+								{/if}
 							{/if}
 						{/if}
 					{/each}
@@ -854,6 +931,40 @@
 
 	.overflow-menu-item.warn {
 		color: var(--warn);
+	}
+
+	/* Contesto nel menu di overflow: stessa riga compatta delle altre voci. */
+	:global(.menu-button.overflow-context-menu) {
+		width: 100%;
+		height: auto;
+		min-height: 30px;
+		justify-content: flex-start;
+		padding: 6px 10px;
+		border: 0;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: var(--text-xs);
+	}
+	:global(.menu-button.overflow-context-menu:hover:not(:disabled)),
+	:global(.menu-button.overflow-context-menu.active) {
+		background: var(--bg-hover);
+	}
+	.overflow-context-trigger {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		min-width: 0;
+	}
+	.overflow-context-label {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-align: left;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	/* Elementi SVG del contesto */

@@ -1,5 +1,21 @@
 import type { ImageContent } from '#lib/agent/wire.ts';
+import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 import { sameFieldValue, type StudioTaskOptions } from '#lib/stores/taskSerialization.ts';
+
+/** Dati che il composer della chat passa al task preparato (CMP-003/019). */
+export interface TaskSeedData {
+	text: string;
+	attachments: readonly ComposerAttachment[];
+	model?: string;
+	thinking?: string;
+	research?: boolean;
+	branch?: string;
+}
+
+export interface TaskSeedSnapshot {
+	text: string;
+	attachments: ComposerAttachment[];
+}
 
 export const DEFAULT_TASK_OPTIONS: StudioTaskOptions = {
 	role: 'default',
@@ -38,6 +54,98 @@ export function copyTaskOptions(value?: StudioTaskOptions): StudioTaskOptions {
 
 export function copyTaskImages(images?: readonly ImageContent[]): ImageContent[] {
 	return images ? images.map((image) => ({ ...image })) : [];
+}
+
+/** Copia gli allegati senza condividere oggetti con la bozza della chat. */
+export function copyAttachments(attachments?: readonly ComposerAttachment[]): ComposerAttachment[] {
+	return attachments ? attachments.map((attachment) => ({ ...attachment })) : [];
+}
+
+/**
+ * Converte un allegato immagine del composer in `ImageContent` per il task.
+ * Solo le immagini sono persistite nel task: video e documenti restano locali
+ * finche' si torna alla chat, cosi' non si perde nulla.
+ */
+export function imageFromAttachment(attachment: ComposerAttachment): ImageContent | null {
+	if (attachment.kind !== 'image') return null;
+	let data = typeof attachment.base64 === 'string' ? attachment.base64 : '';
+	let mimeType = attachment.mimeType ?? '';
+	if (!data && attachment.url?.startsWith('data:')) {
+		const comma = attachment.url.indexOf(',');
+		if (comma > 5) {
+			const header = attachment.url.slice(5, comma);
+			const payload = attachment.url.slice(comma + 1);
+			mimeType ||= header.split(';')[0] || 'image/png';
+			if (header.endsWith(';base64')) {
+				data = payload;
+			} else {
+				try {
+					data = btoa(decodeURIComponent(payload));
+				} catch {
+					return null;
+				}
+			}
+		}
+	}
+	if (!data || !mimeType) return null;
+	return { type: 'image', data, mimeType };
+}
+
+/** Costruisce l'allegato del composer da un'immagine persistita nel task. */
+export function attachmentFromImage(
+	image: ImageContent,
+	id: string | number,
+	name: string
+): ComposerAttachment {
+	const mime = image.mimeType || 'image/jpeg';
+	return {
+		id,
+		kind: 'image',
+		name,
+		size: Math.round((image.data.length * 3) / 4),
+		url: `data:${mime};base64,${image.data}`,
+		mimeType: mime,
+		base64: image.data,
+		tokens: 1600
+	};
+}
+
+/** Allegati mostrati per le immagini gia' salvate sul task. */
+export function attachmentsFromImages(
+	images: readonly ImageContent[] | undefined,
+	nameFor: (index: number) => string,
+	idFor?: (index: number) => string | number
+): ComposerAttachment[] {
+	return (images ?? []).map((image, index) =>
+		attachmentFromImage(image, idFor?.(index) ?? `task-img-${index}`, nameFor(index))
+	);
+}
+
+/** Immagini del task ricavate dagli allegati correnti, nello stesso ordine. */
+export function taskImagesFromAttachments(attachments: readonly ComposerAttachment[]): ImageContent[] {
+	const images: ImageContent[] = [];
+	for (const attachment of attachments) {
+		const image = imageFromAttachment(attachment);
+		if (image) images.push(image);
+	}
+	return images;
+}
+
+/**
+ * Il parser del dettato segnala «nuovo ramo» con il valore `new`: non e' il
+ * nome di un ramo, quindi resta solo come richiesta da nominare in UI.
+ */
+export function seedBranch(value: string | undefined): { branch: string; asksNew: boolean } {
+	const trimmed = value?.trim() ?? '';
+	if (trimmed.toLowerCase() === 'new') return { branch: '', asksNew: true };
+	return { branch: trimmed, asksNew: false };
+}
+
+/** Il nome del ramo e' accettabile per il campo? La validazione Git resta al backend. */
+export function branchNameLooksValid(value: string): boolean {
+	const branch = value.trim();
+	if (!branch || branch.toLowerCase() === 'new') return false;
+	return !/\s/.test(branch) && !branch.startsWith('-');
 }
 
 export interface ChangedDraftGroups {

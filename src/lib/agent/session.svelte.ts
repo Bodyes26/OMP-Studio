@@ -6181,6 +6181,18 @@ export class AgentSession {
 		await this.sendLoopLine(controlLine('dismiss'), true);
 	}
 
+	/**
+	 * Accoda il contesto della selezione editor al prompt. Punto unico per
+	 * invio grezzo e strutturato: entrambi passano da qui prima di spedire.
+	 */
+	withEditorContext(message: string): string {
+		const linkedProjectPath = this.labConfig?.projectPath?.trim() || null;
+		if (this.labConfig) {
+			return linkedProjectPath ? attachEditorContext(message, linkedProjectPath) : message;
+		}
+		return attachEditorContext(message, this.cwd);
+	}
+
 	async prompt(
 		message: string,
 		images: ImageContent[] = [],
@@ -6194,6 +6206,11 @@ export class AgentSession {
 			gate?: (report: OriginProgress) => Promise<boolean>;
 			/** La bolla e' a schermo: il composer puo' svuotarsi. */
 			onShown?: () => void;
+			/**
+			 * Task e invii che portano gia' il proprio contesto: non allegare
+			 * la selezione viva dell'editor, che potrebbe essere estranea.
+			 */
+			skipEditorContext?: boolean;
 		} = {}
 	): Promise<'sent' | 'deferred' | 'failed' | 'empty'> {
 		const trimmed = message.trim();
@@ -6231,9 +6248,7 @@ export class AgentSession {
 			{ images, projectPath: preflightPath, machine: this.machineId },
 			this.preflightDeps ?? undefined
 		);
-		const fullMessage = isLab
-			? (linkedProjectPath ? attachEditorContext(enriched, linkedProjectPath) : enriched)
-			: attachEditorContext(enriched, this.cwd);
+		const fullMessage = options.skipEditorContext ? enriched : this.withEditorContext(enriched);
 		const seed = this.seededPrompt;
 		const entryId = shown ? shown.id : seed ? seed.id : this.nextEntryId++;
 		if (seed) {

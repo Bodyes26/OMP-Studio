@@ -7,6 +7,8 @@ export const PREFLIGHT_MARKERS = [
 	EDITOR_CONTEXT_MARKER
 ] as const;
 
+export type EditorReferenceKind = 'dynamic' | 'snapshot';
+
 export interface ParsedEditorCursor {
 	line: number;
 	column?: number;
@@ -16,7 +18,10 @@ export interface ParsedEditorSelection {
 	file: string;
 	lineRange: string;
 	startLine?: number;
+	endLine?: number;
+	/** Vuoto per un riferimento dinamico; testo catturato per un'istantanea o un blocco storico. */
 	text: string;
+	kind?: EditorReferenceKind;
 }
 
 export interface ParsedEditorContext {
@@ -24,6 +29,8 @@ export interface ParsedEditorContext {
 	activeFile: string | null;
 	cursor?: ParsedEditorCursor;
 	selection?: ParsedEditorSelection;
+	/** Tutti i riferimenti espliciti del nuovo formato, in ordine. */
+	references?: ParsedEditorSelection[];
 }
 
 export interface SplitMessageContextResult {
@@ -32,46 +39,74 @@ export interface SplitMessageContextResult {
 	rawContext: string | null;
 }
 
-/**
- * Formatta la sezione del contesto editor in markdown.
- */
-export function formatEditorContext(
-	openFiles: string[],
-	activeFile: string | null,
-	cursor?: ParsedEditorCursor,
-	selection?: { text: string; startLine?: number; endLine?: number }
-): string | null {
-	const hasOpenFiles = openFiles.length > 0;
-	const hasActiveFile = Boolean(activeFile);
-	const hasSelection = Boolean(selection && selection.text && selection.text.trim().length > 0);
+export interface EditorContextReference {
+	file: string;
+	startLine?: number;
+	endLine?: number;
+	/** true solo quando l'utente ha fissato esplicitamente l'istantanea. */
+	snapshot?: boolean;
+	/** Testo catturato: entra nel prompt solo per un'istantanea esplicita. */
+	text?: string;
+}
 
-	if (!hasOpenFiles && !hasActiveFile) {
-		return null;
+function lineRangeOf(reference: EditorContextReference): string | null {
+	if (reference.startLine == null) return null;
+	const end = reference.endLine ?? reference.startLine;
+	return reference.startLine === end
+		? `line ${reference.startLine}`
+		: `lines ${reference.startLine}-${end}`;
+}
+
+/** Recinto abbastanza lungo da non chiudersi sul testo selezionato. */
+function fenceFor(text: string): string {
+	let longest = 0;
+	let run = 0;
+	for (let index = 0; index < text.length; index++) {
+		if (text.charCodeAt(index) === 96 /* ` */) {
+			run += 1;
+			if (run > longest) longest = run;
+		} else {
+			run = 0;
+		}
 	}
+	return '`'.repeat(Math.max(3, longest + 1));
+}
 
+function parseLineRange(lineRange: string): { startLine?: number; endLine?: number } {
+	const startMatch = lineRange.match(/lines?\s*(\d+)/i);
+	if (!startMatch) return {};
+	const startLine = parseInt(startMatch[1], 10);
+	const spanMatch = lineRange.match(/\d+\s*[-–—]\s*(\d+)/);
+	const endLine = spanMatch ? parseInt(spanMatch[1], 10) : startLine;
+	return { startLine, endLine };
+}
+
+/**
+ * Formatta i riferimenti espliciti del contesto editor.
+ * I file aperti e il solo cursore non vengono mai aggiunti al prompt; il
+ * contenuto selezionato compare soltanto quando l'istantanea e' richiesta.
+ */
+export function formatEditorContext(references: readonly EditorContextReference[]): string | null {
 	const sections: string[] = [];
 
-	if (hasOpenFiles) {
-		sections.push(`- Open files: ${openFiles.map((f) => `\`${f}\``).join(', ')}`);
-	}
+	for (const reference of references) {
+		const file = reference.file?.trim();
+		if (!file) continue;
+		const lineRange = lineRangeOf(reference);
+		const location = lineRange ? ` (${lineRange})` : '';
 
-	if (hasActiveFile) {
-		let activeDesc = `- Active file: \`${activeFile}\``;
-		if (cursor && cursor.line) {
-			activeDesc += ` (line ${cursor.line}${cursor.column ? `, col ${cursor.column}` : ''})`;
+		if (reference.snapshot === true) {
+			let section = `- Snapshot reference (captured at composition time): \`${file}\`${location}`;
+			if (typeof reference.text === 'string') {
+				const fence = fenceFor(reference.text);
+				// Un a capo prima della chiusura mantiene il testo esatto, anche
+				// quando l'estratto finisce gia' con un ritorno a capo.
+				section += `:\n${fence}\n${reference.text}\n${fence}`;
+			}
+			sections.push(section);
+		} else {
+			sections.push(`- Dynamic reference (resolve current file at start): \`${file}\`${location}`);
 		}
-		sections.push(activeDesc);
-	}
-
-	if (hasSelection && selection && activeFile) {
-		const lineRange =
-			selection.startLine != null && selection.endLine != null
-				? selection.startLine === selection.endLine
-					? `line ${selection.startLine}`
-					: `lines ${selection.startLine}-${selection.endLine}`
-				: 'selected';
-
-		sections.push(`- Active selection in \`${activeFile}\` (${lineRange}):\n\`\`\`\n${selection.text}\n\`\`\``);
 	}
 
 	if (sections.length === 0) return null;
@@ -80,6 +115,8 @@ export function formatEditorContext(
 
 /**
  * Estrae e analizza la sezione [Editor Context] da una stringa raw.
+ * Continua a leggere i blocchi storici con elenco file aperti e selezione
+ * allegata, cosi' i transcript gia' salvati restano interpretabili.
  */
 export function parseEditorContext(rawContext: string): ParsedEditorContext | null {
 	const openFilesMatch = rawContext.match(/^-\s*Open files:\s*(.+)$/m);
@@ -111,7 +148,11 @@ export function parseEditorContext(rawContext: string): ParsedEditorContext | nu
 		}
 	}
 
-	let selection: ParsedEditorSelection | undefined = undefined;
+	const collected: Array<{ index: number; reference: ParsedEditorSelection }> = [];
+	let legacyStart = -1;
+	let legacyEnd = -1;
+
+	// Blocco storico: conteneva sempre il codice selezionato.
 	let selectionMatch = rawContext.match(
 		/^-\s*Active selection in\s*`([^`]+)`\s*\(([^)]+)\):\s*(`{3,})[^\n]*\r?\n([\s\S]*?)\r?\n\3/m
 	);
@@ -120,21 +161,72 @@ export function parseEditorContext(rawContext: string): ParsedEditorContext | nu
 			/^-\s*Active selection in\s*`([^`]+)`\s*\(([^)]+)\):\s*(`{3,})[^\n]*\r?\n([\s\S]*)$/m
 		);
 	}
-
 	if (selectionMatch) {
+		legacyStart = selectionMatch.index ?? 0;
+		legacyEnd = legacyStart + selectionMatch[0].length;
 		const file = selectionMatch[1].trim();
 		const lineRange = selectionMatch[2].trim();
 		const text = (selectionMatch[4] ?? '').trimEnd();
-		const startLineMatch = lineRange.match(/lines?\s*(\d+)/i);
-		const startLine = startLineMatch ? parseInt(startLineMatch[1], 10) : undefined;
-		selection = { file, lineRange, startLine, text };
+		const { startLine, endLine } = parseLineRange(lineRange);
+		collected.push({
+			index: legacyStart,
+			reference: { file, lineRange, startLine, endLine, text }
+		});
 	}
+
+	// Nuovo formato: riferimento dinamico oppure istantanea con recinto.
+	const headerPattern =
+		/^-\s*(Dynamic|Snapshot)\s+reference[^:\r\n]*:\s*`([^`\r\n]+)`(?:[ \t]*\(([^)\r\n]+)\))?[ \t]*:?/gm;
+	let match: RegExpExecArray | null;
+	while ((match = headerPattern.exec(rawContext)) !== null) {
+		if (match.index >= legacyStart && match.index < legacyEnd) {
+			continue;
+		}
+		const kind: EditorReferenceKind = match[1].toLowerCase() === 'snapshot' ? 'snapshot' : 'dynamic';
+		const file = match[2].trim();
+		const lineRange = (match[3] ?? '').trim();
+		const { startLine, endLine } = parseLineRange(lineRange);
+		let text = '';
+		let consumedTo = match.index + match[0].length;
+
+		if (kind === 'snapshot') {
+			const after = rawContext.slice(consumedTo);
+			const opening = after.match(/^\r?\n[ \t]*(`{3,})[^\r\n]*\r?\n/);
+			if (opening) {
+				const fence = opening[1];
+				const contentStart = consumedTo + opening[0].length;
+				const tail = rawContext.slice(contentStart);
+				const closing = new RegExp(`\\r?\\n${fence}(?=\\r?\\n|$)`).exec(tail);
+				if (closing) {
+					text = tail.slice(0, closing.index);
+					consumedTo = contentStart + closing.index + closing[0].length;
+				} else {
+					text = tail;
+					consumedTo = rawContext.length;
+				}
+			}
+		}
+
+		collected.push({
+			index: match.index,
+			reference: { file, lineRange, startLine, endLine, text, kind }
+		});
+		headerPattern.lastIndex = Math.max(headerPattern.lastIndex, consumedTo);
+	}
+
+	collected.sort((a, b) => a.index - b.index);
+	const newReferences = collected.filter((entry) => entry.reference.kind !== undefined);
+	const selection = collected[0]?.reference;
 
 	if (openFiles.length === 0 && !activeFile && !selection) {
 		return null;
 	}
 
-	return { openFiles, activeFile, cursor, selection };
+	const context: ParsedEditorContext = { openFiles, activeFile, cursor, selection };
+	if (newReferences.length > 0) {
+		context.references = collected.map((entry) => entry.reference);
+	}
+	return context;
 }
 
 /**

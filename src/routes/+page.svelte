@@ -83,6 +83,13 @@
 	import { nextOnlineCopy } from '#lib/stores/projectCopies.ts';
 	import { IS_MAC } from '#lib/utils/platform.ts';
 	import TaskEditor from '#lib/components/TaskEditor.svelte';
+	import { composerFor, taskHandoff, type TaskSeed } from '#lib/agent/taskHandoff.svelte.ts';
+	import type { ProjectDraft } from '#lib/agent/projectDrafts.svelte.ts';
+	import { inspection } from '#lib/agent/inspection.svelte.ts';
+	import PromptInspector from '#lib/agent/components/PromptInspector.svelte';
+	import { photoEditor } from '#lib/agent/photoEditor.svelte.ts';
+	import PhotoEditor from '#lib/agent/components/PhotoEditor.svelte';
+	import { chatReveal } from '#lib/agent/motion.ts';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
@@ -221,6 +228,7 @@
 	import type { TerminalSessionInfo } from '#lib/terminal/terminal.ts';
 	import { invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
 	import { onMount, untrack } from 'svelte';
+	import { resolveTaskBranchLane, deleteCreatedTaskBranch } from '#lib/lanes/taskBranchLaunch.ts';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
 	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { markSwitch } from '#lib/switchDissolve.ts';
@@ -1262,7 +1270,10 @@
 	const activeSwitching = $derived(laneOrchestrator.activeSwitching);
 	const agentErrors = laneOrchestrator.agentErrors;
 	let viewingImage = $state<{ data: string; mimeType: string } | null>(null);
-	let taskEditorTarget = $state<{ id: string; path: string } | null>(null);
+	let taskEditorTarget = $state<{ id: string; path: string; projectId: string; laneId: string; reply?: string | null } | null>(null);
+	let preparedTask = $state<{ task: StudioTask; seed: TaskSeed } | null>(null);
+	let commitFocus = $state<{hash: string; nonce: number} | null>(null);
+	let taskRequest = 0;
 	let reviewingLane = $state<AgentLane | LaneRecord | null>(null);
 	$effect(() => agentLanes.watchPlanReviews());
 	let movedChat = $state<{ machine: string; transcript: string; onContinue?: () => Promise<void> } | null>(null);
@@ -1292,8 +1303,10 @@
 	// L'editor appartiene alla coda scelta all'apertura, non al primo id trovato.
 	const activeTaskEditor = $derived(
 		taskEditorTarget && projectStore.activeProject?.canonicalProjectPath
+		&& taskEditorTarget.projectId === projectStore.activeId
+		&& taskEditorTarget.laneId === projectStore.activeProject.lane.laneId
 		&& taskEditorTarget.path === normalizeProjectPath(projectStore.activeProject.canonicalProjectPath).toLowerCase()
-			? taskStore.taskInProject(taskEditorTarget.path, taskEditorTarget.id)
+			? preparedTask?.task ?? taskStore.taskInProject(taskEditorTarget.path, taskEditorTarget.id)
 			: undefined
 	);
 
@@ -2922,14 +2935,100 @@
 	}
 
 	function openNewTask(projectPath: string) {
-		const task = taskStore.createTask(projectPath);
-		openTask(task.id, task.projectPath);
+		void openTask(null, projectPath);
 	}
 
-	function openTask(taskId: string, projectPath: string) {
-		taskEditorTarget = { id: taskId, path: normalizeProjectPath(projectPath).toLowerCase() };
-		closeActiveSurface();
+	// Non si crea un lavoro eseguibile mentre l'utente sta ancora dettando.
+	async function openTask(taskId: string | null, projectPath: string, seed?: TaskSeed) {
+		const active = projectStore.activeProject;
+		if (!active?.canonicalProjectPath || active.external) return;
+		const path = normalizeProjectPath(projectPath).toLowerCase();
+		if (normalizeProjectPath(active.canonicalProjectPath).toLowerCase() !== path) return;
+		const session = registeredSessionFor(active);
+		if (preparedTask) {
+			session?.flashNotice('info', m.cmp_finish_first());
+			return;
+		}
+		const laneId = active.lane.laneId;
+		const request = ++taskRequest;
+		let reply = activeTaskEditor ? taskEditorTarget?.reply : null;
+		if (!seed && !activeTaskEditor) {
+			try {
+				reply = await composerFor(session)?.suspend();
+			} catch (error) {
+				session?.flashNotice('error', m.cmp_draft_error({error:String(error)}));
+				return;
+			}
+		}
+		if (request !== taskRequest || projectStore.activeId !== active.id || active.lane.laneId !== laneId) return;
+		const task = taskId ? taskStore.taskInProject(path, taskId) : taskStore.prepareTask(projectPath);
+		if (!task) return;
+		if (!taskId) preparedTask = { task, seed: seed ?? { text: '', attachments: [] } };
+		taskHandoff.session = session ?? null;
+		taskEditorTarget = { id:task.id, path, projectId:active.id, laneId, reply };
 	}
+
+	function closeTask(saved = false, returned?: TaskSeed) {
+		const port = composerFor(taskHandoff.session ?? undefined);
+		if (returned) port?.returnToChat(returned);
+		else if (saved && preparedTask?.seed && !taskEditorTarget?.reply) port?.consume();
+		preparedTask = null;
+		taskEditorTarget = null;
+		taskHandoff.session = null;
+		inspection.current = null;
+		if (!returned) port?.resume();
+	}
+
+	$effect(() => {
+		taskHandoff.prepare = (session, seed) => {
+			const p = projectStore.activeProject;
+			if (p?.canonicalProjectPath && registeredSessionFor(p) === session) void openTask(null, p.canonicalProjectPath, seed);
+		};
+		function restore(event: Event) {
+			const draft = (event as CustomEvent<ProjectDraft>).detail;
+			const active = projectStore.activeProject;
+			if (!active || active.id !== draft.projectId) return;
+			const session = registeredSessionFor(active);
+			const port = composerFor(session);
+			if (!port || activeTaskEditor) { session?.flashNotice('info', m.cmp_finish_first()); return; }
+			queueOpen = false;
+			void port.restore(draft).catch(error => session?.flashNotice('error', m.cmp_draft_error({error:String(error)})));
+		}
+		function preview(event: Event) {
+			const project = projectStore.activeProject;
+			if (!project || activeTaskEditor) return;
+			const file = String((event as CustomEvent).detail || '');
+			if (!file || file.includes('://')) return;
+			openPreview(file);
+		}
+		function settings(event: Event) {
+			const section = (event as CustomEvent).detail;
+			if (!projectStore.activeProject) return;
+			settingsStore.openSection(['general','appearance','accessibility','projectBar','workspace','tasks','models','commands','companion','capture','devices','agentAccess','stats'].includes(section) ? section : 'general');
+		}
+		function commit(event: Event) {
+			const detail = (event as CustomEvent<{hash?: string} | string>).detail;
+			const hash = String((typeof detail === 'string' ? detail : detail?.hash) || '');
+			if (!projectStore.activeProject?.canonicalProjectPath || !/^[0-9a-f]{7,40}$/i.test(hash)) return;
+			leftSection = 'git';
+			commitFocus = {hash, nonce:Date.now()};
+		}
+		window.addEventListener('studio-restore-draft', restore);
+		window.addEventListener('studio-open-preview', preview);
+		window.addEventListener('studio-open-settings', settings);
+		window.addEventListener('studio-open-commit', commit);
+		return () => { taskHandoff.prepare = undefined; window.removeEventListener('studio-restore-draft', restore); window.removeEventListener('studio-open-preview', preview); window.removeEventListener('studio-open-settings', settings); window.removeEventListener('studio-open-commit', commit); };
+	});
+	$effect(() => {
+		const project = projectStore.activeProject;
+		if (!project) return;
+		const lane = project.lane.laneId, id = project.id;
+		commitFocus = null;
+		return () => {
+			inspection.current = null;
+			if (project.lane.laneId !== lane || projectStore.activeId !== id) photoEditor.close();
+		};
+	});
 
 	/**
 	 * Apre nell'editor un task che puo' appartenere a un altro progetto: il
@@ -3185,6 +3284,38 @@
 			};
 		}
 
+		// Il ramo appartiene al task, non all'editor: si crea soltanto qui,
+		// dopo i controlli di origine e prima di scegliere una corsia generica.
+		if (task.branch) {
+			const branchLane = await resolveTaskBranchLane(project, task.branch, {
+				follow: options.follow === true, origin: options.auto ? 'auto' : 'manual'
+			});
+			if (branchLane.kind === 'blocked') return { kind: 'blocked', reason: branchLane.reason };
+			if (branchLane.kind === 'failed') return { kind: 'failed', message: branchLane.message };
+			const lane = branchLane.lane;
+			let reserved = false;
+			try {
+				if (!options.force && !automationGate(project.id, lane.laneId).ready) {
+					if (branchLane.createdLane) await discardUndeliveredLane(project, lane, { keepBranch: true });
+					if (branchLane.createdBranch) await deleteCreatedTaskBranch(project, branchLane.branch);
+					return { kind: 'blocked', reason: automationGate(project.id, lane.laneId).label || m.l10n_state_automation_blocked() };
+				}
+				if (!options.force && branchLane.main) {
+					if (!mainLaneReservations.tryReserve(project.id, taskId)) return { kind: 'blocked', reason: m.dispatch_main_reserved() };
+					reserved = true;
+				}
+				const delivered = await dispatchTaskInLane(project, lane, task, options);
+				if (!delivered) {
+					if (branchLane.createdLane) await discardUndeliveredLane(project, lane, { keepBranch: true });
+					if (branchLane.createdBranch) await deleteCreatedTaskBranch(project, branchLane.branch);
+					const reason = agentErrors[runtimeKey(project, lane.laneId)];
+					return { kind: 'failed', message: reason || (branchLane.main ? m.l10n_state_run_task_main_failed() : m.l10n_state_run_task_lane_failed()) };
+				}
+				return { kind: 'started', laneId: branchLane.main ? MAIN_LANE_ID : lane.laneId, choice: { laneId: branchLane.main ? MAIN_LANE_ID : lane.laneId, destination: branchLane.main ? 'main' : 'worktree', reason: branchLane.main ? 'main_idle' : 'lane_requested' } };
+			} finally {
+				if (reserved) mainLaneReservations.release(project.id, taskId);
+			}
+		}
 		if (options.newLane) {
 			const outcome = await dispatchInNewLane(project, task, options);
 			if (outcome.kind === 'started') {
@@ -3408,7 +3539,7 @@
 	 * corsia passa in `cleanup_pending` e l'utente lo vede, invece di trovarsi
 	 * uno slot dell'auto-dispatch occupato senza spiegazione.
 	 */
-	async function discardUndeliveredLane(project: Project, lane: LaneRecord) {
+	async function discardUndeliveredLane(project: Project, lane: AgentLane | LaneRecord, options: {keepBranch?: boolean} = {}) {
 		const ownerProjectId = project.id as ProjectId;
 		const session = sessionRegistry.getLaneSession(project.id, lane.laneId);
 		if (session) await sessionRegistry.disposeSession(session).catch(() => undefined);
@@ -3422,7 +3553,7 @@
 					outcome.kind === 'processes-active'
 						? outcome.processes.map(describeLaneProcess).join(', ') || outcome.diagnosis.message
 						: outcome.diagnosis.message;
-			} else if (project.canonicalProjectPath) {
+			} else if (project.canonicalProjectPath && !options.keepBranch) {
 				// Branch appena creato e senza lavoro: senza consenso esplicito il
 				// backend rifiuta comunque di cancellare commit mai integrati.
 				await invoke(
@@ -3533,7 +3664,7 @@
 				// riporta il rifiuto di omp senza sollevare, e senza sessione
 				// pubblicata non esiste nemmeno la riga di storico da cui
 				// recuperarlo. In entrambi i casi il posto del task e' la coda.
-				const delivery = await session.prompt(fullPrompt, task.images ?? [], 'steer');
+				const delivery = await session.prompt(fullPrompt, task.images ?? [], 'steer', {skipEditorContext:true});
 				if (delivery === 'failed' || delivery === 'empty') {
 					throw new Error(m.ui_ts_session_prompt_non_inviato_la_sessione_omp_e_f327());
 				}
@@ -3543,7 +3674,7 @@
 				}
 				taskStore.completeDispatch(taskId, resolvedSid, laneContext, task.projectPath);
 				taskStore.setView(queue.path, 'sessions');
-				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) taskEditorTarget = null;
+				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) closeTask(true);
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: queue.path, sessionId: resolvedSid }
 				}));
@@ -3561,7 +3692,7 @@
 				const session = await term.startTask(fullPrompt, configuration);
 				taskStore.completeDispatch(taskId, session.sessionId, laneContext, task.projectPath);
 				taskStore.setView(queue.path, 'sessions');
-				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) taskEditorTarget = null;
+				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) closeTask(true);
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: queue.path, sessionId: session.sessionId }
 				}));
@@ -6575,12 +6706,14 @@
 								projectPath={proj.lane.workspacePath}
 								onOpenWorkingDiff={(p) => handleGitPanelDiff(p, 'working')}
 								onOpenCommitDiff={(p, hash) => handleGitPanelDiff(p, 'commit', hash)}
+									openCommitHash={commitFocus?.hash ?? null}
 								onOpenBranchDiff={(p, opts) =>
 									handleGitPanelDiff(p, opts?.baseRev ? 'base' : 'working', undefined, opts)}
 							/>
 						{/key}
 					{:else if proj.canonicalProjectPath}
 						<AgentPanel
+							projectId={proj.id}
 							projectPath={proj.canonicalProjectPath}
 							gate={queueGateFor(proj.id)}
 							actionError={agentErrors[runtimeKey(proj)] ?? null}
@@ -6705,18 +6838,7 @@
 					{@const active = settledProject}
 					{#key `${active.id}:${active.machineId ?? 'local'}`}
 					<ProjectScope machine={active.machineId}>
-					{#if activeTaskEditor}
-						<TaskEditor
-							task={activeTaskEditor}
-							session={registeredSessionFor(active) ?? null}
-							guiHosts={guiHosts}
-							onClose={() => taskEditorTarget = null}
-							onRunTask={(taskId: string, { newLane }) => void handleRunTask(active.id, taskId, { shiftKey: newLane })}
-							onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
-							machines={machineChoicesFor(active)}
-							project={active}
-						/>
-					{:else if diagramOpen}
+					{#if diagramOpen}
 						<DiagramViewer
 							projectPath={active.lane.workspacePath ?? ''}
 							initialDiagram={currentLaneSurface.diagramPayload}
@@ -6760,6 +6882,16 @@
 					{/key}
 				{/if}
 				</div>
+
+				{#if photoEditor.active || inspection.current}
+					<div class="composer-tool" transition:chatReveal={{duration:190,distance:5}}>
+						{#if photoEditor.active}
+							<PhotoEditor />
+						{:else if inspection.current}
+							{#key inspection.current}<PromptInspector request={inspection.current} />{/key}
+						{/if}
+					</div>
+				{/if}
 
 				<!-- Livelli anteprima Laboratorio per ogni corsia Lab montata (contratto §7 e §8) -->
 				{#each projectStore.projects as p (p.id)}
@@ -6850,6 +6982,7 @@
 				id={projectStore.activeProject?.lane.kind !== 'lab' ? `surface-panel-${activeSurface}` : undefined}
 				aria-labelledby={projectStore.activeProject?.lane.kind !== 'lab' ? `surface-tab-${activeSurface}` : undefined}
 			>
+				<div class="conversation-layer" inert={!!activeTaskEditor} class:suspended={!!activeTaskEditor}>
 				{#each projectStore.projects as p (p.id)}
 					<ProjectScope machine={p.machineId}>
 					{@const mountedLanes = laneOrchestrator.getMountedLanes(p)}
@@ -6911,6 +7044,31 @@
 					{/each}
 					</ProjectScope>
 				{/each}
+				</div>
+				{#if activeTaskEditor && projectStore.activeProject}
+					{@const active = projectStore.activeProject}
+					{#key activeTaskEditor.id}
+						<div class="task-overlay" transition:chatReveal={{duration:200,distance:7,blur:2}}>
+							{#if taskEditorTarget?.reply}
+								<div class="suspended-reply" role="status">{taskEditorTarget.reply}</div>
+							{/if}
+							<ProjectScope machine={active.machineId}>
+								<TaskEditor
+									task={activeTaskEditor}
+									seed={preparedTask?.seed}
+									session={registeredSessionFor(active) ?? null}
+									{guiHosts}
+									onClose={closeTask}
+									onReturnToChat={preparedTask && !taskEditorTarget?.reply ? (text, attachments) => closeTask(false, {text, attachments}) : undefined}
+									onRunTask={(taskId: string, { newLane }) => void handleRunTask(active.id, taskId, { shiftKey:newLane })}
+									onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
+									machines={machineChoicesFor(active)}
+									project={active}
+								/>
+							</ProjectScope>
+						</div>
+					{/key}
+				{/if}
 			</div>
 		</section>
 		<MachineTransitVeil />
@@ -7319,6 +7477,13 @@
 	.center-surface {
 		height: 100%;
 	}
+	.conversation-layer, .composer-tool, .task-overlay { position:absolute; inset:0; min-height:0; min-width:0 }
+	.conversation-layer { transition:filter var(--dur-slow) var(--ease-out),opacity var(--dur-base) var(--ease-out) }
+	.conversation-layer.suspended { filter:blur(4px); opacity:.38; pointer-events:none }
+	.composer-tool, .task-overlay { z-index:var(--z-base); background:var(--bg-base) }
+	.task-overlay {display:flex;flex-direction:column;justify-content:flex-end;overflow:auto;background:color-mix(in oklab,var(--bg-base) 58%,transparent)}
+	.suspended-reply {flex:none;align-self:flex-end;margin:12px 14px;max-width:76%;border-radius:var(--radius-xl);padding:9px 14px;box-shadow:var(--shadow-dock);color:var(--ink-muted);background:var(--bg-raised);font-size:var(--text-label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+	@media(prefers-reduced-motion:reduce){.conversation-layer{transition:none}}
 
 	/* Barra da 32 px sul pozzo con una linea sotto, come le testate fuse
 	   delle viste (Editor, Anteprima, Whiteboard, Task). */

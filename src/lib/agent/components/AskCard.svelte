@@ -1764,4 +1764,21 @@
 		white-space: nowrap;
 		border: 0;
 	}
+
+	/* Dentro la sagoma del composer la domanda sostituisce l'editor: niente
+	   carta su carta, eredita bordo e raggio del riquadro che la ospita. */
+	:global(.composer-shell) .ask-card {
+		background: transparent;
+		border: 0;
+		border-radius: inherit;
+		box-shadow: none;
+		max-height: min(65vh, 540px);
+	}
+	:global(.composer-shell) .ask-card.with-board {
+		max-height: min(52vh, 480px);
+	}
+	:global(.composer-shell) .ask-card .ask-foot {
+		background: var(--bg-raised);
+		border-radius: 0 0 calc(var(--radius-2xl) - 1px) calc(var(--radius-2xl) - 1px);
+	}
 </style>

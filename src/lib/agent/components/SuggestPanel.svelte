@@ -1,6 +1,7 @@
 <script module lang="ts">
 	import type { AvailableCommand } from '#lib/agent/wire.ts';
 	import type { RankedFileItem } from '#lib/agent/fileMention.ts';
+	import type { ReferenceKind } from '#lib/agent/referenceSyntax.ts';
 
 	/** Voce del companion: valore inserito nel badge, nome leggibile e dettaglio in mono. */
 	interface NamedSuggestion {
@@ -10,9 +11,26 @@
 		hits?: number[];
 	}
 
+	/**
+	 * Riferimento unificato della palette `@`: la categoria distingue la riga,
+	 * `label` e' il testo leggibile e `wire` il testo canonico da inserire.
+	 */
+	export interface ReferenceSuggestionItem {
+		kind: 'reference';
+		category: ReferenceKind;
+		/** Locator stabile dell'oggetto (senza prefisso `@ref:`). */
+		id: string;
+		label: string;
+		/** Testo canonico `@ref:<categoria>:<locator>`. */
+		wire: string;
+		hint?: string;
+		hits?: number[];
+	}
+
 	export type SuggestionItem =
 		| { kind: 'file'; item: RankedFileItem; hits?: number[] }
 		| { kind: 'cmd'; command: AvailableCommand; isSkill: boolean; hits?: number[] }
+		| ReferenceSuggestionItem
 		| ({ kind: 'project'; hue: number } & NamedSuggestion)
 		| ({ kind: 'directive' } & NamedSuggestion)
 		| ({ kind: 'role'; hue?: number } & NamedSuggestion)
@@ -26,7 +44,21 @@
 	 * Si posiziona sopra il cursore usando le coordinate del Range rettangolo del caret.
 	 */
 	import type { ComposerTriggerKind } from '#lib/agent/composerDoc.ts';
-	import { IconFile, IconEditor, IconHistory, IconSparkles } from '#lib/icons.ts';
+	import {
+		IconFile,
+		IconEditor,
+		IconHistory,
+		IconSparkles,
+		IconFolder,
+		IconFolderOpen,
+		IconListTodo,
+		IconTerminal,
+		IconGitBranch,
+		IconRoleCommit,
+		IconComment,
+		IconAttach,
+		IconViewPreview
+	} from '#lib/icons.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	let {
@@ -62,6 +94,20 @@
 		model: m.suggest_section_models
 	};
 
+	const REFERENCE_HEADERS: Record<ReferenceKind, () => string> = {
+		file: m.suggest_section_files,
+		folder: m.suggest_section_folders,
+		symbol: m.suggest_section_symbols,
+		task: m.suggest_section_tasks,
+		message: m.suggest_section_messages,
+		tool: m.suggest_section_tools,
+		branch: m.suggest_section_branches,
+		commit: m.suggest_section_commits,
+		attachment: m.suggest_section_attachments,
+		project: m.suggest_section_projects,
+		preview: m.suggest_section_previews
+	};
+
 	let listEl = $state<HTMLDivElement | null>(null);
 
 	$effect(() => {
@@ -95,7 +141,7 @@
 			<div class="empty-notice">
 				{emptyMessage ??
 					(kind === '@'
-						? m.chat_v2_composer_no_files({ query })
+						? m.suggest_no_references({ query })
 						: m.chat_v2_composer_no_commands({ query }))}
 			</div>
 		{:else}
@@ -116,7 +162,9 @@
 							? m.chat_v2_composer_skills()
 							: m.chat_v2_composer_commands()}
 					</div>
-				{:else if item.kind !== 'file' && item.kind !== 'cmd' && (!prev || prev.kind !== item.kind)}
+				{:else if item.kind === 'reference' && (!prev || prev.kind !== 'reference' || prev.category !== item.category)}
+					<div class="section-header">{REFERENCE_HEADERS[item.category as ReferenceKind]()}</div>
+				{:else if item.kind !== 'file' && item.kind !== 'cmd' && item.kind !== 'reference' && (!prev || prev.kind !== item.kind)}
 					<div class="section-header">{NAMED_HEADERS[item.kind as keyof typeof NAMED_HEADERS]()}</div>
 				{/if}
 
@@ -195,6 +243,49 @@
 							</div>
 							<span class="cmd-desc">{cmd.description}</span>
 						</div>
+					</button>
+				{:else if item.kind === 'reference'}
+					<button
+						type="button"
+						role="option"
+						aria-selected={active}
+						data-index={index}
+						data-category={item.category}
+						class="suggest-row reference-row"
+						class:active
+						onmousedown={(e) => e.preventDefault()}
+						onmouseenter={() => onHover(index)}
+						onclick={() => onPick(item)}
+					>
+						<span class="row-icon">
+							{#if item.category === 'folder'}
+								<IconFolder />
+							{:else if item.category === 'symbol'}
+								<IconEditor />
+							{:else if item.category === 'task'}
+								<IconListTodo />
+							{:else if item.category === 'message'}
+								<IconComment />
+							{:else if item.category === 'tool'}
+								<IconTerminal />
+							{:else if item.category === 'branch'}
+								<IconGitBranch />
+							{:else if item.category === 'commit'}
+								<IconRoleCommit />
+							{:else if item.category === 'attachment'}
+								<IconAttach />
+							{:else if item.category === 'project'}
+								<IconFolderOpen />
+							{:else if item.category === 'preview'}
+								<IconViewPreview />
+							{:else}
+								<IconFile />
+							{/if}
+						</span>
+						<span class="file-name">{@render highlightText(item.label, item.hits)}</span>
+						{#if item.hint && item.hint !== item.label}
+							<span class="file-dir font-mono">{item.hint}</span>
+						{/if}
 					</button>
 				{:else}
 					<button
@@ -326,6 +417,22 @@
 		height: 16px;
 		margin-top: 1px;
 		--icon-size: 14px;
+	}
+
+	/* Tinte discrete per categoria, coerenti con i badge del transcript. */
+	.reference-row[data-category='symbol'] .row-icon,
+	.reference-row[data-category='message'] .row-icon {
+		color: var(--brand-ink);
+	}
+
+	.reference-row[data-category='task'] .row-icon,
+	.reference-row[data-category='branch'] .row-icon,
+	.reference-row[data-category='commit'] .row-icon {
+		color: var(--warn-dim);
+	}
+
+	.reference-row[data-category='preview'] .row-icon {
+		color: var(--success-dim);
 	}
 
 	.slash-glyph {

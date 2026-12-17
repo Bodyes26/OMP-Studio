@@ -15,6 +15,15 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - While the Lab agent waits for the brief, you can review and approve it (keeping the history or compacting), request changes or close it right from the main chat. The Lab agent resumes from your choice without switching chats or automatic approvals (R-LAB-09).
 - On startup, Studio announces and opens the restored project's active session on another machine, even if the connection takes a while (R-MI-91).
+- Redesigned composer: attachments and images become badges right where you type, with references by name or ordinal ("the second photo"), dashed slots to fill, short inline quotes and long collapsible quote blocks, and an attachment collection with rename, replace and undo (CMP-015…016, CMP-028…037).
+- Unified `@` palette for files, folders, branches, commits, tasks, previews, messages and symbols, with `@ref:` references that also work over MCP (CMP-038, CMP-039).
+- "Chat" menu in the composer with Prepare task, Request preview and Improve; below 960 px the modes move into it while role, model and reasoning stay visible (CMP-004, CMP-055).
+- "Prepare task" opens the task over the chat without queueing it: it is saved or started only on an explicit action, and "Back to chat" brings text and attachments back (CMP-003, CMP-019).
+- Optional request assistant: dictated commands ("save as task", "schedule at reset", model, reasoning, branch), classification of long messages and three-level rewriting with comparison; pressing Enter twice sends the text as is, and short messages never go through the model (CMP-008, CMP-017…027, CMP-051…058).
+- First-message drafts are kept per project and can be reopened from the list (CMP-010…014).
+- Photo editor in the column: numbered points, areas, arrows, notes, crop and permanent redaction, with `@foto[name#n]` references in the text (CMP-045…048).
+- Screen capture from the composer and from a configurable global shortcut: Studio, area or window (CMP-049).
+- In the conversation: the previous request pinned top right, timeline ticks next to the scrollbar with preview and jump, references to files, lines, previews, commits and settings as clickable pills, and a "Quote / Copy" selection that stays stable while streaming (CMP-040…044).
 
 - Free models as a `free` role: Studio discovers the free models of OpenRouter, Kilo, OpenCode Go, FreeAI, Requesty and the other providers in its catalog, tests each with a real tool call and keeps the pool in `modelRoles.free` with its own fallback chain, without a proxy. Models leave on their own when the free period ends, the price changes, they disappear or are blocked in your region; when a daily quota runs out they drop to the bottom until the reset, and an error during work moves the broken model before the next subagent. Includes a `free` agent, switches to run `scout`, `sonic` and the other subagents on free models, automations and background jobs on `free-auto` with a fallback to `tiny`, and excluded projects. Turn it on in the new “Free models” setup step or in Settings → Models → Free, where every provider explains requirements, limits, privacy and region (FREE-001…032).
 - Every git branch is a pill in the branch bar, whether it has a worktree, lives in the main copy or has no folder yet. Clicking opens the branch in the main copy when it is free, otherwise in a worktree with a notice and "Move to main copy". "+N" opens the full searchable list: local, remote and other machines' branches (RAM-001, RAM-004, RAM-005, RAM-017).
@@ -25,6 +34,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- The agent's question takes the composer's place in the same frame, and goal, todos, subagents and queue live in the composer's top edge instead of a separate bar; no more zero counters.
+- New default column order: Files, Agent, Editor (CMP-009).
 - No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
 - When you cycle through projects with Ctrl+Tab, Ctrl+Shift+Tab or the number jump while holding the modifier, tabs and chat follow every step, while the file tree, editor, Lab previews and Git reads start only for the project you stop on, when you release the key. Projects you pass through no longer prepare anything, and meanwhile the tree and editor show neutral rows, never another project's content (PERF-017).
 - Command catalog aligned with omp 19.7: new `/refresh` applies pending context changes right away; `/modelpreset` explains that the preset applies to new sessions and adds `clear`; `/reload-plugins` points to `/refresh` for context changes.

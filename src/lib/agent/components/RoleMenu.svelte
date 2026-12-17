@@ -47,10 +47,10 @@
 
 	function getProvider(assign?: RoleAssignment): string {
 		if (assign?.provider) return assign.provider;
-		const m = assign?.model;
-		if (!m || m === 'default') return '';
-		const slash = m.indexOf('/');
-		if (slash !== -1) return m.slice(0, slash);
+		const modelRef = assign?.model;
+		if (!modelRef || modelRef === 'default') return '';
+		const slash = modelRef.indexOf('/');
+		if (slash !== -1) return modelRef.slice(0, slash);
 		return '';
 	}
 </script>
@@ -60,7 +60,7 @@
 		<span>{m.chat_v2_composer_role_title()}</span>
 	</div>
 
-	<div class="role-list" role="listbox">
+	<div class="role-list" role="listbox" aria-label={m.chat_v2_composer_role_title()}>
 		{#each ROLES as role}
 			{@const active = role.id === activeRole}
 			{@const assign = assignments[role.id]}
@@ -81,18 +81,17 @@
 					style={role.hue !== undefined ? `--role-h: ${role.hue}` : undefined}
 				></span>
 
-				<div class="role-content">
-					<div class="role-top">
-						<span class="role-name">{role.id}</span>
-						<span class="role-meta">
-							{#if provider}
-								<ProviderLogo {provider} size={11} />
-							{/if}
-							<span class="role-meta-text">{modelName} · {thinkingLevel}</span>
-						</span>
-					</div>
+				<span class="role-main">
+					<span class="role-name">{role.id}</span>
 					<span class="role-desc">{role.description}</span>
-				</div>
+				</span>
+
+				<span class="role-assignment">
+					{#if provider}
+						<ProviderLogo {provider} size={12} />
+					{/if}
+					<span class="role-meta-text">{modelName} · {thinkingLevel}</span>
+				</span>
 
 				{#if active}
 					<span class="check-icon"><IconCheck /></span>
@@ -107,41 +106,39 @@
 	.role-menu-container {
 		display: flex;
 		flex-direction: column;
+		padding: 7px;
 	}
 
 	.menu-header {
-		padding: var(--space-2) var(--space-3) var(--space-1);
-		font-size: var(--text-group-label);
-		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		padding: 7px 9px;
+		font-size: var(--text-caption);
+		font-weight: 550;
+		letter-spacing: 0.025em;
 		color: var(--ink-faint);
-		border-bottom: 1px solid var(--line);
 	}
 
 	.role-list {
-		padding: var(--space-1);
 		max-height: min(var(--anchored-space, calc(100vh - 80px)), 560px);
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
 	}
 
 	.role-item {
 		display: flex;
-		align-items: flex-start;
-		gap: var(--space-2);
-		padding: 7px var(--space-2);
+		align-items: center;
+		gap: 10px;
+		width: 100%;
+		min-height: 45px;
+		padding: 8px 11px;
 		background: transparent;
 		border: none;
-		border-radius: var(--radius-md);
+		border-radius: 10px;
 		color: var(--ink);
 		font-family: var(--font-ui);
-		font-size: var(--text-xs);
+		font-size: var(--text-base);
 		text-align: left;
 		cursor: pointer;
-		width: 100%;
 		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
@@ -150,71 +147,75 @@
 	}
 
 	.role-item.active {
-		background: var(--bg-hover);
+		background: color-mix(in oklab, var(--brand) 13%, transparent);
+	}
+
+	.role-item.active:hover {
+		background: color-mix(in oklab, var(--brand) 16%, transparent);
+	}
+
+	.role-item:focus-visible {
+		outline: 2px solid var(--brand-ink);
+		outline-offset: -2px;
 	}
 
 	.role-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: var(--radius-full);
-		margin-top: 5px;
-		flex-shrink: 0;
-		background-color: var(--brand-ink);
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		flex: none;
+		background: var(--brand-ink);
+		box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 13%, transparent);
 	}
 
 	.role-dot.has-hue {
 		background-color: oklch(var(--proj-l-ink) var(--proj-c-ink) var(--role-h));
 	}
 
-	.role-content {
+	.role-main {
 		flex: 1;
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
-	}
-
-	.role-top {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: var(--space-2);
+		gap: 1px;
 	}
 
 	.role-name {
-		font-family: var(--font-mono);
 		font-weight: 600;
+		line-height: 1.25;
 		color: var(--ink);
 	}
 
-	.role-meta {
+	.role-desc {
 		font-size: var(--text-caption);
-		color: var(--ink-faint);
+		font-weight: 420;
+		line-height: 1.3;
+		color: var(--ink-muted);
+	}
+
+	.role-assignment {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
+		flex: none;
+		max-width: 48%;
 		min-width: 0;
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
+		white-space: nowrap;
 	}
 
 	.role-meta-text {
-		white-space: nowrap;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
 
-	.role-desc {
-		font-size: var(--text-meta);
-		line-height: 1.35;
-		color: var(--ink-muted);
-	}
-
 	.check-icon {
 		color: var(--brand-ink);
-		margin-top: 4px;
-		flex-shrink: 0;
+		flex: none;
 		display: inline-flex;
 		align-items: center;
 		--icon-size: 14px;
 	}
-
 </style>

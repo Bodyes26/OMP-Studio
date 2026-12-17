@@ -248,6 +248,9 @@
 		font-size: var(--text-prose);
 		line-height: 28px;
 		color: var(--ink);
+		/* Il testo della risposta si seleziona e si copia, anche attraverso
+		   i badge inline; la scelta e' esplicita per non dipendere dal tema. */
+		user-select: text;
 	}
 
 	.paragraph {

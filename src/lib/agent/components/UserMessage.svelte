@@ -4,13 +4,15 @@
 	// Allineato a destra, bolla --bg-raised con raggio 16px (in basso a destra 6px),
 	// max-width 80%, tipografia 15px / 24px.
 	// Miniature allegati sopra la bolla, badge cliccabili per @file e /comando,
-	// chip contesto editor e cassetto snippet selezione mantenuti e ridisegnati,
-	// attribuzione mostrata solo se diversa dall'utente.
+	// citazioni compatte espandibili, riferimenti di selezione dell'editor e
+	// cassetto snippet per i contesti storici.
 	import { agentUiHooks } from '../ui-context';
-	import { lexMarkdownInlineWithMentions } from '../markdown';
+	import { lexMarkdownInlineWithMentions, type Token } from '../markdown';
 	import type { UserEntry } from '../session.svelte';
 	import MarkdownInline from './MarkdownInline.svelte';
-	import { splitMessageAndEditorContext } from '#lib/editor/editorContext.ts';
+	import ReferencePill from './ReferencePill.svelte';
+	import { splitMessageAndEditorContext, type ParsedEditorSelection } from '#lib/editor/editorContext.ts';
+	import { parseUserMessageParts } from '../userMessageFormat';
 	import { baseName } from '../tools/types';
 	import { IconClose, IconCopy, IconEditRetry, IconFile, IconFork, IconMore } from '#lib/icons.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
@@ -37,29 +39,82 @@
 		parsed.userMessage || (!parsed.context ? entry.content : '')
 	);
 
-	// Le menzioni @file e i comandi /cmd diventano badge inline.
-	const inlineTokens = $derived(
-		displayMessage ? lexMarkdownInlineWithMentions(displayMessage) : []
-	);
+	const contentBlocks = $derived.by(() => {
+		if (!displayMessage) return [] as Array<
+			| { index: number; type: 'text'; text: string; tokens: Token[] }
+			| { index: number; type: 'quote'; text: string }
+		>;
+		return parseUserMessageParts(displayMessage).map((part, index) =>
+			part.type === 'text'
+				? { index, type: 'text' as const, text: part.text, tokens: lexMarkdownInlineWithMentions(part.text) }
+				: { index, type: 'quote' as const, text: part.text }
+		);
+	});
 
-	let showSelectionCode = $state(false);
+	let expandedQuotes = $state<Record<number, boolean>>({});
+	let openSnippetIndex = $state<number | null>(null);
 
-	const allContextFiles = $derived.by(() => {
-		if (!parsed.context) return [];
+	const references = $derived.by((): ParsedEditorSelection[] => {
+		const ctx = parsed.context;
+		if (!ctx) return [];
+		if (ctx.references && ctx.references.length > 0) return ctx.references;
+		return ctx.selection ? [ctx.selection] : [];
+	});
+
+	const legacyFiles = $derived.by(() => {
+		const ctx = parsed.context;
+		if (!ctx) return [];
+		const referenced = new Set(references.map((reference) => reference.file));
 		const list: string[] = [];
-		if (parsed.context.activeFile) {
-			list.push(parsed.context.activeFile);
+		if (ctx.activeFile && !referenced.has(ctx.activeFile)) {
+			list.push(ctx.activeFile);
 		}
-		for (const f of parsed.context.openFiles) {
-			if (!list.includes(f)) {
-				list.push(f);
+		for (const file of ctx.openFiles) {
+			if (!list.includes(file) && !referenced.has(file)) {
+				list.push(file);
 			}
-		}
-		if (parsed.context.selection && !list.includes(parsed.context.selection.file)) {
-			list.push(parsed.context.selection.file);
 		}
 		return list;
 	});
+
+	const legacySelectionIndex = $derived(
+		references.findIndex((reference) => !reference.kind && Boolean(reference.text))
+	);
+	const legacySelection = $derived(
+		legacySelectionIndex >= 0 ? references[legacySelectionIndex] ?? null : null
+	);
+
+	function referenceLabel(reference: ParsedEditorSelection): string {
+		const file = baseName(reference.file);
+		if (reference.startLine != null) {
+			const end = reference.endLine ?? reference.startLine;
+			return end > reference.startLine
+				? m.selection_tag_label_lines({ file, start: reference.startLine, end })
+				: m.selection_tag_label_line({ file, line: reference.startLine });
+		}
+		return file;
+	}
+
+	function referenceOpenTitle(reference: ParsedEditorSelection): string {
+		const end = reference.endLine ?? reference.startLine;
+		const lines = reference.startLine != null
+			? end != null && end > reference.startLine
+				? `:${reference.startLine}-${end}`
+				: `:${reference.startLine}`
+			: '';
+		return m.user_message_open_file_title({ file: `${reference.file}${lines}` });
+	}
+
+	function toggleQuote(index: number) {
+		expandedQuotes = { ...expandedQuotes, [index]: !expandedQuotes[index] };
+	}
+
+	function handleQuoteKeydown(event: KeyboardEvent, index: number) {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			toggleQuote(index);
+		}
+	}
 
 	// Menu del messaggio: diramazioni (se la chat le offre) e copia del testo.
 	// Le voci di ramo restano visibili anche quando non possono partire, con il
@@ -147,7 +202,29 @@
 		{#if displayMessage}
 			<div class="content">
 				{#if planBadge}<span class="plan-badge-inline font-mono">{planBadgeText ?? m.plan_badge()}</span>{/if}
-				<MarkdownInline tokens={inlineTokens} />
+				{#each contentBlocks as block (block.index)}
+					{#if block.type === 'text'}
+						<MarkdownInline
+							tokens={block.tokens}
+							onOpenFile={(path, line) => hooks.openFile(path, line ?? null)}
+							manageSelection={false}
+						/>
+					{:else}
+						<!-- svelte-ignore a11y_no_static_element_interactions -->
+						<div
+							class="quote-block"
+							class:open={Boolean(expandedQuotes[block.index])}
+							role="button"
+							tabindex="0"
+							aria-expanded={Boolean(expandedQuotes[block.index])}
+							title={expandedQuotes[block.index] ? m.replies_quote_collapse() : m.replies_quote_expand()}
+							onclick={() => toggleQuote(block.index)}
+							onkeydown={(event) => handleQuoteKeydown(event, block.index)}
+						>
+							{block.text}
+						</div>
+					{/if}
+				{/each}
 			</div>
 		{/if}
 
@@ -162,11 +239,45 @@
 						<span class="context-tag-text">Editor</span>
 					</span>
 
-					{#each allContextFiles as file (file)}
+					{#each references as reference, refIndex (refIndex)}
+						{@const isLegacy = !reference.kind && Boolean(reference.text)}
+						<div class="file-chip-wrap selected-file" class:snapshot-file={reference.kind === 'snapshot'}>
+							<ReferencePill
+								reference={{
+									kind: 'file',
+									path: reference.file,
+									startLine: reference.startLine ?? null,
+									endLine: reference.endLine ?? null
+								}}
+								label={referenceLabel(reference)}
+								meta=""
+								marker={reference.kind === 'snapshot' ? m.selection_tag_snapshot() : null}
+								title={referenceOpenTitle(reference)}
+								onOpenFile={(path, line) => hooks.openFile(path, line ?? null)}
+							/>
+							{#if isLegacy && refIndex === legacySelectionIndex}
+								<button
+									type="button"
+									class="snippet-toggle-btn"
+									class:open={openSnippetIndex === refIndex}
+									onclick={() => (openSnippetIndex = openSnippetIndex === refIndex ? null : refIndex)}
+									title={openSnippetIndex === refIndex ? m.ui_usermessage_nascondi_codice_selezionato_f3bb() : m.user_message_show_selection()}
+									aria-expanded={openSnippetIndex === refIndex}
+									aria-label={m.ui_usermessage_mostra_o_nascondi_codice_selezionato_47d2()}
+								>
+									<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<polyline points={openSnippetIndex === refIndex ? '4 10 8 6 12 10' : '4 6 8 10 12 6'} />
+									</svg>
+									<span>{openSnippetIndex === refIndex ? m.ui_usermessage_nascondi_82ca() : m.l10n_agentcmp_user_code_toggle()}</span>
+								</button>
+							{/if}
+						</div>
+					{/each}
+
+					{#each legacyFiles as file (file)}
 						{@const isActive = file === parsed.context.activeFile}
-						{@const isSelected = parsed.context.selection && parsed.context.selection.file === file}
-						{@const targetLine = isSelected ? (parsed.context.selection?.startLine ?? null) : (isActive && parsed.context.cursor ? parsed.context.cursor.line : null)}
-						<div class="file-chip-wrap" class:active-file={isActive} class:selected-file={isSelected}>
+						{@const targetLine = isActive && parsed.context.cursor ? parsed.context.cursor.line : null}
+						<div class="file-chip-wrap" class:active-file={isActive}>
 							<button
 								type="button"
 								class="file-chip"
@@ -175,11 +286,7 @@
 							>
 								<span class="file-glyph"><IconFile aria-hidden="true" /></span>
 								<span class="file-name">{baseName(file)}</span>
-								{#if isSelected}
-									<span class="chip-badge selection-badge" title={m.user_message_selection_badge()}>
-										{parsed.context.selection?.lineRange}
-									</span>
-								{:else if isActive && parsed.context.cursor}
+								{#if isActive && parsed.context.cursor}
 									<span class="chip-badge cursor-badge" title={m.user_message_cursor_badge({ line: parsed.context.cursor.line })}>
 										:{parsed.context.cursor.line}
 									</span>
@@ -189,43 +296,26 @@
 									</span>
 								{/if}
 							</button>
-
-							{#if isSelected}
-								<button
-									type="button"
-									class="snippet-toggle-btn"
-									class:open={showSelectionCode}
-									onclick={() => (showSelectionCode = !showSelectionCode)}
-									title={showSelectionCode ? m.ui_usermessage_nascondi_codice_selezionato_f3bb() : m.user_message_show_selection()}
-									aria-expanded={showSelectionCode}
-									aria-label={m.ui_usermessage_mostra_o_nascondi_codice_selezionato_47d2()}
-								>
-									<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-										<polyline points={showSelectionCode ? '4 10 8 6 12 10' : '4 6 8 10 12 6'} />
-									</svg>
-									<span>{showSelectionCode ? m.ui_usermessage_nascondi_82ca() : m.l10n_agentcmp_user_code_toggle()}</span>
-								</button>
-							{/if}
 						</div>
 					{/each}
 				</div>
 
-				{#if parsed.context.selection && showSelectionCode}
+				{#if legacySelection && openSnippetIndex === legacySelectionIndex}
 					<div class="snippet-preview" role="region" aria-label={m.user_message_selection_region()}>
 						<div class="snippet-header">
 							<span class="snippet-title">
-								<code>{parsed.context.selection.file}</code> ({parsed.context.selection.lineRange})
+								<code>{legacySelection.file}</code> ({legacySelection.lineRange})
 							</span>
 							<button
 								type="button"
 								class="snippet-close"
-								onclick={() => (showSelectionCode = false)}
+								onclick={() => (openSnippetIndex = null)}
 								title={m.ui_usermessage_chiudi_visualizzazione_codice_602d()}
 							>
 								<IconClose aria-hidden="true" />
 							</button>
 						</div>
-						<pre class="snippet-code"><code>{parsed.context.selection.text}</code></pre>
+						<pre class="snippet-code"><code>{legacySelection.text}</code></pre>
 					</div>
 				{/if}
 			</div>
@@ -572,5 +662,63 @@
 		color: var(--ink);
 		max-height: 180px;
 		overflow-y: auto;
+	}
+
+
+	.quote-block {
+		position: relative;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		margin: 2px 0;
+		padding: 6px 10px;
+		border-radius: var(--radius-lg);
+		background: color-mix(in oklab, var(--ink) 6%, transparent);
+		box-shadow: inset 0 0 0 1px var(--line);
+		color: var(--ink-muted);
+		font-size: 13px;
+		line-height: 20px;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		cursor: pointer;
+		user-select: text;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
+	}
+
+	.quote-block.open {
+		display: block;
+		-webkit-line-clamp: unset;
+	}
+
+	.quote-block:hover {
+		background: color-mix(in oklab, var(--ink) 9%, transparent);
+		box-shadow: inset 0 0 0 1px var(--line-strong);
+	}
+
+	.quote-block:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 1px;
+	}
+
+	.file-chip-wrap.selected-file {
+		border-color: color-mix(in oklch, var(--brand) 30%, var(--line));
+		padding: 1px;
+	}
+
+	.file-chip-wrap.snapshot-file {
+		border-style: dashed;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.quote-block {
+			transition: none;
+		}
+	}
+
+	:global(:root[data-animations='false']) .quote-block {
+		transition: none;
 	}
 </style>

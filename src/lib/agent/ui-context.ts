@@ -18,6 +18,9 @@ export interface AgentUiHooks {
 	 * Facoltativo: dove manca, chi lo usa ripiega su `openFile`.
 	 */
 	openDiff?(path: string): void;
+	openPreview?(filePath: string): void;
+	openCommit?(hash: string): void;
+	openSettings?(section?: string): void;
 	/** Apre un'immagine base64 nel visualizzatore esistente. */
 	openImage(data: string, mimeType: string): void;
 	/** Apre il cassetto del transcript di un subagent. */

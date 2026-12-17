@@ -2119,4 +2119,17 @@
 		font-size: 10px;
 		font-family: var(--font-mono);
 	}
+
+	/* Dentro la sagoma del composer il modulo sostituisce l'editor: niente
+	   carta su carta; il piede resta ancorato al raggio del riquadro. */
+	:global(.composer-shell) .ask-form-card {
+		background: transparent;
+		border: 0;
+		border-radius: inherit;
+		box-shadow: none;
+	}
+	:global(.composer-shell) .ask-form-card .form-foot {
+		background: transparent;
+		border-radius: 0 0 calc(var(--radius-2xl) - 1px) calc(var(--radius-2xl) - 1px);
+	}
 </style>

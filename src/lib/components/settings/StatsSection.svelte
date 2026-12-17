@@ -46,6 +46,7 @@
 		type MachineStatsState,
 		type MachineTarget
 	} from '#lib/stats/machineStats.ts';
+	import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 
 	let range = $state<StatsRange>('7d');
 	let metric = $state<StatsMetric>('requests');
@@ -336,6 +337,10 @@
 		{ value: 'tokens' as const, label: m.settings_stats_metric_tokens() },
 		{ value: 'cost' as const, label: m.settings_stats_metric_cost() }
 	]);
+	// I consumi dell'assistente del composer vengono registrati a parte dai
+	// conteggi di omp: qui restano in un blocco separato, senza duplicarli.
+	const assistantUsage = $derived(assistantSettings.stats);
+	const assistantUsageTotal = $derived(assistantSettings.statsTotal());
 </script>
 
 <div class="settings-section">
@@ -677,6 +682,39 @@
 		</div>
 		</div>
 	{/if}
+
+	<section class="block assistant-usage" aria-labelledby="stats-assistant-title">
+		<div class="block-head">
+			<div class="block-copy">
+				<span id="stats-assistant-title" class="block-title">{m.settings_assistant_stats_title()}</span>
+				<span class="block-desc">{m.settings_assistant_stats_desc()}</span>
+			</div>
+		</div>
+		{#if assistantUsageTotal.requests === 0}
+			<div class="empty">{m.settings_assistant_stats_empty()}</div>
+		{:else}
+			<div class="assistant-usage-table">
+				<div class="assistant-usage-row head" aria-hidden="true">
+					<span></span>
+					<span>{m.settings_assistant_stats_requests()}</span>
+					<span>{m.settings_assistant_stats_input()}</span>
+					<span>{m.settings_assistant_stats_output()}</span>
+				</div>
+				{#each [
+					{ id: 'classify', label: m.settings_assistant_stats_classify(), bucket: assistantUsage.classify },
+					{ id: 'rewrite', label: m.settings_assistant_stats_rewrite(), bucket: assistantUsage.rewrite },
+					{ id: 'total', label: m.settings_assistant_stats_total(), bucket: assistantUsageTotal }
+				] as row (row.id)}
+					<div class="assistant-usage-row" class:total={row.id === 'total'}>
+						<span class="assistant-usage-label">{row.label}</span>
+						<span class="tabular">{f.count(row.bucket.requests)}</span>
+						<span class="tabular">{f.tokens(row.bucket.inputTokens)}</span>
+						<span class="tabular">{f.tokens(row.bucket.outputTokens)}</span>
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</section>
 </div>
 
 {#if wrappedOpen}
@@ -923,6 +961,49 @@
 	.block-desc {
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
+	}
+
+	.assistant-usage-table {
+		display: flex;
+		flex-direction: column;
+		font-size: var(--text-caption);
+	}
+
+	.assistant-usage-row {
+		display: grid;
+		grid-template-columns: minmax(110px, 1.2fr) repeat(3, minmax(70px, 1fr));
+		align-items: baseline;
+		gap: var(--space-2);
+		padding: 5px 0;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.assistant-usage-row:last-child {
+		border-bottom: none;
+	}
+
+	.assistant-usage-row.head {
+		color: var(--ink-faint);
+		font-size: var(--text-meta);
+	}
+
+	.assistant-usage-row.total {
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.assistant-usage-row span:not(.assistant-usage-label) {
+		text-align: right;
+	}
+
+	.assistant-usage-label {
+		color: var(--ink);
+	}
+
+	@media (max-width: 640px) {
+		.assistant-usage-row {
+			grid-template-columns: minmax(90px, 1fr) repeat(3, minmax(48px, 1fr));
+		}
 	}
 
 	/* Serie: rampa dell'accento del tema, niente palette parallela. */

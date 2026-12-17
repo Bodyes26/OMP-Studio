@@ -13,31 +13,53 @@ import {
 } from '../src/lib/editor/editorContextParsing.ts';
 describe('Editor Context: parsing, split e formattazione', () => {
 	describe('formatEditorContext', () => {
-		it('ritorna null se non ci sono file aperti né file attivo', () => {
-			assert.equal(formatEditorContext([], null), null);
+		it('ritorna null senza riferimenti', () => {
+			assert.equal(formatEditorContext([]), null);
 		});
 
-		it('formatta solo i file aperti', () => {
-			const res = formatEditorContext(['src/app.ts', 'src/lib.ts'], null);
+		it('formatta un riferimento dinamico con percorso e righe senza codice', () => {
+			const res = formatEditorContext([{ file: 'src/file.txt', startLine: 12, endLine: 27 }]);
 			assert.ok(res?.includes(EDITOR_CONTEXT_MARKER));
-			assert.ok(res?.includes('- Open files: `src/app.ts`, `src/lib.ts`'));
-			assert.ok(!res?.includes('- Active file:'));
+			assert.ok(res?.includes('- Dynamic reference (resolve current file at start): `src/file.txt` (lines 12-27)'));
+			assert.ok(!res?.includes('```'));
+			assert.ok(!res?.includes('Open files'));
 		});
 
-		it('formatta file attivo con posizione cursore', () => {
-			const res = formatEditorContext(['src/app.ts'], 'src/app.ts', { line: 42, column: 10 });
-			assert.ok(res?.includes('- Active file: `src/app.ts` (line 42, col 10)'));
+		it('formatta una riga singola come line N', () => {
+			const res = formatEditorContext([{ file: 'src/file.txt', startLine: 7, endLine: 7 }]);
+			assert.ok(res?.includes('`src/file.txt` (line 7)'));
 		});
 
-		it('formatta selezione attiva con codice e range di righe', () => {
-			const res = formatEditorContext(
-				['src/app.ts'],
-				'src/app.ts',
-				{ line: 10 },
-				{ text: 'const answer = 42;', startLine: 10, endLine: 12 }
-			);
-			assert.ok(res?.includes('- Active selection in `src/app.ts` (lines 10-12):'));
+		it('include il contenuto solo per un istantanea esplicita', () => {
+			const res = formatEditorContext([
+				{
+					file: 'src/file.txt',
+					startLine: 10,
+					endLine: 12,
+					snapshot: true,
+					text: 'const answer = 42;'
+				}
+			]);
+			assert.ok(res?.includes('- Snapshot reference (captured at composition time): `src/file.txt` (lines 10-12):'));
 			assert.ok(res?.includes('```\nconst answer = 42;\n```'));
+		});
+
+		it('non include il testo se il riferimento resta dinamico', () => {
+			const res = formatEditorContext([
+				{ file: 'src/file.txt', startLine: 10, endLine: 12, text: 'const answer = 42;' }
+			]);
+			assert.ok(res?.includes('Dynamic reference'));
+			assert.ok(!res?.includes('const answer = 42;'));
+		});
+
+		it('usa un recinto piu lungo se il testo contiene backtick tripli e lo rilegge intero', () => {
+			const text = '```\ncode\n```';
+			const block = formatEditorContext([
+				{ file: 'src/readme.md', startLine: 1, endLine: 3, snapshot: true, text }
+			]);
+			assert.ok(block?.includes('````\n'));
+			const parsed = parseEditorContext(block!);
+			assert.equal(parsed?.selection?.text, text);
 		});
 	});
 
@@ -90,6 +112,53 @@ const x = \`hello \${world}\`;
 		it('restituisce null se non contiene elementi validi', () => {
 			assert.equal(parseEditorContext(''), null);
 			assert.equal(parseEditorContext('[Editor Context]\nnessun dato valido'), null);
+		});
+
+		it('parsa riferimento dinamico senza file aperti né codice', () => {
+			const raw = `${EDITOR_CONTEXT_MARKER}
+- Dynamic reference (resolve current file at start): \`file.txt\` (lines 12-27)`;
+			const parsed = parseEditorContext(raw);
+			assert.ok(parsed);
+			assert.deepEqual(parsed.openFiles, []);
+			assert.equal(parsed.activeFile, null);
+			assert.equal(parsed.selection?.file, 'file.txt');
+			assert.equal(parsed.selection?.lineRange, 'lines 12-27');
+			assert.equal(parsed.selection?.startLine, 12);
+			assert.equal(parsed.selection?.endLine, 27);
+			assert.equal(parsed.selection?.text, '');
+			assert.equal(parsed.selection?.kind, 'dynamic');
+		});
+
+		it('parsa istantanea con codice e riferimenti multipli in ordine', () => {
+			const raw = `${EDITOR_CONTEXT_MARKER}
+- Dynamic reference (resolve current file at start): \`src/a.ts\` (line 4)
+- Snapshot reference (captured at composition time): \`src/b.ts\` (lines 2-3):
+\`\`\`ts
+const x = \`backtick\`;
+const y = 2;
+\`\`\``;
+			const parsed = parseEditorContext(raw);
+			assert.ok(parsed);
+			assert.equal(parsed.references?.length, 2);
+			assert.equal(parsed.references?.[0].kind, 'dynamic');
+			assert.equal(parsed.references?.[1].kind, 'snapshot');
+			assert.equal(parsed.references?.[1].file, 'src/b.ts');
+			assert.equal(parsed.references?.[1].startLine, 2);
+			assert.equal(parsed.references?.[1].endLine, 3);
+			assert.equal(parsed.references?.[1].text, 'const x = `backtick`;\nconst y = 2;');
+		});
+
+		it('non scambia per riferimenti le righe di codice contenute in un istantanea', () => {
+			const raw = `${EDITOR_CONTEXT_MARKER}
+- Snapshot reference (captured at composition time): \`src/a.ts\` (line 1):
+\`\`\`
+- Dynamic reference (resolve current file at start): \`src/fake.ts\` (line 9)
+\`\`\``;
+			const parsed = parseEditorContext(raw);
+			assert.ok(parsed);
+			assert.equal(parsed.references?.length, 1);
+			assert.equal(parsed.references?.[0].file, 'src/a.ts');
+			assert.equal(parsed.references?.[0].text, '- Dynamic reference (resolve current file at start): `src/fake.ts` (line 9)');
 		});
 	});
 

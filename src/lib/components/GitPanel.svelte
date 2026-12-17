@@ -50,6 +50,7 @@
 	import { notifyGitStatusRefresh } from '#lib/stores/gitDiff.svelte.ts';
 	import { pendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { ActionsPollGate } from '#lib/stores/actionsPollGate.ts';
@@ -62,8 +63,10 @@
 		projectPath,
 		onOpenWorkingDiff,
 		onOpenCommitDiff,
-		onOpenBranchDiff
+		onOpenBranchDiff,
+		openCommitHash = null
 	}: {
+		openCommitHash?: string | null;
 		projectPath: string;
 		onOpenWorkingDiff?: (path: string) => void;
 		onOpenCommitDiff?: (path: string, hash: string, short: string) => void;
@@ -116,6 +119,17 @@
 	let incomingOpen = $state(false);
 	let outgoingOpen = $state(false);
 	let expandedCommit = $state<string | null>(null);
+	$effect(() => {
+		if (!openCommitHash || !/^[0-9a-f]{7,40}$/i.test(openCommitHash)) return;
+		const wanted = openCommitHash.toLowerCase();
+		requestAnimationFrame(() => {
+			// Le risposte dell'agente citano spesso hash abbreviati: si confronta per prefisso.
+			const node = [...panelEl?.querySelectorAll<HTMLElement>('[data-commit-hash]') ?? []]
+				.find(el => el.dataset.commitHash?.toLowerCase().startsWith(wanted));
+			expandedCommit = node?.dataset.commitHash ?? openCommitHash;
+			node?.scrollIntoView({block:'nearest',behavior:motionReduced() ? 'auto' : 'smooth'});
+		});
+	});
 	let moreMenuOpen = $state(false);
 
 	let pullChoiceOpen = $state(false);
@@ -1346,6 +1360,7 @@
 				<button
 					type="button"
 					class="commit-row"
+								data-commit-hash={lastCommit.hash}
 					aria-expanded={expandedCommit === lastCommit.hash}
 					onclick={() => toggleCommit(lastCommit!.hash)}
 					title={lastCommit.hash}
@@ -1392,6 +1407,7 @@
 					<button
 						type="button"
 						class="commit-row"
+							data-commit-hash={c.hash}
 						aria-expanded={expandedCommit === c.hash}
 						onclick={() => toggleCommit(c.hash)}
 						title={c.hash}

@@ -55,12 +55,25 @@
 	import { foldLoopItems, giroHeadline, isGiroClosed, isLoopActive } from '../loopMode';
 	import RowBoundary from './RowBoundary.svelte';
 	import { TranscriptIndex } from './transcriptIndex';
+	import { TimelineIndex, timelineKindOf, type TimelineMark } from '../timeline';
 
-	let { session, visible = true } = $props<{ session: AgentSession; visible?: boolean }>();
+	let {
+		session,
+		visible = true,
+		onTimelineMarks
+	} = $props<{
+		session: AgentSession;
+		visible?: boolean;
+		/** Segnalibri per la rotaia dei tick e la richiesta fissata in Chat. */
+		onTimelineMarks?: (marks: TimelineMark[]) => void;
+	}>();
 
 	// Indice incrementale di tracce todo e heads-up: le entry si visitano una
 	// volta sola, non a ogni flush dello streaming (S5-02).
 	const transcriptIndex = new TranscriptIndex();
+	// Stesso principio per i segnalibri della conversazione: si scandisce la
+	// storia intera, anche oltre la finestra visibile, per poterci saltare.
+	const timelineIndex = new TimelineIndex();
 	// Finestra visibile materializzata una volta per aggiornamento: il getter
 	// alloca una copia e scansiona le entry, e il template lo leggeva piu' volte.
 	const visibleEntries = $derived(session.visibleEntries);
@@ -707,6 +720,33 @@
 		return 'content';
 	}
 
+	/**
+	 * Segnalibri visibili: la storia intera piu' le eventuali entry provvisorie
+	 * quando `entries` e' ancora vuoto. Le voci presenti nella finestra ma
+	 * nascoste dal rendering (gruppi ripiegati, chip interni spenti) restano
+	 * fuori: un tick deve portare a una riga vera.
+	 */
+	const timelineSource = $derived(
+		session.entries.length === 0 ? visibleEntries : session.entries
+	);
+	const effectiveTimelineMarks = $derived.by((): TimelineMark[] => {
+		const marks = timelineIndex.marks(timelineSource);
+		if (marks.length === 0) return marks;
+		const loaded = new Set<number>();
+		for (const entry of visibleEntries) loaded.add(entry.id);
+		const displayed = new Set<number>();
+		for (const item of displayItems) {
+			if ('entry' in item && timelineKindOf(item.entry) !== null) {
+				displayed.add(item.entry.id);
+			}
+		}
+		return marks.filter((mark) => !loaded.has(mark.entryId) || displayed.has(mark.entryId));
+	});
+	$effect(() => {
+		if (!visible) return;
+		onTimelineMarks?.(effectiveTimelineMarks);
+	});
+
 	/** Larghezze delle due righe di ogni segnaposto: variano per non sembrare un elenco. */
 	const PENDING_WIDTHS: readonly (readonly [string, string])[] = [
 		['38%', '22%'],
@@ -830,6 +870,7 @@
 			<div
 				class="entry-row"
 				data-display-index={i}
+				data-entry-id={'entry' in item ? item.entry.id : undefined}
 				class:turn-boundary={kind === 'user' && i > 0}
 				class:after-user={prevKind === 'user'}
 				class:system-tight={kind === 'system' && prevKind === 'system'}
@@ -972,8 +1013,11 @@
 	.transcript {
 		display: flex;
 		flex-direction: column;
-		padding: var(--space-3);
+		/* Lascia respiro a destra per la rotaia dei tick e in fondo sotto
+		   l'ultimo pie' di turno, senza toccare il ritmo fra le voci. */
+		padding: var(--space-3) clamp(35px, 3vw, 49px) var(--space-6) var(--space-3);
 		min-width: 0;
+		user-select: text;
 	}
 
 	/* Ritmo verticale: niente gap uniforme. Ogni entry porta il proprio
@@ -982,6 +1026,7 @@
 	.entry-row {
 		margin-top: var(--space-3);
 		min-width: 0;
+		user-select: text;
 		/* PF-Q9: le righe fuori vista non si impaginano ne' si dipingono; la
 		   dimensione intrinseca (auto: l'ultima misurata) tiene fermo lo
 		   scorrimento e l'ancoraggio del turno. Ricerca nel testo e copia
@@ -1016,6 +1061,20 @@
 	@keyframes headsup-flash {
 		from {
 			background: color-mix(in oklch, var(--warn) 14%, transparent);
+		}
+	}
+
+	/* Arrivo da un tick della cronologia: gamma neutra dell'accento, solo
+	   `from`; il movimento ridotto la spegne con la regola globale. */
+	.entry-row:global(.timeline-land) {
+		animation: timeline-land 1.05s var(--ease-out, ease-out);
+		border-radius: var(--radius-md);
+	}
+
+	@keyframes timeline-land {
+		from {
+			background-color: color-mix(in srgb, var(--brand) 14%, transparent);
+			box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 10%, transparent);
 		}
 	}
 
@@ -1059,6 +1118,7 @@
 	.transcript.is-empty {
 		flex: 1;
 		justify-content: center;
+		padding-right: var(--space-3);
 	}
 
 	.earlier-bar {

@@ -1,5 +1,6 @@
-import { projectStore, normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
-import { getActiveEditorInfo } from './activeEditor';
+import { projectStore } from '#lib/stores/projects.svelte.ts';
+import { getActiveSelectionReference, formatSelectionReferenceBlock, type SelectionScope } from '../agent/selectionContext';
+import { EDITOR_CONTEXT_MARKER } from './editorContextParsing';
 
 export interface EditorContextOptions {
 	projectPath?: string;
@@ -20,60 +21,34 @@ export {
 	stripEditorContext
 } from './editorContextParsing';
 
-import {
-	EDITOR_CONTEXT_MARKER,
-	formatEditorContext
-} from './editorContextParsing';
-
-/**
- * Ritorna il testo formattato del contesto dell'editor corrente per il progetto dato.
- * Include:
- * - Elenco dei file aperti (tabs)
- * - File attualmente attivo/in focus
- * - Selezione corrente o posizione del cursore (se presente)
- */
-export function buildEditorContext(projectPath?: string): string | null {
-	const activeProj = projectPath
-		? projectStore.projects.find(
-				(p) =>
-					p.lane.workspacePath !== null &&
-					normalizeProjectPath(p.lane.workspacePath).toLowerCase() ===
-						normalizeProjectPath(projectPath).toLowerCase()
-			)
-		: projectStore.activeProject;
-
-	if (!activeProj) return null;
-
-	const openFiles = activeProj.lane.openFiles;
-	const activeFile = activeProj.lane.activeFile;
-	const editorInfo = getActiveEditorInfo();
-
-	const selection = editorInfo?.selection;
-	const hasSelection = Boolean(selection && selection.selectionText && selection.selectionText.trim().length > 0);
-
-	const cursor = selection?.cursorLine
-		? { line: selection.cursorLine, column: selection.cursorColumn }
-		: undefined;
-
-	const sel = hasSelection && selection && activeFile
-		? { text: selection.selectionText, startLine: selection.startLine, endLine: selection.endLine }
-		: undefined;
-
-	return formatEditorContext(openFiles, activeFile, cursor, sel);
+function scopeFor(projectPath?: string): SelectionScope | null {
+	if (projectPath) return { cwd: projectPath };
+	const active = projectStore.activeProject;
+	const workspace = active?.lane.workspacePath ?? active?.canonicalProjectPath ?? null;
+	if (!active || !workspace) return null;
+	return { cwd: workspace, projectKey: active.id, laneId: active.lane.laneId };
 }
 
 /**
- * Aggiunge il contesto dell'editor al messaggio inviato a omp.
+ * Contesto editor da accodare al prompt del progetto indicato: solo la
+ * selezione attiva (riferimento dinamico o istantanea esplicita). Le schede
+ * aperte e il solo cursore non vengono mai inclusi automaticamente.
+ */
+export function buildEditorContext(projectPath?: string): string | null {
+	const scope = scopeFor(projectPath);
+	if (!scope) return null;
+	return formatSelectionReferenceBlock(getActiveSelectionReference(scope));
+}
+
+/**
+ * Aggiunge il contesto editor al messaggio inviato a omp.
  */
 export function attachEditorContext(message: string, projectPath?: string): string {
 	const trimmed = message.trim();
-	const ctx = buildEditorContext(projectPath);
-	if (!ctx) return trimmed;
-
-	// Se il prompt dell'utente include già un blocco di contesto editor o comandi speciali, evitiamo duplicati
 	if (trimmed.includes(EDITOR_CONTEXT_MARKER)) {
 		return trimmed;
 	}
-
-	return `${trimmed}\n\n${ctx}`;
+	const ctx = buildEditorContext(projectPath);
+	if (!ctx) return trimmed;
+	return trimmed ? `${trimmed}\n\n${ctx}` : ctx;
 }

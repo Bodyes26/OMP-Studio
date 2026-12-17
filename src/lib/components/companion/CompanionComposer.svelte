@@ -43,8 +43,6 @@
 	import {
 		createCommandBadgeElement,
 		createFileBadgeElement,
-		createProjectBadgeElement,
-		createRoleBadgeElement,
 		type ComposerTrigger
 	} from '#lib/agent/composerDoc.ts';
 	import { computeCaretAnchorLeft, loadProjectFiles, rankFileCandidates } from '#lib/agent/fileMention.ts';
@@ -53,7 +51,7 @@
 	import { matchesLooseQuery } from '#lib/looseSearch.ts';
 	import { resolvePastedTokens } from '#lib/companion/pasteTokens.ts';
 	import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
-	import { trayFold } from '#lib/agent/motion.ts';
+	import { badgeReveal, chatReveal, trayFold } from '#lib/agent/motion.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import {
@@ -128,7 +126,9 @@
 		{ char: '!' as const, label: m.companion_token_role(), tooltip: m.ui_companionview_forza_il_ruolo_o_il_modello_32cf() }
 	]);
 	// La palette si apre sotto la riga: il campo sta in cima alla finestra.
-	const LINE_HEIGHT = 24;
+	// L'altezza di riga si legge dall'editor perche' la componente condivisa
+	// puo' cambiare tipografia senza far sovrapporre la palette al testo.
+	const FALLBACK_LINE_HEIGHT = 24;
 	const MAX_PROJECT_ITEMS = 6;
 
 	let shellEl = $state<HTMLDivElement | null>(null);
@@ -217,9 +217,12 @@
 	const suggestAnchor = $derived.by(() => {
 		if (!currentTrigger || !shellEl) return { left: 0, top: 0 };
 		const rect = shellEl.getBoundingClientRect();
+		const editable = shellEl.querySelector<HTMLElement>('.composer-editable');
+		const measured = editable ? Number.parseFloat(getComputedStyle(editable).lineHeight) : Number.NaN;
+		const lineHeight = Number.isFinite(measured) ? measured : FALLBACK_LINE_HEIGHT;
 		return {
 			left: computeCaretAnchorLeft(currentTrigger.caretRect, rect, SUGGEST_WIDTH),
-			top: currentTrigger.caretRect.top - rect.top + LINE_HEIGHT + 6
+			top: currentTrigger.caretRect.top - rect.top + lineHeight + 6
 		};
 	});
 
@@ -393,9 +396,18 @@
 			onclick={handleShellClick}
 		>
 			{#if attachments.length > 0}
-				<div class="composer-attachments" role="list" aria-label={m.task_editor_images_aria()}>
+				<div
+					class="composer-attachments"
+					role="list"
+					aria-label={m.task_editor_images_aria()}
+					transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
+				>
 					{#each attachments as attachment, index (attachment.id)}
-						<div role="listitem">
+						<div
+							role="listitem"
+							in:badgeReveal={{ duration: 180, blur: 2 }}
+							out:badgeReveal={{ duration: 120, blur: 2 }}
+						>
 							<AttachmentThumb {attachment} onRemove={() => onRemoveImage(index)} />
 						</div>
 					{/each}
@@ -417,97 +429,121 @@
 			/>
 
 			<div class="composer-toolbar">
-				<Tooltip text={m.companion_attach_images()} placement="top">
-					<button
-						type="button"
-						class="composer-icon-btn"
-						aria-label={m.companion_attach_images()}
-						onclick={onOpenFileDialog}
-					>
-						<IconAttach />
-					</button>
-				</Tooltip>
-				<Tooltip text={m.chat_v2_composer_mention_title()} placement="top">
-					<button
-						type="button"
-						class="composer-icon-btn"
-						aria-label={m.chat_v2_composer_mention_title()}
-						onclick={() => editor?.insertTrigger('@')}
-					>
-						<IconAt />
-					</button>
-				</Tooltip>
+				<div class="composer-toolbar-left">
+					<Tooltip text={m.companion_attach_images()} placement="top">
+						<button
+							type="button"
+							class="composer-icon-btn"
+							aria-label={m.companion_attach_images()}
+							onclick={onOpenFileDialog}
+						>
+							<IconAttach />
+						</button>
+					</Tooltip>
+					<Tooltip text={m.chat_v2_composer_mention_title()} placement="top">
+						<button
+							type="button"
+							class="composer-icon-btn"
+							aria-label={m.chat_v2_composer_mention_title()}
+							onclick={() => editor?.insertTrigger('@')}
+						>
+							<IconAt />
+						</button>
+					</Tooltip>
+				</div>
 				<span class="composer-divider" aria-hidden="true"></span>
 				<div class="token-hints">
 					{#each TOKEN_HINTS as hint (hint.char)}
 						<Tooltip text={hint.tooltip} placement="top">
-							<button type="button" class="ui-chip token-hint" onclick={() => editor?.insertTrigger(hint.char)}>
-								<span class="token-char">{hint.char}</span>{hint.label}
+							<button
+								type="button"
+								class="ui-chip token-hint"
+								aria-label={`${hint.char} ${hint.label}`}
+								onclick={() => editor?.insertTrigger(hint.char)}
+							>
+								<span class="token-char">{hint.char}</span>
+								<span class="token-hint-label">{hint.label}</span>
 							</button>
 						</Tooltip>
 					{/each}
 				</div>
-				<div class="composer-metadata-badges" role="list">
-					{#if selectedProject}
-						<span class="chat-badge chat-badge--project metadata-badge" style:--badge-h={selectedProject.hue} role="listitem">
-							<span class="chat-badge-dot"></span>
-							<span class="chat-badge-name">{selectedProject.name}</span>
-							<button
-								type="button"
-								class="metadata-badge-remove"
-								aria-label={m.companion_card_close_title()}
-								onclick={(e) => { e.stopPropagation(); onRemoveProject?.(); }}
+				<div class="composer-toolbar-end">
+					<div class="composer-metadata-badges" role="list">
+						{#if selectedProject}
+							<span
+								class="chat-badge chat-badge--project metadata-badge"
+								style:--badge-h={selectedProject.hue}
+								role="listitem"
+								transition:badgeReveal
 							>
-								<IconClose />
-							</button>
-						</span>
-					{:else if destinationName}
-						<span class="capture-destination">{m.companion_destination_queue({ project: destinationName })}</span>
-					{/if}
+								<span class="chat-badge-dot"></span>
+								<span class="chat-badge-name">{selectedProject.name}</span>
+								<button
+									type="button"
+									class="metadata-badge-remove"
+									aria-label={m.companion_card_close_title()}
+									onclick={(e) => { e.stopPropagation(); onRemoveProject?.(); }}
+								>
+									<IconClose />
+								</button>
+							</span>
+						{:else if destinationName}
+							<span class="capture-destination" role="listitem" transition:badgeReveal>
+								<span class="capture-destination-text">
+									{m.companion_destination_queue({ project: destinationName })}
+								</span>
+							</span>
+						{/if}
 
-					{#each selectedDirectives as directive (directive.id)}
-						<span class="chat-badge chat-badge--cmd metadata-badge" role="listitem">
-							<span class="chat-badge-name">{directive.tag ?? `/${directive.name}`}</span>
-							<button
-								type="button"
-								class="metadata-badge-remove"
-								aria-label={m.companion_card_close_title()}
-								onclick={(e) => { e.stopPropagation(); onRemoveDirective?.(directive.id); }}
-							>
-								<IconClose />
-							</button>
-						</span>
-					{/each}
+						{#each selectedDirectives as directive (directive.id)}
+							<span class="chat-badge chat-badge--cmd metadata-badge" role="listitem" transition:badgeReveal>
+								<span class="chat-badge-name">{directive.tag ?? `/${directive.name}`}</span>
+								<button
+									type="button"
+									class="metadata-badge-remove"
+									aria-label={m.companion_card_close_title()}
+									onclick={(e) => { e.stopPropagation(); onRemoveDirective?.(directive.id); }}
+								>
+									<IconClose />
+								</button>
+							</span>
+						{/each}
 
-					{#if selectedRole}
-						<span class="chat-badge chat-badge--role metadata-badge" style:--badge-h={selectedRole.hue} role="listitem">
-							{#if selectedRole.hue !== undefined}
-								<span class="chat-badge-dot" class:is-default={selectedRole.value === 'default'}></span>
-							{/if}
-							<span class="chat-badge-name">!{selectedRole.label}</span>
-							<button
-								type="button"
-								class="metadata-badge-remove"
-								aria-label={m.companion_card_close_title()}
-								onclick={(e) => { e.stopPropagation(); onRemoveRole?.(); }}
+						{#if selectedRole}
+							<span
+								class="chat-badge chat-badge--role metadata-badge"
+								style:--badge-h={selectedRole.hue}
+								role="listitem"
+								transition:badgeReveal
 							>
-								<IconClose />
-							</button>
-						</span>
-					{/if}
+								{#if selectedRole.hue !== undefined}
+									<span class="chat-badge-dot" class:is-default={selectedRole.value === 'default'}></span>
+								{/if}
+								<span class="chat-badge-name">!{selectedRole.label}</span>
+								<button
+									type="button"
+									class="metadata-badge-remove"
+									aria-label={m.companion_card_close_title()}
+									onclick={(e) => { e.stopPropagation(); onRemoveRole?.(); }}
+								>
+									<IconClose />
+								</button>
+							</span>
+						{/if}
+					</div>
+					<Tooltip text={m.ui_companionview_salva_il_task_invio_maiusc_invio_va_7235()} placement="top">
+						<button
+							type="button"
+							class="ui-button ui-button-primary action-submit"
+							disabled={!canSave}
+							aria-label={m.companion_add_to_queue()}
+							onclick={() => onSave()}
+						>
+							<IconArrowUp />
+							<span>{m.companion_add_to_queue()}</span>
+						</button>
+					</Tooltip>
 				</div>
-				<Tooltip text={m.ui_companionview_salva_il_task_invio_maiusc_invio_va_7235()} placement="top">
-					<button
-						type="button"
-						class="ui-button ui-button-secondary action-submit"
-						disabled={!canSave}
-						aria-label={m.companion_add_to_queue()}
-						onclick={() => onSave()}
-					>
-						<IconArrowUp />
-						<span>{m.companion_add_to_queue()}</span>
-					</button>
-				</Tooltip>
 			</div>
 
 			{#if isDragging}
@@ -552,39 +588,53 @@
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
+		justify-content: flex-end;
 		gap: var(--space-1);
-		margin-left: auto;
-		margin-right: 8px;
+		min-width: 0;
+		max-width: 100%;
 	}
 
+	/* Pillole in linea nella barra: stesso corpo dei controlli, lettura UI
+	   invece del mono dei badge nel testo. Il raggio pieno e il tocco da 28 px
+	   tengono il pulsante di rimozione comodo anche a finestra stretta. */
 	.metadata-badge {
 		position: relative;
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		padding: 2px 6px;
-		border-radius: var(--radius-sm);
-		font-size: var(--text-caption);
+		gap: 6px;
+		min-height: 28px;
+		max-width: min(220px, 100%);
+		margin: 0;
+		padding: 0 var(--space-1) 0 10px;
+		border-radius: var(--radius-full);
+		font-family: var(--font-ui);
+		font-size: var(--text-label);
+		font-weight: 500;
 		line-height: 1.4;
-		max-width: 220px;
+		vertical-align: baseline;
+		user-select: none;
+		white-space: nowrap;
 	}
 
 	.metadata-badge-remove {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 14px;
-		height: 14px;
+		flex: none;
+		width: 18px;
+		height: 18px;
 		padding: 0;
-		margin-left: 2px;
+		margin-left: 0;
 		border: none;
 		background: transparent;
 		color: inherit;
-		opacity: 0.6;
+		opacity: 0.65;
 		cursor: pointer;
 		border-radius: var(--radius-full);
+		--icon-size: 11px;
 		transition: opacity var(--dur-fast) var(--ease-out),
-			background-color var(--dur-fast) var(--ease-out);
+			background-color var(--dur-fast) var(--ease-out),
+			scale var(--dur-fast) var(--ease-out);
 	}
 
 	.metadata-badge-remove:hover {
@@ -592,8 +642,9 @@
 		background: color-mix(in oklch, currentColor 15%, transparent);
 	}
 
-	.metadata-badge-remove :global(svg) {
-		width: 10px;
-		height: 10px;
+	@media (prefers-reduced-motion: no-preference) {
+		.metadata-badge-remove:active {
+			scale: 0.9;
+		}
 	}
 </style>

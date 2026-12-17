@@ -30,6 +30,7 @@ import {
 	type JobPromptInput,
 	type JobSessionInput
 } from './jobs.ts';
+import { validateAgentReferences } from './referencePolicy.ts';
 
 export const MAX_PROMPT_LENGTH = 20_000;
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -259,6 +260,44 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	function laneOf(project: AgentProjectInfo, laneId: string | null): AgentLaneInfo | null {
 		if (!laneId) return null;
 		return ctx.lanes(project.id).find((lane) => lane.laneId === laneId) ?? null;
+	}
+
+	/**
+	 * Una sessione appartiene a un lavoro di questo client solo se nasce da
+	 * una sua consegna ancora registrata: citare messaggi, strumenti o
+	 * anteprime di altri lavori risponde not_found senza dati (R-AGA-15).
+	 */
+	function ownsClientSession(client: AgentPrincipal, sessionId: string): boolean {
+		for (const delivery of ctx.deliveries(deliveryPrefix(client))) {
+			if (ctx.origin(delivery.projectKey, delivery.taskId)?.sessionId === sessionId) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Progetto del task, cercato fra i progetti aperti e quelli registrati in
+	 * Studio. Serve a distinguere un task fuori ambito (project_not_allowed)
+	 * da uno inesistente (not_found), sempre senza restituire titoli o dati.
+	 */
+	function taskProjectId(taskId: string): string | null {
+		const seen = new Set<string>();
+		const candidates: Array<{ id: string; path: string }> = [];
+		for (const project of ctx.projects()) {
+			if (project.remote || project.external || !project.canonicalProjectPath) continue;
+			candidates.push({ id: project.id, path: project.canonicalProjectPath });
+		}
+		for (const known of ctx.knownProjects()) {
+			candidates.push({ id: known.id, path: known.path });
+		}
+		for (const candidate of candidates) {
+			const key = `${candidate.id}\u0000${candidate.path}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			if (ctx.task(candidate.path, taskId) || ctx.origin(candidate.path, taskId)) {
+				return candidate.id;
+			}
+		}
+		return null;
 	}
 
 	/** Il lavoro deve essere di questo client e di questo progetto (R-AGA-15). */
@@ -554,6 +593,15 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		}
 		if (rawPrompt.length > MAX_PROMPT_LENGTH) {
 			throw new AgentAccessFailure('invalid_request', `prompt exceeds ${MAX_PROMPT_LENGTH} characters`);
+		}
+		const referenceIssue = validateAgentReferences(rawPrompt, {
+			client,
+			projectId: project.id,
+			ownsSession: (sessionId) => ownsClientSession(client, sessionId),
+			taskProjectId
+		});
+		if (referenceIssue) {
+			throw new AgentAccessFailure(referenceIssue.code, referenceIssue.message);
 		}
 		const deliveryId = `${deliveryPrefix(client)}${key}`;
 		// L'id del task nasce dalla sola consegna (client + chiave): la stessa

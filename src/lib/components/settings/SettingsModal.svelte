@@ -20,6 +20,7 @@
 	import SuggestionsSection from './SuggestionsSection.svelte';
 	import AccessibilitySection from './AccessibilitySection.svelte';
 	import CompanionSection from './CompanionSection.svelte';
+	import AssistantSection from './AssistantSection.svelte';
 	import GithubSection from './GithubSection.svelte';
 	import DoctorSection from './DoctorSection.svelte';
 	import CommandsSection from './CommandsSection.svelte';
@@ -28,11 +29,15 @@
 	import PairRequestDialog from './devices/PairRequestDialog.svelte';
 	import BackgroundJobsSection from './BackgroundJobsSection.svelte';
 	import StatsSection from './StatsSection.svelte';
+	import CaptureSection from './CaptureSection.svelte';
 	import { doctorStore } from '#lib/stores/doctor.svelte.ts';
 	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
 
 	type ModelTab = typeof modelSettingsStore.activeTab;
-	type NavItem = { id: SettingsSection | 'updates'; label: string; modelTab?: ModelTab };
+	// La sezione Assistente e' nuova: teniamo il tipo locale senza toccare
+	// l'unione condivisa di settingsStore finche' non viene integrata.
+	type NavSection = SettingsSection | 'assistant';
+	type NavItem = { id: NavSection | 'updates'; label: string; modelTab?: ModelTab };
 	const NAV_GROUPS = $derived.by((): { label: string; items: NavItem[] }[] => [
 		{ label: 'omp', items: [
 			{ id: 'models', modelTab: 'catalog', label: m.settings_redo_models() },
@@ -49,7 +54,9 @@
 			{ id: 'appearance', label: m.settings_nav_appearance() },
 			{ id: 'accessibility', label: m.settings_nav_accessibility() },
 			{ id: 'notifications', label: m.settings_nav_notifications() },
-			{ id: 'companion', label: m.settings_nav_companion() }
+			{ id: 'companion', label: m.settings_nav_companion() },
+			{ id: 'assistant', label: m.settings_nav_assistant() },
+			{ id: 'capture', label: m.settings_nav_capture() }
 		] },
 		{ label: m.settings_nav_workspace(), items: [
 			{ id: 'workspace', label: m.settings_nav_workspace() },
@@ -74,15 +81,15 @@
 			return;
 		}
 		if (item.modelTab) modelSettingsStore.activeTab = item.modelTab;
-		settingsStore.section = item.id;
+		settingsStore.section = item.id as SettingsSection;
 	}
 
 	// Stato di una sezione letto da un numero, non da un puntino colorato: gli
 	// avvisi in ambra (attention), gli aggiornamenti disponibili neutri.
 	type NavCount = { value: number; attention: boolean; detail: string };
 
-	const navCounts = $derived.by((): Partial<Record<SettingsSection, NavCount>> => {
-		const counts: Partial<Record<SettingsSection, NavCount>> = {};
+	const navCounts = $derived.by((): Partial<Record<NavSection, NavCount>> => {
+		const counts: Partial<Record<NavSection, NavCount>> = {};
 		const level = modelSettingsStore.attentionLevel;
 		if (level !== 'none') {
 			const warn = level === 'warn';
@@ -326,6 +333,10 @@
 						<DevicesSection />
 					{:else if settingsStore.section === 'agentAccess'}
 						<AgentAccessSection />
+					{:else if (settingsStore.section as string) === 'assistant'}
+						<AssistantSection />
+					{:else if settingsStore.section === 'capture'}
+						<CaptureSection />
 					{/if}
 				</div>
 				{/key}

@@ -6,13 +6,13 @@
 	// l'autoscroll si sospende e compare un pulsante «In fondo» con icona freccia in giu'.
 	// Unico punto di innesto per i ganci verso il guscio (`setAgentUiHooks`).
 
-	import type { AgentSession, QueuedMessage } from '../session.svelte';
+	import type { AgentSession, QueuedMessage, TranscriptEntry } from '../session.svelte';
 	import type { RestoredQueuedMessage } from '../wire';
 	import type { SuggestionChipItem } from '#lib/stores/promptSuggestions.ts';
-	import { setContext, tick as svelteTick } from 'svelte';
+	import { setContext, tick as svelteTick, onDestroy, untrack } from 'svelte';
 	import { chatReveal } from '../motion';
 	import { setAgentUiHooks } from '../ui-context';
-	import { IconArrowDown, IconAt } from '#lib/icons.ts';
+	import { IconArrowDown, IconArrowUp, IconAt, IconClose, IconUndo } from '#lib/icons.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
 	import { pendingSwitch, dissolve } from '#lib/switchDissolve.ts';
@@ -57,6 +57,18 @@
 	import SubagentDrawer from './SubagentDrawer.svelte';
 	import SuggestionChips from './SuggestionChips.svelte';
 	import Transcript from './Transcript.svelte';
+	import {
+		timelineActiveIndex as pickTimelineActiveIndex,
+		timelineIndexAtPointer,
+		timelineMarkText,
+		timelineMarkTime,
+		timelinePinnedIndex as pickTimelinePinnedIndex,
+		timelineReturnPoint,
+		type TimelineMark,
+		type TimelineMarkKind,
+		type TimelineMetric,
+		type TimelineReturnPoint
+	} from '../timeline';
 	import PlanTray from './PlanTray.svelte';
 	import PlanApprovalCard from './PlanApprovalCard.svelte';
 	import CompactChoiceCard from './CompactChoiceCard.svelte';
@@ -188,6 +200,9 @@
 		},
 		switchToTerminal: () => onSwitchToTerminal?.(),
 		openDiagram: (diagram) => onOpenDiagram?.(diagram),
+		openPreview: (filePath) => window.dispatchEvent(new CustomEvent('studio-open-preview',{detail:filePath})),
+		openCommit: (hash) => window.dispatchEvent(new CustomEvent('studio-open-commit',{detail:hash})),
+		openSettings: (section) => window.dispatchEvent(new CustomEvent('studio-open-settings',{detail:section})),
 		branch: {
 			canBranch: () => !readOnly && session.canBranch,
 			blockedReason: () => session.branchBlockedReason(),
@@ -479,6 +494,411 @@
 		lastScrollTop = scrollEl.scrollTop;
 	}
 
+	// --- Cronologia conversazione -------------------------------------------
+	// Rotaia dei tick a destra, richiesta fissata in alto e ritorno al punto
+	// di lettura. I segnalibri arrivano da Transcript (storia intera, voci
+	// nascoste escluse); qui si misurano le righe realmente nel DOM, cosi'
+	// una sessione lunga carica le finestre precedenti solo quando si salta
+	// davvero a un messaggio vecchio.
+	let timelineMarks = $state<TimelineMark[]>([]);
+	let readingEl: HTMLElement | null = $state(null);
+	let ticksEl: HTMLElement | null = $state(null);
+	let peekEl: HTMLElement | null = $state(null);
+	let activeTimelineIndex = $state(-1);
+	let hoverTimelineIndex = $state<number | null>(null);
+	let pinnedTimelineIndex = $state(-1);
+	let timelineBack = $state<TimelineReturnPoint | null>(null);
+	let timelinePeekTop = $state(0);
+
+	let timelineMetrics: TimelineMetric[] = [];
+	let timelineMeasureFrame = 0;
+	let timelineScrub: { point: TimelineReturnPoint; index: number } | null = null;
+	let timelineScrubPointerId: number | null = null;
+	let timelineKeyIndex = 0;
+	let timelineSeekToken = 0;
+
+	type TimelineSaveMode = 'replace' | 'none';
+
+	const hoveredTimelineMark = $derived(
+		hoverTimelineIndex !== null ? timelineMarks[hoverTimelineIndex] ?? null : null
+	);
+	const pinnedTimelineMark = $derived(
+		pinnedTimelineIndex >= 0 ? timelineMarks[pinnedTimelineIndex] ?? null : null
+	);
+	const hoveredTimelineText = $derived.by(() => {
+		const mark = hoveredTimelineMark;
+		return mark ? untrack(() => timelineMarkText(mark.entry)) : '';
+	});
+	const hoveredTimelineTime = $derived.by(() => {
+		const mark = hoveredTimelineMark;
+		return mark ? untrack(() => timelineMarkTime(mark.entry)) : '';
+	});
+	const pinnedTimelineText = $derived.by(() => {
+		const mark = pinnedTimelineMark;
+		return mark ? untrack(() => timelineMarkText(mark.entry)) : '';
+	});
+	const pinnedTimelineTime = $derived.by(() => {
+		const mark = pinnedTimelineMark;
+		return mark ? untrack(() => timelineMarkTime(mark.entry)) : '';
+	});
+	const activeTimelineAria = $derived.by(() => {
+		const mark = activeTimelineIndex >= 0 ? timelineMarks[activeTimelineIndex] : undefined;
+		if (!mark) return m.chat_timeline_aria();
+		const label = timelineKindLabel(mark.kind);
+		const text = untrack(() => timelineMarkText(mark.entry)).slice(0, 100);
+		return text ? `${label} · ${text}` : label;
+	});
+
+	function timelineKindLabel(kind: TimelineMarkKind): string {
+		if (kind === 'user') return m.chat_timeline_kind_user();
+		if (kind === 'ask') return m.chat_timeline_kind_ask();
+		return m.chat_timeline_kind_assistant();
+	}
+
+	function receiveTimelineMarks(marks: TimelineMark[]) {
+		timelineMarks = marks;
+		if (marks.length === 0) {
+			activeTimelineIndex = -1;
+			pinnedTimelineIndex = -1;
+			hoverTimelineIndex = null;
+			timelineBack = null;
+			return;
+		}
+		if (activeTimelineIndex >= marks.length) activeTimelineIndex = marks.length - 1;
+		if (pinnedTimelineIndex >= marks.length) pinnedTimelineIndex = -1;
+		if (hoverTimelineIndex !== null && hoverTimelineIndex >= marks.length) {
+			hoverTimelineIndex = null;
+		}
+	}
+
+	function findTimelineRow(entryId: number): HTMLElement | null {
+		if (!scrollEl) return null;
+		return scrollEl.querySelector<HTMLElement>(`[data-entry-id="${entryId}"]`);
+	}
+
+	function measureTimeline() {
+		timelineMeasureFrame = 0;
+		if (!scrollEl || !visible) {
+			timelineMetrics = [];
+			return;
+		}
+		const marks = timelineMarks;
+		if (marks.length === 0) {
+			timelineMetrics = [];
+			applyTimelineScrollState();
+			return;
+		}
+		const scrollRect = scrollEl.getBoundingClientRect();
+		const scrollTop = scrollEl.scrollTop;
+		const rows = scrollEl.querySelectorAll<HTMLElement>('[data-entry-id]');
+		const byId = new Map<number, HTMLElement>();
+		for (const row of rows) {
+			const id = Number(row.dataset.entryId);
+			if (!Number.isFinite(id) || byId.has(id)) continue;
+			byId.set(id, row);
+		}
+		const metrics: TimelineMetric[] = [];
+		for (let index = 0; index < marks.length; index++) {
+			const row = byId.get(marks[index].entryId);
+			if (!row) continue;
+			const rect = row.getBoundingClientRect();
+			const top = rect.top - scrollRect.top + scrollTop;
+			metrics.push({
+				index,
+				entryId: marks[index].entryId,
+				top,
+				bottom: top + rect.height,
+				height: rect.height
+			});
+		}
+		metrics.sort((a, b) => a.top - b.top);
+		timelineMetrics = metrics;
+		applyTimelineScrollState();
+	}
+
+	function scheduleTimelineMeasure() {
+		if (!visible || timelineMeasureFrame) return;
+		timelineMeasureFrame = requestAnimationFrame(() => {
+			timelineMeasureFrame = 0;
+			measureTimeline();
+		});
+	}
+
+	function applyTimelineScrollState() {
+		if (!scrollEl || timelineMarks.length === 0) {
+			if (pinnedTimelineIndex !== -1) pinnedTimelineIndex = -1;
+			if (activeTimelineIndex !== -1) activeTimelineIndex = -1;
+			return;
+		}
+		const top = scrollEl.scrollTop;
+		let pinned = pickTimelinePinnedIndex(timelineMarks, timelineMetrics, top);
+		// In una sessione lunga la finestra caricata puo' iniziare dopo una
+		// richiesta dell'utente: finche' non la si carica, la barra in alto
+		// ricorda l'ultima richiesta precedente invece di sparire.
+		if (pinned === -1 && timelineMetrics.length > 0 && session.hasEarlier && top <= 1) {
+			const firstLoaded = timelineMetrics[0].index;
+			for (let index = firstLoaded - 1; index >= 0; index--) {
+				if (timelineMarks[index]?.kind === 'user') {
+					pinned = index;
+					break;
+				}
+			}
+		}
+		if (pinnedTimelineIndex !== pinned) pinnedTimelineIndex = pinned;
+		const active = pickTimelineActiveIndex(
+			timelineMarks,
+			timelineMetrics,
+			top,
+			scrollEl.scrollHeight,
+			scrollEl.clientHeight,
+			pinned >= 0
+		);
+		if (activeTimelineIndex !== active) activeTimelineIndex = active;
+	}
+
+	function captureTimelinePoint(): TimelineReturnPoint {
+		if (!scrollEl) return { entryId: null, gap: 0, y: 0 };
+		return timelineReturnPoint(timelineMetrics, scrollEl.scrollTop);
+	}
+
+	function scrollToTimelinePoint(point: TimelineReturnPoint) {
+		if (!scrollEl) return;
+		let target = point.y;
+		if (point.entryId !== null) {
+			const row = findTimelineRow(point.entryId);
+			if (row) {
+				const rowRect = row.getBoundingClientRect();
+				const scrollRect = scrollEl.getBoundingClientRect();
+				const rowTop = rowRect.top - scrollRect.top + scrollEl.scrollTop;
+				target = rowTop + point.gap;
+			}
+		}
+		scrollEl.scrollTop = Math.max(0, target);
+	}
+
+	function restoreTimelineBack() {
+		const point = timelineBack;
+		if (!point) return;
+		scrollToTimelinePoint(point);
+		timelineBack = null;
+		scheduleTimelineMeasure();
+	}
+
+	async function seekTimelineMark(index: number, save: TimelineSaveMode) {
+		const mark = timelineMarks[index];
+		if (!mark || !scrollEl) return;
+		const token = ++timelineSeekToken;
+		let point: TimelineReturnPoint | null = null;
+		if (save === 'replace') {
+			measureTimeline();
+			point = captureTimelinePoint();
+		}
+		let row = findTimelineRow(mark.entryId);
+		if (!row && session.hasEarlier) {
+			// La finestra mostra le ultime `visibleCount` entry: per portare a
+			// schermo la voce chiesta basta allargarla fino al suo indice, in
+			// un solo caricamento anche nelle sessioni molto lunghe.
+			const total = session.entries.length;
+			if (mark.entryIndex >= 0 && mark.entryIndex < total) {
+				const needed = total - mark.entryIndex;
+				const delta = needed - session.visibleCount;
+				if (delta > 0) {
+					session.showEarlier(delta);
+					await svelteTick();
+					if (token !== timelineSeekToken) return;
+					row = findTimelineRow(mark.entryId);
+				}
+			}
+			let guard = 0;
+			while (!row && session.hasEarlier && guard < 4096) {
+				// Se la voce e' gia' nella finestra ma non ha una riga, e' nascosta
+				// dal rendering (gruppo ripiegato): non serve caricare altra storia.
+				if (session.visibleEntries.some((entry: TranscriptEntry) => entry.id === mark.entryId)) break;
+				const before = session.visibleCount;
+				session.showEarlier();
+				guard += 1;
+				await svelteTick();
+				if (token !== timelineSeekToken) return;
+				if (session.visibleCount === before) break;
+				row = findTimelineRow(mark.entryId);
+			}
+		}
+		if (token !== timelineSeekToken) return;
+		if (!row) {
+			// Voce nascosta nella finestra corrente o non piu' raggiungibile:
+			// si torna dov'era la lettura e non si lascia un ritorno fittizio.
+			if (point) {
+				scrollToTimelinePoint(point);
+				scheduleTimelineMeasure();
+			}
+			return;
+		}
+		if (save === 'replace' && point) timelineBack = point;
+		const offset = mark.kind === 'user' ? 14 : 76;
+		const rowRect = row.getBoundingClientRect();
+		const scrollRect = scrollEl.getBoundingClientRect();
+		scrollEl.scrollTop = Math.max(
+			0,
+			scrollEl.scrollTop + (rowRect.top - scrollRect.top) - offset
+		);
+		applyTimelineScrollState();
+		if (!motionReduced()) {
+			row.classList.remove('timeline-land');
+			void row.offsetWidth;
+			row.classList.add('timeline-land');
+			window.setTimeout(() => row.classList.remove('timeline-land'), 1100);
+		}
+		scheduleTimelineMeasure();
+	}
+
+	function timelinePointerIndex(clientY: number): number {
+		if (!ticksEl) return 0;
+		const rect = ticksEl.getBoundingClientRect();
+		return timelineIndexAtPointer(clientY, rect.top, rect.height, timelineMarks.length);
+	}
+
+	function onTimelinePointerDown(event: PointerEvent) {
+		if (event.button !== 0 || !ticksEl || timelineMarks.length === 0) return;
+		measureTimeline();
+		const point = captureTimelinePoint();
+		timelineScrub = { point, index: -1 };
+		timelineScrubPointerId = event.pointerId;
+		const target = event.currentTarget as HTMLElement;
+		try {
+			target.setPointerCapture(event.pointerId);
+		} catch {
+			// Puntatore gia' rilasciato: lo scrub resta valido finche' dura l'evento.
+		}
+		onTimelinePointerMove(event);
+	}
+
+	function onTimelinePointerMove(event: PointerEvent) {
+		if (!ticksEl || timelineMarks.length === 0) return;
+		const index = timelinePointerIndex(event.clientY);
+		if (hoverTimelineIndex !== index) hoverTimelineIndex = index;
+		if (timelineScrub && timelineScrub.index !== index) {
+			timelineScrub.index = index;
+			void seekTimelineMark(index, 'none');
+		}
+	}
+
+	function onTimelinePointerUp(event: PointerEvent) {
+		const target = event.currentTarget as HTMLElement;
+		if (timelineScrubPointerId !== null) {
+			try {
+				if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+			} catch {
+				// Cattura gia' persa: si chiude comunque lo scrub.
+			}
+			timelineScrubPointerId = null;
+		}
+		if (!timelineScrub) return;
+		const point = timelineScrub.point;
+		timelineScrub = null;
+		timelineBack = point;
+		hoverTimelineIndex = null;
+	}
+
+	function onTimelinePointerCancel() {
+		timelineScrubPointerId = null;
+		if (timelineScrub) {
+			scrollToTimelinePoint(timelineScrub.point);
+			timelineScrub = null;
+			scheduleTimelineMeasure();
+		}
+		hoverTimelineIndex = null;
+	}
+
+	function onTimelinePointerLeave() {
+		if (!timelineScrub) hoverTimelineIndex = null;
+	}
+
+	function onTimelineBlur() {
+		hoverTimelineIndex = null;
+	}
+
+	function onTimelineFocus() {
+		timelineKeyIndex = activeTimelineIndex >= 0 ? activeTimelineIndex : 0;
+	}
+
+	function onTimelineKeyDown(event: KeyboardEvent) {
+		if (timelineMarks.length === 0) return;
+		if (timelineKeyIndex >= timelineMarks.length) timelineKeyIndex = timelineMarks.length - 1;
+		if (timelineKeyIndex < 0) timelineKeyIndex = 0;
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			hoverTimelineIndex = null;
+			restoreTimelineBack();
+			return;
+		}
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			const save: TimelineSaveMode = timelineBack ? 'none' : 'replace';
+			void seekTimelineMark(timelineKeyIndex, save);
+			hoverTimelineIndex = null;
+			return;
+		}
+		const steps: Record<string, number> = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 };
+		let next = timelineKeyIndex;
+		if (event.key === 'Home') next = 0;
+		else if (event.key === 'End') next = timelineMarks.length - 1;
+		else if (event.key in steps) next = timelineKeyIndex + steps[event.key];
+		else return;
+		event.preventDefault();
+		timelineKeyIndex = Math.max(0, Math.min(timelineMarks.length - 1, next));
+		hoverTimelineIndex = timelineKeyIndex;
+		const save: TimelineSaveMode = timelineBack ? 'none' : 'replace';
+		void seekTimelineMark(timelineKeyIndex, save);
+	}
+
+	function onPinbarClick() {
+		if (pinnedTimelineIndex >= 0) void seekTimelineMark(pinnedTimelineIndex, 'replace');
+	}
+
+	function dismissTimelineBack() {
+		timelineBack = null;
+	}
+
+	function resetTimelineState() {
+		timelineSeekToken += 1;
+		timelineScrub = null;
+		timelineScrubPointerId = null;
+		timelineKeyIndex = 0;
+		timelineMarks = [];
+		timelineMetrics = [];
+		hoverTimelineIndex = null;
+		pinnedTimelineIndex = -1;
+		activeTimelineIndex = -1;
+		timelineBack = null;
+		scheduleTimelineMeasure();
+	}
+
+	$effect(() => {
+		if (!visible) return;
+		void timelineMarks;
+		scheduleTimelineMeasure();
+	});
+
+	$effect(() => {
+		const index = hoverTimelineIndex;
+		if (index === null || !peekEl || !readingEl || !ticksEl) return;
+		const count = timelineMarks.length;
+		if (count === 0) return;
+		const readingRect = readingEl.getBoundingClientRect();
+		const railRect = ticksEl.getBoundingClientRect();
+		const height = peekEl.offsetHeight;
+		const railTop = railRect.top - readingRect.top;
+		const center = railTop + railRect.height * ((index + 0.5) / count);
+		const maxTop = Math.max(4, readingEl.clientHeight - height - 5);
+		timelinePeekTop = Math.min(maxTop, Math.max(4, center - height / 2));
+	});
+
+	onDestroy(() => {
+		if (timelineMeasureFrame) cancelAnimationFrame(timelineMeasureFrame);
+		timelineMeasureFrame = 0;
+		timelineSeekToken += 1;
+	});
+
 	function handleWheel(e: WheelEvent) {
 		if (e.deltaY < 0) {
 			pinned = false;
@@ -511,6 +931,7 @@
 		}
 
 		lastScrollTop = currentScrollTop;
+		applyTimelineScrollState();
 	}
 
 	// Quando cambia la sessione attiva, ripristina l'ancoraggio in fondo.
@@ -528,6 +949,7 @@
 				scrollEl.scrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
 				lastScrollTop = scrollEl.scrollTop;
 			}
+			resetTimelineState();
 		}
 		lastSessionId = currentSessionId;
 	});
@@ -588,6 +1010,7 @@
 
 		const resizeObserver = new ResizeObserver(() => {
 			requestScrollToBottom();
+			scheduleTimelineMeasure();
 		});
 
 		resizeObserver.observe(scrollEl);
@@ -789,13 +1212,14 @@
 			{/if}
 		</div>
 	{/if}
+	<div class="reading-area" bind:this={readingEl}>
 	<div class="scroll-area" bind:this={scrollEl} onscroll={handleScroll}>
 		<div
 			bind:this={contentEl}
 			class="chat-content-container"
 			class:readable={settingsStore.general.chatWidth === 'readable'}
 		>
-			<Transcript {session} {visible} />
+			<Transcript {session} {visible} onTimelineMarks={receiveTimelineMarks} />
 			{#if session.originCheck}
 				<OriginCheckStrip check={session.originCheck} />
 			{/if}
@@ -817,6 +1241,89 @@
 				</div>
 			{/if}
 		</div>
+	</div>
+
+	{#if timelineMarks.length > 0}
+		{#if pinnedTimelineMark}
+			<div class="timeline-pin">
+				<button type="button" title={m.chat_timeline_origin_title()} onclick={onPinbarClick}>
+					<IconArrowUp aria-hidden="true" />
+					<span>{pinnedTimelineText || timelineKindLabel(pinnedTimelineMark.kind)}</span>
+					{#if pinnedTimelineTime}<time>{pinnedTimelineTime}</time>{/if}
+				</button>
+			</div>
+		{/if}
+
+		{#if timelineMarks.length > 1}
+			<div
+				class="timeline-ticks"
+				bind:this={ticksEl}
+				tabindex="0"
+				role="slider"
+				aria-label={m.chat_timeline_aria()}
+				aria-orientation="vertical"
+				aria-valuemin="1"
+				aria-valuemax={timelineMarks.length}
+				aria-valuenow={activeTimelineIndex >= 0 ? activeTimelineIndex + 1 : 1}
+				aria-valuetext={activeTimelineAria}
+				style={`height: min(calc(100% - 34px), ${timelineMarks.length * 23}px)`}
+				onpointerdown={onTimelinePointerDown}
+				onpointermove={onTimelinePointerMove}
+				onpointerup={onTimelinePointerUp}
+				onpointercancel={onTimelinePointerCancel}
+				onpointerleave={onTimelinePointerLeave}
+				onblur={onTimelineBlur}
+				onfocus={onTimelineFocus}
+				onkeydown={onTimelineKeyDown}
+			>
+				{#each timelineMarks as mark, index (mark.entryId)}
+					<i
+						class:user-tick={mark.kind === 'user'}
+						class:ask-tick={mark.kind === 'ask'}
+						class:active-tick={activeTimelineIndex === index}
+						class:near-tick={hoverTimelineIndex === index}
+						class:next-tick={hoverTimelineIndex !== null && Math.abs(hoverTimelineIndex - index) === 1}
+					></i>
+				{/each}
+			</div>
+		{/if}
+
+		{#if hoveredTimelineMark && hoverTimelineIndex !== null}
+			<div
+				class="timeline-peek"
+				bind:this={peekEl}
+				style={`top: ${timelinePeekTop}px`}
+				aria-hidden="true"
+			>
+				<small>
+					{m.chat_timeline_peek_meta({
+						index: hoverTimelineIndex + 1,
+						total: timelineMarks.length,
+						kind: timelineKindLabel(hoveredTimelineMark.kind)
+					})}{#if hoveredTimelineTime} <span class="peek-time">{hoveredTimelineTime}</span>{/if}
+				</small>
+				<div>{hoveredTimelineText || timelineKindLabel(hoveredTimelineMark.kind)}</div>
+			</div>
+		{/if}
+
+		{#if timelineBack}
+			<div class="timeline-back">
+				<button type="button" onclick={restoreTimelineBack}>
+					<IconUndo aria-hidden="true" />
+					<span>{m.chat_timeline_back()}</span>
+				</button>
+				<button
+					type="button"
+					class="timeline-back-dismiss"
+					aria-label={m.chat_timeline_dismiss()}
+					title={m.chat_timeline_dismiss()}
+					onclick={dismissTimelineBack}
+				>
+					<IconClose aria-hidden="true" />
+				</button>
+			</div>
+		{/if}
+	{/if}
 	</div>
 
 	{#if !readOnly}
@@ -880,25 +1387,27 @@
 					/>
 				</div>
 			{/if}
-			<ComposerTray
-				quota={quotaInfo}
-				phases={session.todoPhases}
-				reminder={session.todoReminder}
-				subagents={session.subagents}
-				queueCount={Math.max(session.queuedChips.length, session.queuedMessageCount)}
-				queue={queuedRows}
-				btw={btwTray}
-				questionOpen={session.pendingUi !== null}
-				onOpenSubagent={(id) => (activeSubagentId = id)}
-				onCancelSubagent={(id) => void session.cancelSubagent(id)}
-				questionMinimized={askMinimized && session.pendingUi
-					? {
-							title: session.pendingUi.form?.title || session.pendingUi.title,
-							count: session.pendingUi.form ? session.pendingUi.form.form.sections.length : session.pendingUi.totalQuestions,
-							onOpen: openAsk
-						}
-					: undefined}
-			/>
+			{#snippet trayDock()}
+				<ComposerTray
+					quota={quotaInfo}
+					phases={session.todoPhases}
+					reminder={session.todoReminder}
+					subagents={session.subagents}
+					queueCount={session.queuedChips.length}
+					queue={queuedRows}
+					btw={btwTray}
+					questionOpen={session.pendingUi !== null}
+					onOpenSubagent={(id) => (activeSubagentId = id)}
+					onCancelSubagent={(id) => void session.cancelSubagent(id)}
+					questionMinimized={askMinimized && session.pendingUi
+						? {
+								title: session.pendingUi.form?.title || session.pendingUi.title,
+								count: session.pendingUi.form ? session.pendingUi.form.form.sections.length : session.pendingUi.totalQuestions,
+								onOpen: openAsk
+							}
+						: undefined}
+				/>
+			{/snippet}
 			{#if moveDecision}
 				<!-- Spostamento della chat: la scheda decisione prende il posto del composer. -->
 				<MoveDecisionCard decision={moveDecision} {visible} />
@@ -907,8 +1416,8 @@
 				<!-- Revisione del Piano: la scheda prende il posto del composer. -->
 				<PlanApprovalCard {session} {visible} />
 			{/if}
-			{#if session.pendingUi && !askMinimized && !session.plan.approvalOpen}
-				{#if session.pendingUi.form}
+			{#snippet askSlot()}
+				{#if session.pendingUi?.form}
 					{@const targetRequestId = session.pendingUi.requestId}
 					{@const formReq = session.pendingUi.form}
 					{@const activeDraft = currentFormDraft ?? promptBus.getFormDraft(targetRequestId) ?? createAskFormDraft(formReq)}
@@ -925,13 +1434,13 @@
 						supportsImages={modelSupportsImages(session.model)}
 						mermaid={MermaidDiagram}
 					/>
-				{:else}
+				{:else if session.pendingUi}
 					{@const cardKey = `${session.pendingUi.toolCallId ?? session.pendingUi.requestId}:${session.pendingUi.questions?.length ?? 0}:${session.pendingUi.questionIndex ?? 0}`}
 					{#key cardKey}
 						<AskCard {session} pending={session.pendingUi} {visible} onMinimize={minimizeAsk} />
 					{/key}
 				{/if}
-			{/if}
+			{/snippet}
 			{#if session.compactChoiceOpen}
 				<CompactChoiceCard {session} {visible} />
 			{/if}
@@ -939,7 +1448,7 @@
 				<GuidedGoalAskCard {session} interview={session.guidedGoal} {visible} />
 			{/if}
 			<div
-				class:composer-under-ask={(session.pendingUi !== null && !askMinimized) || session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null}
+				class:composer-under-ask={session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null}
 			>
 				{#if !readOnly}
 					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
@@ -962,6 +1471,8 @@
 					{machineChoices}
 					{onPickMachine}
 					shellOverride={session.loopSetup || session.loop ? loopShell : undefined}
+					dock={trayDock}
+					ask={session.pendingUi && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
 				/>
 				{#snippet loopShell()}
 					<LoopComposer {session} {visible} />
@@ -1129,6 +1640,14 @@
 		font-size: var(--text-caption);
 		line-height: 1.4;
 	}
+	.reading-area {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
 	.scroll-area {
 		flex: 1;
 		min-height: 0;
@@ -1151,6 +1670,227 @@
 		margin: 0 auto;
 	}
 
+	/* Rotaia dei messaggi: una tacca per messaggio, compatta anche con
+	   centinaia di voci; la richiesta fissata in alto resta a destra e lascia
+	   al transcript il suo margine. */
+	.timeline-pin {
+		position: absolute;
+		top: 7px;
+		right: 36px;
+		z-index: var(--z-sticky);
+		width: min(78%, 540px);
+		pointer-events: none;
+		display: flex;
+		justify-content: flex-end;
+	}
+	.timeline-pin button {
+		pointer-events: auto;
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		width: fit-content;
+		max-width: 100%;
+		min-height: 39px;
+		padding: 8px 12px;
+		background: var(--bg-overlay);
+		color: var(--ink);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-2xl) var(--radius-2xl) var(--radius-sm) var(--radius-2xl);
+		box-shadow: var(--shadow-overlay);
+		font-size: var(--text-body);
+		line-height: 1.4;
+		text-align: left;
+		white-space: normal;
+		cursor: pointer;
+		user-select: none;
+		transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+	}
+	.timeline-pin button:hover {
+		border-color: var(--brand-ink);
+	}
+	.timeline-pin button:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 2px;
+	}
+	.timeline-pin button :global(svg) {
+		flex: none;
+		width: 14px;
+		height: 14px;
+		color: var(--brand-ink);
+	}
+	.timeline-pin button span {
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+		min-width: 0;
+	}
+	.timeline-pin time {
+		flex: none;
+		white-space: nowrap;
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.timeline-ticks {
+		position: absolute;
+		right: 10px;
+		top: 14px;
+		bottom: 15px;
+		z-index: var(--z-sticky);
+		width: 24px;
+		max-height: 100%;
+		margin: auto;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0;
+		touch-action: none;
+		cursor: ns-resize;
+		outline: none;
+		user-select: none;
+		transition: width var(--dur-fast) var(--ease-out);
+	}
+	.timeline-ticks:hover {
+		width: 32px;
+	}
+	.timeline-ticks:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 1px;
+		border-radius: var(--radius-md);
+	}
+	.timeline-ticks i {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		flex: 1;
+		min-height: 0;
+		pointer-events: none;
+	}
+	.timeline-ticks i::after {
+		content: '';
+		flex: none;
+		width: 8px;
+		height: 2px;
+		border-radius: 2px;
+		background: var(--line-strong);
+		transition: width var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+	}
+	.timeline-ticks i.user-tick::after {
+		width: 16px;
+		background: var(--ink-faint);
+	}
+	.timeline-ticks i.ask-tick::after {
+		width: 12px;
+		background: color-mix(in srgb, var(--brand-ink) 55%, var(--line));
+	}
+	.timeline-ticks i.active-tick::after,
+	.timeline-ticks i.near-tick::after {
+		width: 21px;
+		height: 3px;
+		background: var(--brand-ink);
+	}
+	.timeline-ticks i.next-tick::after {
+		width: 15px;
+		background: var(--ink-muted);
+	}
+
+	.timeline-peek {
+		position: absolute;
+		right: 44px;
+		z-index: calc(var(--z-sticky) + 1);
+		width: min(320px, 74%);
+		padding: 11px 14px;
+		background: var(--bg-overlay);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-xl);
+		box-shadow: var(--shadow-overlay);
+		color: var(--ink);
+		font-size: var(--text-body);
+		line-height: 1.48;
+		pointer-events: none;
+		user-select: none;
+	}
+	.timeline-peek small {
+		display: block;
+		margin-bottom: var(--space-1);
+		color: var(--brand-ink);
+		font-size: var(--text-caption);
+	}
+	.timeline-peek .peek-time {
+		color: var(--ink-faint);
+		font-variant-numeric: tabular-nums;
+	}
+	.timeline-peek div {
+		display: -webkit-box;
+		-webkit-line-clamp: 3;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
+
+	.timeline-back {
+		position: absolute;
+		left: 50%;
+		bottom: 9px;
+		z-index: var(--z-sticky);
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		padding: 2px;
+		background: var(--bg-overlay);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-xl);
+		box-shadow: var(--shadow-dock);
+		user-select: none;
+	}
+	.timeline-back button {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		padding: 3px 8px;
+		background: transparent;
+		border: 0;
+		border-radius: var(--radius-md);
+		color: var(--brand-ink);
+		font-size: var(--text-sm);
+		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+	}
+	.timeline-back button:hover {
+		background: var(--bg-hover);
+	}
+	.timeline-back button:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+	.timeline-back button :global(svg) {
+		width: 13px;
+		height: 13px;
+	}
+	.timeline-back .timeline-back-dismiss {
+		width: 26px;
+		padding: 3px 0;
+		justify-content: center;
+	}
+
+	@media (max-width: 640px) {
+		.timeline-pin {
+			right: 28px;
+			width: 85%;
+		}
+		.timeline-pin time {
+			display: none;
+		}
+		.timeline-ticks {
+			right: 4px;
+		}
+		.timeline-peek {
+			right: 38px;
+		}
+	}
 
 	.pending-ui-slot {
 		padding: 0 var(--space-3) var(--space-3);
@@ -1159,7 +1899,8 @@
 
 	.scroll-bottom-wrap {
 		position: absolute;
-		right: var(--space-4);
+		/* Lascia libera la colonna dei tick a destra. */
+		right: calc(var(--space-4) + 32px);
 		bottom: calc(100% + var(--space-3) + 28px);
 		z-index: var(--z-sticky);
 	}

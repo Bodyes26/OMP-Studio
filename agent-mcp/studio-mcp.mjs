@@ -105,12 +105,16 @@ const TOOLS = [
 		op: 'enqueue',
 		title: 'Queue a job in Studio',
 		description:
-			'Adds a real task to the Studio queue of the project. It is marked manual-start: Studio auto-dispatch does not start it; call studio_start_job. Retrying with the same idempotencyKey returns the same job (created=false) and never creates a duplicate; reusing a key with a different prompt fails with conflict.',
+			'Adds a real task to the Studio queue of the project. It is marked manual-start: Studio auto-dispatch does not start it; call studio_start_job. Retrying with the same idempotencyKey returns the same job (created=false) and never creates a duplicate; reusing a key with a different prompt fails with conflict. The prompt may cite Studio references inline with canonical tokens `@ref:<kind>:<locator>` (kinds: file, folder, symbol, task, message, tool, branch, commit, project, preview; quote the locator with double quotes if it contains spaces, e.g. `@ref:file:"src/My File.ts"`). References are read-only: they never start tasks or change projects, and bare titles such as `@composer` are not resolved arbitrarily. References need the read permission; projects/tasks outside scope are rejected without exposing data, and attachment references are not accepted.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				projectId: projectIdProp,
-				prompt: { type: 'string', description: 'Task for the Studio agent, max 20000 characters.' },
+				prompt: {
+					type: 'string',
+					description:
+						'Task for the Studio agent, max 20000 characters. Optional inline references use `@ref:<kind>:<locator>` (file, folder, symbol, task, message, tool, branch, commit, project, preview), e.g. `@ref:task:<jobId>`, `@ref:message:<sessionId>#<entryId>`, `@ref:file:"src/My File.ts"`. Locators must be explicit; a bare title is plain text.'
+				},
 				idempotencyKey: {
 					type: 'string',
 					description: 'Caller-chosen key, 1-128 chars [A-Za-z0-9._:-]. Save it with the job id to retry safely.'
@@ -295,6 +299,12 @@ const CAPABILITIES = {
 		manage: ['open', 'reopen', 'create local', 'close'],
 		create: 'local only (no GitHub)',
 		closeDeletes: false
+	},
+	references: {
+		syntax: '@ref:<kind>:<locator>',
+		kinds: ['file', 'folder', 'symbol', 'task', 'message', 'tool', 'branch', 'commit', 'project', 'preview'],
+		requiresPermission: 'read',
+		unresolved: 'bare titles stay plain text'
 	},
 	unsupported: ['browser live views', 'dynamic previews', 'other machines', 'diagrams (studio_diagram)', 'arbitrary paths', 'GitHub publishing']
 };
@@ -509,7 +519,7 @@ async function handleMessage(message) {
 								capabilities: { tools: { listChanged: false } },
 								serverInfo: SERVER_INFO,
 								instructions:
-									'Tools to hand work to OMP Studio on this Mac and read it back. Always pass explicit projectId/jobId (never the project in front); save jobId, idempotencyKey and cursor to resume later, and retry enqueue only with the same idempotencyKey. studio_start_job uses the main lane when it is free, otherwise a new worktree. Poll studio_get_job (no push). Agent questions and dispatch confirmations are answered by the user in Studio: report where, never answer or approve them yourself.'
+									'Tools to hand work to OMP Studio on this Mac and read it back. Always pass explicit projectId/jobId (never the project in front); save jobId, idempotencyKey and cursor to resume later, and retry enqueue only with the same idempotencyKey. studio_start_job uses the main lane when it is free, otherwise a new worktree. Poll studio_get_job (no push). Agent questions and dispatch confirmations are answered by the user in Studio: report where, never answer or approve them yourself. To cite Studio objects in studio_enqueue_job.prompt use explicit `@ref:<kind>:<locator>` tokens (e.g. `@ref:task:<jobId>`, `@ref:message:<sessionId>#<seq>`); they need the read permission, never execute anything, and out-of-scope references are rejected without exposing data.'
 							}
 						})
 					: undefined;

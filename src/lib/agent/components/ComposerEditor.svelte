@@ -1,20 +1,42 @@
 <script lang="ts">
 	/**
-	 * Editor contenteditable con badge non modificabili (@file e /comando) (C19).
-	 * Gestisce incollaggio testo semplice/file, sicurezza composizione IME,
-	 * navigazione caret, cancellazione e undo nativo.
+	 * Editor contenteditable con badge non modificabili (@file, /comando,
+	 * progetto/ruolo, allegati e riferimenti), citazioni brevi o espandibili e
+	 * sottolineatura dei riferimenti dubbi. Gestisce incolla testo/file,
+	 * sicurezza composizione IME, navigazione caret, cancellazione dei badge,
+	 * trascinamento, undo nativo e sincronizzazione con gli allegati.
 	 */
+	import { untrack } from 'svelte';
 	import {
 		serializeEditorDom,
 		segmentsToWireText,
 		parsePlainTextToSegments,
 		renderSegmentsToDom,
 		fillPasteFragment,
+		createAttachmentBadgeElement,
+		createAttachmentRefElement,
+		createReferenceBadgeElement,
+		createInlineQuoteElement,
+		createQuoteBlockElement,
+		refreshAttachmentBadgeElement,
+		refreshAttachmentRefBadgeElement,
+		measureQuoteBlockOverflow,
+		readBadgeId,
+		writeBadgeId,
 		NBSP,
 		type ComposerSegment,
 		type ComposerTrigger,
 		type ComposerTriggerKind
 	} from '#lib/agent/composerDoc.ts';
+	import {
+		classifyQuote,
+		findAttachmentById,
+		findReferenceMatches,
+		ordinalFromLabel,
+		type InlineAttachment,
+		type ReferenceMatch
+	} from '#lib/agent/composerInline.ts';
+	import type { ComposerAttachment } from './AttachmentThumb.svelte';
 	import { isImeComposing } from '#lib/agent/askFocus.ts';
 	import { choosePasteContent } from '#lib/agent/composerSubmit.ts';
 	import { m } from '#lib/paraglide/messages.js';
@@ -29,12 +51,24 @@
 		'!': /(?:^|[\s\u00A0])!([^\s\u00A0!]*)$/
 	};
 
+	const RECOGNIZE_IDLE_MS = 300;
+
+	interface SavedSelection {
+		anchorPath: number[];
+		anchorOffset: number;
+		focusPath: number[];
+		focusOffset: number;
+	}
+
 	let {
 		placeholder = '',
 		ariaLabel = m.chat_v2_composer_editor_aria(),
 		submitWithModifier = false,
 		disabled = false,
 		triggers = ['@', '/'],
+		attachments,
+		onAttachmentClick,
+		onMissingImage,
 		onSend,
 		onFilesPaste,
 		onPreparePaste,
@@ -52,6 +86,12 @@
 		disabled?: boolean;
 		/** Caratteri che aprono la palette; `#` e `!` servono solo al companion. */
 		triggers?: ComposerTriggerKind[];
+		/** Allegati del composer: la loro presenza abilita i riferimenti inline. */
+		attachments?: ComposerAttachment[];
+		/** Clic su un badge allegato o su un riferimento risolto. */
+		onAttachmentClick?: (id: string | number, anchor: HTMLElement) => void;
+		/** Clic su un posto ordinale tratteggiato o su un riferimento mancante. */
+		onMissingImage?: (ordinal: number) => void;
 		onSend?: (isAlt: boolean) => void;
 		onFilesPaste?: (files: FileList | File[]) => void;
 		/**
@@ -67,8 +107,19 @@
 	let editorEl = $state<HTMLDivElement | null>(null);
 	let isComposing = $state(false);
 	let isBlank = $state(true);
+	let dropActive = $state(false);
 	let dismissedTrigger = $state<{ node: Node; start: number } | null>(null);
 	let lastTrigger: ComposerTrigger | null = null;
+
+	// Posto ordinale scelto con un clic: il prossimo allegato lo riempie.
+	let armedSlot: number | null = null;
+	// Badge trascinato dentro l'editor per spostarlo senza cambiare identita'.
+	let draggingBadge: HTMLElement | null = null;
+	let recognizeTimer: ReturnType<typeof setTimeout> | null = null;
+	let quoteMeasureFrame = 0;
+
+	const attachmentList = $derived<ComposerAttachment[]>(attachments ?? []);
+	const inlineFeatures = $derived(attachments !== undefined);
 
 	export function focus(): void {
 		editorEl?.focus();
@@ -83,11 +134,14 @@
 
 	export function clear(): void {
 		if (editorEl) {
+			clearRecognizeTimer();
 			editorEl.innerHTML = '';
 			// Il testo e' sparito per volonta' dell'app: una composizione IME
 			// rimasta aperta non ricevera' piu' il suo compositionend e
 			// bloccherebbe Invio per sempre.
 			isComposing = false;
+			armedSlot = null;
+			draggingBadge = null;
 			sync();
 		}
 	}
@@ -103,10 +157,14 @@
 
 	export function setSegments(segs: ComposerSegment[]): void {
 		if (!editorEl) return;
+		clearRecognizeTimer();
 		renderSegmentsToDom(segs, editorEl);
 		// Sostituzione programmatica del documento (bozza riletta, coda
 		// ripristinata): la composizione in corso non puo' piu' chiudersi.
 		isComposing = false;
+		armedSlot = null;
+		refreshAllAttachmentBadges(attachmentList);
+		scheduleQuoteMeasurements();
 		sync();
 	}
 
@@ -135,6 +193,98 @@
 		r.collapse(true);
 		sel.removeAllRanges();
 		sel.addRange(r);
+	}
+
+	function caretAfterNode(node: Node): void {
+		const sel = window.getSelection();
+		if (!sel) return;
+		const r = document.createRange();
+		r.setStartAfter(node);
+		r.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(r);
+	}
+
+	function nodePath(root: Node, node: Node): number[] | null {
+		const path: number[] = [];
+		let current: Node | null = node;
+		while (current && current !== root) {
+			const parent: Node | null = current.parentNode;
+			if (!parent) return null;
+			const siblings = Array.from(parent.childNodes);
+			const index = siblings.indexOf(current as ChildNode);
+			if (index < 0) return null;
+			path.unshift(index);
+			current = parent;
+		}
+		return current === root ? path : null;
+	}
+
+	function nodeAtPath(root: Node, path: readonly number[]): Node | null {
+		let current: Node | null = root;
+		for (const index of path) {
+			if (!current || index < 0 || index >= current.childNodes.length) return null;
+			current = current.childNodes[index];
+		}
+		return current;
+	}
+
+	function maxOffset(node: Node): number {
+		if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
+			return node.textContent?.length ?? 0;
+		}
+		return node.childNodes.length;
+	}
+
+	/**
+	 * Salva la selezione come percorso di nodi relativo all'editor: sopravvive
+	 * all'aprire un popover e al rimontaggio del composer nella stessa bozza.
+	 */
+	export function saveSelection(): unknown {
+		if (!editorEl) return null;
+		const sel = window.getSelection();
+		if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null;
+		if (!editorEl.contains(sel.anchorNode) || !editorEl.contains(sel.focusNode)) return null;
+		const anchorPath = nodePath(editorEl, sel.anchorNode);
+		const focusPath = nodePath(editorEl, sel.focusNode);
+		if (!anchorPath || !focusPath) return null;
+		const saved: SavedSelection = {
+			anchorPath,
+			anchorOffset: sel.anchorOffset,
+			focusPath,
+			focusOffset: sel.focusOffset
+		};
+		return saved;
+	}
+
+	/** Ripristina la selezione salvata; un valore non piu' valido viene ignorato. */
+	export function restoreSelection(value: unknown): void {
+		if (!editorEl || !value || typeof value !== 'object') return;
+		const saved = value as Partial<SavedSelection>;
+		if (!Array.isArray(saved.anchorPath) || !Array.isArray(saved.focusPath)) return;
+		const anchorNode = nodeAtPath(editorEl, saved.anchorPath);
+		const focusNode = nodeAtPath(editorEl, saved.focusPath);
+		if (!anchorNode || !focusNode) return;
+		if (!editorEl.contains(anchorNode) || !editorEl.contains(focusNode)) return;
+		const anchorOffset = Math.max(0, Math.min(Number(saved.anchorOffset) || 0, maxOffset(anchorNode)));
+		const focusOffset = Math.max(0, Math.min(Number(saved.focusOffset) || 0, maxOffset(focusNode)));
+		editorEl.focus();
+		const sel = window.getSelection();
+		if (!sel) return;
+		try {
+			if (typeof sel.setBaseAndExtent === 'function') {
+				sel.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+			} else {
+				const range = document.createRange();
+				range.setStart(anchorNode, anchorOffset);
+				range.setEnd(focusNode, focusOffset);
+				sel.removeAllRanges();
+				sel.addRange(range);
+			}
+		} catch {
+			// Il DOM e' cambiato fra salvataggio e ripristino: il fuoco resta
+			// nell'editor senza scegliere una posizione arbitraria.
+		}
 	}
 
 	/**
@@ -201,8 +351,10 @@
 		range.insertNode(frag);
 		if (last) {
 			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
-			else caretAfter(editorEl, Array.from(editorEl.childNodes).indexOf(last as ChildNode) + 1);
+			else caretAfterNode(last);
 		}
+		if (inlineFeatures) recognizeInline(true);
+		scheduleQuoteMeasurements();
 		sync();
 	}
 
@@ -227,7 +379,7 @@
 			: undefined;
 		let anchor: Node | null = null;
 		const frag = document.createDocumentFragment();
-		if (before && !/[\s ]/.test(before)) frag.appendChild(document.createTextNode(NBSP));
+		if (before && !/[\s\u00A0]/.test(before)) frag.appendChild(document.createTextNode(NBSP));
 		for (const badge of badges) {
 			frag.appendChild(badge);
 			anchor = document.createTextNode(NBSP);
@@ -236,6 +388,980 @@
 		range.insertNode(frag);
 		if (anchor) caretAfter(anchor, 1);
 		sync();
+	}
+
+	/** Inserisce un nodo inline (badge o citazione breve) con spaziatura e caret dopo. */
+	function insertInlineNode(node: Node, trailingSpace = true): boolean {
+		if (!editorEl || disabled) return false;
+		editorEl.focus();
+		ensureCaretInEditor();
+		const sel = window.getSelection();
+		const range = sel?.rangeCount ? sel.getRangeAt(0) : null;
+		if (!range) return false;
+		range.deleteContents();
+		const before = range.startContainer.nodeType === Node.TEXT_NODE
+			? (range.startContainer.textContent ?? '')[range.startOffset - 1]
+			: undefined;
+		const frag = document.createDocumentFragment();
+		if (before && !/[\s\u00A0]/.test(before)) frag.appendChild(document.createTextNode(NBSP));
+		frag.appendChild(node);
+		let anchor: Node = node;
+		if (trailingSpace) {
+			anchor = document.createTextNode(NBSP);
+			frag.appendChild(anchor);
+		}
+		range.insertNode(frag);
+		if (anchor.nodeType === Node.TEXT_NODE) caretAfter(anchor, (anchor.textContent ?? '').length);
+		else caretAfterNode(anchor);
+		sync();
+		return true;
+	}
+
+	/** Inserisce un blocco citazione sopra la riga del commento, con caret sotto. */
+	function insertQuoteBlock(text: string): void {
+		if (!editorEl || disabled) return;
+		editorEl.focus();
+		ensureCaretInEditor();
+		const sel = window.getSelection();
+		const range = sel?.rangeCount ? sel.getRangeAt(0) : null;
+		if (!range) return;
+		range.deleteContents();
+		const block = createQuoteBlockElement(text);
+		const br = document.createElement('br');
+		const frag = document.createDocumentFragment();
+		frag.appendChild(block);
+		frag.appendChild(br);
+		range.insertNode(frag);
+		const after = document.createRange();
+		after.setStartAfter(br);
+		after.collapse(true);
+		sel?.removeAllRanges();
+		sel?.addRange(after);
+		decorateQuoteAccessibility(block);
+		scheduleQuoteMeasurements();
+		sync();
+	}
+
+	/**
+	 * Inserisce una citazione alla posizione del cursore: breve in linea,
+	 * lunga o su piu' righe come blocco richiudibile a due righe.
+	 */
+	export function insertQuote(text: string): void {
+		if (!editorEl || disabled) return;
+		const { text: clean, block } = classifyQuote(text);
+		if (!clean) return;
+		if (block) insertQuoteBlock(clean);
+		// Una citazione breve resta nella frase con lo stesso stile dei badge.
+		else insertInlineNode(createInlineQuoteElement(clean), true);
+	}
+
+	function decorateBadgeAccessibility(el: HTMLElement): void {
+		const kind = el.dataset.kind;
+		if (kind !== 'attachment' && kind !== 'attachmentRef') return;
+		const label = el.dataset.label ?? '';
+		const id = readBadgeId(el);
+		if (kind === 'attachmentRef' && id === undefined) {
+			const title = m.composer_editor_insert_image({ label });
+			el.setAttribute('aria-label', title);
+			el.title = title;
+			return;
+		}
+		if (el.dataset.missing === 'true') {
+			const title = m.composer_editor_missing_image({ label });
+			el.setAttribute('aria-label', title);
+			el.title = title;
+			return;
+		}
+		if (label) el.title = label;
+		el.removeAttribute('aria-label');
+	}
+
+	function decorateQuoteAccessibility(el: HTMLElement): void {
+		if (el.dataset.block !== 'true') return;
+		const expanded = el.dataset.expanded === 'true';
+		const overflow = el.dataset.overflow === 'true';
+		el.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+		if (!overflow) {
+			el.removeAttribute('aria-label');
+			el.title = el.dataset.text ?? '';
+			return;
+		}
+		const title = expanded ? m.composer_editor_quote_collapse() : m.composer_editor_quote_expand();
+		el.setAttribute('aria-label', title);
+		el.title = title;
+	}
+
+	function decorateSuggestionSpans(): void {
+		if (!editorEl) return;
+		const title = m.composer_editor_suggestion_title();
+		for (const span of Array.from(editorEl.querySelectorAll<HTMLElement>('[data-suggest]'))) {
+			span.title = title;
+		}
+	}
+
+	function refreshAllAttachmentBadges(list: readonly InlineAttachment[]): boolean {
+		if (!editorEl) return false;
+		let changed = false;
+		const badges = editorEl.querySelectorAll<HTMLElement>(
+			'[data-kind="attachment"], [data-kind="attachmentRef"]'
+		);
+		for (const el of Array.from(badges)) {
+			const before = `${el.dataset.label ?? ''}|${el.dataset.missing ?? ''}|${el.dataset.unresolved ?? ''}|${el.className}|${el.dataset.ordinal ?? ''}`;
+			if (el.dataset.kind === 'attachment') {
+				refreshAttachmentBadgeElement(el, findAttachmentById(list, readBadgeId(el)));
+			} else {
+				refreshAttachmentRefBadgeElement(el, list);
+			}
+			decorateBadgeAccessibility(el);
+			const after = `${el.dataset.label ?? ''}|${el.dataset.missing ?? ''}|${el.dataset.unresolved ?? ''}|${el.className}|${el.dataset.ordinal ?? ''}`;
+			if (before !== after) changed = true;
+		}
+		for (const quote of Array.from(editorEl.querySelectorAll<HTMLElement>('.composer-quote-block'))) {
+			decorateQuoteAccessibility(quote);
+		}
+		decorateSuggestionSpans();
+		return changed;
+	}
+
+	function scheduleQuoteMeasurements(): void {
+		const run = () => {
+			quoteMeasureFrame = 0;
+			if (!editorEl) return;
+			for (const el of Array.from(editorEl.querySelectorAll<HTMLElement>('.composer-quote-block'))) {
+				measureQuoteBlockOverflow(el);
+				decorateQuoteAccessibility(el);
+			}
+		};
+		if (typeof requestAnimationFrame === 'function') {
+			cancelAnimationFrame(quoteMeasureFrame);
+			quoteMeasureFrame = requestAnimationFrame(run);
+		} else {
+			run();
+		}
+	}
+
+	function toggleQuoteBlock(el: HTMLElement): void {
+		if (el.dataset.overflow !== 'true') {
+			measureQuoteBlockOverflow(el);
+			if (el.dataset.overflow !== 'true') return;
+		}
+		const expanded = el.dataset.expanded !== 'true';
+		el.dataset.expanded = expanded ? 'true' : 'false';
+		el.classList.toggle('is-expanded', expanded);
+		decorateQuoteAccessibility(el);
+	}
+
+	function clearRecognizeTimer(): void {
+		if (recognizeTimer !== null) {
+			clearTimeout(recognizeTimer);
+			recognizeTimer = null;
+		}
+	}
+
+	function scheduleRecognize(): void {
+		if (!inlineFeatures || disabled) return;
+		clearRecognizeTimer();
+		recognizeTimer = setTimeout(() => {
+			recognizeTimer = null;
+			if (!editorEl || isComposing) return;
+			if (!editorEl.contains(document.activeElement)) return;
+			if (recognizeInline(true, false)) sync();
+		}, RECOGNIZE_IDLE_MS);
+	}
+
+	function createRecognizedBadge(match: ReferenceMatch): HTMLElement {
+		const list = attachmentList;
+		if (match.kind === 'ordinal') {
+			const ordinal = match.ordinal ?? 1;
+			if (match.id !== undefined) {
+				const attachment = findAttachmentById(list, match.id);
+				return createAttachmentRefElement({
+					mode: 'ordinal',
+					label: match.label,
+					id: match.id,
+					attachment,
+					ordinal
+				});
+			}
+			return createAttachmentRefElement({
+				mode: 'ordinal',
+				label: match.label,
+				slot: ordinal,
+				ordinal
+			});
+		}
+		const attachment = match.id !== undefined ? findAttachmentById(list, match.id) : undefined;
+		const badge = createAttachmentRefElement({
+			mode: 'name',
+			label: match.label,
+			id: match.id ?? '',
+			attachment
+		});
+		if (attachment?.name) badge.dataset.boundName = attachment.name.trim();
+		return badge;
+	}
+
+	interface TextPiece {
+		start: number;
+		end: number;
+		kind: 'text' | 'suggest' | 'badge';
+		node: Node;
+		inner?: Text;
+	}
+
+	/**
+	 * Sostituisce un nodo di testo con i match riconosciuti, rimappando il
+	 * caret senza spostarlo altrove (i suggerimenti restano testo editabile).
+	 */
+	function applyMatchesToTextNode(node: Text, matches: ReferenceMatch[]): boolean {
+		const parent = node.parentNode;
+		if (!parent || matches.length === 0) return false;
+		const sel = window.getSelection();
+		const anchorNode = sel?.anchorNode ?? null;
+		const anchorOffset = sel?.anchorOffset ?? 0;
+		const caretInside = anchorNode === node;
+		const text = node.data;
+		const frag = document.createDocumentFragment();
+		const pieces: TextPiece[] = [];
+		let pos = 0;
+		const appendText = (value: string, start: number) => {
+			if (!value) return;
+			const t = document.createTextNode(value);
+			frag.appendChild(t);
+			pieces.push({ start, end: start + value.length, kind: 'text', node: t });
+		};
+		for (const match of matches) {
+			if (match.start > pos) appendText(text.slice(pos, match.start), pos);
+			if (match.kind === 'suggest') {
+				const span = document.createElement('span');
+				span.className = 'composer-suggest';
+				span.dataset.suggest = 'true';
+				span.title = m.composer_editor_suggestion_title();
+				const inner = document.createTextNode(match.label);
+				span.appendChild(inner);
+				frag.appendChild(span);
+				pieces.push({ start: match.start, end: match.end, kind: 'suggest', node: span, inner });
+			} else {
+				const badge = createRecognizedBadge(match);
+				decorateBadgeAccessibility(badge);
+				frag.appendChild(badge);
+				pieces.push({ start: match.start, end: match.end, kind: 'badge', node: badge });
+			}
+			pos = match.end;
+		}
+		if (pos < text.length) appendText(text.slice(pos), pos);
+		if (pieces.length === 0) return false;
+
+		let target: { node?: Node; offset?: number; before?: Node; after?: Node } | null = null;
+		if (caretInside) {
+			for (const piece of pieces) {
+				if (piece.kind === 'suggest' && anchorOffset >= piece.start && anchorOffset <= piece.end) {
+					target = {
+						node: piece.inner!,
+						offset: Math.min(anchorOffset - piece.start, piece.inner!.length)
+					};
+					break;
+				}
+				if (piece.kind === 'badge' && anchorOffset === piece.start) {
+					if (!target) target = { before: piece.node };
+					continue;
+				}
+				if (anchorOffset < piece.end) {
+					if (piece.kind === 'text') target = { node: piece.node, offset: Math.max(0, anchorOffset - piece.start) };
+					else if (piece.kind === 'suggest') {
+						target = {
+							node: piece.inner!,
+							offset: Math.max(0, Math.min(anchorOffset - piece.start, piece.inner!.length))
+						};
+					} else target = { after: piece.node };
+					break;
+				}
+				if (anchorOffset === piece.end) {
+					if (piece.kind === 'badge') target = { after: piece.node };
+					else if (piece.kind === 'text') target = { node: piece.node, offset: piece.end - piece.start };
+					else target = { node: piece.inner!, offset: piece.inner!.length };
+				}
+			}
+			if (!target) {
+				const last = pieces[pieces.length - 1];
+				if (last.kind === 'text') target = { node: last.node, offset: last.end - last.start };
+				else if (last.kind === 'suggest') target = { node: last.inner!, offset: last.inner!.length };
+				else target = { after: last.node };
+			}
+		}
+
+		parent.replaceChild(frag, node);
+		if (caretInside && target) {
+			const range = document.createRange();
+			if (target.before) range.setStartBefore(target.before);
+			else if (target.after) range.setStartAfter(target.after);
+			else {
+				const targetNode = target.node!;
+				range.setStart(targetNode, Math.min(target.offset ?? 0, maxOffset(targetNode)));
+			}
+			range.collapse(true);
+			const nextSel = window.getSelection();
+			nextSel?.removeAllRanges();
+			nextSel?.addRange(range);
+		}
+		return true;
+	}
+
+	function unwrapSuggestionSpan(span: HTMLElement): void {
+		const parent = span.parentNode;
+		if (!parent) return;
+		const sel = window.getSelection();
+		const anchorNode = sel?.anchorNode ?? null;
+		const focusNode = sel?.focusNode ?? null;
+		const anchorOffset = sel?.anchorOffset ?? 0;
+		const focusOffset = sel?.focusOffset ?? 0;
+		let remap = false;
+		let nextAnchor: Node = anchorNode ?? parent;
+		let nextFocus: Node = focusNode ?? parent;
+		let nextAnchorOffset = anchorOffset;
+		let nextFocusOffset = focusOffset;
+		if (anchorNode === span) {
+			const child = span.firstChild;
+			nextAnchor = child ?? parent;
+			nextAnchorOffset = child ? Math.min(anchorOffset, maxOffset(child)) : 0;
+			remap = true;
+		}
+		if (focusNode === span) {
+			const child = span.firstChild;
+			nextFocus = child ?? parent;
+			nextFocusOffset = child ? Math.min(focusOffset, maxOffset(child)) : 0;
+			remap = true;
+		}
+		while (span.firstChild) parent.insertBefore(span.firstChild, span);
+		parent.removeChild(span);
+		if (remap && sel) {
+			try {
+				if (typeof sel.setBaseAndExtent === 'function') {
+					sel.setBaseAndExtent(nextAnchor, nextAnchorOffset, nextFocus, nextFocusOffset);
+				}
+			} catch {
+				// La selezione resta dove il browser l'ha lasciata.
+			}
+		}
+	}
+
+	function boundaryAfterTextNode(node: Text): boolean {
+		const next = node.nextSibling;
+		if (!next) return false;
+		if (next.nodeType === Node.TEXT_NODE) return false;
+		return next.nodeType === Node.ELEMENT_NODE;
+	}
+
+	/** Il testo parla gia' di immagini o contiene un badge allegato. */
+	function hasImageContext(): boolean {
+		if (!editorEl) return false;
+		if (editorEl.querySelector('[data-kind="attachment"], [data-kind="attachmentRef"]')) return true;
+		return /\b(immagine|foto|schermata|allegato)\b/iu.test(editorEl.textContent ?? '');
+	}
+
+	/**
+	 * Riconoscimento in tempo reale: badge per ordinali/name certi, posti
+	 * tratteggiati per ordinali senza foto, sottolineatura per i dubbi.
+	 * Restituisce true se il DOM e' cambiato.
+	 */
+	function recognizeInline(force = false, allowBareOrdinalEnd = force): boolean {
+		if (!editorEl || disabled || !inlineFeatures || isComposing) return false;
+		const sel = window.getSelection();
+		if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+		if (!sel.anchorNode || !editorEl.contains(sel.anchorNode)) return false;
+
+		// 1. I suggerimenti ancora validi restano; gli altri tornano testo.
+		const existing = Array.from(editorEl.querySelectorAll<HTMLElement>('[data-suggest]'));
+		for (const span of existing) {
+			const trimmed = (span.textContent ?? '').trim();
+			const matches = findReferenceMatches(trimmed, attachmentList, { allowEnd: true });
+			const stillSuggest = matches.some(
+				(match) => match.kind === 'suggest' && match.start === 0 && match.end === trimmed.length
+			);
+			if (!stillSuggest) unwrapSuggestionSpan(span);
+		}
+
+		// 2. Elenca i nodi di testo fuori da badge e suggerimenti, poi li
+		//    trasforma dal fondo: gli indici dei nodi precedenti restano validi.
+		const nodes: Text[] = [];
+		const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
+		let current = walker.nextNode();
+		while (current) {
+			const textNode = current as Text;
+			const parentEl = textNode.parentElement;
+			if (parentEl && !parentEl.closest('[data-kind], [data-suggest], [contenteditable="false"]')) {
+				nodes.push(textNode);
+			}
+			current = walker.nextNode();
+		}
+		let changed = false;
+		const imageContext = force ? hasImageContext() : false;
+		for (let i = nodes.length - 1; i >= 0; i--) {
+			const textNode = nodes[i];
+			if (!textNode.isConnected) continue;
+			const atBoundary = boundaryAfterTextNode(textNode);
+			const allowEnd = force || atBoundary;
+			const matches = findReferenceMatches(textNode.data, attachmentList, {
+				allowEnd,
+				allowBareOrdinalEnd: allowBareOrdinalEnd || atBoundary || imageContext
+			});
+			if (matches.length === 0) continue;
+			if (applyMatchesToTextNode(textNode, matches)) changed = true;
+		}
+		if (changed) decorateSuggestionSpans();
+		return changed;
+	}
+
+	/**
+	 * Inserisce (o riempie un posto ordinale con) l'allegato indicato.
+	 * Restituisce l'esito per il chiamante: `filled-slot` segnala che il
+	 * badge tratteggiato e' stato riempito e non va inserito un nuovo badge.
+	 */
+	export function insertAttachment(
+		id: string | number,
+		target?: number | { ordinal?: number; forceInline?: boolean }
+	):
+		| { kind: 'filled-slot'; ordinal: number }
+		| { kind: 'inserted'; ref: boolean }
+		| { kind: 'duplicate' } {
+		if (!editorEl || disabled) return { kind: 'duplicate' };
+		const options: { ordinal?: number; forceInline?: boolean } =
+			typeof target === 'number' ? { ordinal: target } : (target ?? {});
+		const list = attachmentList;
+		const attachment = findAttachmentById(list, id);
+		const forceInline = options.forceInline === true;
+
+		// Un secondo richiamo della stessa foto diventa un riferimento: la foto
+		// resta un solo allegato e si puo' citare piu' volte.
+		const existingDirect = findDirectAttachmentBadge(id);
+		if (existingDirect) {
+			const label = attachment?.name?.trim() || existingDirect.dataset.label || String(id);
+			const ref = createAttachmentRefElement({
+				mode: 'name',
+				label,
+				id,
+				attachment
+			});
+			if (attachment?.name) ref.dataset.boundName = attachment.name.trim();
+			decorateBadgeAccessibility(ref);
+			insertInlineNode(ref, true);
+			return { kind: 'inserted', ref: true };
+		}
+
+		if (!forceInline) {
+			// Un posto scelto con un clic vince sul primo posto disponibile.
+			let slotEl: HTMLElement | null = null;
+			if (options.ordinal !== undefined) {
+				slotEl = findUnresolvedSlot(options.ordinal);
+			} else if (armedSlot !== null) {
+				slotEl = findUnresolvedSlot(armedSlot);
+				armedSlot = null;
+			}
+			if (!slotEl && options.ordinal === undefined) slotEl = firstUnresolvedSlot();
+			if (slotEl) {
+				const ordinal = unresolvedSlotOrdinal(slotEl);
+				bindSlotToAttachment(slotEl, id, attachment, list);
+				armedSlot = null;
+				sync();
+				return { kind: 'filled-slot', ordinal };
+			}
+		}
+
+		const badge = createAttachmentBadgeElement(id, attachment, attachment?.name);
+		decorateBadgeAccessibility(badge);
+		insertInlineNode(badge, true);
+		return { kind: 'inserted', ref: false };
+	}
+
+	function unresolvedSlotOrdinal(el: HTMLElement): number {
+		const slot = el.dataset.slot ? Number(el.dataset.slot) : undefined;
+		if (slot !== undefined && Number.isFinite(slot) && slot > 0) return slot;
+		const ordinal = Number(el.dataset.ordinal);
+		if (Number.isFinite(ordinal) && ordinal > 0) return ordinal;
+		return ordinalFromLabel(el.dataset.label ?? '') ?? 1;
+	}
+
+	function unresolvedSlots(): HTMLElement[] {
+		if (!editorEl) return [];
+		const slots = Array.from(
+			editorEl.querySelectorAll<HTMLElement>('[data-kind="attachmentRef"]')
+		).filter((el) => readBadgeId(el) === undefined || el.dataset.unresolved === 'true');
+		return slots.sort((left, right) => unresolvedSlotOrdinal(left) - unresolvedSlotOrdinal(right));
+	}
+
+	function firstUnresolvedSlot(): HTMLElement | null {
+		return unresolvedSlots()[0] ?? null;
+	}
+
+	function findUnresolvedSlot(ordinal: number): HTMLElement | null {
+		return unresolvedSlots().find((el) => unresolvedSlotOrdinal(el) === ordinal) ?? null;
+	}
+
+	function findDirectAttachmentBadge(id: string | number): HTMLElement | null {
+		if (!editorEl) return null;
+		for (const el of Array.from(editorEl.querySelectorAll<HTMLElement>('[data-kind="attachment"]'))) {
+			if (readBadgeId(el) === id || String(readBadgeId(el)) === String(id)) return el;
+		}
+		return null;
+	}
+
+	function bindSlotToAttachment(
+		slotEl: HTMLElement,
+		id: string | number,
+		attachment: InlineAttachment | undefined,
+		list: readonly InlineAttachment[]
+	): void {
+		const explicit = unresolvedSlotOrdinal(slotEl);
+		writeBadgeId(slotEl, id);
+		if (!slotEl.dataset.slot) slotEl.dataset.slot = String(explicit);
+		slotEl.removeAttribute('data-unresolved');
+		slotEl.classList.remove('is-unresolved');
+		if (attachment) slotEl.removeAttribute('data-pending');
+		else slotEl.dataset.pending = 'true';
+		refreshAttachmentRefBadgeElement(slotEl, list);
+		decorateBadgeAccessibility(slotEl);
+	}
+
+	/** Inserisce un riferimento generico: label visibile, testo wire canonico. */
+	export function insertReference(label: string, text: string): void {
+		if (!editorEl || disabled) return;
+		const badge = createReferenceBadgeElement(label, text);
+		insertInlineNode(badge, true);
+	}
+
+	function ensureCaretInEditor() {
+		if (!editorEl) return;
+		const sel = window.getSelection();
+		if (!sel || !sel.rangeCount || !editorEl.contains(sel.anchorNode)) {
+			caretAfter(editorEl, editorEl.childNodes.length);
+		}
+	}
+
+	/**
+	 * Inserisce segmenti gia' risolti al posto della selezione. `insertHTML`
+	 * resta un solo passo di undo; se il browser lo rifiuta si inserisce il
+	 * frammento a mano.
+	 */
+	function insertPreparedSegments(segs: ComposerSegment[]): void {
+		if (!editorEl) return;
+		editorEl.focus();
+		ensureCaretInEditor();
+		if (segs.length === 0) {
+			const sel = window.getSelection();
+			if (sel && !sel.isCollapsed && editorEl.contains(sel.anchorNode)) {
+				document.execCommand('delete');
+			}
+			return;
+		}
+		const scratch = document.createElement('div');
+		fillPasteFragment(segs, scratch);
+		const html = scratch.innerHTML;
+		if (html && document.execCommand('insertHTML', false, html)) {
+			refreshAllAttachmentBadges(attachmentList);
+			scheduleQuoteMeasurements();
+			return;
+		}
+		const range = window.getSelection()?.getRangeAt(0);
+		if (!range) return;
+		range.deleteContents();
+		const last = scratch.lastChild;
+		const frag = document.createDocumentFragment();
+		frag.append(...Array.from(scratch.childNodes));
+		range.insertNode(frag);
+		if (last) {
+			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
+			else caretAfterNode(last);
+		}
+		refreshAllAttachmentBadges(attachmentList);
+		scheduleQuoteMeasurements();
+	}
+
+	function handlePaste(e: ClipboardEvent) {
+		e.preventDefault();
+		const clipboard = e.clipboardData;
+		if (!clipboard) return;
+
+		const text = clipboard.getData('text/plain') ?? '';
+		const html = clipboard.getData('text/html') ?? '';
+		const content = choosePasteContent(text, html, clipboard.files?.length ?? 0);
+		if (content === 'files') {
+			// Riconosce gli ordinali gia' scritti prima di riempirli con le foto.
+			if (inlineFeatures && !isComposing && recognizeInline(true)) sync();
+			onFilesPaste?.(clipboard.files);
+			return;
+		}
+		if (content === 'none') return;
+		const prepared = onPreparePaste?.(text) ?? null;
+		if (prepared) {
+			insertPreparedSegments(prepared);
+		} else {
+			// Nessun token riconosciuto: testo semplice, un solo passo di undo.
+			document.execCommand('insertText', false, text);
+		}
+		if (inlineFeatures) recognizeInline(true);
+		sync();
+		if (content === 'both') {
+			// Prompt e screenshot dall'estensione Portalino: il testo va nel
+			// composer, le immagini diventano allegati.
+			const images = Array.from(clipboard.files).filter((file) => file.type.startsWith('image/'));
+			if (images.length > 0) onFilesPaste?.(images);
+		}
+	}
+
+	/**
+	 * Tasti che spostano il caret senza toccare il testo. Sono gli unici per
+	 * cui il `keyup` deve risincronizzare: dopo un tasto che scrive e' gia'
+	 * arrivato `input`, e ripetere li' la lettura del DOM (con la
+	 * `getBoundingClientRect` del trigger) era lavoro doppio a ogni carattere.
+	 */
+	const CARET_KEYS = new Set([
+		'ArrowLeft',
+		'ArrowRight',
+		'ArrowUp',
+		'ArrowDown',
+		'Home',
+		'End',
+		'PageUp',
+		'PageDown'
+	]);
+
+	function handleKeyUp(e: KeyboardEvent) {
+		if (!CARET_KEYS.has(e.key)) return;
+		sync();
+	}
+
+	function handleInput(e: Event) {
+		const composing = isComposing || Boolean((e as InputEvent).isComposing);
+		if (!composing && inlineFeatures) {
+			recognizeInline(false);
+		}
+		sync();
+		if (!composing) scheduleRecognize();
+	}
+
+	function handleClick(e: MouseEvent) {
+		if (!editorEl || disabled) return;
+		const target = e.target;
+		if (!(target instanceof Element)) return;
+		const badge = target.closest<HTMLElement>('[data-kind]');
+		if (!badge || !editorEl.contains(badge)) return;
+		const sel = window.getSelection();
+		// Una selezione in corso non deve attivare badge o citazioni.
+		if (sel && !sel.isCollapsed) return;
+		const kind = badge.dataset.kind;
+		if (kind === 'quote') {
+			if (badge.dataset.block === 'true') {
+				e.preventDefault();
+				toggleQuoteBlock(badge);
+			}
+			return;
+		}
+		if (kind !== 'attachment' && kind !== 'attachmentRef') return;
+		const id = readBadgeId(badge);
+		const ordinal = Number(
+			badge.dataset.ordinal ||
+				badge.dataset.slot ||
+				ordinalFromLabel(badge.dataset.label ?? '') ||
+				1
+		);
+		if (kind === 'attachmentRef' && id === undefined) {
+			armedSlot = ordinal;
+			if (onMissingImage) {
+				e.preventDefault();
+				onMissingImage(ordinal);
+			}
+			return;
+		}
+		if (id === undefined) return;
+		const attachment = findAttachmentById(attachmentList, id);
+		if (attachment) {
+			if (onAttachmentClick) {
+				e.preventDefault();
+				onAttachmentClick(id, badge);
+			}
+			return;
+		}
+		if (onMissingImage) {
+			e.preventDefault();
+			onMissingImage(Number.isFinite(ordinal) && ordinal > 0 ? ordinal : 1);
+		}
+	}
+
+	function inlineBadgeElement(node: Node | null | undefined): HTMLElement | null {
+		if (!(node instanceof HTMLElement)) return null;
+		const kind = node.dataset.kind;
+		if (kind === 'attachment' || kind === 'attachmentRef' || kind === 'reference' || kind === 'quote') {
+			return node;
+		}
+		return null;
+	}
+
+	function previousMeaningfulSibling(node: Node): Node | null {
+		let prev = node.previousSibling;
+		while (prev && prev.nodeType === Node.TEXT_NODE && !prev.textContent) prev = prev.previousSibling;
+		return prev;
+	}
+
+	function nextMeaningfulSibling(node: Node): Node | null {
+		let next = node.nextSibling;
+		while (next && next.nodeType === Node.TEXT_NODE && !next.textContent) next = next.nextSibling;
+		return next;
+	}
+
+	/** Cancella un badge adiacente al caret senza toccare gli allegati. */
+	function handleBadgeDeletion(key: 'Backspace' | 'Delete'): boolean {
+		if (!editorEl) return false;
+		const sel = window.getSelection();
+		if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+		if (!sel.anchorNode || !editorEl.contains(sel.anchorNode)) return false;
+		const range = sel.getRangeAt(0);
+		const container = range.startContainer;
+		const offset = range.startOffset;
+		let target: HTMLElement | null = null;
+		if (container.nodeType === Node.TEXT_NODE) {
+			const text = container.textContent ?? '';
+			if (key === 'Backspace' && offset === 0) {
+				target = inlineBadgeElement(previousMeaningfulSibling(container));
+			} else if (key === 'Delete' && offset >= text.length) {
+				target = inlineBadgeElement(nextMeaningfulSibling(container));
+			}
+		} else if (container.nodeType === Node.ELEMENT_NODE) {
+			const child = key === 'Backspace' ? container.childNodes[offset - 1] : container.childNodes[offset];
+			target = inlineBadgeElement(child);
+		}
+		if (!target || !editorEl.contains(target)) return false;
+		const parent = target.parentNode;
+		if (!parent) return false;
+		const anchor = document.createRange();
+		if (key === 'Backspace') {
+			anchor.setStartBefore(target);
+		} else {
+			anchor.setStartBefore(target);
+		}
+		anchor.collapse(true);
+		target.remove();
+		sel.removeAllRanges();
+		sel.addRange(anchor);
+		sync();
+		return true;
+	}
+
+	function rangeFromPoint(x: number, y: number): Range | null {
+		if (!editorEl) return null;
+		const doc = document as Document & {
+			caretRangeFromPoint?: (x: number, y: number) => Range | null;
+			caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+		};
+		let range: Range | null = null;
+		if (typeof doc.caretRangeFromPoint === 'function') {
+			range = doc.caretRangeFromPoint(x, y);
+		} else if (typeof doc.caretPositionFromPoint === 'function') {
+			const pos = doc.caretPositionFromPoint(x, y);
+			if (pos) {
+				range = document.createRange();
+				range.setStart(pos.offsetNode, pos.offset);
+				range.collapse(true);
+			}
+		}
+		if (!range) return null;
+		if (!editorEl.contains(range.startContainer)) {
+			const rect = editorEl.getBoundingClientRect();
+			if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+				const end = document.createRange();
+				end.selectNodeContents(editorEl);
+				end.collapse(false);
+				return end;
+			}
+			return null;
+		}
+		const startEl =
+			range.startContainer instanceof Element
+				? range.startContainer
+				: range.startContainer.parentElement;
+		const host = startEl?.closest<HTMLElement>('[data-kind]');
+		if (host && editorEl.contains(host)) {
+			const rect = host.getBoundingClientRect();
+			const out = document.createRange();
+			if (x < rect.left + rect.width / 2) out.setStartBefore(host);
+			else out.setStartAfter(host);
+			out.collapse(true);
+			return out;
+		}
+		return range;
+	}
+
+	function handleDragStart(e: DragEvent) {
+		if (!editorEl || disabled) return;
+		const target = e.target;
+		if (!(target instanceof Element)) return;
+		const badge = target.closest<HTMLElement>(
+			'[data-kind="attachment"], [data-kind="attachmentRef"], [data-kind="reference"], [data-kind="quote"]'
+		);
+		if (!badge || !editorEl.contains(badge)) return;
+		if (badge.dataset.kind === 'quote' && badge.dataset.block === 'true') return;
+		const sel = window.getSelection();
+		if (sel && !sel.isCollapsed) {
+			const anchorInside = !!sel.anchorNode && badge.contains(sel.anchorNode);
+			const focusInside = !!sel.focusNode && badge.contains(sel.focusNode);
+			if (!anchorInside || !focusInside) return;
+		}
+		draggingBadge = badge;
+		if (e.dataTransfer) {
+			e.dataTransfer.effectAllowed = 'move';
+			e.dataTransfer.setData('text/plain', badge.dataset.label ?? badge.textContent ?? '');
+			e.dataTransfer.setData('application/x-studio-badge', badge.dataset.kind ?? 'badge');
+		}
+	}
+
+	function handleDragEnd() {
+		draggingBadge = null;
+		dropActive = false;
+	}
+
+	function handleDragOver(e: DragEvent) {
+		if (!editorEl || disabled) return;
+		const dt = e.dataTransfer;
+		if (!draggingBadge) {
+			if (!dt) return;
+			const types = Array.from(dt.types ?? []);
+			if (!types.includes('text/x-studio-quote')) return;
+		}
+		e.preventDefault();
+		if (dt) dt.dropEffect = draggingBadge ? 'move' : 'copy';
+		if (!dropActive) dropActive = true;
+	}
+
+	function handleDragLeave(e: DragEvent) {
+		if (!editorEl) return;
+		const related = e.relatedTarget;
+		if (related instanceof Node && editorEl.contains(related)) return;
+		dropActive = false;
+	}
+
+	function handleDrop(e: DragEvent) {
+		if (!editorEl || disabled) return;
+		const dt = e.dataTransfer;
+		if (!dt) return;
+		const badge = draggingBadge;
+		const types = Array.from(dt.types ?? []);
+		if (!badge && !types.includes('text/x-studio-quote')) return;
+		e.preventDefault();
+		dropActive = false;
+		draggingBadge = null;
+
+		const pointRange = rangeFromPoint(e.clientX, e.clientY);
+		if (badge) {
+			if (!pointRange || badge.contains(pointRange.startContainer)) return;
+			badge.remove();
+			const range = rangeFromPoint(e.clientX, e.clientY) ?? pointRange;
+			const targetRange = editorEl.contains(range.startContainer) ? range : pointRange;
+			if (!editorEl.contains(targetRange.startContainer)) {
+				editorEl.appendChild(badge);
+			} else {
+				targetRange.collapse(true);
+				targetRange.deleteContents();
+				targetRange.insertNode(badge);
+				// Un nodo di testo dopo il badge da' al caret un posto dove scrivere.
+				if (!badge.nextSibling) badge.after(document.createTextNode(NBSP));
+				const sel = window.getSelection();
+				const after = document.createRange();
+				after.setStartAfter(badge);
+				after.collapse(true);
+				sel?.removeAllRanges();
+				sel?.addRange(after);
+			}
+			refreshAllAttachmentBadges(attachmentList);
+			sync();
+			return;
+		}
+
+		const text = dt.getData('text/x-studio-quote') || dt.getData('text/plain');
+		if (!text.trim()) return;
+		if (!pointRange || !editorEl.contains(pointRange.startContainer)) {
+			insertQuote(text);
+			return;
+		}
+		pointRange.collapse(true);
+		const sel = window.getSelection();
+		sel?.removeAllRanges();
+		sel?.addRange(pointRange);
+		insertQuote(text);
+	}
+
+	/**
+	 * Tasti che spostano il caret senza toccare il testo...
+	 */
+	function handleKeyDown(e: KeyboardEvent) {
+		// Composizione IME (CJK, tasti morti): i tasti appartengono all'IME,
+		// anche quelli che la palette o il genitore intercetterebbero (Invio
+		// sceglieva un suggerimento mentre si confermava un ideogramma).
+		if (isImeComposing(e, isComposing)) return;
+
+		// Se la palette o il parent ha gestito il tasto (es. frecce, invio scelta, Esc)
+		if (onKeydownFilter && onKeydownFilter(e)) {
+			return;
+		}
+
+		if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+			if (handleBadgeDeletion(e.key)) {
+				e.preventDefault();
+				return;
+			}
+		}
+
+		if (e.key === 'Enter') {
+			if (submitWithModifier) {
+				// Invio semplice resta il ritorno a capo nativo del contenteditable.
+				if (!(e.ctrlKey || e.metaKey)) return;
+				e.preventDefault();
+				// Tenere premuto Invio non vale come seconda pressione (CMP-026).
+				if (e.repeat) return;
+				if (inlineFeatures && recognizeInline(true)) sync();
+				onSend?.(e.altKey);
+				return;
+			}
+			if (e.shiftKey || e.ctrlKey) {
+				// Shift/Ctrl+Invio inseriscono un ritorno a capo.
+				return;
+			}
+			e.preventDefault();
+			if (e.repeat) return;
+			if (inlineFeatures && recognizeInline(true)) sync();
+			const isAlt = e.altKey;
+			onSend?.(isAlt);
+			return;
+		}
+
+		// Il testo e il trigger si rileggono da `input` (e dai metodi che
+		// modificano l'editor); qui non serve un secondo giro a ogni tasto.
+	}
+
+	function publishTrigger(trigger: ComposerTrigger | null) {
+		// Il keyup delle frecce non cambia il trigger: ripubblicarlo ricrea la
+		// palette nel parent e riporta la selezione alla prima voce.
+		if (
+			trigger?.kind === lastTrigger?.kind &&
+			trigger?.query === lastTrigger?.query &&
+			trigger?.node === lastTrigger?.node &&
+			trigger?.start === lastTrigger?.start &&
+			trigger?.caretRect.left === lastTrigger?.caretRect.left &&
+			trigger?.caretRect.top === lastTrigger?.caretRect.top
+		) return;
+		lastTrigger = trigger;
+		onTriggerChange?.(trigger);
+	}
+
+	function sync() {
+		if (!editorEl) return;
+		// Pulizia nodi vuoti residui
+		if (!editorEl.textContent && !editorEl.querySelector('[data-kind]') && editorEl.innerHTML) {
+			editorEl.innerHTML = '';
+		}
+
+		isBlank = !editorEl.textContent && !editorEl.querySelector('[data-kind]');
+		onInput?.();
+
+		publishTrigger(readTrigger());
 	}
 
 	export function dismissCurrentTrigger(trigger: { node: Text; start: number }): void {
@@ -288,161 +1414,37 @@
 		};
 	}
 
-	function publishTrigger(trigger: ComposerTrigger | null) {
-		// Il keyup delle frecce non cambia il trigger: ripubblicarlo ricrea la
-		// palette nel parent e riporta la selezione alla prima voce.
-		if (
-			trigger?.kind === lastTrigger?.kind &&
-			trigger?.query === lastTrigger?.query &&
-			trigger?.node === lastTrigger?.node &&
-			trigger?.start === lastTrigger?.start &&
-			trigger?.caretRect.left === lastTrigger?.caretRect.left &&
-			trigger?.caretRect.top === lastTrigger?.caretRect.top
-		) return;
-		lastTrigger = trigger;
-		onTriggerChange?.(trigger);
-	}
-
-	function sync() {
-		if (!editorEl) return;
-		// Pulizia nodi vuoti residui
-		if (!editorEl.textContent && !editorEl.querySelector('[data-kind]') && editorEl.innerHTML) {
-			editorEl.innerHTML = '';
-		}
-
-		isBlank = !editorEl.textContent && !editorEl.querySelector('[data-kind]');
-		onInput?.();
-
-		publishTrigger(readTrigger());
-	}
-
-	function ensureCaretInEditor() {
-		if (!editorEl) return;
-		const sel = window.getSelection();
-		if (!sel || !sel.rangeCount || !editorEl.contains(sel.anchorNode)) {
-			caretAfter(editorEl, editorEl.childNodes.length);
-		}
-	}
-
-	/**
-	 * Inserisce segmenti gia' risolti al posto della selezione. `insertHTML`
-	 * resta un solo passo di undo; se il browser lo rifiuta si inserisce il
-	 * frammento a mano.
-	 */
-	function insertPreparedSegments(segs: ComposerSegment[]): void {
-		if (!editorEl) return;
-		editorEl.focus();
-		ensureCaretInEditor();
-		if (segs.length === 0) {
-			const sel = window.getSelection();
-			if (sel && !sel.isCollapsed && editorEl.contains(sel.anchorNode)) {
-				document.execCommand('delete');
+	// Quando gli allegati cambiano (riordino, rinomina, sostituzione, censura,
+	// rimozione e annullamento) tutti i badge e i riferimenti si aggiornano
+	// nello stesso punto, senza ricreare il testo.
+	$effect(() => {
+		const list = attachments ?? [];
+		untrack(() => {
+			let changed = refreshAllAttachmentBadges(list);
+			if (inlineFeatures && editorEl) {
+				if (recognizeInline(false)) changed = true;
 			}
-			return;
-		}
-		const scratch = document.createElement('div');
-		fillPasteFragment(segs, scratch);
-		const html = scratch.innerHTML;
-		if (html && document.execCommand('insertHTML', false, html)) return;
-		const range = window.getSelection()?.getRangeAt(0);
-		if (!range) return;
-		range.deleteContents();
-		const last = scratch.lastChild;
-		const frag = document.createDocumentFragment();
-		frag.append(...Array.from(scratch.childNodes));
-		range.insertNode(frag);
-		if (last) {
-			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
-			else caretAfter(editorEl, Array.from(editorEl.childNodes).indexOf(last as ChildNode) + 1);
-		}
-	}
+			if (changed) sync();
+		});
+	});
 
-	function handlePaste(e: ClipboardEvent) {
-		e.preventDefault();
-		const clipboard = e.clipboardData;
-		if (!clipboard) return;
+	// Un blocco citazione cambia numero di righe quando cambia la larghezza.
+	$effect(() => {
+		const el = editorEl;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => scheduleQuoteMeasurements());
+		observer.observe(el);
+		return () => {
+			observer.disconnect();
+			if (quoteMeasureFrame) cancelAnimationFrame(quoteMeasureFrame);
+			quoteMeasureFrame = 0;
+		};
+	});
 
-		const text = clipboard.getData('text/plain') ?? '';
-		const html = clipboard.getData('text/html') ?? '';
-		const content = choosePasteContent(text, html, clipboard.files?.length ?? 0);
-		if (content === 'files') {
-			onFilesPaste?.(clipboard.files);
-			return;
-		}
-		if (content === 'none') return;
-		const prepared = onPreparePaste?.(text) ?? null;
-		if (prepared) {
-			insertPreparedSegments(prepared);
-		} else {
-			// Nessun token riconosciuto: testo semplice, un solo passo di undo.
-			document.execCommand('insertText', false, text);
-		}
-		sync();
-		if (content === 'both') {
-			// Prompt e screenshot dall'estensione Portalino: il testo va nel
-			// composer, le immagini diventano allegati.
-			const images = Array.from(clipboard.files).filter((file) => file.type.startsWith('image/'));
-			if (images.length > 0) onFilesPaste?.(images);
-		}
-	}
-
-	/**
-	 * Tasti che spostano il caret senza toccare il testo. Sono gli unici per
-	 * cui il `keyup` deve risincronizzare: dopo un tasto che scrive e' gia'
-	 * arrivato `input`, e ripetere li' la lettura del DOM (con la
-	 * `getBoundingClientRect` del trigger) era lavoro doppio a ogni carattere.
-	 */
-	const CARET_KEYS = new Set([
-		'ArrowLeft',
-		'ArrowRight',
-		'ArrowUp',
-		'ArrowDown',
-		'Home',
-		'End',
-		'PageUp',
-		'PageDown'
-	]);
-
-	function handleKeyUp(e: KeyboardEvent) {
-		if (!CARET_KEYS.has(e.key)) return;
-		sync();
-	}
-
-	function handleKeyDown(e: KeyboardEvent) {
-		// Composizione IME (CJK, tasti morti): i tasti appartengono all'IME,
-		// anche quelli che la palette o il genitore intercetterebbero (Invio
-		// sceglieva un suggerimento mentre si confermava un ideogramma).
-		if (isImeComposing(e, isComposing)) return;
-
-		// Se la palette o il parent ha gestito il tasto (es. frecce, invio scelta, Esc)
-		if (onKeydownFilter && onKeydownFilter(e)) {
-			return;
-		}
-
-		if (e.key === 'Enter') {
-			if (submitWithModifier) {
-				// Invio semplice resta il ritorno a capo nativo del contenteditable.
-				if (!(e.ctrlKey || e.metaKey)) return;
-				e.preventDefault();
-				onSend?.(e.altKey);
-				return;
-			}
-			if (e.shiftKey || e.ctrlKey) {
-				// Shift/Ctrl+Invio inseriscono un ritorno a capo.
-				return;
-			}
-			e.preventDefault();
-			const isAlt = e.altKey;
-			onSend?.(isAlt);
-			return;
-		}
-
-		// Il testo e il trigger si rileggono da `input` (e dai metodi che
-		// modificano l'editor); qui non serve un secondo giro a ogni tasto.
-	}
+	$effect(() => () => clearRecognizeTimer());
 </script>
 
-<div class="composer-editor-wrapper">
+<div class="composer-editor-wrapper" class:drag-over={dropActive}>
 	{#if isBlank}
 		<div class="editor-placeholder" aria-hidden="true">
 			{placeholder}
@@ -459,17 +1461,30 @@
 		spellcheck="false"
 		class="composer-editable"
 		class:disabled
-		oninput={sync}
+		oninput={handleInput}
 		onkeyup={handleKeyUp}
+		onclick={handleClick}
 		oncut={() => setTimeout(sync, 0)}
-		onblur={() => publishTrigger(null)}
+		onblur={() => {
+			if (inlineFeatures && !isComposing && recognizeInline(true)) sync();
+			publishTrigger(null);
+		}}
 		onfocus={sync}
 		onpaste={handlePaste}
 		onkeydown={handleKeyDown}
-		oncompositionstart={() => (isComposing = true)}
+		ondragstart={handleDragStart}
+		ondragend={handleDragEnd}
+		ondragover={handleDragOver}
+		ondragleave={handleDragLeave}
+		ondrop={handleDrop}
+		oncompositionstart={() => {
+			clearRecognizeTimer();
+			isComposing = true;
+		}}
 		oncompositionend={() => {
 			isComposing = false;
 			sync();
+			scheduleRecognize();
 		}}
 	></div>
 </div>
@@ -480,6 +1495,11 @@
 		width: 100%;
 		min-width: 0;
 		padding: 10px 14px 4px;
+		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.composer-editor-wrapper.drag-over {
+		background: color-mix(in oklch, var(--brand) 6%, transparent);
 	}
 
 	.editor-placeholder {
@@ -524,8 +1544,194 @@
 		max-width: min(260px, calc(100% - 2px));
 	}
 
+	/* Pillole degli allegati e dei riferimenti: stesso linguaggio del prototipo
+	   approvato (miniatura rotonda, bordo linea, hover brand). */
+	.composer-editable :global(.chat-badge--attachment),
+	.composer-editable :global(.chat-badge--ref),
+	.composer-editable :global(.chat-badge--quote) {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.38em;
+		max-width: 100%;
+		margin-block: 2px;
+		padding: 2px 0.62em 2px 2px;
+		vertical-align: middle;
+		border-radius: 1.1em;
+		border: 1px solid var(--line);
+		background: var(--chip, var(--bg-hover));
+		color: var(--ink);
+		font-family: var(--font-ui);
+		font-size: inherit;
+		line-height: 1.35;
+		letter-spacing: -0.015em;
+		white-space: nowrap;
+		overflow-wrap: anywhere;
+		cursor: pointer;
+		transition:
+			border-color var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.composer-editable :global(.chat-badge--attachment:hover),
+	.composer-editable :global(.chat-badge--ref:hover),
+	.composer-editable :global(.chat-badge--quote:hover) {
+		border-color: var(--brand-ink);
+		background: color-mix(in oklch, var(--brand) 8%, var(--chip, var(--bg-hover)));
+	}
+
+	.composer-editable :global(.chat-badge--ref:has(.chat-badge-thumb img)),
+	.composer-editable :global(.chat-badge--attachment:has(.chat-badge-thumb img)) {
+		padding-left: 2px;
+	}
+
+	.composer-editable :global(.chat-badge-thumb) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		width: 1.5em;
+		height: 1.5em;
+		overflow: hidden;
+		border-radius: 50%;
+		background: color-mix(in oklch, var(--brand) 12%, transparent);
+		color: var(--brand-ink);
+	}
+
+	.composer-editable :global(.chat-badge-thumb img) {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	.composer-editable :global(.chat-badge-thumb svg) {
+		width: 0.92em;
+		height: 0.92em;
+		opacity: 0.85;
+	}
+
+	.composer-editable :global(.chat-badge-thumb--add) {
+		border: 1px dashed color-mix(in oklch, var(--brand) 48%, var(--line));
+		background: transparent;
+		color: var(--brand-ink);
+	}
+
+	.composer-editable :global(.chat-badge--ref.is-unresolved),
+	.composer-editable :global(.chat-badge--ref.is-missing),
+	.composer-editable :global(.chat-badge--attachment.is-missing) {
+		border-style: dashed;
+		background: transparent;
+	}
+
+	.composer-editable :global(.chat-badge.is-missing:not(.is-pending) .chat-badge-name) {
+		color: var(--ink-muted);
+	}
+
+	.composer-editable :global(.chat-badge--attachment > .chat-badge-name),
+	.composer-editable :global(.chat-badge--ref > .chat-badge-name),
+	.composer-editable :global(.chat-badge--quote > .chat-badge-name),
+	.composer-editable :global(.chat-badge--reference > .chat-badge-name) {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.composer-editable :global(.chat-badge--quote) {
+		background: color-mix(in oklch, var(--brand) 9%, var(--chip, var(--bg-hover)));
+	}
+
+	.composer-editable :global(.chat-badge--reference) {
+		font-family: var(--font-mono);
+		font-size: 0.88em;
+	}
+
+	.composer-editable :global(.chat-badge--reference > .chat-badge-glyph) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		width: 1.3em;
+		height: 1.3em;
+		border-radius: 50%;
+		background: color-mix(in oklch, var(--brand) 12%, transparent);
+		color: var(--brand-ink);
+	}
+
+	.composer-editable :global(.chat-badge--reference > .chat-badge-glyph svg) {
+		width: 0.85em;
+		height: 0.85em;
+	}
+
+	/* Citazione lunga: blocco piu' piccolo, sopra il commento, due righe
+	   finche' non si espande con un clic. */
+	.composer-editable :global(.composer-quote-block) {
+		display: block;
+		margin: 4px 0;
+		padding: 7px 11px;
+		border-radius: 11px;
+		border: 1px solid var(--line);
+		background: var(--chip, var(--bg-hover));
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+		font-size: calc(var(--text-chat) - 1.5px);
+		line-height: 1.45;
+		letter-spacing: -0.01em;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		user-select: text;
+		cursor: text;
+		transition:
+			border-color var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.composer-editable :global(.composer-quote-block[data-overflow='true']) {
+		cursor: pointer;
+	}
+
+	.composer-editable :global(.composer-quote-block[data-overflow='true']:hover) {
+		border-color: color-mix(in oklch, var(--brand) 38%, var(--line));
+		background: color-mix(in oklch, var(--brand) 5%, var(--chip, var(--bg-hover)));
+	}
+
+	.composer-editable :global(.composer-quote-text) {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		overflow: hidden;
+	}
+
+	.composer-editable :global(.composer-quote-block[data-expanded='true'] .composer-quote-text) {
+		display: block;
+		-webkit-line-clamp: unset;
+		line-clamp: unset;
+		overflow: visible;
+	}
+
+	/* Riferimento dubbio: resta testo editabile con sottolineatura di avviso. */
+	.composer-editable :global(.composer-suggest) {
+		text-decoration-line: underline;
+		text-decoration-style: wavy;
+		text-decoration-thickness: 1px;
+		text-decoration-color: color-mix(in oklch, var(--warn) 72%, var(--ink));
+		text-underline-offset: 3px;
+		cursor: help;
+	}
+
 	.composer-editable.disabled {
 		opacity: 0.6;
 		cursor: not-allowed;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.composer-editor-wrapper,
+		.composer-editable :global(.chat-badge--attachment),
+		.composer-editable :global(.chat-badge--ref),
+		.composer-editable :global(.chat-badge--quote),
+		.composer-editable :global(.composer-quote-block) {
+			transition: none;
+		}
 	}
 </style>

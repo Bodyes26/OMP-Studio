@@ -9,6 +9,7 @@ import { settingsStore, withFontFamily } from '#lib/stores/settings.svelte.ts';
 import { perfMark } from '#lib/perf.ts';
 import {
 	registerActiveEditorProvider,
+	notifyActiveEditorChange,
 	type EditorSelectionInfo,
 	type ActiveEditorInfo
 } from './activeEditor';
@@ -86,6 +87,19 @@ function applyMonacoTheme() {
 }
 
 let editorInstance: monaco.editor.IStandaloneCodeEditor | null = null;
+let disposeEditorActivity: (() => void) | null = null;
+
+/** Selezione e modello dell'editor principale notificano i consumatori leggeri. */
+function watchEditorActivity(editor: monaco.editor.IStandaloneCodeEditor): void {
+	disposeEditorActivity?.();
+	const selectionChange = editor.onDidChangeCursorSelection(() => notifyActiveEditorChange());
+	const modelChange = editor.onDidChangeModel(() => notifyActiveEditorChange());
+	disposeEditorActivity = () => {
+		selectionChange.dispose();
+		modelChange.dispose();
+	};
+	notifyActiveEditorChange();
+}
 // Stack letterale: Monaco misura i caratteri anche via canvas, dove
 // `var(--font-mono)` non viene risolto.
 const MONO_FONT = '"JetBrainsMono Nerd Font", "JetBrains Mono NF", "JetBrainsMonoNerdFont", "CaskaydiaCove Nerd Font", "CaskaydiaMono Nerd Font", "CaskaydiaCove NF", "Cascadia Code NF", "CascadiaMono NF", "Symbols Nerd Font Mono", "Symbols Nerd Font", "FiraCode Nerd Font", "MesloLGS NF", "Hack Nerd Font", "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, monospace';
@@ -132,6 +146,7 @@ function attachModel(path: string, model: monaco.editor.ITextModel) {
 	if (!editorInstance) return;
 	if (editorInstance.getModel() === model) {
 		attachedPath = path;
+		notifyActiveEditorChange();
 		return;
 	}
 	clearGutterDebounce();
@@ -140,6 +155,7 @@ function attachModel(path: string, model: monaco.editor.ITextModel) {
 	attachedPath = path;
 	const state = viewStates.get(path);
 	if (state) editorInstance.restoreViewState(state);
+	notifyActiveEditorChange();
 }
 
 /** Il file sta sotto la radice del progetto (stesso separatore di `joinProjectPath`). */
@@ -173,6 +189,7 @@ export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
 			lineNumbersMinChars: 3,
 			folding: true
 		});
+		watchEditorActivity(editorInstance);
 		const pending = ours(activePath) ? models.get(activePath) : undefined;
 		if (pending && activePath) attachModel(activePath, pending);
 	} else if (editorInstance.getContainerDomNode() !== container) {
@@ -185,6 +202,8 @@ export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
 		const carriedPath = ours(attachedPath) ? attachedPath : null;
 		const carriedModel = carriedPath ? (models.get(carriedPath) ?? null) : null;
 		stashViewState();
+		disposeEditorActivity?.();
+		disposeEditorActivity = null;
 		editorInstance.dispose();
 		editorInstance = monaco.editor.create(container, {
 			model: carriedModel,
@@ -201,6 +220,7 @@ export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
 			lineNumbersMinChars: 3,
 			folding: true
 		});
+		watchEditorActivity(editorInstance);
 		if (carriedModel && carriedPath) {
 			attachedPath = carriedPath;
 			const carriedState = viewStates.get(carriedPath);
@@ -240,6 +260,7 @@ export function disposeFileModel(absPath: string) {
 	}
 	viewStates.delete(absPath);
 	if (activePath === absPath) activePath = null;
+	notifyActiveEditorChange();
 }
 
 export function revealLineInEditor(line: number) {

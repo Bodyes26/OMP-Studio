@@ -10,7 +10,7 @@
 	import { themeStore } from '#lib/stores/theme.svelte.ts';
 	import { automaticProjectHue, THEMES } from '#lib/theme.ts';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { revealEase } from '#lib/agent/motion.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
@@ -52,7 +52,10 @@
 		IconDownload,
 		IconFile,
 		IconClose,
-		IconMore
+		IconMore,
+		IconCheck,
+		IconSparkles,
+		IconRefresh
 	} from '#lib/icons.ts';
 	import { listen, LOCAL_MACHINE, supportsGitStateBeat } from '#lib/backend/ipc.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -67,6 +70,12 @@
 	import { projectJumpHints } from '#lib/shortcuts/projectJump.svelte.ts';
 	import { projectJumpLabel } from '#lib/shortcuts/shortcutMatch.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
+	import {
+		assistantSettings,
+		type AssistantLevel,
+		type AssistantRewriteMode
+	} from '#lib/stores/composerAssistant.svelte.ts';
+	import Dialog from '#lib/ui/Dialog.svelte';
 	import { labApi } from '#lib/lab/api.ts';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import { deleteLabPrototype } from '#lib/lanes/laneLifecycle.ts';
@@ -845,13 +854,168 @@
 		scheduleHoverClose();
 	}
 
+	function rewriteModeLabel(mode: AssistantRewriteMode): string {
+		switch (mode) {
+			case 'off': return m.settings_assistant_rewrite_off();
+			case 'manual': return m.settings_assistant_rewrite_manual();
+			case 'complex': return m.settings_assistant_rewrite_complex();
+			case 'always': return m.settings_assistant_rewrite_always();
+		}
+	}
+
+	function levelLabel(level: AssistantLevel): string {
+		switch (level) {
+			case 'A': return m.settings_assistant_level_a();
+			case 'B': return m.settings_assistant_level_b();
+			case 'C': return m.settings_assistant_level_c();
+		}
+	}
+
+	function tabAnchor(projectId: string): HTMLElement | null {
+		return tabsTrackEl?.querySelector<HTMLElement>(
+			`[data-tab-id="${CSS.escape(projectId)}"] button.tab`
+		) ?? null;
+	}
+
+	/**
+	 * Menu rapido dell'assistente per il progetto: valori effettivi, override
+	 * locali e ripristino dell'eredita' globale (CMP-054). Lo apre anche
+	 * l'invito alla prima apertura.
+	 */
+	function openProjectAssistantMenu(
+		projectId: string,
+		options: { event?: MouseEvent; anchor?: HTMLElement; invoker?: HTMLElement } = {}
+	) {
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		if (!project) return;
+		const effective = assistantSettings.forProject(projectId);
+		const hasOverride = assistantSettings.hasProjectOverride(projectId);
+		const items: ContextMenuEntry[] = [
+			{ kind: 'header', label: m.assistant_menu_header({ name: project.name }) },
+			{
+				kind: 'header',
+				label: hasOverride ? m.assistant_menu_scope_override() : m.assistant_menu_scope_inherited()
+			},
+			{
+				kind: 'item',
+				label: m.assistant_menu_classify(),
+				detail: effective.classify ? m.assistant_menu_on() : m.assistant_menu_off(),
+				icon: effective.classify ? IconCheck : undefined,
+				run: () => assistantSettings.setProjectOverride(projectId, { classify: !effective.classify })
+			},
+			{ kind: 'separator' },
+			{ kind: 'header', label: m.assistant_menu_rewrite() },
+			...(['off', 'manual', 'complex', 'always'] as const).map((mode): ContextMenuEntry => ({
+				kind: 'item',
+				label: rewriteModeLabel(mode),
+				icon: effective.rewrite === mode ? IconCheck : undefined,
+				run: () => assistantSettings.setProjectOverride(projectId, { rewrite: mode })
+			})),
+			{ kind: 'separator' },
+			{ kind: 'header', label: m.assistant_menu_level() },
+			...(['A', 'B', 'C'] as const).map((level): ContextMenuEntry => ({
+				kind: 'item',
+				label: levelLabel(level),
+				icon: effective.level === level ? IconCheck : undefined,
+				run: () => assistantSettings.setProjectOverride(projectId, { level })
+			})),
+			{ kind: 'separator' },
+			{
+				kind: 'item',
+				label: m.assistant_menu_restore(),
+				icon: IconRefresh,
+				disabled: !hasOverride,
+				run: () => assistantSettings.clearProjectOverride(projectId)
+			},
+			{
+				kind: 'item',
+				label: m.assistant_menu_settings(),
+				icon: IconSparkles,
+				run: () => onSettingsClick?.('assistant' as SettingsSection)
+			},
+			{ kind: 'separator' },
+			{
+				kind: 'item',
+				label: m.assistant_menu_open_panel(),
+				run: () => {
+					const anchor = options.anchor ?? tabAnchor(projectId) ?? options.invoker;
+					if (anchor) openPanel(projectId, anchor, true, options.invoker ?? null);
+				}
+			}
+		];
+		if (options.event) {
+			contextMenu.open(options.event, {
+				label: m.assistant_menu_header({ name: project.name }),
+				items,
+				invoker: options.invoker ?? (options.event.currentTarget as HTMLElement | null) ?? undefined
+			});
+			return;
+		}
+		const anchor = options.anchor ?? tabAnchor(projectId);
+		if (!anchor) return;
+		const rect = anchor.getBoundingClientRect();
+		const synthetic = new MouseEvent('contextmenu', {
+			bubbles: true,
+			cancelable: true,
+			clientX: rect.left,
+			clientY: rect.bottom
+		});
+		contextMenu.open(synthetic, {
+			label: m.assistant_menu_header({ name: project.name }),
+			items,
+			invoker: options.invoker ?? anchor
+		});
+	}
+
 	/** Click destro sulla tessera, e anche tasto Menu o Shift+F10: la WebView
 	 *  manda `contextmenu` in tutti e tre i casi. Il menu di default della
 	 *  WebView si ferma qui con `preventDefault`. */
 	function handleTabContextMenu(projectId: string, event: MouseEvent) {
 		event.preventDefault();
 		event.stopPropagation();
-		openPanel(projectId, event.currentTarget as HTMLElement, true);
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		// Le bozze e le cartelle esterne non hanno un assistente di progetto:
+		// resta il pannello gia' esistente.
+		if (!project || !project.canonicalProjectPath || project.external || project.labDraft) {
+			openPanel(projectId, event.currentTarget as HTMLElement, true);
+			return;
+		}
+		openProjectAssistantMenu(projectId, {
+			event,
+			anchor: tabAnchor(projectId) ?? undefined,
+			invoker: event.currentTarget as HTMLElement
+		});
+	}
+
+	// Invito alla prima apertura o creazione: compare solo se almeno una
+	// funzione dell'assistente e' attiva globalmente (CMP-054) e una volta
+	// per progetto. La scelta si puo' sempre cambiare dal menu contestuale.
+	let inheritPromptProjectId = $state<string | null>(null);
+	const inheritPromptProject = $derived(
+		inheritPromptProjectId
+			? projectStore.projects.find((candidate) => candidate.id === inheritPromptProjectId) ?? null
+			: null
+	);
+
+	$effect(() => {
+		const active = projectStore.activeProject;
+		if (!active || !active.canonicalProjectPath || active.external || active.labDraft) return;
+		if (inheritPromptProjectId !== null) return;
+		if (!assistantSettings.shouldOfferInheritance(active.id)) return;
+		assistantSettings.markPrompted(active.id);
+		inheritPromptProjectId = active.id;
+	});
+
+	async function decideInheritance(choice: 'inherit' | 'customize' | 'later') {
+		const projectId = inheritPromptProjectId;
+		if (!projectId) return;
+		inheritPromptProjectId = null;
+		assistantSettings.markPrompted(projectId);
+		if (choice === 'customize') {
+			assistantSettings.customizeProject(projectId);
+			await tick();
+			openProjectAssistantMenu(projectId, { anchor: tabAnchor(projectId) ?? undefined });
+		}
 	}
 
 	/** Le tessere in ordine di documento, che nella barra e' anche quello
@@ -1576,6 +1740,47 @@
 		{/if}
 	</div>
 </header>
+
+<!-- Prima apertura del progetto: scelta esplicita fra eredita' globale e
+     personalizzazione, solo se l'assistente e' attivo (CMP-054). -->
+<Dialog
+	open={inheritPromptProjectId !== null}
+	title={m.assistant_first_prompt_title()}
+	onClose={() => void decideInheritance('later')}
+	initialFocus=".assistant-inherit-default"
+>
+	<div class="assistant-prompt">
+		<p>
+			{m.assistant_first_prompt_body({
+				name: inheritPromptProject?.name ?? ''
+			})}
+		</p>
+		<p class="assistant-prompt-note">{m.assistant_first_prompt_note()}</p>
+	</div>
+	{#snippet footer()}
+		<button
+			type="button"
+			class="ui-button ui-button-secondary"
+			onclick={() => void decideInheritance('later')}
+		>
+			{m.assistant_first_prompt_later()}
+		</button>
+		<button
+			type="button"
+			class="ui-button ui-button-secondary"
+			onclick={() => void decideInheritance('customize')}
+		>
+			{m.assistant_first_prompt_customize()}
+		</button>
+		<button
+			type="button"
+			class="ui-button ui-button-primary assistant-inherit-default"
+			onclick={() => void decideInheritance('inherit')}
+		>
+			{m.assistant_first_prompt_inherit()}
+		</button>
+	{/snippet}
+</Dialog>
 
 <!-- Eliminazione di una bozza del Laboratorio: la conferma sta sotto la
      scheda che sparira' e l'errore resta nello stesso popover (COM-003). -->
@@ -2612,5 +2817,24 @@
 		background: var(--bg-hover);
 		color: var(--ink-muted);
 		border: 1px solid var(--line);
+	}
+
+	.assistant-prompt {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		max-width: 48ch;
+	}
+
+	.assistant-prompt p {
+		margin: 0;
+		font-size: var(--text-body);
+		line-height: 1.5;
+		color: var(--ink);
+	}
+
+	.assistant-prompt-note {
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
 	}
 </style>

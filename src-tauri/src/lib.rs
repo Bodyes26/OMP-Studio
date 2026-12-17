@@ -144,6 +144,8 @@ mod directives_ops;
 use directives_ops::{
     analyze_task_directives_friction, generate_task_directive_ai, refine_task_directive_ai,
 };
+mod capture;
+mod prompt_helper_ops;
 mod suggestions_ops;
 use suggestions_ops::generate_prompt_suggestions;
 mod lane_naming_ops;
@@ -574,6 +576,13 @@ pub fn run() {
             refine_task_directive_ai,
             analyze_task_directives_friction,
             generate_prompt_suggestions,
+            prompt_helper_ops::run_prompt_helper,
+            capture::capture_request,
+            capture::capture_set_shortcut,
+            capture::capture_overlay_context,
+            capture::capture_overlay_commit,
+            capture::capture_overlay_cancel,
+            prompt_helper_ops::cancel_prompt_helper,
             generate_lane_name,
             generate_task_title,
             background_job_cancel,
@@ -819,6 +828,7 @@ pub fn run() {
             {
                 let _span = perf_trace::span("startup", "global_shortcut");
                 init_global_shortcut(app.handle());
+                capture::init(app.handle());
             }
             // `omp` non riesce a togliere i propri log quando il PID del file e'
             // stato riciclato: Studio ci ripassa una volta, fuori dal thread

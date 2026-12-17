@@ -111,6 +111,13 @@ export interface StudioTask {
 	 */
 	machineId?: string;
 	/**
+	 * Ramo richiesto per l'esecuzione (CMP-020/022). E' solo l'intenzione
+	 * registrata con il task: ramo e worktree si creano o si aprono alla
+	 * partenza effettiva, mai durante dettatura o salvataggio. Assente = il
+	 * comportamento normale della coda (Principale o nuova corsia).
+	 */
+	branch?: string;
+	/**
 	 * Istanti logici per gruppo di campi (S11-Q3): due copie offline che
 	 * toccano campi diversi non si sovrascrivono alla riconnessione.
 	 *
@@ -160,7 +167,7 @@ export function sameFieldValue(left: unknown, right: unknown): boolean {
 }
 
 /** I gruppi di campi che si modificano insieme, come una sola scelta (S11-Q3). */
-export const TASK_FIELD_GROUPS = ['content', 'options', 'schedule', 'machine', 'position', 'state'] as const;
+export const TASK_FIELD_GROUPS = ['content', 'options', 'schedule', 'machine', 'branch', 'position', 'state'] as const;
 export type TaskFieldGroup = (typeof TASK_FIELD_GROUPS)[number];
 
 export interface TaskFieldVersions {
@@ -170,6 +177,7 @@ export interface TaskFieldVersions {
 	options?: number;
 	schedule?: number;
 	machine?: number;
+	branch?: number;
 	position?: number;
 	state?: number;
 }
@@ -184,6 +192,7 @@ export const TASK_FIELD_KEYS: Readonly<Record<TaskFieldGroup, readonly string[]>
 	options: ['options'],
 	schedule: ['schedule', 'resume'],
 	machine: ['machineId'],
+	branch: ['branch'],
 	position: ['position'],
 	state: ['status']
 };
@@ -696,6 +705,7 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 				resume: rawResume,
 				manualStartOnly,
 				machineId: rawMachine,
+				branch: rawBranch,
 				fieldVersions: rawVersions,
 				stateAt: rawStateAt,
 				deliveryId: rawDelivery,
@@ -719,6 +729,9 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 			if (resume) sanitized.resume = resume;
 			if (manualStartOnly === true) sanitized.manualStartOnly = true;
 			if (typeof rawMachine === 'string' && rawMachine.trim()) sanitized.machineId = rawMachine.trim();
+			// Ramo richiesto dal task (CMP-020/022): scritto anche da tool e TUI,
+			// quindi un valore vuoto o non stringa si scarta senza toccare Git.
+			if (typeof rawBranch === 'string' && rawBranch.trim()) sanitized.branch = rawBranch.trim();
 			// Metadati del formato per campo (S11-Q3): una voce scritta da un tool
 			// che non li conosce non li ha, e vale il suo `updatedAt`.
 			const versions = parseFieldVersions(rawVersions);

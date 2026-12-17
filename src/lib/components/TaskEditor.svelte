@@ -6,16 +6,30 @@
 </script>
 
 <script lang="ts">
+	/**
+	 * Task nel composer compatto (CMP-003/004/011/019/055).
+	 *
+	 * - La bozza resta locale quando nasce dal composer (`seed` + task preparato
+	 *   non ancora in coda): nessuna scrittura ne' allegato finche' non si salva
+	 *   o avvia davvero. I task gia' in coda continuano ad autosalvare.
+	 * - La frase interattiva (TaskSentence) espone avvio, ramo, modello,
+	 *   ragionamento e direttive; «Opzioni» apre il pannello completo senza
+	 *   modale. Gli aggiornamenti esterni entrano solo nei gruppi non sporchi.
+	 * - La selezione dell'editor viene catturata alla composizione (o quando si
+	 *   preme il pin in SelectionTag) e resta nel prompt del task; il dispatch
+	 *   non legge piu' la selezione viva.
+	 */
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { taskStore, type StudioTask, type StudioTaskOptions } from '#lib/stores/tasks.svelte.ts';
+	import { taskStore, formatTaskPrompt, type StudioTask, type StudioTaskOptions, type TaskSchedule } from '#lib/stores/tasks.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import {
 		createDirectiveSnapshot,
 		compareDirectiveRevision,
 		directiveDisplayName,
 		directiveDisplayDescription,
+		getFactoryDirective,
 		type TaskDirective,
 		type TaskDirectiveSnapshot
 	} from '#lib/stores/taskDirectives.ts';
@@ -24,6 +38,7 @@
 	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
 	import { supportedThinkingLevels, THINKING_LEVEL_ITEMS } from '#lib/stores/modelSettingsHelpers.ts';
+	import type { ModelDto } from '#lib/stores/modelSettingsHelpers.ts';
 	import { quotaStore, type ProviderHost } from '#lib/stores/quota.svelte.ts';
 	import { providersMatch } from '#lib/quota/providers.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
@@ -53,58 +68,87 @@
 		suggestKeyAction
 	} from '#lib/agent/suggestItems.ts';
 	import { rvLift } from '#lib/agent/motion.ts';
+	import { resolveContextWindow } from '#lib/agent/contextReport.ts';
 	import { projectStore, pathKey, type Project } from '#lib/stores/projects.svelte.ts';
+	import { branchStore } from '#lib/stores/branches.svelte.ts';
 	import { startTargetForProject } from '#lib/stores/startTargets.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
+	import { inspection, inspectPrompt } from '#lib/agent/inspection.svelte.ts';
+	import type { TaskSeed } from '#lib/agent/taskHandoff.svelte.ts';
+	import {
+		EDITOR_CONTEXT_MARKER,
+		splitMessageAndEditorContext
+	} from '#lib/editor/editorContextParsing.ts';
+	import {
+		appendSelectionReference,
+		formatSelectionReferenceBlock,
+		getActiveSelectionReference,
+		subscribeSelectionContext,
+		type SelectionScope
+	} from '#lib/agent/selectionContext.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
 	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
-	import ModelField from '#lib/components/models/ModelField.svelte';
-	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
-	import ReasoningSlider from '#lib/components/models/ReasoningSlider.svelte';
+	import SelectionTag from '#lib/agent/components/SelectionTag.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
-	import Segmented from '#lib/ui/Segmented.svelte';
-	import Switch from '#lib/ui/Switch.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import TaskSentence from './task-editor/TaskSentence.svelte';
+	import TaskOptionsPanel, {
+		type SelectedModelContext,
+		type FrequentTaskConfiguration,
+		type DirectiveNotice
+	} from './task-editor/TaskOptionsPanel.svelte';
 	import { roleConfigFromSelector } from './taskRoleConfig';
 	import {
 		DEFAULT_TASK_OPTIONS,
+		attachmentsFromImages,
+		branchNameLooksValid,
 		changedDraftGroups,
+		copyAttachments,
 		copyTaskImages,
 		copyTaskOptions,
+		imageFromAttachment,
+		seedBranch,
 		shouldApplyRoleDefault,
 		syncEditorDraft,
+		taskImagesFromAttachments,
 		type ExternalTaskDraft
 	} from './taskEditorDraft';
 	import ScheduleChip from './schedule/ScheduleChip.svelte';
 	import { choiceMachineId, taskPinnedTo, type MachineChoice } from '#lib/agent/machineChoice.ts';
 	import {
+		IconArrowLeft,
 		IconAttach,
 		IconAt,
-		IconCheck,
 		IconChevronUp,
 		IconClose,
 		IconGitBranch,
+		IconListTodo,
 		IconPlay,
 		IconSchedule,
-		IconTrash
+		IconTrash,
+		IconViewPreview
 	} from '#lib/icons.ts';
 
 	let {
 		task,
+		seed,
 		session,
 		guiHosts = [],
 		onClose,
+		onReturnToChat,
 		onRunTask,
 		onOpenImage,
 		machines = [],
 		project = null
 	}: {
 		task: StudioTask;
+		/** Bozza proveniente dal composer (CMP-003/019): resta locale finche' non si salva/avvia. */
+		seed?: TaskSeed;
 		session?: AgentSession | null;
 		guiHosts?: ProviderHost[];
-		onClose: () => void;
+		onClose: (saved?: boolean) => void;
+		onReturnToChat?: (text: string, attachments: ComposerAttachment[]) => void;
 		/** `newLane`: avvio forzato in una corsia isolata, come Shift su «Avvia» nella coda. */
 		onRunTask?: (taskId: string, options: { newLane: boolean }) => void;
 		onOpenImage?: (data: string, mimeType: string) => void;
@@ -120,9 +164,24 @@
 	type RoleChoice = 'default' | 'smol' | 'plan' | 'slow' | 'custom';
 	const ROLE_CHOICES: RoleChoice[] = ['default', 'smol', 'plan', 'slow', 'custom'];
 
+	// Dopo un avvio non riuscito il task resta in coda: la bozza preparata e'
+	// ormai persistita e torna ad autosalvare come qualsiasi task esistente.
+	let enqueuedTask = $state(false);
+	const isPrepared = $derived(seed !== undefined && !enqueuedTask);
+
 	let prompt = $state('');
-	let attachedImages = $state<ImageContent[]>([]);
+	let attachments = $state<ComposerAttachment[]>([]);
 	let options = $state<StudioTaskOptions>({ ...DEFAULT_TASK_OPTIONS });
+	let localSchedule = $state<TaskSchedule | undefined>(undefined);
+	let localMachineId = $state<string | undefined>(undefined);
+	let branch = $state('');
+	let branchAsksNew = $state(false);
+	// Blocco [Editor Context] gia' catturato (dal task salvato o dal pin): resta
+	// separato dal testo visibile, cosi' l'editor non lo duplica.
+	let editorContextRaw = $state<string | undefined>(undefined);
+	let contextCapturedFromPin = false;
+	let contextBeforePin: string | undefined;
+
 	// Cio' che l'editor ha caricato o salvato da ultimo: il confronto dice se
 	// l'utente ha cambiato davvero un gruppo, o se sono solo i valori di
 	// partenza rimandati a ogni tasto (S11-Q3). Gli aggiornamenti esterni si
@@ -136,21 +195,34 @@
 	// dal default asincrono del ruolo.
 	let userChoseConfiguration = false;
 	let userEditedContent = false;
+	let seedModelApplied = false;
 	// Durante il caricamento della bozza l'editor emette input: non sono modifiche.
 	let loadingDraft = false;
+	// Modifiche locali di una bozza preparata non ancora in coda, e se e' gia'
+	// stata chiusa/esplicita (allora il cleanup non deve toccare la bozza della chat).
+	let dirty = false;
+	// Solo testo o allegati cambiati: sono cio' che va riportato alla chat
+	// scegliendo «Torna alla chat»; le opzioni del task restano locali.
+	let contentDirty = false;
+	let preparedPersisted = false;
+	let closedExplicitly = false;
+
 	let deleteArmed = $state(false);
 	let deleteTimer: number | null = null;
 	let editorRef = $state<ComposerEditor | null>(null);
-	let bodyEl = $state<HTMLElement | null>(null);
 	let composerEl = $state<HTMLElement | null>(null);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let isDragging = $state(false);
 	let activeMenu = $state<'run' | null>(null);
-	let isModelMenuOpen = $state(false);
 
 	let currentTrigger = $state<ComposerTrigger | null>(null);
 	let suggestItems = $state<SuggestionItem[]>([]);
 	let suggestIndex = $state(0);
+
+	let previewOpen = $state(false);
+	// Il primo Salva apre l'anteprima (CMP-004): il secondo conferma davvero.
+	let reviewing = $state(false);
+	let previewSignature = '';
 
 	// Letto una volta al montaggio: decide solo se questa apertura entra animata.
 	const mountedTaskId = untrack(() => task.id);
@@ -159,38 +231,49 @@
 
 	const allCommands = $derived(mergeCommands(STUDIO_SLASH_COMMANDS, session?.availableCommands ?? []));
 	const isSkill = (name: string) => isSkillName(allCommands, name);
-	const title = $derived(
-		freshGeneratedTitle({ prompt, title: task.title, titleHash: task.titleHash }) || m.agent_panel_new_task_btn()
+	const attachedImages = $derived(taskImagesFromAttachments(attachments));
+	const hasContent = $derived(prompt.trim().length > 0 || attachments.length > 0);
+
+	const effectiveSchedule = $derived<TaskSchedule | undefined>(
+		isPrepared ? localSchedule : task.schedule
 	);
-	const hasContent = $derived(prompt.trim().length > 0 || attachedImages.length > 0);
+	const effectiveMachineId = $derived<string | undefined>(
+		isPrepared ? localMachineId : task.machineId
+	);
+
+	const selectionScope = $derived<SelectionScope>({
+		cwd: task.projectPath,
+		projectKey: project?.id ?? null
+	});
+
+	const storedWithoutLive = $derived(
+		storedFromVisible(prompt, options.includeEditorContext !== false, editorContextRaw)
+	);
+	const title = $derived(
+		freshGeneratedTitle({ prompt, title: task.title, titleHash: task.titleHash }) ||
+		freshGeneratedTitle({ prompt: storedWithoutLive, title: task.title, titleHash: task.titleHash }) ||
+		// Senza titolo generato la prima riga del testo dice gia' di che task si tratta.
+		prompt.trim().split('\n', 1)[0].slice(0, 72) ||
+		m.agent_panel_new_task_btn()
+	);
+
 	// Avvio gia' in corso per questo task (R-MI-88, TM-7): «Avvia» resta spento
 	// finche' l'esito non arriva, cosi' un doppio clic non lo fa partire due volte.
 	const startPending = $derived(taskStartPending.forTask(task.id));
-	const activeRole = $derived<RoleChoice>(
+	const activeRole = $derived<string>(
 		ROLE_CHOICES.includes(options.role as RoleChoice) ? (options.role as RoleChoice) : 'custom'
 	);
 	const roleOptions = $derived(ROLE_CHOICES.map((id) => ({ value: id, label: id === 'default' ? 'Default' : id })));
-	const attachments = $derived<ComposerAttachment[]>(
-		attachedImages.map((img, index) => ({
-			id: index,
-			kind: 'image',
-			name: m.task_editor_image_name({ index: index + 1 }),
-			size: Math.round((img.data.length * 3) / 4),
-			url: `data:${img.mimeType};base64,${img.data}`,
-			mimeType: img.mimeType,
-			tokens: 0
-		}))
-	);
-	const selectedModel = $derived(
+	const selectedModel = $derived<ModelDto | undefined>(
 		modelSettingsStore.assignableCatalog.find((model) => model.selector === options.modelSelector) ??
 		modelSettingsStore.catalog.find((model) => model.selector === options.modelSelector)
 	);
 	// «Auto» lascia decidere a omp; gli altri passi sono quelli che il modello accetta.
-	const offeredThinkingLevels = $derived.by(() => {
+	const offeredThinkingLevels = $derived.by<readonly (typeof THINKING_LEVEL_ITEMS)[number]['id'][] | undefined>(() => {
 		const supported = supportedThinkingLevels(selectedModel);
 		return supported ? (['auto', ...supported] as const) : undefined;
 	});
-	const frequentModelConfigurations = $derived.by(() => {
+	const frequentModelConfigurations = $derived.by<FrequentTaskConfiguration[]>(() => {
 		const ranked = rankFrequentTaskModelConfigurations(taskStore.originsFor(task.projectPath));
 		return ranked.flatMap((configuration) => {
 			const model = modelSettingsStore.assignableCatalog.find(
@@ -199,7 +282,7 @@
 			return model ? [{ ...configuration, model }] : [];
 		});
 	});
-	const selectedModelContext = $derived.by(() => {
+	const selectedModelContext = $derived.by<SelectedModelContext | null>(() => {
 		if (!selectedModel) return null;
 		const reports = quotaStore.reports.filter((report) =>
 			providersMatch(report.provider, selectedModel.provider)
@@ -275,7 +358,7 @@
 		};
 	});
 
-	const availableDirectives = $derived.by(() => {
+	const availableDirectives = $derived.by<(TaskDirective | TaskDirectiveSnapshot)[]>(() => {
 		const catalog = settingsStore.taskDirectives;
 		const snapshots = options.directives || [];
 		const list: (TaskDirective | TaskDirectiveSnapshot)[] = [];
@@ -299,7 +382,7 @@
 	});
 
 	/** Direttive attive che chiedono attenzione: versione nuova nel catalogo o rimosse. */
-	const directiveNotices = $derived(
+	const directiveNotices = $derived<DirectiveNotice[]>(
 		(options.directives ?? []).flatMap((snapshot) => {
 			const status = compareDirectiveRevision(snapshot, settingsStore.taskDirectives);
 			if (status === 'up_to_date') return [];
@@ -308,27 +391,267 @@
 		})
 	);
 
+	const activeFlags = $derived(
+		(options.directives ?? []).map((directive) => ({
+			id: directive.id,
+			name: directiveDisplayName(directive)
+		}))
+	);
+
+	const resetDetail = $derived(scheduleStore.resetMenuDetail({ options }));
+	const presets = $derived(
+		schedulePresets(scheduleStore.now).map((at) => ({
+			at,
+			label: m.schedule_menu_at({ time: scheduleStore.formatWhen(at, at) }),
+			day: isOtherDay(at, scheduleStore.now) ? m.schedule_menu_tomorrow() : m.schedule_menu_today()
+		}))
+	);
+	const scheduleViewTask = $derived({
+		options,
+		schedule: effectiveSchedule,
+		resume: task.resume
+	});
+	const scheduleKind = $derived<'queue' | 'reset' | 'at'>(
+		effectiveSchedule?.kind === 'reset' ? 'reset' : effectiveSchedule?.kind === 'at' ? 'at' : 'queue'
+	);
+	const scheduleLabel = $derived.by(() => {
+		if (!effectiveSchedule) return m.task_sentence_in_queue();
+		if (effectiveSchedule.kind === 'reset') return m.schedule_menu_reset();
+		return scheduleStore.labelFor({ options, schedule: effectiveSchedule, resume: task.resume })?.text
+			?? scheduleStore.formatWhen(effectiveSchedule.notBefore ?? Date.now());
+	});
+
+	const branchEntry = $derived(project ? branchStore.entryFor(project) : null);
+	const branchOverview = $derived(project ? branchStore.overviewFor(project) : null);
+	const branchLoading = $derived(Boolean(branchEntry?.loading));
+	const branchOptions = $derived.by(() => {
+		const names: string[] = [];
+		const push = (name: string | null | undefined) => {
+			const clean = name?.trim();
+			if (clean && !names.includes(clean)) names.push(clean);
+		};
+		push(branchOverview?.primaryBranch ?? project?.lane.branch ?? '');
+		for (const info of branchOverview?.branches ?? []) push(info.name);
+		for (const remote of branchOverview?.remoteBranches ?? []) push(remote.ref);
+		return names.slice(0, 60);
+	});
+	const defaultBranch = $derived(
+		branchOverview?.primaryBranch?.trim() || project?.lane.branch?.trim() || ''
+	);
+
+	const modelName = $derived(selectedModel?.name || options.modelSelector || '');
+	const modelProvider = $derived(selectedModel?.provider || options.modelSelector?.split('/')[0] || '');
+
 	$effect(() => {
 		void modelSettingsStore.ensureLoaded();
 	});
 
+	$effect(() => {
+		if (project) branchStore.ensure(project);
+	});
+
+	// Il default del ruolo si applica una volta; per una bozza preparata non
+	// conta come modifica dell'utente (non deve toccare la seed alla chiusura).
+	$effect(() => {
+		const role = options.role;
+		if (!role || !shouldApplyRoleDefault(options, userChoseConfiguration)) return;
+		const { model, thinking } = resolveRoleConfig(role);
+		if (!model) return;
+		options.modelSelector = model;
+		options.thinkingLevel = thinking;
+		seedModelApplied = true;
+		if (!isPrepared) saveTask();
+	});
+
+	// Il modello del dettato puo' arrivare prima che il catalogo sia caricato:
+	// si risolve appena i selettori sono disponibili, senza sovrascrivere una
+	// scelta fatta nel frattempo.
+	$effect(() => {
+		if (!isPrepared || !seed?.model || seedModelApplied) return;
+		const selector = resolveSeedModel(seed.model, [
+			...modelSettingsStore.assignableCatalog,
+			...modelSettingsStore.catalog
+		]);
+		if (!selector) return;
+		options.modelSelector = selector;
+		seedModelApplied = true;
+	});
+
 	const draftKey = () => `${task.projectPath}\u0000${task.id}`;
 
+	function resolveSeedModel(value: string | undefined, catalog: readonly ModelDto[]): string | undefined {
+		const needle = value?.trim();
+		if (!needle) return undefined;
+		const lower = needle.toLowerCase();
+		const exact = catalog.find((model) => model.selector === needle || model.id === needle);
+		if (exact) return exact.selector;
+		const byName = catalog.find((model) =>
+			model.name?.trim().toLowerCase() === lower ||
+			model.name?.trim().toLowerCase().includes(lower) ||
+			model.id.toLowerCase().includes(lower)
+		);
+		if (byName) return byName.selector;
+		// Un selettore esplicito provider/modello resta valido anche se il
+		// catalogo non e' ancora arrivato; una parola nuda aspetta il catalogo.
+		return needle.includes('/') ? needle : undefined;
+	}
+
+	function resolveSeedThinking(value: string | undefined): string | undefined {
+		const needle = value?.trim().toLowerCase();
+		if (!needle) return undefined;
+		const direct = THINKING_LEVEL_ITEMS.find((item) => item.id === needle);
+		if (direct) return direct.id;
+		const aliases: Record<string, string> = {
+			spento: 'off',
+			nessuno: 'off',
+			'nessun ragionamento': 'off',
+			minimo: 'minimal',
+			bassa: 'low',
+			basso: 'low',
+			media: 'medium',
+			medio: 'medium',
+			alta: 'high',
+			alto: 'high',
+			'molto alto': 'xhigh',
+			massimo: 'max',
+			'estra alto': 'xhigh'
+		};
+		return aliases[needle];
+	}
+
+	function withResearchDirective(
+		current: TaskDirectiveSnapshot[] | undefined
+	): TaskDirectiveSnapshot[] | undefined {
+		const list = current ? [...current] : [];
+		if (list.some((directive) => directive.id === 'dir_factory_research' || directive.factoryKey === 'research')) {
+			return list;
+		}
+		const fromCatalog = settingsStore.taskDirectives.find(
+			(directive) => directive.id === 'dir_factory_research' || directive.factoryKey === 'research'
+		);
+		const source = fromCatalog ?? getFactoryDirective('research');
+		if (!source) return current;
+		list.push(createDirectiveSnapshot(source));
+		list.sort((a, b) => a.order - b.order);
+		return list;
+	}
+
+	function withoutResearchDirective(
+		current: TaskDirectiveSnapshot[] | undefined
+	): TaskDirectiveSnapshot[] | undefined {
+		if (!current) return undefined;
+		const list = current.filter(
+			(directive) => directive.id !== 'dir_factory_research' && directive.factoryKey !== 'research'
+		);
+		return list.length > 0 ? list : undefined;
+	}
+
+	function hasResearchDirective(): boolean {
+		return Boolean(
+			options.directives?.some(
+				(directive) => directive.id === 'dir_factory_research' || directive.factoryKey === 'research'
+			)
+		);
+	}
+
+	function storedFromVisible(
+		visiblePrompt: string,
+		includeContext: boolean,
+		rawContext: string | undefined
+	): string {
+		if (!includeContext || !rawContext) return visiblePrompt;
+		const trimmed = visiblePrompt.trim();
+		if (trimmed.includes(EDITOR_CONTEXT_MARKER)) return trimmed;
+		return trimmed ? `${trimmed}\n\n${rawContext}` : rawContext;
+	}
+
+	function composeStoredPrompt(includeContext: boolean, captureLive: boolean): string {
+		let body = storedFromVisible(prompt, includeContext, editorContextRaw);
+		if (includeContext && captureLive && !editorContextRaw) {
+			const reference = getActiveSelectionReference(selectionScope);
+			if (reference) body = appendSelectionReference(body, reference);
+		}
+		return body;
+	}
+
 	function loadDraft(editor: ComposerEditor) {
-		attachedImages = copyTaskImages(task.images);
-		options = copyTaskOptions(task.options);
-		baselinePrompt = task.prompt;
-		baselineImages = copyTaskImages(attachedImages);
-		baselineOptions = copyTaskOptions(options);
-		userChoseConfiguration = false;
-		userEditedContent = false;
+		loadingDraft = true;
+		closedExplicitly = false;
+		preparedPersisted = false;
+		dirty = false;
+		contentDirty = false;
 		deleteArmed = false;
 		currentTrigger = null;
 		activeMenu = null;
-		loadingDraft = true;
-		editor.setPlainText(task.prompt, isSkill);
+		previewOpen = false;
+		reviewing = false;
+		previewSignature = '';
+		contextCapturedFromPin = false;
+		contextBeforePin = undefined;
+		inspection.current = null;
+
+		if (isPrepared && seed) {
+			const stagedSplit = task.prompt?.includes(EDITOR_CONTEXT_MARKER)
+				? splitMessageAndEditorContext(task.prompt)
+				: null;
+			editorContextRaw = stagedSplit?.rawContext ?? undefined;
+			attachments = copyAttachments(seed.attachments);
+			prompt = seed.text ?? '';
+
+			const nextOptions = copyTaskOptions(task.options ?? DEFAULT_TASK_OPTIONS);
+			const resolvedModel = resolveSeedModel(seed.model, [
+				...modelSettingsStore.assignableCatalog,
+				...modelSettingsStore.catalog
+			]);
+			if (resolvedModel) nextOptions.modelSelector = resolvedModel;
+			seedModelApplied = Boolean(!seed.model || resolvedModel);
+			if (seed.thinking) {
+				const thinking = resolveSeedThinking(seed.thinking);
+				if (thinking) nextOptions.thinkingLevel = thinking;
+			}
+			if (seed.research === true) nextOptions.directives = withResearchDirective(nextOptions.directives);
+			else if (seed.research === false) nextOptions.directives = withoutResearchDirective(nextOptions.directives);
+			options = nextOptions;
+			// Il riferimento della selezione si cattura alla preparazione del
+			// nuovo task: una selezione diversa al dispatch non lo cambia.
+			if (!editorContextRaw && nextOptions.includeEditorContext !== false) {
+				const reference = getActiveSelectionReference(selectionScope);
+				const block = reference ? formatSelectionReferenceBlock(reference) : null;
+				if (block) editorContextRaw = block;
+			}
+
+			const branchSeed = seedBranch(seed.branch ?? task.branch);
+			branch = branchSeed.branch;
+			branchAsksNew = branchSeed.asksNew;
+			localSchedule = task.schedule ? { ...task.schedule } : undefined;
+			localMachineId = task.machineId;
+			userChoseConfiguration = Boolean(seed.model || seed.thinking);
+			userEditedContent = false;
+			baselinePrompt = prompt;
+			baselineImages = taskImagesFromAttachments(attachments);
+			baselineOptions = copyTaskOptions(options);
+			editor.setPlainText(prompt, isSkill);
+			loadingDraft = false;
+			return;
+		}
+
+		const split = splitMessageAndEditorContext(task.prompt);
+		prompt = split.userMessage;
+		editorContextRaw = split.rawContext ?? undefined;
+		attachments = attachmentsFromImages(task.images, (index) => m.task_editor_image_name({ index: index + 1 }));
+		options = copyTaskOptions(task.options);
+		branch = task.branch?.trim() ?? '';
+		branchAsksNew = false;
+		localSchedule = task.schedule ? { ...task.schedule } : undefined;
+		localMachineId = task.machineId;
+		userChoseConfiguration = Boolean(options.modelSelector || options.thinkingLevel);
+		seedModelApplied = true;
+		userEditedContent = false;
+		baselinePrompt = task.prompt;
+		baselineImages = copyTaskImages(task.images);
+		baselineOptions = copyTaskOptions(options);
+		editor.setPlainText(prompt, isSkill);
 		loadingDraft = false;
-		prompt = task.prompt;
 	}
 
 	// Carica la bozza nell'editor e mette il fuoco in fondo al cambio di task.
@@ -343,7 +666,9 @@
 
 	// Un'altra copia o un comando esterno puo' aggiornare lo stesso task mentre
 	// l'editor e' aperto: si adotta solo cio' che l'utente non sta modificando.
+	// Le bozze preparate non sono ancora in coda: restano locali.
 	$effect(() => {
+		if (isPrepared) return;
 		const external: ExternalTaskDraft = {
 			prompt: task.prompt,
 			images: task.images,
@@ -353,10 +678,88 @@
 		untrack(() => syncDraftFromTask(key, external));
 	});
 
+	// Il ramo di un task esistente puo' cambiare da un'altra copia o da Branch.
+	$effect(() => {
+		if (isPrepared) return;
+		const next = task.branch?.trim() ?? '';
+		if (branch !== next) branch = next;
+	});
+
+	// Una selezione fissata col pin di SelectionTag entra nel task anche se non
+	// e' una preparazione nuova; un task esistente non cattura invece la
+	// selezione viva a ogni salvataggio (CMP-034/035).
+	$effect(() => {
+		return subscribeSelectionContext(() => {
+			if (loadingDraft || options.includeEditorContext === false) return;
+			const reference = getActiveSelectionReference(selectionScope);
+			if (reference?.snapshot) {
+				const block = formatSelectionReferenceBlock(reference);
+				if (!block) return;
+				if (editorContextRaw !== block) {
+					if (!contextCapturedFromPin) contextBeforePin = editorContextRaw;
+					editorContextRaw = block;
+					contextCapturedFromPin = true;
+					if (isPrepared) markDirty();
+					else saveExistingTask();
+				}
+				return;
+			}
+			if (contextCapturedFromPin) {
+				const previous = contextBeforePin;
+				contextCapturedFromPin = false;
+				contextBeforePin = undefined;
+				if (editorContextRaw !== previous) {
+					editorContextRaw = previous;
+					if (isPrepared) markDirty();
+					else saveExistingTask();
+				}
+			}
+		});
+	});
+
+	// Anteprima aperta: segue le modifiche della bozza senza richiudersi.
+	$effect(() => {
+		if (!previewOpen) return;
+		if (!inspection.current) {
+			previewOpen = false;
+			return;
+		}
+		const signature = JSON.stringify([
+			prompt,
+			editorContextRaw,
+			options,
+			branch,
+			effectiveSchedule,
+			effectiveMachineId,
+			attachments.map((attachment) => [
+				attachment.id,
+				attachment.name,
+				attachment.size,
+				attachment.mimeType,
+				attachment.base64?.length ?? attachment.url?.length ?? 0
+			])
+		]);
+		if (signature === previewSignature) return;
+		previewSignature = signature;
+		untrack(() => refreshInspection());
+	});
+
+	function markDirty() {
+		if (isPrepared) dirty = true;
+	}
+
+	function markContentDirty() {
+		if (isPrepared) {
+			dirty = true;
+			contentDirty = true;
+		}
+	}
+
 	function syncDraftFromTask(key: string, external: ExternalTaskDraft) {
 		if (key !== lastTaskKey) return;
+		const localStored = composeStoredPrompt(options.includeEditorContext !== false, false);
 		const result = syncEditorDraft(
-			{ prompt, images: attachedImages, options },
+			{ prompt: localStored, images: attachedImages, options },
 			{ prompt: baselinePrompt, images: baselineImages, options: baselineOptions },
 			external,
 			{ content: userEditedContent, options: userChoseConfiguration }
@@ -367,9 +770,10 @@
 		baselineImages = result.baseline.images;
 		baselineOptions = result.baseline.options;
 		if (result.contentAdopted) {
-			const nextPrompt = result.local.prompt;
+			const split = splitMessageAndEditorContext(result.local.prompt);
+			const nextPrompt = split.userMessage;
 			const promptChanged = nextPrompt !== prompt;
-			attachedImages = result.local.images;
+			editorContextRaw = split.rawContext ?? undefined;
 			if (promptChanged) {
 				prompt = nextPrompt;
 				const editor = editorRef;
@@ -379,42 +783,65 @@
 					loadingDraft = false;
 				}
 			}
+			attachments = attachmentsFromImages(result.local.images, (index) =>
+				m.task_editor_image_name({ index: index + 1 })
+			);
 		}
 		if (result.optionsAdopted) {
 			options = result.local.options;
 		}
 	}
 
-	function saveTask() {
+	/**
+	 * Salva una modifica di un task gia' in coda. La bozza preparata non ha
+	 * ancora una riga in tasks.json: le sue modifiche restano locali.
+	 */
+	function saveTask(): boolean {
+		if (isPrepared) {
+			markDirty();
+			return true;
+		}
+		return saveExistingTask();
+	}
+
+	function saveExistingTask(): boolean {
+		if (isPrepared) {
+			markDirty();
+			return true;
+		}
 		// L'editor rimanda anche immagini e opzioni a ogni tasto: al gruppo si
 		// dice solo cio' che l'utente ha davvero cambiato, altrimenti un
 		// salvataggio a vuoto batterebbe la modifica fatta altrove sullo stesso
 		// lavoro (S11-Q3). Il confronto e' con l'ultimo valore caricato o
-		// salvato, non con quello iniziale: dopo una scelta di modello i tasti
-		// successivi non ritimbrerebbero il gruppo delle opzioni.
+		// salvato, non con quello iniziale.
+		const storedPrompt = composeStoredPrompt(options.includeEditorContext !== false, false);
 		const changed = changedDraftGroups(
-			{ prompt, images: attachedImages, options },
+			{ prompt: storedPrompt, images: attachedImages, options },
 			{ prompt: baselinePrompt, images: baselineImages, options: baselineOptions }
 		);
-		if (!changed.content && !changed.options) return;
+		if (!changed.content && !changed.options) return false;
 		if (changed.content) userEditedContent = true;
 		taskStore.updateTask(
 			task.id,
-			prompt,
+			storedPrompt,
 			changed.images ? copyTaskImages(attachedImages) : undefined,
 			changed.options ? copyTaskOptions(options) : undefined,
 			task.projectPath
 		);
-		baselinePrompt = prompt;
+		baselinePrompt = storedPrompt;
 		if (changed.images) baselineImages = copyTaskImages(attachedImages);
 		if (changed.options) baselineOptions = copyTaskOptions(options);
 		if (changed.content) requestTaskTitle(task.id, task.projectPath);
+		return true;
 	}
 
 	function handleEditorInput() {
 		if (loadingDraft || !editorRef) return;
-		prompt = editorRef.getWireText(isSkill);
-		saveTask();
+		const nextPrompt = editorRef.getWireText(isSkill);
+		if (nextPrompt === prompt) return;
+		prompt = nextPrompt;
+		if (isPrepared) markContentDirty();
+		else saveExistingTask();
 	}
 
 	async function loadAvailableCommands() {
@@ -452,15 +879,15 @@
 		void loadProjectFiles(task.projectPath, projectStore.machineOfPath(task.projectPath)).then((files) => {
 			if (currentTrigger !== trigger) return;
 			const key = pathKey(task.projectPath);
-			const project = projectStore.projects.find(
+			const projectRow = projectStore.projects.find(
 				(p) =>
 					(p.canonicalProjectPath && pathKey(p.canonicalProjectPath) === key) ||
 					(p.lane.workspacePath && pathKey(p.lane.workspacePath) === key)
 			);
 			suggestItems = fileSuggestions(
 				rankFileCandidates(query, files, {
-					activeFile: project?.lane.activeFile,
-					openFiles: project?.lane.openFiles,
+					activeFile: projectRow?.lane.activeFile,
+					openFiles: projectRow?.lane.openFiles,
 					touchedFiles: session?.entries ? extractTouchedFilesFromTranscript(session.entries) : undefined
 				}, 8)
 			);
@@ -477,7 +904,7 @@
 	const suggestAnchor = $derived.by(() => {
 		if (!currentTrigger || !composerEl) return { left: 0, bottom: 0, top: undefined };
 		const rect = composerEl.getBoundingClientRect();
-		const viewTop = bodyEl?.getBoundingClientRect().top ?? 0;
+		const viewTop = 0;
 		const left = computeCaretAnchorLeft(currentTrigger.caretRect, rect, SUGGEST_WIDTH);
 		if (currentTrigger.caretRect.top - viewTop < SUGGEST_MAX_HEIGHT) {
 			return { left, bottom: 0, top: currentTrigger.caretRect.top - rect.top + LINE_HEIGHT + 6 };
@@ -509,6 +936,21 @@
 		return action !== null;
 	}
 
+	/** Nome concreto per un «nuovo ramo» senza nome: il sentinella `new` non
+	 *  entra mai in `StudioTask.branch` (contratto Branch). */
+	function generatedBranchName(): string {
+		const suffix =
+			task.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) ||
+			crypto.randomUUID().replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+		return `omp/task-${suffix}`;
+	}
+
+	function previewBranchName(): string {
+		const explicit = branch.trim();
+		if (explicit) return explicit;
+		return branchAsksNew ? generatedBranchName() : '';
+	}
+
 	/** Modello e thinking configurati per un ruolo, letti dalla configurazione dei modelli. */
 	function resolveRoleConfig(roleId: string): { model: string; thinking: string } {
 		const rolesMap = modelSettingsStore.config?.modelRoles || modelSettingsStore.draftConfig?.modelRoles || {};
@@ -527,7 +969,13 @@
 	 * Macchina scelta per il task (F17). `null` toglie la scelta: parte dove
 	 * l'auto-avvio è acceso (F20). Si salva subito, come le altre opzioni.
 	 */
-	function updateMachine(machineId: string | null) {
+	function updateMachine(machine: MachineChoice | null) {
+		const machineId = machine ? choiceMachineId(machine) : null;
+		if (isPrepared) {
+			localMachineId = machineId ?? undefined;
+			markDirty();
+			return;
+		}
 		// Passa dallo store: e' li' che `local` diventa l'id assoluto della
 		// macchina e che il campo prende il proprio istante (S11-Q2/Q3).
 		taskStore.setTaskMachine(task.id, machineId, task.projectPath);
@@ -539,8 +987,8 @@
 	 * una seconda. Vuoto quando la domanda non si pone.
 	 */
 	const autoTargetHint = $derived.by(() => {
-		if (!project || task.machineId || machines.length <= 1) return '';
-		const target = startTargetForProject(project, task);
+		if (!project || effectiveMachineId || machines.length <= 1) return '';
+		const target = startTargetForProject(project, { ...task, machineId: effectiveMachineId });
 		if (!target) return '';
 		const machine = target.name ?? target.machineId;
 		const base = m.task_editor_auto_target({ machine });
@@ -557,24 +1005,13 @@
 			options.thinkingLevel = thinking;
 		}
 		userChoseConfiguration = roleId === 'custom' || Boolean(options.modelSelector);
+		seedModelApplied = true;
 		saveTask();
 	}
 
-	// Un task nuovo nasce con il ruolo predefinito ma senza modello: appena la
-	// configurazione dei modelli e' disponibile si compilano modello e thinking
-	// effettivi del ruolo, cosi' i controlli mostrano subito cio' che verra' usato.
-	$effect(() => {
-		const role = options.role;
-		if (!role || !shouldApplyRoleDefault(options, userChoseConfiguration)) return;
-		const { model, thinking } = resolveRoleConfig(role);
-		if (!model) return;
-		options.modelSelector = model;
-		options.thinkingLevel = thinking;
-		saveTask();
-	});
-
-	function handleModelSelect(selector: string) {
+	function handleModelSelect(selector: string, _model: ModelDto) {
 		userChoseConfiguration = true;
+		seedModelApplied = true;
 		options.modelSelector = selector;
 		syncRoleToConfiguration(selector, options.thinkingLevel || 'auto');
 		saveTask();
@@ -589,6 +1026,7 @@
 
 	function applyFrequentConfiguration(modelSelector: string, thinkingLevel: string) {
 		userChoseConfiguration = true;
+		seedModelApplied = true;
 		options.modelSelector = modelSelector;
 		options.thinkingLevel = thinkingLevel;
 		syncRoleToConfiguration(modelSelector, thinkingLevel);
@@ -613,6 +1051,11 @@
 		saveTask();
 	}
 
+	function toggleDirectiveById(id: string) {
+		const directive = availableDirectives.find((candidate) => candidate.id === id);
+		if (directive) toggleDirective(directive);
+	}
+
 	function upgradeDirective(directiveId: string) {
 		const cat = settingsStore.taskDirectives.find((d) => d.id === directiveId);
 		if (!cat) return;
@@ -635,76 +1078,8 @@
 		saveTask();
 	}
 
-	async function addFiles(files: FileList | File[]) {
-		let updated = false;
-		for (const file of Array.from(files)) {
-			if (!isImageFile(file)) continue;
-			const res = await prepareImage(file);
-			if (!('error' in res)) {
-				attachedImages = [...attachedImages, res];
-				updated = true;
-			}
-		}
-		if (updated) saveTask();
-	}
-
-	function removeImage(index: number) {
-		attachedImages = attachedImages.filter((_, i) => i !== index);
-		saveTask();
-	}
-
-	let customOpen = $state(false);
-	let customValue = $state('');
-	let customError = $state(false);
-
-	const resetDetail = $derived(activeMenu === 'run' ? scheduleStore.resetMenuDetail(task) : null);
-	const presets = $derived(activeMenu === 'run' ? schedulePresets(scheduleStore.now) : []);
-
-	function presetLabel(at: number): string {
-		const time = scheduleStore.formatWhen(at, at);
-		return m.schedule_menu_at({ time });
-	}
-
-	function presetDay(at: number): string {
-		return isOtherDay(at, scheduleStore.now) ? m.schedule_menu_tomorrow() : m.schedule_menu_today();
-	}
-
-	function chooseReset() {
-		const schedule = scheduleStore.buildReset(task, 'user');
-		if (!schedule) return;
-		taskStore.setSchedule(task.id, schedule, task.projectPath);
-		activeMenu = null;
-		customOpen = false;
-	}
-
-	function chooseAt(at: number) {
-		taskStore.setSchedule(task.id, buildAtSchedule(at, Date.now()), task.projectPath);
-		activeMenu = null;
-		customOpen = false;
-	}
-
-	function openCustom() {
-		customOpen = true;
-		customError = false;
-		const base = task.schedule?.kind === 'at' && task.schedule.notBefore ? task.schedule.notBefore : Date.now() + 3_600_000;
-		const date = new Date(base);
-		customValue = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-	}
-
-	function confirmCustom(event: SubmitEvent) {
-		event.preventDefault();
-		const parsed = parseClockTime(customValue);
-		if (!parsed) {
-			customError = true;
-			return;
-		}
-		chooseAt(nextOccurrence(parsed.hours, parsed.minutes, Date.now()));
-	}
-
-	function removeSchedule() {
-		taskStore.setSchedule(task.id, undefined, task.projectPath);
-		activeMenu = null;
-		customOpen = false;
+	function toggleIncludeEditorContext() {
+		setIncludeEditorContext(options.includeEditorContext === false);
 	}
 
 	function togglePrewalk() {
@@ -712,40 +1087,373 @@
 		saveTask();
 	}
 
-	function toggleIncludeEditorContext() {
-		setIncludeEditorContext(options.includeEditorContext === false);
+	function setScheduleValue(next: TaskSchedule | undefined) {
+		if (isPrepared) {
+			localSchedule = next ? { ...next } : undefined;
+			markDirty();
+			return;
+		}
+		taskStore.setSchedule(task.id, next ? { ...next } : undefined, task.projectPath);
 	}
 
-	function closeEditor() {
-		saveTask();
-		if (!hasContent) taskStore.deleteTask(task.id, task.projectPath);
-		presentedTaskId = null;
-		activeMenu = null;
-		customOpen = false;
-		onClose();
+	function chooseReset() {
+		const schedule = scheduleStore.buildReset({ options }, 'user');
+		if (!schedule) return;
+		setScheduleValue(schedule);
 	}
+
+	function chooseAt(at: number) {
+		setScheduleValue(buildAtSchedule(at, Date.now()));
+	}
+
+	function chooseCustomTime(value: string): boolean {
+		const parsed = parseClockTime(value);
+		if (!parsed) return false;
+		chooseAt(nextOccurrence(parsed.hours, parsed.minutes, Date.now()));
+		return true;
+	}
+
+	function chooseQueue() {
+		setScheduleValue(undefined);
+	}
+
+	function removeSchedule() {
+		setScheduleValue(undefined);
+	}
+
+	function updateBranch(next: string) {
+		const clean = next.trim();
+		if (clean && !branchNameLooksValid(clean)) return;
+		branchAsksNew = false;
+		branch = clean;
+		if (isPrepared) {
+			markDirty();
+			return;
+		}
+		taskStore.setTaskBranch(task.id, clean || null, task.projectPath);
+	}
+
+	async function addFiles(files: FileList | File[]) {
+		const added: ComposerAttachment[] = [];
+		for (const file of Array.from(files)) {
+			if (!isImageFile(file)) continue;
+			const res = await prepareImage(file);
+			if ('error' in res) continue;
+			const attachment: ComposerAttachment = {
+				id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+				kind: 'image',
+				name: file.name,
+				size: file.size,
+				url: `data:${res.mimeType};base64,${res.data}`,
+				mimeType: res.mimeType,
+				base64: res.data,
+				tokens: 1600
+			};
+			attachments = [...attachments, attachment];
+			added.push(attachment);
+		}
+		if (added.length === 0) return;
+		if (isPrepared) markContentDirty();
+		await tick();
+		for (const attachment of added) editorRef?.insertAttachment(attachment.id);
+		if (!isPrepared) saveExistingTask();
+	}
+
+	function removeAttachment(id: string | number) {
+		attachments = attachments.filter((attachment) => attachment.id !== id);
+		if (isPrepared) markContentDirty();
+		else saveExistingTask();
+	}
+
+	function openAttachment(attachment: ComposerAttachment) {
+		if (attachment.kind !== 'image') return;
+		const image = imageFromAttachment(attachment);
+		if (image) onOpenImage?.(image.data, image.mimeType);
+	}
+
+	function handleAttachmentClick(id: string | number, _anchor: HTMLElement) {
+		const attachment = attachments.find((candidate) => candidate.id === id);
+		if (attachment) openAttachment(attachment);
+	}
+
+	/**
+	 * Persiste la bozza preparata solo su azione esplicita (Salva o Avvia).
+	 * Il task preparato non era in coda: si muta l'oggetto locale e si chiama
+	 * `enqueuePreparedTask`, poi si applicano schedule/macchina con lo store.
+	 */
+	function enqueuePrepared(): string | null {
+		if (!isPrepared) return task.id;
+		if (preparedPersisted) return task.id;
+		const storedPrompt = composeStoredPrompt(options.includeEditorContext !== false, true);
+		const images = copyTaskImages(attachedImages);
+		const finalOptions = copyTaskOptions(options);
+		const finalBranch = previewBranchName();
+		if (finalBranch && !branch.trim()) {
+			branch = finalBranch;
+			branchAsksNew = false;
+		}
+		const storedSplit = splitMessageAndEditorContext(storedPrompt);
+		if (storedSplit.rawContext) editorContextRaw = storedSplit.rawContext;
+		task.prompt = storedPrompt;
+		task.images = images;
+		task.options = finalOptions;
+		if (finalBranch) task.branch = finalBranch;
+		else delete task.branch;
+		baselinePrompt = storedPrompt;
+		baselineImages = copyTaskImages(images);
+		baselineOptions = copyTaskOptions(finalOptions);
+		taskStore.enqueuePreparedTask(task);
+		if (localSchedule) taskStore.setSchedule(task.id, { ...localSchedule }, task.projectPath);
+		if (localMachineId) taskStore.setTaskMachine(task.id, localMachineId, task.projectPath);
+		if (task.branch) taskStore.setTaskBranch(task.id, task.branch, task.projectPath);
+		if (storedPrompt.trim()) requestTaskTitle(task.id, task.projectPath);
+		preparedPersisted = true;
+		enqueuedTask = true;
+		dirty = false;
+		contentDirty = false;
+		seedModelApplied = true;
+		return task.id;
+	}
+
+	/**
+	 * Cleanup su cambio progetto mentre la bozza preparata non e' salvata:
+	 * conserva testo e allegati nella seed e le altre scelte nel task locale,
+	 * cosi' tornando nella stanza la bozza non riparte da zero.
+	 */
+	function stagePreparedLocally() {
+		if (!isPrepared || preparedPersisted || !dirty) return;
+		const storedPrompt = composeStoredPrompt(options.includeEditorContext !== false, true);
+		const images = copyTaskImages(attachedImages);
+		const finalOptions = copyTaskOptions(options);
+		const finalBranch = branch.trim();
+		task.prompt = storedPrompt;
+		task.images = images;
+		task.options = finalOptions;
+		if (finalBranch) task.branch = finalBranch;
+		else delete task.branch;
+		if (localSchedule) task.schedule = { ...localSchedule };
+		else delete task.schedule;
+		if (localMachineId) task.machineId = localMachineId;
+		else delete task.machineId;
+		if (seed) {
+			seed.text = prompt;
+			seed.attachments = copyAttachments(attachments);
+			if (options.modelSelector) seed.model = options.modelSelector;
+			else delete seed.model;
+			if (options.thinkingLevel) seed.thinking = options.thinkingLevel;
+			else delete seed.thinking;
+			seed.research = hasResearchDirective();
+			if (finalBranch) seed.branch = finalBranch;
+			else if (branchAsksNew) seed.branch = 'new';
+			else delete seed.branch;
+		}
+	}
+
+	/** Restituisce la seed corrente per chi deve conservarla cambiando superficie. */
+	export function currentSeed(): { text: string; attachments: ComposerAttachment[] } {
+		return { text: prompt, attachments: copyAttachments(attachments) };
+	}
+
+	function refreshInspection() {
+		const includeContext = options.includeEditorContext !== false;
+		const storedPrompt = composeStoredPrompt(includeContext, isPrepared);
+		const previewTask: StudioTask = {
+			...task,
+			prompt: storedPrompt,
+			images: attachedImages,
+			options,
+			schedule: effectiveSchedule,
+			machineId: effectiveMachineId,
+			branch: branch.trim() || undefined
+		};
+		const preparedPrompt = formatTaskPrompt(previewTask, task.projectPath);
+		const details = buildInspectionDetails(storedPrompt);
+		const estimatedTokens =
+			storedPrompt.trim() || attachments.length > 0
+				? Math.ceil(storedPrompt.trim().length / 4) +
+					attachments.reduce((sum, attachment) => sum + (Number.isFinite(attachment.tokens) ? Math.max(0, attachment.tokens) : 0), 0)
+				: undefined;
+		const contextWindow =
+			selectedModel?.contextWindow || session?.contextUsage?.contextWindow
+				? resolveContextWindow(session?.contextUsage, selectedModel?.contextWindow)
+				: undefined;
+		inspectPrompt({
+			original: prompt,
+			prepared: preparedPrompt,
+			attachments: copyAttachments(attachments),
+			details,
+			estimatedTokens,
+			context: contextWindow
+		});
+	}
+
+	function buildInspectionDetails(storedPrompt: string): string[] {
+		const lines: string[] = [];
+		const directiveNames = (options.directives ?? []).map((directive) => directiveDisplayName(directive));
+		if (directiveNames.length > 0) {
+			lines.push(m.task_inspect_directives({ names: directiveNames.join(', ') }));
+		}
+		if (options.includeEditorContext === false) {
+			lines.push(m.task_inspect_selection_excluded());
+		} else {
+			const split = splitMessageAndEditorContext(storedPrompt);
+			const references = split.context?.references ?? (split.context?.selection ? [split.context.selection] : []);
+			if (references.length === 0) {
+				lines.push(m.task_inspect_selection_none());
+			} else {
+				for (const reference of references) {
+					const snapshot = reference.kind === 'snapshot' || Boolean(reference.text);
+					lines.push(
+						m.task_inspect_selection({
+							reference: `${reference.file} · ${reference.lineRange}`,
+							mode: snapshot ? m.task_inspect_selection_snapshot() : m.task_inspect_selection_dynamic()
+						})
+					);
+				}
+			}
+		}
+		lines.push(m.task_inspect_role({ role: activeRole }));
+		if (selectedModel || options.modelSelector) {
+			lines.push(m.task_inspect_model({ model: selectedModel?.name || options.modelSelector || '' }));
+		}
+		lines.push(m.task_inspect_thinking({ level: thinkingLabel(options.thinkingLevel || 'auto') }));
+		lines.push(m.task_inspect_schedule({ when: scheduleLabel }));
+		const plannedBranch = previewBranchName();
+		if (plannedBranch) {
+			lines.push(m.task_inspect_branch({ branch: plannedBranch }));
+		} else {
+			lines.push(m.task_inspect_branch_default());
+		}
+		if (effectiveMachineId) {
+			const machine = machines.find((candidate) => taskPinnedTo(effectiveMachineId, candidate));
+			lines.push(m.task_inspect_machine({ machine: machine?.name ?? effectiveMachineId }));
+		}
+		if (options.prewalk) lines.push(m.task_inspect_prewalk());
+		return lines;
+	}
+
+	function showPreview() {
+		previewSignature = '';
+		previewOpen = true;
+		refreshInspection();
+	}
+
+	function openPreview() {
+		if (previewOpen && inspection.current) {
+			inspection.current = null;
+			previewOpen = false;
+			return;
+		}
+		showPreview();
+	}
+
 	function runTask(newLane: boolean) {
 		activeMenu = null;
-		saveTask();
+		reviewing = false;
 		if (!hasContent || !onRunTask || startPending) return;
+		if (isPrepared) {
+			const id = enqueuePrepared();
+			if (!id) return;
+			closedExplicitly = true;
+			presentedTaskId = null;
+			onRunTask(id, { newLane });
+			return;
+		}
+		saveExistingTask();
+		closedExplicitly = true;
 		presentedTaskId = null;
 		onRunTask(task.id, { newLane });
+	}
+
+	function saveAndClose() {
+		// CMP-004: al salvataggio si mostra prima cosa prepara Studio; chiudere
+		// l'anteprima non invia nulla, la pressione successiva conferma.
+		if (!reviewing && hasContent) {
+			reviewing = true;
+			showPreview();
+			return;
+		}
+		reviewing = false;
+		if (isPrepared) {
+			if (!hasContent) {
+				closedExplicitly = true;
+				dirty = false;
+				onClose(false);
+				return;
+			}
+			enqueuePrepared();
+			closedExplicitly = true;
+			presentedTaskId = null;
+			onClose(true);
+			return;
+		}
+		closeExisting();
+	}
+
+	function closeExisting() {
+		saveExistingTask();
+		closedExplicitly = true;
+		presentedTaskId = null;
+		if (!hasContent) {
+			taskStore.deleteTask(task.id, task.projectPath);
+			onClose(false);
+		} else {
+			onClose(true);
+		}
+	}
+
+	/** Tornare alla chat senza perdita: le bozze preparate riportano il testo
+	 *  corrente solo se l'utente lo ha davvero cambiato. */
+	function handleCloseRequest() {
+		if (isPrepared) {
+			closedExplicitly = true;
+			presentedTaskId = null;
+			// Senza modifiche a testo/allegati la bozza originale della chat
+			// resta intatta (CMP-019): non la si riscrive con il testo ripulito.
+			if (contentDirty && onReturnToChat) {
+				const nextAttachments = copyAttachments(attachments);
+				dirty = false;
+				contentDirty = false;
+				onReturnToChat(prompt, nextAttachments);
+				return;
+			}
+			dirty = false;
+			contentDirty = false;
+			onClose(false);
+			return;
+		}
+		closeExisting();
 	}
 
 	// Esc chiude solo se la tastiera e' dentro l'editor e nessuna palette o menu
 	// e' aperto: palette e popover consumano Esc per primi.
 	function handleRootKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || e.defaultPrevented || currentTrigger || activeMenu || isModelMenuOpen) return;
+		if (e.key !== 'Escape' || e.defaultPrevented || currentTrigger || activeMenu) return;
+		if (previewOpen && inspection.current) {
+			e.preventDefault();
+			inspection.current = null;
+			previewOpen = false;
+			return;
+		}
 		e.preventDefault();
-		closeEditor();
+		handleCloseRequest();
 	}
 
 	function requestDelete() {
 		if (deleteArmed) {
 			window.clearTimeout(deleteTimer ?? undefined);
-			taskStore.deleteTask(task.id, task.projectPath);
+			deleteTimer = null;
 			presentedTaskId = null;
-			onClose();
+			if (isPrepared) {
+				closedExplicitly = true;
+				presentedTaskId = null;
+				dirty = false;
+				contentDirty = false;
+				onClose(false);
+				return;
+			}
+			taskStore.deleteTask(task.id, task.projectPath);
+			onClose(false);
 			return;
 		}
 		deleteArmed = true;
@@ -755,6 +1463,9 @@
 
 	onDestroy(() => {
 		window.clearTimeout(deleteTimer ?? undefined);
+		if (isPrepared && !preparedPersisted && dirty && !closedExplicitly) {
+			stagePreparedLocally();
+		}
 	});
 </script>
 
@@ -765,10 +1476,29 @@
 	onkeydown={handleRootKeydown}
 	in:rvLift={{ duration: entering ? undefined : 0 }}
 >
-	<!-- Testata: prende il posto di quella della colonna -->
-	<header class="task-header">
-		<h2 class="task-title">{title}</h2>
-		<div class="header-actions">
+	<header class="task-head">
+		<div class="task-head-main">
+			<span class="task-mark" aria-hidden="true"><IconListTodo /></span>
+			<h2 class="task-title" title={title}>{title}</h2>
+			<span class="task-state">
+				{reviewing
+					? m.task_editor_state_review()
+					: isPrepared
+						? m.task_editor_state_new()
+						: m.task_editor_state_saved()}
+			</span>
+		</div>
+		<div class="head-actions">
+			<button
+				type="button"
+				class="head-return"
+				aria-label={m.task_editor_return_to_chat()}
+				title={m.task_editor_return_to_chat()}
+				onclick={handleCloseRequest}
+			>
+				<IconArrowLeft />
+				<span class="head-return-label">{m.task_editor_return_to_chat()}</span>
+			</button>
 			<button
 				type="button"
 				class="delete-btn"
@@ -787,520 +1517,306 @@
 				type="button"
 				class="header-icon-btn"
 				aria-label={m.task_editor_close_aria()}
-				onclick={closeEditor}
+				title={m.task_editor_close_aria()}
+				onclick={handleCloseRequest}
 			>
 				<IconClose />
 			</button>
 		</div>
 	</header>
 
-	<div class="task-body" bind:this={bodyEl}>
-		<div class="task-column">
-			<!-- Prompt: stessa sagoma, voce e badge del composer della chat -->
-			<div
-				class="task-composer"
-				role="group"
-				aria-label={m.task_editor_prompt_area_aria()}
-				ondragover={(e) => {
-					if (e.dataTransfer?.types.includes('Files')) {
-						e.preventDefault();
-						isDragging = true;
-					}
-				}}
-				ondragleave={(e) => {
-					if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-					isDragging = false;
-				}}
-				ondrop={(e) => {
-					if (e.dataTransfer?.files.length) {
-						e.preventDefault();
-						isDragging = false;
-						void addFiles(e.dataTransfer.files);
-					}
-				}}
-			>
-				{#if currentTrigger && suggestItems.length > 0}
-					<SuggestPanel
-						kind={currentTrigger.kind}
-						query={currentTrigger.query}
-						items={suggestItems}
-						selectedIndex={suggestIndex}
-						left={suggestAnchor.left}
-						bottom={suggestAnchor.bottom}
-						top={suggestAnchor.top}
-						onPick={pickSuggestion}
-						onHover={(index) => (suggestIndex = index)}
-					/>
-				{/if}
+	<div
+		class="task-composer"
+		role="group"
+		aria-label={m.task_editor_prompt_area_aria()}
+		ondragover={(e) => {
+			if (e.dataTransfer?.types.includes('Files')) {
+				e.preventDefault();
+				isDragging = true;
+			}
+		}}
+		ondragleave={(e) => {
+			if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+			isDragging = false;
+		}}
+		ondrop={(e) => {
+			if (e.dataTransfer?.files.length) {
+				e.preventDefault();
+				isDragging = false;
+				void addFiles(e.dataTransfer.files);
+			}
+		}}
+	>
+		{#if currentTrigger && suggestItems.length > 0}
+			<SuggestPanel
+				kind={currentTrigger.kind}
+				query={currentTrigger.query}
+				items={suggestItems}
+				selectedIndex={suggestIndex}
+				left={suggestAnchor.left}
+				bottom={suggestAnchor.bottom}
+				top={suggestAnchor.top}
+				onPick={pickSuggestion}
+				onHover={(index) => (suggestIndex = index)}
+			/>
+		{/if}
 
-				<div class="composer-shell" class:dragging={isDragging} bind:this={composerEl}>
-					{#if attachments.length > 0}
-						<div class="attachments-row" role="list" aria-label={m.task_editor_images_aria()}>
-							{#each attachments as attachment, index (attachment.id)}
-								<div role="listitem">
-									<AttachmentThumb
-										{attachment}
-										onOpen={() => onOpenImage?.(attachedImages[index].data, attachedImages[index].mimeType)}
-										onRemove={() => removeImage(index)}
-									/>
-								</div>
-							{/each}
-						</div>
-					{/if}
-
-					<ComposerEditor
-						bind:this={editorRef}
-						placeholder={m.task_editor_prompt_placeholder()}
-						ariaLabel={m.task_editor_prompt_label()}
-						submitWithModifier
-						onSend={() => closeEditor()}
-						onFilesPaste={(files) => void addFiles(files)}
-						onTriggerChange={(trigger) => (currentTrigger = trigger)}
-						onKeydownFilter={handleEditorKeydown}
-						onInput={handleEditorInput}
-					/>
-
-					<div class="composer-toolbar">
-						<Tooltip text={m.task_editor_attach_image_title()} placement="top" offset={6}>
-							<button
-								type="button"
-								class="composer-icon-btn"
-								aria-label={m.task_editor_attach_image_title()}
-								onclick={() => fileInputEl?.click()}
-							>
-								<IconAttach />
-							</button>
-						</Tooltip>
-						<Tooltip text={m.chat_v2_composer_mention_title()} placement="top" offset={6}>
-							<button
-								type="button"
-								class="composer-icon-btn"
-								aria-label={m.chat_v2_composer_mention_title()}
-								onclick={() => editorRef?.insertTrigger('@')}
-							>
-								<IconAt />
-							</button>
-						</Tooltip>
-						<!-- Orologio: parte da solo al reset della quota o non prima di un orario. -->
-						{#if task.schedule}
-							<span class="schedule-chip-slot"><ScheduleChip {task} /></span>
-						{/if}
-
-						<!-- Salva e' l'azione principale; avviare e programmare sono nel menu -->
-						<div class="save-split">
-							<button
-								type="button"
-								class="ui-button save-main"
-								onclick={closeEditor}
-								aria-label={m.task_editor_save_close_aria()}
-							>
-								{m.task_editor_save_close_btn()}
-								<kbd>Ctrl+↵</kbd>
-							</button>
-							<MenuButton
-								open={activeMenu === 'run'}
-								title={m.task_editor_run_menu_title()}
-								hasPopup="menu"
-								align="right"
-								width="280px"
-								className="save-split-trigger"
-								onToggle={() => (activeMenu = activeMenu === 'run' ? null : 'run')}
-								onClose={() => {
-									activeMenu = null;
-									customOpen = false;
-									customError = false;
-								}}
-							>
-								{#snippet trigger()}
-									<span class="split-chevron"><IconChevronUp /></span>
-								{/snippet}
-								{#snippet children()}
-									<div class="run-menu">
-										{#if onRunTask}
-											<button
-												type="button"
-												role="menuitem"
-												class="run-option"
-												disabled={!hasContent || startPending !== null}
-												onclick={() => runTask(false)}
-											>
-												<span class="run-icon"><IconPlay /></span>
-												<span class="run-title">{m.task_editor_run_now_btn()}</span>
-											</button>
-											<button
-												type="button"
-												role="menuitem"
-												class="run-option"
-												disabled={!hasContent || startPending !== null}
-												onclick={() => runTask(true)}
-											>
-												<span class="run-icon"><IconGitBranch /></span>
-												<span class="run-title">{m.task_editor_run_new_lane_btn()}</span>
-											</button>
-										{/if}
-
-										{#if task.status === 'queued'}
-											{#if onRunTask}
-												<div class="separator" role="separator"></div>
-											{/if}
-											<div class="group-title">{m.schedule_menu_title()}</div>
-											<button
-												type="button"
-												role="menuitem"
-												class="run-option"
-												disabled={!resetDetail?.available}
-												onclick={chooseReset}
-											>
-												<span class="run-icon"><IconSchedule /></span>
-												<span class="run-title">{m.schedule_menu_reset()}</span>
-												{#if resetDetail?.detail}
-													<span class="option-detail">{resetDetail.detail}</span>
-												{/if}
-											</button>
-											{#each presets as at (at)}
-												<button
-													type="button"
-													role="menuitem"
-													class="run-option"
-													onclick={() => chooseAt(at)}
-												>
-													<span class="run-icon"><IconSchedule /></span>
-													<span class="run-title">{presetLabel(at)}</span>
-													<span class="option-detail">{presetDay(at)}</span>
-												</button>
-											{/each}
-											{#if customOpen}
-												<form class="custom" onsubmit={confirmCustom}>
-													<label class="custom-label">
-														<span>{m.schedule_menu_custom_label()}</span>
-														<!-- svelte-ignore a11y_autofocus -->
-														<input
-															type="time"
-															class="custom-input"
-															bind:value={customValue}
-															aria-invalid={customError}
-															autofocus
-														/>
-													</label>
-													<button type="submit" class="ui-button ui-button-primary custom-ok">
-														{m.schedule_menu_custom_confirm()}
-													</button>
-												</form>
-											{:else}
-												<button
-													type="button"
-													role="menuitem"
-													class="run-option"
-													onclick={openCustom}
-												>
-													<span class="run-icon"><IconSchedule /></span>
-													<span class="run-title">{m.schedule_menu_custom()}</span>
-												</button>
-											{/if}
-											{#if task.schedule}
-												<div class="separator" role="separator"></div>
-												<button
-													type="button"
-													role="menuitem"
-													class="run-option option-remove"
-													onclick={removeSchedule}
-												>
-													<span class="run-icon"><IconClose /></span>
-													<span class="run-title">{m.schedule_menu_remove()}</span>
-												</button>
-											{/if}
-										{/if}
-									</div>
-								{/snippet}
-							</MenuButton>
-						</div>
-					</div>
-
-					{#if isDragging}
-						<div class="composer-drop-overlay" aria-hidden="true">
-							<IconAttach />
-							<span>{m.chat_v2_composer_drop_overlay()}</span>
-						</div>
-					{/if}
-				</div>
-
-				<input
-					bind:this={fileInputEl}
-					type="file"
-					accept="image/*"
-					multiple
-					hidden
-					onchange={(e) => {
-						if (e.currentTarget.files?.length) void addFiles(e.currentTarget.files);
-						e.currentTarget.value = '';
-					}}
-				/>
-			</div>
-
-			<!-- Esecuzione: con che cosa gira il task, tutto visibile senza menu -->
-			<section class="task-section" aria-labelledby="task-run-heading">
-				<div class="section-head">
-					<h3 id="task-run-heading" class="section-title">{m.task_editor_run_heading()}</h3>
-				</div>
-				<div class="field">
-					<span class="field-label" id="task-role-label">{m.task_editor_role_label()}</span>
-					<Segmented
-						options={roleOptions}
-						value={activeRole}
-						ariaLabelledBy="task-role-label"
-						fill
-						onChange={selectRole}
-					/>
-				</div>
-
-				{#if machines.length > 1}
-					<div class="field">
-						<span class="field-label" id="task-machine-label">{m.task_editor_machine_label()}</span>
-						<div class="machine-field" role="radiogroup" aria-labelledby="task-machine-label">
-							{#each machines as machine (machine.id)}
-								{@const pinned = taskPinnedTo(task.machineId, machine)}
-								<button
-									type="button"
-									role="radio"
-									aria-checked={pinned}
-									class="machine-choice"
-									class:active={pinned}
-									disabled={!machine.online}
-									title={machine.online ? machine.name : m.machine_indicator_offline()}
-									onclick={() => updateMachine(choiceMachineId(machine))}
-								>{machine.name}</button>
-							{/each}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={!task.machineId}
-								class="machine-choice"
-								class:active={!task.machineId}
-								onclick={() => updateMachine(null)}
-							>{m.task_editor_machine_auto()}</button>
-						</div>
-						{#if autoTargetHint}
-							<p class="machine-hint" role="note">{autoTargetHint}</p>
-						{/if}
-					</div>
-				{/if}
-
-				<div class="run-grid">
-					<div class="field">
-						<span class="field-label" id="task-model-label">{m.task_editor_specific_model_label()}</span>
-						<div class="model-field">
-							<ModelField
-								catalog={modelSettingsStore.assignableCatalog}
-								value={options.modelSelector || ''}
-								placeholder={m.task_editor_specific_model_placeholder()}
-								ariaLabel={m.task_editor_specific_model_label()}
-								onSelect={(selector) => handleModelSelect(selector)}
-								onOpenChange={(open) => (isModelMenuOpen = open)}
+		<div class="composer-shell" class:dragging={isDragging} bind:this={composerEl}>
+			{#if attachments.length > 0}
+				<div class="attachments-row" role="list" aria-label={m.task_editor_images_aria()}>
+					{#each attachments as attachment (attachment.id)}
+						<div role="listitem">
+							<AttachmentThumb
+								attachment={attachment}
+								onOpen={() => openAttachment(attachment)}
+								onRemove={() => removeAttachment(attachment.id)}
 							/>
 						</div>
-						{#if selectedModelContext && (selectedModelContext.detail || selectedModelContext.usage)}
-							<p class="model-context">
-								{#if selectedModelContext.detail}
-									<Tooltip text={selectedModelContext.detailTitle} disabled={!selectedModelContext.detailTitle}>
-										<span class="context-detail">{selectedModelContext.detail}</span>
-									</Tooltip>
-								{/if}
-								{#if selectedModelContext.usage}
-									<Tooltip text={selectedModelContext.usageTitle}>
-										<span class="context-usage">{selectedModelContext.usage}</span>
-									</Tooltip>
-								{/if}
-							</p>
-						{/if}
-					</div>
-
-					<div class="field">
-						<span class="field-label">{m.task_editor_thinking_effort_label()}</span>
-						<div class="thinking-field">
-							<ReasoningSlider
-								value={options.thinkingLevel || 'auto'}
-								levels={offeredThinkingLevels}
-								onChange={handleThinkingChange}
-							/>
-						</div>
-					</div>
-				</div>
-
-				{#if frequentModelConfigurations.length > 0}
-					<div class="frequent" role="group" aria-labelledby="task-frequent-label">
-						<span class="frequent-label" id="task-frequent-label">{m.task_editor_frequent_label()}</span>
-						<div class="chip-row">
-							{#each frequentModelConfigurations as configuration (`${configuration.modelSelector}:${configuration.thinkingLevel}`)}
-								{@const active = options.modelSelector === configuration.modelSelector && (options.thinkingLevel || 'auto') === configuration.thinkingLevel}
-								<Tooltip
-									text={m.task_editor_frequent_chip_title({
-										provider: configuration.model.provider,
-										model: configuration.model.name,
-										thinking: thinkingLabel(configuration.thinkingLevel),
-										count: configuration.count
-									})}
-								>
-									<button
-										type="button"
-										class="ui-chip"
-										aria-pressed={active}
-										onclick={() => applyFrequentConfiguration(configuration.modelSelector, configuration.thinkingLevel)}
-									>
-										{#if active}<span class="chip-check"><IconCheck /></span>{/if}
-										<ProviderLogo provider={configuration.model.provider} size={12} />
-										<span class="chip-text">{configuration.model.name}</span>
-										<span class="chip-meta font-mono">{thinkingLabel(configuration.thinkingLevel)}</span>
-									</button>
-								</Tooltip>
-							{/each}
-						</div>
-					</div>
-				{/if}
-
-				<!-- B12: Capsule grandi per Prewalk e Contesto Editor -->
-				<div class="capsules-row">
-					<Tooltip text={m.task_editor_prewalk_desc()}>
-						<button
-							type="button"
-							class="option-capsule"
-							class:active={Boolean(options.prewalk)}
-							aria-pressed={Boolean(options.prewalk)}
-							onclick={togglePrewalk}
-						>
-							<span class="capsule-label">{m.task_editor_prewalk_title()}</span>
-						</button>
-					</Tooltip>
-
-					<Tooltip text={m.task_editor_context_editor_desc()}>
-						<button
-							type="button"
-							class="option-capsule"
-							class:active={options.includeEditorContext !== false}
-							aria-pressed={options.includeEditorContext !== false}
-							onclick={toggleIncludeEditorContext}
-						>
-							<span class="capsule-label">{m.task_editor_context_editor_title()}</span>
-						</button>
-					</Tooltip>
-				</div>
-			</section>
-
-			<!-- Direttive: chip con il solo titolo, la spiegazione nel Tooltip -->
-			<section class="task-section" aria-labelledby="task-directives-heading">
-				<div class="section-head">
-					<h3 id="task-directives-heading" class="section-title">{m.task_editor_directives_heading()}</h3>
-					{#if (options.directives?.length ?? 0) > 0}
-						<span class="section-count">{m.task_editor_directives_active_count({ count: options.directives?.length ?? 0 })}</span>
-					{/if}
-					<button
-						type="button"
-						class="ui-button ui-button-ghost manage-btn"
-						onclick={() => settingsStore.openSection('tasks')}
-					>
-						{m.task_editor_manage_directives_btn()}
-					</button>
-				</div>
-
-				<div class="chip-row" role="group" aria-labelledby="task-directives-heading">
-					{#each availableDirectives as directive (directive.id)}
-						{@const active = Boolean(options.directives?.some((d) => d.id === directive.id))}
-						<Tooltip text={directiveTooltip(directive)} disabled={!directiveTooltip(directive)}>
-							<button
-								type="button"
-								class="ui-chip"
-								aria-pressed={active}
-								onclick={() => toggleDirective(directive)}
-							>
-								{#if active}<span class="chip-check"><IconCheck /></span>{/if}
-								<span class="chip-text">{directiveDisplayName(directive)}</span>
-							</button>
-						</Tooltip>
 					{/each}
 				</div>
+			{/if}
 
-				{#each directiveNotices as notice (notice.snapshot.id)}
-					<div class="directive-notice">
-						{#if notice.status === 'upgrade_available'}
-							<StatusMark status="attention" active={false} />
-							<span class="notice-text">{m.task_editor_directive_upgrade_available({ name: directiveDisplayName(notice.snapshot), revision: notice.revision })}</span>
-							<Tooltip text={m.ui_taskeditor_sostituisce_lo_snapshot_congelato_con_la_versione_b86f()}>
-								<button type="button" class="ui-button ui-button-ghost" onclick={() => upgradeDirective(notice.snapshot.id)}>
-									{m.task_editor_directive_upgrade_btn()}
-								</button>
-							</Tooltip>
-						{:else}
-							<span class="notice-text muted">{m.task_editor_directive_orphan({ name: directiveDisplayName(notice.snapshot) })}</span>
-						{/if}
+			{#if options.includeEditorContext !== false}
+				<SelectionTag session={selectionScope} />
+			{/if}
+
+			<ComposerEditor
+				bind:this={editorRef}
+				attachments={attachments}
+				onAttachmentClick={handleAttachmentClick}
+				onMissingImage={() => fileInputEl?.click()}
+				placeholder={m.task_editor_prompt_placeholder()}
+				ariaLabel={m.task_editor_prompt_label()}
+				submitWithModifier
+				onSend={() => saveAndClose()}
+				onFilesPaste={(files) => void addFiles(files)}
+				onTriggerChange={(trigger) => (currentTrigger = trigger)}
+				onKeydownFilter={handleEditorKeydown}
+				onInput={handleEditorInput}
+			/>
+
+			<TaskSentence
+				{scheduleKind}
+				{scheduleLabel}
+				{resetDetail}
+				{presets}
+				hasSchedule={Boolean(effectiveSchedule)}
+				onScheduleQueue={chooseQueue}
+				onScheduleReset={chooseReset}
+				onScheduleAt={chooseAt}
+				onScheduleCustom={chooseCustomTime}
+				onScheduleRemove={removeSchedule}
+				{branch}
+				{defaultBranch}
+				asksNewBranch={branchAsksNew}
+				{branchOptions}
+				{branchLoading}
+				onBranchChange={updateBranch}
+				catalog={modelSettingsStore.assignableCatalog}
+				modelSelector={options.modelSelector || ''}
+				{modelName}
+				{modelProvider}
+				onModelSelect={handleModelSelect}
+				thinking={options.thinkingLevel || 'auto'}
+				thinkingLabel={thinkingLabel(options.thinkingLevel || 'auto')}
+				thinkingLevels={offeredThinkingLevels}
+				onThinkingChange={handleThinkingChange}
+				activeFlags={activeFlags}
+				onToggleDirective={toggleDirectiveById}
+			>
+				{#snippet optionsPanel()}
+					<TaskOptionsPanel
+						{options}
+						{activeRole}
+						{roleOptions}
+						onRoleChange={selectRole}
+						{machines}
+						machineId={effectiveMachineId}
+						{autoTargetHint}
+						onMachineSelect={updateMachine}
+						{selectedModelContext}
+						frequentConfigurations={frequentModelConfigurations}
+						{thinkingLabel}
+						onApplyFrequent={applyFrequentConfiguration}
+						{availableDirectives}
+						{directiveNotices}
+						{directiveTooltip}
+						onToggleDirective={toggleDirective}
+						onUpgradeDirective={upgradeDirective}
+						onManageDirectives={() => settingsStore.openSection('tasks')}
+						onTogglePrewalk={togglePrewalk}
+						onToggleIncludeEditorContext={toggleIncludeEditorContext}
+					/>
+				{/snippet}
+			</TaskSentence>
+
+			<div class="composer-toolbar">
+				<div class="toolbar-left">
+					<Tooltip text={m.task_editor_attach_image_title()} placement="top" offset={6}>
+						<button
+							type="button"
+							class="composer-icon-btn"
+							aria-label={m.task_editor_attach_image_title()}
+							onclick={() => fileInputEl?.click()}
+						>
+							<IconAttach />
+						</button>
+					</Tooltip>
+					<Tooltip text={m.chat_v2_composer_mention_title()} placement="top" offset={6}>
+						<button
+							type="button"
+							class="composer-icon-btn"
+							aria-label={m.chat_v2_composer_mention_title()}
+							onclick={() => editorRef?.insertTrigger('@')}
+						>
+							<IconAt />
+						</button>
+					</Tooltip>
+					{#if effectiveSchedule}
+						<span class="schedule-chip-slot"><ScheduleChip task={scheduleViewTask} /></span>
+					{/if}
+				</div>
+
+				<div class="toolbar-right">
+					<Tooltip text={m.task_editor_preview_aria()} placement="top" offset={6}>
+						<button
+							type="button"
+							class="composer-icon-btn"
+							class:active={previewOpen}
+							aria-label={m.task_editor_preview_aria()}
+							aria-pressed={previewOpen}
+							onclick={openPreview}
+						>
+							<IconViewPreview />
+						</button>
+					</Tooltip>
+
+					<div class="save-split">
+						<button
+							type="button"
+							class="ui-button save-main"
+							onclick={saveAndClose}
+							aria-label={reviewing ? m.task_editor_confirm_save_aria() : m.task_editor_save_close_aria()}
+						>
+							{reviewing ? m.task_editor_confirm_save_btn() : isPrepared ? m.task_editor_save_task_btn() : m.task_editor_save_changes_btn()}
+							<kbd>Ctrl+↵</kbd>
+						</button>
+						<MenuButton
+							open={activeMenu === 'run'}
+							title={m.task_editor_run_menu_title()}
+							hasPopup="menu"
+							align="right"
+							width="280px"
+							className="save-split-trigger"
+							onToggle={() => (activeMenu = activeMenu === 'run' ? null : 'run')}
+							onClose={() => (activeMenu = null)}
+						>
+							{#snippet trigger()}
+								<span class="split-chevron"><IconChevronUp /></span>
+							{/snippet}
+							{#snippet children()}
+								<div class="run-menu">
+									{#if onRunTask}
+										<button
+											type="button"
+											role="menuitem"
+											class="run-option"
+											disabled={!hasContent || startPending !== null}
+											onclick={() => runTask(false)}
+										>
+											<span class="run-icon"><IconPlay /></span>
+											<span class="run-title">{m.task_editor_run_now_btn()}</span>
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											class="run-option"
+											disabled={!hasContent || startPending !== null}
+											onclick={() => runTask(true)}
+										>
+											<span class="run-icon"><IconGitBranch /></span>
+											<span class="run-title">{m.task_editor_run_new_lane_btn()}</span>
+										</button>
+									{/if}
+								</div>
+							{/snippet}
+						</MenuButton>
 					</div>
-				{/each}
-			</section>
+				</div>
+			</div>
+
+			{#if isDragging}
+				<div class="composer-drop-overlay" aria-hidden="true">
+					<IconAttach />
+					<span>{m.chat_v2_composer_drop_overlay()}</span>
+				</div>
+			{/if}
 		</div>
+
+		<input
+			bind:this={fileInputEl}
+			type="file"
+			accept="image/*"
+			multiple
+			hidden
+			onchange={(e) => {
+				if (e.currentTarget.files?.length) void addFiles(e.currentTarget.files);
+				e.currentTarget.value = '';
+			}}
+		/>
 	</div>
 </section>
 
 <style>
-	/* Macchina del task (F17): riga di pastiglie, come i ruoli. Compare solo
-	   sui progetti condivisi. */
-	.machine-field {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		padding: 2px 0;
-	}
-	.machine-hint {
-		margin: 0;
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
-		font-variant-numeric: tabular-nums;
-	}
-	.machine-choice {
-		padding: 4px 10px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-full);
-		background: transparent;
-		color: var(--ink-muted);
-		font: inherit;
-		font-size: var(--text-caption);
-		cursor: pointer;
-		transition: color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
-			background-color var(--dur-fast) var(--ease-out);
-	}
-	.machine-choice:hover:not(:disabled) {
-		color: var(--ink);
-		border-color: var(--line-strong);
-	}
-	/* Scelta neutra come il `Segmented` dei ruoli poco sopra: due linguaggi
-	   diversi per "selezionato" sulla stessa schermata confondono. */
-	.machine-choice.active {
-		color: var(--ink);
-		border-color: var(--line-strong);
-		background: var(--bg-active);
-	}
-	.machine-choice:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
+	/* Overlay compatto sopra la chat: stessa sagoma del composer, non una
+	   schermata separata (CMP-003). La superficie resta nel flusso del
+	   `.task-overlay` che la ancora in basso. */
 	.task-editor {
 		display: flex;
 		flex-direction: column;
-		height: 100%;
+		width: min(760px, calc(100% - 24px));
+		max-height: 100%;
+		min-height: 0;
 		min-width: 0;
-		background: var(--bg-sunken);
-		overflow: hidden;
+		margin: 0 auto 12px;
+		background: var(--bg-raised);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-2xl);
+		box-shadow: var(--shadow-overlay);
+		overflow: visible;
 		font-family: var(--font-ui);
 	}
 
-	/* Stessa misura della testata di colonna che sostituisce. */
-	.task-header {
-		height: 32px;
-		flex-shrink: 0;
+	.task-head {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		padding: 0 var(--space-1) 0 var(--space-3);
+		min-height: 36px;
+		padding: 3px 6px 3px 12px;
 		border-bottom: 1px solid var(--line);
+		border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+		background: var(--bg-base);
+	}
+
+	.task-head-main {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		min-width: 0;
+		flex: 1;
+	}
+
+	.task-mark {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 20px;
+		height: 20px;
+		flex: none;
+		border-radius: var(--radius-sm);
+		background: var(--tint);
+		color: var(--brand-ink);
+		--icon-size: 12px;
 	}
 
 	.task-title {
@@ -1310,15 +1826,58 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-size: var(--text-label);
-		font-weight: 500;
+		font-weight: 550;
 		color: var(--ink);
 	}
 
-	.header-actions {
-		margin-left: auto;
+	.task-state {
+		flex: none;
+		color: var(--ink-faint);
+		font-size: var(--text-caption);
+		white-space: nowrap;
+	}
+
+	.head-actions {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: 2px;
+		flex: none;
+	}
+
+	.head-return,
+	.header-icon-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		height: 28px;
+		min-width: 28px;
+		padding: 0 7px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink-muted);
+		font: inherit;
+		font-size: var(--text-caption);
+		cursor: pointer;
+		--icon-size: 14px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
+	}
+
+	.header-icon-btn {
+		padding: 0;
+	}
+
+	.head-return:hover,
+	.header-icon-btn:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.head-return {
+		white-space: nowrap;
 	}
 
 	.delete-btn {
@@ -1338,10 +1897,8 @@
 		--icon-size: 14px;
 		overflow: hidden;
 		white-space: nowrap;
-		/* Larghezza, padding e ritaglio dalla scala dei token: la curva
-		   `cubic-bezier(0.16, 1, 0.3, 1)` duplicata a mano era gia'
-		   `--ease-out-expo`, e la durata era `--dur-slow`. */
-		transition: max-width var(--dur-slow) var(--ease-out-expo),
+		transition:
+			max-width var(--dur-slow) var(--ease-out-expo),
 			width var(--dur-slow) var(--ease-out-expo),
 			padding var(--dur-slow) var(--ease-out-expo),
 			background-color var(--dur-fast) var(--ease-out),
@@ -1376,15 +1933,16 @@
 
 	.delete-confirm-text {
 		display: inline-block;
+		max-width: 0;
+		overflow: hidden;
+		opacity: 0;
+		color: var(--on-danger);
 		font-family: var(--font-ui);
 		font-size: var(--text-label);
 		font-weight: 600;
 		white-space: nowrap;
-		overflow: hidden;
-		max-width: 0;
-		opacity: 0;
-		color: var(--on-danger);
-		transition: max-width var(--dur-slow) var(--ease-out-expo),
+		transition:
+			max-width var(--dur-slow) var(--ease-out-expo),
 			opacity var(--dur-base) var(--ease-out);
 	}
 
@@ -1397,8 +1955,8 @@
 		position: absolute;
 		left: 0;
 		bottom: 0;
-		height: 2px;
 		width: 100%;
+		height: 2px;
 		background: color-mix(in oklch, var(--on-danger) 65%, transparent);
 		transform-origin: left;
 		animation: delete-countdown 4000ms linear forwards;
@@ -1413,63 +1971,55 @@
 		}
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.delete-btn,
-		.delete-confirm-text,
-		.delete-progress {
-			transition: none !important;
-			animation: none !important;
-		}
-	}
-
-	.header-icon-btn {
-		display: grid;
-		place-items: center;
-		width: 28px;
-		height: 28px;
-		border: none;
-		border-radius: var(--radius-md);
-		background: transparent;
-		color: var(--ink-muted);
-		cursor: pointer;
-		--icon-size: 14px;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
-	}
-
-	.header-icon-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-
-	.task-body {
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
-	}
-
-	/* Colonna di lettura da 720 px, come il transcript della chat. */
-	.task-column {
-		max-width: 720px;
-		margin: 0 auto;
-		padding: var(--space-4) var(--space-3) var(--space-6);
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-5);
-		box-sizing: border-box;
-	}
-
 	.task-composer {
 		position: relative;
-		--editor-min-height: 140px;
-		--editor-max-height: 460px;
+		--editor-min-height: 76px;
+		--editor-max-height: 280px;
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		padding: 8px 8px 4px;
+	}
+
+	.task-composer .composer-shell {
+		border: 1px solid var(--line);
+		border-radius: var(--radius-xl);
+		background: var(--bg-base);
+		box-shadow: none;
+		overflow: visible;
 	}
 
 	.attachments-row {
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--space-2);
-		padding: 12px 14px 2px;
+		padding: 10px 12px 2px;
+	}
+
+	.schedule-chip-slot {
+		display: inline-flex;
+		min-width: 0;
+		overflow: hidden;
+	}
+
+	.composer-toolbar {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		padding: 2px 8px 8px;
+	}
+
+	.toolbar-left,
+	.toolbar-right {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	.toolbar-right {
+		margin-left: auto;
+		gap: 4px;
 	}
 
 	.save-split {
@@ -1497,11 +2047,6 @@
 
 	.save-main:hover:not(:disabled) {
 		background: color-mix(in oklch, var(--on-brand) 12%, transparent);
-		color: var(--on-brand);
-	}
-
-	.save-main:active:not(:disabled) {
-		background: color-mix(in oklch, var(--on-brand) 20%, transparent);
 		color: var(--on-brand);
 	}
 
@@ -1546,12 +2091,6 @@
 		--icon-size: 12px;
 	}
 
-	.schedule-chip-slot {
-		display: inline-flex;
-		min-width: 0;
-		overflow: hidden;
-	}
-
 	.run-menu {
 		display: flex;
 		flex-direction: column;
@@ -1563,17 +2102,17 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
+		width: 100%;
 		padding: 6px 8px;
 		border: none;
 		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink);
-		text-align: left;
-		cursor: pointer;
 		font-family: var(--font-ui);
 		font-size: var(--text-body);
+		text-align: left;
+		cursor: pointer;
 		transition: background-color var(--dur-fast) var(--ease-out);
-		width: 100%;
 	}
 
 	.run-option:hover:not(:disabled) {
@@ -1589,9 +2128,9 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+		flex-shrink: 0;
 		color: var(--ink-muted);
 		--icon-size: 14px;
-		flex-shrink: 0;
 	}
 
 	.run-title {
@@ -1599,270 +2138,40 @@
 		font-weight: 450;
 	}
 
-	.group-title {
-		padding: 4px 8px 2px;
-		font-size: var(--text-xs);
-		color: var(--ink-faint);
-		font-weight: 500;
+	@media (prefers-reduced-motion: reduce) {
+		.delete-btn,
+		.delete-confirm-text,
+		.delete-progress,
+		.head-return,
+		.header-icon-btn,
+		.save-main,
+		:global(.menu-button.save-split-trigger),
+		.run-option {
+			transition: none !important;
+			animation: none !important;
+		}
 	}
 
-	.separator {
-		height: 1px;
-		margin: 3px 4px;
-		background: var(--line);
-	}
+	@media (max-width: 560px) {
+		.task-editor {
+			width: calc(100% - 12px);
+			margin-bottom: 6px;
+		}
 
-	.option-detail {
-		margin-left: auto;
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		font-variant-numeric: tabular-nums;
-	}
+		.task-composer {
+			padding: 6px 6px 3px;
+		}
 
-	.custom {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: 4px 8px;
-	}
+		.head-return-label {
+			display: none;
+		}
 
-	.custom-label {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		flex: 1;
-		font-size: var(--text-xs);
-		color: var(--ink-muted);
-	}
+		.task-state {
+			display: none;
+		}
 
-	.custom-input {
-		height: 26px;
-		padding: 0 6px;
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-md);
-		background: var(--bg-base);
-		color: var(--ink);
-		font: inherit;
-		font-size: var(--text-xs);
-		font-variant-numeric: tabular-nums;
+		.save-main kbd {
+			display: none;
+		}
 	}
-
-	.custom-input[aria-invalid='true'] {
-		border-color: var(--danger);
-	}
-
-	.custom-ok {
-		height: 26px;
-		align-self: flex-end;
-		font-size: var(--text-xs);
-	}
-
-	.option-remove:hover:not(:disabled) {
-		background: color-mix(in oklab, var(--danger) 10%, transparent);
-		color: var(--danger);
-	}
-
-	.option-remove .run-icon {
-		color: var(--danger);
-	}
-
-	.task-section {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-3);
-	}
-
-	.section-head {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-	}
-
-	.section-title {
-		margin: 0;
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.section-count {
-		font-size: var(--text-meta);
-		color: var(--ink-faint);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.manage-btn {
-		margin-left: auto;
-	}
-
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		min-width: 0;
-	}
-
-	.field-label {
-		font-size: var(--text-label);
-		font-weight: 500;
-		color: var(--ink-muted);
-	}
-
-
-	/* La colonna dell'editor si restringe da sola: il punto di rottura segue
-	   la larghezza reale dei campi, non quella della finestra. */
-	.run-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-		gap: var(--space-4);
-		align-items: start;
-	}
-
-	.model-context {
-		margin: 0;
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 10px;
-		font-size: var(--text-meta);
-		color: var(--ink-faint);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.context-usage {
-		color: var(--warn);
-	}
-
-	.frequent {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		width: 100%;
-		margin-top: 2px;
-	}
-
-	.frequent-label {
-		font-size: var(--text-caption);
-		font-weight: 500;
-		color: var(--ink-faint);
-	}
-
-	.chip-row {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-
-	.chip-check {
-		display: inline-flex;
-		--icon-size: 12px;
-	}
-
-	.chip-text {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.chip-meta {
-		flex-shrink: 0;
-		color: var(--ink-faint);
-	}
-
-	/* Su --bg-active --ink-faint scende a 3,96:1: la chip scelta usa --ink-muted. */
-	:global(.ui-chip[aria-pressed='true']) .chip-meta {
-		color: var(--ink-muted);
-	}
-
-	.thinking-field {
-		position: relative;
-		display: flex;
-		align-items: center;
-		height: 30px;
-		--slider-ring: var(--bg-sunken);
-	}
-
-	.thinking-field :global(.reasoning-slider) {
-		width: 100%;
-		gap: 0;
-	}
-
-	.thinking-field :global(.level-name) {
-		position: absolute;
-		right: 0;
-		bottom: calc(100% + 6px);
-		font-size: var(--text-label);
-		line-height: inherit;
-	}
-
-	.capsules-row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--space-2);
-		padding-top: var(--space-3);
-		border-top: 1px solid var(--line);
-	}
-
-	.option-capsule {
-		flex: 0 1 auto;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		height: 30px;
-		padding: 0 14px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-full);
-		background: var(--bg-base);
-		color: var(--ink-muted);
-		cursor: pointer;
-		font-family: var(--font-ui);
-		font-size: var(--text-label);
-		font-weight: 500;
-		white-space: nowrap;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
-	}
-
-	.option-capsule:hover {
-		background: var(--bg-hover);
-		border-color: var(--line-strong);
-		color: var(--ink);
-	}
-
-	.option-capsule.active {
-		background: color-mix(in oklch, var(--brand) 14%, var(--bg-base));
-		border-color: color-mix(in oklch, var(--brand) 55%, var(--line));
-		color: var(--brand-ink);
-		font-weight: 550;
-	}
-
-	.option-capsule.active:hover {
-		background: color-mix(in oklch, var(--brand) 20%, var(--bg-base));
-		border-color: color-mix(in oklch, var(--brand) 70%, var(--line));
-		color: var(--brand-ink);
-	}
-
-	.capsule-label {
-		display: inline-block;
-		white-space: nowrap;
-	}
-	.directive-notice {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		font-size: var(--text-label);
-		color: var(--ink);
-	}
-
-	.notice-text {
-		min-width: 0;
-	}
-
-	.notice-text.muted {
-		color: var(--ink-muted);
-	}
-
 </style>

@@ -52,7 +52,7 @@ export function isExcludedPath(path: string): boolean {
  * a ritroso dalla cronologia dei tool della sessione.
  */
 export function extractTouchedFilesFromTranscript(
-	entries: Array<{ kind: string; args?: unknown }>
+	entries: ReadonlyArray<{ kind: string; args?: unknown }>
 ): string[] {
 	const touched: string[] = [];
 	const seen = new Set<string>();

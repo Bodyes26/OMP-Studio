@@ -99,6 +99,7 @@
 				<span class="goal-duration font-mono">{durationLabel}</span>
 			</div>
 
+			{#if confirmingDrop || (goal.status === 'active' && onPause) || ((goal.status === 'paused' || goal.status === 'budget-limited') && onResume) || onDrop}
 			<div class="goal-actions">
 				{#if confirmingDrop}
 					<div class="goal-confirm-inline" role="alert">
@@ -125,7 +126,7 @@
 						</button>
 					</div>
 				{:else}
-					{#if goal.status === 'active'}
+					{#if goal.status === 'active' && onPause}
 						<button
 							type="button"
 							class="goal-btn action-pause"
@@ -135,7 +136,7 @@
 							<span class="action-icon"><IconPause /></span>
 							<span>{m.chat_v2_tray_goal_action_pause()}</span>
 						</button>
-					{:else if goal.status === 'paused' || goal.status === 'budget-limited'}
+					{:else if (goal.status === 'paused' || goal.status === 'budget-limited') && onResume}
 						<button
 							type="button"
 							class="goal-btn action-resume"
@@ -147,18 +148,21 @@
 						</button>
 					{/if}
 
-					<button
-						type="button"
-						class="goal-btn action-drop"
-						onclick={() => (confirmingDrop = true)}
-						title={m.chat_v2_tray_goal_action_drop()}
-						aria-label={m.chat_v2_tray_goal_action_drop()}
-					>
-						<span class="action-icon"><IconTrash /></span>
-						<span>{m.chat_v2_tray_goal_action_drop()}</span>
-					</button>
+					{#if onDrop}
+						<button
+							type="button"
+							class="goal-btn action-drop"
+							onclick={() => (confirmingDrop = true)}
+							title={m.chat_v2_tray_goal_action_drop()}
+							aria-label={m.chat_v2_tray_goal_action_drop()}
+						>
+							<span class="action-icon"><IconTrash /></span>
+							<span>{m.chat_v2_tray_goal_action_drop()}</span>
+						</button>
+					{/if}
 				{/if}
 			</div>
+			{/if}
 		</div>
 
 		<Tooltip text={goal.objective} placement="top" offset={6}>
@@ -170,13 +174,14 @@
 </section>
 
 <style>
+	/* Vive dentro il dock compatto del composer: niente bordo o fondo proprio. */
 	.goal-tray-section {
-		border-bottom: 1px solid var(--line);
-		background: color-mix(in oklch, var(--bg-raised) 70%, transparent);
+		border-bottom: 0;
+		background: transparent;
 	}
 
 	.goal-tray-content {
-		padding: var(--space-2, 8px) var(--space-3, 12px);
+		padding: var(--space-1, 4px) 0 var(--space-1, 4px);
 		display: flex;
 		flex-direction: column;
 		gap: 6px;

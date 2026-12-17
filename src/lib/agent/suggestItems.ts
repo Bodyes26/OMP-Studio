@@ -7,6 +7,7 @@
 import type { AvailableCommand } from './wire';
 import type { RankedFileItem } from './fileMention';
 import type { SuggestionItem } from './components/SuggestPanel.svelte';
+import type { ReferenceKind } from './referenceSyntax.ts';
 
 /** Larghezza della palette: deve coincidere con .suggest-panel in SuggestPanel.svelte. */
 export const SUGGEST_WIDTH = 440;
@@ -32,6 +33,30 @@ export function commandSuggestions(commands: AvailableCommand[], query: string):
 
 export function fileSuggestions(ranked: RankedFileItem[]): SuggestionItem[] {
 	return ranked.map((item) => ({ kind: 'file', item, hits: [] }));
+}
+
+/** Voce di riferimento pronta per la palette unificata: label e wire text. */
+export interface ReferenceSuggestionInput {
+	category: ReferenceKind;
+	/** Locator stabile dell'oggetto (senza prefisso `@ref:`). */
+	id: string;
+	label: string;
+	/** Testo wire canonico inserito nel composer. */
+	wire: string;
+	hint?: string;
+	hits?: number[];
+}
+
+export function referenceSuggestionsFrom(inputs: readonly ReferenceSuggestionInput[]): SuggestionItem[] {
+	return inputs.map((item) => ({
+		kind: 'reference',
+		category: item.category,
+		id: item.id,
+		label: item.label,
+		wire: item.wire,
+		...(item.hint ? { hint: item.hint } : {}),
+		hits: item.hits ?? []
+	}));
 }
 
 /** Vero se `name` (con o senza prefisso `skill:`) e' una skill del catalogo. */

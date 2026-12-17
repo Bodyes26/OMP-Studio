@@ -1,23 +1,26 @@
 <!--
-  ComposerTray.svelte (Gate R32 — C13/C14).
+  ComposerTray.svelte (Gate R32 — C13/C14, Conversazione III).
 
-  Vassoio sopra il composer: stato vivo del turno (todo, subagenti, coda, domanda ridotta).
-  Todo e subagenti partono chiusi e si aprono solo a mano: aperti d'ufficio rubavano
-  spazio al transcript a ogni turno. La coda si apre da sola se e' l'unica sezione
-  (AutoOpen con sync); con domanda aperta le sezioni si compattano. Apertura e chiusura
-  in altezza (Lingering + classi .tray-in/.tray-out + .tray-fold-inner). Annunci aria-live mantenuti.
+  Stato vivo del turno integrato nel composer: una barra compatta con le sole
+  superfici popolate (obiettivo, todo, subagenti, coda) e un pannello espandibile
+  che mostra i contenuti reali e le azioni esistenti. Quando il composer ospita una
+  scheda domanda, le superfici si riducono a una riga di traccia non interattiva.
+  Apertura e chiusura in altezza (Lingering + .tray-in/.tray-out); gli annunci
+  aria-live restano una regione per sezione.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { onDestroy } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { AutoOpen, Lingering } from '../motionState.svelte';
+	import { AutoOpen, Lingering, motionReduced } from '../motionState.svelte';
 	import type { AgentProgress, Goal, TodoItem, TodoPhase } from '../wire';
 	import { describeSubagentActivity, formatTrayDuration } from '../subagentActivity';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import GoalTray from './GoalTray.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
+	import { flip } from 'svelte/animate';
+	import { scale } from 'svelte/transition';
 	import {
 		IconAside,
 		IconChevronRight,
@@ -28,6 +31,7 @@
 		IconSchedule,
 		IconSubagents,
 		IconStop,
+		IconTarget
 	} from '#lib/icons.ts';
 
 	export interface QuestionMinimized {
@@ -57,7 +61,6 @@
 		waitResetLabel?: string;
 		onWaitReset?: () => void;
 	}
-
 
 	let {
 		phases = [],
@@ -93,6 +96,8 @@
 		btw?: BtwTrayInfo;
 	}>();
 
+	const dockId = $props.id();
+
 	// --- Statistiche Todo ---
 	const allTasks = $derived(phases.flatMap((p: TodoPhase) => p.tasks ?? []));
 	const completedCount = $derived(allTasks.filter((t: TodoItem) => t.status === 'completed').length);
@@ -105,6 +110,7 @@
 		return m.chat_v2_tray_todo_ready();
 	});
 	const ringValue = $derived(totalCount > 0 ? completedCount / totalCount : 0);
+	const ringCircumference = 2 * Math.PI * 7;
 	const todoAnnounce = $derived(
 		m.task_row_aggregate_announcement({
 			completed: completedCount,
@@ -120,25 +126,19 @@
 		let completed = 0;
 		let failed = 0;
 		let pending = 0;
-		let calls = 0;
-		let totalMs = 0;
 		for (const sub of subagents as AgentProgress[]) {
 			if (sub.status === 'running') running += 1;
 			else if (sub.status === 'completed') completed += 1;
 			else if (sub.status === 'failed' || sub.status === 'aborted') failed += 1;
 			if (sub.status === 'pending') pending += 1;
-			calls += sub.toolCount ?? (sub.recentTools?.length ?? 0);
-			totalMs += sub.durationMs ?? 0;
 		}
-		return { running, completed, failed, pending, calls, totalMs };
+		return { running, completed, failed, pending };
 	});
 	const runningCount = $derived(subagentStats.running);
 	const subDoneCount = $derived(subagentStats.completed);
 	const failedCount = $derived(subagentStats.failed);
 	const waitingCount = $derived(subagentStats.pending);
 	const subLive = $derived(runningCount > 0 || waitingCount > 0);
-	const subCalls = $derived(subagentStats.calls);
-	const subTotalMs = $derived(subagentStats.totalMs);
 	const subagentsAnnounce = $derived(
 		m.task_row_aggregate_subagents({
 			running: runningCount,
@@ -159,7 +159,7 @@
 		return { tool: described.tool, args: described.args, running: described.running };
 	}
 
-	// --- Visibilita' sezioni (alive: gli incompleti restano visibili anche a idle) ---
+	// --- Visibilita' superfici (solo popolate) ---
 	const hasGoal = $derived(goal !== null && goal !== undefined && goal.status !== 'dropped');
 	const hasTodo = $derived(phases.length > 0 && totalCount > 0);
 	const hasSubs = $derived(subagents.length > 0);
@@ -167,8 +167,9 @@
 	const asking = $derived(questionOpen || questionMinimized !== undefined);
 	let quotaDetailsOpen = $state(false);
 	const hasSections = $derived(hasGoal || hasTodo || hasSubs || hasQueue);
+	const hasSurfaces = $derived(hasTodo || hasSubs || hasQueue || hasGoal);
 	// Compatto solo a scheda aperta: ridotta, la domanda e' gia' una riga
-	// d'attenzione e le sezioni tornano consultabili.
+	// d'attenzione e le superfici tornano consultabili.
 	const compactForAsk = $derived(questionOpen && questionMinimized === undefined && hasSections);
 	const compactSummaryText = $derived.by(() => {
 		const parts: string[] = [];
@@ -188,32 +189,105 @@
 		return parts.join(' · ');
 	});
 
-	// Todo e subagenti: solo scelta manuale, chiusi di default.
-	let subsOpen = $state(false);
-	let todoOpen = $state(false);
-	// La coda si apre da sola quando e' l'unica sezione e non c'e' domanda aperta.
+	// Una sola superficie aperta alla volta. Todo, subagenti e obiettivo partono
+	// chiusi; la coda si apre da sola solo se e' l'unica superficie e non c'e'
+	// una domanda aperta, cosi' resta visibile lo stato del turno.
+	type DockPanel = 'goal' | 'todo' | 'subs' | 'queue';
+	let manualPanel = $state<Exclude<DockPanel, 'queue'> | null>(null);
 	const queueOpen = new AutoOpen(false);
 
-	$effect.pre(() => {
-		queueOpen.sync(hasQueue && !hasSubs && !hasTodo && !asking);
+	const activePanel = $derived.by((): DockPanel | null => {
+		if (manualPanel === 'goal' && hasGoal) return 'goal';
+		if (manualPanel === 'todo' && hasTodo) return 'todo';
+		if (manualPanel === 'subs' && hasSubs) return 'subs';
+		if (queueOpen.open && hasQueue) return 'queue';
+		return null;
 	});
 
-	// Lingering per uscita con chiusura in altezza
+	$effect.pre(() => {
+		if (manualPanel === 'goal' && !hasGoal) manualPanel = null;
+		if (manualPanel === 'todo' && !hasTodo) manualPanel = null;
+		if (manualPanel === 'subs' && !hasSubs) manualPanel = null;
+	});
+	$effect.pre(() => {
+		queueOpen.sync(hasQueue && !hasTodo && !hasSubs && !hasGoal && !asking && !compactForAsk);
+	});
+
+	function togglePanel(panel: DockPanel) {
+		if (panel === 'queue') {
+			if (activePanel === 'queue') {
+				manualPanel = null;
+				if (queueOpen.open) queueOpen.toggle();
+			} else {
+				manualPanel = null;
+				if (!queueOpen.open) queueOpen.toggle();
+			}
+			return;
+		}
+		if (activePanel === panel) {
+			manualPanel = null;
+			if (queueOpen.open) queueOpen.toggle();
+		} else {
+			manualPanel = panel;
+			if (queueOpen.open) queueOpen.toggle();
+		}
+	}
+
+	// Voci della barra: compaiono solo se la superficie ha dati reali.
+	const dockTabs = $derived.by(() => {
+		const tabs: { id: DockPanel; label: string; count: string }[] = [];
+		if (hasGoal) tabs.push({ id: 'goal', label: m.chat_v2_tray_goal_title(), count: '' });
+		if (hasTodo) {
+			tabs.push({
+				id: 'todo',
+				label: m.chat_v2_tray_todo_title(),
+				count: `${completedCount}/${totalCount}`
+			});
+		}
+		if (hasSubs) {
+			tabs.push({
+				id: 'subs',
+				label: subLive ? m.chat_v2_tray_subagents_running() : m.chat_v2_tray_subagents_completed(),
+				count: `${subDoneCount}/${subagents.length}`
+			});
+		}
+		if (hasQueue) tabs.push({ id: 'queue', label: m.chat_v2_tray_queue_title(), count: String(queueCount) });
+		return tabs;
+	});
+
+	// Statistica in linea accanto alle linguette: attenzione all'attivita' in
+	// corso senza duplicare il pannello aperto. Se non c'e' nulla da dire, la
+	// riga non viene disegnata (stato integrato solo se popolato).
+	const runningSubStatus = $derived.by(() => {
+		const running = (subagents as AgentProgress[]).find((s) => s.status === 'running');
+		if (!running) return '';
+		const activity = currentActivity(running);
+		if (activity?.tool) {
+			// Stesso formato compatto del transcript: nome e strumento, senza
+			// inventare etichette che non arrivano dal runtime.
+			const args = activity.args ? ` ${activity.args}` : '';
+			return `${activity.tool}${args}`;
+		}
+		return running.lastIntent ?? running.task ?? '';
+	});
+	const dockStatusText = $derived.by(() => {
+		if (compactForAsk) return '';
+		if (hasTodo && activePanel !== 'todo') return currentTodo;
+		if (hasSubs && subLive && activePanel !== 'subs') {
+			return runningSubStatus || m.chat_v2_tray_subagents_running();
+		}
+		return '';
+	});
+
+	// Lingering per uscita con chiusura in altezza.
 	const goalLinger = new Lingering<Goal>();
 	const todoLinger = new Lingering<TodoPhase[]>();
 	const subsLinger = new Lingering<AgentProgress[]>();
 	const queueLinger = new Lingering<number>();
 	const askLinger = new Lingering<QuestionMinimized>();
 	const btwLinger = new Lingering<BtwTrayInfo>();
-	// Corpo delle sezioni: resta montato per l'animazione di chiusura.
-	const todoBodyLinger = new Lingering<true>();
-	const subsBodyLinger = new Lingering<true>();
-	$effect(() => {
-		todoBodyLinger.update(todoOpen ? true : undefined);
-	});
-	$effect(() => {
-		subsBodyLinger.update(subsOpen ? true : undefined);
-	});
+	const panelLinger = new Lingering<DockPanel>();
+
 	$effect(() => {
 		goalLinger.update(hasGoal && goal ? goal : undefined);
 		todoLinger.update(hasTodo ? phases : undefined);
@@ -230,6 +304,9 @@
 	$effect(() => {
 		btwLinger.update(btw);
 	});
+	$effect.pre(() => {
+		panelLinger.update(activePanel ?? undefined);
+	});
 	onDestroy(() => {
 		goalLinger.dispose();
 		todoLinger.dispose();
@@ -237,8 +314,22 @@
 		queueLinger.dispose();
 		askLinger.dispose();
 		btwLinger.dispose();
-		todoBodyLinger.dispose();
-		subsBodyLinger.dispose();
+		panelLinger.dispose();
+	});
+
+	const panelLabel = $derived.by(() => {
+		switch (panelLinger.shown) {
+			case 'goal':
+				return m.chat_v2_tray_goal_title();
+			case 'todo':
+				return m.chat_v2_tray_todo_title();
+			case 'subs':
+				return m.chat_v2_tray_subagents_running();
+			case 'queue':
+				return m.chat_v2_tray_queue_title();
+			default:
+				return m.chat_v2_tray_aria_label();
+		}
 	});
 
 	const anyShown = $derived(
@@ -267,10 +358,18 @@
 {#if anyShown}
 	<div class={allLeaving ? 'tray-out' : 'tray-in'}>
 		<div class="tray-fold-inner">
-			<div class="composer-tray" role="region" aria-label={m.chat_v2_tray_aria_label()}>
+			<div class="composer-dock" role="region" aria-label={m.chat_v2_tray_aria_label()}>
+				<!-- Annunci: una regione per sezione, non una per riga. -->
+				{#if hasTodo}
+					<div class="sr-only" aria-live="polite" aria-atomic="true">{todoAnnounce}</div>
+				{/if}
+				{#if hasSubs}
+					<div class="sr-only" aria-live="polite" aria-atomic="true">{subagentsAnnounce}</div>
+				{/if}
+
 				<!-- Riga attenzione quota -->
 				{#if quota}
-					<div class="tray-in">
+					<div class="dock-block tray-in">
 						<div class="tray-fold-inner">
 							<div class="quota-attention-row" role="region" aria-label={quota.title}>
 								<div class="sr-only" aria-live="polite">{quota.title}</div>
@@ -318,7 +417,7 @@
 												onclick={() => (quotaDetailsOpen = !quotaDetailsOpen)}
 											>
 												{m.chat_v2_tray_quota_details()}
-												<span class="tray-chevron" class:open={quotaDetailsOpen} aria-hidden="true">
+												<span class="dock-chevron" class:open={quotaDetailsOpen} aria-hidden="true">
 													<IconChevronUp />
 												</span>
 											</button>
@@ -353,281 +452,225 @@
 				{/if}
 
 				{#if compactForAsk}
-					<!-- Riga traccia compatta quando la scheda domanda e' aperta (non ridotta) -->
-					<div class="tray-in">
-						<div class="tray-fold-inner">
-							<section class="tray-section">
-								<div class="compact-trace-row" role="status" aria-label={compactSummaryText}>
-									{#if hasTodo}
-										<div class="sr-only" aria-live="polite" aria-atomic="true">{todoAnnounce}</div>
-									{/if}
-									{#if hasSubs}
-										<div class="sr-only" aria-live="polite" aria-atomic="true">{subagentsAnnounce}</div>
-									{/if}
-									{#if hasSubs}
-										<span class="compact-part">
-											{#if subLive}
-												<span class="text-shimmer">{m.chat_v2_tray_subagents_running()}</span>
-											{:else}
-												<span>{m.chat_v2_tray_subagents_completed()}</span>
-											{/if}
-											<span class="compact-count">{subDoneCount}/{subagents.length}</span>
-										</span>
-									{/if}
-									{#if hasSubs && hasTodo}
-										<span class="compact-sep" aria-hidden="true">·</span>
-									{/if}
-									{#if hasTodo}
-										<span class="compact-part">
-											<span>{m.chat_v2_tray_todo_title()}</span>
-											<span class="compact-count">{completedCount}/{totalCount}</span>
-										</span>
-									{/if}
-									{#if (hasSubs || hasTodo) && hasQueue}
-										<span class="compact-sep" aria-hidden="true">·</span>
-									{/if}
-									{#if hasQueue}
-										<span class="compact-part">
-											<span>{m.chat_v2_tray_queue_title()}</span>
-											<span class="compact-count">{queueCount}</span>
-										</span>
-									{/if}
-								</div>
-							</section>
-						</div>
+					<!-- Traccia compatta con domanda aperta: solo lettura, nessun
+					     controllo finto; la scheda domanda sostituisce il composer. -->
+					<div class="dock-block compact-trace-row" role="status" aria-label={compactSummaryText}>
+						{#if hasSubs}
+							<span class="compact-part">
+								{#if subLive}
+									<span class="text-shimmer">{m.chat_v2_tray_subagents_running()}</span>
+								{:else}
+									<span>{m.chat_v2_tray_subagents_completed()}</span>
+								{/if}
+								<span class="compact-count">{subDoneCount}/{subagents.length}</span>
+							</span>
+						{/if}
+						{#if hasSubs && hasTodo}
+							<span class="compact-sep" aria-hidden="true">·</span>
+						{/if}
+						{#if hasTodo}
+							<span class="compact-part">
+								<span>{m.chat_v2_tray_todo_title()}</span>
+								<span class="compact-count">{completedCount}/{totalCount}</span>
+							</span>
+						{/if}
+						{#if (hasSubs || hasTodo) && hasQueue}
+							<span class="compact-sep" aria-hidden="true">·</span>
+						{/if}
+						{#if hasQueue}
+							<span class="compact-part">
+								<span>{m.chat_v2_tray_queue_title()}</span>
+								<span class="compact-count">{queueCount}</span>
+							</span>
+						{/if}
 					</div>
 				{:else}
-				<!-- Sezione Obiettivo (Goal) -->
-				{#if goalLinger.shown !== undefined}
-					<div class={goalLinger.leaving ? 'tray-out' : 'tray-in'}>
-						<div class="tray-fold-inner">
-							<GoalTray
-								goal={goalLinger.shown}
-								onPause={onPauseGoal}
-								onResume={onResumeGoal}
-								onDrop={onDropGoal}
-							/>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Sezione Todo -->
-				{#if todoLinger.shown !== undefined}
-					<div class={todoLinger.leaving ? 'tray-out' : 'tray-in'}>
-						<div class="tray-fold-inner">
-							<section class="tray-section">
-								<div class="sr-only" aria-live="polite" aria-atomic="true">{todoAnnounce}</div>
-								<button
-									type="button"
-									class="tray-header"
-									aria-expanded={todoOpen}
-									onclick={() => (todoOpen = !todoOpen)}
-								>
-									<svg viewBox="0 0 18 18" class="ring" aria-hidden="true">
-										<circle cx="9" cy="9" r="7" fill="none" class="ring-bg" />
-										<circle
-											cx="9"
-											cy="9"
-											r="7"
-											fill="none"
-											class="ring-fg"
-											stroke-dasharray={2 * Math.PI * 7}
-											stroke-dashoffset={2 * Math.PI * 7 * (1 - ringValue)}
-										/>
-									</svg>
-									<span class="tray-title">{m.chat_v2_tray_todo_title()}</span>
-									<span class="tray-count">{completedCount}/{totalCount}</span>
-									{#if !todoOpen}
-										<span class="tray-current">{currentTodo}</span>
-									{/if}
-									{#if reminder}
-										<span
-											class="tray-badge-reminder"
-											class:stalled={reminder.attempt >= reminder.max}
-											title={m.chat_v2_tray_reminder_title({ attempt: reminder.attempt, max: reminder.max })}
-										>
-											<span class="tray-reminder-icon" aria-hidden="true"><IconLoop /></span>
-											{reminder.attempt}/{reminder.max}
-										</span>
-									{/if}
-									<span class="tray-chevron" class:open={todoOpen} aria-hidden="true">
-										<IconChevronUp />
-									</span>
-								</button>
-								{#if todoBodyLinger.shown !== undefined}
-									<div class={todoBodyLinger.leaving ? 'tray-out' : 'tray-in'}>
-									<div class="tray-fold-inner">
-									<div class="tray-body">
-										{#each todoLinger.shown as phase, pIdx (phase.id ?? phase.name ?? pIdx)}
-											<div class="todo-phase">
-												<div class="todo-phase-name">{phase.name}</div>
-												{#each phase.tasks ?? [] as task, tIdx (task.id ?? `${pIdx}-${tIdx}`)}
-													<div
-														class="todo-row"
-														class:done={task.status === 'completed'}
-														class:active={task.status === 'in_progress'}
-													>
-														<span class="todo-mark" aria-hidden="true">
-															<StatusMark
-																status={task.status === 'abandoned' ? 'failed' : task.status}
-																active={!todoLinger.leaving && !allLeaving}
-															/>
-														</span>
-														<span class="todo-text">{task.content}</span>
-													</div>
-												{/each}
-											</div>
-										{/each}
-									</div>
-									</div>
-									</div>
-								{/if}
-							</section>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Sezione Subagenti -->
-				{#if subsLinger.shown !== undefined}
-					<div class={subsLinger.leaving ? 'tray-out' : 'tray-in'}>
-						<div class="tray-fold-inner">
-							<section class="tray-section">
-								<div class="sr-only" aria-live="polite" aria-atomic="true">{subagentsAnnounce}</div>
-								<button
-									type="button"
-									class="tray-header"
-									aria-expanded={subsOpen}
-									onclick={() => (subsOpen = !subsOpen)}
-								>
-									<span class="tray-icon" aria-hidden="true"><IconSubagents /></span>
-									<span class="tray-title">
-										{#if subLive}
-											<span class="text-shimmer">{m.chat_v2_tray_subagents_running()}</span>
-										{:else}
-											{m.chat_v2_tray_subagents_completed()}
+					{#if hasSurfaces}
+						<div class="dock-block dock-bar">
+							<div class="dock-tabs" role="group" aria-label={m.chat_v2_tray_aria_label()}>
+								{#each dockTabs as tab (tab.id)}
+									<button
+										type="button"
+										id={`${dockId}-tab-${tab.id}`}
+										class="dock-tab"
+										aria-expanded={activePanel === tab.id}
+										aria-controls={activePanel === tab.id ? `${dockId}-panel` : undefined}
+										onclick={() => togglePanel(tab.id)}
+										animate:flip={{ duration: motionReduced() ? 0 : 180 }}
+										in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
+										out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
+									>
+										{#if tab.id === 'goal'}
+											<span class="dock-tab-icon" aria-hidden="true"><IconTarget /></span>
+										{:else if tab.id === 'todo'}
+											<svg viewBox="0 0 18 18" class="dock-ring" aria-hidden="true">
+												<circle cx="9" cy="9" r="7" class="dock-ring-bg" />
+												<circle
+													cx="9"
+													cy="9"
+													r="7"
+													class="dock-ring-fg"
+													stroke-dasharray={ringCircumference}
+													stroke-dashoffset={ringCircumference * (1 - ringValue)}
+												/>
+											</svg>
+										{:else if tab.id === 'subs'}
+											<span class="dock-tab-icon" aria-hidden="true"><IconSubagents /></span>
+										{:else if tab.id === 'queue'}
+											<span class="dock-tab-icon" aria-hidden="true"><IconQueue /></span>
 										{/if}
-									</span>
-									<span class="tray-count">{subDoneCount}/{subsLinger.shown.length}</span>
-									{#if waitingCount > 0}
-										<span class="tray-badge-waiting">
-											{m.chat_v2_tray_subagents_waiting({ count: waitingCount })}
+										<span class="dock-tab-title">{tab.label}</span>
+										{#if tab.count}
+											<span class="dock-tab-count">{tab.count}</span>
+										{/if}
+										{#if tab.id === 'todo' && reminder}
+											<span
+												class="dock-badge-reminder"
+												class:stalled={reminder.attempt >= reminder.max}
+												title={m.chat_v2_tray_reminder_title({ attempt: reminder.attempt, max: reminder.max })}
+											>
+												<span class="dock-reminder-icon" aria-hidden="true"><IconLoop /></span>
+												{reminder.attempt}/{reminder.max}
+											</span>
+										{/if}
+										{#if tab.id === 'subs' && waitingCount > 0}
+											<span class="dock-badge-waiting">
+												{m.chat_v2_tray_subagents_waiting({ count: waitingCount })}
+											</span>
+										{/if}
+										<span class="dock-chevron" class:open={activePanel === tab.id} aria-hidden="true">
+											<IconChevronUp />
 										</span>
-									{/if}
-									<span class="tray-meta">{m.chat_v2_tray_subagents_calls({ calls: subCalls })}{#if subTotalMs > 0} · {fmtDuration(subTotalMs)}{/if}</span>
-									<span class="tray-chevron" class:open={subsOpen} aria-hidden="true">
-										<IconChevronUp />
-									</span>
-								</button>
-								{#if subsBodyLinger.shown !== undefined}
-									<div class={subsBodyLinger.leaving ? 'tray-out' : 'tray-in'}>
-									<div class="tray-fold-inner">
-									<div class="tray-body tray-body-agents">
-										{#each subsLinger.shown as sub, idx (sub.id ?? sub.index ?? idx)}
-											{@const activity = currentActivity(sub)}
-											<div class="agent-row" class:finished={sub.status === 'completed'}>
-												<span class="agent-mark" aria-hidden="true">
-													<StatusMark
-														status={sub.status ?? 'pending'}
-														active={!subsLinger.leaving && !allLeaving}
-													/>
-												</span>
-												{#if sub.id && onOpenSubagent}
-													<button
-														type="button"
-														class="agent-name agent-name-btn"
-														title={sub.task ?? sub.assignment ?? sub.description ?? sub.id}
-														onclick={() => sub.id && onOpenSubagent?.(sub.id)}
-													>
-														{sub.id}
-													</button>
-												{:else}
-													<span class="agent-name" title={sub.task ?? sub.assignment ?? sub.description ?? ''}>
-														{sub.id ?? sub.agent ?? 'subagent'}
-													</span>
-												{/if}
-												<span class="agent-activity">
-													{#if sub.status === 'completed'}
-														<span class="agent-result">{sub.lastIntent ?? sub.task ?? ''}</span>
-													{:else if activity?.tool}
-														<span class="agent-tool" class:running={activity.running}>
-															{activity.tool}
-														</span>
-														{#if activity.args}
-															<span class="agent-args">{activity.args}</span>
-														{/if}
-													{:else if sub.lastIntent}
-														<span class="agent-intent">{sub.lastIntent}</span>
-													{:else}
-														<span class="agent-idle">
-															{sub.status === 'pending' ? m.chat_v2_tray_subagent_queued() : m.chat_v2_tray_subagent_starting()}
-														</span>
+									</button>
+								{/each}
+							</div>
+							{#if dockStatusText}
+								<span class="dock-status" title={dockStatusText}>
+									<span class="dock-status-text">{dockStatusText}</span>
+								</span>
+							{/if}
+						</div>
+					{/if}
+
+					{#if panelLinger.shown !== undefined}
+						<div class="dock-block dock-panel-wrap" class:tray-out={panelLinger.leaving} class:tray-in={!panelLinger.leaving}>
+							<div class="tray-fold-inner">
+								<div class="dock-panel" id={`${dockId}-panel`} role="region" aria-label={panelLabel}>
+									{#if panelLinger.shown === 'goal' && goalLinger.shown}
+										<GoalTray
+											goal={goalLinger.shown}
+											onPause={onPauseGoal}
+											onResume={onResumeGoal}
+											onDrop={onDropGoal}
+										/>
+									{:else if panelLinger.shown === 'todo' && todoLinger.shown}
+										{#each todoLinger.shown as phase, pIdx (phase.id ?? phase.name ?? pIdx)}
+											{@const tasks = phase.tasks ?? []}
+											{#if tasks.length > 0}
+												<div class="todo-phase">
+													{#if phase.name}
+														<div class="todo-phase-name">{phase.name}</div>
 													{/if}
-												</span>
-												{#if sub.durationMs !== undefined || (sub.toolCount ?? 0) > 0}
-													<span class="agent-meta">
-														{sub.toolCount ?? sub.recentTools?.length ?? 0}
-														{#if sub.durationMs !== undefined} · {fmtDuration(sub.durationMs)}{/if}
+													{#each tasks as task, tIdx (task.id ?? `${pIdx}-${tIdx}`)}
+														<div
+															class="todo-row"
+															class:done={task.status === 'completed'}
+															class:active={task.status === 'in_progress'}
+														>
+															<span class="todo-mark" aria-hidden="true">
+																<StatusMark
+																	status={task.status === 'abandoned' ? 'failed' : task.status}
+																	active={!todoLinger.leaving && !allLeaving && !panelLinger.leaving}
+																/>
+															</span>
+															<span class="todo-text">{task.content}</span>
+														</div>
+													{/each}
+												</div>
+											{/if}
+										{/each}
+									{:else if panelLinger.shown === 'subs' && subsLinger.shown}
+										<div class="dock-agents">
+											{#each subsLinger.shown as sub, idx (sub.id ?? sub.index ?? idx)}
+												{@const activity = currentActivity(sub)}
+												<div class="agent-row" class:finished={sub.status === 'completed'}>
+													<span class="agent-mark" aria-hidden="true">
+														<StatusMark
+															status={sub.status ?? 'pending'}
+															active={!subsLinger.leaving && !allLeaving && !panelLinger.leaving}
+														/>
 													</span>
-												{/if}
-												{#if (sub.status === 'running' || sub.status === 'pending') && sub.id && onCancelSubagent}
-													<Tooltip text={m.subagent_action_stop()} placement="top" offset={4}>
+													{#if sub.id && onOpenSubagent}
 														<button
 															type="button"
-															class="agent-stop-btn"
-															aria-label={m.subagent_action_stop()}
-															onclick={(e) => {
-																e.stopPropagation();
-																if (sub.id) onCancelSubagent?.(sub.id);
-															}}
+															class="agent-name agent-name-btn"
+															title={sub.task ?? sub.assignment ?? sub.description ?? sub.id}
+															onclick={() => sub.id && onOpenSubagent?.(sub.id)}
 														>
-															<IconStop />
+															{sub.id}
 														</button>
-													</Tooltip>
-												{/if}
-												<SubagentModelMeta class="agent-model" progress={sub} name={sub.id ?? sub.agent} />
-											</div>
-										{/each}
-									</div>
-									</div>
-									</div>
-								{/if}
-							</section>
+													{:else}
+														<span class="agent-name" title={sub.task ?? sub.assignment ?? sub.description ?? ''}>
+															{sub.id ?? sub.agent ?? 'subagent'}
+														</span>
+													{/if}
+													<span class="agent-activity">
+														{#if sub.status === 'completed'}
+															<span class="agent-result">{sub.lastIntent ?? sub.task ?? ''}</span>
+														{:else if activity?.tool}
+															<span class="agent-tool" class:running={activity.running}>
+																{activity.tool}
+															</span>
+															{#if activity.args}
+																<span class="agent-args">{activity.args}</span>
+															{/if}
+														{:else if sub.lastIntent}
+															<span class="agent-intent">{sub.lastIntent}</span>
+														{:else}
+															<span class="agent-idle">
+																{sub.status === 'pending' ? m.chat_v2_tray_subagent_queued() : m.chat_v2_tray_subagent_starting()}
+															</span>
+														{/if}
+													</span>
+													{#if sub.durationMs !== undefined || (sub.toolCount ?? 0) > 0}
+														<span class="agent-meta">
+															{sub.toolCount ?? sub.recentTools?.length ?? 0}
+															{#if sub.durationMs !== undefined} · {fmtDuration(sub.durationMs)}{/if}
+														</span>
+													{/if}
+													{#if (sub.status === 'running' || sub.status === 'pending') && sub.id && onCancelSubagent}
+														<Tooltip text={m.subagent_action_stop()} placement="top" offset={4}>
+															<button
+																type="button"
+																class="agent-stop-btn"
+																aria-label={m.subagent_action_stop()}
+																onclick={(e) => {
+																	e.stopPropagation();
+																	if (sub.id) onCancelSubagent?.(sub.id);
+																}}
+															>
+																<IconStop />
+															</button>
+														</Tooltip>
+													{/if}
+													<SubagentModelMeta class="agent-model" progress={sub} name={sub.id ?? sub.agent} />
+												</div>
+											{/each}
+										</div>
+									{:else if panelLinger.shown === 'queue' && hasQueue && queue}
+										<div class="dock-queue-body">
+											{@render queue()}
+										</div>
+									{/if}
+								</div>
+							</div>
 						</div>
-					</div>
-				{/if}
-
-				<!-- Sezione Coda (slot riservato a C22) -->
-				{#if queueLinger.shown !== undefined && queue}
-					<div class={queueLinger.leaving ? 'tray-out' : 'tray-in'}>
-						<div class="tray-fold-inner">
-							<section class="tray-section">
-								<button
-									type="button"
-									class="tray-header"
-									aria-expanded={queueOpen.open}
-									onclick={() => queueOpen.toggle()}
-								>
-									<span class="tray-icon tray-icon-queue" aria-hidden="true"><IconQueue /></span>
-									<span class="tray-title">{m.chat_v2_tray_queue_title()}</span>
-									<span class="tray-count">{queueLinger.shown}</span>
-									<span class="tray-chevron" class:open={queueOpen.open} aria-hidden="true">
-										<IconChevronUp />
-									</span>
-								</button>
-								{#if queueOpen.open}
-									<div class="tray-body">
-										{@render queue()}
-									</div>
-								{/if}
-							</section>
-						</div>
-					</div>
-				{/if}
+					{/if}
 				{/if}
 
 				<!-- Riga domanda ridotta -->
 				{#if askLinger.shown !== undefined}
-					<div class={askLinger.leaving ? 'tray-out' : 'tray-in'}>
+					<div class="dock-block" class:tray-out={askLinger.leaving} class:tray-in={!askLinger.leaving}>
 						<div class="tray-fold-inner">
 							<button
 								type="button"
@@ -654,7 +697,7 @@
 				<!-- Domanda a margine a riquadro chiuso (Esc): resta raggiungibile con «Apri». -->
 				{#if btwLinger.shown !== undefined}
 					{@const aside = btwLinger.shown}
-					<div class={btwLinger.leaving ? 'tray-out' : 'tray-in'}>
+					<div class="dock-block" class:tray-out={btwLinger.leaving} class:tray-in={!btwLinger.leaving}>
 						<div class="tray-fold-inner">
 							<div class="btw-row" role="status">
 								<span class="btw-row-dot {aside.state}" aria-hidden="true"></span>
@@ -691,127 +734,136 @@
 {/if}
 
 <style>
-	.composer-tray {
-		margin: 0 var(--space-3);
-		border: 1px solid var(--line);
-		border-bottom: 0;
-		border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-		/* 92%: sopra il transcript il testo del vassoio resta leggibile
-		   anche quando sotto scorre una riga densa. Il prefisso copre i
-		   WebKit che non supportano ancora la proprieta' senza prefisso. */
-		background: color-mix(in oklch, var(--bg-raised) 92%, transparent);
-		-webkit-backdrop-filter: blur(8px);
-		backdrop-filter: blur(8px);
+	/* Superficie integrata nel riquadro del composer: nessun margine, bordo o
+	   vetro proprio; una sola riga di separazione verso l'editor. */
+	.composer-dock {
+		min-width: 0;
+		background: transparent;
+		border-bottom: 1px solid var(--line);
+		/* Stesso raggio interno del riquadro che lo ospita: le righe a fondo
+		   pieno non sbordano sopra gli angoli del composer. */
+		border-radius: calc(var(--radius-2xl) - 1px) calc(var(--radius-2xl) - 1px) 0 0;
 		overflow: hidden;
 	}
-	.tray-section {
-		border-bottom: 1px solid var(--line);
+	.composer-dock > .dock-block + .dock-block {
+		border-top: 1px solid var(--line);
 	}
-	.tray-section:last-child {
-		border-bottom: 0;
+	.composer-dock > .dock-bar + .dock-panel-wrap {
+		border-top: 0;
 	}
-	.tray-header {
+
+	.dock-bar {
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
-		width: 100%;
-		padding: var(--space-2) var(--space-3);
-		background: transparent;
-		border: 0;
-		cursor: pointer;
-		text-align: left;
-		color: var(--ink);
-		font-family: var(--font-ui);
+		flex-wrap: wrap;
+		gap: 4px 8px;
 		min-width: 0;
-		transition: background-color var(--dur-fast) var(--ease-out);
+		padding: 5px 8px;
 	}
-	.tray-header:hover {
+	.dock-tabs {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 2px;
+		min-width: 0;
+	}
+	.dock-tab {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		height: 24px;
+		max-width: 100%;
+		padding: 0 7px;
+		border: 0;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+		font-size: var(--text-xs);
+		font-weight: 500;
+		white-space: nowrap;
+		cursor: pointer;
+		min-width: 0;
+		--icon-size: 14px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
+	}
+	.dock-tab:hover {
 		background: var(--bg-hover);
+		color: var(--ink);
 	}
-	.ring {
-		width: 18px;
-		height: 18px;
-		transform: rotate(-90deg);
+	.dock-tab[aria-expanded='true'] {
+		background: color-mix(in oklch, var(--brand) 12%, transparent);
+		color: var(--ink);
+	}
+	.dock-tab[aria-expanded='true'] .dock-tab-icon,
+	.dock-tab[aria-expanded='true'] .dock-ring-fg {
+		color: var(--brand-ink);
+	}
+	.dock-tab:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+	.dock-tab-icon {
+		display: inline-grid;
+		place-items: center;
 		flex-shrink: 0;
+		color: var(--ink-muted);
 	}
-	.ring-bg {
+	.dock-tab-title {
+		min-width: 0;
+		max-width: 170px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.dock-tab-count {
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
+		font-variant-numeric: tabular-nums;
+	}
+	.dock-ring {
+		width: 14px;
+		height: 14px;
+		flex-shrink: 0;
+		transform: rotate(-90deg);
+	}
+	.dock-ring-bg {
+		fill: none;
 		stroke: var(--line-strong);
-		stroke-width: 2.2;
+		stroke-width: 2.4;
 	}
-	.ring-fg {
+	.dock-ring-fg {
+		fill: none;
 		stroke: var(--ink);
-		stroke-width: 2.2;
+		stroke-width: 2.4;
 		stroke-linecap: round;
-		/* Completato resta --ink: l'anello chiuso basta, il verde e' solo per gli esiti (D1). */
+		/* Completato resta --ink: l'anello chiuso basta, il verde e' solo per gli esiti. */
 		transition: stroke-dashoffset 700ms var(--ease-reveal);
 	}
-	.tray-title {
-		font-size: var(--text-sm);
-		font-weight: 600;
-		color: var(--ink);
-		/* Su colonne strette il titolo cede prima dei conteggi: senza
-		   min-width il testo spinge fuori i badge e il chevron. */
-		flex: 0 1 auto;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.tray-count {
-		font-family: var(--font-mono);
-		font-size: var(--text-meta);
-		color: var(--ink-faint);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-		flex-shrink: 0;
-	}
-	.tray-current {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--text-trace);
-		color: var(--ink-muted);
-	}
-	.tray-meta {
-		margin-left: auto;
-		font-size: var(--text-meta);
-		color: var(--ink-faint);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-		flex-shrink: 0;
-	}
-	.tray-icon {
-		display: grid;
+	.dock-chevron {
+		display: inline-grid;
 		place-items: center;
-		color: var(--ink-muted);
 		flex-shrink: 0;
-		--icon-size: 18px;
+		color: var(--ink-faint);
+		--icon-size: 11px;
+		transition: transform var(--dur-fast) var(--ease-out);
 	}
-	.tray-icon-queue {
-		--icon-size: 16px;
+	.dock-chevron.open {
+		transform: rotate(180deg);
 	}
-	.tray-reminder-icon {
+	.dock-reminder-icon {
 		display: inline-flex;
 		align-items: center;
 		--icon-size: 11px;
 	}
-	.tray-chevron {
-		display: grid;
-		place-items: center;
-		color: var(--ink-faint);
-		--icon-size: 14px;
-		transition: transform var(--dur-fast) var(--ease-out);
-		flex-shrink: 0;
-	}
-	.tray-chevron.open {
-		transform: rotate(180deg);
-	}
-	.tray-badge-reminder {
+	.dock-badge-reminder {
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
+		flex-shrink: 0;
 		padding: 1px 6px;
 		border-radius: var(--radius-full);
 		background: var(--bg-hover);
@@ -819,17 +871,17 @@
 		font-size: var(--text-caption);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
-		flex-shrink: 0;
 	}
 	/* Velatura dell'accento invece di --warn-dim: in tema scuro
 	   --warn su --warn-dim resta sotto 4.5:1 a 11px. La velatura
 	   lascia il testo --warn leggibile su entrambe le basi. */
-	.tray-badge-reminder.stalled {
+	.dock-badge-reminder.stalled {
 		background: color-mix(in oklch, var(--warn) 16%, transparent);
 		color: var(--warn);
 		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 32%, transparent);
 	}
-	.tray-badge-waiting {
+	.dock-badge-waiting {
+		flex-shrink: 0;
 		padding: 1px 6px;
 		border-radius: var(--radius-md);
 		background: color-mix(in oklch, var(--warn) 16%, transparent);
@@ -837,15 +889,35 @@
 		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 32%, transparent);
 		font-size: var(--text-caption);
 		font-weight: 600;
-		flex-shrink: 0;
+		white-space: nowrap;
 	}
-	.tray-body {
-		max-height: 12rem;
+	.dock-status {
+		flex: 1 1 96px;
+		min-width: 0;
+		display: flex;
+		justify-content: flex-end;
+		overflow: hidden;
+		font-size: var(--text-trace);
+		color: var(--ink-muted);
+	}
+	.dock-status-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.dock-panel {
+		max-height: min(23vh, 12rem);
 		overflow-y: auto;
-		padding: 0 var(--space-3) var(--space-2);
+		scrollbar-width: thin;
+		padding: 4px 10px 8px;
 	}
-	.tray-body-agents {
-		padding-bottom: var(--space-1);
+	.dock-agents {
+		display: flex;
+		flex-direction: column;
+	}
+	.dock-queue-body {
+		padding: 2px 0;
 	}
 	.todo-phase {
 		padding: var(--space-1) 0;
@@ -887,7 +959,6 @@
 		height: 20px;
 		flex-shrink: 0;
 	}
-	/* I segni di stato sono gestiti dal componente StatusMark */
 	.agent-row {
 		display: flex;
 		flex-wrap: wrap;
@@ -989,7 +1060,6 @@
 		border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 	}
 	.quota-attention-row {
-		border-bottom: 1px solid var(--line);
 		padding: var(--space-2) var(--space-3);
 		background: transparent;
 		color: var(--ink);
@@ -1033,7 +1103,6 @@
 		gap: 5px;
 		--icon-size: 12px;
 	}
-
 	.quota-details-toggle {
 		display: inline-flex;
 		align-items: center;
@@ -1090,7 +1159,8 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
+		min-width: 0;
+		padding: 7px 12px;
 		font-size: var(--text-trace);
 		color: var(--ink-muted);
 		user-select: none;
@@ -1118,16 +1188,11 @@
 		gap: var(--space-2);
 		width: 100%;
 		min-width: 0;
-		padding: 6px var(--space-2) 6px var(--space-3);
-		border-top: 1px solid var(--line);
+		padding: 6px 10px;
 		font-family: var(--font-ui);
 		font-size: 12.5px;
 		color: var(--ink);
 		box-sizing: border-box;
-	}
-	.tray-in:first-child .btw-row,
-	.tray-out:first-child .btw-row {
-		border-top: 0;
 	}
 	.btw-row-dot {
 		width: 7px;
@@ -1194,7 +1259,6 @@
 		padding: var(--space-2) var(--space-3);
 		background: color-mix(in oklch, var(--warn) 15%, transparent);
 		border: 0;
-		border-top: 1px solid var(--line);
 		cursor: pointer;
 		text-align: left;
 		font-family: var(--font-ui);
@@ -1205,7 +1269,6 @@
 	.ask-attention-row:hover {
 		background: color-mix(in oklch, var(--warn) 22%, transparent);
 	}
-	/* ask-ping sostituito da StatusMark */
 	.ask-text {
 		flex: 1;
 		min-width: 0;
@@ -1222,11 +1285,11 @@
 		--icon-size: 14px;
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.ring-fg {
+		.dock-ring-fg {
 			transition: none;
 		}
 	}
-	:root[data-animations='false'] .ring-fg {
+	:root[data-animations='false'] .dock-ring-fg {
 		transition: none;
 	}
 </style>

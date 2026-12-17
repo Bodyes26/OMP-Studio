@@ -4,7 +4,7 @@ import { debounce } from 'lodash-es';
 import { normalizeProjectPath, projectStore } from './projects.svelte';
 import { settingsStore, type TaskDefaults } from './settings.svelte';
 import type { ImageContent } from '#lib/agent/wire.ts';
-import { attachEditorContext } from '#lib/editor/editorContext.ts';
+import { stripEditorContext } from '#lib/editor/editorContext.ts';
 import { createDirectiveSnapshot, type TaskDirectiveSnapshot } from './taskDirectives';
 import {
 	type AgentView,
@@ -101,14 +101,15 @@ export interface TaskRunLaneContext {
 }
 
 /**
- * Formatta il prompt del task applicando le direttive speciali e il contesto editor.
+ * Formatta il prompt del task applicando solo le direttive salvate con il task.
+ * Il contesto editor arriva gia' persistito nel prompt al momento della
+ * composizione (CMP-034/035): qui non si legge piu' la selezione viva, altrimenti
+ * un task in coda riceverebbe un riferimento diverso da quello mostrato.
+ * `includeEditorContext` false toglie anche il contesto gia' presente.
  */
-export function formatTaskPrompt(task: StudioTask, projectPath?: string): string {
-	let body = applyTaskModeDirectives(task.prompt, task.options);
-	if (task.options?.includeEditorContext !== false) {
-		body = attachEditorContext(body, projectPath);
-	}
-	return body;
+export function formatTaskPrompt(task: StudioTask, _projectPath?: string): string {
+	const body = task.options?.includeEditorContext === false ? stripEditorContext(task.prompt) : task.prompt;
+	return applyTaskModeDirectives(body, task.options);
 }
 
 function projectKey(path: string): string {
@@ -972,6 +973,8 @@ class TaskStore {
 		options?: StudioTaskOptions;
 		schedule?: TaskSchedule;
 		machineId?: string;
+		/** Ramo richiesto (CMP-020/022): si applica solo alla partenza. */
+		branch?: string;
 		/** Resta in coda fino ad Avvia: l'auto-avvio non lo prende (R-AGA-10). */
 		manualStartOnly?: boolean;
 	}): Promise<{ taskId: string; created: boolean }> {
@@ -1049,6 +1052,7 @@ class TaskStore {
 			options?: StudioTaskOptions;
 			schedule?: TaskSchedule;
 			machineId?: string;
+			branch?: string;
 			manualStartOnly?: boolean;
 		},
 		key: string,
@@ -1090,6 +1094,7 @@ class TaskStore {
 			};
 			const machineId = this.absoluteMachine(input.machineId);
 			if (machineId) task.machineId = machineId;
+			if (typeof input.branch === 'string' && input.branch.trim()) task.branch = input.branch.trim();
 			if (input.manualStartOnly) task.manualStartOnly = true;
 			const schedule = this.deliverySchedule(input.schedule, Date.now());
 			if (schedule) task.schedule = schedule;
@@ -1184,7 +1189,13 @@ class TaskStore {
 		this.pendingProjectSaves.set(key, timer);
 	}
 
-	createTask(projectPath: string): StudioTask {
+	/**
+	 * Costruisce un task nuovo con i default del progetto, senza inserirlo in
+	 * coda ne' scriverlo su disco (CMP-017). Chi lo prepara dal composer puo'
+	 * modificarlo e poi chiamare `enqueuePreparedTask` solo quando sceglie
+	 * davvero di salvarlo o avviarlo. Nessun effetto Git (CMP-020/022).
+	 */
+	prepareTask(projectPath: string): StudioTask {
 		const key = projectKey(projectPath);
 		const now = logicalClock.now();
 		// I default del progetto sovrascrivono quelli globali, non li sostituiscono:
@@ -1211,14 +1222,35 @@ class TaskStore {
 			prompt: '',
 			images: [],
 			options,
-			position: this.tasksFor(projectPath).length,
+			position: 0,
 			createdAt: now,
 			updatedAt: now,
 			status: 'queued'
 		};
 		initializeTaskFields(task, now);
+		return task;
+	}
+
+	/**
+	 * Inserisce in coda un task preparato e lo salva. La posizione si assegna
+	 * qui, cosi' due task preparati prima di salvare non nascono con lo stesso
+	 * numero. Restituisce `void`: l'oggetto resta quello preparato.
+	 */
+	enqueuePreparedTask(task: StudioTask): void {
+		task.projectPath = projectKey(task.projectPath);
+		// Il ramo e' l'intenzione registrata con il task (CMP-020/022): si
+		// normalizza qui, senza eseguire alcun comando Git.
+		const branch = typeof task.branch === 'string' ? task.branch.trim() : '';
+		if (branch) task.branch = branch;
+		else delete task.branch;
+		task.position = this.tasksFor(task.projectPath).length;
 		this.tasks.push(task);
 		this.saveProject(task.projectPath);
+	}
+
+	createTask(projectPath: string): StudioTask {
+		const task = this.prepareTask(projectPath);
+		this.enqueuePreparedTask(task);
 		return task;
 	}
 
@@ -1358,6 +1390,23 @@ class TaskStore {
 		if (next) task.machineId = next;
 		else delete task.machineId;
 		this.touch([task], ['machine']);
+		this.saveProject(task.projectPath);
+	}
+
+	/**
+	 * Ramo richiesto per il task (CMP-020/022): modifica il campo e basta.
+	 * Nessun comando Git qui: ramo e worktree nascono solo all'avvio vero.
+	 * `null` o stringa vuota tolgono la richiesta e riportano l'instradamento
+	 * normale della coda.
+	 */
+	setTaskBranch(id: string, branch: string | null, projectPath?: string) {
+		const task = this.findTask(id, projectPath);
+		if (!task) return;
+		const next = typeof branch === 'string' && branch.trim() ? branch.trim() : undefined;
+		if (task.branch === next) return;
+		if (next) task.branch = next;
+		else delete task.branch;
+		this.touch([task], ['branch']);
 		this.saveProject(task.projectPath);
 	}
 
