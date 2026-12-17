@@ -48,6 +48,7 @@ impl CaptureMode {
         }
     }
 
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     fn as_str(self) -> &'static str {
         match self {
             Self::Window => "window",
@@ -104,9 +105,10 @@ static SHORTCUT_STATE: Mutex<CaptureShortcutState> = Mutex::new(CaptureShortcutS
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 enum CaptureStart {
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     Payload(CapturePayload),
     // Su macOS la selezione e' nativa e non passa mai dall'overlay di Studio.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Overlay,
     // Solo macOS segnala l'annullamento esplicito: l'overlay di Windows
     // chiude l'operazione da se'.
@@ -392,6 +394,7 @@ async fn overlay_cancel_impl(app: AppHandle) -> Result<(), String> {
     win_capture::overlay_cancel(&app).await
 }
 
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn payload_from_png(mode: CaptureMode, png: Vec<u8>) -> CapturePayload {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     CapturePayload {
@@ -404,7 +407,7 @@ fn payload_from_png(mode: CaptureMode, png: Vec<u8>) -> CapturePayload {
 // ---------------------------------------------------------------- PNG ------
 
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     let expected = (width as usize)
         .checked_mul(height as usize)
@@ -435,7 +438,7 @@ fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
 }
 
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     let start = out.len();
@@ -446,7 +449,7 @@ fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 }
 
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
     for (index, slot) in table.iter_mut().enumerate() {
@@ -469,7 +472,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn adler32(data: &[u8]) -> u32 {
     const MOD: u32 = 65_521;
     let mut a = 1u32;
@@ -488,7 +491,7 @@ fn adler32(data: &[u8]) -> u32 {
 /// Zlib con blocchi non compressi: nessuna dipendenza esterna, corretto per
 /// qualunque dimensione (un blocco DEFLATE porta al massimo 65.535 byte).
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn zlib_store(raw: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
     if raw.is_empty() {
