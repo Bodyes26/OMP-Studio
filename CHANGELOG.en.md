@@ -51,6 +51,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- Clicking a file the agent mentions (badge in the reply, terminal link, `@file` mention in tasks) now always opens it in the editor: previously, with a preview, the browser or the whiteboard in the center, the file opened in a hidden tab. On macOS, badges inside text that is still selected are clickable again; dragging to select still does not open them.
 - Notices above the composer no longer stack as two separate tabs: the other machine's feedback and the copies strip form a single block. The copies strip's reason (which machine, how many uncommitted files) wraps instead of being cut off, and task queue messages say what happened ("Task queue updated on …").
 - With omp 19.7.1 the catalog offers `/reload` to update context, optionally including subagents (`tree`) or keeping the cache (`keep`), instead of `/refresh` and `/reload-plugins`.
 

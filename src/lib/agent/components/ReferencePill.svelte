@@ -242,11 +242,28 @@
 		}
 	});
 
+	// Stato della selezione all'inizio del gesto: WebKit non la azzera quando si
+	// preme un <button>, quindi una selezione rimasta da prima (testo copiato)
+	// bloccherebbe per sempre il clic sulle pillole che contiene.
+	let pressedWithSelection = false;
+	let pressX = 0;
+	let pressY = 0;
+
+	function handlePointerDown(event: PointerEvent) {
+		const selection = window.getSelection();
+		pressedWithSelection = Boolean(selection && !selection.isCollapsed);
+		pressX = event.clientX;
+		pressY = event.clientY;
+	}
+
 	function handleClick(event: MouseEvent) {
-		// Se una selezione attraversa la pillola, il gesto e' copiare/citare:
-		// il rilascio del mouse non deve aprire editor o anteprime (CMP-040/044).
+		// Se il gesto stesso ha creato una selezione che attraversa la pillola,
+		// e' copiare/citare: il rilascio non deve aprire editor o anteprime
+		// (CMP-040/044). Un clic fermo su una selezione preesistente apre.
 		const selection = typeof window !== 'undefined' ? window.getSelection() : null;
-		if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+		const dragged = Math.abs(event.clientX - pressX) > 3 || Math.abs(event.clientY - pressY) > 3;
+		// detail 0: attivazione da tastiera, mai un gesto di selezione.
+		if (event.detail !== 0 && selection && !selection.isCollapsed && selection.rangeCount > 0 && (dragged || !pressedWithSelection)) {
 			const target = event.currentTarget as Node | null;
 			const range = selection.getRangeAt(0);
 			if (target && (range.intersectsNode(target) || target.contains(range.startContainer) || target.contains(range.endContainer))) {
@@ -265,7 +282,7 @@
 
 {#if interactive}
 	{@const Icon = icon}
-	<button type="button" class="ref-pill ref-pill--{tone}" title={accessibleTitle} onclick={handleClick}>
+	<button type="button" class="ref-pill ref-pill--{tone}" title={accessibleTitle} onpointerdown={handlePointerDown} onclick={handleClick}>
 		<span class="ref-pill-icon"><Icon aria-hidden="true" /></span>
 		<span class="ref-pill-text">{text}</span>
 		{#if metaText}<span class="ref-pill-meta">{metaText}</span>{/if}

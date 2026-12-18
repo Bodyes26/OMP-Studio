@@ -5322,11 +5322,16 @@
 			if (isAbsolute) {
 				const cleanPath = filePath.replace(/:\d+(?::\d+)?$/, '');
 				await openPaths([cleanPath]);
+				// openPaths puo' attivare un altro progetto: si libera il centro di quello.
+				closeActiveSurface();
 				return;
 			}
 		}
 
 		projectStore.openFile(projectId, targetPath);
+		// Anteprima, browser o lavagna coprono l'editor: senza toglierli il file
+		// si apre in una scheda invisibile e il clic sul badge sembra non fare nulla.
+		closeActiveSurface();
 		if (projectStore.activeProject?.lane.kind === 'lab') {
 			labCenterView = 'editor';
 		}
@@ -5378,11 +5383,10 @@
 
 
 	// Chip @file nelle anteprime dei task (coda, popover di progetto): apre il
-	// file nel progetto del task e toglie di mezzo la superficie sopra l'editor.
+	// file nel progetto del task; handleTerminalOpenFile libera il centro.
 	function openMentionedFile(projectId: string, relPath: string) {
 		queueOpen = false;
 		void handleTerminalOpenFile(projectId, relPath, null);
-		closeActiveSurface();
 	}
 
 	let isCheckingUpdate = $state(false);

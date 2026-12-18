@@ -51,6 +51,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Il clic su un file citato dall'agente (badge nella risposta, link del terminale, menzione `@file` nei task) lo apre sempre nell'editor: prima, se al centro c'era un'anteprima, il browser o la lavagna, il file si apriva in una scheda nascosta. Su macOS i badge dentro un testo rimasto selezionato tornano cliccabili; trascinare per selezionare continua a non aprirli.
 - Gli avvisi sopra il composer non si impilano più come due linguette separate: il riscontro dell'altra macchina e la striscia delle copie formano un blocco solo. Il motivo della striscia (quale macchina, quanti file non committati) va a capo invece di essere tagliato, e i messaggi sulla coda dei task dicono cosa è successo («Coda dei task aggiornata su …»).
 - Con omp 19.7.1 il catalogo propone `/reload` per aggiornare il contesto, anche per i subagenti (`tree`) o conservando la cache (`keep`), al posto di `/refresh` e `/reload-plugins`.
 
