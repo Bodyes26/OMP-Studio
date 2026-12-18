@@ -91,3 +91,5 @@ Coda di progetto — Il salvataggio rapido serve sia da promemoria sia per racco
 Coda — Raccolte facoltative su richiesta (C). «Mentre scrivo un task voglio pensare solo a scrivere il task»: nessuna classificazione richiesta al salvataggio. Si può tornare sullo stesso incarico per completarne prompt e direttive prima di avviarlo. L’agente aiuta in seguito a raggruppare e riordinare le richieste e a individuare iniziative collegate. [sessione 01a28877]
 
 Coda — Riutilizzare la gestione della coda già disponibile a omp. Distinguere «crea un unico task» da «esegui»: il risultato della preparazione può essere un incarico modificabile con riferimenti, da affidare in seguito a un altro modello anche al reset della quota. [sessione 01a28877]
+
+Coda — Conservare l’editor a destra: per la coda usare solo barra laterale o colonna centrale della chat. Rendere riconoscibili gli argomenti a colpo d’occhio. Distinguere la composizione iniziale e la scrittura dei task dalla risposta in una conversazione, dove il composer in fondo resta appropriato. [sessione 01a28877]
