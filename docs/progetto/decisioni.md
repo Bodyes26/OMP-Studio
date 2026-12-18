@@ -93,3 +93,5 @@ Coda — Raccolte facoltative su richiesta (C). «Mentre scrivo un task voglio p
 Coda — Riutilizzare la gestione della coda già disponibile a omp. Distinguere «crea un unico task» da «esegui»: il risultato della preparazione può essere un incarico modificabile con riferimenti, da affidare in seguito a un altro modello anche al reset della quota. [sessione 01a28877]
 
 Coda — Conservare l’editor a destra: per la coda usare solo barra laterale o colonna centrale della chat. Rendere riconoscibili gli argomenti a colpo d’occhio. Distinguere la composizione iniziale e la scrittura dei task dalla risposta in una conversazione, dove il composer in fondo resta appropriato. [sessione 01a28877]
+
+Chat vuota — Maurizio chiede «task salvati in coda» per avviarne uno o gestirli in linguaggio naturale. Per valutare la disposizione usare code quotidiane e storico di altri progetti, non la coda eccezionale di Studio. [sessione 01a28877]
