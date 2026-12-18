@@ -89,3 +89,5 @@ Richiesta: «Invalida solo montaggi e anteprime speculative superati. Riusa l'ul
 Coda di progetto — Il salvataggio rapido serve sia da promemoria sia per raccogliere correzioni da affrontare in un’unica conversazione. Maurizio: «devo essere io che decido il quando». Mantenere le domande dell’agente e la possibilità di programmare l’avvio a un’ora o al reset della quota. La pianificazione autonoma della giornata non è l’obiettivo del redesign. [sessione 01a28877]
 
 Coda — Raccolte facoltative su richiesta (C). «Mentre scrivo un task voglio pensare solo a scrivere il task»: nessuna classificazione richiesta al salvataggio. Si può tornare sullo stesso incarico per completarne prompt e direttive prima di avviarlo. L’agente aiuta in seguito a raggruppare e riordinare le richieste e a individuare iniziative collegate. [sessione 01a28877]
+
+Coda — Riutilizzare la gestione della coda già disponibile a omp. Distinguere «crea un unico task» da «esegui»: il risultato della preparazione può essere un incarico modificabile con riferimenti, da affidare in seguito a un altro modello anche al reset della quota. [sessione 01a28877]
