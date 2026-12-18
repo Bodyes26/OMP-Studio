@@ -148,3 +148,5 @@ Piano proposto, non approvazione di nuove funzioni. Fonti: Gate R32 (28/9, docs/
 Restano autonome S26 (ripresa del lavoro), S29 (evidenze), S30 (gesto di diramazione) e le parti non assorbite di S09/21/22/23/33/35/37/40/59/70/72/81. Non ampliare il redesign a queste funzioni senza decisione. Registrare per ogni scenario esito reale e prova, distinguendo desktop e simulazione. [sessione 01a28421]
 
 Aggiornamento 17 dicembre: implementati i correttivi alla chat e verificati gli scenari browser elencati in docs/requisiti/composer.md, § Verifica parziale del 2026-12-17. Restano da verificare su desktop persistenza dopo riavvio, cattura e permessi, consegna reale, accessibilità e fluidità. Non considerare chiuse le decisioni aperte sul dettato o gli scenari non provati. [sessione 01a28421]
+
+Abbonamento ai subagenti condiviso nel processo omp: oggi la chat visibile riafferma 'progress' all'avvio dei task (CMP-071); resta da arbitrare nell'host (src-tauri/src/rpc) quale consumatore vince, perché rpc_send non conosce il consumatore. [sessione 01a289ba]
