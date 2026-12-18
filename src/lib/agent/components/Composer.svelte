@@ -92,7 +92,7 @@
 	import PromptAssist from './PromptAssist.svelte';
 	import SelectionTag from './SelectionTag.svelte';
 	import { taskHandoff, registerComposer, type TaskSeed } from '../taskHandoff.svelte.ts';
-	import { saveProjectDraft, deleteProjectDraft, type ProjectDraft } from '../projectDrafts.svelte.ts';
+	import { projectDrafts, saveProjectDraft, deleteProjectDraft, type ProjectDraft } from '../projectDrafts.svelte.ts';
 	import { inspectPrompt } from '../inspection.svelte.ts';
 	import { referenceSuggestions } from '../referencePalette.ts';
 	import { requestCapture, isCaptureTarget } from '../capture.ts';
@@ -139,6 +139,7 @@
 		IconQuote,
 		IconCamera,
 		IconListTodo,
+		IconColumns3,
 		IconViewPreview,
 		IconChevronDown
 	} from '#lib/icons.ts';
@@ -152,6 +153,7 @@
 		onSlashCommand,
 		onNewChat,
 		onBeforeFirstPrompt,
+		board,
 		shellOverride,
 		dock,
 		ask,
@@ -166,6 +168,7 @@
 		onNewChat?: () => void;
 		/** Controllo prima del primo messaggio (IMP-007): riporta i passi alla chat. */
 		onBeforeFirstPrompt?: (report: OriginProgress) => Promise<boolean>;
+		board?: { expanded: boolean; toggle: () => void; selected: number; cite: () => void };
 		/**
 		 * Sostituisce la sagoma (editor e barra) restando dentro il composer:
 		 * avvisi e riga di stato restano dove sono. Lo usa /loop, che trasforma
@@ -252,6 +255,7 @@
 	let waiting = $state(false);
 	let imagePicker = $state<HTMLInputElement>();
 	let restoredDraftId: string | undefined;
+	let parkedDraftId: string | undefined;
 	let savedSelection: unknown;
 	let attachmentSelection: unknown;
 	let taskSourceRevision = -1;
@@ -259,6 +263,7 @@
 	const standardChat = $derived(!session.labConfig && !!switchFrom?.canonicalProjectPath && !switchFrom.external);
 	const interactive = $derived(visible && !suspended && !shellOverride && projectStore.activeId === session.projectKey);
 	async function suspend() {
+		parkedDraftId = undefined;
 		if (!editorRef || isDraftEmpty()) return null;
 		savedSelection = editorRef.saveSelection();
 		const text = editorRef.getWireText(isSkillCommand);
@@ -275,6 +280,7 @@
 			restoredDraftId = id;
 			throw new Error(m.cmp_changed());
 		}
+		parkedDraftId = id;
 		restoredDraftId = undefined;
 		clear();
 		return null;
@@ -313,6 +319,8 @@
 
 	$effect(() => registerComposer(session,{
 		suspend,
+		parkedDraft: () => parkedDraftId ? projectDrafts.drafts.find(draft => draft.id === parkedDraftId) : undefined,
+		shell: () => rootEl?.querySelector<HTMLElement>('.composer-shell') ?? null,
 		resume() {
 			void tick().then(() => {
 				if (!interactive) return;
@@ -1237,6 +1245,10 @@
 		}
 	}
 
+	export function hasDraft(): boolean {
+		return canSend;
+	}
+
 	export function isDraftEmpty(): boolean {
 		return (!editorRef || editorRef.getIsEmpty()) && attachments.length === 0 && !session.btw.quote && labNoteCount === 0;
 	}
@@ -1301,6 +1313,11 @@
 
 	export function focus(): void {
 		editorRef?.focus();
+	}
+
+	export function citeTasks(text: string): void {
+		editorRef?.focusEnd();
+		editorRef?.insertPlainText(`${wireDraft.trim() ? '\n\n' : ''}${text} `);
 	}
 
 	export function insertComposerText(text: string): void {
@@ -1558,6 +1575,11 @@
 			void addFiles(Array.from(imagePicker.files));
 			imagePicker.value = '';
 		}} />
+		{#if board?.selected}
+			<button class="cite-tasks" type="button" onclick={board.cite}>
+				<IconListTodo />{m.home_cite({count: board.selected})}
+			</button>
+		{/if}
 		{#if standardChat && interactive}
 			<PromptAssist
 				bind:this={assist}
@@ -1621,6 +1643,11 @@
 						{#snippet children()}
 							<div class="mode-items">
 								<button type="button" role="menuitem" onclick={() => prepareTask({text:wireDraft})}><IconListTodo />{m.cmp_to_task()}</button>
+								{#if board}
+									<button type="button" role="menuitem" onclick={() => {activeMenu=null; board?.toggle()}}>
+										<IconColumns3 />{board.expanded ? m.task_editor_return_to_chat() : m.home_board_expand()}
+									</button>
+								{/if}
 								<button type="button" role="menuitem" disabled={!canSend} onclick={inspect}><IconViewPreview />{m.cmp_inspect()}</button>
 								<button type="button" role="menuitem" disabled={!wireDraft.trim()} onclick={() => {activeMenu=null;assist?.improve()}}><IconSparkles />{m.cmp_improve()}</button>
 								{#if foldedPins.length}
@@ -2290,13 +2317,27 @@
 		--editor-min-height:36px;
 		--editor-max-height:clamp(96px,32vh,360px);
 	}
-	.composer-shell.fresh {--editor-min-height:62px; --text-chat:var(--text-lg)}
+	.composer-shell.fresh {--editor-min-height:52px; --text-chat:var(--text-prose)}
+	@container (min-width: 661px) {
+		.composer-toolbar {gap:var(--space-2)}
+		.toolbar-controls-strip .toolbar-pin-item:has(+ .toolbar-pin-item .role-name) {
+			padding-inline-end:var(--space-2);
+			margin-inline-end:var(--space-1);
+			border-inline-end:1px solid var(--line);
+		}
+	}
 	.composer-shell :global(.composer-editable) {transition:min-height var(--dur-slow) var(--ease-out)}
 	@container (max-width:380px) {
 		.composer-shell.fresh {--editor-min-height:44px;--text-chat:var(--text-prose)}
 	}
 	.composer-shell:focus-within {box-shadow:var(--shadow-dock),0 0 0 2px color-mix(in oklab,var(--brand) 9%,transparent)}
 	.toolbar-left :global(.menu-button.composer-mode) {background:var(--bg-hover);color:var(--ink);gap:4px;font-weight:500;border-radius:var(--radius-md)}
+	.cite-tasks {
+		display:flex;align-items:center;gap:6px;--icon-size:14px;
+		background:transparent;color:var(--brand-ink);border:0;
+		padding:6px 12px;cursor:pointer;font-size:var(--text-label);
+	}
+	.cite-tasks:hover {text-decoration:underline}
 	.mode-items {display:grid;padding:4px;--icon-size:15px}
 	.mode-rule {height:1px;margin:4px 6px;background:var(--line)}
 	.mode-items button {display:flex;align-items:center;gap:9px;padding:8px 10px;background:none;border:0;border-radius:var(--radius-md);color:var(--ink);cursor:pointer;font-size:var(--text-body);transition:background var(--dur-fast) var(--ease-out)}

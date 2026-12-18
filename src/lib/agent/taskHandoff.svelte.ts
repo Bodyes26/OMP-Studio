@@ -11,10 +11,14 @@ export interface TaskSeed {
 	branch?: string;
 	/** La bozza preparata e' stata modificata nella chat del task. */
 	edited?: boolean;
+	/** Una preparazione dalla coda non consuma il messaggio sospeso. */
+	merge?: { model: string; sources: { id: string; text: string }[] };
 }
 
 interface ComposerPort {
 	suspend(): Promise<string | null>;
+	parkedDraft(): ProjectDraft | undefined;
+	shell(): HTMLElement | null;
 	resume(): void;
 	consume(): void;
 	returnToChat(seed: TaskSeed): void;

@@ -15,6 +15,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - While the Lab agent waits for the brief, you can review and approve it (keeping the history or compacting), request changes or close it right from the main chat. The Lab agent resumes from your choice without switching chats or automatic approvals (R-LAB-09).
 - On startup, Studio announces and opens the restored project's active session on another machine, even if the connection takes a while (R-MI-91).
+- An empty chat now offers the project's saved tasks under the full composer, with model, quick undoable scheduling, confirmed start and a topic board. Select tasks to reference, discuss or prepare them as one task with a cheaper model, without running it and keeping the originals queued (CMP-062…066).
 - Redesigned composer: attachments and images become badges right where you type, with references by name or ordinal ("the second photo"), dashed slots to fill, short inline quotes and long collapsible quote blocks, and an attachment collection with rename, replace and undo (CMP-015…016, CMP-028…037).
 - Unified `@` palette for files, folders, branches, commits, tasks, previews, messages and symbols, with `@ref:` references that also work over MCP (CMP-038, CMP-039).
 - "Chat" menu in the composer with Prepare task, Request preview and Improve; below 960 px the modes move into it while role, model and reasoning stay visible (CMP-004, CMP-055).

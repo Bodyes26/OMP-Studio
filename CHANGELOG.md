@@ -15,6 +15,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - Mentre l'agente del Laboratorio aspetta il brief, puoi rivederlo, approvarlo conservando la cronologia oppure con compattazione, chiedere modifiche o chiuderlo direttamente dalla chat principale. L'agente Lab riparte dalla scelta fatta, senza cambiare chat né approvazioni automatiche (R-LAB-09).
 - All'avvio Studio segnala e apre la sessione in corso su un'altra macchina per il progetto ripristinato, anche se il collegamento arriva dopo (R-MI-91).
+- Nella chat vuota il composer completo propone i task salvati del progetto: modello sulla riga, programmazione rapida annullabile, avvio con conferma e bacheca per argomento. Puoi selezionare più task per citarli, discuterli o prepararne uno unico con un modello economico, senza eseguirlo e lasciando in coda gli originali (CMP-062…066).
 - Composer rinnovato: allegati e immagini diventano badge nel punto del testo, con riferimenti per nome o ordinale («la seconda foto»), posti tratteggiati da riempire, citazioni brevi in linea e lunghe a blocco ripiegabile, raccolta degli allegati con rinomina, sostituzione e annulla (CMP-015…016, CMP-028…037).
 - Palette `@` unificata per file, cartelle, rami, commit, task, anteprime, messaggi e simboli, con riferimenti `@ref:` validi anche via MCP (CMP-038, CMP-039).
 - Menu «Chat» nel composer con Prepara task, Anteprima della richiesta e Migliora; sotto i 960 px le modalità vi confluiscono, mentre ruolo, modello e ragionamento restano visibili (CMP-004, CMP-055).

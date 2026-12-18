@@ -23,6 +23,8 @@ export interface TaskModelBadge {
 	label: string;
 	/** Provider per `ProviderLogo`; vuoto quando il modello non e' assegnato. */
 	provider: string;
+	/** Identificativo reale da mostrare se c'e' spazio e manca il nome in catalogo. */
+	uncataloguedSelector?: string;
 	/** Spiegazione del badge nel tooltip. */
 	tooltip: string;
 	/** Vero quando il task usa il modello configurato per la sessione. */
@@ -47,6 +49,7 @@ export function resolveTaskModelBadge(task: Pick<StudioTask, 'options'>): TaskMo
 		}
 		return {
 			label: m.queue_task_assigned_model(),
+			uncataloguedSelector: rawSelector,
 			provider,
 			tooltip: m.queue_task_assigned_model_tooltip({ selector: rawSelector }),
 			isSession: false

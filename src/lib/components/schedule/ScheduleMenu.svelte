@@ -24,9 +24,11 @@
 		task,
 		align = 'right',
 		size = 'row',
+		onChanged,
 		label
 	}: {
 		task: StudioTask;
+		onChanged?: (previous: StudioTask['schedule']) => void;
 		align?: 'left' | 'right';
 		/** `row`: icona della riga di coda; `toolbar`: barra del TaskEditor. */
 		size?: 'row' | 'toolbar';
@@ -74,16 +76,22 @@
 		customError = false;
 	}
 
-	function chooseReset() {
-		const schedule = scheduleStore.buildReset(task, 'user');
-		if (!schedule) return;
-		taskStore.setSchedule(task.id, schedule);
+	function applySchedule(next: StudioTask['schedule']) {
+		if (task.status !== 'queued') return;
+		const previous = task.schedule;
+		taskStore.setSchedule(task.id, next, task.projectPath);
+		onChanged?.(previous);
 		close();
 	}
 
+	function chooseReset() {
+		const schedule = scheduleStore.buildReset(task, 'user');
+		if (!schedule) return;
+		applySchedule(schedule);
+	}
+
 	function chooseAt(at: number) {
-		taskStore.setSchedule(task.id, buildAtSchedule(at, Date.now()));
-		close();
+		applySchedule(buildAtSchedule(at, Date.now()));
 	}
 
 	function openCustom(event: MouseEvent) {
@@ -110,8 +118,7 @@
 	}
 
 	function removeSchedule() {
-		taskStore.setSchedule(task.id, undefined);
-		close();
+		applySchedule(undefined);
 	}
 </script>
 

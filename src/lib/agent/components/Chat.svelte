@@ -42,6 +42,13 @@
 	import BtwPopover from './BtwPopover.svelte';
 	import { btwLatestTurn, isBtwRunning } from '../btw';
 	import Composer from './Composer.svelte';
+	import TaskHome from './TaskHome.svelte';
+	import { taskStore } from '#lib/stores/tasks.svelte.ts';
+	import { taskHomeRequest } from '../taskHomeRequest.ts';
+	import { formatReference, taskReference } from '../referenceSyntax.ts';
+	import { composerFor } from '../taskHandoff.svelte.ts';
+	import { attachmentsFromImages } from '#lib/components/taskEditorDraft.ts';
+	import type { TaskSeed } from '../taskHandoff.svelte.ts';
 	import CopyDivergenceStrip from './CopyDivergenceStrip.svelte';
 	import MachineWorkStrip from '#lib/components/machines/MachineWorkStrip.svelte';
 	import type { MachineChoice } from '../machineChoice.ts';
@@ -98,6 +105,7 @@
 		onSlashCommand,
 		onNewChat,
 		onBeforeFirstPrompt,
+		taskHome,
 		machineChoices = [],
 		onPickMachine
 	} = $props<{
@@ -118,6 +126,12 @@
 		onSlashCommand?: (raw: string) => boolean;
 		onNewChat?: () => void;
 		onBeforeFirstPrompt?: (report: OriginProgress) => Promise<boolean>;
+		taskHome?: {
+			path: string;
+			edit: (id: string) => void;
+			run: (id: string, shift: boolean) => void;
+			merge: (seed: TaskSeed) => void;
+		};
 		/** Macchine su cui esiste il progetto, per l'indicatore sotto il composer. */
 		machineChoices?: MachineChoice[];
 		/** Cambio della macchina: attiva la copia gemella del progetto. */
@@ -1163,16 +1177,84 @@
 		return () => clearInterval(timer);
 	});
 
+	// La coda di progetto non e' la coda dei messaggi del turno. Niente
+	// caricamenti nelle chat nascoste, nelle anteprime o nel Laboratorio.
+	const home = $derived(!!taskHome && !readOnly && !session.isLoading && !session.transcriptLoad
+		&& !session.visibleEntries.length && !session.isStreaming && !session.pendingUi && !session.loop
+		&& !session.loopSetup && !session.plan.approvalOpen && !guidedAsking && !moveDecision
+		&& !session.originCheck && !moveOutcomes.length && !session.streamAsk);
+	const homeTasks = $derived(visible && settled && home && taskHome
+		? taskStore.tasksFor(taskHome.path).filter(task => task.status === 'queued' && !task.resume)
+		: []);
+	let boardOpen = $state(false);
+	let selectedTasks = $state<string[]>([]);
+
+	$effect(() => {
+		if (!home) {
+			boardOpen = false;
+			selectedTasks = [];
+		}
+	});
+
+	function citeSelection() {
+		if (!composerRef || !selectedTasks.length || !selectedTasks.every(id => homeTasks.some(t => t.id === id))) return;
+		composerRef.citeTasks(selectedTasks.map(id => formatReference(taskReference(id))).join(' '));
+		selectedTasks = [];
+		boardOpen = false;
+		surfaceEl?.scrollTo({ top: 0 });
+	}
+
+	async function prepareFromQueue(kind: 'discuss' | 'merge' | 'compare', ids: string[]) {
+		if (!taskHome || !home || !visible || !composerRef) return;
+		const imageLabel = (index: number) => m.task_editor_image_name({ index });
+		const request = taskHomeRequest(homeTasks, ids, imageLabel);
+		if (!request) {
+			session.flashNotice('warning', m.home_sources_changed());
+			return;
+		}
+		if (kind === 'merge') {
+			const model = session.model;
+			if (!model?.provider || !model.id) {
+				session.flashNotice('warning', m.home_choose_model());
+				return;
+			}
+			taskHome.merge({
+				text: request.text,
+				attachments: attachmentsFromImages(request.images, index => imageLabel(index + 1)),
+				merge: { model: `${model.provider}/${model.id}`, sources: request.sources }
+			});
+		} else {
+			if (hasDraft) {
+				const target = session;
+				try {
+					if (await composerFor(target)?.suspend()) return;
+				} catch (error) {
+					target.flashNotice('error', m.cmp_draft_error({error:String(error)}));
+					return;
+				}
+				if (!visible || !home || session !== target || !composerRef?.isDraftEmpty()) return;
+			}
+			const intro = kind === 'compare' ? m.home_compare_prompt() : m.home_discuss_prompt();
+			composerRef.restoreQueue([{ text: `${intro}\n\n${request.text}`, images: request.images }]);
+			boardOpen = false;
+			surfaceEl?.scrollTo({ top: 0 });
+		}
+		selectedTasks = [];
+	}
 	let isDraggingColumn = $state(false);
 	let dragSummary = $state('');
 	let surfaceEl: HTMLElement | null = $state(null);
 	let composerRef: {
 		focus: () => void;
+		isDraftEmpty: () => boolean;
+		hasDraft: () => boolean;
+		citeTasks: (text: string) => void;
 		addPaths: (paths: readonly string[]) => Promise<void>;
 		restoreQueue: (entries: readonly RestoredQueuedMessage[]) => void;
 		visibleSuggestionChips: () => SuggestionChipItem[];
 		applySuggestionChip: (prompt: string) => void;
 	} | null = $state(null);
+	const hasDraft = $derived.by(() => homeTasks.length > 0 && !!composerRef?.hasDraft());
 
 	/**
 	 * Il trascinamento dal sistema operativo e' intercettato da Tauri
@@ -1264,6 +1346,8 @@
 <div
 	bind:this={surfaceEl}
 	class="chat-surface"
+	class:task-home={home}
+	class:show-board={home && boardOpen && homeTasks.length > 0}
 	style:visibility={visible ? 'visible' : 'hidden'}
 	style:content-visibility={visible ? 'visible' : 'hidden'}
 	style:pointer-events={visible ? 'auto' : 'none'}
@@ -1572,6 +1656,10 @@
 					{session}
 					visible={visible && moveDecision === null && (session.pendingUi === null || askMinimized) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
 					dropTarget={isDraggingColumn}
+					board={homeTasks.length ? {
+						expanded: boardOpen, selected: selectedTasks.length, cite: citeSelection,
+						toggle: () => {boardOpen = !boardOpen; surfaceEl?.scrollTo({ top: 0 });}
+					} : undefined}
 					onSlashCommand={(cmd: string) => (onSlashCommand ? onSlashCommand(cmd) : false)}
 					{onNewChat}
 					{onBeforeFirstPrompt}
@@ -1581,6 +1669,11 @@
 					dock={trayDock}
 					ask={session.pendingUi && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
 				/>
+				{#if taskHome && homeTasks.length}
+					<TaskHome tasks={homeTasks} bind:expanded={boardOpen} bind:selected={selectedTasks}
+						{hasDraft} onPrepare={prepareFromQueue} onEdit={taskHome.edit} onRun={taskHome.run}
+						onOpenImage={(data, mimeType) => onOpenImage?.(data, mimeType)} />
+				{/if}
 				{#snippet loopShell()}
 					<LoopComposer {session} {visible} />
 				{/snippet}
@@ -1620,6 +1713,33 @@
 		overflow: hidden;
 		position: relative;
 	}
+	.chat-surface.task-home {
+		overflow-y: auto;
+		overflow-anchor: none;
+		scrollbar-width: thin;
+	}
+	.task-home .reading-area {
+		flex: none;
+		min-height: clamp(120px, 28%, 300px);
+		justify-content: center;
+	}
+	.task-home .scroll-area { overflow: visible; flex: none; }
+	.task-home .footer-stack { flex: none; }
+	.task-home.show-board .reading-area { display: none; }
+	.task-home.show-board .footer-stack { padding-top: var(--space-3); }
+	.task-home :global(.omp-welcome:not(.is-loading)) {
+		padding: var(--space-4);
+		gap: var(--space-2);
+	}
+	.task-home :global(.omp-welcome:not(.is-loading) .hint-slot) { display:none; }
+	.task-home :global(.omp-welcome .mark) {
+		height: 53px;
+		filter: drop-shadow(0 0 14px color-mix(in oklab, var(--brand) 24%, transparent));
+	}
+	.task-home :global(.omp-welcome .word) { font-size: 50px; }
+	.task-home :global(.omp-welcome .lockup) { gap: 20px; }
+	.task-home :global(.omp-welcome .mark .ink) { fill: transparent; }
+	.task-home :global(.omp-welcome .mark .sweep) { opacity: 1; }
 	/* R-MI-86: apertura della sessione nella colonna chat. */
 	.session-opening {
 		position: absolute;

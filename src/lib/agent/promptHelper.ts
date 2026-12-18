@@ -10,7 +10,7 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 
-export type PromptHelperKind = 'classify' | 'rewrite';
+export type PromptHelperKind = 'classify' | 'rewrite' | 'merge';
 export type PromptHelperLevel = 'A' | 'B' | 'C';
 
 export interface PromptHelperArgs {
@@ -107,7 +107,7 @@ export async function runPromptHelper(args: PromptHelperArgs): Promise<string> {
 		) {
 			try {
 				assistantSettings.record(
-					args.kind,
+					args.kind === 'merge' ? 'rewrite' : args.kind,
 					usedModel,
 					Math.max(0, Math.trunc(usage.input)),
 					Math.max(0, Math.trunc(usage.output))

@@ -210,6 +210,20 @@ Implementato nel codice dell'app; verificato con `npm run check` (0 errori), `np
 
 Restano da provare nell'app reale: composer stretto con chat standard (raccolta delle modalità nel menu «Chat»), messaggio di 500 parole con 5 foto, movimento ridotto.
 
+## Ripresa dalla chat vuota — 2026-12-18
+
+Fonte: richiesta «ok secondo me ci siamo, possiamo portare nel progetto reale» sulla quarta anteprima **Coda · Riprendi il lavoro**. Requisiti attivi, approvazione distinta dalla verifica. Restano validi CMP-003, CMP-009…014, CMP-060…061 e MSG-001…006. Non cambia la semantica della coda né l'autorizzazione ad avviare un lavoro.
+
+| ID | Requisito | Scenario |
+| --- | --- | --- |
+| CMP-062 | Logo omp e composer completo nella chat vuota, indicazioni nel campo. La conversazione attiva conserva il piede. | Aprire una chat, scrivere, inviare e continuare a leggere durante lo streaming. |
+| CMP-063 | Ripresa adattiva per progetto: singole richieste se poche, recenti, programmate e argomenti se numerose. Bacheca espandibile sotto il composer con gruppi richiudibili, allegati e selezione multipla. | Confrontare una nota, due incarichi distinti e undici segnalazioni correlate. Nessuna coda vuota o di un altro progetto. Agente → Coda conserva l'ordine operativo; editor a destra invariato. |
+| CMP-064 | Ogni riga distingue modifica, modello, dettagli, avvio esplicito e programmazione rapida, reversibile finché in attesa. | Ispezionare direttive, scegliere orario o reset, annullare, tentare un avvio già programmato. Nessun doppio invio o avvio implicito. |
+| CMP-065 | Scegliere i riferimenti e preparare con omp una discussione o un incarico unico con originali e allegati, senza eseguirlo. Suggerimenti soltanto per contenuti affini. | Usare un modello economico, rivedere il nuovo incarico e scegliere Opus al reset. Conservare le fonti. Due task estranei non suggeriscono un'unione. |
+| CMP-066 | Transizione riducibile chat/task, bozza sospesa riconoscibile e ritorno al lavoro dopo la modifica. | Scrivere, aprire un task, salvare o tornare senza perdere la bozza. A movimento ridotto il passaggio resta immediato. |
+
+Verifica 2026-12-18 (componenti reali Svelte in Vite isolato, coda fittizia, nessun dispatch): code da 0, 1, 2 e 11 task, colonna da 380/685/760 px; chat attiva senza ripresa; bacheca per argomento con «Altre richieste»; selezione, citazione, discussione e bozza unica con fonti; bozza parcheggiata e ripresa; programmazione a orario, conferma di avvio con bozza e annullamento. Prove automatiche: `task-home`, `home-row`, `task-home-request` e regressioni coda/bozze; Rust `prompt_helper_ops`. Restano da provare nell'app desktop la chiamata reale al modello per l'unione e l'avvio effettivo.
+
 ## Decisioni aperte
 
 - CMP-049: confermare come individuare il composer di arrivo con più finestre o progetti aperti.

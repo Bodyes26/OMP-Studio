@@ -22,6 +22,8 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { onDestroy, tick, untrack } from 'svelte';
+	import { runPromptHelper } from '#lib/agent/promptHelper.ts';
+	import { findReferences } from '#lib/agent/referenceSyntax.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type StudioTaskOptions, type TaskSchedule } from '#lib/stores/tasks.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import {
@@ -138,6 +140,8 @@
 		onClose,
 		onReturnToChat,
 		suspendedReply,
+		parkedTitle,
+		onResumeParked,
 		onRunTask,
 		onOpenImage,
 		machines = [],
@@ -151,6 +155,8 @@
 		onClose: (saved?: boolean) => void;
 		onReturnToChat?: (text: string, attachments: ComposerAttachment[]) => void;
 		suspendedReply?: string | null;
+		parkedTitle?: string;
+		onResumeParked?: () => void;
 		/** `newLane`: avvio forzato in una corsia isolata, come Shift su «Avvia» nella coda. */
 		onRunTask?: (taskId: string, options: { newLane: boolean }) => void;
 		onOpenImage?: (data: string, mimeType: string) => void;
@@ -254,6 +260,7 @@
 	const title = $derived(
 		freshGeneratedTitle({ prompt, title: task.title, titleHash: task.titleHash }) ||
 		freshGeneratedTitle({ prompt: storedWithoutLive, title: task.title, titleHash: task.titleHash }) ||
+		(seed?.merge && prompt.startsWith('@ref:task:') ? m.home_board_prepare_merge() : '') ||
 		// Senza titolo generato la prima riga del testo dice gia' di che task si tratta.
 		prompt.trim().split('\n', 1)[0].slice(0, 72) ||
 		m.agent_panel_new_task_btn()
@@ -824,6 +831,8 @@
 			{ prompt: storedPrompt, images: attachedImages, options },
 			{ prompt: baselinePrompt, images: baselineImages, options: baselineOptions }
 		);
+		// Svuotare temporaneamente il campo non equivale a eliminare il task.
+		if (!hasContent) return false;
 		if (!changed.content && !changed.options) return false;
 		if (changed.content) userEditedContent = true;
 		taskStore.updateTask(
@@ -1353,7 +1362,64 @@
 		showPreview();
 	}
 
+	let merging = $state<AbortController | null>(null);
+	let mergeError = $state('');
+	let merged = $state(false);
+	const merge = $derived(seed?.merge);
+	const savedSources = $derived.by(() => {
+		if (isPrepared || !task.prompt.includes('@ref:task:')) return [];
+		const ids = new Set(findReferences(task.prompt)
+			.filter(ref => ref.kind === 'task' && ref.locator !== task.id)
+			.map(ref => ref.locator));
+		return Array.from(ids, id => taskStore.taskInProject(task.projectPath, id))
+			.filter((source): source is StudioTask => !!source);
+	});
+
+	async function consolidate() {
+		if (!merge || merging || !editorRef || !session) return;
+		const input = prompt;
+		const controller = new AbortController();
+		merging = controller;
+		mergeError = '';
+		try {
+			const result = await runPromptHelper({
+				kind: 'merge', model: merge.model, fallback: '', level: 'B', text: input,
+				signal: controller.signal, machineId: session.machineId ?? 'local'
+			});
+			if (controller.signal.aborted || !editorRef || !merge) return;
+			if (input !== prompt) {
+				mergeError = m.cmp_changed();
+				return;
+			}
+			const refs = new Set(findReferences(result).filter(ref => ref.kind === 'task').map(ref => ref.locator));
+			if (!result.trim() || merge.sources.some(source => !refs.has(source.id))) {
+				mergeError = m.home_sources_changed();
+				return;
+			}
+			editorRef.setPlainText(result, isSkill);
+			prompt = result;
+			markContentDirty();
+			merged = true;
+			reviewing = false;
+		} catch (error) {
+			if (!controller.signal.aborted) mergeError = String(error);
+		} finally {
+			merging = null;
+		}
+	}
+
+	function resumeDraft() {
+		if (merge && dirty && !deleteArmed) {
+			requestDelete();
+			return;
+		}
+		if (!isPrepared) saveExistingTask();
+		closedExplicitly = true;
+		onResumeParked?.();
+	}
+
 	function runTask(newLane: boolean) {
+		if (merging) return;
 		activeMenu = null;
 		reviewing = false;
 		if (!hasContent || !onRunTask || startPending) return;
@@ -1372,6 +1438,7 @@
 	}
 
 	function saveAndClose() {
+		if (merging) return;
 		// CMP-004: al salvataggio si mostra prima cosa prepara Studio; chiudere
 		// l'anteprima non invia nulla, la pressione successiva conferma.
 		if (!reviewing && hasContent) {
@@ -1400,17 +1467,16 @@
 		saveExistingTask();
 		closedExplicitly = true;
 		presentedTaskId = null;
-		if (!hasContent) {
-			taskStore.deleteTask(task.id, task.projectPath);
-			onClose(false);
-		} else {
-			onClose(true);
-		}
+		onClose(hasContent);
 	}
 
 	/** Tornare alla chat senza perdita: le bozze preparate riportano il testo
 	 *  corrente solo se l'utente lo ha davvero cambiato. */
 	function handleCloseRequest() {
+		if (merge && dirty) {
+			requestDelete();
+			return;
+		}
 		if (isPrepared) {
 			closedExplicitly = true;
 			presentedTaskId = null;
@@ -1469,13 +1535,19 @@
 
 	onDestroy(() => {
 		window.clearTimeout(deleteTimer ?? undefined);
+		merging?.abort();
 		if (isPrepared && !preparedPersisted && dirty && !closedExplicitly) {
 			stagePreparedLocally();
 		}
 	});
 </script>
 
-{#if suspendedReply}
+{#if parkedTitle}
+	<button type="button" class="suspended-reply" onclick={resumeDraft}>
+		<IconArrowLeft aria-hidden="true" />
+		<span>{m.home_parked({ text: parkedTitle })}</span>
+	</button>
+{:else if suspendedReply}
 	<button type="button" class="suspended-reply" title={m.task_editor_return_to_chat()}
 		aria-label={`${m.task_editor_return_to_chat()}: ${suspendedReply}`} onclick={handleCloseRequest}>
 		<IconArrowLeft aria-hidden="true" />
@@ -1538,6 +1610,37 @@
 			</button>
 		</div>
 	</header>
+
+	{#if merge && !enqueuedTask}
+		<div class="task-merge">
+			<details>
+				<summary>{m.home_originals({count: merge.sources.length})}</summary>
+				{#each merge.sources as source (source.id)}
+					<p>{source.text}</p>
+				{/each}
+			</details>
+			<div class="merge-controls">
+				<span>{m.home_merge_scope()}</span>
+				{#if merging}
+					<button type="button" class="ui-button" onclick={() => merging?.abort()}>{m.common_cancel()}</button>
+				{:else if !merged}
+					<button type="button" class="ui-button" onclick={consolidate} disabled={!hasContent}>
+						{m.home_merge_do({model:merge.model})}
+					</button>
+				{/if}
+			</div>
+			{#if mergeError}<span role="alert">{mergeError}</span>{/if}
+		</div>
+	{:else if savedSources.length}
+		<div class="task-merge">
+			<details>
+				<summary>{m.home_originals({count:savedSources.length})}</summary>
+				{#each savedSources as source (source.id)}
+					<p>{splitMessageAndEditorContext(source.prompt).userMessage}</p>
+				{/each}
+			</details>
+		</div>
+	{/if}
 
 	<div
 		class="task-composer"
@@ -1709,6 +1812,7 @@
 						<button
 							type="button"
 							class="ui-button save-main"
+							disabled={!!merging || !hasContent}
 							onclick={saveAndClose}
 							aria-label={reviewing ? m.task_editor_confirm_save_aria() : m.task_editor_save_close_aria()}
 						>
@@ -1735,7 +1839,7 @@
 											type="button"
 											role="menuitem"
 											class="run-option"
-											disabled={!hasContent || startPending !== null}
+											disabled={!!merging || !hasContent || startPending !== null}
 											onclick={() => runTask(false)}
 										>
 											<span class="run-icon"><IconPlay /></span>
@@ -1745,7 +1849,7 @@
 											type="button"
 											role="menuitem"
 											class="run-option"
-											disabled={!hasContent || startPending !== null}
+											disabled={!!merging || !hasContent || startPending !== null}
 											onclick={() => runTask(true)}
 										>
 											<span class="run-icon"><IconGitBranch /></span>
@@ -1782,6 +1886,19 @@
 </section>
 
 <style>
+	.task-merge {
+		padding: var(--space-3);
+		font-size: var(--text-label);
+		color: var(--ink-muted);
+		border-bottom: 1px solid var(--line);
+		overflow-wrap: anywhere;
+	}
+	.task-merge summary {cursor:pointer;color:var(--ink)}
+	.task-merge details[open] {max-height:24vh;overflow-y:auto}
+	.task-merge p {white-space:pre-wrap}
+	.merge-controls {display:flex;align-items:center;gap:var(--space-2);margin-top:var(--space-2);flex-wrap:wrap}
+	.merge-controls span {flex:1 1 200px}
+	.merge-controls button {max-width:100%;white-space:normal;height:auto;color:var(--brand-ink)}
 	.suspended-reply {
 		flex: none;
 		align-self: flex-end;

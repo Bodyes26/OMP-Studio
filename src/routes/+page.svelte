@@ -90,6 +90,11 @@
 	import { photoEditor } from '#lib/agent/photoEditor.svelte.ts';
 	import PhotoEditor from '#lib/agent/components/PhotoEditor.svelte';
 	import { chatReveal } from '#lib/agent/motion.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
+	import { fly } from 'svelte/transition';
+	import { isLaneRoutable } from '#lib/agent/automationGate.ts';
+	import { draftTitle } from '#lib/agent/projectDrafts.svelte.ts';
+	import { prepareMergedTask } from '#lib/agent/taskHomeRequest.ts';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
@@ -227,7 +232,7 @@
 	import { labApi } from '#lib/lab/api.ts';
 	import type { TerminalSessionInfo } from '#lib/terminal/terminal.ts';
 	import { invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { resolveTaskBranchLane, deleteCreatedTaskBranch } from '#lib/lanes/taskBranchLaunch.ts';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
 	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
@@ -1270,7 +1275,10 @@
 	const activeSwitching = $derived(laneOrchestrator.activeSwitching);
 	const agentErrors = laneOrchestrator.agentErrors;
 	let viewingImage = $state<{ data: string; mimeType: string } | null>(null);
-	let taskEditorTarget = $state<{ id: string; path: string; projectId: string; laneId: string; reply?: string | null } | null>(null);
+	let taskEditorTarget = $state<{
+		id: string; path: string; projectId: string; laneId: string;
+		reply?: string | null; parked?: ProjectDraft; origin?: number;
+	} | null>(null);
 	let preparedTask = $state<{ task: StudioTask; seed: TaskSeed } | null>(null);
 	let commitFocus = $state<{hash: string; nonce: number} | null>(null);
 	let taskRequest = 0;
@@ -2952,7 +2960,11 @@
 		const laneId = active.lane.laneId;
 		const request = ++taskRequest;
 		let reply = activeTaskEditor ? taskEditorTarget?.reply : null;
-		if (!seed && !activeTaskEditor) {
+		const port = composerFor(session);
+		const shell = port?.shell();
+		const origin = shell?.closest('.task-home') ? shell.getBoundingClientRect().top : undefined;
+		const suspend = (!seed || seed.merge) && !activeTaskEditor;
+		if (suspend) {
 			try {
 				reply = await composerFor(session)?.suspend();
 			} catch (error) {
@@ -2963,20 +2975,77 @@
 		if (request !== taskRequest || projectStore.activeId !== active.id || active.lane.laneId !== laneId) return;
 		const task = taskId ? taskStore.taskInProject(path, taskId) : taskStore.prepareTask(projectPath);
 		if (!task) return;
+		if (seed?.merge) prepareMergedTask(task);
 		if (!taskId) preparedTask = { task, seed: seed ?? { text: '', attachments: [] } };
+		const parked = suspend ? port?.parkedDraft() : activeTaskEditor ? taskEditorTarget?.parked : undefined;
 		taskHandoff.session = session ?? null;
-		taskEditorTarget = { id:task.id, path, projectId:active.id, laneId, reply };
+		taskEditorTarget = { id:task.id, path, projectId:active.id, laneId, reply, parked, origin };
 	}
 
 	function closeTask(saved = false, returned?: TaskSeed) {
 		const port = composerFor(taskHandoff.session ?? undefined);
+		const savedId = saved && taskEditorTarget?.origin !== undefined ? taskEditorTarget.id : undefined;
 		if (returned) port?.returnToChat(returned);
-		else if (saved && preparedTask?.seed && !taskEditorTarget?.reply) port?.consume();
+		else if (saved && preparedTask && !preparedTask.seed.merge && !taskEditorTarget?.reply) port?.consume();
 		preparedTask = null;
 		taskEditorTarget = null;
 		taskHandoff.session = null;
 		inspection.current = null;
 		if (!returned) port?.resume();
+		if (savedId && port) void tick().then(() => {
+			const root = port.shell()?.closest('.task-home');
+			const row = root?.querySelector<HTMLElement>(`[data-home-task="${CSS.escape(savedId)}"]`);
+			if (!row) return;
+			row.scrollIntoView({ block: 'nearest', behavior: motionReduced() ? 'instant' : 'smooth' });
+			if (!motionReduced()) row.animate([
+				{ backgroundColor:'color-mix(in oklab, var(--brand) 16%, transparent)' },
+				{ backgroundColor:'transparent' }
+			], { duration: 900, easing:'ease-out' });
+		});
+	}
+
+	function resumeParked() {
+		const draft = taskEditorTarget?.parked;
+		const session = taskHandoff.session;
+		const port = composerFor(session ?? undefined);
+		if (!draft || !port) return;
+		closeTask();
+		void tick().then(() => port.restore(draft))
+			.catch(error => session?.flashNotice('error', m.cmp_draft_error({error:String(error)})));
+	}
+
+	function taskReveal(node: HTMLElement, origin?: number) {
+		const target = node.querySelector('.task-editor');
+		if (origin === undefined || !target) return chatReveal(node, { duration: 200, distance: 7, blur: 2 });
+		const distance = origin - target.getBoundingClientRect().top;
+		return fly(node, { duration: motionReduced() ? 0 : 230, y: distance });
+	}
+
+	async function runFromHome(project: Project, id: string, shiftKey: boolean) {
+		const path = project.canonicalProjectPath;
+		const session = registeredSessionFor(project);
+		if (!path || !session || activeTaskEditor || projectStore.activeId !== project.id) return;
+		const gate = queueGateFor(project.id);
+		if (!shiftKey && !isLaneRoutable(gate)) {
+			session.flashNotice('warning', gate.label);
+			return;
+		}
+		const task = taskStore.taskInProject(path, id);
+		if (!task || task.status !== 'queued' || task.resume) return;
+		const schedule = task.schedule;
+		const revision = task.updatedAt;
+		const request = ++taskRequest;
+		try {
+			if (await composerFor(session)?.suspend()) return;
+		} catch (error) {
+			session.flashNotice('error', m.cmp_draft_error({error:String(error)}));
+			return;
+		}
+		const current = taskStore.taskInProject(path, id);
+		if (request !== taskRequest || projectStore.activeId !== project.id || project.canonicalProjectPath !== path ||
+			registeredSessionFor(project) !== session || current?.status !== 'queued' || current.schedule !== schedule ||
+			current.updatedAt !== revision || activeTaskEditor) return;
+		await handleRunTask(project.id, id, { shiftKey });
 	}
 
 	$effect(() => {
@@ -7004,6 +7073,12 @@
 									onNewChat={lane.kind === 'lab' ? undefined : () => void handleNewChat(p.id, lane.laneId)}
 									onBeforeFirstPrompt={lane.kind === 'lab' ? undefined : (report: OriginProgress) => confirmOrigin(p.id, {}, report)}
 									onOpenDiagram={(diagram) => handleChatOpenDiagram(p.id, lane.laneId, diagram)}
+									taskHome={lane.kind !== 'lab' && !p.external && p.canonicalProjectPath ? {
+										path: p.canonicalProjectPath,
+										edit: (id) => void openTask(id, p.canonicalProjectPath!),
+										run: (id, shift) => runFromHome(p, id, shift),
+										merge: (seed) => void openTask(null, p.canonicalProjectPath!, seed)
+									} : undefined}
 									machineChoices={machineChoicesFor(p)}
 									onPickMachine={(machineId) => pickMachineFor(p, machineId)}
 								/>
@@ -7048,16 +7123,19 @@
 				{#if activeTaskEditor && projectStore.activeProject}
 					{@const active = projectStore.activeProject}
 					{#key activeTaskEditor.id}
-						<div class="task-overlay" transition:chatReveal={{duration:200,distance:7,blur:2}}>
+						<div class="task-overlay" class:from-home={taskEditorTarget?.origin !== undefined}
+							transition:taskReveal={taskEditorTarget?.origin}>
 							<ProjectScope machine={active.machineId}>
 								<TaskEditor
 									task={activeTaskEditor}
 									suspendedReply={taskEditorTarget?.reply}
+									parkedTitle={taskEditorTarget?.parked ? draftTitle(taskEditorTarget.parked) : undefined}
+									onResumeParked={resumeParked}
 									seed={preparedTask?.seed}
 									session={registeredSessionFor(active) ?? null}
 									{guiHosts}
 									onClose={closeTask}
-									onReturnToChat={preparedTask && !taskEditorTarget?.reply ? (text, attachments) => closeTask(false, {text, attachments}) : undefined}
+									onReturnToChat={preparedTask && !preparedTask.seed.merge && !taskEditorTarget?.reply ? (text, attachments) => closeTask(false, {text, attachments}) : undefined}
 									onRunTask={(taskId: string, { newLane }) => void handleRunTask(active.id, taskId, { shiftKey:newLane })}
 									onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
 									machines={machineChoicesFor(active)}
@@ -7480,6 +7558,21 @@
 	.conversation-layer.suspended { filter:blur(4px); opacity:.38; pointer-events:none }
 	.composer-tool, .task-overlay { z-index:var(--z-base); background:var(--bg-base) }
 	.task-overlay {display:flex;flex-direction:column;justify-content:flex-end;overflow:auto;background:color-mix(in oklab,var(--bg-base) 58%,transparent)}
+	.task-overlay.from-home {
+		justify-content: flex-start;
+		background: var(--bg-base);
+		container-type: size;
+	}
+	.task-overlay.from-home :global(.task-editor) {
+		margin-top: clamp(16px, 23cqh, 250px);
+		flex: none;
+		max-height: none;
+		width: min(696px, calc(100% - 24px));
+	}
+	.task-overlay.from-home :global(.suspended-reply + .task-editor) { margin-top: 0; }
+	@container (height < 570px) {
+		.task-overlay.from-home :global(.task-editor) { margin-top: var(--space-3); }
+	}
 	@media(prefers-reduced-motion:reduce){.conversation-layer{transition:none}}
 
 	/* Barra da 32 px sul pozzo con una linea sotto, come le testate fuse
