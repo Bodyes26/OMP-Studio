@@ -241,6 +241,10 @@ Fonte: audit in anteprima `proto/audit-design-chat.html` (locale), 140 punti D00
 
 Esclusi dall'utente il 2026-12-18: D013 (bersagli di clic sotto 24 px: «più una cosa da mobile, non tanto per l'utilizzo desktop»), D056 (menu rami su touch: «Su touch e tastiera non ce ne frega»), D058 (logo della chat vuota sul gradiente: «è l'unica cosa colorata, dà un po' di accento»). Tutti gli altri punti dell'audit sono approvati; la regola della striscia di divergenza delle copie è registrata in `multi-istanza.md`.
 
+**CMP-073 — regressione del 2026-12-18.** Segnalazione: «Come provo ad aprire questa sessione nella GUI o quando ho mandato il messaggio […] crascia». Verificare che all'apertura di una conversazione e al successivo invio le tacche si aggiornino senza interrompere la chat. Il log di Studio delle 19:18:33 UTC registra `effect_update_depth_exceeded` durante `onTimelineMarks`.
+
+**Prova parziale CMP-073, 2026-12-18:** WebKit con Vite, `Chat` e `AgentSession` con storico isolato e senza trasporto RPC: 24 tacche all'apertura, 25 dopo Invio dal composer, bolla visibile e chat attiva. Non verificata la sessione originale nell'app installata.
+ 
 ## Decisioni aperte
 
 - CMP-049: confermare come individuare il composer di arrivo con più finestre o progetti aperti.

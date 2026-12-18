@@ -60,6 +60,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- Chat no longer freezes when the scrollbar updates its markers as you open a session or send a message (CMP-073).
 - The composer tray shows subagents started in the background even when another window attached to the same session had turned updates off (CMP-071).
 - Typing in the `/loop` menu fields no longer jumps the cursor back to the prompt.
 - The prompt assistant no longer pushes text and toolbar down while you type, and the switch from the empty chat to the conversation or the board is animated without jumps.

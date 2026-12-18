@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { perfMark } from '#lib/perf.ts';
 	// assegnato all'inserimento, mai l'indice). Delega il rendering per `kind`.
 	//
@@ -812,7 +812,12 @@
 	});
 	$effect(() => {
 		if (!visible) return;
-		onTimelineMarks?.(effectiveTimelineMarks);
+		const publish = onTimelineMarks;
+		if (!publish) return;
+		const marks = effectiveTimelineMarks;
+		// Chat legge e azzera le posizioni delle tacche prima della misura.
+		// Queste letture non devono riattivare la pubblicazione delle tacche.
+		untrack(() => publish(marks));
 	});
 
 	/** Larghezze delle due righe di ogni segnaposto: variano per non sembrare un elenco. */

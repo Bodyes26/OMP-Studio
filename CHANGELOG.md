@@ -60,6 +60,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- La chat non si blocca più quando la barra di scorrimento aggiorna le tacche all'apertura di una sessione o all'invio di un messaggio (CMP-073).
 - Il vassoio del composer mostra i subagenti avviati in background anche quando un'altra finestra collegata alla stessa sessione aveva spento gli aggiornamenti (CMP-071).
 - Scrivendo nei campi del menu `/loop` il cursore non salta più nel prompt.
 - L'assistente della richiesta non spinge più in basso testo e barra mentre scrivi, e il passaggio dalla chat vuota alla conversazione o alla bacheca è animato senza salti.
