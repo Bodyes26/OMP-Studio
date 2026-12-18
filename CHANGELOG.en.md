@@ -50,6 +50,11 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- With omp 19.7.1 the catalog offers `/reload` to update context, optionally including subagents (`tree`) or keeping the cache (`keep`), instead of `/refresh` and `/reload-plugins`.
+
+- Completed operations collapse into a single row in long chats. Timeline marks now take you to activity, code and answers to questions, and you can return to your reading position without streaming pulling you to the bottom (CMP-059, PERF-011).
+- Expand answered questions to see choices, notes and photos. Quote a command without copying its log and select text while the response streams (CMP-007, CMP-040…044).
+- Photos wrap in narrow columns. Click the suspended reply bubble to return from a task to the conversation (CMP-011, CMP-060…061).
 - With a Lab prototype active, the first bar tab always returns to the main chat even if Git data has not arrived yet (RAM-022).
 - The subagents tray appears as soon as they start working, even if the initial subscription times out while omp is busy or after the chat realigns (VSUB-009).
 - Writing a task and choosing its model is no longer interrupted by synchronization with another copy: text, choice and screen stay stable; reloads and host summaries neither drop newly created work nor bring removed tasks back (R-MI-92).

@@ -14,7 +14,7 @@ import { isHeadsUpToolEntry } from './turnHeadsUp';
 import { categoryForTool } from './tools/categories';
 import { splitMessageAndEditorContext } from '../editor/editorContextParsing';
 
-export type TimelineMarkKind = 'user' | 'assistant' | 'ask';
+export type TimelineMarkKind = 'user' | 'assistant' | 'ask' | 'answer' | 'activity' | 'code';
 
 export interface TimelineMark {
 	entryId: number;
@@ -22,6 +22,9 @@ export interface TimelineMark {
 	entryIndex: number;
 	kind: TimelineMarkKind;
 	entry: TranscriptEntry;
+	/** Indice del blocco nella risposta, non nella conversazione. */
+	codeIndex?: number;
+	preview?: string;
 }
 
 /** Misura di una riga presente nel DOM, in coordinate del contenuto. */
@@ -172,6 +175,13 @@ export function buildTimelineMarks(entries: readonly TranscriptEntry[]): Timelin
  * rilegge, cosi' la lettura per flush resta costante.
  */
 export class TimelineIndex {
+	// Il renderer decide quali tool condividono una riga, senza importare
+	// componenti Svelte nell'indice usato anche fuori dalla WebView.
+	readonly #grouped?: (entry: ToolEntry) => boolean;
+	constructor(grouped?: (entry: ToolEntry) => boolean) {
+		this.#grouped = grouped;
+	}
+	#inGroup = false;
 	#cursor = 0;
 	#firstSeen: TranscriptEntry | null = null;
 	#lastSeen: TranscriptEntry | null = null;
@@ -180,6 +190,7 @@ export class TimelineIndex {
 	#snapshot: TimelineMark[] = [];
 
 	#reset(): void {
+		this.#inGroup = false;
 		this.#cursor = 0;
 		this.#firstSeen = null;
 		this.#lastSeen = null;
@@ -208,19 +219,29 @@ export class TimelineIndex {
 			this.#reset();
 			changed = true;
 		}
+		// L'ultimo frammento di testo e la chiamata successiva possono
+		// arrivare nello stesso aggiornamento della WebView.
+		const tail = this.#lastSeen;
+		if (tail?.kind === 'assistant' && !this.#markIds.has(tail.id) &&
+			this.#add(tail, this.#cursor - 1)) {
+			this.#inGroup = false;
+			changed = true;
+		}
 		for (let i = this.#cursor; i < entries.length; i++) {
-			if (this.#add(entries[i], i)) changed = true;
+			const entry = entries[i];
+			if (isHeadsUpToolEntry(entry)) continue;
+			if (entry.kind === 'tool' && this.#grouped?.(entry)) {
+				if (!this.#inGroup && this.#add(entry, i, 'activity')) changed = true;
+				this.#inGroup = true;
+				continue;
+			}
+			const kind = timelineKindOf(entry);
+			if (entry.kind !== 'assistant' || kind) this.#inGroup = false;
+			if (this.#add(entry, i, kind)) changed = true;
 		}
 		this.#cursor = entries.length;
 		this.#firstSeen = entries.length > 0 ? entries[0] : null;
 		this.#lastSeen = entries.length > 0 ? entries[entries.length - 1] : null;
-		if (entries.length > 0) {
-			const tail = entries[entries.length - 1];
-			if (tail.kind === 'assistant' && !this.#markIds.has(tail.id)) {
-				const kind = timelineKindOf(tail);
-				if (kind && this.#add(tail, entries.length - 1, kind)) changed = true;
-			}
-		}
 		if (changed) this.#snapshot = this.#marks.slice();
 		return this.#snapshot;
 	}

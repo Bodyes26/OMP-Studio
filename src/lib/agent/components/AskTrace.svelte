@@ -1,78 +1,138 @@
 <script lang="ts">
 	// Traccia del tool `ask` nella chat. La scheda interattiva sta sopra il
 	// composer (AskCard): qui, finche' la domanda e' aperta, resta solo il
-	// richiamo; dopo l'invio, il riepilogo compatto delle risposte.
+	// richiamo; dopo l'invio, lo storico espandibile delle risposte.
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconAsk, IconCheck, IconNote } from '#lib/icons.ts';
+	import { IconAsk, IconCheck, IconChevronRight, IconNote, IconWarning } from '#lib/icons.ts';
 	import type { ToolEntry } from '../session.svelte';
-	import { parseAskToolCall, summarizeAskAnswer } from '../askResult';
+	import { buildAskHistory } from '../askHistory';
 	import { agentUiHooks } from '../ui-context';
 
 	let { entry } = $props<{ entry: ToolEntry }>();
 
 	const hooks = agentUiHooks();
-	const questions = $derived(parseAskToolCall(entry.args, entry.result?.details, entry.result?.content));
-	const answers = $derived(questions.map((q) => ({ q, a: summarizeAskAnswer(q) })));
-	const answered = $derived(answers.some(({ a }) => a.kind !== 'none'));
-	const waiting = $derived(!entry.result && entry.running);
+	const history = $derived(buildAskHistory(entry.args, entry.result, entry.running));
 </script>
 
-{#if waiting}
+{#if history.state === 'waiting'}
 	<div class="ask-waiting" role="status">
 		<IconAsk aria-hidden="true" />
-		<span class="who">{questions.length > 1 ? m.chat_v2_ask_pending_many() : m.chat_v2_ask_pending_one()}</span>
+		<span class="who">
+			{history.answers.length > 1 ? m.chat_v2_ask_pending_many() : m.chat_v2_ask_pending_one()}
+		</span>
 		<span class="hint">· {m.chat_v2_ask_pending_hint()}</span>
 	</div>
-{:else if entry.result?.isError || !answered}
-	<div class="ask-closed">
-		<IconAsk aria-hidden="true" />
-		<span>{m.chat_v2_ask_closed()}</span>
-		{#if questions[0]?.question}
-			<span class="closed-q" title={questions[0].question}>· {questions[0].question}</span>
-		{/if}
-	</div>
-{:else}
-	<div class="ask-sent">
-		<div class="sent-head">
-			<IconCheck aria-hidden="true" />
-			{questions.length === 1 ? m.chat_v2_ask_sent_one() : m.chat_v2_ask_sent_many({ count: questions.length })}
+	{:else if history.state === 'closed' && !history.expandable}
+		<div class="ask-closed">
+			<IconAsk aria-hidden="true" />
+			<span>{m.chat_v2_ask_closed()}</span>
 		</div>
-		<dl class="sent-list">
-			{#each answers as { q, a }, index (q.id + index)}
-				<dt title={q.question}>{q.header || q.question}</dt>
-				<dd class:decided={a.kind !== 'answered'}>
-					{#if a.kind === 'decided'}
-						{m.chat_v2_ask_decide_active()}
-					{:else if a.kind === 'none'}
-						{m.chat_v2_ask_no_answer()}
-					{:else}
-						{a.labels.join(', ')}
+{:else if history.state === 'closed'}
+	<details class="ask-record closed">
+		<summary>
+			<span class="summary-icon muted"><IconAsk aria-hidden="true" /></span>
+			<span class="summary-q">
+				{history.headline || m.chat_v2_ask_agent_question()}{#if history.extra > 0}<span class="summary-more">
+						· +{history.extra}</span>{/if}
+			</span>
+			<span class="summary-state">{m.chat_v2_ask_closed()}</span>
+			<span class="chevron"><IconChevronRight aria-hidden="true" /></span>
+		</summary>
+		<div class="ask-body">
+			{#each history.answers as item, index (item.id + index)}
+				<div class="ask-qa">
+					{#if item.header && item.header !== item.question}
+						<span class="ask-kicker">{item.header}</span>
 					{/if}
-					{#if a.note}
-						<span class="sent-note"><IconNote aria-hidden="true" />{a.note}</span>
-					{/if}
-					{#if a.images && a.images.length > 0}
-						<div class="sent-images">
-							{#each a.images as img, imgIdx (imgIdx)}
-								<button
-									type="button"
-									class="thumb-btn"
-									onclick={() => hooks.openImage(img.data, img.mimeType)}
-									title={m.user_message_open_image()}
-								>
-									<img
-										class="sent-thumb"
-										src={`data:${img.mimeType};base64,${img.data}`}
-										alt=""
-									/>
-								</button>
-							{/each}
-						</div>
-					{/if}
-				</dd>
+					<p class="ask-question">{item.question}</p>
+					<p class="ask-none">{m.chat_v2_ask_no_answer()}</p>
+				</div>
 			{/each}
-		</dl>
-	</div>
+		</div>
+	</details>
+{:else}
+	<details class="ask-record" class:timed={history.state === 'timed-out'}>
+		<summary>
+			{#if history.state === 'timed-out'}
+				<span class="summary-icon warn"><IconWarning aria-hidden="true" /></span>
+			{:else}
+				<span class="summary-icon done"><IconCheck aria-hidden="true" /></span>
+			{/if}
+			<span class="summary-q">
+				{history.headline || m.chat_v2_ask_agent_question()}{#if history.extra > 0}<span class="summary-more">
+						· +{history.extra}</span>{/if}
+			</span>
+			<span class="summary-state">
+				{history.state === 'timed-out'
+					? m.chat_v2_ask_timed_out()
+					: history.answers.every((item) => item.kind === 'decided')
+						? m.chat_v2_ask_decide_active()
+						: m.chat_v2_ask_answer_given()}
+			</span>
+			<span class="chevron"><IconChevronRight aria-hidden="true" /></span>
+		</summary>
+		<div class="ask-body" data-ask-answer={history.answerAvailable ? '' : undefined}>
+			{#if history.state === 'timed-out'}
+				<p class="ask-timeout-note">
+					<IconWarning aria-hidden="true" />
+					<span>{m.chat_v2_ask_timeout_notice()}</span>
+				</p>
+			{/if}
+			{#each history.answers as item, index (item.id + index)}
+				<div class="ask-qa">
+					{#if item.header && item.header !== item.question}
+						<span class="ask-kicker">{item.header}</span>
+					{/if}
+					<p class="ask-question">{item.question}</p>
+					<div class="ask-reply">
+						{#if history.state === 'answered'}
+							<span class="ask-who">{m.chat_timeline_kind_user()}</span>
+						{/if}
+						{#if item.kind === 'decided'}
+							<span class="ask-decided">{m.chat_v2_ask_decide_active()}</span>
+						{:else if item.kind === 'none' || item.choices.length === 0}
+							<span class="ask-none">{m.chat_v2_ask_no_answer()}</span>
+						{:else if item.choices.length === 1}
+							<p class="ask-choice">{item.choices[0]}</p>
+						{:else}
+							<ul class="ask-choices">
+								{#each item.choices as choice, choiceIndex (choiceIndex)}
+									<li>{choice}</li>
+								{/each}
+							</ul>
+						{/if}
+						{#if item.note}
+							<p class="ask-note">
+								<IconNote aria-hidden="true" />
+								<span class="ask-note-text">
+									<span class="sr-only">{m.chat_v2_ask_note()}: </span>{item.note}
+								</span>
+							</p>
+						{/if}
+						{#if item.images.length > 0}
+							<div class="ask-images" role="group" aria-label={m.ask_images_aria()}>
+								{#each item.images as img, imageIndex (imageIndex)}
+									<button
+										type="button"
+										class="thumb-btn"
+										onclick={() => hooks.openImage(img.data, img.mimeType)}
+										title={m.user_message_open_image()}
+										aria-label={m.user_message_open_image()}
+									>
+										<img
+											class="ask-thumb"
+											src={`data:${img.mimeType};base64,${img.data}`}
+											alt=""
+										/>
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</div>
+			{/each}
+		</div>
+	</details>
 {/if}
 
 <style>
@@ -97,83 +157,201 @@
 	.ask-closed {
 		color: var(--ink-faint);
 	}
-	.closed-q {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 
-	.ask-sent {
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		background: var(--bg-sunken);
-		padding: 10px 14px 12px;
+	.ask-record {
 		min-width: 0;
-	}
-	.sent-head {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		margin-bottom: 8px;
-		font-size: var(--text-trace);
-		color: var(--ink-muted);
-		--icon-size: 14px;
-	}
-	.sent-list {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		column-gap: 20px;
-		row-gap: 6px;
-		margin: 0;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-sunken);
 		font-size: var(--text-trace);
 		line-height: 1.45;
 	}
-	.sent-list dt {
-		max-width: 16rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	.ask-record.timed {
+		border-color: color-mix(in oklab, var(--warn) 35%, var(--line));
+	}
+	.ask-record.closed {
+		background: transparent;
+	}
+	.ask-record > summary {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		gap: 2px 8px;
+		padding: 9px 12px;
+		list-style: none;
+		cursor: pointer;
+		color: var(--ink);
+		--icon-size: 15px;
+	}
+	.ask-record > summary::-webkit-details-marker {
+		display: none;
+	}
+	.ask-record > summary:hover .summary-q {
+		color: var(--brand-ink);
+	}
+	.ask-record > summary:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 2px;
+		border-radius: var(--radius-md);
+	}
+	.summary-icon {
+		display: inline-flex;
+		grid-column: 1;
+		grid-row: 1;
+		margin-top: 1px;
+		color: var(--brand-ink);
+	}
+	.summary-icon.done {
+		color: var(--success);
+	}
+	.summary-icon.warn {
+		color: var(--warn);
+	}
+	.summary-icon.muted {
 		color: var(--ink-faint);
 	}
-	.sent-list dd {
-		margin: 0;
+	.summary-q {
+		grid-column: 2;
+		grid-row: 1;
 		min-width: 0;
+		font-weight: 500;
+		overflow-wrap: anywhere;
+	}
+	.summary-more {
+		color: var(--ink-faint);
+		font-weight: 400;
+	}
+	.summary-state {
+		grid-column: 2;
+		grid-row: 2;
+		min-width: 0;
+		color: var(--ink-faint);
+		font-size: var(--text-caption);
+		overflow-wrap: anywhere;
+	}
+	.chevron {
+		display: inline-flex;
+		grid-column: 3;
+		grid-row: 1;
+		margin-top: 1px;
+		color: var(--ink-faint);
+		transition: transform var(--dur-fast) var(--ease-out);
+	}
+	.ask-record[open] .chevron {
+		transform: rotate(90deg);
+	}
+	.ask-record.closed .summary-q {
+		color: var(--ink-muted);
+		font-weight: 450;
+	}
+
+	.ask-body {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding: 0 12px 12px;
+		min-width: 0;
+	}
+	.ask-qa {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		min-width: 0;
+	}
+	.ask-qa + .ask-qa {
+		border-top: 1px solid var(--line);
+		padding-top: 10px;
+	}
+	.ask-kicker {
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
+		overflow-wrap: anywhere;
+	}
+	.ask-question {
+		margin: 0;
+		color: var(--ink);
+		font-weight: 500;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.ask-record.closed .ask-question {
+		color: var(--ink-muted);
+		font-weight: 450;
+	}
+	.ask-reply {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		min-width: 0;
+		padding: 8px 10px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--bg-raised);
+	}
+	.ask-who {
+		color: var(--ink-faint);
+		font-size: var(--text-caption);
+		font-weight: 500;
+	}
+	.ask-choice,
+	.ask-choices {
+		margin: 0;
 		color: var(--ink);
 		overflow-wrap: anywhere;
 	}
-	.sent-list dd.decided {
+	.ask-choice {
+		white-space: pre-wrap;
+	}
+	.ask-choices {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding-left: 18px;
+	}
+	.ask-choices li {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.ask-decided {
 		font-style: italic;
 		color: var(--ink-muted);
 	}
-	.sent-note {
+	.ask-none {
+		margin: 0;
+		font-style: italic;
+		color: var(--ink-faint);
+	}
+	.ask-note {
 		display: flex;
 		align-items: flex-start;
 		gap: 6px;
-		margin-top: 2px;
-		font-size: var(--text-caption);
-		font-style: normal;
+		margin: 2px 0 0;
 		color: var(--ink-muted);
+		font-size: var(--text-caption);
 		--icon-size: 13px;
 	}
-	.sent-note :global(svg) {
+	.ask-note :global(svg) {
 		margin-top: 2px;
 		flex-shrink: 0;
 	}
-	.sent-images {
+	.ask-note-text {
+		min-width: 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.ask-images {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
-		margin-top: 4px;
+		margin-top: 2px;
 	}
 	.thumb-btn {
-		background: none;
+		display: inline-flex;
+		padding: 0;
+		overflow: hidden;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
-		padding: 0;
+		background: none;
 		cursor: pointer;
-		overflow: hidden;
-		display: inline-flex;
 		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 	.thumb-btn:hover {
@@ -183,10 +361,31 @@
 		outline: 2px solid var(--brand);
 		outline-offset: 1px;
 	}
-	.sent-thumb {
+	.ask-thumb {
+		display: block;
 		width: 48px;
 		height: 48px;
 		object-fit: cover;
-		display: block;
+	}
+	.ask-timeout-note {
+		display: flex;
+		align-items: flex-start;
+		gap: 6px;
+		margin: 0;
+		padding: 7px 9px;
+		border-radius: var(--radius-sm);
+		background: color-mix(in oklab, var(--warn) 12%, transparent);
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		--icon-size: 14px;
+	}
+	.ask-timeout-note :global(svg) {
+		margin-top: 1px;
+		flex-shrink: 0;
+		color: var(--warn);
+	}
+	.ask-timeout-note span {
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 </style>

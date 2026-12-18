@@ -331,8 +331,15 @@
 			releaseAttachments(attachments.filter(a => !retained.has(a.url)));
 			attachments = seed.attachments;
 			void tick().then(() => {
-				if (editorRef?.getWireText(isSkillCommand) !== seed.text) replaceDraft(seed.text);
-				editorRef?.focusEnd();
+				const replaced = editorRef?.getWireText(isSkillCommand) !== seed.text;
+				if (replaced) replaceDraft(seed.text);
+				if (!replaced && savedSelection) {
+					editorRef?.restoreSelection(savedSelection);
+					savedSelection = undefined;
+				} else {
+					savedSelection = undefined;
+					editorRef?.focusEnd();
+				}
 			});
 		},
 		restore:restoreStoredDraft
@@ -1280,6 +1287,7 @@
 		clearDraftText();
 		releaseAttachments(attachments);
 		attachments = [];
+		savedSelection = undefined;
 	}
 
 	/** Dopo l'invio restano gli allegati aggiunti mentre la richiesta era in volo. */
@@ -1607,7 +1615,7 @@
 			<!-- Azioni primarie fisse a sinistra: allegati e menzione @ (secondo il layout) -->
 			<div class="toolbar-left">
 				{#if standardChat}
-					<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="204px" className="composer-mode"
+						<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="min(204px, calc(100vw - 16px))" className="composer-mode"
 						onToggle={() => activeMenu = activeMenu === 'mode' ? null : 'mode'} onClose={() => activeMenu = null}>
 						{#snippet trigger()}Chat <span class="chevron-indicator"><IconChevronDown /></span>{/snippet}
 						{#snippet children()}
@@ -1650,7 +1658,7 @@
 								open={activeMenu === 'attach'}
 								title={m.chat_v2_composer_attach_title()}
 								hasPopup="menu"
-								width="260px"
+								width="min(260px, calc(100vw - 16px))"
 								onToggle={() => (activeMenu = activeMenu === 'attach' ? null : 'attach')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -1764,7 +1772,7 @@
 								open={activeMenu === 'role'}
 								title={m.chat_v2_composer_role_title()}
 								hasPopup="listbox"
-								width="300px"
+								width="min(300px, calc(100vw - 16px))"
 								onToggle={() => (activeMenu = activeMenu === 'role' ? null : 'role')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -1790,7 +1798,7 @@
 								title={m.chat_v2_composer_model_title()}
 								hasPopup="dialog"
 								contentRole="dialog"
-								width="400px"
+								width="min(400px, calc(100vw - 16px))"
 								onToggle={() => (activeMenu = activeMenu === 'model' ? null : 'model')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -1833,7 +1841,7 @@
 								title={m.chat_v2_composer_thinking_title()}
 								hasPopup="dialog"
 								contentRole="dialog"
-								width="224px"
+								width="min(224px, calc(100vw - 16px))"
 								onToggle={() => (activeMenu = activeMenu === 'thinking' ? null : 'thinking')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -1900,7 +1908,7 @@
 								hasPopup="dialog"
 								contentRole="dialog"
 								align="right"
-								width="320px"
+								width="min(320px, calc(100vw - 16px))"
 								onToggle={() => (activeMenu = activeMenu === 'context' ? null : 'context')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -2000,7 +2008,7 @@
 							title={m.chat_v2_composer_send_mode_title()}
 							hasPopup="menu"
 							align="right"
-							width="240px"
+							width="min(240px, calc(100vw - 16px))"
 							className="send-mode-trigger"
 							onToggle={() => (activeMenu = activeMenu === 'sendMode' ? null : 'sendMode')}
 							onClose={() => (activeMenu = null)}
@@ -2178,7 +2186,7 @@
 
 	/* La domanda sostituisce editor e barra; il dock di stato resta visibile. */
 	/* :global perche' i figli vengono anche da altri componenti (editor, dock). */
-	.composer-shell.answering > :global(:not(.composer-ask-slot):not(.composer-dock)) {
+	.composer-shell.answering > :global(:not(.composer-ask-slot):not(.composer-dock):not(.composer-dock-tray)) {
 		display: none !important;
 	}
 
@@ -2295,7 +2303,7 @@
 	.mode-items button:hover {background:var(--bg-hover)}
 	.mode-items button:disabled {opacity:.45;cursor:default}
 	.draft-actions {display:flex}
-	.send-original {position:absolute;bottom:calc(100% + 6px);right:0;border:1px solid var(--line);border-radius:var(--radius-xl);padding:7px 12px;color:var(--brand-ink);background:var(--bg-raised);font-size:var(--text-label);box-shadow:var(--shadow-dock);cursor:pointer;z-index:2}
+		.send-original {position:absolute;bottom:calc(100% + 6px);right:0;max-width:calc(100vw - 24px);white-space:normal;text-align:left;border:1px solid var(--line);border-radius:var(--radius-xl);padding:7px 12px;color:var(--brand-ink);background:var(--bg-raised);font-size:var(--text-label);box-shadow:var(--shadow-dock);cursor:pointer;z-index:2}
 	@container (max-width:660px) {
 		.draft-actions,.toolbar-right .context-numbers,.btw-pill-label {display:none}
 		.toolbar-controls-strip .model-name-label {max-width:100px}

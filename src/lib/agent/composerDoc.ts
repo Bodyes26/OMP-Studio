@@ -851,7 +851,9 @@ export function fillPasteFragment(segs: ComposerSegment[], parent: HTMLElement):
 		}
 		parent.appendChild(createBadgeElement(seg));
 		const next = segs[i + 1];
-		if (!next || next.t !== 'text') parent.appendChild(document.createTextNode(NBSP));
+		// Spazio normale (non NBSP): fra piu' badge serve un punto di a capo
+		// reale, altrimenti in colonna stretta la riga sborda e viene tagliata.
+		if (!next || next.t !== 'text') parent.appendChild(document.createTextNode(' '));
 	}
 }
 
@@ -876,10 +878,11 @@ export function renderSegmentsToDom(segs: ComposerSegment[], ed: HTMLElement): v
 		}
 		ed.appendChild(createBadgeElement(seg));
 		// Se il badge e' l'ultimo nodo o e' seguito da un altro badge, serve uno
-		// spazio NBSP perche' il caret abbia dove posarsi.
+		// spazio perche' il caret abbia dove posarsi; lo spazio normale (non
+		// NBSP) permette anche l'a capo fra piu' allegati in colonna stretta.
 		const next = segs[i + 1];
 		if (!next || next.t !== 'text') {
-			ed.appendChild(document.createTextNode(NBSP));
+			ed.appendChild(document.createTextNode(' '));
 		}
 	}
 }

@@ -225,3 +225,9 @@ Restano da provare nell'app reale: composer stretto con chat standard (raccolta 
 - S01/S02, CMP-015…019/056…058: confrontare regole locali, modelli decisionali e generativi su dettati italiani con HEX, correzioni, negazioni e riferimenti ambigui. Misurare latenza e consumi prima della scelta tecnica.
 
 Riferimenti consultati il 2026-12-16: [OpenCode Go](https://opencode.ai/docs/go#decision-models) elenca Jev, Gemini Decision e GPT 6 Luna Decision. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) documenta l'API, non dimostra l'inclusione nell'abbonamento ChatGPT. Nessuna prova con credenziali utente.
+
+## Verifica parziale del 2026-12-17 — chat (sessione 01a28421)
+
+- CMP-059/060: WebKit, componenti reali con IPC simulato, registrazione di `proto/studio-dialogo-iii.html`: 227 operazioni (16 + 202 + 9), 29 gruppi storici chiusi. Salto a una risposta Ask con apertura e ritorno al fondo. Su 220 turni sintetici: secondo blocco di codice raggiunto a 76 px dal bordo superiore, 300 righe montate e ritorno al fondo con Esc. Nel turno attivo: 5 operazioni visibili su 9, espansione a 9 e citazione di `$ echo 5` nel campo.
+- CMP-010…014/061: a 368 px, passaggio da risposta a «Prepara un task» e ritorno con testo «Prova di ritorno» conservato. Prova separata con 500 parole e cinque PNG: cinque allegati, nessuno scorrimento orizzontale del campo in WebKit e Chrome (in Chrome con movimento ridotto). Test mirati: `composer-doc`, `task-editor-draft`, `transcript-index`, `timeline`, `tool-group-34`, `ask-history`, `reveal`.
+- Queste prove non chiudono i requisiti: non coprono il riavvio nativo, i permessi di cattura, la consegna al provider, le tecnologie assistive o la frequenza dei fotogrammi.

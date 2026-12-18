@@ -33,6 +33,9 @@ export class TranscriptIndex {
 	#lastSeen: TranscriptEntry | null = null;
 	/** Turno corrente: id del messaggio utente, `-1` prima del primo. */
 	#turn = -1;
+	// Il numero delle operazioni non dipende dalle righe visibili: un todo
+	// puo' non produrre tracce o produrne piu' di una.
+	#calls = new Map<number, number>();
 
 	/** Chiamate `todo` di tutta la storia, in ordine di comparsa. */
 	#todo: ToolEntry[] = [];
@@ -54,6 +57,7 @@ export class TranscriptIndex {
 		this.#firstSeen = null;
 		this.#lastSeen = null;
 		this.#turn = -1;
+		this.#calls.clear();
 		this.#todo = [];
 		this.#todoSignature = [];
 		this.#todoTraces = new Map();
@@ -78,6 +82,7 @@ export class TranscriptIndex {
 			if (entry.kind === 'user') {
 				this.#turn = entry.id;
 			} else if (entry.kind === 'tool') {
+				if (!isHeadsUpToolEntry(entry)) this.#calls.set(this.#turn, (this.#calls.get(this.#turn) ?? 0) + 1);
 				if (entry.toolName === 'todo') {
 					this.#todo.push(entry);
 				} else if (isHeadsUpToolEntry(entry)) {
@@ -91,6 +96,11 @@ export class TranscriptIndex {
 		this.#cursor = entries.length;
 		this.#firstSeen = entries.length > 0 ? entries[0] : null;
 		this.#lastSeen = entries.length > 0 ? entries[entries.length - 1] : null;
+	}
+
+	toolCallsByTurn(entries: readonly TranscriptEntry[]): ReadonlyMap<number, number> {
+		this.#scan(entries);
+		return this.#calls;
 	}
 
 	/**

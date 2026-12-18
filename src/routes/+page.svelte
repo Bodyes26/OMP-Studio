@@ -7049,12 +7049,10 @@
 					{@const active = projectStore.activeProject}
 					{#key activeTaskEditor.id}
 						<div class="task-overlay" transition:chatReveal={{duration:200,distance:7,blur:2}}>
-							{#if taskEditorTarget?.reply}
-								<div class="suspended-reply" role="status">{taskEditorTarget.reply}</div>
-							{/if}
 							<ProjectScope machine={active.machineId}>
 								<TaskEditor
 									task={activeTaskEditor}
+									suspendedReply={taskEditorTarget?.reply}
 									seed={preparedTask?.seed}
 									session={registeredSessionFor(active) ?? null}
 									{guiHosts}
@@ -7482,7 +7480,6 @@
 	.conversation-layer.suspended { filter:blur(4px); opacity:.38; pointer-events:none }
 	.composer-tool, .task-overlay { z-index:var(--z-base); background:var(--bg-base) }
 	.task-overlay {display:flex;flex-direction:column;justify-content:flex-end;overflow:auto;background:color-mix(in oklab,var(--bg-base) 58%,transparent)}
-	.suspended-reply {flex:none;align-self:flex-end;margin:12px 14px;max-width:76%;border-radius:var(--radius-xl);padding:9px 14px;box-shadow:var(--shadow-dock);color:var(--ink-muted);background:var(--bg-raised);font-size:var(--text-label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 	@media(prefers-reduced-motion:reduce){.conversation-layer{transition:none}}
 
 	/* Barra da 32 px sul pozzo con una linea sotto, come le testate fuse

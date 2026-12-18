@@ -57,6 +57,7 @@
 	import SubagentDrawer from './SubagentDrawer.svelte';
 	import SuggestionChips from './SuggestionChips.svelte';
 	import Transcript from './Transcript.svelte';
+	import { RENDER_WINDOW } from '../transcriptWindow';
 	import {
 		timelineActiveIndex as pickTimelineActiveIndex,
 		timelineIndexAtPointer,
@@ -219,6 +220,20 @@
 	let scrollEl: HTMLElement | null = $state(null);
 	let contentEl: HTMLElement | null = $state(null);
 	let userScrolledUp = $state(false);
+	let awayFrom = $state<number | null>(null);
+	$effect(() => {
+		if (!userScrolledUp) awayFrom = null;
+		else if (awayFrom === null) awayFrom = untrack(() => session.entries.length);
+	});
+	const newMessages = $derived.by(() => {
+		if (awayFrom === null) return 0;
+		let count = 0;
+		for (let i = session.entries.length - 1; i >= awayFrom; i--) {
+			const entry = session.entries[i];
+			if (entry.kind === 'user' || (entry.kind === 'assistant' && entry.hasResponseContent)) count++;
+		}
+		return count;
+	});
 	let windowVisible = $state(false);
 	// Una sola chat e' a schermo per corsia, ma il guscio monta una `Chat` per
 	// ogni corsia e progetto: i tre listener globali e la sottoscrizione del
@@ -479,6 +494,16 @@
 	 */
 	function scrollToBottom(smooth = false) {
 		if (!visible || !scrollEl) return;
+		if (historyStart !== null) {
+			historyStart = null;
+			const token = ++timelineSeekToken;
+			void svelteTick().then(() => {
+				if (token === timelineSeekToken) scrollToBottom();
+			});
+			return;
+		}
+		timelineBack = null;
+		readingLocked = false;
 		pinned = true;
 		userScrolledUp = false;
 		if (rafId) {
@@ -500,19 +525,22 @@
 	// nascoste escluse); qui si misurano le righe realmente nel DOM, cosi'
 	// una sessione lunga carica le finestre precedenti solo quando si salta
 	// davvero a un messaggio vecchio.
-	let timelineMarks = $state<TimelineMark[]>([]);
+	let timelineMarks = $state.raw<TimelineMark[]>([]);
+	let historyStart = $state<number | null>(null);
+	let readingLocked = false;
+	type ReadingPoint = TimelineReturnPoint & { start: number | null; follow: boolean };
 	let readingEl: HTMLElement | null = $state(null);
 	let ticksEl: HTMLElement | null = $state(null);
 	let peekEl: HTMLElement | null = $state(null);
 	let activeTimelineIndex = $state(-1);
 	let hoverTimelineIndex = $state<number | null>(null);
 	let pinnedTimelineIndex = $state(-1);
-	let timelineBack = $state<TimelineReturnPoint | null>(null);
+	let timelineBack = $state<ReadingPoint | null>(null);
 	let timelinePeekTop = $state(0);
 
 	let timelineMetrics: TimelineMetric[] = [];
 	let timelineMeasureFrame = 0;
-	let timelineScrub: { point: TimelineReturnPoint; index: number } | null = null;
+	let timelineScrub: { point: ReadingPoint; index: number } | null = null;
 	let timelineScrubPointerId: number | null = null;
 	let timelineKeyIndex = 0;
 	let timelineSeekToken = 0;
@@ -527,7 +555,7 @@
 	);
 	const hoveredTimelineText = $derived.by(() => {
 		const mark = hoveredTimelineMark;
-		return mark ? untrack(() => timelineMarkText(mark.entry)) : '';
+		return mark ? markPreview(mark) : '';
 	});
 	const hoveredTimelineTime = $derived.by(() => {
 		const mark = hoveredTimelineMark;
@@ -545,13 +573,21 @@
 		const mark = activeTimelineIndex >= 0 ? timelineMarks[activeTimelineIndex] : undefined;
 		if (!mark) return m.chat_timeline_aria();
 		const label = timelineKindLabel(mark.kind);
-		const text = untrack(() => timelineMarkText(mark.entry)).slice(0, 100);
+		const text = markPreview(mark).slice(0, 100);
 		return text ? `${label} · ${text}` : label;
 	});
+
+	function markPreview(mark: TimelineMark): string {
+		if (mark.kind === 'activity' && mark.entry.kind === 'tool') return mark.entry.toolName;
+		return mark.preview ?? untrack(() => timelineMarkText(mark.entry));
+	}
 
 	function timelineKindLabel(kind: TimelineMarkKind): string {
 		if (kind === 'user') return m.chat_timeline_kind_user();
 		if (kind === 'ask') return m.chat_timeline_kind_ask();
+		if (kind === 'answer') return m.chat_timeline_answer();
+		if (kind === 'code') return m.chat_timeline_code();
+		if (kind === 'activity') return m.chat_timeline_activity();
 		return m.chat_timeline_kind_assistant();
 	}
 
@@ -574,6 +610,19 @@
 	function findTimelineRow(entryId: number): HTMLElement | null {
 		if (!scrollEl) return null;
 		return scrollEl.querySelector<HTMLElement>(`[data-entry-id="${entryId}"]`);
+	}
+
+	function markTarget(row: HTMLElement, mark: TimelineMark, open = false): HTMLElement | null {
+		if (mark.kind === 'answer') {
+			const details = row.querySelector('details');
+			if (details && open) details.open = true;
+			if (!details?.open) return null;
+			return row.querySelector<HTMLElement>('[data-ask-answer]');
+		}
+		if (mark.codeIndex !== undefined) {
+			return row.querySelectorAll<HTMLElement>('.markdown-wrap .code-block, .markdown-wrap .file-chips-block')[mark.codeIndex] ?? null;
+		}
+		return row;
 	}
 
 	function measureTimeline() {
@@ -601,7 +650,9 @@
 		for (let index = 0; index < marks.length; index++) {
 			const row = byId.get(marks[index].entryId);
 			if (!row) continue;
-			const rect = row.getBoundingClientRect();
+			const target = markTarget(row, marks[index]);
+			if (!target) continue;
+			const rect = target.getBoundingClientRect();
 			const top = rect.top - scrollRect.top + scrollTop;
 			metrics.push({
 				index,
@@ -635,9 +686,11 @@
 		// In una sessione lunga la finestra caricata puo' iniziare dopo una
 		// richiesta dell'utente: finche' non la si carica, la barra in alto
 		// ricorda l'ultima richiesta precedente invece di sparire.
-		if (pinned === -1 && timelineMetrics.length > 0 && session.hasEarlier && top <= 1) {
+		if (pinned === -1 && timelineMetrics.length > 0 && (historyStart ?? session.entries.length - session.visibleCount) > 0) {
 			const firstLoaded = timelineMetrics[0].index;
-			for (let index = firstLoaded - 1; index >= 0; index--) {
+			const visibleRequest = timelineMetrics.some(metric =>
+				metric.top <= top + 80 && timelineMarks[metric.index]?.kind === 'user');
+			for (let index = firstLoaded - 1; !visibleRequest && index >= 0; index--) {
 				if (timelineMarks[index]?.kind === 'user') {
 					pinned = index;
 					break;
@@ -649,19 +702,47 @@
 			timelineMarks,
 			timelineMetrics,
 			top,
-			scrollEl.scrollHeight,
+			historyStart === null ? scrollEl.scrollHeight : Infinity,
 			scrollEl.clientHeight,
 			pinned >= 0
 		);
 		if (activeTimelineIndex !== active) activeTimelineIndex = active;
 	}
 
-	function captureTimelinePoint(): TimelineReturnPoint {
-		if (!scrollEl) return { entryId: null, gap: 0, y: 0 };
-		return timelineReturnPoint(timelineMetrics, scrollEl.scrollTop);
+	function captureTimelinePoint(): ReadingPoint {
+		// Il delta va riferito alla riga, anche se il tick attivo e' un
+		// sottoblocco (codice o risposta) della stessa riga.
+		// Se e' visibile un elemento non indicizzato (ad es. un todo),
+		// preferiamo la sua riga al segnalibro di molte righe prima.
+		if (scrollEl) {
+			const view = scrollEl.getBoundingClientRect();
+			const top = document.elementFromPoint(view.left + 18, view.top + 2)?.closest<HTMLElement>('.entry-row[data-entry-id]');
+			if (top && scrollEl.contains(top)) {
+				return { entryId: Number(top.dataset.entryId), gap: view.top - top.getBoundingClientRect().top,
+					y: scrollEl.scrollTop, start: historyStart, follow: pinned && !userScrolledUp };
+			}
+		}
+		const point = timelineReturnPoint(timelineMetrics, scrollEl?.scrollTop ?? 0);
+		const row = point.entryId !== null ? findTimelineRow(point.entryId) : null;
+		if (row && scrollEl) point.gap = scrollEl.getBoundingClientRect().top - row.getBoundingClientRect().top;
+		return { ...point, start: historyStart, follow: pinned && !userScrolledUp };
 	}
 
-	function scrollToTimelinePoint(point: TimelineReturnPoint) {
+	async function scrollToTimelinePoint(point: ReadingPoint) {
+		const token = ++timelineSeekToken;
+		let start = point.start;
+		if (!point.follow && point.entryId !== null && !findTimelineRow(point.entryId)) {
+			const index = session.entries.findIndex((entry: TranscriptEntry) => entry.id === point.entryId);
+			if (index >= 0 && (start === null || index < start || index >= start + RENDER_WINDOW)) start = windowFor(index);
+		}
+		if (historyStart !== start) {
+			historyStart = start;
+			await svelteTick();
+			if (token !== timelineSeekToken) return;
+		}
+		readingLocked = !point.follow;
+		pinned = point.follow;
+		userScrolledUp = !point.follow;
 		if (!scrollEl) return;
 		let target = point.y;
 		if (point.entryId !== null) {
@@ -673,7 +754,9 @@
 				target = rowTop + point.gap;
 			}
 		}
-		scrollEl.scrollTop = Math.max(0, target);
+		scrollEl.scrollTop = point.follow ? scrollEl.scrollHeight : Math.max(0, target);
+		lastScrollTop = scrollEl.scrollTop;
+		scheduleTimelineMeasure();
 	}
 
 	function restoreTimelineBack() {
@@ -684,46 +767,52 @@
 		scheduleTimelineMeasure();
 	}
 
+	// Un salto distante non deve montare tutte le righe intermedie.
+	// La pagina di lettura e' locale alla vista: non sposta la coda live.
+	function windowFor(index: number) {
+		return index >= session.entries.length - session.visibleCount
+			? null : Math.max(0, index - Math.floor(RENDER_WINDOW / 2));
+	}
+
+	function pauseForReading() {
+		readingLocked = true;
+		pinned = false;
+		userScrolledUp = true;
+	}
+
+	async function pageHistory(index: number) {
+		if (!scrollEl) return;
+		const token = ++timelineSeekToken;
+		pauseForReading();
+		const previous = index < (historyStart ?? session.entries.length - session.visibleCount);
+		historyStart = previous ? Math.max(0, index + 1 - RENDER_WINDOW) : windowFor(index);
+		await svelteTick();
+		if (token !== timelineSeekToken || !scrollEl) return;
+		const entry = session.entries[index];
+		const row = entry && findTimelineRow(entry.id);
+		scrollEl.scrollTop = row ? row.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop - 60 :
+			previous ? scrollEl.scrollHeight : 0;
+		scheduleTimelineMeasure();
+	}
+
 	async function seekTimelineMark(index: number, save: TimelineSaveMode) {
 		const mark = timelineMarks[index];
 		if (!mark || !scrollEl) return;
 		const token = ++timelineSeekToken;
-		let point: TimelineReturnPoint | null = null;
+		let point: ReadingPoint | null = null;
 		if (save === 'replace') {
 			measureTimeline();
 			point = captureTimelinePoint();
 		}
+		pauseForReading();
 		let row = findTimelineRow(mark.entryId);
-		if (!row && session.hasEarlier) {
-			// La finestra mostra le ultime `visibleCount` entry: per portare a
-			// schermo la voce chiesta basta allargarla fino al suo indice, in
-			// un solo caricamento anche nelle sessioni molto lunghe.
-			const total = session.entries.length;
-			if (mark.entryIndex >= 0 && mark.entryIndex < total) {
-				const needed = total - mark.entryIndex;
-				const delta = needed - session.visibleCount;
-				if (delta > 0) {
-					session.showEarlier(delta);
-					await svelteTick();
-					if (token !== timelineSeekToken) return;
-					row = findTimelineRow(mark.entryId);
-				}
-			}
-			let guard = 0;
-			while (!row && session.hasEarlier && guard < 4096) {
-				// Se la voce e' gia' nella finestra ma non ha una riga, e' nascosta
-				// dal rendering (gruppo ripiegato): non serve caricare altra storia.
-				if (session.visibleEntries.some((entry: TranscriptEntry) => entry.id === mark.entryId)) break;
-				const before = session.visibleCount;
-				session.showEarlier();
-				guard += 1;
-				await svelteTick();
-				if (token !== timelineSeekToken) return;
-				if (session.visibleCount === before) break;
-				row = findTimelineRow(mark.entryId);
-			}
+		if (!row) {
+			historyStart = windowFor(mark.entryIndex);
+			await svelteTick();
+			if (token !== timelineSeekToken || !scrollEl) return;
+			row = findTimelineRow(mark.entryId);
 		}
-		if (token !== timelineSeekToken) return;
+		if (row) row = markTarget(row, mark, true) ?? row;
 		if (!row) {
 			// Voce nascosta nella finestra corrente o non piu' raggiungibile:
 			// si torna dov'era la lettura e non si lascia un ritorno fittizio.
@@ -741,7 +830,7 @@
 			0,
 			scrollEl.scrollTop + (rowRect.top - scrollRect.top) - offset
 		);
-		applyTimelineScrollState();
+		lastScrollTop = scrollEl.scrollTop;
 		if (!motionReduced()) {
 			row.classList.remove('timeline-land');
 			void row.offsetWidth;
@@ -860,6 +949,8 @@
 	}
 
 	function resetTimelineState() {
+		historyStart = null;
+		readingLocked = false;
 		timelineSeekToken += 1;
 		timelineScrub = null;
 		timelineScrubPointerId = null;
@@ -889,8 +980,9 @@
 		const height = peekEl.offsetHeight;
 		const railTop = railRect.top - readingRect.top;
 		const center = railTop + railRect.height * ((index + 0.5) / count);
+		const minTop = pinnedTimelineMark ? 64 : 4;
 		const maxTop = Math.max(4, readingEl.clientHeight - height - 5);
-		timelinePeekTop = Math.min(maxTop, Math.max(4, center - height / 2));
+		timelinePeekTop = Math.min(maxTop, Math.max(minTop, center - height / 2));
 	});
 
 	onDestroy(() => {
@@ -916,10 +1008,14 @@
 		const distance = scrollEl.scrollHeight - currentScrollTop - scrollEl.clientHeight;
 
 		// Se l'utente e' entro la soglia dal fondo, si riaggancia automaticamente.
-		if (distance <= SCROLL_THRESHOLD) {
+		if (historyStart !== null) {
+			pauseForReading();
+		} else if (distance <= SCROLL_THRESHOLD) {
+			readingLocked = false;
 			pinned = true;
 			userScrolledUp = false;
 		} else if (currentScrollTop < lastScrollTop - 2) {
+			if (distance >= scrollEl.clientHeight / 2) readingLocked = true;
 			// Solo se lo scroll si muove effettivamente verso l'alto l'utente ha deciso
 			// di allontanarsi dal fondo.
 			pinned = false;
@@ -987,6 +1083,9 @@
 	// Quando viene seminato un nuovo prompt (lancio da coda), garantisce l'ancoraggio in fondo.
 	$effect(() => {
 		if (session.seededPrompt) {
+			historyStart = null;
+			readingLocked = false;
+			timelineBack = null;
 			pinned = true;
 			userScrolledUp = false;
 			if (rafId) {
@@ -1056,6 +1155,9 @@
 			// il puntatore sopra l'iframe conta come interazione.
 			if (document.querySelector('iframe:hover')) markInteraction();
 			if (Date.now() - lastInteraction < IDLE_RESUME_MS) return;
+			if (readingLocked || timelineBack || timelineScrub || scrollEl?.matches(':hover')) return;
+			const selection = window.getSelection();
+			if (selection && !selection.isCollapsed && scrollEl?.contains(selection.anchorNode)) return;
 			scrollToBottom();
 		}, 1000);
 		return () => clearInterval(timer);
@@ -1213,13 +1315,13 @@
 		</div>
 	{/if}
 	<div class="reading-area" bind:this={readingEl}>
-	<div class="scroll-area" bind:this={scrollEl} onscroll={handleScroll}>
+	<div class="scroll-area" class:reading={userScrolledUp} bind:this={scrollEl} onscroll={handleScroll}>
 		<div
 			bind:this={contentEl}
 			class="chat-content-container"
 			class:readable={settingsStore.general.chatWidth === 'readable'}
 		>
-			<Transcript {session} {visible} onTimelineMarks={receiveTimelineMarks} />
+			<Transcript {session} {visible} {historyStart} onPage={pageHistory} onTimelineMarks={receiveTimelineMarks} />
 			{#if session.originCheck}
 				<OriginCheckStrip check={session.originCheck} />
 			{/if}
@@ -1257,6 +1359,7 @@
 		{#if timelineMarks.length > 1}
 			<div
 				class="timeline-ticks"
+				class:dense={timelineMarks.length > 150}
 				bind:this={ticksEl}
 				tabindex="0"
 				role="slider"
@@ -1276,9 +1379,10 @@
 				onfocus={onTimelineFocus}
 				onkeydown={onTimelineKeyDown}
 			>
-				{#each timelineMarks as mark, index (mark.entryId)}
+				{#each timelineMarks as mark, index (`${mark.entryId}:${mark.kind}:${mark.codeIndex ?? ''}`)}
 					<i
-						class:user-tick={mark.kind === 'user'}
+						class:user-tick={mark.kind === 'user' || mark.kind === 'answer'}
+						class:block-tick={mark.kind === 'code' || mark.kind === 'activity'}
 						class:ask-tick={mark.kind === 'ask'}
 						class:active-tick={activeTimelineIndex === index}
 						class:near-tick={hoverTimelineIndex === index}
@@ -1334,6 +1438,9 @@
 		>
 			{#if userScrolledUp}
 				<div class="scroll-bottom-wrap">
+					{#if newMessages}
+						<span class="new-messages">{m.chat_timeline_new({ count: newMessages })}</span>
+					{/if}
 					<Tooltip text={m.chat_scroll_to_bottom()}>
 						<button
 							type="button"
@@ -1657,6 +1764,9 @@
 		display: flex;
 		flex-direction: column;
 	}
+	.scroll-area.reading {
+		overflow-anchor: auto;
+	}
 	.chat-content-container {
 		width: 100%;
 		display: flex;
@@ -1720,6 +1830,7 @@
 	}
 	.timeline-pin button span {
 		display: -webkit-box;
+		line-clamp: 2;
 		-webkit-line-clamp: 2;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
@@ -1778,6 +1889,15 @@
 		background: var(--line-strong);
 		transition: width var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 	}
+	/* Nelle sessioni lunghe una tacca per pixel formerebbe una barra
+	   continua. Il puntatore continua a raggiungere tutti i messaggi. */
+	.timeline-ticks.dense i:not(:nth-child(4n + 1)):not(.active-tick):not(.near-tick):not(.next-tick)::after {
+		opacity: 0;
+	}
+	.timeline-ticks i.block-tick::after {
+		width: 5px;
+		height: 1px;
+	}
 	.timeline-ticks i.user-tick::after {
 		width: 16px;
 		background: var(--ink-faint);
@@ -1820,11 +1940,13 @@
 		font-size: var(--text-caption);
 	}
 	.timeline-peek .peek-time {
+		margin-inline-start: var(--space-2);
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
 	}
 	.timeline-peek div {
 		display: -webkit-box;
+		line-clamp: 3;
 		-webkit-line-clamp: 3;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
@@ -1899,10 +2021,21 @@
 
 	.scroll-bottom-wrap {
 		position: absolute;
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
 		/* Lascia libera la colonna dei tick a destra. */
 		right: calc(var(--space-4) + 32px);
 		bottom: calc(100% + var(--space-3) + 28px);
 		z-index: var(--z-sticky);
+	}
+	.new-messages {
+		font-size: var(--text-caption);
+		background: var(--bg-overlay);
+		color: var(--ink-muted);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-full);
+		padding: 4px 9px;
 	}
 	.scroll-bottom-btn {
 		width: 28px;

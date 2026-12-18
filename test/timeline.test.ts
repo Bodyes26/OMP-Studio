@@ -94,6 +94,25 @@ describe('Segnalibri della conversazione', () => {
 		assert.deepEqual(reset.map((mark) => mark.entryId), [Number(first.id), Number(entries[1].id)]);
 	});
 
+	it('offre una sola tacca per gruppo anche se il ragionamento separa due chiamate', () => {
+		const index = new TimelineIndex(entry => entry.toolName === 'read');
+		const first = tool('read', {});
+		const entries = asEntries([
+			user('Verifica'), first, assistant(''), tool('read', {}),
+			tool('ask', { question: 'Continuare?' }), tool('read', {})
+		]);
+		const marks = index.marks(entries);
+		assert.deepEqual(marks.map(mark => mark.kind), ['user', 'activity', 'ask', 'activity']);
+		assert.equal(marks[1].entryId, first.id);
+		const stream = assistant('');
+		entries.push(...asEntries([stream]));
+		index.marks(entries);
+		stream.blocks = [{ type: 'text', text: 'Controllo anche il secondo file.' }];
+		stream.hasResponseContent = true;
+		entries.push(...asEntries([tool('read', {})]));
+		assert.deepEqual(index.marks(entries).slice(-2).map(mark => mark.kind), ['assistant', 'activity']);
+	});
+
 	it('formatta tempo e anteprima senza contesto editor e con troncamento', () => {
 		const ts = new Date(2026, 0, 2, 9, 5).getTime();
 		assert.equal(formatTimelineTime(ts), '09:05');

@@ -45,6 +45,17 @@ function assistant(text: string): Entry {
 }
 
 describe('indice incrementale del transcript (S5-02)', () => {
+	it('conta le chiamate anche senza traccia, non le righe generate o i ragionamenti', () => {
+		const index = new TranscriptIndex();
+		const entries = asEntries([user('primo'), todo(901, []), assistant(''), headsUp('nota'),
+			todo(902, [{ content: 'uno', status: 'in_progress' }, { content: 'due', status: 'pending' }])]);
+		assert.equal(index.toolCallsByTurn(entries).get(entries[0].id), 2);
+		entries.push(...asEntries([user('secondo'), todo(903, [])]));
+		assert.equal(index.toolCallsByTurn(entries).get(entries[5].id), 1);
+		entries.splice(1);
+		assert.equal(index.toolCallsByTurn(entries).size, 0);
+	});
+
 	it('calcola le tracce todo anche quando la lista nasce fuori dalla finestra visibile', () => {
 		const index = new TranscriptIndex();
 		const entries: Entry[] = [user('primo'), todo(900, [{ content: 'uno', status: 'in_progress' }])];

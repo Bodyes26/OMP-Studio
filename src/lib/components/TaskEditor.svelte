@@ -137,6 +137,7 @@
 		guiHosts = [],
 		onClose,
 		onReturnToChat,
+		suspendedReply,
 		onRunTask,
 		onOpenImage,
 		machines = [],
@@ -149,6 +150,7 @@
 		guiHosts?: ProviderHost[];
 		onClose: (saved?: boolean) => void;
 		onReturnToChat?: (text: string, attachments: ComposerAttachment[]) => void;
+		suspendedReply?: string | null;
 		/** `newLane`: avvio forzato in una corsia isolata, come Shift su «Avvia» nella coda. */
 		onRunTask?: (taskId: string, options: { newLane: boolean }) => void;
 		onOpenImage?: (data: string, mimeType: string) => void;
@@ -627,6 +629,9 @@
 			localMachineId = task.machineId;
 			userChoseConfiguration = Boolean(seed.model || seed.thinking);
 			userEditedContent = false;
+			// Dopo un cambio progetto la seed contiene gia' le modifiche locali:
+			// il ritorno alla chat deve riportarle, non scartarle.
+			contentDirty = Boolean(seed.edited);
 			baselinePrompt = prompt;
 			baselineImages = taskImagesFromAttachments(attachments);
 			baselineOptions = copyTaskOptions(options);
@@ -1246,6 +1251,7 @@
 			if (finalBranch) seed.branch = finalBranch;
 			else if (branchAsksNew) seed.branch = 'new';
 			else delete seed.branch;
+			if (contentDirty) seed.edited = true;
 		}
 	}
 
@@ -1468,6 +1474,14 @@
 		}
 	});
 </script>
+
+{#if suspendedReply}
+	<button type="button" class="suspended-reply" title={m.task_editor_return_to_chat()}
+		aria-label={`${m.task_editor_return_to_chat()}: ${suspendedReply}`} onclick={handleCloseRequest}>
+		<IconArrowLeft aria-hidden="true" />
+		<span>{suspendedReply}</span>
+	</button>
+{/if}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
@@ -1706,7 +1720,7 @@
 							title={m.task_editor_run_menu_title()}
 							hasPopup="menu"
 							align="right"
-							width="280px"
+							width="min(280px, calc(100vw - 16px))"
 							className="save-split-trigger"
 							onToggle={() => (activeMenu = activeMenu === 'run' ? null : 'run')}
 							onClose={() => (activeMenu = null)}
@@ -1768,6 +1782,25 @@
 </section>
 
 <style>
+	.suspended-reply {
+		flex: none;
+		align-self: flex-end;
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		margin: var(--space-3);
+		max-width: 76%;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-xl);
+		padding: 9px 14px;
+		box-shadow: var(--shadow-dock);
+		color: var(--ink-muted);
+		background: var(--bg-raised);
+		font-size: var(--text-label);
+		cursor: pointer;
+	}
+	.suspended-reply span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.suspended-reply:hover, .suspended-reply:focus-visible { color: var(--ink); border-color: var(--brand); }
 	/* Overlay compatto sopra la chat: stessa sagoma del composer, non una
 	   schermata separata (CMP-003). La superficie resta nel flusso del
 	   `.task-overlay` che la ancora in basso. */
@@ -2004,8 +2037,9 @@
 
 	.composer-toolbar {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 2px;
+		gap: 2px 6px;
 		padding: 2px 8px 8px;
 	}
 
@@ -2034,6 +2068,7 @@
 		height: 28px;
 		padding: 0 10px;
 		gap: var(--space-2);
+		white-space: nowrap;
 		background: transparent;
 		border: 1px solid transparent;
 		color: var(--on-brand);

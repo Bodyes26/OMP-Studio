@@ -48,6 +48,17 @@ export interface AskAnswerSummary {
 	images?: AskResultImage[];
 }
 
+function selectedOptions(raw: unknown) {
+	const labels: string[] = [];
+	let note: string | undefined;
+	for (const value of strList(raw)) {
+		const parsed = extractNoteFromLabel(value);
+		labels.push(parsed.clean);
+		if (parsed.note) note = note ? `${note}\n${parsed.note}` : parsed.note;
+	}
+	return { labels, note };
+}
+
 /**
  * Ricostruisce le domande con le rispettive risposte. omp consegna tre forme:
  * `details.results[]` per le sequenze multi-domanda, domande multiple negli
@@ -210,7 +221,7 @@ export function parseAskToolCall(
 	}
 	if (rawResults.length > 0) {
 		return rawResults.map((res, idx) => {
-			const selectedList = strList(res.selectedOptions).map((s) => extractNoteFromLabel(s).clean);
+			const { labels: selectedList, note } = selectedOptions(res.selectedOptions);
 			const matchingArgQ = rawArgsQuestions[idx];
 			const rawArgOpts = matchingArgQ ? recordList(matchingArgQ.options) : [];
 			const options: AskResultOption[] = Array.isArray(res.options)
@@ -236,14 +247,14 @@ export function parseAskToolCall(
 				multi: bool(res.multi) ?? false,
 				options,
 				selectedLabels: selectedList,
-				note: str(res.note),
+				note: str(res.note) ?? note,
 				customInput: str(res.customInput)
 			};
 		});
 	}
 
 	if (rawArgsQuestions.length > 1) {
-		const selectedList = strList(rec?.selectedOptions);
+		const { labels: selectedList, note } = selectedOptions(rec?.selectedOptions);
 		return rawArgsQuestions.map((qRec, idx) => ({
 			id: str(qRec.id) ?? `q${idx + 1}`,
 			question: str(qRec.question) ?? str(qRec.prompt) ?? msg.chat_v2_ask_question_n({ n: idx + 1 }),
@@ -254,7 +265,7 @@ export function parseAskToolCall(
 				return { label, cleanLabel: label, description: str(opt.description), selected: selectedList.includes(label) };
 			}),
 			selectedLabels: selectedList,
-			note: str(rec?.note),
+			note: str(rec?.note) ?? note,
 			customInput: str(rec?.customInput)
 		}));
 	}
@@ -266,13 +277,7 @@ export function parseAskToolCall(
 		str(args.prompt) ??
 		(firstArgQ ? (str(firstArgQ.question) ?? str(firstArgQ.prompt) ?? '') : '');
 
-	const selectedList: string[] = [];
-	let labelNote: string | undefined;
-	for (const s of strList(rec?.selectedOptions)) {
-		const parsed = extractNoteFromLabel(s);
-		selectedList.push(parsed.clean);
-		if (parsed.note) labelNote = parsed.note;
-	}
+	const { labels: selectedList, note: labelNote } = selectedOptions(rec?.selectedOptions);
 
 	const rawOptions = rec?.options ?? args.options ?? firstArgQ?.options;
 	const rawDetails = recordList(rec?.optionDetails ?? args.optionDetails);

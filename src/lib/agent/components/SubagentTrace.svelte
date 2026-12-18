@@ -7,6 +7,7 @@
 	import { agentUiHooks } from '../ui-context';
 	import type { ToolEntry } from '../session.svelte';
 	import type { AgentProgress } from '../wire';
+	import { buildSubagentTrace } from '../subagentTrace';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
 
 	let { entry, subagents } = $props<{ entry: ToolEntry; subagents: AgentProgress[] }>();
@@ -20,53 +21,67 @@
 	onDestroy(() => {
 		listLinger.dispose();
 	});
-	const assignments = $derived.by(() => {
-		const raw: unknown[] = Array.isArray(entry.args.tasks) ? entry.args.tasks
-			: Array.isArray(entry.args.subagents) ? entry.args.subagents
-			: entry.args.task ? [entry.args] : [];
-		return raw.filter((task): task is Record<string, unknown> => !!task && typeof task === 'object');
-	});
-	const progress = $derived.by(() => {
-		const details = entry.result?.details;
-		const result: AgentProgress[] = details && typeof details === 'object' && 'progress' in details && Array.isArray(details.progress)
-			? details.progress.filter((p: unknown): p is AgentProgress => !!p && typeof p === 'object')
-			: [];
-		const direct = subagents.filter((p: AgentProgress) => p.parentToolCallId === entry.toolCallId);
-		if (direct.length > 0) return direct.map((p: AgentProgress) => ({ ...result.find((r) => r.id && r.id === p.id), ...p }));
-		return result;
-	});
-	const total = $derived(Math.max(progress.length, assignments.length));
-	const done = $derived(progress.filter((p: AgentProgress) => p.status === 'completed' || p.status === 'failed' || p.status === 'aborted').length);
-	const live = $derived(progress.length === 0 || progress.some((p: AgentProgress) => p.status === 'running' || p.status === 'pending'));
-	const totalCalls = $derived(progress.reduce((n: number, p: AgentProgress) => n + (p.toolCount ?? p.recentTools?.length ?? 0), 0));
-	const totalMs = $derived(progress.reduce((n: number, p: AgentProgress) => n + (p.durationMs ?? 0), 0));
+	const trace = $derived(buildSubagentTrace(entry, subagents));
+
 	function duration(ms: number | undefined): string {
 		if (ms === undefined) return '';
 		return `${(ms / 1000).toFixed(1)}s`;
 	}
 </script>
 
-<div class="agents-trace" class:live>
+<div class="agents-trace" class:live={trace.live}>
+	{#if trace.total === 0}
+		<div class="agents-header empty">
+			<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
+			<span class="trace-title">{entry.intent || m.free_subagents_title()}</span>
+			{#if trace.failed}
+				<span class="trace-failed">{m.task_row_status_failed()}</span>
+			{:else if trace.live}
+				<span class="meta">{m.chat_v2_tools_working()}</span>
+			{/if}
+		</div>
+	{:else}
 	<button type="button" class="agents-header" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
-		{#if live}
-			<span class="trace-title">{m.chat_v2_trace_subagents_running({ total })}</span>
-			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done, total })}</span>
+		{#if trace.live}
+			<span class="trace-title">{m.chat_v2_trace_subagents_running({ total: trace.total })}</span>
+			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done: trace.done, total: trace.total })}</span>
 		{:else}
-			<span class="trace-title">{m.chat_v2_trace_subagents_summary({ total })}</span>
-			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: totalCalls })} · {duration(totalMs)}</span>
+			<span class="trace-title">{m.chat_v2_trace_subagents_summary({ total: trace.total })}</span>
+			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: trace.totalCalls })} · {duration(trace.totalMs)}</span>
+			{#if trace.failed}
+				<span class="trace-failed">{m.task_row_status_failed()}</span>
+			{/if}
 		{/if}
 		<span class="chevron" class:expanded={open} aria-hidden="true"><IconChevronDown /></span>
 	</button>
+	{/if}
+	{#if !trace.live && trace.failed && trace.errorReason}
+		<p class="failed">{trace.errorReason}</p>
+	{/if}
 	{#if listLinger.shown !== undefined}
 		<div class={listLinger.leaving ? 'tray-out' : 'tray-in'}>
 			<div class="tray-fold-inner">
 				<div class="agents-list">
-					{#each Array.from({ length: total }) as _, index (index)}
-						{@const agent = progress[index]}
-						{@const assignment = assignments[index]}
+					{#each Array.from({ length: trace.total }) as _, index (index)}
+						{@const agent = trace.progress[index]}
+						{@const assignment = trace.assignments[index]}
 						<div class="agent-row">
-							<StatusMark status={agent?.status ? (agent.status === 'completed' ? 'completed' : agent.status === 'running' ? 'running' : agent.status === 'failed' ? 'failed' : agent.status === 'aborted' ? 'aborted' : 'pending') : 'pending'} />
+							<StatusMark
+								status={agent?.status
+									? agent.status === 'completed'
+										? 'completed'
+										: agent.status === 'running'
+											? 'running'
+											: agent.status === 'failed'
+												? 'failed'
+												: agent.status === 'aborted'
+													? 'aborted'
+													: 'pending'
+									: !trace.live && trace.failed
+										? 'failed'
+										: 'pending'}
+							/>
 							{#if agent?.id}
 								<button type="button" class="agent-name" onclick={() => hooks.openSubagent(agent.id!)}>{agent.id}</button>
 							{:else}<strong>{agent?.agent ?? (typeof assignment?.agent === 'string' ? assignment.agent : m.l10n_agentcmp_subagent_index({ n: index + 1 }))}</strong>{/if}
@@ -77,7 +92,6 @@
 							{/if}
 						</div>
 					{/each}
-					{#if entry.result?.isError}<p class="failed">{m.task_row_status_failed()}</p>{/if}
 				</div>
 			</div>
 		</div>
@@ -90,6 +104,7 @@
 	   quanto il testo: 2px di padding erano sotto la soglia del dito. */
 	.agents-header { width:100%; display:flex; align-items:center; gap:var(--space-2); background:none; border:0; color:inherit; cursor:pointer; padding:var(--space-1) 0; border-radius:var(--radius-sm); font:inherit; text-align:left; min-width:0; }
 	.agents-header:hover { color:var(--ink); }
+	.agents-header.empty { cursor: default; }
 	.agents-header:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 	/* La tinta dell'accento segnala il lavoro in corso sul solo glifo: il
 	   testo resta neutro, cosi' una traccia viva non colora tutta la riga. */
@@ -99,6 +114,7 @@
 	.chevron { --icon-size: 13px; display:inline-flex; align-items:center; justify-content:center; transition:transform var(--dur-fast) var(--ease-out); flex-shrink:0; margin-left:auto; }
 	.chevron.expanded { transform:rotate(180deg); }
 	.meta { color:var(--ink-faint); font-family:var(--font-mono); font-size:var(--text-meta); font-variant-numeric:tabular-nums; flex-shrink:0; }
+	.trace-failed { color:var(--danger); font-family:var(--font-mono); font-size:var(--text-meta); font-weight:500; flex-shrink:0; }
 	.agents-list { margin:var(--space-2) 0 0 6px; border-left:1px solid var(--line); padding-left:var(--space-3); display:grid; gap:var(--space-1); }
 	.agent-row { display:flex; flex-wrap:wrap; column-gap:var(--space-2); row-gap:2px; align-items:center; min-width:0; }
 	.agent-row :global(.agent-model) { flex-basis:100%; padding-left:calc(14px + var(--space-2)); }
@@ -107,5 +123,5 @@
 	.agent-name:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 	.agent-task { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 	.agent-row .meta { margin-left:auto; white-space:nowrap; }
-	.failed { color:var(--danger); margin:var(--space-1) 0 0; }
+	.failed { color:var(--danger); margin:var(--space-1) 0 0; overflow-wrap:anywhere; }
 </style>

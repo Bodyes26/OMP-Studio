@@ -356,7 +356,7 @@
 </script>
 
 {#if anyShown}
-	<div class={allLeaving ? 'tray-out' : 'tray-in'}>
+	<div class="composer-dock-tray {allLeaving ? 'tray-out' : 'tray-in'}">
 		<div class="tray-fold-inner">
 			<div class="composer-dock" role="region" aria-label={m.chat_v2_tray_aria_label()}>
 				<!-- Annunci: una regione per sezione, non una per riga. -->

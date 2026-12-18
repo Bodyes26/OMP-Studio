@@ -4,29 +4,33 @@
 
   Dal vivo:
   - Intestazione 'Al lavoro · N chiamate · X,Y s' con shimmer sul testo.
-  - Finestra scorrevole sulle ultime 5 righe avviate con riga '⋯ N chiamate precedenti' e maschera sfumata in alto.
-  - Tratto verticale di 2px in --line-strong che raggruppa le chiamate parallele.
-  - Riga compatta con icona 16px (spinner se running, icona categoria, x danger se fallita),
-    etichetta con shimmer se running, dettaglio monospazio troncato, meta e +a −d a destra.
+  - Ultime cinque attività in flusso, con riga '⋯ N attività precedenti' per espandere tutto.
+  - Nessuno scorrimento concorrente: l'elenco cresce nel transcript.
 
   A fine gruppo:
-  - Riga riepilogo '✓ N chiamate · X,Y s' + conteggi per categoria + totali +a −d + errori, espandibile (max-height ~18rem).
+  - Riga riepilogo '✓ N chiamate · X,Y s' + conteggi per categoria + totali +a −d + errori,
+    chiusa di default e senza altezza massima interna.
   - Clic su qualsiasi riga (dal vivo o nel riepilogo) espande inline il corpo del renderer esistente.
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AssistantEntry, ToolEntry } from '../session.svelte';
-	import { IconCheck, IconChevronRight, IconClose } from '#lib/icons.ts';
+	import { IconCheck, IconChevronRight, IconClose, IconQuote } from '#lib/icons.ts';
 	import { rendererFor } from './registry';
 	import { stopwatchNow, subscribeStopwatch } from './stopwatch.svelte';
 	import { chatReveal } from '../motion';
+	import { formatDurationSecs, type ToolCategory } from './categories';
 	import {
-		categorizeTool,
-		summarizeThinking,
-		formatDurationSecs,
-		type ToolCategory,
-		type ToolSummary
-	} from './categories';
+		batchRows,
+		buildToolGroupRows,
+		commandCitation,
+		thinkingText,
+		isGroupOpen,
+		summarizeRows,
+		visibleGroupRows,
+		LIVE_WINDOW_SIZE,
+		type ToolGroupRow
+	} from './toolGroup';
 	import CategoryIcon from './parts/CategoryIcon.svelte';
 	import WritePreview from './parts/WritePreview.svelte';
 	import JsonBlock from './parts/JsonBlock.svelte';
@@ -39,10 +43,13 @@
 
 	let {
 		entries,
-		activeAssistantId = null
+		activeAssistantId = null,
+		liveTurn = false
 	}: {
 		entries: ToolGroupEntry[];
 		activeAssistantId?: number | null;
+		/** Gruppo del turno ancora attivo, anche fra una chiamata e l'altra. */
+		liveTurn?: boolean;
 	} = $props();
 
 	// Identificazione degli elementi
@@ -54,12 +61,12 @@
 	const isStreamingThinking = $derived(
 		activeAssistantId != null && assistantEntries.some((e) => e.id === activeAssistantId)
 	);
-	const isLive = $derived(isToolRunning || isStreamingThinking);
+	const isLive = $derived(liveTurn || isToolRunning || isStreamingThinking);
 
 	// Anteprime dei file SVG e Mermaid scritti nel gruppo. Stanno fuori
-	// dall'elenco a scorrimento (max 18rem) per restare visibili anche a gruppo
-	// compresso, come omp le mostra sotto la card del file. Gli argomenti di
-	// `write` arrivano completi con `tool_execution_start`: niente render parziali.
+	// dall'elenco per restare visibili anche a gruppo compresso, come omp le
+	// mostra sotto la card del file. Gli argomenti di `write` arrivano completi
+	// con `tool_execution_start`: niente render parziali.
 	const writePreviews = $derived.by(() => {
 		const out: { id: number; path: string; kind: 'svg' | 'mermaid'; content: string }[] = [];
 		for (const entry of toolEntries) {
@@ -97,107 +104,16 @@
 		return formatDurationSecs(Math.max(0, end - start));
 	});
 
-	// Estrazione testo dai blocchi thinking di un AssistantEntry
-	function getThinkingText(entry: AssistantEntry): string {
-		return entry.blocks
-			.filter((b) => b.type === 'thinking')
-			.map((b) => (b as { type: 'thinking'; text: string }).text)
-			.join('\n\n');
-	}
+	// Modello puro: righe, batch, riepilogo e finestra dal vivo.
+	const rowItems = $derived(buildToolGroupRows(entries, activeAssistantId));
 
-	interface RowItem {
-		id: string | number;
-		kind: 'tool' | 'think';
-		entry: ToolGroupEntry;
-		summary: ToolSummary;
-		running: boolean;
-		fail: boolean;
-		par: boolean;
-	}
-
-	// Verifica se due chiamate consecutive appartengono allo stesso batch parallelo
-	function isParallelWithPrevious(curr: ToolGroupEntry, prev: ToolGroupEntry): boolean {
-		if (curr.kind !== 'tool' || prev.kind !== 'tool') return false;
-		const currTool = curr as ToolEntry;
-		const prevTool = prev as ToolEntry;
-
-		// 1. Flag esplicito da argomenti o proprietà (usato dai test con eventi sintetici)
-		const currArgs = currTool.args as Record<string, unknown> | undefined;
-		if (currArgs?._par === true || (currTool as unknown as { par?: boolean }).par === true) {
-			return true;
-		}
-
-		// 2. Stesso batchId esplicito
-		const currBatch = (currTool as unknown as { batchId?: unknown }).batchId;
-		const prevBatch = (prevTool as unknown as { batchId?: unknown }).batchId;
-		if (currBatch !== undefined && currBatch !== null && currBatch === prevBatch) {
-			return true;
-		}
-
-		// 3. Stesso timestamp di inizio non-zero (comune in turni con chiamate parallele dal medesimo messaggio)
-		if (currTool.startedAt > 0 && currTool.startedAt === prevTool.startedAt) {
-			return true;
-		}
-
-		// 4. Avvio strettamente concomitante durante streaming (< 200ms)
-		if (currTool.startedAt > 0 && prevTool.startedAt > 0) {
-			if (Math.abs(currTool.startedAt - prevTool.startedAt) < 200) {
-				return true;
-			}
-			// Concorrenza viva: avviato prima della conclusione del precedente e ravvicinato (< 500ms)
-			if (
-				currTool.startedAt >= prevTool.startedAt &&
-				currTool.startedAt <= (prevTool.endedAt ?? Infinity) &&
-				currTool.startedAt - prevTool.startedAt < 500
-			) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	// Costruzione dell'elenco normalizzato delle righe
-	const rowItems = $derived.by<RowItem[]>(() => {
-		const out: RowItem[] = [];
-		for (let i = 0; i < entries.length; i++) {
-			const entry = entries[i];
-			const prev = i > 0 ? entries[i - 1] : null;
-			const par = prev ? isParallelWithPrevious(entry, prev) : false;
-
-			if (entry.kind === 'tool') {
-				const summary = categorizeTool({
-					toolName: entry.toolName,
-					args: entry.args,
-					result: entry.result,
-					running: entry.running,
-					waitContext: entry.waitContext
-				});
-				out.push({
-					id: entry.id,
-					kind: 'tool',
-					entry,
-					summary,
-					running: entry.running,
-					fail: summary.fail ?? false,
-					par
-				});
-			} else if (entry.kind === 'assistant') {
-				const thinkingText = getThinkingText(entry);
-				const summary = summarizeThinking(thinkingText);
-				const running = activeAssistantId != null && entry.id === activeAssistantId;
-				out.push({
-					id: entry.id,
-					kind: 'think',
-					entry,
-					summary,
-					running,
-					fail: false,
-					par: false
-				});
-			}
-		}
-		return out;
-	});
+	// Stato dell'apertura del gruppo: storico chiuso, dal vivo aperto;
+	// la scelta manuale dell'utente vince sempre.
+	let manualExpanded = $state<boolean | null>(null);
+	let showAllLive = $state(false);
+	const bodyOpen = $derived(isGroupOpen(isLive, manualExpanded));
+	const windowed = $derived(visibleGroupRows(rowItems, { live: isLive, showAllLive }));
+	const visibleBatches = $derived(batchRows(windowed.visible));
 
 	const runningItems = $derived(rowItems.filter((item) => item.running));
 	const waitingOnly = $derived(
@@ -206,47 +122,12 @@
 	);
 	const liveLabel = $derived(waitingOnly ? runningItems[0].summary.label : m.chat_v2_tools_working());
 
-	// Raggruppa gli indici/elementi in batch paralleli
-	function makeBatches(items: RowItem[]): RowItem[][] {
-		const batches: RowItem[][] = [];
-		for (const item of items) {
-			const cur = batches[batches.length - 1];
-			if (cur && item.par) {
-				cur.push(item);
-			} else {
-				batches.push([item]);
-			}
-		}
-		return batches;
-	}
-
-	// Tutti gli elementi per la visualizzazione espansa a fine gruppo
-	const fullBatches = $derived(makeBatches(rowItems));
-
 	// Conteggi aggregati per il riepilogo finale
 	const categoryOrder: ToolCategory[] = ['read', 'search', 'web', 'run', 'edit', 'think', 'wait', 'other'];
-	const summaryStats = $derived.by(() => {
-		const counts: Partial<Record<ToolCategory, number>> = {};
-		let totalAdd = 0;
-		let totalDel = 0;
-		let failedCount = 0;
+	const summaryStats = $derived(summarizeRows(rowItems));
 
-		for (const item of rowItems) {
-			counts[item.summary.category] = (counts[item.summary.category] ?? 0) + 1;
-			if (item.summary.diff) {
-				totalAdd += item.summary.diff[0];
-				totalDel += item.summary.diff[1];
-			}
-			if (item.fail) {
-				failedCount++;
-			}
-		}
-
-		return { counts, totalAdd, totalDel, failedCount };
-	});
-
-	// Testi localizzati per conteggio chiamate
-	const totalCallsCount = $derived(rowItems.length);
+	// Testi localizzati per conteggio chiamate (il ragionamento non è una chiamata)
+	const totalCallsCount = $derived(summaryStats.callCount);
 	const callsCountText = $derived(
 		totalCallsCount === 1
 			? m.chat_v2_tools_calls_one()
@@ -274,35 +155,18 @@
 		}
 	}
 
-	// Stato di apertura dell'elenco delle chiamate: aperto di default per specifica v2
-	// (il blocco viene comunque smontato dal DOM se l'utente lo comprime manualmente).
-	let isFullListOpen = $state(true);
-
-	// Riferimento al contenitore scorrevole interno
-	let scrollContainerEl = $state<HTMLDivElement | null>(null);
-
-	// Flag di ancoraggio al fondo: attivo se l'utente si trova entro la soglia di tolleranza (~24px)
-	let pinnedToBottom = $state(true);
-	const SCROLL_THRESHOLD = 24;
-
-	function handleListScroll() {
-		if (!scrollContainerEl) return;
-		const distance = scrollContainerEl.scrollHeight - scrollContainerEl.scrollTop - scrollContainerEl.clientHeight;
-		// Se l'utente e' entro 24px dal fondo consideriamo attivo l'ancoraggio automatico
-		pinnedToBottom = distance <= SCROLL_THRESHOLD;
-	}
-
-	function scrollToBottomIfPinned() {
-		if (!scrollContainerEl || !pinnedToBottom) return;
-		scrollContainerEl.scrollTop = scrollContainerEl.scrollHeight;
-	}
-
 	function toggleOpen() {
-		isFullListOpen = !isFullListOpen;
-		if (isFullListOpen) {
-			// Alla riapertura manuale riaggancia al fondo per mostrare le chiamate piu recenti
-			pinnedToBottom = true;
-		}
+		manualExpanded = !bodyOpen;
+	}
+
+	function expandPrevious() {
+		showAllLive = true;
+		manualExpanded = true;
+	}
+
+	function collapseToRecent() {
+		showAllLive = false;
+		manualExpanded = null;
 	}
 
 	// Insieme delle righe espanse per mostrare il corpo inline (C11)
@@ -318,29 +182,17 @@
 		expandedRows = next;
 	}
 
-	// Segue le chiamate aggiunte (e lo scambio spinner -> icona a fine chiamata)
-	// solo se il gruppo e' in esecuzione attiva (live) e l'utente e' in fondo all'elenco.
-	$effect(() => {
-		if (!scrollContainerEl || !isFullListOpen || !isLive) return;
-
-		const observer = new MutationObserver(() => {
-			scrollToBottomIfPinned();
-		});
-
-		observer.observe(scrollContainerEl, { childList: true });
-
-		// Scroll iniziale al montaggio o all'apertura
-		scrollToBottomIfPinned();
-
-		return () => {
-			observer.disconnect();
-		};
-	});
+	// API esistente del composer: l'estratto entra come citazione, senza inviare.
+	function quoteCommand(text: string) {
+		if (typeof window === 'undefined') return;
+		window.dispatchEvent(new CustomEvent('studio-quote', { detail: { text } }));
+	}
 </script>
 
-{#snippet renderRow(item: RowItem)}
+{#snippet renderRow(item: ToolGroupRow)}
 	{@const isExpanded = expandedRows.has(item.id)}
 	{@const isWait = item.summary.category === 'wait'}
+	{@const citation = item.entry.kind === 'tool' && !item.running ? commandCitation(item.entry) : undefined}
 	<div class="row-container" class:compact={!isExpanded && !item.running} class:wait-row={isWait} class:waiting={isWait && item.running}>
 		<button
 			type="button"
@@ -366,6 +218,10 @@
 				<span class="row-detail" title={item.summary.detail}>{item.summary.detail}</span>
 			{/if}
 
+			{#if item.fail && item.summary.errorReason}
+				<span class="row-error" title={item.summary.errorReason}>{item.summary.errorReason}</span>
+			{/if}
+
 			{#if isWait || (!item.running && (item.summary.meta || item.summary.diff))}
 				<span class="row-tail">
 					{#if isWait && item.entry.kind === 'tool'}
@@ -388,6 +244,9 @@
 		{#if isExpanded}
 			<div class="inline-body" transition:chatReveal={{ duration: 210, blur: 4, distance: 2 }}>
 				{#if item.entry.kind === 'tool'}
+					{#if item.fail && item.summary.errorReason}
+						<p class="inline-error">{item.summary.errorReason}</p>
+					{/if}
 					{#if item.entry.intent}
 						<p class="tool-intent">{item.entry.intent}</p>
 					{/if}
@@ -404,13 +263,26 @@
 							waitContext={item.entry.waitContext}
 						/>
 					</RowBoundary>
+					{#if citation}
+						<div class="inline-actions">
+							<button
+								type="button"
+								class="cite-command-btn"
+								title={m.chat_v2_tools_cite_command()}
+								onclick={() => quoteCommand(citation)}
+							>
+								<IconQuote aria-hidden="true" />
+								<span>{m.chat_v2_tools_cite_command()}</span>
+							</button>
+						</div>
+					{/if}
 					<details class="technical-details">
 						<summary>{m.chat_tool_technical_details()} · {item.entry.toolName}</summary>
 						<JsonBlock value={item.entry.args} />
 					</details>
 				{:else if item.entry.kind === 'assistant'}
 					<div class="thinking-body">
-						<pre class="thinking-text">{getThinkingText(item.entry)}</pre>
+						<pre class="thinking-text">{thinkingText(item.entry)}</pre>
 					</div>
 				{/if}
 			</div>
@@ -418,7 +290,7 @@
 	</div>
 {/snippet}
 
-{#snippet renderBatches(batches: RowItem[][])}
+{#snippet renderBatches(batches: ToolGroupRow[][])}
 	{#each batches as batch (batch[0].id)}
 		{#if batch.length > 1}
 			<div class="parallel-batch" title={m.chat_v2_tools_parallel_title()}>
@@ -437,9 +309,9 @@
 		type="button"
 		class="summary-btn"
 		class:live={isLive}
-		aria-expanded={isFullListOpen}
+		aria-expanded={bodyOpen}
 		onclick={toggleOpen}
-		title={isFullListOpen
+		title={bodyOpen
 			? m.chat_v2_tools_collapse()
 			: m.chat_v2_tools_expand()}
 	>
@@ -448,9 +320,21 @@
 				<span class="live-status" class:text-shimmer={!waitingOnly}>{liveLabel}</span>
 				<span class="summary-text tabular-nums">{callsCountText} · {durationLabel}</span>
 			</span>
+			{#if summaryStats.failedCount > 0}
+				<span
+					class="summary-failed"
+					title={summaryStats.failedReasons.join('\n')}
+				>
+					{m.chat_v2_tools_failed_count({ count: summaryStats.failedCount })}
+				</span>
+			{/if}
 		{:else}
 			<span class="summary-lead">
-				<span class="check-icon"><IconCheck /></span>
+				{#if summaryStats.failedCount > 0}
+					<span class="fail-icon summary-fail-icon"><IconClose /></span>
+				{:else}
+					<span class="check-icon"><IconCheck /></span>
+				{/if}
 				<span class="summary-text tabular-nums">{callsCountText} · {durationLabel}</span>
 			</span>
 
@@ -472,33 +356,39 @@
 				{/if}
 
 				{#if summaryStats.failedCount > 0}
-					<span class="summary-failed">
+					<span
+						class="summary-failed"
+						title={summaryStats.failedReasons.join('\n')}
+					>
 						{m.chat_v2_tools_failed_count({ count: summaryStats.failedCount })}
 					</span>
 				{/if}
 			</span>
 		{/if}
 
-		<span class="summary-chevron" class:expanded={isFullListOpen}>
+		<span class="summary-chevron" class:expanded={bodyOpen}>
 			<IconChevronRight />
 		</span>
 	</button>
 
-	{#if isFullListOpen}
-		<!-- Solo opacita' e sfocatura: piegare l'altezza della lista lascerebbe
-		     lo scorrimento interno in cima invece che sulle chiamate recenti. -->
-		<div
-			class="full-list-container rv-blur"
-			style="--dur: 210ms; --blur: 4px;"
-			bind:this={scrollContainerEl}
-			onscroll={handleListScroll}
-			onwheel={(e) => {
-				// Blocca la propagazione della rotellina per non disancorare l'autoscroll
-				// della chat esterna quando il puntatore si muove sopra l'elenco interno.
-				e.stopPropagation();
-			}}
-		>
-			{@render renderBatches(fullBatches)}
+	{#if bodyOpen}
+		{#if isLive && !showAllLive && windowed.hiddenCount > 0}
+			<button type="button" class="previous-row" onclick={expandPrevious}>
+				<span class="previous-mark" aria-hidden="true">⋯</span>
+				<span>
+					{windowed.hiddenCount === 1
+						? m.chat_v2_tools_previous_activities_one()
+						: m.chat_v2_tools_previous_activities_many({ count: windowed.hiddenCount })}
+				</span>
+			</button>
+		{:else if isLive && showAllLive && rowItems.length > LIVE_WINDOW_SIZE}
+			<button type="button" class="previous-row" onclick={collapseToRecent}>
+				<span>{m.chat_v2_tools_show_recent()}</span>
+			</button>
+		{/if}
+		<!-- Elenco nel flusso del transcript: niente altezza massima né scroll interno. -->
+		<div class="group-list rv-blur" style="--dur: 210ms; --blur: 4px;">
+			{@render renderBatches(visibleBatches)}
 		</div>
 	{/if}
 
@@ -666,6 +556,17 @@
 		color: var(--ink-faint);
 	}
 
+	.row-error {
+		min-width: 0;
+		flex-shrink: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--danger);
+	}
+
 	.row-tail {
 		margin-left: auto;
 		display: flex;
@@ -711,6 +612,50 @@
 		user-select: text;
 		min-width: 0;
 		overflow-x: auto;
+	}
+
+	.inline-error {
+		margin: 0 0 var(--space-2);
+		color: var(--danger);
+		font-family: var(--font-mono);
+		font-size: var(--text-meta);
+		overflow-wrap: anywhere;
+	}
+
+	.inline-actions {
+		display: flex;
+		justify-content: flex-start;
+		margin-top: var(--space-2);
+	}
+
+	.cite-command-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-height: 24px;
+		padding: 2px 6px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--ink-faint);
+		font: inherit;
+		font-size: var(--text-meta);
+		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+	}
+
+	.cite-command-btn:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.cite-command-btn:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+
+	.cite-command-btn :global(svg) {
+		--icon-size: 13px;
 	}
 
 	.thinking-body {
@@ -799,6 +744,10 @@
 		font-weight: 500;
 	}
 
+	.summary-fail-icon {
+		color: var(--danger);
+	}
+
 	.summary-chevron {
 		display: inline-flex;
 		align-items: center;
@@ -811,10 +760,41 @@
 		transform: rotate(90deg);
 	}
 
-	.full-list-container {
+	.previous-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		max-width: 100%;
+		margin: 0;
+		padding: 2px 4px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--ink-faint);
+		font: inherit;
+		font-size: 12px;
+		text-align: left;
+		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+	}
+
+	.previous-row:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.previous-row:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+
+	.previous-mark {
+		font-family: var(--font-mono);
+		letter-spacing: 2px;
+	}
+
+	.group-list {
 		margin-top: var(--space-1);
-		max-height: 18rem;
-		overflow-y: auto;
 		border-left: 1px solid var(--line);
 		padding-left: var(--space-3);
 	}

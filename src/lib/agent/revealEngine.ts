@@ -72,36 +72,65 @@ export class RevealEngine {
 			this.reset();
 			this.#key = key;
 		}
-		if (streaming) {
-			if (!this.#hasStreamed) {
-				this.#hasStreamed = true;
-				this.settled = false;
-			}
-		} else if (!this.#hasStreamed) {
-			this.settled = true;
-			this.#notify();
-			return;
-		} else if (this.settled) {
-			return;
-		}
 
 		if (mode === 'stream') {
 			// Resa grezza incrementale senza animazioni: niente timer in sospeso.
+			// `settled` resta il segnale della resa statica; il template mostra i
+			// token in streaming solo finche' `streaming` e' vero.
+			if (streaming) this.#hasStreamed = true;
 			this.#clearTimers();
+			this.done = !streaming;
 			this.settled = true;
+			this.ghostLines = [];
 			this.#notify();
 			return;
 		}
 		if (mode === 'final') {
+			if (streaming) this.#hasStreamed = true;
 			this.#clearTimers();
+			this.done = !streaming;
 			this.settled = !streaming;
+			this.ghostLines = [];
 			this.#notify();
 			return;
 		}
 
-		this.done = !streaming;
+		if (streaming) {
+			if (!this.#hasStreamed) {
+				this.#hasStreamed = true;
+				this.settled = false;
+				this.#lastAt = 0;
+			} else if (this.settled) {
+				// Stesso blocco ripreso dopo un assestamento o un cambio modalita':
+				// la rivelazione riparte dai conteggi gia' mostrati.
+				this.settled = false;
+			}
+			this.#clearSettleTimer();
+			this.done = false;
+		} else if (!this.#hasStreamed) {
+			// Messaggio storico o gia' concluso: resa statica, nessuna animazione.
+			this.#clearTimers();
+			this.settled = true;
+			this.done = true;
+			this.ghostLines = [];
+			this.#notify();
+			return;
+		} else {
+			this.done = true;
+			if (this.settled) {
+				this.#clearTimers();
+				this.#notify();
+				return;
+			}
+		}
+
 		this.parsed = parseReveal(text, this.done);
-		this.ghostLines = computeGhostLines(this.parsed.pendingChars(this.revealedCount));
+		this.ghostLines =
+			this.done && this.revealedCount >= this.parsed.totalUnits
+				? []
+				: computeGhostLines(this.parsed.pendingChars(this.revealedCount));
+		// A fine stream la coda gia' completa continua a uscire unita' per unita'
+		// invece di saltare alla resa statica.
 		this.#pump();
 		this.#notify();
 	}
@@ -120,24 +149,43 @@ export class RevealEngine {
 			const wait = Math.max(0, this.#lastAt + gap - this.#timers.now());
 			this.#unitTimer = this.#timers.setTimeout(() => {
 				this.#unitTimer = null;
+				if (this.settled || !this.parsed) return;
+				const current = this.parsed;
+				if (this.revealedCount >= current.completeUnits) {
+					// La coda si e' accorciata tra la schedulazione e lo scatto:
+					// rivaluta senza consumare un'unita' non completa.
+					this.#pump();
+					this.#notify();
+					return;
+				}
 				this.#lastAt = this.#timers.now();
 				this.revealedCount += 1;
-				const current = this.parsed;
-				if (current) {
-					this.ghostLines = computeGhostLines(current.pendingChars(this.revealedCount));
-					// Riparte da `done` e `parsed` correnti, non da quelli catturati.
-					this.#pump();
-				}
+				this.ghostLines =
+					this.done && this.revealedCount >= current.totalUnits
+						? []
+						: computeGhostLines(current.pendingChars(this.revealedCount));
+				// Riparte da `done` e `parsed` correnti, non da quelli catturati.
+				this.#pump();
 				this.#notify();
 			}, wait);
 		} else if (this.done && this.revealedCount >= parsed.totalUnits) {
+			this.ghostLines = [];
 			if (this.#settleTimer === null) {
 				this.#settleTimer = this.#timers.setTimeout(() => {
 					this.#settleTimer = null;
+					if (!this.done) return;
 					this.settled = true;
+					this.ghostLines = [];
 					this.#notify();
 				}, REVEAL_SETTLE_MS);
 			}
+		}
+	}
+
+	#clearSettleTimer(): void {
+		if (this.#settleTimer !== null) {
+			this.#timers.clearTimeout(this.#settleTimer);
+			this.#settleTimer = null;
 		}
 	}
 
@@ -146,10 +194,7 @@ export class RevealEngine {
 			this.#timers.clearTimeout(this.#unitTimer);
 			this.#unitTimer = null;
 		}
-		if (this.#settleTimer !== null) {
-			this.#timers.clearTimeout(this.#settleTimer);
-			this.#settleTimer = null;
-		}
+		this.#clearSettleTimer();
 	}
 
 	#notify(): void {

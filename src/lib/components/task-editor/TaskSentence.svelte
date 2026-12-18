@@ -171,7 +171,7 @@
 	<MenuButton
 		open={scheduleOpen}
 		ariaLabel={m.task_sentence_schedule_aria()}
-		width="270px"
+		width="min(270px, calc(100vw - 16px))"
 		className="sentence-pill"
 		onToggle={() => toggleSchedule(!scheduleOpen)}
 		onClose={() => toggleSchedule(false)}
@@ -258,7 +258,7 @@
 	<MenuButton
 		open={branchOpen}
 		ariaLabel={m.task_sentence_branch_aria()}
-		width="270px"
+		width="min(270px, calc(100vw - 16px))"
 		className="sentence-pill"
 		onToggle={() => toggleBranch(!branchOpen)}
 		onClose={() => toggleBranch(false)}
@@ -334,7 +334,7 @@
 		ariaLabel={m.task_editor_specific_model_label()}
 		hasPopup="dialog"
 		contentRole="dialog"
-		width="400px"
+		width="min(400px, calc(100vw - 16px))"
 		className="sentence-pill"
 		onToggle={() => (modelOpen = !modelOpen)}
 		onClose={() => (modelOpen = false)}
@@ -365,7 +365,7 @@
 		ariaLabel={m.task_sentence_thinking_aria()}
 		hasPopup="dialog"
 		contentRole="dialog"
-		width="270px"
+		width="min(270px, calc(100vw - 16px))"
 		className="sentence-pill"
 		onToggle={() => (thinkingOpen = !thinkingOpen)}
 		onClose={() => (thinkingOpen = false)}
@@ -406,7 +406,7 @@
 			ariaLabel={m.task_sentence_options_aria()}
 			hasPopup="dialog"
 			contentRole="dialog"
-			width="420px"
+			width="min(420px, calc(100vw - 16px))"
 			maxHeight="min(68vh, 560px)"
 			className="sentence-pill sentence-extra"
 			onToggle={() => (optionsOpen = !optionsOpen)}

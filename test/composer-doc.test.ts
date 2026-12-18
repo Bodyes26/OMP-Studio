@@ -109,6 +109,8 @@ describe('composerDoc: serializzazione e rendering DOM', () => {
 		innerHTML = '';
 		contentEditable = '';
 		style = { setProperty: () => {} };
+		setAttribute(_name: string, _value: string) {}
+		removeAttribute(_name: string) {}
 
 		constructor(nodeType: number, textContent: string = '') {
 			this.nodeType = nodeType;
@@ -198,6 +200,31 @@ describe('composerDoc: serializzazione e rendering DOM', () => {
 			const reserialized = serializeEditorDom(container);
 
 			assert.deepEqual(reserialized, inputSegs);
+		} finally {
+			teardownDomMock();
+		}
+	});
+
+	it('fra piu allegati il rendering mette spazi normali, cosi la riga puo andare a capo', () => {
+		setupDomMock();
+		try {
+			const container = document.createElement('div') as unknown as HTMLElement;
+			const segs: ComposerSegment[] = [
+				{ t: 'attachment', id: 'img-1', label: 'uno.png' },
+				{ t: 'attachment', id: 'img-2', label: 'due.png' },
+				{ t: 'attachment', id: 'img-3', label: 'tre.png' }
+			];
+			renderSegmentsToDom(segs, container);
+			const texts = container.childNodes
+				.filter((node) => node.nodeType === 3)
+				.map((node) => node.textContent ?? '');
+			assert.equal(texts.some((text) => text.includes(NBSP)), false, 'nessuno spazio fisso fra i badge');
+			assert.ok(texts.filter((text) => text === ' ').length >= segs.length - 1, 'spazi separatori normali');
+			// I segmenti ricchi sopravvivono al giro senza spazi iniziali o finali.
+			assert.deepEqual(
+				serializeEditorDom(container).filter((seg) => seg.t !== 'text'),
+				segs
+			);
 		} finally {
 			teardownDomMock();
 		}

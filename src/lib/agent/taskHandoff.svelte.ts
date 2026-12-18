@@ -9,6 +9,8 @@ export interface TaskSeed {
 	thinking?: string;
 	research?: boolean;
 	branch?: string;
+	/** La bozza preparata e' stata modificata nella chat del task. */
+	edited?: boolean;
 }
 
 interface ComposerPort {

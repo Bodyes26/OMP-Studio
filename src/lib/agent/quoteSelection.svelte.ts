@@ -28,6 +28,7 @@ interface SavedSelection {
 	root: HTMLElement;
 	selector: string;
 	index: number;
+	rootId: string | null;
 	start: number;
 	end: number;
 	text: string;
@@ -40,15 +41,19 @@ let listeners = 0;
 let attached = false;
 let pointerDown = false;
 let ignoringSelection = false;
+let dragging = false;
 let clearTimer: number | null = null;
 let showTimer: number | null = null;
 let observer: MutationObserver | null = null;
 let restoringQueued = false;
 let scrollFrame = 0;
+let clickGuard: Element | null = null;
+let clickGuardTimer: number | null = null;
 
 const SCOPE_SELECTORS = ['.assistant-entry', '.markdown-wrap', '[data-quote-scope]'] as const;
 const EXCLUDED_SELECTOR =
 	'.user-bubble, .composer-root, .composer-shell, .quote-selection-bar, input, textarea, [contenteditable="true"]';
+const INTERACTIVE_SELECTOR = 'a, button, [role="button"], .ref-pill, .link';
 
 function elementOf(node: Node | null): Element | null {
 	if (!node) return null;
@@ -69,9 +74,23 @@ function findScope(node: Node): { root: HTMLElement; selector: string; index: nu
 }
 
 function boundaryOffset(root: HTMLElement, node: Node, offset: number): number {
+	if (node.nodeType === Node.TEXT_NODE && root.contains(node)) {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		let total = 0;
+		let current = walker.nextNode();
+		while (current) {
+			if (current === node) return total + offset;
+			total += (current as Text).data.length;
+			current = walker.nextNode();
+		}
+	}
 	const range = document.createRange();
 	range.selectNodeContents(root);
-	range.setEnd(node, offset);
+	try {
+		range.setEnd(node, offset);
+	} catch {
+		return 0;
+	}
 	return range.toString().length;
 }
 
@@ -90,6 +109,76 @@ function locateOffset(root: HTMLElement, target: number): { node: Node; offset: 
 	}
 	if (last) return { node: last, offset: last.data.length };
 	return { node: root, offset: root.childNodes.length };
+}
+
+function normalizeText(text: string): string {
+	return text.replace(/\s+/g, ' ').trim();
+}
+
+function sameSelectionText(a: string, b: string): boolean {
+	return a === b || normalizeText(a) === normalizeText(b);
+}
+
+function createRangeForOffsets(root: HTMLElement, start: number, end: number): Range | null {
+	const startPos = locateOffset(root, start);
+	const endPos = locateOffset(root, end);
+	const range = document.createRange();
+	try {
+		range.setStart(startPos.node, startPos.offset);
+		range.setEnd(endPos.node, endPos.offset);
+	} catch {
+		return null;
+	}
+	return range;
+}
+
+function textIndexWithoutWhitespace(root: HTMLElement): { flat: string; map: number[] } {
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	const chars: string[] = [];
+	const map: number[] = [];
+	let offset = 0;
+	let node = walker.nextNode();
+	while (node) {
+		const data = (node as Text).data;
+		for (let i = 0; i < data.length; i++) {
+			const ch = data[i];
+			if (!/\s/.test(ch)) {
+				chars.push(ch);
+				map.push(offset + i);
+			}
+		}
+		offset += data.length;
+		node = walker.nextNode();
+	}
+	return { flat: chars.join(''), map };
+}
+
+/**
+ * Ritrova l'estratto quando il DOM cambia forma (rivelazione -> markdown
+ * statico, a capo normalizzati). Ignora gli spazi e sceglie l'occorrenza piu'
+ * vicina agli offset salvati, cosi' non salta a una frase identica lontana.
+ */
+function findRangeByText(root: HTMLElement, needle: string, hint: number): { start: number; end: number } | null {
+	const flatNeedle = needle.replace(/\s+/g, '');
+	if (!flatNeedle) return null;
+	const { flat, map } = textIndexWithoutWhitespace(root);
+	if (!flat || flat.length < flatNeedle.length) return null;
+	let best = -1;
+	let bestDistance = Number.POSITIVE_INFINITY;
+	let index = flat.indexOf(flatNeedle);
+	while (index >= 0) {
+		const distance = Math.abs(map[index] - hint);
+		if (distance < bestDistance) {
+			best = index;
+			bestDistance = distance;
+		}
+		index = flat.indexOf(flatNeedle, index + 1);
+	}
+	if (best < 0) return null;
+	return {
+		start: map[best],
+		end: map[best + flatNeedle.length - 1] + 1
+	};
 }
 
 function readSelection(): { selection: SavedSelection; range: Range } | null {
@@ -114,6 +203,7 @@ function readSelection(): { selection: SavedSelection; range: Range } | null {
 			root: scope.root,
 			selector: scope.selector,
 			index: scope.index,
+			rootId: scope.root.dataset.assistantId ?? null,
 			start,
 			end,
 			text,
@@ -132,6 +222,17 @@ function positionPopup(rect: SavedSelection['rect']): void {
 	} else {
 		quotePopup.top = Math.max(8, Math.min(viewportHeight - POPUP_HEIGHT - 8, rect.bottom + 8));
 	}
+}
+
+/**
+ * Se lo streaming ha cambiato solo gli spazi/la struttura, conserva il testo
+ * scelto dall'utente e aggiorna gli offset al DOM corrente.
+ */
+function adoptSelection(info: SavedSelection): SavedSelection {
+	if (saved && saved.root === info.root && sameSelectionText(saved.rangeText, info.rangeText)) {
+		return { ...info, text: saved.text, rangeText: saved.rangeText };
+	}
+	return info;
 }
 
 function showSelection(info: SavedSelection): void {
@@ -166,6 +267,12 @@ function clearSaved(): void {
 
 function resolveSavedRoot(entry: SavedSelection): HTMLElement | null {
 	if (entry.root.isConnected) return entry.root;
+	if (entry.rootId) {
+		const byId = Array.from(document.querySelectorAll<HTMLElement>('[data-assistant-id]')).find(
+			(candidate) => candidate.dataset.assistantId === entry.rootId
+		);
+		if (byId) return byId;
+	}
 	const matches = Array.from(document.querySelectorAll(entry.selector));
 	const candidate = matches[entry.index] ?? matches[0];
 	return candidate instanceof HTMLElement ? candidate : null;
@@ -176,37 +283,52 @@ function restoreRange(): void {
 	const root = resolveSavedRoot(saved);
 	if (!root) return;
 	saved.root = root;
-	const start = locateOffset(root, saved.start);
-	const end = locateOffset(root, saved.end);
-	const range = document.createRange();
-	try {
-		range.setStart(start.node, start.offset);
-		range.setEnd(end.node, end.offset);
-	} catch {
-		return;
+	let range = createRangeForOffsets(root, saved.start, saved.end);
+	if (!range || !sameSelectionText(range.toString(), saved.rangeText)) {
+		const mapped = findRangeByText(root, saved.rangeText, saved.start);
+		if (!mapped) return;
+		saved.start = mapped.start;
+		saved.end = mapped.end;
+		range = createRangeForOffsets(root, saved.start, saved.end);
 	}
+	if (!range) return;
 	const selection = window.getSelection();
 	if (!selection) return;
 	ignoringSelection = true;
-	selection.removeAllRanges();
-	selection.addRange(range);
-	ignoringSelection = false;
+	try {
+		selection.removeAllRanges();
+		selection.addRange(range);
+	} catch {
+		return;
+	} finally {
+		ignoringSelection = false;
+	}
 	const rect = range.getBoundingClientRect();
 	saved.rect = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right, width: rect.width, height: rect.height };
 	if (quotePopup.visible) positionPopup(saved.rect);
 }
 
 function restoreIfLost(): void {
-	if (!saved) return;
+	if (!saved || pointerDown || dragging) return;
+	const root = resolveSavedRoot(saved);
+	if (!root) return;
 	const selection = window.getSelection();
 	if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
 		restoreRange();
 		return;
 	}
 	const range = selection.getRangeAt(0);
-	const root = resolveSavedRoot(saved);
-	if (!root || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
-	if (range.toString() === saved.rangeText) return;
+	if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) {
+		// Se il rimontaggio del DOM ha staccato i nodi della selezione, la si
+		// ripristina qui. Una selezione viva in un'altra area resta dell'utente.
+		if (!range.startContainer.isConnected || !range.endContainer.isConnected) restoreRange();
+		return;
+	}
+	if (sameSelectionText(range.toString(), saved.rangeText)) {
+		saved.start = boundaryOffset(root, range.startContainer, range.startOffset);
+		saved.end = boundaryOffset(root, range.endContainer, range.endOffset);
+		return;
+	}
 	restoreRange();
 }
 
@@ -240,12 +362,12 @@ function onSelectionChange(): void {
 	if (ignoringSelection) return;
 	const current = readSelection();
 	if (pointerDown) {
-		if (current) saved = current.selection;
+		if (current) saved = adoptSelection(current.selection);
 		return;
 	}
 	if (current) {
 		cancelClearTimer();
-		showSelection(current.selection);
+		showSelection(adoptSelection(current.selection));
 		return;
 	}
 	if (saved) {
@@ -266,33 +388,91 @@ function showCurrentSelectionSoon(): void {
 	if (showTimer !== null) clearTimeout(showTimer);
 	showTimer = window.setTimeout(() => {
 		showTimer = null;
-		if (pointerDown) return;
+		if (pointerDown || dragging) return;
 		const current = readSelection();
 		if (current) {
-			showSelection(current.selection);
+			showSelection(adoptSelection(current.selection));
 		} else {
 			clearSaved();
 		}
 	}, 0);
 }
 
+function rangeIntersectsElement(range: Range, element: Element): boolean {
+	try {
+		return (
+			range.intersectsNode(element) ||
+			element.contains(range.startContainer) ||
+			element.contains(range.endContainer)
+		);
+	} catch {
+		return false;
+	}
+}
+
+function armClickGuard(target: Element): void {
+	clearClickGuard();
+	clickGuard = target;
+	clickGuardTimer = window.setTimeout(() => {
+		clickGuard = null;
+		clickGuardTimer = null;
+	}, 500);
+}
+
+function clearClickGuard(): void {
+	if (clickGuardTimer !== null) {
+		clearTimeout(clickGuardTimer);
+		clickGuardTimer = null;
+	}
+	clickGuard = null;
+}
+
+function onClick(event: MouseEvent): void {
+	if (!clickGuard) return;
+	const target = elementOf(event.target instanceof Node ? event.target : null);
+	if (!target) return;
+	if (clickGuard === target || clickGuard.contains(target) || target.contains(clickGuard)) {
+		event.preventDefault();
+		event.stopPropagation();
+		clearClickGuard();
+	}
+}
+
 function onPointerDown(event: PointerEvent): void {
 	const target = elementOf(event.target instanceof Node ? event.target : null);
 	if (target?.closest('.quote-selection-bar')) return;
 	pointerDown = true;
-	clearSaved();
+	cancelClearTimer();
+
+	if (target) {
+		const selection = window.getSelection();
+		if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+			const range = selection.getRangeAt(0);
+			const interactive = target.closest(INTERACTIVE_SELECTOR);
+			if (interactive && rangeIntersectsElement(range, interactive)) armClickGuard(interactive);
+		}
+	}
+
+	if (saved) {
+		const root = resolveSavedRoot(saved);
+		if (!root || !target || !root.contains(target)) clearSaved();
+	}
 }
 
 function onPointerUp(event: Event): void {
 	const target = elementOf(event.target instanceof Node ? event.target : null);
 	if (target?.closest('.quote-selection-bar')) return;
 	pointerDown = false;
+	if (dragging) return;
 	showCurrentSelectionSoon();
 }
 
 function onKeyDown(event: KeyboardEvent): void {
 	if (event.key === 'Escape') {
 		clearSaved();
+		return;
+	}
+	if (event.key === 'Meta' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Shift' || event.key === 'CapsLock') {
 		return;
 	}
 	if ((event.metaKey || event.ctrlKey) && (event.key.toLowerCase() === 'c' || event.key.toLowerCase() === 'x')) {
@@ -306,15 +486,56 @@ function onKeyDown(event: KeyboardEvent): void {
 }
 
 function onDragStart(event: DragEvent): void {
-	const current = readSelection();
-	const info = current?.selection ?? saved;
-	if (!info) return;
+	const target = elementOf(event.target instanceof Node ? event.target : null);
+	if (!target || target.closest(EXCLUDED_SELECTOR)) return;
+	const selection = window.getSelection();
+	const current =
+		selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+	let info: SavedSelection | null = null;
+
+	if (current) {
+		if (!rangeIntersectsElement(current, target)) return;
+		const read = readSelection();
+		if (!read) return;
+		info = read.selection;
+		if (saved && saved.root === info.root && sameSelectionText(saved.rangeText, info.rangeText)) {
+			info = { ...info, text: saved.text, rangeText: saved.rangeText };
+		}
+	} else if (saved) {
+		const root = resolveSavedRoot(saved);
+		if (!root || !root.contains(target)) return;
+		if (target.closest('img, a, button, input, textarea')) return;
+		info = saved;
+	} else {
+		return;
+	}
+
 	const transfer = event.dataTransfer;
 	if (!transfer) return;
 	transfer.effectAllowed = 'copy';
 	transfer.setData('text/x-studio-quote', info.text);
 	transfer.setData('text/plain', info.text);
 	quotePopup.visible = false;
+	dragging = true;
+	clearClickGuard();
+}
+
+function onDragEnd(): void {
+	dragging = false;
+	clearClickGuard();
+}
+
+function onCopy(event: ClipboardEvent): void {
+	if (!saved || !event.clipboardData) return;
+	const selection = window.getSelection();
+	if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+	const root = resolveSavedRoot(saved);
+	if (!root) return;
+	const range = selection.getRangeAt(0);
+	if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+	if (!sameSelectionText(range.toString(), saved.rangeText)) return;
+	event.clipboardData.setData('text/plain', saved.text);
+	event.preventDefault();
 }
 
 function onWindowBlur(): void {
@@ -343,8 +564,11 @@ function attachListeners(): void {
 	document.addEventListener('pointercancel', onPointerUp, true);
 	document.addEventListener('mouseup', onPointerUp, true);
 	document.addEventListener('keydown', onKeyDown, true);
+	document.addEventListener('click', onClick, true);
+	document.addEventListener('copy', onCopy, true);
 	document.addEventListener('selectionchange', onSelectionChange);
 	document.addEventListener('dragstart', onDragStart, true);
+	document.addEventListener('dragend', onDragEnd, true);
 	window.addEventListener('scroll', onScroll, true);
 	window.addEventListener('blur', onWindowBlur);
 }
@@ -357,12 +581,18 @@ function detachListeners(): void {
 	document.removeEventListener('pointercancel', onPointerUp, true);
 	document.removeEventListener('mouseup', onPointerUp, true);
 	document.removeEventListener('keydown', onKeyDown, true);
+	document.removeEventListener('click', onClick, true);
+	document.removeEventListener('copy', onCopy, true);
 	document.removeEventListener('selectionchange', onSelectionChange);
 	document.removeEventListener('dragstart', onDragStart, true);
+	document.removeEventListener('dragend', onDragEnd, true);
 	window.removeEventListener('scroll', onScroll, true);
 	window.removeEventListener('blur', onWindowBlur);
 	if (scrollFrame) cancelAnimationFrame(scrollFrame);
 	scrollFrame = 0;
+	pointerDown = false;
+	dragging = false;
+	clearClickGuard();
 	clearSaved();
 }
 

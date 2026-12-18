@@ -6,8 +6,14 @@ import {
 	isOpenCodeFence,
 	isTailComplete,
 	parseReveal,
-	computeGhostLines
+	computeGhostLines,
+	announcementText
 } from '../src/lib/agent/reveal.ts';
+import {
+	RevealEngine,
+	REVEAL_SETTLE_MS,
+	REVEAL_UNIT_GAP_MS
+} from '../src/lib/agent/revealEngine.ts';
 
 describe('reveal: motore puro di rivelazione del testo (Gate R32 - C05)', () => {
 	describe('splitSentences', () => {
@@ -108,6 +114,90 @@ describe('reveal: motore puro di rivelazione del testo (Gate R32 - C05)', () => 
 			assert.equal(parsed.units[0].text, 'Primo elemento');
 			assert.equal(parsed.units[1].text, 'Secondo elemento');
 			assert.equal(parsed.units[2].text, 'Terzo elemento');
+		});
+	});
+
+	describe('annunci per frasi', () => {
+		it("annuncia solo le unita' richieste pulendo i marcatori inline", () => {
+			const parsed = parseReveal('**Prima** frase. Seconda `x` frase.', true);
+			assert.equal(announcementText(parsed.units, 0, 1), 'Prima frase.');
+			assert.equal(announcementText(parsed.units, 1, 2), 'Seconda x frase.');
+			assert.equal(announcementText(parsed.units, 0, 0), '');
+		});
+	});
+
+	describe('coda di rivelazione a fine stream', () => {
+		function fakeTimers() {
+			let now = 0;
+			let sequence = 0;
+			const pending = new Map<number, { at: number; cb: () => void }>();
+			return {
+				timers: {
+					setTimeout(cb: () => void, ms: number) {
+						const id = ++sequence;
+						pending.set(id, { at: now + Math.max(0, ms), cb });
+						return id;
+					},
+					clearTimeout(handle: unknown) {
+						pending.delete(handle as number);
+					},
+					now: () => now
+				},
+				advance(ms: number) {
+					const target = now + ms;
+					for (;;) {
+						let nextId: number | null = null;
+						let nextAt = Number.POSITIVE_INFINITY;
+						for (const [id, item] of pending) {
+							if (item.at <= target && item.at < nextAt) {
+								nextId = id;
+								nextAt = item.at;
+							}
+						}
+						if (nextId === null) break;
+						const item = pending.get(nextId)!;
+						pending.delete(nextId);
+						now = item.at;
+						item.cb();
+					}
+					now = target;
+				}
+			};
+		}
+
+		it("non salta alla fine: la coda gia' completa esce a una unita' alla volta", () => {
+			const clock = fakeTimers();
+			const engine = new RevealEngine(clock.timers);
+			engine.update('k', 'Prima frase. Seconda frase. Terza', true, 'blur');
+			clock.advance(0);
+			assert.equal(engine.revealedCount, 1);
+			clock.advance(REVEAL_UNIT_GAP_MS);
+			assert.equal(engine.revealedCount, 2);
+			assert.equal(engine.settled, false);
+
+			engine.update('k', 'Prima frase. Seconda frase. Terza frase.', false, 'blur');
+			assert.equal(engine.revealedCount, 2);
+			assert.equal(engine.settled, false);
+			clock.advance(REVEAL_UNIT_GAP_MS);
+			assert.equal(engine.revealedCount, 3);
+			assert.equal(engine.settled, false);
+			clock.advance(REVEAL_SETTLE_MS);
+			assert.equal(engine.settled, true);
+		});
+
+		it('cancella i timer passando a stream e riprende in blur senza congelarsi', () => {
+			const clock = fakeTimers();
+			const engine = new RevealEngine(clock.timers);
+			engine.update('k', 'Prima frase. Seconda frase.', true, 'blur');
+			engine.update('k', 'Prima frase. Seconda frase.', true, 'stream');
+			assert.equal(engine.settled, true);
+			clock.advance(REVEAL_UNIT_GAP_MS * 3);
+			assert.equal(engine.revealedCount, 0);
+
+			engine.update('k', 'Prima frase. Seconda frase.', true, 'blur');
+			assert.equal(engine.settled, false);
+			clock.advance(0);
+			assert.equal(engine.revealedCount, 1);
 		});
 	});
 

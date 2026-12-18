@@ -277,6 +277,31 @@ export function parseReveal(text: string, done: boolean, customTokens?: Token[])
 }
 
 /**
+ * Prepara il testo da annunciare a un lettore di schermo per le unita'
+ * comprese tra due conteggi. Le frasi perdono i marcatori inline che non
+ * devono essere letti (grassetto, codice, link); i blocchi restano interi.
+ */
+export function announcementText(units: readonly RevealUnit[], from: number, to: number): string {
+	const start = Math.max(0, Math.min(units.length, from));
+	const end = Math.max(start, Math.min(units.length, to));
+	if (end <= start) return '';
+	return units
+		.slice(start, end)
+		.map((unit) => (unit.kind === 'sentence' ? plainInlineUnit(unit.text) : unit.text))
+		.join(' ')
+		.trim();
+}
+
+function plainInlineUnit(text: string): string {
+	return text
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+		.replace(/`([^`]+)`/g, '$1')
+		.replace(/(\*\*|__)(.*?)\1/g, '$2')
+		.replace(/~~(.*?)~~/g, '$1');
+}
+
+/**
  * Calcola la configurazione delle righe ghost (max 3) in base ai caratteri ancora in attesa.
  */
 export function computeGhostLines(pendingChars: number): Array<{ width: number }> {

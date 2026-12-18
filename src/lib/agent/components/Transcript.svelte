@@ -55,15 +55,22 @@
 	import { foldLoopItems, giroHeadline, isGiroClosed, isLoopActive } from '../loopMode';
 	import RowBoundary from './RowBoundary.svelte';
 	import { TranscriptIndex } from './transcriptIndex';
-	import { TimelineIndex, timelineKindOf, type TimelineMark } from '../timeline';
+	import { TimelineIndex, type TimelineMark } from '../timeline';
+	import { RENDER_WINDOW } from '../transcriptWindow';
+	import { lexMarkdown } from '../markdown';
+	import { buildAskHistory } from '../askHistory';
 
 	let {
 		session,
 		visible = true,
+		historyStart = null,
+		onPage,
 		onTimelineMarks
 	} = $props<{
 		session: AgentSession;
 		visible?: boolean;
+		historyStart?: number | null;
+		onPage?: (index: number) => void;
 		/** Segnalibri per la rotaia dei tick e la richiesta fissata in Chat. */
 		onTimelineMarks?: (marks: TimelineMark[]) => void;
 	}>();
@@ -73,10 +80,16 @@
 	const transcriptIndex = new TranscriptIndex();
 	// Stesso principio per i segnalibri della conversazione: si scandisce la
 	// storia intera, anche oltre la finestra visibile, per poterci saltare.
-	const timelineIndex = new TimelineIndex();
+	const timelineIndex = new TimelineIndex((entry) =>
+		entry.toolName !== 'todo' && entry.toolName !== 'task' &&
+		categoryForTool(entry.toolName) !== 'ask' && !isCorsiaTool(entry.toolName) &&
+		groupsInExecution(entry.toolName)
+	);
 	// Finestra visibile materializzata una volta per aggiornamento: il getter
 	// alloca una copia e scansiona le entry, e il template lo leggeva piu' volte.
-	const visibleEntries = $derived(session.visibleEntries);
+	const visibleEntries = $derived(historyStart === null ? session.visibleEntries :
+		session.entries.slice(historyStart, historyStart + RENDER_WINDOW));
+	const earlierCount = $derived(historyStart ?? Math.max(0, session.entries.length - session.visibleCount));
 
 	const projectName = $derived(
 		projectStore.activeProject?.name ?? session.sessionName ?? 'Progetto'
@@ -116,7 +129,7 @@
 	// quando nessun testo sta arrivando e nessun tool e' in esecuzione (Gate R32 - C06).
 	let showInTurnIdle = $state(false);
 	$effect(() => {
-		const isIdle = session.isStreaming
+		const isIdle = historyStart === null && session.isStreaming
 			&& session.startupPhase !== 'starting'
 			&& !activeAssistantHasContent
 			&& !hasRunningTool
@@ -193,7 +206,7 @@
 				items.push({
 					kind: 'tool-group',
 					id: currentSegment[0].id,
-					entries: [...currentSegment]
+					entries: currentSegment
 				});
 			} else {
 				for (const entry of currentSegment) {
@@ -480,6 +493,7 @@
 		const map = new Map<number, TurnFooterData & { headsUp?: TurnHeadsUpData }>();
 		if (displayItems.length === 0) return map;
 		let currentUserEntryId = -1;
+		const calls = transcriptIndex.toolCallsByTurn(session.entries);
 
 		let currentTurnStartIndex = -1;
 		let currentTurnLastEntry: TranscriptEntry | null = null;
@@ -563,7 +577,7 @@
 						currentTurnAssistantTs = entry.messageTs;
 					}
 				} else if (entry.kind === 'tool') {
-					currentTurnToolCalls += 1;
+					if (currentUserEntryId === -1) currentTurnToolCalls++;
 					addToolToTurnDiff(currentTurnDiff, entry);
 					if (entry.startedAt && (!currentTurnStartMs || entry.startedAt < currentTurnStartMs)) {
 						currentTurnStartMs = entry.startedAt;
@@ -634,9 +648,9 @@
 				currentUserEntryId = item.entry.id;
 				currentTurnStartIndex = i;
 				currentTurnLastEntry = item.entry;
-				currentTurnSignature = 0;
+				currentTurnToolCalls = calls.get(currentUserEntryId) ?? 0;
+				currentTurnSignature = currentTurnToolCalls;
 				currentTurnAssistantTexts = [];
-				currentTurnToolCalls = 0;
 				currentTurnCost = 0;
 				currentTurnSpeed = new TurnSpeed();
 				currentTurnModel = undefined;
@@ -656,6 +670,8 @@
 					recordEntries(item.entries as unknown as TranscriptEntry[]);
 				} else if ((item.kind === 'todo-trace' && item.countTool) || item.kind === 'subagent-trace' || item.kind === 'ask-trace') {
 					recordEntries([item.entry]);
+				} else if (item.kind === 'corsia-trace') {
+					recordEntries([item.entry]);
 				}
 			}
 		}
@@ -664,6 +680,7 @@
 		// risultato del job lo fara' ripartire, e il piè lo farebbe sembrare finito.
 		if (
 			currentTurnStartIndex >= 0
+			&& historyStart === null
 			&& !session.isStreaming
 			&& !session.backgroundPending
 			&& !hasRunningTool
@@ -729,6 +746,51 @@
 	const timelineSource = $derived(
 		session.entries.length === 0 ? visibleEntries : session.entries
 	);
+	// Le risposte concluse non cambiano piu': non rilessicare lo storico
+	// quando arriva un token o si apre un gruppo.
+	const codeMarks = new WeakMap<TimelineMark, TimelineMark[]>();
+	function appendCodeMarks(mark: TimelineMark, out: TimelineMark[]) {
+		if (mark.entry.kind !== 'assistant' || mark.entryId === session.activeAssistantId) return;
+		let cached = codeMarks.get(mark);
+		if (!cached) {
+			cached = [];
+			for (const block of mark.entry.blocks) {
+				if (block.type !== 'text' || !/```|~~~|^ {4}/m.test(block.text)) continue;
+				for (const token of lexMarkdown(block.text)) {
+					if (token.type !== 'code' || token.lang?.startsWith('ui:')) continue;
+					cached.push({ ...mark, kind: 'code', codeIndex: cached.length,
+						preview: token.text.slice(0, 220).trim() });
+				}
+			}
+			codeMarks.set(mark, cached);
+		}
+		out.push(...cached);
+	}
+	const askMarks = new WeakMap<TimelineMark, { result: ToolEntry['result']; marks: TimelineMark[] }>();
+	function appendAskMarks(mark: TimelineMark, out: TimelineMark[]) {
+		const entry = mark.entry;
+		if (entry.kind !== 'tool' || !entry.result) {
+			out.push(mark);
+			return;
+		}
+		const saved = askMarks.get(mark);
+		if (saved && saved.result === entry.result) {
+			out.push(...saved.marks);
+			return;
+		}
+		const history = buildAskHistory(entry.args, entry.result);
+		const marks = [history.headline ? { ...mark, preview: history.headline.slice(0, 220) } : mark];
+		if (history.answerAvailable) {
+			marks.push({ ...mark, kind: 'answer',
+				preview: history.answers.flatMap(a => [...a.choices, a.note]).filter(Boolean).join(' · ').slice(0, 220) });
+		}
+		askMarks.set(mark, { result: entry.result, marks });
+		out.push(...marks);
+	}
+	function rowId(item: DisplayItem): number | undefined {
+		if ('entry' in item) return item.entry.id;
+		if (item.kind === 'tool-group') return item.entries.find(entry => entry.kind === 'tool')?.id;
+	}
 	const effectiveTimelineMarks = $derived.by((): TimelineMark[] => {
 		const marks = timelineIndex.marks(timelineSource);
 		if (marks.length === 0) return marks;
@@ -736,11 +798,17 @@
 		for (const entry of visibleEntries) loaded.add(entry.id);
 		const displayed = new Set<number>();
 		for (const item of displayItems) {
-			if ('entry' in item && timelineKindOf(item.entry) !== null) {
-				displayed.add(item.entry.id);
-			}
+			const id = rowId(item);
+			if (id !== undefined) displayed.add(id);
 		}
-		return marks.filter((mark) => !loaded.has(mark.entryId) || displayed.has(mark.entryId));
+		const out: TimelineMark[] = [];
+		for (const mark of marks) {
+			if (loaded.has(mark.entryId) && !displayed.has(mark.entryId)) continue;
+			if (mark.kind === 'ask') appendAskMarks(mark, out);
+			else out.push(mark);
+			if (mark.kind === 'assistant') appendCodeMarks(mark, out);
+		}
+		return out;
 	});
 	$effect(() => {
 		if (!visible) return;
@@ -851,10 +919,10 @@
 	class:is-empty={visibleEntries.length === 0}
 	aria-busy={session.isStreaming}
 >
-	{#if session.hasEarlier && !session.transcriptLoad}
+	{#if earlierCount > 0 && !session.transcriptLoad}
 		<div class="earlier-bar">
-			<button type="button" class="earlier-btn" onclick={handleShowEarlier}>
-				{m.l10n_agentcmp_load_earlier({ count: session.entries.length - session.visibleCount })}
+			<button type="button" class="earlier-btn" onclick={() => historyStart === null ? handleShowEarlier() : onPage?.(earlierCount - 1)}>
+				{m.l10n_agentcmp_load_earlier({ count: earlierCount })}
 			</button>
 		</div>
 	{/if}
@@ -870,14 +938,15 @@
 			<div
 				class="entry-row"
 				data-display-index={i}
-				data-entry-id={'entry' in item ? item.entry.id : undefined}
+				data-entry-id={rowId(item)}
 				class:turn-boundary={kind === 'user' && i > 0}
 				class:after-user={prevKind === 'user'}
 				class:system-tight={kind === 'system' && prevKind === 'system'}
-				transition:chatReveal={{ duration: disableAnimations ? 0 : 210 }}
+				in:chatReveal={{ duration: disableAnimations || historyStart !== null ? 0 : 210 }}
 			>
 				{#if item.kind === 'tool-group'}
-					<ToolGroup entries={item.entries} activeAssistantId={session.activeAssistantId} />
+					<ToolGroup entries={item.entries} activeAssistantId={session.activeAssistantId}
+						liveTurn={historyStart === null && session.isStreaming && i === displayItems.length - 1} />
 				{:else if item.kind === 'todo-trace'}
 					<TodoTraceRow trace={item.trace} />
 				{:else if item.kind === 'subagent-trace'}
@@ -933,7 +1002,7 @@
 						streaming={item.entry.id === session.activeAssistantId}
 					/>
 				{:else if item.entry.kind === 'tool'}
-					<ToolGroup entries={[item.entry]} activeAssistantId={session.activeAssistantId} />
+					<ToolGroup entries={[item.entry]} activeAssistantId={session.activeAssistantId} liveTurn={item.entry.running} />
 				{:else if item.entry.kind === 'subagent-result'}
 					<RowBoundary name="subagent-result"><SubagentResultCard entry={item.entry} /></RowBoundary>
 				{:else if item.entry.kind === 'irc'}
@@ -990,7 +1059,13 @@
 	{/if}
 
 
-	{#if showStartupIndicator}
+	{#if historyStart !== null}
+		<div class="earlier-bar">
+			<button type="button" class="earlier-btn" onclick={() => onPage?.((historyStart ?? 0) + RENDER_WINDOW)}>
+				{m.chat_timeline_next()}
+			</button>
+		</div>
+	{:else if showStartupIndicator}
 		<div
 			class="agent-activity"
 			transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}

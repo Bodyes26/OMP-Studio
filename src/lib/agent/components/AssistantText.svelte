@@ -9,6 +9,7 @@
 	import { onDestroy } from 'svelte';
 	import { agentUiHooks } from '../ui-context';
 	import { IncrementalMarkdownLexer, lexMarkdown, lexMarkdownInline, lexMarkdownStreaming, type Token } from '../markdown';
+	import { announcementText, parseReveal, type RevealResult } from '../reveal';
 	import type { AssistantEntry, Block } from '../session.svelte';
 	import Markdown from './Markdown.svelte';
 	import MarkdownInline from './MarkdownInline.svelte';
@@ -47,6 +48,13 @@
 	let blockLexer: IncrementalMarkdownLexer | null = null;
 	let blockLexerKey = '';
 
+	function clearThrottleTimer(): void {
+		if (throttleTimer !== null) {
+			clearTimeout(throttleTimer);
+			throttleTimer = null;
+		}
+	}
+
 	function lexStreaming(key: string, text: string): Token[] {
 		if (!blockLexer || blockLexerKey !== key) {
 			blockLexer = new IncrementalMarkdownLexer();
@@ -57,42 +65,90 @@
 
 	const scheduler = new RevealScheduler();
 
+	// Chiave dell'ultimo blocco di testo visto in streaming: serve agli annunci
+	// per frasi, che non devono rileggere lo storico ne' ogni singolo token.
+	let liveKey = $state<string | null>(null);
+	let announced = $state('');
+	let announceKey = '';
+	let announcedCount = 0;
+
 	$effect(() => {
 		const key = `${entry.id}:${lastBlockIndex}`;
 		if (!isStreamingLastText) {
+			clearThrottleTimer();
 			throttledText = targetText;
 			throttledTokens = targetText ? lexMarkdown(targetText) : null;
 			scheduler.update(key, targetText, false);
 			return;
 		}
 
+		liveKey = key;
 		const now = performance.now();
 		const elapsed = now - lastParseTime;
 
 		if (elapsed >= STREAM_PARSE_INTERVAL_MS || !throttledTokens) {
+			clearThrottleTimer();
 			throttledText = targetText;
 			throttledTokens = lexStreaming(key, targetText);
 			lastParseTime = now;
 			scheduler.update(key, throttledText, true);
 		} else {
-			if (throttleTimer !== null) clearTimeout(throttleTimer);
+			clearThrottleTimer();
+			const timerKey = key;
 			throttleTimer = window.setTimeout(() => {
 				throttleTimer = null;
+				if (timerKey !== `${entry.id}:${lastBlockIndex}`) return;
 				throttledText = targetText;
-				throttledTokens = lexStreaming(key, targetText);
+				throttledTokens = lexStreaming(timerKey, targetText);
 				lastParseTime = performance.now();
-				scheduler.update(key, throttledText, isStreamingLastText);
+				scheduler.update(timerKey, throttledText, isStreamingLastText);
 			}, STREAM_PARSE_INTERVAL_MS - elapsed);
 		}
 	});
 
-	onDestroy(() => {
-		if (throttleTimer !== null) {
-			clearTimeout(throttleTimer);
-			throttleTimer = null;
+	// Annuncio per frase: la live region riceve solo il delta delle unita'
+	// appena comparse, mai il testo intero a ogni token. In blur seguono la
+	// rivelazione; in stream e final le frasi complete del testo accodato.
+	$effect(() => {
+		const key = `${entry.id}:${lastBlockIndex}`;
+		if (liveKey !== key) return;
+		const mode = scheduler.effectiveMode;
+		let parsed: RevealResult | null = null;
+		let complete = 0;
+
+		if (mode === 'blur') {
+			parsed = scheduler.parsed;
+			if (!parsed) return;
+			complete = Math.min(scheduler.revealedCount, parsed.totalUnits);
+		} else if (mode === 'stream') {
+			if (!throttledTokens) return;
+			parsed = parseReveal(throttledText, !isStreamingLastText, throttledTokens);
+			complete = parsed.completeUnits;
+		} else {
+			if (isStreamingLastText) return;
+			parsed = parseReveal(targetText, true, throttledTokens ?? undefined);
+			complete = parsed.totalUnits;
 		}
+
+		if (key !== announceKey) {
+			announceKey = key;
+			announcedCount = 0;
+			announced = '';
+		}
+		if (complete <= announcedCount) return;
+		const delta = announcementText(parsed.units, announcedCount, complete);
+		announcedCount = complete;
+		if (delta) announced = delta;
+	});
+
+	onDestroy(() => {
+		clearThrottleTimer();
 		scheduler.dispose();
 	});
+
+	const revealLastText = $derived(
+		lastBlock?.type === 'text' && (isStreamingLastText || !scheduler.settled)
+	);
 
 	const showGhost = $derived(
 		isStreamingLastText
@@ -102,7 +158,7 @@
 	);
 </script>
 
-<div class="assistant-entry" class:streaming>
+<div class="assistant-entry" class:streaming data-assistant-id={entry.id}>
 	<!-- Boundary per messaggio (S5-01): un throw nella rivelazione o in un
 	     parser di intelligent-ui ferma questa bolla, non la chat. Il composer e
 	     la bozza non inviata vivono nello stato di Chat, che resta montata. -->
@@ -112,7 +168,7 @@
 				{@const isLastBlock = i === lastBlockIndex}
 				<div class="assistant-block">
 					{#if block.type === 'text'}
-						{#if isStreamingLastText && isLastBlock && !scheduler.settled}
+						{#if isLastBlock && revealLastText}
 							{#if scheduler.effectiveMode === 'final'}
 								<div class="writing-label">{m.chat_v2_reveal_writing()}</div>
 							{:else if scheduler.effectiveMode === 'stream'}
@@ -222,6 +278,13 @@
 		</div>
 	</RowBoundary>
 </div>
+<div
+	class="sr-only"
+	role="status"
+	aria-live="polite"
+	aria-atomic="false"
+	data-assistant-announce={entry.id}
+>{announced}</div>
 
 <style>
 	.assistant-entry {
@@ -230,6 +293,7 @@
 		gap: var(--space-2);
 		min-width: 0;
 		position: relative;
+		user-select: text;
 	}
 
 	.blocks {

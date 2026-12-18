@@ -317,7 +317,7 @@
 
 		if (badgeEl) {
 			range.insertNode(badgeEl);
-			const spaceNode = document.createTextNode(NBSP);
+			const spaceNode = document.createTextNode(' ');
 			badgeEl.after(spaceNode);
 			caretAfter(spaceNode, 1);
 		} else {
@@ -382,7 +382,7 @@
 		if (before && !/[\s\u00A0]/.test(before)) frag.appendChild(document.createTextNode(NBSP));
 		for (const badge of badges) {
 			frag.appendChild(badge);
-			anchor = document.createTextNode(NBSP);
+			anchor = document.createTextNode(' ');
 			frag.appendChild(anchor);
 		}
 		range.insertNode(frag);
@@ -407,7 +407,9 @@
 		frag.appendChild(node);
 		let anchor: Node = node;
 		if (trailingSpace) {
-			anchor = document.createTextNode(NBSP);
+			// Spazio normale: il caret resta dopo il badge e fra piu' badge
+			// esiste un punto di a capo (colonna stretta, 5 foto).
+			anchor = document.createTextNode(' ');
 			frag.appendChild(anchor);
 		}
 		range.insertNode(frag);
@@ -1262,7 +1264,7 @@
 				targetRange.deleteContents();
 				targetRange.insertNode(badge);
 				// Un nodo di testo dopo il badge da' al caret un posto dove scrivere.
-				if (!badge.nextSibling) badge.after(document.createTextNode(NBSP));
+				if (!badge.nextSibling) badge.after(document.createTextNode(' '));
 				const sel = window.getSelection();
 				const after = document.createRange();
 				after.setStartAfter(badge);

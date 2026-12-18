@@ -50,6 +50,11 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Con omp 19.7.1 il catalogo propone `/reload` per aggiornare il contesto, anche per i subagenti (`tree`) o conservando la cache (`keep`), al posto di `/refresh` e `/reload-plugins`.
+
+- Nelle chat lunghe le operazioni concluse si raccolgono in una riga. Dalle tacche raggiungi anche attività, codice e risposte alle domande e torni alla lettura senza che lo streaming ti trascini in fondo (CMP-059, PERF-011).
+- Le domande già risposte si espandono con scelte, note e foto. Puoi citare un comando senza copiarne il log e selezionare il testo mentre arriva la risposta (CMP-007, CMP-040…044).
+- In una colonna stretta le foto vanno a capo. La bolla della risposta sospesa ti riporta alla conversazione dal task (CMP-011, CMP-060…061).
 - Con un prototipo del Laboratorio attivo, la prima scheda della barra riporta sempre alla chat principale anche se i dati Git non sono ancora arrivati (RAM-022).
 - Il vassoio dei subagenti compare appena iniziano a lavorare, anche se la sottoscrizione iniziale scade con omp occupato o dopo un riallineamento della chat (VSUB-009).
 - Descrivere un task e scegliere il modello non viene più interrotto dalla sincronizzazione con un'altra copia: il testo, la scelta e la schermata restano stabili; riletture e riepiloghi dell'host non perdono lavori appena creati né fanno risorgere rimossi (R-MI-92).
