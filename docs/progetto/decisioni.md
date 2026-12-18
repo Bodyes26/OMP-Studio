@@ -95,3 +95,5 @@ Coda — Riutilizzare la gestione della coda già disponibile a omp. Distinguere
 Coda — Conservare l’editor a destra: per la coda usare solo barra laterale o colonna centrale della chat. Rendere riconoscibili gli argomenti a colpo d’occhio. Distinguere la composizione iniziale e la scrittura dei task dalla risposta in una conversazione, dove il composer in fondo resta appropriato. [sessione 01a28877]
 
 Chat vuota — Maurizio chiede «task salvati in coda» per avviarne uno o gestirli in linguaggio naturale. Per valutare la disposizione usare code quotidiane e storico di altri progetti, non la coda eccezionale di Studio. [sessione 01a28877]
+
+Coda — «Mi piace di più la vista a bacheca»: direzione preferita per la vista centrale, da alleggerire. Non è approvazione definitiva della grafica. [sessione 01a28877]
