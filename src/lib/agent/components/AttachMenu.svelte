@@ -39,18 +39,21 @@
 		padding: var(--space-1);
 	}
 
+	/* Stessa scala delle righe della sezione catture (Composer): corpo 13/450,
+	   padding e icona allineati, cosi' il menu non cambia misura a meta'. */
 	.menu-action-btn {
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
+		gap: 9px;
 		width: 100%;
-		padding: 7px var(--space-2);
+		padding: 8px 10px;
 		background: transparent;
 		border: none;
 		border-radius: var(--radius-md);
 		color: var(--ink);
 		font-family: var(--font-ui);
-		font-size: var(--text-xs);
+		font-size: var(--text-body);
+		font-weight: 450;
 		text-align: left;
 		cursor: pointer;
 		transition: background-color var(--dur-fast) var(--ease-out);
@@ -64,11 +67,11 @@
 		color: var(--ink-muted);
 		display: inline-flex;
 		align-items: center;
-		--icon-size: 14px;
+		--icon-size: 15px;
 	}
 
 	.attach-hint {
-		padding: 6px var(--space-2) 4px;
+		padding: 6px 10px 4px;
 		font-size: var(--text-caption);
 		line-height: 1.35;
 		color: var(--ink-faint);

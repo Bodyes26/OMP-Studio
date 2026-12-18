@@ -14,6 +14,7 @@
 	} from '#lib/icons.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { Lingering } from '../motionState.svelte';
+	import { formatSubagentCost } from '../subagentActivity';
 	import GitDiffBadge from '#lib/components/GitDiffBadge.svelte';
 	import { gitDiffStore, hasGitChanges } from '#lib/stores/gitDiff.svelte.ts';
 	import {
@@ -102,14 +103,14 @@
 
 {#snippet rowMain()}
 	<div class="row-main">
-		<span class="row-label">
+		<span class="row-label" title={model.label}>
 			{#if model.ringNumber !== undefined}
 				<span class="phase-number">{model.ringNumber}</span>
 			{/if}
 			{model.label}
 		</span>
 		{#if model.subtitle}
-			<span class="row-subtitle">{model.subtitle}</span>
+			<span class="row-subtitle" title={model.subtitle}>{model.subtitle}</span>
 		{/if}
 		{#if !isPillStatus(model.status) || model.status === 'completed'}
 			<span class="sr-only">{statusLabel(model.status)}</span>
@@ -134,19 +135,21 @@
 				{@render glyphSlot()}
 				{@render rowMain()}
 
-				{#if model.metric}
-					<span class="row-metric">{model.metric}</span>
-				{/if}
+				<span class="row-metric" class:is-empty={!model.metric} aria-hidden={!model.metric}>
+					{model.metric ?? ''}
+				</span>
 
 				{#if showGitDiff && gitDiff}
 					<GitDiffBadge additions={gitDiff.additions} deletions={gitDiff.deletions} />
 				{/if}
 
-				{#if isPillStatus(model.status) && model.status !== 'completed'}
-					<span class="status-pill status-{model.status}">
-						{statusLabel(model.status)}
-					</span>
-				{/if}
+				<span class="status-slot">
+					{#if isPillStatus(model.status) && model.status !== 'completed'}
+						<span class="status-pill status-{model.status}">
+							{statusLabel(model.status)}
+						</span>
+					{/if}
+				</span>
 
 				<span class="chevron" class:expanded={isExpanded} aria-hidden="true">
 					<IconChevronRight />
@@ -157,19 +160,21 @@
 				{@render glyphSlot()}
 				{@render rowMain()}
 
-				{#if model.metric}
-					<span class="row-metric">{model.metric}</span>
-				{/if}
+				<span class="row-metric" class:is-empty={!model.metric} aria-hidden={!model.metric}>
+					{model.metric ?? ''}
+				</span>
 
 				{#if showGitDiff && gitDiff}
 					<GitDiffBadge additions={gitDiff.additions} deletions={gitDiff.deletions} />
 				{/if}
 
-				{#if isPillStatus(model.status) && model.status !== 'completed'}
-					<span class="status-pill status-{model.status}">
-						{statusLabel(model.status)}
-					</span>
-				{/if}
+				<span class="status-slot">
+					{#if isPillStatus(model.status) && model.status !== 'completed'}
+						<span class="status-pill status-{model.status}">
+							{statusLabel(model.status)}
+						</span>
+					{/if}
+				</span>
 			</div>
 		{/if}
 
@@ -198,7 +203,7 @@
 									<span class="item-glyph" aria-hidden="true">
 										<StatusMark status={toStatusMarkStatus(item.status ?? 'pending')} />
 									</span>
-									<span class="item-label">{item.label}</span>
+									<span class="item-label" title={item.label}>{item.label}</span>
 								</li>
 							{/each}
 						</ul>
@@ -222,7 +227,7 @@
 					{#if model.details?.cost !== undefined && model.details.cost > 0}
 						<div class="meta-item">
 							<span class="meta-label">{m.task_row_label_cost()}</span>
-							<span class="meta-value">${model.details.cost.toFixed(4)}</span>
+							<span class="meta-value">{formatSubagentCost(model.details.cost)}</span>
 						</div>
 					{/if}
 				</div>
@@ -333,8 +338,12 @@
 	.action-slot {
 		display: flex;
 		align-items: center;
+		justify-content: center;
 		flex-shrink: 0;
-		padding-right: var(--space-2, 8px);
+		width: 28px;
+		min-width: 28px;
+		height: 28px;
+		padding-right: var(--space-2);
 	}
 	.glyph-slot {
 		width: 24px;
@@ -361,7 +370,7 @@
 	}
 
 	.row-label {
-		font-size: var(--text-sm);
+		font-size: var(--text-trace);
 		font-weight: 500;
 		color: var(--ink);
 		overflow: hidden;
@@ -370,7 +379,7 @@
 	}
 
 	.row-subtitle {
-		font-size: var(--text-xs);
+		font-size: var(--text-meta);
 		color: var(--ink-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -378,12 +387,27 @@
 	}
 
 	.row-metric {
-		font-size: var(--text-xs);
+		font-size: var(--text-meta);
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
 		color: var(--ink-muted);
-		padding: 0 4px;
+		padding: 0 var(--space-1);
 		flex-shrink: 0;
+		min-width: 5ch;
+		text-align: right;
+	}
+	.row-metric.is-empty {
+		visibility: hidden;
+	}
+	/* Lo stato entra e esce da solo: lo slot resta largo quanto la voce piu'
+	   lunga cosi' il chevron non si sposta quando compare la pillola. */
+	.status-slot {
+		display: inline-flex;
+		align-items: center;
+		justify-content: flex-end;
+		flex-shrink: 0;
+		min-width: 9ch;
+		font-size: var(--text-meta);
 	}
 
 	.status-pill {
@@ -396,6 +420,7 @@
 		background: transparent;
 		border: none;
 		padding: 0;
+		white-space: nowrap;
 	}
 
 	.status-pill.status-failed,
@@ -406,12 +431,6 @@
 	.status-pill.status-abandoned,
 	.status-pill.status-aborted {
 		color: var(--ink-muted);
-	}
-
-	.action-slot {
-		display: flex;
-		align-items: center;
-		flex-shrink: 0;
 	}
 
 	.chevron {
@@ -475,7 +494,7 @@
 	}
 
 	.task-item.status-blocked {
-		color: var(--warn);
+		color: var(--danger);
 	}
 
 	.task-item.status-abandoned,

@@ -3,8 +3,10 @@
   finche' non scade; l'invio lo fa Studio nella stessa sessione.
 -->
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AgentSession } from '../session.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import {
 		emptyScheduleDraft,
 		scheduledMessages,
@@ -22,9 +24,40 @@
 	const draft = $derived(openDraft ?? emptyScheduleDraft());
 	const parked = $derived(scheduledMessages.forSession(session.sessionId));
 	const modes: ScheduleMode[] = ['30m', '2h', 'clock', 'reset', 'custom'];
+	let modeEls = $state<(HTMLButtonElement | null)[]>([]);
 
 	function patch(partial: Partial<ScheduleDraft>) {
 		scheduledMessages.open(session.sessionKey, { ...draft, ...partial, invalid: partial.invalid ?? '' });
+	}
+
+	// Radiogroup con roving tabindex: una sola pillola nel giro Tab, frecce e
+	// Home/End cambiano scelta come in un gruppo radio nativo.
+	function onModeKeydown(event: KeyboardEvent, index: number) {
+		let next: number | null = null;
+		switch (event.key) {
+			case 'ArrowRight':
+			case 'ArrowDown':
+				next = (index + 1) % modes.length;
+				break;
+			case 'ArrowLeft':
+			case 'ArrowUp':
+				next = (index - 1 + modes.length) % modes.length;
+				break;
+			case 'Home':
+				next = 0;
+				break;
+			case 'End':
+				next = modes.length - 1;
+				break;
+			default:
+				return;
+		}
+		if (next === null) return;
+		event.preventDefault();
+		const nextIndex = next;
+		const mode = modes[nextIndex];
+		patch({ mode });
+		void tick().then(() => modeEls[nextIndex]?.focus());
 	}
 
 	function modeLabel(mode: ScheduleMode): string {
@@ -80,7 +113,10 @@
 	}
 
 	function onKey(event: KeyboardEvent) {
-		if (!openDraft || event.key !== 'Escape') return;
+		if (!openDraft || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+		// Un Esc gia' consumato da palette, menu o campo in primo piano non chiude anche il pannello.
+		const target = event.target;
+		if (target instanceof Element && target.closest('.suggest-panel')) return;
 		event.preventDefault();
 		close();
 	}
@@ -97,20 +133,25 @@
 	<header class="sched-head">
 		<span class="sched-icon" aria-hidden="true"><IconSchedule /></span>
 		<strong>{m.schedmsg_title()}</strong>
-		<button type="button" class="sched-x" aria-label={m.schedmsg_close()} onclick={close}>
-			<IconClose />
-		</button>
+		<Tooltip text={m.schedmsg_close()} placement="top" offset={6}>
+			<button type="button" class="sched-x" aria-label={m.schedmsg_close()} onclick={close}>
+				<IconClose />
+			</button>
+		</Tooltip>
 	</header>
 
 	<div class="sched-modes" role="radiogroup" aria-label={m.schedmsg_when_label()}>
-		{#each modes as mode (mode)}
+		{#each modes as mode, index (mode)}
 			<button
+				bind:this={modeEls[index]}
 				type="button"
 				class="sched-mode"
 				class:on={draft.mode === mode}
 				role="radio"
 				aria-checked={draft.mode === mode}
+				tabindex={draft.mode === mode ? 0 : -1}
 				onclick={() => patch({ mode })}
+				onkeydown={(event) => onModeKeydown(event, index)}
 			>
 				{modeLabel(mode)}
 			</button>
@@ -159,8 +200,8 @@
 		<ul class="sched-list">
 			{#each parked as item (item.id)}
 				<li>
-					<span class="sched-id">#{item.id}</span>
-					<span class="sched-when">{whenLabel(item)}</span>
+					<span class="sched-id font-mono tabular-nums">#{item.id}</span>
+					<span class="sched-when font-mono tabular-nums">{whenLabel(item)}</span>
 					<span class="sched-preview" title={item.text}>{item.text}</span>
 					{#if item.missed}
 						<button type="button" class="ui-button ui-button-primary sched-mini" onclick={() => session.sessionId && scheduledMessages.sendMissedNow(session.sessionId, item.id)}>
@@ -181,19 +222,18 @@
 </section>
 {:else if parked.length > 0}
 	{@const first = parked[0]}
+	{@const stripText = first
+		? parked.length === 1
+			? m.schedmsg_strip_one({ when: whenLabel(first) })
+			: m.schedmsg_strip_many({ count: parked.length, when: whenLabel(first) })
+		: ''}
 	<div
 		class="sched-strip"
 		role="status"
 		transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
 	>
 		<span class="sched-icon" aria-hidden="true"><IconSchedule /></span>
-		<span class="sched-strip-text">
-			{first
-				? parked.length === 1
-					? m.schedmsg_strip_one({ when: whenLabel(first) })
-					: m.schedmsg_strip_many({ count: parked.length, when: whenLabel(first) })
-				: ''}
-		</span>
+		<span class="sched-strip-text" title={stripText}>{stripText}</span>
 		<button type="button" class="ui-button ui-button-secondary sched-mini" onclick={() => scheduledMessages.open(session.sessionKey)}>
 			{m.schedmsg_open()}
 		</button>
@@ -216,7 +256,7 @@
 	}
 	.sched-head strong {
 		flex: 1;
-		font-size: 13px;
+		font-size: var(--text-base);
 		font-weight: 600;
 	}
 	.sched-icon {
@@ -255,10 +295,16 @@
 		border-radius: var(--radius-full);
 		background: transparent;
 		color: var(--ink-muted);
-		font-size: 12px;
+		font: inherit;
+		font-size: var(--text-sm);
 		padding: 4px 10px;
 		cursor: pointer;
 		transition: var(--transition-control);
+	}
+	.sched-mode:not(.on):hover {
+		background: var(--bg-hover);
+		border-color: var(--line-strong);
+		color: var(--ink);
 	}
 	.sched-mode.on {
 		color: var(--ink);
@@ -281,17 +327,22 @@
 		background: var(--bg-sunken);
 		color: var(--ink);
 		font: inherit;
-		font-size: 13px;
+		font-size: var(--text-base);
 		transition: border-color var(--dur-fast) var(--ease-out);
+	}
+	.sched-text:focus {
+		border-color: var(--brand);
 	}
 	.sched-note {
 		margin: 0 0 8px;
 		color: var(--ink-muted);
-		font-size: 12px;
+		font-size: var(--text-sm);
 	}
 	.sched-actions {
 		display: flex;
+		flex-wrap: wrap;
 		justify-content: flex-end;
+		gap: 4px var(--space-2);
 	}
 	.sched-list {
 		list-style: none;
@@ -303,15 +354,15 @@
 	}
 	.sched-list li {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 8px;
+		gap: 4px 8px;
 		min-width: 0;
 	}
 	.sched-id,
 	.sched-when {
 		flex: none;
-		font-family: var(--font-mono);
-		font-size: 11.5px;
+		font-size: var(--text-meta);
 		color: var(--ink-faint);
 	}
 	.sched-preview {
@@ -320,13 +371,18 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		color: var(--ink-muted);
 	}
 	.sched-mini {
 		flex: none;
 		min-height: 28px;
 		padding: 0 8px;
+		white-space: nowrap;
+	}
+	.sched :global(.ui-button),
+	.sched-strip :global(.ui-button) {
+		white-space: nowrap;
 	}
 	.sched-strip {
 		display: flex;
@@ -344,7 +400,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		color: var(--ink-muted);
 	}
 </style>

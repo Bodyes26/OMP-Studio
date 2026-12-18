@@ -284,7 +284,7 @@
 							onfocus={() => (focusedId = row.entryId)}
 						>
 							<span class="dot" aria-hidden="true"></span>
-							<span class="text">
+							<span class="text" title={row.text || '…'}>
 								{#if row.label}<span class="label-chip">{row.label}</span>{/if}
 								{row.text || '…'}
 							</span>
@@ -405,13 +405,7 @@
 	}
 
 	.icon-btn.spinning :global(svg) {
-		animation: branch-spin 900ms linear infinite;
-	}
-
-	@keyframes branch-spin {
-		to {
-			transform: rotate(360deg);
-		}
+		animation: spin 900ms linear infinite;
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -441,6 +435,7 @@
 		/* Senza min-height: 0 il flex item non si comprime e la lista non scorre. */
 		min-height: 0;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		padding: var(--space-2) var(--space-2) var(--space-3);
 	}
 
@@ -486,7 +481,7 @@
 		height: 50%;
 		border-left: 1px solid var(--line);
 		border-bottom: 1px solid var(--line);
-		border-bottom-left-radius: 6px;
+		border-bottom-left-radius: var(--radius-md);
 	}
 
 	.row-main {
@@ -529,7 +524,6 @@
 
 	.dot {
 		position: relative;
-		z-index: 1;
 		flex-shrink: 0;
 		width: 9px;
 		height: 9px;
@@ -634,7 +628,7 @@
 		gap: var(--space-3);
 		padding: var(--space-2) var(--space-3);
 		border-top: 1px solid var(--line);
-		background: var(--bg-surface);
+		background: var(--bg-base);
 	}
 
 	.note {

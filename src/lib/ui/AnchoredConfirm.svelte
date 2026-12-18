@@ -235,6 +235,7 @@
 		max-width: calc(100vw - 24px);
 		max-height: min(var(--anchored-space, calc(100vh - 24px)), 560px);
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		padding: 14px 16px 12px;
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);

@@ -76,6 +76,7 @@
 	.file-item {
 		display: flex;
 		align-items: center;
+		min-width: 0;
 	}
 
 	.toggle-button {

@@ -264,8 +264,7 @@
 		gap: var(--space-2);
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
-		padding: 2px var(--space-1);
-		border-left: 2px solid var(--line);
+		padding: 2px 0;
 	}
 
 	.async-label {
@@ -292,7 +291,7 @@
 	}
 
 	.async-link-btn:hover {
-		color: var(--accent, var(--ink));
+		color: var(--brand-ink);
 		text-decoration-color: currentColor;
 	}
 

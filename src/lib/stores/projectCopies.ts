@@ -157,6 +157,43 @@ export function busyCopyPaths(input: BusyCopyInput): string[] {
 }
 
 /**
+ * Quando la striscia delle copie sopra il composer compare (R-MI-22, R-MI-93,
+ * regola dell'utente del 2026-12-18).
+ *
+ * La striscia non deve comparire mentre il sync automatico sta lavorando (o
+ * non ha ancora concluso il primo giro dopo l'apertura) ne' mentre una
+ * sessione e' al lavoro su una qualunque copia: in quel momento le modifiche
+ * in corso sono attese e la divergenza puo' essere solo transitoria. Resta un
+ * avviso per sessioni ferme davanti a una divergenza vera che il sync non
+ * risolve da solo (commit su entrambe, maiuscole, copie in attesa); le sole
+ * modifiche non committate lasciate da una sessione finita compaiono quando
+ * se ne avvia una nuova, perche' e' li' che si sta per lavorare sopra.
+ */
+export interface CopyStripState {
+	/** Divergenza vera: commit propri su entrambe le copie, conflitto o maiuscole. */
+	realDivergence: boolean;
+	/** Copie indietro ferme in attesa di un aggiornamento automatico (R-MI-27). */
+	pending: boolean;
+	/** Modifiche non committate lasciate su una copia. */
+	uncommitted: boolean;
+	/** Stato delle copie non ancora noto: si mostra il controllo in lettura (TM-6). */
+	checking: boolean;
+	/** Giro automatico in corso o non ancora concluso dopo l'apertura. */
+	syncPending: boolean;
+	/** Una sessione e' al lavoro o aspetta una risposta su una qualunque copia. */
+	sessionWorking: boolean;
+	/** Sessione nuova e vuota: si sta per iniziare un nuovo lavoro. */
+	newSession: boolean;
+}
+
+export function copyStripVisible(state: CopyStripState): boolean {
+	if (state.syncPending || state.sessionWorking) return false;
+	if (state.realDivergence || state.pending) return true;
+	if (state.checking) return true;
+	return state.uncommitted && state.newSession;
+}
+
+/**
  * Impronta dello stato delle copie: «Più tardi» vale finché non cambia, poi
  * l'avviso torna (R-MI-22).
  */

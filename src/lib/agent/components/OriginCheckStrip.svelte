@@ -44,7 +44,7 @@
 	}
 </script>
 
-<div class="origin-check" role="status" aria-live="polite">
+<div class="origin-check rv-blur" role="status" aria-live="polite">
 	<div class="head">
 		<span class="title">{m.origin_check_title()}</span>
 		<span class="summary">{summary}</span>
@@ -71,17 +71,18 @@
 	.origin-check {
 		margin: var(--space-2) 0 var(--space-3) auto;
 		max-width: min(100%, 460px);
-		padding: 8px 12px;
+		padding: var(--space-2) var(--space-3);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-lg);
 		background: var(--bg-raised);
-		font: 400 var(--text-caption)/1.45 var(--font-ui);
+		/* La scheda e' una riga di sistema del transcript: stesso corpo del racconto. */
+		font: 400 var(--text-trace)/1.5 var(--font-ui);
 		color: var(--ink);
 	}
 	.head {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 4px 8px;
+		gap: var(--space-1) var(--space-2);
 		align-items: baseline;
 	}
 	.title {
@@ -97,8 +98,8 @@
 	}
 	li {
 		display: flex;
-		align-items: center;
-		gap: 8px;
+		align-items: flex-start;
+		gap: var(--space-2);
 		color: var(--ink-muted);
 	}
 	li + li {
@@ -115,6 +116,8 @@
 		align-items: center;
 		justify-content: center;
 		width: 12px;
+		/* Il segno si centra sulla prima riga, non sull'intero passo a capo. */
+		height: 1.5em;
 		flex: none;
 	}
 	li.ok .mark {
@@ -126,7 +129,7 @@
 	.dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		background: currentColor;
 		opacity: 0.5;
 	}

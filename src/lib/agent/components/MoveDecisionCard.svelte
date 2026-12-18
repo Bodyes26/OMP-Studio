@@ -7,6 +7,7 @@
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCheck, IconClose, IconMonitor } from '#lib/icons.ts';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import {
 		answerMoveDecision,
 		cancelMoveDecision,
@@ -68,6 +69,11 @@
 	);
 	// Avanzamento dei passi: un dato di targa, non una frase da tradurre.
 	const stepsDone = $derived(decision.steps.filter((step) => step.state === 'done').length);
+	const cardTitle = $derived(
+		decision.phase === 'running'
+			? m.move_card_title_running({ machine: decision.toMachine })
+			: m.move_card_aria({ machine: decision.toMachine })
+	);
 
 	// Libretto dei testi del blocco: la scheda compone la frase, il flusso
 	// pubblica solo il motivo e i dati che le servono.
@@ -179,10 +185,8 @@
 >
 	<div class="mv-head">
 		<span class="mv-icon" aria-hidden="true"><IconMonitor /></span>
-		<span class="mv-title">
-			{decision.phase === 'running'
-				? m.move_card_title_running({ machine: decision.toMachine })
-				: m.move_card_aria({ machine: decision.toMachine })}
+		<span class="mv-title ui-card-title" title={cardTitle}>
+			{cardTitle}
 		</span>
 		{#if decision.phase === 'running' && decision.steps.length > 0}
 			<span class="mv-count" aria-hidden="true">{stepsDone}/{decision.steps.length}</span>
@@ -217,7 +221,7 @@
 			{#if files.length > 0}
 				<ul class="mv-files">
 					{#each files as file (file)}
-						<li class="font-mono">{file}</li>
+						<li class="font-mono" title={file}>{file}</li>
 					{/each}
 				</ul>
 			{/if}
@@ -241,17 +245,17 @@
 					{m.common_cancel()}
 				</button>
 				{#if decision.block.reason === 'unsaved'}
-					<button type="button" class="ui-button ui-button-primary" disabled={saving} onclick={() => void saveAll()}>
-						{m.move_card_save_all()}
-					</button>
 					<button type="button" class="ui-button ui-button-ghost" disabled={saving} onclick={continueNow}>
 						{m.move_card_retry()}
+					</button>
+					<button type="button" class="ui-button ui-button-primary" disabled={saving} onclick={() => void saveAll()}>
+						{m.move_card_save_all()}
 					</button>
 				{:else if decision.block.reason === 'conflict'}
 					<button type="button" class="ui-button ui-button-secondary" onclick={() => openMoveBlockGit(decision.id)}>
 						{m.move_card_open_git()}
 					</button>
-					<button type="button" class="ui-button ui-button-ghost" onclick={continueNow}>
+					<button type="button" class="ui-button ui-button-primary" onclick={continueNow}>
 						{m.move_card_retry()}
 					</button>
 				{:else}
@@ -293,7 +297,7 @@
 				{m.common_cancel()} <kbd class="ui-kbd">Esc</kbd>
 			</button>
 			<button type="button" class="ui-button ui-button-primary" onclick={continueNow}>
-				{m.session_move_title({ machine: decision.toMachine })} <kbd class="ui-kbd">Ctrl+↵</kbd>
+				{m.session_move_title({ machine: decision.toMachine })} <kbd class="ui-kbd">{IS_MAC ? '⌘+↵' : 'Ctrl+↵'}</kbd>
 			</button>
 		</div>
 	{/if}
@@ -318,7 +322,7 @@
 		max-height: 58vh;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		outline: none;
+		scrollbar-gutter: stable;
 		box-shadow: var(--shadow-raise);
 	}
 	.mv-card > * {
@@ -342,9 +346,6 @@
 		--icon-size: 16px;
 	}
 	.mv-title {
-		font-size: var(--text-xs);
-		font-weight: 500;
-		color: var(--ink);
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -418,6 +419,7 @@
 		max-height: 84px;
 		overflow-y: auto;
 		overscroll-behavior: contain;
+		scrollbar-gutter: stable;
 		font-size: var(--text-caption);
 		color: var(--ink);
 	}

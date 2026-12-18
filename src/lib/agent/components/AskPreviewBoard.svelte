@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	// Tabellone delle anteprime della scheda domanda (prototipo Lab
 	// «QuestionView Lab», variante «sopra la domanda»). Sta sopra la card, a
 	// tutta larghezza, su una superficie in negativo rispetto al tema: chiaro
@@ -92,15 +93,17 @@
 		<span class="board-num">{index + 1}</span>
 		<span class="board-label" title={label}>{label}</span>
 		{#if shrunk || natural}
-			<button
-				type="button"
-				class="board-toggle"
-				aria-pressed={natural}
-				title={m.chat_v2_ask_preview_actual()}
-				onclick={() => (natural = !natural)}
-			>
-				100%
-			</button>
+			<Tooltip text={m.chat_v2_ask_preview_actual()}>
+				<button
+					type="button"
+					class="board-toggle"
+					aria-pressed={natural}
+					aria-label={m.chat_v2_ask_preview_actual()}
+					onclick={() => (natural = !natural)}
+				>
+					100%
+				</button>
+			</Tooltip>
 		{/if}
 	</div>
 	<div class="board-body">
@@ -169,6 +172,9 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 500;
+	}
+	.board-head :global(.tooltip-wrapper) {
+		flex-shrink: 0;
 	}
 	.board-toggle {
 		flex-shrink: 0;

@@ -39,7 +39,9 @@
 			<span class="overflow-dots font-mono" aria-hidden="true">…</span>
 		{/snippet}
 		{#snippet children()}
-			<div class="overflow-items-list" role="menu">
+			<!-- MenuButton crea gia' il popover con role="menu": il wrapper non deve
+			     creare un secondo menu annidato. -->
+			<div class="overflow-items-list" role="none">
 				{@render children()}
 			</div>
 		{/snippet}
@@ -80,6 +82,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+		min-width: 0;
+		max-width: 100%;
 		padding: var(--space-1);
 	}
 </style>

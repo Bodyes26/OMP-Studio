@@ -55,7 +55,9 @@
 	let focusOnOpen = $state<'first' | 'last' | null>(null);
 
 	const tooltipText = $derived(tooltip || title || '');
-	const accessibleName = $derived(ariaLabel || title || tooltipText);
+	// Il valore esplicito (ariaLabel o tooltip) vince sul titolo generico del
+	// menu: chi ascolta deve sentire il dato corrente, non solo il nome del campo.
+	const accessibleName = $derived(ariaLabel || tooltip || title || '');
 
 	const popupType = $derived(hasPopup);
 
@@ -77,19 +79,34 @@
 			const target = focusOnOpen;
 			focusOnOpen = null;
 			requestAnimationFrame(() => {
-				if (!popoverEl) return;
+				if (!popoverEl || !open) return;
 				// Se il contenuto gestisce gia' il focus (es. autoFocus input in ModelPickerList), non sovrascrivere
 				if (popoverEl.contains(document.activeElement)) return;
 				const focusables = getFocusableElements(popoverEl);
 				if (focusables.length === 0) return;
 				if (target === 'last') {
 					focusables[focusables.length - 1].focus();
-				} else if (target === 'first' || popupType === 'menu') {
+				} else {
+					// Anche listbox e dialog aperti col mouse prendono il fuoco: le
+					// frecce funzionano subito senza dover arrivare col Tab.
 					focusables[0].focus();
 				}
 			});
 		}
 	});
+
+	// Dopo una scelta o un Esc consumato dal contenuto il popover puo' sparire
+	// lasciando il fuoco sul documento: in quel caso torna al trigger. Se il
+	// chiamante ha gia' spostato il fuoco altrove, non glielo strappiamo.
+	function restoreFocusAfterSelection() {
+		requestAnimationFrame(() => {
+			if (open) return;
+			const active = document.activeElement;
+			if (!active || active === document.body || active === document.documentElement) {
+				triggerBtnEl?.focus();
+			}
+		});
+	}
 
 	function handleTriggerKeyDown(e: KeyboardEvent) {
 		if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
@@ -233,6 +250,12 @@
 				motion: true
 			}}
 			onkeydown={handlePopoverKeyDown}
+			onkeydowncapture={(e) => {
+				if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
+					restoreFocusAfterSelection();
+				}
+			}}
+			onclickcapture={() => restoreFocusAfterSelection()}
 			onfocusout={handleFocusOut}
 		>
 			{@render children()}
@@ -298,9 +321,10 @@
 		margin: 0;
 		z-index: var(--z-overlay);
 		max-width: calc(100vw - 24px);
-		max-height: min(var(--anchored-space, calc(100vh - 24px)), var(--menu-max-height, 560px));
+		max-height: min(var(--anchored-space, calc(100vh - 24px)), var(--menu-max-height, 380px));
 		overflow-x: hidden;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		overscroll-behavior: contain;
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);

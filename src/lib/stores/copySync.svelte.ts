@@ -194,6 +194,20 @@ class CopySyncStore {
 		return Object.keys(this.active).some((key) => key.startsWith(prefix));
 	}
 
+	/**
+	 * Finestra iniziale del sync automatico per questa copia locale (R-MI-93):
+	 * un giro e' in corso oppure una gemella in linea non ha ancora chiuso il
+	 * primo confronto. Finche' e' vero la striscia delle copie resta nascosta,
+	 * perche' la divergenza letta prima del giro puo' essere transitoria.
+	 */
+	initialSyncPendingFor(localId: string): boolean {
+		const prefix = `${localId}|`;
+		if (Object.keys(this.active).some((key) => key.startsWith(prefix))) return true;
+		const pairs = this.pairs().filter((pair) => pair.local.id === localId);
+		if (pairs.length === 0) return false;
+		return pairs.some((pair) => this.reports[pair.key] === undefined);
+	}
+
 	/** Almeno un giro in corso in tutta la finestra: anima il chip «Macchine». */
 	get anyRunning(): boolean {
 		return Object.keys(this.active).length > 0;

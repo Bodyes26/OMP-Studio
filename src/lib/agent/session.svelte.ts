@@ -2523,6 +2523,19 @@ export class AgentSession {
 	}
 
 	/**
+	 * Riafferma `progress` quando questa chat visibile sa che stanno per
+	 * partire o sono in corso subagenti. Il livello di sottoscrizione e' uno
+	 * solo nel processo omp e lo condividono tutte le finestre collegate
+	 * (un'altra istanza o un consumatore remoto con la chat nascosta puo'
+	 * averlo abbassato a `off`); la conferma rilegge anche `get_subagents`,
+	 * cosi' i subagenti gia' partiti tornano nel vassoio.
+	 */
+	private ensureSubagentSubscription(label: string): void {
+		if (this.subagentSubscriptionLevel() === 'off') return;
+		this.applySubagentSubscription(label, true);
+	}
+
+	/**
 	 * Riafferma il livello di sottoscrizione ai subagenti. Il comando e'
 	 * idempotente: se scade mentre omp e' occupato il livello resta quello
 	 * vecchio (`off` all'avvio), quindi si ritenta finche' omp non lo conferma.
@@ -3696,6 +3709,16 @@ export class AgentSession {
 					at: Date.now(),
 					kind: 'intent'
 				};
+				// Il task puo' lanciare subagenti in background e `wait` li aspetta:
+				// il processo omp ha una sola sottoscrizione condivisa fra le
+				// finestre collegate, quindi si riafferma `progress` prima che
+				// partano o mentre sono al lavoro. Per `wait` solo se ne conosciamo
+				// gia' di vivi, per non mandare comandi a vuoto durante un omp occupato.
+				if (event.toolName === 'task') this.ensureSubagentSubscription('task avviato');
+				else if (
+					event.toolName === 'wait' &&
+					this.subagents.some((sub) => sub.status === 'running' || sub.status === 'pending')
+				) this.ensureSubagentSubscription('attesa in background');
 				return;
 			}
 
@@ -3731,6 +3754,11 @@ export class AgentSession {
 				if (entry?.toolName === 'ask' && this.streamAsk?.toolCallId === event.toolCallId) {
 					this.clearStreamAsk();
 				}
+				// Un'altra finestra puo' aver abbassato la sottoscrizione condivisa
+				// mentre il task girava: si riafferma e si rilegge lo snapshot.
+				const endedToolName =
+					entry?.toolName ?? (typeof event.toolName === 'string' ? event.toolName : undefined);
+				if (endedToolName === 'task') this.ensureSubagentSubscription('task concluso');
 				if (!this.isStreaming) {
 					const hasRunning = Array.from(this.toolEntries.values()).some((t) => t.running);
 					if (!hasRunning) {
@@ -3769,11 +3797,15 @@ export class AgentSession {
 				// `isTerminal: false` significa che la sessione riprendera' solo se non e' stato
 				// richiesto un abort. Eccezione: una fine che aspetta solo un job in background
 				// e' un turno concluso, se omp dira' poi quando la sessione e' quieta.
-				if (event.isTerminal === false && !wasAborting && !isBackgroundYield(this.settle, event)) {
+				const backgroundYield = isBackgroundYield(this.settle, event);
+				if (event.isTerminal === false && !wasAborting && !backgroundYield) {
 					this.scheduleRunWatch();
 					return;
 				}
 				this.settle = settleOnYield(this.settle);
+				// Lavoro asincrono ancora in volo: la chat visibile deve ricevere i
+				// progressi dei subagenti anche se un altro consumatore li ha spenti.
+				if (backgroundYield) this.ensureSubagentSubscription('lavoro in background');
 				this.clearStreamAsk();
 				this.isStreaming = false;
 				this.turnStartedAt = null;

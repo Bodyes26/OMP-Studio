@@ -27,6 +27,7 @@
 		IconUndo,
 		IconViewPreview
 	} from '#lib/icons.ts';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { photoEditor, renderPhotoPreview } from '../photoEditor.svelte.ts';
 	import {
 		clampPointToRect,
@@ -53,6 +54,7 @@
 
 	let svgEl = $state<SVGSVGElement | null>(null);
 	let textEl = $state<HTMLTextAreaElement | null>(null);
+	let editorEl = $state<HTMLDivElement | null>(null);
 	let selectedId = $state<string | null>(null);
 	let hoveredId = $state<string | null>(null);
 	let editingTextId = $state<string | null>(null);
@@ -359,6 +361,19 @@
 		return () => clearTimeout(timer);
 	});
 
+	// All'apertura il region prende il fuoco: Delete e Ctrl/Cmd+Z devono valere
+	// subito, anche se l'editor e' stato aperto dal badge nel composer.
+	$effect(() => {
+		if (!photoEditor.active) return;
+		const el = editorEl;
+		if (!el) return;
+		void tick().then(() => {
+			if (photoEditor.active && editorEl && !editorEl.contains(document.activeElement)) {
+				editorEl.focus({ preventScroll: true });
+			}
+		});
+	});
+
 	// Anteprima della copia definitiva: si rigenera solo quando cambia qualcosa.
 	$effect(() => {
 		if (!photoEditor.active || !photoEditor.preview || !session || photoEditor.status !== 'ready') {
@@ -541,6 +556,9 @@
 			photoEditor.status !== 'ready'
 		)
 			return;
+		// Il disegno parte con preventDefault: portiamo qui il fuoco sul region,
+		// altrimenti cliccare la foto lo lascerebbe su body e i tasti non arrivano.
+		editorEl?.focus({ preventScroll: true });
 		const point = eventToNorm(event);
 		if (!point) return;
 		savedNotice = false;
@@ -688,6 +706,15 @@
 		photoEditor.updateAnnotationText(selected.id, event.currentTarget instanceof HTMLTextAreaElement ? event.currentTarget.value : '');
 	}
 
+	// Cliccare foto o sfondo sposta il fuoco sul region: i tasti non si perdono
+	// su body; i controlli veri (pulsanti, campi) restano loro il fuoco.
+	function handleRegionClick(event: MouseEvent): void {
+		if (!editorEl || editorEl.contains(document.activeElement)) return;
+		const target = event.target as Element | null;
+		if (target?.closest('button, input, textarea, select, a, summary, [contenteditable="true"]')) return;
+		editorEl.focus({ preventScroll: true });
+	}
+
 	function handleKeydown(event: KeyboardEvent): void {
 		if (!session || photoEditor.saving) return;
 		const target = event.target as HTMLElement | null;
@@ -747,30 +774,40 @@
 </script>
 
 {#if photoEditor.active}
+	<!-- Il region e' focalizzabile di proposito: Delete e Ctrl/Cmd+Z valgono appena si tocca la foto (D067). -->
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<div
+		bind:this={editorEl}
 		class="photo-editor"
 		role="region"
+		tabindex="0"
 		aria-label={m.photo_editor_title()}
 		onkeydown={handleKeydown}
+		onclick={handleRegionClick}
 	>
 		<header class="pe-header">
 			<span class="pe-title">
 				<IconFileImage />
-				<span class="pe-name">{session?.attachment.name ?? m.photo_editor_title()}</span>
+				<span class="pe-name" title={session?.attachment.name ?? m.photo_editor_title()}>
+					{session?.attachment.name ?? m.photo_editor_title()}
+				</span>
 			</span>
 			{#if session}
-				<span class="pe-meta font-mono">
+				<span class="pe-meta font-mono tabular-nums">
 					{Math.round(croppedSize.width)}×{Math.round(croppedSize.height)}
 				</span>
 			{/if}
-			<button
-				type="button"
-				class="pe-icon-btn"
-				aria-label={m.photo_editor_close()}
-				onclick={() => photoEditor.close()}
-			>
-				<IconClose />
-			</button>
+			<Tooltip text={m.photo_editor_close()} placement="top" offset={6}>
+				<button
+					type="button"
+					class="composer-icon-btn"
+					aria-label={m.photo_editor_close()}
+					onclick={() => photoEditor.close()}
+				>
+					<IconClose />
+				</button>
+			</Tooltip>
 		</header>
 
 		{#if photoEditor.status === 'loading'}
@@ -782,7 +819,7 @@
 			<div class="pe-state pe-state-error" role="alert">
 				<span>{errorText || m.photo_editor_error_unreadable()}</span>
 				{#if photoEditor.status === 'error'}
-					<button type="button" class="pe-btn" onclick={() => photoEditor.close()}>
+					<button type="button" class="ui-button ui-button-secondary" onclick={() => photoEditor.close()}>
 						{m.photo_editor_close()}
 					</button>
 				{/if}
@@ -790,32 +827,36 @@
 		{:else if session && stageGeometry}
 			<div class="pe-toolbar" role="toolbar" aria-label={m.photo_tools_aria()}>
 				{#each tools as tool (tool.id)}
+					<Tooltip text={tool.label} placement="bottom" offset={6}>
+						<button
+							type="button"
+							class="pe-tool"
+							class:active={photoEditor.tool === tool.id}
+							aria-pressed={photoEditor.tool === tool.id}
+							aria-label={tool.label}
+							disabled={photoEditor.preview || photoEditor.saving}
+							onclick={() => chooseTool(tool.id)}
+						>
+							<span class="pe-tool-icon" class:rotate-arrow={tool.rotate}>
+								<tool.icon />
+							</span>
+							<span class="pe-tool-label">{tool.label}</span>
+						</button>
+					</Tooltip>
+				{/each}
+				<span class="pe-toolbar-sep" aria-hidden="true"></span>
+				<Tooltip text={m.photo_editor_undo()} placement="bottom" offset={6}>
 					<button
 						type="button"
 						class="pe-tool"
-						class:active={photoEditor.tool === tool.id}
-						aria-pressed={photoEditor.tool === tool.id}
-						aria-label={tool.label}
-						disabled={photoEditor.preview || photoEditor.saving}
-						onclick={() => chooseTool(tool.id)}
+						aria-label={m.photo_editor_undo()}
+						disabled={!canUndo || photoEditor.preview || photoEditor.saving}
+						onclick={undo}
 					>
-						<span class="pe-tool-icon" class:rotate-arrow={tool.rotate}>
-							<tool.icon />
-						</span>
-						<span class="pe-tool-label">{tool.label}</span>
+						<span class="pe-tool-icon"><IconUndo /></span>
+						<span class="pe-tool-label">{m.photo_editor_undo()}</span>
 					</button>
-				{/each}
-				<span class="pe-toolbar-sep" aria-hidden="true"></span>
-				<button
-					type="button"
-					class="pe-tool"
-					aria-label={m.photo_editor_undo()}
-					disabled={!canUndo || photoEditor.preview || photoEditor.saving}
-					onclick={undo}
-				>
-					<span class="pe-tool-icon"><IconUndo /></span>
-					<span class="pe-tool-label">{m.photo_editor_undo()}</span>
-				</button>
+				</Tooltip>
 			</div>
 
 			<div class="pe-body">
@@ -1035,7 +1076,6 @@
 											y={draftView.y}
 											width={draftView.w}
 											height={draftView.h}
-											fill={draftView.kind === 'blackout' ? '#000000' : 'none'}
 											stroke-width={draftView.stroke}
 										/>
 									{/if}
@@ -1057,7 +1097,7 @@
 				<aside class="pe-side" aria-label={m.photo_legend_aria()}>
 					<div class="pe-legend-head">
 						<span>{m.photo_legend_title()}</span>
-						<span class="pe-count font-mono">{legendItems.length}</span>
+						<span class="pe-count font-mono tabular-nums">{legendItems.length}</span>
 					</div>
 					{#if legendItems.length === 0}
 						<p class="pe-empty">{m.photo_empty_hint()}</p>
@@ -1119,19 +1159,31 @@
 										{/if}
 									</button>
 									{#if item.numbered && item.n !== null}
+										<Tooltip
+											text={m.photo_legend_mention_action({ n: String(item.n) })}
+											placement="top"
+											offset={6}
+										>
+											<button
+												type="button"
+												class="pe-row-action"
+												aria-label={m.photo_legend_mention_action({ n: String(item.n) })}
+												onclick={() => insertMention(item.annotation)}
+											><IconAt /></button>
+										</Tooltip>
+									{/if}
+									<Tooltip
+										text={m.photo_legend_remove_aria({ label: item.label })}
+										placement="top"
+										offset={6}
+									>
 										<button
 											type="button"
-											class="pe-row-action"
-											aria-label={m.photo_legend_mention_action({ n: String(item.n) })}
-											onclick={() => insertMention(item.annotation)}
-										><IconAt /></button>
-									{/if}
-									<button
-										type="button"
-										class="pe-row-action pe-row-delete"
-										aria-label={m.photo_legend_remove_aria({ label: item.label })}
-										onclick={() => deleteAnnotation(item.id)}
-									><IconTrash /></button>
+											class="pe-row-action pe-row-delete"
+											aria-label={m.photo_legend_remove_aria({ label: item.label })}
+											onclick={() => deleteAnnotation(item.id)}
+										><IconTrash /></button>
+									</Tooltip>
 								</li>
 							{/each}
 						</ul>
@@ -1144,7 +1196,7 @@
 								{#if selectedNumber !== null}
 									<button
 										type="button"
-										class="pe-btn pe-btn-small"
+										class="ui-button ui-button-secondary ui-button-sm"
 										onclick={() => insertMention(selected)}
 									>
 										<IconAt /> {m.photo_legend_mention_action({ n: String(selectedNumber) })}
@@ -1184,7 +1236,7 @@
 				<div class="pe-footer-actions">
 					<button
 						type="button"
-						class="pe-btn"
+						class="ui-button ui-button-secondary"
 						aria-label={photoEditor.designAvailable
 							? m.photo_editor_design()
 							: m.photo_editor_design_unavailable()}
@@ -1196,7 +1248,7 @@
 					</button>
 					<button
 						type="button"
-						class="pe-btn"
+						class="ui-button ui-button-secondary"
 						aria-pressed={photoEditor.preview}
 						disabled={photoEditor.saving}
 						onclick={() => photoEditor.setPreview(!photoEditor.preview)}
@@ -1211,7 +1263,7 @@
 					</button>
 					<button
 						type="button"
-						class="pe-btn pe-btn-primary"
+						class="ui-button ui-button-primary"
 						disabled={photoEditor.saving || photoEditor.status !== 'ready'}
 						onclick={() => void apply()}
 					>
@@ -1237,14 +1289,18 @@
 	}
 
 	.pe-header {
+		height: 32px;
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		min-height: 36px;
-		padding: 0 var(--space-3);
+		padding: 0 var(--space-1) 0 var(--space-3);
 		border-bottom: 1px solid var(--line);
-		background: var(--bg-raised);
+		background: var(--bg-sunken);
 		flex-shrink: 0;
+	}
+
+	.pe-header :global(.composer-icon-btn) {
+		--icon-size: 14px;
 	}
 
 	.pe-title {
@@ -1273,25 +1329,6 @@
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
 		flex-shrink: 0;
-	}
-
-	.pe-icon-btn {
-		display: grid;
-		place-items: center;
-		width: 26px;
-		height: 26px;
-		border: 0;
-		border-radius: var(--radius-md);
-		background: transparent;
-		color: var(--ink-muted);
-		cursor: pointer;
-		--icon-size: 14px;
-		transition: var(--transition-control);
-	}
-
-	.pe-icon-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
 	}
 
 	.pe-state {
@@ -1481,6 +1518,7 @@
 		border-left: 1px solid var(--line);
 		background: var(--bg-base);
 		overflow: auto;
+		scrollbar-gutter: stable;
 	}
 
 	.pe-legend-head {
@@ -1531,6 +1569,11 @@
 	.pe-legend-item.is-selected {
 		background: var(--bg-raised);
 		border-color: var(--line);
+	}
+
+	.pe-legend-item :global(.tooltip-wrapper) {
+		display: flex;
+		align-items: stretch;
 	}
 
 	.pe-legend-main {
@@ -1668,7 +1711,6 @@
 	}
 
 	.pe-text-input:focus {
-		outline: none;
 		border-color: var(--brand);
 	}
 
@@ -1716,49 +1758,8 @@
 		gap: 6px;
 	}
 
-	.pe-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		height: 28px;
-		padding: 0 10px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-base);
-		color: var(--ink);
-		font: inherit;
-		font-size: var(--text-caption);
-		font-weight: 500;
-		cursor: pointer;
-		--icon-size: 13px;
-		transition: var(--transition-control);
-	}
-
-	.pe-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		border-color: var(--line-strong);
-	}
-
-	.pe-btn:disabled {
-		opacity: 0.45;
-		cursor: default;
-	}
-
-	.pe-btn-small {
-		height: 24px;
-		padding: 0 7px;
-		font-size: var(--text-caption);
-	}
-
-	.pe-btn-primary {
-		border-color: transparent;
-		background: var(--brand);
-		color: var(--on-brand);
-	}
-
-	.pe-btn-primary:hover:not(:disabled) {
-		background: color-mix(in oklab, var(--brand) 86%, var(--ink));
-		border-color: transparent;
+	.pe-footer-actions :global(.ui-button) {
+		white-space: nowrap;
 	}
 
 	/* SVG: forme selezionate, evidenziate e maniglie di presa. */
@@ -1836,7 +1837,8 @@
 	}
 
 	.pe-blackout {
-		fill: #000000;
+		/* Censura opaca: segue il pozzo del tema come il resto dell'editor. */
+		fill: var(--bg-sunken);
 	}
 
 	.pe-blackout-outline {
@@ -1852,13 +1854,14 @@
 	}
 
 	.pe-card-bg {
-		fill: rgba(16, 16, 16, 0.88);
+		fill: var(--bg-overlay);
+		fill-opacity: 0.88;
 		stroke: transparent;
 	}
 
 	.pe-card-text {
-		fill: #ffffff;
-		font-family: system-ui, sans-serif;
+		fill: var(--ink);
+		font-family: var(--font-ui);
 	}
 
 	.pe-ann.is-selected .pe-card-bg,
@@ -1879,6 +1882,7 @@
 	}
 
 	.pe-draft.is-blackout {
+		fill: var(--bg-sunken);
 		stroke: var(--brand);
 	}
 
@@ -1923,7 +1927,6 @@
 		}
 
 		.pe-tool,
-		.pe-btn,
 		.pe-row-action,
 		.pe-legend-item,
 		.pe-point-ring {

@@ -21,7 +21,7 @@
 	title={line ? `${path}:${line}` : path}
 	onclick={() => hooks.openFile(path, line)}
 >
-	{label}{#if line}<span class="line">:{line}</span>{/if}
+	<span class="path-label">{label}</span>{#if line}<span class="line">:{line}</span>{/if}
 </button>
 
 <style>
@@ -35,12 +35,20 @@
 		color: var(--ink);
 		cursor: pointer;
 		text-align: left;
-		overflow-wrap: anywhere;
 		text-decoration: none;
 		display: inline-flex;
 		align-items: center;
 		gap: 2px;
+		min-width: 0;
+		max-width: 100%;
+		overflow: hidden;
 		transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+	}
+	.path-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.path-chip:hover {
@@ -49,6 +57,7 @@
 		background: var(--bg-hover);
 	}
 	.line {
+		flex-shrink: 0;
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
 	}

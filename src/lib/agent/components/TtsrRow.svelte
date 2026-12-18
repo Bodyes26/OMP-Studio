@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	// Riga TTSR (Turn-by-Turn System Prompt Rules / Regole di contesto).
-	// Linguaggio v2: traccia leggera (12.5px, --ink-muted, icona 14px).
+	// Linguaggio v2: traccia leggera (--text-trace, --ink-muted, icona 14px).
 	import type { TtsrEntry } from '../session.svelte';
 	import { IconRule } from '#lib/icons.ts';
 
@@ -34,7 +34,7 @@
 	.ttsr-row {
 		width: 100%;
 		padding: 2px 0;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.5;
 		color: var(--ink-muted);
 		display: flex;
@@ -75,7 +75,7 @@
 
 	.rule-chip {
 		font-family: var(--font-mono);
-		font-size: 11px;
+		font-size: var(--text-caption);
 		color: var(--ink-muted);
 		background: var(--bg-hover);
 		padding: 1px 6px;

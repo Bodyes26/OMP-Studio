@@ -15,6 +15,9 @@
  * sia la coerenza del disegno.
  */
 
+// Ruolo attivo del composer quando lo spazio non basta per il nome.
+export { default as IconRole } from '@lucide/svelte/icons/user-round';
+
 // Affordance: apertura, chiusura, direzione, conferma.
 export { default as IconClose } from '@lucide/svelte/icons/x';
 export { default as IconCheck } from '@lucide/svelte/icons/check';

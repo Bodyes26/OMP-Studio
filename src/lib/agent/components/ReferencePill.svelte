@@ -303,21 +303,24 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		max-width: 100%;
+		max-width: min(260px, 100%);
 		margin: 0 1px;
 		padding: 1px 8px 1px 4px;
+		/* Con line-height 1.45 la pillola resta dentro la riga da 24 px della
+		   prosa senza rimpicciolire il testo (D100). */
+		line-height: 1.45;
 		vertical-align: middle;
 		border: 1px solid var(--ref-pill-border, var(--line));
 		border-radius: var(--radius-full);
 		background: var(--ref-pill-bg, var(--bg-hover));
 		color: var(--ref-pill-ink, var(--ink));
 		font-family: inherit;
-		font-size: 0.88em;
+		/* Nei contesti stretti (chip dell'editor a 11 px) la pillola non scende
+		   sotto la didascalia: l'icona si scala con l'em della pillola (D039). */
+		font-size: max(var(--ref-pill-font, 0.88em), var(--text-caption));
 		font-weight: 500;
-		line-height: 1.55;
 		text-align: left;
-		white-space: normal;
-		overflow-wrap: anywhere;
+		white-space: nowrap;
 		user-select: all;
 		transition:
 			border-color var(--dur-fast) var(--ease-out),
@@ -379,15 +382,17 @@
 		align-items: center;
 		justify-content: center;
 		flex: none;
-		width: 14px;
-		height: 14px;
-		--icon-size: 12px;
+		width: 1.1em;
+		height: 1.1em;
+		--icon-size: 0.9em;
 		opacity: 0.78;
 	}
 
 	.ref-pill-text {
 		min-width: 0;
-		overflow-wrap: anywhere;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.ref-pill-meta,

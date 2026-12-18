@@ -43,6 +43,15 @@ released: items are closed into a version via `npm run release -- <version>`.
 - The Plan and Lab guard reads `edit` changes like omp 19.7: no `@@:begin`/`@@:end`, and patches wrapped in `<<EOF` are recognized.
 - The branch bar shows names without redundant badges. Renaming a tab renames the branch; closing it keeps your work (RAM-003, RAM-006, RAM-019, RAM-020).
 - The Git view of the project summary only shows status and points to the Git column.
+- Chat design cleanup: changing the reasoning level or role no longer shifts the other controls, the role always stays readable even in narrow columns, and its menu shows the full model and reasoning. The reasoning popover is more compact (CMP-067, CMP-068).
+- In the conversation the scrollbar gives way to the tick rail, which now also has a draggable thumb: clicking the rail jumps to that point and the column no longer changes width (CMP-073).
+- Attachment, file and quote badges in the composer are as large as the text, and lines adapt with an animation instead of jumping (CMP-069).
+- The composer's top edge stays on one line during a turn; the agent status is a label distinct from the buttons, and all strips above the composer share the same shape and entrance animation (CMP-070).
+- Chat cards (questions, plan, goal, compaction, move) share title, buttons, badges and focus ring; truncated text shows the full content on hover, and icon-only buttons have a tooltip.
+- The compaction choice works entirely from the keyboard: Enter confirms the selected option, arrows and 1/2/3 change it; in narrow columns the options stack (CMP-072).
+- The question form's note and image attachment sit on one discreet, keyboard-reachable row (CMP-074).
+- The diverging-copies warning between machines no longer appears during automatic sync or while a session is working: it shows for real divergences, or for uncommitted changes left by a finished session when you start a new one (R-MI-93).
+- On macOS the shortcuts shown in chat use ⌘ and ⌥ like the rest of the app.
 
 ### Removed
 
@@ -51,6 +60,13 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- The composer tray shows subagents started in the background even when another window attached to the same session had turned updates off (CMP-071).
+- Typing in the `/loop` menu fields no longer jumps the cursor back to the prompt.
+- The prompt assistant no longer pushes text and toolbar down while you type, and the switch from the empty chat to the conversation or the board is animated without jumps.
+- The pinned request at the top no longer covers the first lines of the reply; the reading column lines up with the composer.
+- Tool and subagent rows keep duration, status and Stop button in fixed positions; a cancelled subagent no longer looks failed; durations and costs use the same format everywhere.
+- The `@`/`/` palettes, "Aside" and the loop menus are no longer clipped by the column edges and flip when space runs out.
+- Text that was stuck in English or Italian inside cards now follows the app language.
 - Clicking a file the agent mentions (badge in the reply, terminal link, `@file` mention in tasks) now always opens it in the editor: previously, with a preview, the browser or the whiteboard in the center, the file opened in a hidden tab. On macOS, badges inside text that is still selected are clickable again; dragging to select still does not open them.
 - Notices above the composer no longer stack as two separate tabs: the other machine's feedback and the copies strip form a single block. The copies strip's reason (which machine, how many uncommitted files) wraps instead of being cut off, and task queue messages say what happened ("Task queue updated on …").
 - With omp 19.7.1 the catalog offers `/reload` to update context, optionally including subagents (`tree`) or keeping the cache (`keep`), instead of `/refresh` and `/reload-plugins`.

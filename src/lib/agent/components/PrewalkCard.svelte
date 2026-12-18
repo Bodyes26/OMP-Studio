@@ -14,6 +14,7 @@
 	import type { RoleAssignment } from './RoleMenu.svelte';
 	import { DEFAULT_PREWALK_TARGETS, prewalkTargetRole, type PrewalkTargets } from '../prewalk';
 	import { IconPrewalk, IconClose } from '#lib/icons.ts';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import ModelPickerList from '#lib/components/models/ModelPickerList.svelte';
 
 	let {
@@ -58,6 +59,7 @@
 		}
 		return m.prewalk_card_state_off();
 	});
+	const stateDisplay = $derived(session.prewalkBusy ? m.chat_v2_composer_prewalk_busy() : stateText);
 
 	async function choose(key: keyof PrewalkTargets, selector: string) {
 		pickerOpen = false;
@@ -93,18 +95,20 @@
 		>
 			<header class="card-head">
 				<span class="head-icon" class:on={phase !== 'off'} aria-hidden="true"><IconPrewalk /></span>
-				<span class="head-title">{m.chat_v2_composer_prewalk_title()}</span>
-				<span class="head-state" class:on={phase !== 'off'} role="status">
-					{#if session.prewalkBusy}{m.chat_v2_composer_prewalk_busy()}{:else}{stateText}{/if}
+				<span class="head-title ui-card-title">{m.chat_v2_composer_prewalk_title()}</span>
+				<span class="head-state" class:on={phase !== 'off'} role="status" title={stateDisplay}>
+					{stateDisplay}
 				</span>
-				<button
-					type="button"
-					class="close"
-					aria-label={m.common_close()}
-					onclick={() => session.closePrewalkCard()}
-				>
-					<IconClose />
-				</button>
+				<Tooltip text={m.common_close()}>
+					<button
+						type="button"
+						class="close"
+						aria-label={m.common_close()}
+						onclick={() => session.closePrewalkCard()}
+					>
+						<IconClose aria-hidden="true" />
+					</button>
+				</Tooltip>
 			</header>
 
 			<p class="help">{m.prewalk_card_help()}</p>
@@ -113,21 +117,24 @@
 				<span class="field-label" id="prewalk-into-label">{m.prewalk_card_into_label()}</span>
 				<div class="chips" role="group" aria-labelledby="prewalk-into-label">
 					{#each roles as role (role)}
-						<button
-							type="button"
-							class="ui-chip"
-							aria-pressed={intoRole === role}
-							disabled={busy}
-							title={roleModel(role)}
-							onclick={() => void choose('into', `@${role}`)}
-						>
-							@{role}<span class="chip-model">{shortModel(roleModel(role))}</span>
-						</button>
+						<Tooltip text={roleModel(role)}>
+							<button
+								type="button"
+								class="ui-chip"
+								aria-pressed={intoRole === role}
+								disabled={busy}
+								onclick={() => void choose('into', `@${role}`)}
+							>
+								@{role}<span class="chip-model">{shortModel(roleModel(role))}</span>
+							</button>
+						</Tooltip>
 					{/each}
 					{#if !intoRole}
-						<button type="button" class="ui-chip" aria-pressed="true" disabled={busy} title={targets.into}>
-							{shortModel(targets.into)}
-						</button>
+						<Tooltip text={targets.into}>
+							<button type="button" class="ui-chip" aria-pressed="true" disabled={busy}>
+								{shortModel(targets.into)}
+							</button>
+						</Tooltip>
 					{/if}
 					<button
 						type="button"
@@ -205,12 +212,16 @@
 		display: flex;
 		justify-content: flex-start;
 		pointer-events: none;
-		z-index: 3;
+		z-index: var(--z-sticky);
 	}
 
 	.prewalk-card {
 		pointer-events: auto;
 		width: min(100%, 460px);
+		max-height: min(60vh, 460px);
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-gutter: stable;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -219,7 +230,7 @@
 		color: var(--ink);
 		background: var(--bg-raised);
 		border: 1px solid var(--line);
-		border-radius: 12px;
+		border-radius: var(--radius-xl);
 		box-shadow: var(--shadow-dock);
 		animation: card-in var(--dur-fast) var(--ease-out) backwards;
 	}
@@ -239,10 +250,6 @@
 
 	.head-icon.on {
 		color: var(--brand-ink);
-	}
-
-	.head-title {
-		font-weight: 600;
 	}
 
 	.head-state {
@@ -267,7 +274,7 @@
 		height: 20px;
 		padding: 0;
 		border: none;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		background: transparent;
 		color: var(--ink-faint);
 		cursor: pointer;

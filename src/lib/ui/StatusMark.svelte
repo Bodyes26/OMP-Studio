@@ -6,7 +6,8 @@
   - running (o in_progress): anello 14px 1.5px line-strong con spin ink nel quarto superiore
   - completed (o done): disco 16px ink, spunta bg-raised 10px
   - blocked: cerchio 16px danger, punto esclamativo 10px on-danger (icona SVG, non Unicode)
-  - failed (o aborted): cerchio 16px danger-dim, croce danger 10px
+  - failed: cerchio 16px danger-dim, croce danger 10px
+  - aborted: cerchio 16px neutro ink-muted con trattino 7px (annullato, non fallito)
   - attention: punto 10px warn con anello ping 1.6s
 
   Regola Alive-and-Visible:
@@ -48,10 +49,8 @@
 		switch (status) {
 			case 'in_progress':
 				return 'running';
-			case 'done':
+ 			case 'done':
 				return 'completed';
-			case 'aborted':
-				return 'failed';
 			default:
 				return status;
 		}
@@ -113,9 +112,13 @@
 				<line x1="12" y1="17" x2="12.01" y2="17"></line>
 			</svg>
 		</span>
-	{:else if normalizedStatus === 'failed'}
+ 	{:else if normalizedStatus === 'failed'}
 		<span class="mark-failed">
 			<IconClose />
+		</span>
+	{:else if normalizedStatus === 'aborted'}
+		<span class="mark-aborted">
+			<span class="mark-aborted-bar"></span>
 		</span>
 	{:else if normalizedStatus === 'attention'}
 		<span class="mark-attention" class:mark-ping={isAnimated}></span>
@@ -197,6 +200,25 @@
 		color: var(--danger);
 		box-sizing: border-box;
 		--icon-size: 10px;
+	}
+
+ 	/* Aborted: cerchio neutro 16px con trattino, distinto dal fallito rosso */
+	.mark-aborted {
+		display: grid;
+		place-items: center;
+		width: 16px;
+		height: 16px;
+		border-radius: var(--radius-full);
+		border: 1.5px solid var(--ink-muted);
+		color: var(--ink-muted);
+		box-sizing: border-box;
+	}
+
+	.mark-aborted-bar {
+		width: 7px;
+		height: 1.5px;
+		border-radius: var(--radius-full);
+		background: currentColor;
 	}
 
 	/* Attention: punto 10px warn con alone pulsante 1.6s */

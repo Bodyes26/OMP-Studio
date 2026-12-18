@@ -74,7 +74,7 @@
 		{#if query}
 			<div class="query-box">
 				<span class="query-label">{m.ui_websearch_cerca_6394()}:</span>
-				<span class="query-text">{query}</span>
+				<span class="query-text" title={query}>{query}</span>
 			</div>
 		{/if}
 		{#if provider}
@@ -101,19 +101,20 @@
 								type="button"
 								class="title-link"
 								onclick={() => openLink(source.url)}
-								title={m.chat_v2_tool_open_in_browser()}
+								title={source.title}
+								aria-label={m.chat_v2_tool_open_in_browser()}
 							>
 								{source.title}
 							</button>
 						{:else}
-							<span class="title-plain">{source.title}</span>
+							<span class="title-plain" title={source.title}>{source.title}</span>
 						{/if}
 						{#if source.age}
 							<span class="source-age">{source.age}</span>
 						{/if}
 					</div>
 					{#if source.url}
-						<span class="source-url">{source.url}</span>
+						<span class="source-url" title={source.url}>{source.url}</span>
 					{/if}
 					{#if source.snippet}
 						<p class="source-snippet">{source.snippet}</p>
@@ -170,8 +171,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--brand);
+		padding: var(--space-1) 0;
 	}
 
 	.answer-label {
@@ -203,8 +203,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--line);
+		padding: var(--space-1) 0;
 	}
 
 	.source-header {

@@ -7,6 +7,7 @@
 	import { agentUiHooks } from '../ui-context';
 	import type { SubagentResultEntry } from '../session.svelte';
 	import type { JobResult } from '../notices';
+	import { motionReduced } from '../motionState.svelte';
 	import { formatDuration } from '../tools/types';
 	import OutputBlock from '../tools/parts/OutputBlock.svelte';
 	import TaskRow from './TaskRow.svelte';
@@ -48,12 +49,28 @@
 		return 'completed';
 	}
 
-	function resolveDuration(job: JobResult): string | undefined {
-		if (job.envelope?.duration) {
-			return job.envelope.duration;
+	function parseEnvelopeDuration(text: string): number | undefined {
+		const token = /(\d+(?:[.,]\d+)?)\s*(ms|s|m|h)/gi;
+		let total = 0;
+		let matched = false;
+		let match: RegExpExecArray | null;
+		while ((match = token.exec(text))) {
+			matched = true;
+			const value = Number.parseFloat(match[1].replace(',', '.'));
+			const unit = match[2].toLowerCase();
+			const factor = unit === 'ms' ? 1 : unit === 's' ? 1000 : unit === 'm' ? 60_000 : 3_600_000;
+			total += value * factor;
 		}
+		return matched ? total : undefined;
+	}
+
+	function resolveDuration(job: JobResult): string | undefined {
 		if (job.durationMs !== undefined) {
 			return formatDuration(job.durationMs);
+		}
+		if (job.envelope?.duration) {
+			const ms = parseEnvelopeDuration(job.envelope.duration);
+			return ms !== undefined ? formatDuration(ms) : job.envelope.duration;
 		}
 		return undefined;
 	}
@@ -165,7 +182,7 @@
 <div class="subagent-result-card">
 	{#if entry.jobs.length > 1}
 		<div class="group-header">
-			<span class="group-title"
+			<span class="group-title tabular-nums"
 				>{m.l10n_agentcmp_background_results_many({ count: entry.jobs.length })}</span
 			>
 		</div>
@@ -181,7 +198,7 @@
 			{@const bodyContent = job.envelope?.body || job.raw}
 			{@const metaSize = resolveMetaSize(job.envelope?.lines, job.envelope?.size)}
 			<div
-				animate:flip={{ duration: 200 }}
+				animate:flip={{ duration: motionReduced() ? 0 : 200 }}
 				class="job-item"
 				role="listitem"
 				style="--stagger-delay: {idx * 30}ms"
@@ -203,7 +220,7 @@
 
 					{#if job.envelope?.mergeSummary}
 						<div class="meta-row merge">
-							<span class="meta-label">Merge:</span>
+							<span class="meta-label">{m.subagent_result_merge()}</span>
 							<span class="meta-value">{job.envelope.mergeSummary}</span>
 						</div>
 					{/if}
@@ -297,27 +314,22 @@
 	.meta-row {
 		display: flex;
 		gap: var(--space-2);
-		font-size: var(--text-xs);
+		font-size: var(--text-meta);
 		margin-top: var(--space-1);
-		padding: 2px var(--space-2);
-		border-radius: var(--radius-sm);
+		padding: 0;
 	}
 
 	.meta-row.size {
 		color: var(--ink-faint);
-		background: transparent;
 	}
 
+	/* Gli esiti di riga sono testo meta, senza riquadro ne' sfondo. */
 	.meta-row.abort {
-		background: var(--bg-sunken);
 		color: var(--danger);
-		border: 1px solid var(--line);
 	}
 
 	.meta-row.merge {
-		background: var(--bg-sunken);
-		color: var(--brand-ink);
-		border: 1px solid var(--line);
+		color: var(--ink-muted);
 	}
 
 	.meta-label {

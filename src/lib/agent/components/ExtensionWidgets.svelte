@@ -80,6 +80,7 @@
 		color: var(--ink-muted);
 		max-height: 180px;
 		overflow: auto;
+		scrollbar-gutter: stable;
 		user-select: text;
 	}
 

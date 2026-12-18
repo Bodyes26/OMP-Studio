@@ -7,6 +7,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCheck, IconWarning } from '#lib/icons.ts';
 	import { fieldStates, GOAL_FIELDS, type GoalFieldKey, type GoalInterview } from '../guidedGoal';
+	import { trayFold } from '../motion.ts';
 
 	let { interview } = $props<{ interview: GoalInterview }>();
 
@@ -31,7 +32,7 @@
 	}
 </script>
 
-<div class="ivstrip" role="status" aria-label={m.guided_goal_strip_title()}>
+<div class="ivstrip" role="status" aria-label={m.guided_goal_strip_title()} transition:trayFold>
 	<span class="iv-title">{m.guided_goal_strip_title()}</span>
 	<ol class="iv-steps">
 		{#each GOAL_FIELDS as field, i (field)}
@@ -48,7 +49,7 @@
 			</li>
 		{/each}
 	</ol>
-	<span class="iv-count font-mono">{done}/{GOAL_FIELDS.length}</span>
+	<span class="iv-count font-mono tabular-nums">{done}/{GOAL_FIELDS.length}</span>
 </div>
 
 <style>
@@ -57,13 +58,13 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-3);
-		padding: 8px var(--space-4);
+		padding: var(--space-2) var(--space-4);
 		border-bottom: 1px solid var(--line);
 		background: var(--bg-raised);
 		min-width: 0;
-		overflow-x: auto;
 	}
 	.iv-title {
+		flex: none;
 		font-size: var(--text-xs);
 		font-weight: 600;
 		color: var(--ink);
@@ -72,7 +73,11 @@
 	.iv-steps {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		/* I passi vanno a capo nell'area loro: il titolo e il conteggio restano
+		   fermi e nessun passo esce dal riquadro o finisce sotto il contatore. */
+		flex: 1 1 auto;
+		flex-wrap: wrap;
+		gap: var(--space-1) 6px;
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -96,11 +101,12 @@
 	.ivs .n {
 		width: 16px;
 		height: 16px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		border: 1.5px solid var(--line-strong);
 		display: grid;
 		place-items: center;
-		font-size: 9.5px;
+		font-size: var(--text-caption);
+		line-height: 1;
 		font-family: var(--font-mono);
 	}
 	.mark {
@@ -128,8 +134,10 @@
 		color: var(--brand-ink);
 	}
 	.iv-count {
+		flex: none;
 		margin-left: auto;
 		font-size: var(--text-xs);
 		color: var(--ink-faint);
+		font-variant-numeric: tabular-nums;
 	}
 </style>

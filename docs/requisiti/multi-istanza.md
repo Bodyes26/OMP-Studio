@@ -69,6 +69,8 @@ Citazioni dell'utente dalla discussione del 2026-11-12:
 
 - **F34 — Attrito git zero fra le due macchine (2026-11-28):** «molti dei problemi che riscontro nascono lavorando su questo progetto tra windows e macbook, dove mi fa mille casini con git perché l'agente tocca qualcosa, non committa, committa, l'altro computer non pulla perché ha modifiche anche sue non committate e mi rompe sempre le palle, sta cosa deve sistemarsi una volta per tutte deve essere zero friction, alla fine sono sempre io che lavoro su questo progetto, da due macchine»; «secondo me nel momento in cui voglio fare qualcosa su un progetto e ci sono blocchi git per versioni diverse tra pc diversi dovrebbe esserci un pulsante che con un agente prende tutte le modifiche tra tutte le versioni, verifica tutto e allinea tutte le versioni con tutte le modifiche così poi può partire». Scelte nel modulo della stessa sessione: mai repository lasciato in conflitto; unione per righe di `CHANGELOG*.md` e `docs/progetto/*.md` in tutti i progetti; commit automatico a fine turno del solo lavoro dell'agente in tutti i progetti collegati fra macchine, con messaggio fisso senza costo; nessuno specchio continuo delle modifiche non committate (resta scartato).
 
+- **F38 — La striscia delle copie solo a sessioni ferme (2026-12-18):** «quella striscia deve comparire solo se il progetto è in uso e sta lavorando da un altro computer, o tipo è stato lavorato da un altro computer. Supponiamo io faccio sempre i lavori sul Mac, apro Studio su Windows, apro il progetto. Per un attimo mi dice che le copie divergono. Poi però parte il sync di git automatico, quindi quella striscia lì non ha senso che compaia. Compare poi mentre la gente sta lavorando […] stai modificando i file, mi sembra ovvio. In quei casi non dovrebbe comparire. Dovrebbe comparire solo se, finita la sessione, non faccio un commit e inizio una nuova sessione».
+
 Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (locale, fuori da git): è materiale di discussione, non un'anteprima di interfaccia approvata. F16 autorizza l'implementazione diretta dell'interfaccia secondo le convenzioni di Studio, senza un'ulteriore approvazione su anteprima.
 
 ## Stato dei requisiti
@@ -96,7 +98,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-19 | 1–2 | Attivo, approvato il 2026-11-17 (F21) | Fatto il 2026-11-17: `src/lib/ui/MachineGlyph.svelte`, tessera in `TopBar.svelte` (glifo, etichetta accessibile), rappresentante stabile in `projectOrder.unified`, token `--warn-glyph` (`app.css`, `theme.ts`) | 2026-11-17: `npm run check` 0 errori, 1554 smoke, build verde; glifi verificati in anteprima su tema scuro e chiaro; resa nell'app con due macchine reali da provare |
 | R-MI-20 | 1–2 | Attivo, approvato il 2026-11-17 (F21, F23) | Fatto il 2026-11-17: «Nascondi da questa finestra» (`projectStore.hideRemote`, persistito come `hiddenRemoteProjects`) e vista «Chiudi progetto…» nel popover; comando `close_project` (ambito Agenti) verso la macchina che possiede la copia | 2026-11-17: tipi, smoke, `cargo check`, test Rust `link::`, relay `tsc`; scenario con due macchine reali da provare |
 | R-MI-21 | 1 | Attivo, approvato il 2026-11-17 (F21, F23) | Fatto il 2026-11-17: `ProjectPicker.svelte` in tre gruppi con filtri per macchina; unione per repository in `pickerEntries.ts` (le cartelle remote portano `repo`) | 2026-11-17: 5 test in `test/picker-entries.test.ts`; elenco con due macchine reali da provare |
-| R-MI-22 | 2 | Attivo; interfaccia approvata il 2026-11-17 (F23); regola sostituita il 2026-11-18 (F25, al posto di Q5) | Fatto il 2026-11-17: striscia `CopyDivergenceStrip.svelte` sopra il composer, dettaglio nella vista Macchine. 2026-11-18: nuova regola in `projectCopies.ts` (commit propri su entrambe da `copySync.svelte.ts`, modifiche su almeno due copie). Limite: i commit si confrontano solo dalla finestra che ha una copia locale del progetto | 2026-11-18: 6 test della regola in `test/project-copies.test.ts`; scenario con due copie reali da provare |
+| R-MI-22 | 2 | Attivo; interfaccia approvata il 2026-11-17 (F23); regola sostituita il 2026-11-18 (F25, al posto di Q5); visibilità modificata il 2026-12-18 (F38, R-MI-93) | Fatto il 2026-11-17: striscia `CopyDivergenceStrip.svelte` sopra il composer, dettaglio nella vista Macchine. 2026-11-18: nuova regola in `projectCopies.ts` (commit propri su entrambe da `copySync.svelte.ts`, modifiche su almeno due copie). 2026-12-18: visibilità in `copyStripVisible` (R-MI-93): niente striscia durante il sync automatico o mentre una sessione lavora; R-MI-74 «Allinea tutto» invariato. Limite: i commit si confrontano solo dalla finestra che ha una copia locale del progetto | 2026-11-18: 6 test della regola in `test/project-copies.test.ts`; 2026-12-18: casi R-MI-93 in `test/project-copies.test.ts`; scenario con due copie reali da provare |
 | R-MI-23 | 1–2 | Attivo, approvato il 2026-11-17 (F22) | Fatto il 2026-11-17: anteprima con la macchina in testa e «Anche su», riga e vista «Macchine» in `ProjectPopover.svelte`, stato condiviso in `projectMachines.svelte.ts`; l'auto-avvio delle copie remote ora arriva dal riepilogo dell'host | 2026-11-17: tipi, smoke e build verdi; prova con due macchine reali da fare |
 | R-MI-24 | 2 | Attivo, approvato il 2026-11-18 (F24) | 2026-11-18: `tileCopy` in `projectCopies.ts`, stato unito in `projectActivity.ts`, `projectOrder.unified` | Scenario con due macchine reali da provare |
 | R-MI-25 | 2 | Attivo, approvato il 2026-11-18 (F24) | 2026-11-18: `Ctrl+Alt+↑/↓` in `+page.svelte` sulle copie di `provenance()` | Scenario con due macchine reali da provare |
@@ -167,6 +169,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-90 | 2 | Attivo, approvato il 2026-12-03 (F37) | 2026-12-03 TM-12: sonda Ping dopo 3 s di gesto senza risposta, connessione chiusa se il Ping non torna in 3 s e nessun byte arriva; `link_reconnect_now` (focus, rete, visibilità) e risveglio riconosciuto dal salto dell'orologio | 2026-12-03: `cargo test link::` (gesto fermo chiuso entro 6 s, fondo mai sondato, salto dell'orologio); prova col PC sospeso da fare |
 | R-MI-91 | 2 | Attivo, richiesta del 2026-12-15 | Ripresa automatica della vista all'avvio | 2026-12-15: `test/project-copies.test.ts` supera riepilogo tardivo, precedenza della domanda, sessione disconnessa e turno concluso. Prova GUI Windows–Mac da eseguire: nel browser manca `getCurrentWindow` di Tauri. |
 | R-MI-92 | 2 | Attivo, richiesta del 2026-12-15 | Bozza del TaskEditor e scelta modello stabili sotto sync, scritture legate a percorso+id, riletture e coda remota senza perdere lavori nuovi o far risorgere rimossi | 2026-12-15: `test/task-editor-draft.test.ts` (7 casi) e `test/task-editor-sync.test.ts` (8 casi: id uguale su due copie, reload con bozza nuova e modifiche locali, cancellazioni autoritative, specchio host) verdi con `tasks-store`, `queue-replication` e `remote-queue`; `npm run check` 0 errori; fixture WebKit del TaskEditor chiuso su replica con un clic Sync restato aperto. Prova GUI con due macchine da fare |
+| R-MI-93 | 2 | Attivo, approvato il 2026-12-18 (F38); modifica R-MI-22 | `copyStripVisible` in `projectCopies.ts` + `initialSyncPendingFor` in `copySync.svelte.ts`; `CopyDivergenceStrip.svelte` usa `newSession` da `Chat.svelte`; D026 wrap delle azioni; D049 ingresso `trayFold` e geometria dai token | 2026-12-18: casi R-MI-93 in `test/project-copies.test.ts`; prova con due macchine reali da fare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -425,6 +428,8 @@ Quando le copie dello stesso progetto divergono, Studio lo segnala nel glifo del
 *Regola precedente (Q5, 2026-11-17, sostituita da F25):* divergenza anche per branch diversi e per HEAD diversi sullo stesso branch, perché senza i commit dell'altra macchina non si distingueva «indietro» da «divergente».
 
 **Accettazione:** con commit nuovi su una sola copia la striscia non compare e l'altra copia risulta «da aggiornare» (poi aggiornata, R-MI-27); con commit nuovi su entrambe la striscia compare con il riassunto corretto; «Più tardi» la toglie e torna solo se le copie cambiano; quando le copie tornano allineate sparisce; con modifiche non committate su una sola copia non compare; due copie su branch diversi non la fanno comparire.
+
+**Regola di visibilità (F38, 2026-12-18, R-MI-93):** la striscia non compare mai durante la finestra iniziale in cui il sync automatico è in corso o pendente, né mentre una sessione (su qualunque copia) è al lavoro o aspetta una risposta: in quei momenti le modifiche in corso sono attese. Compare a sessioni ferme per una divergenza reale che il sync non risolve da solo (commit propri su entrambe, conflitto, maiuscole, copie in attesa), e per le sole modifiche non committate lasciate da una sessione finita quando una nuova sessione si sta avviando (chat nuova e vuota).
 
 ## R-MI-23 — Anteprima e pannello del progetto con la macchina
 
@@ -965,6 +970,27 @@ Quando la copia di questa macchina non può avanzare o unirsi da sola (conflitto
 **Fonte:** utente, 2026-12-15: «Durante scrittura task e scelta modello Studio cambia il modello o chiude schermata».
 
 **Scenario:** su un progetto condiviso o su una copia remota, aprire il TaskEditor e scrivere il prompt mentre si sceglie un modello. Un aggiornamento legittimo che arriva dall'altra copia, una rilettura del file o il primo riepilogo dell'host non chiude l'editor, non azzera il testo, non riporta il modello al default del ruolo e non fa sparire il task appena creato. I campi non modificati qui recepiscono l'aggiornamento esterno; i gruppi in modifica restano locali finché non si salvano. Le scritture, il titolo e le transizioni colpiscono solo la copia con lo stesso percorso e id; le cancellazioni esterne e dell'host restano autoritative e una rimozione remota non risorge. La prova reale con due installazioni resta da fare.
+
+## R-MI-93 — Considerare la striscia delle copie solo a sessioni ferme
+
+**Fonte:** F38, utente del 2026-12-18: «quella striscia deve comparire solo se il progetto è in uso e sta lavorando da un altro computer, o tipo è stato lavorato da un altro computer. Supponiamo io faccio sempre i lavori sul Mac, apro Studio su Windows, apro il progetto. Per un attimo mi dice che le copie divergono. Poi però parte il sync di git automatico, quindi quella striscia lì non ha senso che compaia. Compare poi mentre la gente sta lavorando […] stai modificando i file, mi sembra ovvio. In quei casi non dovrebbe comparire. Dovrebbe comparire solo se, finita la sessione, non faccio un commit e inizio una nuova sessione».
+
+**Modifica:** R-MI-22 (visibilità della striscia sopra il composer); precisa R-MI-87 per il controllo iniziale.
+
+**Stato:** attivo, approvato il 2026-12-18.
+
+**Regola:** la striscia di R-MI-22:
+
+1. non compare mai durante la finestra iniziale in cui il sync automatico è in corso o pendente (prima che il primo confronto con ogni copia in linea sia concluso);
+2. non compare mai mentre una sessione sta lavorando o aspetta una risposta su una qualunque copia del progetto, perché le modifiche in corso sono attese;
+3. compare a sessioni ferme per una divergenza reale che il sync non può risolvere da solo (commit propri su entrambe, conflitto, maiuscole, copie in attesa di aggiornamento);
+4. per le sole modifiche non committate lasciate da una sessione finita su una copia, compare quando si avvia una nuova sessione (chat nuova e vuota).
+
+L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'agente avviato dal giro lavora: è la risposta a un'azione dell'utente.
+
+**Scenario:** lavoro sul Mac; su Windows apro Studio e il progetto: durante il sync iniziale la striscia non lampeggia. Se sul Mac una sessione sta ancora modificando file, su Windows non compare. Finita la sessione sul Mac senza commit, aprendo una nuova chat su Windows compare l'avviso delle modifiche non committate; se invece emergono commit divergenti o un conflitto, la striscia compare appena le sessioni sono ferme, con «Risolvi» o «Allinea tutto».
+
+**Accettazione:** i casi puri in `test/project-copies.test.ts` (sync pendente, sessione al lavoro, divergenza vera a sessioni ferme, modifiche non committate solo in sessione nuova, passaggio da occupato a fermo) superano; prova con due macchine reali da fare.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 

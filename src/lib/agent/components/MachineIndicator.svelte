@@ -14,6 +14,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCheck, IconMonitor } from '#lib/icons.ts';
+	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import { escapeDismiss } from '#lib/ui/escapeDismiss.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
 
@@ -36,6 +37,7 @@
 
 	let open = $state(false);
 	let root = $state<HTMLElement | null>(null);
+	let triggerEl = $state<HTMLButtonElement | null>(null);
 
 	const currentName = $derived(machines.find((machine) => machine.id === current)?.name ?? current);
 	// Una sola macchina: niente indicatore, non c'è nulla da scegliere.
@@ -59,6 +61,7 @@
 {#if visible}
 	<div class="machine-indicator" bind:this={root} use:escapeDismiss={() => (open = false)}>
 		<button
+			bind:this={triggerEl}
 			type="button"
 			class="chip"
 			title={m.machine_indicator_title({ name: currentName })}
@@ -71,7 +74,21 @@
 			<span class="chip-name">{currentName}</span>
 		</button>
 		{#if open}
-			<div class="menu rv-lift" role="menu" aria-label={m.machine_indicator_menu()}>
+			<!-- Nel top layer nativo il menu non viene tagliato dagli overflow del
+			     piede e anchoredPopover lo ribalta se sopra manca spazio. -->
+			<div
+				class="menu rv-lift"
+				role="menu"
+				aria-label={m.machine_indicator_menu()}
+				popover="manual"
+				use:anchoredPopover={{
+					anchor: triggerEl,
+					placement: 'top-start',
+					offset: 8,
+					constrainHeight: true,
+					motion: true
+				}}
+			>
 				{#each machines as machine (machine.id)}
 					{@const reason = machine.id === current ? null : blocked?.(machine.id) ?? null}
 					<button
@@ -140,18 +157,20 @@
 		line-height: 1.5;
 	}
 	.menu {
-		position: absolute;
 		--dur: var(--dur-menu, 150ms);
 		--blur: 3px;
-		bottom: calc(100% + 6px);
-		left: 0;
+		position: fixed;
+		inset: auto;
+		margin: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
 		min-width: 200px;
 		max-width: min(320px, calc(100vw - 24px));
-		max-height: min(320px, 60vh);
+		max-height: min(var(--anchored-space, calc(100vh - 24px)), 320px);
+		overflow-x: hidden;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		overscroll-behavior: contain;
 		padding: 4px;
 		border: 1px solid var(--line-strong);

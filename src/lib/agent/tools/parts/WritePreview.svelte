@@ -61,7 +61,7 @@
 
 	.mermaid-error {
 		font-family: var(--font-mono);
-		font-size: 12px;
+		font-size: var(--text-sm);
 		color: var(--danger);
 		white-space: pre-wrap;
 	}

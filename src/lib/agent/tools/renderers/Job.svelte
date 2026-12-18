@@ -19,6 +19,7 @@
 		resultText,
 		str,
 		strList,
+		toolStatusLabel,
 		type ToolRenderProps
 	} from '../types';
 
@@ -82,6 +83,13 @@
 		}
 		return out;
 	});
+
+	function jobLabelText(item: JobEntry): string {
+		const parts: string[] = [];
+		if (item.label) parts.push(item.label);
+		if (item.model) parts.push(`[${item.model}]`);
+		return parts.join(' ');
+	}
 
 	function toStatusMarkStatus(status?: string): StatusMarkType {
 		switch (status?.toLowerCase()) {
@@ -155,9 +163,9 @@
 							</td>
 							<td class="status-cell">
 								{#if item.status}
-									<span class="status-wrap" title={item.status}>
+									<span class="status-wrap">
 										<StatusMark status={toStatusMarkStatus(item.status)} />
-										<span class="status-text">{item.status}</span>
+										<span class="status-text">{toolStatusLabel(item.status)}</span>
 									</span>
 								{:else}
 									<span class="status-faint">-</span>
@@ -165,12 +173,14 @@
 							</td>
 							<td class="dur-cell">{item.duration ?? '-'}</td>
 							<td class="label-cell">
-								{#if item.label}
-									<span class="item-label">{item.label}</span>
-								{/if}
-								{#if item.model}
-									<span class="item-model">[{item.model}]</span>
-								{/if}
+								<span class="label-wrap" title={jobLabelText(item) || undefined}>
+									{#if item.label}
+										<span class="item-label">{item.label}</span>
+									{/if}
+									{#if item.model}
+										<span class="item-model">[{item.model}]</span>
+									{/if}
+								</span>
 							</td>
 						</tr>
 					{/each}
@@ -229,6 +239,8 @@
 		font-size: var(--text-meta);
 		color: var(--ink);
 		font-variant-numeric: tabular-nums;
+		max-width: 24ch;
+		overflow-wrap: anywhere;
 	}
 
 	.agent-id-btn {
@@ -246,7 +258,7 @@
 	}
 
 	.agent-id-btn:hover {
-		color: var(--accent, var(--ink));
+		color: var(--brand-ink);
 		text-decoration-color: currentColor;
 	}
 
@@ -278,17 +290,27 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.label-cell {
+	.label-wrap {
 		display: flex;
 		align-items: center;
 		gap: var(--space-1);
+		min-width: 0;
+		max-width: 36ch;
 	}
 
 	.item-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--ink-muted);
 	}
 
 	.item-model {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		color: var(--ink-faint);

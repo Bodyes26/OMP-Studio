@@ -82,15 +82,19 @@
 				></span>
 
 				<span class="role-main">
-					<span class="role-name">{role.id}</span>
+					<span class="role-head">
+						<span class="role-name">{role.id}</span>
+						<!-- Il modello e il thinking stanno sulla riga del nome: a 420 px la
+						     descrizione recupera tutta la larghezza e il titolo mostra il testo
+						     completo quando il nome e' comunque tagliato. -->
+						<span class="role-assignment" title={`${modelName} · ${thinkingLevel}`}>
+							{#if provider}
+								<ProviderLogo {provider} size={12} />
+							{/if}
+							<span class="role-meta-text">{modelName} · {thinkingLevel}</span>
+						</span>
+					</span>
 					<span class="role-desc">{role.description}</span>
-				</span>
-
-				<span class="role-assignment">
-					{#if provider}
-						<ProviderLogo {provider} size={12} />
-					{/if}
-					<span class="role-meta-text">{modelName} · {thinkingLevel}</span>
 				</span>
 
 				{#if active}
@@ -120,6 +124,7 @@
 	.role-list {
 		max-height: min(var(--anchored-space, calc(100vh - 80px)), 560px);
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		display: flex;
 		flex-direction: column;
 	}
@@ -130,10 +135,10 @@
 		gap: 10px;
 		width: 100%;
 		min-height: 45px;
-		padding: 8px 11px;
+		padding: 7px 8px;
 		background: transparent;
 		border: none;
-		border-radius: 10px;
+		border-radius: var(--radius-md);
 		color: var(--ink);
 		font-family: var(--font-ui);
 		font-size: var(--text-base);
@@ -162,7 +167,7 @@
 	.role-dot {
 		width: 9px;
 		height: 9px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		flex: none;
 		background: var(--brand-ink);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 13%, transparent);
@@ -177,10 +182,18 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
+		gap: 2px;
+	}
+
+	.role-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
 	}
 
 	.role-name {
+		flex: none;
 		font-weight: 600;
 		line-height: 1.25;
 		color: var(--ink);
@@ -197,9 +210,10 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		flex: none;
-		max-width: 48%;
+		flex: 0 1 auto;
+		margin-inline-start: auto;
 		min-width: 0;
+		max-width: calc(100% - 8ch);
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
 		white-space: nowrap;

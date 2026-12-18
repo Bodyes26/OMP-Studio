@@ -74,7 +74,8 @@
 		align-items: center;
 		gap: var(--space-2);
 		margin: var(--space-2) 0;
-		font-size: var(--text-base);
+		/* Stessa misura di «Sto pensando…» nella riga di stato (DESIGN 13,5 px). */
+		font-size: 13.5px;
 		color: var(--ink-muted);
 		user-select: none;
 	}

@@ -222,9 +222,14 @@
 	}
 
 	.version {
+		/* La larghezza non partecipa al lockup: quando il numero arriva via IPC
+		   il pi e la scritta restano dove sono. */
+		width: 0;
 		min-height: 1lh;
 		margin-top: 6px;
 		padding-left: 3px;
+		overflow: visible;
+		white-space: nowrap;
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
 		letter-spacing: 0.08em;
@@ -279,7 +284,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		margin-top: calc(-1 * var(--space-2, 8px));
+		margin-top: calc(-1 * var(--space-2));
 	}
 
 	.update-notice-btn {
@@ -287,12 +292,12 @@
 		align-items: center;
 		gap: 6px;
 		padding: 4px 12px;
-		border-radius: var(--radius-full, 9999px);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--line);
 		background: var(--bg-raised);
 		color: var(--ink-muted);
-		font-family: var(--font-ui, sans-serif);
-		font-size: var(--text-sm, 13px);
+		font-family: var(--font-ui);
+		font-size: var(--text-sm);
 		line-height: 20px;
 		cursor: pointer;
 		transition: var(--transition-control);
@@ -312,7 +317,7 @@
 
 	.sparkle {
 		color: var(--brand-ink);
-		font-size: 11px;
+		font-size: var(--text-caption);
 		flex-shrink: 0;
 	}
 
@@ -329,8 +334,18 @@
 	}
 	.is-loading .lockup.shimmer {
 		--wire: var(--ink);
-		-webkit-mask-image: linear-gradient(110deg, rgb(0 0 0 / 0.4) 42%, #000 50%, rgb(0 0 0 / 0.4) 58%);
-		mask-image: linear-gradient(110deg, rgb(0 0 0 / 0.4) 42%, #000 50%, rgb(0 0 0 / 0.4) 58%);
+		-webkit-mask-image: linear-gradient(
+			110deg,
+			color-mix(in srgb, var(--ink) 40%, transparent) 42%,
+			var(--ink) 50%,
+			color-mix(in srgb, var(--ink) 40%, transparent) 58%
+		);
+		mask-image: linear-gradient(
+			110deg,
+			color-mix(in srgb, var(--ink) 40%, transparent) 42%,
+			var(--ink) 50%,
+			color-mix(in srgb, var(--ink) 40%, transparent) 58%
+		);
 		-webkit-mask-size: 300% 100%;
 		mask-size: 300% 100%;
 		animation: welcome-shimmer 2400ms linear infinite;

@@ -75,8 +75,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--danger);
+		padding: var(--space-1) 0;
 	}
 
 	.error-label {

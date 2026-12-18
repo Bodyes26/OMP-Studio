@@ -17,6 +17,7 @@
 		resultText,
 		str,
 		strList,
+		toolStatusLabel,
 		type ToolRenderProps
 	} from '../types';
 
@@ -78,10 +79,10 @@
 						<span class="item-num">#{itemNum}</span>
 					{/if}
 					{#if itemTitle}
-						<span class="item-title">{itemTitle}</span>
+						<span class="item-title" title={itemTitle}>{itemTitle}</span>
 					{/if}
 					{#if itemState}
-						<span class="item-state">{itemState}</span>
+						<span class="item-state">{toolStatusLabel(itemState)}</span>
 					{/if}
 					{#if itemUrl}
 						<button
@@ -121,9 +122,9 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--line);
+		padding: var(--space-1) 0;
 		font-size: var(--text-sm);
+		min-width: 0;
 	}
 
 	.item-num {
@@ -139,6 +140,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		min-width: 0;
 	}
 
 	.item-state {

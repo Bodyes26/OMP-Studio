@@ -95,47 +95,46 @@
 <section class="gcard" aria-label={m.guided_goal_draft_title()}>
 	<header class="gc-h">
 		<span class="gc-icon" aria-hidden="true"><IconTarget /></span>
-		<b>{m.guided_goal_draft_title()}</b>
+		<b class="ui-card-title">{m.guided_goal_draft_title()}</b>
 		<span class="gc-count">{m.guided_goal_draft_fields({ done: filled, total: 5 })}</span>
 		<span class="gc-sp"></span>
 		{#if interview.phase === 'started'}
-			<span class="gc-badge ok">{m.guided_goal_draft_started()}</span>
+			<span class="ui-badge ui-badge-success">{m.guided_goal_draft_started()}</span>
 		{:else if interview.phase === 'cancelled'}
-			<span class="gc-badge">{m.guided_goal_draft_cancelled()}</span>
+			<span class="ui-badge">{m.guided_goal_draft_cancelled()}</span>
 		{:else if blocking.length}
-			<span class="gc-badge warn">{m.guided_goal_draft_issues({ count: blocking.length })}</span>
+			<span class="ui-badge ui-badge-warn">{m.guided_goal_draft_issues({ count: blocking.length })}</span>
 		{:else}
-			<span class="gc-badge ok">{m.guided_goal_draft_ready()}</span>
+			<span class="ui-badge ui-badge-success">{m.guided_goal_draft_ready()}</span>
 		{/if}
 	</header>
 
 	{#if editing}
 		<div class="gc-b edit">
 			<label class="gk" for="gg-obj-{interview.id}">{m.guided_goal_field_objective()}</label>
-			<input id="gg-obj-{interview.id}" class="gc-input" bind:value={objectiveText} />
+			<input id="gg-obj-{interview.id}" class="ui-input" bind:value={objectiveText} />
 			<label class="gk" for="gg-crit-{interview.id}">{m.guided_goal_field_criteria()} <span class="gk-hint">{m.guided_goal_edit_one_per_line()}</span></label>
-			<textarea id="gg-crit-{interview.id}" class="gc-input" rows="3" bind:value={criteriaText}></textarea>
+			<textarea id="gg-crit-{interview.id}" class="ui-input gc-textarea" rows="3" bind:value={criteriaText}></textarea>
 			<label class="gk" for="gg-verif-{interview.id}">{m.guided_goal_field_verification()} <span class="gk-hint">{m.guided_goal_edit_one_per_line()}</span></label>
-			<textarea id="gg-verif-{interview.id}" class="gc-input font-mono" rows="2" bind:value={verificationText}></textarea>
+			<textarea id="gg-verif-{interview.id}" class="ui-input gc-textarea font-mono" rows="2" bind:value={verificationText}></textarea>
 			<div class="gc-two">
 				<div>
 					<label class="gk" for="gg-att-{interview.id}">{m.guided_goal_edit_attempts()}</label>
-					<input id="gg-att-{interview.id}" class="gc-input" inputmode="numeric" bind:value={attemptsText} />
+					<input id="gg-att-{interview.id}" class="ui-input" inputmode="numeric" bind:value={attemptsText} />
 				</div>
 				<div>
 					<label class="gk" for="gg-bud-{interview.id}">{m.guided_goal_edit_budget()}</label>
-					<input id="gg-bud-{interview.id}" class="gc-input" inputmode="numeric" bind:value={budgetText} />
+					<input id="gg-bud-{interview.id}" class="ui-input" inputmode="numeric" bind:value={budgetText} />
 				</div>
 			</div>
 			<label class="gk" for="gg-bounds-{interview.id}">{m.guided_goal_field_boundaries()} <span class="gk-hint">{m.guided_goal_edit_bounds_hint()}</span></label>
-			<textarea id="gg-bounds-{interview.id}" class="gc-input" rows="2" bind:value={boundsText}></textarea>
+			<textarea id="gg-bounds-{interview.id}" class="ui-input gc-textarea" rows="2" bind:value={boundsText}></textarea>
 			<label class="gk" for="gg-stop-{interview.id}">{m.guided_goal_field_stop()} <span class="gk-hint">{m.guided_goal_edit_one_per_line()}</span></label>
-			<textarea id="gg-stop-{interview.id}" class="gc-input" rows="2" bind:value={stopText}></textarea>
+			<textarea id="gg-stop-{interview.id}" class="ui-input gc-textarea" rows="2" bind:value={stopText}></textarea>
 		</div>
 		<footer class="gc-f">
-			<button type="button" class="gc-btn" onclick={() => (editing = false)}>{m.guided_goal_edit_cancel()}</button>
-			<span class="gc-sp"></span>
-			<button type="button" class="gc-btn primary" onclick={saveEditor}>
+			<button type="button" class="ui-button ui-button-ghost" onclick={() => (editing = false)}>{m.guided_goal_edit_cancel()}</button>
+			<button type="button" class="ui-button ui-button-primary gc-foot-primary" onclick={saveEditor}>
 				<IconCheck aria-hidden="true" /> {m.guided_goal_edit_save()}
 			</button>
 		</footer>
@@ -221,16 +220,17 @@
 
 		{#if editable}
 			<footer class="gc-f">
-				<button type="button" class="gc-btn" onclick={openEditor}>
+				<button type="button" class="ui-button ui-button-ghost" onclick={openEditor}>
 					<IconPencil aria-hidden="true" /> {m.guided_goal_edit()}
 				</button>
-				<button type="button" class="gc-btn" onclick={() => session.cancelGuidedGoal()}>{m.guided_goal_cancel()}</button>
-				<span class="gc-sp"></span>
-				<Tooltip text={launchable ? m.guided_goal_launch_hint() : m.guided_goal_launch_blocked()} placement="top" offset={6}>
-					<button type="button" class="gc-btn primary" disabled={!launchable} onclick={launch}>
-						<IconTarget aria-hidden="true" /> {m.guided_goal_launch()}
-					</button>
-				</Tooltip>
+				<button type="button" class="ui-button ui-button-ghost" onclick={() => session.cancelGuidedGoal()}>{m.guided_goal_cancel()}</button>
+				<span class="gc-launch">
+					<Tooltip text={launchable ? m.guided_goal_launch_hint() : m.guided_goal_launch_blocked()} placement="top" offset={6}>
+						<button type="button" class="ui-button ui-button-primary" disabled={!launchable} onclick={launch}>
+							<IconTarget aria-hidden="true" /> {m.guided_goal_launch()}
+						</button>
+					</Tooltip>
+				</span>
 			</footer>
 		{:else if interview.phase === 'starting'}
 			<footer class="gc-f">
@@ -254,8 +254,6 @@
 		gap: var(--space-2);
 		padding: 10px 14px;
 		border-bottom: 1px solid var(--line);
-		font-size: var(--text-sm);
-		color: var(--ink);
 	}
 	.gc-icon {
 		display: inline-flex;
@@ -268,22 +266,6 @@
 	}
 	.gc-sp {
 		flex: 1;
-	}
-	.gc-badge {
-		font-size: var(--text-caption);
-		font-weight: 500;
-		padding: 1px 7px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
-		color: var(--ink-muted);
-	}
-	.gc-badge.ok {
-		color: var(--success);
-		border-color: color-mix(in oklab, var(--success) 40%, transparent);
-	}
-	.gc-badge.warn {
-		color: var(--warn);
-		border-color: color-mix(in oklab, var(--warn) 45%, transparent);
 	}
 	.gc-b {
 		padding: 6px 14px 10px;
@@ -375,44 +357,22 @@
 	.gc-f {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: var(--space-2);
 		padding: 10px 14px;
 		border-top: 1px solid var(--line);
 		font-size: var(--text-xs);
 	}
-	.gc-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		background: transparent;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		padding: 5px 12px;
-		font-size: var(--text-xs);
-		font-family: var(--font-ui);
-		color: var(--ink-muted);
-		cursor: pointer;
+	.gc-f .ui-button {
 		white-space: nowrap;
 		--icon-size: 13px;
-		transition: var(--transition-control);
 	}
-	.gc-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
+	.gc-foot-primary {
+		margin-left: auto;
 	}
-	.gc-btn.primary {
-		background: var(--brand);
-		border-color: var(--brand);
-		color: var(--on-brand);
-		font-weight: 600;
-	}
-	.gc-btn.primary:hover:not(:disabled) {
-		background: var(--brand);
-		filter: brightness(1.08);
-	}
-	.gc-btn:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
+	.gc-launch {
+		display: inline-flex;
+		margin-left: auto;
 	}
 	.gc-b.edit {
 		display: flex;
@@ -423,25 +383,13 @@
 	.gc-b.edit .gk {
 		margin-top: 6px;
 	}
-	.gc-input {
+	.gc-b.edit .ui-input {
 		width: 100%;
-		box-sizing: border-box;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-sm);
-		padding: 6px 10px;
-		font-size: var(--text-sm);
-		font-family: var(--font-ui);
-		color: var(--ink);
+	}
+	.gc-textarea {
+		height: auto;
+		padding: var(--space-1) var(--space-2);
 		resize: vertical;
-	}
-	.gc-input.font-mono {
-		font-family: var(--font-mono);
-		font-size: var(--text-mono);
-	}
-	.gc-input:focus {
-		border-color: var(--brand);
-		outline: none;
 	}
 	.gc-two {
 		display: grid;

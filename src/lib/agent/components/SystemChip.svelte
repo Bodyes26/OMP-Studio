@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	// Riga singola per messaggi di sistema senza tessera propria.
-	// Linguaggio v2: traccia leggera (12.5px, --ink-muted, icona 14px, chevron espandibile).
+	// Linguaggio v2: traccia leggera (--text-trace, --ink-muted, icona 14px, chevron espandibile).
 	import type { SystemChipEntry } from '../session.svelte';
 	import OutputBlock from '../tools/parts/OutputBlock.svelte';
 	import { IconChevronRight, IconInfo } from '#lib/icons.ts';
@@ -34,7 +34,7 @@
 			<span class="chevron" class:expanded aria-hidden="true">
 				<IconChevronRight />
 			</span>
-			<span class="title">{entry.title}</span>
+			<span class="title" title={entry.title}>{entry.title}</span>
 			{#if entry.internal}
 				<span class="internal-tag" title={m.ui_systemchip_messaggio_di_sistema_interno_nascosto_di_default_4677()}>{m.l10n_agentcmp_system_chip_internal_tag()}</span>
 			{/if}
@@ -47,7 +47,7 @@
 			<span class="static-icon" aria-hidden="true">
 				<IconInfo />
 			</span>
-			<span class="title">{entry.title}</span>
+			<span class="title" title={entry.title}>{entry.title}</span>
 			{#if entry.internal}
 				<span class="internal-tag" title={m.ui_systemchip_messaggio_di_sistema_interno_nascosto_di_default_4677()}>{m.l10n_agentcmp_system_chip_internal_tag()}</span>
 			{/if}
@@ -65,7 +65,7 @@
 	.system-chip-row {
 		width: 100%;
 		padding: 2px 0;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.5;
 		color: var(--ink-muted);
 		display: flex;
@@ -84,7 +84,7 @@
 		border-radius: var(--radius-sm);
 		cursor: pointer;
 		text-align: left;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.4;
 		color: var(--ink-muted);
 		width: 100%;
@@ -102,7 +102,7 @@
 		align-items: center;
 		gap: 6px;
 		padding: 2px 0;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.4;
 		color: var(--ink-muted);
 	}
@@ -143,7 +143,8 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		flex-shrink: 0;
+		flex: 0 1 auto;
+		min-width: 0;
 	}
 
 	.preview {
@@ -156,7 +157,7 @@
 	}
 
 	.internal-tag {
-		font-size: 10px;
+		font-size: var(--text-caption);
 		line-height: 1.2;
 		padding: 0 4px;
 		border-radius: var(--radius-sm);

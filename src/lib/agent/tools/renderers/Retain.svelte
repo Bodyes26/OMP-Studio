@@ -103,8 +103,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--line);
+		padding: var(--space-1) 0;
 	}
 
 	.item-content {

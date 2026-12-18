@@ -43,6 +43,15 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - La guardia di Piano e Laboratorio legge le modifiche di `edit` come omp 19.7: senza `@@:begin`/`@@:end` e con le patch dentro `<<EOF`.
 - La barra mostra i nomi dei rami senza badge ridondanti. Rinominare una scheda rinomina il ramo; chiuderla non elimina il lavoro (RAM-003, RAM-006, RAM-019, RAM-020).
 - La vista Git del riepilogo di progetto mostra solo lo stato e rimanda alla colonna Git.
+- Pulizia di design della chat: cambiare livello di ragionamento o ruolo non sposta più gli altri controlli, il ruolo resta sempre leggibile anche in colonne strette e il suo menu mostra per intero modello e ragionamento. Il popover del ragionamento è più compatto (CMP-067, CMP-068).
+- Nella conversazione la scrollbar lascia il posto alla rotaia delle tacche, che ora ha anche un cursore da trascinare: il clic sulla rotaia salta in quel punto e la colonna non cambia più larghezza (CMP-073).
+- I badge di allegati, file e citazioni nel composer sono grandi quanto il testo e le righe si adattano con un'animazione invece di scattare (CMP-069).
+- Il bordo superiore del composer resta su una riga durante il turno; lo stato dell'agente è un'etichetta distinta dai pulsanti, e tutte le strisce sopra il composer hanno la stessa forma ed entrano con la stessa animazione (CMP-070).
+- Le schede in chat (domande, piano, obiettivo, compattazione, spostamento) condividono titolo, pulsanti, badge e anello di focus; i testi tagliati mostrano il contenuto completo al passaggio e i pulsanti solo icona hanno un suggerimento.
+- La scelta della compattazione si usa tutta da tastiera: Invio conferma la scelta selezionata, frecce e 1/2/3 la cambiano; nelle colonne strette le opzioni si dispongono in colonna (CMP-072).
+- La nota del modulo di domanda e l'allegato immagine stanno su una riga discreta, raggiungibile da tastiera (CMP-074).
+- L'avviso di copie divergenti fra macchine non compare più durante la sincronizzazione automatica né mentre una sessione sta lavorando: appare per divergenze reali o per modifiche non committate lasciate da una sessione finita quando ne apri una nuova (R-MI-93).
+- Su macOS le scorciatoie mostrate in chat usano ⌘ e ⌥ come il resto dell'app.
 
 ### Removed
 
@@ -51,6 +60,13 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Il vassoio del composer mostra i subagenti avviati in background anche quando un'altra finestra collegata alla stessa sessione aveva spento gli aggiornamenti (CMP-071).
+- Scrivendo nei campi del menu `/loop` il cursore non salta più nel prompt.
+- L'assistente della richiesta non spinge più in basso testo e barra mentre scrivi, e il passaggio dalla chat vuota alla conversazione o alla bacheca è animato senza salti.
+- La richiesta fissata in alto non copre più le prime righe della risposta; la colonna di lettura è allineata al composer.
+- Righe di strumenti e subagenti con durata, stato e pulsante Stop in posizioni fisse; un subagente annullato non appare più come fallito; durate e costi hanno lo stesso formato ovunque.
+- Le palette `@`/`/`, «A margine» e i menu del loop non vengono più tagliati dai bordi della colonna e si ribaltano quando manca spazio.
+- Testi rimasti in inglese o in italiano fissi nelle schede ora seguono la lingua dell'app.
 - Il clic su un file citato dall'agente (badge nella risposta, link del terminale, menzione `@file` nei task) lo apre sempre nell'editor: prima, se al centro c'era un'anteprima, il browser o la lavagna, il file si apriva in una scheda nascosta. Su macOS i badge dentro un testo rimasto selezionato tornano cliccabili; trascinare per selezionare continua a non aprirli.
 - Gli avvisi sopra il composer non si impilano più come due linguette separate: il riscontro dell'altra macchina e la striscia delle copie formano un blocco solo. Il motivo della striscia (quale macchina, quanti file non committati) va a capo invece di essere tagliato, e i messaggi sulla coda dei task dicono cosa è successo («Coda dei task aggiornata su …»).
 - Con omp 19.7.1 il catalogo propone `/reload` per aggiornare il contesto, anche per i subagenti (`tree`) o conservando la cache (`keep`), al posto di `/refresh` e `/reload-plugins`.

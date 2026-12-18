@@ -9,9 +9,11 @@
 	 * e' una cosa da fare adesso ma la cornice di tutta la sessione.
 	 */
 	import { m } from '#lib/paraglide/messages.js';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { IconTarget, IconPause, IconPlay, IconStop, IconCheck, IconClose, IconChevronDown, IconChevronUp } from '#lib/icons.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { formatTrayDuration } from '../subagentActivity';
+	import { trayFold } from '../motion.ts';
 	import type { Goal } from '../wire';
 	import { goalSection, goalTitle } from '../guidedGoal';
 	import { lexMarkdownInline } from '../markdown';
@@ -72,6 +74,7 @@
 	class:complete
 	class:paused={goal.status === 'paused' || goal.status === 'budget-limited'}
 	aria-label={m.chat_v2_tray_goal_title()}
+	transition:trayFold
 >
 	<div class="gb-row">
 		<span class="gb-icon" aria-hidden="true">{#if complete}<IconCheck />{:else}<IconTarget />{/if}</span>
@@ -82,52 +85,104 @@
 			class:ok={complete}
 			class:warn={goal.status === 'paused' || goal.status === 'budget-limited'}>{statusLabel}</span
 		>
-		<span class="gb-sp"></span>
 		{#if confirmingStop}
 			<span class="gb-confirm" role="alert">{m.goal_banner_stop_confirm()}</span>
-			<button type="button" class="gb-btn danger" disabled={busy} onclick={() => { confirmingStop = false; onDrop?.(); }}>
-				<IconStop aria-hidden="true" /> {m.goal_banner_stop()}
+			<Tooltip text={m.goal_banner_stop()} placement="top" offset={4}>
+				<button
+					type="button"
+					class="ui-button ui-button-secondary ui-button-sm gb-btn gb-btn-compact danger"
+					disabled={busy}
+					aria-label={m.goal_banner_stop()}
+					onclick={() => { confirmingStop = false; onDrop?.(); }}
+				>
+					<IconStop aria-hidden="true" /><span class="gb-btn-label">{m.goal_banner_stop()}</span>
+				</button>
+			</Tooltip>
+			<button type="button" class="ui-button ui-button-secondary ui-button-sm gb-btn" onclick={() => (confirmingStop = false)}>
+				{m.chat_v2_tray_goal_drop_confirm_no()}
 			</button>
-			<button type="button" class="gb-btn" onclick={() => (confirmingStop = false)}>{m.chat_v2_tray_goal_drop_confirm_no()}</button>
 		{:else if complete}
 			{#if onDismiss}
-				<button type="button" class="gb-btn icon" aria-label={m.goal_banner_dismiss()} title={m.goal_banner_dismiss()} onclick={() => onDismiss?.()}>
-					<IconClose aria-hidden="true" />
-				</button>
+				<Tooltip text={m.goal_banner_dismiss()} placement="top" offset={4}>
+					<button
+						type="button"
+						class="ui-button ui-button-ghost ui-button-sm gb-btn icon"
+						aria-label={m.goal_banner_dismiss()}
+						onclick={() => onDismiss?.()}
+					>
+						<IconClose aria-hidden="true" />
+					</button>
+				</Tooltip>
 			{/if}
 		{:else}
 			{#if goal.status === 'active'}
-				<button type="button" class="gb-btn" disabled={busy} onclick={() => onPause?.()}>
-					<IconPause aria-hidden="true" /> {m.chat_v2_tray_goal_action_pause()}
-				</button>
+				<Tooltip text={m.chat_v2_tray_goal_action_pause()} placement="top" offset={4}>
+					<button
+						type="button"
+						class="ui-button ui-button-secondary ui-button-sm gb-btn gb-btn-compact"
+						disabled={busy}
+						aria-label={m.chat_v2_tray_goal_action_pause()}
+						onclick={() => onPause?.()}
+					>
+						<IconPause aria-hidden="true" /><span class="gb-btn-label">{m.chat_v2_tray_goal_action_pause()}</span>
+					</button>
+				</Tooltip>
 			{:else}
-				<button type="button" class="gb-btn" disabled={busy} onclick={() => onResume?.()}>
-					<IconPlay aria-hidden="true" /> {m.chat_v2_tray_goal_action_resume()}
-				</button>
+				<Tooltip text={m.chat_v2_tray_goal_action_resume()} placement="top" offset={4}>
+					<button
+						type="button"
+						class="ui-button ui-button-secondary ui-button-sm gb-btn gb-btn-compact"
+						disabled={busy}
+						aria-label={m.chat_v2_tray_goal_action_resume()}
+						onclick={() => onResume?.()}
+					>
+						<IconPlay aria-hidden="true" /><span class="gb-btn-label">{m.chat_v2_tray_goal_action_resume()}</span>
+					</button>
+				</Tooltip>
 			{/if}
-			<button type="button" class="gb-btn" disabled={busy} onclick={() => (confirmingStop = true)}>
-				<IconStop aria-hidden="true" /> {m.goal_banner_stop()}
-			</button>
+			<Tooltip text={m.goal_banner_stop()} placement="top" offset={4}>
+				<button
+					type="button"
+					class="ui-button ui-button-secondary ui-button-sm gb-btn gb-btn-compact"
+					disabled={busy}
+					aria-label={m.goal_banner_stop()}
+					onclick={() => (confirmingStop = true)}
+				>
+					<IconStop aria-hidden="true" /><span class="gb-btn-label">{m.goal_banner_stop()}</span>
+				</button>
+			</Tooltip>
 		{/if}
-		<button
-			type="button"
-			class="gb-btn icon"
-			aria-expanded={details}
-			aria-label={details ? m.goal_banner_hide_details() : m.goal_banner_details()}
-			title={details ? m.goal_banner_hide_details() : m.goal_banner_details()}
-			onclick={() => (details = !details)}
+		<Tooltip
+			text={details ? m.goal_banner_hide_details() : m.goal_banner_details()}
+			placement="bottom"
+			offset={4}
 		>
-			{#if details}<IconChevronUp aria-hidden="true" />{:else}<IconChevronDown aria-hidden="true" />{/if}
-		</button>
+			<button
+				type="button"
+				class="ui-button ui-button-ghost ui-button-sm gb-btn icon"
+				aria-expanded={details}
+				aria-label={details ? m.goal_banner_hide_details() : m.goal_banner_details()}
+				onclick={() => (details = !details)}
+			>
+				{#if details}<IconChevronUp aria-hidden="true" />{:else}<IconChevronDown aria-hidden="true" />{/if}
+			</button>
+		</Tooltip>
 	</div>
 
 	<div class="gb-stats">
 		<div class="gstat">
 			<span class="gs-k">{m.goal_banner_attempt()}</span>
-			<b class="font-mono">{attempts}{#if cap}<span class="faint">/{cap}</span>{/if}</b>
+			<b class="font-mono tabular-nums">{attempts}{#if cap}<span class="faint">/{cap}</span>{/if}</b>
 		</div>
 		{#if segments.length}
-			<div class="gb-segs" aria-label={m.goal_banner_progress({ done: attempts, total: cap ?? 0 })}>
+			<div
+				class="gb-segs"
+				role="progressbar"
+				aria-valuemin={0}
+				aria-valuemax={cap ?? segments.length}
+				aria-valuenow={Math.min(attempts, cap ?? segments.length)}
+				aria-label={m.goal_banner_progress({ done: attempts, total: cap ?? 0 })}
+			>
 				{#each segments as i (i)}
 					<i class:done={i < attempts - (goal.status === 'active' && !complete ? 1 : 0)} class:cur={goal.status === 'active' && i === attempts - 1}></i>
 				{/each}
@@ -147,7 +202,7 @@
 		</div>
 		<div class="gstat">
 			<span class="gs-k">{m.goal_banner_time()}</span>
-			<b class="font-mono">{elapsed}</b>
+			<b class="font-mono tabular-nums">{elapsed}</b>
 		</div>
 	</div>
 
@@ -181,8 +236,9 @@
 		flex: none;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: var(--space-2);
 		padding: 10px var(--space-4);
+		container-type: inline-size;
 		border-bottom: 1px solid color-mix(in oklab, var(--brand) 40%, var(--line));
 		background: color-mix(in oklab, var(--brand) 6%, var(--bg-raised));
 		min-width: 0;
@@ -198,9 +254,13 @@
 	}
 	.gb-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-2);
+		gap: var(--space-1) var(--space-2);
 		min-width: 0;
+	}
+	.gb-row :global(.tooltip-wrapper) {
+		flex: none;
 	}
 	.gb-icon {
 		display: inline-flex;
@@ -211,10 +271,13 @@
 		color: var(--success);
 	}
 	.gb-title {
+		flex: 1 1 7rem;
 		font-size: var(--text-sm);
 		font-weight: 600;
 		color: var(--ink);
-		min-width: 0;
+		/* Il titolo cede spazio ma non fino a sparire: sotto questa soglia i
+		   controlli vanno a capo invece di comprimerlo. */
+		min-width: 5rem;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -228,9 +291,11 @@
 		border: 1px solid var(--line);
 		color: var(--ink-muted);
 	}
+	/* Attivo e' lo stato normale, non un avviso: usa l'accento del banner.
+	   L'ambra resta per pausa e limite budget, il verde per il completato. */
 	.gb-badge.live {
-		color: var(--warn);
-		border-color: color-mix(in oklab, var(--warn) 45%, transparent);
+		color: var(--brand-ink);
+		border-color: color-mix(in oklab, var(--brand) 45%, transparent);
 	}
 	.gb-badge.warn {
 		color: var(--warn);
@@ -241,9 +306,6 @@
 		color: var(--success);
 		border-color: color-mix(in oklab, var(--success) 45%, transparent);
 	}
-	.gb-sp {
-		flex: 1;
-	}
 	.gb-confirm {
 		font-size: var(--text-xs);
 		color: var(--warn);
@@ -252,18 +314,7 @@
 	}
 	.gb-btn {
 		flex: none;
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		height: 24px;
-		padding: 0 9px;
-		font-size: var(--text-xs);
-		font-family: var(--font-ui);
-		border-radius: var(--radius-md);
-		border: 1px solid var(--line);
-		background: var(--bg-raised);
-		color: var(--ink);
-		cursor: pointer;
+		box-sizing: border-box;
 		--icon-size: 12px;
 	}
 	.gb-btn.icon {
@@ -272,17 +323,23 @@
 		justify-content: center;
 		color: var(--ink-muted);
 	}
-	.gb-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		border-color: var(--line-strong);
-	}
-	.gb-btn.danger {
+	.gb-btn.danger:not(:disabled) {
 		color: var(--danger);
 		border-color: color-mix(in oklab, var(--danger) 45%, transparent);
 	}
 	.gb-btn:disabled {
-		opacity: 0.45;
 		cursor: default;
+	}
+	/* Su colonne strette Pausa/Riprendi/Stop restano icone riconoscibili:
+	   il nome arriva da Tooltip e aria-label. */
+	@container (max-width: 420px) {
+		.gb-btn-compact {
+			width: 24px;
+			padding: 0;
+		}
+		.gb-btn-label {
+			display: none;
+		}
 	}
 	.gb-stats {
 		display: flex;
@@ -296,10 +353,12 @@
 		flex-direction: column;
 		gap: 2px;
 		min-width: 0;
+		font-variant-numeric: tabular-nums;
 	}
 	.gstat b {
 		font-size: var(--text-sm);
 		color: var(--ink);
+		font-variant-numeric: tabular-nums;
 	}
 	.gstat.grow {
 		flex: 1;
@@ -366,6 +425,7 @@
 		color: var(--ink-muted);
 		max-height: 30vh;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 	}
 	.gb-details ul {
 		margin: 2px 0 6px;

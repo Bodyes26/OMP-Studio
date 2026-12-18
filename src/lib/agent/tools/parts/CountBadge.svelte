@@ -4,14 +4,11 @@
 	let { text, muted = false } = $props<{ text: string; muted?: boolean }>();
 </script>
 
-<span class="badge" class:muted>{text}</span>
+<span class="ui-badge count-badge" class:muted>{text}</span>
 
 <style>
-	.badge {
+	.count-badge {
 		font-family: var(--font-mono);
-		font-size: var(--text-meta);
-		color: var(--ink-muted);
-		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
 	}
 

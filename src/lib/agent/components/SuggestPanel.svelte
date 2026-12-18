@@ -61,6 +61,7 @@
 	} from '#lib/icons.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { m } from '#lib/paraglide/messages.js';
+	import { anchoredPopover, type AnchoredOptions } from '#lib/anchoredPopover.ts';
 	let {
 		kind = '@',
 		query = '',
@@ -109,6 +110,48 @@
 	};
 
 	let listEl = $state<HTMLDivElement | null>(null);
+	let anchorEl = $state<HTMLDivElement | null>(null);
+
+	/** Altezza dell'ancora: una riga di testo del composer, cosi' il ribaltamento resta a 6 px. */
+	const ANCHOR_HEIGHT = 24;
+	const openBelow = $derived(top !== undefined);
+
+	// L'ancora invisibile vive nello stesso contenitore del vecchio pannello assoluto:
+	// anchoredPopover legge il suo rettangolo in coordinate viewport e porta la palette
+	// nel top layer, dove nessun overflow puo' tagliarla ne' serve un ribaltamento a mano.
+	const anchorStyle = $derived(
+		top !== undefined
+			? `left:${left}px; top:${top - 6 - ANCHOR_HEIGHT}px; height:${ANCHOR_HEIGHT}px;`
+			: `left:${left}px; bottom:${bottom - 6 - ANCHOR_HEIGHT}px; height:${ANCHOR_HEIGHT}px;`
+	);
+
+	type PaletteAnchor = {
+		anchor: HTMLElement | null;
+		openBelow: boolean;
+		left: number;
+		bottom: number;
+		top?: number;
+	};
+
+	/** Le coordinate cambiano a ogni tasto: ogni update ri-piazza la palette sul caret. */
+	function anchoredAtCaret(node: HTMLElement, options: PaletteAnchor) {
+		const place = (current: PaletteAnchor): AnchoredOptions => ({
+			anchor: current.anchor,
+			placement: current.openBelow ? 'bottom-start' : 'top-start',
+			offset: 6,
+			constrainHeight: true,
+			motion: true
+		});
+		const control = anchoredPopover(node, place(options));
+		return {
+			update(next: PaletteAnchor) {
+				control.update(place(next));
+			},
+			destroy() {
+				control.destroy();
+			}
+		};
+	}
 
 	$effect(() => {
 		if (!listEl || items.length === 0) return;
@@ -132,9 +175,13 @@
 	{/if}
 {/snippet}
 
+<div class="suggest-anchor" bind:this={anchorEl} style={anchorStyle} aria-hidden="true"></div>
+
+{#if anchorEl}
 <div
-	class="suggest-panel rv-lift"
-	style={top === undefined ? `left: ${left}px; bottom: ${bottom}px;` : `left: ${left}px; top: ${top}px;`}
+	class="suggest-panel"
+	popover="manual"
+	use:anchoredAtCaret={{ anchor: anchorEl, openBelow, left, bottom, top }}
 >
 	<div bind:this={listEl} class="suggest-list" role={items.length ? 'listbox' : 'status'} tabindex="-1">
 		{#if items.length === 0}
@@ -171,6 +218,7 @@
 				{#if item.kind === 'file'}
 					{@const file = item.item}
 					{@const nameIdx = file.path.lastIndexOf('/') + 1}
+					{@const tokenShort = formatTokens(Math.min(40000, Math.round(file.path.length * 30)))}
 					<button
 						type="button"
 						role="option"
@@ -178,6 +226,7 @@
 						data-index={index}
 						class="suggest-row"
 						class:active
+						title={file.path}
 						onmousedown={(e) => e.preventDefault()}
 						onmouseenter={() => onHover(index)}
 						onclick={() => onPick(item)}
@@ -202,11 +251,7 @@
 							</span>
 						{/if}
 
-						{#if active}
-							<span class="token-est font-mono">
-								~{formatTokens(Math.min(40000, Math.round(file.path.length * 30)))} tok
-							</span>
-						{/if}
+						<span class="token-est font-mono tabular-nums">~{tokenShort} tok</span>
 					</button>
 				{:else if item.kind === 'cmd'}
 					{@const cmd = item.command}
@@ -217,6 +262,7 @@
 						data-index={index}
 						class="suggest-row cmd-row"
 						class:active
+						title={cmd.description}
 						onmousedown={(e) => e.preventDefault()}
 						onmouseenter={() => onHover(index)}
 						onclick={() => onPick(item)}
@@ -253,6 +299,7 @@
 						data-category={item.category}
 						class="suggest-row reference-row"
 						class:active
+						title={item.hint && item.hint !== item.label ? `${item.label} — ${item.hint}` : item.label}
 						onmousedown={(e) => e.preventDefault()}
 						onmouseenter={() => onHover(index)}
 						onclick={() => onPick(item)}
@@ -295,6 +342,7 @@
 						data-index={index}
 						class="suggest-row"
 						class:active
+						title={item.hint && item.hint !== item.label ? `${item.label} — ${item.hint}` : item.label}
 						onmousedown={(e) => e.preventDefault()}
 						onmouseenter={() => onHover(index)}
 						onclick={() => onPick(item)}
@@ -333,14 +381,26 @@
 		<span><kbd class="ui-kbd">Esc</kbd> {m.l10n_agentcmp_suggest_footer_close()}</span>
 	</div>
 </div>
+{/if}
 
 <style>
-	.suggest-panel {
+	.suggest-anchor {
 		position: absolute;
+		width: 0;
+		pointer-events: none;
+		visibility: hidden;
+	}
+
+	.suggest-panel {
+		position: fixed;
+		inset: auto;
+		margin: 0;
+		padding: 0;
 		z-index: var(--z-overlay);
 		/* Larghezza allineata a SUGGEST_WIDTH in Composer.svelte (calcolo dell'ancoraggio). */
 		width: 440px;
-		max-width: calc(100% - 16px);
+		max-width: calc(100vw - 16px);
+		max-height: min(332px, var(--anchored-space, calc(100vh - 16px)));
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);
 		border-radius: var(--radius-lg);
@@ -357,9 +417,12 @@
 
 	.suggest-list {
 		padding: var(--space-1);
+		flex: 1 1 auto;
+		min-height: 0;
 		max-height: 280px;
 		overflow-x: hidden;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		/* Alla fine della lista lo scorrimento non passa alla chat sotto. */
 		overscroll-behavior: contain;
 		display: flex;
@@ -482,9 +545,13 @@
 	}
 
 	.token-est {
+		/* Slot a larghezza fissa: il percorso accanto non cambia misura quando
+		   cambia la riga attiva o il conteggio. */
+		flex: 0 0 9ch;
+		min-width: 9ch;
+		text-align: right;
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
-		flex-shrink: 0;
 		margin-left: auto;
 	}
 
@@ -554,6 +621,7 @@
 	}
 
 	.suggest-footer {
+		flex: none;
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;

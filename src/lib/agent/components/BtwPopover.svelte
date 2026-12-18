@@ -17,6 +17,7 @@
 	import { lexMarkdown } from '../markdown';
 	import Markdown from './Markdown.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import {
 		IconArrowUp,
 		IconAside,
@@ -42,6 +43,8 @@
 
 	let inputEl = $state<HTMLTextAreaElement | null>(null);
 	let bodyEl = $state<HTMLElement | null>(null);
+	let popEl = $state<HTMLDivElement | null>(null);
+	let anchorEl = $state<HTMLDivElement | null>(null);
 	let pinnedToEnd = true;
 
 	const record = $derived(btw.selected);
@@ -105,8 +108,18 @@
 		void btw.ask(btw.draft);
 	}
 
-	function handleKeydown(event: KeyboardEvent) {
-		if (event.isComposing) return;
+	// Finche' il riquadro e' aperto Esc e Ctrl+B valgono anche se un clic ha
+	// lasciato il fuoco su un'area non interattiva: il listener sta sulla finestra
+	// e lascia passare i tasti gia' consumati da palette, menu o modali.
+	function onWindowKeydown(event: KeyboardEvent) {
+		if (event.defaultPrevented || event.isComposing) return;
+		const active = document.activeElement;
+		const inPanel = active instanceof Node && !!popEl && popEl.contains(active);
+		const inComposer =
+			active instanceof Element &&
+			(!!active.closest('.composer-root') || !!active.closest('.footer-inner'));
+		const neutral = active === document.body || active === document.documentElement;
+		if (!inPanel && !inComposer && !neutral) return;
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
@@ -116,8 +129,22 @@
 		}
 		// Ctrl+B (Cmd+B su Mac) chiude come apre; nel campo non deve fare il grassetto.
 		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyB') {
+			// Nel composer il toggle lo governa la scorciatoia globale: qui non si raddoppia.
+			if (inComposer && !inPanel) return;
 			event.preventDefault();
 			close();
+		}
+	}
+
+	// Un clic su titolo o corpo non deve spostare il fuoco a body: il riquadro
+	// lo trattiene, cosi' Esc e Ctrl+B restano raggiungibili anche da mouse.
+	function keepFocus(event: PointerEvent) {
+		const target = event.target as HTMLElement | null;
+		// Il corpo resta selezionabile (copia della risposta); il resto trattiene il fuoco nel riquadro.
+		if (target?.closest('button, a, input, textarea, select, summary, [contenteditable="true"], .btw-body')) return;
+		event.preventDefault();
+		if (popEl && !(document.activeElement instanceof Node && popEl.contains(document.activeElement))) {
+			popEl.focus({ preventScroll: true });
 		}
 	}
 
@@ -135,6 +162,7 @@
 	}
 
 	function useInMessage() {
+		if (!latest?.answer) return;
 		if (btw.useInMessage()) onUseInMessage?.();
 	}
 
@@ -157,13 +185,30 @@
 	}
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
+<!-- Ancora invisibile nel piede: anchoredPopover la legge in coordinate viewport
+     e porta il riquadro nel top layer, dove non viene tagliato dal guscio. -->
+<div class="btw-anchor" bind:this={anchorEl} aria-hidden="true"></div>
+
+{#if anchorEl}
 <div
-	class="btw-pop rv-lift"
+	bind:this={popEl}
+	class="btw-pop"
+	popover="manual"
 	style="--dur: 220ms; --blur: 2px;"
 	role="dialog"
 	tabindex="-1"
 	aria-label={m.btw_aria()}
-	onkeydown={handleKeydown}
+	use:anchoredPopover={{
+		anchor: anchorEl,
+		placement: 'top',
+		offset: 8,
+		matchWidth: true,
+		constrainHeight: true,
+		motion: true
+	}}
+	onpointerdown={keepFocus}
 >
 	<header class="btw-head">
 		<span class="btw-mark" aria-hidden="true"><IconAside /></span>
@@ -198,6 +243,7 @@
 					class="btw-hrow"
 					class:on={topic.id === btw.selectedId}
 					onclick={() => btw.selectTopic(topic.id)}
+					title={topic.question}
 				>
 					<span class="btw-dot {topicState(topic)}" aria-hidden="true"></span>
 					<span class="btw-hq">{topic.question}</span>
@@ -268,7 +314,7 @@
 					<button
 						type="button"
 						class="ui-button ui-button-secondary btw-sm"
-						disabled={!latest?.answer}
+						aria-disabled={latest?.answer ? undefined : 'true'}
 						onclick={useInMessage}
 					>
 						<IconQuote aria-hidden="true" />
@@ -295,29 +341,40 @@
 			placeholder={turns.length > 0 ? m.btw_placeholder_followup() : m.btw_placeholder_new()}
 			onkeydown={handleInputKeydown}
 		></textarea>
-		<button
-			type="button"
-			class="btw-send"
-			aria-label={m.btw_send()}
-			title={m.btw_send()}
-			disabled={!canSend}
-			onclick={send}
-		>
-			<IconArrowUp />
-		</button>
+		<Tooltip text={m.btw_send()} placement="top" offset={6}>
+			<button
+				type="button"
+				class="btw-send"
+				aria-label={m.btw_send()}
+				disabled={!canSend}
+				onclick={send}
+			>
+				<IconArrowUp />
+			</button>
+		</Tooltip>
 	</div>
 </div>
+{/if}
 
 <style>
-	.btw-pop {
+	.btw-anchor {
 		position: absolute;
-		left: calc(var(--space-3) - var(--space-2));
-		right: calc(var(--space-3) - var(--space-2));
-		bottom: calc(100% + var(--space-2));
+		left: var(--space-2);
+		right: var(--space-2);
+		top: 0;
+		height: 0;
+		pointer-events: none;
+	}
+
+	.btw-pop {
+		position: fixed;
+		inset: auto;
+		margin: 0;
 		z-index: var(--z-overlay);
 		display: flex;
 		flex-direction: column;
-		max-height: min(58vh, 520px);
+		max-height: min(58vh, 520px, var(--anchored-space, calc(100vh - 16px)));
+		container-type: inline-size;
 		padding: 10px 14px 12px;
 		background: var(--bg-overlay);
 		border: 1px solid var(--line-strong);
@@ -329,10 +386,12 @@
 	}
 
 	.btw-head {
+		flex: none;
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
-		font-size: 12.5px;
+		flex-wrap: wrap;
+		gap: 4px var(--space-2);
+		font-size: var(--text-trace);
 		padding-bottom: var(--space-2);
 		margin-bottom: 10px;
 		border-bottom: 1px solid var(--line);
@@ -345,10 +404,10 @@
 	}
 	.btw-title {
 		font-weight: 600;
-		white-space: nowrap;
+		min-width: 0;
 	}
 	.btw-badge {
-		font-size: 10.5px;
+		font-size: var(--text-caption);
 		padding: 1px 7px;
 		border-radius: var(--radius-full);
 		border: 1px solid var(--line-strong);
@@ -364,7 +423,8 @@
 		min-width: 0;
 	}
 	.btw-spacer {
-		flex: 1;
+		flex: 1 1 0;
+		min-width: 0;
 	}
 	.btw-sm {
 		padding: 3px 9px;
@@ -374,9 +434,16 @@
 		--icon-size: 12px;
 		white-space: nowrap;
 	}
-	.btw-sm:hover:not(:disabled),
+	.btw-sm:hover:not(:disabled):not([aria-disabled='true']),
 	.btw-sm.on {
 		color: var(--ink);
+	}
+	.btw-sm[aria-disabled='true'],
+	.btw-sm[aria-disabled='true']:hover {
+		background: var(--bg-raised);
+		border-color: var(--line);
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 	.btw-sm.on {
 		background: var(--bg-active);
@@ -414,6 +481,7 @@
 		border-bottom: 1px solid var(--line);
 		max-height: 168px;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		flex: none;
 	}
 	.btw-hrow {
@@ -427,7 +495,7 @@
 		background: transparent;
 		color: var(--ink);
 		font: inherit;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		text-align: left;
 		cursor: pointer;
 		min-width: 0;
@@ -458,7 +526,7 @@
 	.btw-dot {
 		width: 7px;
 		height: 7px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		flex: none;
 		display: inline-block;
 	}
@@ -475,6 +543,7 @@
 
 	.btw-body {
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		min-height: 40px;
 		flex: 1 1 auto;
 		overscroll-behavior: contain;
@@ -501,7 +570,7 @@
 		align-items: center;
 		gap: 6px;
 		margin: 10px 0 4px;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		font-weight: 500;
 		color: var(--ink-muted);
 	}
@@ -540,7 +609,7 @@
 		align-items: center;
 		gap: var(--space-2);
 		color: var(--ink-faint);
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 	}
 	.btw-busy {
 		color: var(--ink-muted);
@@ -549,7 +618,7 @@
 	.btw-spin {
 		width: 11px;
 		height: 11px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		border: 1.5px solid var(--line-strong);
 		border-top-color: var(--ink);
 		animation: spin 0.9s linear infinite;
@@ -558,7 +627,7 @@
 	.btw-state {
 		display: inline-block;
 		margin-left: var(--space-2);
-		font-size: 10.5px;
+		font-size: var(--text-caption);
 		padding: 0 6px;
 		border-radius: var(--radius-full);
 		border: 1px solid var(--line-strong);
@@ -568,7 +637,8 @@
 	.btw-actions {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		flex-wrap: wrap;
+		gap: 4px 6px;
 		padding: var(--space-2) 0 2px;
 		flex: none;
 	}
@@ -592,7 +662,6 @@
 		font-family: var(--font-mono);
 		font-size: var(--text-base);
 		line-height: 19px;
-		outline: none;
 		caret-color: var(--ink);
 		box-sizing: border-box;
 		transition: border-color var(--dur-fast) var(--ease-out);
@@ -612,7 +681,7 @@
 		place-items: center;
 		padding: 0;
 		border: 0;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		background: var(--ink);
 		color: var(--bg-base);
 		cursor: pointer;
@@ -622,5 +691,11 @@
 	.btw-send:disabled {
 		opacity: 0.35;
 		cursor: default;
+	}
+
+	@container (max-width: 380px) {
+		.btw-sub {
+			display: none;
+		}
 	}
 </style>

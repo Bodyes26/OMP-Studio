@@ -115,7 +115,7 @@
 	{#if isIdea}
 		<textarea
 			bind:this={otherEl}
-			class="gg-other-input"
+			class="ui-input gg-textarea"
 			rows="2"
 			placeholder={m.guided_goal_idea_placeholder()}
 			bind:value={other}
@@ -161,13 +161,18 @@
 				}}
 			>
 				<span class="gg-radio" aria-hidden="true"><span class="dot"></span></span>
-				<input
-					bind:this={otherEl}
-					class="gg-other-input"
-					placeholder={m.guided_goal_other_placeholder()}
-					bind:value={other}
-					onfocus={() => (selected = -1)}
-				/>
+				{#if selected === -1}
+					<input
+						bind:this={otherEl}
+						class="ui-input gg-other-input"
+						aria-label={m.chat_v2_ask_other()}
+						placeholder={m.guided_goal_other_placeholder()}
+						bind:value={other}
+						onfocus={() => (selected = -1)}
+					/>
+				{:else}
+					<span class="ask-opt-label">{m.chat_v2_ask_other()}</span>
+				{/if}
 			</div>
 		</div>
 		{#if otherVague}
@@ -176,14 +181,14 @@
 	{/if}
 
 	<div class="ask-foot">
-		<button type="button" class="ask-btn" onclick={() => session.cancelGuidedGoal()}>
+		<button type="button" class="ui-button ui-button-ghost" onclick={() => session.cancelGuidedGoal()}>
 			{m.guided_goal_cancel()} <kbd class="ui-kbd">Esc</kbd>
 		</button>
 		{#if !isIdea}
-			<button type="button" class="ask-btn" onclick={() => session.skipGuidedGoalQuestion()}>{m.guided_goal_skip()}</button>
+			<button type="button" class="ui-button ui-button-ghost" onclick={() => session.skipGuidedGoalQuestion()}>{m.guided_goal_skip()}</button>
 		{/if}
 		<span class="ask-actions">
-			<button type="button" class="ask-btn primary" disabled={!canSend} onclick={send}>
+			<button type="button" class="ui-button ui-button-primary" disabled={!canSend} onclick={send}>
 				{m.guided_goal_answer()} <IconArrowRight aria-hidden="true" />
 			</button>
 		</span>
@@ -203,7 +208,6 @@
 		min-width: 0;
 		max-height: 58vh;
 		overflow-y: auto;
-		outline: none;
 		box-shadow: var(--shadow-raise);
 	}
 	.ask-card > * {
@@ -268,20 +272,11 @@
 	.gg-other-input {
 		flex: 1;
 		min-width: 0;
-		width: 100%;
-		box-sizing: border-box;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-sm);
-		padding: 6px 10px;
-		font-size: var(--text-sm);
-		font-family: var(--font-ui);
-		color: var(--ink);
-		resize: vertical;
 	}
-	.gg-other-input:focus {
-		border-color: var(--brand);
-		outline: none;
+	.gg-textarea {
+		height: auto;
+		padding: var(--space-1) var(--space-2);
+		resize: vertical;
 	}
 	.gg-vague {
 		display: flex;
@@ -297,50 +292,21 @@
 		bottom: 0;
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: var(--space-2);
 		margin: 0 calc(-1 * var(--space-4));
 		padding: var(--space-2) var(--space-3);
 		border-top: 1px solid var(--line);
 		background: color-mix(in oklab, var(--bg-sunken) 45%, var(--bg-raised));
 	}
+	.ask-foot .ui-button {
+		white-space: nowrap;
+		--icon-size: 12px;
+	}
 	.ask-actions {
 		margin-left: auto;
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-	}
-	.ask-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-md);
-		padding: 5px 12px;
-		font-size: var(--text-xs);
-		font-family: var(--font-ui);
-		color: var(--ink-muted);
-		cursor: pointer;
-		white-space: nowrap;
-		--icon-size: 12px;
-		transition: var(--transition-control);
-	}
-	.ask-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-	.ask-btn:disabled {
-		opacity: 0.45;
-		cursor: default;
-	}
-	.ask-btn.primary {
-		background: var(--brand);
-		border-color: var(--brand);
-		color: var(--on-brand);
-		font-weight: 600;
-		padding: 5px 14px;
-	}
-	.ask-btn.primary:hover:not(:disabled) {
-		filter: brightness(1.08);
 	}
 </style>

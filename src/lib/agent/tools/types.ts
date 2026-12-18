@@ -101,13 +101,47 @@ export function formatDecimal(value: number, digits: number): string {
 	}).format(value);
 }
 
-/** Durata compatta: `840ms`, `2.4s`, `1m 12s` (decimali secondo la lingua). */
+/** Durata per le righe di traccia: delega al formatter unico `formatElapsed`. */
 export function formatDuration(ms: number | undefined): string | undefined {
 	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
-	if (ms < 1000) return `${Math.round(ms)}ms`;
-	if (ms < 60_000) return `${formatDecimal(ms / 1000, 1)}s`;
-	const minutes = Math.floor(ms / 60_000);
-	return `${minutes}m ${Math.round((ms % 60_000) / 1000)}s`;
+	return formatElapsed(ms);
+}
+
+/**
+ * Etichetta localizzata per gli stati grezzi dei job e delle celle eval.
+ * Open/closed sono gli stati che GitHub riporta per issue e PR.
+ */
+export function toolStatusLabel(status: string | undefined): string {
+	if (!status) return '';
+	switch (status.trim().toLowerCase()) {
+		case 'complete':
+		case 'completed':
+		case 'done':
+		case 'success':
+			return m.task_row_status_completed();
+		case 'error':
+		case 'failed':
+			return m.task_row_status_failed();
+		case 'running':
+		case 'in_progress':
+		case 'starting':
+			return m.task_row_status_running();
+		case 'blocked':
+			return m.task_row_status_blocked();
+		case 'aborted':
+		case 'cancelled':
+			return m.task_row_status_aborted();
+		case 'abandoned':
+			return m.task_row_status_abandoned();
+		case 'pending':
+			return m.task_row_status_pending();
+		case 'open':
+			return m.github_state_open();
+		case 'closed':
+			return m.github_state_closed();
+		default:
+			return status;
+	}
 }
 
 function formatKb(bytes: number): string {
@@ -133,9 +167,8 @@ export function formatMinimized(details: unknown): string | undefined {
 }
 
 /**
- * Formatta il tempo trascorso dei cronometri della chat: indicatore di
- * attivita del turno e chiamate ai tool.
- * Separata da formatDuration perche durante il tick a 100ms i millisecondi
+ * Formatter unico di durate per cronometri e righe di traccia: e' anche il
+ * formato usato da formatDuration. Durante il tick a 100ms i millisecondi
  * produrrebbero tre cifre che saltano continuamente e una larghezza instabile.
  * Sotto il minuto mostra un decimale col separatore della lingua
  * (`0.1s` in inglese, `0,1s` in italiano); oltre, minuti e

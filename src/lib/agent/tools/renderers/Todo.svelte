@@ -10,6 +10,7 @@
 	import { flip } from 'svelte/animate';
 	import OutputBlock from '../parts/OutputBlock.svelte';
 	import TaskRow from '../../components/TaskRow.svelte';
+	import { motionReduced } from '../../motionState.svelte';
 	import { todoPhaseToTaskRow } from '../../taskRow';
 	import type { TodoPhase, TodoItem, TodoStatus } from '../../wire';
 	import {
@@ -88,7 +89,7 @@
 		<div class="phases-container" role="list">
 			{#each phaseModels as model, idx (model.key)}
 				<div
-					animate:flip={{ duration: 200 }}
+					animate:flip={{ duration: motionReduced() ? 0 : 200 }}
 					class="phase-item"
 					role="listitem"
 					style="--stagger-delay: {idx * 30}ms"

@@ -8,7 +8,8 @@
 	 * - `end`: la riga tratteggiata con l'esito della ripetizione.
 	 */
 	import type { LoopState } from '#lib/agent/loopMode.ts';
-	import { formatElapsed, giroDurationMs, isLoopActive } from '#lib/agent/loopMode.ts';
+	import { giroDurationMs, isLoopActive } from '#lib/agent/loopMode.ts';
+	import { formatElapsed } from '../tools/types';
 	import { IconChevronRight, IconRepeat, IconCheck, IconStop, IconWarning } from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
 
@@ -33,6 +34,7 @@
 	const giro = $derived(loop?.giri.find((g: LoopState['giri'][number]) => g.n === n) ?? null);
 	const check = $derived(giro?.check ?? null);
 	const duration = $derived(giro && giro.endedAt !== undefined ? giroDurationMs(giro, Date.now()) : null);
+	const headlineText = $derived(headline || (giro?.aborted ? m.loop_giro_aborted() : ''));
 
 	function limitText(state: LoopState): string {
 		const limit = state.limit;
@@ -124,14 +126,14 @@
 	>
 		<span class="loop-chev" aria-hidden="true"><IconChevronRight /></span>
 		<b class="font-mono">{m.loop_giro_label({ n })}</b>
-		<span class="loop-head muted">{headline || (giro?.aborted ? m.loop_giro_aborted() : '')}</span>
+		<span class="loop-head muted" title={headlineText}>{headlineText}</span>
 		{#if check}
 			<span class="loop-exit font-mono" class:good={check.exit === 0} class:bad={check.exit !== 0}>exit {check.exit ?? '?'}</span>
 		{:else if giro?.aborted}
 			<span class="loop-exit font-mono bad">{m.loop_giro_aborted()}</span>
 		{/if}
 		{#if duration !== null}
-			<span class="faint small font-mono">{(duration / 1000).toFixed(1)} s</span>
+			<span class="loop-duration faint font-mono tabular-nums">{formatElapsed(duration)}</span>
 		{/if}
 	</button>
 {:else if kind === 'end' && loop && !isLoopActive(loop)}
@@ -209,29 +211,31 @@
 		--icon-size: 11px;
 	}
 
+	/* Stessa grammatica piatta delle righe di traccia: nessuna card attorno. */
 	.loop-fold {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--space-2);
 		width: 100%;
-		padding: 6px 10px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		color: var(--ink);
+		padding: var(--space-1) var(--space-3);
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--ink-muted);
 		font-family: var(--font-ui);
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		text-align: left;
 		cursor: pointer;
-		transition: border-color var(--dur-fast) var(--ease-out);
+		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 
 	.loop-fold:hover {
-		border-color: var(--line-strong);
+		background: var(--bg-hover);
+		color: var(--ink);
 	}
 
 	.loop-fold b {
-		font-size: var(--text-sm);
+		font-size: var(--text-trace);
 		white-space: nowrap;
 	}
 
@@ -254,22 +258,26 @@
 		text-overflow: ellipsis;
 	}
 
+	/* L'esito resta testo meta: il colore dice l'esito, non una pillola. */
 	.loop-exit {
 		flex: none;
-		padding: 0 6px;
-		border: 1px solid currentColor;
-		border-radius: var(--radius-full);
-		font-size: var(--text-caption);
+		font-size: var(--text-meta);
+		white-space: nowrap;
+	}
+	.loop-duration {
+		flex-shrink: 0;
+		font-size: var(--text-meta);
+		white-space: nowrap;
 	}
 
 	.loop-end {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 6px 10px;
+		gap: var(--space-2);
+		padding: var(--space-1) var(--space-3);
 		border: 1px dashed var(--line-strong);
 		border-radius: var(--radius-md);
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		color: var(--ink-muted);
 	}
 
@@ -292,10 +300,6 @@
 
 	.faint {
 		color: var(--ink-faint);
-	}
-
-	.small {
-		font-size: var(--text-meta);
 	}
 
 	.good {

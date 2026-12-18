@@ -126,7 +126,7 @@
 					<IconCopy />
 				{/if}
 			</span>
-			<span>{copied ? m.chat_v2_turn_copied() : m.chat_v2_turn_copy()}</span>
+			<span>{m.chat_v2_turn_copy()}</span>
 		</button>
 	{/if}
 
@@ -170,28 +170,23 @@
 					<span class="diff-del">−{data.diff.removed}</span>
 				</span>
 			{/if}
-			{#if toolCallsLabel || durationLabel || tpsLabel || data.model || costLabel}<span class="sep">·</span>{/if}
 		{/if}
 		{#if toolCallsLabel}
 			<span class="meta-item">{toolCallsLabel}</span>
 		{/if}
 		{#if durationLabel}
-			{#if toolCallsLabel}<span class="sep">·</span>{/if}
 			<span class="meta-item">{durationLabel}</span>
 		{/if}
 		{#if tpsLabel}
-			{#if toolCallsLabel || durationLabel}<span class="sep">·</span>{/if}
 			<span class="meta-item" title={m.chat_v2_turn_tps_tooltip()}>{tpsLabel}</span>
 		{/if}
 		{#if data.model}
-			{#if toolCallsLabel || durationLabel || tpsLabel}<span class="sep">·</span>{/if}
 			<span class="meta-item model">
 				<ProviderLogo provider={data.provider || data.model} size={11} />
-				<span>{data.model}</span>
+				<span class="model-name" title={data.model}>{data.model}</span>
 			</span>
 		{/if}
 		{#if costLabel}
-			{#if toolCallsLabel || durationLabel || tpsLabel || data.model}<span class="sep">·</span>{/if}
 			<span class="meta-item cost" title={costTooltip}>{costLabel}</span>
 		{/if}
 	</div>
@@ -269,8 +264,23 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.sep {
+	/* Il separatore vive dentro la voce che segue: andando a capo non resta
+	   mai un punto orfano in testa alla riga (D137). */
+	.meta-item::before {
+		content: '·';
+		flex: none;
 		color: var(--line-strong);
+	}
+
+	.meta-row > .meta-item:first-child::before {
+		content: none;
+	}
+
+	.meta-item {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		min-width: 0;
 	}
 
 	/* Bilancio del turno: stessi colori del `+N/−N` delle righe di traccia,
@@ -311,8 +321,14 @@
 	}
 
 	.model {
-		display: inline-flex;
-		align-items: center;
-		gap: 3px;
+		flex: 0 1 auto;
+		max-width: min(100%, 28ch);
+	}
+
+	.model-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 </style>

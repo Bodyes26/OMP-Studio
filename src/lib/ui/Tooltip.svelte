@@ -266,6 +266,7 @@
 		   la bolla resta agganciata e scorribile finche' il puntatore e' sopra. */
 		max-height: calc(100vh - 16px);
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		overscroll-behavior: contain;
 		overflow-wrap: anywhere;
 		text-wrap: pretty;

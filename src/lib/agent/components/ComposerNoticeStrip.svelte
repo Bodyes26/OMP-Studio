@@ -7,6 +7,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AgentSession, ComposerNotice } from '../session.svelte';
 	import { Lingering, ROW_EXIT_MS } from '../motionState.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { IconInfo, IconWarning, IconStatusFailed, IconClose } from '#lib/icons.ts';
 
 	let { session }: { session: AgentSession } = $props();
@@ -59,15 +60,17 @@
 						<IconInfo />
 					{/if}
 				</span>
-				<span class="message">{notice.message}</span>
-				<button
-					type="button"
-					class="dismiss"
-					aria-label={m.common_close()}
-					onclick={() => session.dismissComposerNotice(notice.id)}
-				>
-					<IconClose />
-				</button>
+				<span class="message" title={notice.message}>{notice.message}</span>
+				<Tooltip text={m.common_close()} placement="top" offset={4}>
+					<button
+						type="button"
+						class="dismiss"
+						aria-label={m.common_close()}
+						onclick={() => session.dismissComposerNotice(notice.id)}
+					>
+						<IconClose />
+					</button>
+				</Tooltip>
 			</div>
 		{/key}
 	{/if}
@@ -97,13 +100,17 @@
 		color: var(--ink-muted);
 		background: var(--bg-raised);
 		border: 1px solid var(--line);
-		border-radius: 12px;
+		border-radius: var(--radius-xl);
 		box-shadow: var(--shadow-dock);
 		animation: notice-in var(--dur-fast) var(--ease-out) backwards;
 	}
 
 	.composer-notice.leaving {
-		animation: notice-out 210ms var(--ease-out) forwards;
+		animation: notice-out var(--dur-row) var(--ease-out) forwards;
+	}
+
+	.composer-notice :global(.tooltip-wrapper) {
+		flex: none;
 	}
 
 	.level-icon {
@@ -144,7 +151,7 @@
 		height: 18px;
 		padding: 0;
 		border: none;
-		border-radius: 999px;
+		border-radius: var(--radius-full);
 		background: transparent;
 		color: var(--ink-faint);
 		cursor: pointer;

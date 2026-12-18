@@ -7,7 +7,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { divergenceReasons, divergenceSignature, inUseCopy, nextOnlineCopy, startupRemoteLane, tileCopy, type CopyGitState } from '../src/lib/stores/projectCopies.ts';
+import { copyStripVisible, divergenceReasons, divergenceSignature, inUseCopy, nextOnlineCopy, startupRemoteLane, tileCopy, type CopyGitState, type CopyStripState } from '../src/lib/stores/projectCopies.ts';
 
 describe('Ripresa all’avvio (R-MI-91)', () => {
 	const main = { projectId: 'p', laneId: 'main', agentState: 'working', attention: false, headsUp: null, turn: 1 } as const;
@@ -69,6 +69,63 @@ describe('Copie divergenti (F25)', () => {
 		assert.equal(before, divergenceSignature([copy(), copy({ changedFiles: 2 })], []));
 		assert.notEqual(before, divergenceSignature([copy(), copy({ changedFiles: 3 })], []));
 		assert.notEqual(before, divergenceSignature([copy(), copy({ changedFiles: 2 })], ['main']));
+	});
+});
+
+describe('Striscia delle copie sopra il composer (R-MI-93)', () => {
+	const base = (over: Partial<CopyStripState> = {}): CopyStripState => ({
+		realDivergence: false,
+		pending: false,
+		uncommitted: false,
+		checking: false,
+		syncPending: false,
+		sessionWorking: false,
+		newSession: false,
+		...over
+	});
+
+	it('resta nascosta durante il sync automatico, anche con una divergenza o in controllo', () => {
+		for (const state of [
+			base({ realDivergence: true, syncPending: true }),
+			base({ pending: true, syncPending: true }),
+			base({ uncommitted: true, newSession: true, syncPending: true }),
+			base({ checking: true, syncPending: true })
+		]) {
+			assert.equal(copyStripVisible(state), false);
+		}
+	});
+
+	it('resta nascosta mentre una sessione lavora su una qualunque copia', () => {
+		for (const state of [
+			base({ realDivergence: true, sessionWorking: true }),
+			base({ pending: true, sessionWorking: true }),
+			base({ uncommitted: true, newSession: true, sessionWorking: true }),
+			base({ checking: true, sessionWorking: true })
+		]) {
+			assert.equal(copyStripVisible(state), false);
+		}
+	});
+
+	it('divergenza vera e copie in attesa restano segnalate a sessioni ferme', () => {
+		assert.equal(copyStripVisible(base({ realDivergence: true })), true);
+		assert.equal(copyStripVisible(base({ pending: true })), true);
+		assert.equal(copyStripVisible(base({ realDivergence: true, uncommitted: true })), true);
+		// Il controllo in lettura resta visibile finche' i dati non sono noti.
+		assert.equal(copyStripVisible(base({ checking: true })), true);
+	});
+
+	it('le modifiche non committate da una sessione finita compaiono solo in una nuova sessione', () => {
+		assert.equal(copyStripVisible(base({ uncommitted: true, newSession: true })), true);
+		assert.equal(copyStripVisible(base({ uncommitted: true, newSession: false })), false);
+	});
+
+	it('cambia risposta appena il sync o la sessione finiscono', () => {
+		const busySync = base({ realDivergence: true, syncPending: true });
+		assert.equal(copyStripVisible(busySync), false);
+		assert.equal(copyStripVisible({ ...busySync, syncPending: false }), true);
+		const working = base({ realDivergence: true, sessionWorking: true });
+		assert.equal(copyStripVisible(working), false);
+		assert.equal(copyStripVisible({ ...working, sessionWorking: false }), true);
 	});
 });
 

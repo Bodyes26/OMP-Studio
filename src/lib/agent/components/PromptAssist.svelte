@@ -875,6 +875,9 @@
 
 	const shownWaiting = $derived(pendingSubmit || waiting);
 	const sliderValue = $derived(levelIndex(review.current));
+	const assistText = $derived(
+		pendingMode === 'rewrite' ? m.cmp_assist_rewriting() : m.cmp_assist_classifying()
+	);
 </script>
 
 {#if shownWaiting || review.active}
@@ -882,8 +885,8 @@
 		{#if shownWaiting}
 			<div class="assist-tray" role="status" aria-live="polite">
 				<span class="assist-icon" aria-hidden="true"><IconSparkles /></span>
-				<span class="assist-text">
-					{pendingMode === 'rewrite' ? m.cmp_assist_rewriting() : m.cmp_assist_classifying()}
+				<span class="assist-text" title={assistText}>
+					{assistText}
 				</span>
 				<span class="grow"></span>
 				<button type="button" class="assist-cancel" onclick={cancelPendingWait}>
@@ -893,54 +896,71 @@
 		{/if}
 		{#if review.active}
 			<div class="assist-rewrite" role="group" aria-label={m.cmp_assist_level_aria()}>
-				<span class="assist-icon" aria-hidden="true"><IconSparkles /></span>
-				<input
-					class="assist-slider"
-					type="range"
-					min="0"
-					max="3"
-					step="1"
-					value={sliderValue}
-					aria-label={m.cmp_assist_level_aria()}
-					aria-valuetext={levelLabel(review.current)}
-					oninput={onSliderInput}
-				/>
-				<strong class="assist-level">{levelLabel(review.current)}</strong>
-				{#if review.pending}
-					<span class="assist-spinner" role="status" aria-label={m.cmp_assist_rewriting()}></span>
-				{/if}
-				<span class="grow"></span>
-				<button type="button" class="assist-btn" onclick={bypassReview}>
-					{m.cmp_assist_send_as_is()}
-				</button>
-				<button type="button" class="assist-btn assist-keep" onclick={keepReview}>
-					<IconCheck aria-hidden="true" />
-					<span>{m.cmp_assist_keep()}</span>
-				</button>
+				<div class="assist-controls">
+					<span class="assist-icon" aria-hidden="true"><IconSparkles /></span>
+					<input
+						class="assist-slider"
+						type="range"
+						min="0"
+						max="3"
+						step="1"
+						value={sliderValue}
+						aria-label={m.cmp_assist_level_aria()}
+						aria-valuetext={levelLabel(review.current)}
+						oninput={onSliderInput}
+					/>
+					<strong class="assist-level">{levelLabel(review.current)}</strong>
+					<!-- Slot dello spinner sempre largo 13 px: la comparsa non sposta il
+					     resto dei controlli. -->
+					<span class="assist-spinner-slot">
+						{#if review.pending}
+							<span class="assist-spinner" role="status" aria-label={m.cmp_assist_rewriting()}></span>
+						{/if}
+					</span>
+				</div>
+				<!-- Il gruppo azioni va a capo compatto e non si spezza al cambio di livello. -->
+				<div class="assist-actions">
+					<button type="button" class="assist-btn" onclick={bypassReview}>
+						{m.cmp_assist_send_as_is()}
+					</button>
+					<button type="button" class="assist-btn assist-keep" onclick={keepReview}>
+						<IconCheck aria-hidden="true" />
+						<span>{m.cmp_assist_keep()}</span>
+					</button>
+				</div>
 			</div>
 		{/if}
 	</div>
 {/if}
 
 <style>
+	/* Il pannello vive sopra il bordo del composer invece che nel flusso: la
+	   classificazione e la revisione non spostano editor, testo o barra. */
 	.assist-stack {
+		position: absolute;
+		left: var(--composer-gutter, 14px);
+		right: var(--composer-gutter, 14px);
+		bottom: calc(100% + 8px);
+		z-index: var(--z-sticky);
 		display: flex;
 		flex-direction: column;
-		gap: 0;
+		gap: 4px;
 		min-width: 0;
+		pointer-events: none;
 	}
 
 	.assist-tray,
 	.assist-rewrite {
+		pointer-events: auto;
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		margin: 6px 12px 0;
 		padding: 8px 12px;
 		min-width: 0;
 		background: var(--bg-base);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
+		box-shadow: var(--shadow-dock);
 		color: var(--ink-muted);
 		font-family: var(--font-ui);
 		font-size: var(--text-xs);
@@ -1012,7 +1032,24 @@
 
 	.assist-rewrite {
 		flex-wrap: wrap;
+		row-gap: 6px;
 		color: var(--ink);
+	}
+
+	.assist-controls {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: 1 1 220px;
+		min-width: 0;
+	}
+
+	.assist-actions {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		flex: none;
+		margin-inline-start: auto;
 	}
 
 	.assist-slider {
@@ -1023,10 +1060,23 @@
 		cursor: pointer;
 	}
 
+	/* Larghezza fissa: «Originale» e «C Potenzia» occupano lo stesso spazio, cosi'
+	   il cambio di livello non sposta i pulsanti accanto. */
 	.assist-level {
-		flex: none;
+		flex: 0 0 86px;
+		inline-size: 86px;
+		white-space: nowrap;
 		font-weight: 600;
 		color: var(--ink);
+	}
+
+	.assist-spinner-slot {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		width: 13px;
+		height: 13px;
 	}
 
 	.assist-spinner {
@@ -1036,7 +1086,7 @@
 		border: 2px solid var(--line-strong);
 		border-top-color: var(--ink-muted);
 		border-right-color: var(--ink-muted);
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		animation: assist-spin 900ms linear infinite;
 	}
 
@@ -1054,9 +1104,13 @@
 	}
 
 	@container (max-width: 480px) {
+		.assist-stack {
+			left: 6px;
+			right: 6px;
+		}
+
 		.assist-tray,
 		.assist-rewrite {
-			margin-inline: 6px;
 			padding: 6px 8px;
 			gap: 6px;
 		}

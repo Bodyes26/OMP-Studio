@@ -152,8 +152,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--line);
+		padding: var(--space-1) 0;
 	}
 
 	.job-header {
@@ -193,7 +192,7 @@
 	}
 
 	.job-id-btn:hover {
-		color: var(--accent, var(--ink));
+		color: var(--brand-ink);
 		text-decoration-color: currentColor;
 	}
 

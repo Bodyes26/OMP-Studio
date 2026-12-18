@@ -81,8 +81,8 @@
 <article class="plan-doc" aria-label={doc.request.title}>
 	<header class="pd-head">
 		<span class="pd-icon" aria-hidden="true"><IconPlan /></span>
-		<span class="pd-title">{doc.request.title}</span>
-		<span class="pd-path font-mono">{doc.request.planFilePath}</span>
+		<span class="pd-title ui-card-title" title={doc.request.title}>{doc.request.title}</span>
+		<span class="pd-path font-mono" title={doc.request.planFilePath}>{doc.request.planFilePath}</span>
 		<span class="pd-spacer"></span>
 		{#if reviewing && doc.request.localPath}
 			<button type="button" class="ui-button ui-button-secondary pd-open" onclick={openInEditor}>
@@ -90,7 +90,7 @@
 				{m.plan_doc_open_editor()}
 			</button>
 		{:else if statusLabel}
-			<span class="plan-badge" class:ok={doc.status === 'approved' || doc.status === 'saved'}>{statusLabel}</span>
+			<span class="ui-badge" class:ui-badge-success={doc.status === 'approved' || doc.status === 'saved'}>{statusLabel}</span>
 		{/if}
 	</header>
 
@@ -136,19 +136,19 @@
 				<h3 class="pd-h">
 					{section.heading}
 					{#if comments.length > 0}
-						<span class="plan-badge warn">{m.plan_doc_comments_count({ count: comments.length })}</span>
+						<span class="ui-badge ui-badge-warn">{m.plan_doc_comments_count({ count: comments.length })}</span>
 					{/if}
 					{#if deleted}
-						<span class="plan-badge">{m.plan_doc_deleted_badge()}</span>
+						<span class="ui-badge">{m.plan_doc_deleted_badge()}</span>
 					{/if}
 					{#if doc.bodies[section.id] !== undefined && doc.bodies[section.id] !== section.body}
-						<span class="plan-badge">{m.plan_doc_edited_badge()}</span>
+						<span class="ui-badge">{m.plan_doc_edited_badge()}</span>
 					{/if}
 				</h3>
 				{#if editing === section.id}
 					<textarea
 						id={`plan-ed-${doc.id}-${section.id}`}
-						class="pd-input pd-textarea font-mono"
+						class="ui-input pd-input pd-textarea font-mono"
 						bind:value={editDraft}
 						onkeydown={(e) => {
 							if (e.key === 'Escape') {
@@ -178,14 +178,16 @@
 						<span class="pd-cmt-icon" aria-hidden="true"><IconComment /></span>
 						<span class="pd-cmt-text">{comment}</span>
 						{#if reviewing}
-							<button
-								type="button"
-								class="pd-cmt-del"
-								aria-label={m.plan_doc_comment_remove()}
-								onclick={() => plan.removeComment(doc.id, section.id, index)}
-							>
-								<IconClose aria-hidden="true" />
-							</button>
+							<Tooltip text={m.plan_doc_comment_remove()}>
+								<button
+									type="button"
+									class="pd-cmt-del"
+									aria-label={m.plan_doc_comment_remove()}
+									onclick={() => plan.removeComment(doc.id, section.id, index)}
+								>
+									<IconClose aria-hidden="true" />
+								</button>
+							</Tooltip>
 						{/if}
 					</div>
 				{/each}
@@ -193,7 +195,7 @@
 					<div class="pd-row">
 						<input
 							id={`plan-cm-${doc.id}-${section.id}`}
-							class="pd-input"
+							class="ui-input pd-input"
 							placeholder={m.plan_doc_comment_placeholder({ section: section.heading })}
 							bind:value={commentDraft}
 							onkeydown={(e) => {
@@ -239,9 +241,6 @@
 		color: var(--ink-muted);
 	}
 	.pd-title {
-		font-size: 14px;
-		font-weight: 600;
-		color: var(--ink);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -292,13 +291,15 @@
 		position: absolute;
 		top: 6px;
 		right: 8px;
-		display: none;
+		display: flex;
 		gap: 2px;
+		opacity: 0.55;
+		transition: opacity var(--dur-fast) var(--ease-out);
 	}
 	.pd-sec.interactive:hover .pd-tools,
 	.pd-sec.interactive:focus-within .pd-tools,
 	.pd-sec.sel .pd-tools {
-		display: flex;
+		opacity: 1;
 	}
 	.pd-ib {
 		width: 26px;
@@ -389,43 +390,15 @@
 	}
 	.pd-input {
 		flex: 1;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-md);
-		padding: 6px 8px;
-		color: var(--ink);
-		font: inherit;
-		font-size: 12.5px;
-		outline: none;
 		min-width: 0;
-	}
-	.pd-input:focus {
-		border-color: var(--brand);
 	}
 	.pd-textarea {
 		display: block;
 		width: 100%;
-		box-sizing: border-box;
+		height: auto;
 		min-height: 110px;
-		font-size: 12px;
-		line-height: 18px;
+		padding: var(--space-1) var(--space-2);
+		line-height: 1.5;
 		resize: vertical;
-	}
-	.plan-badge {
-		font-size: 10.5px;
-		font-weight: 500;
-		padding: 1px 7px;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--line-strong);
-		color: var(--ink-muted);
-		white-space: nowrap;
-	}
-	.plan-badge.warn {
-		color: var(--warn);
-		border-color: color-mix(in srgb, var(--warn) 45%, transparent);
-	}
-	.plan-badge.ok {
-		color: var(--success);
-		border-color: color-mix(in srgb, var(--success) 40%, transparent);
 	}
 </style>

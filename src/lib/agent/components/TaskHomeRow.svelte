@@ -40,6 +40,7 @@
 		sameSchedule,
 		type ScheduleUndoRecord
 	} from '../homeRow.ts';
+	import { Lingering } from '../motionState.svelte';
 
 	let {
 		task,
@@ -110,9 +111,18 @@
 
 	let feedback = $state<FeedbackState | null>(null);
 	let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+	// Conserva il testo il tempo della piegatura in uscita: la riga si chiude
+	// invece di sparire di scatto e far saltare le righe successive.
+	const feedbackLinger = new Lingering<FeedbackState>();
+
+	$effect(() => {
+		feedbackLinger.update(feedback ?? undefined);
+	});
+
+	const shownFeedback = $derived(feedbackLinger.shown);
 
 	const undoAllowed = $derived.by(() => {
-		const current = feedback;
+		const current = shownFeedback;
 		if (!current) return false;
 		const now = Math.max(Date.now(), scheduleStore.now);
 		return resolveScheduleUndo(current.record, task, now).allowed;
@@ -158,7 +168,7 @@
 	}
 
 	function undoFeedback() {
-		const current = feedback;
+		const current = shownFeedback;
 		if (!current) return;
 		const now = Math.max(Date.now(), scheduleStore.now);
 		const verdict = resolveScheduleUndo(current.record, task, now);
@@ -204,6 +214,7 @@
 	$effect(() => {
 		return () => {
 			if (feedbackTimer) clearTimeout(feedbackTimer);
+			feedbackLinger.dispose();
 		};
 	});
 </script>
@@ -220,15 +231,18 @@
 >
 	<div class="row-line">
 		<div class="row-head">
-			{#if selecting}
-				<input
-					class="select"
-					type="checkbox"
-					checked={selected}
-					onchange={onToggle}
-					aria-label={m.home_row_select_aria({ title })}
-				/>
-			{/if}
+			<!-- Lo slot del checkbox resta sempre largo uguale: entrare in selezione non sposta il titolo. -->
+			<span class="row-check-slot" aria-hidden={!selecting}>
+				{#if selecting}
+					<input
+						class="ui-checkbox"
+						type="checkbox"
+						checked={selected}
+						onchange={onToggle}
+						aria-label={m.home_row_select_aria({ title })}
+					/>
+				{/if}
+			</span>
 			<button
 				bind:this={titleButton}
 				type="button"
@@ -236,16 +250,16 @@
 				onclick={handleTitleClick}
 				aria-label={titleAria}
 			>
-				<span class="title">{title}</span>
+				<span class="title" title={title}>{title}</span>
 				{#if preview}
-					<span class="preview">{preview}</span>
+					<span class="preview" title={preview}>{preview}</span>
 				{/if}
 			</button>
 		</div>
 
 		<div class="row-meta">
-			{#if !selecting && thumbnails.visible.length > 0}
-				<span class="mini">
+			{#if thumbnails.visible.length > 0}
+				<span class="mini" class:is-hidden={selecting} aria-hidden={selecting} inert={selecting}>
 					{#each thumbnails.visible as image, index (index)}
 						<button
 							type="button"
@@ -283,12 +297,12 @@
 			{/if}
 
 			<Tooltip text={modelBadge.tooltip} placement="top" offset={4}>
-				<span class="chip model" class:session={modelBadge.isSession}>
+				<button type="button" class="chip model" class:session={modelBadge.isSession}>
 					{#if modelBadge.provider}
 						<ProviderLogo provider={modelBadge.provider} size={11} />
 					{/if}
 					<span class="chip-text">{modelBadge.uncataloguedSelector ?? modelBadge.label}</span>
-				</span>
+				</button>
 			</Tooltip>
 
 			{#if scheduled}
@@ -297,7 +311,7 @@
 
 			{#each directiveParts.visible as directive (directive.id)}
 				<Tooltip text={directiveTooltip(directive)} placement="top" offset={4}>
-					<span class="chip mode">{directiveDisplayName(directive)}</span>
+					<button type="button" class="chip mode">{directiveDisplayName(directive)}</button>
 				</Tooltip>
 			{/each}
 
@@ -307,13 +321,15 @@
 					placement="top"
 					offset={4}
 				>
-					<span class="chip mode">+{directiveParts.extra.length}</span>
+					<button type="button" class="chip mode">+{directiveParts.extra.length}</button>
 				</Tooltip>
 			{/if}
 		</div>
 
-		{#if !selecting && isQueued}
-			<div class="row-actions">
+		<!-- Le azioni restano nel flusso anche in selezione: si spengono per
+		     opacita' invece di sparire, cosi' la riga non cambia misura. -->
+		{#if isQueued}
+			<div class="row-actions" class:is-hidden={selecting} aria-hidden={selecting} inert={selecting}>
 				<span class="schedule-slot" class:scheduled-slot={scheduled}>
 					<ScheduleMenu {task} align="right" onChanged={scheduleChanged} />
 				</span>
@@ -334,18 +350,24 @@
 		{/if}
 	</div>
 
-	<div class="feedback" class:has={feedback !== null} role="status" aria-live="polite">
-		<div class="feedback-inner">
-			{#if feedback}
-				<span class="feedback-text">{feedback.message}</span>
-				{#if undoAllowed}
-					<button type="button" class="undo" onclick={undoFeedback}>
-						{m.home_row_undo()}
-					</button>
-				{/if}
-			{/if}
+	{#if shownFeedback}
+		<div
+			class="feedback {feedbackLinger.leaving ? 'tray-out' : 'tray-in'}"
+			role="status"
+			aria-live="polite"
+		>
+			<div class="tray-fold-inner">
+				<div class="feedback-inner">
+					<span class="feedback-text">{shownFeedback.message}</span>
+					{#if undoAllowed}
+						<button type="button" class="undo" onclick={undoFeedback}>
+							{m.home_row_undo()}
+						</button>
+					{/if}
+				</div>
+			</div>
 		</div>
-	</div>
+	{/if}
 </div>
 
 <AnchoredConfirm
@@ -409,13 +431,15 @@
 		flex-basis: 100%;
 	}
 
-	.select {
+	/* Lo spazio del checkbox resta prenotato anche fuori dalla selezione:
+	   il titolo non si sposta quando si entra in modalita' multipla. */
+	.row-check-slot {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 		flex: none;
-		width: 15px;
-		height: 15px;
-		margin: 0 4px 0 0;
-		accent-color: var(--brand-ink);
-		cursor: pointer;
+		width: 16px;
+		margin-right: var(--space-1);
 	}
 
 	.text {
@@ -505,6 +529,12 @@
 		align-items: center;
 		gap: 4px;
 		flex: none;
+		transition: opacity var(--dur-fast) var(--ease-out);
+	}
+
+	.mini.is-hidden {
+		opacity: 0;
+		pointer-events: none;
 	}
 
 	.thumb {
@@ -515,7 +545,7 @@
 		padding: 0;
 		overflow: hidden;
 		border: 1px solid var(--line);
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 		background: var(--bg-overlay);
 		cursor: pointer;
 	}
@@ -558,6 +588,15 @@
 		white-space: nowrap;
 	}
 
+	/* I chip che aprono un Tooltip sono veri bottoni (fuoco da tastiera senza
+	   ruoli finti), ma restano visivamente delle etichette in linea. */
+	button.chip {
+		appearance: none;
+		border: 0;
+		font-family: var(--font-ui);
+		cursor: default;
+	}
+
 	.chip.model {
 		background: var(--bg-hover);
 		font-weight: 500;
@@ -591,6 +630,12 @@
 		align-items: center;
 		gap: 2px;
 		margin-left: auto;
+		transition: opacity var(--dur-fast) var(--ease-out);
+	}
+
+	.row-actions.is-hidden {
+		opacity: 0;
+		pointer-events: none;
 	}
 
 	.schedule-slot {
@@ -649,13 +694,6 @@
 		align-items: center;
 		gap: var(--space-2);
 		min-width: 0;
-		height: 0;
-		padding: 0 2px;
-		overflow: hidden;
-	}
-
-	.feedback.has .feedback-inner {
-		height: auto;
 		padding: 0 2px 5px;
 	}
 
@@ -669,7 +707,10 @@
 
 	.undo {
 		flex: none;
-		padding: 2px 4px;
+		display: inline-flex;
+		align-items: center;
+		min-height: 24px;
+		padding: 2px 6px;
 		border: 0;
 		border-radius: var(--radius-sm);
 		background: transparent;
@@ -694,11 +735,6 @@
 	}
 
 	@media (pointer: coarse) {
-		.select {
-			width: 20px;
-			height: 20px;
-		}
-
 		.play {
 			width: 44px;
 			height: 44px;

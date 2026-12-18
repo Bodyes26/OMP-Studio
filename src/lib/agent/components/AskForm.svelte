@@ -24,6 +24,8 @@
 		IconWarning
 	} from '#lib/icons.ts';
 	import Slider from '#lib/ui/Slider.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import AttachmentThumb, { type ComposerAttachment } from './AttachmentThumb.svelte';
 	import { isImageFile, prepareImage, extractImageFiles } from '../images';
 	import { agentUiHooks } from '../ui-context';
@@ -75,6 +77,7 @@
 	} = $props();
 
 	const hooks = agentUiHooks();
+	const formTitle = $derived(form.title || m.chat_v2_ask_title_single());
 
 	// Bozza locale reattiva per commit sincrono e protezione da corse asincrone.
 	// L'inizializzazione prende solo il primo valore: gli aggiornamenti esterni
@@ -269,6 +272,11 @@
 				updateMediaState(-leftover);
 			}
 		}
+	}
+
+	function openSectionFilePicker(e: MouseEvent) {
+		const row = (e.currentTarget as HTMLElement).closest('.note-row');
+		row?.querySelector<HTMLInputElement>('input.note-file-input')?.click();
 	}
 
 	function handleDropFiles(fieldName: string, e: DragEvent) {
@@ -867,37 +875,39 @@
 	class:expanded
 	class:compact
 	role="region"
-	aria-label={form.title || m.chat_v2_ask_title_single()}
+	aria-label={formTitle}
 	use:bindCardKeys
 >
 	<!-- Testata del modulo con titolo, azioni ed espansione -->
 	<header class="form-head">
 		<span class="head-icon" aria-hidden="true"><IconAsk /></span>
-		<h2 class="head-title">{form.title || m.chat_v2_ask_title_single()}</h2>
+		<h2 class="head-title ui-card-title" title={formTitle}>{formTitle}</h2>
 		<div class="head-actions">
-			<button
-				type="button"
-				class="head-btn"
-				onclick={() => (expanded = !expanded)}
-				title={expanded ? m.ask_form_collapse() : m.ask_form_expand()}
-				aria-label={expanded ? m.ask_form_collapse() : m.ask_form_expand()}
-			>
-				{#if expanded}
-					<IconChevronDown />
-				{:else}
-					<IconChevronUp />
-				{/if}
-			</button>
-			{#if onMinimize}
+			<Tooltip text={expanded ? m.ask_form_collapse() : m.ask_form_expand()}>
 				<button
 					type="button"
 					class="head-btn"
-					onclick={() => onMinimize()}
-					title={m.chat_v2_ask_minimize()}
-					aria-label={m.chat_v2_ask_minimize()}
+					onclick={() => (expanded = !expanded)}
+					aria-label={expanded ? m.ask_form_collapse() : m.ask_form_expand()}
 				>
-					<IconClose />
+					{#if expanded}
+						<IconChevronDown />
+					{:else}
+						<IconChevronUp />
+					{/if}
 				</button>
+			</Tooltip>
+			{#if onMinimize}
+				<Tooltip text={m.chat_v2_ask_minimize()}>
+					<button
+						type="button"
+						class="head-btn"
+						onclick={() => onMinimize()}
+						aria-label={m.chat_v2_ask_minimize()}
+					>
+						<IconClose />
+					</button>
+				</Tooltip>
 			{/if}
 		</div>
 	</header>
@@ -996,15 +1006,17 @@
 													}
 												}}
 											/>
-											<button
-												type="button"
-												class="picker-icon chev"
-												aria-label={m.ask_form_select_placeholder()}
-												onclick={(e) => {
-													const face = e.currentTarget.parentElement?.querySelector('input');
-													if (face instanceof HTMLElement) openPicker('select', field.name, face);
-												}}
-											><IconChevronDown /></button>
+											<Tooltip text={m.ask_form_select_placeholder()}>
+												<button
+													type="button"
+													class="picker-icon chev"
+													aria-label={m.ask_form_select_placeholder()}
+													onclick={(e) => {
+														const face = e.currentTarget.parentElement?.parentElement?.querySelector('input');
+														if (face instanceof HTMLElement) openPicker('select', field.name, face);
+													}}
+												><IconChevronDown /></button>
+											</Tooltip>
 										</div>
 										{#if field.multi && otherOn}
 											<input
@@ -1120,12 +1132,12 @@
 					<div class="section-note-dock">
 						<button
 							type="button"
-							class="note-toggle-btn"
+							class="ui-button ui-button-ghost ui-button-sm note-toggle-btn"
 							onclick={() => toggleSectionNote(targetField)}
 							aria-expanded={noteOpen}
 						>
 							{#if ann.note.trim() || ann.images.length > 0}
-								<IconNote />
+								<IconNote aria-hidden="true" />
 								<span class="note-btn-text">
 									{m.ask_form_notes_title()}
 									{#if ann.images.length > 0}
@@ -1133,60 +1145,66 @@
 									{/if}
 								</span>
 							{:else}
-								<IconPlus />
+								<IconPlus aria-hidden="true" />
 								<span class="note-btn-text">{m.ask_form_add_note_or_image()}</span>
 							{/if}
 						</button>
 
 						{#if noteOpen}
 							<div class="note-drawer">
-								<textarea
-									class="ui-input note-textarea"
-									rows="2"
-									placeholder={m.ask_note_placeholder()}
-									value={ann.note}
-									oninput={(e) => setNoteText(targetField, e.currentTarget.value)}
-								></textarea>
+								<div class="note-row">
+									<textarea
+										class="ui-input note-input note-textarea"
+										rows="1"
+										aria-label={m.ask_note_placeholder()}
+										placeholder={m.ask_note_placeholder()}
+										value={ann.note}
+										oninput={(e) => setNoteText(targetField, e.currentTarget.value)}
+									></textarea>
 
-								<!-- Area gestione allegati immagine -->
-								{#if supportsImages}
-									<div class="note-attach-bar">
-										<label class="attach-file-btn">
-											<input
-												type="file"
-												accept="image/png,image/jpeg,image/webp,image/gif"
-												multiple
-												class="hidden-file-input"
-												onchange={(e) => {
-													const files = Array.from(e.currentTarget.files || []);
-													if (files.length > 0) void handleFilesUpload(targetField, files);
-													e.currentTarget.value = '';
-												}}
-											/>
-											<IconAttach />
+									<!-- Area gestione allegati immagine -->
+									{#if supportsImages}
+										<input
+											type="file"
+											accept="image/png,image/jpeg,image/webp,image/gif"
+											multiple
+											class="sr-only note-file-input"
+											tabindex="-1"
+											aria-hidden="true"
+											onchange={(e) => {
+												const files = Array.from(e.currentTarget.files || []);
+												if (files.length > 0) void handleFilesUpload(targetField, files);
+												e.currentTarget.value = '';
+											}}
+										/>
+										<button
+											type="button"
+											class="ui-button ui-button-ghost ui-button-sm note-attach-btn"
+											onclick={openSectionFilePicker}
+										>
+											<IconAttach aria-hidden="true" />
 											<span>{m.ask_attach_image()}</span>
-										</label>
-
+										</button>
 										{#if mediaPending > 0}
 											<span class="prep-indicator text-shimmer">
 												{m.ask_form_image_preparing()}
 											</span>
 										{/if}
-									</div>
-
-									{#if ann.images.length > 0}
-										<div class="attach-thumbs-grid" role="list" aria-label={m.ask_images_aria()}>
-											{#each ann.images as img, iIdx (iIdx)}
-												<div role="listitem">
-													<AttachmentThumb
-														attachment={toAttachment(img, iIdx)}
-														onRemove={() => removeImage(targetField, iIdx)}
-														onOpen={() => hooks.openImage(img.data, img.mimeType)}
-													/>
-												</div>
-											{/each}
-										</div>
 									{/if}
+								</div>
+
+								{#if supportsImages && ann.images.length > 0}
+									<div class="attach-thumbs-grid" role="list" aria-label={m.ask_images_aria()}>
+										{#each ann.images as img, iIdx (iIdx)}
+											<div role="listitem">
+												<AttachmentThumb
+													attachment={toAttachment(img, iIdx)}
+													onRemove={() => removeImage(targetField, iIdx)}
+													onOpen={() => hooks.openImage(img.data, img.mimeType)}
+												/>
+											</div>
+										{/each}
+									</div>
 								{/if}
 
 								<!-- Errore specifico per la sezione note/allegati con pulsante di rimozione esplicita -->
@@ -1194,15 +1212,16 @@
 									<div class="section-error-banner" role="alert">
 										<IconWarning aria-hidden="true" />
 										<span class="error-msg">{sectionError}</span>
-										<button
-											type="button"
-											class="error-dismiss-btn"
-											onclick={() => clearFieldError(targetField)}
-											title="Rimuovi errore"
-											aria-label="Rimuovi errore"
-										>
-											<IconClose />
-										</button>
+										<Tooltip text={m.ask_form_remove_error()}>
+											<button
+												type="button"
+												class="error-dismiss-btn"
+												onclick={() => clearFieldError(targetField)}
+												aria-label={m.ask_form_remove_error()}
+											>
+												<IconClose />
+											</button>
+										</Tooltip>
 									</div>
 								{/if}
 							</div>
@@ -1313,13 +1332,17 @@
 		{@const selected = String(localDraft.data[openField.name] ?? '')}
 		<div class="picker-pop cal" bind:this={popEl} role="dialog" aria-label={plain(openField.label)} tabindex="-1">
 			<div class="cal-head">
-				<button type="button" class="cal-nav" aria-label={m.ask_form_prev_month()} onclick={() => shiftMonth(-1)}>
-					<IconChevronLeft />
-				</button>
+				<Tooltip text={m.ask_form_prev_month()}>
+					<button type="button" class="cal-nav" aria-label={m.ask_form_prev_month()} onclick={() => shiftMonth(-1)}>
+						<IconChevronLeft />
+					</button>
+				</Tooltip>
 				<strong>{monthTitle(dateCursor.y, dateCursor.m)}</strong>
-				<button type="button" class="cal-nav" aria-label={m.ask_form_next_month()} onclick={() => shiftMonth(1)}>
-					<IconChevronRight />
-				</button>
+				<Tooltip text={m.ask_form_next_month()}>
+					<button type="button" class="cal-nav" aria-label={m.ask_form_next_month()} onclick={() => shiftMonth(1)}>
+						<IconChevronRight />
+					</button>
+				</Tooltip>
 			</div>
 			<div class="cal-grid">
 				{#each weekdays as day, index (index)}
@@ -1358,7 +1381,7 @@
 		<div class="foot-left">
 			<button
 				type="button"
-				class="ui-button-secondary"
+				class="ui-button ui-button-secondary"
 				disabled={isSubmitting}
 				onclick={() => void onCancel()}
 			>
@@ -1366,7 +1389,7 @@
 			</button>
 			<button
 				type="button"
-				class="ui-button-ghost"
+				class="ui-button ui-button-ghost"
 				disabled={isBlocked}
 				onclick={() => void handleDelegate()}
 				title={m.chat_v2_ask_decide_title()}
@@ -1378,12 +1401,12 @@
 		<div class="foot-right">
 			<button
 				type="button"
-				class="ui-button-primary"
+				class="ui-button ui-button-primary"
 				disabled={isBlocked}
 				onclick={() => void handleSubmit()}
 			>
 				<span>{m.ask_form_submit()}</span>
-				<kbd class="ui-kbd">Ctrl+↵</kbd>
+				<kbd class="ui-kbd">{IS_MAC ? '⌘+↵' : 'Ctrl+↵'}</kbd>
 			</button>
 		</div>
 	</footer>
@@ -1413,7 +1436,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		padding: 10px 14px;
+		padding: var(--space-3) var(--space-4);
 		border-bottom: 1px solid var(--line);
 		flex-shrink: 0;
 	}
@@ -1424,9 +1447,6 @@
 	}
 	.head-title {
 		margin: 0;
-		font-size: var(--text-title);
-		font-weight: 550;
-		color: var(--ink);
 		flex: 1;
 		min-width: 0;
 		overflow: hidden;
@@ -1461,7 +1481,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 8px 14px;
+		padding: var(--space-2) var(--space-4);
 		background: color-mix(in oklab, var(--danger) 12%, transparent);
 		color: var(--danger);
 		font-size: var(--text-caption);
@@ -1729,22 +1749,9 @@
 		font-weight: 600;
 	}
 
-	.ui-input {
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		color: var(--ink);
-		font-family: inherit;
-		font-size: var(--text-body);
-		padding: 6px 10px;
-		min-width: 0;
-		outline: none;
-		transition: border-color var(--dur-fast) var(--ease-out);
-	}
-	.ui-input:focus {
-		border-color: var(--brand-ink);
-	}
 	.field-textarea {
+		height: auto;
+		padding: var(--space-1) var(--space-2);
 		resize: vertical;
 		min-height: 64px;
 	}
@@ -1769,7 +1776,7 @@
 		place-items: center;
 		border: 1.5px solid var(--ink-faint);
 		background: var(--bg-sunken);
-		transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+		transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
 	}
 	.choice-mark.ring { border-radius: 50%; }
 	.choice-mark.box { border-radius: var(--radius-sm); }
@@ -1779,7 +1786,7 @@
 		border-radius: 50%;
 		background: var(--on-brand);
 		transform: scale(0);
-		transition: transform 160ms var(--ease-out);
+		transition: transform var(--dur-base) var(--ease-out);
 	}
 	.ask-opt:has(.choice-sr:checked) .choice-mark,
 	.picker-row.on .choice-mark {
@@ -1796,12 +1803,11 @@
 		stroke-linejoin: round;
 		stroke-dasharray: 14;
 		stroke-dashoffset: 14;
-		transition: stroke-dashoffset 160ms var(--ease-out);
+		transition: stroke-dashoffset var(--dur-base) var(--ease-out);
 	}
 	.ask-opt:has(.choice-sr:checked) .choice-mark path,
 	.picker-row.on .choice-mark path { stroke-dashoffset: 0; }
-	.other-inline,
-	.other-follow {
+	.other-inline {
 		width: 100%;
 		border: 0;
 		background: transparent;
@@ -1811,18 +1817,7 @@
 		font-size: var(--text-label);
 		font-weight: 500;
 		color: var(--ink);
-		outline: none;
 	}
-	.other-follow {
-		height: 30px;
-		padding: 0 8px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		font-size: var(--text-body);
-		font-weight: 400;
-	}
-	.other-follow:focus { border-color: var(--brand); }
 	.picker-field { position: relative; }
 	.picker-face {
 		width: 100%;
@@ -1842,9 +1837,16 @@
 		pointer-events: none;
 		--icon-size: 15px;
 	}
-	button.picker-icon {
-		width: 28px;
+	.picker-field :global(.tooltip-wrapper) {
+		position: absolute;
 		right: 1px;
+		top: 0;
+		height: 30px;
+	}
+	button.picker-icon {
+		position: static;
+		width: 28px;
+		height: 30px;
 		border: 0;
 		background: transparent;
 		padding: 0;
@@ -1855,7 +1857,7 @@
 	.picker-icon.chev { transition: transform var(--dur-base) var(--ease-out); }
 	.picker-pop {
 		position: fixed;
-		z-index: 40;
+		z-index: var(--z-overlay);
 		background: var(--bg-overlay);
 		border: 1px solid var(--line-strong);
 		border-radius: var(--radius-lg);
@@ -1943,65 +1945,42 @@
 		gap: 6px;
 	}
 	.note-toggle-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
 		align-self: flex-start;
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-md);
-		padding: 4px 8px;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		cursor: pointer;
 		--icon-size: 13px;
-		transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-	}
-	.note-toggle-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
 	}
 	.note-drawer {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
-		padding: 8px 10px;
-		background: color-mix(in oklab, var(--bg-sunken) 70%, transparent);
-		border: 1px dashed var(--line);
-		border-radius: var(--radius-md);
+		gap: var(--space-2);
 	}
-	.note-textarea {
-		width: 100%;
-		resize: vertical;
-		font-size: var(--text-caption);
-	}
-	.note-attach-bar {
+	.note-row {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: var(--space-2);
+		min-width: 0;
 	}
-	.attach-file-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		padding: 3px 8px;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		cursor: pointer;
+	.note-input {
+		flex: 1;
+		min-width: 0;
+	}
+	.note-textarea {
+		height: auto;
+		min-height: 30px;
+		max-height: 112px;
+		padding: var(--space-1) var(--space-2);
+		line-height: 1.45;
+		resize: none;
+		overflow-y: auto;
+		field-sizing: content;
+		scrollbar-gutter: stable;
+	}
+	.note-attach-btn {
+		flex-shrink: 0;
+		white-space: nowrap;
 		--icon-size: 13px;
-		transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-	}
-	.attach-file-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-	.hidden-file-input {
-		display: none;
 	}
 	.prep-indicator {
+		flex-shrink: 0;
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 	}
@@ -2046,8 +2025,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
-		padding: 10px 14px;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-4);
 		border-top: 1px solid var(--line);
 		background: color-mix(in oklab, var(--bg-raised) 92%, var(--bg-base));
 		border-radius: 0 0 var(--radius-2xl) var(--radius-2xl);
@@ -2057,67 +2037,19 @@
 	.foot-right {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 8px;
 	}
-
-	.ui-button-primary,
-	.ui-button-secondary,
-	.ui-button-ghost {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		border-radius: var(--radius-md);
-		font-size: var(--text-caption);
-		font-weight: 500;
-		padding: 5px 14px;
-		cursor: pointer;
-		transition: background var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+	.foot-right {
+		margin-left: auto;
 	}
-	.ui-button-primary {
-		background: var(--brand);
-		color: var(--on-brand);
-		border: 1px solid transparent;
+	.form-foot .ui-button {
+		white-space: nowrap;
 	}
-	.ui-button-primary:hover:not(:disabled) {
-		opacity: 0.92;
-	}
-	.ui-button-primary:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
-	}
-	.ui-button-secondary {
-		background: transparent;
-		border: 1px solid var(--line);
-		color: var(--ink);
-	}
-	.ui-button-secondary:hover:not(:disabled) {
-		background: var(--bg-hover);
-	}
-	.ui-button-secondary:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
-	}
-	.ui-button-ghost {
-		background: transparent;
-		border: 1px solid transparent;
-		color: var(--ink-muted);
-	}
-	.ui-button-ghost:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-	.ui-button-ghost:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
-	}
-	.ui-kbd {
-		background: color-mix(in oklab, var(--on-brand) 15%, transparent);
+	.form-foot .ui-button-primary .ui-kbd {
 		color: inherit;
-		border-radius: var(--radius-sm);
-		padding: 1px 4px;
-		font-size: 10px;
-		font-family: var(--font-mono);
+		border-color: currentColor;
+		opacity: 0.7;
 	}
 
 	/* Dentro la sagoma del composer il modulo sostituisce l'editor: niente

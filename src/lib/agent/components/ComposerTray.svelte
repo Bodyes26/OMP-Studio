@@ -13,25 +13,23 @@
 	import { onDestroy } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { AutoOpen, Lingering, motionReduced } from '../motionState.svelte';
-	import type { AgentProgress, Goal, TodoItem, TodoPhase } from '../wire';
+	import type { AgentProgress, TodoItem, TodoPhase } from '../wire';
 	import { describeSubagentActivity, formatTrayDuration } from '../subagentActivity';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import GoalTray from './GoalTray.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
 	import { flip } from 'svelte/animate';
 	import { scale } from 'svelte/transition';
 	import {
 		IconAside,
+		IconChevronDown,
 		IconChevronRight,
-		IconChevronUp,
 		IconClose,
 		IconLoop,
 		IconQueue,
 		IconSchedule,
 		IconSubagents,
-		IconStop,
-		IconTarget
+		IconStop
 	} from '#lib/icons.ts';
 
 	export interface QuestionMinimized {
@@ -73,10 +71,6 @@
 		onOpenSubagent,
 		onCancelSubagent,
 		quota,
-		goal = null,
-		onPauseGoal,
-		onResumeGoal,
-		onDropGoal,
 		btw
 	} = $props<{
 		phases?: TodoPhase[];
@@ -89,10 +83,6 @@
 		onOpenSubagent?: (id: string) => void;
 		onCancelSubagent?: (id: string) => void;
 		quota?: QuotaTrayInfo;
-		goal?: Goal | null;
-		onPauseGoal?: () => void;
-		onResumeGoal?: () => void;
-		onDropGoal?: () => void;
 		btw?: BtwTrayInfo;
 	}>();
 
@@ -160,22 +150,18 @@
 	}
 
 	// --- Visibilita' superfici (solo popolate) ---
-	const hasGoal = $derived(goal !== null && goal !== undefined && goal.status !== 'dropped');
 	const hasTodo = $derived(phases.length > 0 && totalCount > 0);
 	const hasSubs = $derived(subagents.length > 0);
 	const hasQueue = $derived(queue !== undefined && queueCount > 0);
 	const asking = $derived(questionOpen || questionMinimized !== undefined);
 	let quotaDetailsOpen = $state(false);
-	const hasSections = $derived(hasGoal || hasTodo || hasSubs || hasQueue);
-	const hasSurfaces = $derived(hasTodo || hasSubs || hasQueue || hasGoal);
+	const hasSections = $derived(hasTodo || hasSubs || hasQueue);
+	const hasSurfaces = $derived(hasTodo || hasSubs || hasQueue);
 	// Compatto solo a scheda aperta: ridotta, la domanda e' gia' una riga
 	// d'attenzione e le superfici tornano consultabili.
 	const compactForAsk = $derived(questionOpen && questionMinimized === undefined && hasSections);
 	const compactSummaryText = $derived.by(() => {
 		const parts: string[] = [];
-		if (hasGoal && goal) {
-			parts.push(`${m.chat_v2_tray_goal_title()}: ${goal.status}`);
-		}
 		if (hasSubs) {
 			const label = subLive ? m.chat_v2_tray_subagents_running() : m.chat_v2_tray_subagents_completed();
 			parts.push(`${label} ${subDoneCount}/${subagents.length}`);
@@ -192,12 +178,11 @@
 	// Una sola superficie aperta alla volta. Todo, subagenti e obiettivo partono
 	// chiusi; la coda si apre da sola solo se e' l'unica superficie e non c'e'
 	// una domanda aperta, cosi' resta visibile lo stato del turno.
-	type DockPanel = 'goal' | 'todo' | 'subs' | 'queue';
+	type DockPanel = 'todo' | 'subs' | 'queue';
 	let manualPanel = $state<Exclude<DockPanel, 'queue'> | null>(null);
 	const queueOpen = new AutoOpen(false);
 
 	const activePanel = $derived.by((): DockPanel | null => {
-		if (manualPanel === 'goal' && hasGoal) return 'goal';
 		if (manualPanel === 'todo' && hasTodo) return 'todo';
 		if (manualPanel === 'subs' && hasSubs) return 'subs';
 		if (queueOpen.open && hasQueue) return 'queue';
@@ -205,12 +190,11 @@
 	});
 
 	$effect.pre(() => {
-		if (manualPanel === 'goal' && !hasGoal) manualPanel = null;
 		if (manualPanel === 'todo' && !hasTodo) manualPanel = null;
 		if (manualPanel === 'subs' && !hasSubs) manualPanel = null;
 	});
 	$effect.pre(() => {
-		queueOpen.sync(hasQueue && !hasTodo && !hasSubs && !hasGoal && !asking && !compactForAsk);
+		queueOpen.sync(hasQueue && !hasTodo && !hasSubs && !asking && !compactForAsk);
 	});
 
 	function togglePanel(panel: DockPanel) {
@@ -236,7 +220,6 @@
 	// Voci della barra: compaiono solo se la superficie ha dati reali.
 	const dockTabs = $derived.by(() => {
 		const tabs: { id: DockPanel; label: string; count: string }[] = [];
-		if (hasGoal) tabs.push({ id: 'goal', label: m.chat_v2_tray_goal_title(), count: '' });
 		if (hasTodo) {
 			tabs.push({
 				id: 'todo',
@@ -280,7 +263,6 @@
 	});
 
 	// Lingering per uscita con chiusura in altezza.
-	const goalLinger = new Lingering<Goal>();
 	const todoLinger = new Lingering<TodoPhase[]>();
 	const subsLinger = new Lingering<AgentProgress[]>();
 	const queueLinger = new Lingering<number>();
@@ -289,7 +271,6 @@
 	const panelLinger = new Lingering<DockPanel>();
 
 	$effect(() => {
-		goalLinger.update(hasGoal && goal ? goal : undefined);
 		todoLinger.update(hasTodo ? phases : undefined);
 	});
 	$effect(() => {
@@ -308,7 +289,6 @@
 		panelLinger.update(activePanel ?? undefined);
 	});
 	onDestroy(() => {
-		goalLinger.dispose();
 		todoLinger.dispose();
 		subsLinger.dispose();
 		queueLinger.dispose();
@@ -319,8 +299,6 @@
 
 	const panelLabel = $derived.by(() => {
 		switch (panelLinger.shown) {
-			case 'goal':
-				return m.chat_v2_tray_goal_title();
 			case 'todo':
 				return m.chat_v2_tray_todo_title();
 			case 'subs':
@@ -335,7 +313,6 @@
 	const anyShown = $derived(
 		quota !== undefined ||
 			compactForAsk ||
-			goalLinger.shown !== undefined ||
 			todoLinger.shown !== undefined ||
 			subsLinger.shown !== undefined ||
 			queueLinger.shown !== undefined ||
@@ -346,7 +323,6 @@
 		anyShown &&
 			!quota &&
 			!compactForAsk &&
-			(goalLinger.shown === undefined || goalLinger.leaving) &&
 			(todoLinger.shown === undefined || todoLinger.leaving) &&
 			(subsLinger.shown === undefined || subsLinger.leaving) &&
 			(queueLinger.shown === undefined || queueLinger.leaving) &&
@@ -418,18 +394,20 @@
 											>
 												{m.chat_v2_tray_quota_details()}
 												<span class="dock-chevron" class:open={quotaDetailsOpen} aria-hidden="true">
-													<IconChevronUp />
+													<IconChevronDown />
 												</span>
 											</button>
 										{/if}
-										<button
-											type="button"
-											class="quota-dismiss-btn"
-											aria-label={m.chat_v2_tray_quota_dismiss()}
-											onclick={quota.onDismiss}
-										>
-											<IconClose aria-hidden="true" />
-										</button>
+										<Tooltip text={m.chat_v2_tray_quota_dismiss()} placement="top" offset={4}>
+											<button
+												type="button"
+												class="quota-dismiss-btn ui-button ui-button-ghost ui-button-sm"
+												aria-label={m.chat_v2_tray_quota_dismiss()}
+												onclick={quota.onDismiss}
+											>
+												<IconClose aria-hidden="true" />
+											</button>
+										</Tooltip>
 									</div>
 								</div>
 								{#if quotaDetailsOpen && (quota.message || quota.diagnostic)}
@@ -454,13 +432,13 @@
 				{#if compactForAsk}
 					<!-- Traccia compatta con domanda aperta: solo lettura, nessun
 					     controllo finto; la scheda domanda sostituisce il composer. -->
-					<div class="dock-block compact-trace-row" role="status" aria-label={compactSummaryText}>
+					<div class="dock-block compact-trace-row" role="status" aria-label={compactSummaryText} title={compactSummaryText}>
 						{#if hasSubs}
 							<span class="compact-part">
 								{#if subLive}
-									<span class="text-shimmer">{m.chat_v2_tray_subagents_running()}</span>
+									<span class="compact-label text-shimmer">{m.chat_v2_tray_subagents_running()}</span>
 								{:else}
-									<span>{m.chat_v2_tray_subagents_completed()}</span>
+									<span class="compact-label">{m.chat_v2_tray_subagents_completed()}</span>
 								{/if}
 								<span class="compact-count">{subDoneCount}/{subagents.length}</span>
 							</span>
@@ -470,7 +448,7 @@
 						{/if}
 						{#if hasTodo}
 							<span class="compact-part">
-								<span>{m.chat_v2_tray_todo_title()}</span>
+								<span class="compact-label">{m.chat_v2_tray_todo_title()}</span>
 								<span class="compact-count">{completedCount}/{totalCount}</span>
 							</span>
 						{/if}
@@ -479,7 +457,7 @@
 						{/if}
 						{#if hasQueue}
 							<span class="compact-part">
-								<span>{m.chat_v2_tray_queue_title()}</span>
+								<span class="compact-label">{m.chat_v2_tray_queue_title()}</span>
 								<span class="compact-count">{queueCount}</span>
 							</span>
 						{/if}
@@ -489,81 +467,77 @@
 						<div class="dock-block dock-bar">
 							<div class="dock-tabs" role="group" aria-label={m.chat_v2_tray_aria_label()}>
 								{#each dockTabs as tab (tab.id)}
-									<button
-										type="button"
-										id={`${dockId}-tab-${tab.id}`}
-										class="dock-tab"
-										aria-expanded={activePanel === tab.id}
-										aria-controls={activePanel === tab.id ? `${dockId}-panel` : undefined}
-										onclick={() => togglePanel(tab.id)}
-										animate:flip={{ duration: motionReduced() ? 0 : 180 }}
-										in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
-										out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
-									>
-										{#if tab.id === 'goal'}
-											<span class="dock-tab-icon" aria-hidden="true"><IconTarget /></span>
-										{:else if tab.id === 'todo'}
-											<svg viewBox="0 0 18 18" class="dock-ring" aria-hidden="true">
-												<circle cx="9" cy="9" r="7" class="dock-ring-bg" />
-												<circle
-													cx="9"
-													cy="9"
-													r="7"
-													class="dock-ring-fg"
-													stroke-dasharray={ringCircumference}
-													stroke-dashoffset={ringCircumference * (1 - ringValue)}
-												/>
-											</svg>
-										{:else if tab.id === 'subs'}
-											<span class="dock-tab-icon" aria-hidden="true"><IconSubagents /></span>
-										{:else if tab.id === 'queue'}
-											<span class="dock-tab-icon" aria-hidden="true"><IconQueue /></span>
-										{/if}
-										<span class="dock-tab-title">{tab.label}</span>
-										{#if tab.count}
-											<span class="dock-tab-count">{tab.count}</span>
-										{/if}
-										{#if tab.id === 'todo' && reminder}
-											<span
-												class="dock-badge-reminder"
-												class:stalled={reminder.attempt >= reminder.max}
-												title={m.chat_v2_tray_reminder_title({ attempt: reminder.attempt, max: reminder.max })}
-											>
-												<span class="dock-reminder-icon" aria-hidden="true"><IconLoop /></span>
-												{reminder.attempt}/{reminder.max}
-											</span>
-										{/if}
-										{#if tab.id === 'subs' && waitingCount > 0}
-											<span class="dock-badge-waiting">
-												{m.chat_v2_tray_subagents_waiting({ count: waitingCount })}
-											</span>
-										{/if}
-										<span class="dock-chevron" class:open={activePanel === tab.id} aria-hidden="true">
-											<IconChevronUp />
+								<button
+									type="button"
+									id={`${dockId}-tab-${tab.id}`}
+									data-tab={tab.id}
+									class="dock-tab"
+									title={tab.label}
+									aria-expanded={activePanel === tab.id}
+									aria-controls={activePanel === tab.id ? `${dockId}-panel` : undefined}
+									onclick={() => togglePanel(tab.id)}
+									animate:flip={{ duration: motionReduced() ? 0 : 180 }}
+									in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
+									out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
+								>
+									{#if tab.id === 'todo'}
+										<svg viewBox="0 0 18 18" class="dock-ring" aria-hidden="true">
+											<circle cx="9" cy="9" r="7" class="dock-ring-bg" />
+											<circle
+												cx="9"
+												cy="9"
+												r="7"
+												class="dock-ring-fg"
+												stroke-dasharray={ringCircumference}
+												stroke-dashoffset={ringCircumference * (1 - ringValue)}
+											/>
+										</svg>
+									{:else if tab.id === 'subs'}
+										<span class="dock-tab-icon" aria-hidden="true"><IconSubagents /></span>
+									{:else if tab.id === 'queue'}
+										<span class="dock-tab-icon" aria-hidden="true"><IconQueue /></span>
+									{/if}
+									<span class="dock-tab-title">{tab.label}</span>
+									{#if tab.count}
+										<span class="dock-tab-count">{tab.count}</span>
+									{/if}
+									{#if tab.id === 'todo' && reminder}
+										<span
+											class="dock-badge-reminder"
+											class:stalled={reminder.attempt >= reminder.max}
+											title={m.chat_v2_tray_reminder_title({ attempt: reminder.attempt, max: reminder.max })}
+										>
+											<span class="dock-reminder-icon" aria-hidden="true"><IconLoop /></span>
+											{reminder.attempt}/{reminder.max}
 										</span>
-									</button>
+									{/if}
+									{#if tab.id === 'subs' && waitingCount > 0}
+										<span class="dock-badge-waiting">
+											{m.chat_v2_tray_subagents_waiting({ count: waitingCount })}
+										</span>
+									{/if}
+									<span class="dock-chevron" class:open={activePanel === tab.id} aria-hidden="true">
+										<IconChevronDown />
+									</span>
+								</button>
 								{/each}
 							</div>
-							{#if dockStatusText}
-								<span class="dock-status" title={dockStatusText}>
-									<span class="dock-status-text">{dockStatusText}</span>
-								</span>
-							{/if}
+				{#if dockStatusText}
+					<Tooltip text={dockStatusText} placement="top" offset={6}>
+						<span class="dock-status">
+							<span class="dock-status-dot" aria-hidden="true"></span>
+							<span class="dock-status-text">{dockStatusText}</span>
+						</span>
+					</Tooltip>
+				{/if}
 						</div>
 					{/if}
 
 					{#if panelLinger.shown !== undefined}
 						<div class="dock-block dock-panel-wrap" class:tray-out={panelLinger.leaving} class:tray-in={!panelLinger.leaving}>
 							<div class="tray-fold-inner">
-								<div class="dock-panel" id={`${dockId}-panel`} role="region" aria-label={panelLabel}>
-									{#if panelLinger.shown === 'goal' && goalLinger.shown}
-										<GoalTray
-											goal={goalLinger.shown}
-											onPause={onPauseGoal}
-											onResume={onResumeGoal}
-											onDrop={onDropGoal}
-										/>
-									{:else if panelLinger.shown === 'todo' && todoLinger.shown}
+					<div class="dock-panel" id={`${dockId}-panel`} role="region" aria-label={panelLabel}>
+						{#if panelLinger.shown === 'todo' && todoLinger.shown}
 										{#each todoLinger.shown as phase, pIdx (phase.id ?? phase.name ?? pIdx)}
 											{@const tasks = phase.tasks ?? []}
 											{#if tasks.length > 0}
@@ -711,7 +685,7 @@
 											? m.btw_tray_ready()
 											: m.btw_tray_stopped()}
 								</span>
-								<button type="button" class="ui-button ui-button-secondary btw-row-open" onclick={() => aside.onOpen()}>
+								<button type="button" class="ui-button ui-button-secondary ui-button-sm btw-row-open" onclick={() => aside.onOpen()}>
 									{m.btw_tray_open()}
 								</button>
 								<Tooltip text={m.btw_tray_dismiss()} placement="top" offset={4}>
@@ -755,55 +729,66 @@
 	.dock-bar {
 		display: flex;
 		align-items: center;
-		flex-wrap: wrap;
-		gap: 4px 8px;
+		/* Una sola riga sempre: la barra non cambia altezza durante il turno. */
+		flex-wrap: nowrap;
+		gap: var(--space-2);
 		min-width: 0;
-		padding: 5px 8px;
+		min-height: 34px;
+		padding: 5px var(--space-3);
 	}
 	.dock-tabs {
 		display: flex;
 		align-items: center;
-		flex-wrap: wrap;
-		gap: 2px;
+		flex: 1 1 auto;
+		flex-wrap: nowrap;
+		gap: var(--space-1);
 		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.dock-tabs::-webkit-scrollbar {
+		display: none;
 	}
 	.dock-tab {
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
+		flex: none;
+		box-sizing: border-box;
 		height: 24px;
 		max-width: 100%;
-		padding: 0 7px;
-		border: 0;
+		padding: 0 var(--space-2);
+		/* Bordo e fondo a riposo: le linguette si leggono come pulsanti anche
+		   senza hover, invece di sembrare testo accanto allo stato. */
+		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
-		background: transparent;
+		background: var(--bg-base);
 		color: var(--ink-muted);
 		font-family: var(--font-ui);
-		font-size: var(--text-xs);
-		font-weight: 500;
+		font-size: var(--text-label);
+		font-weight: 600;
 		white-space: nowrap;
 		cursor: pointer;
 		min-width: 0;
 		--icon-size: 14px;
 		transition:
 			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out),
 			color var(--dur-fast) var(--ease-out);
 	}
 	.dock-tab:hover {
 		background: var(--bg-hover);
+		border-color: var(--line-strong);
 		color: var(--ink);
 	}
 	.dock-tab[aria-expanded='true'] {
 		background: color-mix(in oklch, var(--brand) 12%, transparent);
+		border-color: color-mix(in oklch, var(--brand) 45%, var(--line));
 		color: var(--ink);
 	}
 	.dock-tab[aria-expanded='true'] .dock-tab-icon,
 	.dock-tab[aria-expanded='true'] .dock-ring-fg {
 		color: var(--brand-ink);
-	}
-	.dock-tab:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
 	}
 	.dock-tab-icon {
 		display: inline-grid;
@@ -817,10 +802,17 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
+	/* «Subagenti al lavoro» e «Subagenti completati» si alternano: lo slot
+	   resta largo per il piu' lungo cosi' la linguetta non cambia misura. */
+	.dock-tab[data-tab='subs'] .dock-tab-title {
+		min-width: 20ch;
+	}
 	.dock-tab-count {
 		flex-shrink: 0;
+		min-width: 5ch;
+		text-align: right;
 		font-family: var(--font-mono);
-		font-size: var(--text-caption);
+		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
 	}
@@ -837,7 +829,10 @@
 	}
 	.dock-ring-fg {
 		fill: none;
-		stroke: var(--ink);
+		/* currentColor lascia che la regola dello stato attivo porti l'anello
+		   a --brand-ink insieme a icona e sfondo. */
+		stroke: currentColor;
+		color: var(--ink);
 		stroke-width: 2.4;
 		stroke-linecap: round;
 		/* Completato resta --ink: l'anello chiuso basta, il verde e' solo per gli esiti. */
@@ -891,16 +886,36 @@
 		font-weight: 600;
 		white-space: nowrap;
 	}
-	.dock-status {
-		flex: 1 1 96px;
+	/* Etichetta di stato distinta dai tab: fascia a larghezza fissa, tipografia
+	   meta, filetto verticale e punto; il testo completo vive nel Tooltip. */
+	.dock-bar :global(.tooltip-wrapper) {
+		flex: 0 0 clamp(8ch, 34%, 24ch);
 		min-width: 0;
 		display: flex;
-		justify-content: flex-end;
+		font-size: var(--text-meta);
+	}
+	.dock-status {
+		width: 100%;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding-left: var(--space-2);
+		border-left: 1px solid var(--line);
 		overflow: hidden;
-		font-size: var(--text-trace);
+		font-family: var(--font-ui);
+		font-size: var(--text-meta);
 		color: var(--ink-muted);
 	}
+	.dock-status-dot {
+		width: 6px;
+		height: 6px;
+		flex: none;
+		border-radius: var(--radius-full);
+		background: var(--brand-ink);
+	}
 	.dock-status-text {
+		flex: 1;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -909,6 +924,7 @@
 	.dock-panel {
 		max-height: min(23vh, 12rem);
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		scrollbar-width: thin;
 		padding: 4px 10px 8px;
 	}
@@ -1090,11 +1106,17 @@
 		color: var(--ink);
 		font-weight: 500;
 	}
+	/* Le azioni vanno a capo dentro il dock: nessun pulsante resta tagliato
+	   dall'overflow del composer. */
 	.quota-actions {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-2);
-		flex-shrink: 0;
+		justify-content: flex-end;
+		gap: var(--space-1) var(--space-2);
+		min-width: 0;
+		max-width: 100%;
+		flex-shrink: 1;
 		margin-left: auto;
 	}
 	.quota-wait-reset {
@@ -1108,22 +1130,15 @@
 		align-items: center;
 		gap: 4px;
 	}
-	.quota-dismiss-btn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-md);
-		color: var(--ink-faint);
-		cursor: pointer;
-		padding: 4px;
-		--icon-size: 14px;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+	.quota-actions :global(.tooltip-wrapper),
+	.btw-row :global(.tooltip-wrapper) {
+		flex: none;
 	}
-	.quota-dismiss-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
+	.quota-dismiss-btn {
+		flex: none;
+		width: 24px;
+		padding: 0;
+		--icon-size: 14px;
 	}
 	.quota-details-body {
 		margin-top: var(--space-2);
@@ -1154,31 +1169,41 @@
 		word-break: break-all;
 		max-height: 8rem;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 	}
 	.compact-trace-row {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
 		min-width: 0;
-		padding: 7px 12px;
+		min-height: 34px;
+		padding: var(--space-2) var(--space-3);
 		font-size: var(--text-trace);
 		color: var(--ink-muted);
 		user-select: none;
-		overflow: hidden;
-		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.compact-part {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
+		flex: 0 1 auto;
+		min-width: 0;
+	}
+	.compact-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.compact-count {
+		flex: none;
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
 		color: var(--ink-faint);
 	}
 	.compact-sep {
+		flex: none;
 		color: var(--ink-faint);
 		user-select: none;
 	}
@@ -1188,16 +1213,17 @@
 		gap: var(--space-2);
 		width: 100%;
 		min-width: 0;
-		padding: 6px 10px;
+		min-height: 34px;
+		padding: var(--space-2) var(--space-3);
 		font-family: var(--font-ui);
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		color: var(--ink);
 		box-sizing: border-box;
 	}
 	.btw-row-dot {
 		width: 7px;
 		height: 7px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		flex: none;
 		background: var(--ink-faint);
 	}
@@ -1227,12 +1253,19 @@
 	}
 	.btw-row-state {
 		color: var(--ink-faint);
-		font-size: var(--text-sm);
+		font-size: var(--text-caption);
 		white-space: nowrap;
 	}
 	.btw-row-open {
-		padding: 2px 9px;
-		font-size: var(--text-sm);
+		flex: none;
+	}
+	/* Su composer stretti il titolo e lo stato fissi lascerebbero alla domanda
+	   pochi pixel: si nascondono, l'icona e il testo della domanda restano. */
+	@container (max-width: 360px) {
+		.btw-row-title,
+		.btw-row-state {
+			display: none;
+		}
 	}
 	.btw-row-dismiss {
 		width: 24px;
@@ -1256,6 +1289,7 @@
 		align-items: center;
 		gap: var(--space-2);
 		width: 100%;
+		min-height: 34px;
 		padding: var(--space-2) var(--space-3);
 		background: color-mix(in oklch, var(--warn) 15%, transparent);
 		border: 0;

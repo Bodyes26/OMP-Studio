@@ -64,8 +64,19 @@
 			<div class="actions">
 				<button type="button" class="ui-button ui-button-ghost" onclick={onClose} disabled={busy}>{m.common_cancel()}</button>
 				{#if onContinue}
-					<button type="button" class="ui-button ui-button-primary" onclick={() => void runContinue()} disabled={busy}>
-						{error ? m.move_card_retry() : m.session_move_title({ machine })}
+					<button
+						type="button"
+						class="ui-button ui-button-primary"
+						onclick={() => void runContinue()}
+						disabled={busy}
+						aria-busy={busy ? 'true' : undefined}
+					>
+						{#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
+						{busy
+							? m.moved_session_dialog_moving()
+							: error
+								? m.move_card_retry()
+								: m.session_move_title({ machine })}
 					</button>
 				{/if}
 			</div>
@@ -74,7 +85,7 @@
 </Dialog>
 
 <style>
-	.archive { display: flex; flex-direction: column; gap: 1rem; max-height: 55vh; overflow: auto; }
+	.archive { display: flex; flex-direction: column; gap: 1rem; max-height: 55vh; overflow: auto; scrollbar-gutter: stable; }
 	.archive p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 	.archive p.user { background: var(--bg-raised); padding: 0.75rem; }
 
@@ -82,4 +93,17 @@
 	.foot { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; }
 	.error { margin: 0; color: var(--danger); font-size: var(--text-sm); }
 	.actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+	/* Lo spostamento dura qualche secondo: senza spinner e testo sembra che
+	   il clic non abbia fatto nulla. */
+	.spinner {
+		display: inline-block;
+		flex: none;
+		width: 12px;
+		height: 12px;
+		border: 1.5px solid color-mix(in oklab, currentColor 30%, transparent);
+		border-top-color: currentColor;
+		border-radius: var(--radius-full);
+		box-sizing: border-box;
+		animation: spin 0.8s linear infinite;
+	}
 </style>

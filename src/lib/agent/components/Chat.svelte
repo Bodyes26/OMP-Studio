@@ -67,7 +67,6 @@
 	import { RENDER_WINDOW } from '../transcriptWindow';
 	import {
 		timelineActiveIndex as pickTimelineActiveIndex,
-		timelineIndexAtPointer,
 		timelineMarkText,
 		timelineMarkTime,
 		timelinePinnedIndex as pickTimelinePinnedIndex,
@@ -551,6 +550,40 @@
 	let pinnedTimelineIndex = $state(-1);
 	let timelineBack = $state<ReadingPoint | null>(null);
 	let timelinePeekTop = $state(0);
+	/** Posizione di ogni tacca nella traccia (0..1), dalla riga reale nel contenuto. */
+	let timelineTickRatios = $state.raw<number[]>([]);
+	let scrollThumbTop = $state(0);
+	let scrollThumbHeight = $state(24);
+	let scrollMetricsScrollable = $state(false);
+	let scrollMetricsFrame = 0;
+	let thumbDrag: { pointerId: number; startY: number; startScrollTop: number } | null = null;
+	let thumbDragging = $state(false);
+
+	let readingWidth = $state(0);
+	const readableColumn = $derived(settingsStore.general.chatWidth === 'readable');
+	// La colonna di lettura e il composer restano della stessa larghezza e
+	// centrati sullo stesso asse (D086). Quando il pannello non ha spazio per
+	// tenere la rotaia fuori dalla colonna, la colonna si restringe quanto
+	// basta a lasciare una gutter dedicata a destra, cosi' le tacche non
+	// coprono mai la prosa.
+	const columnInset = $derived.by(() => {
+		if (!readableColumn || readingWidth <= 0) return 0;
+		const column = Math.min(720, Math.max(0, readingWidth - 56));
+		return Math.max(0, (readingWidth - column) / 2);
+	});
+	const railRight = $derived.by(() => {
+		if (readableColumn) return Math.max(0, columnInset - 40);
+		return readingWidth > 0 && readingWidth < 640 ? 4 : 10;
+	});
+	const pinRight = $derived.by(() => {
+		if (readableColumn) return Math.max(railRight + 42, columnInset + 12);
+		return readingWidth > 0 && readingWidth < 640 ? 44 : 52;
+	});
+	const peekRight = $derived(railRight + 34);
+	const transcriptPadRight = $derived(
+		readableColumn ? 'var(--space-3)' : `calc(${railRight}px + 42px)`
+	);
+	const scrollBottomRight = $derived(columnInset + 48);
 
 	let timelineMetrics: TimelineMetric[] = [];
 	let timelineMeasureFrame = 0;
@@ -612,8 +645,10 @@
 			pinnedTimelineIndex = -1;
 			hoverTimelineIndex = null;
 			timelineBack = null;
+			timelineTickRatios = [];
 			return;
 		}
+		if (marks.length !== timelineTickRatios.length) timelineTickRatios = [];
 		if (activeTimelineIndex >= marks.length) activeTimelineIndex = marks.length - 1;
 		if (pinnedTimelineIndex >= marks.length) pinnedTimelineIndex = -1;
 		if (hoverTimelineIndex !== null && hoverTimelineIndex >= marks.length) {
@@ -643,16 +678,19 @@
 		timelineMeasureFrame = 0;
 		if (!scrollEl || !visible) {
 			timelineMetrics = [];
+			timelineTickRatios = [];
 			return;
 		}
 		const marks = timelineMarks;
 		if (marks.length === 0) {
 			timelineMetrics = [];
+			timelineTickRatios = [];
 			applyTimelineScrollState();
 			return;
 		}
 		const scrollRect = scrollEl.getBoundingClientRect();
 		const scrollTop = scrollEl.scrollTop;
+		const scrollHeight = Math.max(1, scrollEl.scrollHeight);
 		const rows = scrollEl.querySelectorAll<HTMLElement>('[data-entry-id]');
 		const byId = new Map<number, HTMLElement>();
 		for (const row of rows) {
@@ -660,22 +698,92 @@
 			if (!Number.isFinite(id) || byId.has(id)) continue;
 			byId.set(id, row);
 		}
+		const rowGeometries = new Map<number, { top: number; height: number }>();
+		const ratios = new Array<number>(marks.length).fill(0);
+		const loaded = new Set<number>();
 		const metrics: TimelineMetric[] = [];
 		for (let index = 0; index < marks.length; index++) {
-			const row = byId.get(marks[index].entryId);
+			const mark = marks[index];
+			const row = byId.get(mark.entryId);
 			if (!row) continue;
-			const target = markTarget(row, marks[index]);
+			let rowGeometry = rowGeometries.get(mark.entryId);
+			if (rowGeometry === undefined) {
+				const rowRect = row.getBoundingClientRect();
+				rowGeometry = {
+					top: rowRect.top - scrollRect.top + scrollTop,
+					height: rowRect.height
+				};
+				rowGeometries.set(mark.entryId, rowGeometry);
+			}
+			// Centro della riga: una risposta alta che copre la vista resta
+			// comunque dentro la porzione del cursore (non solo la sua testa).
+			const rowCenter = rowGeometry.top + rowGeometry.height / 2;
+			ratios[index] = Math.min(1, Math.max(0, rowCenter / scrollHeight));
+			loaded.add(index);
+			const target = markTarget(row, mark);
 			if (!target) continue;
 			const rect = target.getBoundingClientRect();
 			const top = rect.top - scrollRect.top + scrollTop;
 			metrics.push({
 				index,
-				entryId: marks[index].entryId,
+				entryId: mark.entryId,
 				top,
 				bottom: top + rect.height,
 				height: rect.height
 			});
 		}
+		// Le voci fuori dalla finestra caricata non hanno una riga nel DOM:
+		// si interpolano tra le tacche caricate per non perdere la storia.
+		if (loaded.size === 0) {
+			for (let index = 0; index < marks.length; index++) {
+				ratios[index] = marks.length > 1 ? index / (marks.length - 1) : 0;
+			}
+		} else if (loaded.size < marks.length) {
+			const loadedIndices: number[] = [];
+			for (let index = 0; index < marks.length; index++) {
+				if (loaded.has(index)) loadedIndices.push(index);
+			}
+			const firstLoaded = loadedIndices[0];
+			const lastLoaded = loadedIndices[loadedIndices.length - 1];
+			const firstEntry = marks[firstLoaded].entryIndex;
+			const lastEntry = marks[lastLoaded].entryIndex;
+			const startEntry = marks[0].entryIndex;
+			const endEntry = marks[marks.length - 1].entryIndex;
+			let cursor = 0;
+			for (let index = 0; index < marks.length; index++) {
+				if (loaded.has(index)) continue;
+				const entryIndex = marks[index].entryIndex;
+				if (index < firstLoaded) {
+					const span = Math.max(1, firstEntry - startEntry);
+					ratios[index] =
+						ratios[firstLoaded] * Math.min(1, Math.max(0, (entryIndex - startEntry) / span));
+				} else if (index > lastLoaded) {
+					const span = Math.max(1, endEntry - lastEntry);
+					ratios[index] =
+						ratios[lastLoaded] +
+						(1 - ratios[lastLoaded]) * Math.min(1, Math.max(0, (entryIndex - lastEntry) / span));
+				} else {
+					while (cursor < loadedIndices.length - 1 && loadedIndices[cursor + 1] < index) cursor++;
+					const before = loadedIndices[cursor];
+					const after = loadedIndices[cursor + 1] ?? before;
+					const beforeEntry = marks[before].entryIndex;
+					const afterEntry = marks[after].entryIndex;
+					const span = Math.max(1, afterEntry - beforeEntry);
+					const t = Math.min(1, Math.max(0, (entryIndex - beforeEntry) / span));
+					ratios[index] = ratios[before] + (ratios[after] - ratios[before]) * t;
+				}
+			}
+		}
+		let ratiosChanged = timelineTickRatios.length !== ratios.length;
+		if (!ratiosChanged) {
+			for (let index = 0; index < ratios.length; index++) {
+				if (timelineTickRatios[index] !== ratios[index]) {
+					ratiosChanged = true;
+					break;
+				}
+			}
+		}
+		if (ratiosChanged) timelineTickRatios = ratios;
 		metrics.sort((a, b) => a.top - b.top);
 		timelineMetrics = metrics;
 		applyTimelineScrollState();
@@ -686,6 +794,42 @@
 		timelineMeasureFrame = requestAnimationFrame(() => {
 			timelineMeasureFrame = 0;
 			measureTimeline();
+		});
+	}
+
+	/**
+	 * Geometria del cursore della rotaia: porzione visibile del contenuto
+	 * (posizione = scrollTop/scrollHeight, altezza = clientHeight/scrollHeight,
+	 * minimo 24 px). Si legge in un solo rAF per non forzare layout a ogni
+	 * evento di scorrimento e usa l'altezza reale delle righe (D089).
+	 */
+	function updateScrollMetrics() {
+		if (!scrollEl) {
+			scrollMetricsScrollable = false;
+			return;
+		}
+		const scrollHeight = scrollEl.scrollHeight;
+		const clientHeight = scrollEl.clientHeight;
+		const trackHeight = ticksEl?.clientHeight ?? Math.max(0, (readingEl?.clientHeight ?? 0) - 29);
+		if (scrollHeight <= clientHeight + 1 || trackHeight <= 0) {
+			scrollMetricsScrollable = false;
+			return;
+		}
+		const ratio = clientHeight / scrollHeight;
+		const thumbHeight = Math.min(trackHeight, Math.max(24, ratio * trackHeight));
+		const maxTop = Math.max(0, trackHeight - thumbHeight);
+		const rawTop = (scrollEl.scrollTop / scrollHeight) * trackHeight;
+		const thumbTop = Math.min(maxTop, Math.max(0, rawTop));
+		scrollMetricsScrollable = true;
+		if (scrollThumbHeight !== thumbHeight) scrollThumbHeight = thumbHeight;
+		if (scrollThumbTop !== thumbTop) scrollThumbTop = thumbTop;
+	}
+
+	function scheduleScrollMetrics() {
+		if (!visible || scrollMetricsFrame) return;
+		scrollMetricsFrame = requestAnimationFrame(() => {
+			scrollMetricsFrame = 0;
+			updateScrollMetrics();
 		});
 	}
 
@@ -854,32 +998,126 @@
 		scheduleTimelineMeasure();
 	}
 
-	function timelinePointerIndex(clientY: number): number {
-		if (!ticksEl) return 0;
+	/** Raggio di aggancio del puntatore a una tacca, in pixel. */
+	const TICK_HIT_RADIUS = 5;
+
+	function tickRatio(index: number): number {
+		const ratio = timelineTickRatios[index];
+		if (ratio !== undefined) return ratio;
+		const count = timelineMarks.length;
+		return count > 1 ? index / (count - 1) : 0;
+	}
+
+	function nearestTickIndex(clientY: number): { index: number; distance: number } | null {
+		const count = timelineMarks.length;
+		if (count === 0 || !ticksEl) return null;
 		const rect = ticksEl.getBoundingClientRect();
-		return timelineIndexAtPointer(clientY, rect.top, rect.height, timelineMarks.length);
+		if (rect.height <= 0) return null;
+		const yOf = (index: number) => rect.top + tickRatio(index) * rect.height;
+		let lo = 0;
+		let hi = count - 1;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (yOf(mid) < clientY) lo = mid + 1;
+			else hi = mid;
+		}
+		let best = lo;
+		let bestDistance = Math.abs(yOf(lo) - clientY);
+		if (lo > 0) {
+			const distance = Math.abs(yOf(lo - 1) - clientY);
+			if (distance < bestDistance) {
+				best = lo - 1;
+				bestDistance = distance;
+			}
+		}
+		if (lo + 1 < count) {
+			const distance = Math.abs(yOf(lo + 1) - clientY);
+			if (distance < bestDistance) {
+				best = lo + 1;
+				bestDistance = distance;
+			}
+		}
+		return { index: best, distance: bestDistance };
+	}
+
+	/** Clic sulla rotaia fuori da tacche e cursore: centra la vista sul punto (minimap). */
+	function jumpToRailPoint(clientY: number) {
+		if (!scrollEl || !ticksEl) return;
+		const rect = ticksEl.getBoundingClientRect();
+		if (rect.height <= 0) return;
+		const fraction = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+		const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+		if (maxScroll <= 0) return;
+		const point = captureTimelinePoint();
+		pauseForReading();
+		timelineBack = point;
+		const target = fraction * scrollEl.scrollHeight - scrollEl.clientHeight / 2;
+		scrollEl.scrollTop = Math.min(maxScroll, Math.max(0, target));
+		lastScrollTop = scrollEl.scrollTop;
+		scheduleScrollMetrics();
+		scheduleTimelineMeasure();
 	}
 
 	function onTimelinePointerDown(event: PointerEvent) {
-		if (event.button !== 0 || !ticksEl || timelineMarks.length === 0) return;
-		measureTimeline();
-		const point = captureTimelinePoint();
-		timelineScrub = { point, index: -1 };
-		timelineScrubPointerId = event.pointerId;
-		const target = event.currentTarget as HTMLElement;
-		try {
-			target.setPointerCapture(event.pointerId);
-		} catch {
-			// Puntatore gia' rilasciato: lo scrub resta valido finche' dura l'evento.
+		if (event.button !== 0 || !ticksEl) return;
+		const targetEl = event.target as Element | null;
+		if (targetEl?.closest('.timeline-thumb')) {
+			if (!scrollEl || !scrollMetricsScrollable) return;
+			thumbDrag = {
+				pointerId: event.pointerId,
+				startY: event.clientY,
+				startScrollTop: scrollEl.scrollTop
+			};
+			thumbDragging = true;
+			hoverTimelineIndex = null;
+			try {
+				ticksEl.setPointerCapture(event.pointerId);
+			} catch {
+				// Cattura gia' persa: il trascinamento resta valido finche' arriva l'evento.
+			}
+			event.preventDefault();
+			return;
 		}
-		onTimelinePointerMove(event);
+		const hit = timelineMarks.length > 0 ? nearestTickIndex(event.clientY) : null;
+		if (hit && hit.distance <= TICK_HIT_RADIUS) {
+			measureTimeline();
+			const point = captureTimelinePoint();
+			timelineScrub = { point, index: -1 };
+			timelineScrubPointerId = event.pointerId;
+			try {
+				ticksEl.setPointerCapture(event.pointerId);
+			} catch {
+				// Puntatore gia' rilasciato: lo scrub resta valido finche' dura l'evento.
+			}
+			onTimelinePointerMove(event);
+			return;
+		}
+		jumpToRailPoint(event.clientY);
 	}
 
 	function onTimelinePointerMove(event: PointerEvent) {
+		if (thumbDrag && thumbDrag.pointerId === event.pointerId && scrollEl && ticksEl) {
+			const dragRange = Math.max(1, ticksEl.clientHeight - scrollThumbHeight);
+			const scrollRange = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+			const delta = ((event.clientY - thumbDrag.startY) / dragRange) * scrollRange;
+			scrollEl.scrollTop = Math.min(
+				scrollRange,
+				Math.max(0, thumbDrag.startScrollTop + delta)
+			);
+			lastScrollTop = scrollEl.scrollTop;
+			scheduleScrollMetrics();
+			return;
+		}
 		if (!ticksEl || timelineMarks.length === 0) return;
-		const index = timelinePointerIndex(event.clientY);
+		const hit = nearestTickIndex(event.clientY);
+		if (!timelineScrub) {
+			const nextHover = hit && hit.distance <= TICK_HIT_RADIUS ? hit.index : null;
+			if (hoverTimelineIndex !== nextHover) hoverTimelineIndex = nextHover;
+			return;
+		}
+		const index = hit ? hit.index : timelineScrub.index;
 		if (hoverTimelineIndex !== index) hoverTimelineIndex = index;
-		if (timelineScrub && timelineScrub.index !== index) {
+		if (timelineScrub.index !== index) {
 			timelineScrub.index = index;
 			void seekTimelineMark(index, 'none');
 		}
@@ -887,6 +1125,17 @@
 
 	function onTimelinePointerUp(event: PointerEvent) {
 		const target = event.currentTarget as HTMLElement;
+		if (thumbDrag && thumbDrag.pointerId === event.pointerId) {
+			thumbDrag = null;
+			thumbDragging = false;
+			try {
+				if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+			} catch {
+				// Cattura gia' persa: il cursore resta nella posizione raggiunta.
+			}
+			scheduleScrollMetrics();
+			return;
+		}
 		if (timelineScrubPointerId !== null) {
 			try {
 				if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
@@ -903,6 +1152,8 @@
 	}
 
 	function onTimelinePointerCancel() {
+		thumbDrag = null;
+		thumbDragging = false;
 		timelineScrubPointerId = null;
 		if (timelineScrub) {
 			scrollToTimelinePoint(timelineScrub.point);
@@ -913,7 +1164,7 @@
 	}
 
 	function onTimelinePointerLeave() {
-		if (!timelineScrub) hoverTimelineIndex = null;
+		if (!timelineScrub && !thumbDrag) hoverTimelineIndex = null;
 	}
 
 	function onTimelineBlur() {
@@ -971,29 +1222,39 @@
 		timelineKeyIndex = 0;
 		timelineMarks = [];
 		timelineMetrics = [];
+		timelineTickRatios = [];
 		hoverTimelineIndex = null;
 		pinnedTimelineIndex = -1;
 		activeTimelineIndex = -1;
 		timelineBack = null;
+		thumbDrag = null;
+		thumbDragging = false;
 		scheduleTimelineMeasure();
+		scheduleScrollMetrics();
 	}
 
 	$effect(() => {
 		if (!visible) return;
 		void timelineMarks;
 		scheduleTimelineMeasure();
+		scheduleScrollMetrics();
+	});
+
+	$effect(() => {
+		if (!ticksEl) return;
+		scheduleScrollMetrics();
 	});
 
 	$effect(() => {
 		const index = hoverTimelineIndex;
 		if (index === null || !peekEl || !readingEl || !ticksEl) return;
 		const count = timelineMarks.length;
-		if (count === 0) return;
+		if (count === 0 || index >= count) return;
 		const readingRect = readingEl.getBoundingClientRect();
 		const railRect = ticksEl.getBoundingClientRect();
 		const height = peekEl.offsetHeight;
 		const railTop = railRect.top - readingRect.top;
-		const center = railTop + railRect.height * ((index + 0.5) / count);
+		const center = railTop + railRect.height * tickRatio(index);
 		const minTop = pinnedTimelineMark ? 64 : 4;
 		const maxTop = Math.max(4, readingEl.clientHeight - height - 5);
 		timelinePeekTop = Math.min(maxTop, Math.max(minTop, center - height / 2));
@@ -1002,6 +1263,8 @@
 	onDestroy(() => {
 		if (timelineMeasureFrame) cancelAnimationFrame(timelineMeasureFrame);
 		timelineMeasureFrame = 0;
+		if (scrollMetricsFrame) cancelAnimationFrame(scrollMetricsFrame);
+		scrollMetricsFrame = 0;
 		timelineSeekToken += 1;
 	});
 
@@ -1042,6 +1305,7 @@
 
 		lastScrollTop = currentScrollTop;
 		applyTimelineScrollState();
+		scheduleScrollMetrics();
 	}
 
 	// Quando cambia la sessione attiva, ripristina l'ancoraggio in fondo.
@@ -1120,10 +1384,12 @@
 
 		scrollEl.addEventListener('wheel', handleWheel, { passive: true });
 		requestScrollToBottom();
+		scheduleScrollMetrics();
 
 		const resizeObserver = new ResizeObserver(() => {
 			requestScrollToBottom();
 			scheduleTimelineMeasure();
+			scheduleScrollMetrics();
 		});
 
 		resizeObserver.observe(scrollEl);
@@ -1202,6 +1468,62 @@
 		selectedTasks = [];
 		boardOpen = false;
 		surfaceEl?.scrollTo({ top: 0 });
+	}
+
+	/**
+	 * La bacheca cambia altezza quando si espande o si riduce: animare il
+	 * contenitore con la stessa durata del vassoio evita che il piede e il
+	 * composer saltino di colpo (D009). Con movimento ridotto il cambio e'
+	 * immediato.
+	 */
+	function animateTaskHomeHeight(node: HTMLElement, open: boolean) {
+		let lastHeight = node.offsetHeight;
+		let lastOpen = open;
+		let pendingToggle = false;
+		let animation: Animation | null = null;
+		let animating = false;
+		const finish = () => {
+			animating = false;
+			animation = null;
+			node.style.overflow = '';
+			lastHeight = node.offsetHeight;
+		};
+		const observer = new ResizeObserver(() => {
+			if (animating) return;
+			const nextHeight = node.offsetHeight;
+			if (!pendingToggle) {
+				// Le aperture interne dei gruppi hanno gia' la loro piegatura CSS:
+				// qui si aggiorna solo il riferimento per il prossimo toggle.
+				lastHeight = nextHeight;
+				return;
+			}
+			pendingToggle = false;
+			if (Math.abs(nextHeight - lastHeight) < 0.5) return;
+			const from = lastHeight;
+			lastHeight = nextHeight;
+			if (motionReduced()) return;
+			animating = true;
+			node.style.overflow = 'clip';
+			animation = node.animate(
+				[{ height: `${from}px` }, { height: `${nextHeight}px` }],
+				{ duration: 420, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)' }
+			);
+			animation.onfinish = finish;
+			animation.oncancel = finish;
+		});
+		observer.observe(node);
+		return {
+			update(nextOpen: boolean) {
+				if (nextOpen === lastOpen) return;
+				lastOpen = nextOpen;
+				pendingToggle = true;
+			},
+			destroy() {
+				observer.disconnect();
+				animation?.cancel();
+				node.style.overflow = '';
+			}
+		};
 	}
 
 	async function prepareFromQueue(kind: 'discuss' | 'merge' | 'compare', ids: string[]) {
@@ -1393,17 +1715,37 @@
 				{/each}
 			</span>
 			<span class="session-opening-text">{openingText}</span>
-			{#if openingElapsed >= OPENING_SECONDS_AFTER}
-				<span class="session-opening-elapsed">{m.machine_transit_elapsed({ seconds: openingElapsed })}</span>
-			{/if}
+				{#if openingElapsed >= OPENING_SECONDS_AFTER}
+					<!-- Il contatore cambia ogni secondo: fuori dalla live region per non ripeterlo. -->
+					<span class="session-opening-elapsed" aria-hidden="true">{m.machine_transit_elapsed({ seconds: openingElapsed })}</span>
+				{/if}
 		</div>
 	{/if}
-	<div class="reading-area" bind:this={readingEl}>
-	<div class="scroll-area" class:reading={userScrolledUp} bind:this={scrollEl} onscroll={handleScroll}>
+	<div
+		class="reading-area"
+		class:has-timeline={timelineMarks.length > 0}
+		bind:this={readingEl}
+		bind:clientWidth={readingWidth}
+		style:--rail-right={`${railRight}px`}
+		style:--pin-right={`${pinRight}px`}
+		style:--peek-right={`${peekRight}px`}
+		style:--transcript-pad-right={transcriptPadRight}
+	>
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<!-- Contenitore scorrevole raggiungibile da tastiera; il cursore della rotaia e' decorativo. -->
+	<div
+		class="scroll-area"
+		class:reading={userScrolledUp}
+		bind:this={scrollEl}
+		onscroll={handleScroll}
+		tabindex="0"
+		role="region"
+		aria-label={m.chat_timeline_aria()}
+	>
 		<div
 			bind:this={contentEl}
 			class="chat-content-container"
-			class:readable={settingsStore.general.chatWidth === 'readable'}
+			class:readable={readableColumn}
 		>
 			<Transcript {session} {visible} {historyStart} onPage={pageHistory} onTimelineMarks={receiveTimelineMarks} />
 			{#if session.originCheck}
@@ -1429,10 +1771,14 @@
 		</div>
 	</div>
 
-	{#if timelineMarks.length > 0}
+	{#if timelineMarks.length > 0 || scrollMetricsScrollable}
 		{#if pinnedTimelineMark}
 			<div class="timeline-pin">
-				<button type="button" title={m.chat_timeline_origin_title()} onclick={onPinbarClick}>
+				<button
+					type="button"
+					title={pinnedTimelineText || m.chat_timeline_origin_title()}
+					onclick={onPinbarClick}
+				>
 					<IconArrowUp aria-hidden="true" />
 					<span>{pinnedTimelineText || timelineKindLabel(pinnedTimelineMark.kind)}</span>
 					{#if pinnedTimelineTime}<time>{pinnedTimelineTime}</time>{/if}
@@ -1440,7 +1786,7 @@
 			</div>
 		{/if}
 
-		{#if timelineMarks.length > 1}
+		{#if timelineMarks.length > 1 || scrollMetricsScrollable}
 			<div
 				class="timeline-ticks"
 				class:dense={timelineMarks.length > 150}
@@ -1450,10 +1796,9 @@
 				aria-label={m.chat_timeline_aria()}
 				aria-orientation="vertical"
 				aria-valuemin="1"
-				aria-valuemax={timelineMarks.length}
+				aria-valuemax={Math.max(1, timelineMarks.length)}
 				aria-valuenow={activeTimelineIndex >= 0 ? activeTimelineIndex + 1 : 1}
 				aria-valuetext={activeTimelineAria}
-				style={`height: min(calc(100% - 34px), ${timelineMarks.length * 23}px)`}
 				onpointerdown={onTimelinePointerDown}
 				onpointermove={onTimelinePointerMove}
 				onpointerup={onTimelinePointerUp}
@@ -1463,16 +1808,31 @@
 				onfocus={onTimelineFocus}
 				onkeydown={onTimelineKeyDown}
 			>
-				{#each timelineMarks as mark, index (`${mark.entryId}:${mark.kind}:${mark.codeIndex ?? ''}`)}
-					<i
-						class:user-tick={mark.kind === 'user' || mark.kind === 'answer'}
-						class:block-tick={mark.kind === 'code' || mark.kind === 'activity'}
-						class:ask-tick={mark.kind === 'ask'}
-						class:active-tick={activeTimelineIndex === index}
-						class:near-tick={hoverTimelineIndex === index}
-						class:next-tick={hoverTimelineIndex !== null && Math.abs(hoverTimelineIndex - index) === 1}
-					></i>
-				{/each}
+				<!-- Cursore decorativo: la tastiera scorre gia' il contenitore. -->
+				<div
+					class="timeline-thumb"
+					class:visible={scrollMetricsScrollable}
+					class:dragging={thumbDragging}
+					aria-hidden="true"
+					style:top={`${scrollThumbTop}px`}
+					style:height={`${scrollThumbHeight}px`}
+				></div>
+				{#if timelineMarks.length > 0}
+					<div class="timeline-marks">
+						{#each timelineMarks as mark, index (`${mark.entryId}:${mark.kind}:${mark.codeIndex ?? ''}`)}
+							{@const ratio = tickRatio(index)}
+							<i
+								style:top={`${ratio * 100}%`}
+								class:user-tick={mark.kind === 'user' || mark.kind === 'answer'}
+								class:block-tick={mark.kind === 'code' || mark.kind === 'activity'}
+								class:ask-tick={mark.kind === 'ask'}
+								class:active-tick={activeTimelineIndex === index}
+								class:near-tick={hoverTimelineIndex === index}
+								class:next-tick={hoverTimelineIndex !== null && Math.abs(hoverTimelineIndex - index) === 1}
+							></i>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -1500,15 +1860,16 @@
 					<IconUndo aria-hidden="true" />
 					<span>{m.chat_timeline_back()}</span>
 				</button>
+			<Tooltip text={m.chat_timeline_dismiss()}>
 				<button
 					type="button"
 					class="timeline-back-dismiss"
 					aria-label={m.chat_timeline_dismiss()}
-					title={m.chat_timeline_dismiss()}
 					onclick={dismissTimelineBack}
 				>
 					<IconClose aria-hidden="true" />
 				</button>
+			</Tooltip>
 			</div>
 		{/if}
 	{/if}
@@ -1518,10 +1879,10 @@
 	<div class="footer-stack" class:content-below={userScrolledUp}>
 		<div
 			class="footer-inner"
-			class:readable={settingsStore.general.chatWidth === 'readable'}
+			class:readable={readableColumn}
 		>
 			{#if userScrolledUp}
-				<div class="scroll-bottom-wrap">
+				<div class="scroll-bottom-wrap" style:right={`${scrollBottomRight}px`}>
 					{#if newMessages}
 						<span class="new-messages">{m.chat_timeline_new({ count: newMessages })}</span>
 					{/if}
@@ -1554,9 +1915,12 @@
 				chips={composerRef?.visibleSuggestionChips() ?? []}
 				onSelect={(prompt) => composerRef?.applySuggestionChip(prompt)}
 			/>
-			{#if session.plan.building}
-				<PlanTray outline={session.plan.outline} planFilePath={session.plan.planFilePath} isLab={session.plan.isLab} />
-			{/if}
+			<PlanTray
+				outline={session.plan.outline}
+				planFilePath={session.plan.planFilePath}
+				isLab={session.plan.isLab}
+				visible={session.plan.building}
+			/>
 			{#if resetCandidate && !(resetCandidate.mode === 'auto_informed' && session.isStreaming)}
 				<div class="reset-card-slot">
 					<UsageResetCard
@@ -1643,7 +2007,11 @@
 			>
 				{#if !readOnly}
 					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
-					<CopyDivergenceStrip projectId={session.projectKey} {visible} />
+					<CopyDivergenceStrip
+						projectId={session.projectKey}
+						{visible}
+						newSession={!session.isLoading && session.visibleEntries.length === 0}
+					/>
 					<SchedulePopover
 						{session}
 						onClose={() => {
@@ -1670,9 +2038,15 @@
 					ask={session.pendingUi && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
 				/>
 				{#if taskHome && homeTasks.length}
-					<TaskHome tasks={homeTasks} bind:expanded={boardOpen} bind:selected={selectedTasks}
-						{hasDraft} onPrepare={prepareFromQueue} onEdit={taskHome.edit} onRun={taskHome.run}
-						onOpenImage={(data, mimeType) => onOpenImage?.(data, mimeType)} />
+					<div
+						class="task-home-slot"
+						use:animateTaskHomeHeight={boardOpen}
+						out:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
+					>
+						<TaskHome tasks={homeTasks} bind:expanded={boardOpen} bind:selected={selectedTasks}
+							{hasDraft} onPrepare={prepareFromQueue} onEdit={taskHome.edit} onRun={taskHome.run}
+							onOpenImage={(data, mimeType) => onOpenImage?.(data, mimeType)} />
+					</div>
 				{/if}
 				{#snippet loopShell()}
 					<LoopComposer {session} {visible} />
@@ -1717,15 +2091,34 @@
 		overflow-y: auto;
 		overflow-anchor: none;
 		scrollbar-width: thin;
+		/* Anche la bacheca e' un'area scorrevole fuori dalla conversazione. */
+		scrollbar-gutter: stable;
 	}
+	/* Il piede resta ancorato al fondo in entrambi gli stati (chat vuota e
+	   conversazione): il composer non salta quando la home diventa chat (D009). */
 	.task-home .reading-area {
-		flex: none;
+		flex: 1 1 auto;
 		min-height: clamp(120px, 28%, 300px);
 		justify-content: center;
+		opacity: 1;
+		visibility: visible;
+		transition: opacity var(--dur-base) var(--ease-out), visibility 0s;
 	}
 	.task-home .scroll-area { overflow: visible; flex: none; }
 	.task-home .footer-stack { flex: none; }
-	.task-home.show-board .reading-area { display: none; }
+	.task-home-slot {
+		display: flow-root;
+		min-width: 0;
+	}
+	/* La bacheca non usa display: none: il logo sfuma e resta invisibile, cosi'
+	   il piede non scatta in alto e la geometria non cambia di colpo. */
+	.task-home.show-board .reading-area {
+		min-height: 0;
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition: opacity var(--dur-base) var(--ease-out), visibility 0s linear var(--dur-base);
+	}
 	.task-home.show-board .footer-stack { padding-top: var(--space-3); }
 	.task-home :global(.omp-welcome:not(.is-loading)) {
 		padding: var(--space-4);
@@ -1743,14 +2136,14 @@
 	/* R-MI-86: apertura della sessione nella colonna chat. */
 	.session-opening {
 		position: absolute;
-		top: 10px;
+		top: var(--space-2);
 		left: 50%;
-		z-index: 5;
+		z-index: var(--z-sticky);
 		display: flex;
 		align-items: center;
-		gap: 10px;
-		max-width: calc(100% - 24px);
-		padding: 4px 10px;
+		gap: var(--space-2);
+		max-width: calc(100% - var(--space-5));
+		padding: var(--space-1) var(--space-2);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-full);
 		background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
@@ -1767,9 +2160,8 @@
 		display: inline-flex;
 		gap: 1px;
 		flex: none;
-		/* Stessa ocra del velo, light-dark come la scena. */
-		--transit-glow: light-dark(oklch(0.56 0.11 82), rgb(227 192 106));
-		color: var(--transit-glow);
+		/* Ambra dei segni grafici dal token semantico del tema. */
+		color: var(--warn-glyph);
 	}
 
 	.session-opening-flow span {
@@ -1805,6 +2197,10 @@
 		.session-opening-flow span {
 			animation: none;
 			opacity: 0.8;
+		}
+		.timeline-ticks,
+		.timeline-thumb {
+			transition: none;
 		}
 	}
 
@@ -1874,6 +2270,12 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
+		box-sizing: border-box;
+	}
+	/* Fascia superiore riservata al riquadro della richiesta fissata (D012):
+	   la prosa non passa mai sotto il riquadro. */
+	.reading-area.has-timeline {
+		padding-top: calc(var(--space-5) + var(--space-4));
 	}
 	.scroll-area {
 		flex: 1;
@@ -1883,6 +2285,13 @@
 		overflow-anchor: none;
 		display: flex;
 		flex-direction: column;
+		/* Rotaia unica: la scrollbar nativa della conversazione e' nascosta,
+		   il cursore vive sulla rotaia delle tacche. */
+		scrollbar-width: none;
+		-ms-overflow-style: none;
+	}
+	.scroll-area::-webkit-scrollbar {
+		display: none;
 	}
 	.scroll-area.reading {
 		overflow-anchor: auto;
@@ -1896,7 +2305,10 @@
 	}
 
 	.chat-content-container.readable {
-		max-width: 720px;
+		/* Stessa colonna del piede: 720 px al massimo, con 56 px totali di
+		   gutter per tenere la rotaia fuori dal testo (D086). */
+		width: min(720px, calc(100% - 56px));
+		max-width: none;
 		margin: 0 auto;
 	}
 
@@ -1905,9 +2317,10 @@
 	   al transcript il suo margine. */
 	.timeline-pin {
 		position: absolute;
-		top: 7px;
-		right: 36px;
-		z-index: var(--z-sticky);
+		top: 4px;
+		right: var(--pin-right, 52px);
+		/* Sopra la rotaia: anche se le aree si sfiorano, il riquadro vince (D140). */
+		z-index: calc(var(--z-sticky) + 1);
 		width: min(78%, 540px);
 		pointer-events: none;
 		display: flex;
@@ -1920,17 +2333,17 @@
 		gap: var(--space-2);
 		width: fit-content;
 		max-width: 100%;
-		min-height: 39px;
-		padding: 8px 12px;
+		min-height: 32px;
+		padding: 6px 10px;
 		background: var(--bg-overlay);
 		color: var(--ink);
 		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-2xl) var(--radius-2xl) var(--radius-sm) var(--radius-2xl);
+		border-radius: var(--radius-lg);
 		box-shadow: var(--shadow-overlay);
 		font-size: var(--text-body);
 		line-height: 1.4;
 		text-align: left;
-		white-space: normal;
+		white-space: nowrap;
 		cursor: pointer;
 		user-select: none;
 		transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
@@ -1949,13 +2362,10 @@
 		color: var(--brand-ink);
 	}
 	.timeline-pin button span {
-		display: -webkit-box;
-		line-clamp: 2;
-		-webkit-line-clamp: 2;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
-		overflow-wrap: anywhere;
 		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.timeline-pin time {
 		flex: none;
@@ -1967,20 +2377,13 @@
 
 	.timeline-ticks {
 		position: absolute;
-		right: 10px;
+		right: var(--rail-right, 10px);
 		top: 14px;
 		bottom: 15px;
 		z-index: var(--z-sticky);
 		width: 24px;
-		max-height: 100%;
-		margin: auto;
-		display: flex;
-		flex-direction: column;
-		justify-content: center;
-		gap: 0;
 		touch-action: none;
 		cursor: ns-resize;
-		outline: none;
 		user-select: none;
 		transition: width var(--dur-fast) var(--ease-out);
 	}
@@ -1992,20 +2395,63 @@
 		outline-offset: 1px;
 		border-radius: var(--radius-md);
 	}
+	.timeline-marks {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		pointer-events: none;
+	}
+	.timeline-thumb {
+		position: absolute;
+		right: 2px;
+		z-index: 0;
+		width: 4px;
+		border-radius: var(--radius-full);
+		background: var(--line-strong);
+		opacity: 0;
+		pointer-events: none;
+		cursor: grab;
+		transition:
+			width var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out),
+			opacity var(--dur-fast) var(--ease-out);
+	}
+	.timeline-thumb.visible {
+		opacity: 1;
+		pointer-events: auto;
+	}
+	.timeline-ticks:hover .timeline-thumb,
+	.timeline-thumb.dragging {
+		width: 6px;
+		background: var(--ink-faint);
+	}
+	.timeline-thumb.dragging {
+		cursor: grabbing;
+	}
 	.timeline-ticks i {
+		position: absolute;
+		left: 0;
+		right: 10px;
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
-		flex: 1;
-		min-height: 0;
+		height: 6px;
+		transform: translateY(-50%);
 		pointer-events: none;
+	}
+	/* Le tacche vicine possono sovrapporsi: quella attiva o sotto il puntatore
+	   resta sempre sopra le altre. */
+	.timeline-ticks i.active-tick,
+	.timeline-ticks i.near-tick,
+	.timeline-ticks i.next-tick {
+		z-index: 2;
 	}
 	.timeline-ticks i::after {
 		content: '';
 		flex: none;
 		width: 8px;
 		height: 2px;
-		border-radius: 2px;
+		border-radius: var(--radius-full);
 		background: var(--line-strong);
 		transition: width var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 	}
@@ -2039,8 +2485,8 @@
 
 	.timeline-peek {
 		position: absolute;
-		right: 44px;
-		z-index: calc(var(--z-sticky) + 1);
+		right: var(--peek-right, 44px);
+		z-index: calc(var(--z-sticky) + 2);
 		width: min(320px, 74%);
 		padding: 11px 14px;
 		background: var(--bg-overlay);
@@ -2077,7 +2523,7 @@
 		position: absolute;
 		left: 50%;
 		bottom: 9px;
-		z-index: var(--z-sticky);
+		z-index: calc(var(--z-sticky) + 1);
 		transform: translateX(-50%);
 		display: flex;
 		align-items: center;
@@ -2085,14 +2531,15 @@
 		background: var(--bg-overlay);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-xl);
-		box-shadow: var(--shadow-dock);
+		box-shadow: var(--shadow-overlay);
 		user-select: none;
 	}
 	.timeline-back button {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-1);
-		padding: 3px 8px;
+		min-height: 28px;
+		padding: 0 var(--space-2);
 		background: transparent;
 		border: 0;
 		border-radius: var(--radius-md);
@@ -2113,24 +2560,15 @@
 		height: 13px;
 	}
 	.timeline-back .timeline-back-dismiss {
-		width: 26px;
-		padding: 3px 0;
+		width: 28px;
+		height: 28px;
+		padding: 0;
 		justify-content: center;
 	}
 
 	@media (max-width: 640px) {
-		.timeline-pin {
-			right: 28px;
-			width: 85%;
-		}
 		.timeline-pin time {
 			display: none;
-		}
-		.timeline-ticks {
-			right: 4px;
-		}
-		.timeline-peek {
-			right: 38px;
 		}
 	}
 
@@ -2144,8 +2582,6 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-1);
-		/* Lascia libera la colonna dei tick a destra. */
-		right: calc(var(--space-4) + 32px);
 		bottom: calc(100% + var(--space-3) + 28px);
 		z-index: var(--z-sticky);
 	}
@@ -2156,6 +2592,7 @@
 		border: 1px solid var(--line);
 		border-radius: var(--radius-full);
 		padding: 4px 9px;
+		font-variant-numeric: tabular-nums;
 	}
 	.scroll-bottom-btn {
 		width: 28px;
@@ -2193,7 +2630,8 @@
 	}
 
 	.footer-inner.readable {
-		max-width: 720px;
+		width: min(720px, calc(100% - 56px));
+		max-width: none;
 		margin: 0 auto;
 	}
 

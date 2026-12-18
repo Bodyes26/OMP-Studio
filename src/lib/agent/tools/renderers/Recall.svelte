@@ -137,8 +137,7 @@
 		justify-content: space-between;
 		align-items: flex-start;
 		gap: var(--space-3);
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--line);
+		padding: var(--space-1) 0;
 	}
 
 	.memory-main {

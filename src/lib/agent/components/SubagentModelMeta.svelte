@@ -15,47 +15,83 @@
 
 	const info = $derived(describeSubagentModel(progress, name));
 	const provider = $derived(providerLabel(info.providerId));
-	const visible = $derived(
-		Boolean(info.model || info.effort || info.agentType || info.retry || info.cost !== undefined) ||
-			info.contextPct !== undefined
-	);
-</script>
 
-{#if visible}
-	<span class="sub-meta {className}">
-		{#if info.model}
-			<span class="item model" title={progress.resolvedModel}>
-				{#if provider}<span class="provider">{provider}</span> · {/if}{info.model}
-			</span>
-		{/if}
-		{#if info.effort}
-			<span class="item" title={m.subagent_meta_effort_hint()}>{info.effort}</span>
-		{/if}
-		{#if info.fallback}
-			<span class="badge" title={m.subagent_meta_fallback_hint()}>{m.subagent_meta_fallback()}</span>
-		{/if}
-		{#if info.retry}
-			<span class="badge" title={info.retry.error}>
-				{m.subagent_meta_retry({ attempt: info.retry.attempt, max: info.retry.max })}
-			</span>
-		{/if}
-		{#if info.agentType}
-			<span class="item type">{info.agentType}</span>
-		{/if}
-		{#if info.contextPct !== undefined}
-			<span
-				class="item num"
-				title={m.subagent_meta_context_hint({
+	type MetaItem = {
+		key: string;
+		kind: 'model' | 'text' | 'badge';
+		text: string;
+		cls?: string;
+		title?: string;
+		provider?: string;
+	};
+
+	// Le voci sono una sequenza esplicita: i separatori entrano fra tutte le
+	// voci (badge compresi) senza finire dentro l'elemento che va a capo.
+	const items = $derived.by<MetaItem[]>(() => {
+		const out: MetaItem[] = [];
+		if (info.model) {
+			out.push({
+				key: 'model',
+				kind: 'model',
+				text: info.model,
+				cls: 'model',
+				provider: provider || undefined,
+				title: progress.resolvedModel
+			});
+		}
+		if (info.effort) {
+			out.push({ key: 'effort', kind: 'text', text: info.effort, title: m.subagent_meta_effort_hint() });
+		}
+		if (info.fallback) {
+			out.push({
+				key: 'fallback',
+				kind: 'badge',
+				text: m.subagent_meta_fallback(),
+				title: m.subagent_meta_fallback_hint()
+			});
+		}
+		if (info.retry) {
+			out.push({
+				key: 'retry',
+				kind: 'badge',
+				text: m.subagent_meta_retry({ attempt: info.retry.attempt, max: info.retry.max }),
+				title: info.retry.error
+			});
+		}
+		if (info.agentType) {
+			out.push({ key: 'type', kind: 'text', text: info.agentType, cls: 'type' });
+		}
+		if (info.contextPct !== undefined) {
+			out.push({
+				key: 'context',
+				kind: 'text',
+				text: m.subagent_meta_context({ pct: info.contextPct }),
+				cls: 'num',
+				title: m.subagent_meta_context_hint({
 					tokens: (info.contextTokens ?? 0).toLocaleString(),
 					window: (info.contextWindow ?? 0).toLocaleString()
-				})}
-			>
-				{m.subagent_meta_context({ pct: info.contextPct })}
-			</span>
-		{/if}
-		{#if info.cost !== undefined}
-			<span class="item num">{formatSubagentCost(info.cost)}</span>
-		{/if}
+				})
+			});
+		}
+		if (info.cost !== undefined) {
+			out.push({ key: 'cost', kind: 'text', text: formatSubagentCost(info.cost), cls: 'num' });
+		}
+		return out;
+	});
+</script>
+
+{#if items.length > 0}
+	<span class="sub-meta {className}">
+		{#each items as item, index (item.key)}
+			{#if index > 0}<span class="sep" aria-hidden="true">·</span>{/if}
+			{#if item.kind === 'model'}
+				<span class="item model" title={item.title}>
+					{#if item.provider}<span class="provider">{item.provider}</span> · {/if}{item.text}
+				</span>
+			{:else}
+				<span class="item {item.cls ?? ''}" class:warn={item.kind === 'badge'} title={item.title}>{item.text}</span>
+			{/if}
+		{/each}
 	</span>
 {/if}
 
@@ -67,17 +103,17 @@
 		column-gap: 6px;
 		row-gap: 2px;
 		min-width: 0;
+		font-family: var(--font-ui);
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		line-height: 1.4;
 	}
-	/* Separatore solo fra voci: i badge si distinguono gia' per il riquadro. */
-	.item + .item::before {
-		content: '·';
-		margin-right: 6px;
+	.sep {
+		flex-shrink: 0;
 		color: var(--ink-faint);
 	}
 	.model {
+		font-family: var(--font-mono);
 		color: var(--ink-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -90,14 +126,11 @@
 	.type {
 		font-family: var(--font-mono);
 	}
-	.num {
+	.num,
+	.warn {
 		font-variant-numeric: tabular-nums;
 	}
-	.badge {
-		padding: 0 5px;
-		border-radius: var(--radius-sm);
+	.warn {
 		color: var(--warn);
-		background: color-mix(in srgb, var(--warn) 12%, transparent);
-		border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
 	}
 </style>

@@ -18,15 +18,19 @@
 <div class="ask-stream" role="status" aria-live="polite" aria-label={m.chat_v2_ask_preparing()}>
 	<div class="head">
 		<span class="icon" aria-hidden="true"><IconAsk /></span>
-		<span class="title">{previewTitle}</span>
-		<span class="status text-shimmer">{m.chat_v2_ask_preparing()}</span>
+		<span class="title ui-card-title" title={previewTitle}>{previewTitle}</span>
+		<span class="status text-shimmer" title={m.chat_v2_ask_preparing()}>{m.chat_v2_ask_preparing()}</span>
 	</div>
 
 	{#if multi}
 		<div class="tabs" aria-hidden="true">
 			{#each state.questions as question, index (index)}
 				{@const cur = index === state.questions.length - 1}
-				<span class="tab rv-blur" class:cur>
+				<span
+					class="tab rv-blur"
+					class:cur
+					title={question.header || question.question || '…'}
+				>
 					<span class="num">{index + 1}</span>
 					<span class:text-shimmer={cur && !question.complete}>{question.header || question.question || '…'}</span>
 				</span>
@@ -56,7 +60,7 @@
 							<span class="opt-label">
 								{option.label}
 								{#if current.recommended === optionIndex && option.complete}
-									<span class="rec">{m.chat_v2_ask_recommended()}</span>
+									<span class="ask-rec">{m.chat_v2_ask_recommended()}</span>
 								{/if}
 							</span>
 							{#if option.description}<span class="opt-desc">{option.description}</span>{/if}
@@ -109,10 +113,6 @@
 		display: inline-flex;
 		color: var(--ink-muted);
 		--icon-size: 16px;
-	}
-	.title {
-		font-weight: 500;
-		color: var(--ink);
 	}
 	.status {
 		margin-left: auto;
@@ -215,15 +215,6 @@
 		font-size: var(--text-sm);
 		font-weight: 500;
 		color: var(--ink);
-	}
-	.rec {
-		background: color-mix(in oklab, var(--success) 14%, transparent);
-		color: var(--success);
-		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--success) 25%, transparent);
-		border-radius: var(--radius-md);
-		padding: 0 6px;
-		font-size: var(--text-caption);
-		line-height: 18px;
 	}
 	.opt-desc {
 		margin-top: 2px;

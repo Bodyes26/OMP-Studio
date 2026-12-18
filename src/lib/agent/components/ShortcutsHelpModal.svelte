@@ -5,9 +5,10 @@
 	 */
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { shortcutsModalStore } from '#lib/stores/shortcutsModal.svelte.ts';
 	import { IconClose, IconKeyboard, IconSearch } from '#lib/icons.ts';
-	import { IS_MAC } from '#lib/utils/platform.ts';
+	import { IS_MAC, MOD_LABEL } from '#lib/utils/platform.ts';
 	import { letterChordLabel } from '#lib/agent/composerShortcuts.ts';
 
 	// Scorciatoie a lettera del composer: Alt su Windows/Linux, Ctrl+Opzione su
@@ -28,6 +29,8 @@
 	const isOpen = $derived(isControlled ? !!open : shortcutsModalStore.isOpen);
 
 	function handleClose() {
+		// La ricerca non deve sopravvivere alla chiusura: alla riapertura si riparte da tutte.
+		searchQuery = '';
 		if (onClose) {
 			onClose();
 		} else {
@@ -36,6 +39,11 @@
 	}
 
 	let searchQuery = $state('');
+
+	// Anche un'apertura non passata da handleClose riparte dall'elenco completo.
+	$effect(() => {
+		if (isOpen) searchQuery = '';
+	});
 
 	interface ShortcutItem {
 		keys: string[];
@@ -56,7 +64,7 @@
 			title: m.shortcuts_cat_models(),
 			column: 1,
 			items: [
-				{ keys: ['Ctrl+P'], description: m.shortcuts_item_cycle_roles() },
+				{ keys: [`${MOD_LABEL}P`], description: m.shortcuts_item_cycle_roles() },
 				{ keys: [`${L}+R`], description: m.shortcuts_item_role_menu() },
 				{ keys: [`${L}+P`], description: m.shortcuts_item_model_menu() },
 				{ keys: [`${L}+M`], description: m.shortcuts_item_thinking_menu() },
@@ -78,7 +86,7 @@
 				{ keys: [`${L}+E`], description: m.shortcuts_item_focus_composer() },
 				{ keys: [`${L}+N`], description: m.ui_shortcutshelpmodal_apre_una_nuova_chat_nel_progetto_attivo_3acb() },
 				{ keys: [`${L}+C`], description: m.ui_shortcutshelpmodal_interrompe_la_risposta_in_streaming_o_cancella_6699() },
-				{ keys: ['Ctrl+C'], description: m.ui_shortcutshelpmodal_interrompe_la_risposta_in_streaming_senza_testo_37ce() },
+				{ keys: [`${MOD_LABEL}C`], description: m.ui_shortcutshelpmodal_interrompe_la_risposta_in_streaming_senza_testo_37ce() },
 				{ keys: ['Esc'], description: m.shortcuts_item_close_menus() },
 				// Chiave unica per l'#each: Invio/Esc nel composer in ripetizione (/loop).
 				{ keys: [m.l10n_agentcmp_key_enter(), 'Esc'], description: m.shortcuts_item_loop() }
@@ -126,9 +134,6 @@
 		}
 	]);
 
-	// Conteggio totale scorciatoie
-	const totalShortcutsCount = $derived(categories.reduce((sum, cat) => sum + cat.items.length, 0));
-
 	// Filtraggio in base alla query
 	const filteredCategories = $derived.by((): ShortcutCategory[] => {
 		const q = searchQuery.trim().toLowerCase();
@@ -153,6 +158,9 @@
 	const column1Categories = $derived(filteredCategories.filter((c) => c.column === 1));
 	const column2Categories = $derived(filteredCategories.filter((c) => c.column === 2));
 	const hasResults = $derived(filteredCategories.length > 0);
+	const visibleShortcutsCount = $derived(
+		filteredCategories.reduce((sum, cat) => sum + cat.items.length, 0)
+	);
 
 	const dialogTitle = $derived(m.shortcuts_dialog_title());
 </script>
@@ -162,6 +170,7 @@
 	title={dialogTitle}
 	onClose={handleClose}
 	size="wide"
+	flush
 	initialFocus=".search-input"
 >
 	{#snippet icon()}
@@ -180,7 +189,8 @@
 				bind:value={searchQuery}
 				aria-label={m.shortcuts_filter_placeholder()}
 			/>
-			{#if searchQuery}
+		{#if searchQuery}
+			<Tooltip text={m.settings_appearance_clear_filter()} placement="bottom" offset={6}>
 				<button
 					type="button"
 					class="clear-search-btn"
@@ -189,10 +199,12 @@
 				>
 					<IconClose />
 				</button>
-			{/if}
-		</div>
+			</Tooltip>
+		{/if}
+	</div>
 	{/snippet}
 
+	<div class="shortcuts-content">
 	{#if !hasResults}
 		<div class="empty-results">
 			<span class="empty-icon"><IconSearch /></span>
@@ -208,8 +220,12 @@
 			</button>
 		</div>
 	{:else}
-		<div class="columns-grid">
+		<div
+			class="columns-grid"
+			class:single-column={column1Categories.length === 0 || column2Categories.length === 0}
+		>
 			<!-- Colonna 1: Modelli & Ruoli, Composer & Scrittura -->
+			{#if column1Categories.length > 0}
 			<div class="shortcuts-column">
 				{#each column1Categories as cat (cat.id)}
 					<section class="category-section" aria-labelledby="cat-{cat.id}">
@@ -244,8 +260,10 @@
 					</section>
 				{/each}
 			</div>
+			{/if}
 
 			<!-- Colonna 2: Guscio & Finestra, Editor & File -->
+			{#if column2Categories.length > 0}
 			<div class="shortcuts-column">
 				{#each column2Categories as cat (cat.id)}
 					<section class="category-section" aria-labelledby="cat-{cat.id}">
@@ -280,8 +298,10 @@
 					</section>
 				{/each}
 			</div>
+			{/if}
 		</div>
 	{/if}
+	</div>
 
 	{#snippet footer()}
 		<div class="shortcuts-footer-content">
@@ -293,9 +313,9 @@
 				<span>{m.shortcuts_footer_hint_close()}</span>
 			</div>
 			<div class="footer-stats">
-				<span class="ui-count">{totalShortcutsCount}</span>
+				<span class="ui-count tabular-nums">{visibleShortcutsCount}</span>
 				<span class="footer-stats-text">
-					{m.shortcuts_footer_count({ count: totalShortcutsCount })}
+					{m.shortcuts_footer_count({ count: visibleShortcutsCount })}
 				</span>
 			</div>
 			<div class="footer-actions">
@@ -332,9 +352,13 @@
 		padding-right: 26px;
 	}
 
-	.clear-search-btn {
+	.search-box :global(.tooltip-wrapper) {
 		position: absolute;
 		right: 6px;
+		top: 6px;
+	}
+
+	.clear-search-btn {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -353,11 +377,24 @@
 		color: var(--ink);
 	}
 
+	.shortcuts-content {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-gutter: stable;
+		padding: var(--space-4);
+	}
+
 	.columns-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: var(--space-4);
 		align-items: start;
+	}
+
+	.columns-grid.single-column {
+		grid-template-columns: 1fr;
 	}
 
 	.shortcuts-column {

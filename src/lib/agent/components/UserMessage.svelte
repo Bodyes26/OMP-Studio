@@ -14,7 +14,7 @@
 	import { splitMessageAndEditorContext, type ParsedEditorSelection } from '#lib/editor/editorContext.ts';
 	import { parseUserMessageParts } from '../userMessageFormat';
 	import { baseName } from '../tools/types';
-	import { IconClose, IconCopy, IconEditRetry, IconFile, IconFork, IconMore } from '#lib/icons.ts';
+	import { IconChevronDown, IconClose, IconCopy, IconEditRetry, IconFile, IconFork, IconMore } from '#lib/icons.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 
@@ -52,6 +52,7 @@
 	});
 
 	let expandedQuotes = $state<Record<number, boolean>>({});
+	let overflowingQuotes = $state<Record<number, boolean>>({});
 	let openSnippetIndex = $state<number | null>(null);
 
 	const references = $derived.by((): ParsedEditorSelection[] => {
@@ -107,6 +108,41 @@
 
 	function toggleQuote(index: number) {
 		expandedQuotes = { ...expandedQuotes, [index]: !expandedQuotes[index] };
+	}
+
+	/**
+	 * Misura se la citazione supera le due righe: solo in quel caso mostriamo
+	 * il chevron di espansione, che resta visibile anche da aperta per ridurla.
+	 */
+	function quoteOverflow(node: HTMLElement, open: boolean) {
+		const index = Number(node.dataset.quoteIndex);
+		let currentOpen = open;
+		let frame = 0;
+		const measure = () => {
+			frame = 0;
+			if (currentOpen) return;
+			const overflowing = node.scrollHeight > node.clientHeight + 1;
+			if (Boolean(overflowingQuotes[index]) !== overflowing) {
+				overflowingQuotes = { ...overflowingQuotes, [index]: overflowing };
+			}
+		};
+		const schedule = () => {
+			if (frame) return;
+			frame = requestAnimationFrame(measure);
+		};
+		schedule();
+		const observer = new ResizeObserver(schedule);
+		observer.observe(node);
+		return {
+			update(nextOpen: boolean) {
+				currentOpen = nextOpen;
+				schedule();
+			},
+			destroy() {
+				if (frame) cancelAnimationFrame(frame);
+				observer.disconnect();
+			}
+		};
 	}
 
 	function handleQuoteKeydown(event: KeyboardEvent, index: number) {
@@ -217,11 +253,27 @@
 							role="button"
 							tabindex="0"
 							aria-expanded={Boolean(expandedQuotes[block.index])}
-							title={expandedQuotes[block.index] ? m.replies_quote_collapse() : m.replies_quote_expand()}
 							onclick={() => toggleQuote(block.index)}
 							onkeydown={(event) => handleQuoteKeydown(event, block.index)}
 						>
-							{block.text}
+							<div
+								class="quote-text"
+								data-quote-index={block.index}
+								use:quoteOverflow={Boolean(expandedQuotes[block.index])}
+							>{block.text}</div>
+							{#if overflowingQuotes[block.index]}
+								<span class="quote-toggle-slot" aria-hidden="true">
+									<Tooltip
+										text={expandedQuotes[block.index]
+											? m.replies_quote_collapse()
+											: m.replies_quote_expand()}
+									>
+										<span class="quote-toggle">
+											<IconChevronDown />
+										</span>
+									</Tooltip>
+								</span>
+							{/if}
 						</div>
 					{/if}
 				{/each}
@@ -236,7 +288,7 @@
 							<path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5L9 1.5z" />
 							<polyline points="9 1.5 9 5.5 13 5.5" />
 						</svg>
-						<span class="context-tag-text">Editor</span>
+						<span class="context-tag-text">{m.user_message_context_editor_label()}</span>
 					</span>
 
 					{#each references as reference, refIndex (refIndex)}
@@ -306,14 +358,16 @@
 							<span class="snippet-title">
 								<code>{legacySelection.file}</code> ({legacySelection.lineRange})
 							</span>
-							<button
-								type="button"
-								class="snippet-close"
-								onclick={() => (openSnippetIndex = null)}
-								title={m.ui_usermessage_chiudi_visualizzazione_codice_602d()}
-							>
-								<IconClose aria-hidden="true" />
-							</button>
+							<Tooltip text={m.ui_usermessage_chiudi_visualizzazione_codice_602d()}>
+								<button
+									type="button"
+									class="snippet-close"
+									aria-label={m.ui_usermessage_chiudi_visualizzazione_codice_602d()}
+									onclick={() => (openSnippetIndex = null)}
+								>
+									<IconClose aria-hidden="true" />
+								</button>
+							</Tooltip>
 						</div>
 						<pre class="snippet-code"><code>{legacySelection.text}</code></pre>
 					</div>
@@ -346,20 +400,26 @@
 		max-width: 80%;
 		gap: var(--space-2);
 		min-width: 0;
+		position: relative;
 	}
 
-	/* Azioni del messaggio: compaiono al passaggio o al fuoco, come il piè del turno. */
+	/* Azioni del messaggio: fuori dal flusso, cosi' non aggiungono 24 px sotto
+	   la bolla e il distacco dalla risposta resta quello previsto (D085). */
 	.message-actions {
+		position: absolute;
+		top: 100%;
+		right: 0;
 		display: flex;
 		justify-content: flex-end;
-		margin-top: calc(-1 * var(--space-1));
 		opacity: 0;
+		pointer-events: none;
 		transition: opacity var(--dur-fast) var(--ease-out);
 	}
 
 	.user-message-container:hover .message-actions,
 	.user-message-container:focus-within .message-actions {
 		opacity: 1;
+		pointer-events: auto;
 	}
 
 	/* Senza hover non c'e' un gesto che riveli le azioni: su touch restano
@@ -367,6 +427,7 @@
 	@media (hover: none) {
 		.message-actions {
 			opacity: 1;
+			pointer-events: auto;
 		}
 	}
 
@@ -517,6 +578,8 @@
 		border-radius: var(--radius-sm);
 		padding: 1px 4px;
 		font-size: var(--text-caption);
+		/* La pillola nei chip non scende sotto la didascalia (D039). */
+		--ref-pill-font: var(--text-caption);
 		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 
@@ -662,25 +725,20 @@
 		color: var(--ink);
 		max-height: 180px;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 	}
 
 
 	.quote-block {
 		position: relative;
-		display: -webkit-box;
-		-webkit-line-clamp: 2;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
 		margin: 2px 0;
 		padding: 6px 10px;
 		border-radius: var(--radius-lg);
 		background: color-mix(in oklab, var(--ink) 6%, transparent);
 		box-shadow: inset 0 0 0 1px var(--line);
 		color: var(--ink-muted);
-		font-size: 13px;
-		line-height: 20px;
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
+		font-size: var(--text-base);
+		line-height: 1.5;
 		cursor: pointer;
 		user-select: text;
 		transition:
@@ -688,9 +746,50 @@
 			box-shadow var(--dur-fast) var(--ease-out);
 	}
 
-	.quote-block.open {
+	.quote-text {
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.quote-block.open .quote-text {
 		display: block;
 		-webkit-line-clamp: unset;
+		overflow: visible;
+	}
+
+	.quote-toggle-slot {
+		position: absolute;
+		right: 6px;
+		bottom: 4px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.quote-toggle {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 18px;
+		height: 18px;
+		border-radius: var(--radius-full);
+		background: color-mix(in oklab, var(--ink) 8%, transparent);
+		color: var(--ink-muted);
+		--icon-size: 12px;
+		transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.quote-block:hover .quote-toggle {
+		background: color-mix(in oklab, var(--ink) 14%, transparent);
+		color: var(--ink);
+	}
+
+	.quote-block.open .quote-toggle {
+		transform: rotate(180deg);
 	}
 
 	.quote-block:hover {
@@ -713,12 +812,14 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.quote-block {
+		.quote-block,
+		.quote-toggle {
 			transition: none;
 		}
 	}
 
-	:global(:root[data-animations='false']) .quote-block {
+	:global(:root[data-animations='false']) .quote-block,
+	:global(:root[data-animations='false']) .quote-toggle {
 		transition: none;
 	}
 </style>

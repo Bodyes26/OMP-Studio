@@ -20,6 +20,7 @@
 	import { IconClose, IconPlay } from '#lib/icons.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { m } from '#lib/paraglide/messages.js';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 
 	let {
 		attachment,
@@ -90,15 +91,15 @@
 				<span class="play-bubble"><IconPlay /></span>
 			</span>
 			{#if videoDuration !== undefined && Number.isFinite(videoDuration)}
-				<span class="duration-badge font-mono">{formatDuration(videoDuration)}</span>
+				<span class="duration-badge font-mono tabular-nums">{formatDuration(videoDuration)}</span>
 			{/if}
 		</div>
 	{:else}
 		<div class="thumb-file">
-			<span class="ext-badge font-mono">{fileExtension}</span>
+			<span class="ext-badge font-mono tabular-nums">{fileExtension}</span>
 			<div class="file-text">
 				<span class="file-name">{attachment.name}</span>
-				<span class="file-meta">
+				<span class="file-meta tabular-nums">
 					{formatFileSize(attachment.size)} · ~{formatTokens(attachment.tokens)} tok
 				</span>
 			</div>
@@ -106,14 +107,16 @@
 	{/if}
 
 	{#if onRemove}
-		<button
-			type="button"
-			class="remove-btn"
-			onclick={onRemove}
-			aria-label={m.chat_v2_composer_remove_attachment({ name: attachment.name })}
-		>
-			<IconClose />
-		</button>
+		<Tooltip text={m.chat_v2_composer_remove_attachment({ name: attachment.name })} placement="top" offset={6}>
+			<button
+				type="button"
+				class="remove-btn"
+				onclick={onRemove}
+				aria-label={m.chat_v2_composer_remove_attachment({ name: attachment.name })}
+			>
+				<IconClose />
+			</button>
+		</Tooltip>
 	{/if}
 </div>
 
@@ -245,10 +248,15 @@
 		text-overflow: ellipsis;
 	}
 
-	.remove-btn {
+	/* Il wrapper del Tooltip non ha classi locali: e' lui a occupare l'angolo
+	   del riquadro, cosi' il pulsante resta ancorato al bordo dell'allegato. */
+	.attachment-thumb :global(.tooltip-wrapper) {
 		position: absolute;
 		top: -6px;
 		right: -6px;
+	}
+
+	.remove-btn {
 		display: grid;
 		place-items: center;
 		width: 18px;

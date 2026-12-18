@@ -22,13 +22,15 @@
 <style>
 	.background-wait {
 		display: flex;
-		align-items: center;
+		/* Il punto resta sulla prima riga anche quando il suggerimento va a capo. */
+		align-items: flex-start;
 		gap: var(--space-2);
 		width: fit-content;
 		max-width: 100%;
 		margin-top: var(--space-3);
 		padding: var(--space-1) var(--space-2);
-		font-size: 13.5px;
+		font-size: var(--text-trace);
+		line-height: 1.5;
 		color: var(--ink-muted);
 	}
 	.background-text {
@@ -39,13 +41,14 @@
 		overflow-wrap: anywhere;
 	}
 	.background-hint {
-		font-size: 12.5px;
+		font-size: var(--text-meta);
 		color: var(--ink-faint);
 	}
 	.background-dot {
 		width: 6px;
 		height: 6px;
 		flex-shrink: 0;
+		margin-top: calc((1.5em - 6px) / 2);
 		border-radius: var(--radius-full);
 		background: var(--ink-muted);
 		animation: background-breathe 1.6s ease-in-out infinite;

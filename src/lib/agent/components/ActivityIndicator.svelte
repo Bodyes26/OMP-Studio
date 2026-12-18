@@ -46,8 +46,13 @@
 
 <div class="activity" role="status" aria-live="polite">
 	<StatusMark status="running" />
-	<span class="label text-shimmer">{label ?? m.ui_activity_sta_pensando()}</span>
-	{#if showTimer}<span class="elapsed" aria-hidden="true">{formatElapsed(elapsed)}</span>{/if}
+	<span class="label text-shimmer" title={label ?? m.ui_activity_sta_pensando()}>{label ?? m.ui_activity_sta_pensando()}</span>
+	<!-- Lo slot del cronometro resta sempre nel layout: comparire dopo 1,5 s
+	     non deve ritroncare la label e cambiare la larghezza del tempo non
+	     deve spostare il testo. -->
+	<span class="elapsed" class:visible={showTimer} aria-hidden="true">
+		<span class="elapsed-text">{formatElapsed(showTimer ? elapsed : 0)}</span>
+	</span>
 </div>
 
 <style>
@@ -64,7 +69,8 @@
 	   la colonna e' stretta invece di spingere il cronometro fuori dal
 	   bordo. Il colore resta quello del gradiente globale .text-shimmer. */
 	.label {
-		font-size: var(--text-base);
+		/* Stessa taglia di «Sto pensando…» nel transcript (13,5 px). */
+		font-size: 13.5px;
 		font-weight: 500;
 		min-width: 0;
 		overflow: hidden;
@@ -85,6 +91,17 @@
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		white-space: nowrap;
+		visibility: hidden;
+	}
+	.elapsed.visible {
+		visibility: visible;
+	}
+	.elapsed-text {
+		display: inline-block;
+		/* «9.9s» e «10.0s» cambiano cifre: lo slot resta largo quanto il caso
+		   piu' lungo per non spostare il bordo della label. */
+		min-width: 7ch;
+		text-align: right;
 	}
 
 	.elapsed::before {

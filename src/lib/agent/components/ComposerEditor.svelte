@@ -482,12 +482,20 @@
 		if (el.dataset.block !== 'true') return;
 		const expanded = el.dataset.expanded === 'true';
 		const overflow = el.dataset.overflow === 'true';
-		el.setAttribute('aria-expanded', expanded ? 'true' : 'false');
 		if (!overflow) {
+			// Un blocco che non eccede non ha nulla da espandere: non deve
+			// fermare il Tab ne' annunciarsi come pulsante (D042).
+			el.removeAttribute('role');
+			el.removeAttribute('aria-expanded');
 			el.removeAttribute('aria-label');
+			el.tabIndex = -1;
 			el.title = el.dataset.text ?? '';
 			return;
 		}
+		el.setAttribute('role', 'button');
+		el.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+		// Il blocco espandibile si raggiunge da tastiera come i pulsanti veri.
+		el.tabIndex = 0;
 		const title = expanded ? m.composer_editor_quote_collapse() : m.composer_editor_quote_expand();
 		el.setAttribute('aria-label', title);
 		el.title = title;
@@ -1299,8 +1307,25 @@
 		// sceglieva un suggerimento mentre si confermava un ideogramma).
 		if (isImeComposing(e, isComposing)) return;
 
+		// Blocco citazione espandibile con il fuoco proprio: Enter e Spazio
+		// aprono o chiudono senza avviare l'invio del messaggio (D042).
+		const quoteBlock =
+			e.target instanceof Element
+				? e.target.closest<HTMLElement>('[data-kind="quote"][data-block="true"]')
+				: null;
+		if (quoteBlock && (e.key === 'Enter' || e.key === ' ')) {
+			e.preventDefault();
+			e.stopPropagation();
+			if (quoteBlock.dataset.overflow === 'true') toggleQuoteBlock(quoteBlock);
+			return;
+		}
+
 		// Se la palette o il parent ha gestito il tasto (es. frecce, invio scelta, Esc)
 		if (onKeydownFilter && onKeydownFilter(e)) {
+			// Il gestore del primo piano ha gia' consumato il tasto (es. Esc
+			// della palette): non deve arrivare anche ai listener di finestra
+			// come il pannello di programmazione (D065).
+			e.stopPropagation();
 			return;
 		}
 
@@ -1336,6 +1361,14 @@
 
 		// Il testo e il trigger si rileggono da `input` (e dai metodi che
 		// modificano l'editor); qui non serve un secondo giro a ogni tasto.
+	}
+
+	function focusEditorFromPadding(event: MouseEvent) {
+		// I click nel padding del wrapper non raggiungono il campo: portano qui
+		// il fuoco senza far perdere il cursore al contenteditable (D102).
+		if (event.target !== event.currentTarget || disabled) return;
+		event.preventDefault();
+		editorEl?.focus();
 	}
 
 	function publishTrigger(trigger: ComposerTrigger | null) {
@@ -1446,7 +1479,12 @@
 	$effect(() => () => clearRecognizeTimer());
 </script>
 
-<div class="composer-editor-wrapper" class:drag-over={dropActive}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+	class="composer-editor-wrapper"
+	class:drag-over={dropActive}
+	onmousedown={focusEditorFromPadding}
+>
 	{#if isBlank}
 		<div class="editor-placeholder" aria-hidden="true">
 			{placeholder}
@@ -1493,10 +1531,15 @@
 
 <style>
 	.composer-editor-wrapper {
+		/* Posizioni del placeholder derivate dallo stesso padding del wrapper,
+		   cosi' non restano due numeri da tenere allineati a mano (D024). */
+		--editor-pad-top: 10px;
+		--editor-pad-inline: var(--composer-gutter, 14px);
+		--editor-pad-bottom: 4px;
 		position: relative;
 		width: 100%;
 		min-width: 0;
-		padding: 10px 14px 4px;
+		padding: var(--editor-pad-top) var(--editor-pad-inline) var(--editor-pad-bottom);
 		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
@@ -1506,17 +1549,23 @@
 
 	.editor-placeholder {
 		position: absolute;
-		left: 14px;
-		right: 14px;
-		top: 10px;
+		left: var(--editor-pad-inline);
+		right: var(--editor-pad-inline);
+		top: var(--editor-pad-top);
 		color: var(--ink-faint);
 		font-family: var(--font-ui);
 		font-size: var(--text-chat);
 		line-height: 24px;
 		pointer-events: none;
-		white-space: nowrap;
+		/* Fino a due righe: a colonna stretta l'hint sui comandi resta
+		   leggibile invece di essere tagliato alla prima riga (D024). */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		white-space: normal;
 		overflow: hidden;
-		text-overflow: ellipsis;
+		overflow-wrap: anywhere;
 		user-select: none;
 	}
 
@@ -1532,6 +1581,10 @@
 		max-height: var(--editor-max-height, 240px);
 		overflow-y: auto;
 		overflow-x: hidden;
+		scrollbar-gutter: stable;
+		/* WebKit tratta un contenteditable come sempre :focus-visible: senza
+		   questo l'anello del focus comparirebbe dentro il composer a ogni
+		   click. Lo stato di focus e' gia' sul guscio del composer. */
 		outline: none;
 		font-family: var(--font-ui);
 		font-size: var(--text-chat);
@@ -1540,50 +1593,37 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		word-break: break-word;
+		transition: line-height var(--dur-base) var(--ease-out);
 	}
 
-	.composer-editable :global(.chat-badge) {
-		max-width: min(260px, calc(100% - 2px));
+	/* Un badge grande (testo della stessa taglia del testo e padding interno)
+	   non ci sta nella riga da 24 px: con almeno un badge l'editor alza
+	   l'interlinea e la transizione accompagna il cambio di altezza quando
+	   il primo badge compare o l'ultimo sparisce (D006). */
+	.composer-editable:has(:global(.chat-badge)) {
+		line-height: 32px;
 	}
 
-	/* Pillole degli allegati e dei riferimenti: stesso linguaggio del prototipo
-	   approvato (miniatura rotonda, bordo linea, hover brand). */
+	/* Base pillola, forma, bordo, raggio, font e icona sono in app.css per tutte
+	   le varianti del composer; qui restano solo interazione e stati propri. */
 	.composer-editable :global(.chat-badge--attachment),
-	.composer-editable :global(.chat-badge--ref),
-	.composer-editable :global(.chat-badge--quote) {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.38em;
-		max-width: 100%;
-		margin-block: 2px;
-		padding: 2px 0.62em 2px 2px;
-		vertical-align: middle;
-		border-radius: 1.1em;
-		border: 1px solid var(--line);
-		background: var(--chip, var(--bg-hover));
-		color: var(--ink);
-		font-family: var(--font-ui);
-		font-size: inherit;
-		line-height: 1.35;
-		letter-spacing: -0.015em;
-		white-space: nowrap;
-		overflow-wrap: anywhere;
-		cursor: pointer;
+	.composer-editable :global(.chat-badge--ref) {
 		transition:
 			border-color var(--dur-fast) var(--ease-out),
 			background-color var(--dur-fast) var(--ease-out);
 	}
 
-	.composer-editable :global(.chat-badge--attachment:hover),
-	.composer-editable :global(.chat-badge--ref:hover),
-	.composer-editable :global(.chat-badge--quote:hover) {
-		border-color: var(--brand-ink);
-		background: color-mix(in oklch, var(--brand) 8%, var(--chip, var(--bg-hover)));
+	/* Solo allegati e richiami realmente cliccabili mostrano il cursore a
+	   mano; il riferimento generico e la citazione breve restano testo (D043). */
+	.composer-editable :global(.chat-badge--attachment),
+	.composer-editable :global(.chat-badge--ref:not(.chat-badge--reference)) {
+		cursor: pointer;
 	}
 
-	.composer-editable :global(.chat-badge--ref:has(.chat-badge-thumb img)),
-	.composer-editable :global(.chat-badge--attachment:has(.chat-badge-thumb img)) {
-		padding-left: 2px;
+	.composer-editable :global(.chat-badge--attachment:hover),
+	.composer-editable :global(.chat-badge--ref:not(.chat-badge--reference):hover) {
+		border-color: var(--brand-ink);
+		background: color-mix(in oklch, var(--brand) 8%, var(--chip, var(--bg-hover)));
 	}
 
 	.composer-editable :global(.chat-badge-thumb) {
@@ -1593,6 +1633,7 @@
 		flex: none;
 		width: 1.5em;
 		height: 1.5em;
+		box-sizing: border-box;
 		overflow: hidden;
 		border-radius: 50%;
 		background: color-mix(in oklch, var(--brand) 12%, transparent);
@@ -1643,35 +1684,13 @@
 		background: color-mix(in oklch, var(--brand) 9%, var(--chip, var(--bg-hover)));
 	}
 
-	.composer-editable :global(.chat-badge--reference) {
-		font-family: var(--font-mono);
-		font-size: 0.88em;
-	}
-
-	.composer-editable :global(.chat-badge--reference > .chat-badge-glyph) {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex: none;
-		width: 1.3em;
-		height: 1.3em;
-		border-radius: 50%;
-		background: color-mix(in oklch, var(--brand) 12%, transparent);
-		color: var(--brand-ink);
-	}
-
-	.composer-editable :global(.chat-badge--reference > .chat-badge-glyph svg) {
-		width: 0.85em;
-		height: 0.85em;
-	}
-
 	/* Citazione lunga: blocco piu' piccolo, sopra il commento, due righe
 	   finche' non si espande con un clic. */
 	.composer-editable :global(.composer-quote-block) {
 		display: block;
 		margin: 4px 0;
 		padding: 7px 11px;
-		border-radius: 11px;
+		border-radius: var(--radius-lg);
 		border: 1px solid var(--line);
 		background: var(--chip, var(--bg-hover));
 		color: var(--ink-muted);
@@ -1692,9 +1711,15 @@
 		cursor: pointer;
 	}
 
-	.composer-editable :global(.composer-quote-block[data-overflow='true']:hover) {
+	.composer-editable :global(.composer-quote-block[data-overflow='true']:hover),
+	.composer-editable :global(.composer-quote-block[data-overflow='true']:focus-visible) {
 		border-color: color-mix(in oklch, var(--brand) 38%, var(--line));
 		background: color-mix(in oklch, var(--brand) 5%, var(--chip, var(--bg-hover)));
+	}
+
+	.composer-editable :global(.composer-quote-block[data-overflow='true']:focus-visible) {
+		outline: 2px solid var(--brand);
+		outline-offset: 1px;
 	}
 
 	.composer-editable :global(.composer-quote-text) {
@@ -1728,6 +1753,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.composer-editable,
 		.composer-editor-wrapper,
 		.composer-editable :global(.chat-badge--attachment),
 		.composer-editable :global(.chat-badge--ref),
@@ -1735,5 +1761,9 @@
 		.composer-editable :global(.composer-quote-block) {
 			transition: none;
 		}
+	}
+
+	:global(:root[data-animations='false']) .composer-editable {
+		transition: none;
 	}
 </style>

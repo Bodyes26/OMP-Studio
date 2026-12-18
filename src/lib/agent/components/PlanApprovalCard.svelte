@@ -19,6 +19,7 @@
 		IconSave
 	} from '#lib/icons.ts';
 	import Segmented from '#lib/ui/Segmented.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { parseRoleSelector } from '#lib/stores/modelSettingsHelpers.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
@@ -38,6 +39,7 @@ import {
 	const modes = $derived(isLab ? LAB_PLAN_EXEC_MODES : PLAN_EXEC_MODES);
 	const comments = $derived(doc ? plan.commentCount(doc.id) : 0);
 	const edits = $derived(doc ? doc.deleted.length + Object.keys(doc.bodies).length : 0);
+	const noChanges = $derived(comments + edits === 0);
 	// Ruoli della macchina che esegue la sessione (R-MI-06).
 	const roles = $derived<Record<string, string>>(modelSettingsStore.configFor(session.machineId)?.modelRoles ?? {});
 	const roleOptions = $derived(availableExecRoles(roles).map((role) => ({ value: role, label: role })));
@@ -155,7 +157,7 @@ import {
 	<div class="plan-approval rv-lift" style="--dur: 240ms;" role="region" aria-label={isLab ? m.plan_lab_approval_title() : m.plan_approval_title()}>
 		<div class="pa-head">
 			<span class="pa-icon" aria-hidden="true"><IconPlan /></span>
-			<div class="pa-q">{isLab ? m.plan_lab_approval_title() : m.plan_approval_title()}</div>
+			<div class="pa-q ui-card-title">{isLab ? m.plan_lab_approval_title() : m.plan_approval_title()}</div>
 		</div>
 		<div class="pa-d">{isLab ? m.plan_lab_approval_desc() : m.plan_approval_desc()}</div>
 
@@ -192,11 +194,11 @@ import {
 					<div class="pa-opt-main">
 						<div class="pa-opt-l">
 							{optionLabel(mode)}
-							{#if (isLab && mode === 'compact') || (!isLab && mode === 'fresh')}<span class="pa-rec">{m.plan_exec_recommended()}</span>{/if}
+							{#if (isLab && mode === 'compact') || (!isLab && mode === 'fresh')}<span class="ui-badge ui-badge-success">{m.plan_exec_recommended()}</span>{/if}
 						</div>
 						<div class="pa-opt-dd">{optionDescription(mode)}</div>
 					</div>
-					<span class="pa-kbd font-mono">{index + 1}</span>
+					<span class="ui-kbd font-mono">{index + 1}</span>
 				</div>
 			{/each}
 		</div>
@@ -217,7 +219,7 @@ import {
 		{#if !isLab && plan.execMode === 'lane'}
 			<div class="pa-sub">
 				<span class="pa-lbl">{m.plan_approval_lane()}</span>
-				<input class="pa-input" bind:value={plan.laneTitle} aria-label={m.plan_approval_lane()} />
+				<input class="ui-input pa-input" bind:value={plan.laneTitle} aria-label={m.plan_approval_lane()} />
 				<span class="pa-note">{m.plan_approval_lane_note()}</span>
 			</div>
 		{/if}
@@ -236,14 +238,16 @@ import {
 				{m.plan_approval_save_quit()}
 			</button>
 			<span class="pa-sp"></span>
-			<button
-				type="button"
-				class="ui-button ui-button-secondary"
-				class:muted={comments + edits === 0}
-				onclick={() => void plan.refine()}
-			>
-				{comments > 0 ? m.plan_approval_refine_count({ count: comments }) : m.plan_approval_refine()}
-			</button>
+			<Tooltip text={m.plan_approval_refine_disabled_hint()} disabled={!noChanges}>
+				<button
+					type="button"
+					class="ui-button ui-button-secondary"
+					disabled={noChanges}
+					onclick={() => void plan.refine()}
+				>
+					{comments > 0 ? m.plan_approval_refine_count({ count: comments }) : m.plan_approval_refine()}
+				</button>
+			</Tooltip>
 			<button
 				type="button"
 				class="ui-button ui-button-primary pa-primary"
@@ -252,7 +256,7 @@ import {
 			>
 				<IconCheck aria-hidden="true" />
 				{m.plan_approval_approve()}
-				<span class="pa-kbd on-brand font-mono">{IS_MAC ? '⌘ ↵' : 'Ctrl ↵'}</span>
+				<span class="ui-kbd on-brand font-mono">{IS_MAC ? '⌘ ↵' : 'Ctrl ↵'}</span>
 			</button>
 		</div>
 	</div>
@@ -267,6 +271,7 @@ import {
 		padding: var(--space-3) var(--space-4) 0;
 		max-height: 58vh;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		min-width: 0;
 	}
 	.pa-head {
@@ -278,12 +283,6 @@ import {
 	.pa-icon {
 		display: inline-flex;
 		color: var(--brand-ink);
-	}
-	.pa-q {
-		font-size: 15px;
-		font-weight: 500;
-		line-height: 1.45;
-		color: var(--ink);
 	}
 	.pa-d {
 		font-size: var(--text-sm);
@@ -303,15 +302,11 @@ import {
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
 		cursor: pointer;
-		outline: none;
 		transition: background-color var(--dur-instant) var(--ease-out), border-color var(--dur-instant) var(--ease-out);
 	}
 	.pa-opt:hover {
 		background: color-mix(in srgb, var(--ink) 6%, transparent);
 		border-color: var(--line-strong);
-	}
-	.pa-opt:focus-visible {
-		box-shadow: var(--focus-inset);
 	}
 	.pa-opt.sel {
 		border-color: var(--brand);
@@ -359,33 +354,13 @@ import {
 		gap: var(--space-2);
 		align-items: center;
 	}
-	.pa-opt:not(.sel) .pa-opt-dd {
-		display: none;
-	}
 	.pa-opt-dd {
 		font-size: var(--text-sm);
 		color: var(--ink-muted);
 		line-height: 1.45;
 		margin-top: 2px;
 	}
-	.pa-rec {
-		font-size: 10.5px;
-		padding: 1px 7px;
-		border-radius: var(--radius-full);
-		background: color-mix(in srgb, var(--success) 14%, transparent);
-		color: var(--success);
-		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 25%, transparent);
-		font-weight: 500;
-	}
-	.pa-kbd {
-		font-size: 10.5px;
-		padding: 0 5px;
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-sm);
-		color: var(--ink-faint);
-		line-height: 16px;
-	}
-	.pa-kbd.on-brand {
+	.on-brand {
 		color: inherit;
 		border-color: color-mix(in srgb, currentColor 40%, transparent);
 	}
@@ -408,17 +383,6 @@ import {
 	}
 	.pa-input {
 		max-width: 220px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-md);
-		padding: 5px 8px;
-		color: var(--ink);
-		font: inherit;
-		font-size: var(--text-sm);
-		outline: none;
-	}
-	.pa-input:focus {
-		border-color: var(--brand);
 	}
 	.pa-note {
 		font-size: var(--text-xs);
@@ -438,6 +402,7 @@ import {
 		bottom: 0;
 		background: var(--bg-raised);
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-2);
 		padding: 10px 0 12px;
@@ -445,13 +410,14 @@ import {
 		border-top: 1px solid var(--line);
 		--icon-size: 13px;
 	}
+	.pa-foot button {
+		white-space: nowrap;
+	}
 	.pa-sp {
 		flex: 1;
 	}
-	.muted {
-		opacity: 0.55;
-	}
 	.pa-primary {
+		margin-left: auto;
 		gap: 6px;
 	}
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	// Riga di compattazione della sessione.
-	// Linguaggio v2: traccia leggera (12.5px, --ink-muted, icona 14px).
+	// Linguaggio v2: traccia leggera (--text-trace, --ink-muted, icona 14px).
 	// Stato vivo: 'Compattazione…' con shimmer; a conclusione: riepilogo token liberati ed espansione.
 	import type { CompactionEntry } from '../session.svelte';
 	import { formatTokens } from '#lib/utils/format.ts';
@@ -79,7 +79,7 @@
 	.compaction-row {
 		width: 100%;
 		padding: 2px 0;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.5;
 		color: var(--ink-muted);
 		display: flex;
@@ -122,7 +122,7 @@
 		border-radius: var(--radius-sm);
 		cursor: pointer;
 		text-align: left;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.4;
 		color: var(--ink-muted);
 		min-width: 0;
@@ -139,7 +139,7 @@
 		align-items: center;
 		gap: 6px;
 		padding: 2px 0;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.4;
 		color: var(--ink-muted);
 		min-width: 0;
@@ -184,7 +184,7 @@
 		font-weight: 500;
 		color: var(--ink-faint);
 		text-transform: uppercase;
-		font-size: 10px;
+		font-size: var(--text-caption);
 		letter-spacing: 0.05em;
 	}
 
@@ -194,7 +194,8 @@
 		word-break: break-word;
 		max-height: 240px;
 		overflow-y: auto;
-		font-size: 12px;
+		scrollbar-gutter: stable;
+		font-size: var(--text-sm);
 		line-height: 1.45;
 		padding: 4px 8px;
 		background: var(--bg-sunken);

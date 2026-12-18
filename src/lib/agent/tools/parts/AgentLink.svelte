@@ -23,6 +23,9 @@
 	const hooks = agentUiHooks();
 
 	const duration = $derived(formatDuration(progress.durationMs));
+	const canStop = $derived(
+		(progress.status === 'running' || progress.status === 'pending') && Boolean(progress.id)
+	);
 
 	const model = $derived.by<TaskRowModel>(() => {
 		const base = agentProgressToTaskRow(progress, index);
@@ -62,20 +65,24 @@
 	onOpenTranscript={progress.id ? handleOpenTranscript : undefined}
 >
 	{#snippet action()}
-		{#if (progress.status === 'running' || progress.status === 'pending') && progress.id && hooks.cancelSubagent}
-			<Tooltip text={m.subagent_action_stop()} placement="top" offset={4}>
-				<button
-					type="button"
-					class="subagent-stop-btn"
-					aria-label={m.subagent_action_stop()}
-					onclick={(e) => {
-						e.stopPropagation();
-						if (progress.id) hooks.cancelSubagent?.(progress.id);
-					}}
-				>
-					<IconStop />
-				</button>
-			</Tooltip>
+		{#if hooks.cancelSubagent && progress.id}
+			<!-- Lo slot resta occupato anche a lavoro finito: se il pulsante sparisse
+			     la metrica e il chevron della riga si sposterebbero a destra. -->
+			<span class="stop-slot" class:is-hidden={!canStop}>
+				<Tooltip text={m.subagent_action_stop()} placement="top" offset={4}>
+					<button
+						type="button"
+						class="subagent-stop-btn"
+						aria-label={m.subagent_action_stop()}
+						onclick={(e) => {
+							e.stopPropagation();
+							if (progress.id && canStop) hooks.cancelSubagent?.(progress.id);
+						}}
+					>
+						<IconStop />
+					</button>
+				</Tooltip>
+			</span>
 		{/if}
 	{/snippet}
 	{#if progress.recentTools && progress.recentTools.length > 0}
@@ -118,6 +125,16 @@
 		border: 1px solid var(--line);
 		border-radius: var(--radius-sm);
 		color: var(--ink-muted);
+	}
+	.stop-slot {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 18px;
+		height: 18px;
+	}
+	.stop-slot.is-hidden {
+		visibility: hidden;
 	}
 	.subagent-stop-btn {
 		--icon-size: 11px;

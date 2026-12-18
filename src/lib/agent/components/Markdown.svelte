@@ -116,7 +116,13 @@
 		{#if token.ordered}
 			<ol start={typeof token.start === 'number' ? token.start : 1} class="list ordered">
 				{#each token.items as item, itemIdx (`${itemIdx}:${item.task ? 'task' : 'item'}`)}
-					<li class="list-item" class:task-item={item.task}>
+					<li
+						class="list-item"
+						class:task-item={item.task}
+						data-num={token.ordered
+							? `${(typeof token.start === 'number' ? token.start : 1) + itemIdx}.`
+							: undefined}
+					>
 						{#if item.task}
 							<input type="checkbox" checked={item.checked} disabled class="task-checkbox" />
 						{/if}
@@ -213,13 +219,14 @@
 	.blockquote {
 		margin: var(--space-2) 0;
 		padding: var(--space-1) 0 var(--space-1) var(--space-3);
-		border-left: 2px solid var(--line);
+		border-left: 1px solid var(--line);
 		color: var(--ink-muted);
 	}
 
 	.list {
 		margin: 0 0 var(--space-2) 0;
-		padding-left: var(--space-4);
+		padding-left: 0;
+		list-style: none;
 		line-height: inherit;
 	}
 
@@ -227,30 +234,43 @@
 		margin-bottom: 0;
 	}
 
+	/* Stessa geometria della rivelazione (AssistantText): riga flex, punto da
+	   5 px e numeri mono allineati a destra, cosi' il passaggio al testo
+	   assestato non sposta nulla (D087). */
 	.list-item {
+		display: flex;
+		align-items: baseline;
+		gap: var(--space-2);
 		margin: var(--space-1) 0;
+		min-width: 0;
 	}
 
-	/* Segni degli elenchi: punti e numeri in --ink-faint, numeri in mono
-	   (DESIGN, Testo dell'agente). */
-	.list-item::marker {
+	.unordered > .list-item::before {
+		content: '';
+		flex: none;
+		width: 5px;
+		height: 5px;
+		border-radius: var(--radius-full);
+		background: var(--ink-faint);
+		align-self: center;
+	}
+
+	.ordered > .list-item::before {
+		content: attr(data-num);
+		flex: none;
+		min-width: 1.5rem;
+		text-align: right;
+		font-family: var(--font-mono);
+		font-size: var(--text-mono);
 		color: var(--ink-faint);
 	}
 
-	.ordered {
-		padding-inline-start: 4ch;
-	}
-
-	.ordered > .list-item::marker {
-		font-family: var(--font-mono);
-	}
-
 	.list-item.task-item {
-		list-style: none;
-		display: flex;
 		align-items: flex-start;
-		gap: var(--space-2);
-		margin-left: calc(-1 * var(--space-3));
+	}
+
+	.list-item.task-item::before {
+		content: none;
 	}
 
 	.task-checkbox {

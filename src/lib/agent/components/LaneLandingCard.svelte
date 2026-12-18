@@ -90,7 +90,7 @@
 					{/if}
 				</span>
 
-				<span class="status-title">
+				<span class="status-title ui-card-title">
 					{#if record.kind === 'integrated'}
 						{m.lanelanding_card_title_integrated()}
 					{:else if record.kind === 'undone'}
@@ -112,12 +112,12 @@
 			</div>
 
 			<div class="header-right">
-				<span class="badge badge-lane" title={m.lanelanding_card_lane_title({ lane: record.laneTitle })}>
+				<span class="ui-badge badge-lane" title={m.lanelanding_card_lane_title({ lane: record.laneTitle })}>
 					<IconGitBranch />
 					<span>{record.laneTitle}</span>
 				</span>
 				{#if record.targetBranch}
-					<span class="badge badge-target" title={m.lanelanding_card_target_title({ branch: record.targetBranch })}>
+					<span class="ui-badge badge-target" title={m.lanelanding_card_target_title({ branch: record.targetBranch })}>
 						<span>&rarr; {record.targetBranch}</span>
 					</span>
 				{/if}
@@ -152,7 +152,7 @@
 				{#if showFiles && record.files && record.files.length > 0}
 					<ul class="file-list" role="list">
 						{#each record.files as file}
-							<li class="file-item">
+							<li class="file-item" title={file}>
 								<IconFile />
 								<span>{file}</span>
 							</li>
@@ -198,13 +198,13 @@
 				<div class="conflicts-content">
 					{#if record.files && record.files.length > 0}
 						<div class="conflicts-summary">
-							<span class="conflict-badge">
+							<span class="ui-badge ui-badge-warn">
 								{m.lanelanding_conflict_files({ count: record.files.length })}
 							</span>
 						</div>
 						<ul class="file-list conflicts" role="list">
 							{#each record.files as file}
-								<li class="file-item conflict">
+								<li class="file-item conflict" title={file}>
 									<IconFile />
 									<span>{file}</span>
 								</li>
@@ -259,7 +259,7 @@
 					{#if record.files && record.files.length > 0}
 						<ul class="file-list" role="list">
 							{#each record.files as file}
-								<li class="file-item">
+								<li class="file-item" title={file}>
 									<IconFile />
 									<span>{file}</span>
 								</li>
@@ -344,29 +344,17 @@
 		color: var(--danger);
 	}
 
-	.status-title {
-		font-size: var(--text-body);
-		font-weight: 500;
-		color: var(--ink);
+	.badge-lane,
+	.badge-target {
+		min-width: 0;
 	}
 
-	.badge {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		padding: 2px 7px;
-		border-radius: var(--radius-sm);
-		font-size: var(--text-caption);
-		font-family: var(--font-mono);
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		color: var(--ink-muted);
-	}
-
-	.badge :global(svg) {
-		--icon-size: 12px;
-		width: 12px;
-		height: 12px;
+	.badge-lane span,
+	.badge-target span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
 	}
 
 	.card-body {
@@ -425,6 +413,7 @@
 		border-radius: var(--radius-sm);
 		max-height: 150px;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		display: flex;
 		flex-direction: column;
 		gap: 3px;
@@ -493,12 +482,6 @@
 		margin-bottom: 2px;
 	}
 
-	.conflict-badge {
-		font-weight: 500;
-		color: var(--warn);
-		font-size: var(--text-trace);
-	}
-
 	.awaiting-text {
 		margin: 0;
 		color: var(--ink-muted);
@@ -530,6 +513,7 @@
 		word-break: break-word;
 		max-height: 120px;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		color: var(--ink-muted);
 	}
 </style>

@@ -25,17 +25,24 @@
 		type LoopState
 	} from '#lib/agent/loopMode.ts';
 	import { IconRepeat, IconChevronDown, IconCheck, IconClose, IconPause, IconPlay, IconStop } from '#lib/icons.ts';
+	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { tick, untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 
 	let { session, visible = true } = $props<{ session: AgentSession; visible?: boolean }>();
 
 	type Menu = 'limit' | 'cond' | 'between' | null;
 	let menu = $state<Menu>(null);
-	let rootEl = $state<HTMLDivElement | null>(null);
 	let promptEl = $state<HTMLTextAreaElement | null>(null);
+	let limitWrap = $state<HTMLDivElement | null>(null);
+	let condWrap = $state<HTMLDivElement | null>(null);
+	let betweenWrap = $state<HTMLDivElement | null>(null);
 
 	const draft = $derived(session.loopSetup as LoopDraft | null);
+	// Il booleano isola l'effetto di autofocus dalle sostituzioni di `draft`:
+	// ogni `update()` crea un nuovo oggetto, ma il pannello resta aperto.
+	const setupOpen = $derived(Boolean(draft));
 	const loop = $derived(session.loop as LoopState | null);
 	const active = $derived(isLoopActive(loop));
 	const preview = $derived(draft ? draftCommand(draft) : null);
@@ -53,24 +60,28 @@
 		return () => window.clearInterval(timer);
 	});
 
-	// Il prompt prende il fuoco quando si entra in modalita' ripetizione.
+	// Il prompt prende il fuoco solo alla transizione chiuso -> aperto: alla
+	// riapertura di un campo del menu il fuoco resta dove sta scrivendo l'utente.
+	let wasOpen = false;
 	$effect(() => {
-		if (visible && draft && promptEl && document.activeElement !== promptEl) {
-			promptEl.focus();
+		const open = visible && setupOpen;
+		if (open && !wasOpen) {
+			untrack(() => {
+				if (promptEl && document.activeElement !== promptEl) promptEl.focus();
+			});
 		}
+		wasOpen = open;
 	});
 
-	// Clic fuori: chiude il menu della pillola.
-	$effect(() => {
-		if (!menu) return;
-		const onDown = (event: PointerEvent) => {
-			const target = event.target as Node | null;
-			if (rootEl && target && !rootEl.contains(target)) menu = null;
-			else if (target instanceof Element && !target.closest('.loop-pill-wrap')) menu = null;
-		};
-		window.addEventListener('pointerdown', onDown, true);
-		return () => window.removeEventListener('pointerdown', onDown, true);
-	});
+	/** Chiude il menu riportando il fuoco sulla pillola che lo ha aperto. */
+	async function closeMenu(focusTrigger = true) {
+		const was = menu;
+		menu = null;
+		if (!was || !focusTrigger) return;
+		await tick();
+		const wrap = was === 'limit' ? limitWrap : was === 'cond' ? condWrap : betweenWrap;
+		wrap?.querySelector<HTMLButtonElement>('.menu-button')?.focus({ preventScroll: true });
+	}
 
 	function update(patch: Partial<LoopDraft>) {
 		if (!draft) return;
@@ -103,7 +114,7 @@
 
 	function pickLimit(limit: LoopLimitDraft) {
 		update({ limit });
-		menu = null;
+		void closeMenu();
 	}
 
 	async function start() {
@@ -118,7 +129,7 @@
 			void start();
 		} else if (event.key === 'Escape') {
 			event.preventDefault();
-			if (menu) menu = null;
+			if (menu) void closeMenu();
 			else session.closeLoopSetup();
 		}
 	}
@@ -126,7 +137,7 @@
 	function onPanelKey(event: KeyboardEvent) {
 		if (event.key !== 'Escape') return;
 		if (menu) {
-			menu = null;
+			void closeMenu();
 			event.preventDefault();
 			return;
 		}
@@ -249,7 +260,6 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-	bind:this={rootEl}
 	class="loop-root"
 	class:hidden={!visible}
 	onkeydown={onPanelKey}
@@ -261,136 +271,144 @@
 				<span class="loop-head-icon" aria-hidden="true"><IconRepeat /></span>
 				<b class="loop-head-title">{m.loop_title()}</b>
 
-				<div class="loop-pill-wrap">
-					<button
-						type="button"
-						class="loop-pill"
-						class:on={menu === 'limit'}
-						aria-haspopup="menu"
-						aria-expanded={menu === 'limit'}
-						onclick={() => (menu = menu === 'limit' ? null : 'limit')}
+				<div class="loop-pill-wrap" bind:this={limitWrap}>
+					<MenuButton
+						open={menu === 'limit'}
+						ariaLabel={`${m.loop_limit_menu_aria()}: ${limitLabel(draft.limit)}`}
+						width="min(230px, calc(100vw - 16px))"
+						className="loop-pill"
+						onToggle={() => (menu = menu === 'limit' ? null : 'limit')}
+						onClose={() => (menu = null)}
 					>
-						{limitLabel(draft.limit)}<span class="loop-pill-chev"><IconChevronDown /></span>
-					</button>
-					{#if menu === 'limit'}
-						<div class="loop-menu" role="menu">
-							{#each LOOP_LIMIT_PRESETS as preset}
-								{@const on = sameLimit(preset, draft.limit)}
-								<button type="button" role="menuitemradio" aria-checked={on} class="loop-mi" class:on onclick={() => pickLimit(preset)}>
-									<span class="loop-mi-check">{#if on}<IconCheck />{/if}</span>{limitLabel(preset)}
-								</button>
-							{/each}
-							<div class="loop-menu-fields">
-								{#if draft.limit.kind === 'iterations'}
-									<input
-										class="ui-input loop-num font-mono"
-										type="number"
-										min="1"
-										value={draft.limit.count}
-										aria-label={m.loop_limit_count_hint()}
-										oninput={(e) => update({ limit: { kind: 'iterations', count: Math.max(1, Math.floor(+e.currentTarget.value || 1)) } })}
-									/>
-									<span class="muted small">{m.loop_limit_count_hint()}</span>
-								{:else if draft.limit.kind === 'duration'}
-									<input
-										class="ui-input loop-num font-mono"
-										value={draft.limit.spec}
-										aria-label={m.loop_limit_duration_hint()}
-										oninput={(e) => update({ limit: { kind: 'duration', spec: e.currentTarget.value } })}
-									/>
-									<span class="muted small">{m.loop_limit_duration_hint()}</span>
+						{#snippet trigger()}
+							{limitLabel(draft.limit)}<span class="loop-pill-chev"><IconChevronDown /></span>
+						{/snippet}
+						{#snippet children()}
+							<div class="loop-menu-body">
+								{#each LOOP_LIMIT_PRESETS as preset}
+									{@const on = sameLimit(preset, draft.limit)}
+									<button type="button" role="menuitemradio" aria-checked={on} class="loop-mi" class:on onclick={() => pickLimit(preset)}>
+										<span class="loop-mi-check">{#if on}<IconCheck />{/if}</span>{limitLabel(preset)}
+									</button>
+								{/each}
+								{#if draft.limit.kind !== 'none'}
+									<div class="loop-menu-fields" role="group" aria-label={m.loop_limit_menu_aria()}>
+										{#if draft.limit.kind === 'iterations'}
+											<input
+												class="ui-input loop-num font-mono"
+												type="number"
+												min="1"
+												value={draft.limit.count}
+												aria-label={m.loop_limit_count_hint()}
+												oninput={(e) => update({ limit: { kind: 'iterations', count: Math.max(1, Math.floor(+e.currentTarget.value || 1)) } })}
+											/>
+											<span class="muted small">{m.loop_limit_count_hint()}</span>
+										{:else if draft.limit.kind === 'duration'}
+											<input
+												class="ui-input loop-num font-mono"
+												value={draft.limit.spec}
+												aria-label={m.loop_limit_duration_hint()}
+												oninput={(e) => update({ limit: { kind: 'duration', spec: e.currentTarget.value } })}
+											/>
+											<span class="muted small">{m.loop_limit_duration_hint()}</span>
+										{/if}
+									</div>
 								{/if}
 							</div>
-						</div>
-					{/if}
+						{/snippet}
+					</MenuButton>
 				</div>
 
-				<div class="loop-pill-wrap">
-					<button
-						type="button"
-						class="loop-pill"
-						class:on={menu === 'cond'}
-						aria-haspopup="menu"
-						aria-expanded={menu === 'cond'}
-						onclick={() => (menu = menu === 'cond' ? null : 'cond')}
+				<div class="loop-pill-wrap" bind:this={condWrap}>
+					<MenuButton
+						open={menu === 'cond'}
+						ariaLabel={`${m.loop_cond_menu_aria()}: ${draft.condition === 'none' ? m.loop_cond_none() : condOptionLabel(draft.condition)}`}
+						width="min(330px, calc(100vw - 16px))"
+						className="loop-pill"
+						onToggle={() => (menu = menu === 'cond' ? null : 'cond')}
+						onClose={() => (menu = null)}
 					>
-						{#if draft.condition === 'none'}
-							{m.loop_cond_none()}
-						{:else}
-							{@render condText(draft.command || '…', draft.condition === 'until')}
-						{/if}
-						<span class="loop-pill-chev"><IconChevronDown /></span>
-					</button>
-					{#if menu === 'cond'}
-						<div class="loop-menu wide" role="menu">
-							{#each ['until', 'while', 'none'] as const as mode}
-								{@const on = draft.condition === mode}
-								<button type="button" role="menuitemradio" aria-checked={on} class="loop-mi" class:on onclick={() => update({ condition: mode })}>
-									<span class="loop-mi-check">{#if on}<IconCheck />{/if}</span>{condOptionLabel(mode)}
-								</button>
-							{/each}
-							{#if draft.condition !== 'none'}
-								<div class="loop-menu-fields">
-									<input
-										class="ui-input loop-cmd font-mono"
-										value={draft.command}
-										aria-label={m.loop_cond_command_label()}
-										placeholder="npm test"
-										oninput={(e) => update({ command: e.currentTarget.value })}
-										onkeydown={(e) => {
-											if (e.key === 'Enter') {
-												e.preventDefault();
-												probe();
-											}
-										}}
-									/>
-									<Tooltip text={m.loop_probe_hint()} placement="top" offset={6}>
-										<button type="button" class="ui-button ui-button-secondary loop-sm" disabled={!draft.command.trim()} onclick={probe}>
-											{m.loop_probe()}
-										</button>
-									</Tooltip>
-								</div>
-								<div class="loop-menu-probe">{@render probeLine()}</div>
+						{#snippet trigger()}
+							{#if draft.condition === 'none'}
+								{m.loop_cond_none()}
+							{:else}
+								{@render condText(draft.command || '…', draft.condition === 'until')}
 							{/if}
-						</div>
-					{/if}
+							<span class="loop-pill-chev"><IconChevronDown /></span>
+						{/snippet}
+						{#snippet children()}
+							<div class="loop-menu-body">
+								{#each ['until', 'while', 'none'] as const as mode}
+									{@const on = draft.condition === mode}
+									<button type="button" role="menuitemradio" aria-checked={on} class="loop-mi" class:on onclick={() => update({ condition: mode })}>
+										<span class="loop-mi-check">{#if on}<IconCheck />{/if}</span>{condOptionLabel(mode)}
+									</button>
+								{/each}
+								{#if draft.condition !== 'none'}
+									<div class="loop-menu-fields" role="group" aria-label={m.loop_cond_command_label()}>
+										<input
+											class="ui-input loop-cmd font-mono"
+											value={draft.command}
+											aria-label={m.loop_cond_command_label()}
+											placeholder="npm test"
+											oninput={(e) => update({ command: e.currentTarget.value })}
+											onkeydown={(e) => {
+												if (e.key === 'Enter') {
+													e.preventDefault();
+													probe();
+												}
+											}}
+										/>
+										<Tooltip text={m.loop_probe_hint()} placement="top" offset={6}>
+											<button type="button" class="ui-button ui-button-secondary loop-sm" disabled={!draft.command.trim()} onclick={probe}>
+												{m.loop_probe()}
+											</button>
+										</Tooltip>
+									</div>
+									<div class="loop-menu-probe">{@render probeLine()}</div>
+								{/if}
+							</div>
+						{/snippet}
+					</MenuButton>
 				</div>
 
-				<div class="loop-pill-wrap">
-					<button
-						type="button"
-						class="loop-pill"
-						class:on={menu === 'between'}
-						aria-haspopup="menu"
-						aria-expanded={menu === 'between'}
-						onclick={() => (menu = menu === 'between' ? null : 'between')}
+				<div class="loop-pill-wrap" bind:this={betweenWrap}>
+					<MenuButton
+						open={menu === 'between'}
+						ariaLabel={`${m.loop_between_menu_aria()}: ${betweenLabel(draft.between)}`}
+						width="min(330px, calc(100vw - 16px))"
+						className="loop-pill"
+						onToggle={() => (menu = menu === 'between' ? null : 'between')}
+						onClose={() => (menu = null)}
 					>
-						{m.loop_between_label({ mode: betweenLabel(draft.between).toLowerCase() })}<span class="loop-pill-chev"><IconChevronDown /></span>
-					</button>
-					{#if menu === 'between'}
-						<div class="loop-menu wide" role="menu">
-							{#each ['prompt', 'compact', 'reset'] as const as mode}
-								{@const on = draft.between === mode}
-								<button
-									type="button"
-									role="menuitemradio"
-									aria-checked={on}
-									class="loop-mi"
-									class:on
-									onclick={() => {
-										update({ between: mode });
-										menu = null;
-									}}
-								>
-									<span class="loop-mi-check">{#if on}<IconCheck />{/if}</span>
-									<span class="loop-mi-body">
-										<span>{betweenLabel(mode)}</span>
-										<span class="faint small">{betweenDesc(mode)}</span>
-									</span>
-								</button>
-							{/each}
-						</div>
-					{/if}
+						{#snippet trigger()}
+							{m.loop_between_label({ mode: betweenLabel(draft.between).toLowerCase() })}<span class="loop-pill-chev"><IconChevronDown /></span>
+						{/snippet}
+						{#snippet children()}
+							<div class="loop-menu-body">
+								{#each ['prompt', 'compact', 'reset'] as const as mode}
+									{@const on = draft.between === mode}
+									<button
+										type="button"
+										role="menuitemradio"
+										aria-checked={on}
+										class="loop-mi"
+										class:on
+										onclick={() => {
+											update({ between: mode });
+											void closeMenu();
+										}}
+									>
+										<span class="loop-mi-check">{#if on}<IconCheck />{/if}</span>
+										<span class="loop-mi-body">
+											<span>{betweenLabel(mode)}</span>
+											<span class="faint small">{betweenDesc(mode)}</span>
+										</span>
+									</button>
+								{/each}
+							</div>
+						{/snippet}
+					</MenuButton>
 				</div>
 
 				<span class="loop-spacer"></span>
@@ -482,8 +500,9 @@
 			</div>
 
 			<div class="composer-toolbar loop-tool sep">
-				<span class="loop-echo" title={loop.prompt ?? ''}>
-					<span class="loop-btn-icon" aria-hidden="true"><IconRepeat /></span>«{loop.prompt ?? ''}»
+				<span class="loop-echo">
+					<span class="loop-btn-icon" aria-hidden="true"><IconRepeat /></span>
+					<span class="loop-echo-text">«{loop.prompt ?? ''}»</span>
 				</span>
 				{#if active}
 					{#if loop.condition}
@@ -578,12 +597,13 @@
 
 	.loop-pill-wrap {
 		position: relative;
+		display: inline-flex;
+		min-width: 0;
 	}
 
-	.loop-pill {
+	/* Il trigger e' quello di MenuButton: qui si veste da pillola del loop. */
+	.loop-pill-wrap :global(.menu-button.loop-pill) {
 		height: 26px;
-		display: inline-flex;
-		align-items: center;
 		gap: 5px;
 		padding: 0 9px;
 		border-radius: var(--radius-full);
@@ -592,15 +612,16 @@
 		color: var(--ink);
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
+		font-weight: 400;
 		white-space: nowrap;
-		cursor: pointer;
 		transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 	}
 
-	.loop-pill:hover,
-	.loop-pill.on {
+	.loop-pill-wrap :global(.menu-button.loop-pill:hover:not(:disabled):not(.active)),
+	.loop-pill-wrap :global(.menu-button.loop-pill.active) {
 		border-color: color-mix(in oklch, var(--brand) 60%, transparent);
 		background: color-mix(in oklch, var(--brand) 10%, var(--bg-base));
+		color: var(--ink);
 	}
 
 	.loop-pill-chev {
@@ -618,22 +639,9 @@
 		color: var(--ink);
 	}
 
-	.loop-menu {
-		position: absolute;
-		bottom: calc(100% + 6px);
-		left: 0;
-		z-index: 30;
-		min-width: 170px;
+	.loop-menu-body {
 		padding: 4px;
-		background: var(--bg-overlay);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-overlay);
-		animation: rv-lift-in 160ms var(--ease-reveal) backwards;
-	}
-
-	.loop-menu.wide {
-		min-width: 330px;
+		min-width: 0;
 	}
 
 	.loop-mi {
@@ -647,7 +655,7 @@
 		background: transparent;
 		color: var(--ink);
 		font-family: var(--font-ui);
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		text-align: left;
 		cursor: pointer;
 	}
@@ -709,7 +717,6 @@
 		min-height: 0;
 		padding: 10px 14px 6px;
 		border: none;
-		outline: none;
 		resize: none;
 		background: transparent;
 		color: var(--ink);
@@ -783,7 +790,7 @@
 	.seg {
 		flex: 1;
 		height: 5px;
-		border-radius: 3px;
+		border-radius: var(--radius-sm);
 		background: var(--line-strong);
 	}
 
@@ -834,7 +841,7 @@
 	}
 
 	.loop-big-total {
-		font-size: 16px;
+		font-size: var(--text-lg);
 		color: var(--ink-faint);
 	}
 
@@ -891,31 +898,44 @@
 		border-color: color-mix(in oklch, var(--danger) 55%, transparent);
 	}
 
+	/* Lo stato del giro e l'esito possono essere lunghi: si leggono a capo
+	   invece di sparire dietro i puntini. */
 	.loop-sub {
 		margin-top: 2px;
-		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
+		min-width: 0;
 		font-size: var(--text-sm);
+		line-height: 1.45;
 		color: var(--ink-muted);
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 
 	.loop-echo {
-		flex: 1;
+		flex: 1 1 120px;
 		min-width: 0;
-		display: inline-flex;
-		align-items: center;
+		display: flex;
+		align-items: flex-start;
 		gap: 5px;
 		padding-left: 6px;
-		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
 		font-size: var(--text-sm);
+		line-height: 1.4;
 		color: var(--ink-faint);
 	}
 
+	.loop-echo .loop-btn-icon {
+		flex: none;
+		margin-top: 1px;
+	}
+
+	.loop-echo-text {
+		min-width: 0;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
 	.loop-probe {
-		white-space: nowrap;
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 
 	.loop-spin {

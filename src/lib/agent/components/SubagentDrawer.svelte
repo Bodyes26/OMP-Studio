@@ -17,6 +17,7 @@
 	import { classifySystemMessage, stripNoticeWrapper } from '../notices';
 	import SystemChip from './SystemChip.svelte';
 	import Markdown from './Markdown.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { lexMarkdown } from '../markdown';
 	import { rvLift } from '../motion';
 	import { motionReduced } from '../motionState.svelte';
@@ -387,7 +388,7 @@
 		<div class="head-info">
 			<span class="glyph"><IconSubagents aria-hidden="true" /></span>
 			<div class="head-text">
-				<span class="title">{resolvedSubagentId}</span>
+				<span class="title" title={resolvedSubagentId}>{resolvedSubagentId}</span>
 				{#if subagent}
 					<SubagentModelMeta progress={subagent} name={resolvedSubagentId} />
 				{/if}
@@ -404,7 +405,9 @@
 					{m.subagent_action_stop()}
 				</button>
 			{/if}
-			<button type="button" class="btn-close" onclick={onClose} aria-label={m.page_modal_restart_btn_close()}><IconClose /></button>
+			<Tooltip text={m.page_modal_restart_btn_close()} placement="bottom" offset={4}>
+				<button type="button" class="btn-close" onclick={onClose} aria-label={m.page_modal_restart_btn_close()}><IconClose /></button>
+			</Tooltip>
 		</div>
 	</div>
 
@@ -424,15 +427,16 @@
 					<div class="msg-role">{roleLabel(msg.role)}</div>
 					<div class="msg-body">
 						{#each Array.isArray(msg.content) ? msg.content : [] as block, bIdx (bIdx)}
+							{@const argsText = block.type === 'toolCall' && block.arguments ? JSON.stringify(block.arguments) : ''}
 							{#if block.type === 'text' && block.text}
 								<div class="text-content">
 									<Markdown tokens={lexMarkdown(block.text)} />
 								</div>
 							{:else if block.type === 'toolCall'}
-								<div class="tool-call-mini">
+								<div class="tool-call-mini" title={argsText ? `${block.name} ${argsText}` : block.name}>
 									<span class="tool-name">{block.name}</span>
-									{#if block.arguments}
-										<span class="tool-args">{JSON.stringify(block.arguments)}</span>
+									{#if argsText}
+										<span class="tool-args" title={argsText}>{argsText}</span>
 									{/if}
 								</div>
 							{/if}
@@ -483,7 +487,7 @@
 		right: 0;
 		bottom: 0;
 		width: 85%;
-		max-width: 600px;
+		max-width: 520px;
 		box-sizing: border-box;
 		background: var(--bg-overlay);
 		box-shadow: var(--shadow-overlay);
@@ -524,16 +528,14 @@
 		flex-shrink: 0;
 	}
 
-	/* Anche i metadati del modello seguono il mono: l'id, il provider e i
-	   numeri stanno sulla stessa griglia, e il titolo resta l'unico peso
-	   forte della testata. */
+	/* Il titolo resta l'unico peso forte della testata; i metadati del
+	   modello scelgono i propri font nel componente condiviso. */
 	.head-text {
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
 		min-width: 0;
 		flex: 1;
-		font-family: var(--font-mono);
 	}
 
 	.title {
@@ -595,8 +597,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
-		font-size: var(--text-base);
-		line-height: 1.55;
+		font-size: var(--text-trace);
+		line-height: 1.5;
+		scrollbar-gutter: stable;
 	}
 
 	.system-chip-wrap {
@@ -609,8 +612,8 @@
 		flex-direction: column;
 		gap: 2px;
 		min-width: 0;
-		font-size: var(--text-base);
-		line-height: 1.55;
+		font-size: var(--text-trace);
+		line-height: 1.5;
 	}
 
 	.msg-role {
@@ -630,15 +633,15 @@
 		flex-direction: column;
 		gap: var(--space-1);
 		min-width: 0;
-		font-size: var(--text-base);
-		line-height: 1.55;
+		font-size: var(--text-trace);
+		line-height: 1.5;
 	}
 
 	.text-content {
 		color: var(--ink-muted);
 		user-select: text;
-		font-size: var(--text-base);
-		line-height: 1.55;
+		font-size: var(--text-trace);
+		line-height: 1.5;
 		overflow-wrap: break-word;
 	}
 
@@ -660,7 +663,7 @@
 		border: 1px solid var(--line);
 		border-radius: var(--radius-sm);
 		font-family: var(--font-mono);
-		font-size: var(--text-mono);
+		font-size: var(--text-trace);
 		line-height: 1.5;
 		color: var(--ink-faint);
 		overflow: hidden;
@@ -723,7 +726,7 @@
 	.drawer-footer {
 		padding: var(--space-2) var(--space-3);
 		border-top: 1px solid var(--line);
-		background: var(--bg-surface);
+		background: var(--bg-base);
 	}
 
 	.steer-box {

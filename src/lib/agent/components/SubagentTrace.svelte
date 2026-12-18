@@ -8,6 +8,7 @@
 	import type { ToolEntry } from '../session.svelte';
 	import type { AgentProgress } from '../wire';
 	import { buildSubagentTrace } from '../subagentTrace';
+	import { formatElapsed } from '../tools/types';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
 
 	let { entry, subagents } = $props<{ entry: ToolEntry; subagents: AgentProgress[] }>();
@@ -22,18 +23,13 @@
 		listLinger.dispose();
 	});
 	const trace = $derived(buildSubagentTrace(entry, subagents));
-
-	function duration(ms: number | undefined): string {
-		if (ms === undefined) return '';
-		return `${(ms / 1000).toFixed(1)}s`;
-	}
 </script>
 
 <div class="agents-trace" class:live={trace.live}>
 	{#if trace.total === 0}
 		<div class="agents-header empty">
 			<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
-			<span class="trace-title">{entry.intent || m.free_subagents_title()}</span>
+			<span class="trace-title" title={entry.intent || m.free_subagents_title()}>{entry.intent || m.free_subagents_title()}</span>
 			{#if trace.failed}
 				<span class="trace-failed">{m.task_row_status_failed()}</span>
 			{:else if trace.live}
@@ -44,11 +40,11 @@
 	<button type="button" class="agents-header" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
 		{#if trace.live}
-			<span class="trace-title">{m.chat_v2_trace_subagents_running({ total: trace.total })}</span>
+			<span class="trace-title" title={m.chat_v2_trace_subagents_running({ total: trace.total })}>{m.chat_v2_trace_subagents_running({ total: trace.total })}</span>
 			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done: trace.done, total: trace.total })}</span>
 		{:else}
-			<span class="trace-title">{m.chat_v2_trace_subagents_summary({ total: trace.total })}</span>
-			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: trace.totalCalls })} · {duration(trace.totalMs)}</span>
+			<span class="trace-title" title={m.chat_v2_trace_subagents_summary({ total: trace.total })}>{m.chat_v2_trace_subagents_summary({ total: trace.total })}</span>
+			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: trace.totalCalls })} · {m.subagent_trace_duration_sum({ duration: formatElapsed(trace.totalMs) })}</span>
 			{#if trace.failed}
 				<span class="trace-failed">{m.task_row_status_failed()}</span>
 			{/if}
@@ -66,6 +62,7 @@
 					{#each Array.from({ length: trace.total }) as _, index (index)}
 						{@const agent = trace.progress[index]}
 						{@const assignment = trace.assignments[index]}
+						{@const agentTask = agent?.task ?? agent?.description ?? (typeof assignment?.task === 'string' ? assignment.task : '')}
 						<div class="agent-row">
 							<StatusMark
 								status={agent?.status
@@ -85,8 +82,13 @@
 							{#if agent?.id}
 								<button type="button" class="agent-name" onclick={() => hooks.openSubagent(agent.id!)}>{agent.id}</button>
 							{:else}<strong>{agent?.agent ?? (typeof assignment?.agent === 'string' ? assignment.agent : m.l10n_agentcmp_subagent_index({ n: index + 1 }))}</strong>{/if}
-							<span class="agent-task">{agent?.task ?? agent?.description ?? (typeof assignment?.task === 'string' ? assignment.task : '')}</span>
-							<span class="meta">{agent?.toolCount ?? agent?.recentTools?.length ?? 0} · {duration(agent?.durationMs)}</span>
+							<span class="agent-task" title={agentTask}>{agentTask}</span>
+							{#if agent?.status === 'aborted'}
+								<span class="agent-status">{m.task_row_status_aborted()}</span>
+							{/if}
+							<span class="meta">
+								{agent?.toolCount ?? agent?.recentTools?.length ?? 0}{#if agent?.durationMs !== undefined} · {formatElapsed(agent.durationMs)}{/if}
+							</span>
 							{#if agent}
 								<SubagentModelMeta class="agent-model" progress={agent} name={agent.id ?? agent.agent} />
 							{/if}
@@ -122,6 +124,7 @@
 	.agent-name:hover { text-decoration:underline; text-underline-offset:2px; text-decoration-thickness:1px; }
 	.agent-name:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 	.agent-task { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	.agent-status { color:var(--ink-muted); font-family:var(--font-mono); font-size:var(--text-meta); flex-shrink:0; }
 	.agent-row .meta { margin-left:auto; white-space:nowrap; }
 	.failed { color:var(--danger); margin:var(--space-1) 0 0; overflow-wrap:anywhere; }
 </style>

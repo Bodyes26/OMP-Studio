@@ -488,7 +488,7 @@
 			{#each rows as row (row.id)}
 				<div class="breakdown-row">
 					<span class="dot {row.id}" aria-hidden="true"></span>
-					<span class="label">{categoryLabel(row.id, row.fallback)}</span>
+					<span class="label" title={categoryLabel(row.id, row.fallback)}>{categoryLabel(row.id, row.fallback)}</span>
 					<span class="value">{formatTokens(row.tokens)}</span>
 				</div>
 			{/each}
@@ -511,7 +511,7 @@
 					</span>
 					<button
 						type="button"
-						class="ui-button ui-button-secondary retry-btn"
+						class="ui-button ui-button-secondary ui-button-sm retry-btn"
 						disabled={!canInteract}
 						onclick={handleRetryReport}
 					>
@@ -536,7 +536,7 @@
 
 		<button
 			type="button"
-			class="compact-btn"
+			class="ui-button ui-button-secondary compact-btn"
 			disabled={!canInteract}
 			onclick={onCompact}
 		>
@@ -655,48 +655,54 @@
 		height: 100%;
 	}
 
+	/* Ripartizione neutra: verde e ambra sono riservati a esiti e stati.
+	   La rampa di inchiostro e la trama distinguono le categorie. */
 	.meter-segment.systemPrompt,
 	.dot.systemPrompt,
 	.meter-segment.used,
 	.dot.used,
 	.meter-segment.messages,
 	.dot.messages {
-		background: var(--brand-ink);
+		background: var(--ink);
 	}
 
 	.meter-segment.systemTools,
 	.dot.systemTools {
-		background: var(--warn);
+		background: var(--ink-muted);
 	}
 
 	.meter-segment.systemContext,
 	.dot.systemContext {
-		background: color-mix(in oklab, var(--brand-ink) 55%, var(--ink-muted));
+		background: color-mix(in oklab, var(--ink) 70%, transparent);
 	}
 
 	.meter-segment.instructionFiles,
 	.dot.instructionFiles {
-		background: color-mix(in oklab, var(--success) 55%, var(--brand-ink));
+		background: color-mix(in oklab, var(--ink) 55%, transparent);
 	}
 
 	.meter-segment.skills,
 	.dot.skills {
-		background: var(--success);
+		background: var(--ink-faint);
 	}
 
 	.meter-segment.draft,
 	.dot.draft {
-		background: color-mix(in oklab, var(--warn) 70%, var(--brand-ink));
+		background: color-mix(in oklab, var(--ink-faint) 70%, transparent);
 	}
 
 	.meter-segment.autoCompact,
 	.dot.autoCompact {
-		background: color-mix(in srgb, var(--warn) 45%, var(--line));
+		background: repeating-linear-gradient(
+			135deg,
+			var(--ink-faint) 0 2px,
+			transparent 2px 4px
+		);
 	}
 
 	.meter-segment.other,
 	.dot.other {
-		background: var(--ink-faint);
+		background: color-mix(in oklab, var(--ink) 40%, transparent);
 	}
 
 	.session-cost-row {
@@ -942,44 +948,17 @@
 
 	.retry-btn {
 		flex-shrink: 0;
-		padding: 3px 8px;
-		gap: 4px;
-		--icon-size: 12px;
 	}
 
 	.retry-icon {
 		display: inline-flex;
+		--icon-size: 12px;
 	}
 
 	.compact-btn {
 		margin-top: 2px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
 		width: 100%;
-		padding: 6px 12px;
-		background: var(--bg-base);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		color: var(--ink);
-		font-family: var(--font-ui);
-		font-size: var(--text-xs);
-		font-weight: 500;
-		cursor: pointer;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
-			opacity var(--dur-fast) var(--ease-out);
-	}
-
-	.compact-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		border-color: var(--line-strong);
-	}
-
-	.compact-btn:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
+		gap: 6px;
 	}
 
 	.cmd-pill {

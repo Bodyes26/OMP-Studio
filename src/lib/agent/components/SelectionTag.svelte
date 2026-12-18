@@ -57,7 +57,7 @@
 	<div class="selection-tag-row" role="group" aria-label={m.selection_tag_aria()}>
 		<div class="selection-tag" class:is-snapshot={tag.snapshot}>
 			<span class="selection-tag-icon" aria-hidden="true"><IconFile /></span>
-			<span class="selection-tag-label" title={tag.file}>{label}</span>
+			<span class="selection-tag-label" title={label}>{label}</span>
 			<Tooltip
 				text={tag.snapshot ? m.selection_tag_unpin_snapshot() : m.selection_tag_pin_title()}
 				placement="top"
@@ -72,9 +72,6 @@
 					onclick={toggleSnapshot}
 				>
 					<span class="selection-tag-pin-icon" aria-hidden="true"><IconPin /></span>
-					{#if tag.snapshot}
-						<span class="selection-tag-mode">{m.selection_tag_snapshot()}</span>
-					{/if}
 				</button>
 			</Tooltip>
 		</div>
@@ -85,7 +82,7 @@
 	.selection-tag-row {
 		display: flex;
 		min-width: 0;
-		padding: 8px 14px 0;
+		padding: 8px var(--composer-gutter, 14px) 0;
 	}
 
 	.selection-tag {
@@ -127,6 +124,7 @@
 	.selection-tag-pin {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		gap: 4px;
 		flex: none;
 		min-height: 20px;
@@ -140,7 +138,8 @@
 		cursor: pointer;
 		transition:
 			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+			color var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
 	}
 
 	.selection-tag-pin:hover {
@@ -153,18 +152,17 @@
 		outline-offset: -2px;
 	}
 
+	/* Lo stato attivo resta sull'icona, senza testo aggiunto che allarghi la
+	   puntina e tronchi il nome del file (D096). */
 	.selection-tag-pin.active {
+		background: color-mix(in oklch, var(--brand) 12%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--brand) 32%, transparent);
 		color: var(--brand-ink);
 	}
 
 	.selection-tag-pin-icon {
 		display: inline-flex;
 		--icon-size: 11px;
-	}
-
-	.selection-tag-mode {
-		font-weight: 600;
-		white-space: nowrap;
 	}
 
 	@keyframes selection-tag-in {
@@ -178,9 +176,4 @@
 		}
 	}
 
-	@container (max-width: 420px) {
-		.selection-tag-row {
-			padding-inline: 10px;
-		}
-	}
 </style>

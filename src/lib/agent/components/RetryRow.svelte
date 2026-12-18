@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Riga di retry: notifica di un tentativo ripetuto del modello o del tool.
-	// Linguaggio v2: traccia leggera (12.5px, --ink-muted, icona 14px).
+	// Linguaggio v2: traccia leggera (--text-trace, --ink-muted, icona 14px).
 	import type { RetryEntry } from '../session.svelte';
 	import { IconRefresh } from '#lib/icons.ts';
 
@@ -24,7 +24,7 @@
 	.retry-row {
 		width: 100%;
 		padding: 2px 0;
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		line-height: 1.5;
 		color: var(--ink-muted);
 		display: flex;
@@ -43,7 +43,7 @@
 		--icon-size: 14px;
 		width: 14px;
 		height: 14px;
-		color: var(--ink-muted);
+		color: var(--ink-faint);
 		flex-shrink: 0;
 		display: inline-flex;
 		align-items: center;

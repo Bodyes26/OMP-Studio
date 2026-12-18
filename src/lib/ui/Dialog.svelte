@@ -294,7 +294,16 @@
 		min-height: 0;
 		max-height: 65vh;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		overscroll-behavior: contain;
+	}
+
+	/* Nella finestra wide il corpo riempie l'altezza fissa e spinge il piede in
+	   fondo, invece di fermarsi al 65vh e lasciare una fascia vuota. */
+	.dialog-wide .dialog-body {
+		flex: 1;
+		min-height: 0;
+		max-height: none;
 	}
 
 	.dialog-body.flush {

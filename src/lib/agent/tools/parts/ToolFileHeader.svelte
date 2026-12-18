@@ -49,7 +49,9 @@
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-2);
+		flex: 1;
 		min-width: 0;
+		overflow: hidden;
 	}
 
 	.file-action {
@@ -61,6 +63,7 @@
 	}
 
 	.file-meta {
+		flex-shrink: 0;
 		font-family: var(--font-ui);
 		font-size: var(--text-meta);
 		color: var(--ink-faint);

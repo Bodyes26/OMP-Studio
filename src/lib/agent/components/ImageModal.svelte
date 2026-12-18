@@ -19,7 +19,9 @@
 	}>();
 
 	const title = $derived(fileName || m.image_modal_title());
-	const ariaLabel = $derived(m.image_modal_preview_aria());
+	const ariaLabel = $derived(
+		fileName ? m.image_modal_preview_alt({ name: fileName }) : m.image_modal_preview_aria()
+	);
 </script>
 
 <Dialog

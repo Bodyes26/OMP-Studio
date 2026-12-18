@@ -41,7 +41,6 @@
 		margin: var(--space-2) 0;
 		padding: var(--space-2) var(--space-3);
 		border: 1px solid var(--line);
-		border-left: 2px solid var(--danger);
 		border-radius: var(--radius-sm);
 		background: var(--bg-sunken);
 		font-family: var(--font-ui);

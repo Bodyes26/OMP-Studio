@@ -62,30 +62,42 @@
 	const canReturn = $derived(
 		!isLab && card.status === 'done' && (card.mode === 'fresh' || card.mode === 'lane') && Boolean(card.planningSessionId)
 	);
+
+	const fromMeta = $derived(
+		[card.fromModel, 'plan', card.fromTokens ? `${formatTokens(card.fromTokens)} token` : null]
+			.filter(Boolean)
+			.join(' · ')
+	);
+	const toMeta = $derived([card.toModel, card.role].filter(Boolean).join(' · '));
 </script>
 
 <article class="handoff" aria-label={m.plan_handoff_title()}>
 	<div class="ho-title">
 		<span class="ho-arrow-icon" aria-hidden="true"><IconArrowRight /></span>
-		<b>{m.plan_handoff_title()}</b>
-		<span class="plan-badge" class:ok={card.status === 'done'} class:live={card.status === 'running'} class:err={card.status === 'failed'}>
+		<b class="ui-card-title">{m.plan_handoff_title()}</b>
+		<span
+			class="ui-badge"
+			class:ui-badge-success={card.status === 'done'}
+			class:ui-badge-warn={card.status === 'running'}
+			class:ui-badge-danger={card.status === 'failed'}
+		>
 			{statusLabel}
 		</span>
 	</div>
 	<div class="ho-top">
 		<div class="ho-box">
-			<div class="ho-v">{isLab ? m.plan_lab_handoff_from_title() : m.plan_handoff_from_title()}</div>
-			<div class="ho-m font-mono">
-				{[card.fromModel, 'plan', card.fromTokens ? `${formatTokens(card.fromTokens)} token` : null]
-					.filter(Boolean)
-					.join(' · ')}
+			<div class="ho-v" title={isLab ? m.plan_lab_handoff_from_title() : m.plan_handoff_from_title()}>
+				{isLab ? m.plan_lab_handoff_from_title() : m.plan_handoff_from_title()}
+			</div>
+			<div class="ho-m font-mono" title={fromMeta}>
+				{fromMeta}
 			</div>
 		</div>
 		<div class="ho-arrow" aria-hidden="true"><IconArrowRight /></div>
 		<div class="ho-box">
 			<div class="ho-k">{toKind}</div>
-			<div class="ho-v">{card.toTitle}</div>
-			<div class="ho-m font-mono">{[card.toModel, card.role].filter(Boolean).join(' · ')}</div>
+			<div class="ho-v" title={card.toTitle}>{card.toTitle}</div>
+			<div class="ho-m font-mono" title={toMeta}>{toMeta}</div>
 		</div>
 	</div>
 	<ol class="ho-steps">
@@ -95,7 +107,7 @@
 					{#if step.state === 'done'}<IconCheck />{/if}
 				</span>
 				{stepLabel(step.id)}
-				{#if step.detail}<span class="ho-det font-mono">{step.detail}</span>{/if}
+				{#if step.detail}<span class="ho-det font-mono" title={step.detail}>{step.detail}</span>{/if}
 			</li>
 		{/each}
 	</ol>
@@ -122,8 +134,6 @@
 		display: flex;
 		gap: var(--space-2);
 		align-items: center;
-		color: var(--ink);
-		font-size: var(--text-base);
 	}
 	.ho-arrow-icon {
 		display: inline-flex;
@@ -232,25 +242,6 @@
 	.ho-back {
 		margin-top: 10px;
 		--icon-size: 12px;
-	}
-	.plan-badge {
-		font-size: 10.5px;
-		padding: 1px 7px;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--line-strong);
-		color: var(--ink-muted);
-	}
-	.plan-badge.live {
-		color: var(--warn);
-		border-color: color-mix(in srgb, var(--warn) 45%, transparent);
-	}
-	.plan-badge.ok {
-		color: var(--success);
-		border-color: color-mix(in srgb, var(--success) 40%, transparent);
-	}
-	.plan-badge.err {
-		color: var(--danger);
-		border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 	}
 	@keyframes ho-spin {
 		to {

@@ -15,6 +15,7 @@
 		recordList,
 		resultText,
 		str,
+		toolStatusLabel,
 		type ToolRenderProps
 	} from '../types';
 
@@ -75,7 +76,7 @@
 						<span class="cell-title">{cell.title}</span>
 						<div class="cell-meta">
 							{#if cell.status !== 'complete'}
-								<span class="cell-status status-{cell.status}">{cell.status}</span>
+								<span class="cell-status status-{cell.status}">{toolStatusLabel(cell.status)}</span>
 							{/if}
 							{#if cell.exitCode !== undefined && cell.exitCode !== 0}
 								<span class="exit-code">exit: {cell.exitCode}</span>
@@ -117,8 +118,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		padding: var(--space-1) var(--space-2);
-		border-left: 2px solid var(--line);
+		padding: var(--space-1) 0;
 	}
 
 	.cell-head {

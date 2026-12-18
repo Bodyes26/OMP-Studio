@@ -213,7 +213,7 @@
 								{#if multi}
 									<input
 										type="checkbox"
-										class="home-check"
+										class="ui-checkbox"
 										checked={selection.all}
 										indeterminate={selection.some}
 										aria-label={m.home_board_select_group_aria({ label })}
@@ -238,8 +238,18 @@
 									<small class="home-group-count">{group.count}</small>
 								</button>
 							</div>
-							{#if !isCollapsed}
-								<div id={panelId} class="home-group-items">
+							<!-- Il pannello resta nel DOM e si piega in altezza: l'id di
+							     aria-controls non resta mai pendente e la chiusura e' fluida. -->
+							<div
+								id={panelId}
+								class="home-group-fold"
+								class:tray-in={!isCollapsed}
+								class:tray-out={isCollapsed}
+								class:is-collapsed={isCollapsed}
+								aria-hidden={isCollapsed}
+								inert={isCollapsed}
+							>
+								<div class="home-group-items tray-fold-inner">
 									{#each group.tasks as task (task.id)}
 										<TaskHomeRow
 											{task}
@@ -254,7 +264,7 @@
 										/>
 									{/each}
 								</div>
-							{/if}
+							</div>
 						</section>
 					{/each}
 				</div>
@@ -305,7 +315,7 @@
 				</span>
 				<button
 					type="button"
-					class="home-action"
+					class="ui-button ui-button-secondary"
 					aria-label={m.home_board_prepare_discuss_aria()}
 					onclick={() => prepare('discuss')}
 				>
@@ -314,7 +324,7 @@
 				{#if selected.length > 1}
 					<button
 						type="button"
-						class="home-action"
+						class="ui-button ui-button-secondary"
 						aria-label={m.home_board_prepare_compare_aria()}
 						onclick={() => prepare('compare')}
 					>
@@ -322,7 +332,7 @@
 					</button>
 					<button
 						type="button"
-						class="home-action is-primary"
+						class="ui-button ui-button-primary"
 						aria-label={m.home_board_prepare_merge_aria()}
 						onclick={() => prepare('merge')}
 					>
@@ -364,6 +374,8 @@
 		min-width: 0;
 		container-type: inline-size;
 		margin-top: var(--space-4);
+		/* Spazio sotto la barra sticky per non coprire l'ultima riga. */
+		padding-bottom: var(--space-2);
 	}
 
 	.home-head {
@@ -406,7 +418,6 @@
 	.home-btn,
 	.home-topic,
 	.home-group-toggle,
-	.home-action,
 	.home-suggest-btn {
 		border: 0;
 		background: transparent;
@@ -449,9 +460,7 @@
 	.home-btn:focus-visible,
 	.home-topic:focus-visible,
 	.home-group-toggle:focus-visible,
-	.home-action:focus-visible,
-	.home-suggest-btn:focus-visible,
-	.home-check:focus-visible {
+	.home-suggest-btn:focus-visible {
 		outline: 2px solid var(--brand);
 		outline-offset: -2px;
 	}
@@ -486,15 +495,6 @@
 		min-width: 0;
 	}
 
-	.home-check {
-		flex: none;
-		width: 15px;
-		height: 15px;
-		margin: 0 4px;
-		accent-color: var(--brand);
-		cursor: pointer;
-	}
-
 	.home-group-toggle {
 		flex: 1;
 		min-width: 0;
@@ -521,6 +521,19 @@
 
 	.home-group-chevron.is-collapsed {
 		transform: rotate(-90deg);
+	}
+
+	/* Con le animazioni spente il pannello chiuso resta piegato a 0fr. */
+	@media (prefers-reduced-motion: reduce) {
+		.home-group-fold.is-collapsed {
+			grid-template-rows: 0fr;
+			opacity: 0;
+		}
+	}
+
+	:global(:root[data-animations='false']) .home-group-fold.is-collapsed {
+		grid-template-rows: 0fr;
+		opacity: 0;
 	}
 
 	.home-group-label {
@@ -587,6 +600,9 @@
 	}
 
 	.home-actions {
+		position: sticky;
+		bottom: var(--space-2);
+		z-index: var(--z-sticky);
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
@@ -603,29 +619,6 @@
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 		font-variant-numeric: tabular-nums;
-	}
-
-	.home-action {
-		min-height: 28px;
-		padding: 4px 10px;
-		font-size: var(--text-caption);
-		background: var(--bg-base);
-		color: var(--ink);
-	}
-
-	.home-action:hover {
-		background: var(--bg-hover);
-	}
-
-	.home-action.is-primary {
-		background: var(--brand-ink);
-		color: var(--bg-sunken);
-		font-weight: 600;
-	}
-
-	.home-action.is-primary:hover {
-		color: var(--bg-sunken);
-		filter: brightness(1.06);
 	}
 
 	.home-suggest {
@@ -678,13 +671,8 @@
 		.home-btn,
 		.home-topic,
 		.home-group-toggle,
-		.home-action,
 		.home-suggest-btn {
 			min-height: 44px;
-		}
-		.home-check {
-			width: 20px;
-			height: 20px;
 		}
 	}
 </style>

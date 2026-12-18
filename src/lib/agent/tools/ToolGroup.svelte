@@ -19,7 +19,7 @@
 	import { rendererFor } from './registry';
 	import { stopwatchNow, subscribeStopwatch } from './stopwatch.svelte';
 	import { chatReveal } from '../motion';
-	import { formatDurationSecs, type ToolCategory } from './categories';
+	import { type ToolCategory } from './categories';
 	import {
 		batchRows,
 		buildToolGroupRows,
@@ -35,7 +35,9 @@
 	import WritePreview from './parts/WritePreview.svelte';
 	import JsonBlock from './parts/JsonBlock.svelte';
 	import RowBoundary from '../components/RowBoundary.svelte';
-	import { asRecord, str } from './types';
+	import Markdown from '../components/Markdown.svelte';
+	import { lexMarkdown } from '../markdown';
+	import { asRecord, formatElapsed, str } from './types';
 	import { isSvgFileName } from '#lib/editor/svgSandbox.ts';
 	import { isMermaidFileName } from '#lib/mermaidSvg.ts';
 
@@ -89,19 +91,19 @@
 
 	// Calcolo della durata complessiva
 	const durationLabel = $derived.by(() => {
-		if (entries.length === 0) return formatDurationSecs(0);
+		if (entries.length === 0) return formatElapsed(0);
 		const startTimes = toolEntries.map((e) => e.startedAt).filter((t) => typeof t === 'number' && t > 0);
-		if (startTimes.length === 0) return formatDurationSecs(0);
+		if (startTimes.length === 0) return formatElapsed(0);
 		const start = Math.min(...startTimes);
 		if (isLive) {
 			const now = stopwatchNow();
-			return formatDurationSecs(Math.max(0, now - start));
+			return formatElapsed(Math.max(0, now - start));
 		}
 		const endTimes = toolEntries
 			.map((e) => e.endedAt ?? e.startedAt)
 			.filter((t): t is number => typeof t === 'number' && t > 0);
 		const end = endTimes.length > 0 ? Math.max(...endTimes) : start;
-		return formatDurationSecs(Math.max(0, end - start));
+		return formatElapsed(Math.max(0, end - start));
 	});
 
 	// Modello puro: righe, batch, riepilogo e finestra dal vivo.
@@ -223,9 +225,9 @@
 			{/if}
 
 			{#if isWait || (!item.running && (item.summary.meta || item.summary.diff))}
-				<span class="row-tail">
+				<span class="row-tail tabular-nums">
 					{#if isWait && item.entry.kind === 'tool'}
-						<span class="row-meta tabular-nums">{formatDurationSecs(Math.max(0, (item.entry.running ? stopwatchNow() : item.entry.endedAt ?? item.entry.startedAt) - item.entry.startedAt))}</span>
+						<span class="row-meta tabular-nums">{formatElapsed(Math.max(0, (item.entry.running ? stopwatchNow() : item.entry.endedAt ?? item.entry.startedAt) - item.entry.startedAt))}</span>
 					{/if}
 					{#if item.summary.meta}
 						<span class="row-meta" class:meta-fail={item.fail}>{item.summary.meta}</span>
@@ -280,11 +282,11 @@
 						<summary>{m.chat_tool_technical_details()} · {item.entry.toolName}</summary>
 						<JsonBlock value={item.entry.args} />
 					</details>
-				{:else if item.entry.kind === 'assistant'}
-					<div class="thinking-body">
-						<pre class="thinking-text">{thinkingText(item.entry)}</pre>
-					</div>
-				{/if}
+					{:else if item.entry.kind === 'assistant'}
+						<div class="thinking-body">
+							<Markdown tokens={lexMarkdown(thinkingText(item.entry))} />
+						</div>
+					{/if}
 			</div>
 		{/if}
 	</div>
@@ -349,7 +351,7 @@
 				{/each}
 
 				{#if summaryStats.totalAdd > 0 || summaryStats.totalDel > 0}
-					<span class="summary-diff font-mono">
+					<span class="summary-diff font-mono tabular-nums">
 						<span class="diff-add">+{summaryStats.totalAdd}</span>
 						<span class="diff-del">−{summaryStats.totalDel}</span>
 					</span>
@@ -444,9 +446,9 @@
 		gap: 10px;
 		background: transparent;
 		border: none;
-		padding: 0 4px;
+		padding: 0 var(--space-1);
 		border-radius: var(--radius-sm);
-		font-size: 13px;
+		font-size: var(--text-trace);
 		color: inherit;
 		cursor: pointer;
 		text-align: left;
@@ -477,11 +479,11 @@
 		animation: wait-breathe 2.4s ease-in-out infinite;
 	}
 
+	/* Lo stato d'attesa non cambia bordo, padding o altezza: cosi' la riga
+	   non cresce ne' rientra quando l'attesa parte o finisce. */
 	.waiting {
 		background: var(--bg-raised);
-		border: 1px solid var(--line);
 		border-radius: var(--radius-md);
-		padding: var(--space-1);
 	}
 
 	.wait-row .row-label {
@@ -525,7 +527,7 @@
 	.spinner {
 		width: 12px;
 		height: 12px;
-		border-radius: 9999px;
+		border-radius: var(--radius-full);
 		border: 1.5px solid var(--line-strong);
 		border-top-color: var(--ink);
 		animation: spin 0.8s linear infinite;
@@ -552,7 +554,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 12px;
+		font-size: var(--text-sm);
 		color: var(--ink-faint);
 	}
 
@@ -563,7 +565,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 12px;
+		font-size: var(--text-sm);
 		color: var(--danger);
 	}
 
@@ -575,7 +577,8 @@
 		gap: 6px;
 		padding-left: var(--space-2);
 		font-family: var(--font-mono);
-		font-size: 11.5px;
+		font-size: var(--text-meta);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.row-meta {
@@ -658,19 +661,15 @@
 		--icon-size: 13px;
 	}
 
+	/* Stessa resa del ThinkingBlock dedicato: prosa Markdown, non mono grezzo. */
 	.thinking-body {
-		font-family: var(--font-ui);
+		margin-top: var(--space-2);
+		padding-left: var(--space-3);
+		border-left: 1px solid var(--line);
+		max-width: 72ch;
 		color: var(--ink-muted);
-		line-height: 1.5;
-	}
-
-	.thinking-text {
-		margin: 0;
-		font-family: var(--font-mono);
-		font-size: 12px;
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-		color: var(--ink-muted);
+		font-size: var(--text-base);
+		line-height: 1.65;
 	}
 
 	/* ----------------------------------------------- Riepilogo concluso */
@@ -688,7 +687,7 @@
 		border-radius: var(--radius-sm);
 		background: transparent;
 		color: var(--ink-muted);
-		font-size: 12.5px;
+		font-size: var(--text-trace);
 		cursor: pointer;
 		text-align: left;
 		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -736,7 +735,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		font-size: 11.5px;
+		font-size: var(--text-meta);
 	}
 
 	.summary-failed {
@@ -772,7 +771,7 @@
 		background: transparent;
 		color: var(--ink-faint);
 		font: inherit;
-		font-size: 12px;
+		font-size: var(--text-sm);
 		text-align: left;
 		cursor: pointer;
 		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);

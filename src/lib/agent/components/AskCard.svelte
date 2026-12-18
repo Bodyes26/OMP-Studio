@@ -32,6 +32,7 @@
 	import AskPreviewBoard from './AskPreviewBoard.svelte';
 	import AttachmentThumb, { type ComposerAttachment } from './AttachmentThumb.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import type { AgentSession, PendingAsk } from '../session.svelte';
 	import {
 		buildAskDialogAnswers,
@@ -268,6 +269,13 @@
 	});
 
 	const multiSteps = $derived(sentQuestions.length + questions.length > 1);
+	const headTitle = $derived(
+		isReviewStep
+			? m.chat_v2_ask_review_title()
+			: multiSteps
+				? m.chat_v2_ask_title_multi()
+				: m.chat_v2_ask_title_single()
+	);
 
 	let cardEl = $state<HTMLElement | null>(null);
 	// Tabellone e card: i tasti valgono anche col fuoco sul tabellone (100%).
@@ -810,28 +818,23 @@
 	<!-- Intestazione: titolo, avanzamento, riduzione nel vassoio -->
 	<div class="ask-head">
 		<span class="ask-icon" aria-hidden="true"><IconAsk /></span>
-		<span class="ask-title">
-			{#if isReviewStep}
-				{m.chat_v2_ask_review_title()}
-			{:else if multiSteps}
-				{m.chat_v2_ask_title_multi()}
-			{:else}
-				{m.chat_v2_ask_title_single()}
-			{/if}
-		</span>
+		<span class="ask-title ui-card-title" title={headTitle}>{headTitle}</span>
 		{#if multiSteps && !isReviewStep}
 			<span class="ask-progress">{m.chat_v2_ask_progress({ done: answeredCount, total: sentQuestions.length + questions.length })}</span>
 		{/if}
 		{#if onMinimize}
-			<button
-				type="button"
-				class="ask-min"
-				onclick={() => onMinimize()}
-				title={m.chat_v2_ask_minimize()}
-				aria-label={m.chat_v2_ask_minimize()}
-			>
-				<IconChevronDown />
-			</button>
+			<span class="ask-min-wrap">
+				<Tooltip text={m.chat_v2_ask_minimize()}>
+					<button
+						type="button"
+						class="ask-min"
+						onclick={() => onMinimize()}
+						aria-label={m.chat_v2_ask_minimize()}
+					>
+						<IconChevronDown />
+					</button>
+				</Tooltip>
+			</span>
 		{/if}
 	</div>
 
@@ -887,6 +890,7 @@
 					class="ask-step review"
 					class:cur={isReviewStep}
 					onclick={() => void goToStep(questions.length)}
+					title={m.chat_v2_ask_review_title()}
 					aria-current={isReviewStep ? 'step' : undefined}
 				>
 					<span class="ask-step-badge" aria-hidden="true"><IconCheck /></span>
@@ -922,14 +926,16 @@
 								<span class="sr-only">{m.ask_review_images({ count: q.images.length })}</span>
 							</span>
 						{/if}
-						<button
-							type="button"
-							class="ask-edit"
-							onclick={() => void goToStep(idx)}
-							aria-label={m.ask_edit_answer_btn()}
-						>
-							<IconRename />
-						</button>
+						<Tooltip text={m.ask_edit_answer_btn()}>
+							<button
+								type="button"
+								class="ask-edit"
+								onclick={() => void goToStep(idx)}
+								aria-label={m.ask_edit_answer_btn()}
+							>
+								<IconRename />
+							</button>
+						</Tooltip>
 					</div>
 				{/each}
 			</div>
@@ -1005,20 +1011,21 @@
 						<!-- L'occhio mostra il disegno sul tabellone senza scegliere: per la
 						     tastiera bastano le frecce, che a scelta singola selezionano. -->
 						{#if opt.preview}
-							<button
-								type="button"
-								class="ask-peek"
-								tabindex="-1"
-								aria-pressed={shownIdx === i}
-								aria-label={m.chat_v2_ask_preview_show({ label: opt.cleanLabel })}
-								title={m.chat_v2_ask_preview_show({ label: opt.cleanLabel })}
-								onclick={(e) => {
-									e.stopPropagation();
-									peekIdx = i;
-								}}
-							>
-								<IconViewPreview />
-							</button>
+							<Tooltip text={m.chat_v2_ask_preview_show({ label: opt.cleanLabel })}>
+								<button
+									type="button"
+									class="ask-peek"
+									tabindex="-1"
+									aria-pressed={shownIdx === i}
+									aria-label={m.chat_v2_ask_preview_show({ label: opt.cleanLabel })}
+									onclick={(e) => {
+										e.stopPropagation();
+										peekIdx = i;
+									}}
+								>
+									<IconViewPreview />
+								</button>
+							</Tooltip>
 						{/if}
 						{#if i < 9}
 							<kbd class="ui-kbd" aria-hidden="true">{i + 1}</kbd>
@@ -1126,19 +1133,19 @@
 			</span>
 			<span class="ask-actions">
 				{#if questions.length > 1 && !isReviewStep && activeStep > 0}
-					<button type="button" class="ask-btn" onclick={() => prevStep()}>
+					<button type="button" class="ui-button ui-button-ghost" onclick={() => prevStep()}>
 						<IconArrowLeft aria-hidden="true" /> {m.ask_prev_btn()}
 					</button>
 				{/if}
 				{#if isReviewStep}
-					<button type="button" class="ask-btn" onclick={() => prevStep()}>
+					<button type="button" class="ui-button ui-button-ghost" onclick={() => prevStep()}>
 						<IconArrowLeft aria-hidden="true" /> {m.ask_prev_btn()}
 					</button>
 				{/if}
 				{#if allAnswered}
 					<button
 						type="button"
-						class="ask-btn primary"
+						class="ui-button ui-button-primary"
 						disabled={submitting || processingImages}
 						onclick={() => void submitAllAnswers()}
 					>
@@ -1148,14 +1155,14 @@
 				{:else if nextExists}
 					<button
 						type="button"
-						class="ask-btn primary"
+						class="ui-button ui-button-primary"
 						disabled={!currentAnswered}
 						onclick={() => nextStep()}
 					>
 						{m.chat_v2_ask_next()} <IconArrowRight aria-hidden="true" />
 					</button>
 				{:else}
-					<button type="button" class="ask-btn primary" disabled>
+					<button type="button" class="ui-button ui-button-primary" disabled>
 						{questions.length - answeredCount === 1
 							? m.chat_v2_ask_missing_one()
 							: m.chat_v2_ask_missing_many({ count: questions.length - answeredCount })}
@@ -1190,7 +1197,7 @@
 			/>
 			<button
 				type="button"
-				class="ask-btn primary"
+				class="ui-button ui-button-primary"
 				disabled={submitting}
 				onclick={() => void submitSelect(plainInputValue)}
 			>
@@ -1226,11 +1233,11 @@
 			<span class="ask-actions">
 				<button
 					type="button"
-					class="ask-btn primary"
+					class="ui-button ui-button-primary"
 					disabled={submitting}
 					onclick={() => void submitSelect(plainEditorValue)}
 				>
-					{m.chat_v2_ask_send()} <kbd class="ui-kbd">Ctrl+↵</kbd>
+					{m.chat_v2_ask_send()} <kbd class="ui-kbd">{IS_MAC ? '⌘+↵' : 'Ctrl+↵'}</kbd>
 				</button>
 			</span>
 		</div>
@@ -1246,7 +1253,7 @@
 			<span class="ask-actions">
 				<button
 					type="button"
-					class="ask-btn"
+					class="ui-button ui-button-ghost"
 					disabled={submitting}
 					onclick={() => void submitConfirm(false)}
 				>
@@ -1254,7 +1261,7 @@
 				</button>
 				<button
 					type="button"
-					class="ask-btn primary"
+					class="ui-button ui-button-primary"
 					disabled={submitting}
 					onclick={() => void submitConfirm(true)}
 				>
@@ -1289,7 +1296,6 @@
 		   la scheda scorre e il pie' con Invia resta ancorato in fondo. */
 		max-height: 58vh;
 		overflow-y: auto;
-		outline: none;
 		box-shadow: var(--shadow-raise);
 	}
 	/* Col tabellone sopra (al massimo 34vh) la scheda cede spazio: insieme
@@ -1322,9 +1328,6 @@
 	}
 
 	.ask-title {
-		font-size: var(--text-xs);
-		font-weight: 500;
-		color: var(--ink);
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1339,8 +1342,14 @@
 		white-space: nowrap;
 	}
 
-	.ask-min {
+	.ask-min-wrap {
+		display: inline-flex;
 		margin-left: auto;
+	}
+	.ask-progress + .ask-min-wrap {
+		margin-left: 0;
+	}
+	.ask-min {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1350,9 +1359,6 @@
 		color: var(--ink-faint);
 		cursor: pointer;
 		padding: 2px;
-	}
-	.ask-progress + .ask-min {
-		margin-left: 0;
 	}
 	.ask-min:hover {
 		background: var(--bg-hover);
@@ -1448,7 +1454,7 @@
 		border-radius: var(--radius-full);
 		color: var(--on-brand);
 		--icon-size: 12px;
-		transition: background-color 0.15s ease, border-color 0.15s ease;
+		transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 	}
 	.ask-box.multi {
 		border-radius: var(--radius-sm);
@@ -1480,6 +1486,9 @@
 		cursor: pointer;
 		--icon-size: 14px;
 		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+	}
+	.ask-opt :global(.tooltip-wrapper) {
+		flex-shrink: 0;
 	}
 	.ask-peek:hover {
 		background: var(--bg-hover);
@@ -1640,6 +1649,9 @@
 		color: var(--ink-muted);
 		font-style: italic;
 	}
+	.ask-review-row :global(.tooltip-wrapper) {
+		flex-shrink: 0;
+	}
 	.ask-edit {
 		display: inline-flex;
 		align-items: center;
@@ -1698,39 +1710,10 @@
 		align-items: center;
 		gap: 6px;
 	}
-	.ask-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-md);
-		padding: 5px 12px;
-		font-size: var(--text-xs);
-		color: var(--ink-muted);
-		cursor: pointer;
+	.ask-card .ui-button {
 		white-space: nowrap;
 	}
-	.ask-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-	.ask-btn:disabled {
-		opacity: 0.45;
-		cursor: default;
-	}
-	.ask-btn.primary {
-		background: var(--brand);
-		border-color: var(--brand);
-		color: var(--on-brand);
-		font-weight: 600;
-		padding: 5px 14px;
-	}
-	.ask-btn.primary:hover:not(:disabled) {
-		background: var(--brand);
-		filter: brightness(1.08);
-	}
-	.ask-btn.primary .ui-kbd {
+	.ask-foot .ui-button-primary .ui-kbd {
 		color: inherit;
 		border-color: currentColor;
 		opacity: 0.7;

@@ -2,9 +2,12 @@
 	// Riga di chip per i suggerimenti di prompt (statici e dinamici).
 	//
 	// Mostra i preset configurati e i suggerimenti leggeri proposti dal modello
-	// alla fine del turno. Cliccare o premere Alt+N precompila il composer.
+	// alla fine del turno. Cliccare o premere modificatore+numero (Alt+N su
+	// Windows/Linux, Ctrl+Opzione+N su Mac) precompila il composer.
 
 	import type { SuggestionChipItem } from '#lib/stores/promptSuggestions.ts';
+	import { letterChordLabel } from '#lib/agent/composerShortcuts.ts';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import { m } from '#lib/paraglide/messages.js';
 
 	let {
@@ -14,6 +17,9 @@
 		chips: SuggestionChipItem[];
 		onSelect: (prompt: string) => void;
 	}>();
+
+	// L'etichetta segue il modificatore reale di piattaforma, come la guida.
+	const shortcutModifier = letterChordLabel(IS_MAC);
 
 	let focusedIndex = $state(0);
 	let chipElements = $state<(HTMLButtonElement | null)[]>([]);
@@ -106,10 +112,10 @@
 				onclick={() => onSelect(chip.prompt)}
 				onkeydown={(e) => handleKeydown(e, index)}
 				title={chip.title}
-				aria-label="{chip.label} (Alt+{chip.shortcutNumber})"
+				aria-label="{chip.label} ({shortcutModifier}+{chip.shortcutNumber})"
 			>
 				<span class="chip-label">{chip.label}</span>
-				<kbd class="key-badge">Alt+{chip.shortcutNumber}</kbd>
+				<kbd class="key-badge">{shortcutModifier}+{chip.shortcutNumber}</kbd>
 			</button>
 		{/each}
 	</div>

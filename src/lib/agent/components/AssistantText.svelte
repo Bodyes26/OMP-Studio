@@ -8,8 +8,8 @@
 	// Tipografia della prosa a 15px / 28px (DESIGN §7.14).
 	import { onDestroy } from 'svelte';
 	import { agentUiHooks } from '../ui-context';
-	import { IncrementalMarkdownLexer, lexMarkdown, lexMarkdownInline, lexMarkdownStreaming, type Token } from '../markdown';
-	import { announcementText, parseReveal, type RevealResult } from '../reveal';
+	import { IncrementalMarkdownLexer, lexMarkdown, lexMarkdownInline, lexMarkdownStreaming, type Token, type Tokens } from '../markdown';
+	import { announcementText, parseReveal, splitSentences, type RevealBlock, type RevealResult } from '../reveal';
 	import type { AssistantEntry, Block } from '../session.svelte';
 	import Markdown from './Markdown.svelte';
 	import MarkdownInline from './MarkdownInline.svelte';
@@ -71,6 +71,106 @@
 	let announced = $state('');
 	let announceKey = '';
 	let announcedCount = 0;
+	/** Testo da cui e' stato ricavato `scheduler.parsed`, per riconoscere le liste. */
+	let revealParsedText = $state('');
+
+	interface RevealListMeta {
+		group: number;
+		ordered: boolean;
+		start: number;
+		index: number;
+		task: boolean;
+		checked: boolean;
+	}
+
+	type RevealSegment =
+		| {
+				kind: 'list';
+				key: number;
+				ordered: boolean;
+				start: number;
+				items: Array<{ block: RevealBlock; meta: RevealListMeta }>;
+		  }
+		| { kind: 'block'; key: string; block: RevealBlock };
+
+	/**
+	 * Ricompone le liste della rivelazione con lo stesso markup del Markdown
+	 * assestato: `parseReveal` appiattisce le voci in blocchi separati, qui si
+	 * risale al token della lista per conoscere ordine, numerazione, checkbox e
+	 * raggruppamento (D087).
+	 */
+	const revealSegments = $derived.by<RevealSegment[]>(() => {
+		const parsed = scheduler.parsed;
+		if (!parsed) return [];
+		const tokens = lexMarkdown(revealParsedText);
+		const metas = new Map<number, RevealListMeta>();
+		let blockIndex = 0;
+		let groupId = 0;
+		for (const token of tokens) {
+			if (blockIndex >= parsed.blocks.length) break;
+			if (token.type === 'space') continue;
+			if (token.type === 'list') {
+				const ordered = Boolean(token.ordered);
+				const start = typeof token.start === 'number' ? token.start : 1;
+				const group = groupId++;
+				token.items.forEach((item: Tokens.ListItem, index: number) => {
+					if (blockIndex >= parsed.blocks.length) return;
+					if (splitSentences(item.text).length === 0) return;
+					const block = parsed.blocks[blockIndex];
+					if (block && (block.kind === 'li' || block.kind === 'oli')) {
+						metas.set(blockIndex, {
+							group,
+							ordered,
+							start,
+							index,
+							task: Boolean(item.task),
+							checked: Boolean(item.checked)
+						});
+					}
+					blockIndex++;
+				});
+				continue;
+			}
+			if (token.type === 'paragraph' || token.type === 'heading') {
+				const text = 'text' in token && typeof token.text === 'string' ? token.text : '';
+				if (splitSentences(text).length > 0) blockIndex++;
+				continue;
+			}
+			if (token.type === 'code' || token.type === 'blockquote' || token.type === 'table') {
+				blockIndex++;
+				continue;
+			}
+			const text =
+				'text' in token && typeof token.text === 'string'
+					? token.text
+					: 'raw' in token && typeof token.raw === 'string'
+						? token.raw
+						: '';
+			if (text) blockIndex++;
+		}
+		const segments: RevealSegment[] = [];
+		for (let index = 0; index < parsed.blocks.length; index++) {
+			const block = parsed.blocks[index];
+			const meta = metas.get(index);
+			if (meta) {
+				const last = segments[segments.length - 1];
+				if (last?.kind === 'list' && last.key === meta.group) {
+					last.items.push({ block, meta });
+				} else {
+					segments.push({
+						kind: 'list',
+						key: meta.group,
+						ordered: meta.ordered,
+						start: meta.start,
+						items: [{ block, meta }]
+					});
+				}
+			} else {
+				segments.push({ kind: 'block', key: `b-${index}`, block });
+			}
+		}
+		return segments;
+	});
 
 	$effect(() => {
 		const key = `${entry.id}:${lastBlockIndex}`;
@@ -78,6 +178,7 @@
 			clearThrottleTimer();
 			throttledText = targetText;
 			throttledTokens = targetText ? lexMarkdown(targetText) : null;
+			revealParsedText = targetText;
 			scheduler.update(key, targetText, false);
 			return;
 		}
@@ -90,6 +191,7 @@
 			clearThrottleTimer();
 			throttledText = targetText;
 			throttledTokens = lexStreaming(key, targetText);
+			revealParsedText = targetText;
 			lastParseTime = now;
 			scheduler.update(key, throttledText, true);
 		} else {
@@ -100,6 +202,7 @@
 				if (timerKey !== `${entry.id}:${lastBlockIndex}`) return;
 				throttledText = targetText;
 				throttledTokens = lexStreaming(timerKey, targetText);
+				revealParsedText = throttledText;
 				lastParseTime = performance.now();
 				scheduler.update(timerKey, throttledText, isStreamingLastText);
 			}, STREAM_PARSE_INTERVAL_MS - elapsed);
@@ -177,57 +280,97 @@
 								</div>
 							{:else if scheduler.parsed}
 								<div class="markdown-wrap">
-									{#each scheduler.parsed.blocks as b, bi (bi)}
-										{#if b.kind === 'code'}
-											{#if b.units[0].index < scheduler.revealedCount}
+									{#each revealSegments as seg (seg.kind === 'list' ? `list-${seg.key}` : seg.key)}
+										{#if seg.kind === 'list'}
+											{@const visibleItems = seg.items.filter(({ block }) =>
+												block.units.some((u) => u.index < scheduler.revealedCount)
+											)}
+											{#if visibleItems.length > 0}
+												{#if seg.ordered}
+													<ol start={seg.start} class="list ordered">
+														{#each visibleItems as { block, meta } (meta.index)}
+															{@const vis = block.units.filter(
+																(u) => u.index < scheduler.revealedCount
+															)}
+															<li
+																class="list-item"
+																class:task-item={meta.task}
+																data-num={`${seg.start + meta.index}.`}
+															>
+																{#if meta.task}
+																	<input
+																		type="checkbox"
+																		checked={meta.checked}
+																		disabled
+																		class="task-checkbox"
+																	/>
+																{/if}
+																<div class="item-content">
+																	{#each vis as u, ui (u.index)}
+																		{#if ui > 0}{' '}{/if}
+																		<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
+																	{/each}
+																</div>
+															</li>
+														{/each}
+													</ol>
+												{:else}
+													<ul class="list unordered">
+														{#each visibleItems as { block, meta } (meta.index)}
+															{@const vis = block.units.filter(
+																(u) => u.index < scheduler.revealedCount
+															)}
+															<li class="list-item" class:task-item={meta.task}>
+																{#if meta.task}
+																	<input
+																		type="checkbox"
+																		checked={meta.checked}
+																		disabled
+																		class="task-checkbox"
+																	/>
+																{/if}
+																<div class="item-content">
+																	{#each vis as u, ui (u.index)}
+																		{#if ui > 0}{' '}{/if}
+																		<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
+																	{/each}
+																</div>
+															</li>
+														{/each}
+													</ul>
+												{/if}
+											{/if}
+										{:else if seg.block.kind === 'code'}
+											{#if seg.block.units[0].index < scheduler.revealedCount}
 												<div class="rv-lift">
-													<CodeBlock lang={b.lang} text={b.units[0].text} />
+													<CodeBlock lang={seg.block.lang} text={seg.block.units[0].text} />
 												</div>
 											{/if}
-										{:else if b.kind === 'table' || b.kind === 'blockquote'}
-											{#if b.units[0].index < scheduler.revealedCount}
+										{:else if seg.block.kind === 'table' || seg.block.kind === 'blockquote'}
+											{#if seg.block.units[0].index < scheduler.revealedCount}
 												<div class="rv-lift">
-													<Markdown tokens={lexMarkdown(b.units[0].text)} />
+													<Markdown tokens={lexMarkdown(seg.block.units[0].text)} />
 												</div>
 											{/if}
-										{:else if b.kind === 'h'}
-											{@const vis = b.units.filter((u) => u.index < scheduler.revealedCount)}
+										{:else if seg.block.kind === 'h'}
+											{@const vis = seg.block.units.filter(
+												(u) => u.index < scheduler.revealedCount
+											)}
 											{#if vis.length > 0}
-												<svelte:element this={'h' + (b.depth || 3)} class="heading h{b.depth || 3}">
+												<svelte:element
+													this={'h' + (seg.block.depth || 3)}
+													class="heading h{seg.block.depth || 3}"
+												>
 													{#each vis as u, ui (u.index)}
 														{#if ui > 0}{' '}{/if}
 														<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
 													{/each}
 												</svelte:element>
 											{/if}
-										{:else if b.kind === 'li'}
-											{@const vis = b.units.filter((u) => u.index < scheduler.revealedCount)}
-											{#if vis.length > 0}
-												<div class="reveal-li">
-													<span class="reveal-bullet rv-blur"></span>
-													<div class="reveal-li-content">
-														{#each vis as u, ui (u.index)}
-															{#if ui > 0}{' '}{/if}
-															<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
-														{/each}
-													</div>
-												</div>
-											{/if}
-										{:else if b.kind === 'oli'}
-											{@const vis = b.units.filter((u) => u.index < scheduler.revealedCount)}
-											{#if vis.length > 0}
-												<div class="reveal-oli">
-													<span class="reveal-num rv-blur">{b.num}.</span>
-													<div class="reveal-oli-content">
-														{#each vis as u, ui (u.index)}
-															{#if ui > 0}{' '}{/if}
-															<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
-														{/each}
-													</div>
-												</div>
-											{/if}
 										{:else}
-											{@const vis = b.units.filter((u) => u.index < scheduler.revealedCount)}
+											{@const vis = seg.block.units.filter(
+												(u) => u.index < scheduler.revealedCount
+											)}
 											{#if vis.length > 0}
 												<p class="paragraph">
 													{#each vis as u, ui (u.index)}
@@ -318,11 +461,7 @@
 	}
 
 	.paragraph {
-		margin: var(--space-2) 0;
-	}
-
-	.paragraph:first-child {
-		margin-top: 0;
+		margin: 0 0 var(--space-2) 0;
 	}
 
 	.paragraph:last-child {
@@ -344,34 +483,62 @@
 	.heading.h4,
 	.heading.h5,
 	.heading.h6 { font-size: var(--text-prose-h3); font-weight: 600; line-height: 28px; }
-	.reveal-li,
-	.reveal-oli {
+	/* Stesse regole di Markdown.svelte: elenchi e voci hanno la stessa
+	   geometria in rivelazione e a testo assestato (D087). */
+	.list {
+		margin: 0 0 var(--space-2) 0;
+		padding-left: 0;
+		list-style: none;
+		line-height: inherit;
+	}
+
+	.list:last-child {
+		margin-bottom: 0;
+	}
+
+	.list-item {
 		display: flex;
 		align-items: baseline;
 		gap: var(--space-2);
 		margin: var(--space-1) 0;
+		min-width: 0;
 	}
 
-	.reveal-bullet {
+	.unordered > .list-item::before {
+		content: '';
+		flex: none;
 		width: 5px;
 		height: 5px;
 		border-radius: var(--radius-full);
 		background: var(--ink-faint);
-		flex-shrink: 0;
 		align-self: center;
 	}
 
-	.reveal-num {
+	.ordered > .list-item::before {
+		content: attr(data-num);
+		flex: none;
+		min-width: 1.5rem;
+		text-align: right;
 		font-family: var(--font-mono);
 		font-size: var(--text-mono);
 		color: var(--ink-faint);
-		flex-shrink: 0;
-		text-align: right;
-		min-width: 1.5rem;
 	}
 
-	.reveal-li-content,
-	.reveal-oli-content {
+	.list-item.task-item {
+		align-items: flex-start;
+	}
+
+	.list-item.task-item::before {
+		content: none;
+	}
+
+	.task-checkbox {
+		margin: var(--space-1) 0 0 0;
+		accent-color: var(--brand);
+		cursor: default;
+	}
+
+	.item-content {
 		flex: 1;
 		min-width: 0;
 	}

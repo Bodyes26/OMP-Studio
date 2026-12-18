@@ -178,7 +178,7 @@
 		</span>
 		<span class="status-title">{title}</span>
 		{#if laneTitle && !sameChat && verbo !== 'stato' && laneTitle !== ramo}
-			<span class="badge" title={laneId ?? undefined}>
+			<span class="ui-badge lane-badge" title={laneTitle || laneId || undefined}>
 				{#if isLab}<IconLab />{:else}<IconGitBranch />{/if}
 				<span class="badge-text">{laneTitle}</span>
 			</span>
@@ -198,7 +198,7 @@
 				<p class="meta">{place ? m.corsia_card_branch_place({ ramo, place }) : m.corsia_card_branch({ ramo })}</p>
 			{/if}
 			{#if !sameChat}
-				<span class="state-badge" data-state={outcome ?? 'in_corso'}>
+				<span class="ui-badge state-badge" data-state={outcome ?? 'in_corso'}>
 					{stateLabel(outcome ?? 'in_corso')}
 				</span>
 			{/if}
@@ -213,11 +213,11 @@
 							<span class="row-icon" aria-hidden="true">
 								{#if row.kind === 'lab'}<IconLab />{:else}<IconGitBranch />{/if}
 							</span>
-							<span class="row-title" title={str(row.laneId)}>{str(row.title) ?? str(row.laneId)}</span>
+							<span class="row-title" title={str(row.title) ?? str(row.laneId)}>{str(row.title) ?? str(row.laneId)}</span>
 							{#if str(row.branch)}
-								<span class="row-branch">{str(row.branch)}</span>
+								<span class="row-branch" title={str(row.branch)}>{str(row.branch)}</span>
 							{/if}
-							<span class="state-badge" data-state={str(row.state)}>{stateLabel(str(row.state))}</span>
+							<span class="ui-badge state-badge" data-state={str(row.state)}>{stateLabel(str(row.state))}</span>
 							{#if stat && (num(stat.files) ?? 0) > 0}
 								<span class="row-diff">
 									<span class="diff-add">+{num(stat.additions) ?? 0}</span>
@@ -230,7 +230,7 @@
 			{/if}
 		{:else if verbo === 'risultato' || verbo === 'fatto'}
 			{#if verbo === 'risultato'}
-				<span class="state-badge" data-state={outcome ?? 'in_corso'}>{stateLabel(outcome ?? undefined)}</span>
+				<span class="ui-badge state-badge" data-state={outcome ?? 'in_corso'}>{stateLabel(outcome ?? undefined)}</span>
 				{#if ramo}
 					<p class="meta">{place ? m.corsia_card_branch_place({ ramo, place }) : m.corsia_card_branch({ ramo })}</p>
 				{/if}
@@ -382,24 +382,11 @@
 		white-space: nowrap;
 	}
 
-	.badge {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
+	.lane-badge {
 		min-width: 0;
 		margin-left: auto;
-		padding: 2px 7px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
-		background: var(--bg-sunken);
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
 	}
-
-	.badge :global(svg) {
-		--icon-size: 12px;
-		width: 12px;
-		height: 12px;
+	.lane-badge :global(svg) {
 		flex-shrink: 0;
 	}
 
@@ -454,32 +441,20 @@
 		overflow-wrap: anywhere;
 	}
 
-	/* Stessi anelli della LaneStrip: ambra per "serve l'utente", neutro forte per "finita". */
-	.state-badge {
-		display: inline-flex;
-		align-items: center;
-		padding: 1px 8px;
-		border-radius: var(--radius-full);
-		background: var(--bg-hover);
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
-		white-space: nowrap;
-	}
-
+	/* Il corpo e' quello di .ui-badge: qui cambia solo il colore semantico. */
 	.state-badge[data-state='bloccata'] {
-		color: var(--ink);
-		box-shadow: inset 0 0 0 1.5px var(--warn);
+		color: var(--warn);
+		border-color: color-mix(in oklab, var(--warn) 30%, transparent);
 	}
 
 	.state-badge[data-state='finita'] {
 		color: var(--ink);
-		box-shadow: inset 0 0 0 1.5px var(--line-strong);
+		border-color: var(--line-strong);
 	}
 
 	.state-badge[data-state='in_coda'],
 	.state-badge[data-state='chiusa'] {
-		background: transparent;
-		box-shadow: inset 0 0 0 1px var(--line);
+		color: var(--ink-muted);
 	}
 
 	.lane-list,

@@ -39,6 +39,7 @@
 		IconLock
 	} from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
+	import { getLocale } from '#lib/paraglide/runtime.js';
 	import { DEFAULT_PREWALK_TARGETS, prewalkTargetRole } from '../prewalk';
 
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -245,43 +246,88 @@
 	let lineEl = $state<HTMLDivElement | null>(null);
 	let overflowCutIndex = $state<number>(-1); // -1 = tutto a schermo senza overflow
 
-	const widthCache = new Map<string, number>();
+	interface CachedWidth {
+		width: number;
+		text: string;
+	}
+	const widthCache = new Map<string, CachedWidth>();
+
+	// Chiave delle misure che dipendono dal testo mostrato, non solo dall'elenco
+	// dei pin: bozza, contesto, limiti, costo, estensioni, Piano e lingua
+	// cambiano la larghezza delle voci mentre la riga e' gia' montata.
+	const measureKey = $derived.by(() => {
+		const limitKey = limit
+			? `${limit.stage}:${limit.resetsAtSec ?? ''}:${
+					'allowanceLeftPercent' in limit ? (limit.allowanceLeftPercent ?? '') : ''
+				}:${'extraUsage' in limit ? String(limit.extraUsage) : ''}`
+			: 'none';
+		return [
+			draftTokens,
+			session.contextUsage?.tokens ?? '',
+			session.contextUsage?.contextWindow ?? '',
+			session.model?.contextWindow ?? '',
+			limitKey,
+			totalCost ?? '',
+			extStatus.map((entry) => `${entry.key}=${entry.text}`).join('|'),
+			session.prewalk?.state ?? '',
+			session.prewalk?.target ?? '',
+			handedOffTo,
+			session.plan.active,
+			session.plan.isLab,
+			session.plan.planFilePath ?? '',
+			session.plan.review !== null,
+			session.isStreaming,
+			getLocale()
+		].join('~');
+	});
 
 	function checkOverflow() {
 		if (!lineEl) return;
+		const gap = 8;
+		const overflowBtnWidth = 32;
 		// Le voci del Piano stanno sempre davanti: lo spazio per i pin e' il resto.
+		// La somma include il gap che separa il prefisso dalla prima voce.
 		let planWidth = 0;
 		for (const node of lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id^="plan"]')) {
-			planWidth += node.offsetWidth + 8;
+			planWidth += node.offsetWidth + gap;
 		}
 		const containerWidth = lineEl.clientWidth - planWidth;
-		if (containerWidth <= 0) return;
+		// Se il prefisso Piano non lascia spazio, tutti i pin vanno nell'overflow:
+		// uscire qui lasciava il taglio precedente, poi sbagliato.
+		if (containerWidth <= 0) {
+			overflowCutIndex = activePins.length > 0 ? 0 : -1;
+			return;
+		}
 
-		// Aggiorna le larghezze misurate per ogni voce attualmente disegnata nel DOM
+		// Aggiorna le larghezze misurate per ogni voce attualmente disegnata nel DOM.
+		// La cache ricorda anche il testo: se il contenuto cambia (contatore, lingua,
+		// font) la voce viene rimisurata.
 		const nodes = lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id]');
 		for (const node of nodes) {
 			const id = node.dataset.pinId;
-			if (id && node.offsetWidth > 0) {
-				widthCache.set(id, node.offsetWidth);
+			if (!id || node.offsetWidth <= 0) continue;
+			const text = (node.textContent ?? '').trim();
+			const cached = widthCache.get(id);
+			if (!cached || cached.width !== node.offsetWidth || cached.text !== text) {
+				widthCache.set(id, { width: node.offsetWidth, text });
 			}
 		}
-
-		const gap = 8;
-		const overflowBtnWidth = 32;
 
 		let cumulative = 0;
 		let cut = -1;
 
 		for (let i = 0; i < activePins.length; i++) {
 			const pin = activePins[i];
-			const w = widthCache.get(pin.id) ?? 60;
+			const w = widthCache.get(pin.id)?.width ?? 60;
 			const isFirst = i === 0;
 			const nextTotal = cumulative + (isFirst ? 0 : gap) + w;
 
 			const isLast = i === activePins.length - 1;
 			const neededWithMore = nextTotal + (isLast ? 0 : gap + overflowBtnWidth);
 
-			if (neededWithMore > containerWidth && i > 0) {
+			// Si taglia anche la prima voce se non entra: altrimenti restava
+			// troncata dal bordo senza finire nel menu «…».
+			if (neededWithMore > containerWidth) {
 				cut = i;
 				break;
 			}
@@ -291,18 +337,36 @@
 		overflowCutIndex = cut;
 	}
 
+	const visiblePins = $derived(
+		overflowCutIndex === -1 ? activePins : activePins.slice(0, overflowCutIndex)
+	);
+	const overflowPins = $derived(
+		overflowCutIndex === -1 ? [] : activePins.slice(overflowCutIndex)
+	);
+
 	$effect(() => {
 		if (!lineEl) return;
-		// Rilancia al cambio del numero o della composizione di pin attivi
-		// (le voci delle estensioni cambiano testo e quindi larghezza).
-		void activePins.length;
-		void activePins.map((pin) => pin.id).join('|');
-		void extStatus.map((entry) => entry.text).join('|');
+		// Rilancia al cambio delle voci attive e delle misure che dipendono dal
+		// testo: la larghezza delle voci cambia con contatore, limiti, costo,
+		// estensioni, Piano e lingua.
+		void measureKey;
+		void activePins.map((pin) => `${pin.id}:${pin.form}`).join('|');
+		void visiblePins.map((pin) => pin.id).join('|');
+		// Le voci Piano non stanno in visiblePins ma occupano spazio nella riga.
+		void session.plan.active;
+		void session.plan.planFilePath;
+		void session.plan.review !== null;
+		void session.isStreaming;
 
 		const ro = new ResizeObserver(() => {
 			checkOverflow();
 		});
 		ro.observe(lineEl);
+		// Osservare anche le singole voci: un testo o un font caricato puo'
+		// cambiarne la larghezza senza che cambi quella del contenitore.
+		for (const node of lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id]')) {
+			ro.observe(node);
+		}
 
 		// Misura al primo mount (senza flicker perche' parte con -1 e adatta nel primo frame)
 		checkOverflow();
@@ -310,12 +374,14 @@
 		return () => ro.disconnect();
 	});
 
-	const visiblePins = $derived(
-		overflowCutIndex === -1 ? activePins : activePins.slice(0, overflowCutIndex)
-	);
-	const overflowPins = $derived(
-		overflowCutIndex === -1 ? [] : activePins.slice(overflowCutIndex)
-	);
+	// Il menu overflow non deve sopravvivere alla scomparsa del pulsante «…» o a un
+	// cambio del taglio: al rimontaggio si riaprirebbe da solo.
+	$effect(() => {
+		void overflowCutIndex;
+		void overflowPins.length;
+		overflowOpen = false;
+		overflowContextOpen = false;
+	});
 
 	function isPinnedDisabled(entry: CommandManifestEntry): boolean {
 		if (entry.origin === 'studio') return false;
@@ -339,19 +405,26 @@
 			</span>
 			{#if session.plan.planFilePath}
 				<span class="status-entry status-plan-file" data-pin-id="plan-file">
-					<span class="status-item">{m.plan_status_file({ path: session.plan.planFilePath })}</span>
-				</span>
-				<span class="status-entry" data-pin-id="plan-review">
-					<Tooltip text={session.plan.isLab ? m.plan_lab_status_review_title() : m.plan_status_review_title()} placement="top" offset={6}>
-						<button
-							class="status-item"
-							disabled={session.isStreaming || session.plan.review !== null}
-							onclick={() => void session.plan.reopenReview()}
-						>
-							/plan-review
-						</button>
+					<!-- Il percorso puo' essere troncato: il tooltip lo mostra intero. -->
+					<Tooltip text={session.plan.planFilePath} placement="top" offset={6}>
+						<span class="status-item">{m.plan_status_file({ path: session.plan.planFilePath })}</span>
 					</Tooltip>
 				</span>
+				<!-- Niente controlli disattivati nella riga di stato: si mostra solo
+				     quando la revisione puo' davvero riaprirsi. -->
+				{#if !session.isStreaming && session.plan.review === null}
+					<span class="status-entry" data-pin-id="plan-review">
+						<Tooltip text={session.plan.isLab ? m.plan_lab_status_review_title() : m.plan_status_review_title()} placement="top" offset={6}>
+							<button
+								type="button"
+								class="status-item"
+								onclick={() => void session.plan.reopenReview()}
+							>
+								/plan-review
+							</button>
+						</Tooltip>
+					</span>
+				{/if}
 			{/if}
 		{/if}
 		{#each visiblePins as pin (pin.id)}
@@ -414,7 +487,7 @@
 							{/if}
 						</button>
 					</Tooltip>
-					{#if prewalkState === 'handedOff'}
+					{#if prewalkState === 'handedOff' && !prewalkBusy}
 						<Tooltip
 							text={m.chat_v2_composer_prewalk_restart_aria({
 								from: session.prewalkTargets?.from ?? DEFAULT_PREWALK_TARGETS.from,
@@ -430,7 +503,6 @@
 									from: session.prewalkTargets?.from ?? DEFAULT_PREWALK_TARGETS.from,
 									into: prewalkInto
 								})}
-								disabled={prewalkBusy}
 								onclick={() => void session.runPrewalkAction(() => session.restartPrewalk())}
 							>
 								<span class="status-icon"><IconRefresh /></span>{m.chat_v2_composer_prewalk_restart().toLowerCase()}
@@ -528,7 +600,7 @@
 							aria-label={m.chat_v2_composer_mention_title()}
 							onclick={() => onInsertMention?.()}
 						>
-							<span class="status-icon"><IconAt /></span>@{m.chat_v2_composer_mention_title().toLowerCase()}
+							<span class="status-icon"><IconAt /></span>{m.composer_status_line_mention_label()}
 						</button>
 					</Tooltip>
 				{:else}
@@ -565,61 +637,72 @@
 						{#if pin.id === 'fast'}
 							<button
 								type="button"
+								role="menuitem"
 								class="overflow-menu-item"
 								class:is-active={session.fastModeEnabled}
+								title={m.chat_v2_composer_modes_fast_title()}
 								onclick={() => {
 									closeOverflow();
 									void toggleSpeed('fast');
 								}}
 							>
 								<IconFastMode />
-								<span>{m.chat_v2_composer_modes_fast_title()}</span>
+								<span class="overflow-label">{m.chat_v2_composer_modes_fast_title()}</span>
 							</button>
 						{:else if pin.id === 'slow'}
 							<button
 								type="button"
+								role="menuitem"
 								class="overflow-menu-item"
 								class:is-active={session.slowModeEnabled}
+								title={m.chat_v2_composer_modes_slow_title()}
 								onclick={() => {
 									closeOverflow();
 									void toggleSpeed('slow');
 								}}
 							>
 								<IconSlowMode />
-								<span>{m.chat_v2_composer_modes_slow_title()}</span>
+								<span class="overflow-label">{m.chat_v2_composer_modes_slow_title()}</span>
 							</button>
 						{:else if pin.id === 'prewalk'}
 							<button
 								type="button"
+								role="menuitem"
 								class="overflow-menu-item"
 								class:is-active={prewalkState !== 'off'}
+								title={m.chat_v2_composer_prewalk_title()}
 								onclick={() => {
 									closeOverflow();
 									togglePrewalkCard();
 								}}
 							>
 								<IconPrewalk />
-								<span>{m.chat_v2_composer_prewalk_title()}</span>
+								<span class="overflow-label">{m.chat_v2_composer_prewalk_title()}</span>
 							</button>
 						{:else if pin.id === BACKGROUND_ID}
-							<div class="overflow-menu-item" role="status" title={m.chat_v2_composer_status_background_tooltip()}>
+							<div class="overflow-menu-item" role="presentation" title={m.chat_v2_composer_status_background_tooltip()}>
 								<span class="background-dot" aria-hidden="true"></span>
-								<span>{m.chat_v2_composer_status_background()}</span>
+								<span class="overflow-label">{m.chat_v2_composer_status_background()}</span>
 							</div>
 						{:else if pin.id.startsWith(EXT_PREFIX)}
 							{@const key = extKey(pin.id)}
-							<div class="overflow-menu-item ext-status-row" title={m.chat_v2_composer_extension_status_tooltip({ key })}>
+							{@const extText = extStatusText.get(key) ?? ''}
+							<div
+								class="overflow-menu-item ext-status-row"
+								role="presentation"
+								title={`${m.chat_v2_composer_extension_status_tooltip({ key })}: ${extText}`}
+							>
 								<span class="ext-status-key">{key}</span>
-								<span class="ext-status-text">{extStatusText.get(key) ?? ''}</span>
+								<span class="ext-status-text overflow-label">{extText}</span>
 							</div>
 						{:else if pin.id === 'ctl.limit' && limit}
-							<div class="overflow-menu-item warn">
+							<div class="overflow-menu-item warn" role="presentation" title={usageLimitLabel(limit)}>
 								<IconWarning />
-								<span>{usageLimitLabel(limit)}</span>
+								<span class="overflow-label">{usageLimitLabel(limit)}</span>
 							</div>
 						{:else if pin.id === 'ctl.cost' && totalCost !== null && totalCost > 0}
-							<div class="overflow-menu-item">
-								<span>${totalCost < 0.01 ? totalCost.toFixed(4) : totalCost.toFixed(2)}</span>
+							<div class="overflow-menu-item" role="presentation">
+								<span class="overflow-label">${totalCost < 0.01 ? totalCost.toFixed(4) : totalCost.toFixed(2)}</span>
 							</div>
 						{:else if pin.id === 'ctl.context'}
 							<!-- Il contesto in overflow apre lo stesso pannello: non deve
@@ -684,14 +767,16 @@
 						{:else if pin.id === 'ctl.mention'}
 							<button
 								type="button"
+								role="menuitem"
 								class="overflow-menu-item"
+								title={m.chat_v2_composer_mention_title()}
 								onclick={() => {
 									closeOverflow();
 									onInsertMention?.();
 								}}
 							>
 								<IconAt />
-								<span>{m.chat_v2_composer_mention_title()}</span>
+								<span class="overflow-label">{m.chat_v2_composer_mention_title()}</span>
 							</button>
 						{:else}
 							{@const entry = manifestMap.get(pin.id)}
@@ -699,20 +784,22 @@
 								<!-- Un controllo generico non e' un comando: non mandarlo
 								     al modello come /id. I comandi restano attivabili. -->
 								{#if entry.origin === 'control'}
-									<div class="overflow-menu-item" role="status">
-										<span>/{entry.id}</span>
+									<div class="overflow-menu-item" role="presentation" title={`/${entry.id}`}>
+										<span class="overflow-label">/{entry.id}</span>
 									</div>
 								{:else}
 									<button
 										type="button"
+										role="menuitem"
 										class="overflow-menu-item"
+										title={`/${entry.id}`}
 										disabled={isPinnedDisabled(entry)}
 										onclick={() => {
 											closeOverflow();
 											onActivateCommand?.(entry);
 										}}
 									>
-										<span>/{entry.id}</span>
+										<span class="overflow-label">/{entry.id}</span>
 									</button>
 								{/if}
 							{/if}
@@ -806,7 +893,9 @@
 	}
 
 	button.status-item:disabled {
-		cursor: progress;
+		opacity: 0.45;
+		color: var(--ink-faint);
+		cursor: not-allowed;
 	}
 
 	/* Accesso: la tinta d'accento e' la stessa delle pillole del composer,
@@ -862,7 +951,8 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.background-dot {
+		.background-dot,
+		.context-warming-dot {
 			animation: none;
 		}
 	}
@@ -878,17 +968,26 @@
 
 	.ext-status-row {
 		cursor: default;
-		max-width: 320px;
+		max-width: 100%;
+		min-width: 0;
+		overflow: hidden;
 	}
 
 	.ext-status-key {
 		color: var(--ink-faint);
 		flex-shrink: 0;
+		max-width: 45%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.ext-status-text {
+		flex: 1;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.status-target {
@@ -898,11 +997,16 @@
 		text-overflow: ellipsis;
 	}
 
-	/* Voci del menu di overflow */
+	/* Voci del menu di overflow: occupano tutta la riga e troncano il testo con
+	   ellissi, cosi' un'etichetta lunga non esce dal popover da 260 px. */
 	.overflow-menu-item {
-		display: inline-flex;
+		display: flex;
 		align-items: center;
 		gap: 8px;
+		width: 100%;
+		min-width: 0;
+		max-width: 100%;
+		overflow: hidden;
 		padding: 6px 10px;
 		border-radius: var(--radius-md);
 		background: transparent;
@@ -914,6 +1018,17 @@
 		text-align: left;
 		white-space: nowrap;
 		--icon-size: 13px;
+	}
+
+	.overflow-menu-item :global(svg) {
+		flex-shrink: 0;
+	}
+
+	.overflow-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.overflow-menu-item:hover:not(:disabled) {
@@ -998,6 +1113,11 @@
 	}
 
 	.context-numbers {
+		display: inline-block;
+		flex-shrink: 0;
+		/* Larghezza minima in ch: il contatore non balla mentre cambiano i token. */
+		min-width: 12ch;
+		white-space: nowrap;
 		font-size: var(--text-caption);
 		color: var(--ink);
 	}

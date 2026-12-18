@@ -8,6 +8,7 @@
 	import { agentUiHooks, hasAgentUiHooks } from '../ui-context';
 	import { IconChevronRight, IconCheck, IconFile, IconCopy } from '#lib/icons.ts';
 	import { Lingering } from '../motionState.svelte';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import MermaidCard from './MermaidCard.svelte';
 	let {
 		lang = '',
@@ -149,18 +150,20 @@
 						<span class="file-chip-line">:{item.line}</span>
 					{/if}
 				</button>
-				<button
-					type="button"
-					class="file-chip-copy"
-					title={m.ui_codeblock_copia_percorso_negli_appunti_d113()}
-					onclick={(e) => handleCopyItem(e, item.raw, idx)}
-				>
-					{#if copiedItemIndex === idx}
-						<span class="copied-indicator"><IconCheck aria-hidden="true" /></span>
-					{:else}
-						<IconCopy aria-hidden="true" />
-					{/if}
-				</button>
+				<Tooltip text={m.ui_codeblock_copia_percorso_negli_appunti_d113()}>
+					<button
+						type="button"
+						class="file-chip-copy"
+						aria-label={m.ui_codeblock_copia_percorso_negli_appunti_d113()}
+						onclick={(e) => handleCopyItem(e, item.raw, idx)}
+					>
+						{#if copiedItemIndex === idx}
+							<span class="copied-indicator"><IconCheck aria-hidden="true" /></span>
+						{:else}
+							<IconCopy aria-hidden="true" />
+						{/if}
+					</button>
+				</Tooltip>
 			</div>
 		{/each}
 	</div>

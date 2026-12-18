@@ -4,6 +4,7 @@
 	// richiamo; dopo l'invio, lo storico espandibile delle risposte.
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconAsk, IconCheck, IconChevronRight, IconNote, IconWarning } from '#lib/icons.ts';
+	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import type { ToolEntry } from '../session.svelte';
 	import { buildAskHistory } from '../askHistory';
 	import { agentUiHooks } from '../ui-context';
@@ -112,19 +113,20 @@
 						{#if item.images.length > 0}
 							<div class="ask-images" role="group" aria-label={m.ask_images_aria()}>
 								{#each item.images as img, imageIndex (imageIndex)}
-									<button
-										type="button"
-										class="thumb-btn"
-										onclick={() => hooks.openImage(img.data, img.mimeType)}
-										title={m.user_message_open_image()}
-										aria-label={m.user_message_open_image()}
-									>
-										<img
-											class="ask-thumb"
-											src={`data:${img.mimeType};base64,${img.data}`}
-											alt=""
-										/>
-									</button>
+									<Tooltip text={m.user_message_open_image()}>
+										<button
+											type="button"
+											class="thumb-btn"
+											onclick={() => hooks.openImage(img.data, img.mimeType)}
+											aria-label={m.user_message_open_image()}
+										>
+											<img
+												class="ask-thumb"
+												src={`data:${img.mimeType};base64,${img.data}`}
+												alt=""
+											/>
+										</button>
+									</Tooltip>
 								{/each}
 							</div>
 						{/if}

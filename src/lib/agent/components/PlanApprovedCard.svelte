@@ -31,16 +31,20 @@
 			? (isLab ? m.plan_lab_approved_hide() : m.plan_approved_hide())
 			: (isLab ? m.plan_lab_approved_show() : m.plan_approved_show())
 	);
+
+	const meta = $derived(
+		m.plan_approved_meta({ count: approved.sectionCount, path: approved.planFilePath })
+	);
 </script>
 <article class="approved">
 	<div class="ap-row">
 		<span class="ap-icon" aria-hidden="true"><IconPlan /></span>
 		<div class="ap-main">
-			<div class="ap-t">
+			<div class="ap-t ui-card-title" title={title}>
 				{title}
 			</div>
-			<div class="ap-m font-mono">
-				{m.plan_approved_meta({ count: approved.sectionCount, path: approved.planFilePath })}
+			<div class="ap-m font-mono" title={meta}>
+				{meta}
 			</div>
 		</div>
 		<button type="button" class="ui-button ui-button-secondary" aria-expanded={open} onclick={() => (open = !open)}>
@@ -57,9 +61,9 @@
 <style>
 	.approved {
 		border: 1px solid var(--line);
-		border-radius: var(--radius-xl);
+		border-radius: var(--radius-2xl);
 		background: var(--bg-raised);
-		padding: 10px 12px;
+		padding: 14px var(--space-4);
 		min-width: 0;
 	}
 	.ap-row {
@@ -77,9 +81,6 @@
 		min-width: 0;
 	}
 	.ap-t {
-		font-size: var(--text-base);
-		font-weight: 600;
-		color: var(--ink);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

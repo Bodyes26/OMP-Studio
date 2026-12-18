@@ -1088,9 +1088,9 @@
 	.transcript {
 		display: flex;
 		flex-direction: column;
-		/* Lascia respiro a destra per la rotaia dei tick e in fondo sotto
-		   l'ultimo pie' di turno, senza toccare il ritmo fra le voci. */
-		padding: var(--space-3) clamp(35px, 3vw, 49px) var(--space-6) var(--space-3);
+		/* Il padding destro arriva dalla colonna di lettura: 12 px in readable
+		   (simmetrico al composer), oppure la gutter della rotaia in full (D086). */
+		padding: var(--space-3) var(--transcript-pad-right, clamp(35px, 3vw, 49px)) var(--space-6) var(--space-3);
 		min-width: 0;
 		user-select: text;
 	}
@@ -1102,11 +1102,9 @@
 		margin-top: var(--space-3);
 		min-width: 0;
 		user-select: text;
-		/* PF-Q9: le righe fuori vista non si impaginano ne' si dipingono; la
-		   dimensione intrinseca (auto: l'ultima misurata) tiene fermo lo
-		   scorrimento e l'ancoraggio del turno. Ricerca nel testo e copia
-		   restano quelle di prima: il browser rende una riga quando la si
-		   cerca. */
+		/* PERF-011: le righe fuori vista non si disegnano. `auto` fa ricordare
+		   l'altezza reale dopo il primo disegno, quindi la stima da 96 px vale
+		   solo per le righe mai viste e il cursore della rotaia si assesta lì. */
 		content-visibility: auto;
 		contain-intrinsic-size: auto 96px;
 	}
