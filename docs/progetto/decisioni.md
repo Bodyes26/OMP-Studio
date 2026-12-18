@@ -99,3 +99,5 @@ Chat vuota — Maurizio chiede «task salvati in coda» per avviarne uno o gesti
 Coda — «Mi piace di più la vista a bacheca»: direzione preferita per la vista centrale, da alleggerire. Non è approvazione definitiva della grafica. [sessione 01a28877]
 
 Coda — «Interagisco sempre col composer»: mantenere File/Git/Agente → Coda, logo omp, comandi e indicatori; passaggio animato dello stesso campo a task. Modello visibile, direttive al passaggio, programmazione rapida, suggerimenti pertinenti al contenuto. Evitare il pulsante + Task in testata e la sola coppia di schede Chat/Coda. [sessione 01a28877]
+
+Coda — Da provare nella v4: laterale ordinata per esecuzione, chat vuota orientata alla ripresa, bacheca per argomento. La richiesta «applica le modifiche consigliate al prototipo» riguarda la simulazione, non l’approvazione della versione definitiva. [sessione 01a28877]
