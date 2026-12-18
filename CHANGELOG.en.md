@@ -51,6 +51,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- Notices above the composer no longer stack as two separate tabs: the other machine's feedback and the copies strip form a single block. The copies strip's reason (which machine, how many uncommitted files) wraps instead of being cut off, and task queue messages say what happened ("Task queue updated on …").
 - With omp 19.7.1 the catalog offers `/reload` to update context, optionally including subagents (`tree`) or keeping the cache (`keep`), instead of `/refresh` and `/reload-plugins`.
 
 - Completed operations collapse into a single row in long chats. Timeline marks now take you to activity, code and answers to questions, and you can return to your reading position without streaming pulling you to the bottom (CMP-059, PERF-011).

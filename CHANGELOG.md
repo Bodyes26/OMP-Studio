@@ -51,6 +51,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Gli avvisi sopra il composer non si impilano più come due linguette separate: il riscontro dell'altra macchina e la striscia delle copie formano un blocco solo. Il motivo della striscia (quale macchina, quanti file non committati) va a capo invece di essere tagliato, e i messaggi sulla coda dei task dicono cosa è successo («Coda dei task aggiornata su …»).
 - Con omp 19.7.1 il catalogo propone `/reload` per aggiornare il contesto, anche per i subagenti (`tree`) o conservando la cache (`keep`), al posto di `/refresh` e `/reload-plugins`.
 
 - Nelle chat lunghe le operazioni concluse si raccolgono in una riga. Dalle tacche raggiungi anche attività, codice e risposte alle domande e torni alla lettura senza che lo streaming ti trascini in fondo (CMP-059, PERF-011).

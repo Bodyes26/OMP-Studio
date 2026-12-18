@@ -188,7 +188,7 @@
 		<span class="glyph">
 			<MachineGlyph kind="copies" copies={marks} diverge={divergence !== null} pending={pending.length > 0 || checking} />
 		</span>
-		<span class="text">
+		<span class="text" title={[divergence ? m.copies_diverged_title() : checking ? m.tm_copies_checking() : pending.length > 0 ? m.copies_pending_title() : m.copies_align_title(), ...detail].join(' · ')}>
 			<strong>
 				{divergence ? m.copies_diverged_title() : checking ? m.tm_copies_checking() : pending.length > 0 ? m.copies_pending_title() : m.copies_align_title()}
 			</strong>
@@ -238,17 +238,31 @@
 		font: 400 var(--text-trace)/1.4 var(--font-ui);
 		color: var(--ink);
 	}
+	/*
+	 * Sotto il riscontro della macchina le due strisce sono un blocco solo:
+	 * senza, si vedevano due linguette arrotondate impilate sopra il composer.
+	 */
+	:global(.machine-work-strip) + .divergence-strip {
+		border-top-left-radius: 0;
+		border-top-right-radius: 0;
+	}
 	.glyph {
 		display: inline-flex;
 		color: var(--ink-muted);
 		flex: none;
 	}
+	/*
+	 * Il motivo (quale macchina, quanti file) e' l'informazione che serve:
+	 * va a capo su due righe invece di sparire dietro i puntini.
+	 */
 	.text {
 		flex: 1;
 		min-width: 0;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	strong {
 		font-weight: 550;
