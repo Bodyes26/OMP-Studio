@@ -24,6 +24,7 @@ Citazioni dell'utente dalla discussione del 2026-11-01:
 - **F10 — Coda:** «vorrei poterli gestire quindi avviarne uno, modificarlo in tutte le sue impostazioni o cancellarlo [...] potrei sempre avviare un task su una nuova worktree». Scelte: coda dentro il progetto, modifica nello stesso pannello di Nuovo lavoro, impostazioni aggiuntive immagini e direttive, conferme risolte dal telefono.
 - **F11 — Rimozioni:** confermate con domanda dedicata il 2026-11-01 (tabella «Cutover»).
 - **F12 — Remote multi-macchina (2026-11-22):** «se uno ha due macchine e sono tra di loro collegate [...] deve farmi vedere come vedo dal computer l'elenco dei progetti che è su una macchina, che sull'altra, o che sono su entrambi, ma la definizione è sempre un singolo progetto, non un singolo progetto per ogni singola macchina». Scelte nel modulo della stessa sessione: l'elenco lo unisce la PWA con lo stato che ogni macchina manda già al relay; via il selettore della macchina; glifo della barra di Studio sulla riga; apertura come sul computer (R-MI-24); coda con ogni lavoro una volta sola e con la sua macchina; Nuovo lavoro con la macchina usata per ultima; storico unito; macchina spenta ancora utilizzabile per mettere in coda; quote per macchina; comandi fra computer chiusi sul canale del telefono; implementazione diretta senza anteprima. **Non scelti:** auto-avvio comandato dal telefono e «Continua su…» (spostamento di sessione, R-MI-14).
+- **F13 — Revisione grafica mobile (2026-12-19):** valori grafici condivisi con Studio («così anche se facciamo modifiche qua su studio ce le ritroviamo uguali sul remote»), larghezza della chat stabile dopo risposta e anteprima, nomi dei progetti a 17 px. Dettaglio in «Revisione grafica mobile del 2026-12-19».
 
 Le fonti complete sono nella conversazione di progetto del 2026-11-01 e nel diario `docs/diario/2026-11.md`.
 
@@ -56,6 +57,9 @@ Le fonti complete sono nella conversazione di progetto del 2026-11-01 e nel diar
 | R-REM-23 | Attivo, approvato il 2026-11-22 (F12) | 2026-11-22: `QuotaSheet.svelte` per macchina; striscia della macchina del ramo nella chat dei progetti condivisi | Prova reale da fare |
 | R-REM-24 | Attivo, approvato il 2026-11-22 (F12) | 2026-11-22: rifiuto nel relay (`sockets.ts`) e in Studio (`commands.ts`, canale `phone`) | 2026-11-22: test del relay (nessuno dei cinque comandi arriva alla macchina) e di Studio (rifiuto sul canale del telefono, non su quello fra computer) |
 | R-REM-25 | Attivo, approvato il 2026-11-23 (F31 di `multi-istanza.md`) | 2026-11-24: `remote_create_phone_code` e `remote_revoke_device`, relay `POST /v1/host/codes` e `DELETE /v1/host/devices/:id` autenticati dall'host | 2026-11-24: `relay/test/pairing.test.ts`; richiede il deploy del relay |
+| R-REM-26 | Attivo, approvato il 2026-12-19 (F13) | Non iniziata | Non verificato |
+| R-REM-27 | Attivo, segnalato e approvato il 2026-12-19 (F13) | Corretto solo nell'anteprima `proto/remote-mobile-chat-review.html`; PWA non toccata | 2026-12-19, WebKit con scrollbar classiche: prima della correzione, al ritorno dall'anteprima, contenuto largo 390 px in un'area da 375 (bolla spostata di 15 px); dopo, larghezza identica dopo richiamo, risposta, anteprima e cambio di ramo. PWA reale e iPhone da provare |
+| R-REM-28 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima | Non verificato |
 
 «Solo anteprima» significa che il comportamento è stato esercitato nel prototipo con dati simulati (vedi «Prove sull'anteprima»), non nell'app reale. «Codice scritto» significa che l'implementazione esiste ma, per scelta dell'utente del 2026-11-01 («non fare test»), non sono stati scritti test nuovi né fatte prove nel browser o sul telefono. Per la Nightly del 2026-11-02 sono passati i controlli di pubblicazione (`npm run check`, `npm test`, `npm run check:commands`, `cargo test`; in `relay/` `bun run check`, `bun run check:web`, `bun test`, `bun run build:web`): provano che il codice compila e non rompe le suite esistenti, non gli scenari di accettazione. Quegli scenari, insieme a ricarica della PWA, animazioni, barra di stato e scorrimento della chat, sono stati confermati dall'utente il 2026-11-09 sull'app («ho provato tutto funziona»).
 
@@ -366,6 +370,37 @@ Piano approvato il 2026-11-28 (`docs/PLAN.md`, «Correzioni pre-1.11.0»). Prove
 | S11-Q1 | R-REM-22, R-MI-15 | La consegna di un lavoro rinviato era “al massimo una volta” sulla sola scrittura del frame: un lavoro scaduto durante l’assenza veniva rifiutato e spariva, e una caduta dopo la scrittura poteva perderlo | Funzione negoziata `task_delivery`: identità di consegna stabile, macchina risponde solo dopo il salvataggio, riga dell’outbox tolta alla conferma; un `create_task` consegnato con orario passato nasce in coda con `schedule.missed`, visibile allo scheduler solo dopo la scrittura. Annullamento in volo e revoca non cancellano il lavoro | `relay/test/task-delivery.test.ts`, `test/remote-task-commands.test.ts`; PC spento reale da provare |
 | S11-Q2 | R-REM-19, R-REM-20 | «Avvia ora» dopo aver cambiato macchina usava ancora l’assegnazione precedente; il telefono poteva scrivere `local` nella coda replicata | Avvio instradato sulla macchina del lavoro appena confermata, con assegnazione persistita prima della replica e ID assoluto in creazione e modifica; macchina assegnata spenta ⇒ stato esplicito, non avvio altrove | `relay/web/test/multiMachine.test.ts`, `test/remote-task-commands.test.ts`, `test/remote-multimachine.test.ts` |
 | S11-L2 | R-MI-52, R-REM-22 | La revoca del telefono lasciava servibili le anteprime fino alla scadenza | Percorso unico di invalidazione (sessione, codici, push, lavori rinviati, anteprime, socket) per logout, revoca PWA e revoca dell’host; pubblicazione in volo dopo la revoca rifiutata | `relay/test/preview.test.ts`, `relay/test/task-delivery.test.ts`; revoca reale da Studio da provare |
+
+## Revisione grafica mobile del 2026-12-19 (F13)
+
+**Fonte F13:** revisione della chat di Remote rispetto al restyling di Studio, anteprima locale `proto/remote-mobile-chat-review.html`. Il resto della proposta (contorno del composer, invio, badge, comandi touch, pannelli) è ancora in discussione e non è registrato qui.
+
+### R-REM-26 — Valori grafici condivisi con Studio
+
+**Citazione:** «Vun solo fare i valori grafici. Sì, quello sì, assolutamente. Cioè, così anche se facciamo modifiche qua su studio ce le ritroviamo uguali sul remote» (2026-12-19).
+
+Remote prende colori, testo, raggi, ombre, durate e curve da un'unica fonte condivisa con Studio, al posto della copia in `relay/web/src/app.css`. Nella PWA restano solo i valori propri del telefono (aree sicure, misure touch, testo maggiorato con puntatore grossolano), dichiarati come aggiunte. Comprende le regole dei badge nel composer (CMP-069), oggi assenti nella PWA.
+
+**Accettazione:** cambiare un valore condiviso in Studio (es. `--shadow-overlay`) cambia Remote alla build successiva senza modificare `relay/web`; un badge incollato nel composer di Remote ha la stessa misura del testo.
+**Errore da evitare:** una seconda copia dei valori, anche generata, che può restare indietro.
+
+### R-REM-27 — Larghezza stabile della chat
+
+**Citazione:** «quando rispondo tipo alla domanda o apro l'anteprima e torno indietro, il layout si allarga leggermente [...] forse sembra che non tiene in considerazione la scroll bar [...] lo fa anche sul Reale. Ed è da sistemare» (2026-12-19).
+
+Rispondere a una domanda, aprire e chiudere un'anteprima, il richiamo «Domanda in attesa» e la comparsa o scomparsa della scrollbar non cambiano la larghezza della chat né la spostano in orizzontale. Lo spazio della scrollbar è riservato dove la scrollbar è nativa; lo scorrimento verso una scheda riguarda solo la conversazione.
+
+Causa trovata nell'anteprima: la conversazione nascosta con `display: none` e poi mostrata viene impaginata da WebKit senza lo spazio della scrollbar. Punti da verificare nella PWA: `Transcript.svelte` (`.scroll-area` senza spazio riservato e senza blocco orizzontale), `ChatView.svelte` (`scrollIntoView` del richiamo, che scorre anche i contenitori a overflow nascosto), `PreviewSurface.svelte` (anteprima mobile larga `100vw`, montata anche da chiusa e spostata a destra).
+
+**Accettazione:** a 390×844 e a 320×667, su iPhone e in un browser desktop con scrollbar sempre visibili, la larghezza del contenuto resta identica dopo risposta, anteprima aperta e chiusa e richiamo; lo scorrimento orizzontale della pagina resta 0.
+
+### R-REM-28 — Nomi dei progetti a 17 px
+
+**Citazione:** «In nome dei progetti a 17 pixel. Boh, ti dico, ci sta, va bene» (2026-12-19).
+
+Nell'elenco dei progetti il nome è 17 px con peso 600 e la riga di stato 14 px, come nell'anteprima B del Gate R48. I rami nell'espansione restano un gradino sotto (15 px).
+
+**Accettazione:** a 320 px nome e stato restano su una riga ciascuno con ellissi, senza scorrimento orizzontale.
 
 ---
 
