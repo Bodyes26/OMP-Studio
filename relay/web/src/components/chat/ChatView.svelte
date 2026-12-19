@@ -949,11 +949,13 @@
 						     piu' macchine: su una sola il foglio ⋯ basta e la chat resta nuda
 						     come chiede R-REM-04. -->
 						{#if hostState?.quota && chatGroup?.isShared}
-							<QuotaStrip
-								quota={hostState.quota}
-								projects={hostState.projects}
-								onOpenQuotaSheet={() => (sheet = 'quota')}
-							/>
+							<div class="chat-quota">
+								<QuotaStrip
+									quota={hostState.quota}
+									projects={hostState.projects}
+									onOpenQuotaSheet={() => (sheet = 'quota')}
+								/>
+							</div>
 						{/if}
 						<Composer
 							isWorking={isWorking}
@@ -1471,6 +1473,30 @@
 		width: 100%;
 		max-width: 720px;
 		margin: 0 auto;
+	}
+
+	@media (max-width: 1023px) {
+		/* In scrittura conta lo spazio per il testo; Quote resta nel menu. */
+		:global(:root[data-keyboard]) .chat-quota {
+			display: none;
+		}
+
+		:global(:root[data-keyboard]) .bar-title:has(.bar-machine) {
+			display: grid;
+			grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+			align-items: center;
+			justify-content: start;
+			column-gap: 8px;
+		}
+
+		:global(:root[data-keyboard]) .bar-project {
+			grid-column: 1 / -1;
+		}
+
+		:global(:root[data-keyboard]) .bar-machine {
+			min-width: 0;
+			margin-left: 0;
+		}
 	}
 
 	.endbar {

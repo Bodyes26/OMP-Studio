@@ -441,6 +441,10 @@ Modulo della stessa sessione, proposte preselezionate tutte confermate. Prossimo
 
 **Precisazione di R-REM-04 (2026-12-19).** I limiti di 700 px a 390×844 e 520 px a 375×667 valgono sul viewport CSS senza aree sicure. Nell'app installata si misura l'area utile, aree sicure escluse, meno intestazione e composer.
 
+**Correzione di R-REM-04 e R-REM-29 (2026-12-19, screenshot «20.26.18»).** «Sul telefono, il composer deve stare a pill […] il border radius del composer deve allinearsi con il raggio del cerchio del pulsante di invio». Sul telefono la riga di scrittura ha estremità concentriche a Invio e Stop; allegati e strumenti sono fuori dalla pillola. Con la tastiera aperta il campo e i comandi restano sopra il suo bordo; il notch non crea un secondo margine se la vista è già scesa. Nei progetti condivisi il nome della macchina resta accanto al ramo mentre si scrive; Quote resta nel menu. Il contorno a 16 px resta valido su schermi larghi.
+
+**Verifica (2026-12-19):** PWA compilata, relay locale con `ricerca/remote-qa` e due macchine collegate di prova, WebKit con viewport visivo e inset superiore simulati. A 390 e 320 px il footer e gli strumenti restano dentro il bordo visibile durante scrittura, apertura e chiusura della tastiera; la bozza lunga scorre nel campo. Nel progetto condiviso macchina e ramo sono sulla stessa riga durante la scrittura, Quote rimane nel menu. A riposo il transcript misura 726 px a 390×844 e 549 px a 375×667. Raggio 27 px sul telefono (22 del pulsante più 5 di margine e bordo); desktop 16 px. Correzione non ancora verificata su iPhone fisico.
+
 ---
 
 Gli ID restano stabili. Una sostituzione conserva qui il requisito precedente, il successore e la data della conferma; una rimozione conserva motivazione e conferma dedicata dell'utente. Il piano operativo e le note di rilascio che toccano questi comportamenti devono indicare gli ID interessati. Le regole comuni sono in [AGENTS.md](../../AGENTS.md), sezione «Requisiti delle funzioni e tracciabilità».

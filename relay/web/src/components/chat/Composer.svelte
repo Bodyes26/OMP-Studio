@@ -511,6 +511,10 @@
 		min-width: 0;
 		container-type: inline-size;
 		container-name: composer;
+		--action-size: 44px;
+		--field-inset: 4px;
+		--field-border: 1px;
+		--focus-ring: 0 0 0 2px color-mix(in oklab, var(--brand) 9%, transparent);
 	}
 
 	/* Superficie, bordo, raggio da conversazione (16 px) e ombra d'aggancio
@@ -521,9 +525,7 @@
 	}
 
 	.composer-shell:focus-within {
-		box-shadow:
-			var(--shadow-dock),
-			0 0 0 2px color-mix(in oklab, var(--brand) 9%, transparent);
+		box-shadow: var(--shadow-dock), var(--focus-ring);
 	}
 
 	.composer-shell.drag-over {
@@ -542,8 +544,45 @@
 		display: flex;
 		align-items: flex-end;
 		gap: 2px;
-		padding: 4px;
+		padding: var(--field-inset);
 		min-width: 0;
+	}
+
+	@media (max-width: 600px) {
+		/* La pillola ha lo stesso centro dei tasti alle estremita'. Strumenti
+		   e allegati non ne allungano la sagoma quando entrano. */
+		.composer-shell,
+		.composer-shell:focus-within,
+		.composer-shell.drag-over,
+		.composer-shell.disabled {
+			border: 0;
+			background: transparent;
+			box-shadow: none;
+		}
+
+		.field-row {
+			border: var(--field-border) solid var(--line);
+			border-radius: calc(var(--action-size) / 2 + var(--field-inset) + var(--field-border));
+			background: var(--bg-raised);
+			box-shadow: var(--shadow-dock);
+		}
+
+		.composer-shell:focus-within .field-row {
+			border-color: var(--line-strong);
+			box-shadow: var(--shadow-dock), var(--focus-ring);
+		}
+
+		.composer-shell.drag-over .field-row {
+			border-color: var(--brand-ink);
+		}
+
+		.composer-shell.disabled .field-row {
+			background: var(--bg-sunken);
+		}
+
+		.composer-shell .tools-row {
+			padding: 4px 4px 0;
+		}
 	}
 
 	.editor-wrap {
@@ -551,7 +590,7 @@
 		min-width: 0;
 		align-self: center;
 		/* Il campo cresce con il testo fino a un tetto, poi scorre: la chat resta leggibile. */
-		max-height: 30dvh;
+		max-height: max(var(--action-size), calc(var(--app-height, 100dvh) * 0.3));
 		overflow-y: auto;
 		overscroll-behavior: contain;
 	}
@@ -564,8 +603,8 @@
 	/* Invio e Stop: i cerchi di Studio alla misura del dito. Invio e' neutro
 	   (testo su inchiostro), Stop e' l'unico rosso della superficie. */
 	.round-btn {
-		width: 44px;
-		height: 44px;
+		width: var(--action-size);
+		height: var(--action-size);
 		flex-shrink: 0;
 		display: inline-flex;
 		align-items: center;

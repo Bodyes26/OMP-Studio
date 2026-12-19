@@ -183,6 +183,15 @@
 		}
 	}
 
+	/* Telefono: solo il transcript scorre. Safari non deve scorrere la pagina
+	   o la cornice per portare il campo a fuoco sopra la tastiera. */
+	@media (max-width: 1023px) {
+		:global(html:has(.chat-pane)),
+		:global(body:has(.chat-pane)) {
+			overflow: clip;
+		}
+	}
+
 	/* Telefono: la chat copre l'elenco, che resta montato sotto. */
 	.chat-pane {
 		position: fixed;
@@ -191,7 +200,7 @@
 		background: var(--bg-sunken);
 		display: flex;
 		flex-direction: column;
-		overflow: hidden;
+		overflow: clip;
 		height: 100vh;
 		height: var(--app-height, 100dvh);
 	}

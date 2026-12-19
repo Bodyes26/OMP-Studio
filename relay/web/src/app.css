@@ -94,8 +94,18 @@ button {
 }
 
 /* Aree sicure dei telefoni con notch e barra home. */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+}
 .safe-top {
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--safe-top);
+}
+
+@media (max-width: 1023px) {
+  /* Se la vista e' gia' scesa oltre il notch, non riservarlo di nuovo. */
+  .chat-pane > .safe-top {
+    padding-top: max(0px, calc(var(--safe-top) - var(--app-top, 0px)));
+  }
 }
 .safe-bottom {
   padding-bottom: env(safe-area-inset-bottom);
