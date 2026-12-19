@@ -150,3 +150,5 @@ Restano autonome S26 (ripresa del lavoro), S29 (evidenze), S30 (gesto di diramaz
 Aggiornamento 17 dicembre: implementati i correttivi alla chat e verificati gli scenari browser elencati in docs/requisiti/composer.md, § Verifica parziale del 2026-12-17. Restano da verificare su desktop persistenza dopo riavvio, cattura e permessi, consegna reale, accessibilità e fluidità. Non considerare chiuse le decisioni aperte sul dettato o gli scenari non provati. [sessione 01a28421]
 
 Abbonamento ai subagenti condiviso nel processo omp: oggi la chat visibile riafferma 'progress' all'avvio dei task (CMP-071); resta da arbitrare nell'host (src-tauri/src/rpc) quale consumatore vince, perché rpc_send non conosce il consumatore. [sessione 01a289ba]
+
+Remote mobile, R-REM-04: i limiti di 700 px a 390×844 e 520 px a 375×667 valgono sul viewport CSS o nella PWA installata con le aree sicure? Nell'app installata su iPhone con notch (47 + 34 px) testata e composer da soli lasciano circa 650–670 px, quindi il limite non si può rispettare. (2026-12-19) [sessione 01a28dc1]
