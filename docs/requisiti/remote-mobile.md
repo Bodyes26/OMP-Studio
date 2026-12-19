@@ -25,6 +25,7 @@ Citazioni dell'utente dalla discussione del 2026-11-01:
 - **F11 — Rimozioni:** confermate con domanda dedicata il 2026-11-01 (tabella «Cutover»).
 - **F12 — Remote multi-macchina (2026-11-22):** «se uno ha due macchine e sono tra di loro collegate [...] deve farmi vedere come vedo dal computer l'elenco dei progetti che è su una macchina, che sull'altra, o che sono su entrambi, ma la definizione è sempre un singolo progetto, non un singolo progetto per ogni singola macchina». Scelte nel modulo della stessa sessione: l'elenco lo unisce la PWA con lo stato che ogni macchina manda già al relay; via il selettore della macchina; glifo della barra di Studio sulla riga; apertura come sul computer (R-MI-24); coda con ogni lavoro una volta sola e con la sua macchina; Nuovo lavoro con la macchina usata per ultima; storico unito; macchina spenta ancora utilizzabile per mettere in coda; quote per macchina; comandi fra computer chiusi sul canale del telefono; implementazione diretta senza anteprima. **Non scelti:** auto-avvio comandato dal telefono e «Continua su…» (spostamento di sessione, R-MI-14).
 - **F13 — Revisione grafica mobile (2026-12-19):** valori grafici condivisi con Studio («così anche se facciamo modifiche qua su studio ce le ritroviamo uguali sul remote»), larghezza della chat stabile dopo risposta e anteprima, nomi dei progetti a 17 px. Dettaglio in «Revisione grafica mobile del 2026-12-19».
+- **F14 — Salvataggio rapido in coda (2026-12-19):** «Da remote, voglio un modo rapido per salvare un qualcosa in coda». Scelti «Metti in coda» con un tocco e «Salva come lavoro» dal composer, progetto sempre chiesto. Dettaglio in «Salvataggio rapido in coda».
 
 Le fonti complete sono nella conversazione di progetto del 2026-11-01 e nel diario `docs/diario/2026-11.md`.
 
@@ -66,6 +67,8 @@ Le fonti complete sono nella conversazione di progetto del 2026-11-01 e nel diar
 | R-REM-32 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
 | R-REM-33 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
 | R-REM-34 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
+| R-REM-35 | Attivo, approvato il 2026-12-19 (F14) | Solo anteprima, da rivedere | 2026-12-19, WebKit sull'anteprima: pulsante disattivato a testo vuoto, scelta del progetto se manca, salvataggio «quando lo avvio io», programmazione al reset, nessuno scorrimento orizzontale a 320 px |
+| R-REM-36 | Attivo, approvato il 2026-12-19 (F14) | Solo anteprima, da rivedere | 2026-12-19, WebKit sull'anteprima: dal menu «+» e con la pressione lunga, progetto della chat per primo, ruolo/modello/thinking e immagine portati nel lavoro, bozza svuotata e ripristinata da «Annulla», nessun messaggio inviato |
 
 «Solo anteprima» significa che il comportamento è stato esercitato nel prototipo con dati simulati (vedi «Prove sull'anteprima»), non nell'app reale. «Codice scritto» significa che l'implementazione esiste ma, per scelta dell'utente del 2026-11-01 («non fare test»), non sono stati scritti test nuovi né fatte prove nel browser o sul telefono. Per la Nightly del 2026-11-02 sono passati i controlli di pubblicazione (`npm run check`, `npm test`, `npm run check:commands`, `cargo test`; in `relay/` `bun run check`, `bun run check:web`, `bun test`, `bun run build:web`): provano che il codice compila e non rompe le suite esistenti, non gli scenari di accettazione. Quegli scenari, insieme a ricarica della PWA, animazioni, barra di stato e scorrimento della chat, sono stati confermati dall'utente il 2026-11-09 sull'app («ho provato tutto funziona»).
 
@@ -425,6 +428,16 @@ Modulo della stessa sessione, proposte preselezionate tutte confermate. Prossimo
 **R-REM-33 — Stato dell'agente al fuoco.** Mentre si scrive, la riga degli strumenti mostra lo stato del turno troncato e «N subagenti ›»; a riposo lo stato resta nel transcript. Adatta CMP-070 senza violare R-REM-04.
 
 **R-REM-34 — Messaggi.** Bolla dell'utente senza ombra, scheda della domanda a raggio 16, nessun colore scritto a mano (Stop, sfondi `rgba`, colori dei tipi di anteprima): solo valori condivisi (R-REM-26).
+
+### Salvataggio rapido in coda (F14, 2026-12-19)
+
+**Fonte F14:** «Da remote, voglio un modo rapido per salvare un qualcosa in coda. Come possiamo farlo?»; nel modulo della stessa sessione scelte le vie A e B, progetto sempre chiesto, ruolo e modello del composer, prima l'anteprima. Non scelte: C (da una selezione nei messaggi), D (Comandi Rapidi di iOS con accesso dedicato al relay), E (foglio di condivisione e scorciatoie Android).
+
+**R-REM-35 — «Metti in coda» con un tocco.** Precisa R-REM-09. In Nuovo lavoro «Metti in coda» salva subito con «quando lo avvio io»; la programmazione (reset della quota, orario) sta nella freccia accanto. Il progetto si sceglie sempre: senza progetto, «Metti in coda» apre l'elenco dei progetti e il tocco su un progetto salva. Ruolo e modello sono quelli del progetto. Dopo il salvataggio «Salvato nella coda di X · Annulla».
+**Accettazione:** testo, «Metti in coda», tocco sul progetto: il lavoro è nella coda in tre tocchi oltre al testo; «Annulla» lo toglie e riapre la bozza.
+
+**R-REM-36 — «Salva come lavoro» dal composer.** Nella chat il testo scritto si salva come lavoro senza inviarlo, dal menu «+» oppure tenendo premuto Invio. Si sceglie sempre il progetto, con quello della chat per primo; un tocco salva con «quando lo avvio io». Il lavoro porta ruolo, modello, thinking e immagini del composer. La bozza si svuota; «Annulla» toglie il lavoro e la ripristina. L'etichetta non usa «In coda», che nel composer indica il messaggio a fine turno.
+**Accettazione:** con testo e una foto nel composer, «+» → «Salva come lavoro» → progetto: la coda ha un lavoro con lo stesso testo, la foto e la configurazione del composer; nella chat non parte nessun messaggio.
 
 **Precisazione di R-REM-04 (2026-12-19).** I limiti di 700 px a 390×844 e 520 px a 375×667 valgono sul viewport CSS senza aree sicure. Nell'app installata si misura l'area utile, aree sicure escluse, meno intestazione e composer.
 
