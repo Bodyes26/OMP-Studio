@@ -67,7 +67,7 @@
 		align-items: flex-end;
 		margin-left: auto;
 		max-width: 80%;
-		gap: var(--space-1);
+		gap: var(--space-2);
 		min-width: 0;
 	}
 
@@ -101,13 +101,17 @@
 		overflow: hidden;
 		background: var(--bg-raised);
 		cursor: pointer;
-		box-shadow: var(--shadow-dock);
-		transition: transform 120ms ease, border-color 120ms ease;
+		transition:
+			scale var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.image-thumb-btn:hover {
-		border-color: var(--line-active, #666);
-		transform: scale(1.03);
+		border-color: var(--line-strong);
+	}
+
+	.image-thumb-btn:active {
+		scale: 0.97;
 	}
 
 	.user-image-thumb {
@@ -130,7 +134,9 @@
 		gap: var(--space-2);
 		width: fit-content;
 		min-width: 0;
-		box-shadow: var(--shadow-dock);
+		/* Piatta come in Studio: niente ombre su bolle e righe (Dock Shadow Rule). */
+		box-shadow: none;
+		overflow-wrap: anywhere;
 	}
 
 	.content {

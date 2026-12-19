@@ -436,7 +436,7 @@ non in mezzo al racconto.
 | `--dur-dissolve` | 180 ms | Cambio progetto/corsia: le righe nuove dell'albero e della chat e le etichette delle schede salgono di 2 px. Cascata ogni 8 ms fino a 88 ms, senza sfocatura né attese a testo invisibile. |
 | `--dur-reveal` | 700 ms | Unità di testo dell'agente (`rv-blur`, blur 10 px). |
 
-Le primitive vivono in `src/app.css` e nei moduli di motion dedicati:
+Le primitive vivono in `src/lib/styles/studio.css` e nei moduli di motion dedicati:
 
 - `.rv-blur` dissolve la sfocatura.
 - `.rv-lift` aggiunge 8 px di salita (`rvLift` Svelte transition in `src/lib/agent/motion.ts`, usata per popover a 150 ms e finestre modali `Dialog` a 240 ms con blur 3 px). Con il parametro `x` la corsa diventa orizzontale: il pannello del subagente entra da destra con 12 px, 240 ms, blur 3 px.
@@ -444,7 +444,7 @@ Le primitive vivono in `src/app.css` e nei moduli di motion dedicati:
 - `trayFold` (`src/lib/agent/motion.ts`) è la gemella JS di `.tray-in`/`.tray-out` per i blocchi che il genitore rimuove: piega l'altezza a `--dur-tray` con blur 6 px. La usa il Companion, la cui finestra segue l'altezza del contenuto.
 - `.text-shimmer` fa luccicare un'etichetta viva.
 - `.ghost-line` annuncia il testo in arrivo.
-- Keyframe globale `spin` in `src/app.css` (rotazione lineare continua a 360°): unifica e sostituisce 19 definizioni locali duplicate (`16spin`, `tray-spin`, `tab-spin`, `ring-spin`).
+- Keyframe globale `spin` in `src/lib/styles/studio.css` (rotazione lineare continua a 360°): unifica e sostituisce 19 definizioni locali duplicate (`16spin`, `tray-spin`, `tab-spin`, `ring-spin`).
 - Popover top-layer: `anchoredPopover` in `src/lib/anchoredPopover.ts` governa l'ancoraggio fixed nel top layer nativo (`popover="manual"`) a 8 px dal trigger (`top`, `top-start`, `top-end`, `bottom`) con ribaltamento automatico.
 
 Ogni durata si regola per elemento con `--dur` e `--blur`. Helper a rune in
@@ -770,7 +770,7 @@ ragionamento (`--line`). Non porta mai un colore.
 
 Strumento di scrittura e cruscotto della sessione in una sola superficie.
 
-- **Contenitore:** `--bg-raised`, bordo `--line`, `--radius-2xl`, `--shadow-dock`. A fuoco il bordo passa a `--line-strong` (`--dur-fast`). Trascinando file: bordo `--brand-ink`, anello di 2 px con `--brand` al 25%, overlay `--radius-2xl` con etichetta. La sagoma è condivisa da ogni editor di prompt a badge (chat e Task Editor) tramite le classi globali `.composer-shell`, `.composer-toolbar`, `.composer-icon-btn` e `.composer-drop-overlay` in `src/app.css`; l'overlay è l'ultimo figlio e copre senza `z-index`.
+- **Contenitore:** `--bg-raised`, bordo `--line`, `--radius-2xl`, `--shadow-dock`. A fuoco il bordo passa a `--line-strong` (`--dur-fast`). Trascinando file: bordo `--brand-ink`, anello di 2 px con `--brand` al 25%, overlay `--radius-2xl` con etichetta. La sagoma è condivisa da ogni editor di prompt a badge (chat e Task Editor) tramite le classi globali `.composer-shell`, `.composer-toolbar`, `.composer-icon-btn` e `.composer-drop-overlay` in `src/lib/styles/studio.css`; l'overlay è l'ultimo figlio e copre senza `z-index`.
 - **Editor:** `contenteditable` in voce chat (15 px; l'interlinea si alza quanto serve ad accogliere i badge in linea senza far saltare le righe), placeholder `--ink-faint` sulla stessa interlinea perché il layout non salti; se l'ingresso o l'uscita di un badge cambia l'altezza della riga il cambio è animato (rispettando `prefers-reduced-motion`). `Invio` invia nella modalità di default, `Alt+Invio` in quella alternativa, `Maiusc+Invio`/`Ctrl+Invio` vanno a capo. L'incolla porta solo testo; i file diventano allegati. Dove si scrive un testo ponderato (`submitWithModifier`, Task Editor) `Invio` va a capo e `Ctrl+Invio` conferma; l'altezza si regola con `--editor-min-height`/`--editor-max-height` (chat 24–240 px, task 140–460 px).
 - **Badge:** `@file` ha fondo accento al 12%, anello inset al 28% (45% in hover), testo `--ink`, glifo file a 12 px con opacità 0,7. `/comando` è in negativo: fondo `--ink`, testo `--bg-base`. Nel Companion si aggiungono `#progetto` e `!ruolo`: fondo `--bg-hover`, anello `--line`, testo `--ink` e pallino d'identità da 7 px (§ Finestra companion). Nel composer il badge resta grande, con testo `1em` (la stessa misura del testo che lo circonda) e padding interno; `--radius-md`, massimo 260 px con ellissi, `contenteditable=false`. Nel transcript i badge condivisi conservano la resa in mono `0.84em`.
 - **Strisce sopra l'editor:** anteprima comando (`--bg-base`, `--radius-md`, 11 px, `rv-blur` 200 ms/4 px), allegati (miniature 56 px `--radius-md`; file 190×56 con estensione accentata), avviso di visione in ambra con l'azione «cambia modello».
@@ -953,7 +953,7 @@ Conferma che nasce da un oggetto preciso e resta attaccata a quell'oggetto (`src
 
 ### Controlli form nativi opt-in (ui-input, ui-select, ui-button)
 
-Classi CSS opt-in definite a livello globale in `src/app.css` per i controlli dell'officina:
+Classi CSS opt-in definite a livello globale in `src/lib/styles/studio.css` per i controlli dell'officina:
 
 - **Approccio opt-in:** nessuna regola distruttiva o reset universale sui tag `<input>`, `<select>` o `<button>`, garantendo che i controlli integrati in Monaco Editor, xterm.js o i canvas non vengano alterati.
 - **Campi `.ui-input` e `.ui-select`:** altezza 30 px, padding orizzontale 8 px (`--space-2`), font UI da 13 px (`--text-body`, peso 450), fondo `--bg-sunken`, bordo `--line`, raggio 6 px (`--radius-md`), caret `--brand-ink`. In hover passano a bordo `--line-strong`; a fuoco bordo `--brand` con l'anello globale interno.
@@ -1044,7 +1044,7 @@ Sostituisce il composer quando l'agente chiede, e ne prende la sagoma.
 - **Menu e data:** nel modulo HTML non si usano i controlli del sistema. Il menu è un campo da 30 px con elenco in overlay; la data mostra il giorno per esteso e apre un calendario (giorno scelto in accento, oggi con l'anello). Un intervallo usa `Slider`.
 - **Più sezioni:** restano tutte visibili e modificabili, separate da una linea. Niente avanzamento a passi.
 - **Piede:** «Decidi tu», suggerimenti di tastiera, azioni a destra. L'azione primaria usa `.ui-button-primary` e quella secondaria `.ui-button-ghost`, come ogni pulsante dell'app.
-- **Parti condivise:** domanda, dettaglio, contatore, opzioni e «Consigliata» sono classi globali in `src/app.css` (`.ask-text`, `.ask-detail`, `.ask-counter`, `.ask-options`, `.ask-opt`, `.ask-opt-body/-label/-desc`, `.ask-rec`), i tasti usano `.ui-kbd`: `AskCard` e il Companion le usano identiche.
+- **Parti condivise:** domanda, dettaglio, contatore, opzioni e «Consigliata» sono classi globali in `src/lib/styles/studio.css` (`.ask-text`, `.ask-detail`, `.ask-counter`, `.ask-options`, `.ask-opt`, `.ask-opt-body/-label/-desc`, `.ask-rec`), i tasti usano `.ui-kbd`: `AskCard` e il Companion le usano identiche.
 
 ### Finestra companion
 
@@ -1284,8 +1284,8 @@ e consolidate nel codice di produzione al 2026-10-01:
 
 1. **Primitive condivise unificate (`src/lib/ui`):** `StatusMark`, `GitStatusMark`, `ColumnTabs`, `Tooltip`, `MenuButton`, `Dialog`, `Switch`, `Segmented`, `Slider`.
 2. **Rimozione del legacy MenuButton:** la vecchia implementazione locale in `agent/components/MenuButton.svelte` è stata completamente rimossa e tutti gli import sono stati migrati alla primitiva unificata `$lib/ui/MenuButton.svelte` senza shim intermedi.
-3. **Controlli form opt-in (`src/app.css`):** `.ui-input`, `.ui-select`, `.ui-button` (nelle tre varianti `.ui-button-secondary`, `.ui-button-primary`, `.ui-button-danger`) attivi senza reset globali distruttivi.
-4. **Keyframe globale `spin` (`src/app.css`):** unifica e sostituisce 19 definizioni locali duplicate (`16spin`, `tray-spin`, `tab-spin`, `ring-spin`). Rispetta `prefers-reduced-motion` con `animation: none` anziché loop da 1 ms.
+3. **Controlli form opt-in (`src/lib/styles/studio.css`):** `.ui-input`, `.ui-select`, `.ui-button` (nelle tre varianti `.ui-button-secondary`, `.ui-button-primary`, `.ui-button-danger`) attivi senza reset globali distruttivi.
+4. **Keyframe globale `spin` (`src/lib/styles/studio.css`):** unifica e sostituisce 19 definizioni locali duplicate (`16spin`, `tray-spin`, `tab-spin`, `ring-spin`). Rispetta `prefers-reduced-motion` con `animation: none` anziché loop da 1 ms.
 5. **Transizioni condivise (`src/lib/agent/motion.ts`):** `rvLift` standardizzata per popover (150 ms) e modali (240 ms); `chatReveal` normata a 210 ms con curva `cubic-bezier(.22, .61, .36, 1)`.
 6. **Ancoraggio popover (`src/lib/anchoredPopover.ts`):** posizionamento top-layer fixed con offset 8 px verso l'alto e ribaltamento automatico (`top`, `top-start`, `top-end`, `bottom`).
 7. **Mappa token approvata:** mapping rigoroso da vecchi token/alias a token normativi, eliminazione di token vietati come `z-modal` e `text-title-size`.

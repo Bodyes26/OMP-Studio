@@ -25,10 +25,16 @@
 		hostId = '',
 		projectId = '',
 		laneId = null,
-		isHistory = false
+		isHistory = false,
+		latest = false,
+		openSignal = 0
 	}: {
 		messages: RemoteChatMessage[];
 		summary: ToolGroupSummary;
+		/** Ultima riga dei passaggi: quella che il composer richiama. */
+		latest?: boolean;
+		/** Ogni nuovo valore positivo apre l'elenco (richiamo «N subagenti ›»). */
+		openSignal?: number;
 		subagents?: Array<{ id: string; name: string; task: string | null; status: string }>;
 		jobs?: Array<{ id: string; label: string; status: string }>;
 		hostFeatures?: Feature[];
@@ -58,6 +64,10 @@
 	function toggleFullList(): void {
 		isFullListOpen = !isFullListOpen;
 	}
+
+	$effect(() => {
+		if (openSignal > 0) isFullListOpen = true;
+	});
 
 	function toggleRow(id: string): void {
 		expandedRows = {
@@ -97,7 +107,7 @@
 	});
 </script>
 
-<div class="tool-group" class:live={summary.hasRunning}>
+<div class="tool-group" class:live={summary.hasRunning} data-latest-steps={latest ? '' : undefined}>
 	<button
 		type="button"
 		class="summary-btn"
@@ -335,17 +345,19 @@
 		min-width: 0;
 	}
 
+	/* Riga da dito (R-REM-30): 44 px di bersaglio con il testo in traccia. */
 	.summary-btn {
 		display: flex;
-		width: 100%;
-		max-width: 100%;
+		min-height: 44px;
 		flex-wrap: nowrap;
 		align-items: center;
 		gap: var(--space-2);
-		padding: 3px 2px;
-		margin-left: 0;
+		padding: 0 6px;
+		margin-left: -6px;
+		width: calc(100% + 12px);
+		max-width: calc(100% + 12px);
 		border: none;
-		border-radius: var(--radius-sm);
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink-muted);
 		font-size: 12.5px;
@@ -373,7 +385,14 @@
 		gap: 6px;
 		color: var(--ink-muted);
 		font-weight: 500;
-		flex-shrink: 0;
+		flex-shrink: 1;
+		min-width: 0;
+	}
+
+	.summary-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.live-status {

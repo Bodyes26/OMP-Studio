@@ -60,9 +60,9 @@
 	}}
 />
 
-<div class="backdrop" transition:scrim onclick={(e) => { if (e.target === e.currentTarget) onClose(); }} role="presentation">
-	<div class="sheet" transition:bottomSheet role="dialog" aria-modal="true" aria-label={t('machinesTitle')}>
-		<div class="grip" aria-hidden="true"></div>
+<div class="remote-backdrop backdrop" transition:scrim onclick={(e) => { if (e.target === e.currentTarget) onClose(); }} role="presentation">
+	<div class="remote-sheet sheet" transition:bottomSheet role="dialog" aria-modal="true" aria-label={t('machinesTitle')}>
+		<div class="remote-grip" aria-hidden="true"></div>
 
 		<div class="sheet-head">
 			<div class="head-titles">
@@ -160,35 +160,13 @@
 </div>
 
 <style>
+	/* Superficie, velo e maniglia: famiglia comune dei pannelli (R-REM-31). */
 	.backdrop {
-		position: fixed;
-		inset: 0;
 		z-index: 50;
-		background: color-mix(in oklch, var(--ink) 35%, transparent);
-		display: flex;
-		align-items: flex-end;
-		justify-content: center;
 	}
 
 	.sheet {
-		width: 100%;
-		max-width: 560px;
-		max-height: min(88dvh, var(--app-h, 100dvh));
-		display: flex;
-		flex-direction: column;
-		background: var(--bg-raised);
-		border-radius: 18px 18px 0 0;
-		padding: 8px 16px calc(16px + env(safe-area-inset-bottom));
-		box-shadow: var(--shadow-overlay);
-	}
-
-	.grip {
-		width: 36px;
-		height: 5px;
-		border-radius: 3px;
-		background: var(--line-strong);
-		margin: 0 auto 8px;
-		flex-shrink: 0;
+		overflow: hidden;
 	}
 
 	.sheet-head {
@@ -201,8 +179,9 @@
 	}
 
 	.head-titles h2 {
-		font-size: 18px;
-		font-weight: 650;
+		font-size: 17px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
 		color: var(--ink);
 		margin: 0;
 	}
@@ -216,7 +195,7 @@
 		border: none;
 		color: var(--ink-muted);
 		cursor: pointer;
-		border-radius: 50%;
+		border-radius: var(--radius-md);
 	}
 
 	.sheet-body {
@@ -262,7 +241,7 @@
 
 	.foot-project-pick select {
 		flex: 1;
-		min-height: 36px;
+		min-height: 44px;
 		border-radius: var(--radius-md);
 		border: 1px solid var(--line);
 		background: var(--bg-sunken);

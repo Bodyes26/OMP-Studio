@@ -627,28 +627,46 @@
 		}
 	}
 
-	/* MOBILE (Full-screen overlay above chat) */
+	/* MOBILE (schermo intero sopra la chat). Larga quanto la vista, non 100vw:
+	   con una barra di scorrimento visibile 100vw sporgerebbe e la pagina si
+	   allargherebbe (R-REM-27). Chiusa resta montata (stato dell'artefatto,
+	   R-REM-07) ma invisibile: niente fuoco ne' scorrimento la' dentro. */
 	.preview-surface.mobile {
 		position: fixed;
-		inset: var(--app-top, 0) 0 auto 0;
-		width: 100vw;
-		height: 100vh;
+		top: var(--app-top, 0px);
+		left: 0;
+		right: 0;
 		height: var(--app-height, 100dvh);
 		z-index: 35;
-		overflow: hidden;
+		overflow: clip;
 		overscroll-behavior: contain;
 		touch-action: pan-y;
+		padding-left: env(safe-area-inset-left, 0px);
+		padding-right: env(safe-area-inset-right, 0px);
 		transform: translate3d(0, 0, 0);
 		opacity: 1;
 		pointer-events: auto;
-		transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1),
-			opacity 220ms ease;
+		transition:
+			transform 300ms var(--ease-reveal),
+			opacity var(--dur-row) var(--ease-reveal);
 	}
 
 	.preview-surface.mobile.closed {
 		transform: translate3d(100%, 0, 0);
 		opacity: 0;
 		pointer-events: none;
+		visibility: hidden;
+		transition:
+			transform var(--dur-slow) var(--ease-reveal),
+			opacity var(--dur-row) var(--ease-reveal),
+			visibility 0s linear var(--dur-slow);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.preview-surface.mobile,
+		.preview-surface.mobile.closed {
+			transition: none;
+		}
 	}
 	/* ============================================================ */
 	/* DESKTOP TOOLBAR                                              */
@@ -682,24 +700,24 @@
 		letter-spacing: 0.04em;
 		padding: 2px 6px;
 		border-radius: var(--radius-sm, 4px);
-		background: var(--bg-sunken, rgba(0, 0, 0, 0.15));
+		background: var(--bg-sunken);
 		border: 1px solid var(--line);
 		flex-shrink: 0;
 	}
 
 	.kind-mermaid .kind-pill {
-		color: var(--brand);
+		color: var(--brand-ink);
 		border-color: color-mix(in oklch, var(--brand) 30%, transparent);
 	}
 
 	.kind-svg .kind-pill {
-		color: #10b981;
-		border-color: color-mix(in srgb, #10b981 30%, transparent);
+		color: var(--ink-muted);
+		border-color: var(--line);
 	}
 
 	.kind-html .kind-pill {
-		color: #f59e0b;
-		border-color: color-mix(in srgb, #f59e0b 30%, transparent);
+		color: var(--ink-muted);
+		border-color: var(--line);
 	}
 
 	.toolbar-title {
@@ -721,7 +739,7 @@
 		display: flex;
 		align-items: center;
 		gap: 2px;
-		background: var(--bg-sunken, rgba(0, 0, 0, 0.1));
+		background: var(--bg-sunken);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md, 6px);
 		padding: 2px;
@@ -739,7 +757,7 @@
 		display: flex;
 		align-items: center;
 		gap: 2px;
-		background: var(--bg-sunken, rgba(0, 0, 0, 0.1));
+		background: var(--bg-sunken);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md, 6px);
 		padding: 2px;
@@ -761,13 +779,13 @@
 
 	.device-btn:hover {
 		color: var(--ink);
-		background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+		background: var(--bg-hover);
 	}
 
 	.device-btn.active {
 		color: var(--ink);
 		background: var(--bg-raised);
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+		box-shadow: none;
 	}
 
 	.toolbar-right {
@@ -793,20 +811,20 @@
 
 	.tool-btn:hover {
 		color: var(--ink);
-		background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+		background: var(--bg-hover);
 		border-color: var(--line);
 	}
 
 	.tool-btn.active {
-		color: var(--brand);
+		color: var(--brand-ink);
 		background: color-mix(in oklch, var(--brand) 15%, transparent);
 		border-color: color-mix(in oklch, var(--brand) 30%, transparent);
 	}
 
 	.close-btn:hover {
-		color: var(--color-danger, #ef4444);
-		background: color-mix(in srgb, #ef4444 12%, transparent);
-		border-color: color-mix(in srgb, #ef4444 25%, transparent);
+		color: var(--danger);
+		background: color-mix(in oklab, var(--danger) 12%, transparent);
+		border-color: color-mix(in oklab, var(--danger) 25%, transparent);
 	}
 
 	/* ============================================================ */
@@ -839,7 +857,7 @@
 	}
 
 	.mobile-back-btn:active {
-		background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+		background: var(--bg-hover);
 	}
 
 	.mobile-title-group {
@@ -882,7 +900,7 @@
 	.mobile-action-btn:active,
 	.mobile-action-btn.active {
 		color: var(--ink);
-		background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+		background: var(--bg-hover);
 	}
 
 	/* ============================================================ */
@@ -917,7 +935,7 @@
 	}
 
 	.error-icon {
-		color: #f59e0b;
+		color: var(--ink-muted);
 		width: 32px;
 		height: 32px;
 	}
@@ -946,7 +964,7 @@
 
 	.retry-btn:hover {
 		background: var(--bg-hover);
-		border-color: var(--line-strong, #888);
+		border-color: var(--line-strong);
 	}
 
 	/* SORGENTE */
@@ -954,7 +972,7 @@
 		flex: 1;
 		min-height: 0;
 		overflow: auto;
-		background: var(--bg-sunken, #000);
+		background: var(--bg-sunken);
 		padding: var(--space-3, 14px);
 		user-select: text;
 	}
@@ -1024,9 +1042,9 @@
 		gap: var(--space-2, 8px);
 		padding: var(--space-2, 8px) var(--space-3, 12px);
 		border-radius: var(--radius-md, 6px);
-		background: color-mix(in srgb, #ef4444 15%, transparent);
-		border: 1px solid color-mix(in srgb, #ef4444 30%, transparent);
-		color: #f87171;
+		background: color-mix(in oklab, var(--danger) 15%, transparent);
+		border: 1px solid color-mix(in oklab, var(--danger) 30%, transparent);
+		color: var(--danger);
 		font-size: var(--text-sm, 13px);
 	}
 
@@ -1049,7 +1067,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		background: var(--bg-sunken, #111);
+		background: var(--bg-sunken);
 		padding: var(--space-3, 12px);
 		box-sizing: border-box;
 		overflow: auto;
@@ -1059,9 +1077,11 @@
 		width: 100%;
 		height: 100%;
 		border: none;
-		background: #fff;
-		border-radius: var(--radius-md, 6px);
-		box-shadow: var(--shadow-elevated, 0 8px 24px rgba(0, 0, 0, 0.2));
+		/* Tela di una pagina web: chiara come nel browser finche' la pagina non sceglie. */
+		background: Canvas;
+		color-scheme: light;
+		border-radius: var(--radius-md);
+		box-shadow: var(--shadow-overlay);
 		transition: width 0.2s ease;
 	}
 
@@ -1069,7 +1089,7 @@
 		width: 390px;
 		height: 100%;
 		border-radius: 20px;
-		border: 4px solid var(--line-strong, #444);
+		border: 4px solid var(--line-strong);
 	}
 
 	.html-container.device-tablet .html-frame {
@@ -1077,14 +1097,15 @@
 		max-width: 100%;
 		height: 100%;
 		border-radius: 14px;
-		border: 4px solid var(--line-strong, #444);
+		border: 4px solid var(--line-strong);
 	}
 
 	.mobile-html-container {
 		flex: 1;
 		min-height: 0;
 		display: flex;
-		background: #fff;
+		background: Canvas;
+		color-scheme: light;
 	}
 
 	.mobile-html-frame {
@@ -1109,10 +1130,10 @@
 		width: 44px;
 		height: 44px;
 		border-radius: 50%;
-		border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.2));
+		border: 1px solid var(--line-strong);
 		background: var(--bg-raised);
 		color: var(--ink);
-		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+		box-shadow: var(--shadow-overlay);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -1129,7 +1150,7 @@
 		width: 24px;
 		height: 24px;
 		border: 2px solid var(--line);
-		border-top-color: var(--brand);
+		border-top-color: var(--ink);
 		border-radius: 50%;
 		animation: spin 0.8s linear infinite;
 	}

@@ -318,6 +318,10 @@ export const EXCLUDED_BUILTIN_COMMANDS = Object.freeze({
 	'forget-approvals': {
 		reason:
 			'Studio opera con tools.approvalMode: yolo (src-tauri/src/rpc/mod.rs:217-219); le approvazioni persistenti di file/cartelle registrate da Ask non vengono utilizzate nel normale flusso GUI.'
+	},
+	plan: {
+		reason:
+			'Studio ha il proprio /plan (src/lib/agent/commandCatalog/manifest/studio.ts) che gestisce la modalita\' Piano nella GUI; il /plan nativo di omp (19.8) resta disponibile nel Terminale. Confermato dall\'utente il 2026-12-19.'
 	}
 });
 

@@ -357,7 +357,7 @@
 		width: 24px;
 		height: 24px;
 		border: 2px solid var(--line);
-		border-top-color: var(--brand);
+		border-top-color: var(--ink);
 		border-radius: 50%;
 		animation: spin 0.8s linear infinite;
 	}
@@ -423,11 +423,13 @@
 
 	.image-modal-close {
 		position: absolute;
-		top: 16px;
-		right: 16px;
-		background: transparent;
-		border: none;
-		color: #fff;
+		top: calc(var(--space-3) + env(safe-area-inset-top, 0px));
+		right: calc(var(--space-3) + env(safe-area-inset-right, 0px));
+		border-radius: var(--radius-full);
+		background: var(--bg-overlay);
+		border: 1px solid var(--line);
+		box-shadow: var(--shadow-overlay);
+		color: var(--ink);
 		cursor: pointer;
 		width: 44px;
 		height: 44px;

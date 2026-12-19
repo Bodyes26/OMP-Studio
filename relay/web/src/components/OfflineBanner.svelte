@@ -66,8 +66,9 @@
 	}
 
 	.retry-btn {
-		height: 24px;
-		padding: 0 8px;
+		min-height: 44px;
+		margin: -8px 0;
+		padding: 0 12px;
 		font-size: var(--text-meta);
 		border-radius: var(--radius-full);
 		flex-shrink: 0;

@@ -268,6 +268,12 @@ export function createRemoteAttachmentManager(options: {
 		isStaging = false;
 	}
 
+	/** Rimette gli allegati tolti da «Salva come lavoro» quando si annulla (R-REM-36). */
+	function restore(list: RemoteComposerAttachment[]): void {
+		attachments = [...list];
+		isStaging = attachments.some((a) => a.status === 'staging');
+	}
+
 	return {
 		get attachments() {
 			return attachments;
@@ -280,6 +286,7 @@ export function createRemoteAttachmentManager(options: {
 		},
 		addFiles,
 		removeAttachment,
-		clear
+		clear,
+		restore
 	};
 }

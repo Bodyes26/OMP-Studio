@@ -335,7 +335,7 @@
 		width: 8px;
 		height: 8px;
 		border-radius: 50%;
-		margin-top: 6px;
+		margin-top: 8px;
 		flex-shrink: 0;
 		background: var(--ink-faint);
 		/* Il passaggio in lavoro o in attesa e' un evento del progetto: la
@@ -370,10 +370,12 @@
 	}
 
 	.row-title {
-		font-size: var(--text-base);
+		/* Nome del progetto leggibile a colpo d'occhio (R-REM-28). */
+		font-size: 17px;
 		font-weight: 600;
+		letter-spacing: -0.01em;
 		color: var(--ink);
-		line-height: 1.3;
+		line-height: 1.35;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -390,7 +392,7 @@
 	}
 
 	.row-meta {
-		font-size: var(--text-xs);
+		font-size: 14px;
 		color: var(--ink-muted);
 		line-height: 1.4;
 		overflow: hidden;
@@ -404,7 +406,7 @@
 	}
 
 	.meta-status.working-text {
-		color: var(--brand);
+		color: var(--brand-ink);
 		font-weight: 500;
 	}
 
@@ -499,7 +501,7 @@
 	}
 
 	.branch-name {
-		font-size: var(--text-sm);
+		font-size: 15px;
 		font-weight: 600;
 		color: var(--ink);
 	}
@@ -524,7 +526,7 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		font-size: var(--text-xs);
+		font-size: 13px;
 		color: var(--ink-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -591,7 +593,7 @@
 		color: var(--ink);
 		font-size: var(--text-xs);
 		padding: 6px 10px;
-		min-height: 36px;
+		min-height: 44px;
 		cursor: pointer;
 	}
 
@@ -611,12 +613,12 @@
 	.expand-action-btn {
 		background: transparent;
 		border: none;
-		color: var(--brand);
+		color: var(--brand-ink);
 		font-size: var(--text-sm);
 		font-weight: 600;
 		padding: 4px 0;
 		cursor: pointer;
-		min-height: 36px;
+		min-height: 44px;
 	}
 
 	.expand-action-btn:hover {

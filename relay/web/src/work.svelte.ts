@@ -55,8 +55,42 @@ export type WorkView =
 	| 'menu'
 	| 'schedule'
 	| 'delete'
-	| 'confirm';
+	| 'confirm'
+	| 'quick';
 export type WhenChoice = 'manual' | 'reset' | 'at';
+
+/** Avviso in basso, con l'azione «Annulla» quando il gesto si puo' disfare. */
+export interface WorkToast {
+	message: string;
+	action?: { label: string; run: () => void };
+}
+
+/** Immagine del composer della chat da portare in un lavoro (R-REM-36). */
+export interface QuickSaveImage {
+	name: string;
+	base64: string;
+	mimeType: string;
+}
+
+/**
+ * «Salva come lavoro» dal composer (R-REM-36): testo, configurazione e immagini
+ * della chat diventano un lavoro in coda nel progetto scelto, senza inviarlo.
+ * `onSaved` svuota il composer, `onUndone` lo ripristina dopo «Annulla».
+ */
+export interface QuickSaveRequest {
+	hostId: string;
+	/** Progetto della chat: primo nell'elenco, mai scelto in automatico. */
+	projectId: string;
+	prompt: string;
+	role: string | null;
+	modelSelector: string | null;
+	/** Nome del modello come lo mostra il composer, per il riepilogo. */
+	modelLabel: string | null;
+	thinking: string | null;
+	images: QuickSaveImage[];
+	onSaved?: () => void;
+	onUndone?: () => void;
+}
 
 export interface WorkImage {
 	id: string;
@@ -130,7 +164,13 @@ class WorkSheetStore {
 	confirmationProjectId = $state<string | null>(null);
 	selectedFiles = $state<string[]>([]);
 
-	toast = $state<string | null>(null);
+	toast = $state<WorkToast | null>(null);
+	/** Salvataggio rapido dalla chat in attesa della scelta del progetto. */
+	quick = $state<QuickSaveRequest | null>(null);
+	/** Progetto toccato nel salvataggio rapido, mentre le immagini salgono. */
+	quickProjectId = $state<string | null>(null);
+	/** «Metti in coda» senza progetto: il tocco sul progetto salva (R-REM-35). */
+	pendingQueue = $state(false);
 
 	private toastTimer: ReturnType<typeof setTimeout> | undefined;
 	private baseline: Baseline | null = null;
@@ -257,16 +297,92 @@ class WorkSheetStore {
 
 	// --- Apertura e chiusura -------------------------------------------------
 
-	openNew({ hostId, projectId }: { hostId: string; projectId?: string }): void {
+	/**
+	 * Il progetto non si sceglie mai in automatico (R-REM-35): parte gia' scelto
+	 * solo quando il pannello si apre da un progetto (riga, chat). Da «+ Nuovo»
+	 * resta da scegliere, e «Metti in coda» lo chiede prima di salvare.
+	 */
+	openNew({ hostId, projectId, prompt }: { hostId: string; projectId?: string; prompt?: string }): void {
 		this.reset();
 		this.mode = 'new';
 		this.hostId = hostId;
-		const projects = this.projects;
-		this.projectId = projectId && projects.some((p) => p.id === projectId) ? projectId : (projects[0]?.id ?? '');
+		this.projectId = projectId && this.projects.some((p) => p.id === projectId) ? projectId : '';
+		this.prompt = prompt ?? '';
+		this.isOpen = true;
 		// La macchina proposta e' l'ultima usata (R-REM-20): su un progetto
 		// presente su una macchina sola non c'e' nulla da scegliere.
+		if (this.projectId) this.selectProjectMachine();
+	}
+
+	/** «Salva come lavoro» dalla chat: si apre sull'elenco dei progetti (R-REM-36). */
+	openQuickSave(request: QuickSaveRequest): void {
+		this.reset();
+		this.mode = 'new';
+		this.hostId = request.hostId;
+		this.projectId = '';
+		this.prompt = request.prompt;
+		this.role = request.role;
+		this.modelSelector = request.modelSelector;
+		this.thinking = request.thinking;
+		this.quick = request;
+		this.view = 'quick';
 		this.isOpen = true;
+	}
+
+	/**
+	 * Tocco su un progetto nel salvataggio rapido: le immagini salgono sulla
+	 * macchina di quel progetto, poi il lavoro entra in coda «quando lo avvio io».
+	 */
+	async quickSave(projectId: string): Promise<void> {
+		const request = this.quick;
+		if (!request || this.busy) return;
+		this.busy = true;
+		this.quickProjectId = projectId;
+		this.error = null;
+		this.projectId = projectId;
 		this.selectProjectMachine();
+		try {
+			for (const image of request.images) {
+				const extension = image.mimeType === 'image/png' ? 'png' : 'jpg';
+				const file = new File(
+					[base64ToBlob(image.base64, image.mimeType)],
+					`${image.name.replace(/\.[^.]+$/, '')}.${extension}`,
+					{ type: image.mimeType }
+				);
+				const staged = await stageFileToHost(file, this.hostId, projectId, null, connection);
+				this.newImages = [
+					...this.newImages,
+					{
+						id: `img-${this.newImages.length}`,
+						name: image.name,
+						url: '',
+						mimeType: image.mimeType,
+						status: 'ready',
+						stagedPath: staged.path
+					}
+				];
+			}
+		} catch (err) {
+			this.newImages = [];
+			this.error = errorText(err);
+			this.busy = false;
+			this.quickProjectId = null;
+			return;
+		}
+		this.busy = false;
+		this.when = 'manual';
+		await this.queue();
+		if (this.isOpen) this.quickProjectId = null;
+	}
+
+	/** «Metti in coda» del pannello: senza progetto prima si sceglie dove. */
+	queueOrPickProject(): void {
+		if (this.project) {
+			void this.queue();
+			return;
+		}
+		this.pendingQueue = true;
+		this.view = 'project';
 	}
 
 	async openTask({ hostId, projectId, taskId }: { hostId: string; projectId: string; taskId: string }): Promise<void> {
@@ -322,6 +438,11 @@ class WorkSheetStore {
 	back(): void {
 		if (this.busy) return;
 		if (this.view === 'confirm') return;
+		if (this.view === 'quick') {
+			this.close();
+			return;
+		}
+		this.pendingQueue = false;
 		if (this.view === 'schedule' || this.view === 'delete') {
 			this.view = 'menu';
 			return;
@@ -360,6 +481,9 @@ class WorkSheetStore {
 		this.confirmationSeen = false;
 		this.selectedFiles = [];
 		this.baseline = null;
+		this.quick = null;
+		this.quickProjectId = null;
+		this.pendingQueue = false;
 	}
 
 	private captureBaseline(): void {
@@ -406,13 +530,19 @@ class WorkSheetStore {
 	setProject(projectId: string): void {
 		if (this.mode !== 'new' || this.busy) return;
 		this.view = 'main';
-		if (projectId === this.projectId) return;
-		this.openSeq++;
-		this.projectId = projectId;
-		this.catalog = null;
-		// Le direttive e la destinazione appartengono al progetto precedente.
-		this.directiveIds = [];
-		this.selectProjectMachine();
+		if (projectId !== this.projectId) {
+			this.openSeq++;
+			this.projectId = projectId;
+			this.catalog = null;
+			// Le direttive e la destinazione appartengono al progetto precedente.
+			this.directiveIds = [];
+			this.selectProjectMachine();
+		}
+		// Scelto dopo «Metti in coda»: il tocco sul progetto completa il salvataggio.
+		if (this.pendingQueue) {
+			this.pendingQueue = false;
+			void this.queue();
+		}
 	}
 
 	/**
@@ -533,12 +663,18 @@ class WorkSheetStore {
 		this.newImages = this.newImages.map((image) => (image.id === id ? { ...image, ...patch } : image));
 	}
 
-	showToast(message: string): void {
+	/** Con un'azione l'avviso resta di piu': il tempo di leggerlo e decidere. */
+	showToast(message: string, action?: WorkToast['action']): void {
 		clearTimeout(this.toastTimer);
-		this.toast = message;
+		this.toast = { message, action };
 		this.toastTimer = setTimeout(() => {
 			this.toast = null;
-		}, 3200);
+		}, action ? 5600 : 3200);
+	}
+
+	dismissToast(): void {
+		clearTimeout(this.toastTimer);
+		this.toast = null;
 	}
 
 	// --- Costruzione dei comandi ---------------------------------------------
@@ -652,19 +788,40 @@ class WorkSheetStore {
 			const defer = !target.online && this.deferable;
 			const result = (await connection.sendCommand(target.hostId, command, {
 				deferIfOffline: defer
-			})) as { deferred?: boolean } | undefined;
+			})) as { deferred?: boolean; taskId?: string } | undefined;
 			// Lo stato mostrato viene dalla risposta del relay, non dalla
 			// deduzione di prima (RV-R2): `frame.deferred` e' ormai esposto.
 			const queued = result?.deferred === true || (defer && result === undefined);
+			const quick = this.quick;
+			quick?.onSaved?.();
+			// «Annulla» toglie il lavoro appena creato e riporta il testo da dove
+			// veniva: il composer della chat o il pannello (R-REM-35, R-REM-36).
+			const taskId = !queued ? result?.taskId : undefined;
+			const reopen = {
+				hostId: this.hostId,
+				projectId: target.project.id,
+				prompt: this.prompt
+			};
 			this.showToast(
 				queued
 					? t('workDeferredToast', { machine: target.hostName })
-					: t('workSavedToast', { project: target.project.name })
+					: t('workSavedToast', { project: target.project.name }),
+				taskId
+					? {
+							label: t('undo'),
+							run: () => void this.undoCreate(target.hostId, target.project.id, taskId, () => {
+								if (quick) quick.onUndone?.();
+								else this.openNew(reopen);
+							})
+						}
+					: undefined
 			);
 			this.close();
 		} catch (err) {
 			this.error = errorText(err);
-			this.view = 'main';
+			// Dal salvataggio rapido si resta sull'elenco: il testo non e' mai visibile altrove.
+			this.view = this.quick ? 'quick' : 'main';
+			if (this.quick) this.newImages = [];
 		} finally {
 			this.busy = false;
 		}
@@ -674,6 +831,17 @@ class WorkSheetStore {
 	private get deferable(): boolean {
 		const group = this.group;
 		return Boolean(group && group.copies.length === 1 && !group.copies[0]!.online);
+	}
+
+	/** Toglie il lavoro appena salvato; se la macchina lo rifiuta lo dice. */
+	private async undoCreate(hostId: string, projectId: string, taskId: string, restore: () => void): Promise<void> {
+		this.dismissToast();
+		try {
+			await connection.sendCommand(hostId, { kind: 'delete_task', projectId, taskId });
+			restore();
+		} catch (err) {
+			this.showToast(errorText(err));
+		}
 	}
 
 	async save(): Promise<void> {

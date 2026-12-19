@@ -104,7 +104,8 @@
 		aria-modal="true"
 		tabindex="-1"
 	>
-		<div class="sheet-header safe-top">
+		<div class="remote-grip" aria-hidden="true"></div>
+		<div class="sheet-header">
 			<h2 class="sheet-title">{t('settingsTitle')}</h2>
 			<button
 				type="button"
@@ -327,10 +328,11 @@
 <style>
 	.sheet-backdrop {
 		position: fixed;
-		inset: 0;
+		top: var(--app-top, 0px);
+		left: 0;
+		right: 0;
+		height: var(--app-height, 100dvh);
 		background: var(--backdrop);
-		backdrop-filter: blur(8px);
-		-webkit-backdrop-filter: blur(8px);
 		z-index: 200;
 		display: flex;
 		align-items: flex-end;
@@ -347,11 +349,13 @@
 
 	.sheet-surface {
 		width: 100%;
+		padding-top: 6px;
 		max-width: 580px;
 		background: var(--bg-overlay);
 		border: 1px solid var(--line-strong);
+		border-bottom: 0;
 		box-shadow: var(--shadow-overlay);
-		border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+		border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
 		display: flex;
 		flex-direction: column;
 		max-height: 90vh;
@@ -361,7 +365,13 @@
 
 	@media (min-width: 640px) {
 		.sheet-surface {
-			border-radius: var(--radius-xl);
+			padding-top: 0;
+			border-bottom: 1px solid var(--line-strong);
+			border-radius: var(--radius-lg);
+		}
+
+		.sheet-surface > :global(.remote-grip) {
+			display: none;
 		}
 	}
 
@@ -369,12 +379,12 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: calc(var(--space-4) + env(safe-area-inset-top, 0px)) var(--space-4) var(--space-4);
+		padding: var(--space-3) var(--space-4);
 		border-bottom: 1px solid var(--line);
 	}
 
 	.sheet-title {
-		font-size: var(--text-label);
+		font-size: 17px;
 		font-weight: 600;
 		color: var(--ink);
 		margin: 0;
@@ -382,8 +392,10 @@
 	}
 
 	.close-icon-btn {
-		width: 32px;
-		height: 32px;
+		width: 44px;
+		height: 44px;
+		margin: -6px -8px -6px 0;
+		padding: 0;
 		--icon-size: 16px;
 	}
 
@@ -445,7 +457,8 @@
 	}
 
 	.logout-btn {
-		height: 28px;
+		min-height: 44px;
+		height: auto;
 		padding: 0 10px;
 		font-size: var(--text-meta);
 		gap: 4px;
@@ -466,7 +479,8 @@
 	}
 
 	.action-btn {
-		height: 36px;
+		min-height: 44px;
+		height: auto;
 		font-size: var(--text-caption);
 		gap: 6px;
 		--icon-size: 14px;
@@ -537,7 +551,8 @@
 	}
 
 	.revoke-btn {
-		height: 26px;
+		min-height: 44px;
+		height: auto;
 		padding: 0 8px;
 		font-size: var(--text-meta);
 		color: var(--danger);

@@ -35,6 +35,9 @@ export default defineConfig({
 	},
 	build: {
 		outDir: 'dist',
-		emptyOutDir: true
+		emptyOutDir: true,
+		// I font restano file: la CSP della PWA (`relay/src/static.ts`) non ammette
+		// `data:` in font-src, e un sottoinsieme di Inter inlinato veniva rifiutato.
+		assetsInlineLimit: (file) => (file.endsWith('.woff2') || file.endsWith('.woff') ? false : undefined)
 	}
 });

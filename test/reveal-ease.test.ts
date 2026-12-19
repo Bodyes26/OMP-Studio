@@ -14,11 +14,11 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  * ritmi diversi e il difetto si vede solo a schermo, non nei test (S6-09).
  */
 describe('curva di rivelazione: token CSS e copia JS (S6-09)', () => {
-	const css = readFileSync(join(ROOT, 'src', 'app.css'), 'utf8');
+	const css = readFileSync(join(ROOT, 'src', 'lib', 'styles', 'studio.css'), 'utf8');
 
 	it('il token --ease-reveal e la costante JS sono identici', () => {
 		const match = /--ease-reveal:\s*cubic-bezier\(([^)]+)\)/.exec(css);
-		assert.ok(match, 'token --ease-reveal non trovato in app.css');
+		assert.ok(match, 'token --ease-reveal non trovato in studio.css');
 		const fromCss = match[1].split(',').map((part) => Number.parseFloat(part.trim()));
 		assert.deepEqual([...REVEAL_EASE_CURVE], fromCss);
 	});

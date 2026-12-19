@@ -1,16 +1,19 @@
 <!--
   Composer.svelte — Campo di scrittura della chat, pensato per il telefono (Gate R48, R-REM-06).
 
-  A riposo occupa una riga sola (allegati, campo, invio): sopra resta tutto lo
-  spazio per leggere. Mentre scrivi compare la riga degli strumenti con i chip
-  ruolo e modello condivisi (`ConfigChips`) e, se l'agente lavora, la scelta
-  «In coda | Reindirizza», con In coda predefinito.
+  A riposo occupa una riga sola («+», campo, un solo tasto d'azione): sopra
+  resta tutto lo spazio per leggere. Il tasto e' Stop finche' l'agente lavora
+  e il campo e' vuoto, Invio appena si scrive (R-REM-29). Mentre scrivi
+  compare la riga degli strumenti con i chip ruolo e modello condivisi
+  (`ConfigChips`), la scelta «In coda | Reindirizza» e lo stato del turno con
+  i subagenti (R-REM-32, R-REM-33). Il «+» o la pressione lunga su Invio
+  salvano il testo come lavoro in coda senza inviarlo (R-REM-36).
 -->
 <script lang="ts">
 	import type { RemoteComposerCatalog, RemoteSlashCommand } from '../../../../src/protocol.ts';
 	import type { RemoteAttachmentTransport } from '../../chat/remoteAttachments.svelte.ts';
 	import { t } from '../../i18n.ts';
-	import { IconArrowUp, IconStop } from '../../icons.ts';
+	import { IconArrowUp, IconChevronRight, IconStop } from '../../icons.ts';
 	import {
 		commandSuggestions,
 		suggestKeyAction,
@@ -22,8 +25,9 @@
 	} from '../../chat/remoteAttachments.svelte.ts';
 	import SuggestTray from './SuggestTray.svelte';
 	import ComposerAttachments from './ComposerAttachments.svelte';
-	import AttachButton from './AttachButton.svelte';
+	import ComposerAddMenu from './ComposerAddMenu.svelte';
 	import ConfigChips from '../work/ConfigChips.svelte';
+	import { workSheet } from '../../work.svelte.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import { createCommandBadgeElement, segmentsToWireText, type ComposerTrigger } from '#lib/agent/composerDoc.ts';
 	import { composerDraftStore } from '../../remoteDrafts.svelte.ts';
@@ -44,6 +48,10 @@
 		projectId = '',
 		laneId = null,
 		connection = null,
+		statusText = null,
+		subagentCount = 0,
+		canSaveTask = false,
+		onOpenSteps,
 		onNotice,
 		onOpenImage,
 		onSend,
@@ -67,6 +75,13 @@
 		projectId?: string;
 		laneId?: string | null;
 		connection?: RemoteAttachmentTransport | null;
+		/** Cosa sta facendo l'agente, mostrato solo mentre si scrive (R-REM-33). */
+		statusText?: string | null;
+		/** Subagenti al lavoro: «N subagenti ›» apre i passaggi. */
+		subagentCount?: number;
+		/** La macchina accetta lavori in coda: abilita «Salva come lavoro». */
+		canSaveTask?: boolean;
+		onOpenSteps?: () => void;
 		onNotice?: (variant: 'info' | 'warning' | 'error', message: string) => void;
 		onOpenImage?: (url: string, mimeType?: string) => void;
 		onSend: (text: string, whileBusy: 'steer' | 'follow_up', attachments?: RemoteComposerAttachment[]) => Promise<void>;
@@ -117,12 +132,21 @@
 
 	const currentRole = $derived(role || 'default');
 	const canSendWhileBusy = $derived(isWorking && canSessionControl);
+	const hasContent = $derived(inputText.trim().length > 0 || attachmentMgr.hasAttachments);
+	// Un solo tasto d'azione: Stop mentre l'agente lavora e il campo e' vuoto,
+	// Invio appena c'e' qualcosa da mandare (R-REM-29).
+	const showStop = $derived(canSendWhileBusy && !hasContent);
+	// Un lavoro in coda porta testo e immagini; gli altri file restano alla chat.
+	const canSaveAsTask = $derived(
+		canSaveTask &&
+		!disabled &&
+		inputText.trim().length > 0 &&
+		attachmentMgr.attachments.every((a) => a.kind === 'image' && a.status !== 'error')
+	);
 
 	// La riga degli strumenti serve solo mentre si compone: a riposo lascia lo
 	// spazio alla conversazione.
-	const toolsOpen = $derived(
-		!disabled && (hasFocus || inputText.trim().length > 0 || attachmentMgr.hasAttachments)
-	);
+	const toolsOpen = $derived(!disabled && (hasFocus || hasContent));
 
 	const placeholder = $derived.by(() => {
 		if (disabled) return disabledReason ?? t('composerDisabled');
@@ -175,6 +199,78 @@
 		} finally {
 			isSending = false;
 		}
+	}
+
+	/**
+	 * «Salva come lavoro» (R-REM-36): il pannello chiede il progetto; il composer
+	 * si svuota solo a salvataggio riuscito e torna com'era con «Annulla».
+	 */
+	function saveAsTask(): void {
+		if (!editorRef) return;
+		if (!canSaveAsTask) {
+			if (attachmentMgr.attachments.some((a) => a.kind !== 'image')) {
+				onNotice?.('warning', t('saveAsTaskImagesOnly'));
+			}
+			return;
+		}
+		const segments = editorRef.getSegments();
+		const attachments = [...attachmentMgr.attachments];
+		// Il pannello sale dal fondo: la tastiera si chiude prima di coprirlo.
+		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+		workSheet.openQuickSave({
+			hostId,
+			projectId,
+			prompt: inputText.trim(),
+			role: currentRole,
+			modelSelector: provider && modelId ? `${provider}/${modelId}` : null,
+			modelLabel,
+			thinking: thinkingLevel,
+			images: attachments.flatMap((a) =>
+				a.base64 ? [{ name: a.name, base64: a.base64, mimeType: a.mimeType || 'image/jpeg' }] : []
+			),
+			onSaved: () => {
+				inputText = '';
+				slashToken = null;
+				composerDraftStore.deleteDraft(hostId, projectId, laneId);
+				attachmentMgr.clear();
+				editorRef?.clear();
+			},
+			onUndone: () => {
+				if (!editorRef?.getIsBlank()) return;
+				editorRef.setSegments(segments);
+				attachmentMgr.restore(attachments);
+				handleInput();
+			}
+		});
+	}
+
+	// Pressione lunga su Invio: scorciatoia di «Salva come lavoro». Il tocco
+	// breve resta l'invio; dopo la pressione lunga il clic che segue non invia.
+	const LONG_PRESS_MS = 450;
+	const holdHintId = $props.id();
+	let pressTimer: ReturnType<typeof setTimeout> | undefined;
+	let longPressed = false;
+
+	function startPress(event: PointerEvent): void {
+		longPressed = false;
+		if (!canSaveAsTask || event.button > 0) return;
+		clearTimeout(pressTimer);
+		pressTimer = setTimeout(() => {
+			longPressed = true;
+			saveAsTask();
+		}, LONG_PRESS_MS);
+	}
+
+	function endPress(): void {
+		clearTimeout(pressTimer);
+	}
+
+	function handleSendClick(): void {
+		if (longPressed) {
+			longPressed = false;
+			return;
+		}
+		void handleSubmit();
 	}
 
 	async function handleStop(): Promise<void> {
@@ -258,7 +354,7 @@
 	}
 </script>
 
-<div class="composer-root">
+<div class="composer-root" class:tools-open={toolsOpen}>
 	{#if showSuggestions}
 		<SuggestTray
 			items={suggestions}
@@ -291,10 +387,11 @@
 		{/if}
 
 		<div class="field-row">
-			<AttachButton
-				onFiles={(files) => void attachmentMgr.addFiles(files)}
+			<ComposerAddMenu
 				disabled={disabled || !canSessionControl || isSending}
-				title={t('attachFile')}
+				canSaveAsTask={canSaveAsTask}
+				onFiles={(files) => void attachmentMgr.addFiles(files)}
+				onSaveAsTask={canSaveTask ? saveAsTask : undefined}
 			/>
 
 			<div class="editor-wrap">
@@ -313,33 +410,41 @@
 				/>
 			</div>
 
-			{#if canSendWhileBusy}
+			<!-- Un tasto alla volta: lo scambio entra con la curva di Studio. -->
+			{#if showStop}
 				<button
 					type="button"
 					class="round-btn stop-btn"
 					disabled={isStopping || disabled}
 					onclick={handleStop}
-					title={t('stopButton')}
 					aria-label={t('stopButton')}
+					data-testid="composer-stop"
 				>
 					<IconStop />
 				</button>
+			{:else}
+				<button
+					type="button"
+					class="round-btn send-btn"
+					disabled={!canSubmit}
+					onclick={handleSendClick}
+					onpointerdown={startPress}
+					onpointerup={endPress}
+					onpointerleave={endPress}
+					onpointercancel={endPress}
+					oncontextmenu={(event) => event.preventDefault()}
+					aria-label={t('send')}
+					aria-describedby={canSaveAsTask ? holdHintId : undefined}
+					data-testid="composer-send"
+				>
+					<IconArrowUp />
+				</button>
 			{/if}
-
-			<button
-				type="button"
-				class="round-btn send-btn"
-				disabled={!canSubmit}
-				onclick={handleSubmit}
-				title={t('send')}
-				aria-label={t('send')}
-			>
-				<IconArrowUp />
-			</button>
+			<span id={holdHintId} class="sr-only">{t('saveAsTaskHoldHint')}</span>
 		</div>
 
 		{#if toolsOpen && (hasLaneConfig || canSendWhileBusy)}
-			<div class="tools-row">
+			<div class="tools-row" class:working={canSendWhileBusy}>
 				{#if hasLaneConfig}
 					<ConfigChips
 						layout="inline"
@@ -377,6 +482,20 @@
 							{t('composerSteer')}
 						</button>
 					</div>
+
+					<!-- Stato del turno solo mentre si scrive: a riposo resta nel transcript (R-REM-33). -->
+					<div class="live-row" role="status">
+						<span class="live-dot" aria-hidden="true"></span>
+						<span class="live-text">{statusText || t('chatToolsWorking')}</span>
+						{#if subagentCount > 0 && onOpenSteps}
+							<button type="button" class="live-link" onclick={onOpenSteps} data-testid="composer-subagents">
+								{subagentCount === 1
+									? t('composerSubagentsOne')
+									: t('composerSubagentsMany', { count: subagentCount })}
+								<IconChevronRight />
+							</button>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		{/if}
@@ -390,26 +509,26 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+		container-type: inline-size;
+		container-name: composer;
 	}
 
+	/* Superficie, bordo, raggio da conversazione (16 px) e ombra d'aggancio
+	   arrivano da `.composer-shell` di Studio; a fuoco anche l'anello del tema. */
 	.composer-shell {
-		position: relative;
-		width: 100%;
-		background: var(--bg-raised);
-		border: 1px solid var(--line);
-		border-radius: 22px;
 		display: flex;
 		flex-direction: column;
-		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.composer-shell:focus-within {
-		border-color: var(--line-strong);
+		box-shadow:
+			var(--shadow-dock),
+			0 0 0 2px color-mix(in oklab, var(--brand) 9%, transparent);
 	}
 
 	.composer-shell.drag-over {
 		border-color: var(--brand-ink);
-		box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand-ink) 25%, transparent);
+		box-shadow: inset 0 0 0 2px color-mix(in oklch, var(--brand) 25%, transparent);
 	}
 
 	.composer-shell.disabled {
@@ -417,10 +536,12 @@
 		background: var(--bg-sunken);
 	}
 
+	/* Riga a riposo: 44 px di tasti + 4 px di margine = 54 px con il bordo
+	   (R-REM-06 chiede al massimo 64). */
 	.field-row {
 		display: flex;
 		align-items: flex-end;
-		gap: 4px;
+		gap: 2px;
 		padding: 4px;
 		min-width: 0;
 	}
@@ -432,41 +553,63 @@
 		/* Il campo cresce con il testo fino a un tetto, poi scorre: la chat resta leggibile. */
 		max-height: 30dvh;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 
 	.editor-wrap :global(.composer-editor) {
-		padding: 9px 4px;
+		padding: 10px 4px;
 		min-height: 0;
 	}
 
+	/* Invio e Stop: i cerchi di Studio alla misura del dito. Invio e' neutro
+	   (testo su inchiostro), Stop e' l'unico rosso della superficie. */
 	.round-btn {
-		width: 40px;
-		height: 40px;
-		border-radius: 50%;
-		border: none;
+		width: 44px;
+		height: 44px;
+		flex-shrink: 0;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+		border: none;
+		border-radius: var(--radius-full);
 		cursor: pointer;
-		flex-shrink: 0;
+		-webkit-touch-callout: none;
+		user-select: none;
 		--icon-size: 18px;
 		transition:
 			opacity var(--dur-fast) var(--ease-out),
-			transform var(--dur-fast) var(--ease-out);
+			background-color var(--dur-fast) var(--ease-out),
+			scale var(--dur-fast) var(--ease-out);
+		/* Lo scambio Stop/Invio entra dal lato «from», come ogni ingresso di Studio. */
+		animation: action-swap var(--dur-menu) var(--ease-reveal) backwards;
+	}
+
+	@keyframes action-swap {
+		from {
+			opacity: 0;
+			scale: 0.82;
+			filter: blur(2px);
+		}
 	}
 
 	.send-btn {
-		background: var(--brand-ink);
+		background: var(--ink);
 		color: var(--bg-base);
+	}
+
+	.send-btn:hover:not(:disabled) {
+		background: color-mix(in oklab, var(--ink) 88%, var(--bg-base));
 	}
 
 	.stop-btn {
 		background: var(--danger);
-		color: #ffffff;
+		color: var(--on-danger);
+		--icon-size: 16px;
 	}
 
 	.round-btn:active:not(:disabled) {
-		transform: scale(0.95);
+		scale: 0.94;
+		transition-duration: 60ms;
 	}
 
 	.round-btn:disabled {
@@ -479,38 +622,94 @@
 		outline-offset: 2px;
 	}
 
+	/* Strumenti mentre si scrive: chip a sinistra, modalita' d'invio a destra,
+	   stato del turno sotto. Sotto i 420 px la modalita' va su una riga sua
+	   (R-REM-32), cosi' a 320 px nulla esce dallo schermo. */
 	.tools-row {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-areas:
+			'chips seg'
+			'live live';
 		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-		padding: 0 8px 8px;
+		gap: 4px 8px;
+		padding: 0 6px 6px;
 		min-width: 0;
+		animation: tools-in var(--dur-row) var(--ease-reveal) backwards;
 	}
 
+	.tools-row:not(.working) {
+		grid-template-areas: 'chips chips';
+	}
+
+	@keyframes tools-in {
+		from {
+			opacity: 0;
+			translate: 0 3px;
+			filter: blur(4px);
+		}
+	}
+
+	.tools-row :global(.config-chips) {
+		grid-area: chips;
+	}
+
+	@container composer (max-width: 419px) {
+		.tools-row {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-areas:
+				'chips'
+				'seg'
+				'live';
+		}
+
+		.tools-row:not(.working) {
+			grid-template-areas: 'chips';
+		}
+
+		.seg {
+			justify-self: stretch;
+		}
+
+		.seg button {
+			flex: 1;
+		}
+	}
+
+	/* Segmented di Studio: gruppo sul pozzo, voce attiva in --bg-active. */
 	.seg {
-		display: inline-flex;
-		flex-shrink: 0;
-		margin-left: auto;
-		border: 1px solid var(--line);
-		border-radius: 17px;
+		grid-area: seg;
+		display: flex;
+		min-width: 0;
 		padding: 2px;
+		gap: 2px;
+		border-radius: var(--radius-md);
+		background: var(--bg-sunken);
 	}
 
 	.seg button {
-		min-height: 30px;
-		padding: 0 10px;
+		min-height: 40px;
+		padding: 0 12px;
 		border: none;
-		border-radius: 15px;
+		border-radius: calc(var(--radius-md) - 2px);
 		background: transparent;
 		color: var(--ink-muted);
 		font: inherit;
-		font-size: var(--text-caption);
+		font-size: var(--text-label);
+		font-weight: 500;
+		white-space: nowrap;
 		cursor: pointer;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
+	}
+
+	.seg button:hover:not(.on) {
+		color: var(--ink);
 	}
 
 	.seg button.on {
-		background: var(--bg-hover);
+		background: var(--bg-active);
 		color: var(--ink);
 		font-weight: 560;
 	}
@@ -520,9 +719,73 @@
 		outline-offset: -2px;
 	}
 
+	/* Etichetta di stato del turno (CMP-070 sul telefono): distinta dai tasti,
+	   troncata, con il richiamo ai subagenti a destra. */
+	.live-row {
+		grid-area: live;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		min-height: 36px;
+		padding: 0 2px 0 6px;
+		border-top: 1px solid var(--line);
+		font-size: var(--text-trace);
+		color: var(--ink-muted);
+	}
+
+	.live-dot {
+		width: 6px;
+		height: 6px;
+		flex-shrink: 0;
+		border-radius: var(--radius-full);
+		background: var(--brand-ink);
+		animation: state-pulse var(--dur-pulse, 1800ms) ease-in-out infinite;
+	}
+
+	.live-text {
+		flex: 1;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.live-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		flex-shrink: 0;
+		min-height: 44px;
+		margin: -4px 0;
+		padding: 0 6px 0 10px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		font-weight: 560;
+		cursor: pointer;
+		--icon-size: 14px;
+		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.live-link:hover {
+		background: var(--bg-hover);
+	}
+
+	.live-link:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
 		.round-btn,
-		.composer-shell {
+		.tools-row,
+		.live-dot {
+			animation: none;
+		}
+		.round-btn {
 			transition: none;
 		}
 	}

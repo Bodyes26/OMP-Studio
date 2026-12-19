@@ -54,6 +54,8 @@
 	} = $props();
 	let scrollEl = $state<HTMLDivElement | null>(null);
 	let userScrolledUp = $state(false);
+	// Ogni incremento apre la riga dei passaggi piu' recente (richiamo dal composer).
+	let stepsSignal = $state(0);
 
 	const grouped = $derived(groupMessages(messages));
 	const displayItems = $derived(grouped.items);
@@ -70,6 +72,37 @@
 		scrollEl.scrollTo({
 			top: scrollEl.scrollHeight,
 			behavior: smooth && !prefersReducedMotion.current ? 'smooth' : 'auto'
+		});
+	}
+
+	/**
+	 * Porta in vista un elemento della conversazione scorrendo solo questa area:
+	 * `scrollIntoView` sposterebbe anche i contenitori a overflow nascosto della
+	 * chat e la colonna resterebbe spostata in orizzontale (R-REM-27).
+	 */
+	export function reveal(el: Element, block: 'center' | 'nearest' = 'nearest'): void {
+		if (!scrollEl) return;
+		const area = scrollEl.getBoundingClientRect();
+		const box = el.getBoundingClientRect();
+		let top = scrollEl.scrollTop + box.top - area.top;
+		if (block === 'center') {
+			top -= (scrollEl.clientHeight - box.height) / 2;
+		} else if (box.top >= area.top && box.bottom <= area.bottom) {
+			return;
+		} else if (box.bottom > area.bottom && box.height < scrollEl.clientHeight) {
+			top -= scrollEl.clientHeight - box.height - 16;
+		} else {
+			top -= 16;
+		}
+		scrollEl.scrollTo({ top: Math.max(0, top), behavior: prefersReducedMotion.current ? 'auto' : 'smooth' });
+	}
+
+	/** Apre i passaggi piu' recenti (subagenti e job) e li porta in vista. */
+	export function openLatestSteps(): void {
+		stepsSignal += 1;
+		requestAnimationFrame(() => {
+			const el = scrollEl?.querySelector('[data-latest-steps]');
+			if (el) reveal(el, 'nearest');
 		});
 	}
 
@@ -167,6 +200,8 @@
 						<ToolGroup
 							messages={item.messages}
 							summary={item.summary}
+							latest={i === lastToolGroupIndex}
+							openSignal={i === lastToolGroupIndex ? stepsSignal : 0}
 							subagents={i === lastToolGroupIndex ? subagents : []}
 							jobs={i === lastToolGroupIndex ? jobs : []}
 							{hostFeatures}
@@ -216,11 +251,16 @@
 </div>
 
 <style>
+	/* Spazio della scrollbar riservato e niente scorrimento orizzontale: la
+	   colonna ha la stessa larghezza con o senza barra (R-REM-27). Sul telefono
+	   la barra e' sovrapposta e lo spazio riservato vale zero. */
 	.scroll-area {
 		flex: 1;
 		min-height: 0;
 		min-width: 0;
+		overflow-x: hidden;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
 		overflow-anchor: none;
 		display: flex;
 		flex-direction: column;
@@ -318,16 +358,17 @@
 
 	.scroll-bottom-wrap {
 		position: sticky;
-		bottom: var(--space-4);
+		bottom: var(--space-3);
 		align-self: flex-end;
-		margin-right: var(--space-4);
-		margin-top: calc(-1 * (28px + var(--space-4)));
+		margin-right: var(--space-3);
+		margin-top: calc(-1 * (44px + var(--space-3)));
 		z-index: var(--z-sticky);
 	}
 
+	/* Bersaglio da dito (R-REM-30) con il cerchio «in fondo» di Studio. */
 	.scroll-bottom-btn {
-		width: 32px;
-		height: 32px;
+		width: 44px;
+		height: 44px;
 		background: var(--bg-overlay);
 		border: 1px solid var(--line);
 		border-radius: var(--radius-full);
@@ -339,17 +380,17 @@
 		box-shadow: var(--shadow-overlay);
 		--icon-size: 16px;
 		transition:
-			background-color var(--dur-fast),
-			border-color var(--dur-fast),
-			transform var(--dur-fast);
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out),
+			scale var(--dur-fast) var(--ease-out);
 	}
 
 	.scroll-bottom-btn:hover {
-		background: var(--bg-hover);
+		background: color-mix(in oklab, var(--bg-overlay) 90%, var(--ink));
 		border-color: var(--line-strong);
 	}
 
 	.scroll-bottom-btn:active {
-		transform: scale(0.97);
+		scale: 0.96;
 	}
 </style>

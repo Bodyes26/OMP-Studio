@@ -17,7 +17,7 @@
 	import { getProjectStatus, sortProjects } from '../../projectHelpers.ts';
 	import { formatScheduleLabel } from '../../schedule.ts';
 	import ConfigChips from './ConfigChips.svelte';
-	import { IconClose, IconMore, IconImage, IconCheck, IconChevronDown } from '../../icons.ts';
+	import { IconClose, IconMore, IconImage, IconCheck, IconChevronDown, IconSchedule } from '../../icons.ts';
 	import { scrim, bottomSheet, popFloat } from '../../motion.ts';
 	let promptEl = $state<HTMLTextAreaElement | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
@@ -34,6 +34,24 @@
 	const queuedIndex = $derived(workSheet.queuedTasks.findIndex((task) => task.id === workSheet.taskId));
 	const confirmation = $derived(workSheet.confirmation);
 	const canSubmitText = $derived(workSheet.prompt.trim().length > 0 && !workSheet.busy && !workSheet.loading);
+	// Salvataggio rapido dalla chat: il progetto della chat in cima, gli altri nell'ordine della Home.
+	const quickProjects = $derived.by(() => {
+		const chatProjectId = workSheet.quick?.projectId;
+		const sorted = sortProjects(workSheet.projects);
+		const own = sorted.find((candidate) => candidate.id === chatProjectId);
+		return own ? [own, ...sorted.filter((candidate) => candidate !== own)] : sorted;
+	});
+	const quickImages = $derived(workSheet.quick?.images.length ?? 0);
+
+	/** Conferma della programmazione: senza progetto prima si sceglie dove. */
+	function confirmWhen(): void {
+		if (workSheet.project) {
+			void workSheet.queue();
+			return;
+		}
+		workSheet.pendingQueue = true;
+		workSheet.view = 'project';
+	}
 
 	// La conferma arriva con l'istantanea successiva all'esito: si allinea a ogni aggiornamento.
 	$effect(() => {
@@ -105,7 +123,7 @@
 
 {#if workSheet.isOpen}
 	<div
-		class="backdrop"
+		class="remote-backdrop backdrop"
 		transition:scrim
 		role="presentation"
 		onclick={(event) => {
@@ -113,21 +131,71 @@
 		}}
 	>
 		<div
-			class="sheet"
+			class="remote-sheet sheet"
 			transition:bottomSheet
 			role="dialog"
 			aria-modal="true"
 			aria-busy={workSheet.busy}
-			aria-label={editing ? t('workEditTitle') : t('workNewTitle')}
+			aria-label={workSheet.view === 'quick' ? t('saveAsTaskTitle') : editing ? t('workEditTitle') : t('workNewTitle')}
 			data-testid="work-sheet"
 		>
-			<div class="grip" aria-hidden="true"></div>
+			<div class="remote-grip" aria-hidden="true"></div>
 
-			{#if workSheet.view === 'main'}
+			{#if workSheet.view === 'quick' && workSheet.quick}
 				<header class="head">
 					<div class="head-text">
-						<h2>{editing ? t('workEditTitle') : t('workNewTitle')}</h2>
-						<span class="sub">{t('workOnMachine', { machine: workSheet.displayMachineName })}</span>
+						<h2 class="remote-sheet-title">{t('saveAsTaskTitle')}</h2>
+						<span class="remote-sheet-sub">{t('saveAsTaskSub')}</span>
+					</div>
+					<button type="button" class="icon-btn" disabled={workSheet.busy} onclick={() => workSheet.close()} aria-label={t('close')} title={t('close')}>
+						<IconClose />
+					</button>
+				</header>
+				<div class="quick-preview" data-testid="quick-preview">
+					<p class="quick-text">{workSheet.quick.prompt}</p>
+					<p class="quick-meta">
+						<span class="font-mono">{display.role}</span>
+						{#if workSheet.quick.modelLabel ?? display.modelLabel}<span>· {workSheet.quick.modelLabel ?? display.modelLabel}</span>{/if}
+						{#if display.thinking && display.thinking !== 'off'}<span>· {display.thinking}</span>{/if}
+						{#if quickImages > 0}
+							<span>· {quickImages === 1 ? t('chatImageCountSingular') : t('saveAsTaskImages', { count: quickImages })}</span>
+						{/if}
+					</p>
+				</div>
+				<p class="group-label">{t('saveAsTaskInto')}</p>
+				<div class="list" role="list">
+					{#each quickProjects as candidate (candidate.id)}
+						{@const queued = candidate.tasks.filter((task) => task.status === 'queued').length}
+						<button
+							type="button"
+							class="item"
+							disabled={workSheet.busy}
+							onclick={() => void workSheet.quickSave(candidate.id)}
+							data-testid={`quick-project-${candidate.id}`}
+						>
+							<span class="dot {getProjectStatus(candidate)}" aria-hidden="true"></span>
+							<span class="item-text">
+								<strong>{candidate.name}</strong>
+								<small>
+									{candidate.id === workSheet.quick.projectId ? `${t('saveAsTaskThisChat')} · ` : ''}{queued === 0
+										? t('saveAsTaskQueueEmpty')
+										: t('queuedWorkCount', { count: queued })}
+								</small>
+							</span>
+							{#if workSheet.quickProjectId === candidate.id}
+								<span class="spinner" aria-hidden="true"></span>
+							{/if}
+						</button>
+					{/each}
+				</div>
+				{#if workSheet.error}
+					<p class="error" role="alert">{workSheet.error}</p>
+				{/if}
+			{:else if workSheet.view === 'main'}
+				<header class="head">
+					<div class="head-text">
+						<h2 class="remote-sheet-title">{editing ? t('workEditTitle') : t('workNewTitle')}</h2>
+						<span class="remote-sheet-sub">{t('workOnMachine', { machine: workSheet.displayMachineName })}</span>
 					</div>
 					{#if editing && workSheet.canQueue}
 						<button
@@ -233,7 +301,7 @@
 						{#if project}
 							<span class="dot {getProjectStatus(project)}" aria-hidden="true"></span>
 						{/if}
-						<span class="trunc">{project?.name ?? t('workProject')}</span>
+						<span class="trunc">{project?.name ?? t('workProjectChoose')}</span>
 						{#if !editing}
 							<span class="caret" aria-hidden="true"><IconChevronDown /></span>
 						{/if}
@@ -290,7 +358,7 @@
 					{/if}
 				</div>
 
-				{#if workSheet.canStart}
+				{#if workSheet.canStart && project}
 					<p class="hint">{hint}</p>
 				{/if}
 				{#if editing && workSheet.task?.schedule}
@@ -308,9 +376,31 @@
 							</button>
 						{/if}
 					{:else if workSheet.canQueue}
-						<button type="button" disabled={!canSubmitText || !project} onclick={() => (workSheet.view = 'when')} data-testid="queue-work">
-							{t('workQueueBtn')}
-						</button>
+						<!-- Un tocco mette in coda «quando lo avvio io»; la freccia programma (R-REM-35). -->
+						<div class="split" role="group" aria-label={t('workQueueBtn')}>
+							<button
+								type="button"
+								class="split-main"
+								class:primary={!workSheet.canStart}
+								disabled={!canSubmitText}
+								onclick={() => workSheet.queueOrPickProject()}
+								data-testid="queue-work"
+							>
+								{t('workQueueBtn')}
+							</button>
+							<button
+								type="button"
+								class="split-caret"
+								class:primary={!workSheet.canStart}
+								disabled={!canSubmitText}
+								onclick={() => (workSheet.view = 'when')}
+								aria-label={t('workWhenTitle')}
+								title={t('workWhenTitle')}
+								data-testid="queue-when"
+							>
+								<IconSchedule />
+							</button>
+						</div>
 					{/if}
 					{#if workSheet.canStart}
 						<button type="button" class="primary" disabled={!canSubmitText || !project} onclick={() => void workSheet.start()} data-testid="start-work">
@@ -321,10 +411,18 @@
 			{:else if workSheet.view === 'project'}
 				<header class="head">
 					<div class="head-text">
-						<h2>{t('workProject')}</h2>
-						<span class="sub">{t('workOnMachine', { machine: workSheet.displayMachineName })}</span>
+						<h2 class="remote-sheet-title">{workSheet.pendingQueue ? t('saveAsTaskInto') : t('workProject')}</h2>
+						<span class="remote-sheet-sub">{t('workOnMachine', { machine: workSheet.displayMachineName })}</span>
 					</div>
-					<button type="button" class="icon-btn" onclick={() => (workSheet.view = 'main')} aria-label={t('close')}>
+					<button
+						type="button"
+						class="icon-btn"
+						onclick={() => {
+							workSheet.pendingQueue = false;
+							workSheet.view = 'main';
+						}}
+						aria-label={t('close')}
+					>
 						<IconClose />
 					</button>
 				</header>
@@ -342,8 +440,8 @@
 			{:else if workSheet.view === 'machine'}
 				<header class="head">
 					<div class="head-text">
-						<h2>{t('workMachineChoose')}</h2>
-						<span class="sub">{project?.name ?? ''}</span>
+						<h2 class="remote-sheet-title">{t('workMachineChoose')}</h2>
+						<span class="remote-sheet-sub">{project?.name ?? ''}</span>
 					</div>
 					<button type="button" class="icon-btn" onclick={() => (workSheet.view = 'main')} aria-label={t('close')}>
 						<IconClose />
@@ -377,8 +475,8 @@
 			{:else if workSheet.view === 'directives'}
 				<header class="head">
 					<div class="head-text">
-						<h2>{t('workDirectives')}</h2>
-						<span class="sub">{project?.name ?? ''}</span>
+						<h2 class="remote-sheet-title">{t('workDirectives')}</h2>
+						<span class="remote-sheet-sub">{project?.name ?? ''}</span>
 					</div>
 					<button type="button" class="icon-btn" onclick={() => (workSheet.view = 'main')} aria-label={t('close')}>
 						<IconClose />
@@ -402,8 +500,8 @@
 			{:else if workSheet.view === 'when' || workSheet.view === 'schedule'}
 				<header class="head">
 					<div class="head-text">
-						<h2>{workSheet.view === 'when' ? t('workWhenTitle') : t('workScheduleAction')}</h2>
-						<span class="sub">{project?.name ?? ''}</span>
+						<h2 class="remote-sheet-title">{workSheet.view === 'when' ? t('workWhenTitle') : t('workScheduleAction')}</h2>
+						<span class="remote-sheet-sub">{project?.name ?? ''}</span>
 					</div>
 					<button type="button" class="icon-btn" onclick={() => workSheet.back()} aria-label={t('close')}>
 						<IconClose />
@@ -440,7 +538,7 @@
 				{/if}
 				<div class="actions">
 					{#if workSheet.view === 'when'}
-						<button type="button" class="primary" disabled={workSheet.busy} onclick={() => void workSheet.queue()} data-testid="confirm-queue">
+						<button type="button" class="primary" disabled={workSheet.busy} onclick={confirmWhen} data-testid="confirm-queue">
 							{t('workQueueBtn')}
 						</button>
 					{:else}
@@ -452,8 +550,8 @@
 			{:else if workSheet.view === 'menu'}
 				<header class="head">
 					<div class="head-text">
-						<h2>{t('workActionsTitle')}</h2>
-						<span class="sub">{workSheet.task?.title ?? ''}</span>
+						<h2 class="remote-sheet-title">{t('workActionsTitle')}</h2>
+						<span class="remote-sheet-sub">{workSheet.task?.title ?? ''}</span>
 					</div>
 					<button type="button" class="icon-btn" onclick={() => (workSheet.view = 'main')} aria-label={t('close')}>
 						<IconClose />
@@ -481,7 +579,7 @@
 			{:else if workSheet.view === 'delete'}
 				<header class="head">
 					<div class="head-text">
-						<h2>{t('workDeleteConfirmTitle')}</h2>
+						<h2 class="remote-sheet-title">{t('workDeleteConfirmTitle')}</h2>
 					</div>
 				</header>
 				<p class="body">
@@ -497,8 +595,8 @@
 				{#if confirmation?.kind === 'concurrency'}
 					<header class="head">
 						<div class="head-text">
-							<h2>{t('workConcurrencyTitle')}</h2>
-							<span class="sub">{confirmation.taskTitle}</span>
+							<h2 class="remote-sheet-title">{t('workConcurrencyTitle')}</h2>
+							<span class="remote-sheet-sub">{confirmation.taskTitle}</span>
 						</div>
 					</header>
 					<p class="body">{t('workConcurrencyBody', { count: confirmation.activeLanes.length })}</p>
@@ -524,8 +622,8 @@
 				{:else if confirmation?.kind === 'local_files'}
 					<header class="head">
 						<div class="head-text">
-							<h2>{t('workLocalFilesTitle')}</h2>
-							<span class="sub">{confirmation.taskTitle}</span>
+							<h2 class="remote-sheet-title">{t('workLocalFilesTitle')}</h2>
+							<span class="remote-sheet-sub">{confirmation.taskTitle}</span>
 						</div>
 					</header>
 					<p class="body">{t('workLocalFilesBody')}</p>
@@ -573,42 +671,25 @@
 {/if}
 
 {#if workSheet.toast}
-	<div class="toast" role="status" transition:popFloat>{workSheet.toast}</div>
+	<div class="remote-toast" role="status" transition:popFloat data-testid="work-toast">
+		<span>{workSheet.toast.message}</span>
+		{#if workSheet.toast.action}
+			{@const action = workSheet.toast.action}
+			<button type="button" class="remote-toast-action" onclick={action.run} data-testid="toast-undo">{action.label}</button>
+		{/if}
+	</div>
 {/if}
 
 <style>
+	/* Superficie, velo e maniglia sono la famiglia comune dei pannelli
+	   (`.remote-*` in app.css, R-REM-31); qui solo il ritmo interno. */
 	.backdrop {
-		position: fixed;
-		inset: 0;
 		z-index: 300;
-		display: flex;
-		align-items: flex-end;
-		justify-content: center;
-		background: color-mix(in oklch, var(--ink) 35%, transparent);
 	}
 
 	.sheet {
-		width: 100%;
-		max-width: 560px;
-		max-height: min(92dvh, var(--app-height, 100dvh));
-		overflow-y: auto;
-		overscroll-behavior: contain;
-		display: flex;
-		flex-direction: column;
 		gap: 10px;
-		padding: 8px 16px calc(16px + env(safe-area-inset-bottom));
-		background: var(--bg-raised);
-		border-radius: 18px 18px 0 0;
-		box-shadow: var(--shadow-overlay);
-	}
-
-	.grip {
-		width: 36px;
-		height: 5px;
-		border-radius: 3px;
-		background: var(--line-strong);
-		margin: 0 auto 2px;
-		flex-shrink: 0;
+		max-height: min(92dvh, calc(var(--app-height, 100dvh) - env(safe-area-inset-top, 0px) - 8px));
 	}
 
 	.head {
@@ -622,21 +703,53 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
+		gap: 2px;
+		padding-left: 4px;
 	}
 
-	.head h2 {
-		margin: 0;
-		font-size: 18px;
-		font-weight: 650;
-		color: var(--ink);
-	}
-
-	.sub {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
+	.head-text .remote-sheet-sub {
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	/* Anteprima del testo che diventa lavoro: blocco prompt di Studio. */
+	.quick-preview {
+		padding: 10px 14px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-xl);
+		background: var(--bg-base);
+	}
+
+	.quick-text {
+		margin: 0;
+		font-size: var(--text-chat);
+		line-height: 24px;
+		color: var(--ink);
+		overflow-wrap: anywhere;
+		display: -webkit-box;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+	}
+
+	.quick-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin: 6px 0 0;
+		font-size: var(--text-meta);
+		color: var(--ink-faint);
+	}
+
+	.group-label {
+		margin: 6px 4px 0;
+		font-size: var(--text-group-label);
+		font-weight: 600;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--ink-faint);
 	}
 
 	.icon-btn {
@@ -647,35 +760,53 @@
 		height: 44px;
 		flex-shrink: 0;
 		border: none;
-		border-radius: 12px;
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
-		--icon-size: 20px;
+		--icon-size: 18px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
+	}
+
+	.icon-btn:hover:not(:disabled) {
+		background: var(--bg-hover);
+		color: var(--ink);
 	}
 
 	.icon-btn:disabled {
-		opacity: 0.4;
+		opacity: 0.35;
 	}
 
+	/* Il prompt si scrive nella sagoma del composer: stessa superficie, voce chat. */
 	.prompt {
 		width: 100%;
 		min-height: 88px;
 		box-sizing: border-box;
-		padding: 12px 14px;
-		border: 1px solid var(--line-strong);
-		border-radius: 14px;
-		background: var(--bg-base);
+		padding: 10px 14px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-2xl);
+		background: var(--bg-raised);
+		box-shadow: var(--shadow-dock);
 		color: var(--ink);
 		font: inherit;
 		font-size: 16px;
-		line-height: 1.45;
+		line-height: 24px;
 		resize: none;
+		transition:
+			border-color var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
 	}
 
-	.prompt:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -1px;
+	.prompt::placeholder {
+		color: var(--ink-faint);
+	}
+
+	.prompt:focus {
+		outline: none;
+		border-color: var(--line-strong);
+		box-shadow: var(--shadow-dock), 0 0 0 2px color-mix(in oklab, var(--brand) 9%, transparent);
 	}
 
 	.media-bar {
@@ -699,7 +830,7 @@
 		width: 44px;
 		height: 44px;
 		flex-shrink: 0;
-		border-radius: 10px;
+		border-radius: var(--radius-md);
 		overflow: hidden;
 		border: 1px solid var(--line);
 		background: var(--bg-sunken);
@@ -740,8 +871,8 @@
 		justify-content: center;
 		border: none;
 		border-radius: 50%;
-		background: rgba(0, 0, 0, 0.6);
-		color: #fff;
+		background: color-mix(in oklab, var(--bg-sunken) 78%, transparent);
+		color: var(--ink);
 		cursor: pointer;
 		--icon-size: 12px;
 	}
@@ -769,12 +900,19 @@
 		min-height: 44px;
 		padding: 0 12px;
 		border: 1px solid var(--line);
-		border-radius: 22px;
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink);
 		font: inherit;
-		font-size: 14px;
+		font-size: var(--text-label);
 		cursor: pointer;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
+	}
+
+	.chip:hover:not(:disabled) {
+		background: var(--bg-hover);
 	}
 
 	.chip:disabled {
@@ -782,10 +920,12 @@
 		opacity: 0.85;
 	}
 
+	/* Scelta attiva: anello e fondo del tema, come l'opzione scelta di Studio. */
 	.chip.on {
-		border-color: var(--brand);
-		background: color-mix(in oklch, var(--brand) 14%, transparent);
-		font-weight: 600;
+		border-color: color-mix(in oklch, var(--brand) 45%, var(--line));
+		background: color-mix(in oklch, var(--brand) 12%, transparent);
+		color: var(--ink);
+		font-weight: 560;
 	}
 
 	.media-bar .chip {
@@ -854,33 +994,70 @@
 		padding-top: 4px;
 	}
 
+	/* Azioni del pannello: `.ui-button` di Studio alla misura del dito. */
 	.actions button {
 		flex: 1;
 		min-height: 48px;
 		border: 1px solid var(--line-strong);
-		border-radius: 14px;
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink);
 		font: inherit;
+		font-size: var(--text-label);
 		font-weight: 560;
 		cursor: pointer;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out),
+			opacity var(--dur-fast) var(--ease-out);
+	}
+
+	.actions button:hover:not(:disabled) {
+		background: var(--bg-hover);
 	}
 
 	.actions button.primary {
-		background: var(--brand-ink);
+		background: var(--brand);
 		border-color: transparent;
-		color: var(--bg-base);
-		font-weight: 650;
+		color: var(--on-brand);
+		font-weight: 600;
+	}
+
+	.actions button.primary:hover:not(:disabled) {
+		background: color-mix(in oklab, var(--brand) 88%, var(--ink));
 	}
 
 	.actions button.danger {
 		background: var(--danger);
-		color: #fff;
+		color: var(--on-danger);
 	}
 
 	.actions button:disabled {
-		opacity: 0.45;
+		opacity: 0.4;
 		cursor: default;
+	}
+
+	/* «Metti in coda» con un tocco e programmazione accanto (R-REM-35). */
+	.split {
+		flex: 1;
+		display: flex;
+		min-width: 0;
+	}
+
+	.actions .split .split-main {
+		border-right-width: 0;
+		border-radius: var(--radius-md) 0 0 var(--radius-md);
+	}
+
+	.actions .split .split-caret {
+		flex: 0 0 48px;
+		padding: 0;
+		border-radius: 0 var(--radius-md) var(--radius-md) 0;
+		--icon-size: 17px;
+	}
+
+	.actions .split .split-caret.primary {
+		border-left: 1px solid color-mix(in oklab, var(--on-brand) 22%, transparent);
 	}
 
 	.list {
@@ -1017,7 +1194,7 @@
 		width: 18px;
 		height: 18px;
 		border: 2px solid var(--line);
-		border-top-color: var(--brand);
+		border-top-color: var(--ink);
 		border-radius: 50%;
 		animation: spin 0.8s linear infinite;
 	}
@@ -1031,36 +1208,7 @@
 		outline-offset: -2px;
 	}
 
-	.toast {
-		position: fixed;
-		left: 50%;
-		bottom: calc(24px + env(safe-area-inset-bottom));
-		transform: translateX(-50%);
-		z-index: 400;
-		max-width: calc(100% - 32px);
-		padding: 10px 16px;
-		border-radius: 12px;
-		background: var(--ink);
-		color: var(--bg-base);
-		font-size: 14px;
-		pointer-events: none;
-	}
-
-
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.backdrop,
-		.sheet,
-		.toast {
-			animation: none;
-		}
-		.spinner {
-			animation-duration: 2s;
-		}
+	.spinner {
+		flex-shrink: 0;
 	}
 </style>

@@ -148,7 +148,8 @@ previews.rs             Watcher per tool studio_preview (prototipi UI)
 ### 3.2 Frontend Svelte 5 — `src/`
 
 ```
-app.css                 Design system, variabili cromatiche, tipografia e reset
+app.css                 Pagina desktop (finestra fissa, font del terminale, gutter di Monaco); importa lib/styles/studio.css
+lib/styles/studio.css   Design system condiviso con Studio Remote: token, movimento, badge, controlli `.ui-*`, sagoma del composer
 routes/
   +layout.svelte        Inizializzazione tema e listener globali
   +page.svelte          Layout orchestratore principale a 3 colonne, gestione modali e drawer

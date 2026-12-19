@@ -1,4 +1,3 @@
-import { setLocale } from '#lib/paraglide/runtime.js';
 import { REMOTE_FRAME_TOO_LARGE } from '$remote-protocol';
 
 /**
@@ -303,6 +302,22 @@ const DICT = {
 		workDirectivesSelected: '{count} direttive',
 		workDirectiveSelectedSingle: '1 direttiva',
 		workProject: 'Progetto',
+		workProjectChoose: 'Scegli il progetto',
+		undo: 'Annulla',
+		composerAddMenu: 'Allega o salva come lavoro',
+		composerAttachFiles: 'Allega file o foto',
+		composerSubagentsOne: '1 subagente',
+		composerSubagentsMany: '{count} subagenti',
+		saveAsTaskTitle: 'Salva come lavoro',
+		saveAsTaskSub: 'Va in coda senza partire: lo avvii tu quando vuoi',
+		saveAsTaskInto: 'Nella coda di…',
+		saveAsTaskThisChat: 'Questa chat',
+		saveAsTaskQueueEmpty: 'Coda vuota',
+		saveAsTaskImages: '{count} immagini',
+		saveAsTaskMenuDesc: 'Nella coda di un progetto, senza inviare',
+		saveAsTaskMenuEmpty: 'Scrivi prima il testo del lavoro',
+		saveAsTaskImagesOnly: 'Un lavoro in coda porta solo testo e immagini: togli gli altri allegati',
+		saveAsTaskHoldHint: 'Tieni premuto per salvarlo come lavoro in coda',
 		workIsolatedWorktree: 'Nuovo worktree',
 		destStartsInMain: 'Avvia ora parte in Principale.',
 		destMainBusyNewLane: 'Principale è al lavoro: Avvia ora apre un nuovo worktree.',
@@ -686,6 +701,22 @@ const DICT = {
 		workDirectivesSelected: '{count} directives',
 		workDirectiveSelectedSingle: '1 directive',
 		workProject: 'Project',
+		workProjectChoose: 'Choose project',
+		undo: 'Undo',
+		composerAddMenu: 'Attach or save as work',
+		composerAttachFiles: 'Attach files or photos',
+		composerSubagentsOne: '1 subagent',
+		composerSubagentsMany: '{count} subagents',
+		saveAsTaskTitle: 'Save as work',
+		saveAsTaskSub: 'Queued without starting: you start it when you want',
+		saveAsTaskInto: 'Add to the queue of…',
+		saveAsTaskThisChat: 'This chat',
+		saveAsTaskQueueEmpty: 'Empty queue',
+		saveAsTaskImages: '{count} images',
+		saveAsTaskMenuDesc: 'Into a project queue, without sending',
+		saveAsTaskMenuEmpty: 'Write the work first',
+		saveAsTaskImagesOnly: 'Queued work carries only text and images: remove the other attachments',
+		saveAsTaskHoldHint: 'Press and hold to save it as queued work',
 		workIsolatedWorktree: 'New worktree',
 		destStartsInMain: 'Start now starts in Main.',
 		destMainBusyNewLane: 'Main is working: Start now opens a new worktree.',
@@ -801,21 +832,11 @@ function applyDocumentLang(lang: Language): void {
 }
 
 let currentLang: Language = detectLanguage();
-try {
-	setLocale(currentLang, { reload: false });
-} catch {
-	// Paraglide optional fallback
-}
 applyDocumentLang(currentLang);
 
 export function setLanguage(lang: Language): void {
 	currentLang = lang;
 	applyDocumentLang(lang);
-	try {
-		setLocale(lang, { reload: false });
-	} catch {
-		// Paraglide optional fallback
-	}
 }
 
 export function getLanguage(): Language {

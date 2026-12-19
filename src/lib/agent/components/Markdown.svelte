@@ -252,7 +252,10 @@
 		height: 5px;
 		border-radius: var(--radius-full);
 		background: var(--ink-faint);
-		align-self: center;
+		/* Sulla prima riga anche quando la voce va a capo: centrato su un
+		   elemento di piu' righe il punto finiva a meta' paragrafo. */
+		align-self: flex-start;
+		margin-top: calc(0.5lh - 2.5px);
 	}
 
 	.ordered > .list-item::before {

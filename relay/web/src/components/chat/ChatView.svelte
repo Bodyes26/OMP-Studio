@@ -11,7 +11,6 @@
 <script lang="ts">
 	import { t } from '../../i18n.ts';
 	import { tick } from 'svelte';
-	import { prefersReducedMotion } from 'svelte/motion';
 	import { navigation, type LiveChatRoute } from '../../navigation.svelte.ts';
 	import { connection } from '../../connection.svelte.ts';
 	import { workSheet } from '../../work.svelte.ts';
@@ -407,12 +406,10 @@
 	});
 
 	function scrollToAttention(): void {
-		// Il richiamo alla domanda e' utile, ma lo scivolamento e' movimento:
-		// con la preferenza ridotta la vista salta direttamente sulla scheda.
-		attentionEl?.scrollIntoView({
-			behavior: prefersReducedMotion.current ? 'auto' : 'smooth',
-			block: 'center'
-		});
+		// Scorre solo la conversazione (R-REM-27): `scrollIntoView` muoverebbe
+		// anche i contenitori a overflow nascosto e la colonna resterebbe
+		// spostata. Con il movimento ridotto la vista salta sulla scheda.
+		if (attentionEl) transcriptRef?.reveal(attentionEl, 'center');
 	}
 
 	// --- Richieste in altri progetti (R-REM-05) -----------------------------------
@@ -795,6 +792,10 @@
 	}
 
 	const showContextRow = $derived(Boolean(lane?.agent.context) && canSessionControl);
+	// Subagenti al lavoro per il richiamo del composer (R-REM-33, CMP-071).
+	const runningSubagents = $derived(
+		(sessionSnapshot?.subagents ?? []).filter((s) => s.status === 'running' || s.status === 'working').length
+	);
 	const hideChatColumn = $derived(isWide && preview.isOpen && expandPreview);
 </script>
 
@@ -900,12 +901,13 @@
 
 				{#if pendingAttention && attentionPosition !== 'visible'}
 					<button type="button" class="ask-pill" onclick={scrollToAttention} data-testid="ask-pill" transition:popFloat>
+						<span class="ask-ping" aria-hidden="true"></span>
+						<span>{t('chatAskPending')}</span>
 						{#if attentionPosition === 'above'}
 							<IconArrowUp />
 						{:else}
 							<IconArrowDown />
 						{/if}
-						<span>{t('chatAskPending')}</span>
 					</button>
 				{/if}
 
@@ -917,7 +919,7 @@
 							<span>{notice.text}</span>
 						</span>
 						<button type="button" class="notice-open" onclick={openNotice}>{t('chatNoticeOpen')}</button>
-						<button type="button" class="icon-btn small" onclick={() => (notice = null)} aria-label={t('close')}>
+						<button type="button" class="icon-btn" onclick={() => (notice = null)} aria-label={t('close')}>
 							<IconClose />
 						</button>
 					</div>
@@ -975,6 +977,10 @@
 							projectId={route.projectId}
 							laneId={wireLaneId}
 							{connection}
+							statusText={lane?.agent.activity?.text ?? null}
+							subagentCount={runningSubagents}
+							canSaveTask={hostFeatures.includes('task_edit')}
+							onOpenSteps={() => transcriptRef?.openLatestSteps()}
 							onNotice={(_variant, msg) => {
 								errorMessage = msg;
 							}}
@@ -992,18 +998,19 @@
 	</div>
 
 	{#if sheet === 'menu' || sheet === 'branches'}
-		<div class="backdrop" transition:scrim role="presentation" onclick={(e) => { if (e.target === e.currentTarget) sheet = null; }}>
+		<div class="remote-backdrop backdrop" transition:scrim role="presentation" onclick={(e) => { if (e.target === e.currentTarget) sheet = null; }}>
 			<div
-				class="sheet"
+				class="remote-sheet sheet"
 				transition:bottomSheet
+				role="dialog"
 				aria-modal="true"
 				aria-label={sheet === 'menu' ? t('chatMenu') : t('chatMenuBranches')}
 			>
-				<div class="grip" aria-hidden="true"></div>
+				<div class="remote-grip" aria-hidden="true"></div>
 				{#if sheet === 'menu'}
 					<div class="sheet-head">
-						<h2>{viewProject?.name ?? ''}</h2>
-						<span class="sheet-sub">{branchLabel}</span>
+						<h2 class="remote-sheet-title">{viewProject?.name ?? ''}</h2>
+						<span class="remote-sheet-sub">{branchLabel}</span>
 					</div>
 					<div class="menu-list">
 						{#each menuItems as item (item.id)}
@@ -1025,8 +1032,8 @@
 					</div>
 				{:else}
 					<div class="sheet-head">
-						<h2>{t('chatMenuBranches')}</h2>
-						<span class="sheet-sub">{viewProject?.name ?? ''}</span>
+						<h2 class="remote-sheet-title">{t('chatMenuBranches')}</h2>
+						<span class="remote-sheet-sub">{viewProject?.name ?? ''}</span>
 					</div>
 					<div class="menu-list">
 						{#each project?.lanes ?? [] as candidate (candidate.id)}
@@ -1087,20 +1094,27 @@
 		flex-direction: column;
 		/* Ogni cambio di ramo o di sessione monta una chat nuova: il testo
 		   compare invece di sostituirsi di scatto sotto il pollice. */
-		animation: chat-route-in 160ms var(--ease-out) both;
+		animation: chat-route-in var(--dur-slow) var(--ease-reveal) backwards;
 		min-width: 0;
-		overflow: hidden;
+		/* `clip` e non `hidden`: un contenitore che non scorre non puo' essere
+		   spostato da nessuno script, e la colonna resta ferma (R-REM-27). */
+		overflow: clip;
+		/* Notch di lato in orizzontale: intestazione e composer restano visibili. */
+		padding-left: env(safe-area-inset-left, 0px);
+		padding-right: env(safe-area-inset-right, 0px);
 	}
 
 	/* ------------------------------------------------ Intestazione a una riga */
 
+	/* Testata fusa con la tela, come le testate delle viste di Studio: stesso
+	   pozzo della conversazione e un filo sotto (R-REM-04, una riga). */
 	.chat-bar {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: 2px;
 		min-height: 52px;
-		padding: 4px 6px;
-		background: var(--bg-raised);
+		padding: 4px;
+		background: var(--bg-sunken);
 		border-bottom: 1px solid var(--line);
 		flex-shrink: 0;
 	}
@@ -1113,22 +1127,23 @@
 		height: 44px;
 		flex-shrink: 0;
 		border: none;
-		border-radius: 12px;
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
 		--icon-size: 20px;
-	}
-
-	.icon-btn.small {
-		width: 36px;
-		height: 36px;
-		--icon-size: 16px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out);
 	}
 
 	.icon-btn:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
+	}
+
+	.icon-btn:active {
+		background: var(--bg-active);
 	}
 
 	.icon-btn:focus-visible,
@@ -1150,12 +1165,13 @@
 		gap: 1px;
 		padding: 4px 6px;
 		border: none;
-		border-radius: 10px;
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink);
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
 	.bar-title:disabled {
@@ -1168,8 +1184,9 @@
 
 	.bar-project {
 		max-width: 100%;
-		font-size: 16px;
-		font-weight: 650;
+		font-size: var(--text-title);
+		font-weight: 600;
+		letter-spacing: -0.01em;
 		line-height: 1.25;
 		white-space: nowrap;
 		overflow: hidden;
@@ -1262,8 +1279,9 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 36px;
-		height: 36px;
+		width: 44px;
+		height: 44px;
+		border-radius: var(--radius-md);
 		border: none;
 		background: transparent;
 		color: inherit;
@@ -1278,7 +1296,7 @@
 		flex: 1;
 		min-height: 0;
 		display: flex;
-		overflow: hidden;
+		overflow: clip;
 	}
 
 	.chat-column {
@@ -1287,7 +1305,7 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
-		overflow: hidden;
+		overflow: clip;
 	}
 
 	.chat-column.hidden {
@@ -1307,7 +1325,7 @@
 		flex-direction: column;
 		min-height: 0;
 		min-width: 0;
-		overflow: hidden;
+		overflow: clip;
 	}
 
 	.attention-inline {
@@ -1315,6 +1333,8 @@
 		scroll-margin: 16px;
 	}
 
+	/* Richiamo della domanda: la riga d'attenzione del vassoio di Studio (fondo
+	   ambra al 15%, punto con ping) come pillola galleggiante «in fondo». */
 	.ask-pill {
 		position: absolute;
 		left: 50%;
@@ -1322,20 +1342,56 @@
 		transform: translateX(-50%);
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		min-height: 40px;
-		padding: 0 16px;
-		border: 1px solid color-mix(in oklab, var(--warn) 40%, transparent);
-		border-radius: 20px;
-		background: color-mix(in oklab, var(--warn) 14%, var(--bg-raised));
+		gap: 8px;
+		min-height: 44px;
+		max-width: calc(100% - 24px);
+		padding: 0 14px 0 16px;
+		border: 1px solid color-mix(in oklab, var(--warn) 32%, var(--line));
+		border-radius: var(--radius-full);
+		background: color-mix(in oklch, var(--warn) 15%, var(--bg-overlay));
 		color: var(--ink);
 		font: inherit;
 		font-size: var(--text-label);
 		font-weight: 560;
-		box-shadow: var(--shadow-raise);
+		white-space: nowrap;
+		box-shadow: var(--shadow-overlay);
 		cursor: pointer;
 		z-index: 5;
 		--icon-size: 15px;
+		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.ask-pill:hover {
+		background: color-mix(in oklch, var(--warn) 22%, var(--bg-overlay));
+	}
+
+	.ask-ping {
+		position: relative;
+		width: 8px;
+		height: 8px;
+		flex-shrink: 0;
+		border-radius: var(--radius-full);
+		background: var(--warn-glyph, var(--warn));
+	}
+
+	.ask-ping::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: inherit;
+		background: inherit;
+		animation: ask-ping 1.8s var(--ease-out) infinite;
+	}
+
+	@keyframes ask-ping {
+		from {
+			opacity: 0.55;
+			transform: scale(1);
+		}
+		to {
+			opacity: 0;
+			transform: scale(2.6);
+		}
 	}
 
 	.notice {
@@ -1346,10 +1402,10 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 6px 4px 6px 12px;
+		padding: 0 0 0 12px;
 		border: 1px solid var(--line-strong);
-		border-radius: 14px;
-		background: var(--bg-raised);
+		border-radius: var(--radius-lg);
+		background: var(--bg-overlay);
 		box-shadow: var(--shadow-overlay);
 		z-index: 6;
 	}
@@ -1383,25 +1439,31 @@
 	}
 
 	.notice-open {
-		min-height: 36px;
+		min-height: 44px;
 		padding: 0 12px;
-		border: 1px solid var(--line-strong);
-		border-radius: 10px;
+		border: none;
+		border-radius: var(--radius-md);
 		background: transparent;
-		color: var(--ink);
+		color: var(--brand-ink);
 		font: inherit;
-		font-size: var(--text-caption);
+		font-size: var(--text-label);
 		font-weight: 600;
 		cursor: pointer;
 		flex-shrink: 0;
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
+	.notice-open:hover {
+		background: var(--bg-hover);
+	}
 
 	/* ------------------------------------------------ Piede: composer o esito */
 
+	/* Sopra la barra home resta solo l'area sicura: con la tastiera aperta
+	   `--safe-bottom` vale zero e il composer poggia sulla tastiera. */
 	.chat-footer {
 		flex-shrink: 0;
-		padding: 6px 8px calc(8px + var(--safe-bottom, 0px));
+		padding: 5px 8px max(5px, var(--safe-bottom, 0px));
 		background: var(--bg-sunken);
 	}
 
@@ -1426,16 +1488,22 @@
 	}
 
 	.endbar-btn {
-		min-height: 40px;
+		min-height: 44px;
 		padding: 0 14px;
 		border: none;
-		border-radius: 12px;
-		background: var(--brand-ink);
-		color: var(--bg-base);
+		border-radius: var(--radius-md);
+		background: var(--brand);
+		color: var(--on-brand);
 		font: inherit;
+		font-size: var(--text-label);
 		font-weight: 600;
 		cursor: pointer;
 		flex-shrink: 0;
+		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.endbar-btn:hover:not(:disabled) {
+		background: color-mix(in oklab, var(--brand) 88%, var(--ink));
 	}
 
 	.endbar-btn:disabled {
@@ -1445,63 +1513,26 @@
 
 	/* ------------------------------------------------ Fogli */
 
+	/* Superficie, velo e maniglia: famiglia comune dei pannelli (R-REM-31). */
 	.backdrop {
-		position: fixed;
-		inset: 0;
 		z-index: 50;
-		background: color-mix(in oklch, var(--ink) 35%, transparent);
-		display: flex;
-		align-items: flex-end;
-		justify-content: center;
-	}
-
-	.sheet {
-		width: 100%;
-		max-width: 560px;
-		max-height: min(80dvh, var(--app-height, 100dvh));
-		display: flex;
-		flex-direction: column;
-		background: var(--bg-raised);
-		border-radius: 18px 18px 0 0;
-		padding: 8px 12px calc(12px + env(safe-area-inset-bottom));
-		box-shadow: var(--shadow-overlay);
-	}
-
-	.grip {
-		width: 36px;
-		height: 5px;
-		border-radius: 3px;
-		background: var(--line-strong);
-		margin: 0 auto 8px;
-		flex-shrink: 0;
 	}
 
 	.sheet-head {
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		padding: 4px 6px 10px;
+		padding: 2px 6px 10px;
 		border-bottom: 1px solid var(--line);
-	}
-
-	.sheet-head h2 {
-		margin: 0;
-		font-size: 17px;
-		font-weight: 650;
-		color: var(--ink);
-	}
-
-	.sheet-sub {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
 	}
 
 	.menu-list {
 		display: flex;
 		flex-direction: column;
+		gap: 1px;
 		overflow-y: auto;
 		padding-top: 4px;
-		animation: menu-list-in 150ms var(--ease-out) both;
+		animation: menu-list-in var(--dur-menu) var(--ease-reveal) backwards;
 	}
 
 	/* Anche il passaggio menu -> rami resta dentro lo stesso foglio: senza
@@ -1510,6 +1541,7 @@
 		from {
 			opacity: 0;
 			transform: translate3d(0, 6px, 0);
+			filter: blur(3px);
 		}
 	}
 
@@ -1523,7 +1555,8 @@
 	   globale del foglio non copre i fogli che vorrebbero muoversi comunque. */
 	@media (prefers-reduced-motion: reduce) {
 		.chat-view,
-		.menu-list {
+		.menu-list,
+		.ask-ping::after {
 			animation: none;
 		}
 	}
@@ -1535,11 +1568,11 @@
 		min-height: 52px;
 		padding: 8px 10px;
 		border: none;
-		border-radius: 12px;
+		border-radius: var(--radius-md);
 		background: transparent;
 		color: var(--ink);
 		font: inherit;
-		font-size: 16px;
+		font-size: var(--text-chat);
 		text-align: left;
 		cursor: pointer;
 		transition: background-color var(--dur-fast) var(--ease-out);
@@ -1579,17 +1612,19 @@
 
 	/* ------------------------------------------------ Immagine a schermo intero */
 
+	/* Foto a schermo intero sul pozzo del tema; niente 100vw, che sui browser
+	   con la barra di scorrimento visibile allargherebbe la pagina (R-REM-27). */
 	.image-modal {
 		position: fixed;
 		inset: 0;
-		z-index: 9999;
-		background: rgba(0, 0, 0, 0.82);
+		z-index: var(--z-dialog);
+		background: color-mix(in oklab, var(--bg-sunken) 94%, transparent);
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		padding: var(--space-4);
-		width: 100vw;
-		height: 100dvh;
+		width: 100%;
+		height: 100%;
 		max-width: none;
 		max-height: none;
 		border: 0;
@@ -1597,16 +1632,21 @@
 		box-sizing: border-box;
 	}
 
+	.image-modal::backdrop {
+		background: var(--backdrop);
+	}
+
 	.image-modal-close {
 		position: absolute;
-		top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
-		right: var(--space-4);
+		top: calc(var(--space-3) + env(safe-area-inset-top, 0px));
+		right: calc(var(--space-3) + env(safe-area-inset-right, 0px));
 		width: 44px;
 		height: 44px;
-		border-radius: 50%;
-		background: rgba(255, 255, 255, 0.15);
-		border: none;
-		color: #fff;
+		border-radius: var(--radius-full);
+		background: var(--bg-overlay);
+		border: 1px solid var(--line);
+		box-shadow: var(--shadow-overlay);
+		color: var(--ink);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -1621,11 +1661,4 @@
 		border-radius: var(--radius-md);
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.backdrop,
-		.sheet,
-		.notice {
-			animation: none;
-		}
-	}
 </style>

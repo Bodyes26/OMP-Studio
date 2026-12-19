@@ -255,11 +255,66 @@
 {/if}
 
 <style>
+	/* Ruolo a larghezza fissa e modello che riempie il resto: cambiare ruolo,
+	   modello o thinking non sposta i controlli vicini (CMP-067, R-REM-32). */
 	.config-chips.inline-layout {
-		display: inline-flex;
+		display: flex;
 		align-items: center;
 		gap: 6px;
+		width: 100%;
 		min-width: 0;
+	}
+
+	.config-chips.inline-layout > :global(.menu-button-container) {
+		flex: none;
+		min-width: 0;
+	}
+
+	.config-chips.inline-layout > :global(.menu-button-container:last-child) {
+		flex: 1 1 auto;
+	}
+
+	/* Solo il wrapper del trigger: il popover vive nello stesso sottoalbero e
+	   i suoi tooltip (capacita' dei modelli) devono restare alla loro misura. */
+	.config-chips.inline-layout > :global(.menu-button-container > .tooltip-wrapper) {
+		display: flex;
+		width: 100%;
+		min-width: 0;
+	}
+
+	.config-chips.inline-layout :global(.menu-button.composer-chip) {
+		width: 100%;
+		height: 44px;
+		min-width: 0;
+		gap: 6px;
+		padding: 0 10px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		font-size: var(--text-label);
+		font-weight: 500;
+	}
+
+	.config-chips.inline-layout :global(.menu-button.composer-chip.active) {
+		background: var(--bg-active);
+		border-color: var(--line-strong);
+	}
+
+	.config-chips.inline-layout .role-name {
+		min-inline-size: 7ch;
+		max-inline-size: 10ch;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		text-align: left;
+	}
+
+	.config-chips.inline-layout .model-name-label {
+		flex: 1;
+		min-width: 0;
+		max-width: none;
+		text-align: left;
 	}
 
 	.cfg-pill {
@@ -321,8 +376,9 @@
 		flex-shrink: 0;
 	}
 
+	/* Tinta d'identita' del ruolo sulla rampa dei progetti, come nel menu di Studio. */
 	.role-dot.has-hue {
-		background: hsl(var(--role-h) 70% 55%);
+		background: oklch(var(--proj-l-ink) var(--proj-c-ink) var(--role-h));
 	}
 
 	.role-name {
@@ -367,13 +423,44 @@
 		min-height: 0;
 	}
 
+	/* Sul telefono ruolo e modello si aprono come i pannelli dal basso di
+	   Remote (R-REM-31): stessa superficie, maniglia, velo e area sicura. Il
+	   popover resta quello di Studio; cambia solo dove si appoggia. */
 	@media (max-width: 480px) {
-		:global(.menu-popover:has(.remote-model-picker)) {
-			width: calc(100vw - 24px) !important;
-			max-height: calc(100dvh - 24px);
+		:global(.menu-popover:has(.remote-model-picker)),
+		:global(.menu-popover:has(.role-menu-container)) {
+			top: auto !important;
+			left: 0 !important;
+			right: 0 !important;
+			bottom: calc(100dvh - var(--app-top, 0px) - var(--app-height, 100dvh)) !important;
+			width: 100% !important;
+			max-width: none !important;
+			max-height: min(88dvh, calc(var(--app-height, 100dvh) - env(safe-area-inset-top, 0px) - 8px)) !important;
+			padding-bottom: var(--safe-bottom, 0px);
+			background: var(--bg-overlay);
+			border-bottom: 0;
+			border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+		}
+		:global(.menu-popover:has(.remote-model-picker))::before,
+		:global(.menu-popover:has(.role-menu-container))::before {
+			content: '';
+			display: block;
+			width: 36px;
+			height: 5px;
+			margin: 8px auto 4px;
+			border-radius: var(--radius-full);
+			background: var(--line-strong);
+		}
+		:global(.menu-popover:has(.remote-model-picker))::backdrop,
+		:global(.menu-popover:has(.role-menu-container))::backdrop {
+			background: var(--backdrop);
+		}
+		:global(.menu-popover:has(.role-menu-container) .role-item),
+		:global(.menu-popover:has(.role-menu-container) [role='option']) {
+			min-height: 48px;
 		}
 		.remote-model-picker {
-			height: min(560px, calc(100dvh - 48px));
+			height: min(560px, calc(var(--app-height, 100dvh) - 48px));
 		}
 		.remote-model-picker :global(.model-picker-list) {
 			display: contents;
@@ -420,10 +507,4 @@
 		}
 	}
 
-	@media (pointer: coarse) {
-		:global(.composer-chip) {
-			height: 36px;
-			padding: 0 var(--space-2);
-		}
-	}
 </style>

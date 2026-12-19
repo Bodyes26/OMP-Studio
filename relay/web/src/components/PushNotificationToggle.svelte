@@ -265,7 +265,8 @@
 
 	.push-action-btn {
 		align-self: flex-start;
-		height: 32px;
+		min-height: 44px;
+		height: auto;
 		padding: 0 12px;
 		font-size: var(--text-caption);
 		gap: 6px;

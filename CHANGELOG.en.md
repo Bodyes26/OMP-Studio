@@ -13,6 +13,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- Studio Remote: queueing is quick. In New work, "Queue work" saves with one tap (scheduling sits in the arrow next to it) and always asks for the project; from the chat, "+" → "Save as work", or holding Send, queues text, images, role and model without sending them. "Undo" removes the work and gives the draft back (R-REM-35, R-REM-36).
 - While the Lab agent waits for the brief, you can review and approve it (keeping the history or compacting), request changes or close it right from the main chat. The Lab agent resumes from your choice without switching chats or automatic approvals (R-LAB-09).
 - On startup, Studio announces and opens the restored project's active session on another machine, even if the connection takes a while (R-MI-91).
 - An empty chat now offers the project's saved tasks under the full composer, with model, quick undoable scheduling, confirmed start and a topic board. Select tasks to reference, discuss or prepare them as one task with a cheaper model, without running it and keeping the originals queued (CMP-062…066).
@@ -35,6 +36,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- Studio Remote now has the new Studio look and keeps following it: colors, type, radii, shadows and motion come from the same source as the desktop (R-REM-26). 16 px composer with a single action button (Stop while the agent works and the field is empty, Send as soon as you type), fixed-width role and model, turn status and subagents only while typing, flat bubbles, 16 px questions, one family of bottom sheets (role and model included), controls of at least 44 px and 17 px project names (R-REM-28…34).
 - The agent's question takes the composer's place in the same frame, and goal, todos, subagents and queue live in the composer's top edge instead of a separate bar; no more zero counters.
 - New default column order: Files, Agent, Editor (CMP-009).
 - No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
@@ -60,6 +62,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- Studio Remote: answering a question or coming back from a preview no longer widens the chat (R-REM-27); the saved-work notice no longer hides behind the chat; role, model and question menus follow the PWA language; some Inter glyphs are no longer blocked.
+- In answer lists the bullet stays on the first line when an item wraps.
 - Chat no longer freezes when the scrollbar updates its markers as you open a session or send a message (CMP-073).
 - The composer tray shows subagents started in the background even when another window attached to the same session had turned updates off (CMP-071).
 - Typing in the `/loop` menu fields no longer jumps the cursor back to the prompt.

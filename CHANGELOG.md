@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- Studio Remote: salvare in coda è rapido. In Nuovo lavoro «Metti in coda» salva con un tocco (la programmazione è nella freccia accanto) e chiede sempre il progetto; dalla chat «+» → «Salva come lavoro», o Invio tenuto premuto, porta testo, immagini, ruolo e modello in coda senza inviarli. «Annulla» toglie il lavoro e restituisce la bozza (R-REM-35, R-REM-36).
 - Mentre l'agente del Laboratorio aspetta il brief, puoi rivederlo, approvarlo conservando la cronologia oppure con compattazione, chiedere modifiche o chiuderlo direttamente dalla chat principale. L'agente Lab riparte dalla scelta fatta, senza cambiare chat né approvazioni automatiche (R-LAB-09).
 - All'avvio Studio segnala e apre la sessione in corso su un'altra macchina per il progetto ripristinato, anche se il collegamento arriva dopo (R-MI-91).
 - Nella chat vuota il composer completo propone i task salvati del progetto: modello sulla riga, programmazione rapida annullabile, avvio con conferma e bacheca per argomento. Puoi selezionare più task per citarli, discuterli o prepararne uno unico con un modello economico, senza eseguirlo e lasciando in coda gli originali (CMP-062…066).
@@ -35,6 +36,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- Studio Remote ha la grafica del nuovo Studio e la segue da sola: colori, testo, raggi, ombre e animazioni arrivano dalla stessa fonte del desktop (R-REM-26). Composer a 16 px con un solo tasto d'azione (Stop finché l'agente lavora e il campo è vuoto, Invio appena scrivi), ruolo e modello a larghezza fissa, stato del turno e subagenti solo mentre scrivi, bolle senza ombra, domande a 16 px, pannelli dal basso tutti uguali (anche ruolo e modello), comandi da almeno 44 px e nomi dei progetti a 17 px (R-REM-28…34).
 - La domanda dell'agente prende il posto del composer nello stesso riquadro, e obiettivo, todo, subagenti e coda vivono nel bordo superiore del composer invece che in una barra separata; niente più contatori a zero.
 - Nuovo ordine predefinito delle colonne: File, Agente, Editor (CMP-009).
 - Nessun limite di agenti simultanei: il terzo agente parte subito, senza conferma e senza coda (RAM-002).
@@ -60,6 +62,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Studio Remote: rispondendo a una domanda o tornando da un'anteprima la chat non si allarga più (R-REM-27); l'avviso di lavoro salvato non resta più nascosto dietro la chat; i menu di ruolo, modello e domanda sono in italiano quando la PWA è in italiano; alcuni caratteri di Inter non vengono più bloccati.
+- Negli elenchi delle risposte il punto resta sulla prima riga anche quando la voce va a capo.
 - La chat non si blocca più quando la barra di scorrimento aggiorna le tacche all'apertura di una sessione o all'invio di un messaggio (CMP-073).
 - Il vassoio del composer mostra i subagenti avviati in background anche quando un'altra finestra collegata alla stessa sessione aveva spento gli aggiornamenti (CMP-071).
 - Scrivendo nei campi del menu `/loop` il cursore non salta più nel prompt.

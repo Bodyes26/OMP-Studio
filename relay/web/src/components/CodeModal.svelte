@@ -73,6 +73,7 @@
 		aria-modal="true"
 		tabindex="-1"
 	>
+		<div class="remote-grip" aria-hidden="true"></div>
 		<div class="sheet-header">
 			<div class="header-main">
 				<h3 class="sheet-title">
@@ -150,29 +151,51 @@
 <style>
 	.sheet-backdrop {
 		position: fixed;
-		inset: 0;
+		top: var(--app-top, 0px);
+		left: 0;
+		right: 0;
+		height: var(--app-height, 100dvh);
 		background: var(--backdrop);
-		backdrop-filter: blur(8px);
-		-webkit-backdrop-filter: blur(8px);
 		z-index: 210;
 		display: flex;
-		align-items: center;
+		align-items: flex-end;
 		justify-content: center;
-		padding: var(--space-4);
+		padding: 0;
 	}
 
 	.sheet-surface {
 		width: 100%;
+		padding-top: 6px;
 		max-width: 440px;
 		background: var(--bg-overlay);
 		border: 1px solid var(--line-strong);
+		border-bottom: 0;
 		box-shadow: var(--shadow-overlay);
-		border-radius: var(--radius-xl);
+		border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
 		display: flex;
 		flex-direction: column;
 		max-height: calc(var(--app-height, 100dvh) - 32px);
 		padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
 		overflow: hidden;
+	}
+
+	/* Sul telefono sale dal fondo come gli altri pannelli (R-REM-31); sugli
+	   schermi larghi e' il dialogo centrato di Studio. */
+	@media (min-width: 640px) {
+		.sheet-backdrop {
+			align-items: center;
+			padding: var(--space-4);
+		}
+
+		.sheet-surface {
+			padding-top: 0;
+			border-radius: var(--radius-lg);
+			border-bottom: 1px solid var(--line-strong);
+		}
+
+		.sheet-surface > :global(.remote-grip) {
+			display: none;
+		}
 	}
 
 	.sheet-header {
@@ -192,7 +215,7 @@
 	}
 
 	.sheet-title {
-		font-size: var(--text-label);
+		font-size: 17px;
 		font-weight: 600;
 		color: var(--ink);
 		margin: 0;
@@ -207,8 +230,10 @@
 	}
 
 	.close-icon-btn {
-		width: 32px;
-		height: 32px;
+		width: 44px;
+		height: 44px;
+		margin: -6px -8px -6px 0;
+		padding: 0;
 		--icon-size: 16px;
 		flex-shrink: 0;
 	}

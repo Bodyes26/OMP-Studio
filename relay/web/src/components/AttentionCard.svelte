@@ -671,10 +671,11 @@
 		min-width: 0;
 	}
 
+	/* Scheda domanda di Studio: superficie da conversazione a 16 px (R-REM-34). */
 	.attention-card {
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-xl);
+		border-radius: var(--radius-2xl);
 		box-shadow: var(--shadow-raise);
 		padding: var(--space-4);
 		display: flex;
@@ -795,10 +796,13 @@
 		z-index: 1;
 	}
 
-	@media (pointer: coarse) {
+	@media (pointer: coarse), (max-width: 480px) {
 		.context-toggle-btn {
-			height: 36px;
+			height: 44px;
 			padding: 0 var(--space-2);
+		}
+		.ask-step {
+			min-height: 44px;
 		}
 	}
 

@@ -187,7 +187,7 @@
 
 	.task-row:hover,
 	.task-row:focus-visible {
-		background: var(--bg-hover, rgba(0, 0, 0, 0.03));
+		background: var(--bg-hover);
 	}
 
 	.task-info {
@@ -254,7 +254,7 @@
 	}
 
 	.role-dot.has-hue {
-		background: hsl(var(--role-h) 70% 55%);
+		background: oklch(var(--proj-l-ink) var(--proj-c-ink) var(--role-h));
 	}
 
 	.model-name {

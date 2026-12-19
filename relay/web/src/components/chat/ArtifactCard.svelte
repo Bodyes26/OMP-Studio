@@ -135,8 +135,8 @@
 	}
 
 	.artifact-card:hover {
-		border-color: var(--focus-ring, var(--line-strong, #888));
-		background: var(--bg-hover, rgba(255, 255, 255, 0.04));
+		border-color: var(--focus-ring, var(--line-strong));
+		background: var(--bg-hover);
 	}
 
 	.artifact-card:active {
@@ -156,24 +156,24 @@
 		align-items: center;
 		justify-content: center;
 		border-radius: var(--radius-sm, 6px);
-		background: var(--bg-sunken, rgba(0, 0, 0, 0.15));
+		background: var(--bg-sunken);
 		border: 1px solid var(--line);
 		color: var(--ink-muted);
 	}
 
 	.kind-mermaid .artifact-icon-box {
-		color: var(--brand);
+		color: var(--brand-ink);
 		background: color-mix(in oklch, var(--brand) 12%, transparent);
 	}
 
 	.kind-svg .artifact-icon-box {
-		color: #10b981;
-		background: color-mix(in srgb, #10b981 12%, transparent);
+		color: var(--ink-muted);
+		background: var(--line);
 	}
 
 	.kind-html .artifact-icon-box {
-		color: #f59e0b;
-		background: color-mix(in srgb, #f59e0b 12%, transparent);
+		color: var(--ink-muted);
+		background: var(--line);
 	}
 
 	.artifact-info {
@@ -199,15 +199,15 @@
 	}
 
 	.kind-mermaid .artifact-badge {
-		color: var(--brand);
+		color: var(--brand-ink);
 	}
 
 	.kind-svg .artifact-badge {
-		color: #10b981;
+		color: var(--ink-muted);
 	}
 
 	.kind-html .artifact-badge {
-		color: #f59e0b;
+		color: var(--ink-muted);
 	}
 
 	.artifact-size {
