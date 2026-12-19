@@ -60,6 +60,12 @@ Le fonti complete sono nella conversazione di progetto del 2026-11-01 e nel diar
 | R-REM-26 | Attivo, approvato il 2026-12-19 (F13) | Non iniziata | Non verificato |
 | R-REM-27 | Attivo, segnalato e approvato il 2026-12-19 (F13) | Corretto solo nell'anteprima `proto/remote-mobile-chat-review.html`; PWA non toccata | 2026-12-19, WebKit con scrollbar classiche: prima della correzione, al ritorno dall'anteprima, contenuto largo 390 px in un'area da 375 (bolla spostata di 15 px); dopo, larghezza identica dopo richiamo, risposta, anteprima e cambio di ramo. PWA reale e iPhone da provare |
 | R-REM-28 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima | Non verificato |
+| R-REM-29 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
+| R-REM-30 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
+| R-REM-31 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
+| R-REM-32 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
+| R-REM-33 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
+| R-REM-34 | Attivo, approvato il 2026-12-19 (F13) | Solo anteprima, da rivedere | Non verificato |
 
 «Solo anteprima» significa che il comportamento è stato esercitato nel prototipo con dati simulati (vedi «Prove sull'anteprima»), non nell'app reale. «Codice scritto» significa che l'implementazione esiste ma, per scelta dell'utente del 2026-11-01 («non fare test»), non sono stati scritti test nuovi né fatte prove nel browser o sul telefono. Per la Nightly del 2026-11-02 sono passati i controlli di pubblicazione (`npm run check`, `npm test`, `npm run check:commands`, `cargo test`; in `relay/` `bun run check`, `bun run check:web`, `bun test`, `bun run build:web`): provano che il codice compila e non rompe le suite esistenti, non gli scenari di accettazione. Quegli scenari, insieme a ricarica della PWA, animazioni, barra di stato e scorrimento della chat, sono stati confermati dall'utente il 2026-11-09 sull'app («ho provato tutto funziona»).
 
@@ -401,6 +407,26 @@ Causa trovata nell'anteprima: la conversazione nascosta con `display: none` e po
 Nell'elenco dei progetti il nome è 17 px con peso 600 e la riga di stato 14 px, come nell'anteprima B del Gate R48. I rami nell'espansione restano un gradino sotto (15 px).
 
 **Accettazione:** a 320 px nome e stato restano su una riga ciascuno con ellissi, senza scorrimento orizzontale.
+
+### Scelte del modulo del 2026-12-19
+
+Modulo della stessa sessione, proposte preselezionate tutte confermate. Prossimo passo scelto: «Aggiornare prima l'anteprima con queste scelte e rivederla»; la PWA non va toccata prima della revisione.
+
+**R-REM-29 — Composer come Studio, un solo pulsante d'azione.** Contorno a 16 px con ombra di aggancio e anello d'accento al fuoco; Invio neutro (colore del testo). Nota dell'utente: «il pulsante di stop c'è solo se l'agente sta lavorando e io non sto scrivendo nulla. Il pulsante di invio compare se l'agente è fermo o se sto scrivendo qualcosa». Mai Stop e Invio insieme, mai un Invio disabilitato accanto a Stop; il passaggio fra i due è animato e immediato a movimento ridotto. Precisa R-REM-06 («Restano [...] Stop»).
+**Accettazione:** agente al lavoro e campo vuoto: solo Stop; si scrive una lettera: solo Invio, in coda o reindirizzato secondo la scelta; si cancella il testo: torna Stop. Agente fermo: solo Invio.
+**Da chiarire nella revisione:** con una bozza scritta, Stop non è raggiungibile finché il campo non torna vuoto.
+
+**R-REM-30 — Misure touch.** Almeno 44 px per allegati, Invio, Stop, chip di ruolo e modello, «In coda | Reindirizza», riga dei passaggi, opzioni della domanda e pulsanti delle Impostazioni.
+
+**R-REM-31 — Una sola famiglia di pannelli.** Tutti i pannelli dal basso (menu, rami, ruolo, modello, macchine, quote, nuovo lavoro, progetto, impostazioni) hanno fondo sovrapposto, raggio 16 in alto, bordo marcato e maniglia.
+
+**R-REM-32 — Strumenti a 320 px.** Ruolo e modello hanno larghezza fissa e non spostano i controlli vicini (CMP-067 sul telefono); sotto 360 px «In coda | Reindirizza» va su una riga sua a tutta larghezza. Nessuno scorrimento orizzontale a 320 px con gli strumenti aperti.
+
+**R-REM-33 — Stato dell'agente al fuoco.** Mentre si scrive, la riga degli strumenti mostra lo stato del turno troncato e «N subagenti ›»; a riposo lo stato resta nel transcript. Adatta CMP-070 senza violare R-REM-04.
+
+**R-REM-34 — Messaggi.** Bolla dell'utente senza ombra, scheda della domanda a raggio 16, nessun colore scritto a mano (Stop, sfondi `rgba`, colori dei tipi di anteprima): solo valori condivisi (R-REM-26).
+
+**Precisazione di R-REM-04 (2026-12-19).** I limiti di 700 px a 390×844 e 520 px a 375×667 valgono sul viewport CSS senza aree sicure. Nell'app installata si misura l'area utile, aree sicure escluse, meno intestazione e composer.
 
 ---
 
