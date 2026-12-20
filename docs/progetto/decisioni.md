@@ -113,3 +113,5 @@ Home e storico (S26, CMP-063, RSE-001…007) — Maurizio chiede «recupera ulti
 Git / GitHub Actions — Maurizio consulta GitHub «quasi ogni volta che rilasciamo una Nightly» per vedere in tempo reale se la build fallisce. Mostrare in Studio avanzamento ed esito delle Actions senza dover aprire il sito. Distinguere le esecuzioni GitHub dalla pubblicazione locale. [sessione 01a292af]
 
 GitHub Actions — Approvata D: monitoraggio configurabile per progetto, con scelta dei workflow, degli esiti e dei canali (anche Companion e Remote). Per OMP Studio comportamento iniziale C: notificare sia il successo sia il fallimento. Non estendere automaticamente questa preferenza agli altri progetti. [sessione 01a292af]
+
+Storico Git — Il caso abituale è «fissa quello che hai rotto in questa versione», non tornare indietro. Maurizio vuole riconoscere la versione e chiedere la correzione in chat, senza azioni suggerite sulla voce. Il ripristino resta un intento distinto, da non dedurre dalla segnalazione di un problema. [sessione 01a292af]
