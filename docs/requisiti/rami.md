@@ -51,6 +51,17 @@ Utente: «modifiche del ramo l'avrei visto nella colonna Git», «altri progetti
 
 **RAM-022 · attivo · 2026-12-15.** Utente: «non avevo poi modo di tornare al main se non con la combinazione ctrl+alt+->». Con un Lab aperto dall'agente, anche senza dati Git o durante il caricamento, la prima scheda permette di tornare alla chat della copia principale con un clic, senza checkout. Quando arriva HEAD la scheda mostra il ramo effettivo o HEAD staccato, una sola volta.
 
+### Git e storico delle sessioni — 2026-12-20
+
+Fonte: sessione 01a292af, «Sì, sono d'accordo con te su C» e «un prototipo in HTML». Direzione approvata per la simulazione in main, non implementazione o verifica nell'app.
+
+| ID | Stato | Requisito | Scenario |
+|---|---|---|---|
+| RAM-023 | attivo | Nella colonna unificata, stato e sincronizzazione sopra lo storico per lavoro. Ricerca comune e viste Sessioni e Commit. | Una sessione tratta due lavori; un lavoro attraversa più conversazioni. Ritrovare entrambi dal commit condiviso e aprire la sessione scelta. Senza repository resta lo storico delle conversazioni. |
+| RAM-024 | attivo | Tenere visibili push, pull e cambi di ramo durante il lavoro, senza attribuire un checkout di origine ignota. | Mentre si lavora su main compare una ricerca parallela. Distinguerla dal cambio di ramo nella stessa cartella (RAM-021). |
+| RAM-025 | attivo | Seguire GitHub Actions per progetto e workflow; per Studio notificare sia successo sia errore. | L’installer locale è disponibile ma Windows fallisce nel cloud: distinguere i due esiti e risalire al job e al commit. |
+| RAM-026 | attivo | Nella GUI vuota proporre la ripresa dell’ultima sessione incompleta prima dei task (RSE-001…007). | Riprendere con un clic dopo un’interruzione senza rieseguire la richiesta. Nessun suggerimento a lavoro concluso. |
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
