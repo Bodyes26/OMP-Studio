@@ -4,6 +4,22 @@
 
 Implementazione autorizzata il 2026-11-09 (F8), codice scritto per ASK-001…014. Lo stesso giorno l'utente ha provato il percorso sull'app e ha dichiarato: «ho provato tutto funziona». ASK-001…014 sono confermati su quella prova. È autorizzata la Nightly, non la versione stabile.
 
+## Evoluzione S31–S34 — scelte del 2026-12-20
+
+Fonte F9: risposte dell'utente nella sessione `01a29498-8f70-7185-8691-150cb7fec6b5` alle proposte su Ask ispirate a Tern. Requisiti attivi, direzione approvata per il prototipo; implementazione nell'app e prove reali non effettuate. Restano attivi ASK-001…014.
+
+| ID | Fonte F9 / scelta | Scenario di accettazione |
+| --- | --- | --- |
+| ASK-015 | S31, vista compatta, ampia, con anteprima | Su cinque domande apro direttamente la quarta; le altre mostrano scelta, foto e anteprima della nota in due righe. Posso espandere tutto, ridurre la scheda per rileggere la chat e tornare allo stesso punto. |
+| ASK-016 | S31, scelte singole, conserva i valori attuali verificabili | Un consiglio non è selezionato. Un'impostazione verificata è marcata «Attuale» e conservata; se la provenienza è incerta il campo parte vuoto. Le bozze restano. Riepilogo navigabile: un campo invalido o una foto in preparazione rimandano al punto che blocca l'invio. |
+| ASK-017 | S32–33, scelta e nota insieme, tastiera mista | Dopo il clic la domanda resta aperta. N fuori dal testo apre la nota; Invio avanza, in una nota va a capo. Solo pulsante di invio o Ctrl/Cmd+Invio inviano. «B, ma lascia lo storico com'è» è una risposta unica: se impossibile, chiedere prima di procedere. |
+| ASK-018 | S33, domanda rapida in due gesti e mazzo per idee indipendenti | Scelgo Sì e posso annotare prima dell'invio. Nel mazzo decido con pulsante o scorrimento, salto senza dire No, annullo, rivedo in elenco e invio esplicitamente. Non applicare ai permessi. |
+| ASK-019 | S33, «chiedi chiarimenti dove però devo scrivere io cosa voglio», procedere sui punti indipendenti | Rispondo alle prime tre e sulla quarta scrivo perché B richieda una migrazione. Un solo invio distingue il dubbio obbligatorio da «Altro» e da una scelta. Nessun consenso sulla quarta o sui passi dipendenti; sono eseguibili solo lavori indipendenti già autorizzati. |
+| ASK-020 | S33, confini espliciti | Su tre file indipendenti scelgo due. Per un permesso indivisibile rispondo No con la modifica richiesta: nessuna autorizzazione parziale dedotta da una nota. |
+| ASK-021 | S34, spiegazione libera | L'agente spiega le alternative in prosa con riferimenti apribili, senza tabella imposta. Il consiglio non vincola la scelta. |
+
+Da verificare prima del passaggio all'app: provenienza dei valori attuali, trasporto dei chiarimenti per campi obbligatori senza fabbricare valori, recupero della bozza dopo risposta da altra macchina (S32).
+
 ## Fonti dell'utente
 
 - **F1 — 2026-11-09, sessione corrente:** «facciamo un plan per implementare il nuovo tool ask discutendo insieme [...] il fatto che l'agente restituisca direttamente html permette al tool ask di essere più dinamico [...] Insieme nel plan includi anche le altre piccole correzioni che servono tipo la soglia 3 del setup e robe del genere».
