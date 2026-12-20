@@ -131,3 +131,5 @@ Ask S31–S33 (ASK-002/012) — Vista compatta come in Tern: una domanda aperta,
 Ask (ASK-015…021): consigli non selezionati, valori attuali solo se verificabili, nota con N, domanda rapida in due gesti e mazzo per idee indipendenti. «Chiedi chiarimenti» richiede testo specifico nello stesso invio delle altre risposte, senza consenso sul punto aperto. Consentiti solo lavori indipendenti già autorizzati. Spiegazioni libere, nessuna tabella imposta. [sessione 01a29498]
 
 Ask ASK-022/023: confermati «Consigliata» e una domanda aperta alla volta. «Altro...» deve essere una normale opzione con testo attenuato e il questionario deve essere interamente utilizzabile da tastiera. Mappa dei tasti proposta nella v2, non ancora approvata. [sessione 01a29498]
+
+Ask ASK-025/026: richiesti mazzo grafico utilizzabile da tastiera e selettori personalizzati con focus interno distinto dalla scelta, riempimento animato e trama discreta in tinta col tema. La v4 propone i tasti e la forma visiva, non ancora approvati. [sessione 01a29498]
