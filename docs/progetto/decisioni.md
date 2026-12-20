@@ -121,3 +121,5 @@ Perimetro del rifacimento: «Finiamo la cosa di Git e delle sessioni». L’acco
 Git e storico: approvata la direzione C per il prototipo HTML direttamente su main, senza Laboratorio. Stato del repository e build sopra il registro per lavoro, con ricerca e viste Sessioni e Commit (RAM-023…026). [sessione 01a292af]
 
 RAM-027 — Approvata la colonna File / Git e storico / Coda del prototipo. Coda accessibile direttamente; sessioni in Git e storico. Regole e skill e Progetto restano nel menu … con indicatore delle proposte in attesa. [sessione 01a292af]
+
+RAM-023…027 — Lo storico collega lavori, sessioni e commit con riferimenti espliciti del Diario. [lavoro Titolo] identico indica una continuazione; una correzione successiva ha un titolo distinto. La Home usa il turno interrotto, non il titolo della chat. Scelta C per gli avvisi di successo ed errore solo sul repository di Studio; Companion e Remote su richiesta. Fonte: approvazione del prototipo e via libera allo sviluppo il 20/12/2026. [sessione 01a292af]
