@@ -2030,6 +2030,7 @@
 					{@const targetRequestId = session.pendingUi.requestId}
 					{@const formReq = session.pendingUi.form}
 					{@const activeDraft = currentFormDraft ?? promptBus.getFormDraft(targetRequestId) ?? createAskFormDraft(formReq)}
+					{#key targetRequestId}
 					<AskForm
 						form={formReq}
 						draft={activeDraft}
@@ -2043,6 +2044,7 @@
 						supportsImages={modelSupportsImages(session.model)}
 						mermaid={MermaidDiagram}
 					/>
+					{/key}
 				{:else if session.pendingUi}
 					{@const cardKey = `${session.pendingUi.toolCallId ?? session.pendingUi.requestId}:${session.pendingUi.questions?.length ?? 0}:${session.pendingUi.questionIndex ?? 0}`}
 					{#key cardKey}

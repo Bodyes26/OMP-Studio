@@ -1,7 +1,7 @@
 import type { AskQuestion, PromptAnswer } from './askAnswers.ts';
 import { normalizePromptAnswer } from './askAnswers.ts';
 import type { AskFormRequest, AskFormDraft } from './askForm.ts';
-import { copyAskFormDraft } from './askForm.ts';
+import { copyAskFormDraft, isAskFormDraft } from './askForm.ts';
 import {
 	broadcastToWindows,
 	listenFromWindows,
@@ -761,7 +761,7 @@ export class PromptBus {
 		draft: AskFormDraft,
 		owner?: string | null
 	): void {
-		if (!requestId || !draft) return;
+		if (!requestId || !draft || !isAskFormDraft(draft)) return;
 		// Una bozza arrivata dopo resolve o cancel non riapre la voce: la
 		// richiesta non esiste piu' e la bozza (fino a ~700 KB con immagini
 		// base64) resterebbe in `formDrafts` per sempre, perche' `closeRequest`
@@ -895,6 +895,7 @@ export class PromptBus {
 		// un'altra finestra ne annuncia la registrazione in ritardo.
 		if (this.isClosed(serialized.requestId)) return;
 
+		const incomingDraft = serialized.formDraft && isAskFormDraft(serialized.formDraft) ? serialized.formDraft : undefined;
 		const existing = this.requests.get(serialized.requestId);
 		if (existing) {
 			if (existing.status !== 'pending') return;
@@ -914,10 +915,10 @@ export class PromptBus {
 				message: serialized.message ?? existing.message,
 				title: serialized.title || existing.title,
 				form: serialized.form ?? existing.form,
-				formDraft: serialized.formDraft ?? existing.formDraft
+				formDraft: incomingDraft ?? existing.formDraft
 			};
-			if (serialized.formDraft) {
-				this.formDrafts.set(serialized.requestId, copyAskFormDraft(serialized.formDraft));
+			if (incomingDraft) {
+				this.formDrafts.set(serialized.requestId, copyAskFormDraft(incomingDraft));
 			}
 			this.requests.set(serialized.requestId, enriched);
 			this.notifySubscribers();
@@ -926,10 +927,11 @@ export class PromptBus {
 
 		const request: PromptRequest = {
 			...serialized,
+			...(incomingDraft ? { formDraft: incomingDraft } : { formDraft: undefined }),
 			status: 'pending'
 		};
-		if (serialized.formDraft) {
-			this.formDrafts.set(serialized.requestId, copyAskFormDraft(serialized.formDraft));
+		if (incomingDraft) {
+			this.formDrafts.set(serialized.requestId, copyAskFormDraft(incomingDraft));
 		}
 		this.requests.set(serialized.requestId, request);
 		this.saveToStorage();
@@ -1094,11 +1096,11 @@ export class PromptBus {
 						...updated,
 						method: item.method ?? updated.method,
 						form: item.form,
-						formDraft: item.formDraft ?? updated.formDraft
+						formDraft: item.formDraft && isAskFormDraft(item.formDraft) ? item.formDraft : updated.formDraft
 					};
 					itemChanged = true;
 				}
-				if (item.formDraft && !this.formDrafts.has(item.requestId)) {
+				if (item.formDraft && isAskFormDraft(item.formDraft) && !this.formDrafts.has(item.requestId)) {
 					this.formDrafts.set(item.requestId, copyAskFormDraft(item.formDraft));
 					updated.formDraft = copyAskFormDraft(item.formDraft);
 					itemChanged = true;
@@ -1148,7 +1150,7 @@ export class PromptBus {
 						status: 'pending'
 					};
 					this.requests.set(item.requestId, req);
-					if (item.formDraft) {
+					if (item.formDraft && isAskFormDraft(item.formDraft)) {
 						this.formDrafts.set(item.requestId, copyAskFormDraft(item.formDraft));
 					}
 				}

@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Ask (ASK-015–031)** — Rispondi una domanda alla volta o espandi tutto, usa la riga rapida per Sì/No e vota le idee con carte scorrevoli. Puoi correggere le scelte dal riepilogo, allegare note e foto o chiedere un chiarimento senza dare il consenso. I consigli non sono preselezionati e l’invio resta esplicito.
+
 - **Git e storico** riunisce lavori, sessioni e commit con ricerca comune, mostra i cambi di ramo e lascia Pull e Push a portata di mano. Coda si apre direttamente; Regole e skill e Progetto e diario sono nel menu `…` (RAM-023, RAM-024, RAM-027).
 - Segui GitHub Actions fino al job e al passaggio fallito. Scegli per progetto quali workflow ed esiti notificare, anche su Companion e Remote. Per OMP Studio sono attivi gli avvisi di successo ed errore (RAM-025).
 - Nella chat vuota riprendi con un clic l’ultima sessione interrotta, prima dei task in coda, senza reinviare la richiesta (RAM-026).

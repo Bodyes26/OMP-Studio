@@ -24,6 +24,8 @@ export interface AskHistoryAnswer {
 	choices: string[];
 	note?: string;
 	images: AskResultImage[];
+	/** Dubbio scritto dall'utente al posto di una scelta: non e' una risposta. */
+	clarification?: string;
 }
 
 export interface AskHistory {
@@ -113,7 +115,8 @@ export function buildAskHistory(
 			kind: summary.kind,
 			choices: summary.labels,
 			note: summary.note,
-			images: summary.images ?? []
+			images: summary.images ?? [],
+			...(summary.clarification ? { clarification: summary.clarification } : {})
 		};
 	});
 

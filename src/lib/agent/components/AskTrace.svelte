@@ -91,6 +91,8 @@
 						{/if}
 						{#if item.kind === 'decided'}
 							<span class="ask-decided">{m.chat_v2_ask_decide_active()}</span>
+						{:else if item.clarification}
+							<p class="ask-choice"><strong>{m.ask_flow_doubt()}:</strong> {item.clarification}</p>
 						{:else if item.kind === 'none' || item.choices.length === 0}
 							<span class="ask-none">{m.chat_v2_ask_no_answer()}</span>
 						{:else if item.choices.length === 1}

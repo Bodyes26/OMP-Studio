@@ -55,11 +55,19 @@ interface FormModules {
 	textValue(field: TextField, text: string): AskFormValue;
 }
 interface AskFormAnnotation { field: string; note: string; images: ImagePart[] }
-interface AskFormSubmission { action: "submit" | "delegate"; data: AskFormData; annotations: AskFormAnnotation[] }
+interface AskFormSubmission {
+	action: "submit" | "delegate";
+	data: AskFormData;
+	annotations: AskFormAnnotation[];
+	clarifications?: Record<string, string>;
+	skipped?: string[];
+}
 interface AskFormDraft {
 	data: AskFormData;
 	annotations: AskFormAnnotation[];
 	other: Record<string, { enabled: boolean; text: string }>;
+	skipped?: string[];
+	clarifications?: Record<string, string>;
 }
 interface AskFormRequest {
 	version: 1;
@@ -70,6 +78,8 @@ interface AskFormRequest {
 	defaults: AskFormData;
 	draft?: AskFormDraft;
 	error?: string;
+	current?: Record<string, string>;
+	recommended?: Record<string, string>;
 }
 
 /** Stesso criterio di `src/lib/agent/askForm.ts` (`isAskImageData`). */
@@ -267,6 +277,157 @@ function object(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Attributi di un tag HTML letti senza dipendere dal DOM di omp. */
+function tagAttributes(text: string): Record<string, string | true> {
+	const attrs: Record<string, string | true> = Object.create(null);
+	const pattern = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+	let match: RegExpExecArray | null;
+	while ((match = pattern.exec(text)) !== null) {
+		const value = match[2] ?? match[3] ?? match[4];
+		attrs[match[1].toLowerCase()] = value === undefined ? true : value
+			.replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&amp;/gi, "&");
+	}
+	return attrs;
+}
+
+interface HtmlMarks {
+	inputs: Map<string, { value: string; current: boolean; recommended: boolean; checked: boolean }[]>;
+	selects: Map<string, { current: boolean; recommended: boolean; selected: boolean }[]>;
+}
+
+function marked(value: string | true | undefined): boolean {
+	return value === true || value === "" || value === "true";
+}
+
+/** I marcatori espliciti (`data-current`, `data-recommended`, `checked`/`selected`) del markup. */
+function readHtmlMarks(html: string): HtmlMarks {
+	const inputs: HtmlMarks["inputs"] = new Map();
+	const selects: HtmlMarks["selects"] = new Map();
+	const cleaned = html
+		.replace(/<!--[\s\S]*?-->/g, "")
+		.replace(/<(script|style|template|textarea|title|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+	let select: { name: string; options: { current: boolean; recommended: boolean; selected: boolean }[] } | undefined;
+	for (let index = 0; index < cleaned.length; index++) {
+		const start = cleaned.indexOf("<", index);
+		if (start < 0) break;
+		let end = start + 1;
+		let quote = "";
+		for (; end < cleaned.length; end++) {
+			const char = cleaned[end];
+			if (quote) {
+				if (char === quote) quote = "";
+			} else if (char === '"' || char === "'") quote = char;
+			else if (char === ">") break;
+		}
+		if (end >= cleaned.length) break;
+		const raw = cleaned.slice(start + 1, end).trim();
+		index = end;
+		if (!raw || raw.startsWith("!") || raw.startsWith("?")) continue;
+		const closing = raw.startsWith("/");
+		const body = closing ? raw.slice(1).trim() : raw;
+		const nameMatch = /^([a-zA-Z][\w:-]*)/.exec(body);
+		if (!nameMatch) continue;
+		const tag = nameMatch[1].toLowerCase();
+		if (tag === "select") {
+			if (closing) {
+				select = undefined;
+				continue;
+			}
+			const attrs = tagAttributes(body.slice(nameMatch[0].length));
+			if (typeof attrs.name === "string" && attrs.name) {
+				select = { name: attrs.name, options: [] };
+				selects.set(select.name, select.options);
+			}
+			continue;
+		}
+		if (tag === "option") {
+			if (!select || closing) continue;
+			const attrs = tagAttributes(body.slice(nameMatch[0].length));
+			select.options.push({
+				current: marked(attrs["data-current"]),
+				recommended: marked(attrs["data-recommended"]),
+				selected: Object.hasOwn(attrs, "selected")
+			});
+			continue;
+		}
+		if (tag !== "input" || closing) continue;
+		const attrs = tagAttributes(body.slice(nameMatch[0].length));
+		const type = typeof attrs.type === "string" ? attrs.type.toLowerCase() : "text";
+		const name = typeof attrs.name === "string" ? attrs.name : "";
+		if (type !== "radio" || !name) continue;
+		const list = inputs.get(name) ?? [];
+		list.push({
+			value: typeof attrs.value === "string" ? attrs.value : "on",
+			current: marked(attrs["data-current"]),
+			recommended: marked(attrs["data-recommended"]),
+			checked: Object.hasOwn(attrs, "checked")
+		});
+		inputs.set(name, list);
+	}
+	return { inputs, selects };
+}
+
+/**
+ * Solo le scelte singole dichiarate esplicitamente come attuali sono
+ * verificabili; un consiglio (o un `checked` senza provenienza) non e' una
+ * scelta dell'utente e non deve partire selezionato.
+ */
+export function formChoiceMarks(
+	form: HtmlForm,
+	html: string
+): { current: Record<string, string>; recommended: Record<string, string> } {
+	const marks = readHtmlMarks(html);
+	const current: Record<string, string> = Object.create(null);
+	const recommended: Record<string, string> = Object.create(null);
+	for (const field of form.fields) {
+		if (!field.name || field.kind !== "choice" || field.multi) continue;
+		const enabled = (value: string): boolean => field.options.some((option) => !option.disabled && option.value === value);
+		const currentSet = new Set<string>();
+		const explicitRecommended = new Set<string>();
+		const checkedSet = new Set<string>();
+		if (field.select) {
+			const raw = marks.selects.get(field.name) ?? [];
+			field.options.forEach((option, index) => {
+				if (option.disabled) return;
+				const mark = raw[index];
+				if (!mark) return;
+				if (mark.current) currentSet.add(option.value);
+				if (mark.recommended) explicitRecommended.add(option.value);
+				if (mark.selected) checkedSet.add(option.value);
+			});
+		} else {
+			for (const input of marks.inputs.get(field.name) ?? []) {
+				if (!enabled(input.value)) continue;
+				if (input.current) currentSet.add(input.value);
+				if (input.recommended) explicitRecommended.add(input.value);
+				if (input.checked) checkedSet.add(input.value);
+			}
+		}
+		if (currentSet.size === 1) {
+			const value = [...currentSet][0];
+			if (enabled(value)) current[field.name] = value;
+		}
+		const candidates = [...(explicitRecommended.size > 0 ? explicitRecommended : checkedSet)]
+			.filter((value) => enabled(value) && value !== current[field.name]);
+		if (candidates.length === 1) recommended[field.name] = candidates[0];
+	}
+	return { current, recommended };
+}
+
+/** I default del parser restano per testo e nascosti; le scelte partono solo se attuali verificate. */
+function formDefaults(form: HtmlForm, base: AskFormData, current: Record<string, string>): AskFormData {
+	const data: AskFormData = Object.create(null);
+	for (const [name, value] of Object.entries(base)) data[name] = Array.isArray(value) ? [...value] : value;
+	const hidden = new Set(form.hidden.map(([name]) => name));
+	for (const field of form.fields) {
+		if (!field.name || field.kind !== "choice") continue;
+		const verified = current[field.name];
+		if (!field.multi && verified !== undefined) data[field.name] = verified;
+		else if (!hidden.has(field.name)) delete data[field.name];
+	}
+	return data;
+}
+
 /** I blocchi che il modello di `askForm.ts` sa disegnare (piu' i campi). */
 const KNOWN_BLOCKS: Record<string, true> = {
 	text: true, list: true, pre: true, table: true, image: true, svg: true, mermaid: true, field: true
@@ -377,9 +538,30 @@ export function readSubmission(
 	const cardNames = new Set(cards.map((card) => card.name).filter(Boolean));
 	const hidden = new Set(form.hidden.map(([name]) => name));
 	const names = new Set([...fieldNames, ...cardNames]);
+	const clarifications: Record<string, string> = Object.create(null);
+	if (value.clarifications !== undefined) {
+		if (!object(value.clarifications)) throw new Error(tr("Chiarimento del modulo non valido", "Invalid form clarification"));
+		for (const [name, text] of Object.entries(value.clarifications)) {
+			if (!fieldNames.has(name) || typeof text !== "string") throw new Error(tr("Chiarimento del modulo non valido", "Invalid form clarification"));
+			if (!text.trim()) throw new Error(tr("Scrivi il testo del chiarimento", "Write the clarification text"));
+			clarifications[name] = text;
+		}
+	}
+	const skipped: string[] = [];
+	if (value.skipped !== undefined) {
+		if (!Array.isArray(value.skipped)) throw new Error(tr("Risposta al modulo non valida", "Invalid form response"));
+		for (const name of value.skipped) {
+			if (typeof name !== "string" || !cardNames.has(name) || skipped.includes(name)) {
+				throw new Error(tr("Risposta della carta non valida", "Invalid card answer"));
+			}
+			skipped.push(name);
+		}
+	}
 	const data: AskFormData = Object.create(null);
 	for (const [name, input] of Object.entries(value.data)) {
 		if (!names.has(name) && !hidden.has(name)) throw new Error(tr("La risposta contiene un campo estraneo", "The response contains an unknown field"));
+		if (Object.hasOwn(clarifications, name)) throw new Error(tr("Un chiarimento non puo' essere anche una risposta", "A clarification cannot also be an answer"));
+		if (skipped.includes(name)) throw new Error(tr("Una carta saltata non puo' avere una risposta", "A skipped card cannot have an answer"));
 		// Un booleano e' la risposta di una carta; un campo non lo accetta.
 		if (typeof input === "boolean") {
 			if (!cardNames.has(name) || fieldNames.has(name)) throw new Error(tr("Valore del campo non valido", "Invalid field value"));
@@ -388,13 +570,14 @@ export function readSubmission(
 		data[name] = input;
 	}
 	for (const [name, input] of form.hidden) {
+		if (Object.hasOwn(clarifications, name) || skipped.includes(name)) continue;
 		if (!names.has(name) || data[name] === undefined) data[name] = input;
 	}
 	const annotations: AskFormAnnotation[] = [];
 	let imageLength = 0;
 	const seen = new Set<string>();
 	for (const entry of value.annotations) {
-		if (!object(entry) || typeof entry.field !== "string" || !fieldNames.has(entry.field) || seen.has(entry.field) ||
+		if (!object(entry) || typeof entry.field !== "string" || !names.has(entry.field) || seen.has(entry.field) ||
 			typeof entry.note !== "string" || !Array.isArray(entry.images)) throw new Error(tr("Annotazione del modulo non valida", "Invalid form annotation"));
 		seen.add(entry.field);
 		const images: ImagePart[] = [];
@@ -413,7 +596,7 @@ export function readSubmission(
 	}
 	const other: AskFormDraft["other"] = Object.create(null);
 	for (const field of form.fields) {
-		if (!field.name) continue;
+		if (!field.name || Object.hasOwn(clarifications, field.name)) continue;
 		let input = data[field.name];
 		if (field.kind === "text") {
 			if (input !== undefined && Array.isArray(input)) throw new Error(tr("Valore testuale non valido", "Invalid text value"));
@@ -446,16 +629,34 @@ export function readSubmission(
 			draftData[field.name] = input.filter((item) => field.options.some((option) => !option.disabled && option.value === item));
 		} else delete draftData[field.name];
 	}
-	remember({ data: draftData, annotations, other });
+	remember({
+		data: draftData,
+		annotations,
+		other,
+		...(skipped.length > 0 ? { skipped } : {}),
+		...(Object.keys(clarifications).length > 0 ? { clarifications } : {})
+	});
 	if (value.action === "submit") {
 		const questions = modules.fieldQuestions(form);
 		for (const field of form.fields) {
 			if (!field.name) continue;
+			// Il dubbio dichiarato sostituisce la risposta: non si inventa un
+			// valore per far passare un campo obbligatorio.
+			if (Object.hasOwn(clarifications, field.name)) continue;
 			const error = modules.fieldError(field, data[field.name]);
 			if (error) throw new Error(`${questions.get(field) || field.name}: ${error}`);
 		}
 	}
-	return { submission: { action: value.action, data, annotations }, other };
+	return {
+		submission: {
+			action: value.action,
+			data,
+			annotations,
+			...(Object.keys(clarifications).length > 0 ? { clarifications } : {}),
+			...(skipped.length > 0 ? { skipped } : {})
+		},
+		other
+	};
 }
 
 async function prepareAttachments(submission: AskFormSubmission, ctx: ToolContext): Promise<void> {
@@ -499,7 +700,7 @@ export default function studioAskExtension(pi: StudioApi): void {
 	let askQueue: Promise<void> = Promise.resolve();
 	pi.registerTool({
 		name: "ask", label: "Ask", approval: "read", strict: true, concurrency: "exclusive", loadMode: "discoverable",
-		description: "Ask the user to fill in one HTML <form>. Use semantic HTML: fieldset/legend, labels, radio and checkbox groups, selects, text/number/date/email/url inputs, and textareas. Every control needs a name. Preselect recommendations. Context may contain paragraphs, lists, tables, code, images (HTTP(S), data URI, or project-local file) and inline SVG. Do not add scripts, styles, submit buttons, or file inputs: Studio owns presentation and Submit/Cancel. Radio and checkbox groups automatically get a free-text Other answer. The user can add notes and screenshots to each section. Receive submitted named values as JSON, plus user annotations and actual image content in this same tool result. The form waits for explicit submission; it never submits defaults on inactivity.",
+		description: "Ask the user to fill in one HTML <form>. Use semantic HTML: fieldset/legend, labels, radio and checkbox groups, selects, text/number/date/email/url inputs, and textareas. Every control needs a name. Context may contain paragraphs, lists, tables, code, images (HTTP(S), data URI, or project-local file) and inline SVG; explain alternatives in prose with concrete references instead of forcing a comparison table, and keep the recommendation advisory. Do not add scripts, styles, submit buttons, or file inputs: Studio owns presentation and Submit/Cancel. Radio and checkbox groups automatically get a free-text Other answer. Recommendations and verified current values: a suggestion is never preselected. Mark a suggested single-choice option with data-recommended (or checked; Studio shows it as recommended and does not select it). Mark a verified current single-choice setting with data-current on that option: Studio labels it Current and preserves it in the initial draft. If provenance is uncertain, leave it unmarked so the field starts empty. For text/number/date fields, set value only for a verified current value. Clarifications: the user can ask for clarification with their own text on any field. A clarification is a question, not an answer or consent, and replaces an answer even for a required field; never treat it as approval. Continue only with independent work already authorized; do not infer partial consent for an indivisible permission from a note or clarification. Quick yes/no: for a single quick decision, put exactly one radio group with two options labeled Yes and No (or the user's language, e.g. Si/No) and values yes/no in the form, with no other fields; Studio shows a compact quick row. Cards: use <booldeck> of <card name=\"...\"> for independent yes/no ideas (not for permissions). Each card's first text is its question; cards may contain pictures and context, and the user can answer yes, answer no, or skip. Skipped cards are omitted from answers; cards also accept notes and screenshots. A <booldeck> form holds only cards, no other controls. The user can add notes and screenshots to any field or card. Receive submitted named values as JSON, plus user clarifications, notes and actual image content in this same tool result. The form waits for explicit submission; it never submits defaults on inactivity.",
 		parameters: pi.zod.object({ html: pi.zod.string().describe("One semantic HTML <form> with named controls") }),
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			if (!ctx.hasUI || ctx.agent?.kind === "sub" || !ctx.invokeTool) {
@@ -519,6 +720,7 @@ export default function studioAskExtension(pi: StudioApi): void {
 			// senza setter: l'assegnazione fallisce, una proprieta' propria lo copre.
 			const previous = Object.getOwnPropertyDescriptor(ctx.ui, "formDialog");
 			let accepted: AskFormSubmission | undefined;
+			let fieldQuestions: Record<string, string> = Object.create(null);
 			let opened = false;
 			try {
 				// RPC usa lo stesso oggetto pubblico per i tool e per le estensioni.
@@ -537,10 +739,15 @@ export default function studioAskExtension(pi: StudioApi): void {
 					// omp 19.2/19.3 non manda `cards`: il modello del frontend le vuole.
 					form.cards = form.cards ?? [];
 					const questions = Object.fromEntries([...modules.fieldQuestions(form)].map(([field, question]) => [field.name, question]));
+					fieldQuestions = questions;
+					const marks = formChoiceMarks(form, html);
 					await prepareForm(form, ctx.cwd || process.cwd(), options?.signal ?? signal);
 					const request: AskFormRequest = {
 						version: 1, toolCallId, title: tr("Domanda dell'agente", "Agent question"), html,
-						form: { ...form, questions }, defaults: modules.defaultFormData(form)
+						form: { ...form, questions },
+						defaults: formDefaults(form, modules.defaultFormData(form), marks.current),
+						...(Object.keys(marks.current).length > 0 ? { current: marks.current } : {}),
+						...(Object.keys(marks.recommended).length > 0 ? { recommended: marks.recommended } : {})
 					};
 					for (;;) {
 						const answer = await ctx.ui.editor(`${TITLE_PREFIX}${JSON.stringify({ version: 1, toolCallId })}`, JSON.stringify(request), { signal: options?.signal ?? signal });
@@ -565,12 +772,24 @@ export default function studioAskExtension(pi: StudioApi): void {
 				const content: (TextPart | ImagePart)[] = accepted.action === "delegate"
 					? [{ type: "text" as const, text: `The user explicitly delegates this decision to you. Current form values (not a completed confirmation):\n${JSON.stringify(accepted.data, null, 2)}` }]
 					: [...result.content];
+				const answers = result.details && Array.isArray(result.details.answers)
+					? result.details.answers as { name: string; question: string }[]
+					: [];
+				const questionFor = (field: string): string => answers.find((answer) => answer.name === field)?.question || fieldQuestions[field] || field;
+				const clarifications: { field: string; question: string; text: string }[] = [];
+				for (const [field, text] of Object.entries(accepted.clarifications ?? {})) {
+					const question = questionFor(field);
+					clarifications.push({ field, question, text });
+					content.push({
+						type: "text",
+						text: `User asks for clarification — ${question}:\n${text}\n(The user did not answer or approve this item; answer the question and do not treat this as consent. Continue only independent work already authorized.)`
+					});
+				}
+				if (accepted.skipped?.length) content.push({ type: "text", text: `Skipped (neither approved nor declined): ${JSON.stringify(accepted.skipped)}` });
+				if (accepted.annotations.length) content.push({ type: "text", text: "Read each note or image together with its answer. If the combination is not possible, ask before proceeding. A note alone grants no permission." });
 				const annotations: { field: string; note: string; imageCount: number; imageIndices: number[] }[] = [];
 				for (const annotation of accepted.annotations) {
-					const question = result.details && Array.isArray(result.details.answers)
-						? (result.details.answers as { name: string; question: string }[]).find((answer) => answer.name === annotation.field)?.question
-						: undefined;
-					const caption = question || annotation.field;
+					const caption = questionFor(annotation.field);
 					if (annotation.note.trim()) content.push({ type: "text", text: `User note — ${caption}:\n${annotation.note}` });
 					const imageIndices: number[] = [];
 					for (const image of annotation.images) {
@@ -580,7 +799,17 @@ export default function studioAskExtension(pi: StudioApi): void {
 					}
 					annotations.push({ field: annotation.field, note: annotation.note, imageCount: annotation.images.length, imageIndices });
 				}
-				return { ...result, content, details: { ...result.details, annotations, delegated: accepted.action === "delegate" } };
+				return {
+					...result,
+					content,
+					details: {
+						...result.details,
+						annotations,
+						delegated: accepted.action === "delegate",
+						...(clarifications.length > 0 ? { clarifications } : {}),
+						...(accepted.skipped?.length ? { skipped: accepted.skipped } : {})
+					}
+				};
 			} finally {
 				// Prima lo sblocco: un ripristino fallito non deve lasciare la domanda aperta.
 				release();

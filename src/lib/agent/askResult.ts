@@ -38,6 +38,7 @@ export interface AskResultQuestion {
 	customInput?: string;
 	images?: AskResultImage[];
 	delegated?: boolean;
+	clarification?: string;
 }
 
 /** Risposta pronta da mostrare: etichette scelte, delega all'agente o nulla. Senza immagini il campo non c'e': `undefined` non e' un allegato. */
@@ -46,6 +47,7 @@ export interface AskAnswerSummary {
 	labels: string[];
 	note?: string;
 	images?: AskResultImage[];
+	clarification?: string;
 }
 
 function selectedOptions(raw: unknown) {
@@ -84,6 +86,21 @@ export function parseAskToolCall(
 	if (isNewAsk) {
 		const delegated = rec?.delegated === true;
 		const rawAnnotations = Array.isArray(rec?.annotations) ? recordList(rec?.annotations) : [];
+		const clarificationsByField = new Map<string, { text: string; question?: string }>();
+		const rawClarifications = rec?.clarifications;
+		if (Array.isArray(rawClarifications)) {
+			for (const entry of recordList(rawClarifications)) {
+				const fieldName = str(entry.field) ?? str(entry.name) ?? '';
+				const text = str(entry.text) ?? str(entry.clarification) ?? '';
+				if (fieldName && text.trim()) {
+					clarificationsByField.set(fieldName, { text, question: str(entry.question) ?? undefined });
+				}
+			}
+		} else if (rawClarifications && typeof rawClarifications === 'object') {
+			for (const [fieldName, value] of Object.entries(rawClarifications as Record<string, unknown>)) {
+				if (typeof value === 'string' && value.trim()) clarificationsByField.set(fieldName, { text: value });
+			}
+		}
 
 		// Mappatura annotazioni per campo con estrazione immagini da `content`
 		const annotationsByField = new Map<string, { note?: string; images: AskResultImage[] }>();
@@ -163,6 +180,7 @@ export function parseAskToolCall(
 						: [];
 
 				const ann = annotationsByField.get(fieldName);
+				const clarification = clarificationsByField.get(fieldName);
 				results.push({
 					id: fieldName,
 					question: questionText,
@@ -171,7 +189,8 @@ export function parseAskToolCall(
 					selectedLabels: selectedList,
 					note: ann?.note,
 					images: ann?.images,
-					delegated
+					delegated,
+					...(clarification ? { clarification: clarification.text } : {})
 				});
 			}
 		} else if (rawAnswers && typeof rawAnswers === 'object') {
@@ -188,6 +207,7 @@ export function parseAskToolCall(
 						: [];
 
 				const ann = annotationsByField.get(fieldName);
+				const clarification = clarificationsByField.get(fieldName);
 				results.push({
 					id: fieldName,
 					question: questionText,
@@ -196,25 +216,43 @@ export function parseAskToolCall(
 					selectedLabels: selectedList,
 					note: ann?.note,
 					images: ann?.images,
-					delegated
+					delegated,
+					...(clarification ? { clarification: clarification.text } : {})
 				});
 			}
-		} else if (delegated || annotationsByField.size > 0) {
+		} else if (delegated || annotationsByField.size > 0 || clarificationsByField.size > 0) {
 			// Nessuna risposta esplicita per campo, ma presente delega o annotazione
-			const targetField = annotationsByField.keys().next().value ?? 'form';
+			const targetField = annotationsByField.keys().next().value ?? clarificationsByField.keys().next().value ?? 'form';
 			const ann = annotationsByField.get(targetField);
+			const clarification = clarificationsByField.get(targetField);
 			results.push({
 				id: targetField,
-				question: questionsMap[targetField] ?? msg.chat_v2_ask_agent_question(),
+				question: clarification?.question ?? questionsMap[targetField] ?? msg.chat_v2_ask_agent_question(),
 				multi: false,
 				options: [],
 				selectedLabels: [],
 				note: ann?.note,
 				images: ann?.images,
-				delegated
+				delegated,
+				...(clarification ? { clarification: clarification.text } : {})
 			});
 		}
 
+		const seenClarifications = new Set(results.map((result) => result.id));
+		for (const [fieldName, clarification] of clarificationsByField) {
+			if (seenClarifications.has(fieldName)) continue;
+			results.push({
+				id: fieldName,
+				question: clarification.question ?? questionsMap[fieldName] ?? fieldName,
+				multi: false,
+				options: [],
+				selectedLabels: [],
+				note: annotationsByField.get(fieldName)?.note,
+				images: annotationsByField.get(fieldName)?.images,
+				delegated,
+				clarification: clarification.text
+			});
+		}
 		if (results.length > 0) {
 			return results;
 		}
@@ -338,6 +376,9 @@ export function summarizeAskAnswer(q: AskResultQuestion): AskAnswerSummary {
 		note ??= parsed.note;
 	}
 	note ??= q.options.find((o) => o.selected && o.note)?.note;
+	if (q.clarification?.trim()) {
+		return withImages({ kind: 'answered', labels: [], note, clarification: q.clarification.trim() }, q.images);
+	}
 	if (q.delegated || isDecideForMeText(custom) || q.selectedLabels.some(isDecideForMeText)) {
 		return withImages({ kind: 'decided', labels: [], note }, q.images);
 	}

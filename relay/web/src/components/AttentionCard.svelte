@@ -441,6 +441,7 @@
 			</div>
 		{:else if isForm && attention.form && remoteFormDraft}
 			<div class="remote-ask-form-wrap">
+				{#key attention.form.toolCallId}
 				<AskForm
 					form={attention.form}
 					draft={remoteFormDraft}
@@ -452,6 +453,7 @@
 					compact={true}
 					mermaid={MermaidDiagram}
 				/>
+				{/key}
 			</div>
 
 		{:else if attention.method === 'select'}

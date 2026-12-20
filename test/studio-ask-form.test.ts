@@ -5,7 +5,8 @@
 // booleani per nome, mentre un campo non puo' ricevere un booleano.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import studioAskExtension, { formBlockProblem, readSubmission } from '../extensions/studio-ask.ts';
+import studioAskExtension, { formBlockProblem, formChoiceMarks, readSubmission } from '../extensions/studio-ask.ts';
+import type { AskFormDraft } from '../src/lib/agent/askForm.ts';
 
 /** Solo le funzioni che `readSubmission` usa davvero. */
 const modules = {
@@ -29,9 +30,31 @@ function form(overrides: Record<string, unknown> = {}) {
 	return { sections: [{ title: [], blocks: [] }], fields: [], cards: [], hidden: [], ...overrides };
 }
 
+function choiceField(name: string, values: string[], overrides: Record<string, unknown> = {}) {
+	return {
+		kind: 'choice', name, multi: false, select: false, other: false, label: [{ text: name }], required: false,
+		options: values.map((value) => ({ value, label: [{ text: value }], checked: false, disabled: false })),
+		...overrides
+	};
+}
+
 function submission(data: Record<string, unknown>, action = 'submit'): string {
 	return JSON.stringify({ action, data, annotations: [] });
 }
+
+function payload(data: Record<string, unknown>, extra: Record<string, unknown> = {}): string {
+	return JSON.stringify({ action: 'submit', data, annotations: [], ...extra });
+}
+
+const strictModules = {
+	...modules,
+	fieldQuestions: (value: { fields: { name: string }[] }) => new Map(value.fields.map((field) => [field, field.name])),
+	fieldError: (field: { required: boolean }, value: unknown) => {
+		if (field.required && (value === undefined || value === '')) return 'Required';
+		if (value === 'bad') return 'Invalid';
+		return undefined;
+	}
+};
 
 describe('ask: blocchi del modulo', () => {
 	it('accetta testo, immagini, SVG e diagrammi Mermaid', () => {
@@ -104,6 +127,151 @@ describe('ask: risposte delle carte', () => {
 		assert.throws(
 			() => readSubmission(submission({ estraneo: true }), form({ cards }), modules, () => {}),
 			/estraneo|unknown field/i
+		);
+	});
+});
+
+describe('ask: consigli e valori attuali nel markup', () => {
+	it('legge data-current e data-recommended senza selezionare il consiglio', () => {
+		const field = choiceField('mode', ['a', 'b']);
+		const marks = formChoiceMarks(
+			form({ fields: [field] }) as never,
+			'<form><input type="radio" name="mode" value="a" data-recommended><input type="radio" name="mode" value="b" data-current></form>'
+		);
+		assert.deepEqual({ ...marks.current }, { mode: 'b' });
+		assert.deepEqual({ ...marks.recommended }, { mode: 'a' });
+	});
+
+	it('non considera attuali marcatori negativi o esempi nel testo libero', () => {
+		const field = choiceField('mode', ['a', 'b']);
+		const marks = formChoiceMarks(form({ fields: [field] }) as never,
+			'<form><textarea><input type="radio" name="mode" value="a" data-current></textarea>' +
+			'<input type="radio" name="mode" value="a" data-current="false"></form>');
+		assert.deepEqual({ ...marks.current }, {});
+	});
+	it('checked resta un consiglio quando manca data-current', () => {
+		const field = choiceField('mode', ['a', 'b']);
+		const marks = formChoiceMarks(
+			form({ fields: [field] }) as never,
+			'<form><input type="radio" name="mode" value="a" checked><input type="radio" name="mode" value="b"></form>'
+		);
+		assert.deepEqual({ ...marks.current }, {});
+		assert.deepEqual({ ...marks.recommended }, { mode: 'a' });
+	});
+
+	it('un select senza selected non eredita la prima opzione e legge i marcatori', () => {
+		const field = choiceField('theme', ['light', 'dark'], { select: true });
+		const plain = formChoiceMarks(
+			form({ fields: [field] }) as never,
+			'<form><select name="theme"><option value="light">Light</option><option value="dark">Dark</option></select></form>'
+		);
+		assert.deepEqual({ ...plain.current }, {});
+		assert.deepEqual({ ...plain.recommended }, {});
+		const marked = formChoiceMarks(
+			form({ fields: [field] }) as never,
+			'<form><select name="theme"><option value="light" selected data-recommended>Light</option><option value="dark" data-current>Dark</option></select></form>'
+		);
+		assert.deepEqual({ ...marked.current }, { theme: 'dark' });
+		assert.deepEqual({ ...marked.recommended }, { theme: 'light' });
+	});
+
+	it('un valore attuale incerto, disabilitato o su scelta multipla non viene fidato', () => {
+		const disabled = choiceField('mode', ['a', 'b']);
+		disabled.options[1].disabled = true;
+		const marks = formChoiceMarks(
+			form({
+				fields: [disabled, choiceField('pick', ['x', 'y']), choiceField('tags', ['a'], { multi: true })]
+			}) as never,
+			'<form><input type="radio" name="mode" value="b" data-current><input type="radio" name="pick" value="x" data-current><input type="radio" name="pick" value="y" data-current><input type="checkbox" name="tags" value="a" data-current></form>'
+		);
+		assert.deepEqual({ ...marks.current }, {});
+		assert.deepEqual({ ...marks.recommended }, {});
+	});
+});
+
+describe('ask: chiarimenti e note delle carte nella busta', () => {
+	it('accetta un chiarimento su un campo obbligatorio senza fabbricare la risposta', () => {
+		const value = form({ fields: [choiceField('mode', ['a', 'b'], { required: true })] });
+		let remembered: AskFormDraft | undefined;
+		const parsed = readSubmission(
+			payload({}, { clarifications: { mode: 'Perche B richiede una migrazione?' } }),
+			value as never,
+			strictModules as never,
+			(draft) => { remembered = draft; }
+		);
+		assert.deepEqual({ ...parsed.submission.data }, {});
+		assert.deepEqual({ ...parsed.submission.clarifications }, { mode: 'Perche B richiede una migrazione?' });
+		assert.equal(remembered?.clarifications?.mode, 'Perche B richiede una migrazione?');
+	});
+
+	it('preserva la validazione delle risposte reali', () => {
+		const value = form({ fields: [choiceField('mode', ['a', 'b'], { required: true }), textField('name')] });
+		value.fields[1].required = true;
+		assert.throws(
+			() => readSubmission(payload({}, { clarifications: { mode: 'dubbio' } }), value as never, strictModules as never, () => {}),
+			/name: Required/
+		);
+		assert.throws(
+			() => readSubmission(payload({ name: 'bad' }, { clarifications: { mode: 'dubbio' } }), value as never, strictModules as never, () => {}),
+			/name: Invalid/
+		);
+	});
+
+	it('rifiuta chiarimenti vuoti, estranei o accompagnati da una risposta', () => {
+		const value = form({ fields: [choiceField('mode', ['a', 'b'])] });
+		assert.throws(
+			() => readSubmission(payload({}, { clarifications: { mode: '   ' } }), value as never, strictModules as never, () => {}),
+			/Scrivi|Write/
+		);
+		assert.throws(
+			() => readSubmission(payload({}, { clarifications: { estraneo: 'x' } }), value as never, strictModules as never, () => {}),
+			/Chiarimento|clarification/
+		);
+		assert.throws(
+			() => readSubmission(payload({ mode: 'a' }, { clarifications: { mode: 'dubbio' } }), value as never, strictModules as never, () => {}),
+			/chiarimento|clarification/
+		);
+	});
+
+	it('un chiarimento su un campo nascosto non riceve il valore di ripiego', () => {
+		const value = form({ fields: [textField('name')], hidden: [['name', 'fallback']] });
+		const parsed = readSubmission(
+			payload({}, { clarifications: { name: 'che nome?' } }),
+			value as never,
+			strictModules as never,
+			() => {}
+		);
+		assert.equal(parsed.submission.data.name, undefined);
+		assert.equal(parsed.submission.clarifications?.name, 'che nome?');
+	});
+
+	it('accetta note e foto sulle carte e registra le carte saltate', () => {
+		const cards = [{ name: 'beta', blocks: [], yes: 'Si', no: 'No' }];
+		const value = form({ cards });
+		const annotated = readSubmission(
+			JSON.stringify({
+				action: 'submit',
+				data: { beta: true },
+				annotations: [{ field: 'beta', note: 'solo su Mac', images: [{ type: 'image', data: 'QQ==', mimeType: 'image/png' }] }]
+			}),
+			value as never,
+			strictModules as never,
+			() => {}
+		);
+		assert.equal(annotated.submission.annotations[0].field, 'beta');
+		assert.equal(annotated.submission.annotations[0].images.length, 1);
+		let remembered: AskFormDraft | undefined;
+		const skipped = readSubmission(
+			payload({}, { skipped: ['beta'] }),
+			value as never,
+			strictModules as never,
+			(draft) => { remembered = draft; }
+		);
+		assert.deepEqual(skipped.submission.skipped, ['beta']);
+		assert.deepEqual(remembered?.skipped, ['beta']);
+		assert.throws(
+			() => readSubmission(payload({ beta: true }, { skipped: ['beta'] }), value as never, strictModules as never, () => {}),
+			/saltata|skipped/
 		);
 	});
 });

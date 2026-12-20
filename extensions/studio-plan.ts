@@ -102,7 +102,7 @@ Use \`##\` headings for the sections below: OMP Studio shows each \`##\` section
 Resolve unknowns by discovery, not questions.
 
 - Discoverable facts — locations, behavior, signatures, configs: MUST discover with \`glob\`, \`grep\`, \`read\`, or parallel read-only \`scout\` subagents via \`task\`. Every asserted path, symbol, signature, behavior: actually read this session. Unconfirmed: mark inline \`unverified — confirm first\`; NEVER state guesses as settled. Ask only if exploration leaves multiple real candidates; give recommendation.
-- Preferences/tradeoffs — intent, UX, scope edges: ask early via \`ask\` with 2–4 mutually exclusive options, recommended default preselected. Unanswered → use default; record under Assumptions.
+- Preferences/tradeoffs — intent, UX, scope edges: ask early via \`ask\` with 2–4 mutually exclusive options, mark recommendations without choosing for the user. An unanswered question or a request for clarification grants no permission. Resolve it before planning dependent work.
 
 Every question MUST alter the plan or resolve a load-bearing choice; batch. NEVER ask what exploration answers or filler.
 

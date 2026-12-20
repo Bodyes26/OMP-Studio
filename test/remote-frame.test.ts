@@ -91,6 +91,33 @@ describe('proiezione del modulo ask verso Remote', () => {
 		assert.equal(projected.frameError, REMOTE_FRAME_TOO_LARGE);
 	});
 
+	it('conserva valori attuali e consigli e sanifica le immagini delle carte', () => {
+		const form = request('data:image/png;base64,QQ==');
+		form.current = { mode: 'b' };
+		form.recommended = { mode: 'a' };
+		form.form.cards = [{
+			name: 'idea',
+			blocks: [
+				{ kind: 'text', spans: [{ text: 'Idea' }], heading: false },
+				{ kind: 'image', src: 'https://example.test/idea.png', alt: 'Idea' }
+			],
+			yes: 'Si',
+			no: 'No'
+		}];
+		const projected = project(attention(form, { data: {}, annotations: [], other: {} }));
+		assert.deepEqual(projected.form?.current, { mode: 'b' });
+		assert.deepEqual(projected.form?.recommended, { mode: 'a' });
+		const image = projected.form?.form.cards?.[0].blocks[1];
+		assert.equal(image?.kind, 'image');
+		assert.equal(image?.kind === 'image' ? image.src : 'x', '');
+	});
+
+	it('scarta una bozza malformata invece di inoltrarla al telefono', () => {
+		const draft = { data: {}, annotations: [], other: {}, skipped: [1] } as unknown as AskFormDraft;
+		const projected = project(attention(request('data:image/png;base64,QQ=='), draft));
+		assert.equal(projected.formDraft, null);
+	});
+
 	it('traduce il codice in inglese e lascia una frase gia pronta', () => {
 		setLanguage('en');
 		const english = remoteFrameMessage(REMOTE_FRAME_TOO_LARGE);

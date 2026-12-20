@@ -6,7 +6,7 @@ export interface FocusElementLike {
 
 /** Selettori di superfici dove l'utente puo' digitare senza passare dal composer. */
 const TYPING_SURFACE_SELECTORS =
-	'.monaco-editor, .xterm, .ask-card, .task-editor, .viewport-frame, .chat-composer';
+	'.monaco-editor, .xterm, .ask-card, .ask-form-card, .task-editor, .viewport-frame, .chat-composer';
 /**
  * True se l'elemento e' (o sta dentro) una superficie di digitazione esterna al composer.
  * Usa sia il target dell'evento sia `document.activeElement`: Monaco e xterm non sempre

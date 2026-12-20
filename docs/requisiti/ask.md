@@ -6,7 +6,7 @@ Implementazione autorizzata il 2026-11-09 (F8), codice scritto per ASK-001…014
 
 ## Evoluzione S31–S34 — scelte del 2026-12-20
 
-Fonte F9: risposte dell'utente nella sessione `01a29498-8f70-7185-8691-150cb7fec6b5` alle proposte su Ask ispirate a Tern. Requisiti attivi, direzione approvata per il prototipo; implementazione nell'app e prove reali non effettuate. Restano attivi ASK-001…014.
+Fonte F9: risposte dell'utente nella sessione `01a29498-8f70-7185-8691-150cb7fec6b5` alle proposte su Ask ispirate a Tern. ASK-015…031 attivi, implementazione della 5D approvata il 2026-12-20 («Ok, secondo me ci siamo, puoi implementarlo»). Restano attivi ASK-001…014. L'approvazione non sostituisce le prove sulle singole superfici.
 
 | ID | Fonte F9 / scelta | Scenario di accettazione |
 | --- | --- | --- |
@@ -28,7 +28,14 @@ Fonte F9: risposte dell'utente nella sessione `01a29498-8f70-7185-8691-150cb7fec
 | ASK-030 | Utente, 2026-12-20: «Togli il pallino dall'opzione selezionata nella rapida che sposta il testo, lascia solo il colore, ricordati il dither come sfondo» | Nella rapida si passa da Sì a No senza spostare le etichette: la scelta è segnalata dal colore e dalla trama, senza pallino. |
 | ASK-031 | Utente, 2026-12-20: «Quando voto l'ultima card e ho votato tutto, dovrebbe aprirmi allora il riepilogo un po' più esteso» | Alla chiusura dell'ultima carta ancora aperta, anche fuori ordine o con una carta saltata, si passa al riepilogo completo modificabile, senza rianimare la carta o inviare le scelte. |
 
-Da verificare prima del passaggio all'app: provenienza dei valori attuali, trasporto dei chiarimenti per campi obbligatori senza fabbricare valori, recupero della bozza dopo risposta da altra macchina (S32).
+Implementazione 2026-12-20: modulo condiviso tra Studio, Companion e Remote. L’agente marca come attuale solo un valore verificato (`data-current`); Studio controlla l’univocità e la presenza tra le opzioni abilitate, non la fonte esterna. Un suggerimento (`data-recommended` o preselezione HTML) non vale come risposta. Le carte usano `booldeck`, non i permessi.
+
+| Data | ID | Scenario, risultato e prova |
+| --- | --- | --- |
+| 2026-12-20 | ASK-015–017, 019, 022–024, 026, 028, 030 | WebKit, componente Svelte reale con dati locali (sessione F9): cinque campi, scelta e navigazione distinte, Altro, dubbio obbligatorio omesso dai valori, nota multilinea, riepilogo; rapida 84 × 44 senza spostamenti, espansione dallo spazio vuoto, tema chiaro e scuro. Superati. Riaggancio e busta RPC: `test/ask-form-session.test.ts`. |
+| 2026-12-20 | ASK-018, 025, 027, 029, 031 | WebKit (F9): swipe, numeri, salti, azzeramento e annullamento, riduzione e riapertura con nota, allegato durante la correzione, ritorno al riepilogo, nessun invio al voto finale. Anche quattro salti senza risposte booleane. Prove mirate `test/ask-form-blocks.test.ts` e `test/studio-ask-form.test.ts` superate. |
+
+Restano da provare nell’app distribuita: esecuzione reale delle istruzioni dell’agente (ASK-019–021), accessibilità con movimento ridotto, foto ancora in preparazione e recupero dopo una risposta concorrente tra due macchine. I test su bus, storico e frame Remote non sostituiscono queste prove.
 
 ## Fonti dell'utente
 

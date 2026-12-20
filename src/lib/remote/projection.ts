@@ -32,7 +32,7 @@ import type { AttentionRequest, CompanionProjectRuntime } from '#lib/stores/comp
 import type { StudioTask } from '#lib/stores/tasks.svelte.ts';
 import type { QuotaReport, QuotaLimit } from '#lib/stores/quota.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
-import type { AskFormRequest } from '#lib/agent/askForm.ts';
+import { isAskFormDraft, type AskFormRequest, type FormBlock } from '#lib/agent/askForm.ts';
 import type { LaneStateSummary } from '#lib/backend/host.ts';
 
 export interface ProjectInput {
@@ -352,19 +352,23 @@ function mapLanes(
 
 function sanitizeFormProjection(form: AskFormRequest | null | undefined): AskFormRequest | null {
 	if (!form || !form.form || !Array.isArray(form.form.sections)) return null;
+	const sanitizeBlocks = (blocks: FormBlock[]) => blocks.map((block) => {
+		if (block.kind === 'image') {
+			const isSafeData = /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(block.src);
+			return {
+				...block,
+				src: isSafeData ? block.src : ''
+			};
+		}
+		return block;
+	});
 	const safeSections = form.form.sections.map((section) => ({
 		title: section.title,
-		blocks: section.blocks.map((block) => {
-			if (block.kind === 'image') {
-				const isSafeData = /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(block.src);
-				return {
-					...block,
-					src: isSafeData ? block.src : ''
-				};
-			}
-			return block;
-		})
+		blocks: sanitizeBlocks(section.blocks)
 	}));
+	const safeCards = Array.isArray(form.form.cards)
+		? form.form.cards.map((card) => ({ ...card, blocks: sanitizeBlocks(card.blocks) }))
+		: form.form.cards;
 
 	return {
 		version: 1,
@@ -373,11 +377,14 @@ function sanitizeFormProjection(form: AskFormRequest | null | undefined): AskFor
 		html: '', // I client remoti rendono il modello semantico parsed; svuotare il raw HTML evita di duplicare pesanti data URI nel frame
 		form: {
 			...form.form,
-			sections: safeSections
+			sections: safeSections,
+			...(safeCards !== undefined ? { cards: safeCards } : {})
 		},
 		defaults: form.defaults,
 		draft: form.draft,
-		error: form.error
+		error: form.error,
+		...(form.current ? { current: form.current } : {}),
+		...(form.recommended ? { recommended: form.recommended } : {})
 	};
 }
 
@@ -445,7 +452,7 @@ function mapAttention(requests: AttentionRequest[], projectId: string): RemoteAt
 			: [];
 
 		const formProj = sanitizeFormProjection(pending.form);
-		const draftProj = pending.formDraft ?? null;
+		const draftProj = pending.formDraft && isAskFormDraft(pending.formDraft) ? pending.formDraft : null;
 		// Il tetto vale per il modello e per la bozza, anche se le immagini
 		// stanno solo in form.draft: azzerare la bozza separata lascerebbe
 		// partire uno stato che il relay scarta per intero.

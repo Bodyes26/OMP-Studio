@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Ask (ASK-015–031)** — Answer one question at a time or expand all, use the quick row for Yes/No, and vote on ideas with swipeable cards. Review and edit choices, attach notes and photos, or ask for clarification without giving consent. Recommendations are not preselected and sending always requires confirmation.
+
 - **Git & history** brings work, sessions and commits together with shared search, shows branch changes and keeps Pull and Push handy. Open Queue directly and find rules, skills and project documents in the `…` menu (RAM-023, RAM-024, RAM-027).
 - Follow GitHub Actions down to the failed job and step. Choose workflows and outcomes per project and optionally send alerts to Companion and Remote. OMP Studio defaults to success and failure alerts (RAM-025).
 - In an empty chat, resume the last interrupted session with one click above the queue, without resending the request (RAM-026).

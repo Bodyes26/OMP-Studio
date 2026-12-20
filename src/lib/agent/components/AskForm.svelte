@@ -1,13 +1,18 @@
+<script module lang="ts">
+	type Vote = boolean | 'skip' | undefined;
+	type Position = {
+		index: number; review: boolean; all: boolean; folded: boolean; details: boolean;
+		history: { index: number; before: Vote; after: Vote }[];
+	};
+	// Ridurre il composer smonta il modulo: la posizione e' locale alla richiesta,
+	// non va sincronizzata con le altre finestre insieme alle risposte.
+	const positions = new WeakMap<object, Position>();
+</script>
+
 <script lang="ts">
-	// Modulo unico HTML ask (Gate R32): tutte le sezioni visibili e modificabili
-	// liberamente prima dell'invio. Supporta blocchi canonici (testo, elenchi, pre,
-	// tabelle, immagini data raster, SVG sanitizzati), controlli radio/checkbox/select/text,
-	// vincoli browser nativi, opzione Altro…, note/immagini per sezione con budget
-	// controllato, piena conservazione della bozza, visualizzazione allargabile ed
-	// invio esplicito o delega "Decidi tu". Non importa AgentSession per consentire
-	// il riuso su Desktop, Companion e Remote.
+	import AskDeck from './AskDeck.svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { untrack, type Component } from 'svelte';
+	import { tick, untrack, type Component } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		IconAsk,
@@ -29,6 +34,7 @@
 	import AttachmentThumb, { type ComposerAttachment } from './AttachmentThumb.svelte';
 	import { isImageFile, prepareImage, extractImageFiles } from '../images';
 	import { agentUiHooks } from '../ui-context';
+	import { isImeComposing, shouldAutoFocusAskCard } from '../askFocus';
 	import { sanitizeSvg } from '#lib/editor/svgSandbox.ts';
 	import {
 		ASK_FORM_IMAGE_BUDGET,
@@ -116,7 +122,7 @@
 	let expanded = $state(false);
 	let isSubmitting = $state(false);
 	let activeNoteFields = new SvelteSet<string>();
-	let inFlightUploads = 0;
+	const uploading = new SvelteSet<string>();
 	// Errore per singolo diagramma: quando la sorgente non compila si mostra
 	// il codice Mermaid, cosi' il modulo resta leggibile.
 	let mermaidErrors = $state<Record<string, string | null>>({});
@@ -165,13 +171,193 @@
 		updateMediaState(0, fieldName, undefined);
 	}
 
-	function getFirstNamedField(section: { blocks: FormBlock[] }): string | undefined {
-		for (const block of section.blocks) {
-			if (block.kind === 'field' && block.field.name) {
-				return block.field.name;
-			}
+	const cards = $derived(form.form.cards ?? []);
+	const fields = $derived(form.form.fields);
+	const deck = $derived(cards.length > 0);
+	const total = $derived(fields.length + cards.length);
+	const binary = $derived.by(() => {
+		const field = fields[0];
+		if (fields.length !== 1 || field.kind !== 'choice' || deck || field.multi || field.select ||
+			field.options.length !== 2 || field.options.some(o => o.disabled)) return null;
+		const labels = field.options.map(o => plain(o.label).trim().toLowerCase());
+		return labels.includes('no') && labels.some(label => /^(s[iì]|yes)$/.test(label)) ? field : null;
+	});
+	let view = $state<Position>(untrack(() => positions.get(form) ?? {
+		index: 0, review: false, all: false, folded: false, details: false, history: []
+	}));
+	let help = $state(false);
+	let correcting = $state(false);
+	let root: HTMLDivElement;
+	const quick = $derived(binary && !view.details && !view.review && !form.error && !mediaPending && !hasMediaErrors ? binary : null);
+	const inDeck = $derived(deck && view.index >= fields.length);
+	const cardIndex = $derived(view.index - fields.length);
+
+	function minimize() {
+		positions.set(form, view);
+		onMinimize?.();
+	}
+
+	function itemName(index: number) {
+		return fields[index]?.name ?? cards[index - fields.length]?.name;
+	}
+
+	function itemTitle(index: number) {
+		const f = fields[index];
+		if (!f) return cardQuestion(cards[index - fields.length]);
+		return plain(f.label) || form.form.questions[f.name] || f.name;
+	}
+
+	function doubt(name: string) {
+		return localDraft.clarifications?.[name];
+	}
+
+	function clarify(name: string, text?: string) {
+		const next = copyAskFormDraft(localDraft);
+		const doubts = next.clarifications ??= Object.create(null);
+		if (text === undefined) delete doubts[name];
+		else doubts[name] = text;
+		commitDraft(next);
+	}
+
+	function answer(index: number) {
+		const name = itemName(index);
+		const field = fields[index];
+		if (!field) {
+			const card = cards[index - fields.length];
+			const vote = voteOf(name);
+			return vote === 'skip' ? m.ask_deck_skipped() : vote === undefined ? '' : vote ? card.yes || m.ask_deck_yes() : card.no || m.ask_deck_no();
 		}
-		return form.form.fields[0]?.name;
+		const question = doubt(name);
+		if (question !== undefined) return question.trim() ? `${m.ask_flow_doubt()}: ${question}` : '';
+		const value = localDraft.data[name];
+		if (field.kind === 'text') return String(value ?? '').trim();
+		const captions = field.options.filter(o => isChoiceChecked(name, o.value)).map(o => plain(o.label));
+		const other = localDraft.other[name];
+		if (other?.enabled) captions.push(other.text.trim());
+		return captions.join(', ');
+	}
+
+	function issue(index: number) {
+		const name = itemName(index);
+		if (mediaErrors[name]) return mediaErrors[name];
+		const f = fields[index];
+		if (!f) return voteOf(name) === undefined ? m.ask_flow_pending() : '';
+		if (doubt(name) !== undefined) return doubt(name)?.trim() ? '' : m.ask_flow_write_doubt();
+		if (localDraft.other[name]?.enabled && !localDraft.other[name].text.trim()) return m.chat_v2_ask_other_hint();
+		return f.required && !answer(index) ? m.ask_flow_pending() : '';
+	}
+
+	const indices = $derived(Array.from({ length: total }, (_, i) => i));
+	const pending = $derived(indices.filter(i => issue(i)));
+	const doubts = $derived(fields.filter(f => doubt(f.name) !== undefined).length);
+	const skipped = $derived(localDraft.skipped?.length ?? 0);
+	const answered = $derived(indices.filter(i => !issue(i) && doubt(itemName(i)) === undefined &&
+		voteOf(itemName(i)) !== 'skip' && answer(i)).length);
+	const next = $derived(pending.find(i => i > view.index) ?? pending[0]);
+	const progress = $derived([
+		pending.length ? m.ask_flow_remaining({ n: pending.length }) : m.ask_flow_ready(),
+		doubts ? m.ask_flow_doubts({ n: doubts }) : '',
+		skipped ? m.ask_flow_skips({ n: skipped }) : ''
+	].filter(Boolean).join(' · '));
+
+	// Il parser puo' raggruppare piu' domande nello stesso fieldset. Manteniamo
+	// titoli e prosa in ordine, ma associamo ogni nota al campo effettivo.
+	const sections = $derived.by(() => {
+		const groups: { title: FormSpan[]; blocks: FormBlock[]; index: number }[] = [];
+		const byName = new Map(fields.map((f, index) => [f.name, index]));
+		for (const section of form.form.sections) {
+			let group = { title: section.title, blocks: [] as FormBlock[], index: -1 };
+			for (const block of section.blocks) {
+				if (block.kind === 'field') {
+					if (group.index >= 0) {
+						groups.push(group);
+						group = { title: [], blocks: [], index: -1 };
+					}
+					group.index = byName.get(block.field.name) ?? -1;
+				}
+				group.blocks.push(block);
+			}
+			groups.push(group);
+		}
+		return groups;
+	});
+
+	async function focusItem(selector?: string) {
+		await tick();
+		if (!root?.isConnected) return;
+		const scope = view.review ? root : root.querySelector<HTMLElement>(`[data-item="${view.index}"]`) ?? root;
+		const target = selector ?? (view.review ? `[data-review="${view.index}"] .summary-head` :
+			inDeck ? '.idea' : '.choice-sr:checked, .opt-quick[aria-pressed=true]');
+		const control = scope.querySelector<HTMLElement>(target) ??
+			scope.querySelector<HTMLElement>('.choice-sr:not(:disabled), .opt-quick, .field-item input, .field-item textarea, .doubt-input, button');
+		control?.focus({ preventScroll: true });
+		(control?.closest('.ask-opt') ?? control)?.scrollIntoView({ block: 'nearest' });
+	}
+
+	function go(index: number, fromReview = false) {
+		closePicker();
+		correcting = fromReview;
+		view.index = index;
+		view.review = false;
+		void focusItem();
+	}
+
+	function review(index = view.index) {
+		closePicker();
+		view.index = index;
+		view.review = true;
+		correcting = false;
+		void focusItem();
+	}
+
+	function voteOf(name: string): Vote {
+		const value = localDraft.data[name];
+		return typeof value === 'boolean' ? value : localDraft.skipped?.includes(name) ? 'skip' : undefined;
+	}
+
+	function changeVote(index: number, vote: Vote, remember = true) {
+		const name = itemName(index);
+		const before = voteOf(name);
+		if (before === vote) return;
+		if (remember) view.history.push({ index, before, after: vote });
+		const draft = copyAskFormDraft(localDraft);
+		draft.skipped = draft.skipped?.filter(key => key !== name) ?? [];
+		if (vote === 'skip') draft.skipped.push(name);
+		if (typeof vote === 'boolean') draft.data[name] = vote;
+		else delete draft.data[name];
+		commitDraft(draft);
+	}
+
+	function vote(value: boolean | 'skip') {
+		const editing = voteOf(itemName(view.index)) !== undefined;
+		changeVote(view.index, value);
+		if (correcting || !pending.length) review();
+		else if (!editing) go(next);
+	}
+
+	const lastVote = $derived(view.history.at(-1));
+	const canUndo = $derived(!!lastVote && voteOf(itemName(lastVote.index)) === lastVote.after);
+	function undo() {
+		if (!lastVote || !canUndo) return;
+		const { index, before } = lastVote;
+		view.history.pop();
+		changeVote(index, before, false);
+		if (view.review) review(index);
+		else go(index);
+	}
+
+	function clear(index: number) {
+		const name = itemName(index);
+		if (!fields[index]) changeVote(index, undefined);
+		else {
+			const next = copyAskFormDraft(localDraft);
+			delete next.data[name];
+			delete next.other[name];
+			if (next.clarifications) delete next.clarifications[name];
+			commitDraft(next);
+		}
+		if (view.review) review(index);
+		else go(index);
 	}
 
 	function getAnnotation(fieldName: string): AskFormAnnotation {
@@ -202,6 +388,18 @@
 		commitDraft(cloned);
 	}
 
+	function moveImage(from: string, index: number, to: string) {
+		if (!to || from === to) return;
+		const draft = copyAskFormDraft(localDraft);
+		const source = draft.annotations.find(a => a.field === from);
+		if (!source) return;
+		const [image] = source.images.splice(index, 1);
+		const destination = draft.annotations.find(a => a.field === to);
+		if (destination) destination.images.push(image);
+		else draft.annotations.push({ field: to, note: '', images: [image] });
+		commitDraft(draft);
+	}
+
 	function removeImage(fieldName: string, imageIndex: number) {
 		const cloned = copyAskFormDraft(localDraft);
 		const existing = cloned.annotations.find((a) => a.field === fieldName);
@@ -229,7 +427,7 @@
 		}
 
 		const batchCount = validFiles.length;
-		inFlightUploads += batchCount;
+		uploading.add(fieldName);
 		updateMediaState(batchCount);
 		let processedInBatch = 0;
 
@@ -255,7 +453,6 @@
 					break;
 				} finally {
 					processedInBatch++;
-					inFlightUploads = Math.max(0, inFlightUploads - 1);
 					updateMediaState(-1);
 				}
 			}
@@ -266,9 +463,9 @@
 		} finally {
 			// Se il loop è terminato prematuramente per break o errore,
 			// scala la quota di questo batch non ancora decrementata
+			uploading.delete(fieldName);
 			const leftover = batchCount - processedInBatch;
 			if (leftover > 0) {
-				inFlightUploads = Math.max(0, inFlightUploads - leftover);
 				updateMediaState(-leftover);
 			}
 		}
@@ -318,7 +515,7 @@
 	// testuale deve ricevere solo i valori che puo' mostrare.
 	function fieldText(name: string): string {
 		const value = localDraft.data[name];
-		return typeof value === 'string' ? value : '';
+		return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 	}
 
 	/** Domanda di una carta: il primo testo, come fa `cardQuestion` di omp. */
@@ -331,34 +528,9 @@
 		return card.name;
 	}
 
-	function cardAnswer(name: string): boolean | undefined {
-		const value = localDraft.data[name];
-		return typeof value === 'boolean' ? value : undefined;
-	}
-
-	function setCardAnswer(name: string, value: boolean) {
-		const cloned = copyAskFormDraft(localDraft);
-		cloned.data[name] = value;
-		commitDraft(cloned);
-	}
-
-	// Saltare una carta la toglie dai dati: omp la registra come non risposta,
-	// distinta da un no esplicito.
-	function skipCard(name: string) {
-		const cloned = copyAskFormDraft(localDraft);
-		delete cloned.data[name];
-		commitDraft(cloned);
-	}
-
-	// Il contenitore del modulo intercetta Enter per non inviare mentre si
-	// scrive: sui pulsanti delle carte deve restare l'attivazione nativa.
-	function keepButtonKeys(e: KeyboardEvent) {
-		if (e.ctrlKey || e.metaKey) return;
-		if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
-	}
-
 	function selectRadio(name: string, value: string) {
 		const cloned = copyAskFormDraft(localDraft);
+		if (cloned.clarifications) delete cloned.clarifications[name];
 		cloned.data[name] = value;
 		if (cloned.other[name]) {
 			cloned.other[name].enabled = false;
@@ -368,6 +540,7 @@
 
 	function selectOtherRadio(name: string) {
 		const cloned = copyAskFormDraft(localDraft);
+		if (cloned.clarifications) delete cloned.clarifications[name];
 		cloned.data[name] = '';
 		if (!cloned.other[name]) {
 			cloned.other[name] = { enabled: true, text: '' };
@@ -432,9 +605,6 @@
 		return inline ? [{ text: inline }, ...rest] : rest;
 	}
 
-	function sectionRecommends(blocks: readonly FormBlock[]): boolean {
-		return blocks.some((block) => block.kind === 'text' && !block.heading && recommendationBody(block.spans) !== null);
-	}
 
 	let openName = $state<string | null>(null);
 	let openKind = $state<'select' | 'date' | null>(null);
@@ -642,8 +812,19 @@
 	}
 
 	async function handleSubmit() {
-		if (isBlocked) return;
-		if (formEl && !formEl.reportValidity()) {
+		if (isSubmitting) return;
+		if (isBlocked || pending.length || (quick && !answer(0))) {
+			view.details = true;
+			const problem = indices.find(i => mediaErrors[itemName(i)] || uploading.has(itemName(i)));
+			go(problem ?? pending[0] ?? view.index);
+			return;
+		}
+		const invalid = formEl?.querySelector<HTMLElement>('input:invalid,textarea:invalid');
+		if (invalid) {
+			view.details = true;
+			go(Number(invalid.closest<HTMLElement>('[data-item]')?.dataset.item ?? view.index));
+			await tick();
+			formEl?.reportValidity();
 			return;
 		}
 		isSubmitting = true;
@@ -668,6 +849,13 @@
 
 	function bindCardKeys(node: HTMLElement) {
 		node.addEventListener('keydown', handleKeyDown);
+		void tick().then(() => {
+			if (node.isConnected && shouldAutoFocusAskCard(node.getClientRects().length > 0, document.hasFocus(),
+				document.activeElement as HTMLElement | null, document.body, node.contains(document.activeElement))) {
+				if (view.review || inDeck || quick || fields[view.index]?.kind === 'choice') void focusItem();
+				else node.focus({ preventScroll: true });
+			}
+		});
 		return {
 			destroy() {
 				node.removeEventListener('keydown', handleKeyDown);
@@ -675,29 +863,113 @@
 		};
 	}
 
+	function openNote(index: number) {
+		view.index = index;
+		view.details = true;
+		activeNoteFields.add(itemName(index));
+		void focusItem('.note-textarea');
+	}
+
+	function toggleDoubt(index: number) {
+		view.details = true;
+		view.index = index;
+		const name = itemName(index);
+		const asking = doubt(name) === undefined;
+		clarify(name, asking ? '' : undefined);
+		void focusItem(asking ? '.doubt-input' : undefined);
+	}
+
 	function handleKeyDown(e: KeyboardEvent) {
-		if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
-			const tag = (e.target as HTMLElement | null)?.tagName;
-			if (tag !== 'TEXTAREA') e.preventDefault();
+		if (e.defaultPrevented || isImeComposing(e) || !(e.target instanceof HTMLElement)) return;
+		const t = e.target;
+		const k = e.key.toLowerCase();
+		const consume = () => { e.preventDefault(); e.stopPropagation(); };
+		if (k === 'enter' && (e.ctrlKey || e.metaKey)) {
+			consume();
+			if (!e.repeat) void handleSubmit();
+			return;
 		}
-		if (e.key === 'Escape') {
-			if (openName) {
-				e.preventDefault();
-				e.stopPropagation();
-				closePicker();
-				return;
+		if (e.altKey || e.metaKey || e.ctrlKey || isSubmitting) return;
+		const writing = t.matches('textarea, input:not(.choice-sr), select, [contenteditable=true], [role=slider]');
+		const row = t.closest<HTMLElement>('[data-review]');
+		const index = Number(row?.dataset.review ?? t.closest<HTMLElement>('[data-item]')?.dataset.item ?? view.index);
+		if (k === 'escape') {
+			consume();
+			if (openName) closePicker();
+			else if (help) help = false;
+			else if (writing) {
+				const scope = t.closest<HTMLElement>('[data-item]') ?? root;
+				scope.focus({ preventScroll: true });
 			}
-			if (onMinimize) {
-				e.preventDefault();
-				e.stopPropagation();
-				onMinimize();
+			else if (view.review) go(index);
+			else if (correcting) review(index);
+			else if (binary && view.details) { view.details = false; void focusItem(); }
+			else if (onMinimize) minimize();
+			return;
+		}
+		if (openName || writing) {
+			if (!openName && k === 'enter' && t.matches('input')) consume();
+			return;
+		}
+		if (k === '?') { consume(); help = !help; return; }
+		if (!total) return;
+		if (k === 'r') { consume(); if (view.review) go(index); else review(index); return; }
+		if (row && k === 'delete') { consume(); if (!e.repeat) clear(index); return; }
+		if (view.review || row) {
+			if (k === 'arrowup' || k === 'arrowdown') {
+				consume();
+				const dest = (index + (k === 'arrowup' ? -1 : 1) + total) % total;
+				const head = root.querySelector<HTMLElement>(`[data-review="${dest}"] .summary-head`);
+				if (head) head.focus();
+				else go(dest);
 			}
 			return;
 		}
-		if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-			e.preventDefault();
-			e.stopPropagation();
-			void handleSubmit();
+		if (k === 'arrowleft' || k === 'arrowright') {
+			consume();
+			go((index + (k === 'arrowleft' ? -1 : 1) + total) % total);
+			return;
+		}
+		if (k === 'n') { consume(); openNote(index); return; }
+		if (k === 'e') {
+			consume();
+			if (inDeck) view.folded = !view.folded;
+			else if (binary) view.details = !view.details;
+			else view.all = !view.all;
+			void focusItem();
+			return;
+		}
+		if (inDeck) {
+			if (k === 'backspace' && !t.closest('footer,header')) { consume(); if (!e.repeat) undo(); }
+			if (/^[123]$/.test(k) && !t.closest('header,footer')) {
+				consume();
+				if (!e.repeat) vote(k === '2' ? 'skip' : k === '3');
+			}
+			return;
+		}
+		if (k === 'c') { consume(); toggleDoubt(index); return; }
+		const scope = root.querySelector(`[data-item="${index}"]`);
+		const options = Array.from(scope?.querySelectorAll<HTMLElement>('.choice-sr:not(:disabled), .opt-quick') ?? []);
+		if (options.length && (k === 'arrowup' || k === 'arrowdown')) {
+			consume();
+			const at = options.indexOf(t);
+			const start = at < 0 ? (k === 'arrowup' ? 0 : -1) : at;
+			options[(start + (k === 'arrowup' ? -1 : 1) + options.length) % options.length].focus();
+		} else if (/^[1-9]$/.test(k)) {
+			consume();
+			if (!e.repeat) {
+				const option = options[Number(k) - 1];
+				if (option) { option.focus(); option.click(); }
+				else if (quick?.other && k === '3') { selectOtherRadio(quick.name); view.details = true; }
+			}
+		} else if (k === ' ' && t.matches('.choice-sr')) {
+			consume();
+			if (!e.repeat) t.click();
+		} else if (k === 'enter' && (!t.closest('button') || t.matches('.opt-quick'))) {
+			consume();
+			if (e.repeat) return;
+			if (correcting || index + 1 >= total) review(index);
+			else go(index + 1);
 		}
 	}
 </script>
@@ -746,11 +1018,9 @@
 				else selectRadio(field.name, opts.value);
 			}}
 		/>
-		{#if field.multi}
-			<span class="choice-mark box" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.2 8.3 6.4 11.4 12.6 4.6" /></svg></span>
-		{:else}
-			<span class="choice-mark ring" aria-hidden="true"><span class="choice-dot"></span></span>
-		{/if}
+		<span class="choice-mark" class:box={field.multi} class:ring={!field.multi} aria-hidden="true">
+			<svg viewBox="0 0 16 16"><path d="M3.2 8.3 6.4 11.4 12.6 4.6" /></svg>
+		</span>
 		<span class="ask-opt-body">
 			{#if opts.other && opts.checked}
 				<input
@@ -770,9 +1040,11 @@
 					{#if opts.label}
 						{@render renderSpans(opts.label)}
 					{:else}
-						{m.chat_v2_ask_other()}
+						<span class="other-placeholder">{m.chat_v2_ask_other()}</span>
 					{/if}
-					{#if opts.recommended}
+					{#if !opts.other && form.current?.[field.name] === opts.value}
+						<span class="current">{m.ask_flow_current()}</span>
+					{:else if opts.recommended}
 						<span class="ask-rec">{m.chat_v2_ask_recommended()}</span>
 					{/if}
 				</span>
@@ -869,20 +1141,96 @@
 	{/if}
 {/snippet}
 
+{#snippet summaryRow(index: number)}
+	{@const name = itemName(index)}
+	{@const annotation = getAnnotation(name)}
+	{@const problem = issue(index)}
+	<div class="summary-row" data-review={index}>
+		<button type="button" class="summary-head" onclick={() => { view.details = true; go(index, view.review); }}>
+			<span class="serial" class:done={!problem && !!answer(index)}>{index + 1}</span>
+			<span class="summary-body">
+				<strong>{itemTitle(index)}</strong>
+				<span class:attention={problem || doubt(name) !== undefined}>
+					{uploading.has(name) ? m.ask_form_image_preparing() : problem || answer(index) || m.ask_flow_optional()}
+				</span>
+				{#if annotation.note}<span class="excerpt">{annotation.note}</span>{/if}
+				{#each annotation.images as image}
+					<img width="40" height="40" src={`data:${image.mimeType};base64,${image.data}`} alt={m.ask_images_aria()} />
+				{/each}
+			</span>
+			<IconChevronRight />
+		</button>
+		{#if answer(index) || doubt(name) !== undefined || localDraft.other[name]?.enabled}
+			<button type="button" class="subtle" onclick={() => clear(index)}>{m.ask_flow_clear()}</button>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet cardContent(card: FormCard)}
+	<div class="section-blocks">
+		{#each card.blocks as block, bIdx}
+			{@render contentBlock(block, `card-${card.name}-${bIdx}`)}
+		{/each}
+	</div>
+{/snippet}
+
 <!-- Componente AskForm principale -->
 <div
 	class="ask-form-card"
+	bind:this={root}
+	tabindex="-1"
 	class:expanded
 	class:compact
 	role="region"
 	aria-label={formTitle}
 	use:bindCardKeys
 >
-	<!-- Testata del modulo con titolo, azioni ed espansione -->
+	{#if quick}
+		{@const ann = getAnnotation(quick.name)}
+		<div class="rapid" data-item="0">
+			<button type="button" class="prompt" aria-expanded="false" onclick={() => { view.details = true; void focusItem(); }}>
+				<span>{itemTitle(0)}
+					{#if form.current?.[quick.name] !== undefined || form.recommended?.[quick.name] !== undefined}
+						<small>{form.current?.[quick.name] !== undefined ? m.ask_flow_current() : m.chat_v2_ask_recommended()}: {plain(quick.options.find(o => o.value === (form.current?.[quick.name] ?? form.recommended?.[quick.name]))?.label ?? [])}</small>
+					{/if}
+				</span>
+				<IconChevronDown />
+			</button>
+			<div class="rapid-controls">
+				{#each quick.options as opt}
+					<button type="button" class="opt-quick" aria-pressed={isChoiceChecked(quick.name, opt.value) && !doubts}
+						onclick={() => selectRadio(quick.name, opt.value)}>{plain(opt.label)}</button>
+				{/each}
+				<button type="button" class="ui-button ui-button-primary" disabled={isBlocked || !!issue(0) || !answer(0)}
+					onclick={() => void handleSubmit()}>{m.ask_flow_send()}</button>
+			</div>
+			{#if ann.note || ann.images.length || doubts || localDraft.other[quick.name]?.enabled}
+				<span class="rapid-extra">{issue(0) || answer(0)} {ann.note}
+					{#each ann.images as image}
+						<img width="36" height="36" src={`data:${image.mimeType};base64,${image.data}`} alt={m.ask_images_aria()} />
+					{/each}
+				</span>
+			{/if}
+		</div>
+	{:else}
 	<header class="form-head">
 		<span class="head-icon" aria-hidden="true"><IconAsk /></span>
-		<h2 class="head-title ui-card-title" title={formTitle}>{formTitle}</h2>
+		<h2 class="head-title ui-card-title" title={formTitle}>{view.review ? m.ask_flow_review() : formTitle}</h2>
+		<span class="progress" role="status">{progress}</span>
 		<div class="head-actions">
+			{#if !view.review}
+				{#if inDeck}
+					<button type="button" class="subtle" onclick={() => view.folded = !view.folded}>
+						{view.folded ? m.ask_flow_votes() : m.ask_flow_only()}
+					</button>
+				{:else if binary}
+					<button type="button" class="subtle" onclick={() => { view.details = false; void focusItem(); }}>{m.ask_flow_compact()}</button>
+				{:else if fields.length > 1}
+					<button type="button" class="subtle" onclick={() => view.all = !view.all}>
+						{view.all ? m.ask_flow_collapse() : m.ask_flow_expand()}
+					</button>
+				{/if}
+			{/if}
 			<Tooltip text={expanded ? m.ask_form_collapse() : m.ask_form_expand()}>
 				<button
 					type="button"
@@ -902,7 +1250,7 @@
 					<button
 						type="button"
 						class="head-btn"
-						onclick={() => onMinimize()}
+						onclick={minimize}
 						aria-label={m.chat_v2_ask_minimize()}
 					>
 						<IconClose />
@@ -928,15 +1276,26 @@
 			e.preventDefault();
 		}}
 	>
-		{#each form.form.sections as section, sIdx (sIdx)}
-			{@const targetField = getFirstNamedField(section)}
-			{@const ann = targetField ? getAnnotation(targetField) : null}
-			{@const noteOpen = targetField ? isSectionNoteActive(targetField) : false}
-			{@const sectionError = targetField ? mediaErrors[targetField] : undefined}
-			{@const sectionLabel = section.title.length > 0 ? plain(section.title) : m.ask_form_section_default({ n: sIdx + 1 })}
+		{#if view.review}
+			{#each indices as index}
+				{@render summaryRow(index)}
+			{/each}
+		{/if}
+		{#each sections as section, sIdx (sIdx)}
+			{@const index = section.index}
+			{@const targetField = index >= 0 ? itemName(index) : undefined}
+			{@const sectionLabel = plain(section.title) || (targetField ? itemTitle(index) : formTitle)}
+			{@const collapsed = index >= 0 && !view.all && index !== view.index}
+			{#if collapsed && !view.review}
+				{@render summaryRow(index)}
+			{/if}
 
 			<section
 				class="form-section"
+				hidden={collapsed || view.review}
+				data-item={index}
+				tabindex="-1"
+				onfocusin={() => { if (index >= 0) view.index = index; }}
 				role="group"
 				aria-label={sectionLabel}
 				ondragover={(e) => e.preventDefault()}
@@ -950,10 +1309,6 @@
 				{#if section.title.length > 0}
 					<h3 class="section-title">
 						{@render renderSpans(section.title)}
-					</h3>
-				{:else if form.form.sections.length > 1}
-					<h3 class="section-title">
-						{m.ask_form_section_default({ n: sIdx + 1 })}
 					</h3>
 				{/if}
 
@@ -976,7 +1331,11 @@
 									{/if}
 								</label>
 
-								{#if field.kind === 'choice'}
+								{#if doubt(field.name) !== undefined}
+									<textarea class="ui-input doubt-input" rows="2" required
+										aria-label={m.ask_flow_write_doubt()} placeholder={m.ask_flow_write_doubt()}
+										value={doubt(field.name)} oninput={(e) => clarify(field.name, e.currentTarget.value)}></textarea>
+								{:else if field.kind === 'choice'}
 									{#if field.select}
 										{@const otherOn = localDraft.other[field.name]?.enabled ?? false}
 										<div class="picker-field" class:open={openName === field.name}>
@@ -1041,7 +1400,7 @@
 													required: field.multi
 														? optIdx === 0 && field.required && !hasCheckedMulti(field.name) && !(localDraft.other[field.name]?.enabled && localDraft.other[field.name]?.text.trim())
 														: field.required && !localDraft.data[field.name] && !localDraft.other[field.name]?.enabled,
-													recommended: opt.checked && sectionRecommends(section.blocks),
+													recommended: form.recommended?.[field.name] === opt.value,
 													label: opt.label
 												})}
 											{/each}
@@ -1127,8 +1486,36 @@
 					{/each}
 				</div>
 
-				<!-- Sezione Note e Allegati opzionali legata al primo campo con nome -->
-				{#if targetField && ann}
+				{#if targetField}
+					<div class="question-tools">
+						<button type="button" class="subtle" aria-pressed={doubt(targetField) !== undefined} onclick={() => toggleDoubt(index)}>
+							{doubt(targetField) === undefined ? m.ask_flow_clarify() : m.ask_flow_answer()} <kbd>C</kbd>
+						</button>
+						{#if answer(index)}<button type="button" class="subtle" onclick={() => clear(index)}>{m.ask_flow_clear()}</button>{/if}
+					</div>
+					{@render note(targetField)}
+				{/if}
+			</section>
+		{/each}
+		{#if inDeck && !view.review}
+			<div data-item={view.index} class="deck-wrap" tabindex="-1" role="group" aria-label={formTitle}
+				ondragover={(e) => e.preventDefault()} ondrop={(e) => handleDropFiles(itemName(view.index), e)}
+				onpaste={(e) => handlePasteFiles(itemName(view.index), e)}>
+				<AskDeck {cards} index={cardIndex} draft={localDraft} folded={view.folded} {canUndo}
+					onVote={vote} onGo={(i) => go(i + fields.length)} onUndo={undo}
+					onClear={() => clear(view.index)} content={cardContent} {note} />
+			</div>
+		{:else if deck && !view.review}
+			{#each cards as _, i}
+				{@render summaryRow(fields.length + i)}
+			{/each}
+		{/if}
+	</form>
+
+	{#snippet note(targetField: string)}
+		{@const ann = getAnnotation(targetField)}
+		{@const noteOpen = isSectionNoteActive(targetField)}
+		{@const sectionError = mediaErrors[targetField]}
 					<div class="section-note-dock">
 						<button
 							type="button"
@@ -1146,7 +1533,7 @@
 								</span>
 							{:else}
 								<IconPlus aria-hidden="true" />
-								<span class="note-btn-text">{m.ask_form_add_note_or_image()}</span>
+								<span class="note-btn-text">{m.ask_form_add_note_or_image()} <kbd>N</kbd></span>
 							{/if}
 						</button>
 
@@ -1202,6 +1589,17 @@
 													onRemove={() => removeImage(targetField, iIdx)}
 													onOpen={() => hooks.openImage(img.data, img.mimeType)}
 												/>
+												{#if total > 1}
+													<select aria-label={m.ask_flow_move()} onchange={(e) => {
+														moveImage(targetField, iIdx, e.currentTarget.value);
+														e.currentTarget.value = '';
+													}}>
+														<option value="">{m.ask_flow_move()}</option>
+														{#each indices as i}
+															{#if itemName(i) !== targetField}<option value={itemName(i)}>{itemTitle(i)}</option>{/if}
+														{/each}
+													</select>
+												{/if}
 											</div>
 										{/each}
 									</div>
@@ -1227,59 +1625,7 @@
 							</div>
 						{/if}
 					</div>
-				{/if}
-			</section>
-		{/each}
-
-		<!-- Carte `<booldeck>` di omp 19.4: contenuto e risposta si'/no per carta;
-		     una carta non toccata resta saltata e non entra nei dati. -->
-		{#each form.form.cards ?? [] as card, cIdx (cIdx)}
-			{@const question = cardQuestion(card)}
-			{@const answer = cardAnswer(card.name)}
-			<section class="form-section card-section" role="group" aria-label={question || card.name}>
-				<div class="section-blocks">
-					{#each card.blocks as block, bIdx (bIdx)}
-						{@render contentBlock(block, `c${cIdx}-${bIdx}`)}
-					{/each}
-				</div>
-				<div class="card-actions">
-					<button
-						type="button"
-						class="card-btn card-yes"
-						class:on={answer === true}
-						aria-pressed={answer === true}
-						aria-label={`${question || card.name}: ${card.yes}`}
-						onkeydown={keepButtonKeys}
-						onclick={() => setCardAnswer(card.name, true)}
-					>
-						<span class="card-mark" aria-hidden="true"><IconCheck /></span>
-						<span>{card.yes}</span>
-					</button>
-					<button
-						type="button"
-						class="card-btn card-no"
-						class:on={answer === false}
-						aria-pressed={answer === false}
-						aria-label={`${question || card.name}: ${card.no}`}
-						onkeydown={keepButtonKeys}
-						onclick={() => setCardAnswer(card.name, false)}
-					>
-						<span class="card-mark" aria-hidden="true"><IconClose /></span>
-						<span>{card.no}</span>
-					</button>
-					<button
-						type="button"
-						class="card-skip"
-						disabled={answer === undefined}
-						onkeydown={keepButtonKeys}
-						onclick={() => skipCard(card.name)}
-					>
-						{m.t11w6_ask_form_card_skip()}
-					</button>
-				</div>
-			</section>
-		{/each}
-	</form>
+	{/snippet}
 
 	{#if openField && openKind === 'select' && openField.kind === 'choice'}
 		{@const entries = selectEntries(openField)}
@@ -1321,6 +1667,11 @@
 						<span class="choice-mark box" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.2 8.3 6.4 11.4 12.6 4.6" /></svg></span>
 					{/if}
 					<span class="picker-grow">{entry.label}</span>
+					{#if form.current?.[openField.name] === entry.value}
+						<span class="current">{m.ask_flow_current()}</span>
+					{:else if form.recommended?.[openField.name] === entry.value}
+						<span class="ask-rec">{m.chat_v2_ask_recommended()}</span>
+					{/if}
 					{#if !openField.multi && selectOn(openField, entry.value)}
 						<IconCheck />
 					{/if}
@@ -1376,7 +1727,13 @@
 		</div>
 	{/if}
 
-	<!-- Piede con azioni: Annulla, Decidi tu, Invia risposte -->
+	{#if doubts}<div class="notice">{m.ask_flow_boundary()}</div>{/if}
+	{#if mediaPending}<div class="notice" role="status">{m.ask_form_image_preparing()}</div>{/if}
+	<div class="guide">
+		<span>{view.review ? m.ask_flow_review_keys() : inDeck ? m.ask_flow_card_keys() : m.ask_flow_keys()}</span>
+		<button type="button" class="subtle" aria-expanded={help} onclick={() => help = !help}>{m.ask_flow_help()} <kbd>?</kbd></button>
+		{#if help}<div class="key-list">{m.ask_flow_shortcuts()}</div>{/if}
+	</div>
 	<footer class="form-foot">
 		<div class="foot-left">
 			<button
@@ -1390,7 +1747,7 @@
 			<button
 				type="button"
 				class="ui-button ui-button-ghost"
-				disabled={isBlocked}
+				disabled={isBlocked || !!doubts}
 				onclick={() => void handleDelegate()}
 				title={m.chat_v2_ask_decide_title()}
 			>
@@ -1399,17 +1756,27 @@
 		</div>
 
 		<div class="foot-right">
-			<button
-				type="button"
-				class="ui-button ui-button-primary"
-				disabled={isBlocked}
-				onclick={() => void handleSubmit()}
-			>
-				<span>{m.ask_form_submit()}</span>
-				<kbd class="ui-kbd">{IS_MAC ? '⌘+↵' : 'Ctrl+↵'}</kbd>
-			</button>
+			{#if view.review && canUndo}
+				<button type="button" class="subtle" onclick={undo}>{m.ask_deck_undo()}</button>
+			{/if}
+			{#if total}
+				<button type="button" class="subtle" onclick={() => view.review ? go(view.index) : review()}>
+					{view.review ? m.ask_flow_back() : m.ask_flow_review()}
+				</button>
+			{/if}
+			{#if pending.length}
+				<button type="button" class="ui-button ui-button-primary" onclick={() => go(next, view.review)}>
+					{m.ask_flow_go({ n: next + 1 })}
+				</button>
+			{:else}
+				<button type="button" class="ui-button ui-button-primary" disabled={isBlocked} onclick={() => void handleSubmit()}>
+					<span>{m.ask_flow_send()}{answered ? ' · ' + m.ask_flow_count({ n: answered }) : ''}{doubts ? ' · ' + m.ask_flow_doubts({ n: doubts }) : ''}{skipped ? ' · ' + m.ask_flow_skips({ n: skipped }) : ''}</span>
+					<kbd class="ui-kbd">{IS_MAC ? '⌘+↵' : 'Ctrl+↵'}</kbd>
+				</button>
+			{/if}
 		</div>
 	</footer>
+	{/if}
 </div>
 
 <style>
@@ -1422,14 +1789,98 @@
 		box-shadow: var(--shadow-raise);
 		color: var(--ink);
 		min-width: 0;
-		max-height: 480px;
+		container-type: inline-size;
+		max-height: min(72vh, 610px);
 		transition: max-height var(--dur-slow) var(--ease-reveal);
 	}
 	.ask-form-card.expanded {
 		max-height: min(85vh, 840px);
 	}
-	.ask-form-card.compact {
-		max-height: 380px;
+	.ask-form-card.compact:not(.expanded) { max-height: min(75dvh, 540px); }
+	.form-section[hidden] { display: none; }
+	.form-section:not([hidden]), .summary-row, .note-drawer, .doubt-input, .key-list {
+		animation: ask-open 190ms var(--ease-reveal);
+	}
+	@keyframes ask-open { from { opacity: .35; transform: translateY(4px); } }
+	.rapid, .rapid-controls, .prompt, .summary-row, .summary-head, .guide, .question-tools {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.rapid { position: relative; flex-wrap: wrap; padding: 16px 20px; gap: 12px 20px; }
+	.prompt, .opt-quick, .summary-head, .subtle {
+		appearance: none;
+		border: 0;
+		background: none;
+		font: inherit;
+		color: inherit;
+		cursor: pointer;
+		border-radius: var(--radius-md);
+	}
+	.prompt { flex: 1; text-align: left; font-size: 16px; font-weight: 550; padding: 8px 4px; overflow-wrap: anywhere; --icon-size: 16px; }
+	.prompt small { display: block; color: var(--ink-muted); font-weight: 400; }
+	.prompt::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius-2xl); }
+	.prompt:hover::after { background: color-mix(in oklab, var(--ink) 3%, transparent); }
+	.rapid-extra { flex-basis: 100%; color: var(--ink-muted); font-size: var(--text-label); overflow-wrap: anywhere; }
+	.rapid-controls button { position: relative; width: 84px; height: 44px; padding: 0; border-radius: 10px; font-size: 14px; font-weight: 550; }
+	.opt-quick { border: 1px solid var(--line-strong); transition: background-color var(--dur-base), border-color var(--dur-base); }
+	.opt-quick:hover, .summary-head:hover, .subtle:hover { background: var(--bg-hover); color: var(--ink); }
+	.opt-quick[aria-pressed=true], .ask-opt.selected {
+		border-color: var(--brand-ink);
+		background-color: color-mix(in oklab, var(--brand) 10%, transparent);
+		box-shadow: none;
+	}
+	.opt-quick[aria-pressed=true]::after, .ask-opt.selected::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: inherit;
+		pointer-events: none;
+		background: radial-gradient(circle, var(--brand-ink) .7px, transparent .8px) 0 0 / 6px 6px,
+			radial-gradient(circle, var(--brand-ink) .7px, transparent .8px) 3px 3px / 6px 6px;
+		opacity: .12;
+	}
+	.summary-row { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+	.summary-head { flex: 1; min-width: 0; padding: 8px; text-align: left; --icon-size: 14px; }
+	.serial { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; background: var(--bg-hover); font-variant-numeric: tabular-nums; }
+	.done, .current { color: var(--brand-ink); }
+	.summary-body { flex: 1; min-width: 0; color: var(--ink-muted); font-size: var(--text-label); overflow-wrap: anywhere; }
+	.summary-body strong { display: block; color: var(--ink); font-weight: 550; margin-bottom: 4px; }
+	.summary-body img { display: inline-block; vertical-align: middle; object-fit: cover; border-radius: 6px; margin: 4px; }
+	.excerpt { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+	.subtle, .progress, .notice, .guide, .current, .ask-opt .ask-rec { font-size: var(--text-caption); }
+	.subtle, .guide, .progress, .notice, .ask-opt .ask-rec { color: var(--ink-muted); }
+	.subtle { padding: 6px 8px; font-weight: 500; }
+	.other-placeholder { opacity: .72; }
+	.attention, .subtle[aria-pressed=true] { color: var(--brand-ink); }
+	.guide, .notice { padding: 6px 16px; border-top: 1px solid var(--line); flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+	.key-list { flex-basis: 100%; line-height: 1.8; max-height: 100px; overflow: auto; }
+	.guide kbd, .question-tools kbd { border: 1px solid var(--line-strong); border-radius: 4px; font: inherit; margin-left: 4px; padding: 0 4px; }
+	.attach-thumbs-grid select { display: block; max-width: 145px; color: var(--ink); background: var(--bg-raised); }
+	.deck-wrap { min-width: 0; }
+	.deck-wrap .section-blocks { gap: 8px; padding-top: 12px; }
+	.deck-wrap .section-blocks > :is(.block-heading, .block-text):first-child {
+		font-size: 18px;
+		font-weight: 600;
+		line-height: 1.3;
+		letter-spacing: -.015em;
+		color: var(--ink);
+	}
+	.form-body:has(.deck-wrap) { padding: 0 12px; }
+	.form-body:has(.summary-row) { gap: 6px; }
+	@container (max-width: 600px) {
+		.rapid { padding: 12px 16px 16px; }
+		.prompt { flex-basis: 100%; justify-content: space-between; }
+		.rapid-controls { width: 100%; }
+		.rapid-controls button { flex: 1; min-width: 0; }
+		.form-head { flex-wrap: wrap; }
+		.head-actions { margin-left: auto; }
+		.foot-right .ui-kbd { display: none; }
+		.form-foot .foot-right .ui-button { white-space: normal; }
+		.guide > span { display: none; }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.ask-form-card, .ask-form-card * { animation: none !important; transition: none !important; }
 	}
 
 	.form-head {
@@ -1658,71 +2109,6 @@
 		background: var(--bg-raised);
 	}
 
-	.card-section {
-		gap: var(--space-3);
-	}
-	.card-actions {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--space-2);
-	}
-	.card-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		min-height: 36px;
-		padding: 6px 14px;
-		background: var(--bg-raised);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-md);
-		color: var(--ink);
-		font: inherit;
-		font-size: var(--text-body);
-		cursor: pointer;
-		transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
-	}
-	.card-btn:hover {
-		background: var(--bg-overlay);
-	}
-	.card-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
-	}
-	.card-btn .card-mark {
-		display: inline-flex;
-		--icon-size: 14px;
-	}
-	.card-yes.on {
-		background: color-mix(in oklab, var(--success) 16%, var(--bg-raised));
-		border-color: var(--success);
-		color: var(--success);
-	}
-	.card-no.on {
-		background: color-mix(in oklab, var(--danger) 14%, var(--bg-raised));
-		border-color: var(--danger);
-		color: var(--danger);
-	}
-	.card-skip {
-		background: none;
-		border: none;
-		padding: 6px 4px;
-		color: var(--ink-muted);
-		font: inherit;
-		font-size: var(--text-caption);
-		cursor: pointer;
-		text-decoration: underline;
-	}
-	.card-skip:disabled {
-		opacity: 0.45;
-		cursor: default;
-		text-decoration: none;
-	}
-	.card-skip:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
-	}
-
 	.field-item {
 		display: flex;
 		flex-direction: column;
@@ -1759,9 +2145,10 @@
 	.ask-opt {
 		position: relative;
 	}
-	.ask-opt:focus-within {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+	.ask-opt:has(:focus-visible), .opt-quick:focus-visible, .subtle:focus-visible, .summary-head:focus-visible, .prompt:focus-visible {
+		outline: 2px solid var(--brand-ink);
+		outline-offset: -3px;
+		box-shadow: inset 0 0 0 4px var(--bg-raised);
 	}
 	.ask-opt.disabled {
 		opacity: 0.5;
@@ -1777,23 +2164,19 @@
 		border: 1.5px solid var(--ink-faint);
 		background: var(--bg-sunken);
 		transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+		background-image: radial-gradient(circle, var(--brand) 69%, transparent 71%);
+		background-position: center;
+		background-repeat: no-repeat;
+		background-size: 0 0;
+		transition-property: background-size, border-color;
 	}
 	.choice-mark.ring { border-radius: 50%; }
 	.choice-mark.box { border-radius: var(--radius-sm); }
-	.choice-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: var(--on-brand);
-		transform: scale(0);
-		transition: transform var(--dur-base) var(--ease-out);
-	}
 	.ask-opt:has(.choice-sr:checked) .choice-mark,
 	.picker-row.on .choice-mark {
-		background: var(--brand);
+		background-size: 150% 150%;
 		border-color: var(--brand);
 	}
-	.ask-opt:has(.choice-sr:checked) .choice-dot { transform: scale(1); }
 	.choice-mark svg { width: 12px; height: 12px; color: var(--on-brand); }
 	.choice-mark path {
 		fill: none;
@@ -1932,7 +2315,6 @@
 	.cal-day.today:not(.on) { box-shadow: inset 0 0 0 1px var(--ink-faint); }
 	.cal-day.on { background: var(--brand); color: var(--on-brand); font-weight: 600; }
 	@media (prefers-reduced-motion: reduce) {
-		.choice-dot,
 		.choice-mark,
 		.choice-mark path,
 		.picker-icon.chev { transition: none; }

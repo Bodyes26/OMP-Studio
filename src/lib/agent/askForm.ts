@@ -76,12 +76,20 @@ export interface AskFormDraft {
 	annotations: AskFormAnnotation[];
 	other: Record<string, { enabled: boolean; text: string }>;
 	media?: { pending: number; errors: Record<string, string> };
+	/** Carte `<booldeck>` saltate esplicitamente: restano fuori da `data`. */
+	skipped?: string[];
+	/** Chiarimenti per campo: la chiave presente, anche vuota, tiene il campo in attesa di testo. */
+	clarifications?: Record<string, string>;
 }
 
 export interface AskFormSubmission {
 	action: 'submit' | 'delegate';
 	data: AskFormData;
 	annotations: AskFormAnnotation[];
+	/** Solo chiarimenti non vuoti: non sono risposte ne' consensi. */
+	clarifications?: Record<string, string>;
+	/** Carte saltate, per conservare la bozza anche dopo un errore di validazione. */
+	skipped?: string[];
 }
 
 export interface AskFormRequest {
@@ -93,6 +101,10 @@ export interface AskFormRequest {
 	defaults: AskFormData;
 	draft?: AskFormDraft;
 	error?: string;
+	/** Scelte singole verificate: uniche preselezionate e marcate «Attuale». */
+	current?: Record<string, string>;
+	/** Scelte suggerite: marcate «Consigliata», mai selezionate da sole. */
+	recommended?: Record<string, string>;
 }
 
 export const ASK_FORM_TITLE_PREFIX = 'studio-ask-form:';
@@ -165,11 +177,25 @@ export function isAskFormImage(value: unknown): value is ImageContent {
 		typeof value.mimeType === 'string' && /^image\/(?:png|jpeg|webp|gif)$/i.test(value.mimeType);
 }
 
+function stringMap(value: unknown): value is Record<string, string> {
+	return record(value) && Object.entries(value).every(([key, entry]) => key.length > 0 && typeof entry === 'string');
+}
+
+function nonEmptyStringMap(value: unknown): value is Record<string, string> {
+	return stringMap(value) && Object.values(value).every((entry) => entry.trim().length > 0);
+}
+
+function skippedList(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.length > 0);
+}
+
 export function isAskFormSubmission(value: unknown): value is AskFormSubmission {
 	return record(value) && (value.action === 'submit' || value.action === 'delegate') && data(value.data) &&
 		Array.isArray(value.annotations) && value.annotations.every((annotation) => record(annotation) &&
 			typeof annotation.field === 'string' && typeof annotation.note === 'string' &&
-			Array.isArray(annotation.images) && annotation.images.every(isAskFormImage));
+			Array.isArray(annotation.images) && annotation.images.every(isAskFormImage)) &&
+		(value.clarifications === undefined || nonEmptyStringMap(value.clarifications)) &&
+		(value.skipped === undefined || skippedList(value.skipped));
 }
 
 export function isAskFormDraft(value: unknown): value is AskFormDraft {
@@ -178,7 +204,9 @@ export function isAskFormDraft(value: unknown): value is AskFormDraft {
 			typeof entry.enabled === 'boolean' && typeof entry.text === 'string') &&
 		(value.media === undefined || (record(value.media) && typeof value.media.pending === 'number' &&
 			Number.isInteger(value.media.pending) && value.media.pending >= 0 && record(value.media.errors) &&
-			Object.values(value.media.errors).every((error) => typeof error === 'string')));
+			Object.values(value.media.errors).every((error) => typeof error === 'string'))) &&
+		(value.skipped === undefined || skippedList(value.skipped)) &&
+		(value.clarifications === undefined || stringMap(value.clarifications));
 }
 
 /** Il titolo identifica il canale, il toolCallId lega la busta alla chiamata viva. */
@@ -199,6 +227,18 @@ export function parseAskFormRequest(title: unknown, prefill: unknown): AskFormRe
 			!record(form.questions) || !Object.values(form.questions).every((question) => typeof question === 'string') ||
 			(value.draft !== undefined && !isAskFormDraft(value.draft)) ||
 			(value.error !== undefined && typeof value.error !== 'string')) return null;
+		const singleChoices = new Map(form.fields
+			.filter((entry): entry is FormChoiceField => entry.kind === 'choice' && !entry.multi)
+			.map((entry) => [entry.name, entry]));
+		const validChoiceMap = (raw: unknown): boolean => {
+			if (raw === undefined) return true;
+			if (!stringMap(raw)) return false;
+			return Object.entries(raw).every(([name, choice]) => {
+				const entry = singleChoices.get(name);
+				return !!entry && entry.options.some((option) => !option.disabled && option.value === choice);
+			});
+		};
+		if (!validChoiceMap(value.current) || !validChoiceMap(value.recommended)) return null;
 		// Le buste di omp 19.2/19.3 non hanno carte: il modello le vuole sempre presenti.
 		form.cards = cards;
 		return value as unknown as AskFormRequest;
@@ -218,21 +258,47 @@ export function copyAskFormDraft(draft: AskFormDraft): AskFormDraft {
 		data: copyData(draft.data),
 		annotations: draft.annotations.map((annotation) => ({ ...annotation, images: annotation.images.map((image) => ({ ...image })) })),
 		other: Object.assign(Object.create(null), Object.fromEntries(Object.entries(draft.other).map(([name, value]) => [name, { ...value }]))),
-		...(draft.media ? { media: { pending: draft.media.pending, errors: Object.assign(Object.create(null), draft.media.errors) } } : {})
+		...(draft.media ? { media: { pending: draft.media.pending, errors: Object.assign(Object.create(null), draft.media.errors) } } : {}),
+		...(draft.skipped ? { skipped: [...draft.skipped] } : {}),
+		...(draft.clarifications ? { clarifications: Object.assign(Object.create(null), draft.clarifications) } : {})
 	};
 }
 
 export function createAskFormDraft(request: AskFormRequest): AskFormDraft {
 	if (request.draft) return copyAskFormDraft(request.draft);
-	return { data: copyData(request.defaults), annotations: [], other: Object.create(null) };
+	const data = copyData(request.defaults);
+	// Un consiglio non e' una scelta: solo le scelte singole verificate
+	// (`current`) partono selezionate; ogni altra selezione predefinita sparisce.
+	for (const entry of request.form.fields) {
+		if (!entry.name || entry.kind !== 'choice') continue;
+		if (entry.multi) {
+			delete data[entry.name];
+			continue;
+		}
+		const verified = request.current?.[entry.name];
+		if (verified !== undefined && entry.options.some((option) => !option.disabled && option.value === verified)) {
+			data[entry.name] = verified;
+		} else {
+			delete data[entry.name];
+		}
+	}
+	return { data, annotations: [], other: Object.create(null) };
 }
 
 /** Compone la busta; la validazione definitiva resta nel parser canonico OMP. */
 export function buildAskFormSubmission(model: AskFormModel, draft: AskFormDraft, action: 'submit' | 'delegate'): AskFormSubmission {
 	const values: AskFormData = Object.create(null);
+	const clarifications: Record<string, string> = Object.create(null);
 	for (const [name, value] of model.hidden) values[name] = value;
 	for (const current of model.fields) {
 		if (!current.name) continue;
+		// Un chiarimento attivo sostituisce la risposta: non e' un consenso e
+		// non deve fabbricare un valore per superare un campo obbligatorio.
+		if (draft.clarifications && Object.hasOwn(draft.clarifications, current.name)) {
+			const text = draft.clarifications[current.name];
+			if (text.trim()) clarifications[current.name] = text;
+			continue;
+		}
 		let value = draft.data[current.name];
 		if (current.kind === 'choice') {
 			const multiple = current.multi && current.options.length > 1;
@@ -257,13 +323,19 @@ export function buildAskFormSubmission(model: AskFormModel, draft: AskFormDraft,
 		const value = draft.data[current.name];
 		if (typeof value === 'boolean') values[current.name] = value;
 	}
-	const names = new Set(model.fields.map((current) => current.name).filter(Boolean));
+	const names = new Set([
+		...model.fields.map((current) => current.name),
+		...(model.cards ?? []).map((current) => current.name)
+	].filter(Boolean));
+	const skipped = (draft.skipped ?? []).filter((name) => (model.cards ?? []).some((card) => card.name === name));
 	return {
 		action,
 		data: values,
 		annotations: draft.annotations.filter((annotation) => names.has(annotation.field) &&
 			(annotation.note.trim() || annotation.images.length)).map((annotation) => ({
 				field: annotation.field, note: annotation.note, images: annotation.images.map((image) => ({ ...image }))
-			}))
+			})),
+		...(Object.keys(clarifications).length > 0 ? { clarifications } : {}),
+		...(skipped.length > 0 ? { skipped } : {})
 	};
 }

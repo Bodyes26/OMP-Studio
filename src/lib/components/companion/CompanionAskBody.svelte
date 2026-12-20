@@ -271,6 +271,7 @@
 
 {#if formRequest && localFormDraft}
 	<div class="companion-form-wrap">
+		{#key formRequest.toolCallId}
 		<AskForm
 			form={formRequest}
 			draft={localFormDraft}
@@ -281,6 +282,7 @@
 			compact={true}
 			mermaid={MermaidDiagram}
 		/>
+		{/key}
 	</div>
 {:else}
 <div class="ask-box">

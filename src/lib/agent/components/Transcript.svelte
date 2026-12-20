@@ -782,7 +782,7 @@
 		const marks = [history.headline ? { ...mark, preview: history.headline.slice(0, 220) } : mark];
 		if (history.answerAvailable) {
 			marks.push({ ...mark, kind: 'answer',
-				preview: history.answers.flatMap(a => [...a.choices, a.note]).filter(Boolean).join(' · ').slice(0, 220) });
+				preview: history.answers.flatMap(a => [...a.choices, a.clarification, a.note]).filter(Boolean).join(' · ').slice(0, 220) });
 		}
 		askMarks.set(mark, { result: entry.result, marks });
 		out.push(...marks);

@@ -11,7 +11,7 @@ register('./session-svelte-loader.mjs', import.meta.url);
 // La sessione passa dal loader Svelte, che deve essere registrato prima:
 // per questo il modulo si carica qui e non con un import statico.
 const { AgentSession } = await import('../src/lib/agent/session.svelte.ts');
-const { ASK_FORM_TITLE_PREFIX } = await import('../src/lib/agent/askForm.ts');
+const { ASK_FORM_TITLE_PREFIX, buildAskFormSubmission, createAskFormDraft } = await import('../src/lib/agent/askForm.ts');
 const { promptBus } = await import('../src/lib/agent/promptBus.ts');
 
 class FeedClient {
@@ -84,6 +84,44 @@ describe('modulo ask in arrivo', () => {
 		assert.equal(await session.submitAskForm(answer), true);
 		assert.equal(await session.submitAskForm(answer), false);
 		assert.equal(client.responses.length, 1);
+	});
+
+	it('dopo il riaggancio invia il dubbio obbligatorio senza la scelta precedente', async () => {
+		const client = new FeedClient();
+		const session = new AgentSession({ cwd: '/tmp/ask-doubt', client: client as unknown as OmpRpcClient });
+		const id = 'req-doubt';
+		const field = {
+			kind: 'choice', name: 'migration', label: [{ text: 'Migrazione?' }], required: true,
+			multi: false, other: true, select: false,
+			options: ['A', 'B'].map(value => ({ value, label: [{ text: value }], disabled: false, checked: value === 'B' }))
+		};
+		const { title, prefill } = formRequest('call-doubt', [{ kind: 'field', field }]);
+		const request = JSON.parse(prefill);
+		request.form.fields = [field];
+		request.defaults.migration = 'B';
+		request.recommended = { migration: 'B' };
+		const open = () => {
+			client.emit({ type: 'agent_start' });
+			client.emit({ type: 'tool_execution_start', toolCallId: 'call-doubt', toolName: 'ask', args: {} });
+			client.emit({ type: 'extension_ui_request', id, method: 'editor', title, prefill: JSON.stringify(request) });
+		};
+		open();
+		const draft = createAskFormDraft(session.pendingUi!.form!);
+		assert.equal(draft.data.migration, undefined);
+		draft.data.migration = 'A';
+		draft.clarifications = { migration: 'Perché B richiede una migrazione?' };
+		promptBus.updateFormDraft(id, draft);
+		client.emit({ type: 'studio_rebind', rpcId: 8 });
+		open();
+		const pending = session.pendingUi!;
+		const submission = buildAskFormSubmission(pending.form!.form, pending.formDraft!, 'submit');
+		assert.equal(await session.submitAskForm(submission), true);
+		assert.equal(client.responses.length, 1);
+		const response = client.responses[0];
+		assert.ok(response && typeof response === 'object' && 'value' in response && typeof response.value === 'string');
+		const result = JSON.parse(response.value);
+		assert.deepEqual(result.data, {});
+		assert.deepEqual(result.clarifications, draft.clarifications);
 	});
 
 	it('apre il modulo con un blocco mermaid', () => {

@@ -95,6 +95,31 @@ describe('AskTrace: modello dello storico espandibile', () => {
 		assert.equal(history.answers[4].kind, 'none');
 	});
 
+	it('mostra il chiarimento come dubbio distinto da una risposta o da Altro', () => {
+		const history = buildAskHistory(
+			{ html: '<form></form>' },
+			{
+				details: {
+					answers: [
+						{ name: 'store', question: 'Archivio', answer: 'Mantieni locale' },
+						{ name: 'indice', question: 'Indice condiviso', answer: '' }
+					],
+					clarifications: [
+						{ field: 'indice', question: 'Indice condiviso', text: 'Perche B richiede una migrazione?' }
+					],
+					delegated: false
+				}
+			},
+			false
+		);
+		assert.equal(history.state, 'answered');
+		assert.deepEqual(history.answers[0].choices, ['Mantieni locale']);
+		assert.equal(history.answers[0].clarification, undefined);
+		assert.deepEqual(history.answers[1].choices, []);
+		assert.equal(history.answers[1].clarification, 'Perche B richiede una migrazione?');
+		assert.equal(history.answers[1].kind, 'answered');
+	});
+
 	it('distingue la delega esplicita all agente', () => {
 		const history = buildAskHistory(
 			{ html: '<form></form>' },

@@ -494,6 +494,19 @@ describe('PromptBus: Architettura e Resilienza Input Pendenti', () => {
 
 			assert.deepEqual({ ...bus.getFormDraft('req-viva')?.data }, { campo: 'valore' });
 		});
+
+		it('una bozza malformata da un altra finestra viene ignorata', async () => {
+			const bus = new PromptBus({ storage, broadcast: channel.broadcast, listen: channel.listen, autoInit: false });
+			await bus.init();
+			bus.registerRequest({ requestId: 'req-bad', projectId: 'p1', method: 'form', title: 'Modulo' });
+
+			await channel.broadcast('studio-prompt-draft-updated', {
+				requestId: 'req-bad',
+				draft: { data: {}, annotations: [], other: {}, clarifications: { campo: 3 } }
+			});
+
+			assert.equal(bus.getFormDraft('req-bad'), undefined);
+		});
 	});
 
 	describe('5. Normalizzazione delle risposte utente (normalizePromptAnswer)', () => {
