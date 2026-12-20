@@ -156,3 +156,5 @@ Remote mobile, R-REM-04: i limiti di 700 px a 390×844 e 520 px a 375×667 valgo
 Git (S54): quando la versione provata non coincide più con l’ultimo commit, come la identifica Maurizio? Su Studio delega push e Nightly, altrove commit e push; verifica il risultato e chiede una correzione o un ritorno indietro in un nuovo lavoro. [sessione 01a292af]
 
 Storico (S26, S54, RSE-001…007): valutare con la colonna delle sessioni storiche di omp se unire gli elenchi di sessioni e lavori. Resta da scegliere il punto di ingresso; nessuna fusione approvata. [sessione 01a292af]
+
+Studio deve rispondere al protocollo del demone Tern (TERN_PANE_SOCKET) per avere il browser dell'agente dal vivo con l'omp pubblico (Gate R23)? Rischio: protocollo interno a Tern. Vedi ricerca/tern/tern-per-studio.html, voce J02. [sessione 01a292b3]
