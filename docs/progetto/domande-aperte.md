@@ -164,3 +164,5 @@ Ask S31–S34: adottare la vista di Tern con un campo aperto e risposte ripiegat
 Ask S31–S34 — Risolta la scelta della vista: compatta con «Espandi tutto», priorità allo spazio della domanda e riepiloghi di due righe. Resta aperto il chiarimento senza inviare la bozza. [sessione 01a29498]
 
 Ask S33: risolta la scelta del chiarimento, non serve interrompere il modulo. Restano da verificare la consegna del dubbio su un campo obbligatorio e la provenienza dei valori attuali nel runtime. [sessione 01a29498]
+
+Ask, confronto v5/5B: preferire il voto immediato con le frecce della v5 o la navigazione neutra con voto 1–3 e decisioni a fianco della 5B? La 5B non sostituisce le scelte approvate. [sessione 01a29498]
