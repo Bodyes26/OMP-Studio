@@ -19,6 +19,7 @@ Fonte F9: risposte dell'utente nella sessione `01a29498-8f70-7185-8691-150cb7fec
 | ASK-021 | S34, spiegazione libera | L'agente spiega le alternative in prosa con riferimenti apribili, senza tabella imposta. Il consiglio non vincola la scelta. |
 | ASK-022 | Utente, 2026-12-20: «Altro come opzione deve essere graficamente come le altre ma col testo "Altro..." come placeholder un pelo più trasparente» | Nel questionario a una domanda per volta «Altro...» ha lo stesso controllo delle scelte e testo attenuato. Scrivendo una risposta libera, il testo effettivo è leggibile come le altre opzioni. |
 | ASK-023 | Utente, 2026-12-20: «una navigazione rapida da tastiera per gestire completamente il questionario» | Senza mouse si esplorano opzioni e domande, si sceglie, si scrivono note, risposte libere e chiarimenti, si corregge dal riepilogo e si invia deliberatamente. Spostare il fuoco non cambia la scelta; le scorciatoie non intercettano la scrittura. |
+| ASK-024 | Utente, 2026-12-20, sulla v2: «ok mi sembra perfetto, mancano solo le animazioni e microinterazioni» | Cambiando rapidamente domanda da tastiera, la transizione segue l'ultima scelta senza bloccare il focus. La selezione e l'apertura dei campi danno riscontro; le carte seguono il gesto. Con movimento ridotto gli stessi stati restano leggibili senza animazioni. |
 
 Da verificare prima del passaggio all'app: provenienza dei valori attuali, trasporto dei chiarimenti per campi obbligatori senza fabbricare valori, recupero della bozza dopo risposta da altra macchina (S32).
 
