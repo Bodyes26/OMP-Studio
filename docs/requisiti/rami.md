@@ -62,6 +62,8 @@ Fonte: sessione 01a292af, «Sì, sono d'accordo con te su C» e «un prototipo i
 | RAM-025 | attivo | Seguire GitHub Actions per progetto e workflow; per Studio notificare sia successo sia errore. | L’installer locale è disponibile ma Windows fallisce nel cloud: distinguere i due esiti e risalire al job e al commit. |
 | RAM-026 | attivo | Nella GUI vuota proporre la ripresa dell’ultima sessione incompleta prima dei task (RSE-001…007). | Riprendere con un clic dopo un’interruzione senza rieseguire la richiesta. Nessun suggerimento a lavoro concluso. |
 
+**RAM-027 · attivo · 2026-12-20.** Utente: «Ok, si, ci sta, mi piace» sulla colonna completa di `proto/git-storico.html` (sessione 01a292af). Approvata la navigazione File / Git e storico / Coda. Scenario: aprire la coda in un clic, ritrovare le sessioni nello storico, accedere a Regole e skill e a Progetto (Diario e documenti) dal menu `…`. Una proposta di regola in attesa è segnalata sul menu anche quando è chiuso. Approvazione del prototipo, non verifica nell’app.
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
