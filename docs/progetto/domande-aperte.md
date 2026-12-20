@@ -158,3 +158,5 @@ Git (S54): quando la versione provata non coincide più con l’ultimo commit, c
 Storico (S26, S54, RSE-001…007): valutare con la colonna delle sessioni storiche di omp se unire gli elenchi di sessioni e lavori. Resta da scegliere il punto di ingresso; nessuna fusione approvata. [sessione 01a292af]
 
 Studio deve rispondere al protocollo del demone Tern (TERN_PANE_SOCKET) per avere il browser dell'agente dal vivo con l'omp pubblico (Gate R23)? Rischio: protocollo interno a Tern. Vedi ricerca/tern/tern-per-studio.html, voce J02. [sessione 01a292b3]
+
+Ask S31–S34: adottare la vista di Tern con un campo aperto e risposte ripiegate, più «Espandi tutto»? Distinguere le proposte intatte dalle risposte modificate. Restano vincolanti modulo unico e invio esplicito (ASK-002/003). Da definire come chiedere chiarimenti senza inviare la bozza. [sessione 01a29498]
