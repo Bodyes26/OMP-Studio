@@ -162,3 +162,5 @@ Studio deve rispondere al protocollo del demone Tern (TERN_PANE_SOCKET) per aver
 Ask S31–S34: adottare la vista di Tern con un campo aperto e risposte ripiegate, più «Espandi tutto»? Distinguere le proposte intatte dalle risposte modificate. Restano vincolanti modulo unico e invio esplicito (ASK-002/003). Da definire come chiedere chiarimenti senza inviare la bozza. [sessione 01a29498]
 
 Ask S31–S34 — Risolta la scelta della vista: compatta con «Espandi tutto», priorità allo spazio della domanda e riepiloghi di due righe. Resta aperto il chiarimento senza inviare la bozza. [sessione 01a29498]
+
+Ask S33: risolta la scelta del chiarimento, non serve interrompere il modulo. Restano da verificare la consegna del dubbio su un campo obbligatorio e la provenienza dei valori attuali nel runtime. [sessione 01a29498]
