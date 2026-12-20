@@ -51,3 +51,5 @@ Elimina ramo libera anche il worktree creato da Studio rimasto senza corsia aper
 Per vedere i file cambiati rispetto alla base apri Git sul ramo interessato. Nella barra il nome segue il ramo in uso: passa sul nome per distinguere chat principale, cartella separata o ramo senza agente. Chiudi conserva la cartella e il lavoro; riapri dall’elenco dei rami o da Corsie e prototipi → Chiuse. [sessione 01a27492]
 
 R-MI-91 — Nei primi 60 secondi dopo il ripristino, Studio apre la sessione in corso o in attesa di risposta sull’altra macchina e indica progetto e macchina. Un clic o la digitazione interrompe la ricerca. Il lavoro rimane sulla macchina di origine. [sessione 01a27900]
+
+Git — Maurizio stima il 95% dei lavori su main. Usa un ramo separato soprattutto per lasciare libera la copia principale durante un lavoro lungo in parallelo; la sola durata non basta. Delega Git all’agente e usa GitHub per conservare i progetti e compilare in cloud. Gli interessa soprattutto ritrovare cosa è stato fatto per ogni lavoro, come in un diario, e poter tornare a una versione precedente. [sessione 01a292af]
