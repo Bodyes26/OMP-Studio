@@ -43,6 +43,9 @@
 	import { btwLatestTurn, isBtwRunning } from '../btw';
 	import Composer from './Composer.svelte';
 	import TaskHome from './TaskHome.svelte';
+	import Home from './Home.svelte';
+	import { sessionRegistry } from '../sessionRegistry';
+	import { detectInterruptedSession, type InterruptedSessionInfo } from '../interruptedSession.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { taskHomeRequest } from '../taskHomeRequest.ts';
 	import { formatReference, taskReference } from '../referenceSyntax.ts';
@@ -1454,6 +1457,57 @@
 		: []);
 	let boardOpen = $state(false);
 	let selectedTasks = $state<string[]>([]);
+	let interruptedResume = $state<InterruptedSessionInfo | null>(null);
+	let interruptedScan = $state(0);
+
+	$effect(() => {
+		if (!visible || !settled) return;
+		const refresh = () => { interruptedScan += 1; };
+		window.addEventListener('studio-sessions-refresh', refresh);
+		return () => window.removeEventListener('studio-sessions-refresh', refresh);
+	});
+
+	// RAM-026: nella Home vuota si guarda l'ultima sessione con messaggi della
+	// corsia. Il segnale e' il transcript persistito (stopReason/ruolo), non il
+	// titolo; una sessione viva al lavoro o un turno concluso non suggeriscono
+	// nulla. Il clic emette solo l'evento: il guscio riapre senza reinviare.
+	$effect(() => {
+		if (!visible || !settled || !home || !taskHome) {
+			interruptedResume = null;
+			return;
+		}
+		const projectId = session.projectKey;
+		const laneId = session.laneId ?? 'main';
+		const projectPath = session.cwd || taskHome.path;
+		if (!projectId || !projectPath) {
+			interruptedResume = null;
+			return;
+		}
+		const machineId = session.machineId;
+		const currentSessionId = session.sessionId;
+		void interruptedScan;
+		let cancelled = false;
+		void detectInterruptedSession({
+			projectId,
+			laneId,
+			projectPath,
+			machineId,
+			excludeSessionIds: currentSessionId ? [currentSessionId] : [],
+			isBusy: (sessionId) => {
+				const live = sessionRegistry.findSessionById(sessionId);
+				return !!live && (live.isStreaming || live.agentState === 'working' || live.backgroundPending);
+			}
+		})
+			.then((result) => {
+				if (!cancelled) interruptedResume = result;
+			})
+			.catch(() => {
+				if (!cancelled) interruptedResume = null;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	$effect(() => {
 		if (!home) {
@@ -2037,6 +2091,9 @@
 					dock={trayDock}
 					ask={session.pendingUi && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
 				/>
+				{#if home && interruptedResume}
+					<Home resume={interruptedResume} />
+				{/if}
 				{#if taskHome && homeTasks.length}
 					<div
 						class="task-home-slot"

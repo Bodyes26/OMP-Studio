@@ -225,6 +225,8 @@
 	"github_clone_repo": ["routed", "files"],
 	"github_cancel_clone": ["routed", "files"],
 	"github_get_actions_status": ["routed", "read"],
+	"github_get_actions_jobs": ["routed", "read"],
+	"github_get_actions_workflows": ["routed", "read"],
 
 	"lab_paths": ["routed", "read"],
 	"lab_prototype_create": ["routed", "files"],

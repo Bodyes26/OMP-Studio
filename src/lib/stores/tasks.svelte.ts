@@ -7,7 +7,7 @@ import type { ImageContent } from '#lib/agent/wire.ts';
 import { stripEditorContext } from '#lib/editor/editorContext.ts';
 import { createDirectiveSnapshot, type TaskDirectiveSnapshot } from './taskDirectives';
 import {
-	type AgentView,
+	type HistoryView,
 	type StudioTaskStatus,
 	type StudioTaskOptions,
 	type StudioTask,
@@ -55,7 +55,7 @@ import { logicalClock } from './logicalClock.ts';
 import { migrateTaskMachine } from './autoDispatchGate.ts';
 
 export type {
-	AgentView,
+	HistoryView,
 	StudioTaskStatus,
 	StudioTaskOptions,
 	StudioTask,
@@ -119,7 +119,7 @@ function projectKey(path: string): string {
 class TaskStore {
 	tasks = $state<StudioTask[]>([]);
 	origins = $state<TaskSessionOrigin[]>([]);
-	views = $state<Record<string, AgentView>>({});
+	views = $state<Record<string, HistoryView>>({});
 	rollbackSeq = $state<Record<string, number>>({});
 	/**
 	 * Task in volo per progetto: usciti dalla coda, non ancora comparsi in
@@ -1696,11 +1696,12 @@ class TaskStore {
 		return this.origins.some((origin) => origin.projectPath === key && origin.sessionId === sessionId);
 	}
 
-	viewFor(projectPath: string): AgentView {
-		return this.views[projectKey(projectPath)] ?? 'queue';
+	historyView(projectPath: string): HistoryView {
+		return this.views[projectKey(projectPath)] ?? 'works';
 	}
 
-	setView(projectPath: string, view: AgentView) {
+	setHistoryView(projectPath: string, view: HistoryView) {
+		if (this.historyView(projectPath) === view) return;
 		this.views[projectKey(projectPath)] = view;
 		this.saveGlobal();
 	}

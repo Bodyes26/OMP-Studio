@@ -16,6 +16,8 @@ import { linkStore } from '#lib/backend/link.svelte.ts';
 import { usedLast } from './notificationPresence.ts';
 import { projectOrder } from './projectOrder.svelte';
 import { copyNeedsAttention, groupAgentState, notificationGroupKey } from './projectActivity.ts';
+import { relayActionResult } from '#lib/github/relayActionResult.ts';
+import type { GithubActionProjectPrefs } from './githubActions.ts';
 
 /** Attesa massima della risposta di un'altra macchina prima di decidere comunque. */
 const PRESENCE_TIMEOUT_MS = 1500;
@@ -256,6 +258,58 @@ class NotificationManager {
 	}
 
 	/**
+	 * Esito di un workflow GitHub Actions (RAM-025). Riusa gli stessi canali
+	 * delle altre notifiche Studio (canale `omp-studio-alerts` e toast Windows
+	 * per progetto). Arriva anche con la colonna Git chiusa: non si sopprime
+	 * solo perché l'app ha il fuoco. I controlli generali dell'utente restano
+	 * quelli delle impostazioni Notifiche (interruttore, suono, permesso).
+	 */
+	async notifyActionsResult(
+		project: { id: string; name: string },
+		info: {
+			workflowName: string;
+			runNumber: number;
+			branch: string;
+			commit: string;
+			outcome: 'success' | 'failure';
+			failedJob: string | null;
+			prefs: GithubActionProjectPrefs;
+		}
+	): Promise<void> {
+		if (!settingsStore.notifications.enabled) return;
+		if (!(await shouldNotifyHere())) return;
+		try {
+			await this.init();
+			const params = {
+				project: project.name,
+				workflow: info.workflowName,
+				branch: info.branch || '—',
+				commit: info.commit || '—',
+				job: info.failedJob ?? ''
+			};
+			const body =
+				info.outcome === 'success'
+					? m.github_actions_notify_success_body(params)
+					: info.failedJob
+						? m.github_actions_notify_failure_job_body(params)
+						: m.github_actions_notify_failure_body(params);
+			const title =
+				settingsStore.notifications.style === 'detailed'
+					? `OMP Studio · ${project.name}`
+					: 'OMP Studio';
+			// Canali Studio configurati per progetto (Companion / Remote), prima
+			// dell'invio nativo; la funzione gestisce le sue superfici.
+			await relayActionResult(project.id, title, body, info.prefs);
+			let granted = await isPermissionGranted();
+			if (!granted) granted = (await requestPermission()) === 'granted';
+			if (!granted) return;
+			await this.sendProjectNotification(project.id, title, body, { allowFocused: true });
+		} catch (error) {
+			console.warn('Invio notifica GitHub Actions non riuscito:', error);
+		}
+	}
+
+	/**
 	 * Heads-up di fine turno (Gate R40): la stessa frase della chat,
 	 * solo se l'utente non sta gia' guardando quel progetto. Con lo stile
 	 * compatto la frase resta fuori dalla notifica, come le domande.
@@ -334,12 +388,22 @@ class NotificationManager {
 		return typeof document !== 'undefined' && document.hasFocus();
 	}
 
-	private async sendProjectNotification(projectId: string, title: string, body: string) {
+	private async sendProjectNotification(
+		projectId: string,
+		title: string,
+		body: string,
+		opts: { allowFocused?: boolean } = {}
+	) {
 		// Il permesso puo' arrivare dopo un cambio di focus: ricontrolla prima dell'invio.
-		if (this.isAppFocused()) return;
+		if (!opts.allowFocused && this.isAppFocused()) return;
 		if (IS_WINDOWS) {
 			await invoke('send_project_notification', {
-				projectId, title, body, silent: !settingsStore.notifications.sound, test: false
+				projectId,
+				title,
+				body,
+				silent: !settingsStore.notifications.sound,
+				test: false,
+				allowFocused: opts.allowFocused ?? false
 			});
 		} else {
 			sendNotification({
@@ -412,7 +476,8 @@ class NotificationManager {
 					title: m.notify_test_title(),
 					body: m.notify_test_body(),
 					silent: !settingsStore.notifications.sound,
-					test: true
+					test: true,
+					allowFocused: false
 				});
 			} else {
 				sendNotification({

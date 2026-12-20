@@ -1,10 +1,11 @@
 <script lang="ts">
 	/**
-	 * Testata della colonna Git (RAM-003, RAM-007, RAM-012).
+	 * Testata compatta della colonna Git (RAM-003, RAM-007, RAM-012, RAM-024).
 	 *
 	 * Il ramo e' l'identita': nome, base modificabile e upstream con i
-	 * conteggi. La cartella in cui vive e il confronto stanno altrove, cosi'
-	 * la testata resta corta anche con molti rami.
+	 * conteggi; Push e Pull stanno subito accanto al nome, con lo stato delle
+	 * azioni. Un cambio di ramo osservato si dice senza attribuirne l'autore;
+	 * la cartella in cui vive e il confronto stanno altrove.
 	 * La base e' un override dell'utente: il menu mostra le basi proposte e
 	 * permette di togliere l'override.
 	 */
@@ -16,6 +17,7 @@
 		IconCloud,
 		IconExternalLink,
 		IconGitBranch,
+		IconInfo,
 		IconWarning
 	} from '#lib/icons.ts';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
@@ -37,6 +39,14 @@
 		webUrl,
 		incomingOpen,
 		busy,
+		dirtyCount = 0,
+		observedChange = null,
+		pullReason = null,
+		pushReason = null,
+		pullBusy = false,
+		pushBusy = false,
+		onPull,
+		onPush,
 		onSetBase,
 		onOpenRemote,
 		onToggleIncoming
@@ -54,6 +64,17 @@
 		webUrl: string | null;
 		incomingOpen: boolean;
 		busy: boolean;
+		/** File non committati o non tracciati nella cartella. */
+		dirtyCount?: number;
+		/** Cambio di ramo osservato nella stessa cartella, senza autore. */
+		observedChange?: { from: string; to: string } | null;
+		/** Perche' Push/Pull immediati sono disabilitati, se lo sono. */
+		pullReason?: string | null;
+		pushReason?: string | null;
+		pullBusy?: boolean;
+		pushBusy?: boolean;
+		onPull: () => void;
+		onPush: () => void;
 		onSetBase: (ref: string | null) => void;
 		onOpenRemote: (url: string) => void;
 		onToggleIncoming: () => void;
@@ -73,75 +94,109 @@
 <div class="branch-header">
 	<div class="branch-line">
 		<span class="branch-icon" aria-hidden="true"><IconGitBranch /></span>
-		<span class="branch-name" title={branch || undefined}>{detached ? m.gitcol_detached() : branch || '—'}</span>
-		{#if busy}<StatusMark status="running" />{/if}
-	</div>
-
-	{#if !detached && branch}
-		<div class="meta-row">
-			<MenuButton
-				open={baseMenuOpen}
-				ariaLabel={m.gitcol_base_aria({ base: baseRef ?? m.gitcol_base_unknown() })}
-				tooltip={m.gitcol_base_title()}
-				width="260px"
-				className="base-trigger"
-				disabled={busy}
-				onToggle={() => (baseMenuOpen = !baseMenuOpen)}
-				onClose={() => (baseMenuOpen = false)}
-			>
-				{#snippet trigger()}
-					<span class="base-label">{baseRef ? m.gitcol_base_label({ base: baseRef }) : m.gitcol_base_menu_title()}</span>
-					{#if baseRef && baseSource !== 'none'}<span class="base-source">{sourceLabel(baseSource)}</span>{/if}
-					<span class="base-caret" aria-hidden="true"><IconChevronDown /></span>
-				{/snippet}
-				<div class="menu-title">{m.gitcol_base_menu_title()}</div>
-				{#each baseCandidates as candidate (candidate)}
-					<button
-						type="button"
-						class="base-item"
-						role="menuitemradio"
-						aria-checked={candidate === baseRef}
-						onclick={() => {
-							baseMenuOpen = false;
-							if (candidate !== baseRef) onSetBase(candidate);
-						}}
-					>
-						<span class="base-check" aria-hidden="true">{candidate === baseRef ? '✓' : ''}</span>
-						<span class="base-item-name">{candidate}</span>
-					</button>
-				{/each}
-				{#if baseRef}
-					<button
-						type="button"
-						class="base-item reset"
-						role="menuitemradio"
-						aria-checked={false}
-						onclick={() => {
-							baseMenuOpen = false;
-							onSetBase(null);
-						}}
-					>
-						<span class="base-check" aria-hidden="true"></span>
-						<span class="base-item-name">{m.gitcol_base_reset()}</span>
-					</button>
+		<div class="branch-main">
+			<div class="branch-title">
+				<span class="branch-name" title={branch || undefined}>{detached ? m.gitcol_detached() : branch || '—'}</span>
+				{#if busy}<StatusMark status="running" />{/if}
+				{#if dirtyCount > 0}
+					<span class="dirty-count" title={m.gitcol_popover_dirty({ count: dirtyCount })}>{dirtyCount}</span>
 				{/if}
-			</MenuButton>
+			</div>
 
-			{#if webUrl && provider}
-				<Tooltip text={m.gitcol_remote_open({ provider })}>
-					<button
-						type="button"
-						class="remote-link"
-						aria-label={m.gitcol_remote_open({ provider })}
-						onclick={() => onOpenRemote(webUrl)}
+			{#if !detached && branch}
+				<div class="meta-row">
+					<MenuButton
+						open={baseMenuOpen}
+						ariaLabel={m.gitcol_base_aria({ base: baseRef ?? m.gitcol_base_unknown() })}
+						tooltip={m.gitcol_base_title()}
+						width="260px"
+						className="base-trigger"
+						disabled={busy}
+						onToggle={() => (baseMenuOpen = !baseMenuOpen)}
+						onClose={() => (baseMenuOpen = false)}
 					>
-						<span>{provider}</span>
-						<IconExternalLink />
-					</button>
-				</Tooltip>
+						{#snippet trigger()}
+							<span class="base-label">{baseRef ? m.gitcol_base_label({ base: baseRef }) : m.gitcol_base_menu_title()}</span>
+							{#if baseRef && baseSource !== 'none'}<span class="base-source">{sourceLabel(baseSource)}</span>{/if}
+							<span class="base-caret" aria-hidden="true"><IconChevronDown /></span>
+						{/snippet}
+						<div class="menu-title">{m.gitcol_base_menu_title()}</div>
+						{#each baseCandidates as candidate (candidate)}
+							<button
+								type="button"
+								class="base-item"
+								role="menuitemradio"
+								aria-checked={candidate === baseRef}
+								onclick={() => {
+									baseMenuOpen = false;
+									if (candidate !== baseRef) onSetBase(candidate);
+								}}
+							>
+								<span class="base-check" aria-hidden="true">{candidate === baseRef ? '✓' : ''}</span>
+								<span class="base-item-name">{candidate}</span>
+							</button>
+						{/each}
+						{#if baseRef}
+							<button
+								type="button"
+								class="base-item reset"
+								role="menuitemradio"
+								aria-checked={false}
+								onclick={() => {
+									baseMenuOpen = false;
+									onSetBase(null);
+								}}
+							>
+								<span class="base-check" aria-hidden="true"></span>
+								<span class="base-item-name">{m.gitcol_base_reset()}</span>
+							</button>
+						{/if}
+					</MenuButton>
+
+					{#if webUrl && provider}
+						<Tooltip text={m.gitcol_remote_open({ provider })}>
+							<button
+								type="button"
+								class="remote-link"
+								aria-label={m.gitcol_remote_open({ provider })}
+								onclick={() => onOpenRemote(webUrl)}
+							>
+								<span>{provider}</span>
+								<IconExternalLink />
+							</button>
+						</Tooltip>
+					{/if}
+				</div>
 			{/if}
 		</div>
 
+		{#if !detached && branch}
+			<div class="quick-actions">
+				<button
+					type="button"
+					class="quick-btn"
+					disabled={pullReason !== null || pullBusy || pushBusy}
+					title={pullReason ?? m.gitcol_quick_pull_title()}
+					onclick={onPull}
+				>
+					{#if pullBusy}<StatusMark status="running" />{:else}<IconArrowDown />{/if}
+					<span>{m.gitcol_action_pull()}</span>
+				</button>
+				<button
+					type="button"
+					class="quick-btn"
+					disabled={pushReason !== null || pushBusy || pullBusy}
+					title={pushReason ?? m.gitcol_quick_push_title()}
+					onclick={onPush}
+				>
+					{#if pushBusy}<StatusMark status="running" />{:else}<IconArrowUp />{/if}
+					<span>{m.gitcol_action_push()}</span>
+				</button>
+			</div>
+		{/if}
+	</div>
+
+	{#if !detached && branch}
 		{#if upstreamGone && upstream}
 			<div class="upstream-gone" role="status">
 				<IconWarning />
@@ -181,6 +236,13 @@
 			</div>
 		{/if}
 	{/if}
+
+	{#if observedChange}
+		<div class="branch-observed" role="status">
+			<IconInfo />
+			<span>{m.gitcol_branch_observed({ from: observedChange.from, to: observedChange.to })}</span>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -194,15 +256,32 @@
 
 	.branch-line {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 6px;
 		min-width: 0;
 	}
 
 	.branch-icon {
 		display: inline-flex;
+		flex-shrink: 0;
+		margin-top: 2px;
 		color: var(--ink-faint);
 		--icon-size: 14px;
+	}
+
+	.branch-main {
+		display: flex;
+		flex: 1 1 auto;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	.branch-title {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
 	}
 
 	.branch-name {
@@ -214,6 +293,58 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.dirty-count {
+		display: inline-flex;
+		align-items: center;
+		flex-shrink: 0;
+		padding: 0 5px;
+		border-radius: var(--radius-full);
+		background: color-mix(in oklab, var(--warn) 16%, transparent);
+		color: var(--warn);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
+		line-height: 16px;
+	}
+
+	.quick-actions {
+		display: inline-flex;
+		align-items: center;
+		flex-shrink: 0;
+		gap: 4px;
+	}
+
+	.quick-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		height: 24px;
+		padding: 0 6px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+		font-size: var(--text-caption);
+		font-weight: 500;
+		cursor: pointer;
+		--icon-size: 12px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
+	}
+
+	.quick-btn:hover:not(:disabled) {
+		background: var(--bg-hover);
+		border-color: var(--line-strong);
+		color: var(--ink);
+	}
+
+	.quick-btn:disabled {
+		color: var(--ink-faint);
+		cursor: default;
 	}
 
 	.meta-row {
@@ -404,5 +535,21 @@
 	.aligned {
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
+	}
+
+	.branch-observed {
+		display: flex;
+		align-items: flex-start;
+		gap: 5px;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+		line-height: 1.35;
+		--icon-size: 12px;
+	}
+
+	.branch-observed :global(svg) {
+		flex-shrink: 0;
+		margin-top: 2px;
+		color: var(--brand);
 	}
 </style>

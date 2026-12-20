@@ -2133,8 +2133,23 @@ pub async fn git_last_commit(project_path: String) -> Result<Option<CommitInfo>,
 fn git_recent_commits_sync(
     project_path: &str,
     limit: Option<u32>,
+    hash: Option<String>,
 ) -> Result<Vec<CommitInfo>, String> {
-    let n = limit.unwrap_or(10).clamp(1, 50);
+    // Una voce del diario puo' precedere la finestra dei commit recenti.
+    // Risolvere anche le abbreviazioni con gli stessi vincoli di file_git_rev.
+    let (start, n) = match hash {
+        Some(id) => {
+            if !(7..=40).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(revision_not_allowed());
+            }
+            let commit = resolve_git_commit(project_path, &GitRevision::Commit(id.to_ascii_lowercase()))?;
+            if !commit.starts_with(&id.to_ascii_lowercase()) {
+                return Err(revision_not_allowed());
+            }
+            (commit, 1)
+        }
+        None => ("HEAD".to_string(), limit.unwrap_or(10).clamp(1, 50)),
+    };
     let sep = '\u{1f}';
     let rec = '\u{1e}';
     let fmt = format!("{rec}%H{sep}%h{sep}%an{sep}%at{sep}%s");
@@ -2146,6 +2161,8 @@ fn git_recent_commits_sync(
             &format!("--pretty=format:{fmt}"),
             "--name-status",
             "-M",
+            &start,
+            "--",
         ],
     ) else {
         return Ok(Vec::new());
@@ -2198,8 +2215,9 @@ fn git_recent_commits_sync(
 pub async fn git_recent_commits(
     project_path: String,
     limit: Option<u32>,
+    hash: Option<String>,
 ) -> Result<Vec<CommitInfo>, String> {
-    tokio::task::spawn_blocking(move || git_recent_commits_sync(&project_path, limit))
+    tokio::task::spawn_blocking(move || git_recent_commits_sync(&project_path, limit, hash))
         .await
         .map_err(|e| task_error("git_recent_commits", e))?
 }
@@ -3376,10 +3394,14 @@ mod tests {
         let repo = history_repository("recent");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let path = repo.0.to_string_lossy().into_owned();
-        let commits = rt.block_on(git_recent_commits(path.clone(), Some(2))).unwrap();
+        let commits = rt.block_on(git_recent_commits(path.clone(), Some(2), None)).unwrap();
         assert_eq!(commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["terzo", "secondo"]);
         assert!(commits[0].time > commits[1].time);
-        let first = rt.block_on(git_recent_commits(path, Some(1))).unwrap();
+        let older = rt.block_on(git_recent_commits(path.clone(), None, Some(commits[1].hash[..7].into()))).unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].hash, commits[1].hash);
+        assert!(rt.block_on(git_recent_commits(path.clone(), None, Some("HEAD~1".into()))).is_err());
+        let first = rt.block_on(git_recent_commits(path, Some(1), None)).unwrap();
         assert_eq!(first.iter().map(|c| &c.hash).collect::<Vec<_>>(), [&commits[0].hash]);
     }
 

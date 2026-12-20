@@ -36,7 +36,8 @@ use lane_bridge::lane_bridge_respond;
 mod github;
 use github::{
     git_sync_repo, git_upstream_status, github_clone_repo, project_create_new,
-    github_get_actions_status, github_get_status, github_install_cli, github_list_remote_repos,
+    github_get_actions_jobs, github_get_actions_status, github_get_actions_workflows,
+    github_get_status, github_install_cli, github_list_remote_repos,
     github_logout, github_set_token, github_use_gh_cli, project_detect_github_remotes,
 };
 pub mod process_tree;
@@ -627,6 +628,8 @@ pub fn run() {
             github::copies::copy_wip_estimate,
             github::copies::git_fast_forward_upstream,
             github_get_actions_status,
+            github_get_actions_jobs,
+            github_get_actions_workflows,
             lab_paths,
             lab_prototype_create,
             lab_index_list,

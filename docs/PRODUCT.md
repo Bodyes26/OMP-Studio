@@ -22,7 +22,7 @@ agente incollato dentro: è un gestore di workspace multi-progetto che tratta la
 dell'agente come cittadino di prima classe, e ci mette un editor accanto.
 
 Una sola finestra, tre colonne flessibili:
-- **Sinistra**: Albero dei file, pannello Git (branch, diff, commit, history) e Agente (Coda task, Storico sessioni con ricerca full-text e scheda Regole con censimento di regole di contesto e skill più proposte nate dall'attrito ricorrente).
+- **Barra laterale**: File, Git e storico, Coda. Lo storico riunisce lavori, sessioni e commit; le conversazioni restano consultabili anche senza Git. Dal menu `…` si accede alle regole, alle skill, al diario e ai documenti del progetto. Il punto ambra indica una proposta di regola da valutare.
 - **Centro**: Editor Monaco multi-modello (con visualizzatore diff affiancato, sintassi estesa, ripristino cursore/scroll), riquadro Browser che mostra riepilogo e screenshot delle azioni del tool `browser` dell'agente, Laboratorio prototipi frontend React 19 + Tailwind v4 come corsia del progetto con anteprima live e revisioni Git interne, Whiteboard per diagrammi Mermaid (`studio_diagram`), Anteprima prototipi UI HTML/SVG in sandbox isolata (`studio_preview`), e Task Editor a sezioni con ruoli, thinking effort, direttive speciali e allegati visivi.
 
 In alto, la barra dei progetti permette lo switch istantaneo tra workspace con ordine manuale stabile o per priorità/MRU/alfabetico, badge numerico della coda e indicatore di stato reattivo per ogni agente. Sotto la barra c'è sempre la riga delle corsie, con la sola Principale se il progetto non ne ha altre: file, Git, editor e agente seguono il worktree selezionato e le altre corsie restano nel loro.

@@ -385,7 +385,9 @@ commands.allow = [
     "copy_wip_bundle_chunk",
     "copy_wip_estimate",
     "git_fast_forward_upstream",
-    "github_get_actions_status"
+    "github_get_actions_status",
+    "github_get_actions_jobs",
+    "github_get_actions_workflows"
 ]
 
 [[permission]]

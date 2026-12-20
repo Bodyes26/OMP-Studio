@@ -19,7 +19,7 @@
 	import { IconMonitor } from '#lib/icons.ts';
 	import { onMount, untrack } from 'svelte';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
-	import { IconGitBranch, IconListTodo, IconSearch } from '#lib/icons.ts';
+	import { IconGitBranch, IconListTodo, IconNote, IconSearch } from '#lib/icons.ts';
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { chatReveal } from '#lib/agent/motion.ts';
@@ -31,7 +31,12 @@
 		currentSessionId,
 		onResume,
 		copies = [],
-		pendingSessionId = null
+		pendingSessionId = null,
+		query = $bindable(''),
+		showSearch = true,
+		searchRequest = 0,
+		workLabels = {},
+		onSessionsLoaded
 	}: {
 		projectPath: string;
 		canAutomate: boolean;
@@ -46,6 +51,16 @@
 		copies?: SessionCopy[];
 		/** Riga in ripresa: si vede che il clic ha fatto qualcosa (R-MI-88). */
 		pendingSessionId?: string | null;
+		/** Ricerca comune (RAM-023): bindabile dal contenitore. */
+		query?: string;
+		/** false quando il campo di ricerca e' nel contenitore (WorkHistory). */
+		showSearch?: boolean;
+		/** Cambia valore per forzare subito la ricerca corrente (Invio). */
+		searchRequest?: number;
+		/** Titoli dei lavori del Diario collegati a una sessione, per la riga. */
+		workLabels?: Record<string, string[]>;
+		/** Righe lette (con la macchina) per collegare lavori e commit. */
+		onSessionsLoaded?: (rows: { entry: SessionEntry; machineId: string }[]) => void;
 	} = $props();
 
 	let sessions = $state<SessionEntry[]>([]);
@@ -53,7 +68,6 @@
 	let sessionMachines = $state<Record<string, string>>({});
 	/** Nome della macchina per il badge; assente = locale. */
 	let machineNames = $state<Record<string, string>>({});
-	let query = $state('');
 	/** Filtro dello storico per corsia di esecuzione (Gate R27 / W09). */
 	let laneFilter = $state<'all' | 'main' | 'worktree'>('all');
 	let loading = $state(false);
@@ -274,6 +288,7 @@
 			const machines: Record<string, string> = {};
 			for (const row of merged) machines[`${row.machineId}\0${row.entry.id}`] = row.machineId;
 			const result = merged.map((row) => row.entry);
+			onSessionsLoaded?.(merged.map((row) => ({ entry: row.entry, machineId: row.machineId })));
 			const fresh = new Set<string>();
 			knownSessions = trackFresh(knownSessions, result.map((s) => s.id), fresh);
 			freshKeys = fresh;
@@ -300,13 +315,7 @@
 	}
 
 	function handleQueryInput(event: Event) {
-		const val = (event.target as HTMLInputElement).value;
-		query = val;
-		if (searchTimer !== null) window.clearTimeout(searchTimer);
-		searchTimer = window.setTimeout(() => {
-			searchTimer = null;
-			void loadSessions(val);
-		}, 280);
+		query = (event.target as HTMLInputElement).value;
 	}
 
 	function handleSearch(event: SubmitEvent) {
@@ -317,6 +326,32 @@
 		}
 		void loadSessions();
 	}
+
+	// La query puo' arrivare dall'esterno (ricerca comune) o dal campo qui:
+	// in entrambi i casi la ricerca backend parte dopo una breve pausa.
+	let lastQuery = untrack(() => query);
+	$effect(() => {
+		const value = query;
+		if (value === lastQuery) return;
+		lastQuery = value;
+		if (searchTimer !== null) window.clearTimeout(searchTimer);
+		searchTimer = window.setTimeout(() => {
+			searchTimer = null;
+			void loadSessions(value);
+		}, 280);
+	});
+
+	let lastSearchRequest = untrack(() => searchRequest);
+	$effect(() => {
+		const request = searchRequest;
+		if (request === lastSearchRequest) return;
+		lastSearchRequest = request;
+		if (searchTimer !== null) {
+			window.clearTimeout(searchTimer);
+			searchTimer = null;
+		}
+		if (projectPath) void loadSessions();
+	});
 
 	$effect(() => {
 		if (!projectPath) return;
@@ -379,6 +414,7 @@
 </script>
 
 <div class="session-list">
+	{#if showSearch}
 	<form onsubmit={handleSearch} class="search-form">
 		<label for="session-search" class="sr-only">{m.session_list_search_label()}</label>
 		<div class="search-row">
@@ -397,6 +433,7 @@
 			/>
 		</div>
 	</form>
+	{/if}
 
 	<div class="lane-filter-wrap">
 		<Segmented
@@ -435,6 +472,7 @@
 							{@const sessionMachine = sessionMachines[`${backend.machine}\0${session.id}`] ?? Object.entries(sessionMachines).find(([key]) => key.endsWith(`\0${session.id}`))?.[1] ?? backend.machine}
 							{@const showBadge = needsMachineBadge(copies) && sessionMachine && sessionMachine !== backend.machine}
 							{@const isPending = session.id === pendingSessionId}
+							{@const workTitles = workLabels[session.id.toLowerCase()] ?? workLabels[session.id] ?? []}
 							<li in:chatReveal={{ duration: freshKeys.has(session.id) ? undefined : 0 }}>
 								<button
 									type="button"
@@ -476,6 +514,12 @@
 											<span class="mark machine" title={machineNames[sessionMachine] ?? sessionMachine}><IconMonitor /><span class="machine-name">{machineNames[sessionMachine] ?? sessionMachine}</span></span>
 										{/if}
 									</span>
+									{#if workTitles.length > 0}
+										<span class="line secondary works-line">
+											<span class="mark" title={m.work_history_view_works()} aria-hidden="true"><IconNote /></span>
+											<span class="subtitle works-label" title={workTitles.join(' · ')}>{workTitles.join(' · ')}</span>
+										</span>
+									{/if}
 								</button>
 							</li>
 						{/each}
@@ -737,6 +781,10 @@
 		font-size: var(--text-label);
 		line-height: 1.35;
 		transition: color var(--dur-fast) var(--ease-out);
+	}
+
+	.works-label {
+		font-style: normal;
 	}
 
 	.time {

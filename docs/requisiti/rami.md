@@ -64,6 +64,8 @@ Fonte: sessione 01a292af, «Sì, sono d'accordo con te su C» e «un prototipo i
 
 **RAM-027 · attivo · 2026-12-20.** Utente: «Ok, si, ci sta, mi piace» sulla colonna completa di `proto/git-storico.html` (sessione 01a292af). Approvata la navigazione File / Git e storico / Coda. Scenario: aprire la coda in un clic, ritrovare le sessioni nello storico, accedere a Regole e skill e a Progetto (Diario e documenti) dal menu `…`. Una proposta di regola in attesa è segnalata sul menu anche quando è chiuso. Approvazione del prototipo, non verifica nell’app.
 
+**Implementazione autorizzata, 2026-12-20 (RAM-023…027):** «Si procedi pure e usa subagenti per lo sviluppo». Per RAM-025, la scelta D registrata in `docs/progetto/decisioni.md` comprende avvisi facoltativi su Companion e Remote. La scelta C iniziale riguarda solo OMP Studio. Per RAM-023 l’agente riusa il titolo esplicito `[lavoro …]` nel diario per continuare un obiettivo incompiuto; assegna un titolo distinto alla correzione di un lavoro concluso. Le sole date non dimostrano un legame.
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
@@ -80,6 +82,10 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|
+| 2026-12-20 | RAM-023, RAM-027 | Due lavori con commit comune, un lavoro su due sessioni, riapertura dello stesso commit, passaggio a un progetto senza Git, accesso a Coda, Regole e Progetto | superata in Chrome con IPC simulato; ripresa tra macchine non provata | Pagina Studio su Vite, 260 px, `test/work-history.test.ts`, `test/studio-docs.test.ts`; `recent_commits_limita_e_ordina` su un repository temporaneo reale per l’hash abbreviato. |
+| 2026-12-20 | RAM-024 | Stato Pull e Push e distinzione tra cambio di HEAD e rami paralleli | verificata la logica, non eseguito un push o pull su origin | `test/git-surface.test.ts`, `test/branch-pills.test.ts`; comandi visibili nello smoke Chrome. |
+| 2026-12-20 | RAM-025 | Nightly cloud fallita, job Windows, chiusura dell’avviso in Companion, due esiti simultanei su Remote | superata con dati simulati e relay locale; da provare con workflow, notifica nativa e telefono reali | Chrome su Vite con IPC simulato, `github::actions::tests`, `test/github-actions.test.ts`, `relay/test/push.test.ts` (gruppo trigger). |
+| 2026-12-20 | RAM-026 | Chat vuota, richiesta senza risposta: clic su Riprendi senza invio di prompt. Nessun avviso dopo risposta conclusa | superata con IPC simulato; non simulato un crash nativo | Chrome su Vite, `test/interrupted-session.test.ts`, `test/session-open-items.test.ts`. Restano valide le prove desktop aperte del registro RSE. |
 | 2026-12-15 | RAM-022 | Lab attivo senza dati Git nella barra: prima scheda presente e clic sulla Principale; arrivo di HEAD senza duplicazioni | superata in WebKit con IPC simulato | Fixture Svelte `LaneStrip` con `LaneStrip.svelte` e store reali; `npm test -- --file branch-pills.test.ts`; prova desktop da ripetere in app. |
 | 2026-12-14 | RAM-019…021 | `main`, apertura di `feature/login`, diff di `login.ts`, chiusura e riapertura dalla chat, due conferme «Mantieni», checkout di `fix/export` nella stessa cartella | superata in WebKit con IPC simulato, non desktop | Prova sui componenti Svelte con Vite: barra e colonna Git mostrano `fix/export`, confronto aggiornato, chat principale e delega distinte. `npm test` mirato: 256/256. |
 | 2026-12-14 | RAM-020, RAM-021 | Creazione di un ramo, checkout esterno da sottocartella e due worktree integrati su origin non GitHub | superata su repository temporanei reali; non provati due computer fisici o due modelli live | `checkout_esterno_sposta_head_ma_non_il_worktree_delegato`, `integra_e_chiude_due_lavori_paralleli_con_origin_non_github`, `push_non_elimina_rami_remoti_accodati_da_versioni_precedenti` |

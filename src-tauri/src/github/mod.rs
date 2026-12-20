@@ -8,7 +8,9 @@ pub mod restore;
 pub mod sync;
 pub mod turn_commit;
 
-pub use actions::github_get_actions_status;
+pub use actions::{
+    github_get_actions_jobs, github_get_actions_status, github_get_actions_workflows,
+};
 pub use auth::{
     github_get_status, github_install_cli, github_logout, github_set_token, github_use_gh_cli,
 };

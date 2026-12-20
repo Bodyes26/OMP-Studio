@@ -20,8 +20,8 @@ import {
 	workspacePath as toWorkspacePath,
 	type TaskRunRecord
 } from '../types/lanes.ts';
-export const AGENT_VIEWS = ['queue', 'sessions', 'rules', 'project'] as const;
-export type AgentView = (typeof AGENT_VIEWS)[number];
+const HISTORY_VIEWS = ['works', 'sessions', 'commits'] as const;
+export type HistoryView = (typeof HISTORY_VIEWS)[number];
 
 export type StudioTaskStatus = 'queued' | 'dispatching' | 'in_progress' | 'completed' | 'abandoned';
 
@@ -388,7 +388,7 @@ export interface FrequentTaskModel {
 export interface PersistedTaskState {
 	tasks: StudioTask[];
 	origins: TaskSessionOrigin[];
-	views: Record<string, AgentView>;
+	views: Record<string, HistoryView>;
 	/** Rimozioni dalle code replicate, per progetto (vedi `queueReplication.ts`). */
 	removed?: Record<string, Record<string, number>>;
 	/**
@@ -588,8 +588,9 @@ export function parsePersistedState(value: unknown): PersistedTaskState | null {
 	const origins = record.origins.filter(isTaskSessionOrigin);
 	const views = Object.fromEntries(
 		Object.entries(record.views as Record<string, unknown>).filter(
-			(entry): entry is [string, AgentView] =>
-				typeof entry[1] === 'string' && (AGENT_VIEWS as readonly string[]).includes(entry[1])
+			// Le vecchie sottoschede Coda, Regole e Progetto non sono viste dello storico.
+			(entry): entry is [string, HistoryView] =>
+				typeof entry[1] === 'string' && (HISTORY_VIEWS as readonly string[]).includes(entry[1])
 		)
 	);
 

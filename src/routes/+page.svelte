@@ -24,7 +24,9 @@
 	import FileTree from '#lib/components/FileTree.svelte';
 	import type EditorSurface from '#lib/editor/Editor.svelte';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
-	import ColumnTabs from '#lib/ui/ColumnTabs.svelte';
+	import SidebarHeader, { type SidebarSection } from '#lib/components/SidebarHeader.svelte';
+	import WorkHistory from '#lib/components/WorkHistory.svelte';
+	import type { CommitInfo } from '#lib/components/git/types.ts';
 	import SurfaceSwitch from '#lib/components/SurfaceSwitch.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import SurfaceBoundary from '#lib/ui/SurfaceBoundary.svelte';
@@ -616,7 +618,13 @@
 		void presenceStore.setAttention(attention);
 	});
 
-	let leftSection = $state<'files' | 'git' | 'agent'>('files');
+	let leftSection = $state<SidebarSection>('files');
+
+	function showHistory(path: string) {
+		taskStore.setHistoryView(path, 'sessions');
+		leftSection = 'git';
+		if (isSidebarCollapsed) settingsStore.toggleSidebar();
+	}
 
 	// Switch di progetto o di corsia: PRIMA che colonne e chat cambino (`$effect.pre`
 	// precede il template e gli effetti dei figli) le regioni fotografano cio' che
@@ -3109,7 +3117,7 @@
 		if (!path) return;
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
 		queueOpen = false;
-		leftSection = 'agent';
+		leftSection = 'queue';
 		openTask(taskId, path);
 	}
 
@@ -3122,7 +3130,7 @@
 		if (!project?.canonicalProjectPath || project.external) return;
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
 		queueOpen = false;
-		leftSection = 'agent';
+		leftSection = 'queue';
 		openNewTask(project.canonicalProjectPath);
 	}
 
@@ -3742,7 +3750,6 @@
 					throw new Error(m.ui_ts_terminal_omp_non_ha_ancora_pubblicato_la_sessione_494e());
 				}
 				taskStore.completeDispatch(taskId, resolvedSid, laneContext, task.projectPath);
-				taskStore.setView(queue.path, 'sessions');
 				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) closeTask(true);
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: queue.path, sessionId: resolvedSid }
@@ -3760,7 +3767,6 @@
 					: undefined;
 				const session = await term.startTask(fullPrompt, configuration);
 				taskStore.completeDispatch(taskId, session.sessionId, laneContext, task.projectPath);
-				taskStore.setView(queue.path, 'sessions');
 				if (taskEditorTarget?.id === taskId && taskEditorTarget.path === task.projectPath) closeTask(true);
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: queue.path, sessionId: session.sessionId }
@@ -4144,6 +4150,8 @@
 			taskRunsHere(machineId, linkStore.status.machineId || LOCAL_MACHINE)
 	};
 	onMount(() => scheduleRunner.start(() => projectStore.projects));
+	// Solo la finestra principale invia gli avvisi, non anche la Companion.
+	onMount(() => githubStore.startActionsMonitor());
 
 	const autoDispatchArbiter = new AutoDispatchArbiter({
 		now: () => Date.now(),
@@ -4451,7 +4459,6 @@
 				// viva, e marcarli ereditati sporcherebbe la sessione nuova.
 				if (!landed) return;
 				restoreSessionOpenItems(project, lane.laneId, sessionId, saved);
-				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: project.canonicalProjectPath, sessionId }
 				}));
@@ -4464,7 +4471,6 @@
 				const confirmed = await term.resumeSession(sessionId);
 				if (confirmed.sessionId !== sessionId) return;
 				restoreSessionOpenItems(project, lane.laneId, sessionId, saved);
-				taskStore.setView(project.canonicalProjectPath, 'sessions');
 				window.dispatchEvent(new CustomEvent('studio-sessions-refresh', {
 					detail: { projectPath: project.canonicalProjectPath, sessionId }
 				}));
@@ -4642,8 +4648,7 @@
 					void handleResumeSession(projectId, sessionAction.sessionId, laneId, { restart: true });
 					break;
 				case 'sessions':
-					leftSection = 'agent';
-					taskStore.setView(project.canonicalProjectPath, 'sessions');
+					showHistory(project.canonicalProjectPath);
 					break;
 				case 'branches':
 					session.branchPanelOpen = true;
@@ -4746,8 +4751,7 @@
 				session.flashNotice('info', m.lane_lifecycle_lab_no_sessions());
 				return true;
 			}
-			leftSection = 'agent';
-			taskStore.setView(project.canonicalProjectPath, 'sessions');
+			showHistory(project.canonicalProjectPath);
 			session.flashNotice('info', m.page_slash_cmd_drop_hint());
 			return true;
 		}
@@ -5097,12 +5101,22 @@
 		};
 		// «Confronta» della striscia sulle copie divergenti (R-MI-22): apre Git.
 		const onShowGit = () => { leftSection = 'git'; };
+		const onInterrupted = (event: Event) => {
+			const { projectId, laneId, sessionId } = (event as CustomEvent<{
+				projectId: string; laneId: string; sessionId: string;
+			}>).detail;
+			const active = projectStore.activeProject;
+			if (active?.id !== projectId || active.lane.laneId !== laneId || pendingResumeSessionId) return;
+			void handleResumeSession(projectId, sessionId, laneId, { restart: true });
+		};
+		window.addEventListener('studio-resume-interrupted', onInterrupted);
 		window.addEventListener('studio-project-closed', onProjectClosed);
 		window.addEventListener('studio-show-git', onShowGit);
 		return () => {
 			stopOmpSync();
 			window.removeEventListener('studio-project-closed', onProjectClosed);
 			window.removeEventListener('studio-show-git', onShowGit);
+			window.removeEventListener('studio-resume-interrupted', onInterrupted);
 		};
 	});
 
@@ -5871,7 +5885,6 @@
 	const isGitAvailable = $derived.by(() => {
 		const project = projectStore.activeProject;
 		if (!project) return true;
-		if (!project.external) return true;
 		const path = project.lane.workspacePath ?? '';
 		const snapshot = gitStateStore.snapshotFor(path, project.machineId ?? LOCAL_MACHINE);
 		if (snapshot) return snapshot.isGit;
@@ -5906,37 +5919,26 @@
 			: undefined;
 	});
 
-	const sidebarTabs = $derived([
-		{ id: 'files', label: m.page_tabs_files_panel(), ariaLabel: m.page_tabs_files_panel_label() },
-		...(isGitAvailable
-			? [
-					{
-						id: 'git',
-						label: m.page_tabs_git_panel(),
-						ariaLabel: sidebarGitAttention
-							? `${m.page_tabs_git_panel_label()} · ${sidebarGitAttention}`
-							: m.page_tabs_git_panel_label(),
-						attention: sidebarGitAttention
-					}
-				]
-			: []),
-		...(activeLaneKind !== 'lab'
-			? [{ id: 'agent', label: m.page_tabs_agent_panel(), ariaLabel: m.page_tabs_agent_panel_label() }]
-			: [])
-	]);
+	const sidebarQueuePath = $derived(activeLaneKind !== 'lab' && !projectStore.activeProject?.external
+		? projectStore.activeProject?.canonicalProjectPath ?? null : null);
+	const sidebarAuxiliary = $derived(leftSection === 'rules' || leftSection === 'project');
 
-	$effect(() => {
-		if (leftSection !== 'git') return;
-		const project = projectStore.activeProject;
-		if (!project?.external) return;
-		// Solo una lettura vera puo' dire che la cartella non e' un repository:
-		// con la cache fredda la colonna resta dov'e' (nessun rimbalzo su File).
-		const snapshot = gitStateStore.snapshotFor(
-			project.lane.workspacePath ?? '',
-			project.machineId ?? LOCAL_MACHINE
-		);
-		if (snapshot && !snapshot.isGit) leftSection = 'files';
-	});
+	function selectSidebar(section: SidebarSection) {
+		leftSection = section;
+		if (section === 'git') {
+			const path = projectStore.activeProject?.lane.workspacePath;
+			if (path) pendingRestore.reopen(path);
+		}
+	}
+
+	function resumeFromHistory(project: Project, sessionId: string, machineId?: string) {
+		// Una sessione nasce sulla macchina scelta, non necessariamente su quella del client.
+		if (machineId && machineId !== (project.machineId ?? LOCAL_MACHINE)) {
+			void switchToCopyMachine(project, machineId, sessionId);
+		} else {
+			void handleResumeSession(project.id, sessionId, undefined, { restart: true });
+		}
+	}
 
 	// Lo switch della colonna destra usa la stessa primitiva delle schede di
 	// sinistra (D2); la scorciatoia passa dal Tooltip, non da un `title` (D8).
@@ -5966,9 +5968,7 @@
 	);
 
 	$effect(() => {
-		if (activeLaneKind === 'lab' && leftSection === 'agent') {
-			leftSection = 'files';
-		}
+		if (!sidebarQueuePath && (leftSection === 'queue' || sidebarAuxiliary)) leftSection = 'files';
 	});
 
 	// Automazioni ha una disposizione propria: l'ordine scelto dall'utente vale solo per l'officina.
@@ -6314,7 +6314,7 @@
 			e.preventDefault();
 			const activeProj = projectStore.activeProject;
 			if (activeProj?.canonicalProjectPath && !activeProj.external) {
-				leftSection = 'agent';
+				leftSection = 'queue';
 				openNewTask(activeProj.canonicalProjectPath);
 			}
 		} else if (e.key.toLowerCase() === 'u') {
@@ -6706,28 +6706,20 @@
 		>
 			<div class="col-left-inner">
 				<div class="col-header tabs-header">
-					<ColumnTabs
-						tabs={sidebarTabs}
-						selected={leftSection}
-						onChange={(id) => {
-							leftSection = id as typeof leftSection;
-						}}
-						onSelect={(id) => {
-							// Il punto ambra sulla scheda Git si riapre anche quando
-							// Git e' gia' la scheda attiva (COM-006).
-							if (id !== 'git') return;
-							const path = projectStore.activeProject?.lane.workspacePath;
-							if (path) pendingRestore.reopen(path);
-						}}
-						ariaLabel={m.page_tabs_sidebar_panels()}
-						tabIdPrefix="sidebar-tab-"
-						panelIdPrefix="sidebar-panel-"
+					<SidebarHeader
+						section={leftSection}
+						projectPath={sidebarQueuePath}
+						lab={activeLaneKind === 'lab'}
+						hasGit={isGitAvailable}
+						attention={sidebarGitAttention}
+						visible={!isSidebarCollapsed && !automationWorkspaceOpen}
+						onSelect={selectSidebar}
 					/>
 				</div>
 				<div
 					class="col-content"
-					class:agent-content={leftSection === 'agent'}
-					role="tabpanel"
+					class:agent-content={leftSection !== 'files' && leftSection !== 'git'}
+					role={sidebarAuxiliary ? 'region' : 'tabpanel'}
 					id={`sidebar-panel-${leftSection}`}
 					aria-labelledby={`sidebar-tab-${leftSection}`}
 					tabindex="0"
@@ -6775,44 +6767,60 @@
 						{/if}
 					{:else if leftSection === 'git'}
 						{#key `${proj.id}:${proj.lane.laneId}:${proj.lane.workspacePath}`}
-							<GitPanel
-								projectPath={proj.lane.workspacePath}
-								onOpenWorkingDiff={(p) => handleGitPanelDiff(p, 'working')}
-								onOpenCommitDiff={(p, hash) => handleGitPanelDiff(p, 'commit', hash)}
+							{@const path = proj.canonicalProjectPath ?? proj.lane.workspacePath}
+							{@const gate = queueGateFor(proj.id)}
+							{#snippet history(commits: CommitInfo[])}
+								{#if agentErrors[runtimeKey(proj)]}
+									<div role="alert" class="history-error">{agentErrors[runtimeKey(proj)]}</div>
+								{/if}
+								<WorkHistory
+									projectPath={path}
+									{commits}
+									hasGit={isGitAvailable}
+									bind:view={() => taskStore.historyView(path), (view) => taskStore.setHistoryView(path, view)}
+									onCommit={(hash) => { commitFocus = { hash, nonce: Date.now() }; }}
+									canAutomate={gate.ready}
+									automationReason={gate.label}
+									currentSessionId={(proj.lane.surface === 'gui'
+										? registeredSessionFor(proj)?.sessionId : terminalMeta[runtimeKey(proj)]?.sessionId) ?? null}
+									copies={sessionCopiesFor(proj)}
+									pendingSessionId={pendingResumeSessionId}
+									onResume={(id, machine) => resumeFromHistory(proj, id, machine)}
+								/>
+							{/snippet}
+							{#if isGitAvailable}
+								<GitPanel
+									projectPath={proj.lane.workspacePath}
+									history={proj.lane.kind === 'lab' ? undefined : history}
+									onOpenWorkingDiff={(p) => handleGitPanelDiff(p, 'working')}
+									onOpenCommitDiff={(p, hash) => handleGitPanelDiff(p, 'commit', hash)}
 									openCommitHash={commitFocus?.hash ?? null}
-								onOpenBranchDiff={(p, opts) =>
-									handleGitPanelDiff(p, opts?.baseRev ? 'base' : 'working', undefined, opts)}
-							/>
+									openCommitNonce={commitFocus?.nonce ?? null}
+									onOpenBranchDiff={(p, opts) =>
+										handleGitPanelDiff(p, opts?.baseRev ? 'base' : 'working', undefined, opts)}
+								/>
+							{:else if proj.lane.kind !== 'lab'}
+								{@render history([])}
+							{:else}
+								<div class="history-error">{m.git_no_repo()}</div>
+							{/if}
 						{/key}
-					{:else if proj.canonicalProjectPath}
+					{:else if proj.canonicalProjectPath && sidebarQueuePath}
 						<AgentPanel
+							view={leftSection}
 							projectId={proj.id}
 							projectPath={proj.canonicalProjectPath}
 							gate={queueGateFor(proj.id)}
 							actionError={agentErrors[runtimeKey(proj)] ?? null}
-							currentSessionId={terminalMeta[runtimeKey(proj)]?.sessionId ?? null}
 							onCreateTask={() => openNewTask(proj.canonicalProjectPath!)}
 							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey })}
 							onEditTask={(taskId) => openTask(taskId, proj.canonicalProjectPath!)}
-							sessionCopies={sessionCopiesFor(proj)}
-							pendingSessionId={pendingResumeSessionId}
-							onResumeSession={(sessionId, machineId) => {
-								// Una sessione di un'altra macchina si riprende attivando
-								// la sua copia: il processo deve nascere lì (F19). Il
-								// confronto va fatto con la macchina di questa copia, non
-								// con quella locale: da un progetto remoto ogni sessione
-								// arriva con il suo machineId e finiva in uno switch verso
-								// una copia gemella inesistente, senza aprire nulla.
-								if (machineId && machineId !== (proj.machineId ?? LOCAL_MACHINE)) void switchToCopyMachine(proj, machineId, sessionId);
-								else void handleResumeSession(proj.id, sessionId, undefined, { restart: true });
-							}}
 							onOpenFile={(relPath) => {
 								void handleTerminalOpenFile(proj.id, relPath, null);
 								closeActiveSurface();
 							}}
 							agentBusy={proj.lane.agentState === 'working' || proj.lane.agentState === 'attention'}
 							onInitJournal={(storage) => void handleInitJournal(proj.id, storage)}
-							isExternal={proj.external === true}
 						/>
 					{/if}
 					</ProjectScope>
@@ -7536,6 +7544,12 @@
 		   token opaco vale. */
 		-webkit-mask-image: linear-gradient(to bottom, transparent 0, var(--ink) 10px);
 		mask-image: linear-gradient(to bottom, transparent 0, var(--ink) 10px);
+	}
+
+	.history-error {
+		padding: var(--space-2);
+		color: var(--danger);
+		overflow-wrap: anywhere;
 	}
 
 	.col-content.agent-content {

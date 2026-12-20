@@ -465,6 +465,33 @@ describe('Rilevamento Trigger (HostSnapshotTriggerDetector)', () => {
 		}
 	});
 
+	it('inoltra due workflow dello stesso snapshot senza ripeterli al refresh', () => {
+		const dir = createTempDir('actions-push-');
+		const store = new RelayStore(dir);
+		const fired: PushNotificationPayload[] = [];
+		const detector = new HostSnapshotTriggerDetector(store, { onNotification: p => fired.push(p) });
+		try {
+			const project: RemoteProject = {
+				id: 'p1', name: 'Studio', hue: 0, active: true, lanes: [], tasks: [], attention: [],
+				autoDispatch: false, canRunTask: true, runBlockReason: null
+			};
+			detector.processSnapshot('mac', 'Portatile', makeState([project]));
+			const runs = makeState([{ ...project, actionNotices: [
+				{ id: 'win', title: 'Studio', body: 'Windows · errore' },
+				{ id: 'linux', title: 'Studio', body: 'Linux · completato' }
+			] }]);
+			detector.processSnapshot('mac', 'Portatile', runs);
+			detector.processSnapshot('mac', 'Portatile', runs);
+			detector.processSnapshot('mac', 'Portatile', makeState([project]));
+			expect(fired.map(p => p.body)).toEqual(['Windows · errore', 'Linux · completato']);
+			expect(fired[0].data).toEqual({ type: 'actions', hostId: 'mac', projectId: 'p1' });
+		} finally {
+			detector.destroy();
+			store.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('rileva nuova richiesta di attenzione, deduplica per requestId e nomina la macchina', () => {
 		const dir = createTempDir('trigger-attention-');
 		try {

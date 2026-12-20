@@ -8,14 +8,14 @@
 	 * (`git_branches_overview`) e dalle PR (poll 60 s mentre il pannello e'
 	 * visibile). Ogni mutazione invalida lo stato e lo rilegge.
 	 */
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
-	import { IconCheck, IconChevronDown, IconMore, IconRefresh } from '#lib/icons.ts';
+	import { IconCheck, IconChevronDown, IconClose, IconMore, IconRefresh } from '#lib/icons.ts';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
@@ -24,7 +24,9 @@
 	import PendingRestoreNotice from './PendingRestoreNotice.svelte';
 	import BranchHeader from './git/BranchHeader.svelte';
 	import BranchChangesView from './git/BranchChangesView.svelte';
+	import ActionsMonitor from './git/ActionsMonitor.svelte';
 	import { hasBranchComparison, type BranchDiffOpenOptions } from '#lib/git/branchDiffTree.ts';
+	import { observeBranchHead, quickPullReason, quickPushReason } from '#lib/git/observedBranch.ts';
 	import OperationBanner from './git/OperationBanner.svelte';
 	import CommitBox from './git/CommitBox.svelte';
 	import type { CommitFileRow, CommitInfo } from './git/types.ts';
@@ -64,14 +66,20 @@
 		onOpenWorkingDiff,
 		onOpenCommitDiff,
 		onOpenBranchDiff,
-		openCommitHash = null
+		openCommitHash = null,
+		openCommitNonce = null,
+		history
 	}: {
 		openCommitHash?: string | null;
+		/** Cambia a ogni richiesta di fuoco, anche sullo stesso hash. */
+		openCommitNonce?: number | null;
 		projectPath: string;
 		onOpenWorkingDiff?: (path: string) => void;
 		onOpenCommitDiff?: (path: string, hash: string, short: string) => void;
 		/** Diff rispetto alla base del ramo, dal confronto nella colonna. */
 		onOpenBranchDiff?: (path: string, options?: BranchDiffOpenOptions) => void;
+		/** Storico unificato fornito dalla superficie: riceve i commit recenti. */
+		history?: Snippet<[CommitInfo[]]>;
 	} = $props();
 
 	const backend = useProjectBackend();
@@ -119,16 +127,86 @@
 	let incomingOpen = $state(false);
 	let outgoingOpen = $state(false);
 	let expandedCommit = $state<string | null>(null);
-	$effect(() => {
-		if (!openCommitHash || !/^[0-9a-f]{7,40}$/i.test(openCommitHash)) return;
+	let changesOpen = $state(false);
+	let prOpen = $state(false);
+	let branchChange = $state<{ from: string; to: string } | null>(null);
+	let openCommitApplied = '';
+	let olderCommit = $state<CommitInfo | null>(null);
+	let missingCommit = $state(false);
+
+	function findCommit(hash: string): CommitInfo | null {
+		const wanted = hash.toLowerCase();
+		if (olderCommit?.hash.startsWith(wanted)) return olderCommit;
+		if (lastCommit?.hash === wanted) return lastCommit;
+		return commits.find(commit => commit.hash === wanted) ?? null;
+	}
+
+	/** Commit scelto nello storico unificato: i suoi file stanno sotto, senza lista doppia. */
+	const focusedCommit = $derived.by(() => (expandedCommit ? findCommit(expandedCommit) : null));
+
+	function openCommitKey(): string {
+		return `${openCommitHash?.toLowerCase() ?? ''}\u0000${openCommitNonce ?? ''}`;
+	}
+
+	/** Apre i dettagli del commit richiesto e li porta in vista; false se i dati non ci sono ancora. */
+	function applyOpenCommit(): boolean {
+		if (!openCommitHash || !/^[0-9a-f]{7,40}$/i.test(openCommitHash)) return false;
+		if (history) {
+			expandedCommit = openCommitHash;
+			if (!findCommit(openCommitHash)) return false;
+			// I file del commit compaiono subito; il riquadro va in vista dopo il render.
+			requestAnimationFrame(() => {
+				panelEl?.querySelector<HTMLElement>('.focused-detail')?.scrollIntoView({
+					block: 'nearest',
+					behavior: motionReduced() ? 'auto' : 'smooth'
+				});
+			});
+			return true;
+		}
 		const wanted = openCommitHash.toLowerCase();
+		// Le risposte dell'agente citano spesso hash abbreviati: si confronta per prefisso.
+		const nodes = [...panelEl?.querySelectorAll<HTMLElement>('[data-commit-hash]') ?? []];
+		const matches = (el: HTMLElement) => el.dataset.commitHash?.toLowerCase().startsWith(wanted);
+		const node = nodes.find((el) => el.closest('.traditional-history') && matches(el)) ?? nodes.find(matches);
+		if (!node) {
+			expandedCommit = openCommitHash;
+			return false;
+		}
+		expandedCommit = node.dataset.commitHash ?? openCommitHash;
+		node.scrollIntoView({block:'nearest',behavior:motionReduced() ? 'auto' : 'smooth'});
+		return true;
+	}
+
+	function scheduleOpenCommit() {
+		if (!openCommitHash || !/^[0-9a-f]{7,40}$/i.test(openCommitHash)) return;
+		if (openCommitKey() === openCommitApplied) return;
 		requestAnimationFrame(() => {
-			// Le risposte dell'agente citano spesso hash abbreviati: si confronta per prefisso.
-			const node = [...panelEl?.querySelectorAll<HTMLElement>('[data-commit-hash]') ?? []]
-				.find(el => el.dataset.commitHash?.toLowerCase().startsWith(wanted));
-			expandedCommit = node?.dataset.commitHash ?? openCommitHash;
-			node?.scrollIntoView({block:'nearest',behavior:motionReduced() ? 'auto' : 'smooth'});
+			if (openCommitApplied === openCommitKey()) return;
+			missingCommit = false;
+			if (applyOpenCommit()) {
+				openCommitApplied = openCommitKey();
+			} else if (history && openCommitHash && repoLoaded) {
+				const hash = openCommitHash.toLowerCase();
+				const key = openCommitKey();
+				openCommitApplied = key;
+				void invoke<CommitInfo[]>('git_recent_commits', { projectPath, hash, limit: 1 })
+					.catch(() => [])
+					.then(([commit]) => {
+						if (key !== openCommitKey() || expandedCommit?.toLowerCase() !== hash) return;
+						// Un host precedente puo' ignorare hash e restituire HEAD.
+						olderCommit = commit?.hash.startsWith(hash) ? commit : null;
+						missingCommit = !olderCommit;
+						if (olderCommit) applyOpenCommit();
+					});
+			}
 		});
+	}
+
+	$effect(() => {
+		// `openCommitNonce` cambia anche quando lo stesso hash viene richiesto di nuovo.
+		void openCommitHash;
+		void openCommitNonce;
+		scheduleOpenCommit();
 	});
 	let moreMenuOpen = $state(false);
 
@@ -156,6 +234,7 @@
 	let lastLocalAt = 0;
 	let booted = false;
 	let localRequest = 0;
+	let branchToken = 0;
 	let observedHead: string | undefined;
 	// Cambia a ogni aggiornamento esplicito: il confronto ramo/base salta
 	// l'attesa dello store, come le altre sezioni della colonna.
@@ -211,6 +290,20 @@
 	);
 
 	const operation = $derived(operationState?.operation ?? overview?.operation ?? null);
+	const repoLoaded = $derived(!notGit && !readError && Boolean(overview) && !(loading && !overview));
+	const quickReasonState = $derived({
+		running: running !== null,
+		operation: Boolean(operation),
+		detached,
+		unborn,
+		hasRemote: remotes.length > 0,
+		upstream,
+		upstreamGone
+	});
+	const quickPullBlocked = $derived(quickPullReason(quickReasonState));
+	const quickPushBlocked = $derived(quickPushReason(quickReasonState));
+	const quickPullBlockedText = $derived(quickPullBlocked ? reasonText(quickPullBlocked) : null);
+	const quickPushBlockedText = $derived(quickPushBlocked ? reasonText(quickPushBlocked) : null);
 	const conflicts = $derived.by(() => {
 		const found = new Set(operationState?.conflicts ?? []);
 		for (const [path, status] of Object.entries(snapshot?.statuses ?? {})) {
@@ -293,7 +386,8 @@
 		if (!target) return;
 		if (!force && Date.now() - lastLocalAt < 1500) return;
 		const request = ++localRequest;
-		const isCurrent = () => request === localRequest && sameProject(target);
+		const token = branchToken;
+		const isCurrent = () => request === localRequest && sameProject(target) && token === branchToken;
 		refreshing = true;
 		try {
 			const [ov, ops] = await Promise.all([
@@ -341,6 +435,10 @@
 			diff = diffResult ?? null;
 			lastCommit = lastResult ?? null;
 			commits = recentResult ?? [];
+			// Un commit richiesto mentre i dati stavano arrivando si apre appena ci sono.
+			if (openCommitHash && /^[0-9a-f]{7,40}$/i.test(openCommitHash) && openCommitKey() !== openCommitApplied) {
+				scheduleOpenCommit();
+			}
 			lastLocalAt = Date.now();
 		} catch (error) {
 			if (!isCurrent()) return;
@@ -449,14 +547,21 @@
 	});
 
 	// Un checkout nella stessa cartella non rimonta la colonna. Nessuna
-	// conferma o risposta in volo deve passare dal vecchio ramo al nuovo.
+	// conferma, risposta o diff in volo del vecchio ramo deve passare al nuovo;
+	// il cambio si annuncia come osservato, senza attribuirne l'autore.
 	$effect(() => {
-		const head = snapshot?.branch;
-		if (head === undefined || head === observedHead) return;
-		const changed = observedHead !== undefined;
-		observedHead = head;
-		if (!changed) return;
+		const observation = observeBranchHead(observedHead, snapshot?.branch);
+		if (!observation) return;
+		observedHead = observation.head;
+		if (!observation.changed) return;
+		branchToken += 1;
+		localRequest += 1;
+		const from = observation.from || m.gitcol_detached();
+		const to = observation.to || m.gitcol_detached();
+		branchChange = from === to ? null : { from, to };
 		diff = null;
+		lastCommit = null;
+		commits = [];
 		prKey = '';
 		pr = null;
 		prLoading = false;
@@ -464,8 +569,18 @@
 		capability = null;
 		prError = null;
 		excluded = [];
+		hookError = null;
+		incomingOpen = false;
+		outgoingOpen = false;
+		changesOpen = false;
+		prOpen = false;
+		expandedCommit = null;
+		olderCommit = null;
+		missingCommit = false;
+		openCommitApplied = openCommitKey();
 		mergeDialogOpen = createPrOpen = deleteDialogOpen = false;
 		publishRemoteOpen = forcePushOpen = pullChoiceOpen = abortOpen = false;
+		changesRefreshToken += 1;
 		untrack(() => void refreshAll(true));
 	});
 
@@ -579,6 +694,24 @@
 			}
 			actionNotice = m.gitcol_push_done({ upstream: pushed.upstream ?? targetBranch });
 		});
+	}
+
+	function quickPull() {
+		if (quickPullBlocked || running) return;
+		void pull('ff');
+	}
+
+	function quickPush() {
+		if (quickPushBlocked || running) return;
+		if (!upstream || upstreamGone) {
+			requestPublish();
+			return;
+		}
+		void push(false);
+	}
+
+	function toggleIncoming() {
+		incomingOpen = !incomingOpen;
 	}
 
 	/** Pubblicazione: con piu' remote e nessun origin la scelta e' esplicita. */
@@ -954,7 +1087,8 @@
 			return;
 		}
 		if (kind === 'commit') {
-			document.getElementById('git-col-commit-message')?.focus();
+			changesOpen = true;
+			requestAnimationFrame(() => document.getElementById('git-col-commit-message')?.focus());
 			return;
 		}
 		if (kind === 'publish') return requestPublish();
@@ -993,6 +1127,12 @@
 
 	function toggleCommit(hash: string) {
 		expandedCommit = expandedCommit === hash ? null : hash;
+	}
+
+	function prStateLabel(state: PrInfo['state']): string {
+		if (state === 'merged') return m.gitcol_pr_state_merged();
+		if (state === 'closed') return m.gitcol_pr_state_closed();
+		return m.gitcol_pr_state_open();
 	}
 
 	function relTime(t: number): string {
@@ -1043,6 +1183,7 @@
 		/>
 	{/if}
 
+	<div class="git-top">
 	{#if notGit}
 		<div class="empty">
 			{m.git_no_repo()}
@@ -1072,9 +1213,17 @@
 			webUrl={remoteWebUrl}
 			{incomingOpen}
 			busy={refreshing || running !== null}
+			dirtyCount={workingFiles.length}
+			observedChange={branchChange}
+			pullReason={quickPullBlockedText}
+			pushReason={quickPushBlockedText}
+			pullBusy={running === 'pull'}
+			pushBusy={running === 'push' || running === 'publish' || running === 'commit_push'}
+			onPull={() => quickPull()}
+			onPush={() => quickPush()}
 			onSetBase={(ref) => void setBase(ref)}
 			onOpenRemote={(url) => void openRemote(url)}
-			onToggleIncoming={() => (incomingOpen = !incomingOpen)}
+			onToggleIncoming={() => toggleIncoming()}
 		/>
 
 		{#if operation}
@@ -1257,196 +1406,311 @@
 		{/if}
 
 		{#if !detached && branchName}
-			<CommitBox
-				files={workingFiles}
-				{excluded}
-				{message}
-				{suggesting}
-				suggestDisabledReason={messageTouched ? m.gitcol_commit_no_overwrite() : null}
-				committing={running === 'commit' || running === 'commit_push'}
-				{commitBlockReason}
-				{pushBlockReason}
-				{selectedCount}
-				{hookError}
-				onToggleFile={toggleFile}
-				onMessage={onMessage}
-				onSuggest={() => void suggestMessage()}
-				onCommit={() => void commit(false)}
-				onCommitAndPush={() => void commit(true)}
-				onOpenDiff={(path) => onOpenWorkingDiff?.(path)}
-			/>
+			<div class="disclosure-block">
+				<button
+					type="button"
+					class="section-toggle-row"
+					aria-expanded={changesOpen}
+					onclick={() => (changesOpen = !changesOpen)}
+				>
+					<span class="section-chevron" class:open={changesOpen} aria-hidden="true"><IconChevronDown /></span>
+					<span>{m.gitcol_changes_title()}</span>
+					{#if workingFiles.length > 0}<span class="count-badge">{workingFiles.length}</span>{/if}
+				</button>
+				{#if changesOpen}
+					<div class="disclosure-content">
+						<CommitBox
+							files={workingFiles}
+							{excluded}
+							{message}
+							{suggesting}
+							suggestDisabledReason={messageTouched ? m.gitcol_commit_no_overwrite() : null}
+							committing={running === 'commit' || running === 'commit_push'}
+							{commitBlockReason}
+							{pushBlockReason}
+							{selectedCount}
+							{hookError}
+							onToggleFile={toggleFile}
+							onMessage={onMessage}
+							onSuggest={() => void suggestMessage()}
+							onCommit={() => void commit(false)}
+							onCommitAndPush={() => void commit(true)}
+							onOpenDiff={(path) => onOpenWorkingDiff?.(path)}
+						/>
 
-			{#if !detached && hasBranchComparison(branchName, baseRef)}
-				<div class="vs-base">
-					<div class="section-label">{m.gitcol_vs_base_title()}</div>
-					{#if diff?.unavailable}
-						<div class="vs-base-line muted">{m.gitcol_vs_base_unavailable({ reason: diff.unavailable })}</div>
-					{:else if diff}
-						<div class="vs-base-line">
-							{m.gitcol_vs_base({ ahead: diff.ahead, behind: diff.behind, base: baseRef ?? '' })}
-							<span class="vs-diffstat">+{diff.additions} −{diff.deletions}</span>
-						</div>
-						{#if diff.commits.length > 0}
-							<div class="branch-commits">
-								{#each diff.commits as commit (commit.sha)}
-									<div class="branch-commit" title={`${commit.author} · ${relTime(commit.time)}`}>
-										<span class="commit-hash">{commit.short}</span>
-										<span class="commit-subject">{commit.subject}</span>
+						{#if hasBranchComparison(branchName, baseRef)}
+							<div class="vs-base">
+								<div class="section-label">{m.gitcol_vs_base_title()}</div>
+								{#if diff?.unavailable}
+									<div class="vs-base-line muted">{m.gitcol_vs_base_unavailable({ reason: diff.unavailable })}</div>
+								{:else if diff}
+									<div class="vs-base-line">
+										{m.gitcol_vs_base({ ahead: diff.ahead, behind: diff.behind, base: baseRef ?? '' })}
+										<span class="vs-diffstat">+{diff.additions} −{diff.deletions}</span>
 									</div>
-								{/each}
+									{#if diff.commits.length > 0}
+										<div class="branch-commits">
+											{#each diff.commits as commit (commit.sha)}
+												<div class="branch-commit" title={`${commit.author} · ${relTime(commit.time)}`}>
+													<span class="commit-hash">{commit.short}</span>
+													<span class="commit-subject">{commit.subject}</span>
+												</div>
+											{/each}
+										</div>
+									{/if}
+								{/if}
+								<BranchChangesView
+									{projectPath}
+									machine={backend.machine}
+									branch={branchName}
+									baseRef={baseRef ?? ''}
+									refreshToken={changesRefreshToken}
+									onFileDiff={(path, options) => onOpenBranchDiff?.(path, options)}
+								/>
 							</div>
 						{/if}
-					{/if}
-					<BranchChangesView
-						{projectPath}
-						machine={backend.machine}
-						branch={branchName}
-						baseRef={baseRef ?? ''}
-						refreshToken={changesRefreshToken}
-						onFileDiff={(path, options) => onOpenBranchDiff?.(path, options)}
-					/>
-				</div>
-			{/if}
+					</div>
+				{/if}
+			</div>
 		{/if}
 
 		{#if pr && !detached}
-			<PrCard
-				{pr}
-				busy={running !== null}
-				refreshing={prLoading}
-				mergeReason={primary.kind === 'merge_pr' && primary.reason ? reasonText(primary.reason) : null}
-				mergeMethod={prMergeMethod}
-				onMerge={() => void mergePr()}
-				onMethod={(method) => (prMergeMethod = method)}
-				onOpen={(url) => void openRemote(url)}
-				onRefresh={() => void refreshPr(true)}
-			/>
-		{/if}
-
-		{#if incomingOpen && incoming.length > 0}
-			<div class="commit-section">
-				<div class="section-label">{m.gitcol_incoming_title({ count: incoming.length })}</div>
-				{#each incoming as c (c.hash)}
-					<div class="incoming-row" title={`${c.author} · ${c.date}`}>
-						<span class="commit-hash">{c.shortHash}</span>
-						<span class="commit-subject">{c.subject}</span>
-						<span class="commit-date">{c.date}</span>
-					</div>
-				{/each}
-			</div>
-		{/if}
-
-		{#if outgoing.length > 0 && ahead > 0}
-			<div class="commit-section">
-				<button type="button" class="section-toggle" aria-expanded={outgoingOpen} onclick={() => (outgoingOpen = !outgoingOpen)}>
-					<span class="toggle-chevron" class:open={outgoingOpen} aria-hidden="true"><IconChevronDown /></span>
-					{m.gitcol_outgoing_title({ count: outgoing.length })}
-				</button>
-				{#if outgoingOpen}
-					{#each outgoing as c (c.hash)}
-						<div class="incoming-row" title={`${c.author} · ${c.date}`}>
-							<span class="commit-hash">{c.shortHash}</span>
-							<span class="commit-subject">{c.subject}</span>
-							<span class="commit-date">{c.date}</span>
-						</div>
-					{/each}
-				{/if}
-			</div>
-		{/if}
-
-		{#if lastCommit && !detached}
-			<div class="commit-section">
-				<div class="section-label">{m.git_last_commit()}</div>
+			<div class="disclosure-block">
 				<button
 					type="button"
-					class="commit-row"
-								data-commit-hash={lastCommit.hash}
-					aria-expanded={expandedCommit === lastCommit.hash}
-					onclick={() => toggleCommit(lastCommit!.hash)}
-					title={lastCommit.hash}
+					class="section-toggle-row"
+					aria-expanded={prOpen}
+					onclick={() => (prOpen = !prOpen)}
 				>
-					<span class="commit-chevron" class:expanded={expandedCommit === lastCommit.hash} aria-hidden="true">
-						<IconChevronDown />
+					<span class="section-chevron" class:open={prOpen} aria-hidden="true"><IconChevronDown /></span>
+					<span>{m.gitcol_pr_number({ number: pr.number })}</span>
+					<span class="pr-inline-state" class:merged={pr.state === 'merged'} class:closed={pr.state === 'closed'}>
+						{prStateLabel(pr.state)}
 					</span>
-					<div class="commit-info">
-						<span class="commit-subject">{lastCommit.subject}</span>
-						<div class="commit-meta">
-							<span class="commit-hash">{lastCommit.short}</span>
-							<span class="commit-author">· {lastCommit.author}</span>
-							<span class="commit-time">· {relTime(lastCommit.time)}</span>
-						</div>
-					</div>
+					{#if pr.draft}<span class="pr-inline-draft">{m.gitcol_pr_draft()}</span>{/if}
 				</button>
-				{#if commitLinger.shown === lastCommit.hash}
-					<div class="commit-files" class:tray-in={!commitLinger.leaving} class:tray-out={commitLinger.leaving}>
-						<div class="tray-fold-inner">
-							{#each lastCommit.files as f (f.path)}
-								<button
-									type="button"
-									class="file-row sub"
-									title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-									onclick={() => onOpenCommitDiff?.(f.path, lastCommit!.hash, lastCommit!.short)}
-								>
-									<span class="file-status"><GitStatusMark status={f.status} /></span>
-									<div class="file-info">
-										<span class="file-name">{baseName(f.path)}</span>
-										{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
-									</div>
-								</button>
-							{/each}
-						</div>
+				{#if prOpen}
+					<div class="disclosure-content">
+						<PrCard
+							{pr}
+							busy={running !== null}
+							refreshing={prLoading}
+							mergeReason={primary.kind === 'merge_pr' && primary.reason ? reasonText(primary.reason) : null}
+							mergeMethod={prMergeMethod}
+							onMerge={() => void mergePr()}
+							onMethod={(method) => (prMergeMethod = method)}
+							onOpen={(url) => void openRemote(url)}
+							onRefresh={() => void refreshPr(true)}
+						/>
 					</div>
 				{/if}
 			</div>
 		{/if}
 
-		{#if commits.length > 1 && !detached}
-			<div class="commit-section">
-				<div class="section-label">{m.git_history()}</div>
-				{#each commits.slice(1) as c (c.hash)}
-					<button
-						type="button"
-						class="commit-row"
-							data-commit-hash={c.hash}
-						aria-expanded={expandedCommit === c.hash}
-						onclick={() => toggleCommit(c.hash)}
-						title={c.hash}
-					>
-						<span class="commit-chevron" class:expanded={expandedCommit === c.hash} aria-hidden="true">
-							<IconChevronDown />
-						</span>
-						<div class="commit-info">
-							<span class="commit-subject">{c.subject}</span>
-							<div class="commit-meta">
-								<span class="commit-hash">{c.short}</span>
-								<span class="commit-time">· {relTime(c.time)}</span>
-							</div>
-						</div>
-					</button>
-					{#if commitLinger.shown === c.hash}
-						<div class="commit-files" class:tray-in={!commitLinger.leaving} class:tray-out={commitLinger.leaving}>
-							<div class="tray-fold-inner">
-								{#each c.files as f (f.path)}
-									<button
-										type="button"
-										class="file-row sub"
-										title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-										onclick={() => onOpenCommitDiff?.(f.path, c.hash, c.short)}
-									>
-										<span class="file-status"><GitStatusMark status={f.status} /></span>
-										<div class="file-info">
-											<span class="file-name">{baseName(f.path)}</span>
-											{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
-										</div>
-									</button>
-								{/each}
-							</div>
-						</div>
-					{/if}
-				{/each}
-			</div>
+		{#if backend.machine === LOCAL_MACHINE && remoteProvider === 'github' && !detached}
+			<ActionsMonitor {projectPath} branch={branchName} />
 		{/if}
 	{/if}
+	</div>
+
+	<div class="history-region" class:with-snippet={Boolean(history)}>
+		{#if history}
+			<div class="history-snippet">{@render history?.(commits)}</div>
+		{/if}
+
+		{#if repoLoaded && ((incomingOpen && incoming.length > 0) || (outgoing.length > 0 && ahead > 0))}
+			<div class="sync-commits" class:with-snippet={Boolean(history)}>
+				{#if incomingOpen && incoming.length > 0}
+					<div class="commit-section">
+						<div class="section-label">{m.gitcol_incoming_title({ count: incoming.length })}</div>
+						{#each incoming as c (c.hash)}
+							<div class="incoming-row" title={`${c.author} · ${c.date}`}>
+								<span class="commit-hash">{c.shortHash}</span>
+								<span class="commit-subject">{c.subject}</span>
+								<span class="commit-date">{c.date}</span>
+							</div>
+						{/each}
+					</div>
+				{/if}
+
+				{#if outgoing.length > 0 && ahead > 0}
+					<div class="commit-section">
+						<button type="button" class="section-toggle" aria-expanded={outgoingOpen} onclick={() => (outgoingOpen = !outgoingOpen)}>
+							<span class="toggle-chevron" class:open={outgoingOpen} aria-hidden="true"><IconChevronDown /></span>
+							{m.gitcol_outgoing_title({ count: outgoing.length })}
+						</button>
+						{#if outgoingOpen}
+							{#each outgoing as c (c.hash)}
+								<div class="incoming-row" title={`${c.author} · ${c.date}`}>
+									<span class="commit-hash">{c.shortHash}</span>
+									<span class="commit-subject">{c.subject}</span>
+									<span class="commit-date">{c.date}</span>
+								</div>
+							{/each}
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
+
+		{#if repoLoaded}
+			{#if history}
+				{#if missingCommit && expandedCommit}
+					<div class="empty" role="status">{m.gitcol_commit_missing({ hash: expandedCommit })}</div>
+				{:else if focusedCommit}
+					<div class="traditional-history focused-detail">
+						<div class="focused-head">
+							<span class="section-label">{m.gitcol_commit_details()}</span>
+							<button
+								type="button"
+								class="focused-close"
+								aria-label={m.common_close()}
+								title={m.common_close()}
+								onclick={() => (expandedCommit = null)}
+							>
+								<IconClose />
+							</button>
+						</div>
+						<button
+							type="button"
+							class="commit-row"
+							data-commit-hash={focusedCommit.hash}
+							aria-expanded="true"
+							onclick={() => (expandedCommit = null)}
+							title={focusedCommit.hash}
+						>
+							<span class="commit-chevron expanded" aria-hidden="true"><IconChevronDown /></span>
+							<div class="commit-info">
+								<span class="commit-subject">{focusedCommit.subject}</span>
+								<div class="commit-meta">
+									<span class="commit-hash">{focusedCommit.short}</span>
+									<span class="commit-author">· {focusedCommit.author}</span>
+									<span class="commit-time">· {relTime(focusedCommit.time)}</span>
+								</div>
+							</div>
+						</button>
+						{#if focusedCommit.files.length > 0}
+							<div class="commit-files">
+								<div class="tray-fold-inner">
+									{#each focusedCommit.files as f (f.path)}
+										<button
+											type="button"
+											class="file-row sub"
+											title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
+											onclick={() => onOpenCommitDiff?.(f.path, focusedCommit.hash, focusedCommit.short)}
+										>
+											<span class="file-status"><GitStatusMark status={f.status} /></span>
+											<div class="file-info">
+												<span class="file-name">{baseName(f.path)}</span>
+												{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
+											</div>
+										</button>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			{:else}
+				<div class="traditional-history">
+					<div class="traditional-scroll">
+						{#if lastCommit && !detached}
+							<div class="commit-section">
+								<div class="section-label">{m.git_last_commit()}</div>
+								<button
+									type="button"
+									class="commit-row"
+									data-commit-hash={lastCommit.hash}
+									aria-expanded={expandedCommit === lastCommit.hash}
+									onclick={() => toggleCommit(lastCommit!.hash)}
+									title={lastCommit.hash}
+								>
+									<span class="commit-chevron" class:expanded={expandedCommit === lastCommit.hash} aria-hidden="true">
+										<IconChevronDown />
+									</span>
+									<div class="commit-info">
+										<span class="commit-subject">{lastCommit.subject}</span>
+										<div class="commit-meta">
+											<span class="commit-hash">{lastCommit.short}</span>
+											<span class="commit-author">· {lastCommit.author}</span>
+											<span class="commit-time">· {relTime(lastCommit.time)}</span>
+										</div>
+									</div>
+								</button>
+								{#if commitLinger.shown === lastCommit.hash}
+									<div class="commit-files" class:tray-in={!commitLinger.leaving} class:tray-out={commitLinger.leaving}>
+										<div class="tray-fold-inner">
+											{#each lastCommit.files as f (f.path)}
+												<button
+													type="button"
+													class="file-row sub"
+													title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
+													onclick={() => onOpenCommitDiff?.(f.path, lastCommit!.hash, lastCommit!.short)}
+												>
+													<span class="file-status"><GitStatusMark status={f.status} /></span>
+													<div class="file-info">
+														<span class="file-name">{baseName(f.path)}</span>
+														{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
+													</div>
+												</button>
+											{/each}
+										</div>
+									</div>
+								{/if}
+							</div>
+						{/if}
+
+						{#if commits.length > 1 && !detached}
+							<div class="commit-section">
+								<div class="section-label">{m.git_history()}</div>
+								{#each commits.slice(1) as c (c.hash)}
+									<button
+										type="button"
+										class="commit-row"
+										data-commit-hash={c.hash}
+										aria-expanded={expandedCommit === c.hash}
+										onclick={() => toggleCommit(c.hash)}
+										title={c.hash}
+									>
+										<span class="commit-chevron" class:expanded={expandedCommit === c.hash} aria-hidden="true">
+											<IconChevronDown />
+										</span>
+										<div class="commit-info">
+											<span class="commit-subject">{c.subject}</span>
+											<div class="commit-meta">
+												<span class="commit-hash">{c.short}</span>
+												<span class="commit-time">· {relTime(c.time)}</span>
+											</div>
+										</div>
+									</button>
+									{#if commitLinger.shown === c.hash}
+										<div class="commit-files" class:tray-in={!commitLinger.leaving} class:tray-out={commitLinger.leaving}>
+											<div class="tray-fold-inner">
+												{#each c.files as f (f.path)}
+													<button
+														type="button"
+														class="file-row sub"
+														title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
+														onclick={() => onOpenCommitDiff?.(f.path, c.hash, c.short)}
+													>
+														<span class="file-status"><GitStatusMark status={f.status} /></span>
+														<div class="file-info">
+															<span class="file-name">{baseName(f.path)}</span>
+															{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
+														</div>
+													</button>
+												{/each}
+											</div>
+										</div>
+									{/if}
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</div>
+			{/if}
+		{/if}
+	</div>
 </div>
 
 <PullChoiceDialog
@@ -1562,8 +1826,192 @@
 
 <style>
 	.git-panel {
-		padding: var(--space-2) 0 var(--space-4);
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		min-height: 0;
+		padding: 0;
+		overflow: hidden;
 		font-family: var(--font-ui);
+	}
+
+	.git-top {
+		flex: 0 1 auto;
+		min-height: 0;
+		max-height: 55%;
+		padding-top: var(--space-1);
+		overflow-x: hidden;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+
+	.history-region {
+		display: flex;
+		flex: 1 1 0;
+		flex-direction: column;
+		min-height: 0;
+		border-top: 1px solid var(--line);
+	}
+
+	.history-region:not(.with-snippet) {
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+
+	.history-region.with-snippet {
+		overflow: hidden;
+	}
+
+	.history-snippet {
+		display: flex;
+		flex: 1 1 0;
+		flex-direction: column;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+
+	.traditional-history {
+		display: flex;
+		flex: 1 1 auto;
+		flex-direction: column;
+		min-height: 0;
+	}
+
+	.traditional-history.focused-detail {
+		flex: 0 0 auto;
+		max-height: 45%;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		border-top: 1px solid var(--line);
+	}
+
+	.sync-commits {
+		display: flex;
+		flex: 0 0 auto;
+		flex-direction: column;
+		min-height: 0;
+	}
+
+	.sync-commits.with-snippet {
+		max-height: 30%;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		border-top: 1px solid var(--line);
+	}
+
+	.traditional-scroll {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.focused-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding-right: var(--space-1);
+	}
+
+	.focused-close {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 24px;
+		height: 24px;
+		padding: 0;
+		background: transparent;
+		border: none;
+		border-radius: var(--radius-sm);
+		color: var(--ink-faint);
+		cursor: pointer;
+		--icon-size: 13px;
+	}
+
+	.focused-close:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.section-toggle-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		width: 100%;
+		padding: 5px var(--space-2);
+		background: none;
+		border: none;
+		border-top: 1px solid var(--line);
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+		font-size: var(--text-label);
+		font-weight: 500;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.section-toggle-row:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.section-chevron {
+		display: inline-flex;
+		flex-shrink: 0;
+		color: var(--ink-faint);
+		transition: transform var(--dur-fast) var(--ease-out);
+		--icon-size: 12px;
+		transform: rotate(-90deg);
+	}
+
+	.section-chevron.open {
+		transform: rotate(0deg);
+	}
+
+	.disclosure-block {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.disclosure-content {
+		display: flex;
+		flex-direction: column;
+		padding-bottom: var(--space-1);
+	}
+
+	.count-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 0 6px;
+		border-radius: var(--radius-full);
+		background: var(--bg-active);
+		color: var(--ink-muted);
+		font-size: var(--text-meta);
+		font-variant-numeric: tabular-nums;
+		line-height: 16px;
+	}
+
+	.pr-inline-state {
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
+	}
+
+	.pr-inline-state.merged {
+		color: var(--success);
+	}
+
+	.pr-inline-state.closed {
+		color: var(--ink-faint);
+	}
+
+	.pr-inline-draft {
+		font-size: var(--text-caption);
+		color: var(--warn);
 	}
 
 	.empty {

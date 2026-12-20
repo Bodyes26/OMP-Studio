@@ -205,11 +205,12 @@ pub fn send_project_notification(
     body: String,
     silent: bool,
     test: bool,
+    allow_focused: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let mut manager = MANAGER.lock();
-        if !test && is_main_window_focused(&app) {
+        if !test && !allow_focused && is_main_window_focused(&app) {
             return Ok(());
         }
 
@@ -239,7 +240,7 @@ pub fn send_project_notification(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, project_id, title, body, silent, test);
+        let _ = (app, project_id, title, body, silent, test, allow_focused);
         Err(crate::tr!(
             "L'invio di notifiche di progetto è supportato solo su Windows",
             "send_project_notification is only supported on Windows"

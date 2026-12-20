@@ -428,6 +428,8 @@ export interface RemoteQuota {
 }
 
 export interface RemoteProject {
+	/** Esiti GitHub Actions recenti, solo su richiesta del progetto. */
+	actionNotices?: { id: string; title: string; body: string }[];
 	id: string;
 	name: string;
 	/** Cartella del progetto sulla macchina: serve a riaprirlo con `open_project`. Assente dagli host precedenti. */

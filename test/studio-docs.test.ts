@@ -302,7 +302,7 @@ describe('Diario: tool project_docs', () => {
 		const up = await runProjectDocs(root, { action: 'update', doc: 'diario', text: 'Prima voce' }, 'sess1234abcd', NOW);
 		assert.equal(up.isError, undefined);
 		const readRes = await runProjectDocs(root, { action: 'read', doc: 'diario:2026-10' }, undefined, NOW);
-		assert.match(readRes.content[0].text, /- Prima voce \[sessione sess1234\]/);
+		assert.match(readRes.content[0].text, /- Prima voce \[sessione sess1234abcd\]/);
 		const docUp = await runProjectDocs(root, { action: 'update', doc: 'purpose', mode: 'add_section', section: 'Per chi', text: 'Per Maurizio.' }, 'sess1234abcd', NOW);
 		assert.equal(docUp.isError, undefined, docUp.content[0].text);
 		const sec = await runProjectDocs(root, { action: 'read', doc: 'scopo', section: 'Per chi' });
@@ -311,6 +311,17 @@ describe('Diario: tool project_docs', () => {
 		assert.match(list.content[0].text, /scopo: docs\/progetto\/scopo\.md/);
 		const bad = await runProjectDocs(root, { action: 'read', doc: 'boh' });
 		assert.equal(bad.isError, true);
+	});
+
+	it('il diario conserva i legami anche per sessioni con lo stesso prefisso e commit espliciti', async () => {
+		await runProjectDocs(root, { action: 'init' }, undefined, NOW);
+		await runProjectDocs(root, { action: 'update', doc: 'diario', text: '[lavoro Storico] Ricerca [commit aa12345]\n\n[lavoro Coda] Ripresa' }, '01234567-abcd', NOW);
+		await runProjectDocs(root, { action: 'update', doc: 'diario', text: '[lavoro Storico] Filtro', source: 'commit bb12345' }, '01234567-aaaa', NOW);
+		assert.deepEqual(read('docs/diario/2026-10.md').split('\n').filter(l => l.startsWith('- ')), [
+			'- [lavoro Storico] Ricerca [commit aa12345] [sessione 01234567-abcd]',
+			'- [lavoro Coda] Ripresa [sessione 01234567-abcd]',
+			'- [lavoro Storico] Filtro [commit bb12345] [sessione 01234567-aaaa]'
+		]);
 	});
 
 	it('sources elenca documentazione e git senza scrivere niente, isolato da archivi esterni', async () => {

@@ -13,6 +13,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Git & history** brings work, sessions and commits together with shared search, shows branch changes and keeps Pull and Push handy. Open Queue directly and find rules, skills and project documents in the `…` menu (RAM-023, RAM-024, RAM-027).
+- Follow GitHub Actions down to the failed job and step. Choose workflows and outcomes per project and optionally send alerts to Companion and Remote. OMP Studio defaults to success and failure alerts (RAM-025).
+- In an empty chat, resume the last interrupted session with one click above the queue, without resending the request (RAM-026).
+
 - Studio Remote: queueing is quick. In New work, "Queue work" saves with one tap (scheduling sits in the arrow next to it) and always asks for the project; from the chat, "+" → "Save as work", or holding Send, queues text, images, role and model without sending them. "Undo" removes the work and gives the draft back (R-REM-35, R-REM-36).
 - While the Lab agent waits for the brief, you can review and approve it (keeping the history or compacting), request changes or close it right from the main chat. The Lab agent resumes from your choice without switching chats or automatic approvals (R-LAB-09).
 - On startup, Studio announces and opens the restored project's active session on another machine, even if the connection takes a while (R-MI-91).

@@ -79,6 +79,22 @@ export class HostSnapshotTriggerDetector {
 
 		// Confronto transizioni tra prevState e newState
 		this.checkAttentionRequests(hostId, hostName, prevState, newState);
+		for (const project of newState.projects) {
+			if (!Array.isArray(project.actionNotices)) continue;
+			const previous = prevState.projects.find(p => p.id === project.id)?.actionNotices;
+			const seen = new Set(Array.isArray(previous) ? previous.map(n => n?.id) : []);
+			for (const notice of project.actionNotices) {
+				if (!notice || typeof notice.id !== 'string' || seen.has(notice.id) ||
+					typeof notice.title !== 'string' || typeof notice.body !== 'string') continue;
+				seen.add(notice.id);
+				this.onNotification({
+					title: `${hostName} · ${notice.title}`,
+					body: notice.body,
+					tag: `actions-${hostId}-${notice.id}`,
+					data: { type: 'actions', hostId, projectId: project.id }
+				});
+			}
+		}
 		this.checkQuotaBlocks(hostId, hostName, prevState, newState);
 		this.checkLaneIdleTransitions(hostId, hostName, prevState, newState);
 

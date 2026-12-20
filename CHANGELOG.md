@@ -13,6 +13,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Git e storico** riunisce lavori, sessioni e commit con ricerca comune, mostra i cambi di ramo e lascia Pull e Push a portata di mano. Coda si apre direttamente; Regole e skill e Progetto e diario sono nel menu `…` (RAM-023, RAM-024, RAM-027).
+- Segui GitHub Actions fino al job e al passaggio fallito. Scegli per progetto quali workflow ed esiti notificare, anche su Companion e Remote. Per OMP Studio sono attivi gli avvisi di successo ed errore (RAM-025).
+- Nella chat vuota riprendi con un clic l’ultima sessione interrotta, prima dei task in coda, senza reinviare la richiesta (RAM-026).
+
 - Studio Remote: salvare in coda è rapido. In Nuovo lavoro «Metti in coda» salva con un tocco (la programmazione è nella freccia accanto) e chiede sempre il progetto; dalla chat «+» → «Salva come lavoro», o Invio tenuto premuto, porta testo, immagini, ruolo e modello in coda senza inviarli. «Annulla» toglie il lavoro e restituisce la bozza (R-REM-35, R-REM-36).
 - Mentre l'agente del Laboratorio aspetta il brief, puoi rivederlo, approvarlo conservando la cronologia oppure con compattazione, chiedere modifiche o chiuderlo direttamente dalla chat principale. L'agente Lab riparte dalla scelta fatta, senza cambiare chat né approvazioni automatiche (R-LAB-09).
 - All'avvio Studio segnala e apre la sessione in corso su un'altra macchina per il progetto ripristinato, anche se il collegamento arriva dopo (R-MI-91).

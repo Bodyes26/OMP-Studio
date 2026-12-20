@@ -22,7 +22,6 @@ import {
 	previousMonth
 } from '../src/lib/projectDocs/projectDocs.ts';
 import * as ext from '../extensions/studio-docs.ts';
-import { AGENT_VIEWS } from '../src/lib/stores/taskSerialization.ts';
 
 describe('Diario lato Studio: contratto con l\'estensione', () => {
 	it('stessi ruoli, stessi percorsi di default e stesso manifest', () => {
@@ -96,11 +95,5 @@ describe('Diario lato Studio: chiedi al diario', () => {
 			chunks.map((c) => c.heading),
 			['A', 'B']
 		);
-	});
-});
-
-describe('Diario lato Studio: integrazione', () => {
-	it('la scheda Progetto e\' una vista del pannello Agente', () => {
-		assert.ok((AGENT_VIEWS as readonly string[]).includes('project'));
 	});
 });

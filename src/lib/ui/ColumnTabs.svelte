@@ -11,6 +11,7 @@
 		tooltip?: string;
 		/** Punto ambra accanto all'etichetta, con la frase da mostrare al passaggio. */
 		attention?: string;
+		count?: number;
 	}
 
 	interface ColumnTabsProps {
@@ -39,7 +40,7 @@
 	let tabEls = $state<(HTMLButtonElement | null)[]>([]);
 	let rovingId = $state<string | null>(null);
 
-	// La scheda Agent scompare nelle corsie Lab: il fuoco resta su una scheda disponibile.
+	// Nelle corsie Lab il fuoco resta su una scheda disponibile.
 	$effect(() => {
 		const exists = tabs.some((t) => t.id === rovingId && !t.disabled);
 		if (!exists) {
@@ -176,6 +177,9 @@
 		onkeydown={(e) => handleKeyDown(e, i)}
 	>
 		<span class="column-tab-label">{tab.label}</span>
+		{#if tab.count}
+			<span class="ui-count tab-count">{tab.count}</span>
+		{/if}
 		{#if tab.attention}
 			<span class="column-tab-dot" title={tab.attention} aria-hidden="true"></span>
 		{/if}
@@ -222,6 +226,10 @@
 	.indicator-top .column-tab-btn {
 		border-bottom: none;
 		border-top: 2px solid transparent;
+	}
+
+	.tab-count {
+		margin-inline-start: var(--space-1);
 	}
 
 	.column-tab-label {

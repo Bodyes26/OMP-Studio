@@ -169,7 +169,8 @@ export async function startAutomationHost(options: AutomationHostOptions): Promi
 							title,
 							body,
 							silent: !settingsStore.notifications.sound,
-							test: false
+							test: false,
+							allowFocused: false
 						});
 					} else {
 						// Canale standard Tauri notification plugin per macOS / Linux

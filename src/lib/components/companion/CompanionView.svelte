@@ -67,6 +67,7 @@
 	let aiParsed = $state<QuickTaskAiParsed | null>(null);
 	let isSaving = $state(false);
 	let successNotice = $state<string | null>(null);
+	let actionNotices = $state<{ title: string; body: string }[]>([]);
 	let replyDrafts = $state<Record<string, string>>({});
 	let customReplyProjects = $state<Record<string, boolean>>({});
 	let usageOpen = $state(false);
@@ -653,6 +654,9 @@
 			})
 		);
 		trackListener(listen('companion-dismiss', () => void companionStore.hideCompanion()));
+		trackListener(listen<{ title: string; body: string }>('studio-action-result', ({ payload }) => {
+			actionNotices = [payload, ...actionNotices.slice(0, 4)];
+		}));
 
 		const handleBlur = () => {
 			if (
@@ -1209,6 +1213,16 @@
 				onSelectRole={handleSelectRole}
 				onRemoveRole={handleRemoveRole}
 			/>
+			{#if actionNotices.length}
+				<div class="companion-actions" role="status">
+					{#each actionNotices as notice (notice)}
+						<div>
+							<span><strong>{notice.title}</strong> · {notice.body}</span>
+							<button type="button" class="ui-button-ghost" onclick={() => actionNotices = actionNotices.filter(n => n !== notice)}>{m.common_close()}</button>
+						</div>
+					{/each}
+				</div>
+			{/if}
 
 			{#if knownProjects.length > 0}
 				<section class="priority-workspace" aria-label={m.companion_cards_aria()}>

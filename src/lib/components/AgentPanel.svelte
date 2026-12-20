@@ -1,13 +1,10 @@
 <script lang="ts">
 	import { flip } from 'svelte/animate';
 	import { m } from '#lib/paraglide/messages.js';
-	import SessionList from './SessionList.svelte';
-	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
 	import RulesPanel from './RulesPanel.svelte';
 	import ProjectDocsPanel from './ProjectDocsPanel.svelte';
 	import EmptyState from './EmptyState.svelte';
-	import { taskStore, type AgentView } from '#lib/stores/tasks.svelte.ts';
-	import { rulesStore } from '#lib/stores/rules.svelte.ts';
+	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import ProjectDraftsList from './ProjectDraftsList.svelte';
@@ -18,7 +15,6 @@
 	import { motionReduced, Lingering } from '#lib/agent/motionState.svelte.ts';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { IconPlus } from '#lib/icons.ts';
-	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 
 	let {
@@ -26,40 +22,29 @@
 		projectId = null,
 		gate,
 		actionError,
-		currentSessionId,
+		view,
 		onCreateTask,
 		onEditTask,
 		onRunTask,
-		onResumeSession,
 		onOpenFile,
 		agentBusy = false,
-		onInitJournal,
-		isExternal = false,
-		sessionCopies = [],
-		pendingSessionId = null
+		onInitJournal
 	}: {
 		projectPath: string;
 		/** Id del progetto per le bozze; se manca si ricava dal percorso. */
 		projectId?: string | null;
 		gate: AutomationGate;
 		actionError: string | null;
-		currentSessionId: string | null;
+		view: 'queue' | 'rules' | 'project';
 		onCreateTask: () => void;
 		onEditTask: (taskId: string) => void;
 		/** `Promise`: la colonna sa quando l'avvio e' finito (MI-2). */
 		onRunTask: (taskId: string, shiftKey: boolean) => Promise<unknown> | void;
-		/** `machineId` dice da quale macchina riprendere (F19). */
-		onResumeSession: (sessionId: string, machineId?: string) => void;
-		/** Copie del progetto per lo storico unificato con badge. */
-		sessionCopies?: SessionCopy[];
 		onOpenFile: (relPath: string) => void;
 		/** L'agente principale del progetto sta lavorando (la scheda Progetto rilegge a fine lavoro). */
 		agentBusy?: boolean;
 		/** Avvia `/diario init` come task del progetto. */
 		onInitJournal: (storage: 'repo' | 'local') => void;
-		isExternal?: boolean;
-		/** Sessione che si sta riprendendo: la riga lo mostra finche' non e' pronta (R-MI-88). */
-		pendingSessionId?: string | null;
 	} = $props();
 
 	const tasks = $derived(taskStore.tasksFor(projectPath).filter((t) => t.status !== 'dispatching'));
@@ -74,40 +59,8 @@
 		);
 		return local?.id ?? projectPath;
 	});
-	const view = $derived(isExternal ? 'sessions' : taskStore.viewFor(projectPath));
-	const frictionCount = $derived(rulesStore.suggestionsFor(projectPath).length);
 	const isCardView = $derived((settingsStore.appearance.queueView ?? 'compact') === 'cards');
 
-	const tabOptions = $derived<SegmentedOption<AgentView>[]>(
-		isExternal
-			? [
-					{
-						value: 'sessions',
-						label: m.agent_panel_tab_sessions()
-					}
-			  ]
-			: [
-					{
-						value: 'queue',
-						label: m.agent_panel_tab_queue(),
-						count: tasks.length
-					},
-					{
-						value: 'sessions',
-						label: m.agent_panel_tab_sessions()
-					},
-					{
-						value: 'rules',
-						label: m.agent_panel_tab_rules(),
-						count: frictionCount,
-						countTone: 'attention'
-					},
-					{
-						value: 'project',
-						label: m.agent_panel_tab_project()
-					}
-			  ]
-	);
 	/**
 	 * Blocco di cui si sta mostrando la spiegazione. Si confronta con quello
 	 * corrente invece di tenere un booleano: se il motivo cambia o si scioglie
@@ -134,21 +87,11 @@
 	});
 
 	$effect(() => () => noticeLinger.dispose());
-	// L'analisi dell'attrito e' una singola query in sola lettura sullo storico:
-	// gira al montaggio del pannello perche' il conteggio sulla scheda deve
-	// esserci prima che l'utente pensi ad aprirla.
-	$effect(() => {
-		if (!projectPath) return;
-		void rulesStore.analyzeFriction(projectPath);
-	});
 
 	let draggedId = $state<string | null>(null);
 	/** Avvii in corso, per id del task (MI-2): la riga dice che sta partendo. */
 	let launching = $state<string[]>([]);
 
-	function setView(next: AgentView) {
-		taskStore.setView(projectPath, next);
-	}
 
 	/**
 	 * Un agente occupato non blocca piu' la coda: il routing (W09) decide se il
@@ -185,27 +128,13 @@
 </script>
 
 <div class="agent-panel">
-	{#if tabOptions.length > 1}
-		<div class="agent-tabs">
-			<Segmented
-				mode="tablist"
-				fill
-				tabIdPrefix="tab-agent-"
-				panelIdPrefix="panel-agent-"
-				value={view}
-				options={tabOptions}
-				ariaLabel={m.page_tabs_agent_panel_label()}
-				onChange={setView}
-			/>
-		</div>
-	{/if}
 
 	{#if actionError}
 		<div class="action-error" role="alert" aria-live="assertive">{actionError}</div>
 	{/if}
 
 	{#if view === 'queue'}
-		<div id="panel-agent-queue" role="tabpanel" aria-labelledby="tab-agent-queue" class="panel-tab-body">
+		<div class="panel-tab-body">
 			<div class="queue-toolbar">
 				<button type="button" class="new-task" onclick={onCreateTask} aria-label={m.ui_agentpanel_crea_nuovo_task_eca5()}>
 					<span class="new-task-main">
@@ -316,24 +245,12 @@
 			<ProjectDraftsList projectIds={[draftProjectId]} />
 			</div>
 		</div>
-	{:else if view === 'sessions'}
-		<div id="panel-agent-sessions" role="tabpanel" aria-labelledby="tab-agent-sessions" class="panel-tab-body">
-			<SessionList
-				{projectPath}
-				canAutomate={gate.ready}
-				automationReason={gate.label}
-				{currentSessionId}
-				onResume={onResumeSession}
-				copies={sessionCopies}
-				{pendingSessionId}
-			/>
-		</div>
 	{:else if view === 'rules'}
-		<div id="panel-agent-rules" role="tabpanel" aria-labelledby="tab-agent-rules" class="panel-tab-body">
+		<div class="panel-tab-body">
 			<RulesPanel {projectPath} {onOpenFile} />
 		</div>
 	{:else}
-		<div id="panel-agent-project" role="tabpanel" aria-labelledby="tab-agent-project" class="panel-tab-body">
+		<div class="panel-tab-body">
 			<ProjectDocsPanel {projectPath} {agentBusy} {onOpenFile} {onInitJournal} />
 		</div>
 	{/if}
@@ -348,9 +265,6 @@
 		background: var(--bg-base);
 	}
 
-	.agent-tabs {
-		padding: var(--space-1) var(--space-2) var(--space-2);
-	}
 
 	.action-error {
 		margin: 0 var(--space-2) var(--space-2);
@@ -366,7 +280,7 @@
 	   "Nuovo task" al chip di stato spezzava l'etichetta del pulsante su due
 	   righe. Pulsante a piena larghezza, stato sotto, entrambi centrati. */
 	.queue-toolbar {
-		padding: 0 var(--space-2) var(--space-2);
+		padding: var(--space-2);
 		display: flex;
 		flex-direction: column;
 		align-items: stretch;

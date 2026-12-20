@@ -36,6 +36,10 @@ import {
 	DEFAULT_BACKGROUND_JOBS_SETTINGS,
 	parseBackgroundJobsSettings
 } from './backgroundJobsHelpers';
+import {
+	sanitizeGithubActionProjects,
+	type GithubActionProjectPrefs
+} from './githubActions';
 export type { BackgroundJobId, BackgroundJobSettings, BackgroundJobsSettings };
 
 import { setReducedMotionResolver } from '#lib/agent/motionState.svelte.ts';
@@ -107,7 +111,10 @@ export interface NotificationSettings {
 export interface GithubSettings {
 	cloneProtocol: 'https' | 'ssh';
 	showUpstreamBadges: boolean;
+	/** Interruttore storico: fallback per l'avviso di errore se il workflow non ha una preferenza propria. */
 	notifyActionsFailure: boolean;
+	/** Monitoraggio GitHub Actions per progetto e workflow (RAM-025). */
+	actionsProjects: Record<string, GithubActionProjectPrefs>;
 }
 
 export interface AccessibilitySettings {
@@ -268,7 +275,8 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 	github: {
 		cloneProtocol: 'https',
 		showUpstreamBadges: true,
-		notifyActionsFailure: true
+		notifyActionsFailure: true,
+		actionsProjects: {}
 	},
 	editor: {
 		fontSize: 14,
@@ -520,7 +528,8 @@ export function parseSettings(value: unknown): StudioSettings {
 		github: {
 			cloneProtocol: pick(github.cloneProtocol, ['https', 'ssh'] as const, d.github.cloneProtocol),
 			showUpstreamBadges: bool(github.showUpstreamBadges, d.github.showUpstreamBadges),
-			notifyActionsFailure: bool(github.notifyActionsFailure, d.github.notifyActionsFailure)
+			notifyActionsFailure: bool(github.notifyActionsFailure, d.github.notifyActionsFailure),
+			actionsProjects: sanitizeGithubActionProjects(github.actionsProjects)
 		},
 		appearance: {
 			quotaChip: {
@@ -1160,7 +1169,9 @@ class SettingsStore {
 			this.capture = { ...DEFAULT_SETTINGS.capture };
 			this.notifyCaptureSync();
 		}
-		if (!section || section === 'github') this.github = { ...DEFAULT_SETTINGS.github };
+		if (!section || section === 'github') {
+			this.github = { ...DEFAULT_SETTINGS.github, actionsProjects: {} };
+		}
 		if (!section || section === 'backgroundJobs') {
 			this.backgroundJobs = {
 				...DEFAULT_SETTINGS.backgroundJobs,

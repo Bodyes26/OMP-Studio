@@ -491,7 +491,7 @@ che è cambiato e che si vede, in `--dur-dissolve` con `--ease-reveal`, a cascat
 - **Chat GUI:** le righe visibili del transcript della chat che torna a schermo.
 - **Riga corsie:** le schede delle corsie che compaiono e scompaiono.
 
-Non si muovono mai etichette fisse (File/Git/Agente, Terminale/GUI), composer, vassoio,
+Non si muovono mai etichette fisse (File/Git e storico/Coda, Terminale/GUI), composer, vassoio,
 righe invariate e terminale. Vale la From-Only Rule: la classe `.sw-dissolve` dichiara
 solo la partenza e viene tolta a fine animazione. Con movimento ridotto non si anima
 nulla. Solo tra corsie le regioni fotografano ciò che mostrano prima dello switch
@@ -660,7 +660,7 @@ il transcript in traccia (12,5/1.5) con markdown, come il riquadro di contesto s
 domanda nel Companion; i task in coda restano densi, 11 px in
 vista compatta e 12 px in vista card, **anche nel dettaglio espanso** («Leggi tutto»
 allunga il blocco, non ingrandisce il testo); i titoli di sessione troncati a una
-riga nelle liste (sessioni recenti del pannello Git, storico del pannello Agente) sono
+riga nelle liste dello storico sono
 etichette di navigazione e restano nel corpo dell'officina (13/450 `--ink`, tempo in
 meta tabulare). Il prompt di un task in coda si legge in Markdown denso: titoli alla
 stessa misura del corpo con peso 600, codice a 0,92 em, menzioni `@file` a 0,84 em.
@@ -875,12 +875,12 @@ valido nel vassoio, nel transcript e nelle viste di dettaglio.
 - **Esclusi da Git:** `project_git_ignored` (`git ls-files --others --ignored --exclude-standard --directory`) restituisce i percorsi ignorati, con le cartelle ignorate per intero ridotte a una voce; un nodo è escluso se lo è lui o un antenato. Righe escluse e cartelle rumorose (`bin`, `obj`, `node_modules`) hanno il nome `--ink-faint` e l'icona a opacità 0,55.
 - **Cartelle:** si aprono con `tray-in`/`tray-out` a `--dur-row`; la radice che nasce aperta resta ferma. Allo switch di progetto o di corsia dissolvono solo le righe nuove (Targeted-Dissolve Rule).
 - **Ricerca:** lettere trovate sottolineate in `--warn` da 2 px, peso 700, testo `--ink`; l'anello da 2 px lo porta l'involucro del campo.
-- **Pannello Git:** testata piatta con branch su `MenuButton`, sincronizzazione e CI, separata dalle modifiche da una sola linea `--line`; nessuna scheda annidata. Pull, Push e Sync sono `.ui-button-primary` solo quando c'è lavoro da fare, Fetch è `.ui-button-secondary`; i conteggi ↓/↑ sono neutri. Le modifiche hanno nome file prioritario e percorso attenuato su una seconda riga, troncati indipendentemente, con statistiche tabulari a destra. Ultimo commit e cronologia sono righe senza card, chiuse inizialmente, con chevron e `aria-expanded`; i file compaiono solo espandendo il commit. Le sessioni restano nel pannello Agente. L'esito CI è icona più testo meta senza fondo (`--success`, `--danger`; in corso con `StatusMark`). Le righe entrano con `chatReveal` solo per chiavi nuove: montaggio, cambio di scheda e polling non le rianimano.
+- **Git e storico:** testata compatta con il ramo, Pull e Push. Lo stato di GitHub Actions distingue esito e attività con testo e icona. Sotto, un selettore Lavori / Sessioni / Commit e una ricerca comune. Il lavoro collega le conversazioni e i commit documentati, senza dedurli dalla sola data. Senza repository rimane lo storico. Le operazioni Git di dettaglio non devono togliere spazio alla lettura quotidiana.
 - **`GitDiffBadge`:** `+N` in `--success`, `−N` (U+2212) in `--danger`; meta 11,5 px (alto 18 px), compatto in didascalia 11 px (alto 16 px).
 
-### Colonna sinistra (pannello Agente)
+### Barra laterale (Coda e menu del progetto)
 
-- **Sottoschede Coda / Sessioni / Regole / Progetto:** `Segmented` in modalità `tablist` a tutta larghezza, con conteggi (coda neutra, attrito delle regole in ambra con testo `--ink`; Progetto senza conteggio). Sotto la testata FILE / GIT / AGENTE, già una `ColumnTabs` sottolineata, un secondo livello sottolineato non si distinguerebbe.
+- **File / Git e storico / Coda:** un solo livello di schede sottolineate. Coda si apre direttamente, con conteggio neutro. Il menu `…` resta visibile anche con le schede in scorrimento. Contiene Regole e skill e Progetto e diario; il punto ambra sul pulsante segnala eventuali proposte in attesa.
 - **Barra della coda:** «Nuovo task» con `IconPlus`; il chip del cancello porta `StatusMark` (`attention` per domanda e quota, `pending` negli altri blocchi) e il dettaglio in `Tooltip`. La spiegazione del blocco si piega con `tray-in`/`tray-out`; la regione `aria-live` resta una sola.
 - **Righe della coda:** entrano con `chatReveal` e si riordinano con `flip` a 210 ms sulla curva `--ease-reveal`; il lampo del rollback è un keyframe solo `from` (opacità 0,85 → 0).
 - **Orologio del task (coda al reset):** `IconSchedule` (Lucide `clock`) sotto la matita, 24×22 come lei, `--ink-faint`; con una programmazione attiva passa a `--ink` (stato, non allarme). Apre un `MenuButton` con «Al reset della quota» (provider e orario a destra in meta tabulare), due orari «Non prima delle» (19:00, 22:00, 08:00: i primi due ancora avanti), «Scegli un orario…» (campo `time` dentro il menu) e «Rimuovi programmazione»; in fondo la nota «Studio deve restare aperto». Lo stesso orologio sta nella barra del TaskEditor accanto a `@`. La chip della riga è bordata `--line`, testo `--ink-muted` in didascalia tabulare, conto alla rovescia `--ink-faint`; «Pronto» e «reset passato» in `--ink`. Il banner del reset perso è una scheda neutra `--bg-raised` con `StatusMark` `attention`, «Avvia ora» primario e «Lasciali in coda» ghost.
@@ -1008,7 +1008,7 @@ Primitiva per la selezione mutualmente esclusiva di viste o modalità (`src/lib/
 - **Modalità `tablist`:** le opzioni diventano `role="tab"` con `aria-controls` verso i pannelli (`tabIdPrefix`, `panelIdPrefix`); serve alle sottoschede dentro una colonna che ha già una `ColumnTabs`. Con `fill` occupa tutta la larghezza a opzioni di pari misura.
 - **Conteggi:** `count` opzionale per opzione, pillola condivisa `.ui-count` meta tabulare con colore ereditato su `--bg-hover`; con `countTone: 'attention'` fondo `--warn` al 22% e testo `--ink`.
 - **Opzioni iconiche:** un'opzione può definire un'icona Lucide (`icon`) che sostituisce l'etichetta; l'etichetta testuale rimane come nome accessibile (`aria-label`) e testo del `Tooltip` conforme a WCAG (D8). Pulsante iconico da 28 px con altezza 26 px e `--icon-size: 14px`, divisori da 1 px preservati.
-- **Primi consumatori:** `ProjectBarSection`, sottoschede del pannello Agente, filtro corsie dello storico sessioni, selettore vista file nell'Editor (`code`/`split`/`preview`), switch Anteprima/Editor del Laboratorio, modalità e dispositivo in `PreviewViewer`.
+- **Primi consumatori:** `ProjectBarSection`, viste dello storico, filtro corsie delle sessioni, selettore vista file nell'Editor (`code`/`split`/`preview`), switch Anteprima/Editor del Laboratorio, modalità e dispositivo in `PreviewViewer`.
 
 ### Cursore a passi (Slider)
 
@@ -1200,7 +1200,7 @@ e il `Tooltip` dicono «In fondo».
 - **Colori:** quota sana neutra, oppure `--success` solo con l'opzione semaforo; quota bassa `--warn`, critica/esaurita `--danger`. Il segnale cromatico è accompagnato da testo o descrizione accessibile. Nessuna palette quota cablata nel layout.
 - **Popover quota e code:** superfici non modali nel top-layer nativo tramite `anchoredPopover`, `--bg-overlay`, bordo `--line-strong`, raggio 10 px e `--shadow-overlay`; quota ancorata `bottom-end` alla chip in alto, coda `top-start` alla chip nella barra di stato, entrambe a 8 px dal trigger, larghezze 380 e 420 px, fallback in alto a destra per apertura da scorciatoia o Companion. Titoli 16/550 bilanciati; ingresso `rvLift` a 150 ms e blur 3 px.
 - **Tastiera:** niente velo, `aria-modal` o trap di Tab. Click esterno e Tab fuori chiudono senza rubare il nuovo focus; Escape e chiusura esplicita restituiscono il focus al trigger. I controlli iconici usano `Tooltip`; il caricamento usa `StatusMark`.
-- **Task in coda:** cliccare il testo apre o chiude la lettura, mai l'avvio. «Avvia», «Nuova corsia» e «Modifica» sono sempre visibili anche in vista compatta. Shift su «Avvia» forza la corsia isolata; Ctrl mantiene il seguito sul progetto. La stessa riga `QueueTaskItem` serve il pannello Agente e tutte le code. Il prompt si rende in Markdown denso alla misura dell'anteprima, chiuso e aperto (§ Colonna sinistra, pannello Agente).
+- **Task in coda:** cliccare il testo apre o chiude la lettura, mai l'avvio. «Avvia», «Nuova corsia» e «Modifica» sono sempre visibili anche in vista compatta. Shift su «Avvia» forza la corsia isolata; Ctrl mantiene il seguito sul progetto. La stessa riga `QueueTaskItem` serve la barra laterale e tutte le code. Il prompt si rende in Markdown denso alla misura dell'anteprima, chiuso e aperto.
 - **Barra inferiore:** 26 px, sole versioni Studio/OMP e `StatusMark` con etichetta breve; niente duplicazione del progetto né prefisso «Stato:». Lavoro/caricamento in corso con spinner condiviso, completato neutro, attenzione ambra. Un aggiornamento riuscito è un esito positivo (`--success` / `--on-success`).
 
 **The Exhausted-Quota Interrupt Rule.** D3 ammette il respiro solo per una quota

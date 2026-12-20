@@ -21,7 +21,7 @@ Le scorciatoie globali catturate dall'app vivono dietro il modificatore **`Ctrl+
 | `Ctrl+Alt+D` | Globale | Apre Studio Doctor (autodiagnostica di salute ambiente e provider AI) |
 | `Ctrl+Alt+T` | Globale | Apre e chiude la vista aggregata dei task in attesa su tutti i progetti |
 | `Ctrl+Alt+A` | Globale | Passa tra la superficie TERMINAL e la superficie GUI conservando la sessione |
-| `Ctrl+Alt+B` | Globale | Mostra o nasconde la barra laterale sinistra (File, Git, Agente) |
+| `Ctrl+Alt+B` | Globale | Mostra o nasconde la barra laterale (File, Git e storico, Coda) |
 | `Ctrl+Alt+L` | Globale | Cicla la modalita di layout della finestra (`Auto` → `Orizzontale` → `Verticale`) |
 | `Tab`, poi `←` / `→` o `↑` / `↓` | Divisore dei pannelli a fuoco | Regola di 10 px lungo l'asse del divisore; `Maiusc` aumenta il passo a 40 px |
 | `Home` / `End` / `Invio` | Divisore dei pannelli a fuoco | Dimensione minima / massima / ripristino predefinito (come doppio clic) |

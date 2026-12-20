@@ -10,6 +10,29 @@ import { ActionsPollGate } from './actionsPollGate';
 import { machineFeedback } from './machineFeedback.svelte';
 import { pendingCalls } from '#lib/backend/pendingCalls.svelte.ts';
 import { gitStateStore, type GitStateSnapshot } from './gitState.svelte.ts';
+import {
+	ActionRunTracker,
+	actionCommitShort,
+	actionNotificationKind,
+	defaultGithubActionProjectPrefs,
+	findFailedJobName,
+	isStudioRepoSlug,
+	resolveWorkflowPrefs,
+	type GithubActionJob,
+	type GithubActionProjectPrefs,
+	type GithubActionRun,
+	type GithubActionWorkflow,
+	type GithubActionWorkflowPrefs
+} from './githubActions.ts';
+
+export type {
+	GithubActionJob,
+	GithubActionProjectPrefs,
+	GithubActionRun,
+	GithubActionStep,
+	GithubActionWorkflow,
+	GithubActionWorkflowPrefs
+} from './githubActions.ts';
 
 export interface GithubAuthStatus {
 	installed: boolean;
@@ -93,18 +116,6 @@ export interface FastForwardReport {
 const GUARD_RETRIES = 8;
 const GUARD_WAIT_MS = 400;
 
-export interface GithubActionRun {
-	id: number;
-	name: string;
-	status: string; // 'completed' | 'in_progress' | 'queued'
-	conclusion: string | null; // 'success' | 'failure' | 'cancelled' | null
-	url: string;
-	event: string;
-	headSha: string;
-	headBranch: string;
-	createdAt: string;
-}
-
 /** Proiezione dello stato unico nella forma che le tessere leggono gia'. */
 function upstreamFromState(state: GitStateSnapshot): GitUpstreamStatus {
 	return {
@@ -154,8 +165,22 @@ class GithubStore {
 
 	actionsByPath = $state<Record<string, GithubActionRun[]>>({});
 	/** Ultime esecuzioni lette per progetto+branch, chiave come `ActionsPollGate`. */
+	actionsByKey = $state<Record<string, GithubActionRun[]>>({});
 	private actionsByBranch = new Map<string, GithubActionRun[]>();
 	isLoadingActionsByPath = $state<Record<string, boolean>>({});
+	isLoadingActionsByKey = $state<Record<string, boolean>>({});
+	actionsErrorByKey = $state<Record<string, string | null>>({});
+	actionJobsByKey = $state<Record<string, GithubActionJob[]>>({});
+	actionJobsLoadingByKey = $state<Record<string, boolean>>({});
+	actionJobsErrorByKey = $state<Record<string, string | null>>({});
+	actionWorkflowsByPath = $state<Record<string, GithubActionWorkflow[]>>({});
+	actionWorkflowsLoadingByPath = $state<Record<string, boolean>>({});
+	actionWorkflowsErrorByPath = $state<Record<string, string | null>>({});
+	/** `owner/repo` GitHub noto per progetto, letto dalle risposte Actions. */
+	actionRepoSlugByPath = $state<Record<string, string>>({});
+	private actionRunTracker = new ActionRunTracker();
+	private actionsMonitorPolling = false;
+	private ACTIONS_MONITOR_TICK_MS = 15_000;
 
 	private upstreamUpdatedAt = new Map<string, number>();
 	/**
@@ -667,6 +692,171 @@ class GithubStore {
 		}
 	}
 
+	private actionKey(projectPath: string, branch?: string): string {
+		return `${normalizeProjectPath(projectPath).toLowerCase()}\n${branch ?? ''}`;
+	}
+
+	private actionJobsKey(projectPath: string, runId: number): string {
+		return `${normalizeProjectPath(projectPath).toLowerCase()}\n${runId}`;
+	}
+
+	/** Esecuzioni lette per progetto e ramo (chiave condivisa con `ActionsPollGate`). */
+	actionsFor(projectPath: string, branch?: string): GithubActionRun[] {
+		return this.actionsByKey[this.actionKey(projectPath, branch)] ?? [];
+	}
+
+	isLoadingActions(projectPath: string, branch?: string): boolean {
+		return this.isLoadingActionsByKey[this.actionKey(projectPath, branch)] === true;
+	}
+
+	actionsErrorFor(projectPath: string, branch?: string): string | null {
+		return this.actionsErrorByKey[this.actionKey(projectPath, branch)] ?? null;
+	}
+
+	jobsFor(projectPath: string, runId: number): GithubActionJob[] | undefined {
+		return this.actionJobsByKey[this.actionJobsKey(projectPath, runId)];
+	}
+
+	isLoadingActionJobs(projectPath: string, runId: number): boolean {
+		return this.actionJobsLoadingByKey[this.actionJobsKey(projectPath, runId)] === true;
+	}
+
+	actionJobsErrorFor(projectPath: string, runId: number): string | null {
+		return this.actionJobsErrorByKey[this.actionJobsKey(projectPath, runId)] ?? null;
+	}
+
+	workflowsFor(projectPath: string): GithubActionWorkflow[] {
+		return this.actionWorkflowsByPath[normalizeProjectPath(projectPath).toLowerCase()] ?? [];
+	}
+
+	isLoadingActionWorkflows(projectPath: string): boolean {
+		return this.actionWorkflowsLoadingByPath[normalizeProjectPath(projectPath).toLowerCase()] === true;
+	}
+
+	actionWorkflowsErrorFor(projectPath: string): string | null {
+		return this.actionWorkflowsErrorByPath[normalizeProjectPath(projectPath).toLowerCase()] ?? null;
+	}
+
+	actionProjectPrefs(projectPath: string): GithubActionProjectPrefs {
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		return settingsStore.github.actionsProjects?.[key] ?? defaultGithubActionProjectPrefs();
+	}
+
+	/** Slug GitHub noto del progetto, senza chiedere nulla alla rete. */
+	repoSlugFor(projectPath: string): string | null {
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		const cached = this.actionRepoSlugByPath[key] ?? this.upstreamByPath[key]?.repoSlug;
+		if (cached) return cached;
+		const snapshot = gitStateStore.snapshotFor(projectPath);
+		if (snapshot?.repoSlug) return snapshot.repoSlug;
+		const project = projectStore.projects.find(
+			(candidate) =>
+				candidate.canonicalProjectPath &&
+				normalizeProjectPath(candidate.canonicalProjectPath).toLowerCase() === key
+		);
+		return project ? (projectStore.knownIdentityOf(project)?.repoSlug ?? null) : null;
+	}
+
+	actionWorkflowPrefs(projectPath: string, workflowName: string): GithubActionWorkflowPrefs {
+		return resolveWorkflowPrefs(
+			this.actionProjectPrefs(projectPath),
+			workflowName,
+			settingsStore.github.notifyActionsFailure,
+			isStudioRepoSlug(this.repoSlugFor(projectPath))
+		);
+	}
+
+	private writeActionProjectPrefs(projectPath: string, prefs: GithubActionProjectPrefs): void {
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		settingsStore.patchGithub({
+			actionsProjects: {
+				...(settingsStore.github.actionsProjects ?? {}),
+				[key]: prefs
+			}
+		});
+	}
+
+	setActionProjectEnabled(projectPath: string, enabled: boolean): void {
+		this.setActionProjectPrefs(projectPath, { enabled });
+	}
+
+	setActionProjectPrefs(
+		projectPath: string,
+		patch: Partial<Pick<GithubActionProjectPrefs, 'enabled' | 'companion' | 'remote'>>
+	): void {
+		const current = this.actionProjectPrefs(projectPath);
+		if (patch.enabled !== undefined) this.actionRunTracker.reset(this.actionKey(projectPath));
+		this.writeActionProjectPrefs(projectPath, {
+			...current,
+			...patch,
+			workflows: { ...current.workflows }
+		});
+	}
+
+	setActionWorkflowPref(
+		projectPath: string,
+		workflowName: string,
+		patch: Partial<GithubActionWorkflowPrefs>
+	): void {
+		const current = this.actionProjectPrefs(projectPath);
+		const previous = resolveWorkflowPrefs(
+			current,
+			workflowName,
+			settingsStore.github.notifyActionsFailure,
+			isStudioRepoSlug(this.repoSlugFor(projectPath))
+		);
+		this.writeActionProjectPrefs(projectPath, {
+			...current,
+			workflows: {
+				...current.workflows,
+				[workflowName]: { ...previous, ...patch }
+			}
+		});
+	}
+
+	private async requestActions(
+		projectPath: string,
+		branch: string | undefined,
+		force: boolean
+	): Promise<{ runs: GithubActionRun[]; fresh: boolean }> {
+		const pathKey = normalizeProjectPath(projectPath).toLowerCase();
+		const gateKey = this.actionKey(projectPath, branch);
+		if (!this.actionsGate.tryAcquire(gateKey, Date.now(), force)) {
+			// Cadenza rispettata, ma con i dati del branch richiesto: tornando su
+			// un branch letto da poco il pannello non deve mostrare la CI dell'altro.
+			const cached = this.actionsByBranch.get(gateKey);
+			if (cached) {
+				this.actionsByKey[gateKey] = cached;
+				this.actionsByPath[pathKey] = cached;
+			}
+			return { runs: cached ?? this.actionsByKey[gateKey] ?? [], fresh: false };
+		}
+		this.isLoadingActionsByKey[gateKey] = true;
+		this.isLoadingActionsByPath[pathKey] = true;
+		try {
+			const runs = await invoke<GithubActionRun[]>('github_get_actions_status', {
+				projectPath,
+				branch: branch || null
+			});
+			this.actionsByBranch.set(gateKey, runs);
+			this.actionsByKey[gateKey] = runs;
+			this.actionsByPath[pathKey] = runs;
+			const slug = runs.find((run) => run.repoSlug)?.repoSlug;
+			if (slug) this.actionRepoSlugByPath[pathKey] = slug;
+			this.actionsErrorByKey[gateKey] = null;
+			return { runs, fresh: true };
+		} catch (e) {
+			console.error('github_get_actions_status', e);
+			const message = e instanceof Error ? e.message : String(e);
+			this.actionsErrorByKey[gateKey] = message;
+			const cached = this.actionsByBranch.get(gateKey);
+			return { runs: cached ?? this.actionsByKey[gateKey] ?? [], fresh: false };
+		} finally {
+			this.isLoadingActionsByKey[gateKey] = false;
+			this.isLoadingActionsByPath[pathKey] = false;
+		}
+	}
+
 	/**
 	 * Legge le ultime esecuzioni di GitHub Actions. Senza `force` rispetta la
 	 * cadenza di `ActionsPollGate` e restituisce i dati gia' in memoria.
@@ -676,29 +866,137 @@ class GithubStore {
 		branch?: string,
 		opts: { force?: boolean } = {}
 	): Promise<GithubActionRun[]> {
-		const key = normalizeProjectPath(projectPath).toLowerCase();
-		const gateKey = `${key}\n${branch ?? ''}`;
-		if (!this.actionsGate.tryAcquire(gateKey, Date.now(), opts.force ?? false)) {
-			// Cadenza rispettata, ma con i dati del branch richiesto: tornando su
-			// un branch letto da poco il pannello non deve mostrare la CI dell'altro.
-			const cached = this.actionsByBranch.get(gateKey);
-			if (cached) this.actionsByPath[key] = cached;
-			return cached ?? this.actionsByPath[key] ?? [];
-		}
-		this.isLoadingActionsByPath[key] = true;
+		const { runs } = await this.requestActions(projectPath, branch || undefined, opts.force ?? false);
+		return runs;
+	}
+
+	/** Job e step di un run: letti su richiesta quando si apre il dettaglio. */
+	async loadActionJobs(
+		projectPath: string,
+		runId: number,
+		opts: { force?: boolean } = {}
+	): Promise<GithubActionJob[]> {
+		const key = this.actionJobsKey(projectPath, runId);
+		const cached = this.actionJobsByKey[key];
+		if (!opts.force && cached) return cached;
+		if (this.actionJobsLoadingByKey[key]) return cached ?? [];
+		this.actionJobsLoadingByKey[key] = true;
+		this.actionJobsErrorByKey[key] = null;
 		try {
-			const runs = await invoke<GithubActionRun[]>('github_get_actions_status', {
+			const jobs = await invoke<GithubActionJob[]>('github_get_actions_jobs', {
 				projectPath,
-				branch: branch || null
+				runId
 			});
-			this.actionsByBranch.set(gateKey, runs);
-			this.actionsByPath[key] = runs;
-			return runs;
+			this.actionJobsByKey[key] = jobs;
+			return jobs;
 		} catch (e) {
-			console.error('github_get_actions_status', e);
-			return [];
+			console.error('github_get_actions_jobs', e);
+			this.actionJobsErrorByKey[key] = e instanceof Error ? e.message : String(e);
+			return cached ?? [];
 		} finally {
-			this.isLoadingActionsByPath[key] = false;
+			this.actionJobsLoadingByKey[key] = false;
+		}
+	}
+
+	/** Workflow definiti nel repository, per configurare le preferenze per workflow. */
+	async loadActionWorkflows(projectPath: string, opts: { force?: boolean } = {}): Promise<GithubActionWorkflow[]> {
+		const key = normalizeProjectPath(projectPath).toLowerCase();
+		const cached = this.actionWorkflowsByPath[key];
+		if (!opts.force && cached) return cached;
+		if (this.actionWorkflowsLoadingByPath[key]) return cached ?? [];
+		this.actionWorkflowsLoadingByPath[key] = true;
+		this.actionWorkflowsErrorByPath[key] = null;
+		try {
+			const workflows = await invoke<GithubActionWorkflow[]>('github_get_actions_workflows', {
+				projectPath
+			});
+			this.actionWorkflowsByPath[key] = workflows;
+			const slug = workflows.find((workflow) => workflow.repoSlug)?.repoSlug;
+			if (slug) this.actionRepoSlugByPath[key] = slug;
+			return workflows;
+		} catch (e) {
+			console.error('github_get_actions_workflows', e);
+			this.actionWorkflowsErrorByPath[key] = e instanceof Error ? e.message : String(e);
+			return cached ?? [];
+		} finally {
+			this.actionWorkflowsLoadingByPath[key] = false;
+		}
+	}
+
+	/**
+	 * Monitoraggio di fondo: anche con la colonna Git chiusa, legge i progetti
+	 * locali e notifica i run che passano a un esito concluso. Riusa
+	 * `ActionsPollGate` (una lettura al minuto) e i canali di notifica Studio.
+	 */
+	startActionsMonitor(): () => void {
+		const tick = () => void this.pollMonitoredProjects();
+		const interval = window.setInterval(tick, this.ACTIONS_MONITOR_TICK_MS);
+		window.addEventListener('studio-projects-ready', tick, { once: true });
+		tick();
+		return () => {
+			window.clearInterval(interval);
+			window.removeEventListener('studio-projects-ready', tick);
+		};
+	}
+
+	private async pollMonitoredProjects(): Promise<void> {
+		if (this.actionsMonitorPolling) return;
+		if (!settingsStore.ready || !projectStore.ready) return;
+		if (!settingsStore.notifications.enabled || !this.status.authenticated) {
+			// Una pausa non deve lasciare basi vecchie che poi notificano run
+			// conclusi mentre gli avvisi erano spenti.
+			this.actionRunTracker.reset();
+			return;
+		}
+		this.actionsMonitorPolling = true;
+		try {
+			const projects = projectStore.projects.filter(
+				(project) =>
+					!project.external &&
+					Boolean(project.canonicalProjectPath) &&
+					!projectStore.isRemote(project)
+			);
+			for (const project of projects) {
+				const path = project.canonicalProjectPath;
+				if (!path) continue;
+				if (!this.actionProjectPrefs(path).enabled) continue;
+				// Senza un'origine GitHub nota non si interroga l'API: niente
+				// polling per repo non GitHub o senza dati Git.
+				if (!this.repoSlugFor(path)) continue;
+				await this.pollProjectActions(String(project.id), project.name, path);
+			}
+		} finally {
+			this.actionsMonitorPolling = false;
+		}
+	}
+
+	private async pollProjectActions(projectId: string, projectName: string, projectPath: string): Promise<void> {
+		const key = this.actionKey(projectPath);
+		const { runs, fresh } = await this.requestActions(projectPath, undefined, false);
+		if (!fresh) return;
+		const finished = this.actionRunTracker.observe(key, runs);
+		for (const run of finished) {
+			if (!this.actionProjectPrefs(projectPath).enabled) continue;
+			const prefs = this.actionWorkflowPrefs(projectPath, run.name);
+			const kind = actionNotificationKind(run, prefs);
+			if (!kind) continue;
+			let failedJob: string | null = null;
+			if (kind === 'failure') {
+				const jobs = await this.loadActionJobs(projectPath, run.id);
+				failedJob = findFailedJobName(jobs);
+			}
+			await notificationManager.notifyActionsResult(
+				{ id: projectId, name: projectName },
+				{
+					workflowName: run.name,
+					runNumber: run.runNumber ?? 0,
+					branch: run.headBranch,
+					commit: actionCommitShort(run.headSha),
+					outcome: kind,
+					failedJob,
+					prefs: this.actionProjectPrefs(projectPath)
+				}
+			);
 		}
 	}
 }

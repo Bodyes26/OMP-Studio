@@ -192,7 +192,8 @@ describe('Store tasks.json: validazione e parsing', () => {
 			assert.equal(parsed.tasks.length, 1);
 			assert.equal(parsed.tasks[0].id, 'task-1');
 			assert.equal(parsed.origins.length, 1);
-			assert.equal(parsed.views['c:\\projects\\app'], 'queue');
+			assert.equal(parsed.origins[0].sessionId, 'sess-1');
+			assert.deepEqual(parsed.views, {});
 		});
 
 		it('restituisce null per valori non validi o primitivi', () => {
@@ -225,7 +226,9 @@ describe('Store tasks.json: validazione e parsing', () => {
 					proj1: 'queue',
 					proj2: 'invalid_view', // vista non valida
 					proj3: 'sessions',
-					proj4: 'rules'
+					proj4: 'rules',
+					proj5: 'commits',
+					proj6: 'works'
 				}
 			};
 
@@ -234,10 +237,7 @@ describe('Store tasks.json: validazione e parsing', () => {
 			assert.equal(parsed.tasks.length, 1);
 			assert.equal(parsed.tasks[0].id, 'task-1');
 			assert.equal(parsed.origins.length, 1);
-			assert.equal(parsed.views.proj1, 'queue');
-			assert.equal(parsed.views.proj3, 'sessions');
-			assert.equal(parsed.views.proj2, undefined);
-			assert.equal(parsed.views.proj4, 'rules');
+			assert.deepEqual(parsed.views, { proj3: 'sessions', proj5: 'commits', proj6: 'works' });
 		});
 	});
 
@@ -406,13 +406,14 @@ describe('Store tasks.json: validazione e parsing', () => {
 			const state: PersistedTaskState = {
 				tasks: [validTask],
 				origins: [],
-				views: { app: 'queue' }
+				views: { app: 'commits' }
 			};
 
 			const json = serializeTaskState(state);
 			const reParsed = parsePersistedState(JSON.parse(json));
 			assert.ok(reParsed);
 			assert.equal(reParsed.tasks.length, 1);
+			assert.equal(reParsed.views.app, 'commits');
 		});
 	});
 

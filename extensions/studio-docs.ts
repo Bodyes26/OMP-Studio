@@ -1395,6 +1395,7 @@ export const PROJECT_DOCS_DESCRIPTION =
 	"update (doc, text, mode append|add_section|replace_section, section, source); sources (existing docs, git summary, past sessions, history.db prompts: read-only); init (create structure). " +
 	"You maintain them yourself without asking: at the end of a task with durable content add 1-5 journal lines (what changed, what was decided and why, quoting the user's words when useful, what is still open) and update the relevant docs. " +
 	"Skip trivial sessions. Every line must cite its source: 'sessione <id>' (default: current session) or 'commit <sha>'. " +
+	"In the journal, start each line with [work Short descriptive title] or [lavoro Titolo breve] in the user's language. Reuse an existing title only when continuing unfinished work; use a distinct title for a later fix or rework. Cite related commits inline as [commit <sha>] when known. " +
 	"Prefer append; replace_section refuses sections edited by hand by the user: then show the user what you want to change and use force: true only after they agree or when they explicitly asked for that change. " +
 	"Write in the user's language, plain words, short sections. Never write omp's own files (~/.omp, history.db, session .jsonl).";
 
@@ -1550,7 +1551,16 @@ export async function runProjectDocs(cwd: string, params: ProjectDocsParams, ses
 			const src = normalizeSource(params.source, sessionId);
 			const doc = (params.doc ?? "").trim().toLowerCase();
 			if (doc === "diario" || doc === "journal") {
-				const rel = appendDiary(root, manifest, text, src, now);
+				// Gli UUID temporali possono avere lo stesso prefisso. Nel diario
+				// serve il riferimento esatto anche se la riga cita gia' il commit.
+				const entry = sessionId && (!params.source?.trim() || src.startsWith("commit "))
+					? text.split(/\r?\n/).map((line) => {
+						if (!line.trim() || /\[(?:sessione|session)\s+/i.test(line)) return line;
+						const cited = src.startsWith("commit ") ? withSource(line, src) : line.trimEnd();
+						return `${cited} [sessione ${sessionId}]`;
+					}).join("\n")
+					: text;
+				const rel = appendDiary(root, manifest, entry, src, now);
 				// Il diario e' uno solo e il commit e' path-scoped (R-MI-46):
 				// a fine Nightly `git status` resta pulito e le copie avanzano.
 				const commit = commitDiary(root, rel, now);

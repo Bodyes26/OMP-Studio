@@ -9,6 +9,7 @@
 
 import { buildHostState, buildLaneStates, type LaneStateInput } from './projection';
 import { snapshotPublisher } from './snapshotPublisher';
+import { phoneActionNotices } from '#lib/github/relayActionResult.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { remoteStore } from './remoteStore.svelte';
 import { remoteBridge } from './bridge';
@@ -301,8 +302,18 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				openItems
 			};
 			const desktopJson = desktopEnabled ? JSON.stringify(desktopState) : '';
-			// desktopState contiene gia' hostState: basta distinguere i destinatari.
-			const key = desktopEnabled ? (phoneEnabled ? 'both:' : 'desktop:') + desktopJson
+			// I canali sono indipendenti. Aggiungere i dati per il telefono
+			// soltanto dopo aver serializzato la proiezione per gli altri PC.
+			let phoneKey = '';
+			if (phoneEnabled && phoneActionNotices.size) {
+				for (const project of hostState.projects) {
+					const notices = phoneActionNotices.get(project.id);
+					if (!notices) continue;
+					project.actionNotices = notices;
+					phoneKey += notices.map(n => n.id).join(',');
+				}
+			}
+			const key = desktopEnabled ? (phoneEnabled ? `both:${phoneKey}:` : 'desktop:') + desktopJson
 				: JSON.stringify(hostState);
 			publisher.schedule(key, async () => {
 				if (phoneEnabled && desktopEnabled) {
