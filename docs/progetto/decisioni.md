@@ -117,3 +117,5 @@ GitHub Actions — Approvata D: monitoraggio configurabile per progetto, con sce
 Storico Git — Il caso abituale è «fissa quello che hai rotto in questa versione», non tornare indietro. Maurizio vuole riconoscere la versione e chiedere la correzione in chat, senza azioni suggerite sulla voce. Il ripristino resta un intento distinto, da non dedurre dalla segnalazione di un problema. [sessione 01a292af]
 
 Perimetro del rifacimento: «Finiamo la cosa di Git e delle sessioni». L’accorpamento iniziale dei task non definisce il perimetro: editor escluso da questa discussione. La disposizione della vista comune resta una proposta. [sessione 01a292af]
+
+Git e storico: approvata la direzione C per il prototipo HTML direttamente su main, senza Laboratorio. Stato del repository e build sopra il registro per lavoro, con ricerca e viste Sessioni e Commit (RAM-023…026). [sessione 01a292af]
