@@ -152,3 +152,5 @@ Aggiornamento 17 dicembre: implementati i correttivi alla chat e verificati gli 
 Abbonamento ai subagenti condiviso nel processo omp: oggi la chat visibile riafferma 'progress' all'avvio dei task (CMP-071); resta da arbitrare nell'host (src-tauri/src/rpc) quale consumatore vince, perché rpc_send non conosce il consumatore. [sessione 01a289ba]
 
 Remote mobile, R-REM-04: i limiti di 700 px a 390×844 e 520 px a 375×667 valgono sul viewport CSS o nella PWA installata con le aree sicure? Nell'app installata su iPhone con notch (47 + 34 px) testata e composer da soli lasciano circa 650–670 px, quindi il limite non si può rispettare. (2026-12-19) [sessione 01a28dc1]
+
+Git (S54): quando la versione provata non coincide più con l’ultimo commit, come la identifica Maurizio? Su Studio delega push e Nightly, altrove commit e push; verifica il risultato e chiede una correzione o un ritorno indietro in un nuovo lavoro. [sessione 01a292af]
