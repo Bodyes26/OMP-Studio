@@ -111,3 +111,5 @@ Storico (S26, S54, RSE-001…007) — Maurizio approva il riconoscimento congiun
 Home e storico (S26, CMP-063, RSE-001…007) — Maurizio chiede «recupera ultima sessione» con un clic come primo suggerimento nella chat vuota, prima dei task, se la sessione non era completata. Da precisare quando considerarla incompleta. Non consulta direttamente Diario e documenti: servono al contesto dell’agente. Favorevole a valutare un’unica vista per sessioni, commit e push, senza decidere ora la disposizione. [sessione 01a292af]
 
 Git / GitHub Actions — Maurizio consulta GitHub «quasi ogni volta che rilasciamo una Nightly» per vedere in tempo reale se la build fallisce. Mostrare in Studio avanzamento ed esito delle Actions senza dover aprire il sito. Distinguere le esecuzioni GitHub dalla pubblicazione locale. [sessione 01a292af]
+
+GitHub Actions — Approvata D: monitoraggio configurabile per progetto, con scelta dei workflow, degli esiti e dei canali (anche Companion e Remote). Per OMP Studio comportamento iniziale C: notificare sia il successo sia il fallimento. Non estendere automaticamente questa preferenza agli altri progetti. [sessione 01a292af]
