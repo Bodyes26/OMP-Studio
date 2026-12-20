@@ -53,3 +53,5 @@ Per vedere i file cambiati rispetto alla base apri Git sul ramo interessato. Nel
 R-MI-91 — Nei primi 60 secondi dopo il ripristino, Studio apre la sessione in corso o in attesa di risposta sull’altra macchina e indica progetto e macchina. Un clic o la digitazione interrompe la ricerca. Il lavoro rimane sulla macchina di origine. [sessione 01a27900]
 
 Git — Maurizio stima il 95% dei lavori su main. Usa un ramo separato soprattutto per lasciare libera la copia principale durante un lavoro lungo in parallelo; la sola durata non basta. Delega Git all’agente e usa GitHub per conservare i progetti e compilare in cloud. Gli interessa soprattutto ritrovare cosa è stato fatto per ogni lavoro, come in un diario, e poter tornare a una versione precedente. [sessione 01a292af]
+
+Git — Push e pull sono le uniche operazioni che Maurizio esegue personalmente con una certa frequenza. Per il resto si affida all’agente. Da chiarire se preferisce comandi diretti distinti o sincronizzazione contestuale. [sessione 01a292af]
