@@ -160,3 +160,5 @@ Storico (S26, S54, RSE-001…007): valutare con la colonna delle sessioni storic
 Studio deve rispondere al protocollo del demone Tern (TERN_PANE_SOCKET) per avere il browser dell'agente dal vivo con l'omp pubblico (Gate R23)? Rischio: protocollo interno a Tern. Vedi ricerca/tern/tern-per-studio.html, voce J02. [sessione 01a292b3]
 
 Ask S31–S34: adottare la vista di Tern con un campo aperto e risposte ripiegate, più «Espandi tutto»? Distinguere le proposte intatte dalle risposte modificate. Restano vincolanti modulo unico e invio esplicito (ASK-002/003). Da definire come chiedere chiarimenti senza inviare la bozza. [sessione 01a29498]
+
+Ask S31–S34 — Risolta la scelta della vista: compatta con «Espandi tutto», priorità allo spazio della domanda e riepiloghi di due righe. Resta aperto il chiarimento senza inviare la bozza. [sessione 01a29498]
