@@ -6,19 +6,23 @@
 	 * Incapsula PathChip con etichetta opzionale e metadati tabulari a destra.
 	 */
 	import PathChip from './PathChip.svelte';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 
 	let {
 		path,
 		line = null,
 		action = undefined,
 		meta = undefined,
-		full = true
+		full = true,
+		origin = null
 	}: {
 		path: string;
 		line?: number | null;
 		action?: string;
 		meta?: string;
 		full?: boolean;
+		/** Macchina che ha prodotto l'operazione sul file (R-MI-96). */
+		origin?: string | null;
 	} = $props();
 </script>
 
@@ -29,6 +33,7 @@
 				<span class="file-action">{action}</span>
 			{/if}
 			<PathChip {path} {line} {full} />
+			<OriginSeal machine={origin} size={11} />
 		</div>
 		{#if meta}
 			<span class="file-meta">{meta}</span>

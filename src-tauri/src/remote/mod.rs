@@ -3,12 +3,18 @@
 //! Gestisce configurazione locale, abbinamento con il relay, credenziale segreta,
 //! ciclo di vita della connessione WebSocket e inoltro dei comandi alla WebView.
 
+pub mod capture_permissions;
 pub mod config;
 pub mod connection;
 pub mod machines_window;
+pub mod phone;
 pub mod protocol;
 pub use machines_window::{
     machines_window_title, remote_open_machines_window, MACHINES_WINDOW_LABEL,
+};
+pub use phone::{
+    remote_capture_studio_window, remote_create_handoff, remote_list_phones,
+    remote_set_capture_permission,
 };
 
 #[cfg(test)]
@@ -236,6 +242,9 @@ impl RemoteManager {
             cfg.credential = None;
             save_config(&self.config_path, &cfg)?;
         }
+        let _ = capture_permissions::clear(&capture_permissions::permissions_path(
+            &self.config_path,
+        ));
 
         self.stop_connection();
 

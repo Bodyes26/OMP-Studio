@@ -113,6 +113,8 @@ export async function openRemotePreview(
 	enter: CopyEnter
 ): Promise<void> {
 	await openHere(project, lane.laneId, filePath, () =>
-		laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath), enter
+		laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath, {
+			origin: project.machineId ?? null
+		}), enter
 	);
 }

@@ -14,9 +14,12 @@
 	import { splitMessageAndEditorContext, type ParsedEditorSelection } from '#lib/editor/editorContext.ts';
 	import { parseUserMessageParts } from '../userMessageFormat';
 	import { baseName } from '../tools/types';
-	import { IconChevronDown, IconClose, IconCopy, IconEditRetry, IconFile, IconFork, IconMore } from '#lib/icons.ts';
+	import { IconChevronDown, IconClose, IconCopy, IconEditRetry, IconFile, IconFork, IconMore, IconPhone } from '#lib/icons.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { isRemoteOrigin } from '#lib/agent/origin.ts';
 
 	// `planBadge`: messaggio mandato in modalita' Piano (badge «Piano» come nel prototipo).
 	let { entry, planBadge = false, planBadgeText = null }: { entry: UserEntry; planBadge?: boolean; planBadgeText?: string | null } = $props();
@@ -183,6 +186,14 @@
 				{ kind: 'separator' }
 			);
 		}
+		if (hooks.handoffToPhone && (hooks.canHandoffToPhone?.() ?? true)) {
+			items.push({
+				kind: 'item',
+				label: m.phone_handoff_open(),
+				icon: IconPhone,
+				run: () => hooks.handoffToPhone?.({ id: entry.id, kind: 'user' })
+			});
+		}
 		items.push({
 			kind: 'item',
 			label: m.branch_action_copy(),
@@ -212,6 +223,14 @@
 </script>
 
 <div class="user-message-container">
+	{#if isRemoteOrigin(entry.origin, LOCAL_MACHINE)}
+		<div class="entry-origin"><OriginSeal machine={entry.origin} size={11} /></div>
+	{/if}
+	{#if entry.deliveryState === 'uncertain' || entry.deliveryState === 'rejected'}
+		<div class="delivery-state" class:rejected={entry.deliveryState === 'rejected'} role="status">
+			{entry.deliveryState === 'rejected' ? m.chat_receipt_badge_rejected() : m.chat_receipt_uncertain()}
+		</div>
+	{/if}
 	{#if isNonStandardAttribution}
 		<div class="user-attribution">
 			<span class="attribution-badge">{attributionLabel}</span>
@@ -401,6 +420,28 @@
 		gap: var(--space-2);
 		min-width: 0;
 		position: relative;
+	}
+
+	.entry-origin {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		margin-bottom: calc(var(--space-1) * -1);
+	}
+
+	.delivery-state {
+		font: 500 var(--text-caption)/1.4 var(--font-ui);
+		color: var(--warn);
+		background: color-mix(in oklch, var(--warn) 12%, transparent);
+		border: 1px solid color-mix(in oklch, var(--warn) 30%, var(--line));
+		border-radius: var(--radius-full);
+		padding: 1px 8px;
+	}
+
+	.delivery-state.rejected {
+		color: var(--danger);
+		background: color-mix(in oklch, var(--danger) 12%, transparent);
+		border-color: color-mix(in oklch, var(--danger) 30%, var(--line));
 	}
 
 	/* Azioni del messaggio: fuori dal flusso, cosi' non aggiungono 24 px sotto

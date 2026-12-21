@@ -13,6 +13,8 @@ import type { WaitContext } from './wait';
 
 export interface ToolRenderProps {
 	name: string;
+	/** Macchina che ha prodotto la chiamata dal vivo (R-MI-96), se nota. */
+	origin?: string;
 	/** `i` (l'intento) e' gia' stato rimosso: vive nell'intestazione. */
 	args: Record<string, unknown>;
 	result?: { content?: ContentBlock[]; details?: unknown; isError?: boolean };

@@ -141,7 +141,7 @@ function normalizeStoredIdentity(value: unknown): KnownCopyIdentity | null {
 	const repoSlug = text(record.repoSlug);
 	const rootCommit = text(record.rootCommit);
 	if (!repoSlug && !rootCommit) return null;
-	return { repoSlug, rootCommit };
+	return { repoSlug, rootCommit, branch: text(record.branch), headCommit: text(record.headCommit) };
 }
 
 // Istantanea delle schede per il primo fotogramma (PF-A1): formato e
@@ -194,6 +194,11 @@ class ProjectStore {
 	 * questo elenco il riepilogo successivo dell'host lo rimetterebbe in barra.
 	 */
 	hiddenRemote = $state<string[]>([]);
+	/**
+	 * Cartelle locali non piu' presenti sul disco (R-MI-100): chiavi di
+	 * `pathKey`. La UI dei progetti mancanti offre il ricollegamento.
+	 */
+	missingPaths = $state<Record<string, true>>({});
 	/**
 	 * Tessere remote chiuse da qui e non ancora confermate dall'host (R-MI-88):
 	 * spariscono subito dal disegno, senza toccare il progetto ne' il suo stato
@@ -491,6 +496,85 @@ class ProjectStore {
 		if (typeof window !== 'undefined') {
 			window.dispatchEvent(new CustomEvent('studio-projects-ready'));
 		}
+		void this.checkMissingProjects();
+	}
+
+	/** Vero se una copia locale di questo progetto ha la cartella mancante. */
+	isProjectMissing(project: Pick<Project, 'machineId' | 'canonicalProjectPath' | 'external' | 'labDraft'>): boolean {
+		if (project.external || project.labDraft || !project.canonicalProjectPath) return false;
+		if (project.machineId && project.machineId !== LOCAL_MACHINE) return false;
+		return this.missingPaths[pathKey(project.canonicalProjectPath)] === true;
+	}
+
+	/** Progetti locali da ricollegare: cartella non trovata su questa macchina. */
+	get missingProjects(): Project[] {
+		return this.projects.filter((project) => this.isProjectMissing(project));
+	}
+
+	/**
+	 * Ricontrolla in sola lettura l'esistenza delle cartelle locali note
+	 * (R-MI-100). Le copie remote non si toccano: la macchina assente resta
+	 * fuori da ogni verifica.
+	 */
+	async checkMissingProjects(): Promise<void> {
+		if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+		const localPaths = this.localProjects
+			.filter((project) => !project.external && !project.labDraft && project.canonicalProjectPath)
+			.map((project) => project.canonicalProjectPath as string);
+		if (localPaths.length === 0) {
+			if (Object.keys(this.missingPaths).length > 0) this.missingPaths = {};
+			return;
+		}
+		try {
+			const checks = await invoke<{ path: string; exists: boolean; isDir: boolean }[]>('project_paths_check', {
+				paths: localPaths
+			});
+			const next: Record<string, true> = {};
+			for (const check of checks) {
+				if (!check.exists || !check.isDir) next[pathKey(check.path)] = true;
+			}
+			this.missingPaths = next;
+		} catch (error) {
+			console.warn('Controllo cartelle dei progetti non riuscito:', error);
+		}
+	}
+
+	/**
+	 * Sposta la tessera locale su una nuova cartella senza crearne una nuova
+	 * (R-MI-100). Restituisce il percorso precedente, per l'annullamento.
+	 * Non tocca file, repository o copie remote.
+	 */
+	relinkProjectPath(id: string, nextPath: string): string {
+		const project = this.projects.find((candidate) => candidate.id === id);
+		if (!project) throw new Error('relink-project-missing');
+		if (this.isRemote(project)) throw new Error('relink-remote-project');
+		if (project.external || project.labDraft || !project.canonicalProjectPath) throw new Error('relink-not-git-project');
+		const normalized = normalizeProjectPath(nextPath);
+		if (!normalized) throw new Error('relink-invalid-path');
+		const canonical = canonicalProjectPath(normalized);
+		const previous = project.canonicalProjectPath;
+		const previousKey = pathKey(previous);
+		const nextKey = pathKey(canonical);
+		if (previousKey === nextKey) return previous;
+		const clash = this.projects.find((candidate) =>
+			candidate.id !== id
+			&& !this.isRemote(candidate)
+			&& candidate.canonicalProjectPath
+			&& pathKey(candidate.canonicalProjectPath) === nextKey
+		);
+		if (clash) throw new Error('relink-path-in-use');
+		const missing = { ...this.missingPaths };
+		delete missing[previousKey];
+		delete missing[nextKey];
+		this.missingPaths = missing;
+		this.metadata.delete(previousKey);
+		project.canonicalProjectPath = canonical;
+		if (project.lane.workspacePath && pathKey(project.lane.workspacePath) === previousKey) {
+			project.lane.workspacePath = workspacePath(canonical);
+		}
+		this.syncProjectMetadata(project);
+		this.save();
+		return previous;
 	}
 	private syncProjectMetadata(p: Project) {
 		const meta = buildProjectMetadata({
@@ -1252,7 +1336,7 @@ class ProjectStore {
 	 * Registra l'ultima identità vista (git, snapshot o avvio) e la persiste per
 	 * le copie locali, così al riavvio la tessera è unita prima di git (R-MI-45).
 	 */
-	rememberIdentity(project: Project, identity: { repoSlug?: string | null; rootCommit?: string | null } | null): void {
+	rememberIdentity(project: Project, identity: { repoSlug?: string | null; rootCommit?: string | null; branch?: string | null; headCommit?: string | null } | null): void {
 		const normalized = normalizeStoredIdentity(identity);
 		if (!normalized) return;
 		const key = identityCacheKey(
@@ -1261,13 +1345,25 @@ class ProjectStore {
 			this.remoteHostPlatform[project.machineId ?? '']
 		);
 		const cached = key ? this.knownIdentities[key] : null;
-		const changedCache = (cached?.repoSlug ?? null) !== normalized.repoSlug
-			|| (cached?.rootCommit ?? null) !== normalized.rootCommit;
-		if (key && changedCache) this.knownIdentities = { ...this.knownIdentities, [key]: normalized };
-		const changedProject = (project.identity?.repoSlug ?? null) !== normalized.repoSlug
-			|| (project.identity?.rootCommit ?? null) !== normalized.rootCommit;
+		const reference = cached ?? project.identity ?? null;
+		const merged: KnownCopyIdentity = {
+			repoSlug: normalized.repoSlug ?? null,
+			rootCommit: normalized.rootCommit ?? null,
+			branch: normalized.branch ?? reference?.branch ?? null,
+			headCommit: normalized.headCommit ?? reference?.headCommit ?? null
+		};
+		const changedCache = (cached?.repoSlug ?? null) !== merged.repoSlug
+			|| (cached?.rootCommit ?? null) !== merged.rootCommit
+			|| (cached?.branch ?? null) !== merged.branch
+			|| (cached?.headCommit ?? null) !== merged.headCommit;
+		if (key && changedCache) this.knownIdentities = { ...this.knownIdentities, [key]: merged };
+		const current = project.identity ?? cached ?? null;
+		const changedProject = (current?.repoSlug ?? null) !== merged.repoSlug
+			|| (current?.rootCommit ?? null) !== merged.rootCommit
+			|| (current?.branch ?? null) !== merged.branch
+			|| (current?.headCommit ?? null) !== merged.headCommit;
 		if (!changedProject) return;
-		project.identity = normalized;
+		project.identity = merged;
 		// Le copie remote non si persistono: la loro identità torna con lo snapshot.
 		if (!this.isRemote(project)) this.save();
 	}
@@ -1277,7 +1373,7 @@ class ProjectStore {
 	 * per le copie locali, la lascia nel record salvato: al prossimo avvio la
 	 * tessera è unita prima di git. Chiamato da `githubStore` dopo ogni lettura.
 	 */
-	rememberGitIdentity(machine: MachineId, projectPath: string, status: { repoSlug?: string | null; rootCommit?: string | null }): void {
+	rememberGitIdentity(machine: MachineId, projectPath: string, status: { repoSlug?: string | null; rootCommit?: string | null; branch?: string | null; headCommit?: string | null }): void {
 		const owner = machine || LOCAL_MACHINE;
 		const hostWin = this.remoteHostWin[owner] ?? isWindows;
 		const key = pathKey(projectPath, hostWin);
@@ -1289,7 +1385,12 @@ class ProjectStore {
 				|| (p.lane.workspacePath != null && pathKey(p.lane.workspacePath, hostWin) === key))
 		);
 		if (!project) return;
-		this.rememberIdentity(project, { repoSlug: status.repoSlug ?? null, rootCommit: status.rootCommit ?? null });
+		this.rememberIdentity(project, {
+			repoSlug: status.repoSlug ?? null,
+			rootCommit: status.rootCommit ?? null,
+			branch: status.branch ?? null,
+			headCommit: status.headCommit ?? null
+		});
 	}
 
 	/**

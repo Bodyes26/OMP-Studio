@@ -40,6 +40,7 @@ import Wait from './renderers/Wait.svelte';
 import WebSearch from './renderers/WebSearch.svelte';
 import Write from './renderers/Write.svelte';
 import Yield from './renderers/Yield.svelte';
+import StudioArtifact from './renderers/StudioArtifact.svelte';
 
 const GENERIC: ToolRenderer = { component: Generic, expandable: true };
 
@@ -86,6 +87,8 @@ const REGISTRY: Record<string, ToolRenderer> = {
 	todo: { component: Todo, expandable: true },
 	wait: { component: Wait, expandable: true },
 	web_search: { component: WebSearch, expandable: true },
+	studio_preview: { component: StudioArtifact, expandable: true, groupInExecution: false },
+	studio_diagram: { component: StudioArtifact, expandable: true, groupInExecution: false },
 	write: { component: Write, expandable: true },
 	yield: { component: Yield, expandable: true }
 };

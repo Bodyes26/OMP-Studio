@@ -163,6 +163,9 @@ fn action_permission(kind: &str) -> Result<&'static str, String> {
         // Scrivere è «Agenti», come creare e modificare un task.
         "read_queue" => Ok("read"),
         "write_queue" => Ok("agents"),
+        // Reclami di esecuzione fra copie (R-MI-94): chi puo' avviare agenti
+        // partecipa alla protezione; senza Agenti non si scrive il registro.
+        "execution_guard" => Ok("agents"),
         "open_project" | "create_project" => Ok("files"),
         // Corsie di un progetto (R-MI-06): creano e rimuovono worktree sul
         // disco di questa macchina, come gli altri comandi «File e Git».
@@ -227,6 +230,15 @@ impl Runtime {
         // conteggio per le letture (S2-07).
         self.log_command(&name, &kind, permission);
         if let Some(id) = &peer { self.audit(id, permission, &kind, &command); }
+        // S69, R-MI-94: il registro di esecuzione per progetto e ramo si
+        // aggiorna qui, sotto il lock del runtime, senza passare dalla
+        // WebView. Cosi' due richieste simultanee non possono leggere lo
+        // stesso stato e superarsi a vicenda.
+        if kind == "execution_guard" {
+            let result = self.guard_action(peer.as_deref(), &command).map_err(Value::String)?;
+            trace.done("ok");
+            return Ok(result);
+        }
         let command_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.actions.lock().insert(command_id.clone(), PendingAction { result: tx, peer: peer.clone() });

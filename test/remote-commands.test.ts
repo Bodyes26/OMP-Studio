@@ -75,6 +75,31 @@ describe('remote command handling', () => {
 		return { ctx, results, notifications };
 	}
 
+	it('R-REM-39: invia la finestra soltanto al telefono autorizzato e ricontrolla la revoca dopo lo scatto', async () => {
+		const image = { mimeType: 'image/jpeg' as const, data: '/9j/test', capturedAt: 123 };
+		let alive = true;
+		const { ctx, results } = createContext({
+			commandAlive: async () => alive,
+			executor: { captureStudioWindow: async device => {
+				assert.equal(device.id, dummyDevice.id);
+				return image;
+			} }
+		});
+		const event: RemoteCommandEvent = { commandId: 'cap-1', device: dummyDevice, command: { kind: 'capture_studio_window' } };
+		await handleRemoteCommand(event, ctx);
+		assert.deepEqual(results[0].data, image);
+		ctx.executor.captureStudioWindow = async () => {
+			alive = false;
+			return image;
+		};
+		await handleRemoteCommand({ ...event, commandId: 'cap-2' }, ctx);
+		assert.equal(results[1].error?.code, 'disabled');
+		assert.equal(results[1].data, undefined);
+		const unsupported = createContext();
+		await handleRemoteCommand(event, unsupported.ctx);
+		assert.equal(unsupported.results[0].error?.code, 'unsupported');
+	});
+
 	it('rejects command with disabled when remote control is turned off', async () => {
 		const { ctx, results } = createContext({ isEnabled: () => false });
 		const event: RemoteCommandEvent = {
@@ -412,6 +437,7 @@ describe('remote command handling', () => {
 		assert.equal(taskBelongsToProject({ id: 't1' }, project), false);
 	});
 });
+
 
 describe('RemoteStore lifecycle', () => {
 	it('keeps a live connection when an older startup snapshot arrives late', async () => {

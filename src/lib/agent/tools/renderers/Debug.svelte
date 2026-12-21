@@ -22,7 +22,7 @@
 		type ToolRenderProps
 	} from '../types';
 
-	let { args, result }: ToolRenderProps = $props();
+	let { args, result, origin }: ToolRenderProps = $props();
 
 	const details = $derived(asRecord(result?.details));
 	const text = $derived(resultText(result));
@@ -85,7 +85,7 @@
 
 <div class="debug-body">
 	{#if filePath}
-		<ToolFileHeader path={filePath} {line} />
+		<ToolFileHeader path={filePath} {line} {origin} />
 	{/if}
 
 	{#if argsRows.length > 0}

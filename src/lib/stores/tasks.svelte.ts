@@ -33,7 +33,8 @@ import {
 	DELIVERY_RETENTION_MS,
 	type PersistedDelivery,
 	type TaskDeliveryReceipts,
-	type TaskFieldGroup
+	type TaskFieldGroup,
+	type RelinkFreezeRecord
 } from './taskSerialization';
 import type { TaskRunRecord } from '#lib/types/lanes.ts';
 import { QueueHydration, mergeHydratedTasks, mergeReloadedTasks } from './taskHydration';
@@ -194,6 +195,14 @@ class TaskStore {
 	 * stesso rename. Qui ne vive la copia in memoria.
 	 */
 	private readonly receipts = new Map<string, TaskDeliveryReceipts>();
+	/**
+	 * Collegamenti reversibili alla coda locale dopo un ricollegamento
+	 * (R-MI-100): chiave del nuovo percorso → chiavi dei percorsi precedenti.
+	 * Non spostano ne' cancellano task: l'annullamento toglie solo il legame.
+	 */
+	private queueAliases = $state<Record<string, string[]>>({});
+	/** Task recuperati fermi dopo un ricollegamento (R-MI-100), per progetto. */
+	private relinkFrozen: Record<string, RelinkFreezeRecord[]> = {};
 	/** Specchio globale delle consegne, per gli scrittori che perdono le ricevute. */
 	private deliveries = new Map<string, PersistedDelivery>();
 	/** Consegne in corso per chiave: due ricevute dello stesso lavoro non creano due task. */
@@ -287,6 +296,8 @@ class TaskStore {
 			this.origins = persisted.origins ?? [];
 			this.views = persisted.views ?? {};
 			this.removed = persisted.removed ?? {};
+			this.queueAliases = persisted.queueAliases ?? {};
+			this.relinkFrozen = persisted.relinkFrozen ?? {};
 			for (const ids of Object.values(this.removed)) {
 				for (const at of Object.values(ids)) logicalClock.observe(at);
 			}
@@ -691,6 +702,7 @@ class TaskStore {
 			}
 			this.absorbReceipts(key, projectPath, parsed.receipts);
 			this.lastWritten.set(key, this.fileContent(key, fromDisk));
+			this.applyRelinkFreezeTo(key, fromDisk);
 			this.tasks = this.mergeProjectTasks(key, fromDisk);
 		} else {
 			// File assente o vuoto: la memoria e' l'unica copia della coda.
@@ -796,7 +808,129 @@ class TaskStore {
 
 	/** Rimozioni note per la coda di un progetto, da mandare con la coda. */
 	removedFor(projectPath: string): RemovedTasks {
-		return { ...(this.removed[projectKey(projectPath)] ?? {}) };
+		const merged: RemovedTasks = {};
+		for (const key of this.queueKeysFor(projectKey(projectPath))) {
+			for (const [id, at] of Object.entries(this.removed[key] ?? {})) {
+				if (!(id in merged) || at > merged[id]) merged[id] = at;
+			}
+		}
+		return merged;
+	}
+
+	/** Chiavi della coda locale per un progetto: la sua e quelle ricollegate (R-MI-100). */
+	private queueKeysFor(key: string): string[] {
+		const aliases = this.queueAliases[key] ?? [];
+		return aliases.length > 0 ? [key, ...aliases] : [key];
+	}
+
+	/**
+	 * Collega la coda locale del nuovo percorso a quella del percorso
+	 * precedente (R-MI-100): origini, ricevute e rimozioni si leggono da
+	 * entrambe senza spostare ne' cancellare nulla.
+	 */
+	relinkQueueAlias(projectPath: string, oldPath: string): void {
+		const key = projectKey(projectPath);
+		const oldKey = projectKey(oldPath);
+		if (!key || !oldKey || key === oldKey) return;
+		const current = this.queueAliases[key] ?? [];
+		if (current.includes(oldKey)) return;
+		this.queueAliases = { ...this.queueAliases, [key]: [...current, oldKey] };
+		this.saveGlobal();
+	}
+
+	/** Toglie il legame della coda; i task e le origini restano dove sono. */
+	removeQueueAlias(projectPath: string, oldPath: string): void {
+		const key = projectKey(projectPath);
+		const oldKey = projectKey(oldPath);
+		const current = this.queueAliases[key];
+		if (!current) return;
+		const remaining = current.filter((candidate) => candidate !== oldKey);
+		const next = { ...this.queueAliases };
+		if (remaining.length > 0) next[key] = remaining;
+		else delete next[key];
+		this.queueAliases = next;
+		this.saveGlobal();
+	}
+
+	/**
+	 * Ferma i task recuperati dopo un ricollegamento (R-MI-100) senza scrivere
+	 * nel repository: i task non programmati diventano manuali, quelli
+	 * programmati vengono marcati scaduti. La riattivazione esplicita resta il
+	 * normale «Avvia» del task. Restituisce gli id fermati.
+	 */
+	freezeRecoveredTasks(projectPath: string, taskIds?: readonly string[]): string[] {
+		const key = projectKey(projectPath);
+		const wanted = taskIds ? new Set(taskIds) : null;
+		const records: RelinkFreezeRecord[] = [];
+		const frozenIds: string[] = [];
+		for (const task of this.tasks) {
+			if (task.projectPath !== key || task.status !== 'queued') continue;
+			if (wanted && !wanted.has(task.id)) continue;
+			const record: RelinkFreezeRecord = { taskId: task.id };
+			if (task.schedule) {
+				// I programmati passano dal banner «Avvia ora / Lasciali in coda»:
+				// non si aggiunge `manualStartOnly`, altrimenti «Avvia ora» non
+				// ripartirebbe davvero (R-MI-100).
+				if (!task.schedule.missed) {
+					task.schedule.missed = true;
+					record.markedMissed = true;
+				}
+			} else if (task.manualStartOnly !== true) {
+				task.manualStartOnly = true;
+				record.addedManual = true;
+			}
+			if (record.addedManual || record.markedMissed) {
+				records.push(record);
+				frozenIds.push(task.id);
+			}
+		}
+		if (records.length > 0) {
+			this.relinkFrozen = { ...this.relinkFrozen, [key]: records };
+			this.saveGlobal();
+		}
+		return frozenIds;
+	}
+
+	/**
+	 * Annulla il fermo dei task recuperati (R-MI-100) sul progetto indicato,
+	 * ripristinando i soli flag aggiunti dal ricollegamento. Non scrive nel
+	 * repository e non tocca il lavoro successivo.
+	 */
+	clearRelinkFreeze(projectPath: string): void {
+		const key = projectKey(projectPath);
+		const records = this.relinkFrozen[key];
+		if (!records) return;
+		const byId = new Map(records.map((record) => [record.taskId, record]));
+		for (const task of this.tasks) {
+			if (task.projectPath !== key) continue;
+			const record = byId.get(task.id);
+			if (!record) continue;
+			if (task.status === 'queued') {
+				if (record.addedManual && task.manualStartOnly === true) delete task.manualStartOnly;
+				const schedule = task.schedule;
+				if (record.markedMissed && schedule?.missed === true) {
+					const { missed: _missed, ...rest } = schedule;
+					task.schedule = rest;
+				}
+			}
+		}
+		const next = { ...this.relinkFrozen };
+		delete next[key];
+		this.relinkFrozen = next;
+		this.saveGlobal();
+	}
+
+	/** Applica i fermi gia' noti ai task letti dal disco, in sola memoria. */
+	private applyRelinkFreezeTo(key: string, tasks: readonly StudioTask[]): void {
+		const records = this.relinkFrozen[key];
+		if (!records?.length) return;
+		const byId = new Map(records.map((record) => [record.taskId, record]));
+		for (const task of tasks) {
+			const record = byId.get(task.id);
+			if (!record || task.status !== 'queued') continue;
+			if (record.markedMissed && task.schedule && !task.schedule.missed) task.schedule.missed = true;
+			if (record.addedManual && task.manualStartOnly !== true) task.manualStartOnly = true;
+		}
 	}
 
 	/**
@@ -881,6 +1015,7 @@ class TaskStore {
 				removed: this.removed[key] ?? {},
 				spec: STUDIO_TASK_FIELD_SPEC
 			});
+			this.applyRelinkFreezeTo(key, this.tasks.filter((task) => task.projectPath === key));
 			if (gone.length > 0) this.noteRemoved(projectPath, gone);
 		});
 		// Replica (F19): anche un task aggiunto o modificato da fuori (tool di
@@ -904,7 +1039,9 @@ class TaskStore {
 				tasks: $state.snapshot(this.tasks.filter((task) => task.projectPath === key)),
 				edits: [...queue.edits],
 				dirty: queue.dirty
-			}]))
+			}])),
+			queueAliases: $state.snapshot(this.queueAliases),
+			relinkFrozen: this.relinkFrozen
 		};
 		await this.store.set('taskState', state);
 		await this.store.save();
@@ -949,9 +1086,13 @@ class TaskStore {
 	}
 
 	private receiptFor(key: string, deliveryId: string): { taskId: string; at: number } | undefined {
-		const receipt = this.receipts.get(key)?.[deliveryId];
-		if (receipt) return receipt;
-		return this.deliveries.get(this.deliveryKey(key, deliveryId));
+		for (const candidate of this.queueKeysFor(key)) {
+			const receipt = this.receipts.get(candidate)?.[deliveryId];
+			if (receipt) return receipt;
+			const mirrored = this.deliveries.get(this.deliveryKey(candidate, deliveryId));
+			if (mirrored) return mirrored;
+		}
+		return undefined;
 	}
 
 	/**
@@ -1034,8 +1175,7 @@ class TaskStore {
 
 	/** Lancio di un task, se e' gia' arrivato alla sua sessione. */
 	originForTask(projectPath: string, taskId: string): TaskSessionOrigin | undefined {
-		const key = projectKey(projectPath);
-		return this.origins.find((origin) => origin.projectPath === key && origin.taskId === taskId);
+		return this.originsFor(projectPath).find((origin) => origin.taskId === taskId);
 	}
 
 	/** Chiave con cui la coda indicizza un progetto (stessa normalizzazione). */
@@ -1670,9 +1810,7 @@ class TaskStore {
 	/** Corsia che ha eseguito una sessione, se quella sessione nasce da un task. */
 	taskRunFor(projectPath: string, sessionId: string): TaskRunRecord | undefined {
 		const key = projectKey(projectPath);
-		const origin = this.origins.find(
-			(candidate) => candidate.projectPath === key && candidate.sessionId === sessionId
-		);
+		const origin = this.originsFor(projectPath).find((candidate) => candidate.sessionId === sessionId);
 		if (!origin) return undefined;
 		const owner = projectStore.projects.find(
 			(candidate) =>
@@ -1683,7 +1821,14 @@ class TaskStore {
 
 	originsFor(projectPath: string): TaskSessionOrigin[] {
 		const key = projectKey(projectPath);
-		return this.origins.filter((origin) => origin.projectPath === key);
+		const out: TaskSessionOrigin[] = [];
+		for (const candidate of this.queueKeysFor(key)) {
+			for (const origin of this.origins) {
+				if (origin.projectPath !== candidate) continue;
+				out.push(candidate === key ? origin : { ...origin, projectPath: key });
+			}
+		}
+		return out;
 	}
 
 	/** Vedi `mergeOriginRecords`: la sostituzione secca perdeva i lanci locali. */
@@ -1692,12 +1837,15 @@ class TaskStore {
 	}
 
 	isTaskSession(projectPath: string, sessionId: string): boolean {
-		const key = projectKey(projectPath);
-		return this.origins.some((origin) => origin.projectPath === key && origin.sessionId === sessionId);
+		return this.originsFor(projectPath).some((origin) => origin.sessionId === sessionId);
 	}
 
 	historyView(projectPath: string): HistoryView {
-		return this.views[projectKey(projectPath)] ?? 'works';
+		for (const key of this.queueKeysFor(projectKey(projectPath))) {
+			const view = this.views[key];
+			if (view) return view;
+		}
+		return 'works';
 	}
 
 	setHistoryView(projectPath: string, view: HistoryView) {

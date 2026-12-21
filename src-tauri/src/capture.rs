@@ -66,6 +66,126 @@ pub struct CapturePayload {
     pub data_base64: String,
 }
 
+/// R-REM-39: immagine della sola finestra di Studio restituita al telefono
+/// autorizzato. Viaggia nel risultato del comando; il relay non la conserva.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCapturePayload {
+    pub mime_type: String,
+    pub data: String,
+    pub captured_at: u64,
+}
+
+/// Tetto della stringa base64: il frame del relay è 512 KiB e il resto del
+/// risultato JSON pesa qualche centinaio di byte.
+pub const REMOTE_CAPTURE_MAX_BASE64_CHARS: usize = 360_000;
+
+/// Cattura la sola finestra principale di Studio per un telefono abilitato.
+/// Se la cattura di quella singola finestra non è disponibile si rifiuta:
+/// nessun ripiego sullo schermo intero o su un'area.
+pub async fn capture_main_window_for_remote(
+    app: AppHandle,
+) -> Result<RemoteCapturePayload, String> {
+    let capture_app = app.clone();
+    let image = tokio::task::spawn_blocking(move || capture_main_window_strict(&capture_app))
+        .await
+        .map_err(|error| format!("capture task failed: {error}"))??;
+    let (mime_type, data) = encode_remote_capture(image)?;
+    let captured_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(RemoteCapturePayload {
+        mime_type,
+        data,
+        captured_at,
+    })
+}
+
+/// Riduce e ricodifica in JPEG finché l'immagine sta nel frame del relay.
+pub fn encode_remote_capture(image: image::DynamicImage) -> Result<(String, String), String> {
+    use image::imageops::FilterType;
+    let (mut width, mut height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return Err(crate::tr!(
+            "La finestra di Studio non ha un'area visibile",
+            "The Studio window has no visible area"
+        )
+        .to_string());
+    }
+    let mut current = image;
+    const MAX_EDGE: u32 = 1600;
+    if width > MAX_EDGE || height > MAX_EDGE {
+        let scale = MAX_EDGE as f64 / width.max(height) as f64;
+        width = ((width as f64 * scale).round() as u32).max(1);
+        height = ((height as f64 * scale).round() as u32).max(1);
+        current = current.resize_exact(width, height, FilterType::Triangle);
+    }
+    for _ in 0..10 {
+        let rgb = current.to_rgb8();
+        for quality in [82u8, 72, 62, 52, 42] {
+            let mut buffer = Vec::new();
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buffer, quality);
+            encoder.encode_image(&rgb).map_err(|error| {
+                crate::tr!(
+                    format!("Codifica della cattura fallita: {error}"),
+                    format!("Encoding the capture failed: {error}")
+                )
+            })?;
+            let base64_len = (buffer.len() + 2) / 3 * 4;
+            if base64_len <= REMOTE_CAPTURE_MAX_BASE64_CHARS {
+                return Ok((
+                    "image/jpeg".to_string(),
+                    base64::engine::general_purpose::STANDARD.encode(buffer),
+                ));
+            }
+        }
+        let next_width = ((width as f64 * 0.75).round() as u32).max(320).min(width);
+        let next_height = ((height as f64 * 0.75).round() as u32).max(240).min(height);
+        if next_width == width && next_height == height {
+            break;
+        }
+        width = next_width;
+        height = next_height;
+        current = current.resize_exact(width, height, FilterType::Triangle);
+    }
+    Err(crate::tr!(
+        "La cattura della finestra è troppo grande per il collegamento al telefono",
+        "The window capture is too large for the phone connection"
+    )
+    .to_string())
+}
+
+/// Cattura stretta della sola finestra di Studio, senza mai ripiegare sullo
+/// schermo intero. Su piattaforme non supportate rifiuta.
+#[allow(clippy::needless_return)]
+fn capture_main_window_strict(app: &AppHandle) -> Result<image::DynamicImage, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let png = mac_capture::capture_window_only(app)?;
+        return image::load_from_memory(&png).map_err(|error| {
+            crate::tr!(
+                format!("Cattura della finestra non leggibile: {error}"),
+                format!("Window capture could not be decoded: {error}")
+            )
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return win_capture::capture_main_window_only(app);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        Err(crate::tr!(
+            "La cattura della finestra è disponibile solo su macOS e Windows",
+            "Window capture is only available on macOS and Windows"
+        )
+        .to_string())
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CaptureError {
     pub message: String,
@@ -602,6 +722,53 @@ mod mac_capture {
         Ok(Some(payload_from_png(mode, bytes)))
     }
 
+    /// R-REM-39: cattura la sola finestra principale con `screencapture -l`,
+    /// senza mostrarla, portarla in primo piano o ripiegare sullo schermo.
+    pub(super) fn capture_window_only(app: &AppHandle) -> Result<Vec<u8>, String> {
+        let number = window_number(app)?;
+        let path = temp_path(CaptureMode::Studio);
+        let _cleanup = TempCleanup(path.clone());
+        let output = Command::new("/usr/sbin/screencapture")
+            .arg("-x")
+            .arg("-t")
+            .arg("png")
+            .arg("-o")
+            .arg(format!("-l{number}"))
+            .arg(&path)
+            .output()
+            .map_err(|error| {
+                crate::tr!(
+                    format!("Avvio di screencapture fallito: {error}"),
+                    format!("Failed to start screencapture: {error}")
+                )
+            })?;
+        if !output.status.success() || !path.exists() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(crate::tr!(
+                format!(
+                    "Cattura della finestra di Studio non riuscita: {}",
+                    stderr.trim()
+                ),
+                format!("Capturing the Studio window failed: {}", stderr.trim())
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(|error| {
+            crate::tr!(
+                format!("Lettura della cattura fallita: {error}"),
+                format!("Reading the capture failed: {error}")
+            )
+        })?;
+        const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        if bytes.is_empty() || !bytes.starts_with(&PNG_SIGNATURE) {
+            return Err(crate::tr!(
+                "La cattura della finestra non è un PNG valido",
+                "The window capture is not a valid PNG"
+            )
+            .to_string());
+        }
+        Ok(bytes)
+    }
+
     fn temp_path(mode: CaptureMode) -> PathBuf {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
         std::env::temp_dir().join(format!("omp-studio-capture-{}-{stamp}.png", mode.as_str()))
@@ -706,6 +873,51 @@ mod win_capture {
 
     static OVERLAY: Mutex<Option<OverlayState>> = Mutex::new(None);
     static OVERLAY_LOCK: Mutex<()> = Mutex::new(());
+
+    /// R-REM-39: usa solo `PrintWindow` sulla finestra principale. Se non
+    /// riesce rifiuta la cattura: nessun `BitBlt` dallo schermo o dall'area.
+    pub(super) fn capture_main_window_only(app: &AppHandle) -> Result<image::DynamicImage, String> {
+        let window = app.get_webview_window("main").ok_or_else(|| {
+            crate::tr!("Finestra principale non trovata", "Main window not found").to_string()
+        })?;
+        let hwnd = window.hwnd().map_err(|error| {
+            crate::tr!(
+                format!("Finestra nativa non disponibile: {error}"),
+                format!("Native window unavailable: {error}")
+            )
+        })?;
+        let image = capture_window_print_only(hwnd.0 as usize)?;
+        let rgba = image::RgbaImage::from_raw(image.width, image.height, image.rgba)
+            .ok_or_else(|| "invalid capture buffer".to_string())?;
+        Ok(image::DynamicImage::ImageRgba8(rgba))
+    }
+
+    fn capture_window_print_only(hwnd_raw: usize) -> Result<RgbaImage, String> {
+        let hwnd = hwnd_raw as HWND;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return Err(crate::tr!(
+                "Finestra di destinazione non disponibile",
+                "Target window is not available"
+            )
+            .to_string());
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return Err(crate::tr!(
+                "Finestra di destinazione senza area visibile",
+                "Target window has no visible area"
+            )
+            .to_string());
+        }
+        capture_window_print(hwnd, width, height)
+    }
 
     pub(super) fn start(app: &AppHandle, mode: CaptureMode) -> Result<CaptureStart, String> {
         match mode {
@@ -1266,5 +1478,32 @@ mod win_capture {
             height: height as u32,
             rgba: buffer,
         })
+    }
+}
+
+#[cfg(test)]
+mod remote_capture_tests {
+    use super::*;
+
+    #[test]
+    fn la_cattura_remota_resta_sotto_il_tetto_del_frame() {
+        // Immagine grande con dettaglio pseudo-casuale: il JPEG iniziale supera
+        // il tetto e deve essere ridimensionato finché entra nel frame.
+        let (w, h) = (2400u32, 1500u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        let mut seed = 0x1234_5678u32;
+        for _ in 0..(w * h) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            rgba.push((seed >> 24) as u8);
+            rgba.push((seed >> 16) as u8);
+            rgba.push((seed >> 8) as u8);
+            rgba.push(255);
+        }
+        let image =
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, rgba).unwrap());
+        let (mime, data) = encode_remote_capture(image).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert!(data.len() <= REMOTE_CAPTURE_MAX_BASE64_CHARS);
+        assert!(data.starts_with("/9j/"));
     }
 }

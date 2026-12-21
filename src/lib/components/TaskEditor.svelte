@@ -119,6 +119,7 @@
 		type ExternalTaskDraft
 	} from './taskEditorDraft';
 	import ScheduleChip from './schedule/ScheduleChip.svelte';
+	import EnvironmentDialog from './machines/EnvironmentDialog.svelte';
 	import { choiceMachineId, taskPinnedTo, type MachineChoice } from '#lib/agent/machineChoice.ts';
 	import {
 		IconArrowLeft,
@@ -128,6 +129,7 @@
 		IconClose,
 		IconGitBranch,
 		IconListTodo,
+		IconMonitor,
 		IconPlay,
 		IconSchedule,
 		IconTrash,
@@ -180,6 +182,7 @@
 	const isPrepared = $derived(seed !== undefined && !enqueuedTask);
 
 	let prompt = $state('');
+	let compareEnvironment = $state(false);
 	let attachments = $state<ComposerAttachment[]>([]);
 	let options = $state<StudioTaskOptions>({ ...DEFAULT_TASK_OPTIONS });
 	let localSchedule = $state<TaskSchedule | undefined>(undefined);
@@ -1558,6 +1561,15 @@
 	});
 </script>
 
+{#if compareEnvironment}
+	<EnvironmentDialog
+		{machines}
+		{prompt}
+		current={effectiveMachineId || (project && startTargetForProject(project, { machineId: effectiveMachineId })?.machineId) || machines[0]?.id || 'local'}
+		onClose={() => (compareEnvironment = false)}
+	/>
+{/if}
+
 {#if parkedTitle}
 	<button type="button" class="suspended-reply" onclick={resumeDraft}>
 		<IconArrowLeft aria-hidden="true" />
@@ -1591,6 +1603,10 @@
 			</span>
 		</div>
 		<div class="head-actions">
+			<button type="button" class="header-icon-btn" title={m.env_title()} aria-label={m.env_title()}
+				onclick={() => (compareEnvironment = true)}>
+				<IconMonitor />
+			</button>
 			<button
 				type="button"
 				class="head-return"

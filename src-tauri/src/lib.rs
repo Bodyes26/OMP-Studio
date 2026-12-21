@@ -107,6 +107,7 @@ use models_ops::{
 };
 pub(crate) mod path_lookup;
 mod setup;
+mod workstation;
 use setup::{
     detect_project_roots, install_nerd_font, install_omp, setup_apply_config, setup_detect_tools,
     setup_progress_get, setup_progress_set, setup_status,
@@ -187,11 +188,18 @@ pub mod chat_attachments;
 use chat_attachments::{
     chat_attachment_read_image, cleanup_chat_attachments, stage_chat_attachment,
 };
+mod chat_receipts;
+use chat_receipts::{
+    chat_draft_delete, chat_draft_list, chat_draft_save, chat_receipt_lookup,
+};
+mod copy_compare;
+mod tray;
 pub mod remote;
 use remote::{
-    remote_command_result, remote_frontend_ready, remote_get_status, remote_open_machines_window,
-    remote_pair, remote_publish_chat_event, remote_publish_state, remote_set_enabled,
-    remote_set_machine_name, remote_unpair,
+    remote_capture_studio_window, remote_command_result, remote_create_handoff,
+    remote_frontend_ready, remote_get_status, remote_list_phones, remote_open_machines_window,
+    remote_pair, remote_publish_chat_event, remote_publish_state, remote_set_capture_permission,
+    remote_set_enabled, remote_set_machine_name, remote_unpair,
 };
 
 use tauri::Manager;
@@ -471,6 +479,8 @@ pub fn run() {
             project_tasks_write,
             project_tasks_watch,
             project_tasks_unwatch,
+            projects::relink::project_relink_scan,
+            projects::relink::project_paths_check,
             project_canonicalize_child_dir,
             resolve_project_file,
             external_open_take,
@@ -558,6 +568,8 @@ pub fn run() {
             setup_status,
             setup_apply_config,
             setup_detect_tools,
+            workstation::workstation_versions,
+            workstation::workstation_local_report,
             setup_progress_get,
             setup_progress_set,
             setup_propose_roles,
@@ -657,6 +669,21 @@ pub fn run() {
             stage_chat_attachment,
             cleanup_chat_attachments,
             chat_attachment_read_image,
+            chat_receipt_lookup,
+            chat_draft_save,
+            chat_draft_list,
+            chat_draft_delete,
+            copy_compare::compare_file_side,
+            tray::tray_send,
+            tray::tray_put,
+            tray::tray_cancel_incoming,
+            tray::tray_outcome,
+            tray::tray_snapshot,
+            tray::tray_take,
+            tray::tray_save,
+            tray::tray_attached,
+            tray::tray_discard,
+            tray::tray_cancel,
             remote_get_status,
             remote_frontend_ready,
             remote_pair,
@@ -667,6 +694,10 @@ pub fn run() {
             remote_command_result,
             remote_publish_chat_event,
             remote_open_machines_window,
+            remote_create_handoff,
+            remote_list_phones,
+            remote_set_capture_permission,
+            remote_capture_studio_window,
             send_project_notification,
             dismiss_project_notifications,
             system_idle_seconds,
@@ -840,7 +871,8 @@ pub fn run() {
             {
                 let _span = perf_trace::span("startup", "lab paths");
                 if let Ok(dir) = app.path().app_local_data_dir() {
-                    lab::paths::init(dir);
+                    lab::paths::init(dir.clone());
+                    chat_receipts::init(dir);
                 }
             }
             {

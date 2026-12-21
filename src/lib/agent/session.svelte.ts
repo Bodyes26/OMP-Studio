@@ -36,6 +36,9 @@ import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 import { sessionCompletions } from './completion.svelte';
 import { observeSessionJobs, finishSessionJobs, type SessionJob } from './jobActivity';
 import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
+import { guardSessionStart } from '#lib/stores/executionGuardRuntime.ts';
+import { createDeliveryId, isUnknownDeliveryError, type ChatDraft, type ChatReceiptsService } from './chatReceipts.ts';
+import { chatReceiptStore } from './chatReceipts.svelte.ts';
 import type { WaitContext } from './tools/wait';
 import { authenticationFailureOutcome } from './providerAuthentication';
 
@@ -286,6 +289,12 @@ export interface UserEntry {
 	images: { data: string; mimeType: string }[];
 	attribution?: string;
 	/**
+	 * Macchina che ha prodotto la voce (R-MI-96): valorizzata solo sulle voci
+	 * arrivate dal vivo. Lo storico letto da omp non porta l'origine, quindi
+	 * resta `undefined` e non riceve sigilli inventati.
+	 */
+	origin?: string;
+	/**
 	 * `message.timestamp` (ms) del messaggio omp: e' lo stesso valore che omp
 	 * scrive nel file di sessione, quindi lega l'entry del transcript all'entry
 	 * durevole di `get_entries` per diramare da questo punto.
@@ -295,12 +304,18 @@ export interface UserEntry {
 	loopGiro?: number;
 	/** Messaggio d'avvio di un /loop dalla GUI: id del loop, per la riga di riepilogo. */
 	loopStart?: string;
+	/** Invio duraturo (R-MI-95): id correlato con la ricevuta sull'host. */
+	deliveryId?: string;
+	/** Stato locale dell'invio duraturo, visibile solo sulla postazione di invio. */
+	deliveryState?: 'uncertain' | 'rejected' | 'confirmed';
 }
 
 export interface AssistantEntry {
 	id: number;
 	kind: 'assistant';
 	blocks: Block[];
+	/** Macchina che ha prodotto la risposta dal vivo (R-MI-96). */
+	origin?: string;
 	usage?: MessageUsage;
 	model?: string;
 	provider?: string;
@@ -320,6 +335,8 @@ export interface ToolEntry {
 	kind: 'tool';
 	toolCallId: string;
 	toolName: string;
+	/** Macchina che ha prodotto la chiamata dal vivo (R-MI-96). */
+	origin?: string;
 	args: Record<string, unknown>;
 	intent?: string;
 	result?: AgentToolResult;
@@ -697,12 +714,17 @@ export interface AgentSessionConfig {
 	lab?: { prototypeId: string; projectPath: string | null };
 	client?: OmpRpcClient;
 	automation?: AutomationSessionOptions;
+	/** Deposito delle ricevute/bozze; nei test si inietta un finto. */
+	receipts?: ChatReceiptsService;
 }
 
 export class AgentSession {
 	readonly client: OmpRpcClient;
 	readonly machineId: MachineId;
 	readonly hostProjectId: string;
+	private readonly receipts: ChatReceiptsService;
+	/** Ascoltatori delle bozze incerte di questa sessione (R-MI-95). */
+	private receiptWatchers = new Map<string, () => void>();
 	readonly suggestions: SessionSuggestions = new SessionSuggestions(this);
 	/**
 	 * Domande a margine (`/btw`): riquadro sopra il composer, storico e
@@ -1371,6 +1393,7 @@ export class AgentSession {
 		this.observedRevisionId = config.observedRevisionId ?? null;
 		this.unsubscribeEvent = this.client.onEvent((event) => this.reduce(event));
 		this.automationConfig = config.automation;
+		this.receipts = config.receipts ?? chatReceiptStore;
 	}
 
 	private invoke<T>(command: BackendCommand, args?: InvokeArgs): Promise<T> {
@@ -1719,6 +1742,8 @@ export class AgentSession {
 	async close(replacing = false) {
 		studioLog.info('session', `chiusura ${projectStore.projects.find((p) => p.id === this.projectKey)?.name ?? this.projectKey} ${this.laneId ?? 'main'}`);
 		this.clearPrewalkState();
+		for (const unsubscribe of this.receiptWatchers.values()) unsubscribe();
+		this.receiptWatchers.clear();
 		this.unsubscribeEvent?.();
 		this.unsubscribeEvent = null;
 		// Un'apertura ancora in volo non deve piu' fare da guardia: senza
@@ -3572,6 +3597,7 @@ export class AgentSession {
 						pending.images = imagesOf(message.content);
 						pending.attribution = message.attribution;
 						pending.messageTs = message.timestamp;
+						pending.origin ??= this.machineId;
 						if (loopGiro !== undefined) pending.loopGiro = loopGiro;
 						return;
 					}
@@ -3581,6 +3607,7 @@ export class AgentSession {
 						content,
 						images: imagesOf(message.content),
 						attribution: message.attribution,
+						origin: this.machineId,
 						messageTs: message.timestamp,
 						loopGiro
 					});
@@ -3597,6 +3624,7 @@ export class AgentSession {
 						blocks: [],
 						hasContent: false,
 						hasResponseContent: false,
+						origin: this.machineId,
 						messageTs: message.timestamp
 					}) as AssistantEntry;
 					this.activeAssistantId = this.assistantEntry.id;
@@ -3675,6 +3703,7 @@ export class AgentSession {
 					kind: 'tool',
 					toolCallId: event.toolCallId,
 					toolName: event.toolName,
+					origin: this.machineId,
 					args: stripIntent(event.args),
 					intent: event.intent ?? (typeof event.args?.i === 'string' ? event.args.i : undefined),
 					running: true,
@@ -6275,6 +6304,18 @@ export class AgentSession {
 		}
 		const linkedProjectPath = this.labConfig?.projectPath?.trim() || null;
 		const preflightPath = isLab ? (linkedProjectPath ?? undefined) : this.cwd;
+		// S69, R-MI-94: un solo agente per progetto e ramo fra le copie. Il
+		// controllo sta subito prima del preflight; un prompt nella sessione
+		// gia' al lavoro e' riuso, uno nuovo deposita il reclamo o aspetta.
+		const guard = await guardSessionStart(this);
+		if (!guard.allow) {
+			if (shown) {
+				this.removeEntry(shown.id);
+				this.restoreQueueToComposer([{ text: message, images }]);
+			}
+			if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
+			return 'failed';
+		}
 		const enriched = await orchestratePromptPreflight(
 			trimmed,
 			{ images, projectPath: preflightPath, machine: this.machineId },
@@ -6304,7 +6345,8 @@ export class AgentSession {
 				id: entryId,
 				kind: 'user',
 				content: fullMessage,
-				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType }))
+				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+				origin: this.machineId
 			}) as UserEntry);
 			optimistic.content = fullMessage;
 			this.pendingStartupPrompts.push({
@@ -6330,27 +6372,67 @@ export class AgentSession {
 				kind: 'user',
 				content: fullMessage,
 				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+				origin: this.machineId,
 				messageTs: Date.now()
 			}) as UserEntry);
 			this.publishRemoteEntry(this.optimisticUser);
+		}
+		// Un prompt su un'altra macchina e' preso in carico quando omp risponde
+		// all'ammissione: prima e' solo partito (IMP-006). La conferma arriva
+		// dopo il `send`, mai dall'entry ottimistica disegnata qui.
+		const remote = this.machineId !== LOCAL_MACHINE;
+		// R-MI-95: prima di spedire si conserva la bozza sulla macchina di
+		// invio, con lo stesso identificativo che viaggia come id RPC e che
+		// l'host registra nella ricevuta d'ammissione. La bozza resta 24 ore
+		// se la risposta si perde; si toglie a conferma, scarto o scadenza.
+		let deliveryId: string | null = null;
+		if (remote) {
+			deliveryId = createDeliveryId();
+			const draft: ChatDraft = {
+				deliveryId,
+				machineId: this.machineId,
+				projectId: this.projectKey,
+				sessionKey: this.sessionKey,
+				laneId: this.laneId ?? null,
+				sessionId: this.sessionId ?? null,
+				cwd: this.cwd,
+				message: fullMessage,
+				images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				status: 'sending',
+				recoveredAt: null
+			};
+			try {
+				await this.receipts.saveDraft(draft);
+			} catch (saveError) {
+				studioLog.warn('receipts', `bozza ${deliveryId} non salvata: ${this.reason(saveError)}`);
+			}
+			if (!streaming && this.optimisticUser) this.optimisticUser.deliveryId = deliveryId;
 		}
 		// Un prompt a sessione ferma avvia un run, ma omp risponde gia'
 		// all'ammissione, prima di `agent_start`: fino ad allora la sessione
 		// risulterebbe ferma e la coda potrebbe spedire il task dopo.
 		if (!streaming) this.applyRunActivity(runActivityOnPromptSent(this.runActivity, Date.now()));
-		// Un prompt su un'altra macchina è preso in carico quando omp risponde
-		// all'ammissione: prima è solo partito (IMP-006). La conferma arriva
-		// dopo il `send`, mai dall'entry ottimistica disegnata qui.
-		const remote = this.machineId !== LOCAL_MACHINE;
 		const feedback = remote ? machineFeedback.begin({ kind: 'prompt', machineId: this.machineId, projectId: this.projectKey }) : null;
 		const activityAtSend = this.activitySeq;
 		try {
-			const ack = await this.client.send<{ agentInvoked?: boolean } | undefined>({
-				type: 'prompt',
-				message: fullMessage,
-				images: images.length > 0 ? images : undefined,
-				streamingBehavior: streaming ? behavior : undefined
-			});
+			const ack = await this.client.send<{ agentInvoked?: boolean } | undefined>(
+				{
+					type: 'prompt',
+					message: fullMessage,
+					images: images.length > 0 ? images : undefined,
+					streamingBehavior: streaming ? behavior : undefined
+				},
+				deliveryId !== null ? { requestId: deliveryId } : undefined
+			);
+			if (deliveryId !== null) {
+				try {
+					await this.receipts.deleteDraft(deliveryId);
+				} catch (deleteError) {
+					studioLog.warn('receipts', `bozza ${deliveryId} confermata ma non cancellata: ${this.reason(deleteError)}`);
+				}
+			}
 			// Comando locale (slash builtin, estensione): nessun run partira'.
 			if (ack?.agentInvoked === false) this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
 			if (feedback !== null) {
@@ -6365,6 +6447,30 @@ export class AgentSession {
 			}
 		} catch (error) {
 			this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+			void guard.release?.();
+			// Un guasto dimostra il mancato invio solo se il trasporto non ha
+			// scritto a omp (route rifiutata, sessione chiusa prima dell'invio);
+			// dopo la spedizione, o in dubbio, l'esito e' incerto e non si
+			// ripete il messaggio: si chiede la ricevuta all'host al ritorno.
+			if (deliveryId !== null && isUnknownDeliveryError(error)) {
+				const entry = !streaming
+					? this.optimisticUser ?? (shown && this.entries.includes(shown) ? shown : null)
+					: null;
+				if (entry) {
+					entry.deliveryId = deliveryId;
+					entry.deliveryState = 'uncertain';
+					this.watchDelivery(entry, deliveryId);
+				}
+				if (feedback !== null) machineFeedback.release(feedback);
+				void this.receipts.markUncertain(deliveryId, this.reason(error)).catch((markError) => {
+					studioLog.warn('receipts', `bozza ${deliveryId} resta incerta: ${this.reason(markError)}`);
+				});
+				studioLog.info('receipts', `prompt ${deliveryId} esito incerto: ${this.reason(error)}`);
+				return 'failed';
+			}
+			if (deliveryId !== null) {
+				void this.receipts.deleteDraft(deliveryId).catch(() => {});
+			}
 			this.dropOptimisticUser();
 			// Il composer si era gia' svuotato alla bolla: il testo torna li'.
 			if (shown) this.restoreQueueToComposer([{ text: message, images }]);
@@ -6372,6 +6478,9 @@ export class AgentSession {
 			this.pushNotice('error', messages.l10n_agent_prompt_not_accepted({ error: this.reason(error) }));
 			return 'failed';
 		}
+		// La sessione viva (o l'host, per una copia remota) riprende lo stesso
+		// reclamo: la prenotazione del controllo si puo' lasciare.
+		void guard.release?.();
 		if (streaming) void this.reconcile();
 		return 'sent';
 	}
@@ -6419,6 +6528,7 @@ export class AgentSession {
 		if (this.pendingStartupPrompts.length === 0) return;
 		const queue = [...this.pendingStartupPrompts];
 		this.pendingStartupPrompts = [];
+		const remote = this.machineId !== LOCAL_MACHINE;
 
 		for (const pending of queue) {
 			if (!this.entries.some((e) => e.id === pending.optimisticUser.id)) {
@@ -6428,16 +6538,67 @@ export class AgentSession {
 
 			const streaming = this.isStreaming;
 			if (!streaming) this.applyRunActivity(runActivityOnPromptSent(this.runActivity, Date.now()));
-			try {
-				const ack = await this.client.send<{ agentInvoked?: boolean } | undefined>({
-					type: 'prompt',
+			// R-MI-95: anche un prompt partito dopo l'insediamento conserva la
+			// bozza e viaggia con il proprio identificativo; la ricevuta
+			// dell'host lo conferma o lo lascia da verificare.
+			let deliveryId: string | null = null;
+			if (remote) {
+				deliveryId = createDeliveryId();
+				const draft: ChatDraft = {
+					deliveryId,
+					machineId: this.machineId,
+					projectId: this.projectKey,
+					sessionKey: this.sessionKey,
+					laneId: this.laneId ?? null,
+					sessionId: this.sessionId ?? null,
+					cwd: this.cwd,
 					message: pending.message,
-					images: pending.images.length > 0 ? pending.images : undefined,
-					streamingBehavior: streaming ? pending.behavior : undefined
-				});
+					images: pending.images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+					createdAt: Date.now(),
+					updatedAt: Date.now(),
+					status: 'sending',
+					recoveredAt: null
+				};
+				try {
+					await this.receipts.saveDraft(draft);
+				} catch (saveError) {
+					studioLog.warn('receipts', `bozza ${deliveryId} non salvata: ${this.reason(saveError)}`);
+				}
+				pending.optimisticUser.deliveryId = deliveryId;
+			}
+			try {
+				const ack = await this.client.send<{ agentInvoked?: boolean } | undefined>(
+					{
+						type: 'prompt',
+						message: pending.message,
+						images: pending.images.length > 0 ? pending.images : undefined,
+						streamingBehavior: streaming ? pending.behavior : undefined
+					},
+					deliveryId !== null ? { requestId: deliveryId } : undefined
+				);
+				if (deliveryId !== null) {
+					try {
+						await this.receipts.deleteDraft(deliveryId);
+					} catch (deleteError) {
+						studioLog.warn('receipts', `bozza ${deliveryId} confermata ma non cancellata: ${this.reason(deleteError)}`);
+					}
+				}
 				if (ack?.agentInvoked === false) this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
 			} catch (error) {
 				this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+				if (deliveryId !== null && isUnknownDeliveryError(error)) {
+					pending.optimisticUser.deliveryId = deliveryId;
+					pending.optimisticUser.deliveryState = 'uncertain';
+					this.watchDelivery(pending.optimisticUser, deliveryId);
+					void this.receipts.markUncertain(deliveryId, this.reason(error)).catch((markError) => {
+						studioLog.warn('receipts', `bozza ${deliveryId} resta incerta: ${this.reason(markError)}`);
+					});
+					studioLog.info('receipts', `prompt di avvio ${deliveryId} esito incerto: ${this.reason(error)}`);
+					// Il task non e' stato perso: la consegna resta da verificare,
+					// quindi non si rimette in coda (sarebbe un doppione).
+					break;
+				}
+				if (deliveryId !== null) void this.receipts.deleteDraft(deliveryId).catch(() => {});
 				this.dropOptimisticUser();
 				const idx = this.entries.findIndex((e) => e.id === pending.optimisticUser.id);
 				if (idx !== -1) this.entries.splice(idx, 1);
@@ -6455,6 +6616,72 @@ export class AgentSession {
 		this.optimisticUser = null;
 		const index = this.entries.indexOf(pending);
 		if (index !== -1) this.entries.splice(index, 1);
+	}
+
+	/**
+	 * Segue una bolla incerta finche' la ricevuta non arriva (R-MI-95). Lo
+	 * stato resta solo qui, sulla postazione di invio: l'host vede il lavoro
+	 * accettato, non i tentativi in sospeso.
+	 */
+	private watchDelivery(entry: UserEntry, deliveryId: string): void {
+		const subscribe = this.receipts.subscribe?.bind(this.receipts);
+		if (!subscribe) return;
+		this.receiptWatchers.get(deliveryId)?.();
+		const unsubscribe = subscribe(deliveryId, (outcome) => {
+			if (outcome === 'admitted') {
+				entry.deliveryState = 'confirmed';
+				this.receiptWatchers.delete(deliveryId);
+			} else if (outcome === 'rejected') {
+				entry.deliveryState = 'rejected';
+				this.receiptWatchers.delete(deliveryId);
+			} else if (outcome === 'discarded') {
+				this.receiptWatchers.delete(deliveryId);
+				this.removeEntry(entry.id);
+			}
+		});
+		this.receiptWatchers.set(deliveryId, unsubscribe);
+	}
+
+	/** Riporta manualmente nel composer la bozza di un invio incerto (R-MI-95). */
+	async recoverChatDraft(draft: ChatDraft): Promise<void> {
+		const index = this.entries.findIndex(
+			(candidate): candidate is UserEntry =>
+				candidate.kind === 'user' && candidate.deliveryId === draft.deliveryId
+		);
+		if (index !== -1) {
+			this.receiptWatchers.get(draft.deliveryId)?.();
+			this.receiptWatchers.delete(draft.deliveryId);
+			this.removeEntry(this.entries[index].id);
+		}
+		this.restoreQueueToComposer([
+			{
+				text: draft.message,
+				images: draft.images.map((image) => ({
+					type: 'image' as const,
+					data: image.data,
+					mimeType: image.mimeType
+				}))
+			}
+		]);
+		try {
+			await this.receipts.markRecovered(draft.deliveryId);
+		} catch (error) {
+			studioLog.warn('receipts', `bozza ${draft.deliveryId} recuperata ma non segnata: ${this.reason(error)}`);
+		}
+	}
+
+	/** Scarta la bozza di un invio incerto: non viene reinviata (R-MI-95). */
+	async discardChatDraft(draft: ChatDraft): Promise<void> {
+		const entry = this.entries.find(
+			(candidate): candidate is UserEntry =>
+				candidate.kind === 'user' && candidate.deliveryId === draft.deliveryId
+		);
+		if (entry) {
+			this.receiptWatchers.get(draft.deliveryId)?.();
+			this.receiptWatchers.delete(draft.deliveryId);
+			this.removeEntry(entry.id);
+		}
+		await this.receipts.deleteDraft(draft.deliveryId);
 	}
 
 

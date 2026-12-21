@@ -14,6 +14,7 @@ pub mod browse;
 pub use browse::*;
 pub mod tasks;
 pub use tasks::*;
+pub mod relink;
 pub mod worktrees;
 pub use worktrees::*;
 

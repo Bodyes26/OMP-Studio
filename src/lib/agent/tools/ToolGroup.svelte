@@ -40,6 +40,9 @@
 	import { asRecord, formatElapsed, str } from './types';
 	import { isSvgFileName } from '#lib/editor/svgSandbox.ts';
 	import { isMermaidFileName } from '#lib/mermaidSvg.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { isRemoteOrigin } from '#lib/agent/origin.ts';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 
 	export type ToolGroupEntry = ToolEntry | AssistantEntry;
 
@@ -70,7 +73,7 @@
 	// mostra sotto la card del file. Gli argomenti di `write` arrivano completi
 	// con `tool_execution_start`: niente render parziali.
 	const writePreviews = $derived.by(() => {
-		const out: { id: number; path: string; kind: 'svg' | 'mermaid'; content: string }[] = [];
+		const out: { id: number; path: string; kind: 'svg' | 'mermaid'; content: string; origin?: string }[] = [];
 		for (const entry of toolEntries) {
 			if (entry.toolName !== 'write' || entry.result?.isError === true) continue;
 			const content = str(entry.args.content);
@@ -78,7 +81,7 @@
 				str(asRecord(entry.result?.details)?.resolvedPath) ?? str(entry.args.path) ?? str(entry.args.file);
 			if (!content || !path) continue;
 			const kind = isSvgFileName(path) ? 'svg' : isMermaidFileName(path) ? 'mermaid' : null;
-			if (kind) out.push({ id: entry.id, path, kind, content });
+			if (kind) out.push({ id: entry.id, path, kind, content, origin: entry.origin });
 		}
 		return out;
 	});
@@ -249,6 +252,9 @@
 					{#if item.fail && item.summary.errorReason}
 						<p class="inline-error">{item.summary.errorReason}</p>
 					{/if}
+					{#if isRemoteOrigin(item.entry.origin, LOCAL_MACHINE)}
+						<div class="trace-origin"><OriginSeal machine={item.entry.origin} size={11} /></div>
+					{/if}
 					{#if item.entry.intent}
 						<p class="tool-intent">{item.entry.intent}</p>
 					{/if}
@@ -262,6 +268,7 @@
 							result={item.entry.result}
 							running={item.entry.running}
 							toolCallId={item.entry.toolCallId}
+							origin={item.entry.origin}
 							waitContext={item.entry.waitContext}
 						/>
 					</RowBoundary>
@@ -395,7 +402,7 @@
 	{/if}
 
 	{#each writePreviews as preview (preview.id)}
-		<WritePreview path={preview.path} kind={preview.kind} content={preview.content} />
+		<WritePreview path={preview.path} kind={preview.kind} content={preview.content} origin={preview.origin} />
 	{/each}
 </div>
 
@@ -509,6 +516,12 @@
 	}
 
 	.row-chevron.expanded { transform: rotate(90deg); }
+
+	.trace-origin {
+		display: flex;
+		align-items: center;
+		margin: 0 0 var(--space-1);
+	}
 
 	.tool-intent {
 		margin: 0 0 var(--space-2);

@@ -248,6 +248,13 @@
 				items.push({ kind: 'corsia-trace', id: entry.id, entry });
 				continue;
 			}
+			// Artefatti studio_preview/studio_diagram: card propria in chat, cosi'
+			// i precedenti restano raggiungibili anche con la colonna fissa (R-MI-96).
+			if (entry.kind === 'tool' && (entry.toolName === 'studio_preview' || entry.toolName === 'studio_diagram')) {
+				flushSegment();
+				items.push({ kind: 'corsia-trace', id: entry.id, entry });
+				continue;
+			}
 			if (isExecutionEntry(entry)) {
 				currentSegment.push(entry as ToolGroupEntry);
 			} else {
@@ -967,6 +974,7 @@
 							result={item.entry.result}
 							running={item.entry.running}
 							toolCallId={item.entry.toolCallId}
+							origin={item.entry.origin}
 						/>
 					</RowBoundary>
 				{:else if item.kind === 'system-group'}

@@ -38,8 +38,12 @@
 		IconTrash,
 		IconNewFile,
 		IconNewFolder,
-		IconSearch
+		IconSearch,
+		IconDiff,
+		IconSend
 	} from '#lib/icons.ts';
+	import { copyCompare } from '#lib/compare/copyCompare.svelte.ts';
+	import { openTraySendProjectFile } from '#lib/tray/trayActions.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import { branchDiffStore } from '#lib/git/branchDiff.svelte.ts';
 	import { buildDirStatusMap, remapRepoPaths } from '#lib/git/branchDiffTree.ts';
@@ -848,6 +852,21 @@
 			});
 		}
 
+		if (copyCompare.canCompareWorkspace(projectPath, backend.machine)) {
+			items.push({
+				kind: 'item',
+				label: m.compare_menu_file(),
+				icon: IconDiff,
+				run: () => void copyCompare.openFor(projectPath, relPath, backend.machine)
+			});
+		}
+		items.push({
+			kind: 'item',
+			label: m.tray_menu_send_file(),
+			icon: IconSend,
+			run: () => openTraySendProjectFile(backend.machine, projectPath, relPath, name)
+		});
+
 		items.push(
 			{ kind: 'separator' },
 			{
@@ -1332,6 +1351,23 @@
 				label: m.file_tree_menu_git_diff(),
 				icon: IconGitBranch,
 				run: () => onFileDiff?.(res.path)
+			});
+		}
+
+		if (!res.is_dir) {
+			if (copyCompare.canCompareWorkspace(projectPath, backend.machine)) {
+				items.push({
+					kind: 'item',
+					label: m.compare_menu_file(),
+					icon: IconDiff,
+					run: () => void copyCompare.openFor(projectPath, res.path, backend.machine)
+				});
+			}
+			items.push({
+				kind: 'item',
+				label: m.tray_menu_send_file(),
+				icon: IconSend,
+				run: () => openTraySendProjectFile(backend.machine, projectPath, res.path, res.name)
 			});
 		}
 

@@ -1016,6 +1016,7 @@ export class SocketHub {
 
 		if (msg.type === 'visibility' && typeof msg.visible === 'boolean') {
 			conn.visible = msg.visible;
+			if (msg.visible) this.store.touchDeviceActive(conn.deviceId, Date.now());
 			return;
 		}
 
@@ -1123,6 +1124,8 @@ export class SocketHub {
 			ws.close(CloseCode.protocolError, 'invalid command frame');
 			return;
 		}
+		// R-REM-38: un gesto dal telefono lo rende il dispositivo usato più di recente.
+		this.store.touchDeviceActive(conn.deviceId, Date.now());
 
 		// Comandi che esistono solo sul collegamento fra computer: dal telefono
 		// non c'e' il confinamento di percorsi e ambiti che Rust fa fra computer

@@ -17,6 +17,11 @@
 	import ThinkingBlock from './ThinkingBlock.svelte';
 	import { RevealScheduler } from '../revealScheduler.svelte';
 	import RowBoundary from './RowBoundary.svelte';
+	import { contextMenu } from '#lib/contextMenu.svelte.ts';
+	import { IconPhone } from '#lib/icons.ts';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { isRemoteOrigin } from '#lib/agent/origin.ts';
 
 	let {
 		entry,
@@ -27,6 +32,22 @@
 	} = $props();
 
 	const hooks = agentUiHooks();
+
+	function handleMessageMenu(event: MouseEvent) {
+		if (!hooks.handoffToPhone || !(hooks.canHandoffToPhone?.() ?? true)) return;
+		event.preventDefault();
+		contextMenu.open(event, {
+			label: m.phone_handoff_title(),
+			items: [
+				{
+					kind: 'item',
+					label: m.phone_handoff_open(),
+					icon: IconPhone,
+					run: () => hooks.handoffToPhone?.({ id: entry.id, kind: 'assistant' })
+				}
+			]
+		});
+	}
 
 	const lastBlockIndex = $derived(entry.blocks.length - 1);
 	const lastBlock = $derived(entry.blocks[lastBlockIndex] as Block | undefined);
@@ -289,7 +310,10 @@
 	);
 </script>
 
-<div class="assistant-entry" class:streaming data-assistant-id={entry.id}>
+<div class="assistant-entry" class:streaming data-assistant-id={entry.id} oncontextmenu={handleMessageMenu}>
+	{#if isRemoteOrigin(entry.origin, LOCAL_MACHINE)}
+		<div class="entry-origin"><OriginSeal machine={entry.origin} size={11} /></div>
+	{/if}
 	<!-- Boundary per messaggio (S5-01): un throw nella rivelazione o in un
 	     parser di intelligent-ui ferma questa bolla, non la chat. Il composer e
 	     la bozza non inviata vivono nello stato di Chat, che resta montata. -->
@@ -465,6 +489,13 @@
 		min-width: 0;
 		position: relative;
 		user-select: text;
+	}
+
+	.entry-origin {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		margin-bottom: calc(var(--space-1) * -1);
 	}
 
 	.blocks {

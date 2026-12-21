@@ -16,7 +16,7 @@
 	import ToolFileHeader from '../parts/ToolFileHeader.svelte';
 	import { asRecord, num, resultText, str, type ToolRenderProps } from '../types';
 
-	let { args, result, running = false }: ToolRenderProps = $props();
+	let { args, result, running = false, origin }: ToolRenderProps = $props();
 
 	const details = $derived(asRecord(result?.details));
 	// Mentre e' in corso omp non manda ancora `path`/`file`: solo `args.input`,
@@ -50,10 +50,10 @@
 
 <div class="edit-body">
 	{#if filePath}
-		<ToolFileHeader path={filePath} />
+		<ToolFileHeader path={filePath} {origin} />
 	{/if}
 	{#if diffText}
-		<Diff diff={diffText} />
+		<Diff diff={diffText} {origin} />
 	{:else if running}
 		<LiveNotice label={m.ui_edit_modifica_in_corso_0b2d()} />
 	{:else}

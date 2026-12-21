@@ -17,6 +17,8 @@
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import { escapeDismiss } from '#lib/ui/escapeDismiss.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
+	import EnvironmentDialog from '#lib/components/machines/EnvironmentDialog.svelte';
+	let compare = $state(false);
 
 	let {
 		machines,
@@ -110,9 +112,16 @@
 						{#if !machine.online}<span class="off">{m.machine_indicator_offline()}</span>{/if}
 					</button>
 				{/each}
+				<button type="button" class="row" role="menuitem" onclick={() => { open = false; compare = true; }}>
+					<span class="mark"><IconMonitor /></span>{m.env_title()}
+				</button>
 			</div>
 		{/if}
 	</div>
+{/if}
+
+{#if compare}
+	<EnvironmentDialog {machines} {current} onClose={() => (compare = false)} />
 {/if}
 
 <style>

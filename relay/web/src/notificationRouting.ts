@@ -11,6 +11,8 @@ export interface NotificationTarget {
 	projectId?: string;
 	laneId?: string;
 	requestId?: string;
+	/** R-REM-37: messaggio esatto aperto dal QR. */
+	messageId?: string;
 }
 
 export function navigateToNotificationTarget(target: NotificationTarget): void {
@@ -19,7 +21,8 @@ export function navigateToNotificationTarget(target: NotificationTarget): void {
 	navigation.openChat({
 		hostId: target.hostId,
 		projectId: target.projectId,
-		laneId: target.laneId ?? 'main'
+		laneId: target.laneId ?? 'main',
+		...(target.messageId ? { messageId: target.messageId } : {})
 	});
 }
 
@@ -35,8 +38,13 @@ export function initNotificationRouting(): void {
 	const projectId = params.get('project') ?? undefined;
 	const laneId = params.get('lane') ?? undefined;
 	const requestId = params.get('request') ?? undefined;
+	const messageId = params.get('message') ?? undefined;
+	const handoff = params.get('handoff');
+	if (handoff === 'expired' || handoff === 'unavailable') {
+		navigation.handoffNotice = handoff;
+	}
 
-	if (hostId || projectId || requestId || laneId) {
+	if (hostId || projectId || requestId || laneId || messageId || handoff) {
 		// Prima si pulisce l'indirizzo, poi si apre la chat: la voce di cronologia
 		// della chat non deve essere sovrascritta.
 		const cleanUrl = new URL(window.location.href);
@@ -44,8 +52,10 @@ export function initNotificationRouting(): void {
 		cleanUrl.searchParams.delete('project');
 		cleanUrl.searchParams.delete('lane');
 		cleanUrl.searchParams.delete('request');
+		cleanUrl.searchParams.delete('message');
+		cleanUrl.searchParams.delete('handoff');
 		window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.hash);
-		navigateToNotificationTarget({ hostId, projectId, laneId, requestId });
+		navigateToNotificationTarget({ hostId, projectId, laneId, requestId, messageId });
 	}
 
 	// 2. Ascolto messaggi di focus inviati dal Service Worker a finestre gia' aperte

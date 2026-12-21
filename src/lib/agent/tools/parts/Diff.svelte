@@ -12,7 +12,14 @@
 	// Mai side-by-side: la colonna destra sta intorno a 820px su 1920 e la
 	// griglia deve restare intatta.
 
-	let { diff, maxLines = 400 } = $props<{ diff: string; maxLines?: number }>();
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
+
+	let { diff, maxLines = 400, origin = null } = $props<{
+		diff: string;
+		maxLines?: number;
+		/** Macchina che ha prodotto la modifica (R-MI-96). */
+		origin?: string | null;
+	}>();
 
 	interface DiffRow {
 		sign: '+' | '-' | ' ';
@@ -67,6 +74,7 @@
 	<div class="tally">
 		{#if added > 0}<span class="plus">+{added}</span>{/if}
 		{#if removed > 0}<span class="minus">−{removed}</span>{/if}
+		<OriginSeal machine={origin} size={11} />
 	</div>
 	<div class="body">
 		{#each head as row, index (index)}

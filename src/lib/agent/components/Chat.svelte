@@ -53,6 +53,7 @@
 	import { attachmentsFromImages } from '#lib/components/taskEditorDraft.ts';
 	import type { TaskSeed } from '../taskHandoff.svelte.ts';
 	import CopyDivergenceStrip from './CopyDivergenceStrip.svelte';
+	import ChatReceiptStrip from './ChatReceiptStrip.svelte';
 	import MachineWorkStrip from '#lib/components/machines/MachineWorkStrip.svelte';
 	import type { MachineChoice } from '../machineChoice.ts';
 	import ComposerTray from './ComposerTray.svelte';
@@ -85,6 +86,9 @@
 	import OriginCheckStrip from './OriginCheckStrip.svelte';
 	import MoveDecisionCard from './MoveDecisionCard.svelte';
 	import OutcomeRow from '#lib/ui/OutcomeRow.svelte';
+	import PhoneHandoffDialog from '#lib/remote/PhoneHandoffDialog.svelte';
+	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
+	import { remoteMessageId } from '#lib/remote/chatProjection.ts';
 	import {
 		dismissMoveOutcome,
 		moveDecisionFor,
@@ -217,7 +221,11 @@
 		},
 		switchToTerminal: () => onSwitchToTerminal?.(),
 		openDiagram: (diagram) => onOpenDiagram?.(diagram),
-		openPreview: (filePath) => window.dispatchEvent(new CustomEvent('studio-open-preview',{detail:filePath})),
+		handoffToPhone: (entry) => {
+			handoffMessageId = remoteMessageId(entry);
+		},
+		canHandoffToPhone: () => remoteStore.status.enabled && remoteStore.status.paired,
+		openPreview: (filePath, origin) => window.dispatchEvent(new CustomEvent('studio-open-preview',{detail:{filePath, origin}})),
 		openCommit: (hash) => window.dispatchEvent(new CustomEvent('studio-open-commit',{detail:hash})),
 		openSettings: (section) => window.dispatchEvent(new CustomEvent('studio-open-settings',{detail:section})),
 		branch: {
@@ -233,6 +241,7 @@
 		}
 	});
 
+	let handoffMessageId = $state<string | null>(null);
 	let scrollEl: HTMLElement | null = $state(null);
 	let contentEl: HTMLElement | null = $state(null);
 	let userScrolledUp = $state(false);
@@ -2098,6 +2107,7 @@
 				class:composer-under-ask={session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null}
 			>
 				{#if !readOnly}
+					<ChatReceiptStrip {session} />
 					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
 					<CopyDivergenceStrip
 						projectId={session.projectKey}
@@ -2167,6 +2177,15 @@
 			{session}
 			subagentId={activeSubagentId}
 			onClose={() => (activeSubagentId = null)}
+		/>
+	{/if}
+
+	{#if handoffMessageId}
+		<PhoneHandoffDialog
+			projectId={session.hostProjectId}
+			laneId={session.laneId ?? 'main'}
+			messageId={handoffMessageId}
+			onClose={() => (handoffMessageId = null)}
 		/>
 	{/if}
 </div>

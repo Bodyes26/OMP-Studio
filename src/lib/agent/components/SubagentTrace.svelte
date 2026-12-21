@@ -10,6 +10,7 @@
 	import { buildSubagentTrace } from '../subagentTrace';
 	import { formatElapsed } from '../tools/types';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 
 	let { entry, subagents } = $props<{ entry: ToolEntry; subagents: AgentProgress[] }>();
 	const hooks = agentUiHooks();
@@ -30,6 +31,7 @@
 		<div class="agents-header empty">
 			<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
 			<span class="trace-title" title={entry.intent || m.free_subagents_title()}>{entry.intent || m.free_subagents_title()}</span>
+			<OriginSeal machine={entry.origin} size={11} />
 			{#if trace.failed}
 				<span class="trace-failed">{m.task_row_status_failed()}</span>
 			{:else if trace.live}
@@ -44,6 +46,7 @@
 			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done: trace.done, total: trace.total })}</span>
 		{:else}
 			<span class="trace-title" title={m.chat_v2_trace_subagents_summary({ total: trace.total })}>{m.chat_v2_trace_subagents_summary({ total: trace.total })}</span>
+			<OriginSeal machine={entry.origin} size={11} />
 			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: trace.totalCalls })} · {m.subagent_trace_duration_sum({ duration: formatElapsed(trace.totalMs) })}</span>
 			{#if trace.failed}
 				<span class="trace-failed">{m.task_row_status_failed()}</span>

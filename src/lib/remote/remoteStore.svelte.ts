@@ -1,5 +1,5 @@
-import { remoteBridge, type RemoteStatus } from '#lib/remote/bridge.ts';
-import { normalizePairingCode } from '$remote-protocol';
+import { remoteBridge, type HandoffCode, type HostPhone, type RemoteStatus } from '#lib/remote/bridge.ts';
+import { normalizePairingCode, type RemoteCaptureResult } from '$remote-protocol';
 import { invoke, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 
@@ -175,6 +175,45 @@ export class RemoteStore {
 		} catch (err) {
 			this.actionError = err instanceof Error ? err.message : String(err);
 			return null;
+		}
+	}
+
+	/** R-REM-37: QR monouso per il punto della chat (non è un codice di abbinamento). */
+	async createHandoff(projectId: string, laneId: string, messageId: string): Promise<HandoffCode | null> {
+		this.actionError = null;
+		try {
+			return await this.bridge.createHandoff(projectId, laneId, messageId);
+		} catch (err) {
+			this.actionError = err instanceof Error ? err.message : String(err);
+			return null;
+		}
+	}
+
+	/** R-REM-39: cattura la sola finestra di Studio per il telefono indicato. */
+	async captureStudioWindow(deviceId: string): Promise<RemoteCaptureResult> {
+		return this.bridge.captureStudioWindow(deviceId);
+	}
+
+	/** R-REM-39: telefoni abbinati a questo host con il permesso di cattura locale. */
+	async listPhones(): Promise<HostPhone[] | null> {
+		this.actionError = null;
+		try {
+			return await this.bridge.listPhones();
+		} catch (err) {
+			this.actionError = err instanceof Error ? err.message : String(err);
+			return null;
+		}
+	}
+
+	/** R-REM-39: abilita o revoca la cattura della finestra per un singolo telefono. */
+	async setCapturePermission(deviceId: string, allowed: boolean): Promise<boolean> {
+		this.actionError = null;
+		try {
+			await this.bridge.setCapturePermission(deviceId, allowed);
+			return true;
+		} catch (err) {
+			this.actionError = err instanceof Error ? err.message : String(err);
+			return false;
 		}
 	}
 

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { selectionRail } from '#lib/ui/selectionRail.ts';
 	import { revealEase } from '#lib/agent/motion.ts';
@@ -39,6 +39,7 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 	import { lexMarkdown } from '#lib/agent/markdown.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { renderMermaidSvg, isMermaidFileName, computeMermaidPreviewState } from '#lib/mermaidSvg.ts';
@@ -79,7 +80,8 @@
 		editorDiffRequest,
 		onPreviewRequest,
 		onDirtyFilesChange,
-		readOnly = false
+		readOnly = false,
+		headerExtra
 	} = $props<{
 		projectPath: string;
 		filePaths: string[];
@@ -90,6 +92,8 @@
 		onPreviewRequest?: (filePath: string) => void;
 		onDirtyFilesChange?: (paths: string[]) => void;
 		readOnly?: boolean;
+		/** Controlli extra nella testata (es. Fissa della colonna locale, R-MI-96). */
+		headerExtra?: Snippet;
 	}>();
 	function isSandboxPreviewable(path: string): boolean {
 		return ['html', 'htm', 'jsx', 'tsx'].includes(path.split('.').pop()?.toLowerCase() || '');
@@ -1946,6 +1950,8 @@
 
 		{#if filePath}
 			<div class="header-actions">
+				<OriginSeal machine={backend.machine} size={12} />
+				{@render headerExtra?.()}
 				<!-- Zoom e misure compaiono quando l'immagine e' davvero caricata:
 				     su un file illeggibile i controlli sarebbero morti. -->
 				{#if isImage && !activeFileError && imageInfo}

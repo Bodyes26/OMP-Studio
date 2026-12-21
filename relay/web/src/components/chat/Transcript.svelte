@@ -191,6 +191,8 @@
 					class:turn-boundary={isTurnBoundary}
 					class:after-user={isAfterUser}
 					class:system-tight={isSystemTight}
+					data-message-id={item.kind === 'tool-group' ? undefined : item.message.id}
+					data-message-ids={item.kind === 'tool-group' ? item.messages.map((message) => message.id).join(' ') : undefined}
 				>
 					{#if item.kind === 'user'}
 						<UserMessage message={item.message} {onOpenImage} />
@@ -254,6 +256,18 @@
 	/* Spazio della scrollbar riservato e niente scorrimento orizzontale: la
 	   colonna ha la stessa larghezza con o senza barra (R-REM-27). Sul telefono
 	   la barra e' sovrapposta e lo spazio riservato vale zero. */
+	.entry-row:global(.handoff-target) {
+		outline: 2px solid var(--brand);
+		outline-offset: 6px;
+		border-radius: var(--radius-md);
+		animation: handoff-pulse 1.6s var(--ease-out);
+	}
+
+	@keyframes handoff-pulse {
+		0% { background: color-mix(in srgb, var(--brand) 14%, transparent); }
+		100% { background: transparent; }
+	}
+
 	.scroll-area {
 		flex: 1;
 		min-height: 0;

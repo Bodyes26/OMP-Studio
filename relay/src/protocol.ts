@@ -81,7 +81,8 @@ export const FEATURES = [
 	'task_options',
 	'dispatch_confirm',
 	'quota_refresh',
-	'task_delivery'
+	'task_delivery',
+	'phone_capture'
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
@@ -499,6 +500,12 @@ export interface HostState {
 	 * (RV-R6). Assente dagli host precedenti, che quindi non offrono la scelta.
 	 */
 	linkPeerIds?: string[];
+	/**
+	 * Inattività dell'utente al computer (`system_idle_seconds`, R-REM-38):
+	 * il relay la usa per preferire il telefono raggiungibile dopo dieci minuti
+	 * di inattività dei computer. Assente dagli host precedenti.
+	 */
+	activity?: { idleSeconds: number | null };
 }
 
 // ---------------------------------------------------------------------------
@@ -663,7 +670,13 @@ export type RemoteCommand =
 	| { kind: 'session_history'; projectId: string; sessionId: string; before: string | null; limit: number }
 	| { kind: 'mark_session_seen'; projectId: string; laneId: string | null; sessionId: string; completionId: string }
 	/** Contenuto completo dell'anteprima del messaggio `messageId` (tool con `artifact.content: null`). */
-	| { kind: 'get_artifact'; projectId: string; laneId: string | null; messageId: string };
+	| { kind: 'get_artifact'; projectId: string; laneId: string | null; messageId: string }
+	/**
+	 * Cattura singola della finestra di Studio richiesta dal telefono sbloccato
+	 * (R-REM-39). Il permesso è abilitato sul desktop per singolo dispositivo;
+	 * l'immagine torna solo nel risultato e il relay non la conserva.
+	 */
+	| { kind: 'capture_studio_window' };
 
 /** Funzione che una macchina deve dichiarare perche' il comando le arrivi. */
 export const COMMAND_FEATURE: Record<RemoteCommand['kind'], Feature> = {
@@ -699,7 +712,8 @@ export const COMMAND_FEATURE: Record<RemoteCommand['kind'], Feature> = {
 	list_sessions: 'fleet',
 	session_history: 'fleet',
 	mark_session_seen: 'fleet',
-	get_artifact: 'artifacts'
+	get_artifact: 'artifacts',
+	capture_studio_window: 'phone_capture'
 };
 
 /**
@@ -937,8 +951,17 @@ export interface RemoteCommandData {
 	session_history: RemoteChatPage;
 	mark_session_seen: { success: true };
 	get_artifact: { artifact: RemoteArtifact };
+	capture_studio_window: RemoteCaptureResult;
 	/** `lane` è il record della corsia come lo salva l'host; `archive` ne restituisce l'esito. */
 	lane_action: { lane?: Record<string, unknown>; outcome?: Record<string, unknown> };
+}
+
+/** Immagine di una singola cattura della finestra di Studio (R-REM-39, mai salvata sul relay). */
+export interface RemoteCaptureResult {
+	mimeType: string;
+	/** Immagine in base64, già ridimensionata sotto il tetto del frame. */
+	data: string;
+	capturedAt: number;
 }
 
 export interface RemotePromptImage {
@@ -1116,8 +1139,42 @@ export const API = {
 	hostMailbox: '/v1/host/mailbox',
 	mailbox: '/v1/mailbox/',
 	/** R-MI-52: l'host revoca un telefono abbinato a lui. */
-	hostDevices: '/v1/host/devices/'
+	hostDevices: '/v1/host/devices/',
+	/** R-MI-52/R-REM-39: elenco dei telefoni abbinati a questo host. */
+	hostDeviceList: '/v1/host/devices',
+	/** R-REM-37: l'host crea un QR monouso per il punto della chat. */
+	hostHandoff: '/v1/host/handoff',
+	/** R-REM-37: pagina aperta dalla fotocamera del telefono. */
+	handoffPage: '/h/'
 } as const;
+
+/** R-REM-37: validità del QR monouso per il punto della chat. */
+export const HANDOFF_TTL_MS = 2 * 60_000;
+
+export interface HandoffCreateRequest {
+	projectId: string;
+	laneId: string;
+	messageId: string;
+}
+
+export interface HandoffCreateResponse {
+	/** Token monouso (anche dentro l'URL); non è un codice di abbinamento. */
+	token: string;
+	/** URL da disegnare nel QR. */
+	url: string;
+	expiresAt: number;
+}
+
+export interface HostDeviceItem extends DeviceInfo {
+	createdAt: number;
+	lastSeenAt: number | null;
+	lastActiveAt: number | null;
+	captureAllowed?: boolean;
+}
+
+export interface HostDevicesResponse {
+	devices: HostDeviceItem[];
+}
 
 /** R-MI-55: validita' del deposito del codice corto, uguale a quella dei codici. */
 export const MAILBOX_TTL_MS = 10 * 60_000;
@@ -1302,8 +1359,10 @@ export interface PushNotificationPayload {
 		projectId?: string;
 		laneId?: string;
 		requestId?: string;
-		type?: 'attention' | 'quota' | 'idle' | string;
+		type?: 'attention' | 'quota' | 'idle' | 'dismiss' | string;
 		url?: string;
+		/** R-REM-38: tag della notifica da ritirare quando la richiesta è già risolta altrove. */
+		dismissTag?: string;
 		/**
 		 * Contenuto strutturato della notifica: il relay lo ricompone nella lingua
 		 * dichiarata dalla sottoscrizione al momento dell'invio (`pushText.ts`).

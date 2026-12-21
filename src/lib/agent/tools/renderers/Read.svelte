@@ -18,7 +18,7 @@
 		type ToolRenderProps
 	} from '../types';
 
-	let { args, result }: ToolRenderProps = $props();
+	let { args, result, origin }: ToolRenderProps = $props();
 
 	const details = $derived(asRecord(result?.details));
 	const meta = $derived(asRecord(details?.meta));
@@ -80,6 +80,7 @@
 			path={pathSelector.path}
 			line={pathSelector.line}
 			meta={sizeFormatted || (totalLines !== undefined ? m.chat_lines_count({ count: totalLines }) : undefined)}
+			{origin}
 		/>
 	{:else if sourceValue}
 		<div class="source-header">

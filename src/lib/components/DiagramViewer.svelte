@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { onMount } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import { renderMermaidSvg } from '#lib/mermaidSvg.ts';
 	import { IconClose, IconZoomIn, IconZoomOut, IconDownload, IconFileImage, IconCheck } from '#lib/icons.ts';
 	import { onThemeChange, tokenHex } from '#lib/theme.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 
 	// Il diagramma arriva gia' instradato nella superficie della corsia
 	// (`initialDiagram`, laneSurfaces.ts): questo componente non ascolta piu'
@@ -16,13 +17,18 @@
 	// firma finche' il contenitore li passa.
 	let {
 		initialDiagram = null,
-		onClose
+		onClose,
+		origin = null,
+		headerExtra
 	}: {
 		projectPath: string;
 		initialDiagram?: DiagramPayload | null;
 		laneId?: string | null;
 		projectId?: string | null;
 		onClose?: () => void;
+		/** Macchina che ha prodotto il diagramma (R-MI-96); `null` se non nota. */
+		origin?: string | null;
+		headerExtra?: Snippet;
 	} = $props();
 
 	interface DiagramPayload {
@@ -281,6 +287,8 @@
 	<div class="diagram-toolbar">
 		<span class="diagram-title" title={diagram?.title}>{diagram?.title ?? m.diagram_default_title()}</span>
 		<span class="toolbar-spacer"></span>
+		<OriginSeal machine={origin} size={12} />
+		{@render headerExtra?.()}
 		{#if diagram}
 			<Tooltip text={m.viewer_fit_tip_shortcut()} placement="bottom">
 				<button type="button" class="ui-button ui-button-ghost" onclick={fitToView}>{m.viewer_fit()}</button>

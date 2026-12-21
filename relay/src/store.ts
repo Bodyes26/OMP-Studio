@@ -24,6 +24,8 @@ export const MAX_PUSH_SUBSCRIPTIONS_PER_DEVICE = 5;
 export const MAX_DEFERRED_PER_HOST = 20;
 /** Anteprima del prompt mostrata nella PWA per un lavoro in attesa. */
 export const DEFERRED_PROMPT_PREVIEW = 200;
+/** R-REM-37: quanti QR per il punto della chat possono restare validi insieme per host. */
+export const MAX_ACTIVE_HANDOFF_CODES_PER_HOST = 10;
 
 export interface HostRecord {
 	id: string;
@@ -91,6 +93,14 @@ interface RawDeviceRow {
 	last_seen_at: number | null;
 	session_hash: string;
 	revoked: number;
+	last_active_at?: number | null;
+}
+
+interface HandoffTarget {
+	hostId: string;
+	projectId: string;
+	laneId: string;
+	messageId: string;
 }
 
 /**
@@ -241,6 +251,29 @@ export class RelayStore {
 			}
 			this.db.run('PRAGMA user_version = 5;');
 		}
+		if (currentVersion < 6) {
+			// R-REM-37: QR monouso per il punto della chat (solo hash del token,
+			// destinazione e scadenza; nessun contenuto della conversazione).
+			// R-REM-38: ultimo uso reale del dispositivo per scegliere il più recente.
+			this.db.run(`
+				CREATE TABLE IF NOT EXISTS handoff_codes (
+					token_hash TEXT PRIMARY KEY,
+					host_id TEXT NOT NULL,
+					project_id TEXT NOT NULL,
+					lane_id TEXT NOT NULL,
+					message_id TEXT NOT NULL,
+					expires_at INTEGER NOT NULL
+				);
+				CREATE INDEX IF NOT EXISTS idx_handoff_host ON handoff_codes (host_id, expires_at);
+			`);
+			const deviceColumns = this.db
+				.query<{ name: string }, []>('PRAGMA table_info(devices);')
+				.all();
+			if (!deviceColumns.some((column) => column.name === 'last_active_at')) {
+				this.db.run('ALTER TABLE devices ADD COLUMN last_active_at INTEGER;');
+			}
+			this.db.run('PRAGMA user_version = 6;');
+		}
 	}
 
 	/**
@@ -280,6 +313,60 @@ export class RelayStore {
 	touchDevice(id: string, now: number): void {
 		if (this.closed) return;
 		this.db.query('UPDATE devices SET last_seen_at = ? WHERE id = ?;').run(now, id);
+	}
+
+	/**
+	 * R-REM-38: il dispositivo è stato usato (app in primo piano o gesto).
+	 * Distinto dalla sola connessione: un telefono in tasca resta collegato
+	 * senza essere «l'ultimo usato».
+	 */
+	touchDeviceActive(id: string, now: number): void {
+		if (this.closed) return;
+		this.db
+			.query('UPDATE devices SET last_active_at = ?, last_seen_at = ? WHERE id = ?;')
+			.run(now, now, id);
+	}
+
+	/** Telefoni abbinati a un host (per l'abilitazione della cattura sul desktop). */
+	listDevicesForHost(hostId: string): Array<{
+		id: string;
+		name: string;
+		createdAt: number;
+		lastSeenAt: number | null;
+		lastActiveAt: number | null;
+	}> {
+		if (this.closed) return [];
+		const rows = this.db
+			.query<RawDeviceRow, [string]>(
+				'SELECT * FROM devices WHERE host_id = ? AND revoked = 0 ORDER BY created_at ASC;'
+			)
+			.all(hostId);
+		return rows.map((row) => ({
+			id: row.id,
+			name: row.name,
+			createdAt: row.created_at,
+			lastSeenAt: row.last_seen_at,
+			lastActiveAt: row.last_active_at ?? row.last_seen_at
+		}));
+	}
+
+	/** Tutti i dispositivi attivi con l'ultimo uso, per scegliere il destinatario di un avviso. */
+	listDevicesWithActivity(): Array<{
+		id: string;
+		name: string;
+		lastActiveAt: number | null;
+		lastSeenAt: number | null;
+	}> {
+		if (this.closed) return [];
+		const rows = this.db
+			.query<RawDeviceRow, []>('SELECT * FROM devices WHERE revoked = 0;')
+			.all();
+		return rows.map((row) => ({
+			id: row.id,
+			name: row.name,
+			lastActiveAt: row.last_active_at ?? null,
+			lastSeenAt: row.last_seen_at
+		}));
 	}
 
 	/**
@@ -401,6 +488,7 @@ export class RelayStore {
 		// Alla revoca l'outbox non ha piu' destinatario: senza questa pulizia le
 		// righe resterebbero per sempre (R-REM-22).
 		this.db.query('DELETE FROM deferred_commands WHERE host_id = ?;').run(hostId);
+		this.db.query('DELETE FROM handoff_codes WHERE host_id = ?;').run(hostId);
 		// RV-R3: i codici telefono che questo host aveva coniato valgono solo
 		// finche' l'host esiste. Consumarli qui evita che una credenziale host
 		// compromessa lasci 10 minuti di sessioni complete dopo la revoca.
@@ -589,6 +677,71 @@ export class RelayStore {
 		return res.changes;
 	}
 
+	// -------------------------------------------------------------------------
+	// QR monouso per il punto della chat (R-REM-37)
+	// -------------------------------------------------------------------------
+
+	/** Salva il QR monouso. Oltre il tetto per host rifiuta il nuovo. */
+	createHandoffCode(
+		tokenHash: string,
+		hostId: string,
+		projectId: string,
+		laneId: string,
+		messageId: string,
+		expiresAt: number,
+		now: number
+	): boolean {
+		if (this.closed) return false;
+		this.pruneHandoffCodes(now);
+		const count = this.db
+			.query<{ count: number }, [string, number]>(
+				'SELECT COUNT(*) as count FROM handoff_codes WHERE host_id = ? AND expires_at > ?;'
+			)
+			.get(hostId, now);
+		if ((count?.count ?? 0) >= MAX_ACTIVE_HANDOFF_CODES_PER_HOST) return false;
+		this.db
+			.query(
+				'INSERT INTO handoff_codes (token_hash, host_id, project_id, lane_id, message_id, expires_at) VALUES (?, ?, ?, ?, ?, ?);'
+			)
+			.run(tokenHash, hostId, projectId, laneId, messageId, expiresAt);
+		return true;
+	}
+
+	/**
+	 * Consuma il QR una sola volta: `DELETE ... RETURNING` è atomico, quindi
+	 * due scansioni simultanee non aprono entrambe il messaggio. Un token
+	 * scaduto viene comunque rimosso e risulta non valido.
+	 */
+	consumeHandoffCode(tokenHash: string, now: number): HandoffTarget | null {
+		if (this.closed) return null;
+		const row = this.db
+			.query<
+				{
+					host_id: string;
+					project_id: string;
+					lane_id: string;
+					message_id: string;
+					expires_at: number;
+				},
+				[string]
+			>(
+				'DELETE FROM handoff_codes WHERE token_hash = ? RETURNING host_id, project_id, lane_id, message_id, expires_at;'
+			)
+			.get(tokenHash);
+		if (!row || row.expires_at <= now) return null;
+		return {
+			hostId: row.host_id,
+			projectId: row.project_id,
+			laneId: row.lane_id,
+			messageId: row.message_id
+		};
+	}
+
+	pruneHandoffCodes(now: number): number {
+		if (this.closed) return 0;
+		return this.db.query('DELETE FROM handoff_codes WHERE expires_at <= ?;').run(now).changes;
+	}
+
 	/** Salva un codice di abbinamento temporaneo. */
 	createPairingCode(codeHash: string, kind: PairingKind, createdByDevice: string | null, expiresAt: number): void {
 		this.db
@@ -704,6 +857,7 @@ export class RelayStore {
 	prunePairingCodes(now: number): number {
 		if (this.closed) return 0;
 		const res = this.db.query('DELETE FROM pairing_codes WHERE used_at IS NOT NULL OR expires_at <= ?;').run(now);
+		this.pruneHandoffCodes(now);
 		return res.changes;
 	}
 

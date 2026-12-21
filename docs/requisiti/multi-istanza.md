@@ -1036,6 +1036,18 @@ L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'a
 7. **S74 / R-MI-99** (Q15–17). Consiglio solo per indisponibilità, requisito mancante o dubbio concreto; confronto su richiesta di compatibilità e versioni, senza carico né memoria. Rispettare la destinazione scelta; indicare dati non verificabili senza cambiare macchina. Diagnosi locale ordinata per problema, con prova visiva dei simboli e WebView, ipotesi distinte dai riscontri e rimedi non applicati. Percorsi degli strumenti solo in locale. Anteprima del rapporto prima della copia, senza credenziali, valori privati o percorsi personali. Provare un lavoro Windows con PC offline e Mac incompatibile, poi il rientro del PC e un font mancante.
 8. **S75 / R-MI-100** (Q18–19). Cercare solo tra cartelle note e radici indicate. Confrontare identità locale, repository, ramo e commit: lo stesso origin da solo non identifica il clone. Sempre anteprima e conferma, anche per un candidato unico. Selezione separata di tessera, collegamenti allo storico e riferimenti alla coda locale. Task recuperati fermi fino alla riattivazione esplicita. Annulla ripristina i collegamenti senza cancellare lavoro successivo. Provare due cloni, cambio volume, macchina assente e annullamento: nessuna modifica al repository, alle sessioni omp o alla macchina assente.
 
+### Verifiche del 2026-12-21 — S69–S75
+
+Implementati, non chiusi sul percorso fisico: PC Windows irraggiungibile. Le prove con registri e IPC simulati non dimostrano l'esecuzione tra postazioni reali.
+
+- **R-MI-94:** `execution-guard.test.ts` e `link::guard` superati: contesa simultanea, rami distinti, coda, annullamento e conferma offline, scelta al rientro. Da verificare la stessa chat tra copie autonome.
+- **R-MI-95:** `chat-receipts*.test.ts`, `chat_receipts` e `tasks-store.test.ts` superati: esito incerto, riavvio del deposito, conferma senza reinvio, messaggi uguali, allegati, scarto e scadenza. Da provare la perdita di connessione durante una consegna reale.
+- **R-MI-96:** `local-view-pin.test.ts` e `remote-surface-events.test.ts` superati. WebKit con IPC simulato: due arrivi, apertura della seconda anteprima, prima ancora disponibile, ripresa automatica. Da provare con `build.log` e riconnessione.
+- **R-MI-97–98:** `copy-compare.test.ts`, `tray.test.ts`, `copy_compare` e `tray` superati: maiuscole, assenza e accesso negato, contenuti copiati, annullamento, soglia e scadenza, nessuna sovrascrittura. Da provare confronto, ritiro e allegato su due computer.
+- **R-MI-99:** `workstation.test.ts` e `workstation` superati. WebKit con IPC simulato: Mac incompatibile, suggerimento del PC, terza macchina irraggiungibile, diagnosi del font mancante, rapporto senza percorsi. Da verificare il rientro del PC reale.
+- **R-MI-100:** `project-relink.test.ts` e `projects::relink` superati. WebKit con IPC simulato: due candidati, primo commit diverso non selezionabile, anteprima con tre scelte prima della conferma. Da provare cambio volume e annullamento sul percorso nativo.
+- **R-REM-37–39:** prove distinte nel registro `remote-mobile.md`.
+
 ## Correzioni del 2026-11-20 (revisione del codice)
 
 Revisione per lettura del codice di tutta la funzione (rapporto della sessione, 25 voci) e correzione in un unico lavoro, su richiesta dell'utente del 2026-11-20: «ok parti dalla risoluzione dei bug, elenco completo». Nessun requisito cambia: le correzioni riportano il codice ai requisiti esistenti. Nessuna prova con due macchine reali.

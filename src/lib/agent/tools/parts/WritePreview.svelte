@@ -14,11 +14,13 @@
 	let {
 		path,
 		kind,
-		content
+		content,
+		origin = null
 	}: {
 		path: string;
 		kind: 'svg' | 'mermaid';
 		content: string;
+		origin?: string | null;
 	} = $props();
 
 	const name = $derived(path.split(/[\\/]/).pop() ?? path);
@@ -27,7 +29,7 @@
 </script>
 
 <figure class="write-preview">
-	<figcaption><ToolFileHeader {path} /></figcaption>
+	<figcaption><ToolFileHeader {path} {origin} /></figcaption>
 	{#if kind === 'svg'}
 		<div class="svg-frame">
 			<SvgPreview {content} title={name} />

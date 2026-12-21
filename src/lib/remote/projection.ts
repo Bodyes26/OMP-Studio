@@ -156,6 +156,8 @@ export interface BuildHostStateInput {
 	 * non collegate fra loro non possono scambiarsi un lavoro.
 	 */
 	linkPeerIds?: string[];
+	/** R-REM-38: inattività dell'utente al computer (secondi), per il relay. */
+	activity?: { idleSeconds: number | null };
 	rolesMap?: Readonly<Record<string, string>>;
 	knownSelectors?: ReadonlySet<string>;
 	dispatchConfirmationsForProject?: (projectId: string) => RemoteDispatchConfirmation[] | undefined;
@@ -712,6 +714,7 @@ export function buildHostState(input: BuildHostStateInput): HostState {
 		// Macchine collegate a questa (RV-R6): la PWA le confronta fra le copie
 		// prima di proporre una scelta di macchina. Sempre presente, anche
 		// vuoto: la PWA distingue «nessun peer» da «host vecchio, campo assente».
-		linkPeerIds: input.linkPeerIds ?? []
+		linkPeerIds: input.linkPeerIds ?? [],
+		...(input.activity ? { activity: input.activity } : {})
 	};
 }

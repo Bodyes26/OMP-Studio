@@ -11,6 +11,7 @@ import { RateLimiter } from './ratelimit.ts';
 import { CLOSE_UNAUTHORIZED, SocketHub, type RelayWsData } from './sockets.ts';
 import { RelayStore } from './store.ts';
 
+import { chooseNotificationTarget } from './notificationTarget.ts';
 import { PushSender } from './pushSender.ts';
 import { HostSnapshotTriggerDetector } from './triggers.ts';
 import { getOrCreateVapidKeys } from './vapid.ts';
@@ -59,11 +60,27 @@ export function startRelay(config: RelayConfigInput): RelayServer {
 
 	let socketHub: SocketHub;
 	const triggerDetector = new HostSnapshotTriggerDetector(store, {
-		onNotification(payload) {
-			if (pushSender) {
-				const skipDeviceIds = socketHub.getActiveVisibleDeviceIds();
-				pushSender.send(payload, { skipDeviceIds }).catch(() => {});
-			}
+		onNotification(payload, context) {
+			if (!pushSender) return;
+			const visibleDeviceIds = socketHub.getActiveVisibleDeviceIds();
+			const pushDeviceIds = new Set(store.getAllPushSubscriptions().map((subscription) => subscription.deviceId));
+			const target = chooseNotificationTarget({
+				payload,
+				state: context.state,
+				pushDeviceIds,
+				visibleDeviceIds,
+				devices: store.listDevicesWithActivity(),
+				now: Date.now()
+			});
+			if (target.skip) return;
+			const dismiss = payload.data?.type === 'dismiss';
+			pushSender
+				.send(payload, {
+					skipDeviceIds: dismiss ? new Set<string>() : visibleDeviceIds,
+					...(target.targetDeviceId ? { targetDeviceId: target.targetDeviceId } : {}),
+					...(dismiss ? { bypassRateLimit: true } : {})
+				})
+				.catch(() => {});
 		}
 	});
 

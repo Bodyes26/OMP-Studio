@@ -8,6 +8,7 @@ mod config;
 mod protocol;
 mod access;
 mod activity;
+mod guard;
 mod relay;
 mod depot;
 mod direct;
@@ -74,6 +75,9 @@ pub(crate) fn path_outside_roots(key: &str) -> String {
 fn command_timeout(command: &str) -> Duration {
     match command {
         "run_task" | "respond_dispatch" => ACTION_TIMEOUT,
+        // S69, R-MI-94: lo scambio dei reclami precede l'avvio vero e non
+        // deve tenere l'utente in attesa cinque minuti su un peer bloccato.
+        "execution_guard" => Duration::from_secs(5),
         _ => REQUEST_TIMEOUT,
     }
 }
@@ -632,6 +636,9 @@ struct Runtime {
     relay_check: tokio::sync::Notify,
     /// Cosa stanno facendo le sessioni aperte da un'altra macchina (R-MI-18).
     pub(crate) activity: activity::SharedActivity,
+    /// Reclami di esecuzione per progetto e ramo, locali e dei peer (S69,
+    /// R-MI-94). Vive qui per essere serializzato su un lock solo.
+    guard: guard::ExecutionGuard,
     /// Macchine viste in rete locale, solo mentre la scoperta e' accesa
     /// (R-MI-54). Annuncio e ascolto vivono dentro `discovery`.
     discovery: Mutex<Option<discovery::Session>>,
@@ -779,6 +786,7 @@ impl LinkManager {
             relay_reachable: Mutex::new(None),
             relay_check: tokio::sync::Notify::new(),
             activity: Arc::new(activity::Activity::default()),
+            guard: guard::ExecutionGuard::default(),
             discovery: Mutex::new(None),
             pairs: Mutex::new(HashMap::new()),
             endpoint_relay: Mutex::new(String::new()),
@@ -800,6 +808,23 @@ impl LinkManager {
 }
 
 impl Runtime {
+    /// Azione `execution_guard` (S69, R-MI-94): il registro vive qui, non
+    /// nella finestra. Le richieste di un peer usano l'id autenticato come
+    /// proprietario dei reclami; la finestra locale passa `peer = None`.
+    pub(super) fn guard_action(&self, peer: Option<&str>, command: &Value) -> Result<Value, String> {
+        let action = command.get("action").cloned().unwrap_or_else(|| json!({}));
+        let snapshot = match peer {
+            Some(id) => self.guard.apply_peer(id, &action)?,
+            None => self.guard.apply_local(&action)?,
+        };
+        // `from` dice chi ha provocato l'aggiornamento: la finestra usa
+        // l'id del peer per rimpiazzare i suoi reclami, senza scambiarli con
+        // quelli di altre macchine.
+        let event = json!({ "from": peer.unwrap_or("local"), "snapshot": &snapshot });
+        let _ = self.app.emit_to("main", "link:execution-guard", event);
+        serde_json::to_value(snapshot).map_err(|error| error.to_string())
+    }
+
     fn status(&self) -> Result<LinkStatus, String> {
         let config = self.config.lock();
         let connections = self.connections.lock();

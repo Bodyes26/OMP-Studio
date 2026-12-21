@@ -5,6 +5,7 @@
 	const backend = useProjectBackend();
 	const { invoke } = backend;
 	import { fetchSessionsList, type SessionEntry } from '#lib/agent/sessionsList.ts';
+	import { projectRelink } from '#lib/stores/projectRelink.svelte.ts';
 	import { invoke as backendInvoke, listen, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import {
 		cachedSessionCopies,
@@ -260,9 +261,29 @@
 		const q = customQuery !== undefined ? customQuery : untrack(() => query);
 		try {
 			const others = reachableCopies(copies).filter((copy) => copy.machineId !== backend.machine);
-			const readLocal = q.trim()
-				? invoke<SessionEntry[]>('sessions_search', { query: q.trim(), projectPath: target })
-				: fetchSessionsList(target, backend.machine);
+			// R-MI-100: lo storico di un progetto ricollegato comprende, in sola
+			// lettura, anche le sessioni rimaste sotto il percorso precedente.
+			const localPaths = backend.machine === LOCAL_MACHINE
+				? projectRelink.historyPathsFor(target)
+				: [target];
+			const readOne = (path: string): Promise<SessionEntry[]> =>
+				q.trim()
+					? invoke<SessionEntry[]>('sessions_search', { query: q.trim(), projectPath: path })
+					: fetchSessionsList(path, backend.machine);
+			const readLocal = Promise.all(localPaths.map((path) => readOne(path).catch(() => []))).then(
+				(groups) => {
+					const seen = new Set<string>();
+					const entries: SessionEntry[] = [];
+					for (const group of groups) {
+						for (const entry of group) {
+							if (seen.has(entry.id)) continue;
+							seen.add(entry.id);
+							entries.push(entry);
+						}
+					}
+					return entries;
+				}
+			);
 			// Le copie remote si interrogano in parallelo; una macchina che non
 			// risponde non deve togliere lo storico di casa.
 			const remoteReads = others.map((copy) =>

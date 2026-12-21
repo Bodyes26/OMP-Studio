@@ -40,6 +40,32 @@
 		if (theme) applyTheme(theme);
 	});
 
+	// R-REM-38: una richiesta già risolta altrove non deve restare nella
+	// tendina delle notifiche. Se il ritiro push non è arrivato (telefono
+	// offline) si chiude qui appena Remote torna in primo piano.
+	$effect(() => {
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || typeof Notification === 'undefined') return;
+		const live = new Set<string>();
+		for (const entry of Object.values(connection.hostStates)) {
+			for (const project of entry.state.projects ?? []) {
+				for (const attention of project.attention ?? []) {
+					if (attention.requestId) live.add(attention.requestId);
+				}
+			}
+		}
+		void navigator.serviceWorker.ready
+			.then((registration) => registration.getNotifications())
+			.then((notifications) => {
+				for (const notification of notifications) {
+					const data = notification.data as { type?: string; requestId?: string } | null;
+					if (data?.type === 'attention' && data.requestId && !live.has(data.requestId)) {
+						notification.close();
+					}
+				}
+			})
+			.catch(() => {});
+	});
+
 	const isPaired = $derived(connection.status !== 'unpaired' && connection.status !== 'checking');
 	const chatRoute = $derived(isPaired ? navigation.chat : null);
 </script>
@@ -48,6 +74,15 @@
 
 <div class="app-layout" class:is-paired={isPaired} class:has-chat={Boolean(chatRoute)}>
 	<div class="status-bar-backdrop" aria-hidden="true"></div>
+
+	{#if navigation.handoffNotice}
+		<div class="handoff-notice" role="status">
+			<span>{navigation.handoffNotice === 'expired' ? t('handoffExpired') : t('handoffUnavailable')}</span>
+			<button type="button" class="ui-button ui-button-ghost" onclick={() => (navigation.handoffNotice = null)}>
+				{t('close')}
+			</button>
+		</div>
+	{/if}
 
 	<div class="list-pane">
 		<OfflineBanner />
@@ -121,6 +156,25 @@
 	 * pieno del fondo (basta che sia alta almeno 6px, larga oltre l'80% e a meno
 	 * di 4px dal bordo).
 	 */
+	.handoff-notice {
+		position: fixed;
+		top: calc(env(safe-area-inset-top, 0px) + 10px);
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 220;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		max-width: calc(100vw - 24px);
+		padding: 8px 10px 8px 14px;
+		background: var(--bg-overlay);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-full);
+		box-shadow: var(--shadow-overlay);
+		font-size: var(--text-caption);
+		color: var(--ink);
+	}
+
 	.status-bar-backdrop {
 		display: none;
 	}

@@ -23,7 +23,8 @@
 		RemoteComposerCatalog,
 		RemotePromptImage,
 		RemoteLane,
-		RemoteProject
+		RemoteProject,
+		RemoteCaptureResult
 	} from '../../../../src/protocol.ts';
 	import { applyChatEvent, applyChatPage } from '../../chat/merge.ts';
 	import { getLaneStatus, getLaneSummary } from '../../projectHelpers.ts';
@@ -695,6 +696,28 @@
 		}
 	}
 
+	let capturing = $state(false);
+
+	async function handleCaptureWindow(): Promise<void> {
+		if (capturing) return;
+		capturing = true;
+		errorMessage = null;
+		sheet = null;
+		try {
+			const result = (await connection.sendCommand(route.hostId, {
+				kind: 'capture_studio_window'
+			})) as RemoteCaptureResult | undefined;
+			if (!result || typeof result.data !== 'string' || !result.data) {
+				throw new Error(t('chatCaptureFailed'));
+			}
+			openImageModal(`data:${result.mimeType || 'image/jpeg'};base64,${result.data}`, result.mimeType);
+		} catch (err: unknown) {
+			errorMessage = messageOf(err, t('chatCaptureFailed'));
+		} finally {
+			capturing = false;
+		}
+	}
+
 	async function handleStop(): Promise<void> {
 		errorMessage = null;
 		try {
@@ -724,6 +747,53 @@
 			unlisten();
 		};
 	});
+
+	// R-REM-37: il QR dal desktop apre il messaggio esatto. Se non è nella
+	// prima pagina si caricano le precedenti finché non compare.
+	let focusToken = 0;
+	$effect(() => {
+		const target = route.messageId;
+		if (!target || !historyReady) {
+			focusToken++;
+			return;
+		}
+		const token = ++focusToken;
+		void focusHandoffMessage(target, token);
+	});
+
+	function findHandoffMessage(target: string): HTMLElement | null {
+		const rows = document.querySelectorAll<HTMLElement>('[data-message-id], [data-message-ids]');
+		for (const row of rows) {
+			if (row.dataset.messageId === target) return row;
+			if ((row.dataset.messageIds ?? '').split(/\s+/).includes(target)) return row;
+		}
+		return null;
+	}
+
+	async function focusHandoffMessage(target: string, token: number): Promise<void> {
+		for (let attempt = 0; attempt < 40; attempt++) {
+			if (token !== focusToken) return;
+			await tick();
+			if (token !== focusToken) return;
+			const existing = findHandoffMessage(target);
+			if (existing) {
+				transcriptRef?.reveal(existing, 'center');
+				existing.classList.remove('handoff-target');
+				void existing.offsetWidth;
+				existing.classList.add('handoff-target');
+				window.setTimeout(() => existing.classList.remove('handoff-target'), 2200);
+				return;
+			}
+			if (loadingOlder || loadingHistory) {
+				const wait = Promise.withResolvers<void>();
+				window.setTimeout(wait.resolve, 80);
+				await wait.promise;
+				continue;
+			}
+			if (!beforeCursor) return;
+			await loadOlderMessages();
+		}
+	}
 
 	// --- Navigazione fra rami e chiusure ------------------------------------------
 	function openLane(laneId: string): void {
@@ -762,7 +832,7 @@
 	const hasOtherLanes = $derived((project?.lanes.length ?? 0) > 1);
 
 	const menuItems = $derived.by(() => {
-		const items: Array<{ id: 'new' | 'branches' | 'history' | 'quota'; label: string }> = [];
+		const items: Array<{ id: 'new' | 'branches' | 'history' | 'quota' | 'capture'; label: string }> = [];
 		if (project && hostFeatures.includes('task_edit')) items.push({ id: 'new', label: t('chatMenuNewWork') });
 		if (hasOtherLanes) items.push({ id: 'branches', label: t('chatMenuBranches') });
 		const canHistory = (chatGroup?.copies ?? []).some((copy: ProjectCopy) =>
@@ -770,6 +840,9 @@
 		);
 		if (viewProject && canHistory) items.push({ id: 'history', label: t('chatMenuHistory') });
 		if (hostState?.quota) items.push({ id: 'quota', label: t('chatMenuQuota') });
+		if (hostFeatures.includes('phone_capture') && hostOnline) {
+			items.push({ id: 'capture', label: t('chatMenuCapture') });
+		}
 		return items;
 	});
 
@@ -782,10 +855,14 @@
 		sheet = null;
 	}
 
-	function pickMenu(id: 'new' | 'branches' | 'history' | 'quota'): void {
+	function pickMenu(id: 'new' | 'branches' | 'history' | 'quota' | 'capture'): void {
 		if (id === 'new') {
 			sheet = null;
 			workSheet.openNew({ hostId: route.hostId, projectId: route.projectId });
+			return;
+		}
+		if (id === 'capture') {
+			void handleCaptureWindow();
 			return;
 		}
 		sheet = id;

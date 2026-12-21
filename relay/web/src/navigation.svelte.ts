@@ -10,6 +10,8 @@ export interface LiveChatRoute {
 	projectId: string;
 	/** `main` per la Principale, o id della corsia. */
 	laneId: string;
+	/** R-REM-37: messaggio esatto da aprire (QR dal desktop). */
+	messageId?: string;
 	isHistory?: false;
 }
 
@@ -47,6 +49,7 @@ function routeFromState(state: unknown): ChatRoute | null {
 			hostId: c.hostId,
 			projectId: c.projectId,
 			laneId: c.laneId,
+			...(typeof c.messageId === 'string' && c.messageId ? { messageId: c.messageId } : {}),
 			isHistory: false
 		};
 	}
@@ -62,6 +65,8 @@ function isPreviewInState(state: unknown): boolean {
 class Navigation {
 	chat = $state<ChatRoute | null>(null);
 	previewOpen = $state<boolean>(false);
+	/** R-REM-37: esito dell'apertura di un QR (scaduto o telefono non abbinato). */
+	handoffNotice = $state<'expired' | 'unavailable' | null>(null);
 
 	private previewCloseHandlers = new Set<() => void>();
 
@@ -96,7 +101,9 @@ class Navigation {
 			current &&
 			current.hostId === route.hostId &&
 			current.projectId === route.projectId &&
-			((!route.isHistory && !current.isHistory && current.laneId === route.laneId) ||
+			((!route.isHistory && !current.isHistory &&
+				current.laneId === route.laneId &&
+				(current.messageId ?? null) === (route.messageId ?? null)) ||
 				(route.isHistory && current.isHistory && current.sessionId === route.sessionId))
 		) {
 			return;
@@ -114,6 +121,7 @@ class Navigation {
 					hostId: route.hostId,
 					projectId: route.projectId,
 					laneId: route.laneId,
+					...(route.messageId ? { messageId: route.messageId } : {}),
 					isHistory: false
 				};
 

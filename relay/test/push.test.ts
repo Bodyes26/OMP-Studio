@@ -548,10 +548,12 @@ describe('Rilevamento Trigger (HostSnapshotTriggerDetector)', () => {
 
 			detector.processSnapshot(hostId, 'MacBook Pro', makeState([projectWithAttention]));
 			expect(fired.length).toBe(1);
-			expect(fired[0].title).toBe('MacBook Pro · Progetto Alpha');
-			// Resa predefinita in inglese: la lingua si applica per dispositivo all'invio.
-			expect(fired[0].body).toContain('Procedere con l eliminazione?');
-			expect(fired[0].body).toContain('question');
+			// R-REM-38: sul blocco schermo solo il testo generico, senza domanda
+			// né progetto; resa predefinita in inglese, la lingua si applica all'invio.
+			expect(fired[0].title).toBe('Studio');
+			expect(fired[0].body).toBe('requests a reply');
+			expect(JSON.stringify(fired[0])).not.toContain('Procedere');
+			expect(JSON.stringify(fired[0])).not.toContain('Progetto Alpha');
 			expect(fired[0].data?.requestId).toBe('req-new-question');
 
 			// Stato 3: stesso snapshot con la stessa richiesta (dedupe)

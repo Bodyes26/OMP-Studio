@@ -43,6 +43,10 @@ export type IdentityKind = 'origin' | 'root-commit';
 export interface KnownCopyIdentity {
 	repoSlug?: string | null;
 	rootCommit?: string | null;
+	/** Ultimo ramo noto: serve al ricollegamento di un progetto spostato (R-MI-100). */
+	branch?: string | null;
+	/** Ultimo commit corrente noto (R-MI-100). */
+	headCommit?: string | null;
 }
 
 /**

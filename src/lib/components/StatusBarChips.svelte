@@ -14,6 +14,7 @@
 	import { contextMenu } from '#lib/contextMenu.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import MachinesPopover from './machines/MachinesPopover.svelte';
+	import FileToolsHost from './FileToolsHost.svelte';
 	import { IconPin, IconRemote, IconMonitor, IconTerminal, IconRefresh } from '#lib/icons.ts';
 
 	// Companion, coda globale e macchine riguardano tutta l'app, non il
@@ -164,6 +165,10 @@
 	</Tooltip>
 	<MachinesPopover open={machinesOpen} anchor={machinesAnchor} onClose={() => (machinesOpen = false)} />
 {/if}
+
+<!-- Vassoio temporaneo e confronto fra copie (S72): montati una volta sola,
+     accanto al chip delle macchine. -->
+<FileToolsHost />
 
 {#if controlledMachine && projectMachine?.id !== controlledMachine.id}
 	<Tooltip text={m.statusbar_machine_chip_title({ name: controlledMachine.name })} placement="top">

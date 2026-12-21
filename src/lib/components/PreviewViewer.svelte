@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack, onDestroy } from 'svelte';
+	import { untrack, onDestroy, type Snippet } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { invoke as invokeLocal, LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
@@ -25,6 +25,7 @@
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
 	import { loadPreview } from './previewLoad';
 	import PreviewFrameStatus from './PreviewFrameStatus.svelte';
+	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 	const backend = useProjectBackend();
 	const { invoke, listen } = backend;
 
@@ -32,12 +33,17 @@
 		projectPath,
 		filePath,
 		revision = 0,
-		onClose
+		onClose,
+		origin = null,
+		headerExtra
 	}: {
 		projectPath: string;
 		filePath: string;
 		revision?: number;
 		onClose?: () => void;
+		/** Macchina che ha prodotto l'anteprima (R-MI-96); `null` se non nota. */
+		origin?: string | null;
+		headerExtra?: Snippet;
 	} = $props();
 
 	let rawContent = $state('');
@@ -522,6 +528,9 @@
 		{/if}
 
 		<span class="toolbar-spacer"></span>
+
+		<OriginSeal machine={origin} size={12} />
+		{@render headerExtra?.()}
 
 		<Tooltip text={m.ui_previewviewer_copia_il_codice_sorgente_negli_appunti_3dc5()} placement="bottom">
 			<button

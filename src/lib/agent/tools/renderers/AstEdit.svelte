@@ -20,7 +20,7 @@
 		type ToolRenderProps
 	} from '../types';
 
-	let { args, result }: ToolRenderProps = $props();
+	let { args, result, origin }: ToolRenderProps = $props();
 
 	const details = $derived(asRecord(result?.details));
 	const ops = $derived(recordList(args.ops));
@@ -59,7 +59,7 @@
 	{/if}
 
 	{#if diff}
-		<Diff {diff} />
+		<Diff {diff} {origin} />
 	{/if}
 
 	{#if text}

@@ -11,7 +11,7 @@
 	import ToolFileHeader from '../parts/ToolFileHeader.svelte';
 	import { asRecord, formatDecimal, resultText, str, type ToolRenderProps } from '../types';
 
-	let { args, result }: ToolRenderProps = $props();
+	let { args, result, origin }: ToolRenderProps = $props();
 
 	const details = $derived(asRecord(result?.details));
 	const filePath = $derived(
@@ -52,7 +52,7 @@
 
 <div class="write-body">
 	{#if filePath}
-		<ToolFileHeader path={filePath} meta={writtenBytesLabel} />
+		<ToolFileHeader path={filePath} meta={writtenBytesLabel} {origin} />
 	{/if}
 	{#if metaRows.length > 0}
 		<KeyValue rows={metaRows} />

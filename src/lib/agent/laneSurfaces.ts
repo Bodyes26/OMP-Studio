@@ -41,7 +41,12 @@ export interface LanePreviewPayload {
 export interface LaneSurfaceState {
 	surface: LaneCenterSurface;
 	diagramPayload: LaneDiagramPayload | null;
+	/** Macchina che ha prodotto il diagramma; `null` per dati storici o locali. */
+	diagramOrigin?: string | null;
 	previewFile: string | null;
+	previewTitle?: string | null;
+	/** Macchina che ha prodotto l'anteprima; `null` per dati storici o locali. */
+	previewOrigin?: string | null;
 	previewRevision: number;
 }
 
@@ -53,7 +58,10 @@ export function createDefaultLaneSurface(): LaneSurfaceState {
 	return {
 		surface: 'editor',
 		diagramPayload: null,
+		diagramOrigin: null,
 		previewFile: null,
+		previewTitle: null,
+		previewOrigin: null,
 		previewRevision: 0
 	};
 }
@@ -108,25 +116,41 @@ export class LaneSurfaceManager {
 		this.touch();
 	}
 
-	setLaneDiagram(projectId: string, laneId: string, payload: LaneDiagramPayload): void {
+	setLaneDiagram(
+		projectId: string,
+		laneId: string,
+		payload: LaneDiagramPayload,
+		origin?: string | null
+	): void {
 		const key = surfaceKey(projectId, laneId);
 		const current = this.getLaneSurface(projectId, laneId);
 		this.surfaces[key] = {
 			surface: 'diagram',
 			diagramPayload: payload,
+			diagramOrigin: origin ?? null,
 			previewFile: null,
+			previewTitle: current.previewTitle ?? null,
+			previewOrigin: current.previewOrigin ?? null,
 			previewRevision: current.previewRevision ?? 0
 		};
 		this.touch();
 	}
 
-	setLanePreview(projectId: string, laneId: string, filePath: string): void {
+	setLanePreview(
+		projectId: string,
+		laneId: string,
+		filePath: string,
+		options: { title?: string | null; origin?: string | null } = {}
+	): void {
 		const key = surfaceKey(projectId, laneId);
 		const current = this.getLaneSurface(projectId, laneId);
 		this.surfaces[key] = {
 			surface: 'preview',
 			diagramPayload: null,
+			diagramOrigin: null,
 			previewFile: filePath,
+			previewTitle: options.title ?? null,
+			previewOrigin: options.origin ?? null,
 			previewRevision: (current.previewRevision ?? 0) + 1
 		};
 		this.touch();
@@ -170,7 +194,8 @@ export class LaneSurfaceManager {
 
 	routeDiagramEvent(
 		payload: LaneDiagramPayload,
-		context: LaneResolutionContext
+		context: LaneResolutionContext,
+		origin?: string | null
 	): { handled: boolean; targetProjectId?: string; targetLaneId?: string; isAmbiguous?: boolean } {
 		const target: LaneEventTarget = {
 			projectId: payload.project_id ?? null,
@@ -184,7 +209,7 @@ export class LaneSurfaceManager {
 			return { handled: false, isAmbiguous: resolution.isAmbiguous };
 		}
 
-		this.setLaneDiagram(resolution.projectId, resolution.laneId, payload);
+		this.setLaneDiagram(resolution.projectId, resolution.laneId, payload, origin);
 		return {
 			handled: true,
 			targetProjectId: resolution.projectId,
@@ -194,7 +219,8 @@ export class LaneSurfaceManager {
 
 	routePreviewEvent(
 		payload: LanePreviewPayload,
-		context: LaneResolutionContext
+		context: LaneResolutionContext,
+		origin?: string | null
 	): { handled: boolean; targetProjectId?: string; targetLaneId?: string; isAmbiguous?: boolean } {
 		const target: LaneEventTarget = {
 			projectId: payload.project_id ?? null,
@@ -208,7 +234,10 @@ export class LaneSurfaceManager {
 			return { handled: false, isAmbiguous: resolution.isAmbiguous };
 		}
 
-		this.setLanePreview(resolution.projectId, resolution.laneId, payload.file_path);
+		this.setLanePreview(resolution.projectId, resolution.laneId, payload.file_path, {
+			title: payload.title ?? null,
+			origin: origin ?? null
+		});
 		return {
 			handled: true,
 			targetProjectId: resolution.projectId,

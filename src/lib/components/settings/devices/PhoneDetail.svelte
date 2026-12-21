@@ -12,11 +12,47 @@
 	import type { DeviceInfo } from '$remote-protocol';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import Switch from '#lib/ui/Switch.svelte';
+	import type { HostPhone } from '#lib/remote/bridge.ts';
 
 	let { client, name }: { client: DeviceInfo | null; name: string } = $props();
 
 	const relayConnected = $derived(remoteStore.status.connection === 'connected');
 	const present = $derived(client !== null);
+
+	// R-REM-39: abilitazione preventiva e revocabile della cattura della sola
+	// finestra di Studio, per questo singolo telefono.
+	let phones = $state<HostPhone[]>([]);
+	let savingPermission = $state(false);
+	let permissionError = $state('');
+	const hostPhone = $derived(client ? phones.find((phone) => phone.id === client.id) ?? null : null);
+
+	$effect(() => {
+		if (!client) {
+			phones = [];
+			return;
+		}
+		void loadPhones();
+	});
+
+	async function loadPhones(): Promise<void> {
+		const list = await remoteStore.listPhones();
+		if (list) phones = list;
+	}
+
+	async function toggleCapture(allowed: boolean): Promise<void> {
+		const phone = hostPhone;
+		if (!phone || savingPermission) return;
+		savingPermission = true;
+		permissionError = '';
+		const ok = await remoteStore.setCapturePermission(phone.id, allowed);
+		if (ok) {
+			phones = phones.map((row) => (row.id === phone.id ? { ...row, captureAllowed: allowed } : row));
+		} else {
+			permissionError = remoteStore.actionError ?? m.devices_generic_error();
+		}
+		savingPermission = false;
+	}
 
 	let confirming = $state(false);
 	/** Disconnessione in volo: il dialogo lo dice e si chiude solo con l'esito (R-MI-88). */
@@ -63,6 +99,23 @@
 				<span class="fact">{m.devices_server_label()}</span>
 				<span class="mono">{remoteStore.status.relayUrl}</span>
 			</span>
+		{/if}
+		{#if hostPhone}
+			<div class="capture-permission">
+				<div class="capture-row">
+					<span class="fact">{m.phone_capture_title()}</span>
+					<Switch
+						checked={hostPhone.captureAllowed}
+						disabled={savingPermission}
+						label={m.phone_capture_enable()}
+						onChange={(allowed) => void toggleCapture(allowed)}
+					/>
+				</div>
+				<p class="hint">{m.phone_capture_hint()}</p>
+				{#if permissionError}
+					<p class="field-error" role="alert">{permissionError}</p>
+				{/if}
+			</div>
 		{/if}
 	</div>
 
@@ -166,5 +219,21 @@
 		margin: 8px 0 0;
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
+	}
+
+	.capture-permission {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding-top: 8px;
+		border-top: 1px solid var(--line);
+	}
+
+	.capture-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		font-size: var(--text-caption);
 	}
 </style>

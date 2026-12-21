@@ -18,7 +18,7 @@
 		type ToolRenderProps
 	} from '../types';
 
-	let { name, args, result }: ToolRenderProps = $props();
+	let { name, args, result, origin }: ToolRenderProps = $props();
 
 	const reason = $derived(
 		str(args.reason) ?? str(args.content) ?? str(args.text) ?? str(args.message) ?? str(args.slug) ?? ''
@@ -66,7 +66,7 @@
 
 <div class="resolve-body">
 	{#if targetPath}
-		<ToolFileHeader path={targetPath} action={`${m.ui_filetree_file_8635()}:`} />
+		<ToolFileHeader path={targetPath} action={`${m.ui_filetree_file_8635()}:`} {origin} />
 	{/if}
 
 	{#if reason}

@@ -21,7 +21,7 @@
 		type ToolRenderProps
 	} from '../types';
 
-	let { args, result }: ToolRenderProps = $props();
+	let { args, result, origin }: ToolRenderProps = $props();
 
 	const path = $derived(str(args.path) ?? '');
 	const question = $derived(str(args.question) ?? '');
@@ -50,7 +50,7 @@
 	{/if}
 
 	{#if isFilePath}
-		<ToolFileHeader {path} />
+		<ToolFileHeader {path} {origin} />
 	{/if}
 
 	{#if question}

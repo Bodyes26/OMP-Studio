@@ -5,6 +5,7 @@ import type { LaneRecord } from '#lib/stores/lanePersistence.ts';
 import type { LinkDecision } from '#lib/stores/linkDecisions.ts';
 import { createMainLane, projectId as toProjectId, type CanonicalProjectPath } from '#lib/types/lanes.ts';
 import { readPanelGeometries } from '#lib/panelGeometry.ts';
+import type { ExecutionChoice, ExecutionClaim } from '#lib/stores/executionGuard.ts';
 
 /**
  * Cosa una macchina ha aperto in una corsia (IMP-011): i file nell'editor e
@@ -71,6 +72,14 @@ export interface DesktopHostSnapshot {
 	 * non lo manda: chi legge non inventa nulla e non mostra la sezione.
 	 */
 	openItems?: OpenItemsProject[];
+	/**
+	 * Reclami di esecuzione attivi su questa macchina (S69, R-MI-94): restano
+	 * nell'ultimo snapshot anche a macchina spenta, cosi' il ramo non viene
+	 * considerato libero finche' non torna e conferma la fine del lavoro.
+	 */
+	executionClaims?: ExecutionClaim[];
+	/** Scelte di conflitto note (S69): viaggiano con lo snapshot. */
+	executionChoices?: ExecutionChoice[];
 }
 
 /** Ciò che manda una macchina con una versione incompatibile (R-MI-10). */

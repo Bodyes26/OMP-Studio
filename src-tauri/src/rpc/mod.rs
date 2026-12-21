@@ -1358,6 +1358,32 @@ struct ReaderLoopArgs {
     abort_signal: Arc<AtomicBool>,
     session_id: Arc<Mutex<Option<String>>>,
     stats: Arc<RpcStats>,
+    /// Destinazione della sessione per le ricevute d'ammissione (R-MI-95).
+    receipt_target: crate::chat_receipts::PromptReceiptTarget,
+}
+
+/// Registra sul Mac la conferma di ammissione di omp per un invio `prompt`
+/// correlato dal suo id (R-MI-95). Solo l'id, la destinazione e l'esito: il
+/// testo del prompt non viene letto né conservato.
+fn note_prompt_receipt(
+    line: &str,
+    target: &crate::chat_receipts::PromptReceiptTarget,
+    session_id: &Arc<Mutex<Option<String>>>,
+) {
+    if !line.contains("\"response\"") || !line.contains("\"prompt\"") {
+        return;
+    }
+    let Ok(response) = serde_json::from_str::<ResponsePeek>(line) else {
+        return;
+    };
+    if response.command.as_deref() != Some("prompt") {
+        return;
+    }
+    let (Some(id), Some(success)) = (response.id.as_deref(), response.success) else {
+        return;
+    };
+    let session = session_id.lock().clone();
+    crate::chat_receipts::record_prompt_response(target, session.as_deref(), id, success);
 }
 
 fn reader_loop(args: ReaderLoopArgs) {
@@ -1373,6 +1399,7 @@ fn reader_loop(args: ReaderLoopArgs) {
         abort_signal,
         session_id,
         stats,
+        receipt_target,
     } = args;
     let mut reader = BufReader::with_capacity(1 << 16, stdout);
     let mut raw = Vec::with_capacity(1 << 16);
@@ -1412,6 +1439,7 @@ fn reader_loop(args: ReaderLoopArgs) {
         if line.contains("\"rpc_chunk\"") {
             match reassemble(line, &mut assembly) {
                 Ok(Some(logical)) => {
+                    note_prompt_receipt(&logical, &receipt_target, &session_id);
                     dispatch(
                         &logical,
                         &progress,
@@ -1440,6 +1468,7 @@ fn reader_loop(args: ReaderLoopArgs) {
             assembly = None;
         }
 
+        note_prompt_receipt(line, &receipt_target, &session_id);
         dispatch(
             line,
             &progress,
@@ -2493,6 +2522,11 @@ pub(crate) fn open_main_session(
             abort_signal,
             session_id: session_id_slot,
             stats,
+            receipt_target: crate::chat_receipts::PromptReceiptTarget {
+                project_id: project_id.clone(),
+                lane_id: lane_id.clone(),
+                cwd: launch_cwd.clone(),
+            },
         });
     });
 
@@ -2981,6 +3015,16 @@ pub(crate) fn open_lab_session(
         });
     }
 
+    // Il thread lettore vive quanto il processo: la destinazione della
+    // ricevuta (R-MI-95) deve possedere le stringhe, non prendere in prestito
+    // gli argomenti di questa funzione.
+    let receipt_project_id = if effective_project_id.is_empty() {
+        None
+    } else {
+        Some(effective_project_id.to_string())
+    };
+    let receipt_lane_id = wanted_lane_id.map(str::to_string);
+    let receipt_cwd = resolved_ws_str.clone();
     let sessions = manager.sessions.clone();
     let reader_tail = stderr_tail.clone();
     thread::spawn(move || {
@@ -2996,6 +3040,11 @@ pub(crate) fn open_lab_session(
             abort_signal,
             session_id: session_id_slot,
             stats,
+            receipt_target: crate::chat_receipts::PromptReceiptTarget {
+                project_id: receipt_project_id,
+                lane_id: receipt_lane_id,
+                cwd: receipt_cwd,
+            },
         });
     });
 
@@ -4114,6 +4163,7 @@ mod tests {
             abort_signal,
             session_id,
             stats,
+            receipt_target: Default::default(),
         });
         assert!(sessions.lock().is_empty());
         assert!(!config.exists(), "overlay temporaneo rimasto su disco");

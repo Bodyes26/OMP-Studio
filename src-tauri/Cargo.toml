@@ -56,6 +56,9 @@ uuid = { version = "1", features = ["v4"] }
 # chunk e' base64 e va decodificato in Rust, non nel webview.
 base64 = "0.22"
 sha2 = "0.10"
+# R-REM-39: la cattura della singola finestra per il telefono viene ridotta e
+# ricodificata JPEG per restare sotto il tetto del frame del relay.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Riconoscimento delle famiglie di modelli del setup (`setup_roles`): pattern
 # ancorati e nominali, compilati una volta sola.
 regex = "1"

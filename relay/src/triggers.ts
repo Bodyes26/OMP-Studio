@@ -22,9 +22,14 @@ import type {
 import { renderPushText } from './pushText.ts';
 import type { RelayStore } from './store.ts';
 
+export interface TriggerContext {
+	hostId: string;
+	state: HostState;
+}
+
 export interface TriggerDetectorOptions {
 	debounceMs?: number;
-	onNotification: (payload: PushNotificationPayload) => void;
+	onNotification: (payload: PushNotificationPayload, context: TriggerContext) => void;
 }
 
 export const DEFAULT_LANE_IDLE_DEBOUNCE_MS = 3_000;
@@ -34,7 +39,7 @@ export class HostSnapshotTriggerDetector {
 	private readonly seenRequestIds = new Set<string>();
 	private readonly idleDebounceTimers = new Map<string, Timer>();
 	private readonly debounceMs: number;
-	private readonly onNotification: (payload: PushNotificationPayload) => void;
+	private readonly onNotification: (payload: PushNotificationPayload, context: TriggerContext) => void;
 
 	constructor(
 		private readonly store: RelayStore,
@@ -92,7 +97,7 @@ export class HostSnapshotTriggerDetector {
 					body: notice.body,
 					tag: `actions-${hostId}-${notice.id}`,
 					data: { type: 'actions', hostId, projectId: project.id }
-				});
+				}, { hostId, state: newState });
 			}
 		}
 		this.checkQuotaBlocks(hostId, hostName, prevState, newState);
@@ -111,11 +116,33 @@ export class HostSnapshotTriggerDetector {
 		prevState: HostState,
 		newState: HostState
 	): void {
-		const prevAttentionIds = new Set<string>();
+		const prevAttention = new Map<string, { quota: boolean }>();
 		for (const p of prevState.projects) {
 			for (const att of p.attention) {
-				prevAttentionIds.add(att.requestId);
+				prevAttention.set(att.requestId, { quota: Boolean(att.quotaBlocked) });
 			}
+		}
+		const currentAttentionIds = new Set<string>();
+		for (const p of newState.projects) {
+			for (const att of p.attention) {
+				currentAttentionIds.add(att.requestId);
+			}
+		}
+		// R-REM-38: una richiesta risolta altrove (Mac, altro telefono) ritira
+		// l'avviso se il dispositivo lo riceve; se è offline resta la notifica,
+		// ma quando riapre Remote lo stato corrente non ha più la richiesta.
+		for (const [requestId, info] of prevAttention) {
+			if (currentAttentionIds.has(requestId)) continue;
+			const tag = `${info.quota ? 'quota' : 'att'}-${requestId}`;
+			this.onNotification(
+				{
+					title: 'Studio',
+					body: '',
+					tag,
+					data: { hostId, type: 'dismiss', dismissTag: tag }
+				},
+				{ hostId, state: newState }
+			);
 		}
 
 		for (const project of newState.projects) {
@@ -124,14 +151,14 @@ export class HostSnapshotTriggerDetector {
 				if (att.quotaBlocked) continue;
 
 				// Transizione: deve essere una richiesta non presente nello snapshot precedente e non ancora notificata
-				if (!prevAttentionIds.has(att.requestId) && !this.seenRequestIds.has(att.requestId)) {
+				if (!prevAttention.has(att.requestId) && !this.seenRequestIds.has(att.requestId)) {
 					this.seenRequestIds.add(att.requestId);
 
+					// R-REM-38: sul blocco schermo solo «Studio richiede una risposta»;
+					// domanda, progetto e azioni arrivano in Remote dopo lo sblocco.
 					const text: PushNotificationText = {
 						kind: 'attention',
-						hostName,
-						projectName: project.name,
-						question: att.form?.title || att.title || att.message || null
+						hostName
 					};
 					const payload: PushNotificationPayload = {
 						...renderPushText(text, 'en'),
@@ -146,7 +173,7 @@ export class HostSnapshotTriggerDetector {
 						}
 					};
 
-					this.onNotification(payload);
+					this.onNotification(payload, { hostId, state: newState });
 				}
 			}
 		}
@@ -197,7 +224,7 @@ export class HostSnapshotTriggerDetector {
 							}
 						};
 
-						this.onNotification(payload);
+						this.onNotification(payload, { hostId, state: newState });
 					}
 				}
 			}
@@ -253,7 +280,7 @@ export class HostSnapshotTriggerDetector {
 							}
 						};
 
-						this.onNotification(payload);
+						this.onNotification(payload, { hostId, state: newState });
 					}
 				}
 			}
@@ -326,7 +353,7 @@ export class HostSnapshotTriggerDetector {
 							}
 						};
 
-						this.onNotification(payload);
+						this.onNotification(payload, { hostId, state: newState });
 					}, this.debounceMs);
 
 					timer.unref?.();

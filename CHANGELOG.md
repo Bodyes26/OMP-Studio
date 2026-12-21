@@ -13,6 +13,11 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Postazioni (R-MI-94–95)** — Segui il lavoro già attivo sul ramo e scegli quale proseguire se due avvii entrano in conflitto. Se manca la conferma di un messaggio, verifica l’esito o recupera la bozza entro 24 ore senza reinviarlo automaticamente.
+- **Vista e file (R-MI-96–98)** — Fissa la colonna locale mentre arrivano anteprime, confronta file tra copie senza sincronizzarli e passa file, testo o foto nel vassoio temporaneo (25 MB, 30 minuti).
+- **Remote (R-REM-37–39)** — Apri un messaggio sul telefono abbinato con un QR monouso, ricevi avvisi discreti e autorizza per singolo telefono una cattura della sola finestra di Studio su macOS e Windows.
+- **Diagnosi e recupero (R-MI-99–100)** — Confronta strumenti e versioni senza cambiare postazione. Ricollega una cartella spostata scegliendo tessera, storico e coda, con anteprima e possibilità di annullare.
+
 - **Ask (ASK-015–031)** — Rispondi una domanda alla volta o espandi tutto, usa la riga rapida per Sì/No e vota le idee con carte scorrevoli. Puoi correggere le scelte dal riepilogo, allegare note e foto o chiedere un chiarimento senza dare il consenso. Scegli con i tasti 1–9 indicati su ogni opzione; passando da una domanda all’altra quella attiva resta al centro. I consigli non sono preselezionati e l’invio resta esplicito.
 
 - **Git e storico** riunisce lavori, sessioni e commit con ricerca comune, mostra i cambi di ramo e lascia Pull e Push a portata di mano. Coda si apre direttamente; Regole e skill e Progetto e diario sono nel menu `…` (RAM-023, RAM-024, RAM-027).

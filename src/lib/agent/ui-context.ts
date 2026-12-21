@@ -18,7 +18,7 @@ export interface AgentUiHooks {
 	 * Facoltativo: dove manca, chi lo usa ripiega su `openFile`.
 	 */
 	openDiff?(path: string): void;
-	openPreview?(filePath: string): void;
+	openPreview?(filePath: string, origin?: string | null): void;
 	openCommit?(hash: string): void;
 	openSettings?(section?: string): void;
 	/** Apre un'immagine base64 nel visualizzatore esistente. */
@@ -30,7 +30,14 @@ export interface AgentUiHooks {
 	/** Passa alla scheda TERMINAL di questo progetto. */
 	switchToTerminal(): void;
 	/** Apre un diagramma Mermaid sulla Whiteboard centrale di Studio. */
-	openDiagram?(diagram: { title?: string; mermaid: string }): void;
+	openDiagram?(diagram: { title?: string; mermaid: string; origin?: string | null }): void;
+	/**
+	 * R-REM-37: apre il QR monouso per portare il punto della chat sul telefono
+	 * già abbinato. Assente fuori da una chat o col controllo remoto spento.
+	 */
+	handoffToPhone?(entry: { id: number; kind: string; toolCallId?: string }): void;
+	/** Vero solo quando il controllo remoto è acceso e abbinato. */
+	canHandoffToPhone?(): boolean;
 	/**
 	 * Diramazioni dai messaggi del transcript. Opzionali: fuori dalla chat
 	 * (cassetto dei subagenti, test) le voci di menu non compaiono.

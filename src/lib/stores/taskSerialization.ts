@@ -402,6 +402,20 @@ export interface PersistedTaskState {
 	 * senza conservare `receipts`. Chiave `progetto::deliveryId`.
 	 */
 	deliveries?: Record<string, PersistedDelivery>;
+	/**
+	 * Collegamenti alla coda locale dopo un ricollegamento (R-MI-100): chiave
+	 * del nuovo percorso → chiavi dei percorsi precedenti. Reversibili: non
+	 * spostano ne' cancellano task.
+	 */
+	queueAliases?: Record<string, string[]>;
+	/** Task recuperati fermi dopo un ricollegamento (R-MI-100), per progetto. */
+	relinkFrozen?: Record<string, RelinkFreezeRecord[]>;
+}
+
+export interface RelinkFreezeRecord {
+	taskId: string;
+	addedManual?: boolean;
+	markedMissed?: boolean;
 }
 
 export interface PersistedDelivery {
@@ -622,6 +636,31 @@ export function parsePersistedState(value: unknown): PersistedTaskState | null {
 	}
 
 	// Specchio delle consegne (R-MI-15): sezione propria dello store globale.
+	const queueAliases: Record<string, string[]> = {};
+	if (record.queueAliases && typeof record.queueAliases === 'object') {
+		for (const [key, value] of Object.entries(record.queueAliases as Record<string, unknown>)) {
+			if (!key.trim() || !Array.isArray(value)) continue;
+			const paths = value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0);
+			if (paths.length > 0) queueAliases[key] = paths;
+		}
+	}
+
+	const relinkFrozen: NonNullable<PersistedTaskState['relinkFrozen']> = {};
+	if (record.relinkFrozen && typeof record.relinkFrozen === 'object') {
+		for (const [key, value] of Object.entries(record.relinkFrozen as Record<string, unknown>)) {
+			if (!key.trim() || !Array.isArray(value)) continue;
+			const rows = value
+				.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+				.filter((entry) => typeof entry.taskId === 'string' && entry.taskId.trim().length > 0)
+				.map((entry): RelinkFreezeRecord => ({
+					taskId: entry.taskId as string,
+					addedManual: entry.addedManual === true ? true : undefined,
+					markedMissed: entry.markedMissed === true ? true : undefined
+				}));
+			if (rows.length > 0) relinkFrozen[key] = rows;
+		}
+	}
+
 	const deliveries: NonNullable<PersistedTaskState['deliveries']> = {};
 	if (record.deliveries && typeof record.deliveries === 'object') {
 		for (const [deliveryKey, value] of Object.entries(record.deliveries as Record<string, unknown>)) {
@@ -636,7 +675,7 @@ export function parsePersistedState(value: unknown): PersistedTaskState | null {
 		}
 	}
 
-	return { tasks, origins, views, removed, remoteQueues, deliveries };
+	return { tasks, origins, views, removed, remoteQueues, deliveries, queueAliases, relinkFrozen };
 }
 
 /**

@@ -34,6 +34,8 @@ import { invoke } from '#lib/backend/ipc.ts';
 import type { DesktopHostSnapshot } from '#lib/backend/host.ts';
 import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
 import { collectLocalOpenItems } from '#lib/stores/openItemsSnapshot.ts';
+import { executionGuardStore } from '#lib/stores/executionGuardStore.svelte.ts';
+import { executionClaimsForSnapshot, executionChoicesForSnapshot } from '#lib/stores/executionGuardRuntime.ts';
 
 export interface RemoteProjectionOptions {
 	getCandidateTaskId?: (projectId: string) => string | null;
@@ -74,6 +76,19 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 	const unlistenTheme = onThemeChange(() => {
 		themeAnchors = getCurrentAnchors();
 	});
+	// R-REM-38: inattività reale dell'utente al computer. Il relay la usa per
+	// preferire il telefono raggiungibile dopo dieci minuti; nessun sensore.
+	let desktopIdleSeconds = $state<number | null>(null);
+	const pollIdle = () => {
+		if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+		void invoke<number | null>('system_idle_seconds')
+			.then((value) => {
+				desktopIdleSeconds = typeof value === 'number' ? value : null;
+			})
+			.catch(() => {});
+	};
+	pollIdle();
+	const idleTimer = setInterval(pollIdle, 30_000);
 	const cleanupRoot = $effect.root(() => {
 		$effect(() => {
 			const enabled = remoteStore.status.enabled;
@@ -239,6 +254,7 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				linkPeerIds: linkStore.status.enabled
 					? linkStore.status.peers.map((peer) => peer.id)
 					: [],
+				activity: { idleSeconds: desktopIdleSeconds },
 				rolesMap,
 				knownSelectors,
 				dispatchConfirmationsForProject: (pId) => dispatchConfirmationsStore.getConfirmationsForProject(pId)
@@ -257,6 +273,11 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			// macchina le vede senza rifare l'apertura. Viaggiano i percorsi
 			// relativi, non il contenuto dei file.
 			const openItems = collectLocalOpenItems(projects);
+			// S69, R-MI-94: reclami di esecuzione locali e scelte note viaggiano
+			// nello snapshot; la versione rende l'effetto dipendente dai cambi.
+			void executionGuardStore.version;
+			const executionClaims = executionClaimsForSnapshot();
+			const executionChoices = executionChoicesForSnapshot();
 			// Stato per corsia (F9): le sessioni delle corsie non principali non
 			// arrivano al viewer per altra via, quindi badge e heads-up delle
 			// corsie remote in background si reggono su questo riepilogo. Si parte
@@ -299,7 +320,9 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				state: hostState,
 				// Decisioni «stesso progetto / diversi» per le altre macchine (R-MI-44).
 				linkDecisions: projectLinks.shared(),
-				openItems
+				openItems,
+				executionClaims,
+				executionChoices
 			};
 			const desktopJson = desktopEnabled ? JSON.stringify(desktopState) : '';
 			// I canali sono indipendenti. Aggiungere i dati per il telefono
@@ -332,6 +355,7 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 	});
 
 	return () => {
+		clearInterval(idleTimer);
 		publisher.reset();
 		cleanupRoot();
 		unlistenTheme();

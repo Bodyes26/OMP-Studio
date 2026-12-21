@@ -161,6 +161,14 @@ commands.allow = [
 ]
 
 [[permission]]
+identifier = "allow-project-relink"
+description = "Ricerca in sola lettura di progetti spostati fra cartelle note e radici indicate (R-MI-100)"
+commands.allow = [
+    "project_relink_scan",
+    "project_paths_check"
+]
+
+[[permission]]
 identifier = "allow-usage-and-sessions"
 description = "Pannello consumi e storico sessioni in sola lettura dai database di omp"
 commands.allow = [
@@ -248,6 +256,8 @@ commands.allow = [
     "detect_project_roots",
     "setup_apply_config",
     "setup_detect_tools",
+    "workstation_versions",
+    "workstation_local_report",
     "setup_progress_get",
     "setup_progress_set",
     "setup_propose_roles"
@@ -430,6 +440,33 @@ commands.allow = [
 ]
 
 [[permission]]
+identifier = "allow-chat-receipts"
+description = "Ricevute d'ammissione della chat sull'host e bozze recuperabili sulla macchina di invio (R-MI-95)"
+commands.allow = [
+    "chat_receipt_lookup",
+    "chat_draft_save",
+    "chat_draft_list",
+    "chat_draft_delete"
+]
+
+[[permission]]
+identifier = "allow-copy-compare-tray"
+description = "Confronto in sola lettura fra copie su disco e vassoio temporaneo fra macchine (R-MI-97, R-MI-98)"
+commands.allow = [
+    "compare_file_side",
+    "tray_put",
+    "tray_cancel_incoming",
+    "tray_outcome",
+    "tray_snapshot",
+    "tray_send",
+    "tray_take",
+    "tray_save",
+    "tray_attached",
+    "tray_discard",
+    "tray_cancel"
+]
+
+[[permission]]
 identifier = "allow-doctor"
 description = "Studio Doctor: checkup diagnostico dei prerequisiti di sistema e dei provider AI"
 commands.allow = [
@@ -449,7 +486,11 @@ commands.allow = [
     "remote_publish_state",
     "remote_command_result",
     "remote_publish_chat_event",
-    "remote_open_machines_window"
+    "remote_open_machines_window",
+    "remote_create_handoff",
+    "remote_list_phones",
+    "remote_set_capture_permission",
+    "remote_capture_studio_window"
 ]
 
 [[permission]]
@@ -594,6 +635,7 @@ permissions = [
     "allow-git",
     "allow-worktrees",
     "allow-project-tasks",
+    "allow-project-relink",
     "allow-usage-and-sessions",
     "allow-omp-runtime",
     "allow-models",
@@ -614,6 +656,8 @@ permissions = [
     "allow-github",
     "allow-lab",
     "allow-chat-attachments",
+    "allow-chat-receipts",
+    "allow-copy-compare-tray",
     "allow-doctor",
     "allow-remote",
     "allow-agent-access",

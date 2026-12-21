@@ -1,4 +1,5 @@
 import type { Server } from 'bun';
+import { randomBytes } from 'node:crypto';
 import { hashSecret, generateSecret, tokensMatch, generatePairingCode } from './auth.ts';
 import type { RelayConfig } from './config.ts';
 import {
@@ -32,10 +33,14 @@ import {
 	PREVIEW_PATH_PREFIX,
 	MAILBOX_MAX_BYTES,
 	MAILBOX_TTL_MS,
+	HANDOFF_TTL_MS,
 	type HostInfoResponse,
 	type MailboxDepositRequest,
 	type MailboxDepositResponse,
-	type MailboxWithdrawResponse
+	type MailboxWithdrawResponse,
+	type HandoffCreateRequest,
+	type HandoffCreateResponse,
+	type HostDevicesResponse
 } from './protocol.ts';
 import { isValidAuth, isValidP256dh, isValidPushEndpoint, type VapidKeyPair } from './vapid.ts';
 import { normalizePushLanguage } from './pushText.ts';
@@ -521,6 +526,83 @@ export async function handleRequest(
 		const expiresAt = store.depositMailbox(body.id, body.payload, host.id, now + MAILBOX_TTL_MS);
 		const resBody: MailboxDepositResponse = { expiresAt };
 		return Response.json(resBody, { headers: BASE_HEADERS });
+	}
+
+	// R-MI-52/R-REM-39: telefoni abbinati a questo host, per il permesso di cattura.
+	if (pathname === API.hostDeviceList) {
+		if (req.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
+		if (!host) return apiError('unauthorized', 'Missing or invalid host credential', 401);
+		const resBody: HostDevicesResponse = { devices: store.listDevicesForHost(host.id) };
+		return Response.json(resBody, { headers: BASE_HEADERS });
+	}
+
+	// R-REM-37: QR monouso per il punto della chat. Non è un codice di abbinamento:
+	// si apre solo da un telefono già abbinato e scade dopo due minuti.
+	if (pathname === API.hostHandoff) {
+		if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
+		if (!host) return apiError('unauthorized', 'Missing or invalid host credential', 401);
+		const body = await parseBody<HandoffCreateRequest>(req);
+		const validText = (value: unknown, max: number): value is string =>
+			typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+		if (
+			!body ||
+			!validText(body.projectId, 256) ||
+			!validText(body.laneId, 128) ||
+			!validText(body.messageId, 256)
+		) {
+			return apiError('bad_request', 'Invalid handoff target', 400);
+		}
+		const now = Date.now();
+		const expiresAt = now + HANDOFF_TTL_MS;
+		const token = randomBytes(32).toString('base64url');
+		const created = store.createHandoffCode(
+			hashSecret(token),
+			host.id,
+			body.projectId,
+			body.laneId,
+			body.messageId,
+			expiresAt,
+			now
+		);
+		if (!created) {
+			return apiError('rate_limited', 'Too many active handoff codes for this host', 429);
+		}
+		const resBody: HandoffCreateResponse = {
+			token,
+			url: `${getRelayOrigin(req)}${API.handoffPage}${token}`,
+			expiresAt
+		};
+		return Response.json(resBody, { headers: BASE_HEADERS });
+	}
+
+	// R-REM-37: pagina aperta dalla fotocamera del telefono. Senza una sessione
+	// valida non consuma il token e non rivela nulla; con una sessione valida lo
+	// consuma una sola volta e apre il messaggio esatto.
+	if (pathname.startsWith(API.handoffPage)) {
+		if (req.method !== 'GET' && req.method !== 'HEAD') {
+			return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
+		}
+		const redirect = (code: string) =>
+			new Response(null, {
+				status: 302,
+				headers: { ...BASE_HEADERS, Location: `/?handoff=${code}` }
+			});
+		const token = pathname.slice(API.handoffPage.length);
+		if (!/^[A-Za-z0-9_-]{20,128}$/.test(token)) return redirect('expired');
+		const device = authenticateDevice(req, store);
+		if (!device) return redirect('unavailable');
+		const target = store.consumeHandoffCode(hashSecret(token), Date.now());
+		if (!target || !store.getHost(target.hostId)) return redirect('expired');
+		const params = new URLSearchParams({
+			host: target.hostId,
+			project: target.projectId,
+			lane: target.laneId,
+			message: target.messageId
+		});
+		return new Response(null, {
+			status: 302,
+			headers: { ...BASE_HEADERS, Location: `/?${params.toString()}` }
+		});
 	}
 
 	// R-MI-52: un host revoca un telefono che ha abbinato lui.

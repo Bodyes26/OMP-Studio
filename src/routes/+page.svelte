@@ -36,6 +36,7 @@
 	import { rvLift, badgeReveal } from '#lib/agent/motion.ts';
 	import UsagePopover, { type ProviderHost } from '#lib/components/UsagePopover.svelte';
 	import ProjectPicker from '#lib/components/ProjectPicker.svelte';
+	import ProjectRelink from '#lib/components/ProjectRelink.svelte';
 	import GitPanel from '#lib/components/GitPanel.svelte';
 	import DiagramViewer from '#lib/components/DiagramViewer.svelte';
 	import PreviewViewer from '#lib/components/PreviewViewer.svelte';
@@ -133,6 +134,13 @@
 		type SurfaceEventName,
 		type SurfacePayload
 	} from '#lib/remote/surfaceEvents.ts';
+	import {
+		localViewPinStore,
+		pendingSurfaceFromEvent,
+		isKnownRemoteOrigin
+	} from '#lib/stores/localViewPin.svelte.ts';
+	import { resolveTargetLane } from '#lib/agent/laneRouting.ts';
+	import LocalViewPinControls from '#lib/agent/components/LocalViewPinControls.svelte';
 	import { setupFlow, SETUP_STEPS, type SetupStatus, type SetupStepId, type SetupProgress } from '#lib/stores/setupFlow.svelte.ts';
 	import { headsUpSeen } from '#lib/agent/headsUpSeen.svelte.ts';
 	import { companionStore, type CompanionProjectRuntime } from '#lib/stores/companion.svelte.ts';
@@ -204,6 +212,20 @@
 	import LaneStrip from '#lib/components/LaneStrip.svelte';
 	import LaneDispatchDialog from '#lib/components/LaneDispatchDialog.svelte';
 	import LaneProfileDialog from '#lib/components/LaneProfileDialog.svelte';
+	import { chatReceiptStore } from '#lib/agent/chatReceipts.svelte.ts';
+	import { CHAT_RECEIPT_RETENTION_MS } from '#lib/agent/chatReceipts.ts';
+	import ExecutionGuardDialog from '#lib/components/ExecutionGuardDialog.svelte';
+	import { executionKey, type ExecutionClaim } from '#lib/stores/executionGuard.ts';
+	import { executionGuardStore } from '#lib/stores/executionGuardStore.svelte.ts';
+	import {
+		acquireTaskExecution,
+		branchForLane,
+		executionMachineFor,
+		guardProjectKey,
+		initExecutionGuard,
+		releaseTerminalGuardClaim,
+		syncExecutionGuardIfChanged
+	} from '#lib/stores/executionGuardRuntime.ts';
 	import LaneReviewModal from '#lib/components/LaneReviewModal.svelte';
 	import { laneLanding } from '#lib/lanes/laneLanding.svelte.ts';
 	import {
@@ -676,10 +698,10 @@
 		}
 	}
 
-	function openPreview(filePath: string) {
+	function openPreview(filePath: string, origin: string | null = null) {
 		const proj = projectStore.activeProject;
 		if (proj) {
-			laneSurfaceStore.setLanePreview(proj.id, proj.lane.laneId, filePath);
+			laneSurfaceStore.setLanePreview(proj.id, proj.lane.laneId, filePath, { origin });
 		}
 	}
 	let labCenterView = $state<'preview' | 'editor'>('preview');
@@ -1040,7 +1062,7 @@
 			};
 		}
 
-		function routeSurface(event: SurfaceEventName, payload: SurfacePayload) {
+		function routeSurface(event: SurfaceEventName, payload: SurfacePayload, origin: string | null) {
 			const context = buildResolutionContext();
 			const common = {
 				id: payload.id,
@@ -1051,13 +1073,55 @@
 				project_id: payload.project_id
 			};
 			if (event === 'diagram://new') {
-				laneSurfaceStore.routeDiagramEvent({ ...common, mermaid: payload.mermaid ?? '' }, context);
+				laneSurfaceStore.routeDiagramEvent({ ...common, mermaid: payload.mermaid ?? '' }, context, origin);
 			} else {
 				laneSurfaceStore.routePreviewEvent(
 					{ ...common, file_path: payload.file_path ?? '', snapshot: payload.snapshot },
-					context
+					context,
+					origin
 				);
 			}
+		}
+
+		/**
+		 * R-MI-96: con la colonna locale fissata un evento remoto non apre nulla
+		 * qui e finisce nella linguetta della corsia; l'altra macchina segue le
+		 * sue regole. Gli eventi locali e le corsie non fissate non cambiano.
+		 */
+		function handleSurfaceEvent(
+			event: SurfaceEventName,
+			payload: SurfacePayload,
+			origin: string | null,
+			onDone?: () => void
+		) {
+			const target = resolveTargetLane(
+				{
+					projectId: payload.project_id ?? null,
+					laneId: payload.lane_id ?? null,
+					cwd: payload.cwd || null,
+					sessionId: payload.session_id || null
+				},
+				buildResolutionContext()
+			);
+			if (
+				target.matched &&
+				target.projectId &&
+				target.laneId &&
+				isKnownRemoteOrigin(origin, LOCAL_MACHINE) &&
+				localViewPinStore.isPinned(target.projectId, target.laneId)
+			) {
+				localViewPinStore.enqueue(
+					target.projectId,
+					target.laneId,
+					pendingSurfaceFromEvent(event === 'diagram://new' ? 'diagram' : 'preview', payload, origin)
+				);
+				onDone?.();
+				return;
+			}
+			openSurfaceWhenUsedLast(() => {
+				routeSurface(event, payload, origin);
+				onDone?.();
+			});
 		}
 
 		/**
@@ -1081,7 +1145,7 @@
 		const unlistenDiagram = listen<LaneDiagramPayload>('diagram://new', (e) => {
 			const payload = e.payload;
 			if (!payload) return;
-			openSurfaceWhenUsedLast(() => routeSurface('diagram://new', payload));
+			handleSurfaceEvent('diagram://new', payload, LOCAL_MACHINE);
 		});
 
 		const unlistenPreview = listen<LanePreviewPayload>('preview://new', (e) => {
@@ -1090,10 +1154,7 @@
 			// PF-0.4: dall'evento alla superficie aperta (l'attesa dell'host
 			// nascosto ha il suo span, `event to ack`).
 			const closeOpen = perfSpan('preview', 'event to surface(open)');
-			openSurfaceWhenUsedLast(() => {
-				routeSurface('preview://new', payload);
-				closeOpen();
-			});
+			handleSurfaceEvent('preview://new', payload, LOCAL_MACHINE, closeOpen);
 		});
 
 		// R-MI-77: la macchina che esegue manda il suo payload con il nome della
@@ -1109,7 +1170,7 @@
 				new Set(projectStore.projects.map((project) => project.id))
 			);
 			if (!mapped) return;
-			openSurfaceWhenUsedLast(() => routeSurface(incoming.event, mapped));
+			handleSurfaceEvent(incoming.event, mapped, incoming.machine);
 		});
 		const unlistenBridge = listen<CorsieBridgePayload>('lane-bridge://request', (e) => {
 			if (!e.payload) return;
@@ -1956,6 +2017,34 @@
 		}
 	});
 
+	// Seguire un lavoro non equivale a trasferire la copia: nessun WIP in viaggio.
+	function showExecution(claim: ExecutionClaim) {
+		const self = linkStore.status.machineId || LOCAL_MACHINE;
+		const laneId = claim.laneId;
+		if (!laneId) return;
+		const target = projectStore.projects.find(p => executionMachineFor(p, self) === claim.machineId
+			&& guardProjectKey(p) === claim.projectKey && laneOf(p, laneId));
+		if (!target || (target.machineId && target.machineId !== LOCAL_MACHINE
+			&& !linkStore.machineFor(target.machineId)?.online)) return;
+		projectStore.setActive(target.id);
+		void showLaneOfCopy(target, laneId);
+	}
+
+	// Valuta l'apertura del ramo, non ogni aggiornamento: una sessione appena
+	// iniziata altrove non deve strappare il fuoco all'editor di chi sta lavorando.
+	$effect(() => {
+		const project = projectStore.activeProject;
+		if (!projectStore.ready || !project || project.external || project.lane.kind === 'lab') return;
+		const laneId = project.lane.laneId;
+		const branch = project.lane.branch;
+		untrack(() => {
+			const key = executionKey(guardProjectKey(project), branch || branchForLane(project, laneId));
+			const target = { machineId: executionMachineFor(project, linkStore.status.machineId || LOCAL_MACHINE), laneId };
+			const decision = executionGuardStore.decide(key, target, 'session');
+			if (decision.kind === 'reuse' && !decision.sameTarget) showExecution(decision.execution);
+		});
+	});
+
 	/** Mostra la corsia richiesta sulla copia gia' attiva. */
 	async function showLaneOfCopy(copy: Project, laneId: string | null | undefined): Promise<void> {
 		if (!laneId || projectStore.activeId !== copy.id) return;
@@ -2643,7 +2732,8 @@
 			setLaneThinking: remoteLaneConfig.setRemoteLaneThinking,
 			listSessions: listRemoteSessions,
 			sessionHistory: remoteSessionHistory,
-			markSessionSeen: markRemoteSessionSeen
+			markSessionSeen: markRemoteSessionSeen,
+			captureStudioWindow: (device) => remoteStore.captureStudioWindow(device.id)
 		};
 		register(
 			setupRemoteCommands(remoteExecutor, {
@@ -2661,6 +2751,7 @@
 			})
 		);
 		register(initRemoteChat());
+		register(initExecutionGuard());
 	installQueueReplication();
 	// Lettura delle code delle altre copie: solo per i progetti condivisi, dopo
 	// che il collegamento è noto, e di nuovo ogni volta che cambia l'insieme
@@ -2724,6 +2815,26 @@
 			disposed = true;
 			unlistenPaths?.();
 		};
+	});
+
+	// R-MI-95: il recupero non dipende dalla chat aperta o dal numero di viste.
+	$effect(() => {
+		void linkStore.onlinePeersKey;
+		let expires = Infinity;
+		for (const draft of chatReceiptStore.drafts) {
+			void draft.status;
+			expires = Math.min(expires, draft.createdAt + CHAT_RECEIPT_RETENTION_MS + 1);
+		}
+		untrack(() => void chatReceiptStore.reconcile());
+		if (!Number.isFinite(expires)) return;
+		const timer = window.setTimeout(() => void chatReceiptStore.reconcile(), Math.max(0, expires - Date.now()));
+		return () => window.clearTimeout(timer);
+	});
+
+	// S69, R-MI-94: quando una sessione comincia o smette di lavorare,
+	// riallinea il registro e le copie in linea (i reclami locali cambiano).
+	$effect(() => {
+		syncExecutionGuardIfChanged();
 	});
 
 	// Trascinamento file dal sistema operativo sulla finestra (EXT-002)
@@ -2870,6 +2981,18 @@
 	function handleTerminalState(project: Project, state: AgentState, laneId = project.lane.laneId) {
 		const previous = laneOrchestrator.laneAgentState(project, laneId);
 		laneOrchestrator.handleTerminalState(project, laneId, state);
+		// S69, R-MI-94: il terminale non ha una sessione RPC da cui ricavare il
+		// reclamo: si tiene finche' non torna fermo, poi si lascia il ramo.
+		// Un task appena scritto nel PTY (awaitingStart/progressActive) non e'
+		// ancora partito: quel titolo `idle` non libera il ramo.
+		const meta = terminalMeta[runtimeKey(project, laneId)];
+		if (
+			(state === 'idle' || state === 'unknown' || state === 'finished') &&
+			meta?.awaitingStart !== true &&
+			meta?.progressActive !== true
+		) {
+			releaseTerminalGuardClaim(project, laneId);
+		}
 		if (state === 'finished' && previous === 'working') {
 			void notifyAutomationAgentEvent('agentFinished', project.canonicalProjectPath ?? project.lane.workspacePath ?? undefined);
 		}
@@ -3074,9 +3197,9 @@
 		function preview(event: Event) {
 			const project = projectStore.activeProject;
 			if (!project || activeTaskEditor) return;
-			const file = String((event as CustomEvent).detail || '');
-			if (!file || file.includes('://')) return;
-			openPreview(file);
+			const detail = (event as CustomEvent<{ filePath: string; origin?: string | null }>).detail;
+			if (!detail?.filePath || detail.filePath.includes('://')) return;
+			openPreview(detail.filePath, detail.origin ?? null);
 		}
 		function settings(event: Event) {
 			const section = (event as CustomEvent).detail;
@@ -3671,6 +3794,24 @@
 
 		const taskId = task.id;
 		const key = runtimeKey(project, lane.laneId);
+		// S69, R-MI-94: un solo agente per progetto e ramo, anche fra copie e
+		// per la coda. Copre l'avvio manuale e l'auto-avvio; l'auto-avvio non
+		// forza mai, l'avvio manuale chiede conferma solo se il ramo e'
+		// occupato su una macchina scollegata.
+		const guard = await acquireTaskExecution({
+			project,
+			laneId: lane.laneId,
+			lane,
+			task,
+			auto: options.auto === true,
+			remote: options.anchorHere === true
+		});
+		if (guard.kind === 'blocked') {
+			agentErrors[key] = guard.reason;
+			return false;
+		}
+		let guardDelivered = false;
+		let guardTerminal = false;
 		const isVisibleLane =
 			projectStore.activeId === project.id && project.lane.laneId === lane.laneId;
 		if (options.follow && projectStore.activeId !== project.id) projectStore.setActive(project.id);
@@ -3691,6 +3832,7 @@
 
 		try {
 			const surface = isVisibleLane ? project.lane.surface : lane.surface;
+			guardTerminal = surface !== 'gui';
 			if (surface === 'gui') {
 				const session = laneOrchestrator.getOrCreateAgentSession(project, lane);
 				// Forzare vuol dire partire adesso: un turno ancora aperto o una
@@ -3772,6 +3914,7 @@
 					detail: { projectPath: queue.path, sessionId: session.sessionId }
 				}));
 			}
+			guardDelivered = true;
 			return true;
 		} catch (error) {
 			if (lane.surface === 'gui') {
@@ -3786,6 +3929,12 @@
 			return false;
 		} finally {
 			terminalBusy[key] = false;
+			// La sessione GUI vive nel registro e riprende lo stesso reclamo;
+			// il terminale no, quindi il suo si tiene finche' non torna fermo.
+			if (guard.kind === 'acquired') {
+				if (guardDelivered && guardTerminal) guard.lease.keepExplicit();
+				else await guard.lease.release();
+			}
 		}
 	}
 
@@ -5379,7 +5528,7 @@
 		}
 		handleGitPanelDiff(targetPath, 'working');
 	}
-	function handleChatOpenDiagram(projectId: string, laneId: string, diagram: { title?: string; mermaid: string }) {
+	function handleChatOpenDiagram(projectId: string, laneId: string, diagram: { title?: string; mermaid: string; origin?: string | null }) {
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
 		const proj = projectStore.projects.find((p) => p.id === projectId);
 		const targetLane = proj ? laneOrchestrator.getMountedLanes(proj).find((l) => l.laneId === laneId) : null;
@@ -5392,7 +5541,7 @@
 			session_id: 'chat',
 			lane_id: laneId,
 			project_id: projectId
-		});
+		}, diagram.origin ?? null);
 	}
 
 
@@ -6419,6 +6568,7 @@
 		}}
 		onSwitchCopy={(projectId, laneId) => enterCopy(projectId, laneId ? { laneId } : {})}
 	/>
+	<ProjectRelink />
 	{#if projectStore.activeProject && projectStore.activeProject.canonicalProjectPath}
 		<LaneStrip
 			project={projectStore.activeProject}
@@ -6488,6 +6638,7 @@
 		onForce={() => finishOrigin(true)}
 		onCancel={() => finishOrigin(false)}
 	/>
+	<ExecutionGuardDialog onChoose={showExecution} />
 	<LaneProfileDialog
 		open={dispatchConfirmationsStore.profilePrompt !== null}
 		detection={dispatchConfirmationsStore.profilePrompt?.review.detection ?? null}
@@ -6918,6 +7069,9 @@
 				{:else if settledProject}
 					{@const active = settledProject}
 					{#key `${active.id}:${active.machineId ?? 'local'}`}
+					{#snippet localPinHeader()}
+						<LocalViewPinControls projectId={active.id} laneId={active.lane.laneId} />
+					{/snippet}
 					<ProjectScope machine={active.machineId}>
 					{#if diagramOpen}
 						<DiagramViewer
@@ -6925,6 +7079,8 @@
 							initialDiagram={currentLaneSurface.diagramPayload}
 							laneId={active.lane.laneId}
 							projectId={active.id}
+							origin={currentLaneSurface.diagramOrigin ?? null}
+							headerExtra={localPinHeader}
 							onClose={() => closeActiveSurface()}
 						/>
 					{:else if previewFile}
@@ -6932,6 +7088,8 @@
 							projectPath={active.lane.workspacePath ?? ''}
 							filePath={previewFile}
 							revision={currentLaneSurface.previewRevision}
+							origin={currentLaneSurface.previewOrigin ?? null}
+							headerExtra={localPinHeader}
 							onClose={() => closeActiveSurface()}
 						/>
 					{:else if browserOpen}
@@ -6949,6 +7107,7 @@
 								readOnly={Boolean(active.canonicalProjectPath && automationsStore.projectIsReserved(active.canonicalProjectPath, active.machineId ?? LOCAL_MACHINE))}
 								openFileRequest={terminalOpenRequest?.projectId === active.id ? terminalOpenRequest : null}
 								editorDiffRequest={editorDiffRequest}
+								headerExtra={localPinHeader}
 								onDirtyFilesChange={(paths: string[]) => (activeDirtyFiles = paths)}
 								onPreviewRequest={(fp: string) => {
 									openPreview(fp);

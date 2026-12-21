@@ -4,10 +4,22 @@ import type {
 	DeviceInfo,
 	HostState,
 	RemoteChatEvent,
+	HostDeviceItem,
+	RemoteCaptureResult,
 	RemoteCommand,
 	RemoteLaneRef,
 	RemoteTaskDelivery
 } from '$remote-protocol';
+
+export interface HandoffCode {
+	token: string;
+	url: string;
+	expiresAt: number;
+}
+
+export interface HostPhone extends HostDeviceItem {
+	captureAllowed: boolean;
+}
 
 /**
  * Contratto fra la WebView e il bridge Rust del controllo remoto
@@ -100,5 +112,14 @@ export const remoteBridge = {
 	publishChatEvent: (projectId: string, laneId: string, event: RemoteChatEvent) =>
 		invoke<void>('remote_publish_chat_event', { projectId, laneId, event }),
 	onChatWatch: (handler: (event: { lanes: RemoteLaneRef[] }) => void): Promise<UnlistenFn> =>
-		listen<{ lanes: RemoteLaneRef[] }>(REMOTE_CHAT_WATCH_EVENT, (event) => handler(event.payload))
+		listen<{ lanes: RemoteLaneRef[] }>(REMOTE_CHAT_WATCH_EVENT, (event) => handler(event.payload)),
+	/** R-REM-37: QR monouso per il punto della chat. */
+	createHandoff: (projectId: string, laneId: string, messageId: string) =>
+		invoke<HandoffCode>('remote_create_handoff', { projectId, laneId, messageId }),
+	/** R-REM-39: telefoni abbinati a questo host con il permesso di cattura locale. */
+	listPhones: () => invoke<HostPhone[]>('remote_list_phones'),
+	setCapturePermission: (deviceId: string, allowed: boolean) =>
+		invoke<string[]>('remote_set_capture_permission', { deviceId, allowed }),
+	captureStudioWindow: (deviceId: string) =>
+		invoke<RemoteCaptureResult>('remote_capture_studio_window', { deviceId })
 };

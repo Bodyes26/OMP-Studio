@@ -21,6 +21,8 @@ export function normalizePushLanguage(value: unknown): PushLanguage {
 const STRINGS = {
 	it: {
 		attention: 'Domanda',
+		attentionTitle: 'Studio',
+		attentionBody: 'richiede una risposta',
 		attentionSuffix: 'domanda',
 		quotaExhausted: 'Quota esaurita',
 		providerError: 'Errore fornitore',
@@ -31,6 +33,8 @@ const STRINGS = {
 	},
 	en: {
 		attention: 'Question',
+		attentionTitle: 'Studio',
+		attentionBody: 'requests a reply',
 		attentionSuffix: 'question',
 		quotaExhausted: 'Quota exhausted',
 		providerError: 'Provider error',
@@ -42,6 +46,7 @@ const STRINGS = {
 } as const;
 
 function composeTitle(parts: PushNotificationText): string {
+	if (parts.kind === 'attention') return STRINGS.en.attentionTitle;
 	if (parts.kind === 'quota_provider_exhausted') return parts.hostName;
 	return parts.projectName ? `${parts.hostName} · ${parts.projectName}` : parts.hostName;
 }
@@ -50,8 +55,9 @@ function composeBody(parts: PushNotificationText, lang: PushLanguage): string {
 	const s = STRINGS[lang];
 	switch (parts.kind) {
 		case 'attention': {
-			const question = parts.question?.trim();
-			return question ? `${question}: ${s.attentionSuffix}` : s.attention;
+			// R-REM-38: sul blocco schermo solo «Studio richiede una risposta»;
+			// riepilogo e azioni vivono in Remote dopo lo sblocco.
+			return s.attentionBody;
 		}
 		case 'quota_blocked': {
 			const reason = parts.reason === 'quota_exhausted' ? s.quotaExhausted : s.providerError;

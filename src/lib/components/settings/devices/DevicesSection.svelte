@@ -11,6 +11,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
+	import type { HostPhone } from '#lib/remote/bridge.ts';
 	import { settingsStore, type DeviceTarget } from '#lib/stores/settings.svelte.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
@@ -82,8 +83,34 @@
 	}
 
 	const computers = $derived(linkStore.status.peers);
-	const phones = $derived(remoteStore.status.clients);
 	const relayConnected = $derived(remoteStore.status.connection === 'connected');
+
+	// R-REM-39: i telefoni abbinati a questo host restano visibili anche
+	// offline, così il permesso di cattura si abilita o revoca sempre.
+	let hostPhones = $state<HostPhone[]>([]);
+	$effect(() => {
+		if (!relayConnected) {
+			hostPhones = [];
+			return;
+		}
+		// Rilegge anche quando cambia l'elenco dei telefoni in linea (revoca).
+		void remoteStore.status.clients;
+		void refreshHostPhones();
+	});
+	async function refreshHostPhones(): Promise<void> {
+		const list = await remoteStore.listPhones();
+		if (list) hostPhones = list;
+	}
+	const phones = $derived.by(() => {
+		const online = remoteStore.status.clients;
+		const seen = new Set(online.map((client) => client.id));
+		return [
+			...online.map((client) => ({ id: client.id, name: client.name, online: true })),
+			...hostPhones
+				.filter((phone) => !seen.has(phone.id))
+				.map((phone) => ({ id: phone.id, name: phone.name, online: false }))
+		];
+	});
 
 	function openDetail(target: DeviceTarget) {
 		detail = target;
@@ -229,11 +256,11 @@
 							<button type="button" class="device-row" onclick={() => openDetail({ kind: 'phone', id: client.id })}>
 								<span class="row-icon"><IconPhone /></span>
 								<span class="row-copy">
-									<span class="row-name">{client.name}</span>
-									<span class="row-meta">
-										<StatusMark status={relayConnected ? 'completed' : 'pending'} />
-										<span>{relayConnected ? m.devices_online() : m.devices_offline()}</span>
-									</span>
+										<span class="row-name">{client.name}</span>
+										<span class="row-meta">
+											<StatusMark status={relayConnected && client.online ? 'completed' : 'pending'} />
+											<span>{relayConnected && client.online ? m.devices_online() : m.devices_offline()}</span>
+										</span>
 								</span>
 								<span class="row-chevron"><IconChevronRight /></span>
 							</button>

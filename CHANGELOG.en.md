@@ -13,6 +13,11 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Workstations (R-MI-94–95)** — Follow the work already running on a branch and choose which run to continue if two starts conflict. If a message is unconfirmed, check its status or recover the draft within 24 hours without automatically resending it.
+- **Views and files (R-MI-96–98)** — Pin the local column as previews arrive, compare files across copies without syncing them, and share files, text or photos through the temporary tray (25 MB, 30 minutes).
+- **Remote (R-REM-37–39)** — Open a message on a paired phone with a single-use QR code, receive discreet alerts and allow individual phones to capture only the Studio window on macOS and Windows.
+- **Diagnostics and recovery (R-MI-99–100)** — Compare tools and versions without switching workstations. Relink a moved folder with separate choices for the project tab, history and queue, with preview and undo.
+
 - **Ask (ASK-015–031)** — Answer one question at a time or expand all, use the quick row for Yes/No, and vote on ideas with swipeable cards. Review and edit choices, attach notes and photos, or ask for clarification without giving consent. Pick with the 1–9 keys shown on each option; the active question stays centered as you move between questions. Recommendations are not preselected and sending always requires confirmation.
 
 - **Git & history** brings work, sessions and commits together with shared search, shows branch changes and keeps Pull and Push handy. Open Queue directly and find rules, skills and project documents in the `…` menu (RAM-023, RAM-024, RAM-027).

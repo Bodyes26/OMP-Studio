@@ -96,6 +96,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 export interface RpcError extends Error {
 	code?: string;
 	command?: string;
+	/**
+	 * Solo per gli invii duraturi (R-MI-95): `true` quando il messaggio puo'
+	 * essere gia' stato scritto a omp e la risposta e' andata persa. `false`
+	 * quando l'errore dimostra che il comando non e' partito.
+	 */
+	deliveryUnknown?: boolean;
 }
 
 interface Pending {
@@ -107,11 +113,41 @@ interface Pending {
 	sentAt: number;
 }
 
-function rpcError(message: string, command?: string, code?: string): RpcError {
+function rpcError(message: string, command?: string, code?: string, deliveryUnknown?: boolean): RpcError {
 	const error = new Error(message) as RpcError;
 	error.command = command;
 	error.code = code;
+	if (deliveryUnknown !== undefined) error.deliveryUnknown = deliveryUnknown;
 	return error;
+}
+
+/** Codici del collegamento che dimostrano che la richiesta non e' partita. */
+const NOT_DELIVERED_LINK_CODES: Record<string, true> = {
+	link_disabled: true,
+	pairing_revoked: true,
+	permission_denied: true,
+	version_incompatible: true,
+	machine_unreachable: true,
+	path_outside_roots: true,
+	invalid_host_snapshot: true
+};
+
+/**
+ * Un `rpc_send` fallito prima della scrittura e' certo non inviato; un
+ * guasto di trasporto o un timeout possono invece arrivare dopo che l'host ha
+ * gia' scritto a omp. In dubbio si dice incerto, mai "non inviato".
+ */
+function deliveryUnknownAfterInvokeError(error: unknown, remote: boolean): boolean {
+	if (error instanceof BackendRouteError) return false;
+	if (error && typeof error === 'object' && 'name' in error && error.name === 'BackendRouteError') return false;
+	const raw = (error instanceof Error ? error.message : typeof error === 'string' ? error : String(error ?? '')).trim();
+	const code = raw.split(':', 1)[0].trim();
+	if (code === 'timeout_unknown_outcome' || code === 'link_not_responding') return true;
+	if (NOT_DELIVERED_LINK_CODES[code] === true) return false;
+	// Sulla macchina locale l'errore e' del comando `rpc_send` stesso, che ha
+	// rifiutato prima di scrivere su stdin. Su una remota un errore sconosciuto
+	// puo' essere un guasto del collegamento a scrittura avvenuta: incerto.
+	return remote;
 }
 
 
@@ -290,11 +326,14 @@ export class OmpRpcClient {
 	 * `id`, mai per ordine: `bash` e' dispatchato in concorrenza e l'ordine di
 	 * emissione non e' garantito dal protocollo.
 	 */
-	async send<T = unknown>(command: RpcCommand): Promise<T> {
+	async send<T = unknown>(command: RpcCommand, options?: { requestId?: string }): Promise<T> {
 		if (this.rpcId === null || this.closed) {
-			throw rpcError(msg.l10n_agent_rpc_session_not_open(), command.type, 'closed');
+			throw rpcError(msg.l10n_agent_rpc_session_not_open(), command.type, 'closed', false);
 		}
-		const id = `${this.requestPrefix}${++this.seq}`;
+		// R-MI-95: un invio duraturo porta il proprio identificativo sul filo,
+		// lo stesso che l'host registra nella ricevuta e che il mittente
+		// conserva con la bozza. Due testi uguali restano due invii distinti.
+		const id = options?.requestId ?? `${this.requestPrefix}${++this.seq}`;
 		// `/compact <modo>` passa da `prompt` ma fa la stessa chiamata al modello di `compact`.
 		const slowPrompt = command.type === 'prompt' && /^\/compact(\s|$)/.test(command.message);
 		const timeoutMs =
@@ -335,7 +374,7 @@ export class OmpRpcClient {
 					'transport',
 					`"${command.type}" senza risposta in ${timeoutMs / 1000}s con ${framesDuringWait} frame ricevuti: omp occupato, nessun rapporto`
 				);
-				reject(rpcError(message, command.type, 'busy'));
+				reject(rpcError(message, command.type, 'busy', true));
 				return;
 			}
 			void this.reportHang(id, command.type, sentAt, timeoutMs, framesDuringWait).then((path) =>
@@ -343,7 +382,8 @@ export class OmpRpcClient {
 					rpcError(
 						path ? msg.l10n_agent_rpc_timeout_with_report({ message, path }) : message,
 						command.type,
-						'timeout'
+						'timeout',
+						true
 					)
 				)
 			);
@@ -355,7 +395,12 @@ export class OmpRpcClient {
 		} catch (error) {
 			window.clearTimeout(timer);
 			this.pending.delete(id);
-			throw rpcError(error instanceof Error ? error.message : String(error), command.type, 'transport');
+			throw rpcError(
+				error instanceof Error ? error.message : String(error),
+				command.type,
+				'transport',
+				deliveryUnknownAfterInvokeError(error, this.machine !== LOCAL_MACHINE)
+			);
 		}
 		return (await promise) as T;
 	}
@@ -438,7 +483,9 @@ export class OmpRpcClient {
 			if (FAST_COMMANDS[entry.command] === true) continue;
 			window.clearTimeout(entry.timer);
 			this.pending.delete(id);
-			entry.reject(rpcError(reason, entry.command, 'aborted'));
+			// Un prompt gia' scritto puo' essere stato ammesso anche se l'utente
+			// ha interrotto: l'assenza di risposta non prova il mancato invio.
+			entry.reject(rpcError(reason, entry.command, 'aborted', true));
 		}
 	}
 
@@ -506,7 +553,7 @@ export class OmpRpcClient {
 	private failAllPending(reason: string) {
 		for (const entry of this.pending.values()) {
 			window.clearTimeout(entry.timer);
-			entry.reject(rpcError(reason, entry.command, 'closed'));
+			entry.reject(rpcError(reason, entry.command, 'closed', true));
 		}
 		this.pending.clear();
 	}
@@ -667,7 +714,9 @@ export class OmpRpcClient {
 		this.pending.delete(response.id);
 		window.clearTimeout(entry.timer);
 		if (response.success) entry.resolve(response.data);
-		else entry.reject(rpcError(response.error ?? msg.l10n_agent_command_failed(), response.command, response.code));
+		// Un rifiuto esplicito di omp dice che il prompt non e' stato preso in
+		// carico: non e' un esito incerto.
+		else entry.reject(rpcError(response.error ?? msg.l10n_agent_command_failed(), response.command, response.code, false));
 	}
 
 	/** La piu' vecchia richiesta in sospeso con quel nome di comando. */

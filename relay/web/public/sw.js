@@ -119,6 +119,18 @@ self.addEventListener('push', (event) => {
 		}
 	}
 
+	// R-REM-38: ritiro di un avviso già risolto altrove (nessuna nuova notifica).
+	const dismissData = data.data || {};
+	if (dismissData.type === 'dismiss' || dismissData.dismissTag) {
+		const tag = dismissData.dismissTag || data.tag;
+		event.waitUntil(
+			self.registration.getNotifications(tag ? { tag } : undefined).then((notifications) => {
+				for (const notification of notifications) notification.close();
+			})
+		);
+		return;
+	}
+
 	const title = data.title || 'OMP Studio';
 	const options = {
 		body: data.body || '',

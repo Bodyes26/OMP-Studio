@@ -26,7 +26,8 @@ import type {
 	RemoteDispatchDestination,
 	RemoteLaneAction,
 	RemoteCommandData,
-	RemoteTaskDelivery
+	RemoteTaskDelivery,
+	RemoteCaptureResult
 } from '$remote-protocol';
 import { PEER_ONLY_COMMANDS } from '$remote-protocol';
 import { remoteBridge, type RemoteCommandEvent } from './bridge';
@@ -208,6 +209,11 @@ export interface RemoteCommandExecutor {
 		sessionId: string,
 		completionId: string
 	) => Promise<void>;
+	/**
+	 * R-REM-39: cattura la sola finestra di Studio per il dispositivo indicato.
+	 * Il permesso vive sul desktop ed è verificato di nuovo nel processo nativo.
+	 */
+	captureStudioWindow?: (device: DeviceInfo) => Promise<RemoteCaptureResult>;
 }
 
 export interface CommandProjectInfo {
@@ -317,7 +323,8 @@ const ACTION_LABEL_KEYS: Record<RemoteCommand['kind'], () => string> = {
 	list_sessions: () => m.l10n_lab_remote_action_list_sessions(),
 	session_history: () => m.l10n_lab_remote_action_session_history(),
 	mark_session_seen: () => m.l10n_lab_remote_action_mark_session_seen(),
-	get_artifact: () => m.l10n_lab_remote_action_get_artifact()
+	get_artifact: () => m.l10n_lab_remote_action_get_artifact(),
+	capture_studio_window: () => m.l10n_lab_remote_action_capture_studio_window()
 };
 
 /** Le letture non lasciano traccia: avvisano solo le azioni che cambiano qualcosa. */
@@ -539,6 +546,22 @@ export async function handleRemoteCommand(
 			case 'refresh_quota': {
 				await ctx.executor.refreshQuota();
 				await ctx.reportResult(commandId, true);
+				return;
+			}
+			case 'capture_studio_window': {
+				// R-REM-39: richiesta esplicita del telefono sbloccato; il
+				// permesso per singolo dispositivo è verificato da Rust e non
+				// dalla PWA. L'immagine torna solo nel risultato del comando.
+				if (!ctx.executor.captureStudioWindow) {
+					throw new RemoteCommandFailure(
+						'unsupported',
+						m.l10n_lab_remote_capture_unavailable()
+					);
+				}
+				await stillAllowed(ctx, event);
+				const captured = await ctx.executor.captureStudioWindow(device);
+				await stillAllowed(ctx, event);
+				await ctx.reportResult(commandId, true, undefined, captured);
 				return;
 			}
 		}

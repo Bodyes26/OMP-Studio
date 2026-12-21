@@ -26,6 +26,8 @@ export interface PushSenderOptions {
 	extraAllowedHosts?: readonly string[];
 	urgency?: 'very-low' | 'low' | 'normal' | 'high';
 	ttlSeconds?: number;
+	/** R-REM-38: il ritiro di un avviso non può restare fermo nel rate limit. */
+	bypassRateLimit?: boolean;
 }
 
 /** Tetto rate limit per dispositivo: minimo intervallo in millisecondi tra due notifiche (es. 4 secondi) */
@@ -80,7 +82,10 @@ export class PushSender {
 			rateLimited: 0
 		};
 
-		const isHighPriority = payload.data?.type === 'attention' || payload.data?.type === 'quota';
+		const isHighPriority =
+			payload.data?.type === 'attention' ||
+			payload.data?.type === 'quota' ||
+			options?.bypassRateLimit === true;
 		// Valuta idoneita' di ciascun dispositivo una sola volta per notifica
 		const deviceEligibility = new Map<string, boolean>();
 		for (const sub of subscriptions) {
