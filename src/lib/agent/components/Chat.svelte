@@ -47,7 +47,7 @@
 	import { sessionRegistry } from '../sessionRegistry';
 	import { detectInterruptedSession, type InterruptedSessionInfo } from '../interruptedSession.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
-	import { taskHomeRequest } from '../taskHomeRequest.ts';
+	import { taskHomeRequest, withMergeCleanup } from '../taskHomeRequest.ts';
 	import { formatReference, taskReference } from '../referenceSyntax.ts';
 	import { composerFor } from '../taskHandoff.svelte.ts';
 	import { attachmentsFromImages } from '#lib/components/taskEditorDraft.ts';
@@ -1594,10 +1594,11 @@
 				session.flashNotice('warning', m.home_choose_model());
 				return;
 			}
+			const cleanup = m.home_merge_cleanup_prompt({ ids: request.sources.map(source => source.id).join(', ') });
 			taskHome.merge({
-				text: request.text,
+				text: withMergeCleanup(request.text, cleanup, true),
 				attachments: attachmentsFromImages(request.images, index => imageLabel(index + 1)),
-				merge: { model: `${model.provider}/${model.id}`, sources: request.sources }
+				merge: { model: `${model.provider}/${model.id}`, sources: request.sources, cleanup }
 			});
 		} else {
 			if (hasDraft) {

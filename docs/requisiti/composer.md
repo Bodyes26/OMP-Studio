@@ -244,6 +244,8 @@ Esclusi dall'utente il 2026-12-18: D013 (bersagli di clic sotto 24 px: «più un
 **CMP-073 — regressione del 2026-12-18.** Segnalazione: «Come provo ad aprire questa sessione nella GUI o quando ho mandato il messaggio […] crascia». Verificare che all'apertura di una conversazione e al successivo invio le tacche si aggiornino senza interrompere la chat. Il log di Studio delle 19:18:33 UTC registra `effect_update_depth_exceeded` durante `onTimelineMarks`.
 
 **Prova parziale CMP-073, 2026-12-18:** WebKit con Vite, `Chat` e `AgentSession` con storico isolato e senza trasporto RPC: 24 tacche all'apertura, 25 dopo Invio dal composer, bolla visibile e chat attiva. Non verificata la sessione originale nell'app installata.
+
+**CMP-075 — 2026-12-21.** Estende CMP-065. Fonte: «quando unisco più task in un solo incarico dovrebbe aggiungere come opzione o come ultimo messaggio nel prompt di dire quando ho finito il lavoro o quando ho finito di raccogliere informazioni dai task originali cancellarli, perché se no rimangono lì». Requisito: l'incarico unito termina con la richiesta all'agente di eliminare dalla coda gli originali (`project_tasks` delete, ID elencati) a fine lavoro o dopo averne raccolto le informazioni; un interruttore nell'editor la toglie o la rimette, e «Unisci con…» non la perde. Scenario: unire due task, avviare l'incarico, a fine lavoro i due originali non sono più in coda; con l'interruttore spento restano. Stato: attivo, implementato, non verificato sul percorso reale.
  
 ## Decisioni aperte
 

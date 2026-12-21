@@ -8,6 +8,15 @@ export function prepareMergedTask(task: StudioTask): void {
 	task.manualStartOnly = true;
 }
 
+/**
+ * Aggiunge o toglie la riga finale che chiede all'agente di eliminare dalla coda
+ * le richieste assorbite: senza, gli originali restano in coda dopo il lavoro.
+ */
+export function withMergeCleanup(text: string, line: string, on: boolean): string {
+	const base = text.split(line).join('').trimEnd();
+	return on ? (base ? `${base}\n\n${line}` : line) : base;
+}
+
 // La selezione puo' essere cambiata da un'altra copia tra il clic e la preparazione.
 // Non trasformare mai una selezione incompleta in una richiesta diversa.
 export function taskHomeRequest(tasks: readonly StudioTask[], ids: readonly string[], imageLabel: (index: number) => string) {

@@ -24,6 +24,7 @@
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { runPromptHelper } from '#lib/agent/promptHelper.ts';
 	import { findReferences } from '#lib/agent/referenceSyntax.ts';
+	import { withMergeCleanup } from '#lib/agent/taskHomeRequest.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type StudioTaskOptions, type TaskSchedule } from '#lib/stores/tasks.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import {
@@ -93,6 +94,7 @@
 	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 	import SelectionTag from '#lib/agent/components/SelectionTag.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
+	import Switch from '#lib/ui/Switch.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import TaskSentence from './task-editor/TaskSentence.svelte';
 	import TaskOptionsPanel, {
@@ -1366,6 +1368,15 @@
 	let mergeError = $state('');
 	let merged = $state(false);
 	const merge = $derived(seed?.merge);
+	const cleanupOn = $derived(!!merge && prompt.includes(merge.cleanup));
+
+	function setCleanup(on: boolean) {
+		if (!merge || !editorRef || merging) return;
+		const next = withMergeCleanup(prompt, merge.cleanup, on);
+		editorRef.setPlainText(next, isSkill);
+		prompt = next;
+		markContentDirty();
+	}
 	const savedSources = $derived.by(() => {
 		if (isPrepared || !task.prompt.includes('@ref:task:')) return [];
 		const ids = new Set(findReferences(task.prompt)
@@ -1378,12 +1389,16 @@
 	async function consolidate() {
 		if (!merge || merging || !editorRef || !session) return;
 		const input = prompt;
+		// La riga di pulizia resta fuori dalla riscrittura: il modello potrebbe
+		// parafrasarla o perderla, e l'interruttore non la riconoscerebbe piu'.
+		const keepCleanup = input.includes(merge.cleanup);
 		const controller = new AbortController();
 		merging = controller;
 		mergeError = '';
 		try {
-			const result = await runPromptHelper({
-				kind: 'merge', model: merge.model, fallback: '', level: 'B', text: input,
+			const rewritten = await runPromptHelper({
+				kind: 'merge', model: merge.model, fallback: '', level: 'B',
+				text: withMergeCleanup(input, merge.cleanup, false),
 				signal: controller.signal, machineId: session.machineId ?? 'local'
 			});
 			if (controller.signal.aborted || !editorRef || !merge) return;
@@ -1391,11 +1406,12 @@
 				mergeError = m.cmp_changed();
 				return;
 			}
-			const refs = new Set(findReferences(result).filter(ref => ref.kind === 'task').map(ref => ref.locator));
-			if (!result.trim() || merge.sources.some(source => !refs.has(source.id))) {
+			const refs = new Set(findReferences(rewritten).filter(ref => ref.kind === 'task').map(ref => ref.locator));
+			if (!rewritten.trim() || merge.sources.some(source => !refs.has(source.id))) {
 				mergeError = m.home_sources_changed();
 				return;
 			}
+			const result = withMergeCleanup(rewritten, merge.cleanup, keepCleanup);
 			editorRef.setPlainText(result, isSkill);
 			prompt = result;
 			markContentDirty();
@@ -1628,6 +1644,14 @@
 						{m.home_merge_do({model:merge.model})}
 					</button>
 				{/if}
+			</div>
+			<div class="merge-cleanup">
+				<Switch
+					checked={cleanupOn}
+					disabled={!!merging}
+					label={m.home_merge_cleanup()}
+					onChange={setCleanup}
+				/>
 			</div>
 			{#if mergeError}<span role="alert">{mergeError}</span>{/if}
 		</div>
@@ -1899,6 +1923,7 @@
 	.merge-controls {display:flex;align-items:center;gap:var(--space-2);margin-top:var(--space-2);flex-wrap:wrap}
 	.merge-controls span {flex:1 1 200px}
 	.merge-controls button {max-width:100%;white-space:normal;height:auto;color:var(--brand-ink)}
+	.merge-cleanup {margin-top:var(--space-2)}
 	.suspended-reply {
 		flex: none;
 		align-self: flex-end;

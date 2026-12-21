@@ -11,8 +11,9 @@ export interface TaskSeed {
 	branch?: string;
 	/** La bozza preparata e' stata modificata nella chat del task. */
 	edited?: boolean;
-	/** Una preparazione dalla coda non consuma il messaggio sospeso. */
-	merge?: { model: string; sources: { id: string; text: string }[] };
+	/** Una preparazione dalla coda non consuma il messaggio sospeso.
+	 *  `cleanup` e' la riga che chiede all'agente di eliminare gli originali. */
+	merge?: { model: string; sources: { id: string; text: string }[]; cleanup: string };
 }
 
 interface ComposerPort {
