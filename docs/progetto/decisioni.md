@@ -149,3 +149,5 @@ S69 / R-MI-94: il riferimento è progetto + ramo, non la macchina. Tutte le post
 Eccezione S69 / R-MI-94: se la postazione che eseguiva il lavoro non è raggiungibile, consentire un nuovo avvio locale solo su conferma esplicita dopo aver segnalato il rischio di due esecuzioni. Non basta perdere la connessione per considerare libero un ramo. [sessione 01a299d7]
 
 S70 / R-MI-95: per brevi interruzioni, ricevuta di ammissione sulla macchina di esecuzione senza contenuti e bozza locale con allegati, massimo 24 ore. Niente reinvio automatico se manca la prova; non progettare una modalità offline. [sessione 01a299d7]
+
+Postazioni e Remote, questionario unico S69–75: continuità per ramo prima di editor, scambio, telefono, diagnostica e ricollegamento. Vista fissa manuale, confronto su disco, vassoio 25 MB/30 minuti, QR senza privilegi aggiuntivi, cattura autorizzata per telefono. Confrontare solo compatibilità e versioni su richiesta, mai carico o memoria. Piano in docs/requisiti/multi-istanza.md e remote-mobile.md. [sessione 01a299d7]
