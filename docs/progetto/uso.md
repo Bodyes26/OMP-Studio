@@ -55,3 +55,5 @@ R-MI-91 — Nei primi 60 secondi dopo il ripristino, Studio apre la sessione in 
 Git — Maurizio stima il 95% dei lavori su main. Usa un ramo separato soprattutto per lasciare libera la copia principale durante un lavoro lungo in parallelo; la sola durata non basta. Delega Git all’agente e usa GitHub per conservare i progetti e compilare in cloud. Gli interessa soprattutto ritrovare cosa è stato fatto per ogni lavoro, come in un diario, e poter tornare a una versione precedente. [sessione 01a292af]
 
 Git — Push e pull sono le uniche operazioni che Maurizio esegue personalmente con una certa frequenza. Per il resto si affida all’agente. Da chiarire se preferisce comandi diretti distinti o sincronizzazione contestuale. [sessione 01a292af]
+
+Editor: alla chiusura di schede modificate, Salva scrive le modifiche, Non salvare le scarta, Annulla lascia aperte le schede. Se la scrittura fallisce non viene chiusa nessuna delle schede richieste. Sui rami, Invio apre subito, il clic attende 400 ms per distinguere il doppio clic di rinomina. [sessione 01a2983d]
