@@ -89,4 +89,12 @@ Esplorazione, non verifica: nessun requisito si chiude con questa prova.
 - **SD-004:** due scritture producono due commit leggibili e la versione precedente si riapre com'era (`test/design-tools.test.ts`). La prova usava un repository dentro `.omp/design/<nome>/`, posizione superata da SD-015.
 - **SD-013:** `get_screenshot` ottiene l'immagine dallo snapshot di `studio_preview` con Studio in esecuzione (764 ms). Limiti: l'immagine ha la misura della finestra di anteprima, non della tavola; l'anteprima si apre anche all'utente.
 
+### Base tecnica in corsia (2026-12-21, corsia wt-4, commit `383296d6`)
+
+Non chiude requisiti: manca la superficie e la prova sul percorso reale in Studio.
+
+- **SD-015:** archivio A e C su `refs/studio/design/<nome>`. Test `test/design-tools.test.ts`: in A nessun commit nella storia, nessun ramo, preparazione dell'utente e hook intatti, ultima versione nella cartella scelta, corsie con le stesse versioni; in C progetto non toccato. Prova con un agente omp reale e lo Studio in esecuzione: due versioni nell'archivio di Studio, snapshot ricevuto, progetto senza modifiche.
+- **SD-002:** le proprietà di `:root` diventano token del documento (16 nella 5D); i `var()` restano nei livelli (`test/design-roundtrip.test.ts`).
+- **SD-013:** l'anteprima cattura la tavola alla sua misura e restituisce le misure dei livelli (provato nel browser con l'harness; nello Studio installato arriva con la prossima build).
+
 Nessun requisito verificato: tutti approvati, non ancora implementati.
