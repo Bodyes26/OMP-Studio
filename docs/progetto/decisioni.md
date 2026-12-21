@@ -145,3 +145,5 @@ Studio Design (S12) diventa lo strumento che unisce e sostituisce anteprime in c
 Studio Design non sarà un programma esterno: «deve essere una cosa integrata in studio, non può essere una cosa esterna». Escluso Doop (AGPL, app server separata). Restano due strade: integrare il codice di OpenPaper (MIT) il più possibile, oppure usarlo come riferimento e riscrivere dentro Studio. Priorità di Maurizio: «uno strumento che funzioni, che funzioni bene per la gente, per me e dentro studio». Prototipo v1 della superficie in pausa finché non è scelta la base. [sessione 01a2991c]
 
 S69 / R-MI-94: il riferimento è progetto + ramo, non la macchina. Tutte le postazioni autorizzate seguono la stessa esecuzione senza passaggio esclusivo del controllo. Rami diversi possono lavorare su macchine diverse. [sessione 01a299d7]
+
+Eccezione S69 / R-MI-94: se la postazione che eseguiva il lavoro non è raggiungibile, consentire un nuovo avvio locale solo su conferma esplicita dopo aver segnalato il rischio di due esecuzioni. Non basta perdere la connessione per considerare libero un ramo. [sessione 01a299d7]
