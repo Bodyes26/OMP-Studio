@@ -1,0 +1,78 @@
+# Studio Design — registro dei requisiti
+
+**Stato del registro:** approvato il 2026-12-21 (modulo `ask` di questa sessione: «Sì, procedi con il prototipo della superficie»). Nessun codice scritto: tutti i requisiti sono da implementare e da verificare.
+**Task di origine:** S12 (Studio Design), con S09, S10, S11, S61, S62, S63, S64 e S65 come parti dello stesso disegno.
+**Registri toccati dal cutover:** [anteprima.md](anteprima.md) (ANT) e [laboratorio.md](laboratorio.md) (R-LAB).
+
+## Fonti
+
+Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
+
+- **F1 — Unificare:** «potrebbe essere proprio questo lo strumento che unisce e sostituisce i prototipi e i laboratori».
+- **F2 — Due ritmi:** «da un lato mi è molto rapido partire subito in prototipo invece che aprire un ramo apposta per il laboratorio, dall'altra è comodo invece avere qualcosa di dedicato quando voglio provare cose che so che ci saranno più interazioni o so che ci vorrà tempo e nel frattempo voglio fare altro nel main».
+- **F3 — Problema 1:** «usa un design del cazzo completamente scollegato da quello che voglio, fa le cose troppo "semplici" per cui perdo tempo a sistemare un prototipo per come lo voglio».
+- **F4 — Problema 2:** «quando gli dico di implementare nel codice reale quello fatto nel prototipo a volte si perde dei pezzi (vedi per esempio su questo progetto il tool ask quando l'abbiamo rifatto ci siamo tornati una seconda volta perché mancavano dei pezzi)».
+- **F5 — HTML per tutti i progetti:** «metti per esempio che lavoro sul progetto del firmware di un ereader, poi il giorno dopo su un asp.net, poi su una pagina web, poi sull'app ios [...] ci sta dire che i prototipi vengono fatti in html [...] e che magari per ogni progetto c'è una regola di traduzione specifica per il suo applicativo».
+- **F6 — Contratto:** scelta «specifica congelata e versionata» fra le opzioni proposte.
+- **F7 — Ordine:** scelta «prima la superficie»; contratto e base del prototipo «non hanno un peso su cosa io vedo nell'utilizzo ma su come studio lavora con l'agente, quindi li vedi tu».
+- **F8 — Approvazione del registro (2026-12-21):** registro approvato; ANT-008 sostituito in parte da SD-013 con conferma dedicata («Sì, sostituisci ANT-008 in questo modo»); superficie «colonna centrale, con la possibilità di staccarla in una finestra»; disegno a mano libera e lavagna a due mani (M651, M655) «dopo».
+
+## Evidenze
+
+- **Uso reale (60 giorni):** 80 chiamate `studio_preview`, quasi tutte in OMP-Studio; un solo prototipo del Laboratorio (FirstSpark, chiuso il 2026-11-13), nessuna bozza libera.
+- **Retrospettiva Composer (16–17/12, sessione 01a27e12) e Coda/Home (18/12, sessione 01a28877):** prime versioni ridisegnate da zero; l'agente non aveva letto `RoleMenu`, `ThinkingMeter`, `ReasoningSlider`, logo del provider, `OmpWelcome`, `AgentPanel`. Richieste dell'utente: «nel prototipo mancano tanti pulsanti e indicazioni», «manca la selezione del ruolo», «manca anche il logo del provider». In implementazione si sono persi gruppi di operazioni chiusi, «ultime 5 operazioni» e tipi di tacca, recuperati il 18/12 (`999c0839`): non erano scritti nel registro e i subagenti avevano il prototipo solo come «riferimento CSS».
+- **Retrospettiva Ask (20–21/12, sessione 01a29498):** la 5D approvata viveva in `proto/` (ignorato da git); le istruzioni ai subagenti indicavano `ask.md` e nessuno ha riletto il file. Persi numero in testata, tasti 1–9 visibili, tasti col fuoco sul corpo, nota in riga con «Chiarisci», domanda centrata, opzioni da 44 px; recuperati il 21/12 (`a6c029a3`). Le verifiche del 20/12 confrontavano il componente con sé stesso.
+- **Riferimenti esterni (ricerca del 2026-12-21):** Paper e Subframe disegnano direttamente in HTML/CSS; Figma Code Connect associa per progetto i componenti di design ai componenti reali, con istruzioni per connessione; Figma Specs tiene requisiti e design nello stesso documento letto dall'agente; Figma `get_screenshot` e la regola «valida 1:1» per la parità. Fonti: [Code Connect](https://developers.figma.com/docs/code-connect/), [Figma MCP](https://developers.figma.com/docs/figma-mcp-server/), [Paper MCP](https://paper.design/docs/mcp), [Subframe](https://docs.subframe.com/concepts.md).
+
+## Requisiti
+
+| ID | Stato | Requisito | Scenario concreto |
+|---|---|---|---|
+| SD-001 | attivo, approvato (F1, F2, F8) | Un solo strumento per anteprime e prototipi, con due ritmi sugli stessi dati: **rapido** nella chat in cui si lavora, **dedicato** in una corsia propria che procede mentre l'utente lavora sulla Principale. Un lavoro rapido può diventare dedicato senza ripartire: versioni, note e specifica passano con lui. | Si parte in chat su una card; dopo tre versioni si sposta in una corsia dedicata e si continua sulla Principale; le tre versioni e le note restano. |
+| SD-002 | attivo, approvato (F5, F8) | I prototipi sono pagine HTML/CSS con i token del progetto, per qualsiasi tipo di progetto. Studio non deve avviare l'applicazione reale. | Firmware di un e-reader e sito ASP.NET: entrambi prototipati in HTML nella stessa superficie. |
+| SD-003 | attivo, approvato (F5, F8) | Ogni progetto ha una **regola di traduzione** versionata: come gli elementi e i token del prototipo diventano componenti, stili e stati del suo applicativo (Svelte, Web Forms, SwiftUI…). Alla prima necessità l'agente la propone ricavandola dai sorgenti; l'utente la può modificare; l'implementazione la legge sempre. | Progetto ASP.NET: la regola dice che un elenco del prototipo diventa un `GridView` con le classi del progetto; l'implementazione la applica senza che l'utente lo ripeta. |
+| SD-004 | attivo, approvato (F4, F8) | Ogni versione mostrata è conservata e versionata nel progetto, con titolo, data e chat e turno di origine. Una versione vecchia si riapre com'era, non come il file è oggi. | Due sessioni hanno scritto `proto/ask.html`: dalla galleria si apre la versione del 20/12 e da lì si torna al turno che l'ha prodotta (S10, S61). |
+| SD-005 | attivo, approvato (F8) | Due versioni si confrontano affiancate o sovrapposte alla stessa scala. | 5 contro 5D affiancate, con divisore trascinabile (S63). |
+| SD-006 | attivo, approvato (F8) | Più note e voti sullo stesso fotogramma, numerati in modo coerente, modificabili, riordinabili ed eliminabili; partono in un solo messaggio legato alla versione su cui sono state scritte. | Tre riquadri sulla 5C e un voto «tieni» sulla rapida: un messaggio con immagine annotata; se nel frattempo è arrivata la 5D, Studio lo dice (S09, S62). |
+| SD-007 | attivo, approvato (F8) | Lo stato della demo (campi, schede, scroll) sopravvive all'arrivo di una nuova versione; si può congelare la versione che si sta provando e passare alla nuova quando si è pronti. | Questionario compilato a metà: la nuova versione arriva in attesa e non resetta i campi (S09). |
+| SD-008 | attivo, approvato (F8) | Varianti affiancate con nome e motivazione, sugli stessi dati; si può chiedere una nuova versione che unisca parti di due varianti. | Tre varianti della coda; «prendi la riga della B e la testata della C» (S64). |
+| SD-009 | attivo, approvato (F4, F6, F8) | All'approvazione Studio **congela la versione** e ne ricava una **specifica**: elementi, stati, misure, tasti, testi e token, una riga per voce. L'utente la rivede prima che parta l'implementazione; specifica e versione congelata sono versionate insieme. | Approvando la 5D, la specifica elenca «numero nella testata», «tasti 1–9 visibili», «opzioni da 44 px», «nota in riga con Chiarisci». |
+| SD-010 | attivo, approvato (F4, F8) | L'implementazione usa come fonte vincolante la versione congelata, la sua specifica e la regola di traduzione. Ogni passaggio a un subagente le cita; un registro in prosa non le sostituisce. | Un subagente che implementa le carte riceve la 5D congelata e le righe della specifica che gli spettano. |
+| SD-011 | attivo, approvato (F4, F8) | Fine dell'implementazione: confronto affiancato fra prototipo congelato e app per ogni riga della specifica. Il lavoro è «fatto» solo se ogni riga è soddisfatta o esclusa dall'utente; le righe non provabili restano visibili come non verificate. | Implementata la 5D: il confronto segnala «tasti 1–9 assenti» prima della consegna, non il giorno dopo. |
+| SD-012 | attivo, approvato (F3, F8) | Prima della prima versione su una schermata esistente l'agente fa l'**inventario** dei controlli, stati e indicazioni di quella schermata dai sorgenti (e dallo screenshot, se c'è). Il prototipo li contiene tutti oppure dichiara quali toglie. | Ridisegno del composer: il prototipo include ruolo, ragionamento e logo del provider senza che l'utente li elenchi. |
+| SD-013 | attivo, approvato (F3, F8); sostituisce in parte ANT-008 | L'agente guarda ogni versione renderizzata e la confronta con le regole di design e con la richiesta prima di presentarla. Restano vietati browser, server e screenshot esterni. | La prima versione non arriva con radio grezzi o caselle minuscole che l'utente deve far notare. |
+| SD-014 | attivo, approvato (F8) | La superficie si apre nella colonna centrale e si può staccare in una finestra propria, per esempio su un altro schermo, senza perdere versioni, note o stato della demo. | Confronto 5 contro 5D staccato sul secondo monitor mentre la chat resta nella finestra principale. |
+
+## Cutover
+
+Approvato il 2026-12-21 (F8). Nessuna rimozione; la sostituzione parziale di ANT-008 ha avuto conferma dedicata.
+
+| ID esistente | Esito | Destinazione o motivo |
+|---|---|---|
+| ANT-001, ANT-002 (`.omp/preview.md` creato e modificabile) | spostato | Regole di design di Studio Design; affiancate dalla regola di traduzione (SD-003). |
+| ANT-003 (leggere le regole prima della prima anteprima) | spostato | Vale per entrambi i ritmi. |
+| ANT-004 (partire dal reale, Attuale/Proposta) | spostato, rafforzato | Diventa SD-012 (inventario obbligatorio). |
+| ANT-005, ANT-006, ANT-007 | spostati | Invariati. |
+| ANT-008 (nessun browser, server o screenshot per controllare) | **sostituito in parte** da SD-013 | Resta il divieto di browser e server; l'agente guarda la propria versione con lo snapshot interno. Confermato il 2026-12-21. |
+| ANT-009, ANT-010 (esito, errori, snapshot) | spostati | Base di SD-013 e delle miniature di SD-004. |
+| ANT-011 (HTML con token, React+Tailwind senza token) | spostato | Compatibile con SD-002: il risultato resta una pagina HTML. |
+| ANT-012 (Ctrl+Tab dall'anteprima) | spostato | Vale per la nuova superficie. |
+| R-LAB-01 (ricognizione autonoma) | spostato | Ritmo dedicato; nel rapido la fa la chat stessa. Base di SD-012. |
+| R-LAB-02, R-LAB-03 (brief come Piano approvato, due strade) | spostati | Solo ritmo dedicato. |
+| R-LAB-04 (intervista e screenshot manuale) | spostato | Entrambi i ritmi. |
+| R-LAB-05, R-LAB-06 (ricette, autori distinti delle varianti) | spostati | Base di SD-008. |
+| R-LAB-07 (identità del progetto ospite) | spostato | Ritmo dedicato. |
+| R-LAB-08 (bozze libere) | spostato | Prototipi senza progetto. |
+| R-LAB-09 (revisione del brief dalla Principale) | spostato | Ritmo dedicato. |
+| Esclusioni del Laboratorio (niente app reale, niente backend, screenshot solo dall'utente) | mantenute | Coerenti con SD-002. |
+
+## Domande aperte
+
+- Dove si conservano le versioni nel progetto (cartella versionata, `.omp/`) e quanto spazio per progetto.
+- Formato della regola di traduzione e della specifica (Markdown con righe numerate, JSON, entrambi).
+- S11 (prova senza rete e senza font esterni): resta in coda, dentro la superficie, dopo il primo rilascio.
+- Disegno a mano (M651) e lavagna a due mani (M655): rinviati a dopo il primo rilascio (F8).
+
+## Verifiche
+
+Nessuna: requisiti approvati, non ancora implementati.
