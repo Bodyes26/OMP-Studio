@@ -133,3 +133,7 @@ Ask (ASK-015…021): consigli non selezionati, valori attuali solo se verificabi
 Ask ASK-022/023: confermati «Consigliata» e una domanda aperta alla volta. «Altro...» deve essere una normale opzione con testo attenuato e il questionario deve essere interamente utilizzabile da tastiera. Mappa dei tasti proposta nella v2, non ancora approvata. [sessione 01a29498]
 
 Ask ASK-025/026: richiesti mazzo grafico utilizzabile da tastiera e selettori personalizzati con focus interno distinto dalla scelta, riempimento animato e trama discreta in tinta col tema. La v4 propone i tasti e la forma visiva, non ancora approvati. [sessione 01a29498]
+
+## Fluidità e consistenza delle interazioni (2026-12-21)
+
+«Sobrio quando è fermo, vivo quando lo tocchi». Prendere da iPhone la cura della risposta al gesto e da Notion la semplicità iniziale senza ridurre le funzioni. Valutare insieme prestazioni e coerenza, partendo da coda ed editor. Confrontare i comportamenti in un campionario interattivo prima di estenderli a Studio. [sessione 01a2983d]
