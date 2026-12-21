@@ -172,6 +172,11 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-93 | 2 | Attivo, approvato il 2026-12-18 (F38); modifica R-MI-22 | `copyStripVisible` in `projectCopies.ts` + `initialSyncPendingFor` in `copySync.svelte.ts`; `CopyDivergenceStrip.svelte` usa `newSession` da `Chat.svelte`; D026 wrap delle azioni; D049 ingresso `trayFold` e geometria dai token | 2026-12-18: casi R-MI-93 in `test/project-copies.test.ts`; prova con due macchine reali da fare |
 | R-MI-94 | 2 | Attivo, approvato il 2026-12-21 (S69) | Una sola esecuzione per progetto e ramo | Esclusione tra copie da verificare |
 | R-MI-95 | 2 | Attivo, scelta del 2026-12-21 (S70) | Ricevute degli invii in chat sulla macchina di esecuzione | Da implementare e provare |
+| R-MI-96 | 2 | Attivo, 2026-12-21 (S71) | Vista locale fissa e provenienza | Da verificare |
+| R-MI-97 | 2 | Attivo, 2026-12-21 (S72) | Confronto delle copie su disco | Da verificare |
+| R-MI-98 | 2 | Attivo, 2026-12-21 (S72) | Vassoio temporaneo tra macchine | Da verificare |
+| R-MI-99 | 2 | Attivo, 2026-12-21 (S74) | Compatibilità e diagnosi locale | Da verificare |
+| R-MI-100 | 2 | Attivo, 2026-12-21 (S75) | Ricollegamento reversibile | Da verificare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -1015,6 +1020,19 @@ L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'a
 **Conservazione approvata il 2026-12-21:** «Fino a 24 ore per bozza e ricevuta». Sulla macchina di esecuzione solo identificativo, destinazione, ora ed esito, senza testo né immagini. Sulla macchina di invio bozza con allegati recuperabile dopo il riavvio, eliminata alla conferma, allo scarto o alla scadenza. Provare tutti e tre i casi; la scadenza non prova il mancato invio.
 
 **Riscontro 2026-12-21:** sola lettura di `src/lib/agent/client.ts` (richieste in memoria), `src/lib/agent/session.svelte.ts` (conferma e percorso di errore) e `src/lib/stores/tasks.svelte.ts` (ricevute dei task). Nessuna prova di consegna eseguita.
+
+## Piano Postazioni e Remote — S69–S75
+
+**Fonte:** questionario unico approvato il 2026-12-21, risposte 1–20. Ordine scelto alla domanda 20. I passi seguenti descrivono requisiti e prove da eseguire, non risultati. Per ogni passo verificare prima la copertura esistente. Per le prove tra macchine usare un progetto di prova, non le sessioni di lavoro.
+
+1. **S69 / R-MI-94** (Q1). Verificare che il riaggancio alla chat attiva e l'esclusione degli avvii valgano anche tra copie distinte, inclusi due avvii simultanei e la coda. Dopo una forzatura, se al rientro risultano due lavori attivi, bloccare nuovi avvii sul ramo, distinguere i due lavori e far scegliere quale proseguire. Nessun arresto o unione automatici. Provare anche un ramo diverso che continua a lavorare.
+2. **S70 / R-MI-95** (Q2). Stato incerto e bozza visibili solo sulla postazione di invio. Sul Mac che esegue si vede il lavoro accettato, non i tentativi in sospeso. Eseguire i casi di ammissione, interruzione, riavvio e scadenza descritti sopra.
+3. **S71 / R-MI-96** (Q3–5; precisa IMP-011 e R-MI-77). «Fissa» manuale per ramo e finestra, fino allo sblocco o alla chiusura della finestra, anche dopo un cambio di ramo o una breve disconnessione. Continuare a ricevere gli eventi senza spostare la colonna locale o l'altra postazione. Mostrare titolo dell'ultima anteprima e conteggio, precedenti in chat. Apertura singola senza sblocco oppure ripresa automatica esplicita. Stesso indicatore della macchina in tessera, chat, tracce, artefatti e diff solo se l'origine è nota. Prova: leggere `build.log` su Windows durante due arrivi dal Mac, aprirne uno, scollegarsi, tornare e sbloccare; verificare anche dati storici senza origine.
+4. **S72 / R-MI-97** (Q6–7). Confrontare in sola lettura due file autorizzati su disco, anche non committati, senza cambio macchina né sincronizzazione. Stesso progetto, ramo e percorso relativo univoco; scelta esplicita delle versioni se cambiano ramo o maiuscole ambigue. Segnalare modifiche non salvate quando note senza leggere i buffer; distinguere assenza e accesso negato. Provare `app.css` diverse, copia mancante, nomi ambigui e permessi insufficienti.
+5. **S72 / R-MI-98** (Q8–10). Copia dei contenuti all'invio, massimo 25 MB complessivi, scadenza 30 minuti. Confermare macchina e contenuti; il destinatario sceglie se ritirare, salvare o allegare. Nessuna scrittura automatica nel repository, sovrascrittura o allegato implicito dal badge progetto. Provare file, ritaglio di testo e foto, modifica dell'originale, annullamento, limite esatto, superamento e scadenza.
+6. **S73 / R-REM-37…39** (Q11–14). Passaggio al telefono, avvisi e cattura secondo `remote-mobile.md`. Provare separatamente i permessi di ciascun dispositivo e la chiusura di una richiesta già risolta altrove.
+7. **S74 / R-MI-99** (Q15–17). Consiglio solo per indisponibilità, requisito mancante o dubbio concreto; confronto su richiesta di compatibilità e versioni, senza carico né memoria. Rispettare la destinazione scelta; indicare dati non verificabili senza cambiare macchina. Diagnosi locale ordinata per problema, con prova visiva dei simboli e WebView, ipotesi distinte dai riscontri e rimedi non applicati. Percorsi degli strumenti solo in locale. Anteprima del rapporto prima della copia, senza credenziali, valori privati o percorsi personali. Provare un lavoro Windows con PC offline e Mac incompatibile, poi il rientro del PC e un font mancante.
+8. **S75 / R-MI-100** (Q18–19). Cercare solo tra cartelle note e radici indicate. Confrontare identità locale, repository, ramo e commit: lo stesso origin da solo non identifica il clone. Sempre anteprima e conferma, anche per un candidato unico. Selezione separata di tessera, collegamenti allo storico e riferimenti alla coda locale. Task recuperati fermi fino alla riattivazione esplicita. Annulla ripristina i collegamenti senza cancellare lavoro successivo. Provare due cloni, cambio volume, macchina assente e annullamento: nessuna modifica al repository, alle sessioni omp o alla macchina assente.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 
