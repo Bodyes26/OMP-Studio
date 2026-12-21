@@ -222,7 +222,8 @@ fn read_unique(root: &Path, actual: &[String], case_changed: bool) -> CompareFil
 
 /// Lettura strutturata del file relativo `rel` sotto `root`. Non modifica il
 /// disco e non risolve collegamenti fuori dalla radice canonica.
-pub fn compare_file_sync(root: &str, rel: &str) -> CompareFileContent {
+#[cfg(test)]
+fn compare_file_sync(root: &str, rel: &str) -> CompareFileContent {
     compare_file_sync_exact(root, rel, false)
 }
 

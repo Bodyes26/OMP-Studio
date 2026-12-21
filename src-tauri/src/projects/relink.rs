@@ -358,7 +358,7 @@ mod tests {
         assert!(!paths.iter().any(|p| p.ends_with("/altro-repo")), "fuori dalle radici: {paths:?}");
         assert!(!paths.iter().any(|p| p.contains(".nascosta")), "cartelle nascoste: {paths:?}");
         assert!(!paths.iter().any(|p| p.contains("node_modules")), "cartelle ignorate: {paths:?}");
-        assert_eq!(scan.scanned > 0, true);
+        assert!(scan.scanned > 0);
         let _ = std::fs::remove_dir_all(&base);
     }
 

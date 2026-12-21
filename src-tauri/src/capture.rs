@@ -133,7 +133,7 @@ pub fn encode_remote_capture(image: image::DynamicImage) -> Result<(String, Stri
                     format!("Encoding the capture failed: {error}")
                 )
             })?;
-            let base64_len = (buffer.len() + 2) / 3 * 4;
+            let base64_len = buffer.len().div_ceil(3) * 4;
             if base64_len <= REMOTE_CAPTURE_MAX_BASE64_CHARS {
                 return Ok((
                     "image/jpeg".to_string(),

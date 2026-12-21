@@ -256,7 +256,7 @@ fn prune_drafts_dir(root: &Path, now: u64) -> Vec<ChatDraft> {
             }
         }
     }
-    kept.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    kept.sort_by_key(|item| std::cmp::Reverse(item.created_at));
     kept
 }
 

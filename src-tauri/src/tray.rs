@@ -35,6 +35,12 @@ const HEADER_KIND: &str = "x-studio-tray-kind";
 const HEADER_MIME: &str = "x-studio-tray-mime";
 const AUTHENTICATED_PEER_HEADER: &str = "x-studio-authenticated-peer";
 
+struct TrayMetadata<'a> {
+    name: &'a str,
+    kind: &'a str,
+    mime_type: &'a str,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayItemView {
@@ -131,13 +137,11 @@ impl TrayStore {
         Ok(())
     }
 
-    pub fn put(
+    fn put(
         &mut self,
         sender_id: &str,
         id: &str,
-        name: &str,
-        kind: &str,
-        mime_type: &str,
+        TrayMetadata { name, kind, mime_type }: TrayMetadata<'_>,
         bytes: Vec<u8>,
         now: u64,
     ) -> Result<TrayItemView, String> {
@@ -179,13 +183,11 @@ impl TrayStore {
         Ok(view)
     }
 
-    pub fn add_outgoing(
+    fn add_outgoing(
         &mut self,
         recipient_id: &str,
         id: &str,
-        name: &str,
-        kind: &str,
-        mime_type: &str,
+        TrayMetadata { name, kind, mime_type }: TrayMetadata<'_>,
         size: usize,
         now: u64,
     ) -> Result<TrayItemView, String> {
@@ -494,7 +496,7 @@ pub async fn tray_send(app: AppHandle, request: Request<'_>) -> Result<TrayItemV
     }
     let added = {
         let mut store = TRAY.lock();
-        store.add_outgoing(&destination, &id, &name, &kind, &mime_type, size, now)
+        store.add_outgoing(&destination, &id, TrayMetadata { name: &name, kind: &kind, mime_type: &mime_type }, size, now)
     };
     match added {
         Ok(view) => {
@@ -529,7 +531,7 @@ pub async fn tray_put(app: AppHandle, request: Request<'_>) -> Result<TrayItemVi
     }
     let item = {
         let mut store = TRAY.lock();
-        store.put(&sender, id, name, kind, mime_type, bytes, now_ms())?
+        store.put(&sender, id, TrayMetadata { name, kind, mime_type }, bytes, now_ms())?
     };
     emit_changed(&app);
     Ok(item)
@@ -660,7 +662,7 @@ mod tests {
     use super::*;
 
     fn put(store: &mut TrayStore, sender: &str, id: &str, bytes: Vec<u8>, now: u64) -> Result<TrayItemView, String> {
-        store.put(sender, id, "app.css", "file", "text/css", bytes, now)
+        store.put(sender, id, TrayMetadata { name: "app.css", kind: "file", mime_type: "text/css" }, bytes, now)
     }
 
     #[test]
@@ -730,28 +732,28 @@ mod tests {
     #[test]
     fn an_outgoing_item_is_removed_only_by_its_recipient_outcome_or_cancel() {
         let mut store = TrayStore::default();
-        store.add_outgoing("pc", "id-1", "app.css", "file", "text/css", 12, 10).unwrap();
+        store.add_outgoing("pc", "id-1", TrayMetadata { name: "app.css", kind: "file", mime_type: "text/css" }, 12, 10).unwrap();
         assert_eq!(store.outcome("mac", "id-1", "taken", 20).unwrap_err(), "tray_missing");
         assert_eq!(store.outgoing_target("id-1", 20).unwrap(), "pc");
         store.outcome("pc", "id-1", "taken", 30).unwrap();
         assert_eq!(store.outgoing_target("id-1", 30).unwrap_err(), "tray_missing");
-        store.add_outgoing("pc", "id-2", "app.css", "file", "text/css", 12, 10).unwrap();
+        store.add_outgoing("pc", "id-2", TrayMetadata { name: "app.css", kind: "file", mime_type: "text/css" }, 12, 10).unwrap();
         assert_eq!(store.remove_outgoing("id-2").unwrap().id, "id-2");
     }
 
     #[test]
     fn sending_and_receiving_share_the_same_total_cap() {
         let mut store = TrayStore::default();
-        store.add_outgoing("pc", "out", "a.txt", "file", "text/plain", TRAY_MAX_BYTES, 1).unwrap();
+        store.add_outgoing("pc", "out", TrayMetadata { name: "a.txt", kind: "file", mime_type: "text/plain" }, TRAY_MAX_BYTES, 1).unwrap();
         assert_eq!(put(&mut store, "mac", "in", vec![1], 2).unwrap_err(), "tray_full");
     }
 
     #[test]
     fn file_snippet_and_photo_are_all_accepted() {
         let mut store = TrayStore::default();
-        let file = store.put("mac", "f", "app.css", "file", "text/css", b"a{}".to_vec(), 1).unwrap();
-        let snippet = store.put("mac", "s", "nota.txt", "snippet", "text/plain", b"ciao".to_vec(), 1).unwrap();
-        let photo = store.put("mac", "p", "foto.png", "photo", "image/png", vec![0x89, b'P', b'N', b'G'], 1).unwrap();
+        let file = store.put("mac", "f", TrayMetadata { name: "app.css", kind: "file", mime_type: "text/css" }, b"a{}".to_vec(), 1).unwrap();
+        let snippet = store.put("mac", "s", TrayMetadata { name: "nota.txt", kind: "snippet", mime_type: "text/plain" }, b"ciao".to_vec(), 1).unwrap();
+        let photo = store.put("mac", "p", TrayMetadata { name: "foto.png", kind: "photo", mime_type: "image/png" }, vec![0x89, b'P', b'N', b'G'], 1).unwrap();
         assert_eq!((file.kind.as_str(), snippet.kind.as_str(), photo.kind.as_str()), ("file", "snippet", "photo"));
         assert_eq!(store.snapshot(2).items.len(), 3);
     }
@@ -759,12 +761,12 @@ mod tests {
     #[test]
     fn kinds_names_and_duplicate_ids_are_validated() {
         let mut store = TrayStore::default();
-        assert_eq!(store.put("mac", "a", "x", "video", "video/mp4", vec![1], 1).unwrap_err(), "tray_invalid_kind");
-        assert_eq!(store.put("mac", "b", "../x", "file", "text/plain", vec![1], 1).unwrap_err(), "tray_invalid_name");
-        assert_eq!(store.put("mac", "c", "x", "file", "text/plain", vec![], 1).unwrap_err(), "tray_empty");
-        store.put("mac", "d", "nota.txt", "snippet", "text/plain", b"ciao".to_vec(), 1).unwrap();
-        assert_eq!(store.put("mac", "d", "nota.txt", "snippet", "text/plain", b"ciao".to_vec(), 2).unwrap_err(), "tray_duplicate");
-        assert_eq!(store.put("", "e", "nota.txt", "snippet", "text/plain", b"ciao".to_vec(), 2).unwrap_err(), "tray_unauthenticated");
+        assert_eq!(store.put("mac", "a", TrayMetadata { name: "x", kind: "video", mime_type: "video/mp4" }, vec![1], 1).unwrap_err(), "tray_invalid_kind");
+        assert_eq!(store.put("mac", "b", TrayMetadata { name: "../x", kind: "file", mime_type: "text/plain" }, vec![1], 1).unwrap_err(), "tray_invalid_name");
+        assert_eq!(store.put("mac", "c", TrayMetadata { name: "x", kind: "file", mime_type: "text/plain" }, vec![], 1).unwrap_err(), "tray_empty");
+        store.put("mac", "d", TrayMetadata { name: "nota.txt", kind: "snippet", mime_type: "text/plain" }, b"ciao".to_vec(), 1).unwrap();
+        assert_eq!(store.put("mac", "d", TrayMetadata { name: "nota.txt", kind: "snippet", mime_type: "text/plain" }, b"ciao".to_vec(), 2).unwrap_err(), "tray_duplicate");
+        assert_eq!(store.put("", "e", TrayMetadata { name: "nota.txt", kind: "snippet", mime_type: "text/plain" }, b"ciao".to_vec(), 2).unwrap_err(), "tray_unauthenticated");
     }
 
     #[test]
