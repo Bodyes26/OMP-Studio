@@ -999,7 +999,9 @@ L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'a
 
 **Scenario:** il Mac lavora su `main`. Aprendo `main` dello stesso progetto da Windows o da altre tre postazioni, anche con copie locali, tutte seguono la stessa chat attiva. Chi ha i permessi può intervenire senza passarsi il controllo. Nessuna postazione può avviare un secondo agente sullo stesso ramo. Windows può lavorare su un altro ramo in parallelo.
 
-**Verifica 2026-12-21:** parziale, per lettura. `src-tauri/src/rpc/mod.rs` (`SessionIdentity`, `AdoptionKey`) documenta il riuso sullo stesso host, non dimostra l'esclusione fra copie distinte. PC irraggiungibile: non provati riaggancio, avvii simultanei sullo stesso ramo e parallelismo su rami diversi. Da concordare il comportamento se si perde il collegamento.
+**Eccezione approvata il 2026-12-21 (S69, scelta «Consentire di forzare l’avvio dopo un avviso»):** se Windows perde il collegamento con il Mac che lavorava su `main`, non considera il ramo libero. Solo dopo un avviso sul rischio di due agenti attivi sullo stesso ramo e una conferma esplicita Windows può avviare il lavoro locale. Nessuna forzatura automatica o con attività remota confermata.
+
+**Verifica 2026-12-21:** parziale, per lettura. `src-tauri/src/rpc/mod.rs` (`SessionIdentity`, `AdoptionKey`) documenta il riuso sullo stesso host, non dimostra l'esclusione fra copie distinte. PC irraggiungibile: non provati riaggancio, avvii simultanei sullo stesso ramo, parallelismo su rami diversi e disconnessione con annullamento o conferma della forzatura.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 
