@@ -147,3 +147,5 @@ Studio Design non sarà un programma esterno: «deve essere una cosa integrata i
 S69 / R-MI-94: il riferimento è progetto + ramo, non la macchina. Tutte le postazioni autorizzate seguono la stessa esecuzione senza passaggio esclusivo del controllo. Rami diversi possono lavorare su macchine diverse. [sessione 01a299d7]
 
 Eccezione S69 / R-MI-94: se la postazione che eseguiva il lavoro non è raggiungibile, consentire un nuovo avvio locale solo su conferma esplicita dopo aver segnalato il rischio di due esecuzioni. Non basta perdere la connessione per considerare libero un ramo. [sessione 01a299d7]
+
+S70 / R-MI-95: per brevi interruzioni, ricevuta di ammissione sulla macchina di esecuzione senza contenuti e bozza locale con allegati, massimo 24 ore. Niente reinvio automatico se manca la prova; non progettare una modalità offline. [sessione 01a299d7]
