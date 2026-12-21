@@ -171,6 +171,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-92 | 2 | Attivo, richiesta del 2026-12-15 | Bozza del TaskEditor e scelta modello stabili sotto sync, scritture legate a percorso+id, riletture e coda remota senza perdere lavori nuovi o far risorgere rimossi | 2026-12-15: `test/task-editor-draft.test.ts` (7 casi) e `test/task-editor-sync.test.ts` (8 casi: id uguale su due copie, reload con bozza nuova e modifiche locali, cancellazioni autoritative, specchio host) verdi con `tasks-store`, `queue-replication` e `remote-queue`; `npm run check` 0 errori; fixture WebKit del TaskEditor chiuso su replica con un clic Sync restato aperto. Prova GUI con due macchine da fare |
 | R-MI-93 | 2 | Attivo, approvato il 2026-12-18 (F38); modifica R-MI-22 | `copyStripVisible` in `projectCopies.ts` + `initialSyncPendingFor` in `copySync.svelte.ts`; `CopyDivergenceStrip.svelte` usa `newSession` da `Chat.svelte`; D026 wrap delle azioni; D049 ingresso `trayFold` e geometria dai token | 2026-12-18: casi R-MI-93 in `test/project-copies.test.ts`; prova con due macchine reali da fare |
 | R-MI-94 | 2 | Attivo, approvato il 2026-12-21 (S69) | Una sola esecuzione per progetto e ramo | Esclusione tra copie da verificare |
+| R-MI-95 | 2 | Attivo, scelta del 2026-12-21 (S70) | Ricevute degli invii in chat sulla macchina di esecuzione | Da implementare e provare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -1002,6 +1003,18 @@ L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'a
 **Eccezione approvata il 2026-12-21 (S69, scelta «Consentire di forzare l’avvio dopo un avviso»):** se Windows perde il collegamento con il Mac che lavorava su `main`, non considera il ramo libero. Solo dopo un avviso sul rischio di due agenti attivi sullo stesso ramo e una conferma esplicita Windows può avviare il lavoro locale. Nessuna forzatura automatica o con attività remota confermata.
 
 **Verifica 2026-12-21:** parziale, per lettura. `src-tauri/src/rpc/mod.rs` (`SessionIdentity`, `AdoptionKey`) documenta il riuso sullo stesso host, non dimostra l'esclusione fra copie distinte. PC irraggiungibile: non provati riaggancio, avvii simultanei sullo stesso ramo, parallelismo su rami diversi e disconnessione con annullamento o conferma della forzatura.
+
+## R-MI-95 — Recuperare la conferma di un invio senza ripeterlo
+
+**Fonte e stato:** attivo, scelta del 2026-12-21 (S70, C22 e M135): «Anche un registro di ricevute sull’altra macchina, da interrogare al rientro». Priorità alle interruzioni brevi: «difficile che lavoro su studio se non ho internet». Non è una modalità di lavoro offline.
+
+**Scenario:** Windows invia un messaggio al Mac. Il Mac registra la conferma di ammissione di omp correlata a quell’invio. Se Windows perde la risposta, mostra «Esito da verificare» e consulta il Mac al ritorno del collegamento, anche dopo un riavvio. La conferma significa preso in carico, non lavoro terminato. Una bolla, il testo identico o il solo arrivo al Mac non provano l’ammissione. Se manca la ricevuta, non dedurre un rifiuto e non reinviare. Consentire di tornare alla chat e recuperare manualmente la bozza. I task mantengono le proprie ricevute. Nessuna modifica a omp.
+
+**Accettazione da provare:** interruzione certa prima della spedizione → non inviato; conferma salvata sul Mac ma risposta persa → una sola presa in carico anche dopo riavvio; interruzione fra ammissione e registrazione → esito incerto senza ripetizione; due testi uguali inviati volontariamente → due identificativi distinti. Verificare separatamente il recupero dei task con la stessa `deliveryId`.
+
+**Conservazione approvata il 2026-12-21:** «Fino a 24 ore per bozza e ricevuta». Sulla macchina di esecuzione solo identificativo, destinazione, ora ed esito, senza testo né immagini. Sulla macchina di invio bozza con allegati recuperabile dopo il riavvio, eliminata alla conferma, allo scarto o alla scadenza. Provare tutti e tre i casi; la scadenza non prova il mancato invio.
+
+**Riscontro 2026-12-21:** sola lettura di `src/lib/agent/client.ts` (richieste in memoria), `src/lib/agent/session.svelte.ts` (conferma e percorso di errore) e `src/lib/stores/tasks.svelte.ts` (ricevute dei task). Nessuna prova di consegna eseguita.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 
