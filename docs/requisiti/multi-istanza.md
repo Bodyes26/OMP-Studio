@@ -1009,6 +1009,8 @@ L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'a
 
 **Verifica 2026-12-21:** parziale, per lettura. `src-tauri/src/rpc/mod.rs` (`SessionIdentity`, `AdoptionKey`) documenta il riuso sullo stesso host, non dimostra l'esclusione fra copie distinte. PC irraggiungibile: non provati riaggancio, avvii simultanei sullo stesso ramo, parallelismo su rami diversi e disconnessione con annullamento o conferma della forzatura.
 
+**Prova automatizzata 2026-12-21 (S69):** 3 test Rust `rpc::tests` superati: `due_finestre_condividono_la_stessa_chat_e_la_chiusura_di_una_non_ferma_l_altra`, `la_finestra_ricaricata_ritrova_la_sessione_in_corso`, `riaggancio_remoto_rifiuta_id_scaduto_o_di_altra_corsia_e_ripete_ready`. Superati 146 smoke in `agent-session-recovery`, `project-copies`, `lane-activity`, `auto-dispatch-owner`, `auto-dispatch-stability` e `frontend-auto-dispatch`. I test Rust usano un unico gestore dei processi: non provano l'esclusione fra due copie autonome. Windows non raggiungibile per la prova nativa.
+
 ## R-MI-95 — Recuperare la conferma di un invio senza ripeterlo
 
 **Fonte e stato:** attivo, scelta del 2026-12-21 (S70, C22 e M135): «Anche un registro di ricevute sull’altra macchina, da interrogare al rientro». Priorità alle interruzioni brevi: «difficile che lavoro su studio se non ho internet». Non è una modalità di lavoro offline.
