@@ -2202,7 +2202,7 @@
   "ask_flow_boundary": "I punti da chiarire e i lavori che ne dipendono restano sospesi.",
   "ask_flow_review_keys": "↑ ↓ Scorri · Invio Modifica · Esc Torna",
   "ask_flow_card_keys": "← → Cambia carta · 1–3 Vota · N Nota",
-  "ask_flow_keys": "← → Domanda · Spazio Scegli · Invio Avanti",
+  "ask_flow_keys": "← → Domanda · 1–9 Scegli · Invio Avanti",
   "ask_flow_help": "Tasti",
   "ask_flow_shortcuts": "↑ ↓ Esplora · 1–9 Scegli · N Nota o foto · C Chiarimento · E Espandi o comprimi · R Riepilogo · Canc Azzera la riga · ⌫ Annulla voto nel mazzo · Esc Esci dal testo · Ctrl/⌘ + Invio Invia",
   "ask_flow_back": "Indietro",

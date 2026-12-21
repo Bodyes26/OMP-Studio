@@ -2202,7 +2202,7 @@
   "ask_flow_boundary": "Questions awaiting clarification and work that depends on them stay on hold.",
   "ask_flow_review_keys": "↑ ↓ Browse · Enter Edit · Esc Back",
   "ask_flow_card_keys": "← → Browse · 1–3 Vote · N Note",
-  "ask_flow_keys": "← → Question · Space Choose · Enter Next",
+  "ask_flow_keys": "← → Question · 1–9 Choose · Enter Next",
   "ask_flow_help": "Keys",
   "ask_flow_shortcuts": "↑ ↓ Browse · 1–9 Choose · N Note or photo · C Clarify · E Expand or collapse · R Review · Delete Clear row · ⌫ Undo vote in deck · Esc Leave text · Ctrl/⌘ + Enter Send",
   "ask_flow_back": "Back",

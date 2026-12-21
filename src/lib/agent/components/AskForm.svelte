@@ -7,6 +7,10 @@
 	// Ridurre il composer smonta il modulo: la posizione e' locale alla richiesta,
 	// non va sincronizzata con le altre finestre insieme alle risposte.
 	const positions = new WeakMap<object, Position>();
+	// Ultima scheda toccata o montata: riceve i tasti quando il fuoco e' sul
+	// body (in WebKit un clic su un'opzione non sposta il fuoco), senza che due
+	// moduli visibili in colonne diverse rispondano allo stesso tasto.
+	let activeCard: HTMLElement | null = null;
 </script>
 
 <script lang="ts">
@@ -24,8 +28,8 @@
 		IconChevronRight,
 		IconChevronUp,
 		IconClose,
+		IconPencil,
 		IconNote,
-		IconPlus,
 		IconWarning
 	} from '#lib/icons.ts';
 	import Slider from '#lib/ui/Slider.svelte';
@@ -291,7 +295,26 @@
 		const control = scope.querySelector<HTMLElement>(target) ??
 			scope.querySelector<HTMLElement>('.choice-sr:not(:disabled), .opt-quick, .field-item input, .field-item textarea, .doubt-input, button');
 		control?.focus({ preventScroll: true });
-		(control?.closest('.ask-opt') ?? control)?.scrollIntoView({ block: 'nearest' });
+		const item = view.review ? root.querySelector<HTMLElement>(`[data-review="${view.index}"]`) : scope === root ? null : scope;
+		center(item, control?.closest<HTMLElement>('.ask-opt') ?? control);
+	}
+
+	// Tiene la domanda attiva al centro del corpo mentre si passa da una
+	// all'altra; se e' piu' alta del corpo ne mostra l'inizio, purche' il
+	// controllo col fuoco resti visibile, altrimenti centra il controllo.
+	function center(item: HTMLElement | null, control: HTMLElement | null) {
+		const box = formEl;
+		const first = item ?? control;
+		if (!box || !first || !box.contains(first)) return;
+		const origin = box.getBoundingClientRect().top - box.scrollTop;
+		const offset = (el: HTMLElement) => el.getBoundingClientRect().top - origin;
+		const middle = (el: HTMLElement) => offset(el) - (box.clientHeight - el.offsetHeight) / 2;
+		let top: number;
+		if (item && item.offsetHeight <= box.clientHeight) top = middle(item);
+		else if (item && !(control && offset(control) + control.offsetHeight > offset(item) - 8 + box.clientHeight)) top = offset(item) - 8;
+		else top = middle(control ?? first);
+		const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		box.scrollTo({ top: Math.max(0, top), behavior: still ? 'auto' : 'smooth' });
 	}
 
 	function go(index: number, fromReview = false) {
@@ -848,7 +871,18 @@
 	}
 
 	function bindCardKeys(node: HTMLElement) {
+		activeCard = node;
+		const claim = () => { activeCard = node; };
+		// Tasti arrivati al body: valgono per questa scheda se e' l'ultima usata e
+		// visibile. Esc resta all'app, che lo usa per chiudere pannelli.
+		const fromBody = (e: KeyboardEvent) => {
+			if (activeCard !== node || e.key === 'Escape' || !node.getClientRects().length) return;
+			if (e.target === document.body || e.target === document.documentElement) handleKeyDown(e);
+		};
 		node.addEventListener('keydown', handleKeyDown);
+		node.addEventListener('pointerdown', claim);
+		node.addEventListener('focusin', claim);
+		document.addEventListener('keydown', fromBody);
 		void tick().then(() => {
 			if (node.isConnected && shouldAutoFocusAskCard(node.getClientRects().length > 0, document.hasFocus(),
 				document.activeElement as HTMLElement | null, document.body, node.contains(document.activeElement))) {
@@ -859,6 +893,10 @@
 		return {
 			destroy() {
 				node.removeEventListener('keydown', handleKeyDown);
+				node.removeEventListener('pointerdown', claim);
+				node.removeEventListener('focusin', claim);
+				document.removeEventListener('keydown', fromBody);
+				if (activeCard === node) activeCard = null;
 			}
 		};
 	}
@@ -998,6 +1036,7 @@
 		required: boolean;
 		recommended: boolean;
 		label: FormSpan[] | null;
+		hint: number;
 	}
 )}
 	<label class="ask-opt" class:disabled={opts.disabled} class:selected={opts.checked}>
@@ -1050,6 +1089,7 @@
 				</span>
 			{/if}
 		</span>
+		{#if opts.hint > 0 && opts.hint < 10}<kbd class="opt-key" aria-hidden="true">{opts.hint}</kbd>{/if}
 	</label>
 {/snippet}
 
@@ -1158,7 +1198,7 @@
 					<img width="40" height="40" src={`data:${image.mimeType};base64,${image.data}`} alt={m.ask_images_aria()} />
 				{/each}
 			</span>
-			<IconChevronRight />
+			<IconPencil />
 		</button>
 		{#if answer(index) || doubt(name) !== undefined || localDraft.other[name]?.enabled}
 			<button type="button" class="subtle" onclick={() => clear(index)}>{m.ask_flow_clear()}</button>
@@ -1306,7 +1346,14 @@
 					if (targetField) handlePasteFiles(targetField, e);
 				}}
 			>
-				{#if section.title.length > 0}
+				{#if index >= 0}
+					<div class="question-head">
+						{#if total > 1}<span class="serial" aria-hidden="true">{index + 1}</span>{/if}
+						<h3 class="section-title">
+							{#if section.title.length > 0}{@render renderSpans(section.title)}{:else}{itemTitle(index)}{/if}
+						</h3>
+					</div>
+				{:else if section.title.length > 0}
 					<h3 class="section-title">
 						{@render renderSpans(section.title)}
 					</h3>
@@ -1317,9 +1364,14 @@
 					{#each section.blocks as block, bIdx (bIdx)}
 						{#if block.kind === 'field'}
 							{@const field = block.field}
+							<!-- Il titolo della testata e' gia' la domanda: l'etichetta vuota di un gruppo
+							     o quella ripetuta senza legenda resta solo per i lettori di schermo -->
+							{@const echo = index >= 0 && (field.kind === 'choice' ? !plain(field.label).trim() :
+								field.type !== 'range' && !section.title.length && plain(field.label).trim() === itemTitle(index).trim())}
 							<div class="field-item">
 								<label
 									class="field-label"
+									class:sr-only={echo}
 									for={(field.kind === 'text' && field.type !== 'range') || (field.kind === 'choice' && field.select) ? `f_${field.name}` : undefined}
 								>
 									{@render renderSpans(field.label)}
@@ -1401,7 +1453,9 @@
 														? optIdx === 0 && field.required && !hasCheckedMulti(field.name) && !(localDraft.other[field.name]?.enabled && localDraft.other[field.name]?.text.trim())
 														: field.required && !localDraft.data[field.name] && !localDraft.other[field.name]?.enabled,
 													recommended: form.recommended?.[field.name] === opt.value,
-													label: opt.label
+													label: opt.label,
+													// Stesso ordine dei tasti 1-9 di handleKeyDown: solo opzioni attive
+													hint: opt.disabled ? 0 : field.options.slice(0, optIdx).filter(o => !o.disabled).length + 1
 												})}
 											{/each}
 											{#if field.other}
@@ -1412,7 +1466,8 @@
 													disabled: false,
 													required: !field.multi && field.required && !localDraft.data[field.name] && !localDraft.other[field.name]?.enabled,
 													recommended: false,
-													label: null
+													label: null,
+													hint: localDraft.other[field.name]?.enabled ? 0 : field.options.filter(o => !o.disabled).length + 1
 												})}
 											{/if}
 										</div>
@@ -1481,7 +1536,9 @@
 								{/if}
 							</div>
 						{:else}
-							{@render contentBlock(block, `s${sIdx}-${bIdx}`)}
+							{#if !(index >= 0 && !section.title.length && block.kind === 'text' && !block.heading && plain(block.spans).trim() === itemTitle(index).trim())}
+								{@render contentBlock(block, `s${sIdx}-${bIdx}`)}
+							{/if}
 						{/if}
 					{/each}
 				</div>
@@ -1489,11 +1546,12 @@
 				{#if targetField}
 					<div class="question-tools">
 						<button type="button" class="subtle" aria-pressed={doubt(targetField) !== undefined} onclick={() => toggleDoubt(index)}>
+							<IconAsk aria-hidden="true" />
 							{doubt(targetField) === undefined ? m.ask_flow_clarify() : m.ask_flow_answer()} <kbd>C</kbd>
 						</button>
-						{#if answer(index)}<button type="button" class="subtle" onclick={() => clear(index)}>{m.ask_flow_clear()}</button>{/if}
+						{@render note(targetField)}
+						{#if answer(index)}<button type="button" class="subtle clear" onclick={() => clear(index)}>{m.ask_flow_clear()}</button>{/if}
 					</div>
-					{@render note(targetField)}
 				{/if}
 			</section>
 		{/each}
@@ -1532,7 +1590,7 @@
 									{/if}
 								</span>
 							{:else}
-								<IconPlus aria-hidden="true" />
+								<IconPencil aria-hidden="true" />
 								<span class="note-btn-text">{m.ask_form_add_note_or_image()} <kbd>N</kbd></span>
 							{/if}
 						</button>
@@ -1781,6 +1839,12 @@
 
 <style>
 	.ask-form-card {
+		/* Tinte del prototipo 5D: fondo della scelta, bordo scelto, spunta e badge */
+		--ask-wash: color-mix(in oklab, var(--brand) 10%, transparent);
+		--ask-edge: color-mix(in oklab, var(--brand-ink) 45%, var(--line));
+		--ask-tick: var(--bg-sunken);
+		--ask-surface: color-mix(in oklab, var(--bg-raised) 95%, var(--ink));
+		--ask-focus: inset 0 0 0 1px var(--brand-ink), inset 0 0 0 4px var(--ask-wash);
 		display: flex;
 		flex-direction: column;
 		background: var(--bg-raised);
@@ -1825,9 +1889,14 @@
 	.rapid-controls button { position: relative; width: 84px; height: 44px; padding: 0; border-radius: 10px; font-size: 14px; font-weight: 550; }
 	.opt-quick { border: 1px solid var(--line-strong); transition: background-color var(--dur-base), border-color var(--dur-base); }
 	.opt-quick:hover, .summary-head:hover, .subtle:hover { background: var(--bg-hover); color: var(--ink); }
-	.opt-quick[aria-pressed=true], .ask-opt.selected {
+	.opt-quick[aria-pressed=true] {
 		border-color: var(--brand-ink);
-		background-color: color-mix(in oklab, var(--brand) 10%, transparent);
+		background-color: var(--ask-wash);
+		box-shadow: none;
+	}
+	.ask-opt.selected {
+		border-color: var(--ask-edge);
+		background-color: var(--ask-wash);
 		box-shadow: none;
 	}
 	.opt-quick[aria-pressed=true]::after, .ask-opt.selected::after {
@@ -1838,24 +1907,38 @@
 		pointer-events: none;
 		background: radial-gradient(circle, var(--brand-ink) .7px, transparent .8px) 0 0 / 6px 6px,
 			radial-gradient(circle, var(--brand-ink) .7px, transparent .8px) 3px 3px / 6px 6px;
-		opacity: .12;
+		opacity: .105;
 	}
 	.summary-row { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
-	.summary-head { flex: 1; min-width: 0; padding: 8px; text-align: left; --icon-size: 14px; }
-	.serial { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; background: var(--bg-hover); font-variant-numeric: tabular-nums; }
+	.summary-head { flex: 1; min-width: 0; padding: 7px 6px; text-align: left; --icon-size: 13px; }
+	.summary-head > :global(svg) { flex: none; color: var(--ink-faint); }
+	.summary-head:hover > :global(svg) { color: var(--brand-ink); }
+	.serial { display: grid; place-items: center; flex: none; width: 21px; height: 21px; border-radius: 6px; background: var(--ask-surface); color: var(--ink-muted); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+	.serial.done { color: var(--brand-ink); background: var(--ask-wash); }
+	.question-head { display: flex; align-items: center; gap: 12px; min-height: 32px; }
+	.question-head .serial { background: var(--ink); color: var(--bg-sunken); }
+	.question-head .section-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; letter-spacing: -.02em; line-height: 1.35; overflow-wrap: anywhere; }
+	/* Il contenuto si allinea al titolo, oltre il numero, come nel prototipo */
+	.question-head:has(.serial) ~ * { margin-left: 33px; }
+	@container (max-width: 500px) { .question-head:has(.serial) ~ * { margin-left: 0; } }
 	.done, .current { color: var(--brand-ink); }
 	.summary-body { flex: 1; min-width: 0; color: var(--ink-muted); font-size: var(--text-label); overflow-wrap: anywhere; }
 	.summary-body strong { display: block; color: var(--ink); font-weight: 550; margin-bottom: 4px; }
 	.summary-body img { display: inline-block; vertical-align: middle; object-fit: cover; border-radius: 6px; margin: 4px; }
 	.excerpt { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
-	.subtle, .progress, .notice, .guide, .current, .ask-opt .ask-rec { font-size: var(--text-caption); }
-	.subtle, .guide, .progress, .notice, .ask-opt .ask-rec { color: var(--ink-muted); }
-	.subtle { padding: 6px 8px; font-weight: 500; }
+	.subtle, .progress, .notice, .guide, .current { font-size: var(--text-caption); }
+	.subtle, .guide, .progress, .notice { color: var(--ink-muted); }
+	.subtle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; font-weight: 500; --icon-size: 14px; }
 	.other-placeholder { opacity: .72; }
 	.attention, .subtle[aria-pressed=true] { color: var(--brand-ink); }
 	.guide, .notice { padding: 6px 16px; border-top: 1px solid var(--line); flex-wrap: wrap; justify-content: space-between; gap: 4px; }
 	.key-list { flex-basis: 100%; line-height: 1.8; max-height: 100px; overflow: auto; }
 	.guide kbd, .question-tools kbd { border: 1px solid var(--line-strong); border-radius: 4px; font: inherit; margin-left: 4px; padding: 0 4px; }
+	.question-tools { flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+	.question-tools .clear { margin-left: auto; }
+	/* Nota in riga con gli altri strumenti; il cassetto aperto va a capo a tutta larghezza */
+	.question-tools .section-note-dock { display: contents; }
+	.question-tools .note-drawer { flex-basis: 100%; order: 3; }
 	.attach-thumbs-grid select { display: block; max-width: 145px; color: var(--ink); background: var(--bg-raised); }
 	.deck-wrap { min-width: 0; }
 	.deck-wrap .section-blocks { gap: 8px; padding-top: 12px; }
@@ -2142,10 +2225,47 @@
 		min-height: 64px;
 	}
 
+	/* Opzione come nel prototipo 5D; sovrascrive solo qui lo stile globale di `.ask-opt` */
 	.ask-opt {
 		position: relative;
+		isolation: isolate;
+		overflow: hidden;
+		align-items: center;
+		gap: 11px;
+		min-height: 44px;
+		padding: 10px 12px;
+		border-radius: 10px;
+		background: color-mix(in oklab, var(--ink) 2%, transparent);
 	}
-	.ask-opt:has(:focus-visible), .opt-quick:focus-visible, .subtle:focus-visible, .summary-head:focus-visible, .prompt:focus-visible {
+	.ask-opt:not(.selected):hover {
+		background: color-mix(in oklab, var(--ink) 5%, transparent);
+		border-color: var(--line-strong);
+	}
+	.ask-opt :global(.ask-opt-label) { font-size: 13px; line-height: 20px; }
+	.ask-opt .ask-rec { margin-left: auto; padding: 0 2px; border: 0; background: none; color: var(--ink-faint); font-weight: 400; font-size: var(--text-caption); }
+	.ask-opt .current { margin-left: auto; font-weight: 550; }
+	.opt-key {
+		flex: none;
+		min-width: 19px;
+		padding: 0 4px;
+		border: 1px solid var(--line-strong);
+		border-radius: 5px;
+		background: var(--bg-raised);
+		color: var(--ink-muted);
+		font: inherit;
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 16px;
+		text-align: center;
+	}
+	.ask-opt:hover .opt-key { color: var(--ink); }
+	.ask-opt:has(:focus-visible) {
+		outline: none;
+		border-color: var(--brand-ink);
+		box-shadow: var(--ask-focus);
+	}
+	.ask-opt:has(.choice-sr:focus-visible) .opt-key { background: var(--brand-ink); border-color: transparent; color: var(--ask-tick); }
+	.opt-quick:focus-visible, .subtle:focus-visible, .summary-head:focus-visible, .prompt:focus-visible {
 		outline: 2px solid var(--brand-ink);
 		outline-offset: -3px;
 		box-shadow: inset 0 0 0 4px var(--bg-raised);
@@ -2161,27 +2281,28 @@
 		margin-top: 1px;
 		display: grid;
 		place-items: center;
-		border: 1.5px solid var(--ink-faint);
+		border: 1px solid var(--line-strong);
 		background: var(--bg-sunken);
 		transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
-		background-image: radial-gradient(circle, var(--brand) 69%, transparent 71%);
+		background-image: radial-gradient(circle, var(--brand-ink) 69%, transparent 71%);
 		background-position: center;
 		background-repeat: no-repeat;
 		background-size: 0 0;
 		transition-property: background-size, border-color;
 	}
-	.choice-mark.ring { border-radius: 50%; }
-	.choice-mark.box { border-radius: var(--radius-sm); }
+	.choice-mark.ring { border-radius: 7px; }
+	.choice-mark.box { border-radius: 5px; }
+	.ask-opt:not(.selected):is(:hover, :has(:focus-visible)) .choice-mark { border-color: var(--brand-ink); }
 	.ask-opt:has(.choice-sr:checked) .choice-mark,
 	.picker-row.on .choice-mark {
 		background-size: 150% 150%;
-		border-color: var(--brand);
+		border-color: var(--brand-ink);
 	}
-	.choice-mark svg { width: 12px; height: 12px; color: var(--on-brand); }
+	.choice-mark svg { width: 13px; height: 13px; color: var(--ask-tick); }
 	.choice-mark path {
 		fill: none;
 		stroke: currentColor;
-		stroke-width: 2;
+		stroke-width: 2.4;
 		stroke-linecap: round;
 		stroke-linejoin: round;
 		stroke-dasharray: 14;
