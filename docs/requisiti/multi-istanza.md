@@ -170,6 +170,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-91 | 2 | Attivo, richiesta del 2026-12-15 | Ripresa automatica della vista all'avvio | 2026-12-15: `test/project-copies.test.ts` supera riepilogo tardivo, precedenza della domanda, sessione disconnessa e turno concluso. Prova GUI Windows–Mac da eseguire: nel browser manca `getCurrentWindow` di Tauri. |
 | R-MI-92 | 2 | Attivo, richiesta del 2026-12-15 | Bozza del TaskEditor e scelta modello stabili sotto sync, scritture legate a percorso+id, riletture e coda remota senza perdere lavori nuovi o far risorgere rimossi | 2026-12-15: `test/task-editor-draft.test.ts` (7 casi) e `test/task-editor-sync.test.ts` (8 casi: id uguale su due copie, reload con bozza nuova e modifiche locali, cancellazioni autoritative, specchio host) verdi con `tasks-store`, `queue-replication` e `remote-queue`; `npm run check` 0 errori; fixture WebKit del TaskEditor chiuso su replica con un clic Sync restato aperto. Prova GUI con due macchine da fare |
 | R-MI-93 | 2 | Attivo, approvato il 2026-12-18 (F38); modifica R-MI-22 | `copyStripVisible` in `projectCopies.ts` + `initialSyncPendingFor` in `copySync.svelte.ts`; `CopyDivergenceStrip.svelte` usa `newSession` da `Chat.svelte`; D026 wrap delle azioni; D049 ingresso `trayFold` e geometria dai token | 2026-12-18: casi R-MI-93 in `test/project-copies.test.ts`; prova con due macchine reali da fare |
+| R-MI-94 | 2 | Attivo, approvato il 2026-12-21 (S69) | Una sola esecuzione per progetto e ramo | Esclusione tra copie da verificare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -991,6 +992,14 @@ L'esito esplicito di «Allinea tutto» (R-MI-74) resta visibile anche mentre l'a
 **Scenario:** lavoro sul Mac; su Windows apro Studio e il progetto: durante il sync iniziale la striscia non lampeggia. Se sul Mac una sessione sta ancora modificando file, su Windows non compare. Finita la sessione sul Mac senza commit, aprendo una nuova chat su Windows compare l'avviso delle modifiche non committate; se invece emergono commit divergenti o un conflitto, la striscia compare appena le sessioni sono ferme, con «Risolvi» o «Allinea tutto».
 
 **Accettazione:** i casi puri in `test/project-copies.test.ts` (sync pendente, sessione al lavoro, divergenza vera a sessioni ferme, modifiche non committate solo in sessione nuova, passaggio da occupato a fermo) superano; prova con due macchine reali da fare.
+
+## R-MI-94 — Una sola esecuzione per progetto e ramo
+
+**Fonte e stato:** attivo, approvato il 2026-12-21 (S69, M777): «Deve esserci un'unica esecuzione per ramo per progetto. […] posso avere più rami in esecuzione dello stesso progetto su macchine diverse». Precisa R-MI-07, 18, 41 e 91.
+
+**Scenario:** il Mac lavora su `main`. Aprendo `main` dello stesso progetto da Windows o da altre tre postazioni, anche con copie locali, tutte seguono la stessa chat attiva. Chi ha i permessi può intervenire senza passarsi il controllo. Nessuna postazione può avviare un secondo agente sullo stesso ramo. Windows può lavorare su un altro ramo in parallelo.
+
+**Verifica 2026-12-21:** parziale, per lettura. `src-tauri/src/rpc/mod.rs` (`SessionIdentity`, `AdoptionKey`) documenta il riuso sullo stesso host, non dimostra l'esclusione fra copie distinte. PC irraggiungibile: non provati riaggancio, avvii simultanei sullo stesso ramo e parallelismo su rami diversi. Da concordare il comportamento se si perde il collegamento.
 
 ## Correzioni del 2026-11-20 (revisione del codice)
 
