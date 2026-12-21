@@ -256,6 +256,14 @@
 		pressY = event.clientY;
 	}
 
+	// `user-select: all` serve a copiare la pillola intera quando una selezione
+	// la attraversa, ma da solo fa selezionare la pillola a ogni clic: il clic
+	// sembrava un gesto di selezione e il file non si apriva. Il clic semplice
+	// non deve selezionare; il trascinamento da fuori resta una selezione.
+	function handleMouseDown(event: MouseEvent) {
+		if (event.button === 0 && !event.shiftKey) event.preventDefault();
+	}
+
 	function handleClick(event: MouseEvent) {
 		// Se il gesto stesso ha creato una selezione che attraversa la pillola,
 		// e' copiare/citare: il rilascio non deve aprire editor o anteprime
@@ -282,7 +290,7 @@
 
 {#if interactive}
 	{@const Icon = icon}
-	<button type="button" class="ref-pill ref-pill--{tone}" title={accessibleTitle} onpointerdown={handlePointerDown} onclick={handleClick}>
+	<button type="button" class="ref-pill ref-pill--{tone}" title={accessibleTitle} onpointerdown={handlePointerDown} onmousedown={handleMouseDown} onclick={handleClick}>
 		<span class="ref-pill-icon"><Icon aria-hidden="true" /></span>
 		<span class="ref-pill-text">{text}</span>
 		{#if metaText}<span class="ref-pill-meta">{metaText}</span>{/if}

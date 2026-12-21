@@ -69,6 +69,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- Clicking a file badge in an agent reply now always opens the file in the editor. Previously every other click only selected the badge and opened nothing.
 - Studio Remote on phones: the pill-shaped input matches the Send button, the composer stays above the keyboard, and there is more room to read the chat while typing (R-REM-04, R-REM-29).
 - Studio Remote: answering a question or coming back from a preview no longer widens the chat (R-REM-27); the saved-work notice no longer hides behind the chat; role, model and question menus follow the PWA language; some Inter glyphs are no longer blocked.
 - In answer lists the bullet stays on the first line when an item wraps.

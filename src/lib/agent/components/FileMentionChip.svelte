@@ -20,12 +20,19 @@
 		if (onOpen) onOpen(path);
 		else hooks.openFile(path, null);
 	}
+
+	// `.chat-badge` ha `user-select: all`: senza questo ogni clic selezionerebbe
+	// il chip e il clic successivo verrebbe preso per un gesto di selezione.
+	function keepSelection(event: MouseEvent) {
+		if (event.button === 0 && !event.shiftKey) event.preventDefault();
+	}
 </script>
 
 <button
 	type="button"
 	class="chat-badge chat-badge--file file-mention-btn"
 	title={m.user_message_open_file_title({ file: path })}
+	onmousedown={keepSelection}
 	onclick={open}
 >
 	<span class="chat-badge-glyph"><IconFile aria-hidden="true" /></span>
