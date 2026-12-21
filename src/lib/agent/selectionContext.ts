@@ -4,6 +4,7 @@
 // un'azione esplicita di istantanea. Nessun elenco di schede o codice viene
 // aggiunto automaticamente.
 
+import { untrack } from 'svelte';
 import { projectStore, normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
 import { joinProjectPath } from '#lib/utils/paths.ts';
 import {
@@ -236,11 +237,17 @@ export function clearSelectionSnapshot(scope: SelectionScope | null | undefined)
 
 /** Sottoscrive i cambi di selezione Monaco e delle istantanee per la UI. */
 export function subscribeSelectionContext(listener: () => void): () => void {
-	const unsubscribeEditor = subscribeActiveEditor(listener);
-	snapshotListeners.add(listener);
+	// Monaco notifica in modo sincrono anche da dentro gli effetti dell'editor
+	// (cambio o chiusura di una scheda). Senza untrack lo stato che il listener
+	// legge e scrive (es. `revision++` del tag) diventa dipendenza di
+	// quell'effetto, che si rilancia all'infinito: effect_update_depth_exceeded
+	// e superficie dell'editor in errore alla chiusura con Ctrl+W.
+	const run = () => untrack(listener);
+	const unsubscribeEditor = subscribeActiveEditor(run);
+	snapshotListeners.add(run);
 	return () => {
 		unsubscribeEditor();
-		snapshotListeners.delete(listener);
+		snapshotListeners.delete(run);
 	};
 }
 

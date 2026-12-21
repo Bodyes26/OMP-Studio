@@ -69,6 +69,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- Chiudere un file dell'editor con Ctrl+W non manda piu' in errore la schermata dell'editor quando resta aperta un'altra scheda.
 - Nelle risposte dell'agente il clic su un badge di file lo apre sempre nell'editor. Prima un clic su due selezionava solo il badge e non apriva nulla.
 - Studio Remote su telefono: campo a pillola allineato al tasto Invio, composer sopra la tastiera e più spazio per leggere la chat mentre scrivi (R-REM-04, R-REM-29).
 - Studio Remote: rispondendo a una domanda o tornando da un'anteprima la chat non si allarga più (R-REM-27); l'avviso di lavoro salvato non resta più nascosto dietro la chat; i menu di ruolo, modello e domanda sono in italiano quando la PWA è in italiano; alcuni caratteri di Inter non vengono più bloccati.
