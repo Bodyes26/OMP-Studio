@@ -313,6 +313,32 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			assert.equal(featureSurface.previewFile, 'proto/card.html');
 		});
 
+		it('Studio Design: una versione nuova apre la superficie del design nella sua corsia, senza toccare le altre', () => {
+			const note: LanePreviewPayload = {
+				id: 'design-note-1',
+				title: 'Coda',
+				file_path: '',
+				cwd: 'C:/repos/.omp-wt-proj1-lane-feature',
+				session_id: 'sess-feat-1',
+				design_id: 'coda',
+				render: false
+			};
+			assert.equal(surfaceStore.routePreviewEvent(note, context).targetLaneId, 'lane-feature');
+			const feature = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
+			assert.equal(feature.surface, 'design');
+			assert.equal(feature.designId, 'coda');
+			assert.equal(feature.previewFile, null, 'non diventa un\'anteprima');
+			assert.equal(surfaceStore.getLaneSurface('proj-1', 'main').surface, 'editor');
+			// Ogni versione annunciata fa rileggere la superficie.
+			surfaceStore.routePreviewEvent({ ...note, id: 'design-note-2' }, context);
+			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-feature').designRevision, feature.designRevision + 1);
+			// La scelta dell'utente nella superficie resta alla corsia senza rileggere.
+			surfaceStore.rememberLaneDesign('proj-1', 'lane-feature', 'altro');
+			const after = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
+			assert.equal(after.designId, 'altro');
+			assert.equal(after.designRevision, feature.designRevision + 1);
+		});
+
 		it('commutando tra corsie lo stato superficie e indipendente e istantaneo', () => {
 			// Imposta Principale su diagramma
 			surfaceStore.setLaneDiagram('proj-1', 'main', {

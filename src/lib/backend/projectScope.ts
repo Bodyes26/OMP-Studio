@@ -50,6 +50,11 @@ export function provideProjectBackend(machine: MachineId): void {
 	setContext(PROJECT_BACKEND, createProjectBackend(machine));
 }
 
+/** Un backend gia' costruito: la pagina di prova di Studio Design (solo `npm run dev`) passa un archivio in memoria. */
+export function provideProjectBackendInstance(backend: ProjectBackend): void {
+	setContext(PROJECT_BACKEND, backend);
+}
+
 export function useProjectBackend(): ProjectBackend {
 	return getContext<ProjectBackend | undefined>(PROJECT_BACKEND) ?? localBackend;
 }

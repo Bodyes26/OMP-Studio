@@ -392,6 +392,7 @@ commands.allow = [
     "git_recover_pending_restore",
     "copy_wip_bundle",
     "copy_sync_bundle_chunk",
+    "copy_design_bundle",
     "copy_wip_bundle_chunk",
     "copy_wip_estimate",
     "git_fast_forward_upstream",
@@ -624,10 +625,23 @@ commands.allow = [
     "capture_overlay_cancel"
 ]
 
+[[permission]]
+identifier = "allow-design"
+description = "Studio Design: versioni dei design del progetto (lettura), posizione dell'archivio e finestra staccata"
+commands.allow = [
+    "design_overview",
+    "design_history",
+    "design_files",
+    "design_storage_set",
+    "design_window_open",
+    "design_window_args",
+]
+
 [[set]]
 identifier = "studio-app"
 description = "Comandi nativi del guscio Studio, escluso l'updater che ha un set dedicato"
 permissions = [
+    "allow-design",
     "allow-terminal",
     "allow-agent-rpc",
     "allow-file-browse",

@@ -143,6 +143,45 @@ export function buildPreviewHarnessScript(
       window.innerHeight || 800
     );
 
+    /* Tavola di Studio Design: misura dichiarata dal documento (la cattura e'
+       grande quanto la tavola, non quanto la finestra) e misure di ogni livello
+       [data-op-id], come il measureScript di OpenPaper. */
+    var layout = null;
+    var frameMeta = document.querySelector('meta[name="studio-design-frame"]');
+    var frameSize = frameMeta ? String(frameMeta.getAttribute('content') || '').split(' ') : [];
+    if (frameSize.length === 2 && Number(frameSize[0]) > 0 && Number(frameSize[1]) > 0) {
+      width = Number(frameSize[0]);
+      height = Number(frameSize[1]);
+      layout = measureDesign();
+    }
+
+    function measureDesign() {
+      try {
+        var world = document.querySelector('[data-op-world]');
+        if (!world) return null;
+        var wr = world.getBoundingClientRect();
+        var round = function(n) { return Math.round(n * 100) / 100; };
+        var out = {};
+        var nodes = document.querySelectorAll('[data-op-id]');
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          var r = el.getBoundingClientRect();
+          var parentEl = el.parentElement ? el.parentElement.closest('[data-op-id]') : null;
+          var x = r.left - wr.left;
+          var y = r.top - wr.top;
+          if (parentEl) {
+            var pr = parentEl.getBoundingClientRect();
+            x = r.left - pr.left - (parentEl.clientLeft || 0);
+            y = r.top - pr.top - (parentEl.clientTop || 0);
+          }
+          out[el.getAttribute('data-op-id')] = { worldX: round(r.left - wr.left), worldY: round(r.top - wr.top), x: round(x), y: round(y), width: round(r.width), height: round(r.height) };
+        }
+        return out;
+      } catch (e) {
+        return null;
+      }
+    }
+
     function serializeStatic() {
       try {
         var clone = document.documentElement.cloneNode(true);
@@ -207,6 +246,7 @@ export function buildPreviewHarnessScript(
         bytes: networkBytes()
       };
       if (snapshotData) payload.snapshot = snapshotData;
+      if (layout) payload.layout = layout;
       if (snapshotError) payload.snapshotError = snapshotError;
       if (staticResult && staticResult.html) payload.staticHtml = staticResult.html;
       if (staticResult && staticResult.error) payload.staticHtmlError = staticResult.error;

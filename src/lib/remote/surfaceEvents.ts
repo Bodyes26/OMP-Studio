@@ -35,6 +35,9 @@ export interface SurfacePayload {
 	file_path?: string;
 	mermaid?: string;
 	snapshot?: boolean;
+	/** Studio Design: design da aprire nella corsia invece dell'anteprima. */
+	design_id?: string;
+	render?: boolean;
 }
 
 /** Payload di `link:surface-event` (host.rs, `surface_event_json`). */

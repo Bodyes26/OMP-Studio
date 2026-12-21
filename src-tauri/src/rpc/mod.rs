@@ -2001,6 +2001,7 @@ const NORMAL_GUI_EXTENSION_SOURCES: &[GuiExtensionSource] = &[
     ("studio-headsup.ts", crate::pty::HEADSUP_EXTENSION_TS),
     ("studio-docs.ts", crate::pty::DOCS_EXTENSION_TS),
     ("studio-automations.ts", crate::pty::AUTOMATIONS_EXTENSION_TS),
+    ("studio-design.js", crate::pty::DESIGN_EXTENSION_JS),
     ASK_GUI_EXTENSION,
 ];
 

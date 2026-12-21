@@ -13,6 +13,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Studio Design (SD-002, SD-004, SD-005, SD-013, SD-014, SD-015)** — The agent's prototypes become project designs, with every version kept. They open on their own in the central column when the agent draws, or with `/design`. Each version reopens exactly as it was; two versions can be compared side by side at the same scale with a draggable divider; the surface can be detached into its own window. An interactive prototype stays testable on the canvas, isolated from Studio. The agent looks at its own render before showing it. For each project, choose where versions live: in Studio's storage, outside the project (default), or in the repository with the latest version in a folder you pick, with no commits in the history and no new branches. Versions also reach the paired machine.
 - **Workstations (R-MI-94–95)** — Follow the work already running on a branch and choose which run to continue if two starts conflict. If a message is unconfirmed, check its status or recover the draft within 24 hours without automatically resending it.
 - **Views and files (R-MI-96–98)** — Pin the local column as previews arrive, compare files across copies without syncing them, and share files, text or photos through the temporary tray (25 MB, 30 minutes).
 - **Remote (R-REM-37–39)** — Open a message on a paired phone with a single-use QR code, receive discreet alerts and allow individual phones to capture only the Studio window on macOS and Windows.

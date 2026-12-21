@@ -339,6 +339,10 @@ pub const AUTOMATIONS_EXTENSION_TS: &str =
 /// Estensione ask HTML per RPC: dialoghi a modulo unico senza auto-invio.
 /// Non caricata nel PTY nativo (vale l'ask nativo della TUI).
 pub const ASK_EXTENSION_TS: &str = include_str!("../../../extensions/studio-ask.ts");
+/// Strumenti di Studio Design (SD-002, SD-004, SD-013, SD-015). A differenza
+/// delle altre e' un bundle: importa il nucleo di OpenPaper e src/lib/design,
+/// e `npm run build:design` lo rigenera in extensions/dist/. Solo chat GUI.
+pub const DESIGN_EXTENSION_JS: &str = include_str!("../../../extensions/dist/studio-design.js");
 
 /// Unica direttiva aggiunta all'avvio: tenerla qui evita divergenze tra GUI,
 /// Laboratorio e TUI senza salvarla nei messaggi o nel transcript.

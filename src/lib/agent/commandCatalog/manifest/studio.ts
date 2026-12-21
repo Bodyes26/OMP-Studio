@@ -509,6 +509,49 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 		}
 	},
 	{
+		id: 'design',
+		origin: 'studio',
+		category: 'workspace',
+		icon: 'IconDesign',
+		control: 'panel',
+		supported: [
+			{ zone: 'statusLine', form: 'chip' },
+			{ zone: 'statusLine', form: 'icon' }
+		],
+		defaultPlacement: null,
+		argsHint: '[design]',
+		text: {
+			it: {
+				title: 'Studio Design',
+				summary: 'Apre Studio Design nella colonna centrale: i prototipi del progetto con tutte le loro versioni.',
+				benefits: [
+					'Ogni versione scritta dall\'agente resta e si riapre com\'era.',
+					'Due versioni si confrontano affiancate alla stessa scala.',
+					'La superficie si stacca in una finestra propria, per esempio su un altro schermo.'
+				],
+				examples: [
+					{ command: '/design', note: 'Apre l\'ultimo design del progetto' },
+					{ command: '/design coda', note: 'Apre il design con id «coda»' }
+				],
+				whenToUse: 'Quando vuoi vedere, confrontare o riprendere i prototipi che l\'agente ha disegnato per questo progetto.'
+			},
+			en: {
+				title: 'Studio Design',
+				summary: 'Opens Studio Design in the central column: the project\'s prototypes with all their versions.',
+				benefits: [
+					'Every version the agent writes is kept and reopens exactly as it was.',
+					'Two versions can be compared side by side at the same scale.',
+					'The surface can be detached into its own window, for example on another screen.'
+				],
+				examples: [
+					{ command: '/design', note: 'Opens the project\'s latest design' },
+					{ command: '/design queue', note: 'Opens the design with id "queue"' }
+				],
+				whenToUse: 'When you want to see, compare or resume the prototypes the agent drew for this project.'
+			}
+		}
+	},
+	{
 		id: 'settings',
 		origin: 'studio',
 		category: 'app',

@@ -39,6 +39,17 @@ pub struct PreviewPayload {
     pub project_id: Option<String>,
     #[serde(default)]
     pub snapshot: bool,
+    /// Studio Design: il design a cui appartiene il render (o la notifica).
+    /// La superficie della corsia apre Studio Design invece dell'anteprima.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub design_id: Option<String>,
+    /// `false`: solo notifica di una nuova versione, nessun render da fare.
+    #[serde(default = "render_default")]
+    pub render: bool,
+}
+
+fn render_default() -> bool {
+    true
 }
 
 fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
@@ -55,7 +66,15 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if file_path.trim().is_empty() {
+    let design_id = value
+        .get("design_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| crate::design::valid_design_id(s))
+        .map(str::to_string);
+    let render = value.get("render").and_then(|v| v.as_bool()).unwrap_or(true);
+    // Una notifica di Studio Design non ha file da disegnare.
+    if file_path.trim().is_empty() && (design_id.is_none() || render) {
         return None;
     }
     let cwd = value
@@ -93,6 +112,8 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
         lane_id,
         project_id,
         snapshot,
+        design_id,
+        render,
     })
 }
 

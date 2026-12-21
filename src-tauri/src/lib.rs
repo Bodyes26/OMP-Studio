@@ -20,6 +20,7 @@ use desktop_presence::{
     desktop_presence_respond_exit, desktop_presence_set_attention, desktop_presence_set_locale,
     desktop_presence_show_main, desktop_presence_update_settings,
 };
+mod design;
 mod diagrams;
 mod external_open;
 use external_open::{external_open_take, external_route, external_route_many, PendingOpens};
@@ -636,6 +637,7 @@ pub fn run() {
             github::restore::git_recover_pending_restore,
             github::copies::copy_wip_bundle,
             github::copies::copy_sync_bundle_chunk,
+            github::copies::copy_design_bundle,
             github::copies::copy_wip_bundle_chunk,
             github::copies::copy_wip_estimate,
             github::copies::git_fast_forward_upstream,
@@ -666,6 +668,12 @@ pub fn run() {
             studio_preview_publish,
             studio_preview_ack,
             preview_file_mtime,
+            design::design_overview,
+            design::design_history,
+            design::design_files,
+            design::design_storage_set,
+            design::design_window_open,
+            design::design_window_args,
             stage_chat_attachment,
             cleanup_chat_attachments,
             chat_attachment_read_image,

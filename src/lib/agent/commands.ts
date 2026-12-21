@@ -102,6 +102,12 @@ export const STUDIO_SLASH_COMMANDS: AvailableCommand[] = [
 		source: 'studio'
 	},
 	{
+		name: 'design',
+		get description() { return msg.l10n_agent_cmd_design_desc(); },
+		source: 'studio',
+		input: { hint: '[design]' }
+	},
+	{
 		name: 'settings',
 		get description() { return msg.l10n_agent_cmd_settings_desc(); },
 		aliases: ['setup', 'models'],

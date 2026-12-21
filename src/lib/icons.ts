@@ -201,8 +201,9 @@ export { default as IconPanelLeftOpen } from '@lucide/svelte/icons/panel-left-op
 export { default as IconPanelRightClose } from '@lucide/svelte/icons/panel-right-close';
 export { default as IconPanelRightOpen } from '@lucide/svelte/icons/panel-right-open';
 
-// Laboratorio prototipi.
+// Laboratorio prototipi e Studio Design.
 export { default as IconLab } from '@lucide/svelte/icons/flask-conical';
+export { default as IconDesign } from '@lucide/svelte/icons/pen-tool';
 
 // Modalita' Piano della chat GUI: pillola, card del piano, strade di esecuzione.
 export { default as IconPlan } from '@lucide/svelte/icons/clipboard-list';

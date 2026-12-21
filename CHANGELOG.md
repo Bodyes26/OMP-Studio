@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Studio Design (SD-002, SD-004, SD-005, SD-013, SD-014, SD-015)** — I prototipi dell'agente diventano design del progetto, con tutte le versioni. Si aprono da soli nella colonna centrale quando l'agente disegna, oppure con `/design`. Ogni versione si riapre com'era; due versioni si confrontano affiancate alla stessa scala, con divisore trascinabile; la superficie si stacca in una finestra propria. Un prototipo interattivo resta provabile sulla tela, isolato da Studio. L'agente guarda il proprio render prima di mostrarlo. Per ogni progetto scegli dove tenere le versioni: nell'archivio di Studio, fuori dal progetto (predefinito), oppure nel repository con l'ultima versione in una cartella a tua scelta, senza commit nella storia né rami nuovi. Le versioni arrivano anche sulla macchina abbinata.
 - **Postazioni (R-MI-94–95)** — Segui il lavoro già attivo sul ramo e scegli quale proseguire se due avvii entrano in conflitto. Se manca la conferma di un messaggio, verifica l’esito o recupera la bozza entro 24 ore senza reinviarlo automaticamente.
 - **Vista e file (R-MI-96–98)** — Fissa la colonna locale mentre arrivano anteprime, confronta file tra copie senza sincronizzarli e passa file, testo o foto nel vassoio temporaneo (25 MB, 30 minuti).
 - **Remote (R-REM-37–39)** — Apri un messaggio sul telefono abbinato con un QR monouso, ricevi avvisi discreti e autorizza per singolo telefono una cattura della sola finestra di Studio su macOS e Windows.

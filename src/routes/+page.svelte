@@ -23,6 +23,7 @@
 	import TopBar from '#lib/components/TopBar.svelte';
 	import FileTree from '#lib/components/FileTree.svelte';
 	import type EditorSurface from '#lib/editor/Editor.svelte';
+	import type DesignSurfaceComponent from '#lib/design/DesignSurface.svelte';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
 	import SidebarHeader, { type SidebarSection } from '#lib/components/SidebarHeader.svelte';
 	import WorkHistory from '#lib/components/WorkHistory.svelte';
@@ -690,6 +691,23 @@
 	const diagramOpen = $derived(currentLaneSurface.surface === 'diagram');
 	const previewFile = $derived(currentLaneSurface.surface === 'preview' ? currentLaneSurface.previewFile : null);
 	const browserOpen = $derived(currentLaneSurface.surface === 'browser');
+	const designOpen = $derived(currentLaneSurface.surface === 'design');
+
+	/**
+	 * Studio Design: il nucleo di OpenPaper pesa, si carica solo quando la
+	 * superficie si apre (come l'editor).
+	 */
+	let DesignSurface = $state<typeof DesignSurfaceComponent | null>(null);
+	$effect(() => {
+		if (designOpen && !DesignSurface) {
+			void import('#lib/design/DesignSurface.svelte').then((module) => (DesignSurface = module.default));
+		}
+	});
+
+	function openDesign(designId: string | null = null) {
+		const proj = projectStore.activeProject;
+		if (proj) laneSurfaceStore.setLaneDesign(proj.id, proj.lane.laneId, designId);
+	}
 
 	function closeActiveSurface() {
 		const proj = projectStore.activeProject;
@@ -1076,7 +1094,7 @@
 				laneSurfaceStore.routeDiagramEvent({ ...common, mermaid: payload.mermaid ?? '' }, context, origin);
 			} else {
 				laneSurfaceStore.routePreviewEvent(
-					{ ...common, file_path: payload.file_path ?? '', snapshot: payload.snapshot },
+					{ ...common, file_path: payload.file_path ?? '', snapshot: payload.snapshot, design_id: payload.design_id, render: payload.render },
 					context,
 					origin
 				);
@@ -4949,6 +4967,10 @@
 			leftSection = 'git';
 			return true;
 		}
+		if (lowerCmd === '/design') {
+			openDesign(argument.trim() || null);
+			return true;
+		}
 		if (lowerCmd === '/settings' || lowerCmd === '/setup' || lowerCmd === '/models') {
 			modelSettingsStore.openModal();
 			return true;
@@ -7098,6 +7120,20 @@
 							projectPath={active.lane.workspacePath ?? ''}
 							onClose={() => closeActiveSurface()}
 						/>
+					{:else if designOpen}
+						{#if DesignSurface}
+							<SurfaceBoundary name="design">
+								<DesignSurface
+									projectPath={active.lane.workspacePath ?? ''}
+									designId={currentLaneSurface.designId}
+									revision={currentLaneSurface.designRevision}
+									onClose={() => closeActiveSurface()}
+									onDesignChange={(id: string) => laneSurfaceStore.rememberLaneDesign(active.id, active.lane.laneId, id)}
+								/>
+							</SurfaceBoundary>
+						{:else}
+							<ColumnPlaceholder kind="editor" />
+						{/if}
 					{:else if EditorComponent}
 						<SurfaceBoundary name="editor">
 							<EditorComponent

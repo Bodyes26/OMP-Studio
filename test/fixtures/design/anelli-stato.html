@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset='utf-8'><style>
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;display:grid;grid-template-columns:1fr 1fr;}
+.th{padding:24px;display:flex;flex-direction:column;gap:18px}
+.light{--bg:#fff;--ink:#1d1d1f;--muted:#555;--warn:oklch(0.62 0.15 60);--fill:color-mix(in srgb,oklch(0.6 0.2 25) 12%,transparent);background:var(--bg);color:var(--ink)}
+.dark{--bg:#1c1c1e;--ink:#f5f5f5;--muted:#bbb;--warn:oklch(0.78 0.14 75);--fill:color-mix(in srgb,oklch(0.7 0.2 25) 12%,transparent);background:var(--bg);color:var(--ink)}
+.th{--line-strong:color-mix(in srgb,var(--ink) 23%,transparent);--raised:color-mix(in oklab,var(--bg) 96%,var(--ink))}
+h4{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.08em;opacity:.6}
+.row{display:flex;gap:14px;align-items:center;zoom:2}
+.tab,.lane{position:relative;display:inline-flex;align-items:center;gap:8px;padding:0 10px;white-space:nowrap}
+.tab{height:30px;border-radius:6px;border:1px solid transparent;background:var(--fill);overflow:hidden}
+.lane{height:26px;border-radius:2px;border:1px solid var(--line-strong);background:var(--raised);font-weight:500}
+.dot{width:8px;height:8px;border-radius:50%;background:oklch(0.6 .2 25)}
+.tab::after,.lane::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none}
+.old::after{box-shadow:inset 0 0 0 1.5px var(--warn)}
+.new::after{box-shadow:inset 0 0 0 1px var(--warn)}
+.lane.new{border-color:transparent}
+</style></head><body>
+<div class='th light'><h4>Chiaro — prima</h4><div class='row'><span class='tab old'><i class='dot'></i><b>maurizioactis.it</b></span><span class='lane old'>Interfaccia Desktop</span></div>
+<h4>Chiaro — dopo</h4><div class='row'><span class='tab new'><i class='dot'></i><b>maurizioactis.it</b></span><span class='lane new'>Interfaccia Desktop</span></div></div>
+<div class='th dark'><h4>Scuro — prima</h4><div class='row'><span class='tab old'><i class='dot'></i><b>maurizioactis.it</b></span><span class='lane old'>Interfaccia Desktop</span></div>
+<h4>Scuro — dopo</h4><div class='row'><span class='tab new'><i class='dot'></i><b>maurizioactis.it</b></span><span class='lane new'>Interfaccia Desktop</span></div></div>
+</body></html>

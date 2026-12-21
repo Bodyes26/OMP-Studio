@@ -15,7 +15,7 @@ import {
 	type LaneResolutionResult
 } from './laneRouting.ts';
 
-export type LaneCenterSurface = 'editor' | 'diagram' | 'preview' | 'browser';
+export type LaneCenterSurface = 'editor' | 'diagram' | 'preview' | 'browser' | 'design';
 
 export interface LaneDiagramPayload {
 	id: string;
@@ -36,6 +36,10 @@ export interface LanePreviewPayload {
 	lane_id?: string;
 	project_id?: string;
 	snapshot?: boolean;
+	/** Studio Design: il render (o la notifica) appartiene a questo design. */
+	design_id?: string;
+	/** `false`: solo notifica di una nuova versione, nessun render. */
+	render?: boolean;
 }
 
 export interface LaneSurfaceState {
@@ -48,6 +52,10 @@ export interface LaneSurfaceState {
 	/** Macchina che ha prodotto l'anteprima; `null` per dati storici o locali. */
 	previewOrigin?: string | null;
 	previewRevision: number;
+	/** Studio Design: design aperto nella corsia (SD-001, ritmo rapido). */
+	designId: string | null;
+	/** Cresce a ogni versione annunciata: la superficie rilegge l'archivio. */
+	designRevision: number;
 }
 
 export function surfaceKey(projectId: string, laneId: string): string {
@@ -62,7 +70,9 @@ export function createDefaultLaneSurface(): LaneSurfaceState {
 		previewFile: null,
 		previewTitle: null,
 		previewOrigin: null,
-		previewRevision: 0
+		previewRevision: 0,
+		designId: null,
+		designRevision: 0
 	};
 }
 
@@ -125,6 +135,7 @@ export class LaneSurfaceManager {
 		const key = surfaceKey(projectId, laneId);
 		const current = this.getLaneSurface(projectId, laneId);
 		this.surfaces[key] = {
+			...current,
 			surface: 'diagram',
 			diagramPayload: payload,
 			diagramOrigin: origin ?? null,
@@ -145,6 +156,7 @@ export class LaneSurfaceManager {
 		const key = surfaceKey(projectId, laneId);
 		const current = this.getLaneSurface(projectId, laneId);
 		this.surfaces[key] = {
+			...current,
 			surface: 'preview',
 			diagramPayload: null,
 			diagramOrigin: null,
@@ -152,6 +164,28 @@ export class LaneSurfaceManager {
 			previewTitle: options.title ?? null,
 			previewOrigin: options.origin ?? null,
 			previewRevision: (current.previewRevision ?? 0) + 1
+		};
+		this.touch();
+	}
+
+	/** Il design scelto dall'utente nella superficie: non riapre ne' rilegge. */
+	rememberLaneDesign(projectId: string, laneId: string, designId: string): void {
+		const key = surfaceKey(projectId, laneId);
+		const current = this.getLaneSurface(projectId, laneId);
+		if (current.designId === designId) return;
+		this.surfaces[key] = { ...current, designId };
+		this.touch();
+	}
+
+	/** Apre Studio Design sulla corsia; `designId` null tiene il design gia' scelto. */
+	setLaneDesign(projectId: string, laneId: string, designId: string | null): void {
+		const key = surfaceKey(projectId, laneId);
+		const current = this.getLaneSurface(projectId, laneId);
+		this.surfaces[key] = {
+			...current,
+			surface: 'design',
+			designId: designId ?? current.designId ?? null,
+			designRevision: (current.designRevision ?? 0) + 1
 		};
 		this.touch();
 	}
@@ -234,10 +268,14 @@ export class LaneSurfaceManager {
 			return { handled: false, isAmbiguous: resolution.isAmbiguous };
 		}
 
-		this.setLanePreview(resolution.projectId, resolution.laneId, payload.file_path, {
-			title: payload.title ?? null,
-			origin: origin ?? null
-		});
+		if (payload.design_id) {
+			this.setLaneDesign(resolution.projectId, resolution.laneId, payload.design_id);
+		} else {
+			this.setLanePreview(resolution.projectId, resolution.laneId, payload.file_path, {
+				title: payload.title ?? null,
+				origin: origin ?? null
+			});
+		}
 		return {
 			handled: true,
 			targetProjectId: resolution.projectId,

@@ -82,3 +82,36 @@ Its [brand usage permission](https://github.com/ggml-org/llama.brand/blob/master
 additionally permits redistribution, including commercial software distributions,
 for identifying Llama.app and Llama.cpp, with technical adaptations including
 rescaling and monochrome rendering. Attribution is provided here as requested.
+
+## OpenPaper core (Studio Design)
+
+`vendor/openpaper-core/` is an unmodified copy of `packages/core/` from
+[OpenPaper](https://github.com/arshit09/OpenPaper) (commit and date in
+`vendor/openpaper-core/UPSTREAM.md`), licensed under the MIT License,
+Copyright (c) 2026 OpenPaper contributors. The full license text is in
+`vendor/openpaper-core/LICENSE`. `src/lib/design/folder.ts` is adapted from
+OpenPaper's `packages/server/src/vcs/folder.ts` and the Studio Design tools in
+`extensions/studio-design.ts` follow the names, parameters and result shapes of
+OpenPaper's `packages/server/src/tools/` (same license).
+
+`vendor/openpaper-core/src/shaders/presets.generated.ts` contains preset values
+from Paper Shaders (`@paper-design/shaders-react` 0.0.81), licensed under the
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Its NOTICE file reads:
+
+```
+Paper Shaders
+Copyright 2026 Paper
+
+Powered by Paper Shaders:
+https://shaders.paper.design
+```
+
+OpenPaper's core depends on these packages, installed from npm:
+
+- `htmlparser2` 12.0.0, `dom-serializer` 3.1.1 — MIT, Copyright (c) Felix Böhm
+- `domhandler` 6.0.1, `css-select` 7.0.0, `css-what` 8.0.0 — BSD-2-Clause, Copyright (c) Felix Böhm
+- `culori` 4.0.2 — MIT, Copyright (c) Dan Burzo
+- `fflate` 0.8.3, `fzstd` 0.1.1 — MIT, Copyright (c) Arjun Barrett
+- `kiwi-schema` 0.5.0 — MIT, Copyright (c) Evan Wallace
+
+Studio is not affiliated with OpenPaper, Paper (Lost Coast Labs, Inc.) or Figma, Inc.

@@ -90,6 +90,10 @@ pub struct BranchHead {
 #[serde(rename_all = "camelCase")]
 pub struct CopyHeads {
     pub branches: Vec<BranchHead>,
+    /// Cime dei design di Studio Design (SD-015): `name` e' l'id del design.
+    /// Assente da una copia di Studio precedente: si legge come vuoto.
+    #[serde(default)]
+    pub designs: Vec<BranchHead>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -433,14 +437,32 @@ fn local_tips(dir: &Path) -> Result<Vec<String>, String> {
     Ok(raw.lines().filter(|sha| is_hash(sha) && seen.insert(sha.to_string())).take(MAX_HAVES).map(str::to_owned).collect())
 }
 
+/// Cosa puo' contenere un pacchetto: ogni tipo ha il suo elenco di
+/// riferimenti ammessi e il permesso del comando che lo apre (A6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundleKind {
+    /// `refs/heads/*` (Lettura).
+    Branches,
+    /// `refs/studio/wip/*` (File e Git).
+    Wip,
+    /// `refs/studio/design/*` dell'archivio di Studio Design (Lettura).
+    Design,
+}
+
 /// Pacchetto con i commit mancanti: accetta solo `refs/heads/*` (A6).
 fn create_bundle(dir: &Path, refs: &[String], haves: &[String]) -> Result<BundleTicket, String> {
-    open_bundle(dir, refs, haves, false)
+    open_bundle(dir, refs, haves, BundleKind::Branches)
 }
 
 /// Pacchetto con le sole istantanee WIP (A6): si legge solo con File e Git.
 fn create_wip_bundle(dir: &Path, refs: &[String], haves: &[String]) -> Result<BundleTicket, String> {
-    open_bundle(dir, refs, haves, true)
+    open_bundle(dir, refs, haves, BundleKind::Wip)
+}
+
+/// Pacchetto con le versioni dei design (SD-015): `dir` e' l'archivio, non la
+/// cartella del progetto. I pezzi si leggono come quelli delle branch.
+fn create_design_bundle(dir: &Path, refs: &[String], haves: &[String]) -> Result<BundleTicket, String> {
+    open_bundle(dir, refs, haves, BundleKind::Design)
 }
 
 /// Pacchetto aperto in attesa che il ricevente lo legga a pezzi.
@@ -456,12 +478,12 @@ struct OpenBundle {
 /// (R-MI-33), invece di fallire oltre i 60 MB come prima.
 static OPEN_BUNDLES: LazyLock<Mutex<HashMap<String, OpenBundle>>> = LazyLock::new(Default::default);
 
-fn open_bundle(dir: &Path, refs: &[String], haves: &[String], wip_only: bool) -> Result<BundleTicket, String> {
+fn open_bundle(dir: &Path, refs: &[String], haves: &[String], kind: BundleKind) -> Result<BundleTicket, String> {
     for name in refs {
-        let allowed = if wip_only {
-            name.strip_prefix("refs/studio/wip/").is_some_and(valid_wip_id)
-        } else {
-            name.strip_prefix("refs/heads/").is_some_and(valid_branch)
+        let allowed = match kind {
+            BundleKind::Wip => name.strip_prefix("refs/studio/wip/").is_some_and(valid_wip_id),
+            BundleKind::Branches => name.strip_prefix("refs/heads/").is_some_and(valid_branch),
+            BundleKind::Design => name.strip_prefix(crate::design::REF_PREFIX).is_some_and(crate::design::valid_design_id),
         };
         if !allowed { return Err(format!("Riferimento non sincronizzabile: {name}")); }
     }
@@ -493,7 +515,7 @@ fn open_bundle(dir: &Path, refs: &[String], haves: &[String], wip_only: bool) ->
         let Some(oldest) = open.iter().min_by_key(|(_, bundle)| bundle.created).map(|(id, _)| id.clone()) else { break };
         open.remove(&oldest);
     }
-    open.insert(id.clone(), OpenBundle { file, size, wip: wip_only, created: Instant::now() });
+    open.insert(id.clone(), OpenBundle { file, size, wip: kind == BundleKind::Wip, created: Instant::now() });
     Ok(BundleTicket { id, size, sha256 })
 }
 
@@ -2385,13 +2407,14 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
 }
 
 /// Pacchetto con i commit mancanti di `refs` letti dall'altra macchina, a
-/// pezzi (R-MI-33), e importati con `refspecs`. `wip` sceglie i comandi del
-/// peer: quelli delle branch (Lettura) o quelli delle istantanee (File e Git).
-async fn fetch_from_peer(app: &tauri::AppHandle, dir: PathBuf, machine: &str, peer_path: &str, refs: Vec<String>, refspecs: Vec<String>, wip: bool) -> Result<(), String> {
-    let (open_command, chunk_command) = if wip {
-        ("copy_wip_bundle", "copy_wip_bundle_chunk")
-    } else {
-        ("copy_sync_bundle", "copy_sync_bundle_chunk")
+/// pezzi (R-MI-33), e importati con `refspecs` nel repository `dir`. `kind`
+/// sceglie i comandi del peer: branch (Lettura), istantanee (File e Git) o
+/// versioni dei design (Lettura, letti dall'archivio del peer).
+async fn fetch_from_peer(app: &tauri::AppHandle, dir: PathBuf, machine: &str, peer_path: &str, refs: Vec<String>, refspecs: Vec<String>, kind: BundleKind) -> Result<(), String> {
+    let (open_command, chunk_command) = match kind {
+        BundleKind::Wip => ("copy_wip_bundle", "copy_wip_bundle_chunk"),
+        BundleKind::Branches => ("copy_sync_bundle", "copy_sync_bundle_chunk"),
+        BundleKind::Design => ("copy_design_bundle", "copy_sync_bundle_chunk"),
     };
     let haves = { let dir = dir.clone(); blocking(move || local_tips(&dir)).await? };
     let args = json!({ "projectPath": peer_path, "refs": refs, "haves": haves });
@@ -2417,7 +2440,95 @@ async fn fetch_from_peer(app: &tauri::AppHandle, dir: PathBuf, machine: &str, pe
 
 #[tauri::command]
 pub async fn copy_sync_heads(project_path: String) -> Result<CopyHeads, String> {
-    blocking(move || heads(Path::new(&project_path)).map(|branches| CopyHeads { branches })).await
+    blocking(move || {
+        let path = Path::new(&project_path);
+        let branches = heads(path)?;
+        Ok(CopyHeads { branches, designs: design_heads(path) })
+    }).await
+}
+
+/// Cime dei design del progetto nel suo archivio (di Studio o del progetto).
+/// Un archivio illeggibile non ferma la sincronizzazione delle branch.
+fn design_heads(project: &Path) -> Vec<BranchHead> {
+    let Ok(Some(archive)) = crate::design::archive(project, false) else { return Vec::new() };
+    crate::design::design_tips(&archive)
+        .map(|tips| tips.into_iter().map(|(name, commit)| BranchHead { name, commit }).collect())
+        .unwrap_or_default()
+}
+
+/// Apre il pacchetto delle versioni dei design richieste (Lettura), letto
+/// dall'archivio del progetto `project_path`; i pezzi con `copy_sync_bundle_chunk`.
+#[tauri::command]
+pub async fn copy_design_bundle(project_path: String, refs: Vec<String>, haves: Vec<String>) -> Result<BundleTicket, String> {
+    blocking(move || {
+        let archive = crate::design::archive(Path::new(&project_path), false)?.ok_or("No design archive")?;
+        create_design_bundle(&archive.git_dir, &refs, &haves)
+    }).await
+}
+
+fn design_tracking_prefix(machine: &str) -> String {
+    format!("refs/studio/{}/design/", machine_key(machine))
+}
+
+/// Allinea le versioni dei design con quelle di `machine` (SD-015). Le
+/// versioni non toccano mai cartelle di lavoro: una cima dell'altra macchina
+/// che discende dalla nostra si prende cosi' com'e'; due storie divergenti
+/// restano entrambe (la nostra su `refs/studio/design/<id>`, l'altra su
+/// `refs/studio/<macchina>/design/<id>`), nessuna versione si perde.
+async fn sync_designs(app: &tauri::AppHandle, project: PathBuf, machine: &str, peer_path: &str, peer: Vec<BranchHead>) -> Result<(), String> {
+    let peer: Vec<BranchHead> = peer.into_iter()
+        .filter(|head| crate::design::valid_design_id(&head.name) && is_hash(&head.commit))
+        .collect();
+    let archive = {
+        let project = project.clone();
+        let any = !peer.is_empty();
+        blocking(move || crate::design::archive(&project, any)).await?
+    };
+    let Some(archive) = archive else { return Ok(()) };
+    let dir = archive.git_dir.clone();
+    let known = {
+        let dir = dir.clone();
+        let shas: Vec<String> = peer.iter().map(|head| head.commit.clone()).collect();
+        blocking(move || known_commits(&dir, &shas.iter().map(String::as_str).collect::<Vec<_>>())).await?
+    };
+    let missing: Vec<&BranchHead> = peer.iter().filter(|head| !known.contains(&head.commit)).collect();
+    let prefix = design_tracking_prefix(machine);
+    if !missing.is_empty() {
+        let refs = missing.iter().map(|head| format!("{}{}", crate::design::REF_PREFIX, head.name)).collect();
+        let refspecs = missing.iter().map(|head| format!("+{}{1}:{prefix}{1}", crate::design::REF_PREFIX, head.name)).collect();
+        fetch_from_peer(app, dir.clone(), machine, peer_path, refs, refspecs, BundleKind::Design).await?;
+    }
+    blocking(move || reconcile_designs(&archive, &prefix, &peer)).await
+}
+
+fn reconcile_designs(archive: &crate::design::Archive, prefix: &str, peer: &[BranchHead]) -> Result<(), String> {
+    let dir = &archive.git_dir;
+    let shas: Vec<&str> = peer.iter().map(|head| head.commit.as_str()).collect();
+    let known = known_commits(dir, &shas)?;
+    let tracked = git(dir, &["for-each-ref", "--format=%(refname)", prefix.trim_end_matches('/')])?;
+    for name in tracked.lines().filter_map(|line| line.strip_prefix(prefix)) {
+        if !peer.iter().any(|head| head.name == name) {
+            git(dir, &["update-ref", "-d", &format!("{prefix}{name}")])?;
+        }
+    }
+    for head in peer.iter().filter(|head| known.contains(&head.commit)) {
+        git(dir, &["update-ref", &format!("{prefix}{}", head.name), &head.commit])?;
+        let local_ref = format!("{}{}", crate::design::REF_PREFIX, head.name);
+        let local = git(dir, &["rev-parse", "--verify", "-q", &local_ref]).ok().filter(|sha| is_hash(sha));
+        let advance = match &local {
+            None => true,
+            Some(local) if local == &head.commit => false,
+            Some(local) => is_ancestor(dir, local, &head.commit)?,
+        };
+        if advance {
+            // Confronto sul valore letto: un salvataggio dell'agente arrivato
+            // nel frattempo fa fallire l'aggiornamento invece di perderlo.
+            let old = local.clone().unwrap_or_else(|| "0".repeat(40));
+            git(dir, &["update-ref", &local_ref, &head.commit, &old])?;
+            crate::design::materialize_latest(archive, &head.name, &head.commit)?;
+        }
+    }
+    Ok(())
 }
 
 /// Apre il pacchetto delle branch richieste (Lettura); i dati si leggono a
@@ -2460,7 +2571,7 @@ pub(crate) async fn fetch_branch(app: &tauri::AppHandle, project_path: &Path, ma
     if !valid_branch(branch) { return Err(format!("Invalid branch name: {branch}")); }
     let prefix = tracking_prefix(machine);
     fetch_from_peer(app, project_path.to_path_buf(), machine, peer_path,
-        vec![format!("refs/heads/{branch}")], vec![format!("+refs/heads/{branch}:{prefix}{branch}")], false).await
+        vec![format!("refs/heads/{branch}")], vec![format!("+refs/heads/{branch}:{prefix}{branch}")], BundleKind::Branches).await
 }
 
 #[tauri::command]
@@ -2501,6 +2612,9 @@ pub async fn copy_sync(app: tauri::AppHandle, project_path: String, machine: Str
         return Err("Unexpected heads response".into());
     };
     let peer: CopyHeads = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let peer_designs = peer.designs;
+    let project_dir = dir.clone();
+    let design_machine = machine.clone();
     let branches: Vec<BranchHead> = peer.branches.into_iter().filter(|head| valid_branch(&head.name) && is_hash(&head.commit)).collect();
     let known = {
         let dir = dir.clone();
@@ -2524,14 +2638,14 @@ pub async fn copy_sync(app: tauri::AppHandle, project_path: String, machine: Str
         let prefix = tracking_prefix(&machine);
         let refs = missing.iter().map(|head| format!("refs/heads/{}", head.name)).collect();
         let refspecs = missing.iter().map(|head| format!("+refs/heads/{0}:{prefix}{0}", head.name)).collect();
-        fetch_from_peer(&app, dir.clone(), &machine, &peer_path, refs, refspecs, false).await?;
+        fetch_from_peer(&app, dir.clone(), &machine, &peer_path, refs, refspecs, BundleKind::Branches).await?;
     }
     // Id di questa macchina (R-MI-48): decide chi unisce il diario divergente.
     // Se manca (collegamento mai configurato) l'unione del diario non parte e
     // la divergenza resta quella di R-MI-22.
     let local_id = crate::link::local_machine_id(&app).await.ok();
     let report_machine = machine.clone();
-    blocking(move || {
+    let report = blocking(move || {
         // Una cima che il pacchetto non ha portato (branch spostata nel
         // frattempo) si salta: la vedra' il giro successivo.
         let shas: Vec<&str> = branches.iter().map(|head| head.commit.as_str()).collect();
@@ -2541,7 +2655,13 @@ pub async fn copy_sync(app: tauri::AppHandle, project_path: String, machine: Str
             .collect();
         reconcile(&dir, &machine, local_id.as_deref(), &present, &busy_paths)
             .map(|branches| CopySyncReport { machine: report_machine, branches, skipped: None })
-    }).await
+    }).await?;
+    // Le versioni dei design viaggiano nello stesso giro ma non lo fanno
+    // fallire: le branch restano la cosa da allineare per prima.
+    if let Err(error) = sync_designs(&app, project_dir, &design_machine, &peer_path, peer_designs).await {
+        crate::studio_log::warn("copies", format!("Versioni dei design non allineate: {error}"));
+    }
+    Ok(report)
 }
 
 /// Stato di una branch locale rispetto alla sua upstream (R-MI-58).
@@ -2701,7 +2821,7 @@ pub async fn copy_wip_receive(app: tauri::AppHandle, project_path: String, machi
         let (dir, reference, commit) = (dir.clone(), reference.clone(), commit.clone());
         blocking(move || git(&dir, &["update-ref", &reference, &commit]).map(|_| ())).await?;
     } else {
-        fetch_from_peer(&app, dir.clone(), &machine, &peer_path, vec![reference.clone()], vec![format!("+{reference}:{reference}")], true).await?;
+        fetch_from_peer(&app, dir.clone(), &machine, &peer_path, vec![reference.clone()], vec![format!("+{reference}:{reference}")], BundleKind::Wip).await?;
     }
     blocking(move || {
         // Il ref ricevuto deve valere esattamente il commit dichiarato (B2) e
@@ -4157,6 +4277,76 @@ mod tests {
         }
         assert!(valid_branch("feature/copy-sync"));
         assert!(create_bundle(Path::new("."), &["refs/tags/v1".into()], &[]).is_err());
+    }
+
+    /// Una versione di design come la scrive l'estensione: un commit su
+    /// `refs/studio/design/<id>` che non tocca branch ne' cartella di lavoro.
+    fn design_version(dir: &Path, id: &str, text: &str, parent: Option<&str>) -> String {
+        let blob = String::from_utf8(git_raw(dir, &["hash-object", "-w", "--stdin"], &[], Some(text.as_bytes())).unwrap()).unwrap();
+        let entry = format!("100644 blob {}\topenpaper.json\n", blob.trim());
+        let tree = String::from_utf8(git_raw(dir, &["mktree"], &[], Some(entry.as_bytes())).unwrap()).unwrap();
+        let mut args = vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree.trim(), "-m", text];
+        if let Some(parent) = parent { args.extend(["-p", parent]); }
+        let commit = String::from_utf8(git_raw(dir, &args, &[], None).unwrap()).unwrap().trim().to_owned();
+        run(dir, &["update-ref", &format!("refs/studio/design/{id}"), &commit]);
+        commit
+    }
+
+    fn design_archive(dir: &Path) -> crate::design::Archive {
+        crate::design::Archive {
+            git_dir: dir.join(".git"),
+            latest_dir: None,
+        }
+    }
+
+    /// Il giro delle versioni dei design senza collegamento: cime, pacchetto a
+    /// pezzi, import nei riferimenti dell'altra macchina, allineamento.
+    fn sync_designs_into(target: &Path, source: &Path, machine: &str) {
+        let peer: Vec<BranchHead> = crate::design::design_tips(&design_archive(source)).unwrap()
+            .into_iter().map(|(name, commit)| BranchHead { name, commit }).collect();
+        let prefix = design_tracking_prefix(machine);
+        let missing: Vec<&BranchHead> = peer.iter().filter(|head| !has_commit(target, &head.commit)).collect();
+        if !missing.is_empty() {
+            let refs: Vec<String> = missing.iter().map(|head| format!("refs/studio/design/{}", head.name)).collect();
+            let specs: Vec<String> = missing.iter().map(|head| format!("+refs/studio/design/{0}:{prefix}{0}", head.name)).collect();
+            let ticket = create_design_bundle(&source.join(".git"), &refs, &local_tips(target).unwrap()).unwrap();
+            let bundle = transfer(ticket, false);
+            fetch_bundle(target, &bundle.0, &specs).unwrap();
+        }
+        reconcile_designs(&design_archive(target), &prefix, &peer).unwrap();
+    }
+
+    #[test]
+    fn design_versions_travel_between_machines_and_none_is_lost() {
+        let (_root, mac, win) = pair();
+        let tip = |dir: &Path| run(dir, &["rev-parse", "refs/studio/design/coda"]);
+        let v1 = design_version(&mac, "coda", "v1", None);
+        sync_designs_into(&win, &mac, "mac");
+        assert_eq!(tip(&win), v1, "un design nuovo arriva sull'altra macchina");
+        let v2 = design_version(&mac, "coda", "v2", Some(&v1));
+        sync_designs_into(&win, &mac, "mac");
+        assert_eq!(tip(&win), v2, "una versione successiva avanza");
+        // Due macchine salvano dalla stessa versione: restano entrambe.
+        let on_win = design_version(&win, "coda", "v3-win", Some(&v2));
+        let on_mac = design_version(&mac, "coda", "v3-mac", Some(&v2));
+        sync_designs_into(&win, &mac, "mac");
+        assert_eq!(tip(&win), on_win);
+        assert_eq!(run(&win, &["rev-parse", "refs/studio/mac/design/coda"]), on_mac);
+        // Nessuna branch e nessun file toccati.
+        assert_eq!(run(&win, &["branch", "--format=%(refname:short)"]), "main");
+        assert_eq!(run(&win, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn design_bundles_carry_only_design_versions() {
+        let (_root, mac, _win) = pair();
+        design_version(&mac, "coda", "v1", None);
+        let git_dir = mac.join(".git");
+        assert!(create_design_bundle(&git_dir, &["refs/studio/design/coda".into()], &[]).is_ok());
+        assert!(create_design_bundle(&git_dir, &["refs/heads/main".into()], &[]).is_err());
+        assert!(create_design_bundle(&git_dir, &["refs/studio/design/../x".into()], &[]).is_err());
+        assert!(create_bundle(&mac, &["refs/studio/design/coda".into()], &[]).is_err());
+        assert!(create_wip_bundle(&mac, &["refs/studio/design/coda".into()], &[]).is_err());
     }
 
     #[test]

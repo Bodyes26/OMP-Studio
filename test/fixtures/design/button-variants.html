@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset='utf-8'><style>
+:root{--font:Inter,system-ui,sans-serif;--r:8px}
+.light{--bg:#fbfaf8;--raised:#fff;--ink:#1d1b18;--muted:#5c5850;--line:#dcd7cf;--line-strong:#b9b3a8;--hover:#efece6;--active:#e6e2da;--brand:oklch(.55 .03 250);--brand-ink:oklch(.38 .04 250);--on-brand:#fbfaf8}
+.dark{--bg:#17181a;--raised:#1f2023;--ink:#ecebe8;--muted:#a3a19b;--line:#33353a;--line-strong:#4a4d54;--hover:#2a2c30;--active:#34363b;--brand:oklch(.62 .03 250);--brand-ink:oklch(.80 .04 250);--on-brand:#17181a}
+.blue.light{--brand:oklch(.55 .19 255);--brand-ink:oklch(.45 .19 255)}
+.blue.dark{--brand:oklch(.62 .19 255);--brand-ink:oklch(.78 .13 255)}
+body{margin:0;font-family:var(--font);background:#888;padding:16px;display:grid;gap:14px}
+.bar{display:flex;gap:8px;align-items:center;color:#fff;font:12px var(--font)}
+.bar button{font:12px var(--font);padding:4px 10px;border-radius:6px;border:1px solid #fff6;background:#0003;color:#fff;cursor:pointer}
+.bar button.on{background:#fff;color:#000}
+.panel{background:var(--bg);color:var(--ink);border-radius:12px;padding:16px;display:grid;gap:14px}
+.row{display:grid;grid-template-columns:150px repeat(3,auto) 1fr;gap:14px;align-items:center}
+.row h4{margin:0;font:600 12px var(--font)} .row small{display:block;font-weight:400;color:var(--muted);margin-top:2px}
+.hd{color:var(--muted);font:11px var(--font);text-transform:uppercase;letter-spacing:.06em}
+.b{font:500 12px/1.4 var(--font);padding:5px 14px;border-radius:var(--r);border:1px solid transparent;cursor:pointer;transition:.12s}
+.b:disabled{opacity:.45;cursor:not-allowed}
+/* PRIMA */
+.v0{background:var(--brand);color:var(--on-brand);font-weight:600}
+.v0.h,.v0:hover:not(:disabled){border-color:var(--on-brand)}
+/* A: tinto (applicato nel codice) */
+.vA{background:color-mix(in oklch,var(--brand) 16%,transparent);border-color:color-mix(in oklch,var(--brand) 45%,var(--line));color:var(--brand-ink);font-weight:600}
+.vA.h,.vA:hover:not(:disabled){background:color-mix(in oklch,var(--brand) 26%,transparent);border-color:color-mix(in oklch,var(--brand) 60%,var(--line))}
+/* B: bordo come topbar, testo ink, accento solo hover */
+.vB{background:transparent;border-color:var(--line-strong);color:var(--ink);font-weight:600}
+.vB.h,.vB:hover:not(:disabled){background:var(--hover);border-color:var(--ink)}
+/* C: neutro pieno (bg-active), testo ink, nessun bordo */
+.vC{background:var(--active);color:var(--ink);font-weight:600}
+.vC.h,.vC:hover:not(:disabled){background:color-mix(in oklch,var(--ink) 16%,var(--active))}
+/* D: pieno inverso (ink su bg), massimo contrasto, hover = leggermente piu chiaro, niente bordo */
+.vD{background:var(--ink);color:var(--bg);font-weight:600}
+.vD.h,.vD:hover:not(:disabled){background:color-mix(in oklch,var(--ink) 82%,var(--bg))}
+/* E: pieno brand ma testo bianco/nero a contrasto garantito, hover solo luminosita */
+.vE{background:var(--brand);color:#fff;font-weight:600}
+.light .vE{background:color-mix(in oklch,var(--brand) 100%,#000 28%)}
+.vE.h,.vE:hover:not(:disabled){filter:brightness(1.12)}
+.sec{background:transparent;border-color:var(--line);color:var(--ink)}
+.sec:hover{background:var(--hover);border-color:var(--line-strong)}
+.ghost{background:transparent;color:var(--muted)} .ghost:hover{background:var(--hover);color:var(--ink)}
+.ctx{display:flex;gap:10px;align-items:center;justify-content:flex-end}
+.card{border:1px solid var(--line);background:var(--raised);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:210px}
+.card .t{font:600 12px var(--font)} .card .d{font:12px var(--font);color:var(--muted)}
+.git{display:flex;gap:6px;align-items:center;font:12px var(--font);color:var(--muted)}
+.git .b{padding:0 8px;height:22px;font-size:11px}
+.ctxrow{display:grid;grid-template-columns:150px 1fr 1fr;gap:14px;align-items:start}
+</style></head><body>
+<div class='bar'>Tema:
+<button id='tl' class='on' onclick='set("light")'>Chiaro</button><button id='td' onclick='set("dark")'>Scuro</button>
+Brand:
+<button id='bg' class='on' onclick='setb(0)'>Grigio (tuo)</button><button id='bb' onclick='setb(1)'>Blu</button></div>
+<div id='p' class='panel light'>
+<div class='row hd'><span></span><span>Normale</span><span>Hover</span><span>Disabilitato</span><span></span></div>
+<div id='rows'></div>
+<div class='ctxrow'><div class='hd'>In contesto<br>(scegli una variante sopra: qui la 1ª riga selezionata)</div>
+<div class='card'><span class='t'>Colonna Git</span><div class='git'><span>↓ 2 commit</span><button class='b ctxb' >Pull</button><button class='b sec'>Fetch</button></div></div>
+<div class='card'><span class='t'>Aggiornamento Studio</span><span class='d'>Nuova versione disponibile.</span><div class='ctx'><button class='b ghost'>Vedi su GitHub</button><button class='b sec'>Annulla</button><button class='b ctxb'>Scarica aggiornamento</button></div></div></div>
+</div>
+<script>
+const V=[['0','Prima','Pieno brand, bordo scuro all\'hover'],['A','A · Tinto','Quello che ho applicato'],['B','B · Contorno','Come i bottoni della topbar'],['C','C · Neutro pieno','Grigio di superficie, testo ink'],['D','D · Inverso','Ink su sfondo, massimo contrasto'],['E','E · Brand pieno','Testo a contrasto, hover luminosita']];
+const rows=document.getElementById('rows');let sel='A';
+function draw(){rows.innerHTML=V.map(([k,n,d])=>`<div class='row' style='padding:6px 0;border-top:1px solid var(--line);cursor:pointer' onclick='pick("${k}")'><h4>${n}${k===sel?' ✓':''}<small>${d}</small></h4><button class='b v${k}'>Scarica</button><button class='b v${k} h'>Scarica</button><button class='b v${k}' disabled>Scarica</button><span></span></div>`).join('');document.querySelectorAll('.ctxb').forEach(b=>b.className='b ctxb v'+sel)}
+function pick(k){sel=k;draw()}
+function set(t){const p=document.getElementById('p');p.className=p.className.replace(/light|dark/,t);tl.className=t==='light'?'on':'';td.className=t==='dark'?'on':''}
+function setb(x){const p=document.getElementById('p');p.classList.toggle('blue',!!x);bg.className=x?'':'on';bb.className=x?'on':''}
+draw()
+</script></body></html>

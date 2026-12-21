@@ -15,7 +15,7 @@ import type { OpenItemsLane, OpenItemsProject } from '#lib/backend/host.ts';
 
 /** Superficie centrale di una corsia, come la conosce `laneSurfaceStore`. */
 export interface OpenItemsSurface {
-	surface: 'editor' | 'diagram' | 'preview' | 'browser';
+	surface: 'editor' | 'diagram' | 'preview' | 'browser' | 'design';
 	previewFile: string | null;
 }
 

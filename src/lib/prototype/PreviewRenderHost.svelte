@@ -265,7 +265,8 @@
 		registerPreviewRenderer(requestRender);
 
 		void listen<LanePreviewPayload>('preview://new', (e) => {
-			if (e.payload) void handlePreviewEvent(e.payload);
+			// Le notifiche di Studio Design (`render: false`) non hanno nulla da disegnare.
+			if (e.payload && e.payload.render !== false) void handlePreviewEvent(e.payload);
 		}).then((un) => {
 			unlistenPreview = un;
 		});
