@@ -57,3 +57,5 @@ Git — Maurizio stima il 95% dei lavori su main. Usa un ramo separato soprattut
 Git — Push e pull sono le uniche operazioni che Maurizio esegue personalmente con una certa frequenza. Per il resto si affida all’agente. Da chiarire se preferisce comandi diretti distinti o sincronizzazione contestuale. [sessione 01a292af]
 
 Editor: alla chiusura di schede modificate, Salva scrive le modifiche, Non salvare le scarta, Annulla lascia aperte le schede. Se la scrittura fallisce non viene chiusa nessuna delle schede richieste. Sui rami, Invio apre subito, il clic attende 400 ms per distinguere il doppio clic di rinomina. [sessione 01a2983d]
+
+Postazioni e Remote (S69–S75, in Unreleased): Fissa conserva la vista locale, il confronto legge i file su disco senza sincronizzarli e il vassoio conserva fino a 25 MB per 30 minuti. Se manca la conferma di un messaggio, verifica o recupera la bozza entro 24 ore: Studio non ripete l’invio. Il QR monouso per i telefoni abbinati dura due minuti e richiede il relay aggiornato. [sessione 01a299d7]
