@@ -137,3 +137,5 @@ Ask ASK-025/026: richiesti mazzo grafico utilizzabile da tastiera e selettori pe
 ## Fluidità e consistenza delle interazioni (2026-12-21)
 
 «Sobrio quando è fermo, vivo quando lo tocchi». Prendere da iPhone la cura della risposta al gesto e da Notion la semplicità iniziale senza ridurre le funzioni. Valutare insieme prestazioni e coerenza, partendo da coda ed editor. Confrontare i comportamenti in un campionario interattivo prima di estenderli a Studio. [sessione 01a2983d]
+
+Revolut è il terzo riferimento, specificamente per il feedback delle azioni: «mi piace molto come feedback». [sessione 01a2983d]
