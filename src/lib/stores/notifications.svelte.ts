@@ -449,10 +449,10 @@ class NotificationManager {
 			console.warn('Impossibile focalizzare la finestra:', e);
 		}
 
-		if (projectId) {
-			projectStore.setActive(projectId);
-			this.acknowledge(projectId);
-		}
+		if (!projectId || !projectStore.projects.some(project => project.id === projectId)) return;
+		// Come per la tastiera, la presa visione spetta a settledProject
+		// (PERF-017), non al clic che precede il montaggio della destinazione.
+		projectStore.setActive(projectId);
 	}
 
 	/**

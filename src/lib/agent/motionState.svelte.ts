@@ -5,7 +5,7 @@ export function setReducedMotionResolver(fn: () => boolean): void {
 	customReducedCheck = fn;
 }
 /** Durata dell'uscita del vassoio: allineata a --dur-tray in app.css. */
-export const TRAY_EXIT_MS = 420;
+export const TRAY_EXIT_MS = 230;
 
 /** Durata dell'uscita di una riga: allineata a --dur-row in app.css. */
 export const ROW_EXIT_MS = 210;

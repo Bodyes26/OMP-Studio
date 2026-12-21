@@ -124,7 +124,7 @@
 						{#if dismissible && onClose}
 							<button
 								type="button"
-								class="dialog-close-btn"
+								class="dialog-close-btn ui-press"
 								onclick={handleDismiss}
 								aria-label={m.common_close()}
 							>
@@ -273,7 +273,6 @@
 		color: var(--ink-muted);
 		--icon-size: 14px;
 		cursor: pointer;
-		transition: var(--transition-control);
 	}
 
 	.dialog-close-btn:hover {

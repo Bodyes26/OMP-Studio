@@ -246,7 +246,7 @@
 			<button
 				bind:this={titleButton}
 				type="button"
-				class="text"
+				class="text ui-press"
 				onclick={handleTitleClick}
 				aria-label={titleAria}
 			>
@@ -263,7 +263,7 @@
 					{#each thumbnails.visible as image, index (index)}
 						<button
 							type="button"
-							class="thumb"
+							class="thumb ui-press"
 							onclick={() => onOpenImage(image.data, image.mimeType)}
 							aria-label={m.home_row_image_aria({
 								title,
@@ -336,7 +336,7 @@
 				<Tooltip text={runTip} placement="top" offset={4}>
 					<button
 						type="button"
-						class="play"
+						class="play ui-press"
 						onclick={handlePlayClick}
 						disabled={launchBusy}
 						aria-label={runAria}
@@ -360,7 +360,7 @@
 				<div class="feedback-inner">
 					<span class="feedback-text">{shownFeedback.message}</span>
 					{#if undoAllowed}
-						<button type="button" class="undo" onclick={undoFeedback}>
+						<button type="button" class="undo ui-press" onclick={undoFeedback}>
 							{m.home_row_undo()}
 						</button>
 					{/if}
@@ -383,11 +383,19 @@
 />
 
 <style>
+	/* Fuori vista la riga non si disegna; l'altezza stimata tiene fermo lo
+	   scorrimento della board quando i gruppi sono tanti. */
 	.home-row {
 		position: relative;
 		min-width: 0;
 		border-radius: var(--radius-md);
+		content-visibility: auto;
+		contain-intrinsic-size: auto 44px;
 		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.home-row.board {
+		contain-intrinsic-size: auto 64px;
 	}
 
 	.home-row:hover,
@@ -657,9 +665,6 @@
 		color: var(--ink-faint);
 		cursor: pointer;
 		--icon-size: 14px;
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
 	}
 
 	.home-row:hover .play,

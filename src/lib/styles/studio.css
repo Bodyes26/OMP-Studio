@@ -132,6 +132,7 @@
 
   /* Movimento */
   --dur-instant: 0ms; --dur-fast: 120ms; --dur-base: 180ms;
+  --dur-press: 60ms; --dur-gesture: 150ms; --dur-move: 230ms;
   --dur-slow: 240ms;  --dur-pulse: 1800ms;
   --dur-menu: 150ms; --dur-row: 210ms; --dur-reveal: 700ms;
   --dur-breathing: 1.9s;
@@ -148,7 +149,7 @@
   --ease-breathing: cubic-bezier(0.4, 0, 0.2, 1);
   /* Chat v2: curva unica della rivelazione e durata del vassoio. */
   --ease-reveal: cubic-bezier(0.22, 0.61, 0.36, 1);
-  --dur-tray: 420ms;
+  --dur-tray: var(--dur-move);
   /* Dissolvenza mirata dello switch di progetto/corsia (src/lib/switchDissolve.ts). */
   --dur-dissolve: 180ms;
 
@@ -1221,11 +1222,37 @@ svg.lucide {
     scale var(--dur-fast) var(--ease-out);
 }
 
-/* Pressione breve senza spostare i controlli vicini o alterare il focus. */
+.editor-line-arrival {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  animation: editor-arrival var(--dur-flash) var(--ease-out) 600ms forwards;
+}
+@keyframes editor-arrival {
+  to { opacity: 0; }
+}
+
+/* Il tratto appartiene alla scheda, anche durante il movimento e senza JS. */
+.selection-rail {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  pointer-events: none;
+  background: var(--brand);
+  transform-origin: left center;
+  visibility: hidden;
+}
+.selection-rail[data-selected-rail] { visibility: visible; }
+
+/* La pressione non muove il layout e non si somma alla traslazione delle righe. */
+.ui-press {
+  transition: var(--transition-control), scale var(--dur-gesture) var(--ease-out);
+}
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-animations="false"]) :is(.ui-button, .ui-chip, .composer-icon-btn):enabled:not([aria-disabled="true"]):active {
+  :root:not([data-animations="false"]) :is(.ui-button, .ui-chip, .composer-icon-btn, .ui-press):enabled:not([aria-disabled="true"]):active {
     scale: 0.975;
-    transition-duration: 60ms;
+    transition-duration: var(--dur-press);
+  }
+  :root:not([data-animations="false"]) .ui-press:enabled:not([aria-disabled="true"]):active {
+    background-color: var(--bg-active);
   }
 }
 

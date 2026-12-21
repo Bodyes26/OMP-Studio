@@ -672,6 +672,36 @@
 		);
 	}
 
+	// Il browser consegna il primo click prima di sapere se sara' doppio.
+	// Non iniziare un checkout che non potremmo annullare alla rinomina.
+	let pendingOpen: ReturnType<typeof setTimeout> | undefined;
+	let pendingKey = $state<string | null>(null);
+	function cancelOpen() {
+		clearTimeout(pendingOpen);
+		pendingOpen = undefined;
+		pendingKey = null;
+	}
+
+	$effect(() => {
+		void project.id;
+		void project.lane.laneId;
+		return cancelOpen;
+	});
+
+	function selectPill(event: MouseEvent, pill: BranchPill) {
+		cancelOpen();
+		if (event.detail === 0 || pill.detached) {
+			void openPill(pill);
+			return;
+		}
+		pendingKey = pill.key;
+		pendingOpen = setTimeout(() => {
+			cancelOpen();
+			const current = pills.visible.find(item => item.key === pill.key);
+			if (current) void openPill(current);
+		}, 400);
+	}
+
 	function startRename(pill: BranchPill) {
 		if (pill.detached) return;
 		renamingKey = pill.key;
@@ -704,6 +734,7 @@
 	}
 
 	function handleContextMenu(event: MouseEvent, pill: BranchPill) {
+		cancelOpen();
 		event.preventDefault();
 		event.stopPropagation();
 		const items: ContextMenuEntry[] = [];
@@ -836,6 +867,7 @@
 	}
 
 	function handleTablistKeydown(event: KeyboardEvent) {
+		cancelOpen();
 		if (!tablistEl) return;
 		const tabs = Array.from(
 			tablistEl.querySelectorAll<HTMLButtonElement>('button[role="tab"][data-pill-key]')
@@ -1207,12 +1239,18 @@
 						data-pill-key={pill.key}
 						data-active={selected ? 'true' : undefined}
 						title={pillTooltip(pill)}
-						onclick={(event) => {
-							// Il secondo clic del doppio clic serve alla rinomina, non al checkout.
-							if (event.detail > 1) return;
-							void openPill(pill);
+						aria-busy={pendingKey === pill.key}
+						onmousedown={(event) => {
+							if (event.detail === 2 && pendingKey === pill.key) clearTimeout(pendingOpen);
 						}}
-						ondblclick={() => startRename(pill)}
+						onclick={(event) => {
+							if (event.detail === 2 && pendingKey === pill.key) {
+								cancelOpen();
+								startRename(pill);
+							} else if (event.detail <= 1) {
+								selectPill(event, pill);
+							}
+						}}
 						oncontextmenu={(event) => handleContextMenu(event, pill)}
 					>
 						{#if pill.isPrimary && pill.kind !== 'lab'}
@@ -1749,6 +1787,9 @@
 />
 
 <style>
+	.lane-tab[aria-busy="true"] {
+		background: var(--bg-active);
+	}
 	.lane-strip {
 		display: flex;
 		align-items: center;

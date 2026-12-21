@@ -403,6 +403,10 @@
 	const labNoteCount = $derived(labNotes?.notes.length ?? 0);
 	let draftRevision = $state(0);
 	let availableModels = $state<ModelInfo[]>([]);
+	// Durate JS allineate ai token di studio.css (--dur-gesture, --dur-move):
+	// il riordino dei comandi usa il movimento, la comparsa il gesto.
+	const GESTURE_MS = 150;
+	const MOVE_MS = 230;
 
 	let currentTrigger = $state<ComposerTrigger | null>(null);
 
@@ -1357,9 +1361,11 @@
 		return `${session.sessionKey}:${session.machineId ?? ''}`;
 	}
 
-	function rememberDraft(): void {
+	function rememberDraft(wireText?: string): void {
 		if (!editorRef) return;
-		rememberComposerDraft(draftKey(), editorRef.getWireText(isSkillCommand));
+		// Chi arriva da un input passa gia' il wire letto dal derivato: non si
+		// riserializza il DOM una seconda volta per ricordare la bozza.
+		rememberComposerDraft(draftKey(), wireText ?? editorRef.getWireText(isSkillCommand));
 	}
 
 	/** Consuma la bozza (invio riuscito, comando, nuova chat): non deve tornare. */
@@ -1610,7 +1616,7 @@
 		{/if}
 		<!-- Striscia informativa per comando/skill attivo con argomenti -->
 		{#if activeCmdDef}
-			<div class="cmd-strip rv-blur" style="--dur: 200ms; --blur: 4px;">
+			<div class="cmd-strip rv-blur" style="--dur: var(--dur-gesture, 150ms); --blur: 4px;">
 				<span class="cmd-strip-icon">
 					{#if isSkillCommand(activeCmdDef.name)}
 						<IconSparkles />
@@ -1630,14 +1636,14 @@
 		{#if session.btw.quote}
 			{@const quote = session.btw.quote}
 			<div class="btw-quote-row">
-				<div class="btw-quote-chip rv-blur" style="--dur: 200ms; --blur: 3px;" role="note" aria-label={m.btw_quote_aria()}>
+				<div class="btw-quote-chip rv-blur" style="--dur: var(--dur-gesture, 150ms); --blur: 3px;" role="note" aria-label={m.btw_quote_aria()}>
 					<span class="btw-quote-icon" aria-hidden="true"><IconQuote /></span>
 					<strong>{m.btw_title()}</strong>
 					<span class="btw-quote-text" title={quote.answer}>«{quote.question}» — {btwQuotePreview(quote.answer)}</span>
 					<Tooltip text={m.btw_quote_remove()} placement="top" offset={4}>
 						<button
 							type="button"
-							class="btw-quote-remove"
+							class="btw-quote-remove ui-press"
 							aria-label={m.btw_quote_remove()}
 							onclick={() => session.btw.clearQuote()}
 						>
@@ -1670,7 +1676,7 @@
 			imagePicker.value = '';
 		}} />
 		{#if board?.selected}
-			<button class="cite-tasks" type="button" onclick={board.cite}>
+			<button class="cite-tasks ui-press" type="button" onclick={board.cite}>
 				<IconListTodo />{m.home_cite({count: board.selected})}
 			</button>
 		{/if}
@@ -1698,7 +1704,7 @@
 		{#if visualNoVisionWarning}
 			<div
 				class="vision-warning-strip"
-				transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
+				transition:chatReveal={{ duration: GESTURE_MS, blur: 3, distance: 2 }}
 			>
 				<IconWarning />
 				<span>{m.chat_v2_composer_vision_warning({ model: session.model?.name || session.model?.id || m.chat_v2_composer_model_fallback() })}</span>
@@ -1724,7 +1730,7 @@
 			onKeydownFilter={handleKeydownFilter}
 			onInput={() => {
 				draftRevision += 1;
-				rememberDraft();
+				rememberDraft(wireDraft);
 			}}
 		/>
 
@@ -1738,20 +1744,20 @@
 						{#snippet trigger()}Chat <span class="chevron-indicator"><IconChevronDown /></span>{/snippet}
 						{#snippet children()}
 							<div class="mode-items">
-								<button type="button" role="menuitem" onclick={() => prepareTask({text:wireDraft})}><IconListTodo />{m.cmp_to_task()}</button>
+								<button type="button" role="menuitem" class="ui-press" onclick={() => prepareTask({text:wireDraft})}><IconListTodo />{m.cmp_to_task()}</button>
 								{#if board}
-									<button type="button" role="menuitem" onclick={() => {activeMenu=null; board?.toggle()}}>
+									<button type="button" role="menuitem" class="ui-press" onclick={() => {activeMenu=null; board?.toggle()}}>
 										<IconColumns3 />{board.expanded ? m.task_editor_return_to_chat() : m.home_board_expand()}
 									</button>
 								{/if}
-								<button type="button" role="menuitem" disabled={!canSend} onclick={inspect}><IconViewPreview />{m.cmp_inspect()}</button>
-								<button type="button" role="menuitem" disabled={!wireDraft.trim()} onclick={() => {activeMenu=null;assist?.improve()}}><IconSparkles />{m.cmp_improve()}</button>
+								<button type="button" role="menuitem" class="ui-press" disabled={!canSend} onclick={inspect}><IconViewPreview />{m.cmp_inspect()}</button>
+								<button type="button" role="menuitem" class="ui-press" disabled={!wireDraft.trim()} onclick={() => {activeMenu=null;assist?.improve()}}><IconSparkles />{m.cmp_improve()}</button>
 								{#if foldedPins.length}
 									<div class="mode-rule"></div>
 									{#each foldedPins as pin (pin.id)}
 										{@const entry = manifestMap.get(pin.id)}
 										{#if entry && (pin.id !== 'btw' || showBtwButton)}
-											<button type="button" role="menuitem"
+											<button type="button" role="menuitem" class="ui-press"
 												disabled={pin.id === 'plan' ? session.plan.handingOff : isPinnedCommandDisabled(entry)}
 												onclick={() => {
 													activeMenu = null;
@@ -1771,8 +1777,8 @@
 				{#each toolbarLeftPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
-						animate:flip={{ duration: motionReduced() ? 0 : 180 }}
-						in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
+						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
+						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
 						{#if pin.id === 'ctl.attach'}
@@ -1795,9 +1801,9 @@
 									/>
 									{#if session.machineId === LOCAL_MACHINE}
 										<div class="mode-items">
-											<button type="button" role="menuitem" onclick={() => captureImage('area')}><IconCamera />{m.cmp_area()}</button>
-											<button type="button" role="menuitem" onclick={() => captureImage('window')}><IconCamera />{m.cmp_window()}</button>
-											<button type="button" role="menuitem" onclick={() => captureImage('studio')}><IconCamera />{m.cmp_studio()}</button>
+											<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('area')}><IconCamera />{m.cmp_area()}</button>
+											<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('window')}><IconCamera />{m.cmp_window()}</button>
+											<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('studio')}><IconCamera />{m.cmp_studio()}</button>
 										</div>
 									{/if}
 								{/snippet}
@@ -1852,8 +1858,8 @@
 				{#each toolbarCenterPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
-						animate:flip={{ duration: motionReduced() ? 0 : 180 }}
-						in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
+						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
+						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
 						{#if pin.id === 'btw'}
@@ -1861,7 +1867,7 @@
 								<Tooltip text={m.btw_button_tooltip()} placement="top" offset={6}>
 									<button
 										type="button"
-										class="btw-pill"
+										class="btw-pill ui-press"
 										class:on={session.btw.open}
 										aria-pressed={session.btw.open}
 										aria-label={m.btw_button_tooltip()}
@@ -1885,7 +1891,7 @@
 							>
 								<button
 									type="button"
-									class="plan-pill"
+									class="plan-pill ui-press"
 									class:on={planActive}
 									aria-pressed={planActive}
 									disabled={session.plan.handingOff}
@@ -2035,8 +2041,8 @@
 				{#each toolbarRightPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
-						animate:flip={{ duration: motionReduced() ? 0 : 180 }}
-						in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
+						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
+						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
 						{#if pin.id === 'ctl.context'}
@@ -2126,7 +2132,7 @@
 				{/if}
 				<span class="sr-only" aria-live="polite">{stopArmed ? m.chat_v2_composer_stop_armed_announce() : ''}</span>
 				{#if waiting}
-					<button class="send-original" type="button" onclick={() => handleSubmit(false)}>{m.cmp_send_original()}</button>
+					<button class="send-original ui-press" type="button" onclick={() => handleSubmit(false)}>{m.cmp_send_original()}</button>
 				{/if}
 				<div class="send-split-group">
 						<Tooltip text={sendTooltip} placement="top" offset={6}>
@@ -2161,7 +2167,7 @@
 										type="button"
 										role="menuitemradio"
 										aria-checked={sendBehaviorChoice === 'steer'}
-										class="send-mode-option"
+										class="send-mode-option ui-press"
 										class:selected={sendBehaviorChoice === 'steer'}
 										onclick={() => {
 											sendBehaviorChoice = 'steer';
@@ -2175,7 +2181,7 @@
 										type="button"
 										role="menuitemradio"
 										aria-checked={sendBehaviorChoice === 'followUp'}
-										class="send-mode-option"
+										class="send-mode-option ui-press"
 										class:selected={sendBehaviorChoice === 'followUp'}
 										onclick={() => {
 											sendBehaviorChoice = 'followUp';
@@ -2333,7 +2339,7 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
-		animation: ask-in 260ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+		animation: ask-in var(--dur-move, 230ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 	}
 
 	@keyframes ask-in {
@@ -2450,7 +2456,7 @@
 	.cite-tasks:hover {text-decoration:underline}
 	.mode-items {display:grid;padding:4px;--icon-size:14px}
 	.mode-rule {height:1px;margin:4px 6px;background:var(--line)}
-	.mode-items button {display:flex;align-items:center;gap:8px;padding:7px 8px;background:none;border:0;border-radius:var(--radius-md);color:var(--ink);cursor:pointer;font-size:var(--text-body);font-weight:450;transition:background var(--dur-fast) var(--ease-out)}
+	.mode-items button {display:flex;align-items:center;gap:8px;padding:7px 8px;background:none;border:0;border-radius:var(--radius-md);color:var(--ink);cursor:pointer;font-size:var(--text-body);font-weight:450}
 	.mode-items button:hover {background:var(--bg-hover)}
 	.mode-items button:disabled {opacity:.45;cursor:default}
 	.draft-actions {
@@ -2514,7 +2520,6 @@
 		font-weight: 500;
 		cursor: pointer;
 		flex: none;
-		transition: var(--transition-control);
 	}
 	.plan-pill:hover:not(:disabled) {
 		background: var(--bg-hover);
@@ -2601,7 +2606,6 @@
 		white-space: nowrap;
 		cursor: pointer;
 		--icon-size: 14px;
-		transition: var(--transition-control);
 	}
 	.btw-pill:hover {
 		background: var(--bg-hover);
@@ -2860,7 +2864,7 @@
 		transition:
 			background-color var(--dur-fast) var(--ease-out),
 			opacity var(--dur-fast) var(--ease-out),
-			scale var(--dur-fast) var(--ease-out);
+			scale var(--dur-gesture, 150ms) var(--ease-out);
 	}
 	.send-btn.main {background:var(--brand);color:var(--on-brand)}
 	.send-btn.main:hover:not(:disabled) {
@@ -2872,7 +2876,7 @@
 	@media (prefers-reduced-motion: no-preference) {
 		.send-btn:enabled:active {
 			scale: 0.94;
-			transition-duration: 60ms;
+			transition-duration: var(--dur-press, 60ms);
 		}
 	}
 	:root[data-animations='false'] .send-btn:active {

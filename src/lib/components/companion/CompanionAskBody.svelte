@@ -189,10 +189,8 @@
 
 	function handleFormDraft(updated: AskFormDraft) {
 		localFormDraft = updated;
-		if (onFormDraft) {
-			onFormDraft(req.pendingUi.requestId, updated);
-		}
-		companionStore.updateFormDraft(req.pendingUi.requestId, updated);
+		if (onFormDraft) onFormDraft(req.pendingUi.requestId, updated);
+		else companionStore.updateFormDraft(req.pendingUi.requestId, updated);
 	}
 
 	async function handleFormSubmit(submission: AskFormSubmission): Promise<boolean> {

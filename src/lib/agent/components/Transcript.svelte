@@ -926,7 +926,7 @@
 >
 	{#if earlierCount > 0 && !session.transcriptLoad}
 		<div class="earlier-bar">
-			<button type="button" class="earlier-btn" onclick={() => historyStart === null ? handleShowEarlier() : onPage?.(earlierCount - 1)}>
+			<button type="button" class="earlier-btn ui-press" onclick={() => historyStart === null ? handleShowEarlier() : onPage?.(earlierCount - 1)}>
 				{m.l10n_agentcmp_load_earlier({ count: earlierCount })}
 			</button>
 		</div>
@@ -1066,7 +1066,7 @@
 
 	{#if historyStart !== null}
 		<div class="earlier-bar">
-			<button type="button" class="earlier-btn" onclick={() => onPage?.((historyStart ?? 0) + RENDER_WINDOW)}>
+			<button type="button" class="earlier-btn ui-press" onclick={() => onPage?.((historyStart ?? 0) + RENDER_WINDOW)}>
 				{m.chat_timeline_next()}
 			</button>
 		</div>

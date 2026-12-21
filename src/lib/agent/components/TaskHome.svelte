@@ -175,7 +175,7 @@
 			<div class="home-head-actions">
 				<button
 					type="button"
-					class="home-btn"
+					class="home-btn ui-press"
 					class:is-accent={multi}
 					aria-pressed={multi}
 					onclick={toggleSelecting}
@@ -184,7 +184,7 @@
 				</button>
 				<button
 					type="button"
-					class="home-btn"
+					class="home-btn ui-press"
 					class:is-accent={expanded}
 					aria-expanded={expanded}
 					aria-controls={`${uid}-body`}
@@ -222,7 +222,7 @@
 								{/if}
 								<button
 									type="button"
-									class="home-group-toggle"
+									class="home-group-toggle ui-press"
 									aria-expanded={!isCollapsed}
 									aria-controls={panelId}
 									onclick={() => toggleGroupOpen(group.id)}
@@ -290,7 +290,7 @@
 							{@const label = entry.group.label || m.home_board_untitled()}
 							<button
 								type="button"
-								class="home-topic"
+								class="home-topic ui-press"
 								title={label}
 								aria-label={m.home_board_reveal_group({
 									label,
@@ -344,7 +344,7 @@
 			<div class="home-suggest" role="group" aria-label={m.home_board_suggestion_region_aria()}>
 				<button
 					type="button"
-					class="home-suggest-btn"
+					class="home-suggest-btn ui-press"
 					aria-label={m.home_board_suggest_aria({ count: suggestion.count })}
 					onclick={() => prepareSuggestion(suggestion)}
 				>
@@ -425,9 +425,6 @@
 		cursor: pointer;
 		color: var(--ink-muted);
 		border-radius: var(--radius-sm);
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
 	}
 
 	.home-btn {

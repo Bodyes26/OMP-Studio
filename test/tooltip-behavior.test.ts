@@ -20,7 +20,7 @@ describe('Verifica rimozione tooltip ridondanti o fastidiosi', () => {
 			'Dialog.svelte non deve avvolgere dialog-close-btn con Tooltip'
 		);
 		assert.ok(
-			dialogSource.includes('class="dialog-close-btn"'),
+			/class="[^"]*\bdialog-close-btn\b[^"]*"/.test(dialogSource),
 			'Dialog.svelte deve mantenere il pulsante dialog-close-btn con IconClose'
 		);
 	});

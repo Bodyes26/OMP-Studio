@@ -257,12 +257,17 @@ export function parseReveal(text: string, done: boolean, customTokens?: Token[])
 	const totalUnits = units.length;
 	const completeUnits = tailComplete ? totalUnits : Math.max(0, totalUnits - 1);
 
+	// Somme dal fondo: la rivelazione chiede i caratteri ancora in attesa a
+	// ogni scatto, e rileggere tutte le unita' rimaste costava O(n^2) su una
+	// risposta lunga in streaming.
+	const pendingSuffix = new Array<number>(units.length + 1);
+	pendingSuffix[units.length] = 0;
+	for (let i = units.length - 1; i >= 0; i--) {
+		pendingSuffix[i] = pendingSuffix[i + 1] + units[i].text.length;
+	}
 	const pendingChars = (revealedCount: number): number => {
-		let chars = 0;
-		for (let i = revealedCount; i < units.length; i++) {
-			chars += units[i].text.length;
-		}
-		return chars;
+		const index = Math.max(0, Math.min(units.length, Math.trunc(revealedCount)));
+		return pendingSuffix[index] ?? 0;
 	};
 
 	return {

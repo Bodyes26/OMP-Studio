@@ -198,7 +198,7 @@
 	<div class="row-container" class:compact={!isExpanded && !item.running} class:wait-row={isWait} class:waiting={isWait && item.running}>
 		<button
 			type="button"
-			class="tool-row"
+			class="tool-row ui-press"
 			aria-expanded={isExpanded}
 			onclick={() => toggleRow(item.id)}
 		>
@@ -269,7 +269,7 @@
 						<div class="inline-actions">
 							<button
 								type="button"
-								class="cite-command-btn"
+								class="cite-command-btn ui-press"
 								title={m.chat_v2_tools_cite_command()}
 								onclick={() => quoteCommand(citation)}
 							>
@@ -309,7 +309,7 @@
 <div class="tool-group" class:live={isLive}>
 	<button
 		type="button"
-		class="summary-btn"
+		class="summary-btn ui-press"
 		class:live={isLive}
 		aria-expanded={bodyOpen}
 		onclick={toggleOpen}
@@ -375,7 +375,7 @@
 
 	{#if bodyOpen}
 		{#if isLive && !showAllLive && windowed.hiddenCount > 0}
-			<button type="button" class="previous-row" onclick={expandPrevious}>
+			<button type="button" class="previous-row ui-press" onclick={expandPrevious}>
 				<span class="previous-mark" aria-hidden="true">⋯</span>
 				<span>
 					{windowed.hiddenCount === 1
@@ -384,12 +384,12 @@
 				</span>
 			</button>
 		{:else if isLive && showAllLive && rowItems.length > LIVE_WINDOW_SIZE}
-			<button type="button" class="previous-row" onclick={collapseToRecent}>
+			<button type="button" class="previous-row ui-press" onclick={collapseToRecent}>
 				<span>{m.chat_v2_tools_show_recent()}</span>
 			</button>
 		{/if}
 		<!-- Elenco nel flusso del transcript: niente altezza massima né scroll interno. -->
-		<div class="group-list rv-blur" style="--dur: 210ms; --blur: 4px;">
+		<div class="group-list rv-blur" style="--dur: var(--dur-row, 210ms); --blur: 4px;">
 			{@render renderBatches(visibleBatches)}
 		</div>
 	{/if}
@@ -453,7 +453,6 @@
 		cursor: pointer;
 		text-align: left;
 		user-select: none;
-		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
 	.tool-row:hover {
@@ -506,7 +505,7 @@
 		display: inline-flex;
 		color: var(--ink-faint);
 		--icon-size: 12px;
-		transition: transform var(--dur-fast) var(--ease-out);
+		transition: transform var(--dur-gesture, 150ms) var(--ease-out);
 	}
 
 	.row-chevron.expanded { transform: rotate(90deg); }
@@ -644,7 +643,6 @@
 		font: inherit;
 		font-size: var(--text-meta);
 		cursor: pointer;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 
 	.cite-command-btn:hover {
@@ -690,7 +688,6 @@
 		font-size: var(--text-trace);
 		cursor: pointer;
 		text-align: left;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 
 	.summary-btn:hover {
@@ -752,7 +749,7 @@
 		align-items: center;
 		--icon-size: 14px;
 		color: var(--ink-faint);
-		transition: transform var(--dur-fast) var(--ease-out);
+		transition: transform var(--dur-gesture, 150ms) var(--ease-out);
 	}
 
 	.summary-chevron.expanded {
@@ -774,7 +771,6 @@
 		font-size: var(--text-sm);
 		text-align: left;
 		cursor: pointer;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 
 	.previous-row:hover {

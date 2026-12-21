@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import Tooltip from './Tooltip.svelte';
+	import { selectionRail } from './selectionRail';
 
 	export interface ColumnTabItem {
 		id: string;
@@ -143,6 +144,7 @@
 <div
 	role="tablist"
 	class="column-tabs-track"
+	use:selectionRail={selected}
 	class:indicator-top={indicatorPosition === 'top'}
 	aria-label={ariaLabel}
 >
@@ -176,6 +178,7 @@
 		onclick={() => selectTab(tab.id)}
 		onkeydown={(e) => handleKeyDown(e, i)}
 	>
+		<span class="selection-rail" data-selected-rail={isSelected ? '' : undefined} aria-hidden="true"></span>
 		<span class="column-tab-label">{tab.label}</span>
 		{#if tab.count}
 			<span class="ui-count tab-count">{tab.count}</span>
@@ -254,7 +257,6 @@
 
 	.column-tab-btn.selected {
 		color: var(--ink);
-		border-bottom-color: var(--brand);
 	}
 
 	/* Ambra dei segni grafici, non il testo: lo stato resta leggibile anche
@@ -268,8 +270,12 @@
 		background: var(--warn-glyph);
 	}
 
-	.indicator-top .column-tab-btn.selected {
-		border-top-color: var(--brand);
+	.column-tab-btn .selection-rail {
+		bottom: -2px;
+	}
+	.indicator-top .column-tab-btn .selection-rail {
+		top: -2px;
+		bottom: auto;
 	}
 
 	.column-tab-btn:focus-visible {

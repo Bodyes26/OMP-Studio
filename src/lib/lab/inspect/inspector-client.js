@@ -804,6 +804,10 @@ export function installLabInspector(win, strings) {
 
 	let mode = 'off';
 	let activeId = null;
+	// La corsia che ospita l'anteprima puo' essere nascosta (display: none nel
+	// guscio). Finche' lo e' non si misurano rettangoli ne' si disegnano
+	// marker: lo stato resta e alla riapertura si riprende.
+	let paused = false;
 	let pickSeq = 0;
 	/** pickId -> elemento indicato in questo documento (per agganciare la nota appena creata). */
 	const picked = new Map();
@@ -883,6 +887,7 @@ export function installLabInspector(win, strings) {
 
 	function renderHover() {
 		hoverFrame = 0;
+		if (paused) return;
 		if (mode !== 'point' || !lastPoint) return clearHover();
 		const el = elementAt(lastPoint.x, lastPoint.y);
 		if (!el || el === doc.body) return clearHover();
@@ -919,8 +924,52 @@ export function installLabInspector(win, strings) {
 
 	// --- marker ------------------------------------------------------------
 	let markFrame = 0;
+	let marksTimer = 0;
 	function scheduleMarks() {
+		if (paused) return;
 		if (!markFrame) markFrame = win.requestAnimationFrame(renderMarks);
+	}
+
+	function startMarksTimer() {
+		if (paused || marksTimer) return;
+		marksTimer = win.setInterval(() => {
+			if (!paused && notes.size > 0) scheduleMarks();
+		}, 700);
+	}
+
+	function stopMarksTimer() {
+		if (marksTimer) {
+			win.clearInterval(marksTimer);
+			marksTimer = 0;
+		}
+	}
+
+	function setPaused(next) {
+		const value = !!next;
+		if (value === paused) return;
+		paused = value;
+		if (paused) {
+			stopMarksTimer();
+			if (markFrame) {
+				win.cancelAnimationFrame(markFrame);
+				markFrame = 0;
+			}
+			if (hoverFrame) {
+				win.cancelAnimationFrame(hoverFrame);
+				hoverFrame = 0;
+			}
+			return;
+		}
+		startMarksTimer();
+		if (deferredSync) {
+			const data = deferredSync;
+			deferredSync = null;
+			applySyncMessage(data);
+		}
+		scheduleMarks();
+		if (mode === 'point' && lastPoint && !hoverFrame) {
+			hoverFrame = win.requestAnimationFrame(renderHover);
+		}
 	}
 
 	function noteRects(note) {
@@ -930,6 +979,7 @@ export function installLabInspector(win, strings) {
 
 	function renderMarks() {
 		markFrame = 0;
+		if (paused) return;
 		marksEl.textContent = '';
 		for (const [id, note] of notes) {
 			const rects = noteRects(note);
@@ -959,13 +1009,12 @@ export function installLabInspector(win, strings) {
 	}
 
 	win.addEventListener('scroll', () => {
+		if (paused) return;
 		scheduleMarks();
 		if (hoverTarget && !hoverFrame) hoverFrame = win.requestAnimationFrame(renderHover);
 	}, true);
 	win.addEventListener('resize', scheduleMarks);
-	setInterval(() => {
-		if (notes.size > 0) scheduleMarks();
-	}, 700);
+	startMarksTimer();
 
 	// --- modalita' e puntatore ----------------------------------------------
 	function setMode(next) {
@@ -979,6 +1028,7 @@ export function installLabInspector(win, strings) {
 	let drag = null;
 
 	catcher.addEventListener('pointermove', (e) => {
+		if (paused) return;
 		lastPoint = { x: e.clientX, y: e.clientY };
 		if (mode === 'point') {
 			if (!hoverFrame) hoverFrame = win.requestAnimationFrame(renderHover);
@@ -1104,6 +1154,12 @@ export function installLabInspector(win, strings) {
 		return null;
 	}
 
+	let deferredSync = null;
+	function applySyncMessage(data) {
+		activeId = data.activeId || null;
+		sync(Array.isArray(data.notes) ? data.notes : []);
+	}
+
 	function sync(list) {
 		const keep = new Set();
 		const changed = [];
@@ -1205,12 +1261,17 @@ export function installLabInspector(win, strings) {
 			case 'toggle_select_mode': // compatibilita' col vecchio bridge
 				setMode(data.enabled ? 'point' : 'off');
 				break;
+			case 'inspect_visibility':
+				setPaused(data.visible === false);
+				break;
 			case 'inspect_sync':
-				activeId = data.activeId || null;
-				sync(Array.isArray(data.notes) ? data.notes : []);
+				// Nascosto si conserva l'ultimo stato e si applica alla
+				// riapertura: nessuna misurazione di rettangoli a vuoto.
+				if (paused) deferredSync = data;
+				else applySyncMessage(data);
 				break;
 			case 'inspect_capture':
-				void capture(data.reqId, data.maxSide);
+				if (!paused) void capture(data.reqId, data.maxSide);
 				break;
 		}
 	});

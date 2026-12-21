@@ -319,6 +319,8 @@
 	// quando e' attivo il drop di file nativi (dragDropEnabled). I pointer events
 	// con soglia di movimento evitano falsi avvii su normali clic o micro-movimenti.
 	const DRAG_RESISTANCE_PX = 6;
+	// Assestamento del riordino: stessa durata di --dur-move, interrompibile.
+	const TAB_MOVE_MS = 230;
 	let dragCandidate = $state<{ id: string; startX: number; startY: number } | null>(null);
 	let isDraggingProject = $state(false);
 	let draggedProjectId = $state<string | null>(null);
@@ -1245,7 +1247,7 @@
 	<div class="brand-section">
 		<button
 			type="button"
-			class="app-icon-btn"
+			class="app-icon-btn ui-press"
 			class:collapsed={isSidebarCollapsed}
 			onclick={(e) => {
 				e.stopPropagation();
@@ -1282,7 +1284,7 @@
 		{#if canScrollLeft}
 			<button
 				type="button"
-				class="tab-scroll-btn left"
+				class="tab-scroll-btn left ui-press"
 				onclick={() => scrollTabs(-180)}
 				title={m.topbar_scroll_left()}
 				aria-label={m.topbar_scroll_left()}
@@ -1347,7 +1349,7 @@
 						class="tab-container"
 						role="presentation"
 						data-tab-id={p.id}
-						animate:flip={{ duration: motionReduced() ? 0 : 210, easing: revealEase }}
+						animate:flip={{ duration: motionReduced() ? 0 : TAB_MOVE_MS, easing: revealEase }}
 						class:can-reorder={settingsStore.projectBar.order === 'fixed'}
 						class:dragging={draggedProjectId === p.id}
 						class:drag-over={dragOverProjectId === p.id && draggedProjectId !== null && draggedProjectId !== p.id}
@@ -1370,7 +1372,7 @@
 				     Invio e Spazio non hanno un gestore: il pulsante nativo li
 				     traduce gia' in click, e intercettarli attiverebbe due volte. -->
 				<button
-					class="tab"
+					class="tab ui-press"
 					type="button"
 					role="tab"
 					onpointerdown={(event) => handleTabPointerDown(event, p.id)}
@@ -1491,7 +1493,7 @@
 				{#if isActive}
 					<button
 						type="button"
-						class="tab-menu"
+						class="tab-menu ui-press"
 						data-project-menu-trigger
 						aria-label={m.project_tabs_core_commands({ name: p.name })}
 						aria-haspopup="dialog"
@@ -1508,7 +1510,7 @@
 		{#if externalProjects.length > 0}
 			<div class="tab-container external-container" role="presentation">
 				<button
-					class="tab external-tab"
+					class="tab external-tab ui-press"
 					type="button"
 					role="tab"
 					class:active={isExternalActive}
@@ -1552,7 +1554,7 @@
 							<div class="external-menu-row" class:active={isActive}>
 								<button
 									type="button"
-									class="order-option external-folder-btn"
+									class="order-option external-folder-btn ui-press"
 									class:active={isActive}
 									role="menuitem"
 									title={ext.canonicalProjectPath ?? ext.lane.workspacePath ?? ext.name}
@@ -1568,7 +1570,7 @@
 								</button>
 								<button
 									type="button"
-									class="external-close-btn"
+									class="external-close-btn ui-press"
 									title={m.topbar_close_external_folder()}
 									aria-label={m.topbar_close_external_folder()}
 									onclick={(e) => {
@@ -1593,7 +1595,7 @@
 		{#if canScrollRight}
 			<button
 				type="button"
-				class="tab-scroll-btn right"
+				class="tab-scroll-btn right ui-press"
 				onclick={() => scrollTabs(180)}
 				title={m.topbar_scroll_right()}
 				aria-label={m.topbar_scroll_right()}
@@ -1601,10 +1603,10 @@
 		{/if}
 
 		<div class="tabs-actions">
-			<button class="tab-add" onclick={() => onNewProject?.()} title={m.topbar_action_new_project()} aria-label={m.topbar_action_new_project()}><IconPlus /></button>
+			<button class="tab-add ui-press" onclick={() => onNewProject?.()} title={m.topbar_action_new_project()} aria-label={m.topbar_action_new_project()}><IconPlus /></button>
 			<button
 				type="button"
-				class="tab-add"
+				class="tab-add ui-press"
 				onclick={handleGhostButtonClick}
 				title={m.topbar_action_scratchpad()}
 				aria-label={m.topbar_action_scratchpad()}
@@ -1613,7 +1615,7 @@
 			<div class="order-control">
 				<button
 					type="button"
-					class="tab-add"
+					class="tab-add ui-press"
 					onclick={(event) => { event.stopPropagation(); orderMenuOpen = !orderMenuOpen; }}
 					title={m.topbar_action_sort_projects()}
 					aria-label={m.topbar_action_sort_projects()}
@@ -1626,7 +1628,7 @@
 						{#each PROJECT_BAR_ORDER_OPTIONS as option (option.value)}
 							<button
 								type="button"
-								class="order-option"
+								class="order-option ui-press"
 								role="menuitem"
 								class:active={settingsStore.projectBar.order === option.value}
 								onclick={() => selectProjectOrder(option.value)}
@@ -1635,7 +1637,7 @@
 						<div class="popover-divider"></div>
 						<button
 							type="button"
-							class="order-option"
+							class="order-option ui-press"
 							role="menuitem"
 							onclick={() => { orderMenuOpen = false; onSettingsClick?.('projectBar'); }}
 						>{m.topbar_all_bar_settings()}</button>
@@ -1653,7 +1655,7 @@
 	<div class="controls">
 		{#if setupIncomplete}
 			<button
-				class="setup-chip"
+				class="setup-chip ui-press"
 				onclick={(e) => { e.stopPropagation(); onSetupClick?.(); }}
 				title={m.topbar_setup_chip_title()}
 				aria-label={m.topbar_setup_chip_aria()}
@@ -1662,7 +1664,7 @@
 			</button>
 		{/if}
 		<button
-			class="settings-chip"
+			class="settings-chip ui-press"
 			class:warn={modelSettingsStore.attentionLevel === 'warn'}
 			class:info={modelSettingsStore.attentionLevel === 'info'}
 			onclick={(e) => {
@@ -1855,11 +1857,6 @@
 		border-radius: var(--radius-md);
 		padding: 2px 4px;
 		cursor: pointer;
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
-			opacity var(--dur-base) var(--ease-out),
-			transform var(--dur-fast) var(--ease-out);
 	}
 
 	.app-icon-btn:hover {
@@ -1868,7 +1865,8 @@
 	}
 
 	.app-icon-btn:active {
-		transform: scale(0.92);
+		background: var(--bg-active);
+		border-color: var(--line-strong);
 	}
 
 	.app-icon-btn:focus-visible {
@@ -2019,14 +2017,17 @@
 		font-size: var(--text-xs);
 		line-height: 1;
 		flex-shrink: 0;
-		transition: background-color var(--dur-fast) var(--ease-out),
-		            color var(--dur-fast) var(--ease-out),
-		            border-color var(--dur-fast) var(--ease-out);
 		z-index: 2;
 		padding: 0;
 	}
 	.tab-scroll-btn:hover {
 		background: var(--bg-hover);
+		color: var(--ink);
+		border-color: var(--line-strong);
+	}
+
+	.tab-scroll-btn:active {
+		background: var(--bg-active);
 		color: var(--ink);
 		border-color: var(--line-strong);
 	}
@@ -2042,7 +2043,7 @@
 		align-items: center;
 		border: 1px solid transparent;
 		border-radius: var(--radius-md);
-		transition: border-color var(--dur-fast) var(--ease-out);
+		transition: border-color var(--dur-gesture) var(--ease-out);
 	}
 	/* Il filetto sta sul contenitore e non sulla tessera: abbraccia insieme
 	   nome e pulsante del menu, come nel prototipo. La tessera ha il suo
@@ -2098,10 +2099,10 @@
 		cursor: pointer;
 		flex: none;
 		--icon-size: 15px;
-		transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 	.tab-menu:hover,
 	.tab-menu[aria-expanded='true'] { background: var(--bg-hover); color: var(--ink); }
+	.tab-menu:active { background: var(--bg-active); color: var(--ink); }
 	.tab-menu:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 
 	/* Riordino manuale: la tessera trascinata segnala il punto di sgancio con
@@ -2174,13 +2175,10 @@
 		border-radius: var(--radius-md) 0 0 var(--radius-md);
 		white-space: nowrap;
 		overflow: hidden;
-		transition: background-color var(--dur-slow) var(--ease-out);
 	}
 
 	.tab-add {
 		width: 30px;
-		transition: background-color var(--dur-fast) var(--ease-out),
-		            color var(--dur-fast) var(--ease-out);
 	}
 
 	/* Tessera: neutra sempre. Il colore del progetto vive nel punto da 8px e
@@ -2194,6 +2192,10 @@
 
 	.tab:hover {
 		background-color: color-mix(in srgb, var(--ink) 5%, transparent);
+	}
+
+	.tab:active {
+		background-color: var(--bg-active);
 	}
 
 	/* Nessun agente aperto: la tessera si ritira. Nelle tessere non aperte il
@@ -2240,6 +2242,11 @@
 	.tab-add:hover {
 		color: var(--ink);
 		background-color: var(--bg-hover);
+	}
+
+	.tab-add:active {
+		color: var(--ink);
+		background-color: var(--bg-active);
 	}
 
 	.order-control {
@@ -2291,7 +2298,6 @@
 		border-radius: var(--radius-md);
 		cursor: pointer;
 		text-align: left;
-		transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 
 	.order-option:hover {
@@ -2299,9 +2305,14 @@
 		color: var(--ink);
 	}
 
+	.order-option:active {
+		background: var(--bg-active);
+		color: var(--ink);
+	}
+
 	.order-option.active {
 		background: var(--bg-active);
-		color: var(--brand-ink);
+		color: var(--ink);
 		font-weight: 500;
 	}
 
@@ -2309,10 +2320,7 @@
 		--proj-hue: 200;
 	}
 
-	.external-tab.active {
-		background-color: var(--bg-hover);
-	}
-
+	.external-tab.active,
 	.external-tab.active:hover {
 		background-color: var(--bg-active);
 	}
@@ -2381,12 +2389,16 @@
 		cursor: pointer;
 		border-radius: var(--radius-sm);
 		margin-right: 4px;
-		transition: color var(--dur-fast), background var(--dur-fast);
 	}
 
 	.external-close-btn:hover {
 		color: var(--danger);
 		background: var(--bg-sunken);
+	}
+
+	.external-close-btn:active {
+		color: var(--danger);
+		background: var(--bg-active);
 	}
 
 	/* Progetto aperto: fondo con tinta leggera del progetto (12%) e nome rivelato.
@@ -2399,6 +2411,10 @@
 		background-color: color-mix(in srgb, oklch(var(--proj-l-fill) var(--proj-c-fill) var(--proj-hue)) 18%, transparent);
 	}
 
+	.tab.active:active {
+		background-color: var(--bg-active);
+	}
+
 	/* Il nome e' l'etichetta del progetto aperto: sale a --ink, mentre le
 	   altre tessere (quando mostrano il nome) restano mute. */
 	.tab.active .tab-name {
@@ -2409,7 +2425,8 @@
 		background-color: var(--bg-hover);
 	}
 
-	.tab.scratchpad.active:hover {
+	.tab.scratchpad.active:hover,
+	.tab.scratchpad.active:active {
 		background-color: var(--bg-active);
 	}
 
@@ -2474,8 +2491,8 @@
 		opacity: 0;
 		position: relative;
 		z-index: 1;
-		transition: grid-template-columns var(--dur-slow) var(--ease-out),
-		            opacity var(--dur-slow) var(--ease-out);
+		transition: grid-template-columns var(--dur-move) var(--ease-out),
+		            opacity var(--dur-move) var(--ease-out);
 	}
 
 	.tab-reveal.show {
@@ -2654,9 +2671,6 @@
 		border-radius: var(--radius-md);
 		cursor: pointer;
 		margin-right: var(--space-2);
-		transition: background-color var(--dur-fast) var(--ease-out),
-		            border-color var(--dur-fast) var(--ease-out),
-		            color var(--dur-fast) var(--ease-out);
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -2687,6 +2701,12 @@
 	.settings-chip.info:hover {
 		border-color: var(--brand);
 		background: var(--bg-hover);
+	}
+
+	.settings-chip:active,
+	.settings-chip.warn:active,
+	.settings-chip.info:active {
+		background: var(--bg-active);
 	}
 
 
@@ -2724,9 +2744,6 @@
 		border-radius: var(--radius-md);
 		cursor: pointer;
 		margin-right: var(--space-2);
-		transition: background-color var(--dur-fast) var(--ease-out),
-		            border-color var(--dur-fast) var(--ease-out),
-		            color var(--dur-fast) var(--ease-out);
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -2735,6 +2752,10 @@
 	.setup-chip:hover {
 		border-color: var(--warn);
 		background: var(--bg-hover);
+	}
+
+	.setup-chip:active {
+		background: var(--bg-active);
 	}
 
 	.controls :global(.quota-chip) {

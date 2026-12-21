@@ -223,7 +223,7 @@
 			/>
 		</div>
 
-		<div class="quick-open-list" id="quick-open-list" role="listbox" aria-label={m.quick_open_list()}>
+		<div class="quick-open-list" id="quick-open-list" role="listbox" aria-label={m.quick_open_list()} aria-busy={loading}>
 			{#if rowCount > 0}
 				{#if showsBrowse}
 					<button
@@ -232,7 +232,7 @@
 						aria-selected={index === 0}
 						id="quick-open-row-0"
 						data-row="0"
-						class="quick-open-row browse"
+						class="quick-open-row browse ui-press"
 						class:active={index === 0}
 						onmousedown={(event) => event.preventDefault()}
 						onmouseenter={() => (index = 0)}
@@ -256,7 +256,7 @@
 						aria-selected={index === row}
 						id={`quick-open-row-${row}`}
 						data-row={row}
-						class="quick-open-row"
+						class="quick-open-row ui-press"
 						class:active={index === row}
 						onmousedown={(event) => event.preventDefault()}
 						onmouseenter={() => (index = row)}
@@ -338,6 +338,7 @@
 		color: var(--ink);
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
+		transition: border-color var(--dur-gesture) var(--ease-out);
 	}
 
 	.quick-open-input::placeholder {
@@ -384,7 +385,6 @@
 		font-size: var(--text-xs);
 		text-align: left;
 		cursor: pointer;
-		transition: var(--transition-control);
 	}
 
 	.quick-open-row.active {
@@ -394,6 +394,10 @@
 	/* La pressione si vede subito, come nelle righe dei menu contestuali. */
 	.quick-open-row:active {
 		background: var(--bg-active);
+	}
+
+	.quick-open-row:focus-visible {
+		outline-offset: -2px;
 	}
 
 	.quick-open-row.browse {

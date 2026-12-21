@@ -93,19 +93,26 @@
 	// L'inizializzazione prende solo il primo valore: gli aggiornamenti esterni
 	// arrivano dall'effect sotto, altrimenti un draft in arrivo sovrascrive
 	// la modifica che l'utente sta ancora scrivendo.
+	let appliedDraft = untrack(() => draft);
 	let localDraft = $state<AskFormDraft>(untrack(() => copyAskFormDraft(draft)));
 
 	// Sincronizzazione in arrivo dalla prop draft quando cambia esternamente (es. sync da Companion)
 	$effect(() => {
 		const incoming = draft;
 		untrack(() => {
+			if (incoming === appliedDraft) return;
+			appliedDraft = incoming;
 			localDraft = copyAskFormDraft(incoming);
 		});
 	});
 
 	function commitDraft(next: AskFormDraft) {
-		localDraft = copyAskFormDraft(next);
-		onDraft(copyAskFormDraft(localDraft));
+		// `next` e' gia' una copia fresca di localDraft: nessun alias col vecchio stato.
+		localDraft = next;
+		// Solo l'eco della stessa istanza e' locale: altre viste del modulo
+		// devono ricevere anche le modifiche della finestra corrente.
+		appliedDraft = copyAskFormDraft(next);
+		onDraft(appliedDraft);
 	}
 
 	function createEmptyErrors(): Record<string, string> {

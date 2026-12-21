@@ -1435,7 +1435,7 @@
 				{#if searchQuery}
 					<button
 						type="button"
-						class="clear-search-btn"
+						class="clear-search-btn ui-press"
 						onclick={clearSearch}
 						aria-label={m.file_tree_clear_search()}
 					>
@@ -1461,7 +1461,7 @@
 
 	{#if level === 0 && searchQuery.trim()}
 		<!-- Vista Lista Risultati Ricerca -->
-		<div class="search-results" id="file-search-results" role="listbox" aria-label={m.file_tree_results_aria()}>
+		<div class="search-results" id="file-search-results" role="listbox" aria-label={m.file_tree_results_aria()} aria-busy={searchLoading}>
 			{#if searchLoading && searchResults.length === 0}
 				<div class="search-state loading">
 					<StatusMark status="running" />
@@ -1470,12 +1470,12 @@
 			{:else if searchError}
 				<div class="search-state error" role="alert">
 					<span>{searchError}</span>
-					<button type="button" class="retry-btn" onclick={() => void executeSearch(searchQuery)}>{m.file_tree_retry()}</button>
+					<button type="button" class="retry-btn ui-press" onclick={() => void executeSearch(searchQuery)}>{m.file_tree_retry()}</button>
 				</div>
 			{:else if searchResults.length === 0}
 				<div class="search-state empty">
 					<span>{m.ui_filetree_nessun_file_corrisponde_a_b494()}<strong>{searchQuery}</strong>"</span>
-					<button type="button" class="reset-btn" onclick={clearSearch}>{m.file_tree_reset_filter()}</button>
+					<button type="button" class="reset-btn ui-press" onclick={clearSearch}>{m.file_tree_reset_filter()}</button>
 				</div>
 			{:else}
 				{#each searchResults as res, i (res.path)}
@@ -1486,11 +1486,15 @@
 						type="button"
 						role="option"
 						aria-selected={isSelected}
-						class="search-result-row"
+						class="search-result-row ui-press"
 						class:selected={isSelected}
 						class:faint={isPathIgnored(res.path)}
 						data-git={resStatus?.toLowerCase()}
-						onclick={() => handleSelectSearchResult(res)}
+						onmouseenter={() => (selectedSearchIndex = i)}
+						onclick={() => {
+							selectedSearchIndex = i;
+							handleSelectSearchResult(res);
+						}}
 						onkeydown={(e) => handleSearchResultKeyDown(e, i, res)}
 						oncontextmenu={(e) => handleSearchResultContextMenu(e, res)}
 					>
@@ -1554,7 +1558,7 @@
 			<button
 				bind:this={rowEl}
 				type="button"
-				class="tree-row"
+				class="tree-row ui-press"
 				class:trashing
 				role="treeitem"
 				data-tree-key={rowKey}
@@ -1667,7 +1671,7 @@
 					{:else if loadError}
 						<div class="load-error" style="padding-left: {(level + 1) * 12 + 24}px;">
 							<span class="error-text" title={loadError}>{loadError}</span>
-							<button type="button" class="retry-btn" onclick={() => void loadEntries(true)}>{m.file_tree_retry()}</button>
+							<button type="button" class="retry-btn ui-press" onclick={() => void loadEntries(true)}>{m.file_tree_retry()}</button>
 						</div>
 					{:else}
 						<div class="loading" style="padding-left: {(level + 1) * 12 + 24}px;">
@@ -1710,7 +1714,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		gap: 4px;
-		transition: var(--transition-control);
 	}
 
 	/* L'hover e' il passaggio del puntatore, il fuoco e' la riga su cui si sta
@@ -1718,6 +1721,10 @@
 	   muovendo il mouse mentre si naviga da tastiera. */
 	.tree-row:hover {
 		background: var(--bg-hover);
+	}
+
+	.tree-row:active:not(:disabled) {
+		background: var(--bg-active);
 	}
 
 	.tree-row:focus-visible {
@@ -1991,6 +1998,15 @@
 		padding: 0 6px;
 		gap: 6px;
 		cursor: text;
+		border-radius: var(--radius-md);
+		transition: background-color var(--dur-gesture) var(--ease-out),
+			box-shadow var(--dur-gesture) var(--ease-out);
+	}
+
+	/* La ricerca dice dove si sta scrivendo senza spostare l'albero. */
+	.search-input-wrapper:focus-within {
+		background: var(--bg-hover);
+		box-shadow: inset 0 0 0 1px var(--brand);
 	}
 
 	.search-icon {
@@ -2047,6 +2063,11 @@
 		color: var(--ink);
 	}
 
+	.clear-search-btn:active {
+		background: var(--bg-active);
+		color: var(--ink);
+	}
+
 	.search-meta {
 		display: flex;
 		align-items: center;
@@ -2089,13 +2110,20 @@
 		cursor: pointer;
 		text-align: left;
 		gap: 6px;
-		transition: var(--transition-control);
 	}
 
 	.search-result-row:hover,
-	.search-result-row:focus-visible,
-	.search-result-row.selected {
+	.search-result-row:focus-visible {
 		background: var(--bg-hover);
+	}
+
+	/* La voce scelta resta distinta dall'hover, come nei menu. */
+	.search-result-row.selected {
+		background: var(--bg-active);
+	}
+
+	.search-result-row:active {
+		background: var(--bg-active);
 	}
 
 	.result-info {
@@ -2162,5 +2190,11 @@
 	.search-state .reset-btn:hover,
 	.search-state .retry-btn:hover {
 		background: var(--bg-hover);
+	}
+
+	.load-error .retry-btn:active,
+	.search-state .reset-btn:active,
+	.search-state .retry-btn:active {
+		background: var(--bg-active);
 	}
 </style>

@@ -144,7 +144,7 @@ export function trayFold(node: Element, { delay = 0 }: { delay?: number } = {}):
 		delay,
 		blur: 6,
 		distance: 0,
-		duration: durationToken(getComputedStyle(node), '--dur-tray', 420)
+		duration: durationToken(getComputedStyle(node), '--dur-tray', 230)
 	});
 }
 

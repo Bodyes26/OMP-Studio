@@ -148,7 +148,7 @@
 		role={isTabs ? 'tab' : 'radio'}
 		id={isTabs ? `${tabIdPrefix}${opt.value}` : undefined}
 		aria-controls={isTabs ? `${panelIdPrefix}${opt.value}` : undefined}
-		class="segmented-button"
+		class="segmented-button ui-press"
 		class:active={isSelected}
 		class:icon={!!opt.icon}
 		aria-checked={isTabs ? undefined : isSelected}
@@ -209,9 +209,6 @@
 		box-sizing: border-box;
 		cursor: pointer;
 		outline: none;
-		transition:
-			background-color var(--dur-fast, 120ms) var(--ease-out),
-			color var(--dur-fast, 120ms) var(--ease-out);
 	}
 
 	.fill .segmented-button {

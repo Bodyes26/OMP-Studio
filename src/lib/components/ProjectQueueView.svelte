@@ -18,6 +18,7 @@
 	 * Niente «Nuovo task», niente elenco delle code degli altri progetti, niente
 	 * prompt: quelle azioni restano dove sono sempre state (TPR-017).
 	 */
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
 	import type { Project } from '#lib/stores/projects.svelte.ts';
@@ -25,6 +26,7 @@
 	import { resolveTaskModelBadge } from './taskModelBadge.ts';
 	import { IconGitBranch, IconPencil, IconPlay, IconWarning } from '#lib/icons.ts';
 	import Switch from '#lib/ui/Switch.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import ProviderLogo from './models/ProviderLogo.svelte';
 	import ScheduleMenu from './schedule/ScheduleMenu.svelte';
@@ -34,6 +36,15 @@
 	import type { DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
 	import { applyAutoDispatch } from '#lib/stores/autoDispatchSwitch.ts';
 	import { autoDispatchRow } from '#lib/stores/autoDispatchPlan.ts';
+	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
+	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
+	import {
+		createScheduleUndoRecord,
+		resolveScheduleUndo,
+		sameSchedule,
+		type ScheduleUndoRecord
+	} from '#lib/agent/homeRow.ts';
+	import { motionReduced, TRAY_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 
 	interface Props {
 		project: Project;
@@ -131,6 +142,118 @@
 	let startedLabel = $state('');
 	let startedTimer: ReturnType<typeof setTimeout> | undefined;
 
+	const SCHEDULE_FEEDBACK_MS = 8000;
+
+	interface ScheduleFeedbackState {
+		record: ScheduleUndoRecord;
+		message: string;
+		leaving: boolean;
+	}
+
+	let scheduleFeedback = $state<Record<string, ScheduleFeedbackState>>({});
+	const feedbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const leaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+	function cancelFeedbackTimers(id: string) {
+		const feedbackTimer = feedbackTimers.get(id);
+		if (feedbackTimer) clearTimeout(feedbackTimer);
+		feedbackTimers.delete(id);
+		const leaveTimer = leaveTimers.get(id);
+		if (leaveTimer) clearTimeout(leaveTimer);
+		leaveTimers.delete(id);
+	}
+
+	function setFeedback(id: string, value: ScheduleFeedbackState | null) {
+		const next = { ...scheduleFeedback };
+		if (value) next[id] = value;
+		else delete next[id];
+		scheduleFeedback = next;
+	}
+
+	function removeFeedback(id: string) {
+		cancelFeedbackTimers(id);
+		if (!scheduleFeedback[id]) return;
+		setFeedback(id, null);
+	}
+
+	function clearFeedback(id: string) {
+		cancelFeedbackTimers(id);
+		const current = scheduleFeedback[id];
+		if (!current) return;
+		if (motionReduced()) {
+			removeFeedback(id);
+			return;
+		}
+		setFeedback(id, { ...current, leaving: true });
+		leaveTimers.set(
+			id,
+			setTimeout(() => {
+				leaveTimers.delete(id);
+				removeFeedback(id);
+			}, TRAY_EXIT_MS)
+		);
+	}
+
+	function resetFeedback() {
+		for (const id of new Set([...feedbackTimers.keys(), ...leaveTimers.keys()])) {
+			cancelFeedbackTimers(id);
+		}
+		scheduleFeedback = {};
+	}
+
+	function feedbackUndoAllowed(task: StudioTask): boolean {
+		const current = scheduleFeedback[task.id];
+		if (!current) return false;
+		return resolveScheduleUndo(
+			current.record,
+			task,
+			Math.max(Date.now(), scheduleStore.now)
+		).allowed;
+	}
+
+	function scheduleChanged(task: StudioTask, previous: StudioTask['schedule']) {
+		const after = task.schedule;
+		if (sameSchedule(previous, after)) return;
+		const record = createScheduleUndoRecord(task, previous, after);
+		let message = m.home_row_schedule_removed();
+		if (after) {
+			const appliedLabel = scheduleStore.labelFor({
+				options: task.options,
+				schedule: after,
+				resume: task.resume
+			});
+			message = appliedLabel
+				? m.home_row_scheduled({ when: appliedLabel.text })
+				: m.home_row_scheduled_generic();
+		}
+		cancelFeedbackTimers(task.id);
+		setFeedback(task.id, { record, message, leaving: false });
+		feedbackTimers.set(
+			task.id,
+			setTimeout(() => {
+				feedbackTimers.delete(task.id);
+				clearFeedback(task.id);
+			}, SCHEDULE_FEEDBACK_MS)
+		);
+	}
+
+	function undoFeedback(task: StudioTask, event: MouseEvent) {
+		const current = scheduleFeedback[task.id];
+		if (!current) return;
+		const verdict = resolveScheduleUndo(
+			current.record,
+			task,
+			Math.max(Date.now(), scheduleStore.now)
+		);
+		const row = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.task');
+		clearFeedback(task.id);
+		if (verdict.allowed) {
+			// Togliere o ripristinare la programmazione non avvia mai il task.
+			taskStore.setSchedule(task.id, verdict.next, task.projectPath);
+		}
+		row?.querySelector<HTMLElement>('.schedule-trigger')?.focus({ preventScroll: true });
+	}
+
 	/**
 	 * Coda del progetto dal contratto reale (`tasksFor`): solo le voci in
 	 * attesa. Un task gia' in corso o concluso non si avvia e non si programma,
@@ -176,9 +299,22 @@
 		errorProjectId = null;
 		startedLabel = '';
 		clearTimeout(startedTimer);
+		resetFeedback();
 	});
 
-	$effect(() => () => clearTimeout(startedTimer));
+	$effect(() => {
+		const ids = new Set(tasks.map((task) => task.id));
+		untrack(() => {
+			for (const id of Object.keys(scheduleFeedback)) {
+				if (!ids.has(id)) removeFeedback(id);
+			}
+		});
+	});
+
+	$effect(() => () => {
+		clearTimeout(startedTimer);
+		resetFeedback();
+	});
 
 	/** Chiave stabile di un avvio: progetto e task, non un solo id che si ripete. */
 	function flightKey(projectId: string, taskId: string): string {
@@ -199,7 +335,11 @@
 	}
 
 	function launchDisabled(task: StudioTask): boolean {
-		return inFlight.includes(flightKey(project.id, task.id)) || !hasContent(task);
+		return (
+			inFlight.includes(flightKey(project.id, task.id)) ||
+			taskStartPending.forTask(task.id) !== null ||
+			!hasContent(task)
+		);
 	}
 
 	function showError(message: string) {
@@ -304,9 +444,17 @@
 				{@const badge = resolveTaskModelBadge(task)}
 				{@const label = labelOf(task)}
 				{@const disabled = launchDisabled(task)}
+				{@const startPending = taskStartPending.forTask(task.id)}
+				{@const feedback = scheduleFeedback[task.id]}
 				<li class="task">
 					<div class="task-head">
 						<span class="task-title" title={label}>{label}</span>
+						{#if startPending}
+							<span class="chip status starting">
+								<StatusMark status="running" active={true} />
+								<span>{m.tm_task_start_pending({ machine: startPending.machine })}</span>
+							</span>
+						{/if}
 						<Tooltip text={badge.tooltip} placement="top" offset={4}>
 							<span class="model-badge" class:session={badge.isSession}>
 								{#if badge.provider}
@@ -320,7 +468,7 @@
 						<Tooltip text={runTitle(task)} placement="top" offset={6}>
 							<button
 								type="button"
-								class="action"
+								class="action ui-press"
 								{disabled}
 								aria-label={m.project_tabs_queue_run_aria({ task: label })}
 								onclick={(event) => void run(task, event.ctrlKey || event.metaKey, false)}
@@ -332,7 +480,7 @@
 						<Tooltip text={m.project_tabs_queue_worktree_title()} placement="top" offset={6}>
 							<button
 								type="button"
-								class="action"
+								class="action ui-press"
 								{disabled}
 								aria-label={m.project_tabs_queue_worktree_aria({ task: label })}
 								onclick={(event) => void run(task, event.ctrlKey || event.metaKey, true)}
@@ -344,7 +492,7 @@
 						<Tooltip text={m.project_popover_edit_task_title()} placement="top" offset={6}>
 							<button
 								type="button"
-								class="action"
+								class="action ui-press"
 								disabled={!onEditTask}
 								aria-label={m.project_popover_edit_task_aria({ task: label })}
 								onclick={() => edit(task)}
@@ -358,8 +506,31 @@
 							align="right"
 							size="row"
 							label={m.project_tabs_queue_schedule()}
+							onChanged={(previous) => scheduleChanged(task, previous)}
 						/>
 					</div>
+					{#if feedback}
+						<div
+							class="schedule-feedback {feedback.leaving ? 'tray-out' : 'tray-in'}"
+							role="status"
+							aria-live="polite"
+						>
+							<div class="tray-fold-inner">
+								<div class="feedback-inner">
+									<span class="feedback-text">{feedback.message}</span>
+									{#if feedbackUndoAllowed(task)}
+										<button
+											type="button"
+											class="feedback-undo ui-press"
+											onclick={(event) => undoFeedback(task, event)}
+										>
+											{m.home_row_undo()}
+										</button>
+									{/if}
+								</div>
+							</div>
+						</div>
+					{/if}
 				</li>
 			{/each}
 		</ul>
@@ -442,12 +613,69 @@
 		scrollbar-width: thin;
 	}
 
+	/* Fuori vista il browser salta layout e pittura; l'altezza stimata tiene
+	   fermo lo scorrimento della lista. */
 	.task {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
 		padding: var(--space-2) 0;
 		min-width: 0;
+		content-visibility: auto;
+		contain-intrinsic-size: auto 86px;
+	}
+
+	.chip.status.starting {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 1px 4px;
+		border-radius: var(--radius-sm);
+		background: var(--bg-sunken);
+		color: var(--brand);
+		font-size: var(--text-caption);
+		line-height: 1.25;
+		--icon-size: 11px;
+	}
+
+	.schedule-feedback {
+		min-width: 0;
+	}
+
+	.feedback-inner {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+		padding: 0 2px 2px;
+	}
+
+	.feedback-text {
+		min-width: 0;
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	.feedback-undo {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		min-height: 24px;
+		padding: 2px 6px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--brand-ink);
+		font: inherit;
+		font-size: var(--text-caption);
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.feedback-undo:hover {
+		background: var(--bg-hover);
 	}
 
 	.task + .task {
@@ -528,9 +756,6 @@
 		cursor: pointer;
 		overflow: hidden;
 		--icon-size: 14px;
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
 	}
 
 	.action:hover:not(:disabled) {

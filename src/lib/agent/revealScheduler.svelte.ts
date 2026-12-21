@@ -7,6 +7,7 @@ import { motionReduced } from './motionState.svelte';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
 import { RevealEngine, type RevealEngineMode } from './revealEngine';
 import type { RevealResult } from './reveal';
+import type { Token } from './markdown';
 export type RevealMode = RevealEngineMode;
 
 export class RevealScheduler {
@@ -34,8 +35,8 @@ export class RevealScheduler {
 		return configured;
 	}
 
-	update(key: string, text: string, streaming: boolean): void {
-		this.#engine.update(key, text, streaming, this.effectiveMode);
+	update(key: string, text: string, streaming: boolean, tokens?: Token[]): void {
+		this.#engine.update(key, text, streaming, this.effectiveMode, tokens);
 		this.revealedCount = this.#engine.revealedCount;
 		this.settled = this.#engine.settled;
 		this.ghostLines = this.#engine.ghostLines;

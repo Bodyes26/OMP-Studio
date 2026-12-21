@@ -59,6 +59,75 @@
 		return () => mql.removeEventListener('change', handler);
 	});
 
+	// Superficie e pulsante Indietro della vista mobile: servono al trap del fuoco.
+	let surfaceEl = $state<HTMLDivElement | null>(null);
+	let backBtnEl = $state<HTMLButtonElement | null>(null);
+
+	// Isolamento del fuoco nel foglio mobile a tutto schermo: all'apertura il
+	// fuoco va a Indietro, Tab resta nella superficie e alla chiusura torna da
+	// dove era partito. In affiancata l'anteprima non e' un foglio e non
+	// intercetta nulla; il contenuto dell'iframe resta intatto.
+	$effect(() => {
+		const surface = surfaceEl;
+		const back = backBtnEl;
+		if (!surface || !back || isDesktop || !store?.isOpen) return;
+
+		const previous =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+		const focusables = (): HTMLElement[] =>
+			Array.from(
+				surface.querySelectorAll<HTMLElement>(
+					'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+				)
+			).filter((el) => !el.hasAttribute('data-focus-end') && el.getClientRects().length > 0);
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== 'Tab') return;
+			const list = focusables();
+			if (list.length === 0) {
+				event.preventDefault();
+				return;
+			}
+			const active = document.activeElement;
+			const first = list[0];
+			const last = list[list.length - 1];
+			if (!surface.contains(active)) {
+				event.preventDefault();
+				(first ?? back).focus({ preventScroll: true });
+				return;
+			}
+			if (event.shiftKey && active === first) {
+				event.preventDefault();
+				(last ?? back).focus({ preventScroll: true });
+			} else if (!event.shiftKey && active === last) {
+				event.preventDefault();
+				(first ?? back).focus({ preventScroll: true });
+			}
+		};
+
+		// Anche il fuoco uscito dall'iframe con Tab rientra nella superficie.
+		const handleFocusIn = (event: FocusEvent) => {
+			const target = event.target;
+			if (target instanceof Node && surface.contains(target)) return;
+			if (store?.isOpen) back.focus({ preventScroll: true });
+		};
+
+		back.focus({ preventScroll: true });
+		surface.addEventListener('keydown', handleKeyDown);
+		document.addEventListener('focusin', handleFocusIn);
+
+		return () => {
+			surface.removeEventListener('keydown', handleKeyDown);
+			document.removeEventListener('focusin', handleFocusIn);
+			const active = document.activeElement;
+			const focusLost = !active || active === document.body || surface.contains(active);
+			if (focusLost && previous?.isConnected && !surface.contains(previous)) {
+				previous.focus({ preventScroll: true });
+			}
+		};
+	});
+
 	interface PanZoomHandle {
 		zoomIn(): void;
 		zoomOut(): void;
@@ -156,19 +225,22 @@
 
 <!-- Resta montata anche da chiusa: l'iframe conserva lo stato del prototipo fino a
      una nuova anteprima (R-REM-07). -->
-{#if store && current}
-	<div
-		class="preview-surface"
-		class:desktop={isDesktop}
-		class:mobile={!isDesktop}
-		class:expanded={expandPreview}
-		class:closed={!store.isOpen}
-		class:kind-mermaid={kind === 'mermaid'}
-		class:kind-svg={kind === 'svg'}
-		class:kind-html={kind === 'html'}
-		aria-label="{kindBadge}: {title}"
-		aria-hidden={!store.isOpen}
-	>
+	{#if store && current}
+		<div
+			bind:this={surfaceEl}
+			class="preview-surface"
+			class:desktop={isDesktop}
+			class:mobile={!isDesktop}
+			class:expanded={expandPreview}
+			class:closed={!store.isOpen}
+			class:kind-mermaid={kind === 'mermaid'}
+			class:kind-svg={kind === 'svg'}
+			class:kind-html={kind === 'html'}
+			role={!isDesktop ? 'dialog' : undefined}
+			aria-modal={!isDesktop && store.isOpen ? 'true' : undefined}
+			aria-label="{kindBadge}: {title}"
+			aria-hidden={!store.isOpen}
+		>
 		{#if isDesktop}
 			<!-- ============================================================ -->
 			<!-- VISTA DESKTOP (Docked column beside transcript)             -->
@@ -184,7 +256,7 @@
 						<div class="zoom-controls">
 							<button
 								type="button"
-								class="tool-btn"
+								class="tool-btn ui-press"
 								onclick={() => panZoomRef?.zoomOut()}
 								title="{t('previewZoomOut')} (-)"
 								aria-label="{t('previewZoomOut')}"
@@ -198,7 +270,7 @@
 
 							<button
 								type="button"
-								class="tool-btn"
+								class="tool-btn ui-press"
 								onclick={() => panZoomRef?.zoomIn()}
 								title="{t('previewZoomIn')} (+)"
 								aria-label="{t('previewZoomIn')}"
@@ -208,7 +280,7 @@
 
 							<button
 								type="button"
-								class="tool-btn"
+								class="tool-btn ui-press"
 								onclick={() => panZoomRef?.reset()}
 								title="{t('previewResetZoom')} (0)"
 								aria-label="{t('previewResetZoom')}"
@@ -220,7 +292,7 @@
 						<div class="device-switcher">
 							<button
 								type="button"
-								class="device-btn"
+								class="device-btn ui-press"
 								class:active={store.deviceMode === 'phone'}
 								onclick={() => (store.deviceMode = 'phone')}
 								title={t('previewPhone')}
@@ -230,7 +302,7 @@
 							</button>
 							<button
 								type="button"
-								class="device-btn"
+								class="device-btn ui-press"
 								class:active={store.deviceMode === 'tablet'}
 								onclick={() => (store.deviceMode = 'tablet')}
 								title={t('previewTablet')}
@@ -240,7 +312,7 @@
 							</button>
 							<button
 								type="button"
-								class="device-btn"
+								class="device-btn ui-press"
 								class:active={store.deviceMode === 'fit'}
 								onclick={() => (store.deviceMode = 'fit')}
 								title={t('previewFit')}
@@ -252,7 +324,7 @@
 
 						<button
 							type="button"
-							class="tool-btn"
+							class="tool-btn ui-press"
 							onclick={() => void store.reloadHtml()}
 							title={t('previewReload')}
 							aria-label={t('previewReload')}
@@ -265,7 +337,7 @@
 				<div class="toolbar-right">
 					<button
 						type="button"
-						class="tool-btn"
+						class="tool-btn ui-press"
 						class:active={store.showSource}
 						onclick={() => (store.showSource = !store.showSource)}
 						title={store.showSource ? t('previewHideSource') : t('previewViewSource')}
@@ -281,7 +353,7 @@
 					{#if store.showSource}
 						<button
 							type="button"
-							class="tool-btn copy-btn"
+							class="tool-btn copy-btn ui-press"
 							onclick={copySource}
 							title={copied ? t('previewCopied') : t('previewCopySource')}
 							aria-label={copied ? t('previewCopied') : t('previewCopySource')}
@@ -297,7 +369,7 @@
 					{#if onToggleExpand}
 						<button
 							type="button"
-							class="tool-btn expand-btn"
+							class="tool-btn expand-btn ui-press"
 							onclick={onToggleExpand}
 							title={expandPreview ? t('previewShowChat') : t('previewExpand')}
 							aria-label={expandPreview ? t('previewShowChat') : t('previewExpand')}
@@ -311,7 +383,7 @@
 					{/if}
 					<button
 						type="button"
-						class="tool-btn close-btn"
+						class="tool-btn close-btn ui-press"
 						onclick={() => store.close()}
 						title="{t('previewClose')} (Esc)"
 						aria-label="{t('previewClose')}"
@@ -332,7 +404,7 @@
 					<div class="error-state">
 						<span class="error-icon"><IconWarning /></span>
 						<p class="error-msg">{store.error}</p>
-						<button type="button" class="retry-btn" onclick={handleRetry}>
+						<button type="button" class="retry-btn ui-press" onclick={handleRetry}>
 							<IconRefresh />
 							<span>{t('previewRetry')}</span>
 						</button>
@@ -394,8 +466,9 @@
 			<!-- ============================================================ -->
 			<header class="mobile-topbar">
 				<button
+					bind:this={backBtnEl}
 					type="button"
-					class="mobile-back-btn"
+					class="mobile-back-btn ui-press"
 					onclick={() => store.close()}
 					title={t('previewBack')}
 					aria-label={t('previewBack')}
@@ -412,7 +485,7 @@
 					{#if kind === 'html' && !store.showSource}
 						<button
 							type="button"
-							class="mobile-action-btn"
+							class="mobile-action-btn ui-press"
 							onclick={() => void store.reloadHtml()}
 							title={t('previewReload')}
 							aria-label={t('previewReload')}
@@ -423,7 +496,7 @@
 
 					<button
 						type="button"
-						class="mobile-action-btn"
+						class="mobile-action-btn ui-press"
 						class:active={store.showSource}
 						onclick={() => (store.showSource = !store.showSource)}
 						title={store.showSource ? t('previewHideSource') : t('previewViewSource')}
@@ -439,7 +512,7 @@
 					{#if store.showSource}
 						<button
 							type="button"
-							class="mobile-action-btn"
+							class="mobile-action-btn ui-press"
 							onclick={copySource}
 							title={copied ? t('previewCopied') : t('previewCopySource')}
 							aria-label={copied ? t('previewCopied') : t('previewCopySource')}
@@ -465,7 +538,7 @@
 					<div class="error-state">
 						<span class="error-icon"><IconWarning /></span>
 						<p class="error-msg">{store.error}</p>
-						<button type="button" class="retry-btn" onclick={handleRetry}>
+						<button type="button" class="retry-btn ui-press" onclick={handleRetry}>
 							<IconRefresh />
 							<span>{t('previewRetry')}</span>
 						</button>
@@ -498,7 +571,7 @@
 							<div class="mobile-floating-zoom">
 								<button
 									type="button"
-									class="floating-zoom-btn"
+									class="floating-zoom-btn ui-press"
 									onclick={() => panZoomRef?.zoomIn()}
 									aria-label={t('previewZoomIn')}
 								>
@@ -506,7 +579,7 @@
 								</button>
 								<button
 									type="button"
-									class="floating-zoom-btn"
+									class="floating-zoom-btn ui-press"
 									onclick={() => panZoomRef?.zoomOut()}
 									aria-label={t('previewZoomOut')}
 								>
@@ -514,7 +587,7 @@
 								</button>
 								<button
 									type="button"
-									class="floating-zoom-btn"
+									class="floating-zoom-btn ui-press"
 									onclick={() => panZoomRef?.reset()}
 									aria-label={t('previewResetZoom')}
 								>
@@ -538,7 +611,7 @@
 							<div class="mobile-floating-zoom">
 								<button
 									type="button"
-									class="floating-zoom-btn"
+									class="floating-zoom-btn ui-press"
 									onclick={() => panZoomRef?.zoomIn()}
 									aria-label={t('previewZoomIn')}
 								>
@@ -546,7 +619,7 @@
 								</button>
 								<button
 									type="button"
-									class="floating-zoom-btn"
+									class="floating-zoom-btn ui-press"
 									onclick={() => panZoomRef?.zoomOut()}
 									aria-label={t('previewZoomOut')}
 								>
@@ -554,7 +627,7 @@
 								</button>
 								<button
 									type="button"
-									class="floating-zoom-btn"
+									class="floating-zoom-btn ui-press"
 									onclick={() => panZoomRef?.reset()}
 									aria-label={t('previewResetZoom')}
 								>
@@ -571,6 +644,16 @@
 									title={title}
 									class="mobile-html-frame"
 								></iframe>
+								<!-- Il Tab dall'iframe sandbox non risale alla pagina.
+								     Intercetta il passaggio prima della barra del browser. -->
+								<button
+									type="button"
+									class="sr-only"
+									data-focus-end
+									tabindex={store.isOpen ? 0 : -1}
+									onfocus={() => backBtnEl?.focus({ preventScroll: true })}
+									onclick={() => store.close()}
+								>{t('previewBack')}</button>
 							{/if}
 						</div>
 					{/if}
@@ -647,8 +730,8 @@
 		opacity: 1;
 		pointer-events: auto;
 		transition:
-			transform 300ms var(--ease-reveal),
-			opacity var(--dur-row) var(--ease-reveal);
+			transform var(--dur-move) var(--ease-out),
+			opacity var(--dur-move) var(--ease-out);
 	}
 
 	.preview-surface.mobile.closed {
@@ -657,9 +740,9 @@
 		pointer-events: none;
 		visibility: hidden;
 		transition:
-			transform var(--dur-slow) var(--ease-reveal),
-			opacity var(--dur-row) var(--ease-reveal),
-			visibility 0s linear var(--dur-slow);
+			transform var(--dur-gesture) var(--ease-out),
+			opacity var(--dur-gesture) var(--ease-out),
+			visibility 0s linear var(--dur-gesture);
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -951,7 +1034,7 @@
 		align-items: center;
 		gap: var(--space-2, 8px);
 		padding: var(--space-2, 8px) var(--space-3, 14px);
-		min-height: 36px;
+		min-height: 44px;
 		border-radius: var(--radius-md, 6px);
 		border: 1px solid var(--line);
 		background: var(--bg-raised);
@@ -959,7 +1042,9 @@
 		font-size: var(--text-sm, 13px);
 		font-weight: 500;
 		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.retry-btn:hover {
@@ -1082,7 +1167,7 @@
 		color-scheme: light;
 		border-radius: var(--radius-md);
 		box-shadow: var(--shadow-overlay);
-		transition: width 0.2s ease;
+		transition: width var(--dur-move) var(--ease-out);
 	}
 
 	.html-container.device-phone .html-frame {

@@ -149,10 +149,12 @@ class Navigation {
 
 	openPreview(): void {
 		if (this.previewOpen) return;
-		this.previewOpen = true;
 		if (typeof window !== 'undefined') {
-			history.pushState({ chat: this.chat, preview: true }, '');
+			// La rotta contiene solo scalari; il proxy reattivo non e'
+			// clonabile da pushState, la copia dei suoi campi invece si'.
+			history.pushState({ chat: this.chat && { ...this.chat }, preview: true }, '');
 		}
+		this.previewOpen = true;
 	}
 
 	closePreview(): void {

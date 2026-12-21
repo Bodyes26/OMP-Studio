@@ -214,7 +214,7 @@
 		<button
 			bind:this={triggerBtnEl}
 			type="button"
-			class="menu-button {className}"
+			class="menu-button ui-press {className}"
 			class:active={open}
 			{disabled}
 			aria-expanded={open}
@@ -285,9 +285,6 @@
 		cursor: pointer;
 		user-select: none;
 		white-space: nowrap;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.menu-button:hover:not(:disabled):not(.active) {

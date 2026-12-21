@@ -132,7 +132,7 @@
 	{@const pinned = prefs[branch.name]?.pinned === true}
 	{@const isHidden = hiddenSet.has(branch.name)}
 	<div class="branch-row-wrap" class:current={branch.isPrimary}>
-		<button type="button" class="branch-row" onclick={() => rowClick(branch.name)}>
+		<button type="button" class="branch-row ui-press" onclick={() => rowClick(branch.name)}>
 			<span class="branch-name">
 				<IconGitBranch />
 				<span class="branch-label">{branch.name}</span>
@@ -167,7 +167,7 @@
 		{#if !branch.isPrimary && (isHidden || !branch.worktreePath)}
 			<button
 				type="button"
-				class="branch-pin branch-visibility"
+				class="branch-pin branch-visibility ui-press"
 				class:active={isHidden}
 				aria-pressed={isHidden}
 				title={isHidden ? m.branches_show_in_bar() : m.branches_hide_from_bar()}
@@ -186,7 +186,7 @@
 		{/if}
 		<button
 			type="button"
-			class="branch-pin"
+			class="branch-pin ui-press"
 			class:active={pinned}
 			aria-pressed={pinned}
 			title={pinned ? m.branches_unpin() : m.branches_pin()}
@@ -205,7 +205,7 @@
 	{@const local = branch.trackedBy}
 	<div class="branch-row-wrap">
 		{#if local}
-			<button type="button" class="branch-row" onclick={() => rowClick(local)}>
+			<button type="button" class="branch-row ui-press" onclick={() => rowClick(local)}>
 				<span class="branch-name">
 					<IconGitBranch />
 					<span class="branch-label">{branch.ref}</span>
@@ -226,7 +226,7 @@
 				</span>
 				<button
 					type="button"
-					class="branch-track-btn"
+					class="branch-track-btn ui-press"
 					onclick={() => {
 						onClose();
 						onTrack(branch.ref);
@@ -289,7 +289,7 @@
 								{@render branchRow(branch)}
 							{/each}
 							{#if recentAll.length > recentLimit}
-								<button type="button" class="branch-more" onclick={() => (recentLimit += 40)}>
+								<button type="button" class="branch-more ui-press" onclick={() => (recentLimit += 40)}>
 									{m.branches_show_more({ count: recentAll.length - recentLimit })}
 								</button>
 							{/if}
@@ -314,7 +314,7 @@
 							{#if active.length > localLimit}
 								<button
 									type="button"
-									class="branch-more"
+									class="branch-more ui-press"
 									onclick={() => (localLimit += 80)}
 								>
 									{m.branches_show_more({ count: active.length - localLimit })}
@@ -332,7 +332,7 @@
 							{#if branches.length > remoteLimit}
 								<button
 									type="button"
-									class="branch-more"
+									class="branch-more ui-press"
 									onclick={() => (remoteLimit += 80)}
 								>
 									{m.branches_show_more({ count: branches.length - remoteLimit })}
@@ -349,7 +349,7 @@
 								<div class="branch-row-wrap-inner">
 									<button
 										type="button"
-										class="branch-row"
+										class="branch-row ui-press"
 										onclick={() => {
 											const peer = entries.find((entry) => entry.projectId && entry.laneId) ?? entries[0];
 											if (peer) {
@@ -372,7 +372,7 @@
 									{#if hereRef}
 										<button
 											type="button"
-											class="branch-track-btn"
+											class="branch-track-btn ui-press"
 											onclick={() => {
 												onClose();
 												onOpenHere(branch);
@@ -390,7 +390,7 @@
 						<section class="branch-group">
 							<button
 								type="button"
-								class="branch-section-toggle"
+								class="branch-section-toggle ui-press"
 								aria-expanded={showIntegrated}
 								onclick={() => (showIntegrated = !showIntegrated)}
 							>
@@ -403,7 +403,7 @@
 								{#if integrated.length > integratedLimit}
 									<button
 										type="button"
-										class="branch-more"
+										class="branch-more ui-press"
 										onclick={() => (integratedLimit += 80)}
 									>
 										{m.branches_show_more({ count: integrated.length - integratedLimit })}
@@ -534,6 +534,18 @@
 		background: var(--bg-hover);
 	}
 
+	.branch-row:active {
+		background: var(--bg-active);
+	}
+
+	.branch-row:focus-visible,
+	.branch-pin:focus-visible,
+	.branch-track-btn:focus-visible,
+	.branch-more:focus-visible,
+	.branch-section-toggle:focus-visible {
+		outline-offset: -2px;
+	}
+
 	.branch-name {
 		display: inline-flex;
 		align-items: center;
@@ -642,6 +654,11 @@
 		color: var(--brand-ink);
 	}
 
+	.branch-pin:active {
+		background: var(--bg-active);
+		color: var(--ink);
+	}
+
 	.branch-pin :global(svg) {
 		width: 13px;
 		height: 13px;
@@ -665,6 +682,11 @@
 		background: var(--bg-hover);
 	}
 
+	.branch-more:active,
+	.branch-section-toggle:active {
+		background: var(--bg-active);
+	}
+
 	.branch-track-btn {
 		flex-shrink: 0;
 		border: 1px solid var(--line);
@@ -680,5 +702,9 @@
 	.branch-track-btn:hover {
 		border-color: var(--line-strong);
 		background: var(--bg-hover);
+	}
+
+	.branch-track-btn:active {
+		background: var(--bg-active);
 	}
 </style>

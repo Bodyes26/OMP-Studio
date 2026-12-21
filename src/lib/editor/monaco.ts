@@ -263,6 +263,9 @@ export function disposeFileModel(absPath: string) {
 	notifyActiveEditorChange();
 }
 
+let arrivalTimer: ReturnType<typeof setTimeout> | undefined;
+let arrival: monaco.editor.IEditorDecorationsCollection | undefined;
+
 export function revealLineInEditor(line: number) {
 	if (!editorInstance || !editorInstance.getModel()) return false;
 	editorInstance.revealLineInCenter(
@@ -270,6 +273,17 @@ export function revealLineInEditor(line: number) {
 		motionReduced() ? monaco.editor.ScrollType.Immediate : monaco.editor.ScrollType.Smooth
 	);
 	editorInstance.setPosition({ lineNumber: line, column: 1 });
+	// La riga resta riconoscibile anche se il salto non richiede scroll.
+	clearTimeout(arrivalTimer);
+	arrival?.clear();
+	arrival = editorInstance.createDecorationsCollection([{
+		range: new monaco.Range(line, 1, line, 1),
+		options: { isWholeLine: true, className: 'editor-line-arrival' }
+	}]);
+	arrivalTimer = setTimeout(() => {
+		arrival?.clear();
+		arrival = undefined;
+	}, 1200);
 	// Il salto a una riga arriva da un click dell'utente: se la finestra non e'
 	// in primo piano il click non c'e' stato, e prendersi il fuoco farebbe
 	// risalire Studio sopra l'applicazione in uso.
@@ -416,19 +430,27 @@ export function scheduleGutterDecorations(run: () => void, delayMs = 150) {
 	}, delayMs);
 }
 
+// Solo l'ultimo HEAD: fra due pause di digitazione cambiano le righe del
+// buffer, non la base Git. Nessun indice permanente per scheda inattiva.
+let gutterBase: { text: string; lines: string[]; unique: Set<string> } | undefined;
+
 export function updateGutterDecorations(
 	editor: monaco.editor.IStandaloneCodeEditor,
 	originalText: string | null,
 	currentText: string,
 	oldDecorationIds: string[] = []
 ): string[] {
-	if (originalText === null) {
-		return editor.deltaDecorations(oldDecorationIds, []);
+	if (originalText === null || originalText === currentText) {
+		gutterBase = undefined;
+		return oldDecorationIds.length ? editor.deltaDecorations(oldDecorationIds, []) : oldDecorationIds;
 	}
 
-	const origLines = originalText.split(/\r?\n/);
+	if (gutterBase?.text !== originalText) {
+		const lines = originalText.split(/\r?\n/);
+		gutterBase = { text: originalText, lines, unique: new Set(lines) };
+	}
+	const { lines: origLines, unique: origSet } = gutterBase;
 	const currLines = currentText.split(/\r?\n/);
-	const origSet = new Set(origLines);
 
 	const newDecorations: monaco.editor.IModelDeltaDecoration[] = [];
 

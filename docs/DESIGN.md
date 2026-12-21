@@ -432,7 +432,9 @@ non in mezzo al racconto.
 | `--dur-menu` | 150 ms | Menu, palette `@`/`/`, popover: `rv-lift` con `--blur: 3px`. |
 | `--dur-row` | 210 ms | Righe che entrano in una lista (`chatReveal`: blur 5 px, 3 px di corsa, altezza da 0, curva `--ease-reveal`). Piegatura delle cartelle dell'albero file (`tray-in`/`tray-out` con `--dur-tray` ridotto a `--dur-row`). |
 | `--dur-slow` | 240 ms | Pannelli e finestre modali (`Dialog` tramite `rvLift` con blur 3 px). |
-| `--dur-tray` | 420 ms | Sezioni che si piegano in altezza (`tray-in`/`tray-out`, blur 6 px). |
+| `--dur-press` | 60 ms | Risposta alla pressione, senza spostare i controlli vicini. |
+| `--dur-gesture` | 150 ms | Rilascio, interruttori, selezione di una scheda. |
+| `--dur-move`, `--dur-tray` | 230 ms | Riordini e cambi di superficie, sezioni che si piegano. Il gesto successivo non attende la fine del movimento. |
 | `--dur-dissolve` | 180 ms | Cambio progetto/corsia: le righe nuove dell'albero e della chat e le etichette delle schede salgono di 2 px. Cascata ogni 8 ms fino a 88 ms, senza sfocatura né attese a testo invisibile. |
 | `--dur-reveal` | 700 ms | Unità di testo dell'agente (`rv-blur`, blur 10 px). |
 

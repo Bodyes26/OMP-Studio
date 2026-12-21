@@ -17,6 +17,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { PromptBus, canRestorePrompt, type PromptBusStorage } from '../src/lib/agent/promptBus.ts';
 import { normalizePromptAnswer } from '../src/lib/agent/askAnswers.ts';
+import type { AskFormDraft } from '../src/lib/agent/askForm.ts';
 
 function createMockStorage(): PromptBusStorage {
 	const map = new Map<string, string>();
@@ -533,6 +534,256 @@ describe('PromptBus: Architettura e Resilienza Input Pendenti', () => {
 			assert.deepEqual(normalizePromptAnswer({ action: 'cancel' }), {
 				action: 'cancel'
 			});
+		});
+	});
+
+	describe('6. Coalescing delle bozze e corse di chiusura', () => {
+		const BIG_IMAGE = { type: 'image' as const, data: 'A'.repeat(140_000), mimeType: 'image/png' };
+		type DraftPayload = { requestId: string; draft: AskFormDraft; owner?: string | null };
+
+		function formDraft(note: string, withImage = false): AskFormDraft {
+			return {
+				data: { nota: note },
+				annotations: [{ field: 'nota', note: '', images: withImage ? [{ ...BIG_IMAGE }] : [] }],
+				other: {}
+			};
+		}
+
+		function captureEvents() {
+			const drafts: DraftPayload[] = [];
+			const broadcast = async <T,>(event: string, payload: T): Promise<void> => {
+				if (event === 'studio-prompt-draft-updated') {
+					// Il ponte finto consegna la busta della bozza cosi' com'e'.
+					drafts.push(payload as unknown as DraftPayload);
+				}
+			};
+			return { drafts, broadcast };
+		}
+
+		it('20 aggiornamenti ravvicinati con allegato producono una sola diffusione e una sola scrittura', (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			try {
+				let writes = 0;
+				const map = new Map<string, string>();
+				const countedStorage: PromptBusStorage = {
+					getItem: (key) => map.get(key) ?? null,
+					setItem: (key, value) => {
+						writes++;
+						map.set(key, value);
+					},
+					removeItem: (key) => {
+						writes++;
+						map.delete(key);
+					}
+				};
+				const { drafts, broadcast } = captureEvents();
+				const bus = new PromptBus({
+					storage: countedStorage,
+					broadcast,
+					listen: channel.listen,
+					autoInit: false
+				});
+				bus.registerRequest({ requestId: 'req-coalesce', projectId: 'p', method: 'form', title: 'Modulo' });
+				const writesAfterRegister = writes;
+
+				for (let i = 0; i < 20; i++) {
+					bus.updateFormDraft('req-coalesce', formDraft(`v${i}`, true));
+				}
+
+				assert.equal(bus.getFormDraft('req-coalesce')?.data.nota, 'v19', 'stato locale immediato');
+				assert.equal(bus.getRequest('req-coalesce')?.formDraft?.data.nota, 'v19');
+				assert.equal(drafts.length, 0, 'nessuna diffusione durante la raffica');
+				assert.equal(writes, writesAfterRegister, 'nessuna scrittura storage durante la raffica');
+
+				t.mock.timers.tick(500);
+				assert.equal(drafts.length, 1, 'una sola diffusione coalescata');
+				const payload = drafts[0];
+				assert.equal(payload.draft.data.nota, 'v19');
+				assert.equal(payload.draft.annotations[0].images[0].data.length, 140_000);
+				assert.ok(JSON.stringify(payload).length < 200_000, 'viaggia una bozza, non venti');
+				assert.equal(writes, writesAfterRegister + 1, 'una sola scrittura storage');
+				const stored = JSON.parse(map.get('omp-studio-pending-prompts') ?? '[]');
+				assert.equal(stored[0].formDraft.annotations[0].images.length, 0, 'lo storage resta senza base64');
+				assert.equal(stored[0].formDraft.data.nota, 'v19');
+
+				t.mock.timers.tick(1000);
+				assert.equal(drafts.length, 1, 'nessun secondo invio dopo il flush');
+			} finally {
+				t.mock.timers.reset();
+			}
+		});
+
+		it('risposta e revoca scartano la bozza in attesa senza replay tardivo', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			try {
+				const { drafts, broadcast } = captureEvents();
+				const bus = new PromptBus({ storage, broadcast, listen: channel.listen, autoInit: false });
+
+				bus.registerRequest({
+					requestId: 'req-answer',
+					projectId: 'p',
+					method: 'form',
+					title: 'Modulo',
+					responder: async () => true
+				});
+				bus.updateFormDraft('req-answer', formDraft('prima della risposta'));
+				assert.equal(await bus.resolveRequest('req-answer', { action: 'cancel' }), true);
+				t.mock.timers.tick(1000);
+				assert.equal(drafts.length, 0, 'nessuna bozza dopo la risposta');
+				assert.equal(bus.getFormDraft('req-answer'), undefined);
+
+				bus.registerRequest({
+					requestId: 'req-revoke',
+					projectId: 'p',
+					method: 'form',
+					title: 'Modulo',
+					responder: async () => true
+				});
+				bus.updateFormDraft('req-revoke', formDraft('prima della revoca'));
+				assert.equal(await bus.cancelRequest('req-revoke'), true);
+				t.mock.timers.tick(1000);
+				assert.equal(drafts.length, 0, 'nessuna bozza dopo la revoca');
+				assert.equal(bus.getFormDraft('req-revoke'), undefined);
+			} finally {
+				t.mock.timers.reset();
+			}
+		});
+
+		it('se il responder rifiuta, la bozza resta e viene diffusa una sola volta', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			try {
+				const { drafts, broadcast } = captureEvents();
+				const bus = new PromptBus({ storage, broadcast, listen: channel.listen, autoInit: false });
+				bus.registerRequest({
+					requestId: 'req-failed',
+					projectId: 'p',
+					method: 'form',
+					title: 'Modulo',
+					responder: async () => false
+				});
+				bus.updateFormDraft('req-failed', formDraft('v1'));
+				bus.updateFormDraft('req-failed', formDraft('v2'));
+				assert.equal(await bus.resolveRequest('req-failed', { action: 'cancel' }), false);
+				t.mock.timers.tick(500);
+				assert.equal(drafts.length, 1);
+				assert.equal(drafts[0].draft.data.nota, 'v2');
+				assert.equal(bus.getFormDraft('req-failed')?.data.nota, 'v2');
+				assert.equal(bus.hasPending('req-failed'), true);
+			} finally {
+				t.mock.timers.reset();
+			}
+		});
+
+		it('una modifica locale dopo la risoluzione non risale ne resta in memoria', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			try {
+				const { drafts, broadcast } = captureEvents();
+				const bus = new PromptBus({ storage, broadcast, listen: channel.listen, autoInit: false });
+				bus.registerRequest({
+					requestId: 'req-late-local',
+					projectId: 'p',
+					method: 'form',
+					title: 'Modulo',
+					responder: async () => true
+				});
+				assert.equal(await bus.resolveRequest('req-late-local', { action: 'cancel' }), true);
+				bus.updateFormDraft('req-late-local', formDraft('tardiva'));
+				t.mock.timers.tick(1000);
+				assert.equal(drafts.length, 0);
+				assert.equal(bus.getFormDraft('req-late-local'), undefined);
+				assert.equal(bus.getRequest('req-late-local')?.formDraft, undefined);
+			} finally {
+				t.mock.timers.reset();
+			}
+		});
+
+		it('una nuova richiesta non eredita la bozza in attesa di quella chiusa', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			try {
+				const { drafts, broadcast } = captureEvents();
+				const bus = new PromptBus({ storage, broadcast, listen: channel.listen, autoInit: false });
+				bus.registerRequest({
+					requestId: 'req-old',
+					projectId: 'p',
+					method: 'form',
+					title: 'Vecchia',
+					responder: async () => true
+				});
+				bus.updateFormDraft('req-old', formDraft('vecchia'));
+				assert.equal(await bus.resolveRequest('req-old', { action: 'cancel' }), true);
+				bus.registerRequest({ requestId: 'req-new', projectId: 'p', method: 'form', title: 'Nuova' });
+				bus.updateFormDraft('req-new', formDraft('nuova'));
+				t.mock.timers.tick(500);
+				assert.equal(drafts.length, 1);
+				assert.equal(drafts[0].requestId, 'req-new');
+				assert.equal(drafts[0].draft.data.nota, 'nuova');
+				assert.equal(bus.getFormDraft('req-old'), undefined);
+				assert.equal(bus.getFormDraft('req-new')?.data.nota, 'nuova');
+			} finally {
+				t.mock.timers.reset();
+			}
+		});
+
+		it('la chiusura o il nascondiglio della finestra porta fuori subito la bozza in attesa', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+			const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+			const listeners = new Map<string, Set<() => void>>();
+			const docListeners = new Map<string, Set<() => void>>();
+			const fakeWindow = {
+				addEventListener: (type: string, handler: () => void) => {
+					const set = listeners.get(type) ?? new Set();
+					set.add(handler);
+					listeners.set(type, set);
+				},
+				removeEventListener: (type: string, handler: () => void) => {
+					listeners.get(type)?.delete(handler);
+				}
+			};
+			const fakeDocument = {
+				visibilityState: 'visible',
+				addEventListener: (type: string, handler: () => void) => {
+					const set = docListeners.get(type) ?? new Set();
+					set.add(handler);
+					docListeners.set(type, set);
+				},
+				removeEventListener: (type: string, handler: () => void) => {
+					docListeners.get(type)?.delete(handler);
+				}
+			};
+			Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow });
+			Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
+			try {
+				const { drafts, broadcast } = captureEvents();
+				const bus = new PromptBus({ storage, broadcast, listen: channel.listen, autoInit: false });
+				await bus.init();
+				bus.registerRequest({ requestId: 'req-life', projectId: 'p', method: 'form', title: 'Modulo' });
+
+				bus.updateFormDraft('req-life', formDraft('v1'));
+				fakeDocument.visibilityState = 'hidden';
+				for (const handler of docListeners.get('visibilitychange') ?? []) handler();
+				assert.equal(drafts.length, 1);
+				assert.equal(drafts[0].draft.data.nota, 'v1');
+
+				bus.updateFormDraft('req-life', formDraft('v2'));
+				for (const handler of listeners.get('pagehide') ?? []) handler();
+				assert.equal(drafts.length, 2);
+				assert.equal(drafts[1].draft.data.nota, 'v2');
+
+				bus.updateFormDraft('req-life', formDraft('v3'));
+				bus.destroy();
+				assert.equal(drafts.length, 3);
+				assert.equal(drafts[2].draft.data.nota, 'v3');
+				assert.equal(listeners.get('pagehide')?.size ?? 0, 0, 'i listener si staccano alla distruzione');
+				t.mock.timers.tick(1000);
+				assert.equal(drafts.length, 3);
+			} finally {
+				if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+				else Reflect.deleteProperty(globalThis, 'window');
+				if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+				else Reflect.deleteProperty(globalThis, 'document');
+				t.mock.timers.reset();
+			}
 		});
 	});
 });

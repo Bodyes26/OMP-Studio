@@ -805,7 +805,7 @@
 	<header class="chat-bar">
 		<button
 			type="button"
-			class="icon-btn"
+			class="icon-btn ui-press"
 			onclick={() => navigation.closeChat()}
 			aria-label={t('chatClose')}
 			title={t('chatClose')}
@@ -816,7 +816,7 @@
 
 		<button
 			type="button"
-			class="bar-title"
+			class="bar-title ui-press"
 			disabled={!hasOtherLanes}
 			onclick={() => (sheet = 'branches')}
 			aria-label={hasOtherLanes ? t('chatChangeBranch') : undefined}
@@ -844,7 +844,7 @@
 
 		<button
 			type="button"
-			class="icon-btn"
+			class="icon-btn ui-press"
 			onclick={() => (sheet = 'menu')}
 			aria-label={t('chatMenu')}
 			title={t('chatMenu')}
@@ -900,7 +900,7 @@
 				</Transcript>
 
 				{#if pendingAttention && attentionPosition !== 'visible'}
-					<button type="button" class="ask-pill" onclick={scrollToAttention} data-testid="ask-pill" transition:popFloat>
+					<button type="button" class="ask-pill ui-press" onclick={scrollToAttention} data-testid="ask-pill" transition:popFloat>
 						<span class="ask-ping" aria-hidden="true"></span>
 						<span>{t('chatAskPending')}</span>
 						{#if attentionPosition === 'above'}
@@ -918,8 +918,8 @@
 							<strong>{notice.projectName}</strong>
 							<span>{notice.text}</span>
 						</span>
-						<button type="button" class="notice-open" onclick={openNotice}>{t('chatNoticeOpen')}</button>
-						<button type="button" class="icon-btn" onclick={() => (notice = null)} aria-label={t('close')}>
+						<button type="button" class="notice-open ui-press" onclick={openNotice}>{t('chatNoticeOpen')}</button>
+						<button type="button" class="icon-btn ui-press" onclick={() => (notice = null)} aria-label={t('close')}>
 							<IconClose />
 						</button>
 					</div>
@@ -932,7 +932,7 @@
 						<div class="endbar" data-testid="project-closed">
 							<span>{t('chatProjectClosed')}</span>
 							{#if canReopen}
-								<button type="button" class="endbar-btn" disabled={reopening} onclick={reopenProject}>
+								<button type="button" class="endbar-btn ui-press" disabled={reopening} onclick={reopenProject}>
 									{t('chatProjectReopen')}
 								</button>
 							{/if}
@@ -940,7 +940,7 @@
 					{:else if laneClosed}
 						<div class="endbar" data-testid="branch-closed">
 							<span>{t('chatBranchClosed')}</span>
-							<button type="button" class="endbar-btn" onclick={() => openLane('main')}>
+							<button type="button" class="endbar-btn ui-press" onclick={() => openLane('main')}>
 								{t('chatGoToMain')}
 							</button>
 						</div>
@@ -1016,7 +1016,7 @@
 					</div>
 					<div class="menu-list">
 						{#each menuItems as item (item.id)}
-							<button type="button" class="menu-item" onclick={() => pickMenu(item.id)} data-testid={`menu-${item.id}`}>
+							<button type="button" class="menu-item ui-press" onclick={() => pickMenu(item.id)} data-testid={`menu-${item.id}`}>
 								{item.label}
 							</button>
 						{/each}
@@ -1042,7 +1042,7 @@
 							{@const status = getLaneStatus(project!, candidate)}
 							<button
 								type="button"
-								class="menu-item branch-item"
+								class="menu-item branch-item ui-press"
 								class:current={candidate.id === route.laneId}
 								onclick={() => openLane(candidate.id)}
 								aria-current={candidate.id === route.laneId ? 'true' : undefined}
@@ -1078,7 +1078,7 @@
 			onclose={closeImageModal}
 			oncancel={closeImageModal}
 		>
-			<button type="button" class="image-modal-close" onclick={closeImageModal} aria-label={t('close')}>
+			<button type="button" class="image-modal-close ui-press" onclick={closeImageModal} aria-label={t('close')}>
 				<IconClose />
 			</button>
 			<img src={activeImageModal.url} alt={t('chatImageCountSingular')} class="image-modal-img" />
@@ -1096,7 +1096,7 @@
 		flex-direction: column;
 		/* Ogni cambio di ramo o di sessione monta una chat nuova: il testo
 		   compare invece di sostituirsi di scatto sotto il pollice. */
-		animation: chat-route-in var(--dur-slow) var(--ease-reveal) backwards;
+		animation: chat-route-in var(--dur-move) var(--ease-out) backwards;
 		min-width: 0;
 		/* `clip` e non `hidden`: un contenitore che non scorre non puo' essere
 		   spostato da nessuno script, e la colonna resta ferma (R-REM-27). */
@@ -1558,7 +1558,7 @@
 		gap: 1px;
 		overflow-y: auto;
 		padding-top: 4px;
-		animation: menu-list-in var(--dur-menu) var(--ease-reveal) backwards;
+		animation: menu-list-in var(--dur-menu) var(--ease-out) backwards;
 	}
 
 	/* Anche il passaggio menu -> rami resta dentro lo stesso foglio: senza

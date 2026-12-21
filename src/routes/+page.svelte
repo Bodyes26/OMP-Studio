@@ -7399,13 +7399,17 @@
 	}
 	.columns.layout-vertical .splitter-center {
 		cursor: row-resize;
+		/* Asse orizzontale: la linea si accende lungo la larghezza. */
+		background-size: 100% 0%;
 	}
 	.columns.layout-vertical .splitter-center:hover,
-	.columns.layout-vertical.dragging .splitter-center:active {
-		background-image: linear-gradient(to right, var(--brand), var(--brand));
+	.columns.layout-vertical .splitter-center:focus-visible {
 		background-size: 100% 1px;
-		background-position: center;
-		background-repeat: no-repeat;
+	}
+	.columns.layout-vertical .splitter-center:active,
+	.columns.layout-vertical.dragging .splitter-center:active {
+		background-size: 100% 2px;
+		transition-duration: var(--dur-press);
 	}
 
 	/* Barra laterale sul bordo destro: durante la chiusura resta agganciata al bordo esterno. */
@@ -7617,11 +7621,17 @@
 
 	.splitter {
 		/* La larghezza reale (6px) e' definita dal grid-template inline.
-		   Invisibile a riposo: separano le superfici, non una riga. */
+		   La linea brand resta nel fondo a dimensione zero: hover, fuoco e
+		   presa la accendono senza spostare colonne ne' testo. */
 		background-color: transparent;
+		background-image: linear-gradient(var(--brand), var(--brand));
+		background-size: 1px 0%;
+		background-position: center;
+		background-repeat: no-repeat;
 		cursor: col-resize;
 		touch-action: none;
 		z-index: var(--z-splitter);
+		transition: background-size var(--dur-gesture) var(--ease-out);
 	}
 
 	.splitter:focus-visible {
@@ -7630,12 +7640,16 @@
 	}
 
 	.splitter:hover,
-	.splitter:focus-visible,
-	.columns.dragging .splitter:active {
-		background-image: linear-gradient(var(--brand), var(--brand));
+	.splitter:focus-visible {
 		background-size: 1px 100%;
-		background-position: center;
-		background-repeat: no-repeat;
+	}
+
+	/* In presa (mouse o trascinamento) la linea si ispessisce subito; al
+	   rilascio torna con la durata del gesto. */
+	.splitter:active,
+	.columns.dragging .splitter:active {
+		background-size: 2px 100%;
+		transition-duration: var(--dur-press);
 	}
 
 	.statusbar {

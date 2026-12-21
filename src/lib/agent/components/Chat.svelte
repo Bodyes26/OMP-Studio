@@ -485,12 +485,9 @@
 
 	function requestScrollToBottom() {
 		if (!visible || !scrollEl || !pinned || userScrolledUp) return;
-		if (motionReduced()) {
-			const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-			scrollEl.scrollTop = maxScroll;
-			lastScrollTop = scrollEl.scrollTop;
-			return;
-		}
+		// Anche con movimento ridotto si passa dallo stesso rAF: una scrittura
+		// per frame invece di una lettura di layout a ogni callback del
+		// ResizeObserver, cosi' le due varianti seguono lo streaming allo stesso modo.
 		if (rafId) return;
 		rafId = requestAnimationFrame(() => {
 			rafId = 0;
@@ -590,6 +587,9 @@
 
 	let timelineMetrics: TimelineMetric[] = [];
 	let timelineMeasureFrame = 0;
+	let timelineThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Durante lo streaming l'altezza cresce a ogni frame: misurare la rotaia a ogni resize era lavoro di layout inutile. */
+	const STREAM_TIMELINE_MEASURE_MS = 140;
 	let timelineScrub: { point: ReadingPoint; index: number } | null = null;
 	let timelineScrubPointerId: number | null = null;
 	let timelineKeyIndex = 0;
@@ -798,6 +798,25 @@
 			timelineMeasureFrame = 0;
 			measureTimeline();
 		});
+	}
+
+	/**
+	 * Mentre arriva testo la coda cresce a ogni frame: la rotaia si rimisura a
+	 * intervalli brevi invece che a ogni resize, e un ultimo giro alla fine
+	 * dello stream riallinea le tacche al contenuto definitivo.
+	 */
+	function scheduleStreamingTimelineMeasure() {
+		if (!visible) return;
+		if (!session.isStreaming) {
+			scheduleTimelineMeasure();
+			return;
+		}
+		if (timelineThrottleTimer !== null) return;
+		timelineThrottleTimer = setTimeout(() => {
+			timelineThrottleTimer = null;
+			if (!visible || !session.isStreaming) return;
+			scheduleTimelineMeasure();
+		}, STREAM_TIMELINE_MEASURE_MS);
 	}
 
 	/**
@@ -1232,6 +1251,10 @@
 		timelineBack = null;
 		thumbDrag = null;
 		thumbDragging = false;
+		if (timelineThrottleTimer !== null) {
+			clearTimeout(timelineThrottleTimer);
+			timelineThrottleTimer = null;
+		}
 		scheduleTimelineMeasure();
 		scheduleScrollMetrics();
 	}
@@ -1241,6 +1264,13 @@
 		void timelineMarks;
 		scheduleTimelineMeasure();
 		scheduleScrollMetrics();
+	});
+
+	// Fine dello streaming: la throttled measure durante il turno lascia il
+	// posto a una misura immediata con l'altezza definitiva.
+	$effect(() => {
+		if (!visible) return;
+		if (!session.isStreaming) scheduleTimelineMeasure();
 	});
 
 	$effect(() => {
@@ -1268,6 +1298,10 @@
 		timelineMeasureFrame = 0;
 		if (scrollMetricsFrame) cancelAnimationFrame(scrollMetricsFrame);
 		scrollMetricsFrame = 0;
+		if (timelineThrottleTimer !== null) {
+			clearTimeout(timelineThrottleTimer);
+			timelineThrottleTimer = null;
+		}
 		timelineSeekToken += 1;
 	});
 
@@ -1391,7 +1425,7 @@
 
 		const resizeObserver = new ResizeObserver(() => {
 			requestScrollToBottom();
-			scheduleTimelineMeasure();
+			scheduleStreamingTimelineMeasure();
 			scheduleScrollMetrics();
 		});
 
@@ -1831,6 +1865,7 @@
 			<div class="timeline-pin">
 				<button
 					type="button"
+					class="ui-press"
 					title={pinnedTimelineText || m.chat_timeline_origin_title()}
 					onclick={onPinbarClick}
 				>
@@ -1911,14 +1946,14 @@
 
 		{#if timelineBack}
 			<div class="timeline-back">
-				<button type="button" onclick={restoreTimelineBack}>
+				<button type="button" class="ui-press" onclick={restoreTimelineBack}>
 					<IconUndo aria-hidden="true" />
 					<span>{m.chat_timeline_back()}</span>
 				</button>
 			<Tooltip text={m.chat_timeline_dismiss()}>
 				<button
 					type="button"
-					class="timeline-back-dismiss"
+					class="timeline-back-dismiss ui-press"
 					aria-label={m.chat_timeline_dismiss()}
 					onclick={dismissTimelineBack}
 				>
@@ -1944,10 +1979,10 @@
 					<Tooltip text={m.chat_scroll_to_bottom()}>
 						<button
 							type="button"
-							class="scroll-bottom-btn rv-lift"
+							class="scroll-bottom-btn rv-lift ui-press"
 							onclick={() => scrollToBottom(true)}
 							aria-label={m.chat_scroll_to_bottom()}
-							style="--dur: 200ms; --blur: 2px;"
+							style="--dur: var(--dur-gesture, 150ms); --blur: 2px;"
 						>
 							<IconArrowDown aria-hidden="true" />
 						</button>
@@ -2406,7 +2441,6 @@
 		white-space: nowrap;
 		cursor: pointer;
 		user-select: none;
-		transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 	}
 	.timeline-pin button:hover {
 		border-color: var(--brand-ink);
@@ -2606,7 +2640,6 @@
 		color: var(--brand-ink);
 		font-size: var(--text-sm);
 		cursor: pointer;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 	}
 	.timeline-back button:hover {
 		background: var(--bg-hover);
@@ -2668,14 +2701,10 @@
 		justify-content: center;
 		box-shadow: var(--shadow-overlay);
 		--icon-size: 16px;
-		transition: background-color var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast);
 	}
 	.scroll-bottom-btn:hover {
 		background: var(--bg-hover);
 		border-color: var(--line-strong);
-	}
-	.scroll-bottom-btn:active {
-		transform: scale(0.97);
 	}
 	.composer-under-ask { display: none; }
 

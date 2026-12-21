@@ -77,7 +77,7 @@
 
 <button
 	type="button"
-	class="artifact-card"
+	class="artifact-card ui-press"
 	class:kind-mermaid={artifact.kind === 'mermaid'}
 	class:kind-svg={artifact.kind === 'svg'}
 	class:kind-html={artifact.kind === 'html'}
@@ -128,7 +128,10 @@
 		color: var(--ink);
 		cursor: pointer;
 		text-align: left;
-		transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+		transition:
+			border-color var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out),
+			box-shadow var(--dur-fast) var(--ease-out);
 		outline: none;
 		user-select: none;
 		-webkit-tap-highlight-color: transparent;
@@ -137,10 +140,6 @@
 	.artifact-card:hover {
 		border-color: var(--focus-ring, var(--line-strong));
 		background: var(--bg-hover);
-	}
-
-	.artifact-card:active {
-		transform: scale(0.995);
 	}
 
 	.artifact-card:focus-visible {
@@ -231,7 +230,9 @@
 		flex-shrink: 0;
 		color: var(--ink-muted);
 		font-size: var(--text-xs, 12px);
-		transition: color 0.15s ease, transform 0.15s ease;
+		transition:
+			color var(--dur-fast) var(--ease-out),
+			transform var(--dur-fast) var(--ease-out);
 	}
 
 	.artifact-card:hover .artifact-action {

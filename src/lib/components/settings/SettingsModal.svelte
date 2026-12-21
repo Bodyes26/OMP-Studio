@@ -213,7 +213,7 @@
 						<Tooltip text={count?.detail} placement="bottom" disabled={!count}>
 							<button
 								type="button"
-								class="section-nav-item"
+								class="section-nav-item ui-press"
 								class:active={selected(item)}
 								aria-current={selected(item) ? 'page' : undefined}
 								onclick={() => select(item)}
@@ -287,6 +287,7 @@
 								type="button"
 								class="ui-button ui-button-primary"
 								disabled={!modelSettingsStore.hasUnsavedChanges || modelSettingsStore.saving}
+								aria-busy={modelSettingsStore.saving}
 								onclick={handleSave}
 							>
 								{#if modelSettingsStore.saving}
@@ -440,11 +441,15 @@
 		line-height: 1.35;
 		font-family: var(--font-ui);
 		cursor: pointer;
-		transition: var(--transition-control);
 	}
 
 	.section-nav-item:hover {
 		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.section-nav-item:active {
+		background: var(--bg-active);
 		color: var(--ink);
 	}
 
@@ -481,11 +486,11 @@
 		scrollbar-gutter: stable;
 	}
 
-	/* Cambio di sezione o di scheda Modelli: dissolvenza di 150 ms su opacita'
-	   e sfocatura, la stessa grammatica dei menu. Il pannello e' lo stesso nodo
-	   che scorre, quindi l'altezza non cambia. */
+	/* Cambio di sezione o di scheda Modelli: il passaggio si assesta a
+	   --dur-move, senza trattenere il gesto successivo. Il pannello e' lo
+	   stesso nodo che scorre, quindi l'altezza non cambia. */
 	.section-pane {
-		--dur: var(--dur-menu);
+		--dur: var(--dur-move);
 		--blur: 3px;
 	}
 

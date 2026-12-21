@@ -266,14 +266,14 @@
 			<h3>{m.queue_drawer_heading()}</h3>
 			<button
 				type="button"
-				class="close-btn"
+				class="close-btn ui-press"
 				onclick={handleExplicitClose}
 				aria-label={m.queue_drawer_close_aria()}
 			>
 				<IconClose />
 			</button>
 		</div>
-		<div class="body" role="list" aria-label={m.queue_drawer_projects_list_aria()}>
+		<div class="body" data-queue-scroll role="list" aria-label={m.queue_drawer_projects_list_aria()}>
 			{#if groups.length === 0}
 				<div class="empty-row">{m.queue_drawer_empty_state()}</div>
 			{:else}
@@ -308,7 +308,7 @@
 										{#if blocked}
 											<button
 												type="button"
-												class="group-reason blocked"
+												class="group-reason blocked ui-press"
 												aria-expanded={noticeOpen}
 												aria-controls={`queue-gate-${group.project.id}`}
 												aria-label={m.gate_state_aria({ label: gate.label })}
@@ -336,7 +336,8 @@
 											aria-label={blocked
 												? m.gate_explain_first_aria({ project: group.project.name })
 												: m.queue_drawer_run_first_aria({ project: group.project.name })}
-											disabled={taskStartPending.forTask(first.task.id) !== null}
+											disabled={taskStartPending.forTask(first.task.id) !== null ||
+												inFlight.includes(`${first.project.id}:${first.task.id}`)}
 											onclick={(event) => runTask(first.project.id, first.task.id, gate, { shiftKey: event.shiftKey, ctrlKey: event.ctrlKey })}
 										>
 											{m.queue_drawer_run_first_btn()}
@@ -623,7 +624,6 @@
 	button.group-reason.blocked {
 		color: var(--ink-faint);
 		cursor: pointer;
-		transition: color var(--dur-fast) var(--ease-out);
 	}
 
 	/* Il motivo del blocco e' un pulsante che apre la spiegazione: senza un
@@ -754,7 +754,15 @@
 		gap: var(--space-2);
 	}
 
+	/* Fuori vista il browser salta layout e pittura; l'altezza stimata tiene
+	   fermo lo scorrimento del cassetto. */
 	.task-row {
 		flex-shrink: 0;
+		content-visibility: auto;
+		contain-intrinsic-size: auto 120px;
+	}
+
+	.task-list.queue-cards .task-row {
+		contain-intrinsic-size: auto 190px;
 	}
 </style>

@@ -252,7 +252,7 @@ html, body {
 
 .remote-toast-action {
   flex-shrink: 0;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 12px;
   border: none;
   border-radius: var(--radius-md);
@@ -261,12 +261,21 @@ html, body {
   font: inherit;
   font-weight: 650;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    scale var(--dur-gesture) var(--ease-out);
 }
 
 .remote-toast-action:hover,
 .remote-toast-action:active {
   background: color-mix(in oklab, var(--bg-base) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations="false"]) .remote-toast-action:enabled:active {
+    scale: 0.975;
+    transition-duration: var(--dur-press);
+  }
 }
 
 body:has(.chat-pane) .remote-toast {

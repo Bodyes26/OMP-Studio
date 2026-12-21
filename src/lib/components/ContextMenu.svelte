@@ -205,7 +205,7 @@
 						<button
 							type="button"
 							role="menuitem"
-							class="item"
+							class="item ui-press"
 							class:danger={entry.danger}
 							aria-disabled={entry.disabled ? 'true' : undefined}
 							aria-label={entry.hint ? `${entry.label}. ${entry.hint}` : entry.label}
@@ -234,7 +234,7 @@
 							<Tooltip text={sec.label} placement="top" offset={4}>
 								<button
 									type="button"
-									class="secondary-action-btn"
+									class="secondary-action-btn ui-press"
 									aria-label={sec.label}
 									onclick={(e) => {
 										e.stopPropagation();
@@ -358,7 +358,6 @@
 		   quindi nulla si sposta quando compare. */
 		opacity: 0;
 		pointer-events: none;
-		transition: var(--transition-control);
 	}
 
 	.item-row:hover .secondary-action-btn,
@@ -378,6 +377,10 @@
 	.secondary-action-btn:hover {
 		background: color-mix(in srgb, var(--danger) 10%, var(--bg-raised));
 		color: var(--danger);
+	}
+
+	.secondary-action-btn:active {
+		background: var(--bg-active);
 	}
 
 	.secondary-action-btn:focus-visible {
@@ -402,13 +405,17 @@
 		cursor: pointer;
 		white-space: nowrap;
 		box-sizing: border-box;
-		transition: var(--transition-control);
 	}
 
 	.item:hover:not([aria-disabled='true']),
 	.item:focus:not([aria-disabled='true']),
 	.item:focus-visible:not([aria-disabled='true']) {
 		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.item:active:not([aria-disabled='true']) {
+		background: var(--bg-active);
 		color: var(--ink);
 	}
 

@@ -6,7 +6,7 @@
 	// Modalita' blur, stream e final secondo impostazioni;
 	// resa statica (senza animazioni) per messaggi conclusi e storici.
 	// Tipografia della prosa a 15px / 28px (DESIGN §7.14).
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { agentUiHooks } from '../ui-context';
 	import { IncrementalMarkdownLexer, lexMarkdown, lexMarkdownInline, lexMarkdownStreaming, type Token, type Tokens } from '../markdown';
 	import { announcementText, parseReveal, splitSentences, type RevealBlock, type RevealResult } from '../reveal';
@@ -73,6 +73,23 @@
 	let announcedCount = 0;
 	/** Testo da cui e' stato ricavato `scheduler.parsed`, per riconoscere le liste. */
 	let revealParsedText = $state('');
+	/** Cache non reattiva: l'effetto che la scrive non deve dipenderne. */
+	let revealParsedTokens: Token[] | null = null;
+
+	// I token inline di una frase chiusa non cambiano fra due scatti della
+	// rivelazione: senza cache ogni unita' gia' visibile veniva rilessata a
+	// ogni nuova frase, con costo quadratico sulla risposta lunga. La mappa e'
+	// locale alla bolla e limitata, cosi' non cresce con la conversazione.
+	const inlineTokenCache = new Map<string, Token[]>();
+	function inlineTokens(text: string): Token[] {
+		let tokens = inlineTokenCache.get(text);
+		if (!tokens) {
+			tokens = lexMarkdownInline(text);
+			if (inlineTokenCache.size >= 600) inlineTokenCache.clear();
+			inlineTokenCache.set(text, tokens);
+		}
+		return tokens;
+	}
 
 	interface RevealListMeta {
 		group: number;
@@ -102,7 +119,7 @@
 	const revealSegments = $derived.by<RevealSegment[]>(() => {
 		const parsed = scheduler.parsed;
 		if (!parsed) return [];
-		const tokens = lexMarkdown(revealParsedText);
+		const tokens = revealParsedTokens ?? lexMarkdown(revealParsedText);
 		const metas = new Map<number, RevealListMeta>();
 		let blockIndex = 0;
 		let groupId = 0;
@@ -174,12 +191,21 @@
 
 	$effect(() => {
 		const key = `${entry.id}:${lastBlockIndex}`;
+		const streamingText = isStreamingLastText;
+		const text = targetText;
+		// Cache e scheduler sono uscite dell'effetto: rileggerle lo farebbe
+		// ripartire con i nuovi array a ogni passaggio (effect_update_depth_exceeded).
+		untrack(() => applyText(key, text, streamingText));
+	});
+
+	function applyText(key: string, targetText: string, isStreamingLastText: boolean) {
 		if (!isStreamingLastText) {
 			clearThrottleTimer();
 			throttledText = targetText;
 			throttledTokens = targetText ? lexMarkdown(targetText) : null;
 			revealParsedText = targetText;
-			scheduler.update(key, targetText, false);
+			revealParsedTokens = throttledTokens;
+			scheduler.update(key, targetText, false, throttledTokens ?? undefined);
 			return;
 		}
 
@@ -192,8 +218,9 @@
 			throttledText = targetText;
 			throttledTokens = lexStreaming(key, targetText);
 			revealParsedText = targetText;
+			revealParsedTokens = throttledTokens;
 			lastParseTime = now;
-			scheduler.update(key, throttledText, true);
+			scheduler.update(key, throttledText, true, throttledTokens ?? undefined);
 		} else {
 			clearThrottleTimer();
 			const timerKey = key;
@@ -203,11 +230,12 @@
 				throttledText = targetText;
 				throttledTokens = lexStreaming(timerKey, targetText);
 				revealParsedText = throttledText;
+				revealParsedTokens = throttledTokens;
 				lastParseTime = performance.now();
-				scheduler.update(timerKey, throttledText, isStreamingLastText);
+				scheduler.update(timerKey, throttledText, true, throttledTokens ?? undefined);
 			}, STREAM_PARSE_INTERVAL_MS - elapsed);
 		}
-	});
+	}
 
 	// Annuncio per frase: la live region riceve solo il delta delle unita'
 	// appena comparse, mai il testo intero a ogni token. In blur seguono la
@@ -308,7 +336,7 @@
 																<div class="item-content">
 																	{#each vis as u, ui (u.index)}
 																		{#if ui > 0}{' '}{/if}
-																		<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
+																		<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 																	{/each}
 																</div>
 															</li>
@@ -332,7 +360,7 @@
 																<div class="item-content">
 																	{#each vis as u, ui (u.index)}
 																		{#if ui > 0}{' '}{/if}
-																		<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
+																		<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 																	{/each}
 																</div>
 															</li>
@@ -363,7 +391,7 @@
 												>
 													{#each vis as u, ui (u.index)}
 														{#if ui > 0}{' '}{/if}
-														<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
+														<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 													{/each}
 												</svelte:element>
 											{/if}
@@ -375,7 +403,7 @@
 												<p class="paragraph">
 													{#each vis as u, ui (u.index)}
 														{#if ui > 0}{' '}{/if}
-														<span class="rv-blur"><MarkdownInline tokens={lexMarkdownInline(u.text)} /></span>
+														<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 													{/each}
 												</p>
 											{/if}
@@ -405,7 +433,7 @@
 						<div class="image-wrap">
 							<button
 								type="button"
-								class="image-btn"
+								class="image-btn ui-press"
 								onclick={() => hooks.openImage(block.data, block.mimeType)}
 								title={m.ui_assistanttext_apri_immagine_f45c()}
 							>
@@ -573,7 +601,6 @@
 		cursor: pointer;
 		overflow: hidden;
 		line-height: 0;
-		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 
 	.image-btn:hover {

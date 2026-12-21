@@ -12,6 +12,7 @@
 //   assesta comunque invece di restare appeso con `done = false`.
 
 import { parseReveal, computeGhostLines, type RevealResult } from './reveal';
+import type { Token } from './markdown';
 
 export type RevealEngineMode = 'blur' | 'stream' | 'final';
 
@@ -26,10 +27,18 @@ const defaultTimers: RevealTimers = {
 	now: () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 };
 
-/** Intervallo tra unita', dimezzato con arretrato > 2. */
+/** Intervallo tra unita', accorciato quando la coda cresce oltre due unita'. */
 export const REVEAL_UNIT_GAP_MS = 140;
 /** Attesa dopo l'ultima animazione prima della resa statica (700 blur + 60). */
 export const REVEAL_SETTLE_MS = 760;
+/**
+ * Budget di smaltimento della coda in rivelazione: con i 760 ms di
+ * assestamento l'ultimo testo resta nel DOM entro circa 1,25 s dall'ultimo
+ * evento anche quando lo streaming ha accumulato molte frasi in un colpo.
+ */
+export const REVEAL_CATCHUP_MS = 480;
+/** Passo minimo fra due scatti: circa un frame a 60 Hz; oltre, lo scatto recupera piu' unita'. */
+export const REVEAL_MIN_UNIT_GAP_MS = 16;
 
 export class RevealEngine {
 	revealedCount = 0;
@@ -67,7 +76,7 @@ export class RevealEngine {
 		this.#notify();
 	}
 
-	update(key: string, text: string, streaming: boolean, mode: RevealEngineMode): void {
+	update(key: string, text: string, streaming: boolean, mode: RevealEngineMode, tokens?: Token[]): void {
 		if (key !== this.#key) {
 			this.reset();
 			this.#key = key;
@@ -124,7 +133,7 @@ export class RevealEngine {
 			}
 		}
 
-		this.parsed = parseReveal(text, this.done);
+		this.parsed = parseReveal(text, this.done, tokens);
 		this.ghostLines =
 			this.done && this.revealedCount >= this.parsed.totalUnits
 				? []
@@ -145,13 +154,37 @@ export class RevealEngine {
 		if (this.revealedCount < parsed.completeUnits) {
 			if (this.#unitTimer !== null) return;
 			const backlog = parsed.completeUnits - this.revealedCount;
-			const gap = this.revealedCount === 0 ? 0 : REVEAL_UNIT_GAP_MS / (backlog > 2 ? 2 : 1);
+			let revealStep = 1;
+			let gap: number;
+			if (this.revealedCount === 0) {
+				// La prima unita' esce subito; la coda eventuale si smaltisce
+				// dallo scatto successivo.
+				gap = 0;
+			} else if (backlog <= 2) {
+				// Coda corta: resta il ritmo disteso di una unita' alla volta.
+				gap = REVEAL_UNIT_GAP_MS;
+			} else {
+				// Oltre due unita' in attesa la coda si accorcia, ma senza
+				// superare il budget: quando nemmeno un frame basterebbe, lo
+				// stesso scatto recupera piu' unita' invece di accumulare
+				// un arretrato che il testo scontava dopo la fine dello stream.
+				const frames = Math.max(1, Math.floor(REVEAL_CATCHUP_MS / REVEAL_MIN_UNIT_GAP_MS));
+				revealStep = Math.max(1, Math.ceil(backlog / frames));
+				gap =
+					revealStep > 1
+						? REVEAL_MIN_UNIT_GAP_MS
+						: Math.max(
+								REVEAL_MIN_UNIT_GAP_MS,
+								Math.min(REVEAL_UNIT_GAP_MS / 2, Math.floor(REVEAL_CATCHUP_MS / backlog))
+							);
+			}
 			const wait = Math.max(0, this.#lastAt + gap - this.#timers.now());
 			this.#unitTimer = this.#timers.setTimeout(() => {
 				this.#unitTimer = null;
 				if (this.settled || !this.parsed) return;
 				const current = this.parsed;
-				if (this.revealedCount >= current.completeUnits) {
+				const remaining = current.completeUnits - this.revealedCount;
+				if (remaining <= 0) {
 					// La coda si e' accorciata tra la schedulazione e lo scatto:
 					// rivaluta senza consumare un'unita' non completa.
 					this.#pump();
@@ -159,7 +192,7 @@ export class RevealEngine {
 					return;
 				}
 				this.#lastAt = this.#timers.now();
-				this.revealedCount += 1;
+				this.revealedCount += Math.min(revealStep, remaining);
 				this.ghostLines =
 					this.done && this.revealedCount >= current.totalUnits
 						? []

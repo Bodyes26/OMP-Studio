@@ -110,8 +110,16 @@
 		border-radius: var(--radius-full);
 		background: var(--ink);
 		transition:
-			transform var(--dur-fast, 120ms) var(--ease-out),
+			transform var(--dur-gesture, 150ms) var(--ease-out),
+			scale var(--dur-gesture, 150ms) var(--ease-out),
 			background-color var(--dur-fast, 120ms) var(--ease-out);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(:root:not([data-animations="false"])) .switch-root:not(.disabled):active .switch-thumb {
+			scale: 1.12 0.94;
+			transition-duration: var(--dur-press);
+		}
 	}
 
 	.switch-root.checked .switch-track {

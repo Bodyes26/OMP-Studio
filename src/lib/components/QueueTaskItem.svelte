@@ -38,6 +38,15 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import type { StartTarget } from '#lib/stores/autoDispatchGate.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
+	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
+	import {
+		createScheduleUndoRecord,
+		resolveScheduleUndo,
+		sameSchedule,
+		type ScheduleUndoRecord
+	} from '#lib/agent/homeRow.ts';
+	import { Lingering } from '#lib/agent/motionState.svelte.ts';
+	import { queueRowMeasure } from './queueRowMeasure.ts';
 
 	/**
 	 * Un task della coda, condiviso da pannello Agente e cassetto globale.
@@ -85,9 +94,15 @@
 		onOpenRemoteConfirmation?: () => void;
 	} = $props();
 
+	const SCHEDULE_FEEDBACK_MS = 8000;
+
+	interface ScheduleFeedbackState {
+		record: ScheduleUndoRecord;
+		message: string;
+	}
+
 	let expanded = $state(false);
 	let overflowing = $state(false);
-	let bodyEl = $state<HTMLElement | null>(null);
 	let rowEl = $state<HTMLElement | null>(null);
 	let cancelBtn = $state<HTMLButtonElement | null>(null);
 	const confirmKey = `queue-task-confirm-${++confirmKeySeq}`;
@@ -160,37 +175,23 @@
 		untrack(() => requestTaskTitle(task.id, task.projectPath));
 	});
 
-	// "Leggi tutto" appare solo quando il contenuto eccede le 3 righe (altezza massima di collasso).
-	// La misura usa ResizeObserver ed e' dinamica rispetto a larghezza e densita'.
-	// All'espansione, aggiorniamo --expanded-height con lo scrollHeight esatto per consentire
-	// una transizione di altezza fluida senza salti o ritardi.
-	$effect(() => {
-		const el = bodyEl;
-		if (!el) return;
-		void promptContent;
-		void isCards;
-
-		const updateMeasure = () => {
-			if (!expanded) {
-				overflowing = el.scrollHeight > el.clientHeight + 1;
-			} else {
-				el.style.setProperty('--expanded-height', `${el.scrollHeight}px`);
-			}
-		};
-
-		updateMeasure();
-		const observer = new ResizeObserver(updateMeasure);
-		observer.observe(el);
-		return () => observer.disconnect();
-	});
-
-	$effect(() => {
-		const el = bodyEl;
-		if (!el) return;
-		if (expanded) {
-			el.style.setProperty('--expanded-height', `${el.scrollHeight}px`);
+	// "Leggi tutto" appare solo quando il contenuto eccede le righe di collasso.
+	// La misura e' differita alla vista: fuori schermo le righe usano
+	// content-visibility e leggere scrollHeight per tutte forzerebbe il layout.
+	// All'espansione si aggiorna --expanded-height con lo scrollHeight esatto
+	// per una transizione fluida senza salti.
+	let measureRevision = $derived(`${expanded}\u0000${isCards}\u0000${promptContent}`);
+	function updateMeasure(el: HTMLElement) {
+		if (!expanded) {
+			const next = el.scrollHeight > el.clientHeight + 1;
+			if (next !== overflowing) overflowing = next;
+			return;
 		}
-	});
+		const height = `${el.scrollHeight}px`;
+		if (el.style.getPropertyValue('--expanded-height') !== height) {
+			el.style.setProperty('--expanded-height', height);
+		}
+	}
 
 	// Nelle azioni distruttive il fuoco parte da Annulla (DESIGN.md).
 	$effect(() => {
@@ -208,6 +209,77 @@
 	// chiave condivisa non deve restare occupata.
 	$effect(() => {
 		return () => queueDeleteConfirm.close(confirmKey);
+	});
+
+	let scheduleFeedback = $state<ScheduleFeedbackState | null>(null);
+	let scheduleFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+	const scheduleFeedbackLinger = new Lingering<ScheduleFeedbackState>();
+
+	$effect(() => {
+		scheduleFeedbackLinger.update(scheduleFeedback ?? undefined);
+	});
+
+	const shownScheduleFeedback = $derived(scheduleFeedbackLinger.shown);
+	const scheduleUndoAllowed = $derived.by(() => {
+		const current = shownScheduleFeedback;
+		if (!current) return false;
+		const now = Math.max(Date.now(), scheduleStore.now);
+		return resolveScheduleUndo(current.record, task, now).allowed;
+	});
+
+	function clearScheduleFeedback() {
+		if (scheduleFeedbackTimer) {
+			clearTimeout(scheduleFeedbackTimer);
+			scheduleFeedbackTimer = null;
+		}
+		scheduleFeedback = null;
+	}
+
+	function scheduleChanged(previous: StudioTask['schedule']) {
+		const after = task.schedule;
+		if (sameSchedule(previous, after)) return;
+		const record = createScheduleUndoRecord(task, previous, after);
+		let message = m.home_row_schedule_removed();
+		if (after) {
+			const appliedLabel = scheduleStore.labelFor({
+				options: task.options,
+				schedule: after,
+				resume: task.resume
+			});
+			message = appliedLabel
+				? m.home_row_scheduled({ when: appliedLabel.text })
+				: m.home_row_scheduled_generic();
+		}
+		clearScheduleFeedback();
+		scheduleFeedback = { record, message };
+		scheduleFeedbackTimer = setTimeout(() => {
+			scheduleFeedbackTimer = null;
+			scheduleFeedback = null;
+		}, SCHEDULE_FEEDBACK_MS);
+	}
+
+	function undoScheduleFeedback() {
+		const current = shownScheduleFeedback;
+		if (!current) return;
+		const verdict = resolveScheduleUndo(
+			current.record,
+			task,
+			Math.max(Date.now(), scheduleStore.now)
+		);
+		clearScheduleFeedback();
+		if (verdict.allowed) {
+			// Togliere o ripristinare la programmazione non avvia mai il task.
+			taskStore.setSchedule(task.id, verdict.next, task.projectPath);
+		}
+		// Il pulsante Annulla sparisce con il feedback: il fuoco torna alla riga.
+		rowEl?.focus({ preventScroll: true });
+	}
+
+	$effect(() => {
+		return () => {
+			if (scheduleFeedbackTimer) clearTimeout(scheduleFeedbackTimer);
+			scheduleFeedbackLinger.dispose();
+		};
 	});
 
 	// Esc e clic fuori annullano; solo la riga che conferma tiene gli ascolti,
@@ -374,7 +446,7 @@
 			<Tooltip text={m.agent_panel_reorder_handle_title()} placement="top" offset={6}>
 				<button
 					type="button"
-					class="grip"
+					class="grip ui-press"
 					aria-label={m.agent_panel_reorder_handle_aria({ title: label })}
 					onkeydown={handleMoveKey}
 				>
@@ -386,7 +458,7 @@
 		<Tooltip text={m.queue_drawer_edit_btn_title()} placement="top" offset={6}>
 			<button
 				type="button"
-				class="edit"
+				class="edit ui-press"
 				onclick={onEdit}
 				aria-label={m.agent_panel_edit_task_aria({ title: label })}
 			>
@@ -396,7 +468,7 @@
 
 		<!-- Orologio: programma l'avvio (al reset della quota, non prima di un orario). -->
 		{#if isQueued}
-			<ScheduleMenu {task} align="left" />
+			<ScheduleMenu {task} align="left" onChanged={scheduleChanged} />
 		{/if}
 	</div>
 
@@ -431,7 +503,10 @@
 				class:finished
 				class:placeholder={!task.prompt.trim()}
 				class:overflowing={overflowing && !expanded}
-				bind:this={bodyEl}
+				use:queueRowMeasure={{
+					measure: updateMeasure,
+					revision: measureRevision
+				}}
 			>
 				<Markdown {tokens} {onOpenFile} />
 			</div>
@@ -439,7 +514,7 @@
 			{#if overflowing || expanded}
 				<button
 					type="button"
-					class="read-more"
+					class="read-more ui-press"
 					aria-expanded={expanded}
 					aria-controls={`queue-task-body-${task.id}`}
 					onclick={(e) => {
@@ -480,7 +555,7 @@
 			{#if remoteConfirmation && onOpenRemoteConfirmation}
 				<button
 					type="button"
-					class="chip remote-confirm"
+					class="chip remote-confirm ui-press"
 					title={m.remote_confirm_chip({ machine: remoteConfirmMachine })}
 					onclick={() => onOpenRemoteConfirmation?.()}
 				>
@@ -554,6 +629,25 @@
 			</div>
 		{/if}
 	</div>
+
+	{#if shownScheduleFeedback}
+		<div
+			class="schedule-feedback {scheduleFeedbackLinger.leaving ? 'tray-out' : 'tray-in'}"
+			role="status"
+			aria-live="polite"
+		>
+			<div class="tray-fold-inner">
+				<div class="feedback-inner">
+					<span class="feedback-text">{shownScheduleFeedback.message}</span>
+					{#if scheduleUndoAllowed}
+						<button type="button" class="feedback-undo ui-press" onclick={undoScheduleFeedback}>
+							{m.home_row_undo()}
+						</button>
+					{/if}
+				</div>
+			</div>
+		</div>
+	{/if}
 
 	<!-- COM-002: la domanda prende il posto della riga, che resta alta uguale
 	     perche' il contenuto sotto resta nel flusso ma invisibile. -->
@@ -726,6 +820,7 @@
 
 	.grip {
 		cursor: grab;
+		touch-action: none;
 		--icon-size: 14px;
 	}
 
@@ -939,6 +1034,51 @@
 
 	.read-more:hover {
 		text-decoration: underline;
+	}
+
+	.schedule-feedback {
+		grid-column: 1 / -1;
+		min-width: 0;
+	}
+
+	.feedback-inner {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+		padding: 0 2px 2px 32px;
+	}
+
+	.queue-task.cards .feedback-inner {
+		padding-left: 0;
+	}
+
+	.feedback-text {
+		min-width: 0;
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	.feedback-undo {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		min-height: 24px;
+		padding: 2px 6px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--brand-ink);
+		font: inherit;
+		font-size: var(--text-caption);
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.feedback-undo:hover {
+		background: var(--bg-hover);
 	}
 
 	.chips {

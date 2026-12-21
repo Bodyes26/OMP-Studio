@@ -44,6 +44,11 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - Studio Remote now has the new Studio look and keeps following it: colors, type, radii, shadows and motion come from the same source as the desktop (R-REM-26). 16 px composer with a single action button (Stop while the agent works and the field is empty, Send as soon as you type), fixed-width role and model, turn status and subagents only while typing, flat bubbles, 16 px questions, one family of bottom sheets (role and model included), controls of at least 44 px and 17 px project names (R-REM-28…34).
+- The queue measures tasks near the viewport first. Dragging shows the destination and saves the order only on drop; Esc cancels. You can also undo a schedule change from the row (PERF-018, PERF-019).
+- Studio Remote can open a preview from chat without the browser blocking navigation (R-REM-07).
+- Controls, menus and selections respond at a consistent pace. Editor tabs show save progress and confirmation, and jumping to a line briefly highlights it (PERF-018).
+- The editor avoids copying the file on every keystroke. Forms with attachments sync bursts of edits together while showing what you type immediately (PERF-019).
+- On phones, focus stays in the open preview and returns when you close it. Companion and Lab pause measurements in hidden views (PERF-018, PERF-019).
 - The agent's question takes the composer's place in the same frame, and goal, todos, subagents and queue live in the composer's top edge instead of a separate bar; no more zero counters.
 - New default column order: Files, Agent, Editor (CMP-009).
 - No limit on concurrent agents: the third agent starts right away, without confirmation or queue (RAM-002).
@@ -69,6 +74,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Editor (EXT-014, EXT-015)** — Save, discard or cancel before closing one or more modified tabs. Tabs stay open if saving fails, and edits made during a write remain marked as unsaved.
+- **Branches (RAM-004, RAM-006)** — Double-clicking to rename a branch no longer also switches branches or creates a worktree.
 - Closing an editor file with Ctrl+W no longer crashes the editor screen when another tab stays open.
 - Clicking a file badge in an agent reply now always opens the file in the editor. Previously every other click only selected the badge and opened nothing.
 - Studio Remote on phones: the pill-shaped input matches the Send button, the composer stays above the keyboard, and there is more room to read the chat while typing (R-REM-04, R-REM-29).

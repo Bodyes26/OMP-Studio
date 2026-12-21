@@ -549,7 +549,10 @@
 		const body = bodyEl;
 		const content = contentEl;
 		if (!body || !content || typeof ResizeObserver === 'undefined') return;
-		if (companionStore.isPinned) return;
+		// Una Companion pre-riscaldata o chiusa resta nascosta: misurarla li'
+		// sarebbe lavoro per una finestra che nessuno vede. L'effetto si
+		// riattacca alla riapertura (companion-summon) e rimisura subito.
+		if (companionStore.isPinned || !companionStore.isCompanionVisible) return;
 
 		let frame = 0;
 		let pending: number | null = null;
@@ -573,6 +576,7 @@
 				const height = pending;
 				pending = null;
 				if (Math.abs(height - lastSent) < 1) continue;
+				if (!companionStore.isCompanionVisible) break;
 				lastSent = height;
 				await companionStore.fitToContent(height);
 			}
@@ -1218,7 +1222,7 @@
 					{#each actionNotices as notice (notice)}
 						<div>
 							<span><strong>{notice.title}</strong> · {notice.body}</span>
-							<button type="button" class="ui-button-ghost" onclick={() => actionNotices = actionNotices.filter(n => n !== notice)}>{m.common_close()}</button>
+							<button type="button" class="ui-button ui-button-ghost ui-press" onclick={() => actionNotices = actionNotices.filter(n => n !== notice)}>{m.common_close()}</button>
 						</div>
 					{/each}
 				</div>
@@ -1288,5 +1292,28 @@
 		padding: 0;
 		background: transparent !important;
 		user-select: none;
+	}
+
+	/* Pulsanti della Companion che non usano le classi condivise: stessa
+	   pressione breve dei .ui-button, spenta con movimento ridotto o animazioni
+	   disattivate. Il polling dei badge ha gia' la sua scala. */
+	:global(.companion-shell :is(.priority-project, .queue-group-heading, .queue-task-preview, .card-identity, .parked-toggle, .composer-send-btn)) {
+		transition:
+			scale var(--dur-gesture) var(--ease-out),
+			opacity var(--dur-fast) var(--ease-out);
+	}
+
+	:global(.companion-shell .history-load-btn) {
+		transition:
+			color var(--dur-fast) var(--ease-out),
+			background-color var(--dur-fast) var(--ease-out),
+			scale var(--dur-gesture) var(--ease-out);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(:root:not([data-animations="false"]) .companion-shell button:enabled:not([aria-disabled="true"]):not(.ui-button):not(.ui-chip):not(.composer-icon-btn):not(.ui-press):not(.metadata-badge-remove):not(.floating-reply-btn):active) {
+			scale: 0.975;
+			transition-duration: var(--dur-press);
+		}
 	}
 </style>

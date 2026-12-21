@@ -150,6 +150,9 @@ function createDefaultStorage(): PromptBusStorage {
  * 3. Apertura tardiva: la Companion recupera e renderizza lo stato corretto istantaneamente.
  */
 const PROMPT_BUS_DRAFT_EVENT = 'studio-prompt-draft-updated';
+/** Raffica di tasti: una sola diffusione dopo la pausa, mai oltre il tetto. */
+const DRAFT_SYNC_DELAY_MS = 120;
+const DRAFT_SYNC_MAX_WAIT_MS = 400;
 const PROMPT_BUS_RESOLVE_REQUEST_EVENT = 'studio-prompt-resolve-request';
 const PROMPT_BUS_RESOLVE_ACK_EVENT = 'studio-prompt-resolve-ack';
 const PROMPT_BUS_CANCEL_REQUEST_EVENT = 'studio-prompt-cancel-request';
@@ -167,6 +170,12 @@ export class PromptBus {
 	 * `AgentSession`) e le bozze con immagini base64.
 	 */
 	private closedIds = new Map<string, number>();
+	/** Bozze da diffondere/persistere entro il prossimo flush coalescato. */
+	private draftBroadcasts = new Set<string>();
+	private draftStorageDirty = false;
+	private cancelDraftTimer?: () => void;
+	private draftDeadline = 0;
+	private lifecycleCleanup: Array<() => void> = [];
 
 	/**
 	 * Chiude una voce: stato finale, via il `responder` (chiude su una
@@ -182,6 +191,10 @@ export class PromptBus {
 		request.form = undefined;
 		request.formDraft = undefined;
 		this.formDrafts.delete(request.requestId);
+		// Una bozza in attesa per una voce chiusa non parte piu': sarebbe un
+		// replay tardivo sulla risposta o sulla revoca (ASK-009).
+		this.draftBroadcasts.delete(request.requestId);
+		this.cancelDraftTimerIfIdle();
 		this.closedIds.set(request.requestId, request.resolvedAt);
 		this.pruneClosed();
 	}
@@ -238,6 +251,7 @@ export class PromptBus {
 	async init(): Promise<void> {
 		if (this.initialized) return;
 		this.initialized = true;
+		this.attachLifecycleFlush();
 
 		// Rilettura dallo storage per sicurezza
 		this.restoreFromStorage();
@@ -350,6 +364,16 @@ export class PromptBus {
 	}
 
 	destroy(): void {
+		// Alla chiusura della finestra l'ultima bozza non deve restare nel timer.
+		this.flushDraftSync();
+		for (const cleanup of this.lifecycleCleanup) {
+			try {
+				cleanup();
+			} catch {
+				// Ignora errori di disiscrizione
+			}
+		}
+		this.lifecycleCleanup = [];
 		for (const u of this.unlistenBridge) {
 			try {
 				u();
@@ -417,8 +441,10 @@ export class PromptBus {
 				formDraft: payload.formDraft ?? existing.formDraft,
 				responder: payload.responder ?? existing.responder
 			};
-			if (payload.formDraft) {
-				this.formDrafts.set(requestId, copyAskFormDraft(payload.formDraft));
+			const incomingDraft = payload.formDraft ? copyAskFormDraft(payload.formDraft) : undefined;
+			if (incomingDraft) {
+				enriched.formDraft = incomingDraft;
+				this.formDrafts.set(requestId, incomingDraft);
 			}
 			this.requests.set(requestId, enriched);
 			this.broadcastRegistration(enriched);
@@ -426,6 +452,7 @@ export class PromptBus {
 			return enriched;
 		}
 
+		const initialDraft = payload.formDraft ? copyAskFormDraft(payload.formDraft) : undefined;
 		const request: PromptRequest = {
 			requestId,
 			projectId,
@@ -447,13 +474,13 @@ export class PromptBus {
 			totalQuestions: payload.totalQuestions,
 			createdAt: payload.createdAt ?? Date.now(),
 			form: payload.form,
-			formDraft: payload.formDraft,
+			formDraft: initialDraft,
 			status: 'pending',
 			responder: payload.responder
 		};
 
-		if (payload.formDraft) {
-			this.formDrafts.set(requestId, copyAskFormDraft(payload.formDraft));
+		if (initialDraft) {
+			this.formDrafts.set(requestId, initialDraft);
 		}
 		this.requests.set(requestId, request);
 		this.saveToStorage();
@@ -567,6 +594,8 @@ export class PromptBus {
 		if (request?.status !== 'pending' || this.resolvingRequests.has(requestId)) return;
 		this.requests.delete(requestId);
 		this.formDrafts.delete(requestId);
+		this.draftBroadcasts.delete(requestId);
+		this.cancelDraftTimerIfIdle();
 		this.saveToStorage();
 		this.notifySubscribers();
 	}
@@ -723,22 +752,18 @@ export class PromptBus {
 	 */
 	updateFormDraft(requestId: string, draft: AskFormDraft): void {
 		if (!requestId || !draft) return;
-		const copied = copyAskFormDraft(draft);
-		this.formDrafts.set(requestId, copied);
-
+		if (this.isClosed(requestId)) return;
 		const req = this.requests.get(requestId);
+		if (req && req.status !== 'pending') return;
+		const copied = copyAskFormDraft(draft);
+		// Stato locale immediato; storage e finestre seguono coalescati.
+		this.formDrafts.set(requestId, copied);
 		if (req) {
 			req.formDraft = copied;
 		}
-
-		this.saveToStorage();
-
-		void this.broadcastFn(PROMPT_BUS_DRAFT_EVENT, {
-			requestId,
-			draft: copied,
-			owner: req?.owner ?? null
-		});
-
+		this.draftBroadcasts.add(requestId);
+		this.draftStorageDirty = true;
+		this.scheduleDraftSync();
 		this.notifySubscribers();
 	}
 
@@ -770,9 +795,10 @@ export class PromptBus {
 		const req = this.requests.get(requestId);
 		if (req) {
 			if (owner && req.owner && req.owner !== owner) return;
-			req.formDraft = copyAskFormDraft(draft);
 		}
-		this.formDrafts.set(requestId, copyAskFormDraft(draft));
+		const copied = copyAskFormDraft(draft);
+		if (req) req.formDraft = copied;
+		this.formDrafts.set(requestId, copied);
 		this.notifySubscribers();
 	}
 
@@ -895,7 +921,9 @@ export class PromptBus {
 		// un'altra finestra ne annuncia la registrazione in ritardo.
 		if (this.isClosed(serialized.requestId)) return;
 
-		const incomingDraft = serialized.formDraft && isAskFormDraft(serialized.formDraft) ? serialized.formDraft : undefined;
+		const incomingDraft = serialized.formDraft && isAskFormDraft(serialized.formDraft)
+			? copyAskFormDraft(serialized.formDraft)
+			: undefined;
 		const existing = this.requests.get(serialized.requestId);
 		if (existing) {
 			if (existing.status !== 'pending') return;
@@ -918,7 +946,7 @@ export class PromptBus {
 				formDraft: incomingDraft ?? existing.formDraft
 			};
 			if (incomingDraft) {
-				this.formDrafts.set(serialized.requestId, copyAskFormDraft(incomingDraft));
+				this.formDrafts.set(serialized.requestId, incomingDraft);
 			}
 			this.requests.set(serialized.requestId, enriched);
 			this.notifySubscribers();
@@ -931,7 +959,7 @@ export class PromptBus {
 			status: 'pending'
 		};
 		if (incomingDraft) {
-			this.formDrafts.set(serialized.requestId, copyAskFormDraft(incomingDraft));
+			this.formDrafts.set(serialized.requestId, incomingDraft);
 		}
 		this.requests.set(serialized.requestId, request);
 		this.saveToStorage();
@@ -1073,13 +1101,23 @@ export class PromptBus {
 		for (const item of pendings) {
 			if (!item?.requestId || !item?.projectId) continue;
 			if (this.isClosed(item.requestId)) continue;
+			const incomingDraft = item.formDraft && isAskFormDraft(item.formDraft)
+				? copyAskFormDraft(item.formDraft)
+				: undefined;
 			const existing = this.requests.get(item.requestId);
 			if (!existing) {
-				this.requests.set(item.requestId, { ...item, status: 'pending' });
+				const request: PromptRequest = {
+					...item,
+					...(incomingDraft ? { formDraft: incomingDraft } : { formDraft: undefined }),
+					status: 'pending'
+				};
+				this.requests.set(item.requestId, request);
+				if (incomingDraft) this.formDrafts.set(item.requestId, incomingDraft);
 				changed = true;
 			} else if (existing.status === 'pending') {
 				let updated: PromptRequest = { ...existing };
 				let itemChanged = false;
+				const storedDraft = this.formDrafts.get(item.requestId);
 				if (item.questions && (!existing.questions || existing.questions.length === 0)) {
 					updated = {
 						...updated,
@@ -1096,13 +1134,13 @@ export class PromptBus {
 						...updated,
 						method: item.method ?? updated.method,
 						form: item.form,
-						formDraft: item.formDraft && isAskFormDraft(item.formDraft) ? item.formDraft : updated.formDraft
+						formDraft: storedDraft ?? incomingDraft ?? updated.formDraft
 					};
 					itemChanged = true;
 				}
-				if (item.formDraft && isAskFormDraft(item.formDraft) && !this.formDrafts.has(item.requestId)) {
-					this.formDrafts.set(item.requestId, copyAskFormDraft(item.formDraft));
-					updated.formDraft = copyAskFormDraft(item.formDraft);
+				if (incomingDraft && !storedDraft) {
+					this.formDrafts.set(item.requestId, incomingDraft);
+					updated.formDraft = incomingDraft;
 					itemChanged = true;
 				}
 				if (itemChanged) {
@@ -1117,6 +1155,69 @@ export class PromptBus {
 		}
 	}
 
+	private scheduleDraftSync(): void {
+		const now = Date.now();
+		if (this.draftDeadline === 0) this.draftDeadline = now + DRAFT_SYNC_MAX_WAIT_MS;
+		this.cancelDraftTimer?.();
+		const delay = Math.max(0, Math.min(DRAFT_SYNC_DELAY_MS, this.draftDeadline - now));
+		const timer = setTimeout(() => this.flushDraftSync(), delay);
+		this.cancelDraftTimer = () => clearTimeout(timer);
+	}
+
+	private cancelDraftTimerIfIdle(): void {
+		if (this.draftBroadcasts.size > 0 || this.draftStorageDirty) return;
+		this.cancelDraftTimer?.();
+		this.cancelDraftTimer = undefined;
+		this.draftDeadline = 0;
+	}
+
+	/** Diffonde e persiste l'ultima bozza di ogni richiesta in attesa, una volta sola. */
+	private flushDraftSync(): void {
+		this.cancelDraftTimer?.();
+		this.cancelDraftTimer = undefined;
+		this.draftDeadline = 0;
+		const ids = [...this.draftBroadcasts];
+		this.draftBroadcasts.clear();
+		for (const requestId of ids) {
+			// Una voce chiusa o staccata nel frattempo non riceve bozze tardive.
+			if (this.isClosed(requestId)) continue;
+			const req = this.requests.get(requestId);
+			if (req && req.status !== 'pending') continue;
+			const draft = this.formDrafts.get(requestId) ?? req?.formDraft;
+			if (!draft) continue;
+			void this.broadcastFn(PROMPT_BUS_DRAFT_EVENT, {
+				requestId,
+				draft,
+				owner: req?.owner ?? null
+			});
+		}
+		if (this.draftStorageDirty) this.saveToStorage();
+	}
+
+	/** Alla perdita di visibilita' o alla chiusura si porta fuori subito l'ultima bozza. */
+	private attachLifecycleFlush(): void {
+		if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+		const win = window;
+		const flush = () => {
+			if (this.draftBroadcasts.size === 0 && !this.draftStorageDirty) return;
+			this.flushDraftSync();
+		};
+		win.addEventListener('pagehide', flush);
+		win.addEventListener('beforeunload', flush);
+		this.lifecycleCleanup.push(() => {
+			win.removeEventListener('pagehide', flush);
+			win.removeEventListener('beforeunload', flush);
+		});
+		if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+			const doc = document;
+			const onVisibility = () => {
+				if (doc.visibilityState === 'hidden') flush();
+			};
+			doc.addEventListener('visibilitychange', onVisibility);
+			this.lifecycleCleanup.push(() => doc.removeEventListener('visibilitychange', onVisibility));
+		}
+	}
+
 	private saveToStorage(): void {
 		try {
 			const pendings = this.getPendings().map((r) => this.serialize(r, true));
@@ -1125,6 +1226,8 @@ export class PromptBus {
 			} else {
 				this.storage.setItem(this.storageKey, JSON.stringify(pendings));
 			}
+			this.draftStorageDirty = false;
+			this.cancelDraftTimerIfIdle();
 		} catch (err) {
 			console.warn('PromptBus: salvataggio su storage fallito', err);
 		}
@@ -1145,13 +1248,17 @@ export class PromptBus {
 				if (item.deadline && now > item.deadline + 60_000) continue;
 
 				if (!this.requests.has(item.requestId)) {
+					const restoredDraft = item.formDraft && isAskFormDraft(item.formDraft)
+						? copyAskFormDraft(item.formDraft)
+						: undefined;
 					const req: PromptRequest = {
 						...item,
+						...(restoredDraft ? { formDraft: restoredDraft } : {}),
 						status: 'pending'
 					};
 					this.requests.set(item.requestId, req);
-					if (item.formDraft && isAskFormDraft(item.formDraft)) {
-						this.formDrafts.set(item.requestId, copyAskFormDraft(item.formDraft));
+					if (restoredDraft) {
+						this.formDrafts.set(item.requestId, restoredDraft);
 					}
 				}
 			}

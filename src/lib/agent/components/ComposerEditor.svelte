@@ -52,6 +52,16 @@
 	};
 
 	const RECOGNIZE_IDLE_MS = 300;
+	// Il riconoscimento incrementale guarda solo l'intorno del cursore: un
+	// riferimento o un suggerimento non puo' nascere a migliaia di caratteri
+	// di distanza da li' senza che il testo sia gia' stato visitato prima.
+	const INCREMENTAL_SCAN_LOOKBACK = 512;
+	const INCREMENTAL_SCAN_LOOKAHEAD = 128;
+	const INCREMENTAL_SCAN_MAX_EXTRA = 512;
+	const WORD_CHAR = /[\p{L}\p{N}_]/u;
+	// Il trigger e' sempre in coda al testo prima del cursore: leggere l'intero
+	// nodo a ogni tasto su un prompt lungo copiava e rileggeva tutto il testo.
+	const TRIGGER_LOOKBEHIND = 512;
 
 	interface SavedSelection {
 		anchorPath: number[];
@@ -116,7 +126,16 @@
 	// Badge trascinato dentro l'editor per spostarlo senza cambiare identita'.
 	let draggingBadge: HTMLElement | null = null;
 	let recognizeTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingRecognizeAnchor: { node: Text; offset: number } | null = null;
 	let quoteMeasureFrame = 0;
+	// La maggior parte delle bozze non ha citazioni a blocco: senza questo
+	// segnale ogni ridimensionamento dell'editor scandiva il DOM e misurava
+	// overflow che non esistevano.
+	let hasQuoteBlocks = false;
+	// Contenuto arrivato per via programmatica (bozza riletta, allegati
+	// cambiati): il primo giro di riconoscimento torna completo, poi si
+	// riprende il percorso incrementale intorno al cursore.
+	let needsFullRecognize = false;
 
 	const attachmentList = $derived<ComposerAttachment[]>(attachments ?? []);
 	const inlineFeatures = $derived(attachments !== undefined);
@@ -142,6 +161,8 @@
 			isComposing = false;
 			armedSlot = null;
 			draggingBadge = null;
+			hasQuoteBlocks = false;
+			needsFullRecognize = false;
 			sync();
 		}
 	}
@@ -163,6 +184,8 @@
 		// ripristinata): la composizione in corso non puo' piu' chiudersi.
 		isComposing = false;
 		armedSlot = null;
+		hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
+		needsFullRecognize = segs.length > 0;
 		refreshAllAttachmentBadges(attachmentList);
 		scheduleQuoteMeasurements();
 		sync();
@@ -345,6 +368,9 @@
 		range.deleteContents();
 		const scratch = document.createElement('div');
 		renderSegmentsToDom(segs, scratch);
+		// I soli nodi appena inseriti possono contenere nuovi riferimenti: il
+		// resto della bozza lunga non viene riletto a ogni inserimento.
+		const insertedTexts = collectEditableTextNodes(scratch);
 		const last = scratch.lastChild;
 		const frag = document.createDocumentFragment();
 		frag.append(...Array.from(scratch.childNodes));
@@ -353,9 +379,24 @@
 			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
 			else caretAfterNode(last);
 		}
-		if (inlineFeatures) recognizeInline(true);
+		hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
+		if (inlineFeatures) recognizeInsertedNodes(insertedTexts);
 		scheduleQuoteMeasurements();
 		sync();
+	}
+
+	function recognizeInsertedNodes(nodes: readonly Text[]): boolean {
+		if (!editorEl || nodes.length === 0) return false;
+		// Con il contesto immagini il riconoscimento degli ordinali nudi cambia
+		// anche per il testo gia' presente: li' serve il giro completo, come
+		// prima, per non perdere i riferimenti gia' scritti.
+		if (hasImageContext()) return recognizeInline(true, true);
+		let changed = false;
+		for (const textNode of nodes) {
+			if (scanTextNode(textNode, true, true, false)) changed = true;
+		}
+		if (changed) decorateSuggestionSpans();
+		return changed;
 	}
 
 	/**
@@ -429,6 +470,7 @@
 		if (!range) return;
 		range.deleteContents();
 		const block = createQuoteBlockElement(text);
+		hasQuoteBlocks = true;
 		const br = document.createElement('br');
 		const frag = document.createDocumentFragment();
 		frag.appendChild(block);
@@ -534,10 +576,13 @@
 	}
 
 	function scheduleQuoteMeasurements(): void {
+		if (!editorEl || !hasQuoteBlocks) return;
 		const run = () => {
 			quoteMeasureFrame = 0;
 			if (!editorEl) return;
-			for (const el of Array.from(editorEl.querySelectorAll<HTMLElement>('.composer-quote-block'))) {
+			const blocks = editorEl.querySelectorAll<HTMLElement>('.composer-quote-block');
+			hasQuoteBlocks = blocks.length > 0;
+			for (const el of Array.from(blocks)) {
 				measureQuoteBlockOverflow(el);
 				decorateQuoteAccessibility(el);
 			}
@@ -566,16 +611,34 @@
 			clearTimeout(recognizeTimer);
 			recognizeTimer = null;
 		}
+		pendingRecognizeAnchor = null;
 	}
 
 	function scheduleRecognize(): void {
 		if (!inlineFeatures || disabled) return;
 		clearRecognizeTimer();
+		const sel = window.getSelection();
+		if (
+			sel &&
+			sel.rangeCount > 0 &&
+			sel.isCollapsed &&
+			sel.anchorNode?.nodeType === Node.TEXT_NODE &&
+			editorEl?.contains(sel.anchorNode)
+		) {
+			pendingRecognizeAnchor = { node: sel.anchorNode as Text, offset: sel.anchorOffset };
+		}
 		recognizeTimer = setTimeout(() => {
 			recognizeTimer = null;
+			const target = pendingRecognizeAnchor;
+			pendingRecognizeAnchor = null;
 			if (!editorEl || isComposing) return;
 			if (!editorEl.contains(document.activeElement)) return;
-			if (recognizeInline(true, false)) sync();
+			if (needsFullRecognize) {
+				needsFullRecognize = false;
+				if (recognizeInline(true, false)) sync();
+				return;
+			}
+			if (recognizeInlineAtCaret(true, false, target)) sync();
 		}, RECOGNIZE_IDLE_MS);
 	}
 
@@ -769,6 +832,106 @@
 		return /\b(immagine|foto|schermata|allegato)\b/iu.test(editorEl.textContent ?? '');
 	}
 
+	function suggestionStillValid(span: HTMLElement): boolean {
+		const trimmed = (span.textContent ?? '').trim();
+		const matches = findReferenceMatches(trimmed, attachmentList, { allowEnd: true });
+		return matches.some(
+			(match) => match.kind === 'suggest' && match.start === 0 && match.end === trimmed.length
+		);
+	}
+
+	/** Presenza di caratteri senza concatenare l'intero testo della bozza. */
+	function hasAnyText(node: Node): boolean {
+		if (node.nodeType === Node.TEXT_NODE) return (node as Text).length > 0;
+		for (let child = node.firstChild; child; child = child.nextSibling) {
+			if (hasAnyText(child)) return true;
+		}
+		return false;
+	}
+
+	function collectEditableTextNodes(root: Node): Text[] {
+		const nodes: Text[] = [];
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		let current = walker.nextNode();
+		while (current) {
+			const textNode = current as Text;
+			const parentEl = textNode.parentElement;
+			if (parentEl && !parentEl.closest('[data-kind], [data-suggest], [contenteditable="false"]')) {
+				nodes.push(textNode);
+			}
+			current = walker.nextNode();
+		}
+		return nodes;
+	}
+
+	/**
+	 * Riconosce i riferimenti in un nodo di testo. Con `focus` limita la
+	 * scansione all'intorno del cursore: su un prompt lungo il costo per
+	 * tasto non cresce con la lunghezza dell'intero messaggio.
+	 */
+	function scanTextNode(
+		textNode: Text,
+		force: boolean,
+		allowBareOrdinalEnd: boolean,
+		imageContext: boolean,
+		focus?: number
+	): boolean {
+		if (!textNode.isConnected) return false;
+		const data = textNode.data;
+		if (!data) return false;
+		const atBoundary = boundaryAfterTextNode(textNode);
+		const allowEnd = force || atBoundary;
+		const allowBare = allowBareOrdinalEnd || atBoundary || imageContext;
+		let start = 0;
+		let end = data.length;
+		let windowed = false;
+		if (focus !== undefined) {
+			// Un nome di allegato puo' essere piu' lungo della finestra fissa:
+			// allarga l'occhiata indietro quanto il nome piu' lungo disponibile.
+			let maxName = 0;
+			for (const attachment of attachmentList) {
+				const length = attachment.name?.trim().length ?? 0;
+				if (length > maxName) maxName = length;
+			}
+			const lookback = Math.max(INCREMENTAL_SCAN_LOOKBACK, maxName + 64);
+			if (data.length > lookback) {
+				windowed = true;
+				start = Math.max(0, focus - lookback);
+				if (start > 0) {
+					// Arretra fino a un confine di parola per non tagliare un
+					// riferimento a meta'; se la parola e' lunghissima si torna al
+					// nodo intero invece di accettare un confine falso.
+					const floor = Math.max(0, start - INCREMENTAL_SCAN_MAX_EXTRA);
+					while (start > floor && WORD_CHAR.test(data[start - 1] ?? '')) start--;
+					if (start > 0 && WORD_CHAR.test(data[start - 1] ?? '')) start = 0;
+				}
+				end = Math.min(data.length, focus + INCREMENTAL_SCAN_LOOKAHEAD);
+				// Include il delimitatore dopo il cursore, cosi' un match a fine
+				// finestra non viene scambiato per la fine del testo.
+				if (end < data.length) end = Math.min(data.length, end + 1);
+				if (start === 0 && end >= data.length) windowed = false;
+			}
+		}
+		const piece = windowed ? data.slice(start, end) : data;
+		const matches = findReferenceMatches(piece, attachmentList, {
+			allowEnd,
+			allowBareOrdinalEnd: allowBare
+		});
+		if (matches.length === 0) return false;
+		const absolute: ReferenceMatch[] = [];
+		for (const match of matches) {
+			if (windowed) {
+				if (match.start === 0 && start > 0 && WORD_CHAR.test(data[start - 1] ?? '')) continue;
+				if (end < data.length && match.end === piece.length && WORD_CHAR.test(data[end] ?? '')) continue;
+			}
+			absolute.push(
+				start === 0 ? match : { ...match, start: match.start + start, end: match.end + start }
+			);
+		}
+		if (absolute.length === 0) return false;
+		return applyMatchesToTextNode(textNode, absolute);
+	}
+
 	/**
 	 * Riconoscimento in tempo reale: badge per ordinali/name certi, posti
 	 * tratteggiati per ordinali senza foto, sottolineatura per i dubbi.
@@ -783,40 +946,105 @@
 		// 1. I suggerimenti ancora validi restano; gli altri tornano testo.
 		const existing = Array.from(editorEl.querySelectorAll<HTMLElement>('[data-suggest]'));
 		for (const span of existing) {
-			const trimmed = (span.textContent ?? '').trim();
-			const matches = findReferenceMatches(trimmed, attachmentList, { allowEnd: true });
-			const stillSuggest = matches.some(
-				(match) => match.kind === 'suggest' && match.start === 0 && match.end === trimmed.length
-			);
-			if (!stillSuggest) unwrapSuggestionSpan(span);
+			if (!suggestionStillValid(span)) unwrapSuggestionSpan(span);
 		}
 
 		// 2. Elenca i nodi di testo fuori da badge e suggerimenti, poi li
 		//    trasforma dal fondo: gli indici dei nodi precedenti restano validi.
-		const nodes: Text[] = [];
-		const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
-		let current = walker.nextNode();
-		while (current) {
-			const textNode = current as Text;
-			const parentEl = textNode.parentElement;
-			if (parentEl && !parentEl.closest('[data-kind], [data-suggest], [contenteditable="false"]')) {
-				nodes.push(textNode);
-			}
-			current = walker.nextNode();
-		}
+		const nodes = collectEditableTextNodes(editorEl);
 		let changed = false;
 		const imageContext = force ? hasImageContext() : false;
 		for (let i = nodes.length - 1; i >= 0; i--) {
-			const textNode = nodes[i];
-			if (!textNode.isConnected) continue;
-			const atBoundary = boundaryAfterTextNode(textNode);
-			const allowEnd = force || atBoundary;
-			const matches = findReferenceMatches(textNode.data, attachmentList, {
-				allowEnd,
-				allowBareOrdinalEnd: allowBareOrdinalEnd || atBoundary || imageContext
-			});
-			if (matches.length === 0) continue;
-			if (applyMatchesToTextNode(textNode, matches)) changed = true;
+			if (scanTextNode(nodes[i], force, allowBareOrdinalEnd, imageContext)) changed = true;
+		}
+		if (changed) decorateSuggestionSpans();
+		return changed;
+	}
+
+	function adjacentTextSibling(node: Node, after: boolean): Text | null {
+		let current = after ? node.nextSibling : node.previousSibling;
+		while (current) {
+			if (current.nodeType === Node.TEXT_NODE) {
+				const text = current as Text;
+				if (text.data) return text;
+				current = after ? current.nextSibling : current.previousSibling;
+				continue;
+			}
+			// Un elemento (badge, citazione, blocco) confina il testo: non
+			// attraversarlo, altrimenti si tornerebbe a scandire il documento.
+			return null;
+		}
+		return null;
+	}
+
+	/**
+	 * Percorso per tasto: valida solo il suggerimento sotto il cursore e
+	 * riconosce i riferimenti nel nodo di testo intorno al cursore e nei due
+	 * nodi adiacenti. Se la selezione non indica un nodo di testo si ripiega
+	 * sulla scansione completa, come per incolla, blur e Invio.
+	 */
+	function recognizeInlineAtCaret(
+		force = false,
+		allowBareOrdinalEnd = false,
+		target?: { node: Text; offset: number } | null
+	): boolean {
+		if (!editorEl || disabled || !inlineFeatures || isComposing) return false;
+		let focusNode: Text;
+		let focusOffset: number;
+		let suggest: HTMLElement | null = null;
+		if (target && target.node.isConnected && editorEl.contains(target.node)) {
+			focusNode = target.node;
+			focusOffset = target.offset;
+			suggest = focusNode.parentElement?.closest<HTMLElement>('[data-suggest]') ?? null;
+		} else {
+			const sel = window.getSelection();
+			if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+			const anchor = sel.anchorNode;
+			if (!anchor || !editorEl.contains(anchor)) return false;
+			const anchorEl = anchor instanceof Element ? anchor : anchor.parentElement;
+			suggest = anchorEl?.closest<HTMLElement>('[data-suggest]') ?? null;
+			if (anchor.nodeType !== Node.TEXT_NODE) {
+				if (suggest && editorEl.contains(suggest) && !suggestionStillValid(suggest)) {
+					unwrapSuggestionSpan(suggest);
+				}
+				return recognizeInline(force, allowBareOrdinalEnd);
+			}
+			focusNode = anchor as Text;
+			focusOffset = sel.anchorOffset;
+		}
+		if (suggest && editorEl.contains(suggest) && !suggestionStillValid(suggest)) {
+			unwrapSuggestionSpan(suggest);
+		}
+		if (!focusNode.isConnected) return false;
+		const focusParent = focusNode.parentElement;
+		if (focusParent?.closest('[data-kind], [data-suggest], [contenteditable="false"]')) return false;
+
+		// Un suggerimento adiacente puo' essere stato toccato da una
+		// cancellazione che ha lasciato il cursore fuori dal suo span.
+		for (const sibling of [focusNode.previousElementSibling, focusNode.nextElementSibling]) {
+			if (sibling?.matches('[data-suggest]') && !suggestionStillValid(sibling as HTMLElement)) {
+				unwrapSuggestionSpan(sibling as HTMLElement);
+			}
+		}
+
+		let changed = false;
+		const imageContext = force ? hasImageContext() : false;
+		if (scanTextNode(focusNode, force, allowBareOrdinalEnd, imageContext, focusOffset)) changed = true;
+		const previous = adjacentTextSibling(focusNode, false);
+		if (
+			previous &&
+			!previous.parentElement?.closest('[data-kind], [data-suggest], [contenteditable="false"]')
+		) {
+			if (scanTextNode(previous, force, allowBareOrdinalEnd, imageContext, previous.data.length)) {
+				changed = true;
+			}
+		}
+		const next = adjacentTextSibling(focusNode, true);
+		if (
+			next &&
+			!next.parentElement?.closest('[data-kind], [data-suggest], [contenteditable="false"]')
+		) {
+			if (scanTextNode(next, force, allowBareOrdinalEnd, imageContext, 0)) changed = true;
 		}
 		if (changed) decorateSuggestionSpans();
 		return changed;
@@ -967,6 +1195,7 @@
 		fillPasteFragment(segs, scratch);
 		const html = scratch.innerHTML;
 		if (html && document.execCommand('insertHTML', false, html)) {
+			hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
 			refreshAllAttachmentBadges(attachmentList);
 			scheduleQuoteMeasurements();
 			return;
@@ -982,6 +1211,7 @@
 			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
 			else caretAfterNode(last);
 		}
+		hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
 		refreshAllAttachmentBadges(attachmentList);
 		scheduleQuoteMeasurements();
 	}
@@ -1043,7 +1273,12 @@
 	function handleInput(e: Event) {
 		const composing = isComposing || Boolean((e as InputEvent).isComposing);
 		if (!composing && inlineFeatures) {
-			recognizeInline(false);
+			if (needsFullRecognize) {
+				needsFullRecognize = false;
+				recognizeInline(false);
+			} else {
+				recognizeInlineAtCaret();
+			}
 		}
 		sync();
 		if (!composing) scheduleRecognize();
@@ -1388,12 +1623,15 @@
 
 	function sync() {
 		if (!editorEl) return;
-		// Pulizia nodi vuoti residui
-		if (!editorEl.textContent && !editorEl.querySelector('[data-kind]') && editorEl.innerHTML) {
-			editorEl.innerHTML = '';
+		// Solo presenza di testo, senza concatenare l'intera bozza a ogni tasto:
+		// `textContent` su un prompt lungo copiava tutto il testo piu' volte.
+		if (hasAnyText(editorEl)) {
+			isBlank = false;
+		} else {
+			const hasBadge = editorEl.querySelector('[data-kind]') !== null;
+			if (!hasBadge && editorEl.innerHTML) editorEl.innerHTML = '';
+			isBlank = !hasBadge;
 		}
-
-		isBlank = !editorEl.textContent && !editorEl.querySelector('[data-kind]');
 		onInput?.();
 
 		publishTrigger(readTrigger());
@@ -1415,21 +1653,30 @@
 		if (!node || node.nodeType !== Node.TEXT_NODE || !editorEl.contains(node)) return null;
 
 		const fullText = node.textContent ?? '';
-		const before = fullText.slice(0, sel.anchorOffset);
+		const offset = sel.anchorOffset;
+		const sliceStart = Math.max(0, offset - TRIGGER_LOOKBEHIND);
+		const before = fullText.slice(sliceStart, offset);
 
 		let kind: ComposerTriggerKind | null = null;
 		let query = '';
 		for (const candidate of triggers as ComposerTriggerKind[]) {
 			const match = before.match(TRIGGER_PATTERNS[candidate]);
-			if (match) {
-				kind = candidate;
-				query = match[1];
-				break;
+			if (!match) continue;
+			// `^` nella fetta vale solo se anche nel testo vero inizio o spazio.
+			if (
+				match.index === 0 &&
+				sliceStart > 0 &&
+				!/[\s\u00A0]/.test(fullText[sliceStart - 1] ?? '')
+			) {
+				continue;
 			}
+			kind = candidate;
+			query = match[1];
+			break;
 		}
 		if (!kind) return null;
 
-		const start = sel.anchorOffset - query.length - 1;
+		const start = offset - query.length - 1;
 		if (dismissedTrigger && dismissedTrigger.node === node && dismissedTrigger.start === start) {
 			return null;
 		}
@@ -1458,6 +1705,9 @@
 			let changed = refreshAllAttachmentBadges(list);
 			if (inlineFeatures && editorEl) {
 				if (recognizeInline(false)) changed = true;
+				// Se il riconoscimento non aveva il cursore nell'editor, il
+				// prossimo input o pausa rilegge tutto il testo una volta.
+				needsFullRecognize = true;
 			}
 			if (changed) sync();
 		});
@@ -1467,7 +1717,9 @@
 	$effect(() => {
 		const el = editorEl;
 		if (!el || typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => scheduleQuoteMeasurements());
+		const observer = new ResizeObserver(() => {
+			if (hasQuoteBlocks) scheduleQuoteMeasurements();
+		});
 		observer.observe(el);
 		return () => {
 			observer.disconnect();
@@ -1593,7 +1845,7 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		word-break: break-word;
-		transition: line-height var(--dur-base) var(--ease-out);
+		transition: line-height var(--dur-gesture, 150ms) var(--ease-out);
 	}
 
 	/* Un badge grande (testo della stessa taglia del testo e padding interno)
@@ -1763,7 +2015,12 @@
 		}
 	}
 
-	:global(:root[data-animations='false']) .composer-editable {
+	:global(:root[data-animations='false']) .composer-editable,
+	:global(:root[data-animations='false']) .composer-editor-wrapper,
+	:global(:root[data-animations='false']) .composer-editable :global(.chat-badge--attachment),
+	:global(:root[data-animations='false']) .composer-editable :global(.chat-badge--ref),
+	:global(:root[data-animations='false']) .composer-editable :global(.chat-badge--quote),
+	:global(:root[data-animations='false']) .composer-editable :global(.composer-quote-block) {
 		transition: none;
 	}
 </style>

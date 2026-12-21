@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { onDestroy, onMount, untrack } from 'svelte';
+	import { flip } from 'svelte/animate';
+	import { selectionRail } from '#lib/ui/selectionRail.ts';
+	import { revealEase } from '#lib/agent/motion.ts';
 	import * as monaco from 'monaco-editor';
 	import {
 		disposeFileModel,
@@ -35,6 +38,7 @@
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import { lexMarkdown } from '#lib/agent/markdown.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { renderMermaidSvg, isMermaidFileName, computeMermaidPreviewState } from '#lib/mermaidSvg.ts';
@@ -43,8 +47,9 @@
 	import { IS_MAC, REVEAL_LABEL } from '#lib/utils/platform.ts';
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
-	import { registerEditorDirty, registerEditorSaveAll } from './editorActivity.svelte.ts';
+	import { getDirtyFilesForProject, registerEditorDirty, registerEditorSaveAll } from './editorActivity.svelte.ts';
 	import {
+		IconCheck,
 		IconChevronLeft,
 		IconChevronRight,
 		IconClose,
@@ -97,6 +102,7 @@
 		gitHeadContent: string | null;
 		currentText: string;
 		decorationIds: string[];
+		checkAfterSave?: boolean;
 	}
 
 	/** `code` mostra solo Monaco, `split` Monaco piu' anteprima, `preview` solo
@@ -110,7 +116,12 @@
 	let container = $state<HTMLElement>();
 	let diffContainer = $state<HTMLElement>();
 	let splitContainer = $state<HTMLElement>();
-	let dirtyFiles = $state<Record<string, boolean>>({});
+	// I modelli Monaco sopravvivono allo smontaggio della superficie.
+	// Anche una scheda in secondo piano va protetta prima di riattivarla.
+	const mountedRoot = untrack(() => projectPath);
+	let dirtyFiles = $state<Record<string, boolean>>(Object.fromEntries(
+		getDirtyFilesForProject(mountedRoot).map(path => [fileKey(mountedRoot, path), true])
+	));
 	/** TM-9: `file_write` in corso per scheda; il segno resta finche' non risolve. */
 	let savingFiles = $state<Record<string, boolean>>({});
 	let diskConflicts = $state<Record<string, { diskContent: string }>>({});
@@ -140,7 +151,8 @@
 	let loading = $state(false);
 	let showDiff = $state(false);
 
-	let initialContent = '';
+	let savedKey = $state<string | null>(null);
+	let savedTimer: ReturnType<typeof setTimeout>;
 	let gitHeadContent = $state<string | null>(null);
 	let currentText = $state('');
 	let diffEditorInstance: any = null;
@@ -384,6 +396,13 @@
 	async function syncFileFromDisk(project: string, targetPath: string, targetKey: string, state: FileState) {
 		const abs = joinProjectPath(project, targetPath);
 
+		// Un evento del watcher puo' precedere la risposta di file_write.
+		// Non ricaricare il buffer mentre l'utente scrive o annulla modifiche.
+		if (savingFiles[targetKey]) {
+			state.checkAfterSave = true;
+			return;
+		}
+		const baseline = state.initialContent;
 		// Rilettura da disco
 		let diskContent: string | null = null;
 		let readFailure: 'missing' | 'unreachable' | null = null;
@@ -398,6 +417,12 @@
 			readFailure = classifyFileReadFailure(error);
 		}
 
+		if (fileStates.get(targetKey) !== state) return;
+		if (savingFiles[targetKey]) {
+			state.checkAfterSave = true;
+			return;
+		}
+		if (baseline !== state.initialContent) return;
 		clearUnverified(targetKey);
 
 		const currentContent = getCurrentFileContent(abs) ?? state.currentText;
@@ -429,7 +454,6 @@
 			state.initialContent = newContent;
 			state.currentText = newContent;
 			if (targetPath === filePath && project === projectPath) {
-				initialContent = newContent;
 				currentText = newContent;
 			}
 			updateFileModelContent(abs, newContent);
@@ -542,7 +566,6 @@
 			state.initialContent = content;
 			state.currentText = content;
 			if (targetPath === filePath) {
-				initialContent = content;
 				currentText = content;
 			}
 			updateFileModelContent(abs, content);
@@ -568,9 +591,7 @@
 		const state = fileStates.get(targetKey);
 		if (state && conflict) {
 			state.initialContent = conflict.diskContent;
-			if (targetPath === filePath) {
-				initialContent = conflict.diskContent;
-			}
+			state.currentText = getCurrentFileContent(joinProjectPath(projectPath, targetPath)) ?? state.currentText;
 			setDirty(targetKey, state.currentText !== state.initialContent);
 		}
 		const { [targetKey]: _, ...remaining } = diskConflicts;
@@ -662,12 +683,11 @@
 		openFileModel(joinProjectPath(project, path), state.initialContent, languageForFile(path, state.initialContent));
 
 		const content = getCurrentFileContent(joinProjectPath(project, path)) ?? state.currentText;
-		if (isFresh) {
+		if (isFresh && !dirtyFiles[key]) {
 			// All'apertura da disco il testo effettivo istanziato nel modello fa da baseline canonica,
 			// prevenendo falsi dirty se Monaco effettua normalizzazioni interne.
 			state.initialContent = content;
 		}
-		initialContent = state.initialContent;
 		gitHeadContent = state.gitHeadContent;
 		state.currentText = content;
 		currentText = content;
@@ -756,7 +776,7 @@
 					targetState.decorationIds = updateGutterDecorations(
 						editor,
 						targetState.gitHeadContent,
-						targetState.currentText,
+						getCurrentFileContent(joinProjectPath(project, path)) ?? targetState.currentText,
 						targetState.decorationIds
 					);
 				}
@@ -988,17 +1008,25 @@
 			const targetKey = loadedKey;
 			const state = fileStates.get(targetKey);
 			if (!state) return;
-			const abs = joinProjectPath(projectPath, filePath);
-			const value = getCurrentFileContent(abs) ?? '';
-			state.currentText = value;
-			currentText = value;
-			setDirty(targetKey, value !== state.initialContent);
+			const model = editor?.getModel();
+			if (!model || targetKey !== fileKey(projectPath, filePath)) return;
+			if (savedKey === targetKey) savedKey = null;
+			// Una lunghezza diversa basta a riconoscere una modifica. In codice puro
+			// evitiamo di ricostruire l'intero file ad ogni tasto. A parita' di
+			// lunghezza serve il confronto esatto (sostituzione, annulla, BOM).
+			const differentLength = model.getValueLength(undefined, true) !== state.initialContent.length;
+			if (!differentLength || previewCapable) {
+				state.currentText = model.getValue(undefined, true);
+				currentText = state.currentText;
+			}
+			setDirty(targetKey, differentLength || state.currentText !== state.initialContent);
 
 			// Debounce (~150 ms) per evitare di ricalcolare il diff riga per riga a ogni tasto premuto
 			scheduleGutterDecorations(() => {
 				if (loadedKey !== targetKey) return;
 				const currentState = fileStates.get(targetKey);
-				if (!currentState || !editor) return;
+				if (!currentState || !editor || editor.getModel() !== model) return;
+				currentState.currentText = model.getValue(undefined, true);
 				currentState.decorationIds = updateGutterDecorations(
 					editor,
 					currentState.gitHeadContent,
@@ -1026,7 +1054,7 @@
 		if (!host || !showDiff || !filePath) return;
 		disposeDiff();
 		const original = diffOriginalOverride ?? gitHeadContent ?? '';
-		const modified = diffModifiedOverride ?? currentText;
+		const modified = diffModifiedOverride ?? getCurrentFileContent(joinProjectPath(projectPath, filePath)) ?? currentText;
 		const diffInst = createDiffEditorInstance(
 			host,
 			original,
@@ -1101,6 +1129,7 @@
 	});
 
 	onDestroy(() => {
+		clearTimeout(savedTimer);
 		clearGutterDebounce();
 		disposeDiff();
 		stopResize();
@@ -1118,13 +1147,13 @@
 		if (readOnly) return;
 		if (!targetPath || !projectPath || isImageFile(targetPath) || isPdfFile(targetPath)) return;
 		const key = fileKey(projectPath, targetPath);
+		if (savingFiles[key]) return;
 		// Protezione assoluta: mai salvare file rifiutati (es. troppo grandi o binari)
 		// per evitare sovrascritture distruttive su disco con contenuto vuoto.
 		if (loadErrors[key] === 'too_large' || loadErrors[key] === 'binary') return;
 		const state = fileStates.get(key);
-		if (!state) return;
 		const abs = joinProjectPath(projectPath, targetPath);
-		const content = getCurrentFileContent(abs) ?? state.currentText;
+		const content = getCurrentFileContent(abs) ?? state?.currentText;
 		if (content === null || content === undefined) return;
 		// Un salvataggio su un'altra macchina non è confermato dal disco locale:
 		// l'esito lo dà solo la destinazione (IMP-006).
@@ -1140,22 +1169,31 @@
 		try {
 			await invoke('file_write', { projectPath, rel: targetPath, content });
 			if (op !== null) machineFeedback.confirm(op);
-			state.initialContent = content;
-			state.currentText = content;
-			if (targetPath === filePath) {
-				initialContent = content;
-				currentText = content;
+			if (fileStates.get(key) !== state) return;
+			// Il disco conferma la versione inviata, non le battute successive.
+			const live = getCurrentFileContent(abs) ?? state?.currentText ?? content;
+			if (state) {
+				state.initialContent = content;
+				state.currentText = live;
 			}
-			setDirty(key, false);
+			if (loadedKey === key) {
+				currentText = live;
+			}
+			setDirty(key, live !== content);
+			if (live === content && !closing && editorRoot?.isConnected) {
+				clearTimeout(savedTimer);
+				savedKey = key;
+				savedTimer = setTimeout(() => (savedKey = null), 1200);
+			}
 			delete diskConflicts[key];
 			delete loadErrors[key];
 			clearUnverified(key);
-			if (targetPath === filePath && editor) {
+			if (state && loadedKey === key && editor) {
 				clearGutterDebounce();
 				state.decorationIds = updateGutterDecorations(
 					editor,
 					state.gitHeadContent,
-					content,
+					live,
 					state.decorationIds
 				);
 			}
@@ -1167,12 +1205,15 @@
 			if (op !== null) machineFeedback.fail(op, String(error));
 		} finally {
 			setSaving(key, false);
+			if (state?.checkAfterSave && fileStates.get(key) === state && editorRoot?.isConnected) {
+				state.checkAfterSave = false;
+				void syncFileFromDisk(mountedRoot, targetPath, key, state);
+			}
 		}
 	}
 
 	async function saveCurrentFile() {
 		if (!filePath || activeFileError) return;
-		if (savingFiles[fileKey(projectPath, filePath)] === true) return;
 		await saveFileByPath(filePath);
 	}
 
@@ -1195,54 +1236,85 @@
 		if (projectStore.activeId) projectStore.openFile(projectStore.activeId, path);
 	}
 
-	function closeFile(path = filePath) {
-		if (!path || !projectPath || !projectStore.activeId) return;
-		const key = fileKey(projectPath, path);
-		if (path === filePath) {
+	type CloseRequest = {
+		projectId: string;
+		root: string;
+		paths: string[];
+		keep?: string;
+		all: boolean;
+	};
+	let closing = $state.raw<CloseRequest | null>(null);
+	let closeError = $state('');
+	const closingDirty = $derived(closing?.paths.filter(path => dirtyFiles[fileKey(projectPath, path)]) ?? []);
+	const closingBusy = $derived(closing?.paths.some(path => savingFiles[fileKey(projectPath, path)]) ?? false);
+
+	function requestClose(path?: string, keep?: string) {
+		const projectId = projectStore.activeId;
+		if (!projectId || !projectPath || closing) return;
+		const paths: string[] = path ? [path] : filePaths.filter((p: string) => p !== keep);
+		if (!paths.length) return;
+		closeError = '';
+		const request = { projectId, root: projectPath, paths, keep, all: !path };
+		if (paths.some(p => dirtyFiles[fileKey(projectPath, p)] || savingFiles[fileKey(projectPath, p)])) {
+			closing = request;
+		} else {
+			finishClose(request);
+		}
+	}
+
+	function finishClose(request: CloseRequest) {
+		closing = null;
+		const { projectId, root, paths, keep, all } = request;
+		// Un altro progetto o una scheda aperta durante la scrittura non
+		// facevano parte della richiesta confermata.
+		if (!editorRoot?.isConnected || projectStore.activeId !== projectId || projectPath !== root) return;
+		if (all && filePaths.length !== paths.length + (keep ? 1 : 0)) return;
+		const open = new Set(filePaths);
+		if ((keep && !open.has(keep)) || paths.some(p => !open.has(p))) return;
+		if (filePath && paths.includes(filePath)) {
 			disposeDiff();
 			showDiff = false;
 		}
-		fileStates.delete(key);
-		delete loadErrors[key];
-		delete diskConflicts[key];
-		clearDirty(key);
-		clearViewMode(key);
-		disposeFileModel(joinProjectPath(projectPath, path));
-		projectStore.closeFile(projectStore.activeId, path);
-	}
-
-	function closeOtherFiles(keepPath: string) {
-		if (!projectPath || !projectStore.activeId) return;
-		for (const p of filePaths) {
-			if (p !== keepPath) {
-				const key = fileKey(projectPath, p);
-				fileStates.delete(key);
-				delete loadErrors[key];
-				delete diskConflicts[key];
-				clearDirty(key);
-				clearViewMode(key);
-				disposeFileModel(joinProjectPath(projectPath, p));
-			}
-		}
-		projectStore.closeOtherFiles(projectStore.activeId, keepPath);
-	}
-
-	function closeAllFiles() {
-		if (!projectPath || !projectStore.activeId) return;
-		disposeDiff();
-		showDiff = false;
-		for (const p of filePaths) {
-			const key = fileKey(projectPath, p);
+		for (const path of paths) {
+			const key = fileKey(root, path);
 			fileStates.delete(key);
+			if (savedKey === key) savedKey = null;
+			delete loadErrors[key];
+			delete diskConflicts[key];
+			clearUnverified(key);
 			clearDirty(key);
 			clearViewMode(key);
-			disposeFileModel(joinProjectPath(projectPath, p));
+			disposeFileModel(joinProjectPath(root, path));
 		}
-		loadErrors = {};
-		diskConflicts = {};
-		unverifiedFiles = {};
-		projectStore.closeAllFiles(projectStore.activeId);
+		if (keep) projectStore.closeOtherFiles(projectId, keep);
+		else if (all) projectStore.closeAllFiles(projectId);
+		else projectStore.closeFile(projectId, paths[0]);
 	}
+
+	async function saveBeforeClose() {
+		const request = closing;
+		if (!request || closingBusy) return;
+		closeError = '';
+		for (const path of closingDirty) {
+			const key = fileKey(request.root, path);
+			if (diskConflicts[key]) {
+				closeError = m.editor_close_conflict({ path });
+				return;
+			}
+			await saveFileByPath(path);
+			if (closing !== request || !editorRoot?.isConnected || projectPath !== request.root) return;
+			if (dirtyFiles[key]) {
+				closeError = m.editor_close_failed({ path }) + (saveError ? ` ${saveError}` : '');
+				return;
+			}
+		}
+	}
+
+	// Anche una chiusura chiesta a scrittura in corso attende l'esito.
+	$effect(() => {
+		const request = closing;
+		if (request && !closingBusy && !closingDirty.length) untrack(() => finishClose(request));
+	});
 
 	/** Il confronto standard e' HEAD vs disco: ogni richiesta esplicita di
 	 *  questo tipo azzera i contenuti scaricati da una base o da un commit. */
@@ -1296,6 +1368,10 @@
 		if (swallowsEditorShortcuts(event.target)) return;
 
 		const key = event.key.toLowerCase();
+		if (closing) {
+			if (key === 'w' || key === 'F4' || key === 's') event.preventDefault();
+			return;
+		}
 
 		if (key === 's' && !event.shiftKey) {
 			if (!filePath || isImage || activeFileError) return;
@@ -1316,14 +1392,14 @@
 		if ((key === 'w' || event.key === 'F4') && !event.shiftKey) {
 			if (!filePath) return;
 			event.preventDefault();
-			closeFile();
+			requestClose(filePath);
 			return;
 		}
 
 		if (key === 'w' && event.shiftKey) {
 			if (filePaths.length === 0) return;
 			event.preventDefault();
-			closeAllFiles();
+			requestClose();
 		}
 	}
 
@@ -1386,7 +1462,7 @@
 	function handleTabMouseDown(event: MouseEvent, path: string) {
 		if (event.button !== 1) return;
 		event.preventDefault();
-		closeFile(path);
+		requestClose(path);
 	}
 
 	function handleTabDragStart(event: DragEvent, path: string) {
@@ -1492,7 +1568,7 @@
 				label: m.common_close(),
 				icon: IconClose,
 				shortcut: IS_MAC ? 'Cmd+W' : 'Ctrl+W',
-				run: () => closeFile(tabPath)
+				run: () => requestClose(tabPath)
 			},
 			{
 				kind: 'item',
@@ -1500,7 +1576,7 @@
 				icon: IconCloseOthers,
 				disabled: filePaths.length <= 1,
 				hint: filePaths.length <= 1 ? m.ui_editor_nessun_altro_file_aperto_95c6() : undefined,
-				run: () => closeOtherFiles(tabPath)
+				run: () => requestClose(undefined, tabPath)
 			},
 			{
 				kind: 'item',
@@ -1508,7 +1584,7 @@
 				icon: IconCloseOthers,
 				shortcut: IS_MAC ? 'Cmd+Shift+W' : 'Ctrl+Shift+W',
 				disabled: filePaths.length === 0,
-				run: () => closeAllFiles()
+				run: () => requestClose()
 			}
 		];
 
@@ -1754,6 +1830,24 @@
 
 <svelte:window onkeydowncapture={handleWindowKeydown} />
 
+<ConfirmDialog
+	open={closing !== null}
+	title={m.editor_close_changes()}
+	confirmLabel={closingBusy ? m.tm_editor_saving() : m.project_popover_btn_save()}
+	confirmDisabled={closingBusy}
+	secondaryLabel={m.editor_close_discard()}
+	onSecondary={() => { if (closing && !closingBusy) finishClose(closing); }}
+	onConfirm={saveBeforeClose}
+	onCancel={() => (closing = null)}
+>
+	<ul class="close-paths">
+		{#each closingDirty as path}
+			<li>{path}</li>
+		{/each}
+	</ul>
+	{#if closeError}<p role="alert">{closeError}</p>{/if}
+</ConfirmDialog>
+
 <div class="editor-wrapper" bind:this={editorRoot}>
 	<!-- Barra da 32 px sempre presente (D7): prende il posto della testata di
 	     colonna e resta anche senza schede, cosi' la fascia superiore non salta
@@ -1774,6 +1868,7 @@
 			role="group"
 			aria-label={m.editor_open_files_group()}
 			bind:this={tabsTrackEl}
+			use:selectionRail={filePath}
 			onscroll={updateTabScrollState}
 			onwheel={handleTabsWheel}
 		>
@@ -1781,10 +1876,12 @@
 				{@const isActive = path === filePath}
 				{@const isTabDirty = dirtyFiles[fileKey(projectPath, path)] === true}
 				{@const isTabSaving = savingFiles[fileKey(projectPath, path)] === true}
+				{@const justSaved = savedKey === fileKey(projectPath, path) && !isTabDirty}
 				{@const hasConflict = !!diskConflicts[fileKey(projectPath, path)]}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
 					class="editor-tab"
+					animate:flip={{ duration: motionReduced() ? 0 : 230, easing: revealEase }}
 					class:active={isActive}
 					class:has-conflict={hasConflict}
 					class:saving={isTabSaving}
@@ -1801,6 +1898,7 @@
 					onmousedown={(event) => handleTabMouseDown(event, path)}
 					oncontextmenu={(event) => handleTabContextMenu(event, path)}
 				>
+					<span class="selection-rail" data-selected-rail={isActive ? '' : undefined} aria-hidden="true"></span>
 					<!-- Il title porta il percorso completo, che il testo visibile tronca. -->
 					<button
 						class="editor-tab-file"
@@ -1815,18 +1913,20 @@
 					<!-- Un solo posto per due segni: il punto delle modifiche non
 					     salvate lascia il posto alla X al passaggio del mouse, cosi'
 					     la larghezza della scheda non cambia mai. -->
-					<span class="tab-slot" class:has-dot={isTabDirty || hasConflict || isTabSaving}>
+					<span class="tab-slot" class:has-dot={isTabDirty || hasConflict || isTabSaving || justSaved}>
 						{#if isTabSaving}
 							<span class="saving-mark" aria-hidden="true"><StatusMark status="running" /></span>
 						{:else if hasConflict}
 							<span class="conflict-dot" aria-hidden="true" title={m.editor_external_conflict_tab_tip()}>!</span>
 						{:else if isTabDirty}
 							<span class="dirty-dot" aria-hidden="true"></span>
+						{:else if justSaved}
+							<span class="saved-mark" role="status"><IconCheck /><span class="sr-only">{m.task_editor_state_saved()}</span></span>
 						{/if}
 						<button
 							type="button"
-							class="close-tab"
-							onclick={(event) => { event.stopPropagation(); closeFile(path); }}
+							class="close-tab ui-press"
+							onclick={(event) => { event.stopPropagation(); requestClose(path); }}
 							aria-label={m.editor_close_tab({ name: fileName(path) })}
 						><IconClose /></button>
 					</span>
@@ -1916,6 +2016,7 @@
 							type="button"
 							class="ui-button ui-button-primary"
 							class:save-failed={Boolean(saveError)}
+							disabled={!!filePath && savingFiles[fileKey(projectPath, filePath)]}
 							onclick={() => void saveCurrentFile()}
 						>{m.project_popover_btn_save()}</button>
 					</Tooltip>
@@ -2102,6 +2203,12 @@
 </div>
 
 <style>
+	.close-paths {
+		max-height: 35vh;
+		overflow: auto;
+		overflow-wrap: anywhere;
+		padding-inline-start: var(--space-4);
+	}
 	.editor-wrapper {
 		width: 100%;
 		height: 100%;
@@ -2200,12 +2307,19 @@
 	}
 
 	/* Indicatore unico da 2 px sul bordo superiore (D2, Single-Indicator Rule). */
-	.editor-tab.active::before {
-		content: '';
-		position: absolute;
-		inset: 0 0 auto 0;
-		height: 2px;
-		background: var(--brand);
+	.editor-tab .selection-rail {
+		top: 0;
+		bottom: auto;
+	}
+
+	.saved-mark {
+		display: inline-flex;
+		color: var(--success);
+		--icon-size: 13px;
+		animation: saved-in var(--dur-gesture) var(--ease-out);
+	}
+	@keyframes saved-in {
+		from { opacity: 0; transform: scale(.78); }
 	}
 
 	.editor-tab.dragging {
@@ -2340,6 +2454,10 @@
 		outline-offset: -2px;
 	}
 
+	.editor-tab:hover .saved-mark,
+	.editor-tab:hover .saving-mark,
+	.tab-slot:focus-within .saved-mark,
+	.tab-slot:focus-within .saving-mark,
 	.editor-tab:hover .dirty-dot,
 	.editor-tab:hover .conflict-dot,
 	.tab-slot:focus-within .dirty-dot,

@@ -431,8 +431,8 @@
 			case 'inspect_ready':
 				inspectorReady = true;
 				if (data.viewport) notes.viewport = currentViewportLabel(data.viewport);
-				postToPreview({ type: 'inspect_mode', mode: inspectDisabled ? 'off' : inspectMode });
-				syncInspector();
+				// Modalita' e sincronizzazione le manda l'effetto di visibilita':
+				// con la corsia nascosta l'ispettore resta in pausa.
 				break;
 			case 'inspect_pick': {
 				const target = data.target as LabTarget;
@@ -479,7 +479,7 @@
 
 	/** Manda all'ispettore le note correnti: numeri, marker e riaggancio dopo una ricompilazione. */
 	function syncInspector(): void {
-		if (!inspectorReady) return;
+		if (!inspectorReady || !visible) return;
 		const list = runtime.isViewingHistorical ? [] : ($state.snapshot(notes.notes) as LabNote[]);
 		postToPreview({
 			type: 'inspect_sync',
@@ -503,6 +503,9 @@
 	}
 
 	function scheduleCapture(): void {
+		// Nascosta non si programma nulla: lo stato resta e l'effetto di
+		// visibilita' riprende alla riapertura.
+		if (!visible) return;
 		if (captureTimer !== null) window.clearTimeout(captureTimer);
 		captureTimer = null;
 		if (notes.notes.length === 0) {
@@ -533,8 +536,9 @@
 			if (pendingCaptures.delete(reqId)) resolve(null);
 		}, 12_000);
 		const reply = await promise;
-		// Una nota cambiata nel frattempo: vale la cattura successiva.
-		if (revision !== notes.revision) return;
+		// Una nota cambiata o la corsia nascosta nel frattempo: la cattura
+		// successiva partira' quando serve, senza pubblicare a scatola chiusa.
+		if (!visible || revision !== notes.revision) return;
 		if (!reply || !reply.ok || !reply.dataUrl || !reply.region) {
 			notes.setFrame(null, 'failed', reply?.error ?? m.l10n_lab_remote_capture_no_reply());
 			return;
@@ -575,6 +579,34 @@
 		untrack(() => {
 			syncInspector();
 			scheduleCapture();
+		});
+	});
+
+	// Visibilita' reale della corsia (la stessa prop che decide la classe
+	// `.lab-preview-layer.visible` nel guscio): da nascosta l'ispettore e'
+	// in pausa e non misura ne' disegna, ma la demo resta montata con il suo
+	// stato. Alla riapertura si riprende da dove si era rimasti.
+	$effect(() => {
+		const isVisible = visible;
+		if (!inspectorReady) return;
+		postToPreview({ type: 'inspect_visibility', visible: isVisible });
+		if (!isVisible) {
+			if (captureTimer !== null) {
+				window.clearTimeout(captureTimer);
+				captureTimer = null;
+			}
+			return;
+		}
+		untrack(() => {
+			postToPreview({ type: 'inspect_mode', mode: inspectDisabled ? 'off' : inspectMode });
+			syncInspector();
+			if (
+				notes.notes.length > 0 &&
+				!runtime.isViewingHistorical &&
+				(!notes.frame || notes.frame.revision !== notes.revision || notes.captureStatus === 'pending')
+			) {
+				scheduleCapture();
+			}
 		});
 	});
 

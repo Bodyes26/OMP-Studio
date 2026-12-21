@@ -44,6 +44,11 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - Studio Remote ha la grafica del nuovo Studio e la segue da sola: colori, testo, raggi, ombre e animazioni arrivano dalla stessa fonte del desktop (R-REM-26). Composer a 16 px con un solo tasto d'azione (Stop finché l'agente lavora e il campo è vuoto, Invio appena scrivi), ruolo e modello a larghezza fissa, stato del turno e subagenti solo mentre scrivi, bolle senza ombra, domande a 16 px, pannelli dal basso tutti uguali (anche ruolo e modello), comandi da almeno 44 px e nomi dei progetti a 17 px (R-REM-28…34).
+- La coda misura prima i task vicini alla vista. Il trascinamento indica la destinazione e salva l’ordine solo al rilascio; Esc annulla. Puoi annullare anche un cambio di programmazione dalla riga (PERF-018, PERF-019).
+- In Studio Remote puoi aprire un’anteprima dalla chat senza che il browser blocchi il passaggio alla nuova schermata (R-REM-07).
+- Comandi, menu e selezioni rispondono con un ritmo comune. Nelle schede dell’editor vedi il salvataggio in corso e la conferma; quando salti a una riga, questa si evidenzia per un istante (PERF-018).
+- L’editor evita di ricopiare il file a ogni battuta e le domande con allegati sincronizzano le modifiche ravvicinate insieme, senza aspettare per mostrare ciò che scrivi (PERF-019).
+- Sul telefono l’anteprima trattiene il focus finché è aperta e lo restituisce alla chiusura. Companion e Laboratorio sospendono le misure delle viste nascoste (PERF-018, PERF-019).
 - La domanda dell'agente prende il posto del composer nello stesso riquadro, e obiettivo, todo, subagenti e coda vivono nel bordo superiore del composer invece che in una barra separata; niente più contatori a zero.
 - Nuovo ordine predefinito delle colonne: File, Agente, Editor (CMP-009).
 - Nessun limite di agenti simultanei: il terzo agente parte subito, senza conferma e senza coda (RAM-002).
@@ -69,6 +74,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Editor (EXT-014, EXT-015)** — Prima di chiudere una o più schede modificate puoi salvare, scartare o annullare. Se il salvataggio fallisce le schede restano aperte e le modifiche digitate durante una scrittura restano da salvare.
+- **Rami (RAM-004, RAM-006)** — Il doppio clic per rinominare un ramo non avvia anche il cambio di ramo o la creazione di un worktree.
 - Chiudere un file dell'editor con Ctrl+W non manda piu' in errore la schermata dell'editor quando resta aperta un'altra scheda.
 - Nelle risposte dell'agente il clic su un badge di file lo apre sempre nell'editor. Prima un clic su due selezionava solo il badge e non apriva nulla.
 - Studio Remote su telefono: campo a pillola allineato al tasto Invio, composer sopra la tastiera e più spazio per leggere la chat mentre scrivi (R-REM-04, R-REM-29).

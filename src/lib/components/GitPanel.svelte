@@ -1246,19 +1246,21 @@
 					type="button"
 					class="ui-button ui-button-secondary primary-btn"
 					disabled={refreshing || running !== null}
+					aria-busy={refreshing || running !== null}
 					onclick={() => void refreshAllExplicit()}
 				>
-					<IconRefresh />{m.gitcol_menu_refresh()}
+					{#if refreshing}<StatusMark status="running" />{:else}<IconRefresh />{/if}{m.gitcol_menu_refresh()}
 				</button>
 			{:else}
 			<button
 				type="button"
 				class="ui-button ui-button-primary primary-btn"
 				disabled={primary.reason !== null || running !== null}
+				aria-busy={running !== null}
 				title={primary.reason ? reasonText(primary.reason) : primaryLabel(primary.kind)}
 				onclick={runPrimary}
 			>
-				{#if running}<StatusMark status="running" />{:else}{primaryLabel(primary.kind)}{/if}
+				{#if running}<StatusMark status="running" />{/if}{primaryLabel(primary.kind)}
 			</button>
 			{/if}
 			<MenuButton
@@ -1268,6 +1270,7 @@
 				width="250px"
 				align="right"
 				className="more-trigger"
+				disabled={refreshing || running !== null}
 				onToggle={() => (moreMenuOpen = !moreMenuOpen)}
 				onClose={() => (moreMenuOpen = false)}
 			>
@@ -1276,7 +1279,7 @@
 				{/snippet}
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || remotes.length === 0}
 					title={remotes.length === 0 ? reasonText('no_remote') : m.gitcol_menu_fetch()}
 					onclick={() => {
@@ -1288,7 +1291,7 @@
 				</button>
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || !upstream}
 					title={!upstream ? reasonText('no_upstream') : m.gitcol_menu_pull_rebase()}
 					onclick={() => {
@@ -1300,7 +1303,7 @@
 				</button>
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || !upstream}
 					title={!upstream ? reasonText('no_upstream') : m.gitcol_menu_pull_merge()}
 					onclick={() => {
@@ -1312,7 +1315,7 @@
 				</button>
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || !upstream}
 					title={!upstream ? reasonText('no_upstream') : m.gitcol_menu_push_force()}
 					onclick={() => {
@@ -1325,7 +1328,7 @@
 				<div class="menu-divider"></div>
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || !baseRef || baseRef === branchName}
 					title={!baseRef ? reasonText('no_base') : m.gitcol_menu_merge()}
 					onclick={() => {
@@ -1337,7 +1340,7 @@
 				</button>
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || !capability?.compareUrl}
 					title={!capability?.compareUrl ? m.gitcol_menu_create_pr_web_unavailable() : m.gitcol_menu_create_pr_web()}
 					onclick={() => {
@@ -1350,7 +1353,7 @@
 				</button>
 				<button
 					type="button"
-					class="menu-row"
+					class="menu-row ui-press"
 					disabled={running !== null || !branchName || branchIsPrimary || isDefault}
 					title={branchIsPrimary ? reasonText('primary_branch') : m.gitcol_menu_delete()}
 					onclick={() => {
@@ -1363,14 +1366,14 @@
 				<div class="menu-divider"></div>
 				<button
 					type="button"
-					class="menu-row"
-					disabled={refreshing}
+					class="menu-row ui-press"
+					disabled={refreshing || running !== null}
 					onclick={() => {
 						moreMenuOpen = false;
 						void refreshAllExplicit();
 					}}
 				>
-					<IconRefresh />{m.gitcol_menu_refresh()}
+					{#if refreshing}<StatusMark status="running" />{:else}<IconRefresh />{/if}{m.gitcol_menu_refresh()}
 				</button>
 			</MenuButton>
 		</div>
@@ -1386,7 +1389,7 @@
 			<div class="action-error" role="alert">
 				<button
 					type="button"
-					class="error-head"
+					class="error-head ui-press"
 					aria-expanded={errorDetailOpen}
 					disabled={!actionError.detail}
 					onclick={() => (errorDetailOpen = !errorDetailOpen)}
@@ -1409,7 +1412,7 @@
 			<div class="disclosure-block">
 				<button
 					type="button"
-					class="section-toggle-row"
+					class="section-toggle-row ui-press"
 					aria-expanded={changesOpen}
 					onclick={() => (changesOpen = !changesOpen)}
 				>
@@ -1478,7 +1481,7 @@
 			<div class="disclosure-block">
 				<button
 					type="button"
-					class="section-toggle-row"
+					class="section-toggle-row ui-press"
 					aria-expanded={prOpen}
 					onclick={() => (prOpen = !prOpen)}
 				>
@@ -1535,7 +1538,7 @@
 
 				{#if outgoing.length > 0 && ahead > 0}
 					<div class="commit-section">
-						<button type="button" class="section-toggle" aria-expanded={outgoingOpen} onclick={() => (outgoingOpen = !outgoingOpen)}>
+						<button type="button" class="section-toggle ui-press" aria-expanded={outgoingOpen} onclick={() => (outgoingOpen = !outgoingOpen)}>
 							<span class="toggle-chevron" class:open={outgoingOpen} aria-hidden="true"><IconChevronDown /></span>
 							{m.gitcol_outgoing_title({ count: outgoing.length })}
 						</button>
@@ -1563,7 +1566,7 @@
 							<span class="section-label">{m.gitcol_commit_details()}</span>
 							<button
 								type="button"
-								class="focused-close"
+								class="focused-close ui-press"
 								aria-label={m.common_close()}
 								title={m.common_close()}
 								onclick={() => (expandedCommit = null)}
@@ -1573,7 +1576,7 @@
 						</div>
 						<button
 							type="button"
-							class="commit-row"
+							class="commit-row ui-press"
 							data-commit-hash={focusedCommit.hash}
 							aria-expanded="true"
 							onclick={() => (expandedCommit = null)}
@@ -1595,7 +1598,7 @@
 									{#each focusedCommit.files as f (f.path)}
 										<button
 											type="button"
-											class="file-row sub"
+											class="file-row sub ui-press"
 											title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
 											onclick={() => onOpenCommitDiff?.(f.path, focusedCommit.hash, focusedCommit.short)}
 										>
@@ -1619,7 +1622,7 @@
 								<div class="section-label">{m.git_last_commit()}</div>
 								<button
 									type="button"
-									class="commit-row"
+									class="commit-row ui-press"
 									data-commit-hash={lastCommit.hash}
 									aria-expanded={expandedCommit === lastCommit.hash}
 									onclick={() => toggleCommit(lastCommit!.hash)}
@@ -1643,7 +1646,7 @@
 											{#each lastCommit.files as f (f.path)}
 												<button
 													type="button"
-													class="file-row sub"
+													class="file-row sub ui-press"
 													title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
 													onclick={() => onOpenCommitDiff?.(f.path, lastCommit!.hash, lastCommit!.short)}
 												>
@@ -1666,7 +1669,7 @@
 								{#each commits.slice(1) as c (c.hash)}
 									<button
 										type="button"
-										class="commit-row"
+										class="commit-row ui-press"
 										data-commit-hash={c.hash}
 										aria-expanded={expandedCommit === c.hash}
 										onclick={() => toggleCommit(c.hash)}
@@ -1689,7 +1692,7 @@
 												{#each c.files as f (f.path)}
 													<button
 														type="button"
-														class="file-row sub"
+														class="file-row sub ui-press"
 														title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
 														onclick={() => onOpenCommitDiff?.(f.path, c.hash, c.short)}
 													>
@@ -1938,6 +1941,11 @@
 		color: var(--ink);
 	}
 
+	.focused-close:active {
+		background: var(--bg-active);
+		color: var(--ink);
+	}
+
 	.section-toggle-row {
 		display: flex;
 		align-items: center;
@@ -1957,6 +1965,11 @@
 
 	.section-toggle-row:hover {
 		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.section-toggle-row:active {
+		background: var(--bg-active);
 		color: var(--ink);
 	}
 
@@ -2105,6 +2118,14 @@
 		background: var(--bg-hover);
 	}
 
+	.menu-row:focus-visible:not(:disabled) {
+		background: var(--bg-active);
+	}
+
+	.menu-row:active:not(:disabled) {
+		background: var(--bg-active);
+	}
+
 	.menu-row:disabled {
 		color: var(--ink-faint);
 		cursor: default;
@@ -2226,6 +2247,10 @@
 		background: var(--bg-hover);
 	}
 
+	.section-toggle:active {
+		background: var(--bg-active);
+	}
+
 	.toggle-chevron {
 		display: inline-flex;
 		color: var(--ink-faint);
@@ -2276,12 +2301,15 @@
 		color: var(--ink);
 		cursor: pointer;
 		text-align: left;
-		transition: var(--transition-control);
 		width: calc(100% - var(--space-2) * 2);
 	}
 
 	.commit-row:hover {
 		background: var(--bg-hover);
+	}
+
+	.commit-row:active {
+		background: var(--bg-active);
 	}
 
 	.commit-chevron {
@@ -2354,6 +2382,10 @@
 
 	.file-row:hover {
 		background: var(--bg-hover);
+	}
+
+	.file-row:active {
+		background: var(--bg-active);
 	}
 
 	.file-status {
