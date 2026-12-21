@@ -97,4 +97,10 @@ Non chiude requisiti: manca la superficie e la prova sul percorso reale in Studi
 - **SD-002:** le proprietà di `:root` diventano token del documento (16 nella 5D); i `var()` restano nei livelli (`test/design-roundtrip.test.ts`).
 - **SD-013:** l'anteprima cattura la tavola alla sua misura e restituisce le misure dei livelli (provato nel browser con l'harness; nello Studio installato arriva con la prossima build).
 
+### Implementazione in corsia (2026-12-21, corsia wt-4, commit `e04df168`)
+
+Implementati, da verificare dentro Studio installato dopo il merge e la Nightly: SD-004 (galleria delle versioni, versione vecchia riaperta dalla storia), SD-005 (confronto affiancato alla stessa scala con divisore), SD-013, SD-014 (finestra staccata), SD-015 (scelta dell'archivio nella superficie, versioni sulla macchina abbinata con la sincronizzazione delle copie). Ritmo rapido di SD-001: l'agente apre Studio Design nella corsia in cui lavora; `/design` lo apre a mano. Prove: `npm run verify:nightly` verde; test `design-tools`, `design-roundtrip`, `lanes-surfaces`, Rust `design::tests` e `copies::tests::design_*`; superficie provata nel browser su un archivio in memoria (`/design-prova`).
+
+Non ancora implementati: SD-001 passaggio da rapido a dedicato, SD-003, SD-006, SD-007, SD-008, SD-009, SD-010, SD-011, SD-012.
+
 Nessun requisito verificato: tutti approvati, non ancora implementati.
