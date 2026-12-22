@@ -340,7 +340,7 @@ describe('Obiettivo guidato: slash e coda', () => {
 		assert.deepEqual(routeGoalSlash('/goal'), { kind: 'default' });
 		assert.deepEqual(routeGoalSlash('/goal pause'), { kind: 'pause' });
 		assert.deepEqual(routeGoalSlash('/goal stop'), { kind: 'drop' });
-		assert.deepEqual(routeGoalSlash('/goal set sistema i test'), { kind: 'create', objective: 'sistema i test' });
+		assert.deepEqual(routeGoalSlash('/goal set sistema i test'), { kind: 'create', objective: 'sistema i test', replace: true });
 		assert.deepEqual(routeGoalSlash('/goal sistema i test'), { kind: 'create', objective: 'sistema i test' });
 		assert.deepEqual(routeGoalSlash('/goal budget 200k'), { kind: 'budget', argument: '200k' });
 		assert.equal(routeGoalSlash('/goals'), null);

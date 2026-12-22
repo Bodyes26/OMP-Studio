@@ -87,7 +87,9 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 				examples: [
 					{ command: '/guided-goal', note: 'Apre l’intervista: prima domanda «cosa vuoi ottenere?»' },
 					{ command: '/guided-goal rendi più veloce l’avvio', note: 'Parte dall’idea e chiede subito i criteri' },
-					{ command: '/goal pause', note: 'Mette in pausa l’obiettivo attivo (anche resume, drop, show)' }
+					{ command: '/goal set rendi più veloce l’avvio', note: 'Avvia subito un obiettivo senza intervista' },
+					{ command: '/goal pause', note: 'Mette in pausa l’obiettivo attivo (anche resume, drop, show)' },
+					{ command: '/goal budget 400k', note: 'Cambia il budget dell’obiettivo attivo (omp 19.8.7+)' }
 				],
 				whenToUse:
 					'Quando un lavoro va portato avanti per più turni fino a un risultato verificabile, senza guidarlo passo per passo.'
@@ -104,7 +106,9 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 				examples: [
 					{ command: '/guided-goal', note: 'Opens the interview, starting with “what do you want to achieve?”' },
 					{ command: '/guided-goal make startup faster', note: 'Starts from the idea and asks for the criteria right away' },
-					{ command: '/goal pause', note: 'Pauses the active goal (also resume, drop, show)' }
+					{ command: '/goal set make startup faster', note: 'Starts a goal right away without the interview' },
+					{ command: '/goal pause', note: 'Pauses the active goal (also resume, drop, show)' },
+					{ command: '/goal budget 400k', note: 'Changes the active goal’s budget (omp 19.8.7+)' }
 				],
 				whenToUse:
 					'When a piece of work should run over several turns until a verifiable result, without steering it step by step.'
@@ -1062,7 +1066,7 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 			{ zone: 'statusLine', form: 'icon' }
 		],
 		defaultPlacement: { zone: 'toolbar', form: 'chip' },
-		argsHint: '[testo]',
+		argsHint: '[on|off|testo]',
 		text: {
 			it: {
 				title: 'Modalità Piano',
@@ -1075,6 +1079,8 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 				],
 				examples: [
 					{ command: '/plan', note: 'Accende la modalità Piano (di nuovo per uscirne)' },
+					{ command: '/plan on', note: 'Accende la modalità Piano senza ribaltarla se è già attiva' },
+					{ command: '/plan off', note: 'Spegne la modalità Piano' },
 					{ command: '/plan aggiungi l’export CSV', note: 'Entra in Piano e manda subito la richiesta' }
 				],
 				whenToUse:
@@ -1091,6 +1097,8 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 				],
 				examples: [
 					{ command: '/plan', note: 'Turns plan mode on (again to leave it)' },
+					{ command: '/plan on', note: 'Turns plan mode on without flipping it back when already active' },
+					{ command: '/plan off', note: 'Turns plan mode off' },
 					{ command: '/plan add the CSV export', note: 'Enters plan mode and sends the request right away' }
 				],
 				whenToUse:
@@ -1153,7 +1161,7 @@ export const STUDIO_LOOP_ENTRY: CommandManifestEntry = {
 		{ zone: 'statusLine', form: 'icon' }
 	],
 	defaultPlacement: { zone: 'toolbar', form: 'chip' },
-	argsHint: "[N|10m] [--until|--while 'comando'] [prompt]",
+	argsHint: "[N|10m|off] [--until|--while 'comando'] [prompt]",
 	text: {
 		it: {
 			title: 'Ripeti',

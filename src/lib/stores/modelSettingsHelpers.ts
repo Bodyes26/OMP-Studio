@@ -34,6 +34,31 @@ export interface ModelDto {
 	isCustom: boolean;
 }
 
+/** Da quale versione di omp il limite al livello del padre è fisso e da quale è configurabile. */
+export type SubagentEffortCapSupport = 'configurable' | 'fixed' | 'none' | 'unknown';
+
+/**
+ * Capacita' di `task.capEffortAtParent` nell'omp installato:
+ * - da 19.8.7 in poi il campo esiste (predefinito attivo);
+ * - in 19.8.5/19.8.6 il limite e' fisso e non ha un interruttore;
+ * - prima di 19.8.5 il limite non esiste;
+ * - una versione assente o illeggibile resta sconosciuta, mai un'assunzione.
+ */
+export function subagentEffortCapSupport(
+	version: string | null | undefined
+): SubagentEffortCapSupport {
+	const match = /(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
+	if (!match) return 'unknown';
+	const [major, minor, patch] = match.slice(1, 4).map(Number);
+	if (major > 19 || (major === 19 && (minor > 8 || (minor === 8 && patch >= 7)))) {
+		return 'configurable';
+	}
+	if (major > 19 || (major === 19 && (minor > 8 || (minor === 8 && patch >= 5)))) {
+		return 'fixed';
+	}
+	return 'none';
+}
+
 /** I ruoli specializzati possono mantenere anche le riserve chat supportate da omp. */
 export function modelSupportsRole(model: ModelDto, role: string): boolean {
 	if (model.kind === 'chat') return true;
@@ -400,7 +425,16 @@ export function validateExtraContextFileName(
 	return { ok: true, name: trimmed };
 }
 
+export type ModelRoleStorage = 'global' | 'project' | 'session';
+
+export interface ModelPresetDto {
+	/** `null` azzera il ruolo anche dove i ruoli configurati lo assegnano. */
+	modelRoles: Record<string, string | null>;
+	defaultThinkingLevel?: string;
+}
+
 export interface ModelConfigDto {
+	/** Ruoli salvati in `config.yml` globale (non quelli effettivi della chat). */
 	modelRoles: Record<string, string>;
 	cycleOrder: string[];
 	disabledProviders: string[];
@@ -408,6 +442,111 @@ export interface ModelConfigDto {
 	fallbackOn?: FallbackOnMode;
 	extraContextFiles?: string[];
 	defaultThinkingLevel?: string;
+	/** Preset di avvio configurato (`modelPreset` globale). */
+	modelPreset?: string;
+	/** Preset di avvio che esiste davvero dopo progetto/globale. */
+	effectiveModelPreset?: string;
+	modelPresets?: Record<string, ModelPresetDto>;
+	projectModelPresets?: Record<string, ModelPresetDto>;
+	modelRoleStorage?: ModelRoleStorage;
+	projectModelRoles?: Record<string, string | null>;
+	effectiveModelRoles?: Record<string, string>;
+	roleOrigins?: Record<string, 'project' | 'global'>;
+	projectPath?: string;
+	projectConfigPath?: string;
+	projectConfigError?: string;
+}
+
+export function normalizeModelRoleStorage(value: unknown): ModelRoleStorage {
+	return value === 'project' || value === 'session' ? value : 'global';
+}
+
+export function modelRoleStorageOf(config: Pick<ModelConfigDto, 'modelRoleStorage'> | null | undefined): ModelRoleStorage {
+	return normalizeModelRoleStorage(config?.modelRoleStorage);
+}
+
+export type ModelRoleOrigin = 'preset' | 'project' | 'global' | 'none';
+
+export interface ModelRoleAssignment {
+	selector: string;
+	origin: ModelRoleOrigin;
+	presetName?: string;
+	/** Il valore viene da uno strato inferiore, non dal preset di avvio. */
+	inherited: boolean;
+	/** Il preset di avvio azzera esplicitamente il ruolo. */
+	clearedByPreset?: boolean;
+}
+
+/** Preset effettivo per nome: una voce di progetto vince intera su quella globale. */
+export function findEffectiveModelPreset(
+	config: Pick<ModelConfigDto, 'modelPresets' | 'projectModelPresets'> | null | undefined,
+	name: string
+): { name: string; preset: ModelPresetDto; origin: 'project' | 'global' } | null {
+	if (!config || !name) return null;
+	const project = config.projectModelPresets?.[name];
+	if (project) return { name, preset: project, origin: 'project' };
+	const global = config.modelPresets?.[name];
+	if (global) return { name, preset: global, origin: 'global' };
+	return null;
+}
+
+/** Preset di avvio in vigore: `modelPreset` solo finché quel preset esiste. */
+export function startupModelPreset(
+	config: Pick<ModelConfigDto, 'modelPreset' | 'modelPresets' | 'projectModelPresets'> | null | undefined
+): { name: string; preset: ModelPresetDto; origin: 'project' | 'global' } | null {
+	const name = config?.modelPreset?.trim();
+	if (!name) return null;
+	return findEffectiveModelPreset(config, name);
+}
+
+/** Ruolo dallo strato configurato (progetto sopra globale), senza preset di sessione. */
+export function configuredRoleAssignment(
+	config: Pick<ModelConfigDto, 'modelRoles' | 'projectModelRoles'> | null | undefined,
+	role: string
+): ModelRoleAssignment {
+	const projectValue = config?.projectModelRoles?.[role];
+	if (typeof projectValue === 'string') {
+		return { selector: projectValue, origin: 'project', inherited: false };
+	}
+	const globalValue = config?.modelRoles?.[role];
+	if (typeof globalValue === 'string') {
+		return { selector: globalValue, origin: 'global', inherited: false };
+	}
+	return { selector: '', origin: 'none', inherited: false };
+}
+
+/**
+ * Ruolo che una nuova chat riceverebbe dai soli dati salvati: il preset di
+ * avvio, quando c'e' e decide il ruolo, altrimenti progetto/globale. Non e'
+ * lo stato della chat aperta, cui omp puo' applicare un preset di sessione.
+ */
+export function startupRoleAssignment(
+	config: Pick<ModelConfigDto, 'modelPreset' | 'modelPresets' | 'projectModelPresets' | 'modelRoles' | 'projectModelRoles'> | null | undefined,
+	role: string
+): ModelRoleAssignment {
+	const startup = startupModelPreset(config);
+	if (startup && Object.hasOwn(startup.preset.modelRoles, role)) {
+		const value = startup.preset.modelRoles[role];
+		if (value === null) {
+			return {
+				selector: '',
+				origin: 'preset',
+				presetName: startup.name,
+				inherited: false,
+				clearedByPreset: true
+			};
+		}
+		if (typeof value === 'string') {
+			return {
+				selector: value,
+				origin: 'preset',
+				presetName: startup.name,
+				inherited: false
+			};
+		}
+	}
+	const configured = configuredRoleAssignment(config, role);
+	return startup ? { ...configured, inherited: true } : configured;
 }
 
 export type QuotaSemanticStatus = 'ok' | 'warn' | 'critical' | 'exhausted' | 'unconfigured' | 'offline';

@@ -1,8 +1,10 @@
 // Estensione OMP: modalita' Piano per la chat GUI di Studio (`--mode rpc-ui`).
 //
-// Il `/plan` di omp esiste solo nella TUI (nessun comando RPC, nessun campo in
-// `get_state`): Studio intercetta `/plan` e `/plan-review` scritti nel composer
-// e chiede a questa estensione di fare cio' che farebbe omp:
+// Dalla 19.8 omp ha anche un `/plan` nativo in RPC (`planModeEnabled` in
+// `get_state`), ma la GUI conserva il percorso Studio: intercetta `/plan` e
+// `/plan-review` scritti nel composer e, se il Piano nativo era gia' attivo
+// (ripresa), non accende questa seconda guardia. L'estensione resta il solo
+// gestore del Piano Studio:
 //
 // 1. comando `/studio-plan on|off|status|review` (il nome diverso da `plan` e'
 //    voluto: nel Terminale resta il `/plan` nativo, e qui l'estensione e' inerte);

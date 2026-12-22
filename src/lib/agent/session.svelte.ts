@@ -43,6 +43,22 @@ import type { WaitContext } from './tools/wait';
 import { authenticationFailureOutcome } from './providerAuthentication';
 
 let firstComposerReadyMarked = false;
+/** Intervallo minimo tra due aggiornamenti visibili del livello del microfono. */
+const DICTATION_LEVEL_INTERVAL_MS = 100;
+
+function readDictationState(event: AgentSessionEvent): DictationPhase | null {
+	if (!('state' in event)) return null;
+	const state: unknown = event.state;
+	if (state === 'starting' || state === 'recording' || state === 'transcribing') return state;
+	return null;
+}
+
+function readDictationLevel(event: AgentSessionEvent): number | null {
+	// `level` e' anche il livello dei notice: qui conta solo se e' numerico.
+	if (!('level' in event)) return null;
+	const level: unknown = event.level;
+	return typeof level === 'number' && Number.isFinite(level) ? level : null;
+}
 // Stato della superficie GUI: un'istanza per progetto.
 //
 // Il riduttore e' esplicito e volutamente noioso: ogni frame del protocollo
@@ -130,7 +146,9 @@ import {
 	draftCommand,
 	isLoopActive,
 	isLoopPromptEcho,
+	nativeLoopView,
 	parseLoopSnapshot,
+	parseNativeLoop,
 	type LoopDraft,
 	type LoopProbe,
 	type LoopState
@@ -178,6 +196,7 @@ import {
 	type LoginProviderInfo,
 	type MessageUsage,
 	type ModelInfo,
+	type RpcLoopState,
 	type RpcSessionState,
 	type SessionStats,
 	type StreamingBehavior,
@@ -188,6 +207,8 @@ import {
 	type ThinkingLevel,
 	type TodoPhase,
 	type FastModeResult,
+	type DictationPhase,
+	type DictationStopResult,
 	type GoalModeState,
 	type GoalResult,
 	type UsageLimitState,
@@ -210,7 +231,14 @@ import {
 	type CompactResult
 } from './compactMode';
 import { generationMs } from './turnStats';
-import type { CacheWarmingInFlight, CacheWarmingLast } from './sessionModes';
+import {
+	canOpenLocalHandoffPath,
+	copyLocalHandoffPath,
+	engineHasLocalHandoff,
+	isLocalHandoffEmptyError,
+	readLocalHandoffResult
+} from './localHandoff';
+import { resolveFastModeControl, type CacheWarmingInFlight, type CacheWarmingLast } from './sessionModes';
 import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import { computeQuotaInfo } from '#lib/quota/projectQuota.ts';
 import { quotaStoreFor } from '#lib/stores/quota.svelte.ts';
@@ -347,6 +375,12 @@ export interface ToolEntry {
 	waitContext?: WaitContext;
 }
 
+export interface NoticeAction {
+	label: string;
+	title?: string;
+	run: () => void;
+}
+
 export interface NoticeEntry {
 	id: number;
 	kind: 'notice';
@@ -358,11 +392,9 @@ export interface NoticeEntry {
 	/** Presente sugli avvisi che offrono il passaggio alla TUI. */
 	offerTerminal?: boolean;
 	/** Azione azionabile associata all'avviso (es. scelta modello). */
-	action?: {
-		label: string;
-		title?: string;
-		run: () => void;
-	};
+	action?: NoticeAction;
+	/** Azioni aggiuntive mostrate accanto alla principale (es. apri e copia). */
+	actions?: NoticeAction[];
 }
 
 /**
@@ -716,6 +748,8 @@ export interface AgentSessionConfig {
 	automation?: AutomationSessionOptions;
 	/** Deposito delle ricevute/bozze; nei test si inietta un finto. */
 	receipts?: ChatReceiptsService;
+	/** Apre un percorso assoluto sul disco della macchina locale (riepilogo locale). */
+	openPath?: (path: string) => void;
 }
 
 export class AgentSession {
@@ -812,6 +846,186 @@ export class AgentSession {
 	insertComposerText(text: string): void {
 		for (const handler of this.composerInsertHandlers) {
 			handler(text);
+		}
+	}
+
+	/**
+	 * Dettatura locale (OMP-06): la cattura e' del processo omp della sessione,
+	 * non del microfono della finestra. Livello e anteprima sono solo stato
+	 * effimero dell'indicatore: niente audio, livelli o trascrizioni persistiti
+	 * o messi in cronologia; il testo entra una sola volta nella bozza all'esito.
+	 */
+	dictationAvailable = $state<boolean | null>(null);
+	dictationPhase = $state<DictationPhase>('idle');
+	dictationLevel = $state(0);
+	dictationPreview = $state('');
+	private dictationCaptureId: string | null = null;
+	private dictationSessionId: string | null = null;
+	private dictationEpoch = -1;
+	private dictationLevelAt = 0;
+	private dictationPendingLevel: number | null = null;
+	private dictationLevelTimer: number | null = null;
+
+	/** Disponibile solo se omp lo dichiara e il microfono e' su questa macchina. */
+	get canDictate(): boolean {
+		return this.machineId === LOCAL_MACHINE && this.dictationAvailable === true && this.isReady;
+	}
+
+	get dictationActive(): boolean {
+		return this.dictationPhase !== 'idle';
+	}
+
+	/** Avvia la cattura RPC locale; ignora doppi avvii e macchine remote. */
+	async startDictation(): Promise<void> {
+		if (this.dictationCaptureId !== null || !this.canDictate) return;
+		const captureId =
+			typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+				? crypto.randomUUID()
+				: `dictation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+		this.dictationCaptureId = captureId;
+		this.dictationSessionId = this.sessionId;
+		this.dictationEpoch = this.client.epoch;
+		this.resetDictationLevel();
+		this.dictationPhase = 'starting';
+		this.dictationPreview = '';
+		try {
+			await this.client.send({ type: 'dictation_start', captureId });
+			if (this.dictationCaptureId !== captureId) return;
+			if (this.dictationPhase === 'starting') this.dictationPhase = 'recording';
+		} catch (error) {
+			if (this.dictationCaptureId !== captureId) return;
+			this.finishDictation(captureId, '', this.reason(error));
+			// Un timeout non annulla la cattura lato omp: si ferma esplicitamente.
+			void this.client.send({ type: 'dictation_stop' }).catch(() => {});
+		}
+	}
+
+	/** Ferma il microfono e attende il testo; l'inserimento avviene una volta. */
+	async stopDictation(): Promise<void> {
+		const captureId = this.dictationCaptureId;
+		if (captureId === null) return;
+		if (this.dictationPhase === 'starting') {
+			this.cancelDictation();
+			return;
+		}
+		if (this.dictationPhase === 'transcribing') return;
+		this.dictationPhase = 'transcribing';
+		this.resetDictationLevel();
+		try {
+			const result = await this.client.send<DictationStopResult>({ type: 'dictation_stop' });
+			if (this.dictationCaptureId !== captureId) return;
+			this.finishDictation(captureId, typeof result?.text === 'string' ? result.text : '', undefined);
+		} catch (error) {
+			if (this.dictationCaptureId !== captureId) return;
+			this.finishDictation(captureId, '', this.reason(error));
+		}
+	}
+
+	/** Annulla la cattura corrente e scarta il testo; gli eventi tardivi restano fuori. */
+	cancelDictation(): void {
+		if (this.dictationCaptureId === null) return;
+		this.resetDictationState();
+		if (this.isOpen) void this.client.send<DictationStopResult>({ type: 'dictation_stop' }).catch(() => {});
+	}
+
+	private finishDictation(captureId: string, text: string, error: string | undefined): void {
+		if (this.dictationCaptureId !== captureId) return;
+		if (this.dictationSessionId !== null && this.sessionId !== this.dictationSessionId) {
+			this.resetDictationState();
+			return;
+		}
+		this.resetDictationState();
+		if (error) {
+			if (/no speech/i.test(error)) this.flashNotice('warning', messages.dictation_no_speech());
+			else this.flashNotice('error', messages.dictation_failed({ error }));
+			return;
+		}
+		if (text.trim().length === 0) {
+			this.flashNotice('warning', messages.dictation_no_speech());
+			return;
+		}
+		// Solo la bozza: nessun invio, e il testo vi entra una volta sola.
+		this.insertComposerText(text);
+	}
+
+	private resetDictationState(): void {
+		this.resetDictationLevel();
+		this.dictationCaptureId = null;
+		this.dictationSessionId = null;
+		this.dictationEpoch = -1;
+		this.dictationPhase = 'idle';
+		this.dictationPreview = '';
+	}
+
+	private resetDictationLevel(): void {
+		if (this.dictationLevelTimer !== null) {
+			window.clearTimeout(this.dictationLevelTimer);
+			this.dictationLevelTimer = null;
+		}
+		this.dictationPendingLevel = null;
+		this.dictationLevelAt = 0;
+		this.dictationLevel = 0;
+	}
+
+	/** Riduce i soli frame effimeri della cattura corrente; i ritardatari si scartano. */
+	private reduceDictation(event: AgentSessionEvent): void {
+		const captureId = typeof event.captureId === 'string' ? event.captureId : '';
+		if (!captureId || captureId !== this.dictationCaptureId) return;
+		if (this.client.epoch !== this.dictationEpoch) return;
+		if (this.dictationSessionId !== null && this.sessionId !== this.dictationSessionId) {
+			this.resetDictationState();
+			return;
+		}
+		switch (event.type) {
+			case 'dictation_state': {
+				const state = readDictationState(event);
+				if (state === null || state === 'idle') return;
+				if (state === 'starting' && this.dictationPhase !== 'starting') return;
+				if (state === 'recording' && this.dictationPhase !== 'starting' && this.dictationPhase !== 'recording') {
+					return;
+				}
+				if (state === 'transcribing' && this.dictationPhase === 'idle') return;
+				this.dictationPhase = state;
+				if (state !== 'recording') this.resetDictationLevel();
+				return;
+			}
+			case 'dictation_transcript':
+				if (typeof event.text === 'string' && event.text !== this.dictationPreview) {
+					this.dictationPreview = event.text;
+				}
+				return;
+			case 'dictation_levels': {
+				if (this.dictationPhase !== 'recording') return;
+				const raw = readDictationLevel(event);
+				if (raw === null) return;
+				const level = Math.min(1, Math.max(0, raw));
+				const now = Date.now();
+				const elapsed = now - this.dictationLevelAt;
+				if (this.dictationLevelAt === 0 || elapsed >= DICTATION_LEVEL_INTERVAL_MS) {
+					this.dictationLevelAt = now;
+					this.dictationLevel = level;
+					this.dictationPendingLevel = null;
+					return;
+				}
+				this.dictationPendingLevel = level;
+				if (this.dictationLevelTimer !== null) return;
+				this.dictationLevelTimer = window.setTimeout(() => {
+					this.dictationLevelTimer = null;
+					const pending = this.dictationPendingLevel;
+					this.dictationPendingLevel = null;
+					if (pending === null || this.dictationPhase !== 'recording') return;
+					this.dictationLevelAt = Date.now();
+					this.dictationLevel = pending;
+				}, DICTATION_LEVEL_INTERVAL_MS - elapsed);
+				return;
+			}
+			case 'dictation_end': {
+				const text = typeof event.text === 'string' ? event.text : '';
+				const error =
+					typeof event.error === 'string' && event.error.trim() ? event.error : undefined;
+				this.finishDictation(captureId, text, error);
+				return;
+			}
 		}
 	}
 
@@ -984,6 +1198,14 @@ export class AgentSession {
 	/** Flag per indicare un cambio di sessione intenzionale (new, fork, handoff) */
 	private expectingSessionTransition = false;
 	/**
+	 * Il motore espone `fastModeSupported` (dalla 19.8.3, stessa release di
+	 * `handoff` con `local`): e' la presenza del campo, non il suo valore.
+	 */
+	handoffLocalSupported = $state(false);
+	private lastLocalHandoffRevision = 0;
+	private localHandoffBusy = false;
+	private readonly openPath?: (path: string) => void;
+	/**
 	 * Timestamp del messaggio assistente in streaming: i pezzi aperti dopo una
 	 * chiamata tool appartengono allo stesso messaggio omp e lo ereditano.
 	 */
@@ -1064,6 +1286,10 @@ export class AgentSession {
 	 * preme «Chiudi», come il pannello del prototipo.
 	 */
 	loop = $state<LoopState | null>(null);
+	/** Loop nativo di omp (`get_state.loop` / `loop_updated`); `null` spento. */
+	nativeLoop = $state<RpcLoopState | null>(null);
+	/** Chi pubblica il loop mostrato: l'estensione Studio o il motore nativo. */
+	loopOrigin = $state<'studio' | 'native' | null>(null);
 	/** Esito dell'ultimo «Prova ora» sul comando della condizione. */
 	loopProbe = $state<LoopProbe | null>(null);
 	/** Composer in modalita' ripetizione (pillole) prima dell'avvio. */
@@ -1072,6 +1298,10 @@ export class AgentSession {
 	private readonly announcedLoops = new Set<string>();
 	/** `--between reset`: la sessione nuova per il giro e' gia' stata chiesta. */
 	private loopResetFor: string | null = null;
+	private nativeLoopPrompt: string | null = null;
+	private lastLoopRevision = 0;
+	private lastGoalRevision = 0;
+	private goalCreateBusy = false;
 	seededPrompt = $state<SeededPrompt | null>(null);
 	startupPhase = $state<'idle' | 'starting' | 'ready'>('idle');
 	/**
@@ -1084,6 +1314,8 @@ export class AgentSession {
 
 	fastModeEnabled = $state(false);
 	fastModeActive = $state(false);
+	/** `null`: il motore non espone `fastModeSupported`; vale il fallback locale. */
+	fastModeSupported = $state<boolean | null>(null);
 	slowModeSupported = $state(false);
 	slowModeEnabled = $state(false);
 	slowModeScope = $state<'session' | 'global' | null>(null);
@@ -1214,6 +1446,11 @@ export class AgentSession {
 	 * (o scollegato) il processo sbagliato.
 	 */
 	private attachGeneration = 0;
+	// Ordine di partenza, non di risposta: un evento puo' superare get_state.
+	private stateRevision = 0;
+	private lastSnapshotRevision = 0;
+	private lastTodoRevision = 0;
+	private lastFastRevision = 0;
 	/**
 	 * Generazione della vista (S4-04): avanza a ogni cambio di sessione, come
 	 * `attachGeneration`, e anche a ogni nuova ricostruzione e alla chiusura.
@@ -1359,8 +1596,13 @@ export class AgentSession {
 	async verifyQuietForDispatch(): Promise<QuietVerdict> {
 		if (!this.isReady || !this.isAttached || this.exited) return { quiet: false, reason: 'streaming' };
 		try {
+			const generation = this.attachGeneration;
+			const revision = ++this.stateRevision;
 			const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
-			this.applyState(state);
+			if (generation !== this.attachGeneration || revision < this.lastSnapshotRevision) {
+				return { quiet: false, reason: 'streaming' };
+			}
+			this.applyState(state, revision);
 			return verifyQuietSnapshot(state);
 		} catch {
 			return { quiet: false, reason: 'streaming' };
@@ -1394,6 +1636,7 @@ export class AgentSession {
 		this.unsubscribeEvent = this.client.onEvent((event) => this.reduce(event));
 		this.automationConfig = config.automation;
 		this.receipts = config.receipts ?? chatReceiptStore;
+		this.openPath = config.openPath;
 	}
 
 	private invoke<T>(command: BackendCommand, args?: InvokeArgs): Promise<T> {
@@ -1850,6 +2093,7 @@ export class AgentSession {
 			// Solo `get_state` e' bloccante: senza di lui la chat non sa cosa
 			// mostrare. Un suo fallimento e' un avviso solo, e la sessione resta
 			// utilizzabile (i prompt partono, lo storico no).
+			const revision = ++this.stateRevision;
 			const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
 			if (generation !== this.attachGeneration) return;
 			// Il replay fresco non include agent_start. Gli eventi successivi
@@ -1857,7 +2101,7 @@ export class AgentSession {
 			if (state?.isStreaming && typeof state.isSettled !== 'boolean') {
 				this.settle = settleOnAgentStart(this.settle);
 			}
-			this.applyState(state);
+			this.applyState(state, revision);
 			if (this.isStreaming) this.markWorking();
 		} catch (error) {
 			notice = messages.ui_ts_session_insediamento_della_sessione_non_completato_value1_bce4({ value1: this.reason(error) });
@@ -1976,8 +2220,10 @@ export class AgentSession {
 
 
 	async refreshState() {
+		const generation = this.attachGeneration;
+		const revision = ++this.stateRevision;
 		const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
-		this.applyState(state);
+		if (generation === this.attachGeneration) this.applyState(state, revision);
 	}
 
 	/**
@@ -2764,8 +3010,9 @@ export class AgentSession {
 	}
 
 
-	private applyState(state: RpcSessionState | null | undefined) {
-		if (!state) return;
+	private applyState(state: RpcSessionState | null | undefined, revision: number) {
+		if (!state || revision < this.lastSnapshotRevision) return;
+		this.lastSnapshotRevision = revision;
 		if (state.model) this.model = state.model;
 		if (state.thinkingLevel) this.thinkingLevel = state.thinkingLevel;
 		if (state.contextUsage) this.contextUsage = state.contextUsage;
@@ -2785,6 +3032,7 @@ export class AgentSession {
 		if (typeof state.sessionId === 'string' && state.sessionId !== this.sessionId) {
 			// Lo storico `/btw` vive accanto al file di sessione: con la sessione cambia.
 			if (this.sessionId !== null) this.btw.resetForSession();
+			this.resetDictationState();
 			this.pendingCompletion = null;
 			this.invalidateContextReport();
 			this.contextProbedStamp = '';
@@ -2848,11 +3096,9 @@ export class AgentSession {
 				'session-persistence'
 			);
 		}
-		if (Array.isArray(state.todoPhases)) {
-			this.todoPhases = state.todoPhases;
-			if (!this.hasActiveTodos()) {
-				this.todoReminder = null;
-			}
+		if (revision >= this.lastTodoRevision) {
+			if (Array.isArray(state.todoPhases)) this.replaceTodos(state.todoPhases);
+			else if (sessionIdChanged) this.replaceTodos([]);
 		}
 		// Prima la quiete: decide se uno snapshot fermo e' "finito" o "in background".
 		const wasBackground = this.backgroundPending;
@@ -2891,15 +3137,38 @@ export class AgentSession {
 		// Lo snapshot di `get_state` e' l'autorita' anche sui testi dei chip; se
 		// manca (versione vecchia) restano quelli dell'ultimo `queue_update`.
 		if (state.queuedMessages) this.applyQueuedMessages(state.queuedMessages);
-		if ('fastModeEnabled' in state) this.fastModeEnabled = Boolean(state.fastModeEnabled);
-		if ('fastModeActive' in state) this.fastModeActive = Boolean(state.fastModeActive);
+		if (revision >= this.lastFastRevision) {
+			if ('fastModeEnabled' in state) this.fastModeEnabled = Boolean(state.fastModeEnabled);
+			if ('fastModeActive' in state) this.fastModeActive = Boolean(state.fastModeActive);
+			this.fastModeSupported =
+				typeof state.fastModeSupported === 'boolean' ? state.fastModeSupported : null;
+			this.lastFastRevision = revision;
+		}
+		if (revision >= this.lastLocalHandoffRevision) {
+			this.handoffLocalSupported = engineHasLocalHandoff(state);
+			this.lastLocalHandoffRevision = revision;
+		}
 		if ('slowModeSupported' in state) this.slowModeSupported = Boolean(state.slowModeSupported);
 		if ('slowModeEnabled' in state) this.slowModeEnabled = Boolean(state.slowModeEnabled);
 		if ('slowModeScope' in state) this.slowModeScope = state.slowModeScope ?? null;
 		if ('usageLimit' in state) this.usageLimit = state.usageLimit ?? null;
-		if ('goal' in state) {
+		if ('dictationAvailable' in state) this.dictationAvailable = state.dictationAvailable === true;
+		else this.dictationAvailable = null;
+		if (this.dictationAvailable !== true && this.dictationCaptureId !== null) this.cancelDictation();
+		if ('goal' in state && revision >= this.lastGoalRevision) {
+			this.lastGoalRevision = revision;
 			this.goal = state.goal ?? null;
 			this.syncGoalTracking();
+		}
+		// Campi del protocollo 19.8+: assenti sui motori precedenti, non vanno
+		// confusi con `null`/`false`. Una risposta di stato partita prima di un
+		// evento `loop_updated` non deve annullarlo.
+		if ('loop' in state && revision >= this.lastLoopRevision) {
+			this.lastLoopRevision = revision;
+			this.applyNativeLoop(state.loop ?? null, 'snapshot');
+		}
+		if ('planModeEnabled' in state) {
+			this.plan.applyNativeState(state.planModeEnabled === true);
 		}
 	}
 
@@ -3465,6 +3734,12 @@ export class AgentSession {
 			// torna in coda (D2, ARCHITECTURE §5.3).
 			this.dropStartupPrompts('cambio sessione');
 			void this.attach();
+			return;
+		}
+		// Frame effimeri di dettatura: non entrano nella cronologia, non
+		// passano agli ascoltatori della sessione e non toccano l'attivita'.
+		if (event.type.startsWith('dictation_')) {
+			this.reduceDictation(event);
 			return;
 		}
 
@@ -4148,21 +4423,31 @@ export class AgentSession {
 				return;
 			}
 
+			case 'todo_updated':
+				if (Array.isArray(event.phases)) {
+					this.lastTodoRevision = ++this.stateRevision;
+					this.replaceTodos(event.phases);
+				}
+				return;
+
 			case 'todo_reminder':
 				if (typeof event.attempt === 'number' && typeof event.maxAttempts === 'number') {
 					this.todoReminder = { attempt: event.attempt, max: event.maxAttempts };
 				}
-				// `todo_reminder.todos` e' una lista piatta senza fasi: per le
-				// fasi serve `get_state`, che e' l'unica fonte completa.
+				// Il promemoria e' piatto; anche sui vecchi motori recuperiamo le fasi.
 				void this.reconcile();
 				return;
 
 			case 'todo_auto_clear':
-				this.todoPhases = [];
-				this.todoReminder = null;
+				this.lastTodoRevision = ++this.stateRevision;
+				this.replaceTodos([]);
 				return;
 
 			case 'model_changed':
+				// Cambio modello: lo snapshot partito prima non deve sovrascrivere lo stato Fast nuovo.
+				this.lastFastRevision = ++this.stateRevision;
+				this.fastModeActive = false;
+				this.fastModeSupported = null;
 				if (event.model && typeof event.model === 'object') {
 					this.model = event.model;
 					if (!this.prewalkRestarting && isPrewalkHandOff(this.prewalk, event.model)) {
@@ -4200,7 +4485,16 @@ export class AgentSession {
 				void this.reconcile();
 				return;
 
+			case 'loop_updated': {
+				// Il loop nativo e' un frame live (fuori dal filtro sessioni):
+				// una risposta `get_state` piu' vecchia non deve riportarlo indietro.
+				this.lastLoopRevision = ++this.stateRevision;
+				this.applyNativeLoop('loop' in event ? (event.loop ?? null) : null, 'event');
+				return;
+			}
+
 			case 'goal_updated': {
+				this.lastGoalRevision = ++this.stateRevision;
 				if (event.state !== undefined) {
 					this.goal = event.state ?? null;
 				} else if (event.goal !== undefined) {
@@ -4285,6 +4579,7 @@ export class AgentSession {
 
 			case 'studio_error': {
 				this.resetBrowserLive();
+				this.resetDictationState();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
 				this.endAborting();
 				this.isStreaming = false;
@@ -4529,7 +4824,7 @@ export class AgentSession {
 		try {
 			// Il modello di ripiego e' il `default` della macchina che esegue la sessione.
 			await modelSettingsStore.ensureMachineModels(this.machineId);
-			const raw = modelSettingsStore.configFor(this.machineId)?.modelRoles?.default;
+			const raw = modelSettingsStore.configFor(this.machineId, this.cwd)?.modelRoles?.default;
 			if (raw) {
 				const base = splitModelSelector(raw, modelSettingsStore.knownSelectorsFor(this.machineId)).base.trim();
 				if (base && base !== failedModel) {
@@ -4723,14 +5018,11 @@ export class AgentSession {
 		}
 	}
 
-	/**
-	 * Verifica se ci sono ancora task pendenti o in corso nelle fasi dei todo.
-	 */
-	private hasActiveTodos(): boolean {
-		return this.todoPhases.some((phase) =>
-			Array.isArray(phase.tasks) &&
+	private replaceTodos(phases: TodoPhase[]) {
+		this.todoPhases = phases;
+		if (this.todoReminder && !phases.some((phase) =>
 			phase.tasks.some((task) => task.status === 'pending' || task.status === 'in_progress')
-		);
+		)) this.todoReminder = null;
 	}
 
 	private noticeLevel(level: unknown): 'info' | 'warning' | 'error' {
@@ -4881,6 +5173,7 @@ export class AgentSession {
 
 	/** Quiete e voci delle estensioni appartengono al processo omp, non alla chat. */
 	private resetProcessScopedState() {
+		this.clearNativeLoop();
 		this.stopSettlePoll();
 		this.stopRunWatch();
 		this.settle = { ...INITIAL_SETTLE };
@@ -4892,6 +5185,20 @@ export class AgentSession {
 		this.clearSubagentSubscriptionRetry();
 		this.backgroundJobs = [];
 		this.applyRunActivity(runActivityReset(this.runActivity, Date.now()));
+		this.lastLocalHandoffRevision = ++this.stateRevision;
+		this.handoffLocalSupported = false;
+		this.localHandoffBusy = false;
+		this.resetFastModeState();
+		this.dictationAvailable = null;
+		this.resetDictationState();
+	}
+
+	/** Invalida lo stato Fast quando il processo o la sessione cambiano. */
+	private resetFastModeState(): void {
+		this.lastFastRevision = ++this.stateRevision;
+		this.fastModeEnabled = false;
+		this.fastModeActive = false;
+		this.fastModeSupported = null;
 	}
 
 	/** Messaggio d'errore di un `prompt_result`: provider, modello, HTTP e se si puo' riprovare. */
@@ -4948,7 +5255,7 @@ export class AgentSession {
 		const recovery = recommendRecoveryModel({
 			failedProvider: provider,
 			failedModelId: modelId,
-			config: modelSettingsStore.configFor(this.machineId),
+			config: modelSettingsStore.configFor(this.machineId, this.cwd),
 			catalog: modelSettingsStore.catalogFor(this.machineId),
 			knownSelectors: modelSettingsStore.knownSelectorsFor(this.machineId),
 			checkQuota: (p, m) => computeQuotaInfo(p, m, undefined, machineQuota).status
@@ -6119,13 +6426,64 @@ export class AgentSession {
 
 	/** Il loop occupa la sessione: la coda non deve partire, il composer e' il pannello. */
 	get loopActive(): boolean {
-		return isLoopActive(this.loop);
+		return isLoopActive(this.loop) || this.nativeLoop !== null;
+	}
+
+	/**
+	 * Loop nativo di omp (`get_state.loop`, `loop_updated`). Il loop dello Studio
+	 * resta la strada della GUI: se l'estensione ha gia' un ciclo attivo il nativo
+	 * non lo sostituisce e non ne avvia un secondo. Al termine (`null`) sparisce
+	 * solo se era lui a pubblicare lo stato.
+	 */
+	private applyNativeLoop(raw: RpcLoopState | null | undefined, source: 'snapshot' | 'event'): void {
+		const native = parseNativeLoop(raw);
+		if (!native) {
+			const hadNative = this.nativeLoop !== null || this.loopOrigin === 'native';
+			if (!hadNative) return;
+			this.nativeLoop = null;
+			this.nativeLoopPrompt = null;
+			if (this.loopOrigin === 'native') {
+				this.loop = null;
+				this.loopOrigin = null;
+				this.loopProbe = null;
+			}
+			return;
+		}
+		this.nativeLoop = native;
+		// Un loop Studio gia' attivo resta l'unico ciclo mostrato e comandato.
+		if (this.loopOrigin === 'studio' && isLoopActive(this.loop)) return;
+		const previous = this.loopOrigin === 'native' ? this.loop : null;
+		const view = nativeLoopView(native, previous, {
+			// Da `get_state` e' uno stato ripreso, non una nuova richiesta locale.
+			restored: previous ? previous.restored : source === 'snapshot',
+			prompt: this.nativeLoopPrompt ?? undefined,
+			now: Date.now()
+		});
+		if (!view) return;
+		this.loop = view;
+		this.loopOrigin = 'native';
+		if (isLoopActive(view)) this.loopSetup = null;
+	}
+
+	/** Azzera il riflesso del loop nativo: appartiene al transcript/processo che si lascia. */
+	private clearNativeLoop(): void {
+		this.lastLoopRevision = ++this.stateRevision;
+		const hadNative = this.nativeLoop !== null || this.loopOrigin === 'native';
+		this.nativeLoop = null;
+		this.nativeLoopPrompt = null;
+		if (hadNative && this.loopOrigin === 'native') {
+			this.loop = null;
+			this.loopOrigin = null;
+			this.loopProbe = null;
+		}
 	}
 
 	private applyLoopStatus(raw: unknown): void {
 		const snapshot = parseLoopSnapshot(raw);
 		const loop = snapshot?.loop ?? null;
 		this.loopProbe = snapshot?.probe ?? null;
+		// Una ricognizione dell'estensione non deve cancellare un loop nativo attivo.
+		if (!loop && this.loopOrigin === 'native' && this.nativeLoop) return;
 		if (loop && !this.announcedLoops.has(loop.id) && loop.prompt && loop.giro <= 1 && !loop.restored) {
 			// Il messaggio d'avvio: «/loop» + prompt + riepilogo delle opzioni.
 			this.announcedLoops.add(loop.id);
@@ -6134,7 +6492,9 @@ export class AgentSession {
 			this.announcedLoops.add(loop.id);
 		}
 		if (loop && isLoopActive(loop)) this.loopSetup = null;
+		if (loop) loop.origin = 'studio';
 		this.loop = loop;
+		this.loopOrigin = loop ? 'studio' : null;
 		if (loop?.status === 'resetting' && this.loopResetFor !== `${loop.id}:${loop.giro}`) {
 			// `--between reset`: le estensioni non aprono sessioni fuori dai
 			// comandi, la apre Studio; il giro riparte su `session_switch`.
@@ -6177,6 +6537,12 @@ export class AgentSession {
 
 	openLoopSetup(draft?: LoopDraft): void {
 		if (this.loopActive) return;
+		if (this.goal?.goal.status === 'active') {
+			// Il goal nativo prosegue da solo: un loop Studio aggiungerebbe un
+			// secondo ciclo alla stessa sessione.
+			this.flashNotice('warning', messages.guided_goal_already_active());
+			return;
+		}
 		if (!this.loopAvailable) {
 			this.flashNotice('warning', messages.loop_unavailable());
 			return;
@@ -6210,19 +6576,71 @@ export class AgentSession {
 			this.flashNotice('info', messages.loop_already_active());
 			return false;
 		}
+		if (this.goal?.goal.status === 'active') {
+			this.flashNotice('warning', messages.guided_goal_already_active());
+			return false;
+		}
 		if (this.loop) await this.dismissLoop();
 		return this.sendLoopLine(line);
 	}
 
+	/** Una riga al loop nativo di omp (solo quando `get_state.loop` l'ha rivelato). */
+	private async sendNativeLoopPrompt(message: string): Promise<boolean> {
+		if (this.exited || !this.client.isOpen) {
+			this.flashNotice('warning', messages.loop_unavailable());
+			return false;
+		}
+		try {
+			await this.client.send({
+				type: 'prompt',
+				message,
+				streamingBehavior: this.isStreaming ? 'steer' : undefined
+			});
+			return true;
+		} catch (error) {
+			this.pushNotice('error', messages.loop_command_failed({ error: this.reason(error) }), 'loop');
+			return false;
+		}
+	}
+
 	pauseLoop(): Promise<boolean> {
+		if (this.loopOrigin === 'native') {
+			if (this.exited || !this.client.isOpen) {
+				this.flashNotice('warning', messages.loop_unavailable());
+				return Promise.resolve(false);
+			}
+			// Il motore mette in pausa il loop nativo all'abort dell'host e poi
+			// pubblica `loop_updated { state: "paused" }`.
+			return this.client
+				.send({ type: 'abort' })
+				.then(() => true)
+				.catch((error) => {
+					this.pushNotice(
+						'error',
+						messages.loop_command_failed({ error: this.reason(error) }),
+						'loop'
+					);
+					return false;
+				});
+		}
 		return this.sendLoopLine(controlLine('pause'));
 	}
 
-	resumeLoop(): Promise<boolean> {
+	resumeLoop(input = ''): Promise<boolean> {
+		if (this.loopOrigin === 'native') {
+			const prompt = input.trim();
+			// Il motore in pausa aspetta un nuovo prompt. L'ultimo messaggio
+			// della chat puo' essere estraneo al ciclo: non ripeterlo mai.
+			if (!this.nativeLoop || this.nativeLoop.state === 'running' || this.isStreaming ||
+				!prompt || prompt.startsWith('/')) return Promise.resolve(false);
+			this.nativeLoopPrompt = prompt;
+			return this.sendNativeLoopPrompt(prompt);
+		}
 		return this.sendLoopLine(controlLine('resume'));
 	}
 
 	stopLoop(): Promise<boolean> {
+		if (this.loopOrigin === 'native') return this.sendNativeLoopPrompt('/loop off');
 		return this.sendLoopLine(controlLine('stop'));
 	}
 
@@ -6237,7 +6655,16 @@ export class AgentSession {
 	/** «Chiudi»: toglie il pannello di un loop finito. */
 	async dismissLoop(): Promise<void> {
 		if (this.loopActive) return;
+		if (this.loopOrigin === 'native') {
+			this.loop = null;
+			this.loopOrigin = null;
+			this.loopProbe = null;
+			this.nativeLoop = null;
+			this.nativeLoopPrompt = null;
+			return;
+		}
 		this.loop = null;
+		this.loopOrigin = null;
 		this.loopProbe = null;
 		await this.sendLoopLine(controlLine('dismiss'), true);
 	}
@@ -7143,6 +7570,7 @@ export class AgentSession {
 	 */
 	private resetLiveSessionState(): void {
 		this.plan.onSessionReset();
+		this.clearNativeLoop();
 		// Un cambio di sessione non e' un inizio di lavoro sulla destinazione: le
 		// prese in carico appese si tolgono qui, senza aspettare la scadenza.
 		for (const id of this.pendingPromptFeedback) machineFeedback.release(id);
@@ -7161,8 +7589,16 @@ export class AgentSession {
 		this.optimisticUser = null;
 		this.subagents = [];
 		this.subagentTouchSeq.clear();
-		this.todoPhases = [];
-		this.todoReminder = null;
+		// Anche fork e nuova chat riusano il processo: la generazione da sola
+		// non esclude un get_state della conversazione precedente.
+		this.lastSnapshotRevision = ++this.stateRevision;
+		this.replaceTodos([]);
+		this.lastLocalHandoffRevision = ++this.stateRevision;
+		this.handoffLocalSupported = false;
+		this.localHandoffBusy = false;
+		this.resetFastModeState();
+		this.dictationAvailable = null;
+		this.resetDictationState();
 		this.renderedCustomKeys.clear();
 		this.clearQueueState();
 		this.isStreaming = false;
@@ -7602,6 +8038,74 @@ export class AgentSession {
 	}
 
 	/**
+	 * Salva un riepilogo locale senza compattare, cambiare sessione o chiamare
+	 * il modello. Non ripiega mai sull'handoff ordinario.
+	 */
+	async handoffLocal(): Promise<boolean> {
+		if (!this.handoffLocalSupported) {
+			this.flashNotice('warning', messages.l10n_agent_handoff_local_unsupported());
+			return false;
+		}
+		if (this.localHandoffBusy) return false;
+		this.localHandoffBusy = true;
+		try {
+			const response = await this.client.send<{ savedPath?: string } | null>({
+				type: 'handoff',
+				local: true
+			});
+			const outcome = readLocalHandoffResult(response);
+			if (outcome.kind === 'empty') {
+				this.flashNotice('info', messages.l10n_agent_handoff_local_empty());
+				return false;
+			}
+			const savedPath = outcome.savedPath;
+			const actions: NoticeAction[] = [];
+			if (this.openPath && canOpenLocalHandoffPath(this.machineId)) {
+				const open = this.openPath;
+				actions.push({
+					label: messages.l10n_agent_handoff_local_open(),
+					run: () => open(savedPath)
+				});
+			}
+			actions.push({
+				label: messages.l10n_agent_handoff_local_copy(),
+				run: () => {
+					void copyLocalHandoffPath(savedPath).then((copied) => {
+						this.flashNotice(
+							copied ? 'info' : 'error',
+							copied
+								? messages.l10n_agent_handoff_local_copied()
+								: messages.l10n_agent_handoff_local_copy_failed()
+						);
+					});
+				}
+			});
+			this.pushNotice(
+				'info',
+				messages.l10n_agent_handoff_local_saved({ path: savedPath }),
+				'studio',
+				false,
+				actions
+			);
+			return true;
+		} catch (error) {
+			const errStr = error instanceof Error ? error.message : String(error);
+			if (isLocalHandoffEmptyError(errStr)) {
+				this.flashNotice('info', messages.l10n_agent_handoff_local_empty());
+			} else {
+				this.pushNotice(
+					'error',
+					messages.l10n_agent_handoff_local_failed({ error: this.reason(error) }),
+					'studio'
+				);
+			}
+			return false;
+		} finally {
+			this.localHandoffBusy = false;
+		}
+	}
+
+	/**
 	 * Passaggio di consegne. Da omp 19 l'RPC `handoff` e' una compattazione in
 	 * loco (`compact` in modo handoff, in background) e risponde `{}`; fino alla
 	 * 18.x apriva una nuova sessione e rispondeva `{ savedPath }` o `null`.
@@ -7751,14 +8255,20 @@ export class AgentSession {
 		await this.stateRefresh;
 	}
 
-	pushNotice(level: 'info' | 'warning' | 'error', message: string, source?: string, offerTerminal = false) {
+	pushNotice(
+		level: 'info' | 'warning' | 'error',
+		message: string,
+		source?: string,
+		offerTerminal = false,
+		actions?: NoticeAction[]
+	) {
 		// Gli avvisi mostrati all'utente vanno anche nel registro: sono la parte
 		// del racconto che l'utente ha visto e sapra' indicare.
 		if (level !== 'info') {
 			const name = projectStore.projects.find((p) => p.id === this.projectKey)?.name ?? this.projectKey;
 			studioLog.warn('notice', `${name} ${this.laneId ?? 'main'} ${level}: ${message}${source ? ` (${source})` : ''}`);
 		}
-		this.push({ id: this.nextEntryId++, kind: 'notice', level, message, source, offerTerminal });
+		this.push({ id: this.nextEntryId++, kind: 'notice', level, message, source, offerTerminal, actions });
 	}
 
 	/** Esito di un comando di Studio: sostituisce quello precedente sopra il composer. */
@@ -7773,11 +8283,30 @@ export class AgentSession {
 
 	/** Imposta la modalita veloce (fast mode) su omp. */
 	async setFastMode(enabled: boolean): Promise<boolean> {
+		const control = resolveFastModeControl(this.model, {
+			enabled: this.fastModeEnabled,
+			active: this.fastModeActive,
+			supported: this.fastModeSupported
+		});
+		if (this.fastModeSupported !== null && (control.disabled || (this.fastModeSupported === false && enabled))) {
+			return false;
+		}
+		if (
+			this.fastModeSupported === true &&
+			!enabled &&
+			!this.fastModeEnabled &&
+			!this.fastModeActive
+		) {
+			return false;
+		}
+		const revision = ++this.stateRevision;
 		try {
 			const res = await this.client.send<FastModeResult>({ type: 'set_fast_mode', enabled });
+			if (revision < this.lastFastRevision) return false;
 			if (res) {
 				this.fastModeEnabled = Boolean(res.enabled);
 				this.fastModeActive = Boolean(res.active);
+				this.lastFastRevision = revision;
 			}
 			void this.reconcile();
 			return true;
@@ -7804,9 +8333,17 @@ export class AgentSession {
 
 	/** Esegue un'operazione sul goal corrente (pause, resume, drop). */
 	async setGoalOp(op: 'pause' | 'resume' | 'drop'): Promise<boolean> {
+		if (op === 'resume' && this.loopActive) {
+			// Riprendere il goal durante un loop farebbe girare due prosecuzioni.
+			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
+			return false;
+		}
 		try {
 			const res = await this.client.send<GoalResult>({ type: 'goal', op });
 			if (res) {
+				if (res.state !== undefined || res.goal !== undefined) {
+					this.lastGoalRevision = ++this.stateRevision;
+				}
 				if (res.state !== undefined) {
 					this.goal = res.state;
 				} else if (res.goal !== undefined) {
@@ -7855,6 +8392,29 @@ export class AgentSession {
 		return phase === 'idea' || phase === 'asking' || phase === 'draft' || phase === 'starting';
 	}
 
+	/** Le modifiche a un obiettivo attivo non esistono nell'RPC strutturato. */
+	async changeGoal(action: 'budget' | 'set', argument: string): Promise<boolean> {
+		if (!this.isAttached || !this.availableCommands.some(c => c.name === 'goal' && c.source === 'builtin')) {
+			this.flashNotice('info', action === 'budget' ? messages.goal_slash_budget_unavailable() : messages.guided_goal_already_active());
+			return false;
+		}
+		if (this.loopActive || this.goalCreateBusy) {
+			this.flashNotice('warning', messages.guided_goal_already_active());
+			return false;
+		}
+		this.goalCreateBusy = true;
+		try {
+			await this.client.send({ type: 'prompt', message: `/goal ${action} ${argument}` });
+			void this.reconcile();
+			return true;
+		} catch (error) {
+			this.flashNotice('error', this.reason(error));
+			return false;
+		} finally {
+			this.goalCreateBusy = false;
+		}
+	}
+
 	/** L'estensione `studio-goal` e' caricata: l'agente puo' proporre le risposte. */
 	get goalSuggestionsAvailable(): boolean {
 		return this.availableCommands.some((command) => command.name === STUDIO_GOAL_COMMAND);
@@ -7900,6 +8460,10 @@ export class AgentSession {
 	startGuidedGoal(idea: string): boolean {
 		if (this.labConfig) {
 			this.flashNotice('info', messages.guided_goal_lab_unavailable());
+			return false;
+		}
+		if (this.loopActive) {
+			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
 			return false;
 		}
 		if (this.goal && (this.goal.goal.status === 'active' || this.goal.goal.status === 'paused' || this.goal.goal.status === 'budget-limited')) {
@@ -8075,6 +8639,19 @@ export class AgentSession {
 	async launchGuidedGoal(): Promise<boolean> {
 		const interview = this.guidedGoal;
 		if (!interview || interview.phase !== 'draft' || !canLaunch(interview.draft)) return false;
+		if (this.loopActive) {
+			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
+			return false;
+		}
+		if (
+			this.goal &&
+			(this.goal.goal.status === 'active' ||
+				this.goal.goal.status === 'paused' ||
+				this.goal.goal.status === 'budget-limited')
+		) {
+			this.flashNotice('warning', messages.guided_goal_already_active());
+			return false;
+		}
 		this.guidedGoal = { ...interview, phase: 'starting' };
 		const draft = interview.draft;
 		const created = await this.createGoal(goalMarkdown(draft), draft.tokenBudget ?? undefined, draft.attempts);
@@ -8096,6 +8673,18 @@ export class AgentSession {
 	async createGoal(objective: string, tokenBudget?: number, attemptCap?: number | null): Promise<boolean> {
 		const text = objective.trim();
 		if (!text) return false;
+		if (this.goalCreateBusy) return false;
+		if (this.loopActive) {
+			// La continuazione nativa del goal e il loop non devono girare insieme.
+			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
+			return false;
+		}
+		const current = this.goal?.goal;
+		if (current && current.status !== 'complete' && current.status !== 'dropped') {
+			this.flashNotice('warning', messages.guided_goal_already_active());
+			return false;
+		}
+		this.goalCreateBusy = true;
 		try {
 			const res = await this.client.send<GoalResult>({
 				type: 'goal',
@@ -8103,6 +8692,9 @@ export class AgentSession {
 				objective: text,
 				token_budget: tokenBudget && tokenBudget > 0 ? Math.round(tokenBudget) : undefined
 			});
+			if (res?.state !== undefined || res?.goal !== undefined) {
+				this.lastGoalRevision = ++this.stateRevision;
+			}
 			if (res?.state !== undefined) this.goal = res.state;
 			this.syncGoalTracking();
 			if (attemptCap !== undefined) this.goalAttemptCap = attemptCap ?? null;
@@ -8111,6 +8703,8 @@ export class AgentSession {
 		} catch (error) {
 			this.flashNotice('error', messages.guided_goal_create_failed({ error: this.reason(error) }));
 			return false;
+		} finally {
+			this.goalCreateBusy = false;
 		}
 	}
 

@@ -19,9 +19,82 @@ import {
 	type LoopState,
 	type ParsedLoopArgs
 } from '../../../extensions/studio-loop';
+import type { RpcLoopState } from './wire';
 
 export type { LoopBetween, LoopGiro, LoopProbe, LoopSnapshot, LoopState, ParsedLoopArgs };
 export { LOOP_CONTROL_COMMAND, LOOP_STATUS_KEY, formatLoopCommand, parseLoopArgs };
+
+/** Valida il `loop` di `get_state`/`loop_updated`: `null` se malformato o assente. */
+export function parseNativeLoop(raw: unknown): RpcLoopState | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const value = raw as Record<string, unknown>;
+	const state = value.state;
+	if (state !== 'waiting' && state !== 'running' && state !== 'paused') return null;
+	const out: RpcLoopState = { state };
+	const limit = value.limit;
+	if (limit && typeof limit === 'object') {
+		const l = limit as Record<string, unknown>;
+		if (l.kind === 'iterations' && typeof l.initial === 'number' && typeof l.remaining === 'number') {
+			out.limit = { kind: 'iterations', initial: l.initial, remaining: l.remaining };
+		} else if (l.kind === 'duration' && typeof l.durationMs === 'number' && typeof l.deadlineMs === 'number') {
+			out.limit = { kind: 'duration', durationMs: l.durationMs, deadlineMs: l.deadlineMs };
+		}
+	}
+	const condition = value.condition;
+	if (condition && typeof condition === 'object') {
+		const c = condition as Record<string, unknown>;
+		if (typeof c.command === 'string' && c.command.trim()) {
+			out.condition = { command: c.command, until: c.until === true };
+		}
+	}
+	return out;
+}
+
+/**
+ * Proietta lo stato nativo nel modello del pannello Studio. Il loop nativo non
+ * espone il prompt ne' i giri chiusi: il conteggio si ricava dal limite e, se
+ * lo stato arriva da `get_state` su una ripresa, `restored` lo distingue da un
+ * avvio locale.
+ */
+export function nativeLoopView(
+	native: RpcLoopState | null | undefined,
+	previous: LoopState | null = null,
+	options: { restored?: boolean; prompt?: string; now?: number } = {}
+): LoopState | null {
+	const state = parseNativeLoop(native);
+	if (!state) return null;
+	const prev = previous?.origin === 'native' ? previous : null;
+	const now = options.now ?? Date.now();
+	const giro =
+		state.limit?.kind === 'iterations'
+			? Math.max(0, state.limit.initial - state.limit.remaining)
+			: state.state === 'running' && (prev?.giro ?? 0) === 0
+				? 1
+				: state.state === 'running' && prev?.status !== 'running'
+					? (prev?.giro ?? 0) + 1
+					: (prev?.giro ?? 0);
+	const status: LoopState['status'] =
+		state.state === 'paused' ? 'paused' : state.state === 'waiting' ? 'armed' : 'running';
+	const prompt = options.prompt ?? prev?.prompt ?? '';
+	return {
+		id: prev?.id ?? 'native-loop',
+		origin: 'native',
+		prompt,
+		limit: state.limit
+			? state.limit.kind === 'iterations'
+				? { kind: 'iterations', initial: state.limit.initial, remaining: state.limit.remaining }
+				: { kind: 'duration', durationMs: state.limit.durationMs, deadlineMs: state.limit.deadlineMs }
+			: undefined,
+		condition: state.condition ? { ...state.condition } : undefined,
+		between: prev?.between ?? 'prompt',
+		status,
+		pauseRequested: false,
+		giro,
+		startedAt: prev?.startedAt ?? now,
+		giri: [],
+		restored: options.restored ?? prev?.restored ?? false
+	};
+}
 
 export type LoopLimitDraft =
 	| { kind: 'iterations'; count: number }
@@ -130,6 +203,8 @@ export type LoopSlashAction =
 export function routeLoopSlash(argument: string, loopActive: boolean): LoopSlashAction {
 	const trimmed = argument.trim();
 	if (!trimmed) return loopActive ? { kind: 'stop' } : { kind: 'setup', draft: defaultLoopDraft() };
+	// Come omp: `/loop off` termina il loop in qualunque stato, senza avviarne uno.
+	if (trimmed.toLowerCase() === 'off') return { kind: 'stop' };
 	const parsed = parseLoopArgs(trimmed);
 	if (typeof parsed === 'string') return { kind: 'error', message: parsed };
 	if (loopActive) return { kind: 'error', message: msg.l10n_agent_loop_already_active() };

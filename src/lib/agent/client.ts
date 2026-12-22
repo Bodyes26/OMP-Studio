@@ -42,6 +42,12 @@ const SLOW_COMMANDS: Record<string, true> = { compact: true, handoff: true, bash
  *  Stesso valore del client RPC di riferimento di omp. */
 const LOGIN_TIMEOUT_MS = 600_000;
 
+/** La dettatura puo' inizializzare un modello STT locale o trascrivere in
+ *  coda: stesso margine del client RPC di omp (10 minuti). Un timeout non
+ *  annulla la cattura lato omp: la sessione invia comunque `dictation_stop`. */
+const DICTATION_TIMEOUT_MS = 600_000;
+const DICTATION_COMMANDS: Record<string, true> = { dictation_start: true, dictation_stop: true };
+
 /** `abort`, `abort_bash` e `abort_and_restore_queue` hanno priorita' massima e
  *  non devono mai attendere il timeout di un minuto: l'interruzione deve agire
  *  subito, e se omp e' bloccato la risposta di ripristino va persa in fretta
@@ -339,13 +345,15 @@ export class OmpRpcClient {
 		const timeoutMs =
 			command.type === 'login'
 				? LOGIN_TIMEOUT_MS
-				: SLOW_COMMANDS[command.type] === true || slowPrompt
-					? SLOW_COMMAND_TIMEOUT_MS
-					: FAST_COMMANDS[command.type] === true
-						? FAST_COMMAND_TIMEOUT_MS
-						: SET_COMMANDS[command.type] === true
-							? SET_COMMAND_TIMEOUT_MS
-							: DEFAULT_TIMEOUT_MS;
+				: DICTATION_COMMANDS[command.type] === true
+					? DICTATION_TIMEOUT_MS
+					: SLOW_COMMANDS[command.type] === true || slowPrompt
+						? SLOW_COMMAND_TIMEOUT_MS
+						: FAST_COMMANDS[command.type] === true
+							? FAST_COMMAND_TIMEOUT_MS
+							: SET_COMMANDS[command.type] === true
+								? SET_COMMAND_TIMEOUT_MS
+								: DEFAULT_TIMEOUT_MS;
 		const { promise, resolve, reject } = Promise.withResolvers<unknown>();
 		// Il rifiuto puo' arrivare mentre `rpc_send` e' ancora in volo (canale
 		// lento, risposta vecchia, chiusura): senza un gestore subito la WebView

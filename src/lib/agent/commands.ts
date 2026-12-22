@@ -36,6 +36,11 @@ export const STUDIO_SLASH_COMMANDS: AvailableCommand[] = [
 		}
 	},
 	{
+		name: 'handoff-local',
+		get description() { return msg.l10n_agent_cmd_handoff_local_desc(); },
+		source: 'studio'
+	},
+	{
 		name: 'thinking',
 		get description() { return msg.ui_ts_commands_imposta_il_livello_di_ragionamento_del_modello_7da6(); },
 		aliases: ['reasoning'],
@@ -193,7 +198,7 @@ export const STUDIO_SLASH_COMMANDS: AvailableCommand[] = [
 		name: 'loop',
 		get description() { return msg.loop_cmd_description(); },
 		source: 'studio',
-		input: { hint: "[N|10m] [--until|--while 'cmd'] [prompt]" }
+		input: { hint: "[N|10m|off] [--until|--while 'cmd'] [prompt]" }
 	},
 	{
 		name: 'schedule',
@@ -219,10 +224,14 @@ export const STUDIO_SLASH_COMMANDS: AvailableCommand[] = [
 			get hint() { return msg.l10n_agent_cmd_goal_hint(); }
 		},
 		subcommands: [
+			{ name: 'set', get description() { return msg.commands_goal_desc(); } },
 			{ name: 'show', get description() { return msg.commands_goal_show(); } },
+			{ name: 'status', get description() { return msg.commands_goal_show(); } },
 			{ name: 'pause', get description() { return msg.commands_goal_pause(); } },
 			{ name: 'resume', get description() { return msg.commands_goal_resume(); } },
-			{ name: 'drop', get description() { return msg.commands_goal_drop(); } }
+			{ name: 'drop', get description() { return msg.commands_goal_drop(); } },
+			{ name: 'stop', get description() { return msg.commands_goal_drop(); } },
+			{ name: 'budget', get description() { return msg.goal_slash_budget(); } }
 		]
 	},
 	{

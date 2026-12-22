@@ -186,9 +186,21 @@ fn catalog_age_hours() -> Option<f64> {
 // DTOs
 // -----------------------------------------------------------------------------
 
+/// One named model preset (`modelPresets.<name>`), mirroring omp's schema:
+/// `modelRoles` values may be `null` to unset a role over the configured roles.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPresetDto {
+    #[serde(default)]
+    pub model_roles: HashMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking_level: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfigDto {
+    /// Saved roles in the global `config.yml` (not the effective chat roles).
     pub model_roles: HashMap<String, String>,
     pub cycle_order: Vec<String>,
     pub disabled_providers: Vec<String>,
@@ -200,6 +212,40 @@ pub struct ModelConfigDto {
     pub default_thinking_level: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_warming: Option<String>,
+    /// Global `modelPreset`: startup preset for new sessions, while it exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_preset: Option<String>,
+    /// Startup preset actually usable after project/global preset layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_model_preset: Option<String>,
+    /// Global `modelPresets` layer.
+    #[serde(default)]
+    pub model_presets: HashMap<String, ModelPresetDto>,
+    /// Project `.omp/config.yml` `modelPresets` layer (whole entry wins over global).
+    #[serde(default)]
+    pub project_model_presets: HashMap<String, ModelPresetDto>,
+    /// `modelRoleStorage`: "global" (default), "project" or "session".
+    #[serde(default = "default_model_role_storage")]
+    pub model_role_storage: String,
+    /// Project `.omp/config.yml` `modelRoles` layer; `null` clears the project override.
+    #[serde(default)]
+    pub project_model_roles: HashMap<String, Option<String>>,
+    /// Global + project configured roles (without session preset/overrides).
+    #[serde(default)]
+    pub effective_model_roles: HashMap<String, String>,
+    /// Saved layer that supplies each configured role: "project" or "global".
+    #[serde(default)]
+    pub role_origins: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_config_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_config_error: Option<String>,
+}
+
+fn default_model_role_storage() -> String {
+    "global".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -215,6 +261,8 @@ pub struct SubagentModelSettingsDto {
     pub per_call_model: String,
     pub per_call_model_allow: Vec<String>,
     pub max_effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_effort_at_parent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -593,6 +641,17 @@ fn default_model_config() -> ModelConfigDto {
         extra_context_files: Some(Vec::new()),
         default_thinking_level: Some("auto".into()),
         cache_warming: Some("idle".into()),
+        model_preset: None,
+        effective_model_preset: None,
+        model_presets: HashMap::new(),
+        project_model_presets: HashMap::new(),
+        model_role_storage: default_model_role_storage(),
+        project_model_roles: HashMap::new(),
+        effective_model_roles: HashMap::new(),
+        role_origins: HashMap::new(),
+        project_path: None,
+        project_config_path: None,
+        project_config_error: None,
     }
 }
 
@@ -619,6 +678,138 @@ fn parse_cache_warming(mapping: &serde_yaml::Mapping) -> String {
 
 pub(crate) fn yaml_key(name: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(name.to_string())
+}
+
+/// Normalizza un valore di ruolo come fa omp: stringa tale e quale, elenco di
+/// stringhe unito con virgole (ordine preservato) e `null` come "assente".
+fn parse_model_role_value(value: &serde_yaml::Value) -> Option<Option<String>> {
+    match value {
+        serde_yaml::Value::Null => Some(None),
+        serde_yaml::Value::String(selector) => Some(Some(selector.clone())),
+        serde_yaml::Value::Sequence(items) => {
+            let mut selectors = Vec::with_capacity(items.len());
+            for item in items {
+                selectors.push(item.as_str()?.to_string());
+            }
+            Some(Some(selectors.join(",")))
+        }
+        _ => None,
+    }
+}
+
+fn parse_model_roles_field(
+    mapping: &serde_yaml::Mapping,
+    key: &str,
+    path: &Path,
+) -> Result<HashMap<String, String>, String> {
+    let Some(raw) = mapping.get(yaml_key(key)) else {
+        return Ok(HashMap::new());
+    };
+    if raw.is_null() {
+        return Ok(HashMap::new());
+    }
+    let roles = raw.as_mapping().ok_or_else(|| {
+        crate::tr!(
+            format!(
+                "Campo {} non valido in {}: atteso un dizionario",
+                key,
+                path.display()
+            ),
+            format!(
+                "Invalid field {} in {}: expected a mapping",
+                key,
+                path.display()
+            )
+        )
+    })?;
+    let mut out = HashMap::new();
+    for (role, value) in roles {
+        let Some(role) = role.as_str() else {
+            continue;
+        };
+        if let Some(Some(selector)) = parse_model_role_value(value) {
+            out.insert(role.to_string(), selector);
+        }
+    }
+    Ok(out)
+}
+
+/// Ruoli con tombstone `null` (config di progetto e `modelPresets`): una chiave
+/// `null` resta presente per distinguere "azzerato" da "mai definito".
+fn parse_nullable_model_roles(raw: Option<&serde_yaml::Value>) -> HashMap<String, Option<String>> {
+    let mut out = HashMap::new();
+    let Some(roles) = raw.and_then(serde_yaml::Value::as_mapping) else {
+        return out;
+    };
+    for (role, value) in roles {
+        let Some(role) = role.as_str() else {
+            continue;
+        };
+        if let Some(parsed) = parse_model_role_value(value) {
+            out.insert(role.to_string(), parsed);
+        }
+    }
+    out
+}
+
+fn parse_model_role_storage(mapping: &serde_yaml::Mapping) -> String {
+    mapping
+        .get(yaml_key("modelRoleStorage"))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|value| matches!(*value, "global" | "project" | "session"))
+        .unwrap_or("global")
+        .to_string()
+}
+
+fn parse_model_presets(mapping: &serde_yaml::Mapping) -> HashMap<String, ModelPresetDto> {
+    let mut out = HashMap::new();
+    let Some(presets) = mapping
+        .get(yaml_key("modelPresets"))
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return out;
+    };
+    for (name, entry) in presets {
+        let Some(name) = name.as_str() else {
+            continue;
+        };
+        let Some(entry) = entry.as_mapping() else {
+            continue;
+        };
+        let Some(roles) = entry.get(yaml_key("modelRoles")).and_then(serde_yaml::Value::as_mapping)
+        else {
+            continue;
+        };
+        let mut model_roles = HashMap::new();
+        let mut valid = true;
+        for (role, value) in roles {
+            let Some(role) = role.as_str() else {
+                continue;
+            };
+            let Some(parsed) = parse_model_role_value(value) else {
+                valid = false;
+                break;
+            };
+            model_roles.insert(role.to_string(), parsed);
+        }
+        if !valid {
+            continue;
+        }
+        let default_thinking_level = entry
+            .get(yaml_key("defaultThinkingLevel"))
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|level| THINKING_LEVELS.contains(level))
+            .map(str::to_string);
+        out.insert(
+            name.to_string(),
+            ModelPresetDto {
+                model_roles,
+                default_thinking_level,
+            },
+        );
+    }
+    out
 }
 
 fn parse_yaml_field<T>(
@@ -649,7 +840,15 @@ fn model_config_from_mapping(
 ) -> Result<ModelConfigDto, String> {
     let mut config = default_model_config();
     config.default_thinking_level = None;
-    config.model_roles = parse_yaml_field(mapping, "modelRoles", path)?.unwrap_or_default();
+    config.model_roles = parse_model_roles_field(mapping, "modelRoles", path)?;
+    config.model_role_storage = parse_model_role_storage(mapping);
+    config.model_preset = mapping
+        .get(yaml_key("modelPreset"))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    config.model_presets = parse_model_presets(mapping);
     if let Some(cycle_order) = parse_yaml_field(mapping, "cycleOrder", path)? {
         config.cycle_order = cycle_order;
         if config.cycle_order.is_empty() {
@@ -722,6 +921,215 @@ pub(crate) fn read_model_config_path(path: &Path) -> Result<ModelConfigDto, Stri
     }
 }
 
+/// Percorso del `config.yml` nativo del progetto (`.omp`), scegliendo `.yaml`
+/// se e' quello gia' esistente, come fa omp.
+fn project_config_write_path(project_root: &Path) -> PathBuf {
+    crate::setup::config_write_path(&project_root.join(".omp"))
+}
+
+// Il progetto puo' provenire da un clone: un link versionato non deve
+// trasformare un salvataggio locale in una modifica al profilo globale.
+fn check_project_config_path(root: &Path, path: &Path) -> Result<(), String> {
+    if root.join(".omp").is_symlink() || path.is_symlink() {
+        return Err(crate::tr!(
+            "Il percorso della configurazione di progetto contiene un collegamento simbolico".to_string(),
+            "Project configuration path contains a symbolic link".to_string()
+        ));
+    }
+    Ok(())
+}
+
+type ProjectRoleOverlay = (
+    HashMap<String, Option<String>>,
+    HashMap<String, ModelPresetDto>,
+    Option<String>,
+);
+
+fn read_project_overlay(project_root: &Path) -> ProjectRoleOverlay {
+    let path = project_config_write_path(project_root);
+    match check_project_config_path(project_root, &path).and_then(|_| read_yaml_mapping(&path)) {
+        Ok(Some(mapping)) => (
+            parse_nullable_model_roles(mapping.get(yaml_key("modelRoles"))),
+            parse_model_presets(&mapping),
+            None,
+        ),
+        Ok(None) => (HashMap::new(), HashMap::new(), None),
+        Err(error) => (HashMap::new(), HashMap::new(), Some(error)),
+    }
+}
+
+/// Strati configurati (globale, progetto) senza il preset di sessione: e'
+/// quanto Studio puo' mostrare come "configurato", non come stato della chat.
+fn apply_model_layers(config: &mut ModelConfigDto) {
+    let mut effective = HashMap::new();
+    let mut origins = HashMap::new();
+    for (role, selector) in &config.model_roles {
+        effective.insert(role.clone(), selector.clone());
+        origins.insert(role.clone(), "global".to_string());
+    }
+    for (role, value) in &config.project_model_roles {
+        if let Some(selector) = value {
+            effective.insert(role.clone(), selector.clone());
+            origins.insert(role.clone(), "project".to_string());
+        }
+    }
+    config.effective_model_roles = effective;
+    config.role_origins = origins;
+    config.effective_model_preset = config.model_preset.as_ref().and_then(|name| {
+        (config.project_model_presets.contains_key(name) || config.model_presets.contains_key(name))
+            .then(|| name.clone())
+    });
+}
+
+/// Scrive i ruoli di progetto in `.omp/config.yml` preservando tutte le altre
+/// chiavi, le catene e la rappresentazione originale dei ruoli non cambiati.
+pub(crate) fn save_project_model_roles_path(
+    project_root: &Path,
+    model_roles: &HashMap<String, Option<String>>,
+) -> Result<(), String> {
+    if !project_root.is_dir() {
+        return Err(crate::tr!(
+            format!(
+                "Cartella di progetto non trovata: {}",
+                project_root.display()
+            ),
+            format!("Project directory not found: {}", project_root.display())
+        ));
+    }
+    let path = project_config_write_path(project_root);
+    let _guard = mutation_lock()?;
+    check_project_config_path(project_root, &path)?;
+    let mut mapping = read_yaml_mapping(&path)?.unwrap_or_default();
+    let mut existing = match mapping.get(yaml_key("modelRoles")) {
+        Some(value) => value
+            .as_mapping()
+            .cloned()
+            .ok_or_else(|| {
+                crate::tr!(
+                    format!(
+                        "Campo modelRoles non valido in {} (atteso dizionario)",
+                        path.display()
+                    ),
+                    format!(
+                        "Invalid modelRoles field in {} (expected a mapping)",
+                        path.display()
+                    )
+                )
+            })?,
+        None => serde_yaml::Mapping::new(),
+    };
+    let owned = crate::free_models::owned_roles();
+    let existing_keys: std::collections::HashSet<String> = existing
+        .keys()
+        .filter_map(serde_yaml::Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let mut updated = serde_yaml::Mapping::new();
+    for (key, value) in existing.iter() {
+        let Some(role) = key.as_str() else {
+            updated.insert(key.clone(), value.clone());
+            continue;
+        };
+        let Some(parsed) = parse_model_role_value(value) else {
+            // Valore non riconosciuto: non e' nostro, resta com'e'.
+            updated.insert(key.clone(), value.clone());
+            continue;
+        };
+        if owned.contains(&role) {
+            updated.insert(key.clone(), value.clone());
+            continue;
+        }
+        let Some(desired) = model_roles.get(role) else {
+            updated.insert(key.clone(), value.clone());
+            continue;
+        };
+        let unchanged = matches!((desired, &parsed), (Some(next), Some(prev)) if next == prev)
+            || matches!((desired, &parsed), (None, None));
+        let next_value = if unchanged {
+            value.clone()
+        } else {
+            match desired {
+                Some(selector) => serde_yaml::Value::String(selector.clone()),
+                None => serde_yaml::Value::Null,
+            }
+        };
+        updated.insert(key.clone(), next_value);
+    }
+    existing = updated;
+    let mut missing: Vec<&String> = model_roles
+        .keys()
+        .filter(|role| !existing_keys.contains(role.as_str()) && !owned.contains(&role.as_str()))
+        .collect();
+    missing.sort();
+    for role in missing {
+        let value = match model_roles.get(role).and_then(|value| value.as_ref()) {
+            Some(selector) => serde_yaml::Value::String(selector.clone()),
+            None => serde_yaml::Value::Null,
+        };
+        existing.insert(yaml_key(role), value);
+    }
+    if existing.is_empty() {
+        mapping.remove(yaml_key("modelRoles"));
+    } else {
+        mapping.insert(yaml_key("modelRoles"), serde_yaml::Value::Mapping(existing));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            crate::tr!(
+                format!("Creazione {} fallita: {}", parent.display(), error),
+                format!("Creating {} failed: {}", parent.display(), error)
+            )
+        })?;
+    }
+    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
+        .map_err(|error| serialization_error(path.display(), error))?;
+    atomic_write(&path, serialized.as_bytes())
+}
+
+#[command]
+pub async fn get_model_config(project_path: Option<String>) -> Result<ModelConfigDto, String> {
+    tokio::task::spawn_blocking(move || {
+        let agent = require_agent_dir()?;
+        // Leggere sempre `config.yml` ignorerebbe una configurazione che vive
+        // in `config.yaml`: il passo Ruoli vedrebbe ruoli vuoti e ne scriverebbe
+        // un secondo file (RV-X1-2).
+        let mut config = read_model_config_path(&crate::setup::config_write_path(&agent))?;
+        if let Some(root) = project_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+        {
+            let root_path = Path::new(root);
+            config.project_path = Some(root.to_string());
+            config.project_config_path = Some(
+                project_config_write_path(root_path)
+                    .display()
+                    .to_string(),
+            );
+            let (roles, presets, error) = read_project_overlay(root_path);
+            config.project_model_roles = roles;
+            config.project_model_presets = presets;
+            config.project_config_error = error;
+        }
+        apply_model_layers(&mut config);
+        Ok(config)
+    })
+    .await
+    .map_err(|e| task_error("get_model_config", e))?
+}
+
+#[command]
+pub async fn save_project_model_roles(
+    project_path: String,
+    model_roles: HashMap<String, Option<String>>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        save_project_model_roles_path(Path::new(&project_path), &model_roles)
+    })
+    .await
+    .map_err(|e| task_error("save_project_model_roles", e))?
+}
+
 /// Messaggio uniforme per un errore di serializzazione YAML/JSON, nella lingua
 /// dell'interfaccia. `label` e' il campo o il percorso che stava per essere scritto.
 fn serialization_error(label: impl std::fmt::Display, error: impl std::fmt::Display) -> String {
@@ -766,9 +1174,56 @@ fn save_model_config_locked(path: &Path, config: &ModelConfigDto) -> Result<(), 
             .unwrap_or_default(),
     };
 
-    let roles = serde_yaml::to_value(&config.model_roles)
-        .map_err(|error| serialization_error("modelRoles", error))?;
-    mapping.insert(yaml_key("modelRoles"), roles);
+    // Conserva la rappresentazione originale (stringa o lista YAML) dei ruoli
+    // non cambiati e le voci non riconosciute; i ruoli tolti dal DTO spariscono.
+    let roles_key = yaml_key("modelRoles");
+    let existing_roles = match mapping.get(&roles_key) {
+        Some(serde_yaml::Value::Mapping(roles)) => Some(roles.clone()),
+        _ => None,
+    };
+    let mut updated_roles = serde_yaml::Mapping::new();
+    if let Some(existing_roles) = &existing_roles {
+        for (key, value) in existing_roles {
+            let Some(role) = key.as_str() else {
+                updated_roles.insert(key.clone(), value.clone());
+                continue;
+            };
+            let Some(parsed) = parse_model_role_value(value) else {
+                updated_roles.insert(key.clone(), value.clone());
+                continue;
+            };
+            let Some(desired) = config.model_roles.get(role) else {
+                continue;
+            };
+            if parsed.as_deref() == Some(desired.as_str()) {
+                updated_roles.insert(key.clone(), value.clone());
+            } else {
+                updated_roles.insert(
+                    key.clone(),
+                    serde_yaml::Value::String(desired.clone()),
+                );
+            }
+        }
+    }
+    let existing_keys: std::collections::HashSet<&str> = existing_roles
+        .as_ref()
+        .map(|roles| roles.keys().filter_map(serde_yaml::Value::as_str).collect())
+        .unwrap_or_default();
+    let mut added_roles: Vec<&String> = config
+        .model_roles
+        .keys()
+        .filter(|role| !existing_keys.contains(role.as_str()))
+        .collect();
+    added_roles.sort();
+    for role in added_roles {
+        if let Some(selector) = config.model_roles.get(role) {
+            updated_roles.insert(
+                yaml_key(role),
+                serde_yaml::Value::String(selector.clone()),
+            );
+        }
+    }
+    mapping.insert(roles_key, serde_yaml::Value::Mapping(updated_roles));
 
     let cycle_order = serde_yaml::to_value(&config.cycle_order)
         .map_err(|error| serialization_error("cycleOrder", error))?;
@@ -880,18 +1335,6 @@ where
     save_model_config_locked(path, &config)
 }
 
-#[command]
-pub async fn get_model_config() -> Result<ModelConfigDto, String> {
-    tokio::task::spawn_blocking(|| {
-        let agent = require_agent_dir()?;
-        // Leggere sempre `config.yml` ignorerebbe una configurazione che vive
-        // in `config.yaml`: il passo Ruoli vedrebbe ruoli vuoti e ne scriverebbe
-        // un secondo file (RV-X1-2).
-        read_model_config_path(&crate::setup::config_write_path(&agent))
-    })
-    .await
-    .map_err(|e| task_error("get_model_config", e))?
-}
 
 /// Ruoli scritti dalla sezione dei modelli gratuiti: l'editor dei ruoli li ha letti
 /// prima e salverebbe un pool vecchio, quindi restano come sono nel file.
@@ -1156,7 +1599,7 @@ pub async fn set_prewalk_settings(settings: PrewalkSettingsDto) -> Result<(), St
 }
 
 // -----------------------------------------------------------------------------
-// Subagent Model Settings (task.perCallModel / perCallModelAllow / maxEffort)
+// Subagent Model Settings (task.perCallModel / perCallModelAllow / maxEffort / capEffortAtParent)
 // -----------------------------------------------------------------------------
 
 pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSettingsDto, String> {
@@ -1167,6 +1610,7 @@ pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSett
                 per_call_model: "off".to_string(),
                 per_call_model_allow: Vec::new(),
                 max_effort: "max".to_string(),
+                cap_effort_at_parent: None,
             })
         }
     };
@@ -1174,6 +1618,7 @@ pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSett
     let mut per_call_model = None;
     let mut per_call_model_allow = None;
     let mut max_effort = None;
+    let mut cap_effort_at_parent = None;
 
     if let Some(task_val) = mapping.get(yaml_key("task")) {
         if let Some(task_map) = task_val.as_mapping() {
@@ -1202,6 +1647,9 @@ pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSett
                 if ["minimal", "low", "medium", "high", "xhigh", "max"].contains(&trimmed) {
                     max_effort = Some(trimmed.to_string());
                 }
+            }
+            if let Some(val) = task_map.get(yaml_key("capEffortAtParent")).and_then(|v| v.as_bool()) {
+                cap_effort_at_parent = Some(val);
             }
         }
     }
@@ -1241,10 +1689,17 @@ pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSett
         }
     }
 
+    if cap_effort_at_parent.is_none() {
+        if let Some(val) = mapping.get(yaml_key("task.capEffortAtParent")).and_then(|v| v.as_bool()) {
+            cap_effort_at_parent = Some(val);
+        }
+    }
+
     Ok(SubagentModelSettingsDto {
         per_call_model: per_call_model.unwrap_or_else(|| "off".to_string()),
         per_call_model_allow: per_call_model_allow.unwrap_or_default(),
         max_effort: max_effort.unwrap_or_else(|| "max".to_string()),
+        cap_effort_at_parent,
     })
 }
 
@@ -1332,12 +1787,21 @@ pub fn set_subagent_model_settings_path(
         yaml_key("maxEffort"),
         serde_yaml::Value::String(max_effort.to_string()),
     );
+    if let Some(cap_effort_at_parent) = settings.cap_effort_at_parent {
+        task_map.insert(
+            yaml_key("capEffortAtParent"),
+            serde_yaml::Value::Bool(cap_effort_at_parent),
+        );
+    }
 
     mapping.insert(task_key, serde_yaml::Value::Mapping(task_map));
 
     mapping.remove(yaml_key("task.perCallModel"));
     mapping.remove(yaml_key("task.perCallModelAllow"));
     mapping.remove(yaml_key("task.maxEffort"));
+    if settings.cap_effort_at_parent.is_some() {
+        mapping.remove(yaml_key("task.capEffortAtParent"));
+    }
 
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -2567,7 +3031,7 @@ async fn build_provider_catalog() -> Vec<ModelDto> {
 async fn build_providers_summary_with_catalog(
     catalog: &[ModelDto],
 ) -> Result<Vec<ProviderSummaryDto>, String> {
-    let config = get_model_config()
+    let config = get_model_config(None)
         .await
         .unwrap_or_else(|_| default_model_config());
     let custom_defs = get_custom_providers()
@@ -2840,7 +3304,7 @@ pub async fn check_model_health(
     let (roles_map, fallback_map) = if roles.as_ref().is_none_or(|r| r.is_empty())
         || fallback_chains.as_ref().is_none_or(|f| f.is_empty())
     {
-        let config = get_model_config()
+        let config = get_model_config(None)
             .await
             .unwrap_or_else(|_| default_model_config());
         let r = match roles {
@@ -3681,7 +4145,7 @@ pub async fn get_role_suggestions(
             fallback: Vec::new(),
         });
     }
-    let config = get_model_config().await?;
+    let config = get_model_config(None).await?;
     let catalog = get_models_catalog().await?;
     let credentials = read_active_credentials()?;
     let custom_defs = get_custom_providers()
@@ -5611,6 +6075,7 @@ prewalk:
         assert_eq!(settings.per_call_model, "off");
         assert!(settings.per_call_model_allow.is_empty());
         assert_eq!(settings.max_effort, "max");
+        assert_eq!(settings.cap_effort_at_parent, None);
     }
 
     #[test]
@@ -5637,6 +6102,7 @@ task:
                     "anthropic/claude-sonnet-4-6".into(),
                 ],
                 max_effort: "high".into(),
+                cap_effort_at_parent: Some(false),
             },
         )
         .expect("salvataggio subagent settings");
@@ -5648,6 +6114,7 @@ task:
             vec!["anthropic/claude-sonnet-4-6", "openai/gpt-4o"]
         );
         assert_eq!(reloaded.max_effort, "high");
+        assert_eq!(reloaded.cap_effort_at_parent, Some(false));
 
         let mapping = read_yaml_mapping(&path).expect("lettura").unwrap();
         let task_map = mapping.get(yaml_key("task")).unwrap().as_mapping().unwrap();
@@ -5663,6 +6130,10 @@ task:
             task_map.get(yaml_key("maxEffort")),
             Some(&serde_yaml::Value::String("high".into()))
         );
+        assert_eq!(
+            task_map.get(yaml_key("capEffortAtParent")),
+            Some(&serde_yaml::Value::Bool(false))
+        );
     }
 
     #[test]
@@ -5674,6 +6145,7 @@ task:
             r#"
 task.perCallModel: "eval"
 task.maxEffort: "medium"
+task.capEffortAtParent: false
 task.perCallModelAllow:
   - "google/gemini-2.5-pro"
 "#,
@@ -5683,6 +6155,7 @@ task.perCallModelAllow:
         let settings = get_subagent_model_settings_path(&path).expect("lettura dotted");
         assert_eq!(settings.per_call_model, "eval");
         assert_eq!(settings.max_effort, "medium");
+        assert_eq!(settings.cap_effort_at_parent, Some(false));
         assert_eq!(settings.per_call_model_allow, vec!["google/gemini-2.5-pro"]);
 
         set_subagent_model_settings_path(&path, settings).expect("salvataggio consolidato");
@@ -5691,6 +6164,12 @@ task.perCallModelAllow:
         assert!(mapping.get(yaml_key("task.perCallModel")).is_none());
         assert!(mapping.get(yaml_key("task.maxEffort")).is_none());
         assert!(mapping.get(yaml_key("task.perCallModelAllow")).is_none());
+        assert!(mapping.get(yaml_key("task.capEffortAtParent")).is_none());
+        let task_map = mapping.get(yaml_key("task")).unwrap().as_mapping().unwrap();
+        assert_eq!(
+            task_map.get(yaml_key("capEffortAtParent")),
+            Some(&serde_yaml::Value::Bool(false))
+        );
         assert!(mapping.get(yaml_key("task")).is_some());
     }
 
@@ -5714,6 +6193,7 @@ task:
                 per_call_model: "invalid_mode".into(),
                 per_call_model_allow: vec![],
                 max_effort: "max".into(),
+                cap_effort_at_parent: None,
             },
         )
         .expect_err("modalita perCallModel invalida");
@@ -5725,6 +6205,7 @@ task:
                 per_call_model: "on".into(),
                 per_call_model_allow: vec![],
                 max_effort: "extreme".into(),
+                cap_effort_at_parent: None,
             },
         )
         .expect_err("maxEffort invalido");
@@ -5736,6 +6217,7 @@ task:
                 per_call_model: "on".into(),
                 per_call_model_allow: vec!["no_slash_model".into()],
                 max_effort: "high".into(),
+                cap_effort_at_parent: None,
             },
         )
         .expect_err("allowlist senza slash deve fallire");
@@ -5750,6 +6232,7 @@ task:
                 per_call_model: "on".into(),
                 per_call_model_allow: vec!["   ".into()],
                 max_effort: "high".into(),
+                cap_effort_at_parent: None,
             },
         )
         .expect_err("allowlist con stringa vuota deve fallire");
@@ -5762,6 +6245,58 @@ task:
         assert_eq!(intact.per_call_model, "off");
         assert_eq!(intact.max_effort, "max");
         assert!(intact.per_call_model_allow.is_empty());
+        assert_eq!(intact.cap_effort_at_parent, None);
+    }
+
+    #[test]
+    fn subagent_model_settings_preserves_absent_cap_effort_at_parent() {
+        let dir = TestDir::new("subagent-cap-absent");
+        let path = dir.path().join("config.yml");
+        fs::write(
+            &path,
+            r#"
+task:
+  perCallModel: "off"
+  maxEffort: "max"
+"#,
+        )
+        .expect("scrittura config");
+
+        let mut settings = get_subagent_model_settings_path(&path).expect("lettura");
+        assert_eq!(settings.cap_effort_at_parent, None);
+        settings.max_effort = "high".into();
+        set_subagent_model_settings_path(&path, settings).expect("salvataggio senza cap");
+
+        let mapping = read_yaml_mapping(&path).expect("lettura").unwrap();
+        let task_map = mapping.get(yaml_key("task")).unwrap().as_mapping().unwrap();
+        assert!(task_map.get(yaml_key("capEffortAtParent")).is_none());
+
+        set_subagent_model_settings_path(
+            &path,
+            SubagentModelSettingsDto {
+                per_call_model: "off".into(),
+                per_call_model_allow: vec![],
+                max_effort: "high".into(),
+                cap_effort_at_parent: Some(false),
+            },
+        )
+        .expect("salvataggio cap esplicito");
+        let explicit = get_subagent_model_settings_path(&path).expect("rilettura");
+        assert_eq!(explicit.cap_effort_at_parent, Some(false));
+
+        set_subagent_model_settings_path(
+            &path,
+            SubagentModelSettingsDto {
+                per_call_model: "off".into(),
+                per_call_model_allow: vec![],
+                max_effort: "medium".into(),
+                cap_effort_at_parent: None,
+            },
+        )
+        .expect("salvataggio senza cap mantiene il valore esplicito");
+        let preserved = get_subagent_model_settings_path(&path).expect("rilettura");
+        assert_eq!(preserved.cap_effort_at_parent, Some(false));
+        assert_eq!(preserved.max_effort, "medium");
     }
 
     #[test]
@@ -5811,5 +6346,190 @@ task:
         remove_agent_model_override_path(&path, "reviewer").expect("rimozione puntata");
         let mapping = read_yaml_mapping(&path).expect("lettura").unwrap();
         assert!(mapping.get(yaml_key("task.agentModelOverrides")).is_none());
+    }
+
+    #[test]
+    fn model_role_layers_presets_origins_and_list_values() {
+        let dir = TestDir::new("role-layers");
+        let global_path = dir.path().join("config.yml");
+        fs::write(
+            &global_path,
+            "unknownRoot:\n  keep: true\nmodelRoleStorage: project\nmodelPreset: review\nmodelRoles:\n  default: global/default\n  smol:\n    - first/model\n    - second/model\n  custom: global/custom\nmodelPresets:\n  review:\n    modelRoles:\n      default: preset/default\n      smol: null\n    defaultThinkingLevel: high\n  other:\n    modelRoles:\n      default: other/default\n",
+        )
+        .expect("scrittura config globale");
+
+        let mut config = read_model_config_path(&global_path).expect("lettura config globale");
+        assert_eq!(config.model_role_storage, "project");
+        assert_eq!(config.model_preset.as_deref(), Some("review"));
+        assert_eq!(
+            config.model_roles.get("smol").map(String::as_str),
+            Some("first/model,second/model")
+        );
+        let review = config.model_presets.get("review").expect("preset review");
+        assert_eq!(
+            review.model_roles.get("default"),
+            Some(&Some("preset/default".to_string()))
+        );
+        assert_eq!(review.model_roles.get("smol"), Some(&None));
+        assert_eq!(review.default_thinking_level.as_deref(), Some("high"));
+
+        let project_root = dir.path().join("project");
+        fs::create_dir_all(project_root.join(".omp")).expect("cartella progetto");
+        fs::write(
+            project_root.join(".omp/config.yml"),
+            "unknownProjectKey: keep\nmodelRoles:\n  default: project/default\n  custom: null\n  team-custom: project/team\nmodelPresets:\n  review:\n    modelRoles:\n      default: project-preset/default\n",
+        )
+        .expect("scrittura config progetto");
+
+        let (roles, presets, error) = read_project_overlay(&project_root);
+        assert_eq!(error, None);
+        config.project_model_roles = roles;
+        config.project_model_presets = presets;
+        apply_model_layers(&mut config);
+
+        assert_eq!(
+            config.effective_model_roles.get("default").map(String::as_str),
+            Some("project/default")
+        );
+        // Un null di progetto non cancella il valore globale: lo lascia ereditare.
+        assert_eq!(
+            config.effective_model_roles.get("custom").map(String::as_str),
+            Some("global/custom")
+        );
+        assert_eq!(
+            config.effective_model_roles.get("team-custom").map(String::as_str),
+            Some("project/team")
+        );
+        assert_eq!(config.role_origins.get("default").map(String::as_str), Some("project"));
+        assert_eq!(config.role_origins.get("custom").map(String::as_str), Some("global"));
+        assert_eq!(config.role_origins.get("team-custom").map(String::as_str), Some("project"));
+        assert_eq!(config.role_origins.get("smol").map(String::as_str), Some("global"));
+        assert_eq!(config.effective_model_preset.as_deref(), Some("review"));
+        assert_eq!(
+            config
+                .project_model_presets
+                .get("review")
+                .and_then(|preset| preset.model_roles.get("default")),
+            Some(&Some("project-preset/default".to_string()))
+        );
+
+        config.model_preset = Some("missing".to_string());
+        apply_model_layers(&mut config);
+        assert_eq!(config.effective_model_preset, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_roles_do_not_follow_links_to_another_profile() {
+        let dir = TestDir::new("role-link");
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let other = dir.path().join("config.yml");
+        fs::write(&other, "modelRoles: {default: original}").unwrap();
+        std::os::unix::fs::symlink(dir.path(), project.join(".omp")).unwrap();
+        assert!(read_project_overlay(&project).2.is_some());
+        let roles = HashMap::from([("default".to_owned(), Some("other/model".to_owned()))]);
+        assert!(save_project_model_roles_path(&project, &roles).is_err());
+        assert_eq!(fs::read_to_string(other).unwrap(), "modelRoles: {default: original}");
+    }
+
+    #[test]
+    fn save_project_model_roles_preserves_lists_chains_and_unknown_keys() {
+        let dir = TestDir::new("project-role-save");
+        let project_root = dir.path().join("project");
+        fs::create_dir_all(project_root.join(".omp")).expect("cartella progetto");
+        let project_config = project_root.join(".omp/config.yml");
+        fs::write(
+            &project_config,
+            "unknownRoot:\n  keep: true\nretry:\n  fallbackChains:\n    default:\n      - a/first\n      - b/second\nmodelRoles:\n  default:\n    - first/model\n    - second/model\n  custom: old/custom\n  cleared: null\n  untouched: keep/untouched\n",
+        )
+        .expect("scrittura config progetto");
+
+        let roles = HashMap::from([
+            (
+                "default".to_string(),
+                Some("first/model,second/model".to_string()),
+            ),
+            ("custom".to_string(), Some("new/custom".to_string())),
+            ("cleared".to_string(), None),
+            ("team-custom".to_string(), Some("team/model".to_string())),
+        ]);
+        save_project_model_roles_path(&project_root, &roles).expect("salvataggio ruoli progetto");
+
+        let mapping = read_yaml_mapping(&project_config).expect("lettura").expect("config");
+        assert_eq!(
+            mapping
+                .get(yaml_key("unknownRoot"))
+                .and_then(|v| v.get("keep"))
+                .and_then(serde_yaml::Value::as_bool),
+            Some(true)
+        );
+        let chain = mapping
+            .get(yaml_key("retry"))
+            .and_then(|v| v.get("fallbackChains"))
+            .and_then(|v| v.get("default"))
+            .and_then(serde_yaml::Value::as_sequence)
+            .expect("catena preservata");
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].as_str(), Some("a/first"));
+        assert_eq!(chain[1].as_str(), Some("b/second"));
+
+        let roles_map = mapping
+            .get(yaml_key("modelRoles"))
+            .and_then(serde_yaml::Value::as_mapping)
+            .expect("modelRoles");
+        let default = roles_map
+            .get(yaml_key("default"))
+            .and_then(serde_yaml::Value::as_sequence)
+            .expect("lista preservata");
+        assert_eq!(default[0].as_str(), Some("first/model"));
+        assert_eq!(default[1].as_str(), Some("second/model"));
+        assert_eq!(
+            roles_map.get(yaml_key("custom")).and_then(serde_yaml::Value::as_str),
+            Some("new/custom")
+        );
+        assert_eq!(roles_map.get(yaml_key("cleared")), Some(&serde_yaml::Value::Null));
+        assert_eq!(
+            roles_map.get(yaml_key("untouched")).and_then(serde_yaml::Value::as_str),
+            Some("keep/untouched")
+        );
+        assert_eq!(
+            roles_map.get(yaml_key("team-custom")).and_then(serde_yaml::Value::as_str),
+            Some("team/model")
+        );
+
+        let missing = dir.path().join("missing");
+        let error = save_project_model_roles_path(&missing, &roles).expect_err("progetto assente");
+        assert!(error.contains("non trovata") || error.contains("not found"));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn save_global_config_preserves_role_storage_presets_and_preset() {
+        let dir = TestDir::new("global-role-meta");
+        let path = dir.path().join("config.yml");
+        fs::write(
+            &path,
+            "modelRoleStorage: project\nmodelPreset: review\nmodelPresets:\n  review:\n    modelRoles:\n      default: a/b\nmodelRoles:\n  default: old/model\n  custom: keep/model\n",
+        )
+        .expect("scrittura config");
+        let mut config = read_model_config_path(&path).expect("lettura");
+        config
+            .model_roles
+            .insert("default".to_string(), "new/model".to_string());
+        save_model_config_path(&path, &config).expect("salvataggio");
+
+        let reread = read_model_config_path(&path).expect("rilettura");
+        assert_eq!(reread.model_role_storage, "project");
+        assert_eq!(reread.model_preset.as_deref(), Some("review"));
+        assert!(reread.model_presets.contains_key("review"));
+        assert_eq!(
+            reread.model_roles.get("default").map(String::as_str),
+            Some("new/model")
+        );
+        assert_eq!(
+            reread.model_roles.get("custom").map(String::as_str),
+            Some("keep/model")
+        );
     }
 }

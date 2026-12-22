@@ -13,6 +13,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Subagenti (OMP-05, SUB-009)** — Con omp 19.8.7 puoi consentire ai subagenti di ragionare più a lungo del padre senza cambiare il limite massimo.
+- **Dettatura (OMP-06)** — Nelle chat locali puoi dettare una bozza, vedere il livello del microfono e scartare la registrazione senza inviare il testo.
+- **Passaggio di consegne (OMP-07)** — Puoi salvare un riepilogo locale senza chiamare il modello né compattare la chat.
+
 - **Studio Design (SD-002, SD-004, SD-005, SD-013, SD-014, SD-015)** — I prototipi dell'agente diventano design del progetto, con tutte le versioni. Si aprono da soli nella colonna centrale quando l'agente disegna, oppure con `/design`. Ogni versione si riapre com'era; due versioni si confrontano affiancate alla stessa scala, con divisore trascinabile; la superficie si stacca in una finestra propria. Un prototipo interattivo resta provabile sulla tela, isolato da Studio. L'agente guarda il proprio render prima di mostrarlo. Per ogni progetto scegli dove tenere le versioni: nell'archivio di Studio, fuori dal progetto (predefinito), oppure nel repository con l'ultima versione in una cartella a tua scelta, senza commit nella storia né rami nuovi. Le versioni arrivano anche sulla macchina abbinata.
 - **Postazioni (R-MI-94–95)** — Segui il lavoro già attivo sul ramo e scegli quale proseguire se due avvii entrano in conflitto. Se manca la conferma di un messaggio, verifica l’esito o recupera la bozza entro 24 ore senza reinviarlo automaticamente.
 - **Vista e file (R-MI-96–98)** — Fissa la colonna locale mentre arrivano anteprime, confronta file tra copie senza sincronizzarli e passa file, testo o foto nel vassoio temporaneo (25 MB, 30 minuti).
@@ -48,6 +52,11 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - `corsia_avvia` può affidare un ramo esistente a un agente separato, anche senza GitHub. Un cambio di ramo nella stessa cartella mantiene la chat e sposta l'indicatore di attività sul ramo effettivo (RAM-018, RAM-020, RAM-021).
 
 ### Changed
+
+- **Attività (OMP-01)** — Con omp 19.8.7 le modifiche dei subagenti compaiono subito, senza aspettare la fine del turno.
+- **Ruoli (OMP-02)** — Distingui ruoli globali, scelte di progetto e preset delle nuove chat. Se i ruoli sono salvati nella sessione, Studio non sovrascrive il profilo globale.
+- **Modalità (OMP-03)** — Riprendi un ciclo nativo indicando il testo da ripetere, cambia il budget con `/goal budget` e usa `/plan on` o `/plan off` senza invertire per errore lo stato del Piano.
+- **Fast (OMP-04)** — Il comando distingue la preferenza dalla velocità effettiva e spiega quando non puoi cambiarla.
 
 - Studio Remote ha la grafica del nuovo Studio e la segue da sola: colori, testo, raggi, ombre e animazioni arrivano dalla stessa fonte del desktop (R-REM-26). Composer a 16 px con un solo tasto d'azione (Stop finché l'agente lavora e il campo è vuoto, Invio appena scrivi), ruolo e modello a larghezza fissa, stato del turno e subagenti solo mentre scrivi, bolle senza ombra, domande a 16 px, pannelli dal basso tutti uguali (anche ruolo e modello), comandi da almeno 44 px e nomi dei progetti a 17 px (R-REM-28…34).
 - La coda misura prima i task vicini alla vista. Il trascinamento indica la destinazione e salva l’ordine solo al rilascio; Esc annulla. Puoi annullare anche un cambio di programmazione dalla riga (PERF-018, PERF-019).

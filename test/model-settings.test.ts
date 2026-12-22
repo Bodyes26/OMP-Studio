@@ -17,6 +17,7 @@ import {
 	supportedThinkingLevels,
 	clampThinkingLevel,
 	modelSupportsRole,
+	subagentEffortCapSupport,
 	type ModelDto,
 	type AuthAccount
 } from '../src/lib/stores/modelSettingsHelpers.ts';
@@ -44,6 +45,29 @@ function createAccount(provider: string, id: number, disabledCause?: string): Au
 		hasCredential: true
 	};
 }
+
+describe('ModelSettings: subagentEffortCapSupport', () => {
+	it('tratta task.capEffortAtParent come configurabile da 19.8.7 in poi', () => {
+		assert.equal(subagentEffortCapSupport('19.8.7'), 'configurable');
+		assert.equal(subagentEffortCapSupport('omp 19.8.9'), 'configurable');
+		assert.equal(subagentEffortCapSupport('19.9.0'), 'configurable');
+		assert.equal(subagentEffortCapSupport('20.0.0'), 'configurable');
+	});
+
+	it('distingue il limite fisso di 19.8.5 e 19.8.6', () => {
+		assert.equal(subagentEffortCapSupport('19.8.5'), 'fixed');
+		assert.equal(subagentEffortCapSupport('19.8.6'), 'fixed');
+	});
+
+	it('non offre il controllo prima di 19.8.5 o senza una versione leggibile', () => {
+		assert.equal(subagentEffortCapSupport('19.8.4'), 'none');
+		assert.equal(subagentEffortCapSupport('19.7.0'), 'none');
+		assert.equal(subagentEffortCapSupport(null), 'unknown');
+		assert.equal(subagentEffortCapSupport(undefined), 'unknown');
+		assert.equal(subagentEffortCapSupport(''), 'unknown');
+		assert.equal(subagentEffortCapSupport('unknown'), 'unknown');
+	});
+});
 
 describe('ModelSettings: mergeProviderIntoCatalog', () => {
 	it('preserva i modelli degli altri provider durante il refresh mirato', () => {

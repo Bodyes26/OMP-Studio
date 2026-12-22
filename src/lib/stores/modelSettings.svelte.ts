@@ -24,7 +24,10 @@ import type {
 	ThinkingLevel,
 	FallbackOnMode,
 	ExtraContextFileValidationError,
-	ExtraContextFileValidationResult
+	ExtraContextFileValidationResult,
+	ModelPresetDto,
+	ModelRoleStorage,
+	ModelRoleAssignment
 } from './modelSettingsHelpers';
 import {
 	mergeProviderIntoCatalog,
@@ -36,7 +39,10 @@ import {
 	FALLBACK_ON_MODES,
 	modelSupportsRole,
 	BUILTIN_CONTEXT_FILES,
-	validateExtraContextFileName
+	validateExtraContextFileName,
+	modelRoleStorageOf,
+	configuredRoleAssignment,
+	startupRoleAssignment
 } from './modelSettingsHelpers';
 import { m as msg } from '#lib/paraglide/messages.js';
 
@@ -50,7 +56,9 @@ export type {
 	ThinkingLevel,
 	FallbackOnMode,
 	ExtraContextFileValidationError,
-	ExtraContextFileValidationResult
+	ExtraContextFileValidationResult,
+	ModelPresetDto,
+	ModelRoleStorage
 };
 export {
 	mergeProviderIntoCatalog,
@@ -61,7 +69,10 @@ export {
 	splitModelSelector,
 	FALLBACK_ON_MODES,
 	BUILTIN_CONTEXT_FILES,
-	validateExtraContextFileName
+	validateExtraContextFileName,
+	modelRoleStorageOf,
+	configuredRoleAssignment,
+	startupRoleAssignment
 };
 export interface CustomModelDef {
 	id: string;
@@ -96,6 +107,7 @@ export interface CustomProvidersFile {
 
 
 export interface ModelConfigDto {
+	/** Ruoli salvati in `config.yml` globale (non quelli effettivi della chat). */
 	modelRoles: Record<string, string>;
 	cycleOrder: string[];
 	disabledProviders: string[];
@@ -104,6 +116,17 @@ export interface ModelConfigDto {
 	extraContextFiles?: string[];
 	defaultThinkingLevel?: string;
 	cacheWarming?: string;
+	modelPreset?: string;
+	effectiveModelPreset?: string;
+	modelPresets?: Record<string, ModelPresetDto>;
+	projectModelPresets?: Record<string, ModelPresetDto>;
+	modelRoleStorage?: ModelRoleStorage;
+	projectModelRoles?: Record<string, string | null>;
+	effectiveModelRoles?: Record<string, string>;
+	roleOrigins?: Record<string, 'project' | 'global'>;
+	projectPath?: string;
+	projectConfigPath?: string;
+	projectConfigError?: string;
 }
 
 /**
@@ -220,6 +243,9 @@ class ModelSettingsStore {
 	dismissedFingerprint = $state<string>('');
 	statusToast = $state<string | null>(null);
 	modelPickCallback = $state<((selector: string) => void) | null>(null);
+	/** Con `modelRoleStorage: project` l'utente sceglie se scrivere progetto o globale. */
+	private roleScopeOverride = $state<'global' | null>(null);
+	private refreshPromise: Promise<void> | null = null;
 	private healthWatchInitialized = false;
 	private healthIntervalTimer: number | null = null;
 	private healthBootstrapTimer: number | null = null;
@@ -238,7 +264,11 @@ class ModelSettingsStore {
 	configurationRoles = $derived.by(() => {
 		const known = new Set<string>(STANDARD_ROLES.map((role) => role.id));
 		const configured = this.draftConfig ?? this.config;
-		const extra = new Set([...Object.keys(configured?.modelRoles ?? {}), ...Object.keys(configured?.fallbackChains ?? {})]);
+		const extra = new Set([
+			...Object.keys(configured?.modelRoles ?? {}),
+			...Object.keys(configured?.projectModelRoles ?? {}),
+			...Object.keys(configured?.fallbackChains ?? {})
+		]);
 		return [...STANDARD_ROLES, ...[...extra].filter((id) => !known.has(id)).map((id) => ({
 			id, label: id, abbr: id.slice(0, 2).toUpperCase(), icon: IconRoleDefault, desc: ''
 		}))]
@@ -253,6 +283,105 @@ class ModelSettingsStore {
 		const customChanged = JSON.stringify(this.customProviders) !== JSON.stringify(this.draftCustomProviders);
 		return cfgChanged || customChanged;
 	});
+
+	/** Destinazione decisa da omp (`modelRoleStorage`), mai dedotta dalla chat. */
+	get roleStorage(): ModelRoleStorage {
+		return modelRoleStorageOf(this.draftConfig ?? this.config);
+	}
+
+	/** Ambito in cui le modifiche dell'editor vengono salvate. */
+	get activeRoleScope(): 'global' | 'project' | 'session' {
+		const storage = this.roleStorage;
+		if (storage === 'project') {
+			if (this.roleScopeOverride === 'global' || !this.draftConfig?.projectPath) return 'global';
+			return 'project';
+		}
+		return storage;
+	}
+
+	get canEditRoles(): boolean {
+		return this.roleStorage !== 'session';
+	}
+
+	setRoleWriteScope(scope: 'global' | 'project'): void {
+		if (this.roleStorage === 'project' && (scope === 'global' || scope === 'project')) {
+			this.roleScopeOverride = scope === 'global' ? 'global' : null;
+		}
+	}
+
+	/** Valore del ruolo nell'ambito di scrittura scelto (stringa vuota = non assegnato li'). */
+	roleValueInScope(role: string): string {
+		if (!this.draftConfig) return '';
+		if (this.activeRoleScope === 'project') {
+			const value = this.draftConfig.projectModelRoles?.[role];
+			return typeof value === 'string' ? value : '';
+		}
+		if (this.activeRoleScope === 'session') return '';
+		return this.draftConfig.modelRoles[role] ?? '';
+	}
+
+	/** Valore configurato effettivo (progetto sopra globale), senza preset di sessione. */
+	configuredRole(role: string): ModelRoleAssignment {
+		return configuredRoleAssignment(this.draftConfig, role);
+	}
+
+	/** Valore che una nuova chat riceverebbe dai dati salvati (preset di avvio incluso). */
+	startupRole(role: string): ModelRoleAssignment {
+		return startupRoleAssignment(this.draftConfig, role);
+	}
+
+	roleHasProjectOverride(role: string): boolean {
+		return typeof this.draftConfig?.projectModelRoles?.[role] === 'string';
+	}
+
+	// La finestra principale possiede la selezione. Importare qui lo store
+	// progetti aprirebbe tutti i progetti anche per una lettura dei consumi.
+	projectPath = $state<string | null>(null);
+
+	private configInvokeArgs(): { projectPath: string | null } {
+		return { projectPath: this.projectPath };
+	}
+
+	private syncRoleScope(config: ModelConfigDto | null, reset: boolean): void {
+		const storage = modelRoleStorageOf(config);
+		if (reset || storage !== 'project') this.roleScopeOverride = null;
+	}
+
+	/**
+	 * Rilegge la configurazione salvata per il progetto attivo (cambio progetto,
+	 * ripresa, apertura pannello). Non tocca catalogo/provider.
+	 */
+	async refreshForPanel(): Promise<void> {
+		if (this.loading) return;
+		if (this.refreshPromise) {
+			await this.refreshPromise;
+			if (this.configMatchesProject(this.config)) return;
+		}
+		if (!this.config) {
+			await this.ensureLoaded();
+			return;
+		}
+		this.refreshPromise = (async () => {
+			try {
+				const cfg = await invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs());
+				if (!this.configMatchesProject(cfg)) return;
+				const previousProject = this.config?.projectPath ?? null;
+				const nextProject = cfg.projectPath ?? null;
+				const projectChanged = previousProject !== nextProject;
+				const hadUnsaved = this.hasUnsavedChanges;
+				this.config = cfg;
+				if (!hadUnsaved || projectChanged) {
+					this.draftConfig = JSON.parse(JSON.stringify(cfg));
+					this.syncRoleScope(cfg, projectChanged);
+				}
+			} catch (e) {
+				console.warn('Aggiornamento configurazione modelli non riuscito:', e);
+			} finally {
+				this.refreshPromise = null;
+			}
+		})();
+		return this.refreshPromise;
+	}
 
 	knownSelectors = $derived.by<ReadonlySet<string>>(() => {
 		const list = this.completeCatalog;
@@ -376,7 +505,7 @@ class ModelSettingsStore {
 		this.loading = true;
 		try {
 			const [cfg, cat, available, custom] = await Promise.all([
-				invoke<ModelConfigDto>('get_model_config'),
+				invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs()),
 				invoke<ModelDto[]>('get_models_catalog'),
 				invoke<ModelDto[]>('get_available_models_catalog').catch((error) => {
 					console.warn('Available models catalog:', error);
@@ -390,6 +519,7 @@ class ModelSettingsStore {
 
 			this.config = cfg;
 			this.draftConfig = JSON.parse(JSON.stringify(cfg));
+			this.syncRoleScope(cfg, true);
 			this.catalog = cat;
 			this.availableCatalog = available;
 			this.availableCatalogLoaded = true;
@@ -554,8 +684,18 @@ class ModelSettingsStore {
 	}
 
 	/** Carica la configurazione e i cataloghi in background senza mostrare toast o bloccare l'interfaccia. */
+	private configMatchesProject(config: ModelConfigDto | null | undefined): boolean {
+		return (config?.projectPath ?? null) === this.projectPath;
+	}
+
 	async ensureLoaded() {
-		if (this.config && this.catalog.length > 0 && this.availableCatalogLoaded && this.customProvidersLoaded) return;
+		if (
+			this.config &&
+			this.catalog.length > 0 &&
+			this.availableCatalogLoaded &&
+			this.customProvidersLoaded &&
+			this.configMatchesProject(this.config)
+		) return;
 		if (this.ensureLoadedPromise) return this.ensureLoadedPromise;
 		if (!this.providersRequested) {
 			this.providersRequested = true;
@@ -565,7 +705,7 @@ class ModelSettingsStore {
 		this.ensureLoadedPromise = (async () => {
 			try {
 				const [cfg, cat, available, custom] = await Promise.all([
-					invoke<ModelConfigDto>('get_model_config'),
+					invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs()),
 					invoke<ModelDto[]>('get_models_catalog'),
 					invoke<ModelDto[]>('get_available_models_catalog').catch((error) => {
 						console.warn('Available models catalog:', error);
@@ -576,9 +716,10 @@ class ModelSettingsStore {
 						return { providers: {} };
 					})
 				]);
-				if (!this.config) {
+				if (this.configMatchesProject(cfg) && (!this.config || !this.configMatchesProject(this.config))) {
 					this.config = cfg;
 					this.draftConfig = JSON.parse(JSON.stringify(cfg));
+					this.syncRoleScope(cfg, true);
 				}
 				if (this.catalog.length === 0) {
 					this.catalog = cat;
@@ -607,18 +748,19 @@ class ModelSettingsStore {
 	 * `omp models --json`: chi salva un task non puo' aspettare un processo.
 	 */
 	async ensureConfigAndCatalog(): Promise<void> {
-		if (this.config && this.catalog.length > 0) return;
+		if (this.config && this.catalog.length > 0 && this.configMatchesProject(this.config)) return;
 		if (this.configCatalogPromise) return this.configCatalogPromise;
 
 		this.configCatalogPromise = (async () => {
 			try {
 				const [cfg, cat] = await Promise.all([
-					invoke<ModelConfigDto>('get_model_config'),
+					invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs()),
 					invoke<ModelDto[]>('get_models_catalog')
 				]);
-				if (!this.config) {
+				if (this.configMatchesProject(cfg) && (!this.config || !this.configMatchesProject(this.config))) {
 					this.config = cfg;
 					this.draftConfig = JSON.parse(JSON.stringify(cfg));
+					this.syncRoleScope(cfg, true);
 				}
 				if (this.catalog.length === 0) {
 					this.catalog = cat;
@@ -642,10 +784,20 @@ class ModelSettingsStore {
 	private machineModels = $state<Record<string, { config: ModelConfigDto; catalog: ModelDto[]; at: number }>>({});
 	private machineModelsPromises = new Map<string, Promise<void>>();
 
-	/** Configurazione dei ruoli della macchina che esegue la sessione; null finché non è letta. */
-	configFor(machine: MachineId = LOCAL_MACHINE): ModelConfigDto | null {
-		if (machine === LOCAL_MACHINE) return this.config ?? this.draftConfig;
-		return this.machineModels[machine]?.config ?? null;
+	/**
+	 * Configurazione dei ruoli della macchina che esegue la sessione; null
+	 * finché non è letta. `modelRoles` espone lo strato configurato effettivo
+	 * (progetto sopra globale), non il solo file globale.
+	 */
+	configFor(machine: MachineId = LOCAL_MACHINE, cwd?: string): ModelConfigDto | null {
+		const config =
+			machine === LOCAL_MACHINE
+				? this.config ?? this.draftConfig
+				: this.machineModels[machine]?.config ?? null;
+		if (!config) return null;
+		// Una chat in secondo piano non deve usare le scelte del progetto in primo piano.
+		if (!config.effectiveModelRoles || !config.projectPath || cwd !== config.projectPath) return config;
+		return { ...config, modelRoles: config.effectiveModelRoles };
 	}
 
 	catalogFor(machine: MachineId = LOCAL_MACHINE): ModelDto[] {
@@ -672,7 +824,7 @@ class ModelSettingsStore {
 		const request = (async () => {
 			try {
 				const [config, catalog] = await Promise.all([
-					invoke<ModelConfigDto>('get_model_config', undefined, { machine }),
+					invoke<ModelConfigDto>('get_model_config', { projectPath: null }, { machine }),
 					invoke<ModelDto[]>('get_models_catalog', undefined, { machine })
 				]);
 				this.machineModels = { ...this.machineModels, [machine]: { config, catalog, at: Date.now() } };
@@ -708,12 +860,48 @@ class ModelSettingsStore {
 		if (!this.draftConfig) return false;
 		this.saving = true;
 		try {
-			const cfgChanged = JSON.stringify(this.config) !== JSON.stringify(this.draftConfig);
+			const storage = this.roleStorage;
+			const globalComparable = (config: ModelConfigDto) =>
+				JSON.stringify({
+					modelRoles: storage === 'session' ? null : config.modelRoles,
+					cycleOrder: config.cycleOrder,
+					disabledProviders: config.disabledProviders,
+					fallbackChains: config.fallbackChains,
+					fallbackOn: config.fallbackOn ?? null,
+					extraContextFiles: config.extraContextFiles ?? null,
+					defaultThinkingLevel: config.defaultThinkingLevel ?? null,
+					cacheWarming: config.cacheWarming ?? null
+				});
+			const cfgChanged = !this.config || globalComparable(this.config) !== globalComparable(this.draftConfig);
+			const projectChanged =
+				storage === 'project' &&
+				JSON.stringify(this.config?.projectModelRoles ?? {}) !==
+					JSON.stringify(this.draftConfig.projectModelRoles ?? {});
 			const customChanged = JSON.stringify(this.customProviders) !== JSON.stringify(this.draftCustomProviders);
 
 			if (cfgChanged) {
-				await invoke('save_model_config', { config: this.draftConfig });
-				this.config = JSON.parse(JSON.stringify(this.draftConfig));
+				const payload: ModelConfigDto = {
+					...this.draftConfig,
+					// Con storage di sessione i ruoli vanno nella chat, non nel file globale.
+					modelRoles: storage === 'session' && this.config ? this.config.modelRoles : this.draftConfig.modelRoles
+				};
+				await invoke('save_model_config', { config: payload });
+			}
+			if (projectChanged) {
+				const projectPath = this.draftConfig.projectPath;
+				if (!projectPath) {
+					throw new Error(msg.ui_ts_modelsettings_errore_salvataggio_value1_1433({ value1: 'project path' }));
+				}
+				await invoke('save_project_model_roles', {
+					projectPath,
+					modelRoles: this.draftConfig.projectModelRoles ?? {}
+				});
+			}
+			if (cfgChanged || projectChanged) {
+				const cfg = await invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs());
+				this.config = cfg;
+				this.draftConfig = JSON.parse(JSON.stringify(cfg));
+				this.syncRoleScope(cfg, true);
 			}
 
 			if (customChanged && this.customProvidersLoaded) {
@@ -1048,15 +1236,18 @@ class ModelSettingsStore {
 
 	// Utility di modifica draftConfig
 	setRoleModel(role: string, modelSelector: string, thinkingLevel?: string) {
-		if (!this.draftConfig) return;
+		if (!this.draftConfig || !this.canEditRoles) return;
+		const scope = this.activeRoleScope;
 		let val = modelSelector;
 		if (thinkingLevel && thinkingLevel !== 'auto') {
 			val = `${modelSelector}:${thinkingLevel}`;
 		} else if (thinkingLevel === 'auto') {
 			val = modelSelector;
 		} else {
-			// preserva eventuale livello di thinking esistente
-			const current = this.draftConfig.modelRoles[role];
+			// preserva eventuale livello di thinking esistente nell'ambito o ereditato
+			const current =
+				this.roleValueInScope(role) ||
+				configuredRoleAssignment(this.draftConfig, role).selector;
 			if (current) {
 				const { thinking } = splitModelSelector(current, this.knownSelectors);
 				if (thinking) {
@@ -1064,26 +1255,48 @@ class ModelSettingsStore {
 				}
 			}
 		}
-		this.draftConfig.modelRoles = {
-			...this.draftConfig.modelRoles,
-			[role]: val
-		};
+		if (scope === 'project') {
+			this.draftConfig.projectModelRoles = {
+				...(this.draftConfig.projectModelRoles ?? {}),
+				[role]: val
+			};
+		} else if (scope === 'global') {
+			this.draftConfig.modelRoles = {
+				...this.draftConfig.modelRoles,
+				[role]: val
+			};
+		}
 	}
 
 	setRoleThinking(role: string, thinkingLevel: string) {
-		if (!this.draftConfig) return;
-		const current = this.draftConfig.modelRoles[role];
+		if (!this.draftConfig || !this.canEditRoles) return;
+		const current = this.roleValueInScope(role);
 		if (!current) return;
 		const { base } = splitModelSelector(current, this.knownSelectors);
 		const val = thinkingLevel === 'auto' ? base : `${base}:${thinkingLevel}`;
-		this.draftConfig.modelRoles = {
-			...this.draftConfig.modelRoles,
-			[role]: val
-		};
+		if (this.activeRoleScope === 'project') {
+			this.draftConfig.projectModelRoles = {
+				...(this.draftConfig.projectModelRoles ?? {}),
+				[role]: val
+			};
+		} else {
+			this.draftConfig.modelRoles = {
+				...this.draftConfig.modelRoles,
+				[role]: val
+			};
+		}
 	}
 
 	removeRole(role: string) {
-		if (!this.draftConfig) return;
+		if (!this.draftConfig || !this.canEditRoles) return;
+		if (this.activeRoleScope === 'project') {
+			// Azzerare il ruolo di progetto lo fa ereditare di nuovo dal globale.
+			this.draftConfig.projectModelRoles = {
+				...(this.draftConfig.projectModelRoles ?? {}),
+				[role]: null
+			};
+			return;
+		}
 		const updated = { ...this.draftConfig.modelRoles };
 		delete updated[role];
 		this.draftConfig.modelRoles = updated;

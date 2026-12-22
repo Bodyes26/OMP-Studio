@@ -125,6 +125,23 @@ Desktop Windows 11 x64 (NSIS, WebView2), macOS su Apple Silicon (chip M, DMG, We
 
 ## Capabilities and Constraints
 
+### Chat GUI e capacità del motore
+
+La chat segue il motore della sessione: con omp 19.8.7 o successivo anche le
+modifiche dei subagenti aggiornano subito le attività. La preferenza Fast
+e la velocità effettiva non coincidono sempre: alcuni modelli sono sempre
+veloci, altri non supportano il cambio. In Modelli → Ruoli si può permettere
+ai subagenti di ragionare più a lungo del padre senza togliere il limite
+massimo configurato.
+
+La dettatura è disponibile nelle chat locali quando il motore offre il
+riconoscimento vocale. Usa il microfono della macchina su cui stai scrivendo
+e il servizio di trascrizione configurato in omp. Il testo resta in bozza:
+interrompi per inserirlo, annulla per scartarlo. Il riepilogo locale, invece,
+salva nella sessione un file con richieste e attività senza chiamare il modello
+né accorciare la conversazione. Il file può contenere dati del progetto:
+controllalo prima di condividerlo.
+
 ### Non-obiettivi
 
 - **Non è un IDE generico.** Niente debugger complessi, build pipeline generiche, o

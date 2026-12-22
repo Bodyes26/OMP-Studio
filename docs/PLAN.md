@@ -5,6 +5,65 @@ Documento operativo. Traccia l'evoluzione del prodotto, il piano di stabilizzazi
 **Leggere prima:** `PRODUCT.md` (visione e perimetro), `DESIGN.md` (sistema visivo e token), `ARCHITECTURE.md` (architettura tecnica).
 
 ---
+## Piano — Compatibilità OMP 19.8.9 (2026-12-22)
+
+**Stato: approvato il 2026-12-22.** [Requisiti e prove](requisiti/omp-rpc.md). Perimetro: sette interventi dal confronto 19.7.0 → 19.8.9. Fonte: [pacchetto npm 19.8.9](https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/-/pi-coding-agent-19.8.9.tgz), `CHANGELOG.md`, `rpc-types`, `rpc-wire.generated` e `rpc-mode`. Nessun aumento della versione minima, nessuna sostituzione delle modalità Studio. `/reload` già aggiornato, 12/12 impronte del setup coincidenti: non rigenerarle per il solo numero di versione.
+
+### OMP-00 — Prerequisiti e compatibilità
+
+- Prima del codice registrare gli scenari approvati con ID, fonte e data in `docs/requisiti/`, collegando i registri esistenti. Gli ID OMP qui sono passi di lavoro, non attestazioni di approvazione. Registrare separatamente implementazione e prove.
+- Acquisire scambi RPC reali anonimizzati con 19.7.0, 19.8.3, 19.8.7 e 19.8.9. Confrontare avvio, `get_state`, `get_available_commands` e ripresa con le estensioni di Studio caricate. Verificare anche `--no-ui` per `/plan`. Controllare i comandi effettivi, non dedurli dal solo catalogo.
+- Centralizzare nel protocollo di Studio i nuovi campi opzionali e gli eventi. Usare le capacità del motore della sessione, non la versione dell'app o del PC che mostra la chat. Distinguere assente, falso e lista vuota; invalidare lo stato al cambio motore/sessione. Per operazioni con effetti diversi sui vecchi runtime usare una versione verificata se manca una capacità esplicita. Mai sondarle eseguendole.
+- Verificare il passaggio degli eventi dal processo al riduttore, anche su ripresa e collegamenti remoti. Non replicare eventi effimeri in cronologia. Conservare il comportamento precedente dove il nuovo contratto manca.
+
+### Prima fase — Correttezza della sessione
+
+**OMP-01 · Attività.** In `src/lib/agent/session.svelte.ts` far convergere `todo_updated.phases` e `get_state.todoPhases` sulla stessa sostituzione dell'elenco, senza accodare né perdere fasi o ordine. Mantenere `todo_auto_clear`, promemoria e recupero per motori precedenti. Una risposta di stato avviata prima di un evento non deve annullarlo. Aggiornare le viste già collegate senza interrogare il motore a ogni evento.
+
+**Prova:** un subagente cambia un'attività mentre la chat principale è aperta; la variazione appare prima della fine del turno. Ripetere con `/todo done`, `/todo drop`, elenco vuoto, evento duplicato, risposta tardiva, cambio chat e riapertura. Nessun promemoria residuo a lavoro concluso.
+
+**OMP-02 · Ruoli e preset.** Separare le impostazioni salvate da quelle effettive della chat. Verificare precedenza e persistenza upstream di `modelRoles`, `modelPreset`, configurazione del progetto e `modelRoleStorage: session`. In `src-tauri/src/models_ops.rs` e nel pannello Modelli distinguere origine, destinazione di scrittura e valori ereditati. Per i ruoli di sessione usare solo operazioni supportate da OMP: se il dato effettivo non è esposto, indicarlo come non disponibile e non spacciare il file globale per stato della chat. Non scrivere nei transcript. Aggiornare dopo cambio preset, clear, ripresa e cambio progetto. Preservare ruoli personalizzati, liste ordinate, catene e chiavi sconosciute (FREE-001, FREE-004, SUB-002, SUB-003).
+
+**Prova:** due chat dello stesso progetto con preset diversi, una modifica locale e una globale, riavvio e nuova chat. Confrontare il modello realmente scelto da OMP con quello indicato; verificare che una modifica di sessione lasci invariato il file globale. Coprire preset mancante, override di progetto e ruolo `free`.
+
+**OMP-03 · Un solo gestore per comando.** Tracciare `slashRouter.ts`, catalogo, invio dal composer, pulsanti, estensioni e ripresa. Per ogni ingresso registrare chi esegue il comando e chi pubblica lo stato. Conservare i percorsi Studio; non inoltrare al builtin un comando già consumato. Distinguere uno stato nativo ripreso da una nuova richiesta locale.
+
+| Comando | Comportamento da conservare e verifica |
+|---|---|
+| `/loop` | Mantenere `studio-loop.ts` e le opzioni Studio, incluso reset dove disponibile. Per un loop nativo leggere `get_state.loop` e `loop_updated`, gestire pausa, termine (`null`) e cambio chat. Mai avviare un secondo ciclo; provare conteggio, durata, `--while`, `--until` e interruzione. |
+| `/goal` | Distinguere avvio da `set`, `show`, `pause`, `resume`, `drop`, `budget`. Verificare un solo primo turno, nessuna prosecuzione duplicata dopo pausa o durante un loop. |
+| `/guided-goal` | Conservare intervista, bozza e conferma della GUI. Provare avvio con e senza idea, annullamento e ripresa: una sola domanda e un solo obiettivo alla conferma. |
+| `/plan` | Conservare revisione, approvazione e vincoli di Piano e Laboratorio. Verificare `on`, `off`, richiesta con testo e `planModeEnabled` senza doppia approvazione né aggiramento delle guardie. Con `--no-ui` non offrire il builtin assente. |
+
+**Uscita:** ripetere da tastiera e da controlli grafici dove presenti, contando richieste e turni. Se emerge una differenza funzionale, documentarla prima di cambiare instradamento. Nessuna rimozione implicita: un eventuale passaggio ai builtin richiede tabella di impatto per ID e conferme dedicate.
+
+### Seconda fase — Controlli del modello
+
+**OMP-04 · Fast.** Leggere `fastModeSupported` insieme a `fastModeEnabled` e `fastModeActive`. Mostrare l'effetto reale separatamente dalla preferenza. Se il controllo non ha effetto, disabilitarlo con spiegazione anche quando Fast è sempre attivo; applicare lo stesso criterio a barra, menu e scorciatoie. Se il campo manca mantenere il comportamento precedente. Riallineare dopo cambio modello e ripresa.
+
+**Prova:** modello commutabile, sempre Fast, non compatibile e runtime senza campo. Cambiare modello durante una richiesta: niente stato vecchio e nessun `set_fast_mode` inutile.
+
+**OMP-05 · Sforzo dei subagenti.** Estendere `get_subagent_model_settings`, `set_subagent_model_settings` e `SubagentModelCard.svelte` (SUB-004…006). Da 19.8.7 esporre `task.capEffortAtParent`, attivo per impostazione predefinita. Spiegare che disattivarlo non rimuove `task.maxEffort`. Non riscrivere il valore assente all'apertura né alterare allowlist e override. In 19.8.5 il limite è fisso: non offrire un interruttore inefficace.
+
+**Prova:** padre con sforzo basso, figlio configurato più alto, limite attivo e disattivo, poi `maxEffort` più restrittivo; verificare lo sforzo risolto dal motore, anche con padre `auto` e `off`. Riaprire le impostazioni e confrontare il file salvato.
+
+### Terza fase — Nuove azioni
+
+**OMP-06 · Dettatura.** Verificare prima chi acquisisce l'audio: `dictation_levels` misura la cattura RPC di OMP, non un microfono indipendente. Se il composer non usa già tale percorso, integrare l'intero ciclo RPC di avvio, trascrizione, arresto, annullamento ed errore. Abilitare solo con disponibilità confermata e microfono sulla macchina prevista; non avviare implicitamente una registrazione sull'host remoto. Associare livello e trascrizione alla cattura corrente tramite `captureId`. Aggiornare solo l'indicatore, al ritmo degli eventi (massimo 10 Hz), senza salvare livelli o audio. Conservare la bozza, inserire il risultato una volta senza inviare, azzerare l'indicatore alla chiusura.
+
+**Prova:** microfono reale, silenzio, voce, permesso negato, annullamento, seconda cattura con eventi tardivi della prima, scollegamento e cambio chat. Nessun testo nella chat sbagliata. Stato di registrazione leggibile anche senza animazione.
+
+**OMP-07 · Handoff locale.** Aggiungere «Salva riepilogo locale» accanto al passaggio di consegne ordinario. Da 19.8.3 inviare `handoff` con `local: true` solo su motore compatibile. Separare il percorso da `AgentSession.handoff()` che gestisce compattazione e cambio sessione. Mostrare `savedPath` e consentire apertura o copia del percorso sulla macchina corretta. Gestire risposta nulla, nessun contenuto ed errore di scrittura. Nessun ripiego automatico sull'handoff ordinario.
+
+**Prova:** aprire il file generato e verificarne il contenuto; stessa sessione, cronologia e bozza, nessuna richiesta al provider né compattazione. Ripetere con cartella non scrivibile, chat vuota e runtime vecchio. Verificare separatamente l'handoff ordinario.
+
+### Integrazione e chiusura
+
+1. Ordine: OMP-00 → OMP-01…03 → OMP-04…05 → OMP-06…07. Ogni intervento deve poter essere verificato da solo. Per le superfici condivise controllare anche Companion e Remote senza aggiungere controlli non pertinenti.
+2. Aggiornare testi IT/EN, catalogo, aiuto e documentazione dei comportamenti visibili. Aggiungere ai due changelog in `[Unreleased]` solo funzioni consegnate, con gli ID dei requisiti coinvolti.
+3. Prove mirate di protocollo, riduttore, instradamento e persistenza; `npm run check`, `npm run check:commands`, `npm run check:setup-flow`, `npm test` e, per il backend modificato, `cargo check --manifest-path src-tauri/Cargo.toml` e test Rust pertinenti. Verifica visiva via Vite; prove native nell'istanza esistente, senza avviarne una seconda.
+4. Registrare per ID data, runtime, scenario, risultato e prova. Lasciare aperti i casi non eseguiti. Solo dopo le verifiche proporre la pubblicazione; questo piano non autorizza commit di codice, bump o rilascio.
+
 ## Piano — Chiusura della review pre-1.11.0 (2026-12-10)
 
 **Stato:** approvato il 2026-12-10 con il modulo della sessione (D-R1…D-R6 come proposte, D-R4 sostituita dalla risposta dell'utente, D-R1 rivista dopo la misura); esecuzione in sequenza nel working tree principale. Fasi 1–4 implementate e verificate con i test il 2026-12-10; restano RV11-27 (prova dell'utente da Hermes sulla Nightly) e la fase 5. **Fonte:** richiesta dell'utente («prepara un plan per risolvere tutti i punti che hai indicato, non solo i più critici») sulla review dei commit `e6915f44..645aae5d` (accesso agenti, ripresa della sessione, prestazioni, omp 19.4.3, DOMPurify). Gate di partenza: `npm run verify:nightly -- --full` verde su macOS (230 s) sul commit `645aae5d`.

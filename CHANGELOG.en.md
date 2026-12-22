@@ -13,6 +13,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Subagents (OMP-05, SUB-009)** — With omp 19.8.7 you can let subagents think harder than their parent without changing the absolute limit.
+- **Dictation (OMP-06)** — In local chats you can dictate a draft, see the microphone level and discard the recording without sending the text.
+- **Handoff (OMP-07)** — Save a local brief without calling the model or compacting the conversation.
+
 - **Studio Design (SD-002, SD-004, SD-005, SD-013, SD-014, SD-015)** — The agent's prototypes become project designs, with every version kept. They open on their own in the central column when the agent draws, or with `/design`. Each version reopens exactly as it was; two versions can be compared side by side at the same scale with a draggable divider; the surface can be detached into its own window. An interactive prototype stays testable on the canvas, isolated from Studio. The agent looks at its own render before showing it. For each project, choose where versions live: in Studio's storage, outside the project (default), or in the repository with the latest version in a folder you pick, with no commits in the history and no new branches. Versions also reach the paired machine.
 - **Workstations (R-MI-94–95)** — Follow the work already running on a branch and choose which run to continue if two starts conflict. If a message is unconfirmed, check its status or recover the draft within 24 hours without automatically resending it.
 - **Views and files (R-MI-96–98)** — Pin the local column as previews arrive, compare files across copies without syncing them, and share files, text or photos through the temporary tray (25 MB, 30 minutes).
@@ -48,6 +52,11 @@ released: items are closed into a version via `npm run release -- <version>`.
 - `corsia_avvia` can assign an existing branch to a separate agent, even without GitHub. Switching branches in the same folder keeps the chat and moves the activity indicator to the checked-out branch (RAM-018, RAM-020, RAM-021).
 
 ### Changed
+
+- **Tasks (OMP-01)** — With omp 19.8.7 changes made by subagents appear immediately instead of waiting for the turn to finish.
+- **Roles (OMP-02)** — Distinguish global roles, project overrides and new chat presets. When roles are stored in the session, Studio does not overwrite your global profile.
+- **Modes (OMP-03)** — Resume a native loop by entering the prompt to repeat, change the budget with `/goal budget` and use `/plan on` or `/plan off` without accidentally toggling Plan mode.
+- **Fast (OMP-04)** — The control distinguishes your preference from the actual speed and explains when it cannot be changed.
 
 - Studio Remote now has the new Studio look and keeps following it: colors, type, radii, shadows and motion come from the same source as the desktop (R-REM-26). 16 px composer with a single action button (Stop while the agent works and the field is empty, Send as soon as you type), fixed-width role and model, turn status and subagents only while typing, flat bubbles, 16 px questions, one family of bottom sheets (role and model included), controls of at least 44 px and 17 px project names (R-REM-28…34).
 - The queue measures tasks near the viewport first. Dragging shows the destination and saves the order only on drop; Esc cancels. You can also undo a schedule change from the row (PERF-018, PERF-019).

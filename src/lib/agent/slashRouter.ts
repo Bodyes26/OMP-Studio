@@ -59,11 +59,22 @@ export function routeSessionSlash(raw: string): SessionSlashAction | null {
  * testo entra e lo manda), `/plan-review` riapre la revisione. Il `/plan` di omp
  * e' solo TUI: nella chat lo serve Studio con l'estensione `studio-plan`.
  */
-export type PlanSlashAction = { kind: 'plan'; argument: string } | { kind: 'plan-review' };
+export type PlanSlashAction =
+	| { kind: 'plan'; argument: string }
+	| { kind: 'plan-on' }
+	| { kind: 'plan-off' }
+	| { kind: 'plan-review' };
 
 export function routePlanSlash(raw: string): PlanSlashAction | null {
 	const { lower, argument } = parseSlash(raw);
-	if (lower === '/plan') return { kind: 'plan', argument };
+	if (lower === '/plan') {
+		// Come omp: `on`/`off` fissano lo stato (una richiesta ripetuta non lo
+		// ribalta); una richiesta con testo entra in Piano e la manda subito.
+		const verb = argument.trim().toLowerCase();
+		if (verb === 'on') return { kind: 'plan-on' };
+		if (verb === 'off') return { kind: 'plan-off' };
+		return { kind: 'plan', argument };
+	}
 	if (lower === '/plan-review') return { kind: 'plan-review' };
 	return null;
 }
@@ -83,24 +94,24 @@ export function routeBtwSlash(raw: string): { kind: 'btw'; question: string } | 
 }
 
 /**
- * Obiettivo (goal mode) dalla chat GUI. In omp `/goal` e `/guided-goal` hanno
- * solo la versione TUI: inoltrati come prompt arriverebbero al modello come
- * testo. Studio li serve con l'RPC `goal` e con l'intervista guidata.
+ * Studio gestisce l'intervista anche quando omp espone gli stessi comandi.
  * - `interview`: intervista guidata (`/guided-goal [idea]`);
  * - `default`: `/goal` senza argomenti (stato se c'e' un obiettivo, intervista se no);
  * - `create`: `/goal <obiettivo>` o `/goal set <obiettivo>`, creato subito come in omp;
  * - `show|pause|resume|drop`: sottocomandi di omp (`stop` e' alias di `drop`);
- * - `budget`: in omp cambia il budget; via RPC non esiste, la pagina lo spiega.
+ * - `budget`: richiede il builtin RPC di omp 19.8.7.
  */
 export type GoalSlashAction =
 	| { kind: 'interview'; idea: string }
 	| { kind: 'default' }
-	| { kind: 'create'; objective: string }
+	| { kind: 'create'; objective: string; replace?: boolean }
 	| { kind: 'show' }
 	| { kind: 'pause' }
 	| { kind: 'resume' }
 	| { kind: 'drop' }
-	| { kind: 'budget'; argument: string };
+	| { kind: 'budget'; argument: string }
+	/** `/goal set` senza obiettivo: come omp mostra l'uso, non avvia l'intervista. */
+	| { kind: 'usage' };
 
 export function routeGoalSlash(raw: string): GoalSlashAction | null {
 	const { lower, argument } = parseSlash(raw);
@@ -126,7 +137,7 @@ export function routeGoalSlash(raw: string): GoalSlashAction | null {
 		case 'interview':
 			return { kind: 'interview', idea: tail };
 		case 'set':
-			return tail ? { kind: 'create', objective: tail } : { kind: 'interview', idea: '' };
+			return tail ? { kind: 'create', objective: tail, replace: true } : { kind: 'usage' };
 		default:
 			return { kind: 'create', objective: argument };
 	}

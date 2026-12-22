@@ -101,7 +101,7 @@ let host: PlanHost = {};
 /** Ruoli configurati (impostazioni modelli) della macchina che esegue la sessione: caricati alla prima richiesta. */
 export interface PlanRoleSource {
 	ensureLoaded(machine?: MachineId): Promise<void>;
-	roles(machine?: MachineId): Record<string, string>;
+	roles(machine?: MachineId, cwd?: string): Record<string, string>;
 	knownSelectors(machine?: MachineId): ReadonlySet<string> | undefined;
 }
 
@@ -119,7 +119,7 @@ async function loadRoleSource(): Promise<PlanRoleSource | null> {
 		const { modelSettingsStore } = await import('#lib/stores/modelSettings.svelte.ts');
 		roleSource = {
 			ensureLoaded: (machine) => modelSettingsStore.ensureMachineModels(machine),
-			roles: (machine) => modelSettingsStore.configFor(machine)?.modelRoles ?? {},
+			roles: (machine, cwd) => modelSettingsStore.configFor(machine, cwd)?.modelRoles ?? {},
 			knownSelectors: (machine) => modelSettingsStore.knownSelectorsFor(machine)
 		};
 	} catch {
@@ -154,8 +154,21 @@ function modelLabel(session: AgentSession): string {
 /* ------------------------------------------------------------- controller */
 
 export class PlanController {
-	/** Modalita' Piano accesa (guardia dell'estensione attiva). */
-	active = $state(false);
+	/** Guardia dell'estensione `studio-plan` accesa (percorso Studio). */
+	private ownActive = $state(false);
+	/** `get_state.planModeEnabled`: Piano nativo di omp attivo, per esempio da una ripresa. */
+	nativeActive = $state(false);
+	/** Modalita' Piano visibile/comandabile: percorso Studio oppure nativo. */
+	get active(): boolean {
+		return this.ownActive || this.nativeActive;
+	}
+	set active(value: boolean) {
+		this.ownActive = value;
+	}
+	/** Solo il Piano nativo e' attivo: non c'e' una revisione Studio da proporre. */
+	get nativeOnly(): boolean {
+		return this.nativeActive && !this.ownActive;
+	}
 	/** `local://<slug>-plan.md` dell'ultimo piano proposto in questa sessione. */
 	planFilePath = $state<string | null>(null);
 	title = $state<string | null>(null);
@@ -179,6 +192,7 @@ export class PlanController {
 	/** Modello prima del Piano: torna all'uscita senza approvazione, come in omp. */
 	private savedModel: { provider: string; modelId: string; thinking: ThinkingLevel | null } | null = null;
 	private busy = false;
+	private nativeOffPending = false;
 
 	private readonly session: AgentSession;
 
@@ -197,7 +211,7 @@ export class PlanController {
 	applyStatus(raw: unknown): void {
 		const status = parsePlanStatus(raw);
 		if (!status) return;
-		this.active = status.enabled;
+		this.ownActive = status.enabled;
 		this.planFilePath = status.planFilePath;
 		this.title = status.title;
 		if (status.kind === 'lab') this.kind = 'lab';
@@ -206,6 +220,7 @@ export class PlanController {
 			this.execMode = 'compact';
 			this.autosave = true;
 		}
+		this.settleDuplicateNative();
 	}
 
 	/** La sessione e' cambiata (nuova, ripresa): le card del client vanno via con lei. */
@@ -215,10 +230,41 @@ export class PlanController {
 			if (doc && doc.status === 'review') doc.status = 'closed';
 		}
 		this.review = null;
+		// Il Piano nativo appartiene al transcript che si lascia: `get_state`
+		// della sessione nuova dira' se ce n'e' uno.
+		this.nativeActive = false;
 		if (this.isLab) {
 			this.execMode = 'compact';
 			this.autosave = true;
 		}
+	}
+
+	/**
+	 * `get_state.planModeEnabled`: distingue il Piano nativo ripreso da omp da
+	 * una richiesta locale. Non accende l'estensione Studio (sarebbe una seconda
+	 * guardia e una seconda approvazione); il toggle la spegne con `/plan off`.
+	 */
+	applyNativeState(enabled: boolean | undefined): void {
+		if (typeof enabled !== 'boolean') return;
+		this.nativeActive = enabled;
+		this.settleDuplicateNative();
+	}
+
+	/**
+	 * Se una sessione ripresa ha insieme la guardia Studio e il Piano nativo,
+	 * restano due prompt e due approvazioni: il percorso Studio vince e spegne
+	 * quello nativo con il comando del motore.
+	 */
+	private settleDuplicateNative(): void {
+		if (this.isLab || !this.ownActive || !this.nativeActive || this.nativeOffPending) return;
+		this.nativeOffPending = true;
+		void this.sendNativeCommand('off')
+			.then((ok) => {
+				if (ok) this.nativeActive = false;
+			})
+			.finally(() => {
+				this.nativeOffPending = false;
+			});
 	}
 
 	/* ------------------------------------------------------------- vassoio */
@@ -251,7 +297,7 @@ export class PlanController {
 
 	/** Il vassoio «Piano in costruzione» si vede mentre l'agente lavora in Piano. */
 	get building(): boolean {
-		return this.active && this.session.isStreaming && this.review === null && !this.handingOff;
+		return this.ownActive && this.session.isStreaming && this.review === null && !this.handingOff;
 	}
 
 	/** Il composer lascia il posto alla scheda di approvazione. */
@@ -276,9 +322,9 @@ export class PlanController {
 	 */
 	async enter(text?: string): Promise<boolean> {
 		const session = this.session;
-		if (!this.active) {
+		if (!this.ownActive && !this.nativeActive) {
 			if (!(await this.sendCommand('on'))) return false;
-			this.active = true;
+			this.ownActive = true;
 			this.pushEntry('enter', '');
 			this.savedModel =
 				session.model?.id
@@ -317,10 +363,21 @@ export class PlanController {
 		}
 		if (!this.active && !this.review) return;
 		if (this.review) await this.respond({ action: 'cancel' }, 'closed');
-		if (await this.sendCommand('off')) {
-			this.active = false;
+		const hadOwn = this.ownActive;
+		let closed = false;
+		if (this.ownActive) {
+			if (!(await this.sendCommand('off'))) return;
+			this.ownActive = false;
+			closed = true;
+		}
+		if (this.nativeActive) {
+			if (!(await this.sendNativeCommand('off'))) return;
+			this.nativeActive = false;
+			closed = true;
+		}
+		if (closed) {
 			this.pushEntry('exit', '');
-			await this.restoreModel();
+			if (hadOwn) await this.restoreModel();
 		}
 	}
 
@@ -369,6 +426,7 @@ export class PlanController {
 		this.planFilePath = request.planFilePath;
 		this.title = request.title;
 		this.active = true;
+		this.settleDuplicateNative();
 		if (this.isLab) {
 			if (this.execMode !== 'keep') this.execMode = 'compact';
 			this.autosave = true;
@@ -778,6 +836,21 @@ export class PlanController {
 		}
 	}
 
+	/** Comandi del `/plan` nativo di omp (solo quando `planModeEnabled` l'ha confermato). */
+	private async sendNativeCommand(op: 'off'): Promise<boolean> {
+		try {
+			await this.session.client.send({ type: 'prompt', message: `/plan ${op}` });
+			return true;
+		} catch (error) {
+			this.session.pushNotice(
+				'error',
+				messages.plan_command_failed({ error: error instanceof Error ? error.message : String(error) }),
+				'studio'
+			);
+			return false;
+		}
+	}
+
 	/** `details` dell'ultimo `studio_plan_submit` concluso (non vanno al modello). */
 	private submitDetails(): Record<string, unknown> | null {
 		const entries = this.session.entries;
@@ -807,7 +880,7 @@ export class PlanController {
 
 	private roleModelLabel(role: string): string {
 		const machine = this.session.machineId;
-		const selector = roleSource?.roles(machine)[role];
+		const selector = roleSource?.roles(machine, this.session.cwd)[role];
 		if (!selector) return role === 'default' ? modelLabel(this.session) : '';
 		return parseRoleSelector(selector, roleSource?.knownSelectors(machine)).modelId;
 	}
@@ -824,7 +897,7 @@ export class PlanController {
 		} catch {
 			// Senza impostazioni si resta sul modello attuale.
 		}
-		const selector = source?.roles(session.machineId)[role];
+		const selector = source?.roles(session.machineId, session.cwd)[role];
 		if (!source || !selector) return modelLabel(session);
 		const { provider, modelId, thinking } = parseRoleSelector(selector, source.knownSelectors(session.machineId));
 		try {

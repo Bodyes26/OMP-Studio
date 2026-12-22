@@ -550,7 +550,7 @@ class AgentLaneService {
 				// resterebbe un parametro muto del tool.
 				await applyRoleToSession(session, profilo, {
 					ensureLoaded: () => modelSettingsStore.ensureMachineModels(project.machineId),
-					getModelConfig: () => modelSettingsStore.configFor(project.machineId),
+					getModelConfig: () => modelSettingsStore.configFor(project.machineId, session.cwd),
 					getKnownSelectors: () => modelSettingsStore.knownSelectorsFor(project.machineId)
 				});
 			}
@@ -593,7 +593,7 @@ class AgentLaneService {
 			}
 			// Il task parte sulla macchina del progetto: vale la sua configurazione dei ruoli.
 			await modelSettingsStore.ensureMachineModels(project.machineId);
-			const roles = modelSettingsStore.configFor(project.machineId)?.modelRoles ?? {};
+			const roles = modelSettingsStore.configFor(project.machineId, root)?.modelRoles ?? {};
 			const { model, thinking } = roleConfigFromSelector(roles[role.id] ?? '', modelSettingsStore.knownSelectorsFor(project.machineId));
 			roleOptions = { role: role.id, modelSelector: model || undefined, thinkingLevel: model ? thinking : undefined };
 		}

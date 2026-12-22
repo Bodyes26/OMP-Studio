@@ -158,6 +158,7 @@
 	"provider_hosts": ["routed", "read"],
 	"get_model_config": ["routed", "read"],
 	"save_model_config": ["routed", "agents"],
+	"save_project_model_roles": ["routed", "agents"],
 	"get_models_catalog": ["routed", "read"],
 	"get_available_models_catalog": ["routed", "read"],
 	"refresh_models_catalog": ["routed", "agents"],

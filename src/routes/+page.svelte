@@ -724,6 +724,11 @@
 	}
 	let labCenterView = $state<'preview' | 'editor'>('preview');
 	const isLabLane = $derived(projectStore.activeProject?.lane.kind === 'lab');
+	$effect.pre(() => {
+		const project = projectStore.activeProject;
+		modelSettingsStore.projectPath = project && !projectStore.isRemote(project)
+			? project.canonicalProjectPath ?? null : null;
+	});
 
 	async function handleNewFreeDraft() {
 		try {
@@ -1310,7 +1315,12 @@
 	}
 
 	sessionRegistry.setFactory((config) => {
-		const session = new AgentSession(config);
+		const session = new AgentSession({
+			...config,
+			openPath: (path) => {
+				void openPaths([path]);
+			}
+		});
 		// Processo omp morto prima di ricevere il prompt: il task e' gia'
 		// uscito dalla coda e il suo testo vive solo nel prompt perduto.
 		// Rimetterlo in cima alla coda e' l'unico recupero possibile.
@@ -4832,6 +4842,8 @@
 		const planAction = routePlanSlash(trimmed);
 		if (planAction) {
 			if (planAction.kind === 'plan-review') void session.plan.reopenReview();
+			else if (planAction.kind === 'plan-on') void session.plan.enter();
+			else if (planAction.kind === 'plan-off') void session.plan.exit();
 			else if (planAction.argument) void session.plan.enter(planAction.argument);
 			else void session.plan.toggle();
 			return true;
@@ -5013,6 +5025,10 @@
 			void session.handoff(argument || undefined);
 			return true;
 		}
+		if (lowerCmd === '/handoff-local') {
+			void session.handoffLocal();
+			return true;
+		}
 		if (lowerCmd === '/thinking' || lowerCmd === '/reasoning') {
 			const level = argument.toLowerCase();
 			if (!THINKING_LEVELS.includes(level as ThinkingLevel)) {
@@ -5035,7 +5051,7 @@
 				try {
 					const result = await applyRoleToSession(session, arg, {
 						ensureLoaded: () => modelSettingsStore.ensureMachineModels(session.machineId),
-						getModelConfig: () => modelSettingsStore.configFor(session.machineId),
+						getModelConfig: () => modelSettingsStore.configFor(session.machineId, session.cwd),
 						getKnownSelectors: () => modelSettingsStore.knownSelectorsFor(session.machineId)
 					});
 					session.flashNotice(
@@ -5190,7 +5206,8 @@
 				return;
 			case 'create':
 				if (goal && goal.status !== 'complete' && goal.status !== 'dropped') {
-					session.flashNotice('warning', m.guided_goal_already_active());
+					if (action.replace) void session.changeGoal('set', action.objective);
+					else session.flashNotice('warning', m.guided_goal_already_active());
 					return;
 				}
 				void session.createGoal(action.objective).then((created) => {
@@ -5207,7 +5224,10 @@
 				void session.setGoalOp(action.kind);
 				return;
 			case 'budget':
-				session.flashNotice('info', m.goal_slash_budget_unavailable());
+				void session.changeGoal('budget', action.argument);
+				return;
+			case 'usage':
+				session.flashNotice('info', m.commands_goal_desc());
 				return;
 		}
 	}
@@ -5224,6 +5244,7 @@
 			m.page_gui_help_goal(),
 			m.page_gui_help_compact(),
 			m.ui__page_handoff_istruzioni_passa_il_testimone_a_una_1f1b(),
+			m.page_gui_help_handoff_local(),
 			'/thinking <off|minimal|low|medium|high|xhigh|max>',
 			m.ui__page_model_next_apre_le_impostazioni_modelli_o_70f9(),
 			m.ui__page_name_titolo_rinomina_la_sessione_0a14(),

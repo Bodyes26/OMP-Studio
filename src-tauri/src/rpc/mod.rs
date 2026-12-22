@@ -1046,7 +1046,7 @@ const EVENT_FILTER_COMMAND: &[u8] =
 \"retry_fallback_applied\",\"retry_fallback_succeeded\",\
 \"model_changed\",\"config_warnings_changed\",\
 \"advisor_cost_changed\",\"advisor_yielded\",\
-\"ttsr_triggered\",\"todo_reminder\",\"todo_auto_clear\",\
+\"ttsr_triggered\",\"todo_reminder\",\"todo_auto_clear\",\"todo_updated\",\
 \"irc_message\",\"notice\",\"thinking_level_changed\",\
 \"goal_updated\",\"queue_update\"\
 ],\"messageUpdates\":\"delta\"}\n";
@@ -3066,6 +3066,7 @@ pub(crate) fn open_lab_session(
 pub async fn rpc_send(
     rpc_id: u64,
     line: String,
+    request: tauri::ipc::Request<'_>,
     manager: State<'_, RpcManager>,
 ) -> Result<(), serde_json::Value> {
     let (stdin, abort_signal, stats, cwd, execution_id, project_id, hub) = {
@@ -3091,6 +3092,11 @@ pub async fn rpc_send(
     let command = serde_json::from_str::<serde_json::Value>(&line)
         .map_err(|error| format!("Invalid RPC command: {error}"))?;
     let command_type = command.get("type").and_then(serde_json::Value::as_str);
+    if matches!(command_type, Some("dictation_start" | "dictation_stop"))
+        && request.headers().contains_key("x-studio-authenticated-peer")
+    {
+        return Err("Dictation requires a local microphone".into());
+    }
     if matches!(command_type, Some("abort" | "abort_bash")) {
         abort_signal.store(true, Ordering::SeqCst);
     }

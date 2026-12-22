@@ -18,6 +18,10 @@ export type SubagentSubscription = 'off' | 'progress' | 'events';
 export type QueuedMessageQueue = 'steering' | 'followUp';
 export type CacheWarmingMode = 'off' | 'streaming' | 'idle';
 export type GoalOp = 'get' | 'create' | 'resume' | 'pause' | 'drop';
+/** Stati emessi da omp per una cattura di dettatura locale (`dictation_state`). */
+export type DictationState = 'starting' | 'recording' | 'transcribing';
+/** Fase lato Studio: `idle` quando non c'e' una cattura legata a questa sessione. */
+export type DictationPhase = 'idle' | DictationState;
 
 /** Immagine sul filo: `data` e' base64 **nudo**, non un data-URL. */
 export interface ImageContent {
@@ -57,10 +61,13 @@ export type RpcCommand =
 	| { type: 'get_subagents' }
 	| { type: 'get_subagent_messages'; subagentId?: string; sessionFile?: string; fromByte?: number }
 	| { type: 'compact'; customInstructions?: string }
-	| { type: 'handoff'; customInstructions?: string }
+	| { type: 'handoff'; customInstructions?: string; local?: boolean }
 	| { type: 'set_session_name'; name: string }
 	| { type: 'bash'; command: string }
 	| { type: 'abort_bash' }
+	// Dettatura locale (omp 19.8.9+): il microfono lo apre il processo della sessione.
+	| { type: 'dictation_start'; captureId: string }
+	| { type: 'dictation_stop' }
 	| { type: 'steer'; message: string; images?: ImageContent[] }
 	| { type: 'follow_up'; message: string; images?: ImageContent[] }
 	| { type: 'remove_queued_message'; message: string; queue: QueuedMessageQueue }
@@ -186,15 +193,23 @@ export interface RpcSessionState {
 	fastModeEnabled?: boolean;
 	/** `false` con `fastModeEnabled` vuol dire: richiesto ma non applicabile al modello attivo. */
 	fastModeActive?: boolean;
+	/** Se accendere Fast cambia le richieste del modello attivo; assente sui motori precedenti. */
+	fastModeSupported?: boolean;
 	slowModeSupported?: boolean;
 	slowModeEnabled?: boolean;
 	slowModeScope?: 'session' | 'global';
 	usageLimit?: UsageLimitState;
 	goal?: GoalModeState | null;
+	/** Modalita' Piano nativa di omp (assente prima di 19.8). */
+	planModeEnabled?: boolean;
+	/** Loop mode nativo di omp; `null` spento (assente prima di 19.8). */
+	loop?: RpcLoopState | null;
 	/** omp 18.8+: job in background o consegne che possono ancora risvegliare la sessione. */
 	hasPendingAsyncWork?: boolean;
 	/** omp 18.8+: stesso predicato di `session_settled` (nessun run, coda vuota, nessun job). */
 	isSettled?: boolean;
+	/** omp 19.8.9+: `dictation_start` puo' partire (stt attivo e modello compatibile). Assente sui motori precedenti. */
+	dictationAvailable?: boolean;
 }
 
 /* ------------------------------------------------- coda, limiti, obiettivi */
@@ -228,6 +243,10 @@ export interface FastModeResult {
 	active: boolean;
 }
 
+export interface DictationStopResult {
+	text: string;
+}
+
 export interface CancelSubagentResult {
 	cancelled: boolean;
 }
@@ -254,6 +273,24 @@ export interface GoalModeState {
 	mode: 'active' | 'exiting';
 	reason?: 'completed';
 	goal: Goal;
+}
+
+/** Loop mode nativo di omp (`get_state.loop` / `loop_updated`); `null` spento. */
+export type RpcLoopStateKind = 'waiting' | 'running' | 'paused';
+
+export type RpcLoopLimitState =
+	| { kind: 'iterations'; initial: number; remaining: number }
+	| { kind: 'duration'; durationMs: number; deadlineMs: number };
+
+export interface RpcLoopConditionState {
+	command: string;
+	until: boolean;
+}
+
+export interface RpcLoopState {
+	state: RpcLoopStateKind;
+	limit?: RpcLoopLimitState;
+	condition?: RpcLoopConditionState;
 }
 
 /** Esito di ogni op di `goal`: entrambi null quando la sessione non ha obiettivo. */
@@ -527,6 +564,8 @@ export interface AgentSessionEvent {
 	awaitingAsyncWork?: boolean;
 	/** `prompt_result` (omp 18.8+): la sessione era gia' quieta al momento dello yield. */
 	sessionSettled?: boolean;
+	/** `dictation_state`, `dictation_transcript`, `dictation_levels`, `dictation_end` (omp 19.8.9+): cattura di riferimento. */
+	captureId?: string;
 	/** `tool_execution_*` */
 	toolCallId?: string;
 	toolName?: string;
@@ -537,6 +576,8 @@ export interface AgentSessionEvent {
 	/** `notice` */
 	level?: string;
 	source?: string;
+	/** `todo_updated`: elenco completo, anche vuoto. */
+	phases?: TodoPhase[];
 	/** `todo_reminder` */
 	todos?: TodoItem[];
 	/** `todo_reminder` */
@@ -577,6 +618,8 @@ export interface AgentSessionEvent {
 	/** `goal_updated` */
 	goal?: Goal | null;
 	state?: GoalModeState;
+	/** `loop_updated`: stato del loop nativo, `null` quando finisce. */
+	loop?: RpcLoopState | null;
 	[key: string]: unknown;
 }
 

@@ -26,7 +26,7 @@
 	import { COMMAND_MANIFEST } from '../commandCatalog/manifest/index';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
-	import { modelSupportsFastMode, usageLimitDetail, usageLimitLabel } from '../sessionModes';
+	import { resolveFastModeControl, usageLimitDetail, usageLimitLabel } from '../sessionModes';
 	import { resolveContextWindow } from '../contextReport';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import {
@@ -36,7 +36,9 @@
 		IconRefresh,
 		IconWarning,
 		IconAt,
-		IconLock
+		IconLock,
+		IconMic,
+		IconClose
 	} from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { getLocale } from '#lib/paraglide/runtime.js';
@@ -83,7 +85,7 @@
 	const prewalkInto = $derived(session.prewalkTargets?.into ?? DEFAULT_PREWALK_TARGETS.into);
 	const prewalkIntoRole = $derived(prewalkTargetRole(prewalkInto));
 	// Il ruolo del prewalk si risolve sulla macchina che esegue la sessione.
-	const machineConfig = $derived(modelSettingsStore.configFor(session.machineId));
+	const machineConfig = $derived(modelSettingsStore.configFor(session.machineId, session.cwd));
 	const prewalkIntoModel = $derived(
 		prewalkIntoRole ? machineConfig?.modelRoles?.[prewalkIntoRole]?.trim() || '' : prewalkInto
 	);
@@ -97,12 +99,15 @@
 	);
 	const prewalkBusy = $derived(session.prewalkBusy || !session.isReady);
 
-	// Il laboratorio lavora con il suo modello fisso: velocita' e prewalk non si toccano.
-	// Con fast accesa su un modello che non la regge omp la tiene in pausa: la voce resta
-	// visibile solo se l'utente l'aveva accesa, cosi' la puo' spegnere.
-	const showFast = $derived(
-		!isLab && (session.fastModeActive || modelSupportsFastMode(session.model))
+	const fastControl = $derived(
+		resolveFastModeControl(session.model, {
+			enabled: session.fastModeEnabled,
+			active: session.fastModeActive,
+			supported: session.fastModeSupported
+		})
 	);
+	// Il laboratorio lavora con il suo modello fisso: velocita' e prewalk non si toccano.
+	const showFast = $derived(!isLab && fastControl.visible);
 	const showSlow = $derived(!isLab && session.slowModeSupported);
 	// Senza una destinazione configurata, o gia' sul ruolo di destinazione, prewalk
 	// non ha dove passare; dopo il passaggio resta per «ripeti».
@@ -130,6 +135,8 @@
 				return limit !== null;
 			case 'ctl.cost':
 				return totalCost !== null && totalCost > 0;
+			case 'handoff-local':
+				return session.handoffLocalSupported;
 			default:
 				// Controlli espliciti e comandi generici fissati dall'utente sono sempre visibili
 				return true;
@@ -142,12 +149,34 @@
 	 * condividono misura e overflow. Gli id con `__` non collidono con i comandi.
 	 */
 	const BACKGROUND_ID = '__background';
+	const DICTATION_ID = '__dictation';
 	const EXT_PREFIX = '__ext:';
 	const extStatus = $derived(statusEntries(session.extensionStatus));
 	const extStatusText = $derived(new Map(extStatus.map((entry) => [entry.key, entry.text])));
+	// Dettatura locale: fase, livello (0-1) e anteprima sono effimeri e vivono
+	// solo nell'indicatore della cattura corrente.
+	const dictationPct = $derived(
+		Math.round(Math.min(1, Math.max(0, session.dictationLevel)) * 100)
+	);
+	const dictationStateLabel = $derived(
+		session.dictationPhase === 'starting'
+			? m.dictation_state_starting()
+			: session.dictationPhase === 'recording'
+				? m.dictation_state_recording()
+				: session.dictationPhase === 'transcribing'
+					? m.dictation_state_transcribing()
+					: ''
+	);
+	const dictationTooltip = $derived.by(() => {
+		const preview = session.dictationPreview.trim();
+		if (preview) return m.dictation_preview_title({ text: preview });
+		if (dictationStateLabel) return `${m.dictation_title()} · ${dictationStateLabel}`;
+		return `${m.dictation_title()}: ${m.dictation_desc()}`;
+	});
 	const sessionItems = $derived.by((): PinnedCommand[] => {
 		const items: PinnedCommand[] = [];
 		const synthetic = (id: string): PinnedCommand => ({ id, zone: 'statusLine', form: 'chip', order: 0 });
+		if (session.dictationPhase !== 'idle') items.push(synthetic(DICTATION_ID));
 		if (session.backgroundPending) items.push(synthetic(BACKGROUND_ID));
 		for (const entry of extStatus) items.push(synthetic(`${EXT_PREFIX}${entry.key}`));
 		return items;
@@ -166,11 +195,13 @@
 		return id.slice(EXT_PREFIX.length);
 	}
 
-	const fastPaused = $derived(session.fastModeEnabled && !session.fastModeActive);
+	const fastPaused = $derived(fastControl.paused);
 	const fastTooltip = $derived(
-		fastPaused
-			? `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_unavailable()}`
-			: `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_desc()}`
+		fastControl.reason === 'always-active'
+			? `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_always_active()}`
+			: fastPaused || fastControl.reason === 'unavailable'
+				? `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_unavailable()}`
+				: `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_desc()}`
 	);
 	const slowTooltip = $derived.by(() => {
 		const base = `${m.chat_v2_composer_modes_slow_title()}: ${m.chat_v2_composer_modes_slow_desc()}`;
@@ -221,7 +252,8 @@
 		speedBusy = true;
 		try {
 			if (tier === 'fast') {
-				const enable = !session.fastModeEnabled;
+				if (fastControl.disabled || fastControl.nextEnabled === null) return;
+				const enable = fastControl.nextEnabled;
 				if (enable && session.slowModeEnabled && !(await session.setSlowMode(false))) return;
 				await session.setFastMode(enable);
 			} else {
@@ -277,6 +309,7 @@
 			session.plan.planFilePath ?? '',
 			session.plan.review !== null,
 			session.isStreaming,
+			session.dictationPhase,
 			getLocale()
 		].join('~');
 	});
@@ -403,7 +436,7 @@
 					<span class="status-icon"><IconLock /></span>{session.plan.isLab ? m.plan_lab_status_readonly() : m.plan_status_readonly()}
 				</span>
 			</span>
-			{#if session.plan.planFilePath}
+			{#if session.plan.planFilePath && !session.plan.nativeOnly}
 				<span class="status-entry status-plan-file" data-pin-id="plan-file">
 					<!-- Il percorso puo' essere troncato: il tooltip lo mostra intero. -->
 					<Tooltip text={session.plan.planFilePath} placement="top" offset={6}>
@@ -431,6 +464,7 @@
 			<span
 				class="status-entry"
 				class:status-cost={pin.id === 'ctl.cost'}
+				class:status-dictation={pin.id === DICTATION_ID}
 				data-pin-id={pin.id}
 				animate:flip={{ duration: motionReduced() ? 0 : 180 }}
 				in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
@@ -441,11 +475,11 @@
 						<button
 							type="button"
 							class="status-item"
-							class:on={session.fastModeEnabled && !fastPaused}
+							class:on={fastControl.on}
 							class:paused={fastPaused}
-							aria-pressed={session.fastModeEnabled}
-							aria-label={m.chat_v2_composer_modes_fast_title()}
-							disabled={speedBusy}
+							aria-pressed={fastControl.pressed}
+							aria-label={fastTooltip}
+							disabled={speedBusy || fastControl.disabled}
 							onclick={() => void toggleSpeed('fast')}
 						>
 							<span class="status-icon"><IconFastMode /></span>{m.chat_v2_composer_status_fast()}
@@ -509,6 +543,34 @@
 							</button>
 						</Tooltip>
 					{/if}
+				{:else if pin.id === DICTATION_ID}
+					<Tooltip text={dictationTooltip} placement="top" offset={6}>
+						<span
+							class="status-item dictation-item"
+							role="status"
+							aria-live="polite"
+							aria-label={`${m.dictation_title()}: ${dictationStateLabel}`}
+						>
+							<span class="status-icon"><IconMic /></span>
+							<span class="dictation-label">{dictationStateLabel}</span>
+							{#if session.dictationPhase === 'recording'}
+								<span class="dictation-meter" aria-hidden="true">
+									<span class="dictation-level" style={`width: ${dictationPct}%`}></span>
+								</span>
+								<span class="dictation-percent font-mono tabular-nums">{dictationPct}%</span>
+							{/if}
+						</span>
+					</Tooltip>
+					<Tooltip text={m.dictation_cancel_aria()} placement="top" offset={6}>
+						<button
+							type="button"
+							class="status-item dictation-cancel ui-press"
+							aria-label={m.dictation_cancel_aria()}
+							onclick={() => session.cancelDictation()}
+						>
+							<IconClose />
+						</button>
+					</Tooltip>
 				{:else if pin.id === BACKGROUND_ID}
 					<Tooltip text={m.chat_v2_composer_status_background_tooltip()} placement="top" offset={6}>
 						<span class="status-item background" role="status">
@@ -639,8 +701,11 @@
 								type="button"
 								role="menuitem"
 								class="overflow-menu-item"
-								class:is-active={session.fastModeEnabled}
-								title={m.chat_v2_composer_modes_fast_title()}
+								class:is-active={fastControl.on}
+								class:paused={fastPaused}
+								title={fastTooltip}
+								aria-label={fastTooltip}
+								disabled={speedBusy || fastControl.disabled}
 								onclick={() => {
 									closeOverflow();
 									void toggleSpeed('fast');
@@ -678,6 +743,28 @@
 							>
 								<IconPrewalk />
 								<span class="overflow-label">{m.chat_v2_composer_prewalk_title()}</span>
+							</button>
+						{:else if pin.id === DICTATION_ID}
+							<div class="overflow-menu-item dictation-overflow" role="status" aria-live="polite" title={dictationTooltip}>
+								<span class="status-icon"><IconMic /></span>
+								<span class="overflow-label">{dictationStateLabel}</span>
+								{#if session.dictationPhase === 'recording'}
+									<span class="dictation-meter" aria-hidden="true">
+										<span class="dictation-level" style={`width: ${dictationPct}%`}></span>
+									</span>
+									<span class="dictation-percent font-mono tabular-nums">{dictationPct}%</span>
+								{/if}
+							</div>
+							<button
+								type="button"
+								class="overflow-menu-item"
+								onclick={() => {
+									closeOverflow();
+									session.cancelDictation();
+								}}
+							>
+								<IconClose />
+								<span class="overflow-label">{m.dictation_cancel_aria()}</span>
 							</button>
 						{:else if pin.id === BACKGROUND_ID}
 							<div class="overflow-menu-item" role="presentation" title={m.chat_v2_composer_status_background_tooltip()}>
@@ -935,6 +1022,49 @@
 		color: var(--ink-muted);
 	}
 
+	/* Dettatura locale: barra del livello e percentuale sono statiche (nessuna
+	   animazione); lo stato resta scritto nell'etichetta. */
+	.dictation-item {
+		color: var(--ink);
+		gap: 5px;
+	}
+	.dictation-item .status-icon {
+		color: var(--brand-ink);
+	}
+	.dictation-label {
+		color: var(--ink-muted);
+	}
+	.dictation-meter {
+		display: inline-block;
+		width: 44px;
+		height: 5px;
+		border-radius: var(--radius-full);
+		background: var(--line);
+		overflow: hidden;
+	}
+	.dictation-level {
+		display: block;
+		height: 100%;
+		border-radius: inherit;
+		background: var(--brand-ink);
+	}
+	.dictation-percent {
+		min-width: 4ch;
+		text-align: right;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+	}
+	.dictation-cancel {
+		--icon-size: 11px;
+		padding: 2px 4px;
+	}
+	.dictation-overflow .dictation-meter {
+		width: 36px;
+	}
+	.dictation-overflow .dictation-percent {
+		flex-shrink: 0;
+	}
+
 	.background-dot {
 		width: 6px;
 		height: 6px;
@@ -1042,6 +1172,10 @@
 
 	.overflow-menu-item.is-active {
 		color: var(--brand-ink);
+	}
+
+	.overflow-menu-item.paused {
+		color: var(--warn);
 	}
 
 	.overflow-menu-item.warn {

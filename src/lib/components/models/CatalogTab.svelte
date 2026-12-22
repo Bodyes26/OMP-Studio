@@ -120,7 +120,7 @@
 	}
 
 	function isRoleAssigned(roleId: string, model: ModelDto): boolean {
-		const raw = modelSettingsStore.draftConfig?.modelRoles[roleId];
+		const raw = modelSettingsStore.roleValueInScope(roleId);
 		if (!raw) return false;
 		return splitModelSelector(raw, modelSettingsStore.knownSelectors).base === model.selector;
 	}
@@ -148,6 +148,7 @@
 	}
 
 	function handleAssignToRole(roleId: string, model: ModelDto) {
+		if (!modelSettingsStore.canEditRoles) return;
 		modelSettingsStore.setRoleModel(roleId, model.selector);
 		openAssignMenuFor = null;
 		modelSettingsStore.showToast(m.ui_catalogtab_modello_assegnato_al_ruolo_value1_6cd2({ value1: roleId }));
@@ -378,6 +379,7 @@
 												type="button"
 												class="assign-opt"
 												class:assigned={isAssigned}
+												disabled={!modelSettingsStore.canEditRoles}
 												onclick={() => handleAssignToRole(r.id, mDto)}
 											>
 												<span class="opt-badge">{r.abbr}</span>

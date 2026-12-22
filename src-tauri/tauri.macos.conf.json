@@ -18,6 +18,7 @@
   "bundle": {
     "targets": ["dmg"],
     "macOS": {
+      "entitlements": "Entitlements.plist",
       "dmg": {
         "background": "dmg/background.tiff",
         "windowSize": { "width": 800, "height": 472 },

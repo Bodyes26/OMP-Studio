@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconRefresh, IconSearch, IconSettings } from '#lib/icons.ts';
 	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
@@ -154,7 +155,12 @@
 	// caricamento i ruoli risulterebbero tutti "Non configurato".
 	$effect(() => {
 		if (settingsStore.open && settingsStore.section === 'models') {
-			void modelSettingsStore.ensureLoaded();
+			// La risposta cambia config: non deve innescare una nuova lettura.
+			void modelSettingsStore.projectPath;
+			untrack(() => {
+				void modelSettingsStore.ensureLoaded();
+				void modelSettingsStore.refreshForPanel();
+			});
 		}
 	});
 </script>

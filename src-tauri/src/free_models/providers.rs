@@ -424,7 +424,7 @@ pub async fn sync_custom_models(
     // Un provider spento non compare nel catalogo di omp: senza questo salto la
     // scoperta lo vedrebbe sparito e ne cancellerebbe i modelli da `models.yml`,
     // che poi mancherebbero alla riattivazione.
-    let disabled: HashSet<String> = crate::models_ops::get_model_config()
+    let disabled: HashSet<String> = crate::models_ops::get_model_config(None)
         .await
         .map(|config| config.disabled_providers.into_iter().collect())
         .unwrap_or_default();

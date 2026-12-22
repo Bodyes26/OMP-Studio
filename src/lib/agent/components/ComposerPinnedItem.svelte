@@ -19,20 +19,28 @@
 		form,
 		zone,
 		disabled = false,
+		disabledReason = '',
 		active = false,
+		pressed = active,
+		paused = false,
+		tooltipText,
 		onActivate
 	} = $props<{
 		entry: CommandManifestEntry;
 		form: ComposerForm;
 		zone: ComposerZone;
 		disabled?: boolean;
+		disabledReason?: string;
 		active?: boolean;
+		pressed?: boolean;
+		paused?: boolean;
+		tooltipText?: string;
 		onActivate?: (entry: CommandManifestEntry) => void;
 	}>();
 
 	const text = $derived(resolveCommandText(entry));
 	const tooltip = $derived(
-		text.summary ? `${text.title}: ${text.summary}` : text.title
+		tooltipText ?? (text.summary ? `${text.title}: ${text.summary}` : text.title)
 	);
 
 	// Risoluzione dinamica dell'icona dal registro centrale: se un'icona non esiste,
@@ -47,7 +55,7 @@
 	}
 </script>
 
-<Tooltip text={tooltip} placement="top" offset={6} disabled={disabled}>
+<Tooltip text={tooltip} placement="top" offset={6} disabled={disabled && !disabledReason}>
 	<button
 		type="button"
 		class="pinned-btn"
@@ -56,8 +64,10 @@
 		class:form-icon={form === 'icon'}
 		class:form-chip={form === 'chip'}
 		class:is-active={active}
+		class:paused={paused}
 		aria-label={tooltip}
-		aria-pressed={entry.control === 'toggle' ? active : undefined}
+		aria-pressed={entry.control === 'toggle' ? pressed : undefined}
+		title={disabled && disabledReason ? disabledReason : undefined}
 		{disabled}
 		onclick={handleClick}
 	>
@@ -158,6 +168,10 @@
 
 	.pinned-btn.in-status.is-active .pinned-icon {
 		color: var(--brand-ink);
+	}
+
+	.pinned-btn.paused {
+		color: var(--warn);
 	}
 
 	.pinned-label {

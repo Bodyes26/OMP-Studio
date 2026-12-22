@@ -104,7 +104,7 @@ use models_ops::{
     get_agent_model_overrides, get_cache_warming_setting, get_custom_providers, get_model_config, get_model_providers,
     get_models_catalog, get_prewalk_settings, get_role_suggestions, get_subagent_model_settings,
     refresh_model_provider, refresh_models_catalog, remove_agent_model_override, remove_auth_account, save_custom_providers,
-    save_model_config, set_cache_warming_setting, set_prewalk_settings, set_subagent_model_settings,
+    save_model_config, save_project_model_roles, set_cache_warming_setting, set_prewalk_settings, set_subagent_model_settings,
 };
 pub(crate) mod path_lookup;
 mod setup;
@@ -537,6 +537,7 @@ pub fn run() {
             studio_restart,
             get_model_config,
             save_model_config,
+            save_project_model_roles,
             get_models_catalog,
             get_available_models_catalog,
             refresh_models_catalog,

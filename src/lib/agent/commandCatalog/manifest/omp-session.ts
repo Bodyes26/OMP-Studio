@@ -490,6 +490,43 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 		}
 	},
 	{
+		// Variante servita dal guscio GUI (RPC `handoff` con `local: true`, da
+		// omp 19.8.3): non e' un builtin di omp, quindi origin Studio.
+		id: 'handoff-local',
+		origin: 'studio',
+		category: 'context',
+		icon: 'IconSave',
+		control: 'action',
+		supported: [...STATUS_LINE_PLACEMENTS],
+		defaultPlacement: null,
+		text: {
+			it: {
+				title: 'Salva riepilogo locale',
+				summary: 'Salva un riepilogo locale della sessione senza compattare, cambiare sessione o chiamare il modello.',
+				benefits: [
+					'Scrive un file JSON con richieste, file e attivita della sessione senza chiamate al provider',
+					'Lascia intatta la sessione: stessa cronologia, stessa bozza e nessuna compattazione'
+				],
+				examples: [
+					{ command: '/handoff-local', note: 'Salva il riepilogo locale della sessione corrente' }
+				],
+				whenToUse: 'Quando vuoi consegnare il lavoro a un\'altra sessione o persona senza consumare contesto ne\' token.'
+			},
+			en: {
+				title: 'Save local summary',
+				summary: 'Save a local summary of the session without compacting, switching sessions or calling the model.',
+				benefits: [
+					'Writes a JSON file with the session requests, files and tool activity without provider calls',
+					'Leaves the session untouched: same transcript, same draft and no compaction'
+				],
+				examples: [
+					{ command: '/handoff-local', note: 'Save the current session local summary' }
+				],
+				whenToUse: 'When you want to hand work to another session or person without spending context or tokens.'
+			}
+		}
+	},
+	{
 		id: 'pin',
 		origin: 'omp',
 		category: 'session',

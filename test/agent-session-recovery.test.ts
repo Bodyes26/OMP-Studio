@@ -106,6 +106,56 @@ function openSession(cwd: string): { session: Session; client: FakeClient } {
 	return { session, client };
 }
 
+describe('OMP-01: attività della sessione', () => {
+	const phases = [{ name: 'Test', tasks: [{ content: 'Smoke', status: 'pending' as const }] }];
+
+	it('un evento completo supera una lettura in volo senza duplicare le fasi', async () => {
+		const { session, client } = openSession('/work/todos');
+		const stale = deferred<unknown>();
+		client.send = () => stale.promise as Promise<never>;
+		const pending = session.refreshState();
+		client.emit({ type: 'todo_updated', phases });
+		client.emit({ type: 'todo_updated', phases });
+		stale.resolve({ sessionId: 'S', todoPhases: [] });
+		await pending;
+		assert.deepEqual(session.todoPhases, phases);
+		for (const status of ['completed', 'abandoned'] as const) {
+			session.todoReminder = { attempt: 1, max: 2 };
+			client.emit({ type: 'todo_updated', phases: [{ name: 'Test', tasks: [{ content: 'Smoke', status }] }] });
+			assert.equal(session.todoReminder, null);
+			assert.equal(session.todoPhases[0].tasks[0].status, status);
+		}
+		client.emit({ type: 'todo_updated', phases: [] });
+		assert.deepEqual(session.todoPhases, []);
+	});
+
+	it('non torna alla chat precedente se due letture si concludono in ordine inverso', async () => {
+		const { session, client } = openSession('/work/todos');
+		const stale = deferred<unknown>();
+		client.send = () => stale.promise as Promise<never>;
+		const pending = session.refreshState();
+		client.send = async () => ({ sessionId: 'new', todoPhases: [] }) as never;
+		await session.refreshState();
+		stale.resolve({ sessionId: 'old', todoPhases: phases });
+		await pending;
+		assert.equal(session.sessionId, 'new');
+		assert.deepEqual(session.todoPhases, []);
+	});
+
+	it('ripristina le attività da get_state ma non dopo una cancellazione o un cambio motore', async () => {
+		const { session, client } = openSession('/work/todos');
+		client.send = async () => ({ sessionId: 'S', todoPhases: phases }) as never;
+		for (const type of ['todo_auto_clear', 'studio_rebind']) {
+			await session.refreshState();
+			assert.deepEqual(session.todoPhases, phases);
+			const pending = session.refreshState();
+			client.emit({ type });
+			await pending;
+			assert.deepEqual(session.todoPhases, []);
+		}
+	});
+});
+
 const userTexts = (session: Session) =>
 	session.entries.filter((entry) => entry.kind === 'user').map((entry) => (entry as { content: string }).content);
 

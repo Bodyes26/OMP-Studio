@@ -2605,6 +2605,17 @@ update:
             extra_context_files: Some(Vec::new()),
             default_thinking_level: Some("auto".to_string()),
             cache_warming: Some("idle".to_string()),
+            model_preset: None,
+            effective_model_preset: None,
+            model_presets: HashMap::new(),
+            project_model_presets: HashMap::new(),
+            model_role_storage: "global".to_string(),
+            project_model_roles: HashMap::new(),
+            effective_model_roles: HashMap::new(),
+            role_origins: HashMap::new(),
+            project_path: None,
+            project_config_path: None,
+            project_config_error: None,
         }
     }
 

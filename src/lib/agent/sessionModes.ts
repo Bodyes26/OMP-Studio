@@ -88,6 +88,79 @@ export function modelSupportsFastMode(model: ModelInfo | null | undefined): bool
 	return provider === 'openai' || provider === 'openai-codex' || provider === 'google' || provider === 'google-vertex';
 }
 
+export interface FastModeSnapshot {
+	enabled: boolean;
+	active: boolean;
+	/** `null`/assente: il motore non espone `fastModeSupported`, vale il comportamento precedente. */
+	supported?: boolean | null;
+}
+
+export interface FastModeControl {
+	visible: boolean;
+	enabled: boolean;
+	active: boolean;
+	/** Effetto reale sul filo, distinto dalla preferenza salvata (`enabled`). */
+	on: boolean;
+	/** Preferenza accesa ma non realizzata dal modello attuale. */
+	paused: boolean;
+	pressed: boolean;
+	/** Fast e' attivo perche' il modello lo impone, non per una scelta modificabile. */
+	alwaysActive: boolean;
+	disabled: boolean;
+	nextEnabled: boolean | null;
+	reason: 'unavailable' | 'always-active' | null;
+}
+
+/**
+ * Stato del controllo Fast ricavato da `fastModeEnabled`, `fastModeActive` e,
+ * quando il motore lo espone, `fastModeSupported`. Con il campo assente si
+ * conserva la visibilita' e il toggle precedenti.
+ */
+export function resolveFastModeControl(
+	model: ModelInfo | null | undefined,
+	snapshot: FastModeSnapshot
+): FastModeControl {
+	const enabled = snapshot.enabled === true;
+	const active = snapshot.active === true;
+	const known = typeof snapshot.supported === 'boolean' ? snapshot.supported : null;
+	const alwaysActive = known === false && active;
+	let disabled = false;
+	let reason: FastModeControl['reason'] = null;
+	let nextEnabled: boolean | null;
+	if (known === false) {
+		if (alwaysActive) {
+			disabled = true;
+			reason = 'always-active';
+			nextEnabled = null;
+		} else if (!enabled) {
+			disabled = true;
+			reason = 'unavailable';
+			nextEnabled = null;
+		} else {
+			// Spegnere la preferenza resta possibile anche su un modello che non
+			// realizza Fast: non dipende da `fastModeSupported`.
+			nextEnabled = false;
+		}
+	} else if (known === true) {
+		nextEnabled = !(enabled || active);
+	} else {
+		nextEnabled = !enabled;
+	}
+	const paused = enabled && !active;
+	return {
+		visible: known === null ? active || modelSupportsFastMode(model) : active || enabled || known,
+		enabled,
+		active,
+		on: known === null ? enabled && !paused : active,
+		paused,
+		pressed: known === null ? enabled : enabled || active,
+		alwaysActive,
+		disabled,
+		nextEnabled,
+		reason
+	};
+}
+
 /** Testo breve del limite d'uso per la riga di stato del composer. */
 export function usageLimitLabel(limit: UsageLimitState): string {
 	const head =

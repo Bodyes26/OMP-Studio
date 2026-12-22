@@ -106,7 +106,7 @@ fn without_disabled(connections: Vec<Connection>, disabled: &[String]) -> Vec<Co
 #[command]
 pub async fn setup_propose_roles() -> Result<RoleProposalResponse, String> {
     let catalog = catalog::catalog_for_setup().await;
-    let config = get_model_config().await?;
+    let config = get_model_config(None).await?;
     // `open_readonly_db` imposta `busy_timeout = 3000`: con `omp` che scrive
     // `agent.db` questa lettura puo' bloccare un worker tokio per tre secondi.
     // Il passo Ruoli si apre subito, quindi la query va sul pool bloccante.
@@ -405,7 +405,7 @@ mod tests {
         // Stessi dati del comando: credenziali attive, provider spenti e
         // `modelRoles` reali, cosi' `current` e `currentInCatalog` sono quelli
         // che la UI vedrebbe davvero.
-        let config = runtime.block_on(get_model_config()).ok();
+        let config = runtime.block_on(get_model_config(None)).ok();
         let empty_roles = std::collections::HashMap::new();
         let disabled = config
             .as_ref()

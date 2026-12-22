@@ -41,7 +41,7 @@ import {
 	const edits = $derived(doc ? doc.deleted.length + Object.keys(doc.bodies).length : 0);
 	const noChanges = $derived(comments + edits === 0);
 	// Ruoli della macchina che esegue la sessione (R-MI-06).
-	const roles = $derived<Record<string, string>>(modelSettingsStore.configFor(session.machineId)?.modelRoles ?? {});
+	const roles = $derived<Record<string, string>>(modelSettingsStore.configFor(session.machineId, session.cwd)?.modelRoles ?? {});
 	const roleOptions = $derived(availableExecRoles(roles).map((role) => ({ value: role, label: role })));
 	const roleModel = $derived.by(() => {
 		const selector = roles[plan.execRole];

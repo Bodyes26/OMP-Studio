@@ -51,6 +51,16 @@
 					<span>{entry.action.label}</span>
 				</button>
 			{/if}
+			{#each entry.actions ?? [] as action}
+				<button
+					type="button"
+					class="action-btn"
+					onclick={() => action.run()}
+					title={action.title || action.label}
+				>
+					<span>{action.label}</span>
+				</button>
+			{/each}
 			{#if hasDetail}
 				<button
 					type="button"

@@ -322,6 +322,22 @@ export const EXCLUDED_BUILTIN_COMMANDS = Object.freeze({
 	plan: {
 		reason:
 			'Studio ha il proprio /plan (src/lib/agent/commandCatalog/manifest/studio.ts) che gestisce la modalita\' Piano nella GUI; il /plan nativo di omp (19.8) resta disponibile nel Terminale. Confermato dall\'utente il 2026-12-19.'
+	},
+	'plan-review': {
+		reason:
+			'Studio ha il proprio /plan-review (src/lib/agent/commandCatalog/manifest/studio.ts) per la revisione del Piano nella GUI; il builtin nativo di omp 19.8 resta nel Terminale.'
+	},
+	goal: {
+		reason:
+			'Studio instrada /goal dal proprio catalogo (src/lib/agent/commands.ts) verso l\'intervista e l\'RPC goal; il builtin nativo di omp 19.8 resta nel Terminale.'
+	},
+	'guided-goal': {
+		reason:
+			'Studio instrada /guided-goal dal proprio catalogo verso l\'intervista guidata della GUI; il builtin nativo di omp 19.8 resta nel Terminale.'
+	},
+	loop: {
+		reason:
+			'Studio ha il proprio /loop (extensions/studio-loop.ts e composer di ripetizione) nella GUI; il builtin nativo di omp 19.8 resta nel Terminale.'
 	}
 });
 

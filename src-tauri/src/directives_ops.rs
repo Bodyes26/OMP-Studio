@@ -77,7 +77,7 @@ pub(crate) async fn resolve_assistant_model_for(
         return Some(model);
     }
 
-    if let Ok(config) = crate::models_ops::get_model_config().await {
+    if let Ok(config) = crate::models_ops::get_model_config(None).await {
         if let Some(smol) = config.model_roles.get("smol") {
             let clean = smol.split(':').next().unwrap_or(smol).trim();
             if !clean.is_empty() {

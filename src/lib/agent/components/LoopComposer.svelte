@@ -45,6 +45,11 @@
 	const setupOpen = $derived(Boolean(draft));
 	const loop = $derived(session.loop as LoopState | null);
 	const active = $derived(isLoopActive(loop));
+	const needsPrompt = $derived(loop?.origin === 'native' && (loop.status === 'armed' || loop.status === 'paused'));
+	let resumeText = $state('');
+	$effect(() => {
+		if (!needsPrompt) resumeText = '';
+	});
 	const preview = $derived(draft ? draftCommand(draft) : null);
 	// A turno in corso il primo giro diventerebbe uno steer: si avvia a agente fermo.
 	const canStart = $derived(Boolean(draft && preview && draft.prompt.trim() && !session.isStreaming));
@@ -499,10 +504,14 @@
 				</div>
 			</div>
 
+			{#if needsPrompt}
+				<textarea class="loop-prompt" rows="2" bind:value={resumeText}
+					aria-label={m.loop_prompt_placeholder()} placeholder={m.loop_prompt_placeholder()}></textarea>
+			{/if}
 			<div class="composer-toolbar loop-tool sep">
 				<span class="loop-echo">
 					<span class="loop-btn-icon" aria-hidden="true"><IconRepeat /></span>
-					<span class="loop-echo-text">«{loop.prompt ?? ''}»</span>
+					{#if loop.prompt}<span class="loop-echo-text">«{loop.prompt}»</span>{/if}
 				</span>
 				{#if active}
 					{#if loop.condition}
@@ -513,8 +522,10 @@
 						</Tooltip>
 					{/if}
 					{#if loop.status === 'paused' || loop.status === 'armed'}
-						<Tooltip text={m.loop_resume_hint()} placement="top" offset={6}>
-							<button type="button" class="ui-button ui-button-secondary loop-sm" disabled={loop.status === 'armed'} onclick={() => void session.resumeLoop()}>
+						<Tooltip text={needsPrompt ? m.loop_prompt_placeholder() : m.loop_resume_hint()} placement="top" offset={6}>
+							<button type="button" class="ui-button ui-button-secondary loop-sm"
+								disabled={needsPrompt ? session.isStreaming || !resumeText.trim() || resumeText.trim().startsWith('/') : loop.status === 'armed'}
+								onclick={() => void session.resumeLoop(resumeText)}>
 								<span class="loop-btn-icon" aria-hidden="true"><IconPlay /></span>{m.loop_resume()}
 							</button>
 						</Tooltip>

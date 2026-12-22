@@ -7,12 +7,16 @@
 		resolveCatalogModel,
 		splitModelSelector
 	} from '#lib/stores/modelSettings.svelte.ts';
+	import { subagentEffortCapSupport } from '#lib/stores/modelSettingsHelpers.ts';
+	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
 	import { IconWarning, IconCheck } from '#lib/icons.ts';
 
 	interface SubagentModelSettings {
 		perCallModel: 'off' | 'eval' | 'on';
 		perCallModelAllow: string[];
 		maxEffort: string;
+		/** Assente quando task.capEffortAtParent non e' scritto nel file. */
+		capEffortAtParent?: boolean;
 	}
 
 	interface ApprovedModelItem {
@@ -28,6 +32,9 @@
 	let perCallModel = $state<'off' | 'eval' | 'on'>('off');
 	let perCallModelAllow = $state<string[]>([]);
 	let maxEffort = $state<string>('max');
+	// null = chiave assente nel file: si mostra il default attivo senza riscriverla.
+	let capEffortAtParent = $state<boolean | null>(null);
+	const capSupport = $derived(subagentEffortCapSupport(ompVersionStore.current));
 	// Agenti con `task.agentModelOverrides`: per loro omp rifiuta il modello per chiamata.
 	let overrides = $state<{ agent: string; model: string }[]>([]);
 	// Rimozione in due passi: la config e' dell'utente, nulla cambia senza conferma.
@@ -52,9 +59,9 @@
 	// Ruoli non-chat da escludere dalla lista di modelli approvati
 	const NON_CHAT_ROLES = new Set(['image', 'web', 'speech', 'dictation', 'judge']);
 
-	// Modelli approvati derivati da modelSettingsStore.config.modelRoles
+	// Modelli approvati derivati dai ruoli configurati effettivi (progetto sopra globale)
 	const approvedModels = $derived.by<ApprovedModelItem[]>(() => {
-		const rolesMap = modelSettingsStore.config?.modelRoles ?? {};
+		const rolesMap = modelSettingsStore.config?.effectiveModelRoles ?? modelSettingsStore.configFor()?.modelRoles ?? {};
 		const knownSelectors = modelSettingsStore.knownSelectors;
 		const map = new Map<string, { selector: string; name: string; roles: string[] }>();
 
@@ -109,6 +116,7 @@
 			perCallModel = res.perCallModel ?? 'off';
 			perCallModelAllow = res.perCallModelAllow ?? [];
 			maxEffort = res.maxEffort ?? 'max';
+			capEffortAtParent = typeof res.capEffortAtParent === 'boolean' ? res.capEffortAtParent : null;
 			overrides = overrideList;
 		} catch (err) {
 			errorMessage = String(err);
@@ -121,24 +129,28 @@
 		perCallModel?: 'off' | 'eval' | 'on';
 		perCallModelAllow?: string[];
 		maxEffort?: string;
+		capEffortAtParent?: boolean;
 	}) {
 		const nextPerCallModel = patch.perCallModel ?? perCallModel;
 		const nextAllow = patch.perCallModelAllow ?? perCallModelAllow;
 		const nextEffort = patch.maxEffort ?? maxEffort;
+		const nextCap = patch.capEffortAtParent !== undefined ? patch.capEffortAtParent : capEffortAtParent;
+		const settings: SubagentModelSettings = {
+			perCallModel: nextPerCallModel,
+			perCallModelAllow: nextAllow,
+			maxEffort: nextEffort
+		};
+		// Non materializzare il default quando la chiave era assente.
+		if (nextCap !== null) settings.capEffortAtParent = nextCap;
 
 		saving = true;
 		errorMessage = null;
 		try {
-			await invoke('set_subagent_model_settings', {
-				settings: {
-					perCallModel: nextPerCallModel,
-					perCallModelAllow: nextAllow,
-					maxEffort: nextEffort
-				}
-			});
+			await invoke('set_subagent_model_settings', { settings });
 			perCallModel = nextPerCallModel;
 			perCallModelAllow = nextAllow;
 			maxEffort = nextEffort;
+			capEffortAtParent = nextCap;
 		} catch (err) {
 			errorMessage = String(err);
 		} finally {
@@ -158,6 +170,11 @@
 		void persist({ maxEffort: next });
 	}
 
+	function handleCapEffortChange(event: Event) {
+		const target = event.currentTarget as HTMLInputElement;
+		void persist({ capEffortAtParent: target.checked });
+	}
+
 	function toggleModel(selector: string) {
 		let next: string[];
 		if (perCallModelAllow.includes(selector)) {
@@ -173,6 +190,7 @@
 	}
 
 	onMount(() => {
+		ompVersionStore.ensure();
 		void loadSettings();
 	});
 </script>
@@ -303,6 +321,37 @@
 			<span class="subagent-control-hint">
 				{m.subagent_model_max_effort_desc()}
 			</span>
+		</div>
+
+		<!-- Limite al livello di sforzo del padre (task.capEffortAtParent, omp 19.8.7+) -->
+		<div class="subagent-control-box subagent-cap-control">
+			{#if capSupport === 'configurable'}
+				<label for="subagent-cap-effort-parent" class="subagent-control-label subagent-cap-label">
+					<input
+						id="subagent-cap-effort-parent"
+						type="checkbox"
+						class="allowlist-checkbox"
+						checked={capEffortAtParent ?? true}
+						disabled={isDisabled}
+						onchange={handleCapEffortChange}
+					/>
+					<span>{m.subagent_model_cap_effort_label()}</span>
+				</label>
+				<span class="subagent-control-hint">
+					{m.subagent_model_cap_effort_desc()}
+				</span>
+			{:else}
+				<span class="subagent-control-label">{m.subagent_model_cap_effort_label()}</span>
+				<span class="subagent-control-hint">
+					{#if capSupport === 'fixed'}
+						{m.subagent_model_cap_effort_fixed()}
+					{:else if capSupport === 'none'}
+						{m.subagent_model_cap_effort_unavailable()}
+					{:else}
+						{m.subagent_model_cap_effort_unknown()}
+					{/if}
+				</span>
+			{/if}
 		</div>
 	</div>
 
@@ -462,6 +511,17 @@
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
 		min-height: 16px;
+	}
+
+	.subagent-cap-control {
+		grid-column: 1 / -1;
+	}
+
+	.subagent-cap-label {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		cursor: pointer;
 	}
 
 	.allowlist-section {

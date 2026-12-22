@@ -191,6 +191,7 @@ export { default as IconQuote } from '@lucide/svelte/icons/quote';
 export { default as IconSend } from '@lucide/svelte/icons/send';
 export { default as IconStop } from '@lucide/svelte/icons/square';
 export { default as IconAt } from '@lucide/svelte/icons/at-sign';
+export { default as IconMic } from '@lucide/svelte/icons/mic';
 
 // Layout e pannelli.
 export { default as IconColumns3 } from '@lucide/svelte/icons/columns-3';

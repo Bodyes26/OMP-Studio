@@ -3,6 +3,7 @@
 	import { onMount } from 'svelte';
 	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 	import { FREE_ROLE } from '#lib/freeModels/types.ts';
+	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import {
 		modelSettingsStore,
 		resolveCatalogModel,
@@ -12,7 +13,11 @@
 		type RoleSuggestionsResponse,
 		type SuggestedModelItem
 	} from '#lib/stores/modelSettings.svelte.ts';
-	import { splitModelSelector, supportedThinkingLevels } from '#lib/stores/modelSettingsHelpers.ts';
+	import {
+		splitModelSelector,
+		supportedThinkingLevels,
+		startupModelPreset
+	} from '#lib/stores/modelSettingsHelpers.ts';
 	import {
 		IconClose,
 		IconWarning,
@@ -52,6 +57,16 @@
 	// Studio sovrascriverebbe.
 	onMount(() => {
 		void freeModelsStore.load();
+		void modelSettingsStore.refreshForPanel();
+	});
+	// Il pannello aperto segue il progetto attivo: la configurazione di progetto
+	// cambia l'origine dei ruoli e gli override ereditati.
+	$effect(() => {
+		const projectId = projectStore.activeId;
+		if (modelSettingsStore.isOpen) {
+			void projectId;
+			void modelSettingsStore.refreshForPanel();
+		}
 	});
 	const freeView = $derived(freeModelsStore.view);
 	const freeUnknown = $derived(freeView === null);
@@ -77,8 +92,10 @@
 		);
 	});
 
+	// Il picker modifica lo strato scelto; la sidebar mostra cio' che una nuova
+	// chat riceve (preset di avvio, progetto, globale).
 	function getRoleSelector(roleId: string): string {
-		return modelSettingsStore.draftConfig?.modelRoles[roleId] || '';
+		return modelSettingsStore.roleValueInScope(roleId);
 	}
 
 	function getRoleModelRaw(roleId: string): string {
@@ -92,17 +109,57 @@
 		if (!full) return 'auto';
 		return splitModelSelector(full, modelSettingsStore.knownSelectors).thinking ?? 'auto';
 	}
+
+	function originLabel(origin: 'preset' | 'project' | 'global' | 'none', presetName?: string): string {
+		switch (origin) {
+			case 'preset':
+				return m.roles_tab_origin_preset({ name: presetName ?? '' });
+			case 'project':
+				return m.roles_tab_origin_project();
+			case 'global':
+				return m.roles_tab_origin_global();
+			default:
+				return '';
+		}
+	}
+
 	const configuredCount = $derived(
-		modelSettingsStore.configurationRoles.filter((r) => !!getRoleSelector(r.id)).length
+		modelSettingsStore.configurationRoles.filter((r) => !!modelSettingsStore.startupRole(r.id).selector).length
 	);
 
-	function getFallbacks(roleId: string): string[] {
-		return modelSettingsStore.draftConfig?.fallbackChains[roleId] || [];
-	}
-
-	function getModelDto(selector: string): ModelDto | undefined {
-		return resolveCatalogModel(modelSettingsStore.completeCatalog, selector);
-	}
+	const roleStorage = $derived(modelSettingsStore.roleStorage);
+	const activeRoleScope = $derived(modelSettingsStore.activeRoleScope);
+	const canEditRoles = $derived(modelSettingsStore.canEditRoles);
+	const startupPreset = $derived(startupModelPreset(modelSettingsStore.draftConfig));
+	const configuredStartupPreset = $derived(modelSettingsStore.draftConfig?.modelPreset?.trim() ?? '');
+	const startupPresetMissing = $derived(
+		Boolean(configuredStartupPreset) && !startupPreset
+	);
+	const writeDestinationLabel = $derived.by(() => {
+		if (roleStorage === 'session') return m.roles_tab_storage_session();
+		if (roleStorage === 'project') {
+			return activeRoleScope === 'project'
+				? m.roles_tab_storage_project()
+				: m.roles_tab_storage_global();
+		}
+		return m.roles_tab_storage_global();
+	});
+	// In storage di sessione i ruoli effettivi della chat non sono esposti da RPC.
+	const selectedInherited = $derived.by(() => {
+		const configured = modelSettingsStore.configuredRole(selectedRole.id);
+		if (activeRoleScope === 'project') {
+			const scopeValue = modelSettingsStore.roleValueInScope(selectedRole.id);
+			return !scopeValue && configured.selector ? configured : null;
+		}
+		return null;
+	});
+	const selectedShadowedByProject = $derived.by(() => {
+		if (activeRoleScope !== 'global') return null;
+		if (!modelSettingsStore.roleHasProjectOverride(selectedRole.id)) return null;
+		const configured = modelSettingsStore.configuredRole(selectedRole.id);
+		return configured.origin === 'project' ? configured : null;
+	});
+	const selectedStartup = $derived(modelSettingsStore.startupRole(selectedRole.id));
 	const selectedRoleModelRaw = $derived(getRoleModelRaw(selectedRole.id));
 	const selectedRoleModelDto = $derived(getModelDto(selectedRoleModelRaw));
 	const selectedRoleThinking = $derived(getRoleThinking(selectedRole.id));
@@ -121,6 +178,14 @@
 	const selectedRolePrimaryFinding = $derived(
 		modelSettingsStore.findingFor(selectedRole.id, 'primary')
 	);
+
+	function getFallbacks(roleId: string): string[] {
+		return modelSettingsStore.draftConfig?.fallbackChains[roleId] || [];
+	}
+
+	function getModelDto(selector: string): ModelDto | undefined {
+		return resolveCatalogModel(modelSettingsStore.completeCatalog, selector);
+	}
 	// Caricamento dinamico dei suggerimenti con OMP e caching
 	$effect(() => {
 		const roleId = selectedRole.id;
@@ -297,7 +362,8 @@
 
 		<div class="roles-list">
 			{#each filteredRoles as role (role.id)}
-				{@const rawModel = getRoleModelRaw(role.id)}
+				{@const startupAssignment = modelSettingsStore.startupRole(role.id)}
+				{@const rawModel = startupAssignment.selector}
 				{@const modelDto = getModelDto(rawModel)}
 				{@const isConfigured = !!rawModel}
 				{@const isSelected = role.id === selectedRole.id}
@@ -358,10 +424,13 @@
 											: m.free_role_pool_empty()}
 								</span>
 							{:else if isConfigured}
-								<Tooltip text={rawModel}>
+								<Tooltip text={`${rawModel} · ${originLabel(startupAssignment.origin, startupAssignment.presetName)}`}>
 									<span class="role-nav-model truncate">
 										{modelDisplayName}
 									</span>
+								</Tooltip>
+								<Tooltip text={originLabel(startupAssignment.origin, startupAssignment.presetName)}>
+									<span class="origin-pill">{originLabel(startupAssignment.origin, startupAssignment.presetName)}</span>
 								</Tooltip>
 								{#if fallbacksCount > 0}
 									{@const pillTooltip = fallbackBlockingCount > 0
@@ -427,20 +496,84 @@
 				</div>
 			</div>
 
-			{#if selectedRoleModelRaw && !roleLocked}
-				<Tooltip text={m.ui_rolestab_rimuovi_la_configurazione_per_questo_ruolo_1eaa()}>
+			{#if selectedRoleModelRaw && !roleLocked && canEditRoles}
+				<Tooltip text={activeRoleScope === 'project' ? m.roles_tab_remove_project_override() : m.ui_rolestab_rimuovi_la_configurazione_per_questo_ruolo_1eaa()}>
 					<button
 						type="button"
 						class="btn-clear-role"
 						onclick={() => modelSettingsStore.removeRole(selectedRole.id)}
 					>
-						{m.models_roles_remove_assignment()}
+						{activeRoleScope === 'project' ? m.roles_tab_remove_project_override() : m.models_roles_remove_assignment()}
 					</button>
 				</Tooltip>
 			{/if}
 		</header>
 
 		<div class="detail-scroll-body">
+			<section class="config-section storage-card">
+				<div class="storage-head">
+					<span class="section-title">{m.roles_tab_write_destination()}</span>
+					{#if roleStorage === 'project'}
+						<div class="scope-toggle" role="group" aria-label={m.roles_tab_write_destination()}>
+							<button
+								type="button"
+								class="ui-chip"
+								aria-pressed={activeRoleScope === 'project'}
+								disabled={!modelSettingsStore.draftConfig?.projectPath}
+								onclick={() => modelSettingsStore.setRoleWriteScope('project')}
+							>
+								{m.roles_tab_scope_project()}
+							</button>
+							<button
+								type="button"
+								class="ui-chip"
+								aria-pressed={activeRoleScope === 'global'}
+								onclick={() => modelSettingsStore.setRoleWriteScope('global')}
+							>
+								{m.roles_tab_scope_global()}
+							</button>
+						</div>
+					{:else}
+						<span class="storage-pill">{writeDestinationLabel}</span>
+					{/if}
+				</div>
+				<div class="storage-row">
+					<span class="storage-label">{m.roles_tab_startup_preset_label()}</span>
+					{#if startupPreset}
+						<span class="storage-value mono">{startupPreset.name}</span>
+						<span class="origin-pill">{originLabel(startupPreset.origin)}</span>
+					{:else}
+						<span class="storage-value muted">{m.roles_tab_startup_preset_none()}</span>
+					{/if}
+				</div>
+				{#if startupPresetMissing}
+					<div class="role-notice warn">
+						<IconWarning />
+						<span>{m.roles_tab_startup_preset_missing({ name: configuredStartupPreset })}</span>
+					</div>
+				{/if}
+				{#if roleStorage === 'session'}
+					<div class="role-notice warn">
+						<IconWarning />
+						<div class="notice-copy">
+							<strong>{m.roles_tab_session_unavailable_title()}</strong>
+							<span>{m.roles_tab_session_unavailable_desc()}</span>
+						</div>
+					</div>
+				{/if}
+				<div class="role-notice quiet">
+					<span>{m.roles_tab_current_chat_unavailable()}</span>
+				</div>
+				{#if modelSettingsStore.draftConfig?.projectConfigError}
+					<div class="role-notice warn">
+						<IconWarning />
+						<span>{m.roles_tab_project_config_error({ error: modelSettingsStore.draftConfig.projectConfigError })}</span>
+					</div>
+				{/if}
+				{#if roleStorage === 'project' && modelSettingsStore.draftConfig?.projectConfigPath}
+					<div class="storage-path mono">{modelSettingsStore.draftConfig.projectConfigPath}</div>
+				{/if}
+			</section>
 			{#if roleLocked}
 				<section class="config-section free-role-panel">
 					<div class="section-heading">
@@ -516,6 +649,7 @@
 									<button
 										type="button"
 										class="btn-apply-primary-fix"
+										disabled={!canEditRoles}
 										onclick={() => modelSettingsStore.setRoleModel(selectedRole.id, selectedRolePrimaryFinding.suggestedSelector!)}
 									>
 										{m.roles_tab_use_suggested_model({ model: selectedRolePrimaryFinding.suggestedModelName || selectedRolePrimaryFinding.suggestedSelector })}
@@ -531,8 +665,30 @@
 						value={selectedRoleModelRaw}
 						placeholder={m.roles_tab_select_model_for_role({ role: selectedRole.label })}
 						ariaLabel={m.roles_tab_select_model_for_role({ role: selectedRole.label })}
+						disabled={!canEditRoles}
 						onSelect={(sel) => handleModelChange(selectedRole.id, sel)}
 					/>
+				</div>
+				{#if selectedInherited}
+					<div class="role-layer-hint inherited">
+						<span class="origin-pill">{originLabel(selectedInherited.origin)}</span>
+						<span>{m.roles_tab_inherited_from_global({ model: selectedInherited.selector })}</span>
+					</div>
+				{/if}
+				{#if selectedShadowedByProject}
+					<div class="role-layer-hint shadowed">
+						<IconWarning />
+						<span>{m.roles_tab_shadowed_by_project({ model: selectedShadowedByProject.selector })}</span>
+					</div>
+				{/if}
+				<div class="role-layer-hint startup">
+					{#if selectedStartup.clearedByPreset}
+						<span>{m.roles_tab_cleared_by_preset({ preset: selectedStartup.presetName ?? '' })}</span>
+					{:else if selectedStartup.selector}
+						<span>{m.roles_tab_new_chat_value({ model: selectedStartup.selector, origin: originLabel(selectedStartup.origin, selectedStartup.presetName) })}</span>
+					{:else}
+						<span>{m.roles_tab_new_chat_none()}</span>
+					{/if}
 				</div>
 
 				<!-- Metadati modello selezionato -->
@@ -611,6 +767,7 @@
 										type="button"
 										class="suggestion-chip"
 										class:active-choice={isAlreadySelected}
+										disabled={!canEditRoles}
 										onclick={() => handleApplyPrimarySuggestion(sug)}
 									>
 										<span class="sug-provider">
@@ -641,7 +798,7 @@
 				<ReasoningSlider
 					value={selectedRoleThinking}
 					levels={selectedRoleThinkingLevels}
-					disabled={!selectedRoleModelRaw}
+					disabled={!canEditRoles || !selectedRoleModelRaw}
 					onChange={(lvl) => handleThinkingChange(selectedRole.id, lvl)}
 				/>
 			</section>
@@ -1165,6 +1322,18 @@
 		background: color-mix(in srgb, var(--warn) 12%, transparent);
 	}
 
+	.origin-pill {
+		font-size: var(--text-caption);
+		font-weight: 500;
+		padding: 0 5px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--line);
+		background: var(--bg-raised);
+		color: var(--ink-muted);
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+
 	.role-nav-empty {
 		font-size: var(--text-caption);
 		color: var(--warn);
@@ -1341,6 +1510,125 @@
 		flex-direction: column;
 		gap: 8px;
 		max-width: 620px;
+	}
+
+	.storage-card {
+		gap: 7px;
+		padding: 10px 12px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-base);
+	}
+
+	.storage-head,
+	.storage-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		min-height: 20px;
+	}
+
+	.storage-head .section-title {
+		margin-right: auto;
+	}
+
+	.storage-pill {
+		font-size: var(--text-caption);
+		font-weight: 600;
+		padding: 1px 7px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--line);
+		background: var(--bg-raised);
+		color: var(--ink);
+	}
+
+	.scope-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+
+	.storage-label {
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
+	}
+
+	.storage-value {
+		font-size: var(--text-caption);
+		color: var(--ink);
+	}
+
+	.storage-value.muted {
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+	}
+
+	.storage-path {
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.role-notice {
+		display: flex;
+		align-items: flex-start;
+		gap: 6px;
+		font-size: var(--text-caption);
+		line-height: 1.4;
+		padding: 5px 8px;
+		border-radius: var(--radius-md);
+		--icon-size: 12px;
+	}
+
+	.role-notice > :global(svg) {
+		flex-shrink: 0;
+		margin-top: 1px;
+	}
+
+	.role-notice.warn {
+		color: var(--warn);
+		background: color-mix(in srgb, var(--warn) 8%, var(--bg-base));
+		border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+	}
+
+	.role-notice.quiet {
+		color: var(--ink-faint);
+		background: var(--bg-sunken);
+		border: 1px solid var(--line);
+	}
+
+	.notice-copy {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		min-width: 0;
+	}
+
+	.notice-copy strong {
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.role-layer-hint {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+		margin-top: 2px;
+		--icon-size: 12px;
+	}
+
+	.role-layer-hint.shadowed {
+		color: var(--warn);
+	}
+
+	.role-layer-hint.startup {
+		color: var(--ink-faint);
 	}
 
 	/* Ruolo `free` gestito da Studio: la configurazione non si modifica a mano,

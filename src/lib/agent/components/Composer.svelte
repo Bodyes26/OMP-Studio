@@ -8,6 +8,7 @@
 	import type { ImageContent, ModelInfo, ThinkingLevel, AvailableCommand, RestoredQueuedMessage } from '#lib/agent/wire.ts';
 	import { restoreBesideDraft, restoredQueueImages, restoredQueueText } from '#lib/agent/queueRestore.ts';
 	import { modelSupportsImages, modelSupportsReasoning } from '#lib/agent/wire.ts';
+	import { resolveFastModeControl } from '../sessionModes';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
 	import {
 		SUGGEST_WIDTH,
@@ -128,6 +129,7 @@
 	import {
 		IconAttach,
 		IconAt,
+		IconMic,
 		IconArrowUp,
 		IconStop,
 		IconWarning,
@@ -432,6 +434,41 @@
 		stopControl.settle();
 	});
 	$effect(() => () => stopControl.settle());
+	// Dettatura locale (OMP-06): il pulsante compare solo con disponibilita'
+	// confermata da omp e microfono su questa macchina; mai sulla remota.
+	const dictationPhase = $derived(session.dictationPhase);
+	const dictationActive = $derived(dictationPhase !== 'idle');
+	const showDictation = $derived(session.canDictate || dictationActive);
+	const dictationLabel = $derived.by(() => {
+		switch (dictationPhase) {
+			case 'starting':
+				return m.dictation_cancel_aria();
+			case 'recording':
+				return m.dictation_stop_aria();
+			case 'transcribing':
+				return m.dictation_state_transcribing();
+			default:
+				return m.dictation_start_aria();
+		}
+	});
+	const dictationTooltip = $derived(
+		dictationPhase === 'idle'
+			? `${m.dictation_title()}: ${m.dictation_desc()}`
+			: dictationLabel
+	);
+	function toggleDictation() {
+		switch (session.dictationPhase) {
+			case 'idle':
+				void session.startDictation();
+				break;
+			case 'starting':
+				session.cancelDictation();
+				break;
+			case 'recording':
+				void session.stopDictation();
+				break;
+		}
+	}
 	// Un turno nuovo riparte dal primo stadio: senza, uno stato armato rimasto
 	// dal turno precedente (abort chiuso dal timer di sicurezza, senza agent_end)
 	// farebbe uccidere omp al primo clic invece di tentare l'interruzione.
@@ -461,7 +498,9 @@
 
 	// Catalogo unificato dei comandi
 	const allCommands = $derived.by(() => {
-		return mergeCommands(STUDIO_SLASH_COMMANDS, session.availableCommands);
+		return mergeCommands(STUDIO_SLASH_COMMANDS, session.availableCommands).filter(
+			(command) => command.name !== 'handoff-local' || session.handoffLocalSupported
+		);
 	});
 
 	function isSkillCommand(name: string): boolean {
@@ -470,7 +509,11 @@
 
 	// Layout configurabile del composer, risolto contro il manifesto curato dei comandi
 	const layout = $derived(resolveLayout(settingsStore.composerLayout, COMMAND_MANIFEST));
-	const toolbarPins = $derived(itemsInZone(layout, 'toolbar'));
+	const toolbarPins = $derived(
+		itemsInZone(layout, 'toolbar').filter(
+			(pin) => pin.id !== 'handoff-local' || session.handoffLocalSupported
+		)
+	);
 	const partitioned = $derived(partitionToolbar(toolbarPins));
 	const toolbarLeftPins = $derived(partitioned.left);
 	const toolbarRightPins = $derived(partitioned.right);
@@ -486,6 +529,29 @@
 		? partitioned.center.filter(pin => !foldedPins.includes(pin))
 		: partitioned.center);
 	const manifestMap = $derived(new Map(COMMAND_MANIFEST.map((entry) => [entry.id, entry])));
+	const fastControl = $derived(
+		resolveFastModeControl(session.model, {
+			enabled: session.fastModeEnabled,
+			active: session.fastModeActive,
+			supported: session.fastModeSupported
+		})
+	);
+	function fastDisabledText(): string | null {
+		if (!fastControl.disabled) return null;
+		return fastControl.reason === 'always-active'
+			? m.chat_v2_composer_modes_fast_always_active()
+			: m.chat_v2_composer_modes_fast_unavailable();
+	}
+	function fastTooltipText(): string {
+		if (fastControl.reason === 'always-active') {
+			return `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_always_active()}`;
+		}
+		if (fastControl.paused || fastControl.reason === 'unavailable') {
+			return `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_unavailable()}`;
+		}
+		return `${m.chat_v2_composer_modes_fast_title()}: ${m.chat_v2_composer_modes_fast_desc()}`;
+	}
+	let fastBusy = $state(false);
 
 	/**
 	 * Esecuzione di un comando fissato nel composer (clic su chip o icona).
@@ -493,6 +559,25 @@
 	 * '/id ' nell'editor e mette a fuoco; altrimenti passa da Studio o omp.
 	 */
 	function handlePinnedCommand(entry: CommandManifestEntry) {
+		if (entry.id === 'fast') {
+			if (fastControl.disabled || fastBusy || fastControl.nextEnabled === null) {
+				const reason = fastDisabledText();
+				if (reason) session.flashNotice('info', `${m.chat_v2_composer_modes_fast_title()}: ${reason}`);
+				return;
+			}
+			const enable = fastControl.nextEnabled;
+			fastBusy = true;
+			void (async () => {
+				try {
+					session.dismissComposerNotice();
+					if (enable && session.slowModeEnabled && !(await session.setSlowMode(false))) return;
+					await session.setFastMode(enable);
+				} finally {
+					fastBusy = false;
+				}
+			})();
+			return;
+		}
 		const requiresArgs = Boolean(entry.argsHint && /<[^>]+>/.test(entry.argsHint));
 		if (requiresArgs) {
 			editorRef?.insertPlainText(`/${entry.id} `, isSkillCommand);
@@ -523,6 +608,7 @@
 
 	function isPinnedCommandDisabled(entry: CommandManifestEntry): boolean {
 		if (entry.origin === 'studio') return false;
+		if (entry.id === 'fast' && (fastControl.disabled || fastBusy)) return true;
 		return !session.isReady || session.isCompacting;
 	}
 
@@ -589,7 +675,7 @@
 		if (visible) void modelSettingsStore.ensureMachineModels(session.machineId);
 	});
 
-	const rolesMap = $derived(modelSettingsStore.configFor(session.machineId)?.modelRoles || {});
+	const rolesMap = $derived(modelSettingsStore.configFor(session.machineId, session.cwd)?.modelRoles || {});
 	const machineSelectors = $derived(modelSettingsStore.knownSelectorsFor(session.machineId));
 	// Assegnazioni ruoli dal settings store
 	const roleAssignments = $derived.by(() => {
@@ -1433,6 +1519,18 @@
 		});
 	});
 
+	// Microfono locale: chiudere o nascondere il composer annulla la cattura,
+	// cosi' nessun risultato tardi entra in un'altra bozza.
+	$effect(() => {
+		const target = session;
+		return () => target.cancelDictation();
+	});
+	$effect(() => {
+		if (!visible || suspended) {
+			if (session.dictationPhase !== 'idle') session.cancelDictation();
+		}
+	});
+
 	// L'input ritirato dalla coda (Stop, modifica di un chip) torna qui: la
 	// sessione conosce il protocollo, il composer conosce l'editor.
 	$effect(() => {
@@ -1759,6 +1857,8 @@
 										{#if entry && (pin.id !== 'btw' || showBtwButton)}
 											<button type="button" role="menuitem" class="ui-press"
 												disabled={pin.id === 'plan' ? session.plan.handingOff : isPinnedCommandDisabled(entry)}
+												title={pin.id === 'fast' ? fastTooltipText() : undefined}
+												aria-label={pin.id === 'fast' ? fastTooltipText() : undefined}
 												onclick={() => {
 													activeMenu = null;
 													if (pin.id === 'btw') session.btw.toggle();
@@ -1828,12 +1928,31 @@
 									form={pin.form}
 									zone="toolbar"
 									disabled={isPinnedCommandDisabled(entry)}
+									disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
+									active={entry.id === 'fast' && fastControl.on}
+									pressed={entry.id === 'fast' ? fastControl.pressed : false}
+									paused={entry.id === 'fast' && fastControl.paused}
+									tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
 									onActivate={handlePinnedCommand}
 								/>
 							{/if}
 						{/if}
 					</span>
 				{/each}
+				{#if showDictation}
+					<Tooltip text={dictationTooltip} placement="top" offset={6}>
+						<button
+							type="button"
+							class="composer-icon-btn dictation-btn"
+							aria-label={dictationLabel}
+							aria-pressed={dictationActive}
+							disabled={dictationPhase === 'transcribing'}
+							onclick={toggleDictation}
+						>
+							<IconMic />
+						</button>
+					</Tooltip>
+				{/if}
 			</div>
 
 			{#if toolbarLeftPins.length > 0}
@@ -2016,6 +2135,11 @@
 									form={pin.form}
 									zone="toolbar"
 									disabled={isPinnedCommandDisabled(entry)}
+									disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
+									active={entry.id === 'fast' && fastControl.on}
+									pressed={entry.id === 'fast' ? fastControl.pressed : false}
+									paused={entry.id === 'fast' && fastControl.paused}
+									tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
 									onActivate={handlePinnedCommand}
 								/>
 							{/if}
@@ -2104,6 +2228,11 @@
 									form={pin.form}
 									zone="toolbar"
 									disabled={isPinnedCommandDisabled(entry)}
+									disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
+									active={entry.id === 'fast' && fastControl.on}
+									pressed={entry.id === 'fast' ? fastControl.pressed : false}
+									paused={entry.id === 'fast' && fastControl.paused}
+									tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
 									onActivate={handlePinnedCommand}
 								/>
 							{/if}

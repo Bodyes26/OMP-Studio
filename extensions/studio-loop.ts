@@ -1,8 +1,10 @@
 // Estensione OMP: /loop nella chat GUI di Studio (rpc-ui).
 //
-// In omp `/loop` vive solo nella TUI (`InteractiveMode`): via RPC il testo
-// arriverebbe al modello come prompt normale. Questa estensione ne replica la
-// semantica per la GUI, usando i soli ganci pubblici delle estensioni:
+// Dalla 19.8 omp ha un loop nativo anche in RPC (`get_state.loop`,
+// `loop_updated`), con le stesse opzioni di `--while`/`--until` e limite, ma
+// senza il reset di Studio. La GUI conserva questo percorso Studio: l'handler
+// `input` consuma `/loop …` e `/studio-loop …` prima dei builtin, quindi un
+// loop nativo ripreso viene solo osservato (mai avviato in parallelo):
 // - l'handler `input` gira prima dei builtin anche in RPC e consuma `/loop …`
 //   e i comandi di controllo `/studio-loop …` che la GUI invia (pausa, stop…);
 // - `agent_end` chiude un giro, `sendUserMessage` avvia il successivo dopo
@@ -98,6 +100,8 @@ export interface LoopState {
 	end?: { reason: LoopEndReason; exit?: number | null; detail?: string };
 	/** Ripristinato da un resume: messo in pausa per non ripartire da solo. */
 	restored?: boolean;
+	/** Chi pubblica lo stato: l'estensione Studio oppure il loop nativo di omp. */
+	origin?: "studio" | "native";
 }
 
 export interface LoopProbe {
@@ -1080,9 +1084,11 @@ export default function studioLoopExtension(pi: LoopApi): void {
 		}
 		const loopArgs = matchLoopCommand(text);
 		if (loopArgs !== null) {
-			// Come la TUI: `/loop` con un loop attivo lo spegne.
+			// Senza un ciclo Studio, `off` e' destinato al ciclo RPC nativo.
+			if (!engine.active && loopArgs.trim().toLowerCase() === "off") return undefined;
 			if (engine.active) {
-				engine.stop();
+				const stopped = engine.stop();
+				if (!stopped.ok) ctx.ui.notify(`Loop: ${stopped.error}`, "warning");
 				return { handled: true };
 			}
 			const parsed = parseLoopArgs(loopArgs);

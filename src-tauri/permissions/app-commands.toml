@@ -212,6 +212,7 @@ description = "Catalogo modelli, ruoli, provider personalizzati e proposte di ag
 commands.allow = [
     "get_model_config",
     "save_model_config",
+    "save_project_model_roles",
     "get_models_catalog",
     "get_available_models_catalog",
     "refresh_models_catalog",
