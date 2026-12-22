@@ -1,3 +1,4 @@
+import type { ImageContent } from '#lib/agent/wire.ts';
 import type {
 	CompanionConversationSnapshot,
 	CompanionAssistantReference
@@ -13,6 +14,8 @@ export interface ConversationViewState {
 	scroll: number;
 	questionScroll: number;
 	draft: string;
+	/** Immagini della risposta non ancora inviata. */
+	images: ImageContent[];
 	lastSent: string | null;
 	lastRepliedMessageId: string | null;
 	sendError: string | null;
@@ -90,6 +93,7 @@ function createConversationState(projectId: string, laneId: string): Conversatio
 		scroll: 0,
 		questionScroll: 0,
 		draft: '',
+		images: [],
 		lastSent: null,
 		lastRepliedMessageId: null,
 		sendError: null,
@@ -292,10 +296,9 @@ export function isProjectUnread(
 	laneId = 'main',
 	agentState: string,
 	hasAttention: boolean,
-	latestAssistant?: CompanionAssistantReference | null,
-	isSeenFn?: (sessionId: string, messageId: string) => boolean
+	latestAssistant?: CompanionAssistantReference | null
 ): boolean {
-	if (hasAttention || agentState === 'working') return false;
+	if (hasAttention || agentState === 'working' || latestAssistant?.seen) return false;
 
 	const active = state.conversations[conversationKey(projectId, laneId)];
 	const conv = latestAssistant && active?.snapshot?.sessionId !== latestAssistant.sessionId
@@ -305,11 +308,6 @@ export function isProjectUnread(
 		: active;
 	const assistantMessageId =
 		latestAssistant?.messageId ?? conv?.snapshot?.message?.id ?? null;
-	const sessionId = latestAssistant?.sessionId ?? conv?.snapshot?.sessionId ?? null;
-
-	if (sessionId && assistantMessageId && isSeenFn?.(sessionId, assistantMessageId)) {
-		return false;
-	}
 
 	return Boolean(assistantMessageId && conv?.lastRepliedMessageId !== assistantMessageId);
 }

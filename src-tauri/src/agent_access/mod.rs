@@ -1,7 +1,7 @@
 //! Accesso locale di agenti esterni a Studio (R-AGA-01…19, `docs/requisiti/accesso-agenti.md`).
 //!
 //! Un client MCP che gira sulla stessa macchina (per primo Hermes) parla con
-//! Studio da un socket Unix nella cartella dati dell'app. Rust possiede
+//! Studio da un canale locale (socket Unix o named pipe). Rust possiede
 //! configurazione, identita' dei client, autenticazione, permessi e progetti
 //! ammessi; la logica dei comandi resta nella WebView, che usa le stesse
 //! azioni di coda, dispatcher, conferme e anteprime del resto dell'app.
@@ -12,17 +12,14 @@
 //! persistente e revocabile, con permessi suoi, e non deve ereditare ne' i
 //! privilegi del telefono ne' quelli del collegamento fra computer.
 
-// Senza socket Unix (Windows) il trasporto non esiste e la catena dei comandi
-// resta senza chiamanti: il lint del codice morto bloccherebbe clippy con
-// `-D warnings` nella build Windows, che qui e' voluta e dichiarata.
-#![cfg_attr(not(unix), allow(dead_code))]
-
-#[cfg(unix)]
+// Stesso contratto, due trasporti: socket Unix oppure named pipe riservata
+// all'utente (R-AGA-36).
+#[cfg_attr(windows, path = "server_windows.rs")]
 mod server;
-// Su Windows creare un client si rifiuta (`require_transport`): i test
-// descrivono la funzione che esiste solo dove esiste il socket.
+// Le prove usano il socket Unix e i permessi dei file.
 #[cfg(all(test, unix))]
 mod tests;
+mod wire;
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,7 +44,15 @@ pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 /// Tetto della risposta: uno snapshot PNG e l'HTML statico ci stanno larghi.
 pub const MAX_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
 const CONFIG_FILE: &str = "agent-access.json";
+#[cfg(unix)]
 const SOCKET_FILE: &str = "studio.sock";
+const LAST_USED_FILE: &str = "last-used.json";
+/// L'ultimo uso e' un'informazione per l'utente: un minuto di precisione
+/// basta e un client che interroga spesso non scrive su disco ogni volta.
+const LAST_USED_SAVE_MS: u64 = 60_000;
+const ADAPTER_FILE: &str = "studio-mcp.mjs";
+/// L'adapter viaggia dentro Studio: chi installa l'app non ha il repository.
+const ADAPTER_SOURCE: &str = include_str!("../../../agent-mcp/studio-mcp.mjs");
 const CLIENTS_DIR: &str = "clients";
 const MAX_CLIENTS: usize = 16;
 const MAX_PROJECTS_PER_CLIENT: usize = 64;
@@ -65,6 +70,8 @@ pub enum Scope {
     Start,
     Present,
     Manage,
+    /// Condurre una conversazione: riportare risposte e scrivere messaggi.
+    Answer,
 }
 
 // L'aggiunta di permessi non invalida richieste gia' autorizzate con meno diritti.
@@ -136,7 +143,6 @@ pub struct ClientView {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessStatus {
-    /// `false` dove il trasporto locale non c'e' ancora (Windows, V1).
     pub supported: bool,
     pub enabled: bool,
     pub listening: bool,
@@ -144,6 +150,7 @@ pub struct AccessStatus {
     pub host_id: String,
     pub last_error: Option<String>,
     pub clients: Vec<ClientView>,
+    pub adapter_path: String,
 }
 
 /// Errore strutturato verso il client. `outcome` dice se Studio garantisce
@@ -198,6 +205,14 @@ pub enum Op {
     OpenProject,
     CreateProject,
     CloseProject,
+    ListConversations,
+    GetConversation,
+    AnswerQuestion,
+    SendMessage,
+    TakeControl,
+    ReleaseControl,
+    ListRoles,
+    Quota,
 }
 
 /// Quanto conta il progetto per l'operazione.
@@ -225,6 +240,14 @@ impl Op {
             "open_project" => Self::OpenProject,
             "create_project" => Self::CreateProject,
             "close_project" => Self::CloseProject,
+            "list_conversations" => Self::ListConversations,
+            "get_conversation" => Self::GetConversation,
+            "answer_question" => Self::AnswerQuestion,
+            "send_message" => Self::SendMessage,
+            "take_control" => Self::TakeControl,
+            "release_control" => Self::ReleaseControl,
+            "list_roles" => Self::ListRoles,
+            "quota" => Self::Quota,
             _ => return None,
         })
     }
@@ -245,6 +268,14 @@ impl Op {
             Self::OpenProject => "open_project",
             Self::CreateProject => "create_project",
             Self::CloseProject => "close_project",
+            Self::ListConversations => "list_conversations",
+            Self::GetConversation => "get_conversation",
+            Self::AnswerQuestion => "answer_question",
+            Self::SendMessage => "send_message",
+            Self::TakeControl => "take_control",
+            Self::ReleaseControl => "release_control",
+            Self::ListRoles => "list_roles",
+            Self::Quota => "quota",
         }
     }
 
@@ -259,7 +290,15 @@ impl Op {
             | Self::ListJobs
             | Self::GetJob
             | Self::PreviewSnapshot
-            | Self::SearchProjects => &[Scope::Read],
+            | Self::SearchProjects
+            | Self::ListConversations
+            | Self::GetConversation
+            | Self::ListRoles
+            | Self::Quota => &[Scope::Read],
+            Self::AnswerQuestion
+            | Self::SendMessage
+            | Self::TakeControl
+            | Self::ReleaseControl => &[Scope::Answer],
             Self::Enqueue => &[Scope::Queue],
             Self::Start => &[Scope::Start],
             Self::Abort => &[Scope::Queue, Scope::Start],
@@ -270,11 +309,14 @@ impl Op {
 
     fn project_rule(self) -> ProjectRule {
         match self {
-            Self::Status | Self::ListProjects | Self::SearchProjects | Self::CreateProject => {
-                ProjectRule::None
-            }
+            Self::Status
+            | Self::ListProjects
+            | Self::SearchProjects
+            | Self::CreateProject
+            | Self::ListRoles
+            | Self::Quota => ProjectRule::None,
             // Si apre per id di un progetto noto o per cartella della radice.
-            Self::ListJobs | Self::OpenProject => ProjectRule::Optional,
+            Self::ListJobs | Self::OpenProject | Self::ListConversations => ProjectRule::Optional,
             _ => ProjectRule::Required,
         }
     }
@@ -291,6 +333,10 @@ impl Op {
                 | Self::GetJob
                 | Self::PreviewSnapshot
                 | Self::SearchProjects
+                | Self::ListConversations
+                | Self::GetConversation
+                | Self::ListRoles
+                | Self::Quota
         )
     }
 
@@ -299,14 +345,27 @@ impl Op {
     /// richiesta alla volta.
     pub fn timeout(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Status | Self::ListProjects | Self::ListLanes | Self::ListJobs => 10,
-            Self::GetJob | Self::SearchProjects => 15,
+            Self::Status
+            | Self::ListProjects
+            | Self::ListLanes
+            | Self::ListJobs
+            | Self::ListConversations
+            | Self::ListRoles => 10,
+            Self::GetJob
+            | Self::SearchProjects
+            | Self::GetConversation
+            | Self::TakeControl
+            | Self::ReleaseControl => 15,
             Self::Enqueue | Self::Abort | Self::OpenProject | Self::CloseProject => 30,
             Self::PresentPreview => 20,
-            Self::PreviewSnapshot => 45,
+            // `omp usage` interroga i fornitori.
+            Self::PreviewSnapshot | Self::Quota => 45,
+            // Puo' riaprire il processo della conversazione.
+            Self::SendMessage => 60,
             // `git init` nella radice dei progetti.
             Self::CreateProject => 60,
-            Self::Start => 90,
+            // Il consenso sui file avvia il lavoro, come `start`.
+            Self::Start | Self::AnswerQuestion => 90,
         })
     }
 }
@@ -360,8 +419,8 @@ pub struct AgentAccess {
     /// che li ha chiesti: una revoca chiude solo i suoi (RV11-19).
     pending: Mutex<HashMap<String, (String, oneshot::Sender<PendingResult>)>>,
     last_used: Mutex<HashMap<String, u64>>,
+    last_used_saved_at: Mutex<u64>,
     last_error: Mutex<Option<String>>,
-    #[cfg(unix)]
     server: Mutex<Option<server::ServerHandle>>,
 }
 
@@ -416,6 +475,8 @@ fn restrict(path: &Path, mode: u32) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Su Windows la cartella dati sta in `%LOCALAPPDATA%`, che eredita gia'
+/// l'accesso del solo utente (e degli amministratori).
 #[cfg(not(unix))]
 fn restrict(_path: &Path, _mode: u32) -> Result<(), String> {
     Ok(())
@@ -424,24 +485,6 @@ fn restrict(_path: &Path, _mode: u32) -> Result<(), String> {
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
     restrict(path, 0o700)
-}
-
-/// Il socket locale esiste solo su unix: senza trasporto un token non
-/// servirebbe a nessuno, e `restrict` non puo' dare al file credenziale i
-/// permessi 0600 che lo proteggono. Creare o modificare un client si rifiuta
-/// con lo stesso messaggio del server, invece di lasciare credenziali
-/// inutilizzabili sul disco.
-#[cfg(unix)]
-fn require_transport() -> Result<(), String> {
-	Ok(())
-}
-
-#[cfg(not(unix))]
-fn require_transport() -> Result<(), String> {
-	Err(crate::tr!(
-		"L'accesso agenti locale non e' ancora disponibile su questo sistema".to_string(),
-		"Local agent access is not available on this platform yet".to_string()
-	))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -492,15 +535,19 @@ fn validate_client_input(
 impl AgentAccess {
     pub fn new(dir: PathBuf, frontend: Box<dyn Frontend>) -> Self {
         let config = Self::load_config(&dir);
+        let last_used = fs::read(dir.join(LAST_USED_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         Self {
             dir,
             config: Mutex::new(config),
             frontend,
             frontend_ready: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
-            last_used: Mutex::new(HashMap::new()),
+            last_used: Mutex::new(last_used),
+            last_used_saved_at: Mutex::new(0),
             last_error: Mutex::new(None),
-            #[cfg(unix)]
             server: Mutex::new(None),
         }
     }
@@ -532,7 +579,55 @@ impl AgentAccess {
     }
 
     pub fn socket_path(&self) -> PathBuf {
+        let host_id = self.host_id();
+        self.channel_path(&host_id)
+    }
+
+    /// Indirizzo del canale. Riceve l'host id perche' chi crea un client
+    /// tiene gia' il lock della configurazione.
+    #[cfg(unix)]
+    fn channel_path(&self, _host_id: &str) -> PathBuf {
         self.dir.join(SOCKET_FILE)
+    }
+
+    /// Le named pipe stanno in uno spazio comune a tutta la macchina: il nome
+    /// viene dall'id casuale di questa installazione.
+    #[cfg(windows)]
+    fn channel_path(&self, host_id: &str) -> PathBuf {
+        let digest = hex(&Sha256::digest(host_id.as_bytes()));
+        PathBuf::from(format!(r"\\.\pipe\omp-studio-agent-{}", &digest[..32]))
+    }
+
+    fn adapter_path(&self) -> PathBuf {
+        self.dir.join(ADAPTER_FILE)
+    }
+
+    /// Copia l'adapter di questa versione in un percorso che non cambia con
+    /// gli aggiornamenti o spostando l'app.
+    fn install_adapter(&self) -> Result<(), String> {
+        let path = self.adapter_path();
+        if fs::read(&path).is_ok_and(|current| current == ADAPTER_SOURCE.as_bytes()) {
+            return Ok(());
+        }
+        ensure_private_dir(&self.dir)?;
+        write_private(&path, ADAPTER_SOURCE.as_bytes())
+    }
+
+    fn note_used(&self, client_id: &str) {
+        let now = now_ms();
+        let mut last_used = self.last_used.lock();
+        last_used.insert(client_id.to_string(), now);
+        let mut saved_at = self.last_used_saved_at.lock();
+        if now.saturating_sub(*saved_at) < LAST_USED_SAVE_MS {
+            return;
+        }
+        *saved_at = now;
+        let saved = serde_json::to_vec(&*last_used)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| write_private(&self.dir.join(LAST_USED_FILE), &bytes));
+        if let Err(error) = saved {
+            crate::studio_log::warn("agent-access", format!("Ultimo uso non salvato: {error}"));
+        }
     }
 
     fn credential_path(&self, client_id: &str) -> PathBuf {
@@ -547,10 +642,10 @@ impl AgentAccess {
         let config = self.config.lock().clone();
         let last_used = self.last_used.lock().clone();
         AccessStatus {
-            supported: cfg!(unix),
+            supported: true,
             enabled: config.enabled,
             listening: self.is_listening(),
-            socket_path: self.socket_path().display().to_string(),
+            socket_path: self.channel_path(&config.host_id).display().to_string(),
             host_id: config.host_id.clone(),
             last_error: self.last_error.lock().clone(),
             clients: config
@@ -567,17 +662,12 @@ impl AgentAccess {
                     last_used_at: last_used.get(&client.id).copied(),
                 })
                 .collect(),
+            adapter_path: self.adapter_path().display().to_string(),
         }
     }
 
-    #[cfg(unix)]
     fn is_listening(&self) -> bool {
         self.server.lock().is_some()
-    }
-
-    #[cfg(not(unix))]
-    fn is_listening(&self) -> bool {
-        false
     }
 
     pub fn set_frontend_ready(&self, ready: bool) {
@@ -607,7 +697,6 @@ impl AgentAccess {
         projects: &[String],
         all_projects: bool,
     ) -> Result<ClientView, String> {
-        require_transport()?;
         let (name, scopes, projects) = validate_client_input(name, scopes, projects)?;
         let mut config = self.config.lock();
         if config.clients.len() >= MAX_CLIENTS {
@@ -629,10 +718,11 @@ impl AgentAccess {
         };
         ensure_private_dir(&self.dir)?;
         ensure_private_dir(&self.dir.join(CLIENTS_DIR))?;
+        self.install_adapter()?;
         let credential = json!({
             "version": PROTOCOL_VERSION,
             "hostId": config.host_id,
-            "socket": self.socket_path().display().to_string(),
+            "socket": self.channel_path(&config.host_id).display().to_string(),
             "clientId": id,
             "clientName": name,
             "token": token,
@@ -670,7 +760,6 @@ impl AgentAccess {
         projects: &[String],
         all_projects: bool,
     ) -> Result<(), String> {
-        require_transport()?;
         let mut config = self.config.lock();
         let Some(index) = config.clients.iter().position(|client| client.id == id) else {
             return Err(crate::tr!(
@@ -868,7 +957,7 @@ impl AgentAccess {
                 "Credential unknown or revoked",
             ));
         };
-        self.last_used.lock().insert(principal.id.clone(), now_ms());
+        self.note_used(&principal.id);
 
         let op_name = text("op");
         let Some(op) = Op::parse(&op_name) else {
@@ -976,6 +1065,10 @@ impl AgentAccess {
                 | Op::ListJobs
                 | Op::GetJob
                 | Op::SearchProjects
+                | Op::ListConversations
+                | Op::GetConversation
+                | Op::ListRoles
+                | Op::Quota
         ) && outcome == "ok"
         {
             return;
@@ -1103,6 +1196,7 @@ fn frontend_error(error: Value) -> AccessError {
         "studio_unavailable",
         "render_failed",
         "conflict",
+        "user_in_control",
     ];
     let code_text = error
         .get("code")
@@ -1157,36 +1251,24 @@ pub fn init(app: &AppHandle) {
     }
 }
 
-#[cfg(unix)]
 fn start_server(access: &Arc<AgentAccess>) -> Result<(), String> {
     let mut slot = access.server.lock();
     if slot.is_some() {
         return Ok(());
     }
     ensure_private_dir(&access.dir)?;
+    access.install_adapter()?;
     let handle = server::start(access.clone(), access.socket_path())?;
     *slot = Some(handle);
     *access.last_error.lock() = None;
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn start_server(_access: &Arc<AgentAccess>) -> Result<(), String> {
-    Err(crate::tr!(
-        "L'accesso agenti locale non e' ancora disponibile su questo sistema".to_string(),
-        "Local agent access is not available on this platform yet".to_string()
-    ))
-}
-
-#[cfg(unix)]
 fn stop_server(access: &AgentAccess) {
     if let Some(handle) = access.server.lock().take() {
         handle.stop();
     }
 }
-
-#[cfg(not(unix))]
-fn stop_server(_access: &AgentAccess) {}
 
 /// Uscita di Studio: il socket sparisce come allo spegnimento, ma la
 /// preferenza resta accesa e alla prossima apertura si riapre (rilievo 17).

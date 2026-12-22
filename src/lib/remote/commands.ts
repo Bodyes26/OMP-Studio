@@ -35,6 +35,7 @@ import { remoteStore } from './remoteStore.svelte';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { promptBus } from '#lib/agent/promptBus.ts';
+import { agentControl } from '#lib/agentAccess/control.svelte.ts';
 import type { PromptAnswer } from '#lib/agent/askAnswers.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
@@ -899,6 +900,8 @@ export function createRemotePromptResolver(options: RemoteCommandSetupOptions = 
 			laneId: laneId ?? undefined
 		});
 		if (handled) {
+			// Dal telefono risponde l'utente: la conversazione torna a lui (R-AGA-27).
+			agentControl.takeByUser(pending.sessionId);
 			options.clearAttentionRequest?.(projectId, laneId, requestId);
 			return true;
 		}

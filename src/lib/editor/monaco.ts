@@ -1,4 +1,5 @@
 import * as monaco from 'monaco-editor';
+import { alignLines, createRelocator, hunksOf } from './relocate';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
 import CssWorker from 'monaco-editor/language/css/css.worker?worker';
@@ -296,23 +297,93 @@ export function getCurrentFileContent(absPath: string): string | null {
 	return model ? model.getValue(undefined, true) : null;
 }
 
+/** Spostamento del codice che si stava leggendo dopo una modifica esterna. */
+export interface ReadingShift {
+	/** Righe di differenza del punto di lettura. */
+	delta: number;
+	/** Dichiarazione che si stava leggendo e non esiste piu'. */
+	removed: string | null;
+}
+
 /**
- * Aggiorna il contenuto di un modello esistente preservando la vista (cursore, scroll).
- * Se il modello e' attualmente agganciato all'editor, salva e ripristina il viewState.
+ * Porta un modello alla versione su disco restando sullo stesso codice
+ * (EDC-001). Cambiano solo le righe diverse: la cronologia di Annulla resta.
+ * La vista si corregge anche per i file in secondo piano. null se il modello
+ * non c'e' o nessuno lo stava leggendo.
  */
-export function updateFileModelContent(absPath: string, content: string): boolean {
+export function updateFileModelContent(absPath: string, content: string): ReadingShift | null {
 	const model = models.get(absPath);
-	if (!model) return false;
-	if (editorInstance && editorInstance.getModel() === model) {
-		const state = editorInstance.saveViewState();
-		model.setValue(content);
-		if (state) {
-			editorInstance.restoreViewState(state);
+	if (!model) return null;
+	const attached = editorInstance?.getModel() === model ? editorInstance : null;
+	const state = attached ? attached.saveViewState() : (viewStates.get(absPath) ?? null);
+	const before = model.getLinesContent();
+	const after = content.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+	const map = alignLines(before, after);
+
+	model.pushStackElement();
+	model.pushEditOperations(
+		null,
+		hunksOf(map, after.length).map(({ start, end, newStart, newEnd }) => {
+			const text = after.slice(newStart, newEnd).join('\n');
+			if (end < before.length) {
+				return { range: new monaco.Range(start + 1, 1, end + 1, 1), text: newEnd > newStart ? `${text}\n` : '' };
+			}
+			// In fondo al file non c'e' un a capo dopo: si prende quello prima.
+			const last = model.getLineMaxColumn(before.length);
+			if (start === 0) return { range: new monaco.Range(1, 1, before.length, last), text };
+			return {
+				range: new monaco.Range(start, model.getLineMaxColumn(start), before.length, last),
+				text: newEnd > newStart ? `\n${text}` : ''
+			};
+		}),
+		() => null
+	);
+	model.pushStackElement();
+	// Fine riga o BOM cambiati: le modifiche per righe non li portano.
+	if (model.getValue(undefined, true) !== content) model.setValue(content);
+
+	const cursor = state?.cursorState[0];
+	if (!state || !cursor) return null;
+	const relocate = createRelocator(absPath, before, after, map);
+	const first = state.viewState.firstPosition?.lineNumber ?? 1;
+	const visible = attached?.getVisibleRanges().at(-1)?.endLineNumber ?? first + 40;
+	const caret = cursor.position.lineNumber;
+	// Si legge dove sta il cursore, se e' a schermo; altrimenti in cima alla vista.
+	const watched = caret >= first && caret <= visible ? caret : first;
+	const reading = relocate(watched);
+	const place = (position: monaco.IPosition): monaco.IPosition => {
+		const { line } = relocate(position.lineNumber);
+		return { lineNumber: line, column: Math.min(position.column, model.getLineMaxColumn(line)) };
+	};
+	const moved: monaco.editor.ICodeEditorViewState = {
+		// La piegatura segue da sola le righe quando il modello e' agganciato.
+		contributionsState: attached ? {} : state.contributionsState,
+		cursorState: state.cursorState.map((item) => {
+			const position = place(item.position);
+			// Il codice scelto non c'e' piu': la selezione non passa a quello vicino.
+			const gone = relocate(item.position.lineNumber).removed ?? relocate(item.selectionStart.lineNumber).removed;
+			return { ...item, selectionStart: gone ? position : place(item.selectionStart), position };
+		}),
+		viewState: {
+			...state.viewState,
+			firstPosition: { lineNumber: Math.max(1, reading.line - (watched - first)), column: 1 }
 		}
-	} else {
-		model.setValue(content);
-	}
-	return true;
+	};
+	if (attached) attached.restoreViewState(moved);
+	else viewStates.set(absPath, moved);
+	return { delta: reading.line - watched, removed: reading.removed };
+}
+
+/** Riga del cursore nel file agganciato e, senza selezione, la parola che tocca. */
+export function getSymbolAtCursor(editor: monaco.editor.ICodeEditor): { name: string; line: number } | null {
+	const model = editor.getModel();
+	const selection = editor.getSelection();
+	const position = editor.getPosition();
+	if (!model || !selection || !position) return null;
+	const name = selection.isEmpty()
+		? model.getWordAtPosition(position)?.word
+		: model.getValueInRange(selection).trim();
+	return name && /^[\p{L}_$][\p{L}\p{N}_$]+$/u.test(name) ? { name, line: selection.startLineNumber } : null;
 }
 
 export function getActiveEditorInfo(): {

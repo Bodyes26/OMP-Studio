@@ -22,6 +22,7 @@ import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 import { quotaStore } from '#lib/stores/quota.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
+import { agentControl } from '#lib/agentAccess/control.svelte.ts';
 import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import { onThemeChange, getCurrentAnchors } from '#lib/theme.ts';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
@@ -56,11 +57,14 @@ function laneStateRow(
 		session && !session.isStreaming && !session.suggestions.isAnalyzing
 			&& !session.pendingUi && !session.inferredAttention
 	);
+	// Condotta da un client esterno: la domanda passa da lui (R-AGA-26).
+	const led = agentControl.controllerOf(session?.sessionId) !== null;
+	const agentState = session?.agentState ?? recordState;
 	return {
 		projectId,
 		laneId,
-		agentState: session?.agentState ?? recordState,
-		attention: Boolean(session?.pendingUi || session?.inferredAttention),
+		agentState: led && agentState === 'attention' ? 'working' : agentState,
+		attention: !led && Boolean(session?.pendingUi || session?.inferredAttention),
 		headsUp: settled ? session?.headsUp?.text ?? null : null,
 		turn: session?.runEndSeq ?? null
 	};

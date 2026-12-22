@@ -13,6 +13,17 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Companion (CPN-002)** - You can save a task to a closed project too: pick it with `#` and find it in the queue when you open it.
+- **Companion (CPN-006)** - The composers use the same `@` search as the chat and place images where you are typing. You can also attach screenshots to replies and enlarge the images in questions.
+- **Notifications (CPN-005)** - “Mute this project”, in its tab panel, stops notifications until you turn them back on. Questions and results stay visible and counted.
+- **Find usages (EDC-004)** - From the editor menu or with Shift+F12, the tree shows where a name appears in the project, by folder and file. One click opens the spot, another takes you back.
+- **Ask the agent (EDC-003)** - From the editor menu you jump to the composer with the selected code already attached.
+- **Names to double-check (EDC-005)** - “Check” also points out new functions with no usages found and removed names still mentioned in the code, without using a model.
+- **Answer check (CRI-001…006)** - “Check” under an answer compares what you asked for with what was done, and separates what has evidence from what is only claimed. One click takes you to the sentence, file or command. It uses a low-cost model only when you press it.
+- **Work list (CRI-005)** - At the end of a turn you see items still open and items removed without being completed.
+- **Project memory (DEC-001…004)** - Journal search also covers decisions and requirements, recognizes earlier names and flags choices that are superseded, due for review or limited in scope. Agents check it before proposing a choice again.
+- **Personal agents (R-AGA-25…29)** — Start work from Hermes, or another MCP agent, and stay there: it passes omp's questions on to you and brings back your answer. The chat stays visible in Studio, marked “Controlled by…”; one click gives you control, and you can hand it back by asking the agent to resume. The agent also sees work you started. Requires the new “Lead conversations” permission.
+- **Agent access (R-AGA-30…36)** — Agents' work keeps its outcome, previews and files after a restart and appears in a list that opens the conversation. The agent can choose the model role, read usage limits and tell apart projects with the same name. The configuration to connect it is ready to copy, on Windows too.
 - **Subagents (OMP-05, SUB-009)** — With omp 19.8.7 you can let subagents think harder than their parent without changing the absolute limit.
 - **Dictation (OMP-06)** — In local chats you can dictate a draft, see the microphone level and discard the recording without sending the text.
 - **Handoff (OMP-07)** — Save a local brief without calling the model or compacting the conversation.
@@ -90,6 +101,11 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Companion (CPN-001)** - An answer you read in Studio no longer stays under “To read” until you press “OK”.
+- **Companion (CPN-003)** - Rows stay still while the pointer is on the list: new arrivals are counted separately and a question that was already closed is disabled in place.
+- **Notifications (CPN-004)** - A question's notification disappears as soon as the question is closed, even if you answer from your phone, on macOS and Windows.
+- **Editor** - In English, the right-click menu shows “Undo”, “Redo”, “Cut” and “Save” instead of “Cancel” and labels left in Italian.
+- **Editor (EDC-001, EDC-002)** - When the agent changes the file you are reading, you stay on the same function instead of the same line number, with a note about the shift. Undo keeps working.
 - **Editor (EXT-014, EXT-015)** — Save, discard or cancel before closing one or more modified tabs. Tabs stay open if saving fails, and edits made during a write remain marked as unsaved.
 - **Branches (RAM-004, RAM-006)** — Double-clicking to rename a branch no longer also switches branches or creates a worktree.
 - Closing an editor file with Ctrl+W no longer crashes the editor screen when another tab stays open.

@@ -70,6 +70,7 @@
 		onCancel,
 		onMinimize,
 		supportsImages = true,
+		onOpenImage,
 		compact = false,
 		imageBudget = ASK_FORM_IMAGE_BUDGET,
 		mermaid: Mermaid = undefined
@@ -81,6 +82,8 @@
 		onCancel: () => Promise<boolean | void>;
 		onMinimize?: () => void;
 		supportsImages?: boolean;
+		/** Fuori dalla chat il visualizzatore di Studio non c'e': lo fornisce la superficie. */
+		onOpenImage?: (data: string, mimeType: string) => void;
 		compact?: boolean;
 		imageBudget?: number;
 		mermaid?: MermaidRenderer;
@@ -1652,7 +1655,7 @@
 												<AttachmentThumb
 													attachment={toAttachment(img, iIdx)}
 													onRemove={() => removeImage(targetField, iIdx)}
-													onOpen={() => hooks.openImage(img.data, img.mimeType)}
+													onOpen={() => (onOpenImage ?? hooks.openImage)(img.data, img.mimeType)}
 												/>
 												{#if total > 1}
 													<select aria-label={m.ask_flow_move()} onchange={(e) => {

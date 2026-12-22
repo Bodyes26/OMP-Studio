@@ -59,7 +59,8 @@
 		wantsText,
 		onFormSubmit,
 		onFormDraft,
-		getFormDraft
+		getFormDraft,
+		onOpenImage
 	} = $props<{
 		req: AttentionRequest;
 		customReplyOpen?: boolean;
@@ -77,6 +78,7 @@
 		onFormSubmit?: (projectId: string, submission: AskFormSubmission, laneId?: string | null, requestId?: string | null) => Promise<boolean>;
 		onFormDraft?: (requestId: string, draft: AskFormDraft) => void;
 		getFormDraft?: (requestId: string) => AskFormDraft | undefined;
+		onOpenImage: (src: string) => void;
 	}>();
 
 	const parsed = $derived(parseAskTitle(req.pendingUi.title));
@@ -279,6 +281,7 @@
 			supportsImages={supportsImages}
 			compact={true}
 			mermaid={MermaidDiagram}
+			onOpenImage={(data, mimeType) => onOpenImage(`data:${mimeType};base64,${data}`)}
 		/>
 		{/key}
 	</div>

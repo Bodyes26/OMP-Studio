@@ -4862,6 +4862,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "keyring",
  "notify",
+ "objc2-foundation",
  "parking_lot 0.12.5",
  "portable-pty",
  "regex",

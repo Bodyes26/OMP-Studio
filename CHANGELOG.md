@@ -13,6 +13,17 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Companion (CPN-002)** - Puoi salvare un task anche in un progetto chiuso: sceglilo con `#`, lo ritrovi in coda quando lo apri.
+- **Companion (CPN-006)** - I composer usano la stessa ricerca `@` della chat e mettono le immagini nel punto in cui scrivi. Puoi allegare screenshot anche alle risposte e ingrandire le immagini delle domande.
+- **Notifiche (CPN-005)** - «Silenzia questo progetto», dal pannello della sua scheda, ferma le notifiche finché non lo riattivi. Domande ed esiti restano visibili e contati.
+- **Trova usi (EDC-004)** - Dal menu dell'editor o con Shift+F12 l'albero mostra dove compare un nome nel progetto, per cartella e file. Un clic apre il punto, un altro ti riporta indietro.
+- **Chiedi all'agente (EDC-003)** - Dal menu dell'editor passi al composer con il codice selezionato già allegato.
+- **Nomi da ricontrollare (EDC-005)** - «Controlla» segnala anche le funzioni nuove di cui non trova usi e i nomi tolti ma ancora citati nel codice, senza usare un modello.
+- **Controllo della risposta (CRI-001…006)** - «Controlla» sotto una risposta confronta i punti che avevi chiesto con quanto è stato fatto e distingue ciò che ha una prova da ciò che è solo dichiarato. Un clic porta alla frase, al file o al comando. Usa un modello economico solo quando lo premi.
+- **Lista di lavoro (CRI-005)** - A fine turno vedi le voci rimaste aperte e quelle tolte senza essere completate.
+- **Memoria del progetto (DEC-001…004)** - La ricerca del diario copre anche decisioni e requisiti, riconosce i nomi precedenti e segnala le scelte superate, da riesaminare o valide solo in certi casi. Gli agenti la consultano prima di riproporre una scelta.
+- **Agenti personali (R-AGA-25…29)** — Avvia un lavoro da Hermes, o da un altro agente MCP, e resta lì: le domande di omp te le gira lui e riporta la tua risposta. In Studio la chat resta visibile con «Controllata da…»; un clic ti dà il controllo, e puoi restituirlo chiedendo all'agente di riprendere. L'agente vede anche i lavori avviati da te. Serve il nuovo permesso «Condurre le conversazioni».
+- **Accesso agenti (R-AGA-30…36)** — I lavori degli agenti conservano esito, anteprime e file dopo un riavvio e compaiono in un elenco da cui aprire la conversazione. L'agente può scegliere il ruolo del modello, leggere le quote e distinguere progetti con lo stesso nome. La configurazione per collegarlo è pronta da copiare, anche su Windows.
 - **Subagenti (OMP-05, SUB-009)** — Con omp 19.8.7 puoi consentire ai subagenti di ragionare più a lungo del padre senza cambiare il limite massimo.
 - **Dettatura (OMP-06)** — Nelle chat locali puoi dettare una bozza, vedere il livello del microfono e scartare la registrazione senza inviare il testo.
 - **Passaggio di consegne (OMP-07)** — Puoi salvare un riepilogo locale senza chiamare il modello né compattare la chat.
@@ -90,6 +101,11 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Companion (CPN-001)** - Una risposta letta in Studio non resta più in «Da leggere», senza dover premere «OK».
+- **Companion (CPN-003)** - Mentre il puntatore è sull'elenco le righe restano ferme: i nuovi arrivi si contano a parte e una domanda già chiusa si disattiva sul posto.
+- **Notifiche (CPN-004)** - La notifica di una domanda sparisce appena la domanda è chiusa, anche se rispondi dal telefono, su macOS e Windows.
+- **Editor** - In inglese il menu del tasto destro mostra «Undo», «Redo», «Cut» e «Save» invece di «Cancel» e di voci rimaste in italiano.
+- **Editor (EDC-001, EDC-002)** - Quando l'agente modifica il file che stai leggendo, resti sulla stessa funzione invece che sullo stesso numero di riga, con un avviso dello spostamento. Annulla continua a funzionare.
 - **Editor (EXT-014, EXT-015)** — Prima di chiudere una o più schede modificate puoi salvare, scartare o annullare. Se il salvataggio fallisce le schede restano aperte e le modifiche digitate durante una scrittura restano da salvare.
 - **Rami (RAM-004, RAM-006)** — Il doppio clic per rinominare un ramo non avvia anche il cambio di ramo o la creazione di un worktree.
 - Chiudere un file dell'editor con Ctrl+W non manda piu' in errore la schermata dell'editor quando resta aperta un'altra scheda.

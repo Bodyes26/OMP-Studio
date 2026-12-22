@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { notificationManager } from '#lib/stores/notifications.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
@@ -47,6 +48,7 @@
 		IconSettings,
 		IconWarning,
 		IconLab,
+		IconBellOff,
 		IconGitBranch,
 		IconTrash,
 		IconDownload,
@@ -1392,7 +1394,7 @@
 					onkeydown={handleTabKeydown}
 					aria-selected={isActive}
 					tabindex={p.id === rovingTabId ? 0 : -1}
-					aria-label={m.topbar_tab_aria_label({ type: p.labDraft ? m.lab_lane_draft_badge() : p.canonicalProjectPath ? m.topbar_tab_project() : m.topbar_tab_scratchpad(), name: p.name, state: AGENT_STATE_LABEL[aggState], queued: queued > 0 ? ` · ${m.topbar_queue_count_label({ count: queued })}` : '' }) + provenanceAria(prov, diverged, pending) + (gitLanesCount > 0 ? ` · ${m.topbar_tab_aria_worktrees({ count: gitLanesCount })}` : '') + (labLanesCount > 0 ? ` · ${m.topbar_tab_aria_prototypes({ count: labLanesCount })}` : '') + gitDiffLabel + upstreamLabel}
+					aria-label={m.topbar_tab_aria_label({ type: p.labDraft ? m.lab_lane_draft_badge() : p.canonicalProjectPath ? m.topbar_tab_project() : m.topbar_tab_scratchpad(), name: p.name, state: AGENT_STATE_LABEL[aggState], queued: queued > 0 ? ` · ${m.topbar_queue_count_label({ count: queued })}` : '' }) + provenanceAria(prov, diverged, pending) + (gitLanesCount > 0 ? ` · ${m.topbar_tab_aria_worktrees({ count: gitLanesCount })}` : '') + (labLanesCount > 0 ? ` · ${m.topbar_tab_aria_prototypes({ count: labLanesCount })}` : '') + gitDiffLabel + upstreamLabel + (notificationManager.isMuted(p.id) ? ` · ${m.topbar_tab_muted()}` : '')}
 				>
 
 					<span
@@ -1412,6 +1414,9 @@
 						<span class="tab-reveal-inner"><span class="tab-name">{p.name}</span></span>
 					</span>
 
+					{#if notificationManager.isMuted(p.id)}
+						<span class="tab-ghost tab-muted" aria-hidden="true" title={m.topbar_tab_muted()}><IconBellOff /></span>
+					{/if}
 					{#if prov.kind !== 'local'}
 						<span class="tab-machine" aria-hidden="true">
 							<MachineGlyph
@@ -1820,6 +1825,8 @@
 
 
 <style>
+	.tab-muted { margin-inline-start: 6px; --icon-size: 12px; }
+
 	.topbar {
 		height: 48px;
 		background-color: var(--bg-raised);

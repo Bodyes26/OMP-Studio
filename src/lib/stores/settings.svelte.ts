@@ -106,6 +106,8 @@ export interface NotificationSettings {
 	appBadge: boolean;
 	/** Segnale sonoro alla notifica. */
 	sound: boolean;
+	/** Id dei progetti senza notifiche di sistema su questa macchina (CPN-005). */
+	mutedProjects: string[];
 }
 
 export interface GithubSettings {
@@ -334,7 +336,8 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		enabled: true,
 		style: 'brief',
 		appBadge: true,
-		sound: true
+		sound: true,
+		mutedProjects: []
 	},
 	accessibility: {
 		animations: true
@@ -520,7 +523,10 @@ export function parseSettings(value: unknown): StudioSettings {
 			enabled: bool(notif.enabled, d.notifications.enabled),
 			style: pick(notif.style, ['brief', 'detailed'] as const, d.notifications.style),
 			appBadge: bool(notif.appBadge, d.notifications.appBadge),
-			sound: bool(notif.sound, d.notifications.sound)
+			sound: bool(notif.sound, d.notifications.sound),
+			mutedProjects: Array.isArray(notif.mutedProjects)
+				? notif.mutedProjects.filter((id): id is string => typeof id === 'string')
+				: []
 		},
 		accessibility: {
 			animations: bool(access.animations, d.accessibility.animations)

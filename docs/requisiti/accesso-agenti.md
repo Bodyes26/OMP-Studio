@@ -27,6 +27,14 @@ Citazione dalla richiesta del 2026-12-08 (seguito della review notturna):
 
 - **F11 — Progetto fuori selezione:** «Chiudi i buchi che hanno impedito a Hermes di pilotare Studio su un progetto NON nella selezione iniziale: Lume (`~/source/repos/Flowe/flowe-os`) è rimasto fuori [...] con ambito «tutti i progetti» e permesso `manage`, apri per cartella un progetto esistente non ancora noto a Studio». Lume sta due livelli sotto la cartella dei progetti (`Flowe/flowe-os`), quindi fuori dal confinamento «figlio diretto».
 
+Citazioni del 2026-12-22 (questionario e seguito nella chat, task S42 e S47–S49):
+
+- **F12 — Delega completa:** «voglio solo poter controllare studio da hermes esattamente come se fossi io al computer [...] lui delega il lavoro a studio in modalità completa e autonoma: trova il progetto o lo crea, parla con omp e finisce il compito, mi fa vedere le anteprime se ce ne sono, mi avvisa delle quote d'utilizzo».
+- **F13 — Una sola interfaccia:** «Se io chiedo ad hermes di fare qualcosa non voglio che studio mi ponga poi una domanda, al massimo è studio che dice ad hermes di porre quella domanda a me e hermes me la gira ma l'interfaccia sarà sempre con hermes se ho iniziato il lavoro con hermes».
+- **F14 — Passaggio del controllo:** «un effetto [...] sul bordo della chat [...] che sopra mi dice controllato da Hermes, ma che ha un click mi passa la palla a me [...] se prendo io il controllo. Le domande arrivano direttamente in chat, non passano più ad Hermes. Hermes riceve come comunicazione: tipo controllo preso direttamente dal computer o dall'utente. E se poi invece io riapro Hermes e gli dico: ritornami su questo progetto, allora lui può riprendere controllo».
+- **F15 — Lavori avviati in Studio:** «io faccio partire un task da studio [...] me ne vado via di casa e chiedo ad Hermes aggiornamenti, lui deve poterlo vedere».
+- **F16 — Per tutti:** «voglio che chiunque si installi studio possa controllarlo dal proprio agente personale».
+
 ## Requisiti
 
 | ID | Requisito | Fonte |
@@ -54,6 +62,18 @@ Citazione dalla richiesta del 2026-12-08 (seguito della review notturna):
 | R-AGA-21 | Il permesso `manage` (aprire, riaprire, creare, chiudere progetti) è separato dall'ambito: «tutti i progetti» non dà la gestione, `manage` non allarga l'ambito. | F10 |
 | R-AGA-22 | Strumenti tipizzati: ricerca (`search_projects`), apertura/riapertura (`open_project` per id noto o valore `folder`), creazione locale (`create_project`, cartella + `git init`, niente GitHub), chiusura (`close_project`). Nessun percorso assoluto nelle risposte né accettato in ingresso; le cartelle passano dal confinamento del telefono (figlio diretto della cartella dei progetti, canonicalizzato). **Esteso il 2026-12-08 (F11):** anche un repository Git principale (`.git` cartella, non worktree) figlio diretto di una cartella contenitore di primo livello che non è essa stessa un repository, `folder: "contenitore/nome"`, controllato un livello per volta sul percorso reale; nessun livello più profondo. Aprire e creare non cambiano il progetto in primo piano. | F8, F10, F11 |
 | R-AGA-23 | Chiudere non cancella file, coda o sessioni e avviene solo se la scheda si chiuderebbe senza domande; altrimenti `needs_confirmation` con i motivi (`agent_working`, `unsaved_changes`, `queued_tasks`, `automation_running`) e nessun effetto. | F10 |
+| R-AGA-25 | Ogni conversazione ha un solo conduttore alla volta: l'utente o un client. Un lavoro avviato da un client con il permesso `answer` nasce condotto da quel client; ogni altra conversazione, anche di un lavoro accodato dal client ma avviato in Studio, nasce condotta dall'utente. Se il client perde il permesso, è revocato o l'accesso si spegne, il controllo torna all'utente. Il conduttore resta dopo un riavvio di Studio. | F13, F14 |
+| R-AGA-26 | Con un client alla conduzione le domande dell'agente arrivano al client, che le gira all'utente e riporta la risposta con il permesso `answer`. Studio non le annuncia (notifiche, Companion, telefono). Con l'utente alla conduzione le domande restano in chat e il client non può rispondere. Sostituisce per questi casi «risponde Maurizio in Studio» di R-AGA-12 e R-AGA-13. | F13, F14 |
+| R-AGA-27 | La chat condotta da un client ha un bordo con dithering, la scritta «Controllata da <client>» e un comando che con un clic passa il controllo all'utente, compresa la domanda aperta. Il client lo viene a sapere alla lettura successiva; ogni sua azione su quella conversazione risponde `user_in_control` senza effetti. Riprende il controllo solo con una chiamata esplicita, da fare quando l'utente glielo chiede. | F14 |
+| R-AGA-28 | Con `read` il client vede anche le conversazioni avviate dall'utente nei progetti del suo ambito: stato, ultimo riepilogo, domande aperte, anteprime e aggiornamenti, con i limiti di contenuto di R-AGA-15. Sostituisce «niente altri lavori» di R-AGA-15 per le conversazioni aperte in Studio; i lavori di un altro client restano invisibili. | F15 |
+| R-AGA-29 | Il client che conduce può scrivere un altro messaggio nella stessa conversazione, con chiave di idempotenza. | F12 |
+| R-AGA-30 | Di ogni lavoro resta una ricevuta su disco: esito, riepilogo, anteprime, motivo della destinazione, conduttore, ultimo progresso osservato. Vale anche dopo il riavvio di Studio o quando la corsia passa ad altro. | S42, S47 |
+| R-AGA-31 | La lettura distingue ultimo contatto e ultimo progresso, e la consegna riunisce riepilogo, anteprime, file toccati e dove provarla. Studio riporta solo ciò che ha osservato. | S48, S49 |
+| R-AGA-32 | Il client legge le quote dei fornitori (percentuale rimasta, azzeramento) e riceve l'avviso quando sono basse o fermano un lavoro. Niente email, id o credenziali degli account. | F12 |
+| R-AGA-33 | Il client può scegliere per ogni lavoro uno dei ruoli configurati in Studio. | Questionario 2026-12-22 |
+| R-AGA-34 | Progetti con lo stesso nome sono distinguibili senza esporre percorsi assoluti. | S44 |
+| R-AGA-35 | Impostazioni → Accesso agenti elenca i lavori dei client e apre la conversazione giusta; l'ultimo uso resta dopo il riavvio. | S42 |
+| R-AGA-36 | L'adapter è incluso nell'app, con la configurazione pronta da copiare per qualsiasi client MCP. L'accesso funziona anche su Windows, con un canale locale riservato all'utente. | F16 |
 | R-AGA-24 | Destinazione predefinita di ogni avvio senza finestra (accesso agenti, telefono) e dell'auto-avvio: la Principale del progetto se non ha un turno o una consegna in corso, anche con una sessione viva ma ferma (il task apre una conversazione nuova, mai un accodamento o uno steer in quella esistente); un worktree nuovo solo se un altro agente lavora o sta partendo sulla Principale. Decisione nell'host con riserva atomica per progetto. Principale ferma per altro motivo (quota) → blocco con il motivo, nessun worktree. Destinazione e motivo visibili nella risposta, nel lavoro e nell'avviso; ogni lavoro resta legato alla sua sessione e al suo turno anche con più lavori sulla stessa Principale. I comandi indirizzati esplicitamente a una corsia non cambiano. | F9 |
 
 ## Stato dei requisiti
@@ -69,6 +89,9 @@ Citazione dalla richiesta del 2026-12-08 (seguito della review notturna):
 | R-AGA-20…23 | Attivi, approvati il 2026-12-08 | 2026-12-08: `agent_access/mod.rs` (ambito, `manage`, nuove operazioni), `handler.ts`, `setup.ts`, `closeProjectForAgent` in `+page.svelte`, `AgentAccessSection.svelte`, adapter | 2026-12-08: test Rust e TS con fixture (vedi «Prove»); UI e progetti reali nell'app **non provati** |
 | R-AGA-24 | Attivo, approvato il 2026-12-08 | 2026-12-08: `queueDispatch.ts` (`unattended`, `blockedBy`, `MainLaneReservations`), `laneOrchestrator.svelte.ts`, `startTaskFlow` in `+page.svelte`, `jobs.ts` (`jobTurn`, `destination`), `handler.ts` | 2026-12-08: test TS del routing e del lavoro; avvio reale nell'app **non provato** |
 
+| R-AGA-25…35 | Attivi, 2026-12-22 (F12–F15, questionario e piano in chat) | 2026-12-22: `control.svelte.ts`, `questions.ts`, `quota.ts`, `handler.ts`, `setup.ts`, `AgentControlFrame.svelte`, `AgentControlBar.svelte`, Impostazioni | 2026-12-22: test con contesto simulato (vedi «Prove»); percorso reale da Hermes **non provato**, lo prova l'utente |
+| R-AGA-36 | Attivo, 2026-12-22 (F16) | 2026-12-22: adapter copiato nella cartella dati, `server_windows.rs` | macOS: test Rust. Windows: codice **non compilato né provato** (PC irraggiungibile) |
+
 ## Mappa dell'implementazione
 
 | Parte | File |
@@ -81,6 +104,8 @@ Citazione dalla richiesta del 2026-12-08 (seguito della review notturna):
 | Adapter MCP | `agent-mcp/studio-mcp.mjs`, `agent-mcp/smoke.mjs` |
 
 ## Prove
+
+2026-12-22 — R-AGA-25…36. Superati `cargo test --lib agent_access` (27: permesso `answer`, ultimo uso dopo il riavvio, adapter installato, adapter Node vero contro socket vero), `test/agent-access.test.ts` (chi avvia conduce; presa del controllo con domanda aperta e con risposta in volo; ripresa esplicita; conversazioni dell'utente visibili e di un altro client no; messaggio ripetuto; ricevuta quando la corsia passa ad altro; consenso sui file; ruolo) e `test/agent-questions.test.ts` (modulo, questionario, conferma, «decidi tu», quote senza account). Limiti: guardando da un'altra macchina una conversazione condotta da un client, la scheda della domanda compare ancora lì; il consenso sui file locali resta visibile anche nella coda di Studio; una domanda del Piano da approvare resta in Studio.
 
 2026-12-13 — R-AGA-04/05/14. Superati `agent_access::` (25 casi), `test/agent-access.test.ts` (anche 150.001 voci) e `test/agent-mcp-adapter.test.ts` (socket di prova, timeout e risposte lunghe). `agent-mcp/smoke.mjs`: 14 strumenti, accesso senza credenziale respinto. Non prova un turno autenticato di Hermes.
 

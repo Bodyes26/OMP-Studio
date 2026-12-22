@@ -11,6 +11,7 @@
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import type { StudioTask } from '#lib/stores/taskSerialization.ts';
 	import MissedScheduleBanner from '#lib/components/schedule/MissedScheduleBanner.svelte';
+	import { holdRows, liveRows, type HeldRow } from '#lib/companion/heldRows.ts';
 	import type {
 		CompanionViewMode,
 		GlobalQueueItemState
@@ -56,12 +57,52 @@
 		onRunTask: (projectId: string, taskId: string) => void;
 	} = $props();
 
+	// Righe ferme sotto puntatore o tastiera (CPN-003): si blocca l'ordine, non
+	// lo stato. Un puntatore dimenticato sull'elenco non lo tiene fermo per sempre.
+	const HOLD_IDLE_MS = 8000;
+	const railKey = (row: RailProjectItem) => `${row.project.id}:${row.laneId}:${row.requestId ?? ''}`;
+	const queueKey = (row: GlobalQueueItemState<StudioTask>) => `${row.projectId}:${row.taskId}`;
+	let held = $state.raw<{
+		questions: HeldRow<RailProjectItem>[];
+		unread: HeldRow<RailProjectItem>[];
+		working: HeldRow<RailProjectItem>[];
+		queue: HeldRow<GlobalQueueItemState<StudioTask>>[];
+	} | null>(null);
+	let holdTimer: ReturnType<typeof setTimeout> | undefined;
+	let pointerInside = false;
+	const shownQuestions = $derived(holdRows(held?.questions ?? null, questions, railKey));
+	const shownUnread = $derived(holdRows(held?.unread ?? null, unread, railKey));
+	const shownWorking = $derived(holdRows(held?.working ?? null, working, railKey));
+	const shownQueue = $derived(holdRows(held?.queue ?? null, globalQueue, queueKey));
+	const arrivals = $derived(
+		shownQuestions.arrivals + shownUnread.arrivals + shownWorking.arrivals + shownQueue.arrivals
+	);
+
+	function takeSnapshot() {
+		held = {
+			questions: liveRows(questions, railKey),
+			unread: liveRows(unread, railKey),
+			working: liveRows(working, railKey),
+			queue: liveRows(globalQueue, queueKey)
+		};
+	}
+	function hold() {
+		if (!held) takeSnapshot();
+		clearTimeout(holdTimer);
+		holdTimer = setTimeout(release, HOLD_IDLE_MS);
+	}
+	function release() {
+		clearTimeout(holdTimer);
+		held = null;
+	}
+	$effect(() => () => clearTimeout(holdTimer));
+
 	let collapsedProjects = $state<string[]>([]);
 	let expandedTasks = $state<string[]>([]);
 	const queueGroups = $derived.by(() => {
-		const groups = new Map<string, GlobalQueueItemState<StudioTask>[]>();
-		for (const item of globalQueue) {
-			const key = item.projectId.toLowerCase();
+		const groups = new Map<string, HeldRow<GlobalQueueItemState<StudioTask>>[]>();
+		for (const item of shownQueue.rows) {
+			const key = item.item.projectId.toLowerCase();
 			const group = groups.get(key);
 			if (group) group.push(item);
 			else groups.set(key, [item]);
@@ -88,16 +129,37 @@
 
 </script>
 
-<aside class="priority-rail" aria-label={m.companion_cards_aria()}>
+<svelte:window onblur={release} />
+
+<!-- Solo osservazione: i comandi restano nei pulsanti delle righe. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<aside
+	class="priority-rail"
+	aria-label={m.companion_cards_aria()}
+	onpointermove={() => { pointerInside = true; hold(); }}
+	onpointerleave={() => { pointerInside = false; release(); }}
+	onfocusin={(event) => {
+		if ((event.target as HTMLElement).matches(':focus-visible')) hold();
+	}}
+	onkeydown={() => { if (held) hold(); }}
+	onfocusout={(event) => {
+		if (!pointerInside && !event.currentTarget.contains(event.relatedTarget as Node | null)) release();
+	}}
+>
+	{#if arrivals > 0}
+		<button type="button" class="rail-arrivals" title={m.companion_arrivals_show()} onclick={takeSnapshot}>
+			<span role="status">{arrivals === 1 ? m.companion_arrivals_one() : m.companion_arrivals_other({ count: arrivals })}</span>
+		</button>
+	{/if}
 	<!-- 1. Domande -->
-	{#if questions.length > 0}
+	{#if shownQuestions.rows.length > 0}
 		<section class="rail-section rail-questions" transition:trayFold>
 			<h3 class="rail-title">
 				<span>{m.companion_rail_questions()}</span>
 				<span class="rail-count">{questions.length}</span>
 			</h3>
 			<div class="priority-list">
-				{#each questions as q (q.project.id + ':' + q.laneId + ':' + q.requestId)}
+				{#each shownQuestions.rows as { key, item: q, gone } (key)}
 					{@const isCurrent =
 						selectedProjectId?.toLowerCase() === q.project.id.toLowerCase() &&
 						selectedLaneId.toLowerCase() === q.laneId.toLowerCase() &&
@@ -105,13 +167,15 @@
 					<button
 						type="button"
 						class="priority-project is-question"
+						class:gone
+						disabled={gone}
 						aria-current={isCurrent}
 						transition:trayFold
 						onclick={() => onSelectProject(q.project.id, q.laneId, 'question', q.requestId)}
 					>
 						<span class="p-dot" style="background: var(--warn)"></span>
 						<span class="project-choice-name">{q.name}</span>
-						<span class="question-label">{m.companion_badge_question()}</span>
+						<span class="question-label">{gone ? m.companion_row_closed() : m.companion_badge_question()}</span>
 					</button>
 				{/each}
 			</div>
@@ -119,14 +183,14 @@
 	{/if}
 
 	<!-- 2. Da leggere -->
-	{#if unread.length > 0}
+	{#if shownUnread.rows.length > 0}
 		<section class="rail-section rail-unread" transition:trayFold>
 			<h3 class="rail-title">
 				<span>{m.companion_rail_unread()}</span>
 				<span class="rail-count">{unread.length}</span>
 			</h3>
 			<div class="priority-list">
-				{#each unread as u (u.project.id + ':' + u.laneId)}
+				{#each shownUnread.rows as { key, item: u, gone } (key)}
 					{@const isCurrent =
 						selectedProjectId?.toLowerCase() === u.project.id.toLowerCase() &&
 						selectedLaneId.toLowerCase() === u.laneId.toLowerCase() &&
@@ -134,6 +198,8 @@
 					<button
 						type="button"
 						class="priority-project"
+						class:gone
+						disabled={gone}
 						aria-current={isCurrent}
 						transition:trayFold
 						onclick={() => onSelectProject(u.project.id, u.laneId, 'answer')}
@@ -145,7 +211,9 @@
 								<span class="working-activity" title={u.activityText}>{u.activityText}</span>
 							{/if}
 						</span>
-						{#if u.hasDraft}
+						{#if gone}
+							<span class="draft-dot">{m.companion_row_read()}</span>
+						{:else if u.hasDraft}
 							<span class="draft-dot">{m.companion_badge_draft()}</span>
 						{/if}
 					</button>
@@ -155,19 +223,21 @@
 	{/if}
 
 	<!-- 3. Lavori in corso -->
-	{#if working.length > 0}
+	{#if shownWorking.rows.length > 0}
 		<section class="rail-section progress-section" transition:trayFold>
 			<h3 class="rail-title">
 				<span>{m.companion_rail_working()}</span>
 				<span class="rail-count">{working.length}</span>
 			</h3>
 			<div class="priority-list">
-				{#each working as w (w.project.id + ':' + w.laneId)}
-					<div class="working-row" transition:trayFold>
-						<span class="p-dot is-working lit" style="--proj-hue: {w.hue}"></span>
+				{#each shownWorking.rows as { key, item: w, gone } (key)}
+					<div class="working-row" class:gone transition:trayFold>
+						<span class="p-dot lit" class:is-working={!gone} style="--proj-hue: {w.hue}"></span>
 						<div class="working-body">
 							<div class="working-name">{w.name}</div>
-							{#if w.activityText}
+							{#if gone}
+								<p class="working-activity">{m.companion_row_done()}</p>
+							{:else if w.activityText}
 								<p class="working-activity" title={w.activityText}>{w.activityText}</p>
 							{/if}
 						</div>
@@ -203,26 +273,27 @@
 			aria-label={m.companion_rail_global_queue()}
 		>
 			<MissedScheduleBanner tasks={globalQueue.map((item) => item.task)} compact />
-			{#if globalQueue.length > 0}
+			{#if shownQueue.rows.length > 0}
 				<div class="queue-groups">
-					{#each queueGroups as [projectKey, items] (projectKey)}
+					{#each queueGroups as [projectKey, rows] (projectKey)}
+						{@const head = rows[0].item}
 						<div class="queue-project-group" transition:trayFold>
 							<button type="button" class="queue-group-heading" aria-expanded={!collapsedProjects.includes(projectKey)} onclick={() => toggleProject(projectKey)}>
-								<span class="queue-group-dot" style:background={`hsl(${items[0].projectHue} 45% 48%)`}></span>
-								<span>{items[0].projectName}</span>
-								{#key items[0].statusKey}
-									<span class="queue-project-state" class:is-question={items[0].statusKey === 'question'} in:fade={{ duration: motionReduced() ? 0 : 180 }}>{items[0].statusLabel}</span>
+								<span class="queue-group-dot" style:background={`hsl(${head.projectHue} 45% 48%)`}></span>
+								<span>{head.projectName}</span>
+								{#key head.statusKey}
+									<span class="queue-project-state" class:is-question={head.statusKey === 'question'} in:fade={{ duration: motionReduced() ? 0 : 180 }}>{head.statusLabel}</span>
 								{/key}
-								<span class="rail-count">{items.length}</span>
+								<span class="rail-count">{rows.length}</span>
 								<span class:rotated={collapsedProjects.includes(projectKey)} class="parked-chevron"><IconChevronDown /></span>
 							</button>
 							{#if !collapsedProjects.includes(projectKey)}
 							<ol class="global-queue-list queue-group-tasks" transition:trayFold>
-					{#each items as item (item.projectId + ':' + item.taskId)}
+					{#each rows as { key, item, gone } (key)}
 						{@const schedule = scheduleStore.labelFor(item.task)}
 						{@const text = splitTaskText(item.task)}
 						{@const taskKey = item.projectId + ':' + item.taskId}
-						<li class="global-queue-item" data-queue-project={item.projectId} data-queue-task={item.taskId} transition:trayFold>
+						<li class="global-queue-item" class:gone data-queue-project={item.projectId} data-queue-task={item.taskId} transition:trayFold>
 							<button type="button" class="queue-task-preview" aria-expanded={expandedTasks.includes(taskKey)} onclick={() => toggleTask(taskKey)}>
 								{#key isTaskTitleGenerating(item.taskId) ? 'generating' : text.headline}
 									<strong class="global-queue-title" class:generating={isTaskTitleGenerating(item.taskId)} in:fade={{ duration: motionReduced() ? 0 : 180 }}>{isTaskTitleGenerating(item.taskId) ? m.companion_title_generating() : text.headline || m.queue_drawer_title_new_task()}</strong>
@@ -237,14 +308,14 @@
 							{/if}
 							<div class="global-queue-footer">
 								<Tooltip
-									text={item.disabledReason || m.companion_run_task({ title: item.taskTitle })}
+									text={gone ? m.companion_row_unqueued() : item.disabledReason || m.companion_run_task({ title: item.taskTitle })}
 									placement="top"
 								>
 									<button
 										type="button"
 										class="ui-button ui-button-secondary global-queue-run"
 										aria-label={m.companion_run_task({ title: item.taskTitle })}
-										disabled={!item.canRun}
+										disabled={gone || !item.canRun}
 										onclick={() => onRunTask(item.projectId, item.taskId)}
 									>
 										<IconPlay />
@@ -252,7 +323,9 @@
 									</button>
 								</Tooltip>
 							</div>
-							{#if !item.canRun && item.disabledReason && item.statusKey !== 'busy' && item.statusKey !== 'question'}
+							{#if gone}
+								<p class="queue-blocked">{m.companion_row_unqueued()}</p>
+							{:else if !item.canRun && item.disabledReason && item.statusKey !== 'busy' && item.statusKey !== 'question'}
 								<p class="queue-blocked">{m.companion_run_blocked({ reason: item.disabledReason })}</p>
 							{/if}
 						</li>

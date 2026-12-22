@@ -11,7 +11,7 @@ import {
 import { projectStore, type Project } from './projects.svelte';
 import { settingsStore } from './settings.svelte';
 import { m } from '#lib/paraglide/messages.js';
-import { IS_WINDOWS } from '#lib/utils/platform.ts';
+import { IS_MAC, IS_WINDOWS } from '#lib/utils/platform.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { usedLast } from './notificationPresence.ts';
 import { projectOrder } from './projectOrder.svelte';
@@ -104,6 +104,18 @@ class NotificationManager {
 		return group.length > 0 ? notificationGroupKey(group) : projectId;
 	}
 
+	/** «Silenzia questo progetto» vale per tutte le copie della tessera (CPN-005). */
+	isMuted(projectId: string): boolean {
+		const muted = settingsStore.notifications.mutedProjects;
+		return muted.includes(projectId) || this.groupOf(projectId).some((copy) => muted.includes(copy.id));
+	}
+
+	setMuted(projectId: string, muted: boolean) {
+		const ids = new Set([projectId, ...this.groupOf(projectId).map((copy) => copy.id)]);
+		const others = settingsStore.notifications.mutedProjects.filter((id) => !ids.has(id));
+		settingsStore.patchNotifications({ mutedProjects: muted ? [...others, ...ids] : others });
+	}
+
 	/** Imposta o aggiorna il messaggio dell'Ask per un progetto in modalita' GUI. */
 	setProjectAskMessage(projectId: string, message: string) {
 		this.askMessages.set(projectId, message);
@@ -147,6 +159,10 @@ class NotificationManager {
 			this.acknowledgedIds.delete(key);
 			this.lastNotifiedTimestamps.delete(key);
 			for (const copy of group) this.askMessages.delete(String(copy.id));
+			// Domanda chiusa, da qui o da un altro dispositivo: l'avviso non serve piu' (CPN-004).
+			if (prev === 'attention') {
+				for (const copy of group) void this.dismissProjectNotifications(copy.id, true);
+			}
 			await this.syncNativeAttention(false);
 			return;
 		}
@@ -167,15 +183,19 @@ class NotificationManager {
 
 		// Notifica OS e lampeggio dell'icona solo sulla macchina usata per
 		// ultima (R-MI-31); il conteggio sul badge resta, perché è stato.
-		const here = await shouldNotifyHere();
+		const here = !group.some((copy) => this.isMuted(copy.id)) && (await shouldNotifyHere());
+		// Chiusa mentre si aspettava l'altra macchina: notificarla adesso
+		// lascerebbe un avviso che nessuno ritira (CPN-004).
+		if (this.previousStates.get(key) !== 'attention') return;
 		if (here) await this.dispatchOsNotification(group);
 		await this.syncNativeAttention(here);
 	}
 
-	private async dismissProjectNotifications(projectId: string) {
-		if (!IS_WINDOWS) return;
+	/** `questionsOnly` lascia al loro posto Git, Actions e fine turno. */
+	private async dismissProjectNotifications(projectId: string, questionsOnly = false) {
+		if (!IS_WINDOWS && !IS_MAC) return;
 		try {
-			await invoke('dismiss_project_notifications', { projectId });
+			await invoke('dismiss_project_notifications', { projectId, questionsOnly });
 		} catch (error) {
 			console.warn('Ritiro notifiche progetto non riuscito:', error);
 		}
@@ -234,7 +254,7 @@ class NotificationManager {
 		arrived = false,
 		blocked: string | null = null
 	): Promise<void> {
-		if (!settingsStore.notifications.enabled || this.isAppFocused()) return;
+		if (!settingsStore.notifications.enabled || this.isAppFocused() || this.isMuted(project.id)) return;
 		if (!(await shouldNotifyHere())) return;
 		try {
 			await this.init();
@@ -300,6 +320,7 @@ class NotificationManager {
 			// Canali Studio configurati per progetto (Companion / Remote), prima
 			// dell'invio nativo; la funzione gestisce le sue superfici.
 			await relayActionResult(project.id, title, body, info.prefs);
+			if (this.isMuted(project.id)) return;
 			let granted = await isPermissionGranted();
 			if (!granted) granted = (await requestPermission()) === 'granted';
 			if (!granted) return;
@@ -315,7 +336,7 @@ class NotificationManager {
 	 * compatto la frase resta fuori dalla notifica, come le domande.
 	 */
 	async notifyHeadsUp(project: { id: string; name: string }, text: string): Promise<void> {
-		if (!settingsStore.notifications.enabled) return;
+		if (!settingsStore.notifications.enabled || this.isMuted(project.id)) return;
 		if (this.isAppFocused()) return;
 		if (!(await shouldNotifyHere())) return;
 		try {
@@ -378,7 +399,9 @@ class NotificationManager {
 				title = 'OMP Studio';
 				body = m.l10n_state_needs_you_body({ project: target.name });
 			}
-			await this.sendProjectNotification(target.id, title, body);
+			// Il permesso puo' richiedere tempo: la domanda dev'essere ancora aperta.
+			if (this.previousStates.get(key) !== 'attention') return;
+			await this.sendProjectNotification(target.id, title, body, { question: true });
 		} catch (err) {
 			console.warn('Invio notifica OS non riuscito:', err);
 		}
@@ -392,18 +415,19 @@ class NotificationManager {
 		projectId: string,
 		title: string,
 		body: string,
-		opts: { allowFocused?: boolean } = {}
+		opts: { allowFocused?: boolean; question?: boolean } = {}
 	) {
 		// Il permesso puo' arrivare dopo un cambio di focus: ricontrolla prima dell'invio.
 		if (!opts.allowFocused && this.isAppFocused()) return;
-		if (IS_WINDOWS) {
+		if (IS_WINDOWS || IS_MAC) {
 			await invoke('send_project_notification', {
 				projectId,
 				title,
 				body,
 				silent: !settingsStore.notifications.sound,
 				test: false,
-				allowFocused: opts.allowFocused ?? false
+				allowFocused: opts.allowFocused ?? false,
+				question: opts.question ?? false
 			});
 		} else {
 			sendNotification({
@@ -477,7 +501,8 @@ class NotificationManager {
 					body: m.notify_test_body(),
 					silent: !settingsStore.notifications.sound,
 					test: true,
-					allowFocused: false
+					allowFocused: false,
+					question: false
 				});
 			} else {
 				sendNotification({

@@ -1040,3 +1040,33 @@ async fn managing_projects_needs_manage_and_creating_needs_all_projects() {
     assert_eq!(event.op, "create_project");
     assert_eq!(response["ok"], json!(true));
 }
+
+#[tokio::test]
+async fn leading_a_conversation_needs_its_own_permission() {
+    let fx = fixture("answer");
+    let (client, token) = enabled_client(&fx, &[Scope::Read, Scope::Queue, Scope::Start], &["/demo"]);
+    for op in ["answer_question", "send_message", "take_control", "release_control"] {
+        let response = fx
+            .access
+            .handle_line(&line(&client, &token, op, json!({ "projectId": "/demo" })))
+            .await;
+        assert_eq!(error_code(&response), "forbidden", "{op}");
+    }
+    let outside = fx
+        .access
+        .handle_line(&line(&client, &token, "get_conversation", json!({ "projectId": "/other" })))
+        .await;
+    assert_eq!(error_code(&outside), "project_not_allowed");
+    assert!(fx.events.lock().is_empty());
+}
+
+#[tokio::test]
+async fn last_use_survives_a_restart_and_the_adapter_is_installed() {
+    let fx = fixture("restart");
+    let (client, token) = enabled_client(&fx, &[Scope::Read], &[]);
+    fx.access.handle_line(&line(&client, &token, "status", json!({}))).await;
+    let reopened = AgentAccess::new(fx.access.dir.clone(), Box::new(FakeFrontend::default()));
+    let status = reopened.status();
+    assert!(status.clients[0].last_used_at.is_some());
+    assert_eq!(std::fs::read_to_string(&status.adapter_path).unwrap(), ADAPTER_SOURCE);
+}

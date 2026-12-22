@@ -129,6 +129,7 @@
 				{ keys: ['Ctrl+Shift+V'], description: m.ui_shortcutshelpmodal_cicla_la_vista_dei_file_con_anteprima_d587() },
 				{ keys: [m.shortcuts_key_middle_click()], description: m.shortcuts_item_middle_click_close() },
 				{ keys: ['Ctrl+0'], description: m.shortcuts_item_fit_diagram() },
+				{ keys: ['Shift+F12'], description: m.shortcuts_item_find_usages() },
 				{ keys: [m.shortcuts_key_right_click(), 'Shift+F10'], description: m.shortcuts_item_context_menu() }
 			]
 		}

@@ -11,6 +11,7 @@
 		IconArrowDown,
 		IconArrowLeft,
 		IconArrowRight,
+		IconAttach,
 		IconCheck,
 		IconChevronDown,
 		IconCircleAlert,
@@ -20,12 +21,14 @@
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
 	import { createCommandBadgeElement, createFileBadgeElement, type ComposerSegment, type ComposerTrigger } from '#lib/agent/composerDoc.ts';
 	import { resolvePastedTokens } from '#lib/companion/pasteTokens.ts';
-	import { computeCaretAnchorLeft, loadProjectFiles, rankFileCandidates } from '#lib/agent/fileMention.ts';
-	import { SUGGEST_WIDTH, commandSuggestions, fileSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
+	import { computeCaretAnchorLeft } from '#lib/agent/fileMention.ts';
+	import { referenceSuggestions } from '#lib/agent/referencePalette.ts';
+	import AttachmentThumb from '#lib/agent/components/AttachmentThumb.svelte';
+	import { SUGGEST_WIDTH, commandSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
-	import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { directiveDisplayName } from '#lib/stores/taskDirectives.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import { companionStore, type AttentionRequest } from '#lib/stores/companion.svelte.ts';
 	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
@@ -48,6 +51,9 @@
 		onToggleExpanded,
 		onDraftChange,
 		onSendReply,
+		onReplyFiles,
+		onRemoveReplyImage,
+		onOpenImage,
 		onReload,
 		onReturnToPrevious,
 		onCloseCard
@@ -66,11 +72,15 @@
 		onToggleExpanded: () => void;
 		onDraftChange: (text: string) => void;
 		onSendReply: () => void;
+		onReplyFiles: (files: FileList | File[]) => void;
+		onRemoveReplyImage: (index: number) => void;
+		onOpenImage: (src: string) => void;
 		onReload: () => void;
 		onReturnToPrevious: () => void;
 		onCloseCard: () => void;
 	} = $props();
 
+	let replyFileEl = $state<HTMLInputElement | null>(null);
 	let replyEditor = $state<ComposerEditor | null>(null);
 	let replyShellEl = $state<HTMLDivElement | null>(null);
 	let currentTrigger = $state<ComposerTrigger | null>(null);
@@ -136,9 +146,23 @@
 		} else if (trigger.kind === '@' && project.canonicalProjectPath) {
 			const projectPath = project.canonicalProjectPath;
 			suggestItems = [];
-			void loadProjectFiles(projectPath, project.machineId).then((files) => {
-				if (currentTrigger !== trigger) return;
-				suggestItems = fileSuggestions(rankFileCandidates(trigger.query, files, {}));
+			const sessionId = convState.snapshot?.sessionId ?? null;
+			void referenceSuggestions(
+				{
+					projectKey: project.id,
+					cwd: project.lane.laneId === convState.laneId ? project.lane.workspacePath ?? projectPath : projectPath,
+					laneId: convState.laneId,
+					machineId: project.machineId ?? LOCAL_MACHINE,
+					sessionId,
+					sessionKey: '',
+					entries: convState.snapshot?.entries ?? []
+				},
+				trigger.query,
+				[]
+			).then((items) => {
+				if (currentTrigger === trigger) suggestItems = items;
+			}).catch(() => {
+				if (currentTrigger === trigger) suggestItems = [];
 			});
 		} else {
 			suggestItems = [];
@@ -156,6 +180,13 @@
 
 	function pickSuggestion(item: SuggestionItem) {
 		if (!currentTrigger || !replyEditor) return;
+		if (item.kind === 'reference') {
+			replyEditor.replaceTrigger(null, currentTrigger);
+			replyEditor.insertReference(item.label, item.wire);
+			currentTrigger = null;
+			onDraftChange(replyEditor.getWireText());
+			return;
+		}
 		let badge: HTMLElement;
 		if (item.kind === 'file') {
 			badge = createFileBadgeElement(item.item.path);
@@ -243,11 +274,13 @@
 		const msg = convState.snapshot?.message;
 		const shownMessageId = msg?.id ?? null;
 		const shownSessionId = convState.snapshot?.sessionId ?? null;
-		const shownAt = msg?.at ?? 0;
 		if (shownMessageId && shownSessionId) {
 			markConversationStateRead(convState, shownMessageId);
-			sessionCompletions.complete(shownSessionId, shownMessageId, shownAt);
-			sessionCompletions.markSeen(shownSessionId, shownMessageId);
+			// Solo la risposta mostrata: una arrivata nel frattempo resta da leggere.
+			const latest = runtime?.latestAssistant;
+			if (latest?.completionId && latest.sessionId === shownSessionId && latest.messageId === shownMessageId) {
+				void companionStore.markAnswerRead(shownSessionId, latest.completionId);
+			}
 		}
 		onCloseCard();
 	}
@@ -286,7 +319,7 @@
 
 	const canSendReply = $derived.by(() => {
 		if (convState.isSending || convState.isLoading || convState.loadError) return false;
-		return Boolean(convState.draft.trim() && convState.snapshot?.sessionId && convState.snapshot.canSend);
+		return Boolean((convState.draft.trim() || convState.images.length > 0) && convState.snapshot?.sessionId && convState.snapshot.canSend);
 	});
 
 	export function focusReply() {
@@ -410,6 +443,7 @@
 				onFormSubmit={ask.onFormSubmit}
 				onFormDraft={ask.onFormDraft}
 				getFormDraft={ask.getFormDraft}
+				{onOpenImage}
 			/>
 
 			{#if previousProjectName}
@@ -576,6 +610,20 @@
 										replyEditor?.focusEnd();
 									}}
 								>
+									{#if convState.images.length > 0}
+										<div class="reply-images" role="list" aria-label={m.task_editor_images_aria()}>
+											{#each convState.images as image, index (image)}
+												{@const src = `data:${image.mimeType};base64,${image.data}`}
+												<div role="listitem">
+													<AttachmentThumb
+														attachment={{ id: index, kind: 'image', name: m.companion_attachment_alt({ index: index + 1 }), size: Math.floor(image.data.length * 0.75), url: src, mimeType: image.mimeType, tokens: 1600 }}
+														onOpen={() => onOpenImage(src)}
+														onRemove={() => onRemoveReplyImage(index)}
+													/>
+												</div>
+											{/each}
+										</div>
+									{/if}
 									<div class="composer-editor-wrapper">
 										<ComposerEditor
 											bind:this={replyEditor}
@@ -586,6 +634,7 @@
 											onTriggerChange={(t) => (currentTrigger = t)}
 											onKeydownFilter={handleReplyKeydown}
 											onPreparePaste={prepareReplyPaste}
+											onFilesPaste={onReplyFiles}
 											onInput={() => onDraftChange(replyEditor?.getWireText() ?? '')}
 											onSend={() => {
 												if (canSendReply) onSendReply();
@@ -593,6 +642,28 @@
 										/>
 									</div>
 									<div class="composer-toolbar">
+										<Tooltip text={m.companion_reply_attach()} placement="top">
+											<button
+												type="button"
+												class="composer-icon-btn"
+												aria-label={m.companion_reply_attach()}
+												disabled={!convState.snapshot?.sessionId}
+												onclick={() => replyFileEl?.click()}
+											>
+												<IconAttach />
+											</button>
+										</Tooltip>
+										<input
+											bind:this={replyFileEl}
+											type="file"
+											accept="image/*"
+											multiple
+											hidden
+											onchange={(event) => {
+												if (event.currentTarget.files?.length) onReplyFiles(Array.from(event.currentTarget.files));
+												event.currentTarget.value = '';
+											}}
+										/>
 										<Tooltip
 											text={convState.snapshot?.canSend === false
 												? convState.snapshot.sendBlockReason || m.companion_reason_blocked_default()
@@ -639,6 +710,13 @@
 </div>
 
 <style>
+	.reply-images {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		padding: var(--space-3) var(--space-4) 0;
+	}
+
 	.expand-icon {
 		display: inline-flex;
 		transition: transform var(--dur-fast) var(--ease-out);

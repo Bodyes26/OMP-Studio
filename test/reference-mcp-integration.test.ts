@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 
+import { AgentControlStore, AgentJobRecordStore } from '../src/lib/agentAccess/control.svelte.ts';
 import { createAgentAccessHandler, type AgentAccessContext } from '../src/lib/agentAccess/handler.ts';
 import type {
 	AgentCommandEvent,
@@ -65,6 +66,14 @@ function makeFixture(): Fixture {
 
 	const ctx: AgentAccessContext = {
 		bootId: 'boot-1',
+		control: new AgentControlStore(),
+		records: new AgentJobRecordStore(),
+		answerPrompt: async () => true,
+		answerDispatch: async () => undefined,
+		sendMessage: async () => undefined,
+		roles: () => [],
+		quota: async () => ({ readAt: null, providers: [] }),
+		quotaAlert: () => null,
 		projects: () => open,
 		lanes: (projectId): AgentLaneInfo[] => [
 			{ laneId: 'main', title: 'Principale', kind: 'main', status: 'active', agentState: 'idle', branch: 'main', workspacePath: projectId }

@@ -22,6 +22,7 @@
 import type { ToolEntry, TranscriptEntry } from '../session.svelte';
 import { TodoTraceTracker, type TodoTraceItem } from '../todoTrace';
 import { agentHeadsUp, isHeadsUpToolEntry } from '../turnHeadsUp';
+import { todoGaps, type TodoGaps } from '../turnReview';
 
 type HeadsUpLookup = Map<number, { text: string; entryId: number }>;
 
@@ -41,6 +42,9 @@ export class TranscriptIndex {
 	#todo: ToolEntry[] = [];
 	#todoSignature: unknown[][] = [];
 	#todoTraces = new Map<number, TodoTraceItem[]>();
+	/** Turno di ciascuna chiamata `todo`, nello stesso ordine. */
+	#todoTurn: number[] = [];
+	#todoGaps = new Map<number, TodoGaps>();
 
 	/** Chiamate `studio_headsup` per turno (di solito zero o una). */
 	#headsUpByTurn = new Map<number, ToolEntry[]>();
@@ -61,6 +65,8 @@ export class TranscriptIndex {
 		this.#todo = [];
 		this.#todoSignature = [];
 		this.#todoTraces = new Map();
+		this.#todoTurn = [];
+		this.#todoGaps = new Map();
 		this.#headsUpByTurn = new Map();
 		this.#headsUpCache = null;
 		this.#headsUpSignature = [];
@@ -85,6 +91,7 @@ export class TranscriptIndex {
 				if (!isHeadsUpToolEntry(entry)) this.#calls.set(this.#turn, (this.#calls.get(this.#turn) ?? 0) + 1);
 				if (entry.toolName === 'todo') {
 					this.#todo.push(entry);
+					this.#todoTurn.push(this.#turn);
 				} else if (isHeadsUpToolEntry(entry)) {
 					this.#headsUpCache = null;
 					const list = this.#headsUpByTurn.get(this.#turn);
@@ -138,7 +145,24 @@ export class TranscriptIndex {
 			traces.set(entry.id, tracker.process({ args: entry.args, result: entry.result }));
 		}
 		this.#todoTraces = traces;
+		const byTurn = new Map<number, ToolEntry[]>();
+		this.#todo.forEach((entry, i) => {
+			const calls = byTurn.get(this.#todoTurn[i]);
+			if (calls) calls.push(entry);
+			else byTurn.set(this.#todoTurn[i], [entry]);
+		});
+		this.#todoGaps = new Map();
+		for (const [turn, calls] of byTurn) {
+			const gaps = todoGaps(calls);
+			if (gaps) this.#todoGaps.set(turn, gaps);
+		}
 		return traces;
+	}
+
+	/** Voci della lista rimaste aperte o tolte, per turno (CRI-005). */
+	todoGapsByTurn(entries: readonly TranscriptEntry[]): ReadonlyMap<number, TodoGaps> {
+		this.todoTraces(entries);
+		return this.#todoGaps;
 	}
 
 	/**

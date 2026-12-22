@@ -13,16 +13,20 @@ import type { TranscriptEntry } from '#lib/agent/session.svelte.ts';
 import type { RunTaskOutcome } from '#lib/remote/commands.ts';
 import type { DispatchChoice } from '#lib/lanes/queueDispatch.ts';
 import type { PreviewRenderAck } from '#lib/prototype/renderRequests.ts';
+import type { PromptAnswer } from '#lib/agent/askAnswers.ts';
+import type { AgentControlStore, AgentJobRecord, AgentJobRecordStore } from './control.svelte.ts';
+import { buildPromptAnswer, parseReplies } from './questions.ts';
 import {
 	AgentAccessFailure,
 	type AgentCommandEvent,
 	type AgentPrincipal,
+	type JobControl,
 	type JobPreview,
-	type JobStatus,
 	type JobView
 } from './protocol.ts';
 import {
 	buildJobView,
+	isFinalStatus,
 	jobTurn,
 	previewsFromEntry,
 	readUpdates,
@@ -36,6 +40,8 @@ export const MAX_PROMPT_LENGTH = 20_000;
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const PREVIEW_FILE_PATTERN = /^proto\/[^/\\]+\.html$/;
 const MAX_LISTED_JOBS = 50;
+/** Ogni consegna di un client comincia cosi': `agent:<clientId>:<chiave>`. */
+const DELIVERY_ROOT = 'agent:';
 
 export interface AgentProjectInfo {
 	id: string;
@@ -81,9 +87,41 @@ export interface AgentOriginInfo {
 
 export interface AgentSessionInfo extends JobSessionInput {
 	entries: readonly TranscriptEntry[];
+	title?: string | null;
+	/** Fornitore del modello in uso, per l'avviso sulla quota. */
+	provider?: string | null;
 }
 
-export type AgentNoticeAction = 'enqueued' | 'started' | 'cancelled' | 'aborted' | 'presented' | 'project_opened' | 'project_created';
+export interface AgentRoleInfo {
+	id: string;
+	label: string;
+	/** `provider/modello` configurato; assente se il ruolo eredita. */
+	model: string | null;
+}
+
+/** Quota di un fornitore senza dati dell'account (R-AGA-32). */
+export interface AgentQuotaProvider {
+	provider: string;
+	state: 'ok' | 'low' | 'exhausted';
+	remainingPercent: number | null;
+	windows: Array<{ label: string; remainingPercent: number; resetsAt: number | null }>;
+}
+
+export interface AgentQuotaInfo {
+	readAt: number | null;
+	providers: AgentQuotaProvider[];
+}
+
+export type AgentNoticeAction =
+	| 'enqueued'
+	| 'started'
+	| 'cancelled'
+	| 'aborted'
+	| 'presented'
+	| 'project_opened'
+	| 'project_created'
+	| 'control_taken'
+	| 'control_released';
 
 /** Progetto registrato in Studio (catalogo dei progetti gia' aperti almeno una volta). */
 export interface AgentKnownProject {
@@ -121,13 +159,27 @@ export interface AgentAccessContext {
 	projects(): AgentProjectInfo[];
 	lanes(projectId: string): AgentLaneInfo[];
 	/** Consegna idempotente nella coda vera, con avvio solo manuale. */
-	deliver(input: { projectPath: string; deliveryId: string; prompt: string }): Promise<{ taskId: string; created: boolean }>;
+	deliver(input: { projectPath: string; deliveryId: string; prompt: string; role?: string }): Promise<{ taskId: string; created: boolean }>;
+	/** Chi conduce ogni conversazione (R-AGA-25). */
+	control: Pick<AgentControlStore, 'entry' | 'assign' | 'takeByUser' | 'noteSend' | 'dropSend'>;
+	/** Ricevute dei lavori, su disco (R-AGA-30). */
+	records: Pick<AgentJobRecordStore, 'get' | 'put'>;
+	/** Chiude la domanda aperta; `false` se nel frattempo si e' gia' chiusa. */
+	answerPrompt(projectId: string, laneId: string, requestId: string, answer: PromptAnswer): Promise<boolean>;
+	/** Consenso sui file locali del worktree nuovo; l'esito e' quello dell'avvio. */
+	answerDispatch(projectId: string, confirmationId: string, accepted: string[]): Promise<void>;
+	/** Messaggio nella conversazione indicata, mai in una nuova. */
+	sendMessage(input: { projectId: string; laneId: string; sessionId: string; text: string; mode: 'steer' | 'follow_up' }): Promise<void>;
+	roles(): AgentRoleInfo[];
+	quota(): Promise<AgentQuotaInfo>;
+	/** Quota bassa o esaurita del fornitore, dai dati gia' letti da Studio. */
+	quotaAlert(provider: string | null | undefined): AgentQuotaProvider | null;
 	receipt(projectPath: string, deliveryId: string): { taskId: string; at: number } | undefined;
 	deliveries(prefix: string): Array<{ projectKey: string; deliveryId: string; taskId: string; at: number }>;
 	projectKey(projectPath: string): string;
 	task(projectPath: string, taskId: string): AgentTaskInfo | undefined;
 	origin(projectPath: string, taskId: string): AgentOriginInfo | undefined;
-	confirmationFor(projectId: string, taskId: string): { id: string; kind: string; message: string } | null;
+	confirmationFor(projectId: string, taskId: string): { id: string; kind: string; message: string; files?: string[] } | null;
 	/**
 	 * Dispatcher comune di Studio. `auto`: Principale se libera, worktree
 	 * nuovo se un altro agente ci lavora, blocco col motivo se e' ferma per
@@ -176,6 +228,14 @@ export interface AgentAccessContext {
 	reportResult(commandId: string, ok: boolean, error?: Record<string, unknown>, data?: unknown): Promise<void>;
 }
 
+/** Conversazione aperta in una corsia locale, con il lavoro del client se nasce da li'. */
+interface OpenConversation {
+	lane: AgentLaneInfo;
+	session: AgentSessionInfo;
+	sessionId: string;
+	jobId: string | null;
+}
+
 function text(args: Record<string, unknown>, key: string): string {
 	const value = args[key];
 	return typeof value === 'string' ? value.trim() : '';
@@ -188,44 +248,29 @@ function requireText(args: Record<string, unknown>, key: string): string {
 }
 
 function deliveryPrefix(client: AgentPrincipal): string {
-	return `agent:${client.id}:`;
+	return `${DELIVERY_ROOT}${client.id}:`;
+}
+
+/**
+ * Ultime due cartelle del percorso: distinguono due copie con lo stesso nome
+ * senza dire dove sta la home (R-AGA-34).
+ */
+function projectLocation(path: string | null): string | null {
+	return path ? path.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/') : null;
 }
 
 /** Avvii in corso per lavoro: un secondo «avvia» aspetta il primo (R-AGA-11). */
 const inflightStarts = new Map<string, Promise<unknown>>();
 const START_DESTINATIONS: Record<string, 'auto' | 'new_lane'> = { default: 'auto', new_worktree: 'new_lane' };
-/** Lavori di cui si ricordano destinazione ed esito: Studio resta aperto per giorni (RV11-21). */
-const MAX_REMEMBERED_JOBS = 200;
+/** Messaggi in volo, per chiave: un retry aspetta il primo invio (R-AGA-29). */
+const inflightSends = new Map<string, Promise<void>>();
 /**
  * Tetto di PNG (base64) + HTML statico in una risposta, sotto i 12 MB del
  * socket: oltre, l'HTML resta fuori e il PNG arriva comunque (RV11-20).
  */
 const SNAPSHOT_RESPONSE_BUDGET = 10 * 1024 * 1024;
 
-/** `Map` usata come LRU: inserire porta in coda, oltre il tetto esce il piu' vecchio. */
-function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
-	map.delete(key);
-	map.set(key, value);
-	while (map.size > MAX_REMEMBERED_JOBS) {
-		const oldest = map.keys().next();
-		if (oldest.done) break;
-		map.delete(oldest.value);
-	}
-}
-
 export function createAgentAccessHandler(ctx: AgentAccessContext) {
-	/** Destinazione decisa dal dispatcher per lavoro, per mostrarla anche dopo l'avvio. */
-	const dispatchChoices = new Map<string, DispatchChoice>();
-	/**
-	 * Esito del lavoro letto l'ultima volta con la sessione aperta. La
-	 * Principale apre una sessione nuova per ogni task: il lavoro precedente
-	 * perde la sessione viva ma conserva riepilogo e anteprime.
-	 */
-	const retainedResults = new Map<
-		string,
-		{ sessionId: string; summary: string; previews: JobPreview[]; final: { status: JobStatus; reason: string } | null }
-	>();
-
 	/** Spegnimento o revoca arrivati mentre il comando era in volo: niente effetti (RV11-19). */
 	async function stillAllowed(event: AgentCommandEvent): Promise<void> {
 		if (await ctx.commandAlive(event.commandId)) return;
@@ -272,6 +317,114 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			if (ctx.origin(delivery.projectKey, delivery.taskId)?.sessionId === sessionId) return true;
 		}
 		return false;
+	}
+
+	function controlOf(client: Pick<AgentPrincipal, 'id'>, sessionId: string | null | undefined): JobControl {
+		const entry = ctx.control.entry(sessionId);
+		if (!entry) return { owner: 'user', changedAt: null, takenByUser: false };
+		return {
+			owner: !entry.owner ? 'user' : entry.owner.clientId === client.id ? 'you' : 'other_client',
+			changedAt: entry.changedAt,
+			takenByUser: !entry.owner && entry.last.clientId === client.id
+		};
+	}
+
+	/** Va richiamato subito prima dell'effetto: l'utente puo' aver appena preso il controllo. */
+	function requireControl(client: AgentPrincipal, sessionId: string): void {
+		const control = controlOf(client, sessionId);
+		if (control.owner === 'you') return;
+		if (control.owner === 'other_client') {
+			throw new AgentAccessFailure('conflict', 'Another client is leading this conversation', { control });
+		}
+		throw new AgentAccessFailure(
+			'user_in_control',
+			control.takenByUser
+				? 'The user took control of this conversation in Studio. Tell them; take it back only if they ask you to'
+				: 'The user is leading this conversation in Studio. Call studio_take_control only if they ask you to continue it',
+			{ control }
+		);
+	}
+
+	/** Conversazione nata da un lavoro di un altro client: resta invisibile (R-AGA-28). */
+	function foreignSession(client: AgentPrincipal, sessionId: string): boolean {
+		const own = deliveryPrefix(client);
+		return ctx
+			.deliveries(DELIVERY_ROOT)
+			.some((delivery) => !delivery.deliveryId.startsWith(own) && ctx.origin(delivery.projectKey, delivery.taskId)?.sessionId === sessionId);
+	}
+
+	function jobOfSession(client: AgentPrincipal, project: AgentProjectInfo, sessionId: string): string | null {
+		if (!project.canonicalProjectPath) return null;
+		const key = ctx.projectKey(project.canonicalProjectPath);
+		return (
+			ctx
+				.deliveries(deliveryPrefix(client))
+				.find((delivery) => delivery.projectKey === key && ctx.origin(key, delivery.taskId)?.sessionId === sessionId)?.taskId ?? null
+		);
+	}
+
+	/** Corsie locali con una conversazione leggibile; il Laboratorio ha approvazioni sue. */
+	function conversations(client: AgentPrincipal, project: AgentProjectInfo) {
+		return ctx
+			.lanes(project.id)
+			.filter((lane) => lane.kind !== 'lab' && lane.status !== 'archived' && lane.status !== 'closed')
+			.flatMap((lane) => {
+				const session = ctx.session(project.id, lane.laneId);
+				return session?.sessionId && !foreignSession(client, session.sessionId)
+					? [{ lane, session, sessionId: session.sessionId }]
+					: [];
+			});
+	}
+
+	/** Conversazione indicata per `jobId` proprio o per `sessionId`, aperta in Studio. */
+	function openConversation(client: AgentPrincipal, project: AgentProjectInfo, args: Record<string, unknown>): OpenConversation {
+		localQueue(project);
+		const jobId = text(args, 'jobId');
+		let sessionId = text(args, 'sessionId');
+		if (Boolean(jobId) === Boolean(sessionId)) {
+			throw new AgentAccessFailure('invalid_request', 'Pass exactly one of jobId or sessionId');
+		}
+		if (jobId) {
+			const { queuePath } = ownedJob(client, project, jobId);
+			const origin = ctx.origin(queuePath, jobId);
+			if (!origin) throw new AgentAccessFailure('rejected', 'This job has no conversation yet');
+			sessionId = origin.sessionId;
+		}
+		const found = conversations(client, project).find((conversation) => conversation.sessionId === sessionId);
+		if (!found) {
+			throw new AgentAccessFailure('not_found', 'This conversation is not open in Studio; queue a new job to continue the work');
+		}
+		return { ...found, jobId: jobId || jobOfSession(client, project, sessionId) };
+	}
+
+	function conversationView(event: AgentCommandEvent, project: AgentProjectInfo, target: OpenConversation) {
+		const { lane, session, sessionId, jobId } = target;
+		const origin = {
+			sessionId,
+			laneId: lane.laneId,
+			laneTitle: lane.title,
+			branch: lane.branch,
+			launchedAt: 0,
+			title: session.title?.trim() || lane.title
+		};
+		const job = buildJobView({
+			hostId: event.hostId,
+			projectId: project.id,
+			projectName: project.name,
+			jobId: jobId ?? '',
+			receiptAt: null,
+			task: null,
+			starting: false,
+			confirmation: null,
+			origin,
+			lane: { laneId: lane.laneId, title: lane.title, branch: lane.branch, status: lane.status },
+			session,
+			prompts: ctx.prompts(project.id, lane.laneId),
+			completion: ctx.completion(sessionId),
+			control: controlOf(event.client, sessionId),
+			roots: [lane.workspacePath ?? '', project.canonicalProjectPath ?? '']
+		});
+		return { ...job, ref: { ...job.ref, jobId }, startedAt: null };
 	}
 
 	/**
@@ -323,10 +476,19 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (!origin?.laneId) return null;
 		const session = ctx.session(project.id, origin.laneId);
 		if (!session || session.sessionId !== origin.sessionId) return null;
-		return jobTurn(session);
+		// Una conversazione che il client conduce, o ha condotto, e' tutta del
+		// lavoro: i messaggi dopo il primo turno sono il suo seguito.
+		return ctx.control.entry(origin.sessionId) ? { ...session, turnEnded: false } : jobTurn(session);
 	}
 
-	function jobInput(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null): {
+	function jobInput(
+		client: Pick<AgentPrincipal, 'id'>,
+		hostId: string,
+		project: AgentProjectInfo,
+		queuePath: string,
+		jobId: string,
+		receiptAt: number | null
+	): {
 		input: JobInput;
 		origin: AgentOriginInfo | undefined;
 		session: AgentSessionInfo | null;
@@ -335,8 +497,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const origin = ctx.origin(queuePath, jobId);
 		const session = liveSession(project, origin);
 		const lane = laneOf(project, origin?.laneId ?? null);
-		const retained = retainedResults.get(jobId);
-		const choice = dispatchChoices.get(jobId);
+		const record = ctx.records.get(jobId);
+		const retained = !session && record && origin && record.sessionId === origin.sessionId ? record : null;
 		const input: JobInput = {
 			hostId,
 			projectId: project.id,
@@ -369,38 +531,94 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			// A turno chiuso una domanda aperta nella sessione e' di chi ha continuato.
 			prompts: origin?.laneId && session && !session.turnEnded ? ctx.prompts(project.id, origin.laneId) : [],
 			completion: origin ? ctx.completion(origin.sessionId) : null,
-			choice: choice ? { destination: choice.destination, reason: choice.reason } : null,
-			retained: !session && retained && retained.sessionId === origin?.sessionId ? retained : null
+			choice: record?.destinationReason ? { reason: record.destinationReason } : null,
+			retained: retained
+				? { ...retained, final: isFinalStatus(retained.status) ? { status: retained.status, reason: retained.reason } : null }
+				: null,
+			control: controlOf(client, origin?.sessionId),
+			roots: [lane?.workspacePath ?? origin?.workspacePath ?? '', queuePath]
 		};
 		return { input, origin, session };
 	}
 
-	/** Vista del lavoro con la sua sessione; ricorda l'esito finche' la sessione e' aperta. */
-	function resolve(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null) {
-		const { input, origin, session } = jobInput(hostId, project, queuePath, jobId, receiptAt);
-		const job = buildJobView(input);
-		if (session?.sessionId) {
-			remember(retainedResults, jobId, {
-				sessionId: session.sessionId,
-				summary: job.result?.summary ?? '',
-				previews: job.previews,
-				// Uno stato finale non torna «sconosciuto» quando la corsia passa al lavoro dopo.
-				final: job.final ? { status: job.status, reason: job.reason } : null
-			});
+	/**
+	 * Vista del lavoro con la sua sessione. Aggiorna la ricevuta su disco, che
+	 * vale quando la sessione non c'e' piu', e affida la conversazione al
+	 * client che l'ha avviata appena la sessione esiste (R-AGA-25).
+	 */
+	function resolve(
+		client: Pick<AgentPrincipal, 'id' | 'name'>,
+		hostId: string,
+		project: AgentProjectInfo,
+		queuePath: string,
+		jobId: string,
+		receiptAt: number | null
+	) {
+		const record = ctx.records.get(jobId);
+		const sessionId = ctx.origin(queuePath, jobId)?.sessionId;
+		if (sessionId && record?.converses && !ctx.control.entry(sessionId)) {
+			ctx.control.assign(sessionId, { clientId: client.id, clientName: client.name });
 		}
+		const { input, origin, session } = jobInput(client, hostId, project, queuePath, jobId, receiptAt);
+		const job = buildJobView(input);
+		ctx.records.put({
+			jobId,
+			clientId: client.id,
+			clientName: client.name,
+			converses: record?.converses ?? false,
+			projectId: project.id,
+			projectName: project.name,
+			title: job.title || record?.title || '',
+			sessionId: job.ref.sessionId,
+			laneId: job.ref.laneId,
+			status: job.status,
+			reason: job.reason,
+			summary: job.lastMessage,
+			previews: job.previews,
+			files: job.files,
+			destinationReason: record?.destinationReason ?? null,
+			createdAt: record?.createdAt ?? job.createdAt ?? Date.now(),
+			lastProgressAt: job.activity.lastProgressAt,
+			finishedAt: job.final ? (record?.finishedAt ?? job.result?.completedAt ?? Date.now()) : null
+		});
 		return { job, origin, session };
 	}
 
-	function view(hostId: string, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null): JobView {
-		return resolve(hostId, project, queuePath, jobId, receiptAt).job;
+	function view(event: AgentCommandEvent, project: AgentProjectInfo, queuePath: string, jobId: string, receiptAt: number | null): JobView {
+		return resolve(event.client, event.hostId, project, queuePath, jobId, receiptAt).job;
 	}
 
-	function findPreview(jobId: string, origin: AgentOriginInfo | undefined, session: AgentSessionInfo | null, previewId: string): JobPreview {
+	function patchRecord(jobId: string, patch: Partial<AgentJobRecord>): void {
+		const record = ctx.records.get(jobId);
+		if (record) ctx.records.put({ ...record, ...patch });
+	}
+
+	/**
+	 * Aggiorna le ricevute anche se nessun client sta leggendo: l'esito di un
+	 * lavoro deve restare quando la Principale passa subito al task dopo.
+	 */
+	function observe(hostId: string): void {
+		const byKey = new Map(
+			ctx
+				.projects()
+				.filter((project) => !project.remote && !project.external && project.canonicalProjectPath)
+				.map((project) => [ctx.projectKey(project.canonicalProjectPath!), project])
+		);
+		for (const delivery of ctx.deliveries(DELIVERY_ROOT)) {
+			const project = byKey.get(delivery.projectKey);
+			const record = ctx.records.get(delivery.taskId);
+			if (!project || !record) continue;
+			if (record.finishedAt !== null && !ctx.control.entry(record.sessionId)?.owner) continue;
+			resolve({ id: record.clientId, name: record.clientName }, hostId, project, project.canonicalProjectPath!, delivery.taskId, delivery.at);
+		}
+	}
+
+	function findPreview(jobId: string | null, origin: { sessionId: string } | undefined, session: AgentSessionInfo | null, previewId: string): JobPreview {
 		let preview: JobPreview | undefined;
 		if (!session) {
 			// Lavoro concluso la cui corsia e' passata ad altro: vale quello che si
 			// era letto con la sessione aperta, nient'altro.
-			const retained = retainedResults.get(jobId);
+			const retained = jobId ? ctx.records.get(jobId) : undefined;
 			preview =
 				retained && retained.sessionId === origin?.sessionId
 					? retained.previews.find((candidate) => candidate.previewId === previewId)
@@ -431,6 +649,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		return {
 			projectId: project.id,
 			name: project.name,
+			location: projectLocation(project.canonicalProjectPath),
 			open: true,
 			local: !project.remote,
 			queueable: !project.remote && !project.external && Boolean(project.canonicalProjectPath),
@@ -450,7 +669,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			const closed = ctx
 				.knownProjects()
 				.filter((known) => !openPaths.has(ctx.projectKey(known.path)))
-				.map((known) => ({ projectId: known.id, name: known.name, open: false }));
+				.map((known) => ({ projectId: known.id, name: known.name, location: projectLocation(known.path), open: false }));
 			return { scope: 'all', projects: [...visible.map(projectSummary), ...closed] };
 		}
 		return {
@@ -483,7 +702,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			const key = ctx.projectKey(known.path);
 			knownPaths.add(key);
 			if (openPaths.has(key) || !inScope(client, known.id) || !matches(known.name)) continue;
-			results.push({ projectId: known.id, name: known.name, open: false, state: 'closed' });
+			results.push({ projectId: known.id, name: known.name, location: projectLocation(known.path), open: false, state: 'closed' });
 		}
 		let root: string | null = null;
 		let truncated = false;
@@ -603,6 +822,10 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (referenceIssue) {
 			throw new AgentAccessFailure(referenceIssue.code, referenceIssue.message);
 		}
+		const role = text(args, 'role');
+		if (role && !ctx.roles().some((candidate) => candidate.id === role)) {
+			throw new AgentAccessFailure('invalid_request', `Unknown role '${role}'; read studio_list_roles`);
+		}
 		const deliveryId = `${deliveryPrefix(client)}${key}`;
 		// L'id del task nasce dalla sola consegna (client + chiave): la stessa
 		// chiave in un altro progetto darebbe due task con lo stesso id, e la
@@ -621,7 +844,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			}
 		}
 		await stillAllowed(event);
-		const delivered = await ctx.deliver({ projectPath: queuePath, deliveryId, prompt: rawPrompt });
+		const delivered = await ctx.deliver({ projectPath: queuePath, deliveryId, prompt: rawPrompt, ...(role ? { role } : {}) });
 		if (delivered.created) {
 			ctx.requestTaskTitle?.(delivered.taskId);
 			ctx.notify(client, project, 'enqueued', null);
@@ -631,7 +854,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			stage: 'persisted',
 			created: delivered.created,
 			autoStart: false,
-			job: view(event.hostId, project, queuePath, delivered.taskId, receipt?.at ?? null)
+			job: view(event, project, queuePath, delivered.taskId, receipt?.at ?? null)
 		};
 	}
 
@@ -648,7 +871,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		for (let running = inflightStarts.get(jobId); running; running = inflightStarts.get(jobId)) {
 			await running.catch(() => undefined);
 		}
-		const before = view(event.hostId, project, queuePath, jobId, delivery.at);
+		const before = view(event, project, queuePath, jobId, delivery.at);
 		if (before.ref.sessionId) return { outcome: 'already_started', destination: before.destination, job: before };
 		if (before.status === 'starting') return { outcome: 'starting', job: before };
 		if (before.confirmation) return { outcome: 'needs_confirmation', confirmation: before.confirmation, job: before };
@@ -660,16 +883,24 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		// della revoca sta dentro l'avvio registrato: fra il giro sugli avvii
 		// in volo e la registrazione non ci deve essere un `await`, o due
 		// richieste simultanee partirebbero entrambe (R-AGA-11).
+		// Chi avvia conduce: un lavoro accodato dal client ma avviato in Studio
+		// resta all'utente. Il segno serve anche dopo una conferma sui file.
+		patchRecord(jobId, { converses: event.client.scopes.includes('answer') });
 		const run = stillAllowed(event).then(() => ctx.runTask(project.id, jobId, destination));
 		inflightStarts.set(jobId, run);
 		let outcome: RunTaskOutcome | void;
 		try {
 			outcome = await run;
+		} catch (error) {
+			patchRecord(jobId, { converses: false });
+			throw error;
 		} finally {
 			inflightStarts.delete(jobId);
 		}
-		if (outcome?.kind === 'started' && outcome.choice) remember(dispatchChoices, jobId, outcome.choice);
-		const after = view(event.hostId, project, queuePath, jobId, delivery.at);
+		if (outcome?.kind === 'started' && outcome.choice) patchRecord(jobId, { destinationReason: outcome.choice.reason });
+		// Non partito: se poi lo avvia l'utente da Studio, lo conduce lui.
+		if (outcome?.kind !== 'started' && outcome?.kind !== 'needs_confirmation') patchRecord(jobId, { converses: false });
+		const after = view(event, project, queuePath, jobId, delivery.at);
 		if (!outcome) return { outcome: 'failed', message: 'Studio did not report the start outcome', job: after };
 		switch (outcome.kind) {
 			case 'started':
@@ -701,9 +932,163 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	async function getJob(event: AgentCommandEvent, project: AgentProjectInfo) {
 		const jobId = requireText(event.args, 'jobId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const { job, session } = resolve(event.hostId, project, queuePath, jobId, delivery.at);
+		const { job, session } = resolve(event.client, event.hostId, project, queuePath, jobId, delivery.at);
 		const read = readUpdates(event.args.cursor, ctx.bootId, session);
-		return { job, ...read };
+		return { job, quotaAlert: ctx.quotaAlert(session?.provider), ...read };
+	}
+
+	/** Tutte le conversazioni aperte, anche quelle avviate dall'utente (R-AGA-28). */
+	async function listConversations(event: AgentCommandEvent) {
+		const projectFilter = text(event.args, 'projectId');
+		const found = ctx
+			.projects()
+			.filter(
+				(project) =>
+					inScope(event.client, project.id) && (!projectFilter || project.id === projectFilter) && !project.remote && !project.external
+			)
+			.flatMap((project) =>
+				conversations(event.client, project)
+					.filter(({ session }) => session.entries.length > 0)
+					.map((conversation) => {
+						const jobId = jobOfSession(event.client, project, conversation.sessionId);
+						const job = conversationView(event, project, { ...conversation, jobId });
+						return {
+							ref: job.ref,
+							projectName: project.name,
+							title: job.title,
+							lane: job.lane,
+							status: job.status,
+							reason: job.reason,
+							attention: job.attention,
+							control: job.control,
+							activity: job.activity,
+							openQuestions: job.questions.length,
+							lastMessage: job.lastMessage.slice(0, 400)
+						};
+					})
+			);
+		return { conversations: found };
+	}
+
+	async function getConversation(event: AgentCommandEvent, project: AgentProjectInfo) {
+		const target = openConversation(event.client, project, event.args);
+		return {
+			conversation: conversationView(event, project, target),
+			quotaAlert: ctx.quotaAlert(target.session.provider),
+			...readUpdates(event.args.cursor, ctx.bootId, target.session)
+		};
+	}
+
+	async function takeControl(event: AgentCommandEvent, project: AgentProjectInfo) {
+		const { sessionId, lane } = openConversation(event.client, project, event.args);
+		await stillAllowed(event);
+		const before = controlOf(event.client, sessionId);
+		if (before.owner === 'you') return { outcome: 'already_yours', control: before };
+		if (before.owner === 'other_client') {
+			throw new AgentAccessFailure('conflict', 'Another client is leading this conversation', { control: before });
+		}
+		ctx.control.assign(sessionId, { clientId: event.client.id, clientName: event.client.name });
+		ctx.notify(event.client, project, 'control_taken', lane.laneId);
+		return { outcome: 'taken', control: controlOf(event.client, sessionId) };
+	}
+
+	async function releaseControl(event: AgentCommandEvent, project: AgentProjectInfo) {
+		const { sessionId, lane } = openConversation(event.client, project, event.args);
+		await stillAllowed(event);
+		requireControl(event.client, sessionId);
+		ctx.control.takeByUser(sessionId);
+		ctx.notify(event.client, project, 'control_released', lane.laneId);
+		return { outcome: 'released', control: { ...controlOf(event.client, sessionId), takenByUser: false } };
+	}
+
+	async function answerQuestion(event: AgentCommandEvent, project: AgentProjectInfo) {
+		const requestId = requireText(event.args, 'requestId');
+		const decide = event.args.decide === true;
+		const replies = event.args.answers === undefined && decide ? [] : parseReplies(event.args.answers);
+		const jobId = text(event.args, 'jobId');
+		if (jobId) {
+			// Il consenso sui file locali arriva prima della sessione: non c'e'
+			// ancora una conversazione da condurre, solo il lavoro del client.
+			const { queuePath, delivery } = ownedJob(event.client, project, jobId);
+			const job = view(event, project, queuePath, jobId, delivery.at);
+			if (job.confirmation?.confirmationId === requestId) {
+				const offered = job.confirmation.files ?? [];
+				const accepted = replies.flatMap((reply) => reply.selected);
+				if (decide || replies.length !== 1 || replies[0].id !== 'files' || replies[0].text) {
+					throw new AgentAccessFailure('invalid_request', "answers must be [{id: 'files', selected: [...]}]; an empty list copies nothing");
+				}
+				if (accepted.some((path) => !offered.includes(path))) {
+					throw new AgentAccessFailure('invalid_request', 'selected contains a file Studio did not offer');
+				}
+				await stillAllowed(event);
+				await ctx.answerDispatch(project.id, requestId, accepted);
+				return { outcome: 'answered', job: view(event, project, queuePath, jobId, delivery.at) };
+			}
+		}
+		const { lane, sessionId } = openConversation(event.client, project, event.args);
+		requireControl(event.client, sessionId);
+		const prompt = ctx
+			.prompts(project.id, lane.laneId)
+			.find((candidate) => candidate.requestId === requestId && (!candidate.sessionId || candidate.sessionId === sessionId));
+		if (!prompt) throw new AgentAccessFailure('not_found', 'This question is no longer open; read the conversation again');
+		const answer = buildPromptAnswer(prompt, replies, decide);
+		await stillAllowed(event);
+		requireControl(event.client, sessionId);
+		if (!(await ctx.answerPrompt(project.id, lane.laneId, requestId, answer))) {
+			throw new AgentAccessFailure('not_found', 'This question was closed before the answer arrived; read the conversation again');
+		}
+		return { outcome: 'answered', control: controlOf(event.client, sessionId) };
+	}
+
+	async function sendMessage(event: AgentCommandEvent, project: AgentProjectInfo) {
+		const message = requireText(event.args, 'text');
+		if (message.length > MAX_PROMPT_LENGTH) {
+			throw new AgentAccessFailure('invalid_request', `text exceeds ${MAX_PROMPT_LENGTH} characters`);
+		}
+		const key = requireText(event.args, 'idempotencyKey');
+		if (!KEY_PATTERN.test(key)) {
+			throw new AgentAccessFailure('invalid_request', 'idempotencyKey must be 1-128 characters of A-Z a-z 0-9 . _ : -');
+		}
+		const requested = text(event.args, 'whileBusy') || 'follow_up';
+		if (requested !== 'follow_up' && requested !== 'steer') {
+			throw new AgentAccessFailure('invalid_request', "whileBusy must be 'follow_up' or 'steer'");
+		}
+		const referenceIssue = validateAgentReferences(message, {
+			client: event.client,
+			projectId: project.id,
+			ownsSession: (sessionId) => ownsClientSession(event.client, sessionId),
+			taskProjectId
+		});
+		if (referenceIssue) throw new AgentAccessFailure(referenceIssue.code, referenceIssue.message);
+		const { lane, sessionId } = openConversation(event.client, project, event.args);
+		await stillAllowed(event);
+		const flight = `${sessionId}\u0000${key}`;
+		for (let running = inflightSends.get(flight); running; running = inflightSends.get(flight)) {
+			await running.catch(() => undefined);
+		}
+		// Da qui alla registrazione nessun `await`: due retry simultanei non
+		// devono trovare entrambi la chiave libera.
+		requireControl(event.client, sessionId);
+		const known = ctx.control.entry(sessionId)?.sends.find((send) => send.key === key);
+		if (known && known.text !== message) {
+			throw new AgentAccessFailure('conflict', 'idempotencyKey already used for a different message');
+		}
+		if (known) return { outcome: 'already_sent', control: controlOf(event.client, sessionId) };
+		if (ctx.prompts(project.id, lane.laneId).length > 0) {
+			throw new AgentAccessFailure('rejected', 'The agent is waiting for an answer: use studio_answer_question');
+		}
+		ctx.control.noteSend(sessionId, key, message);
+		const sending = ctx.sendMessage({ projectId: project.id, laneId: lane.laneId, sessionId, text: message, mode: requested });
+		inflightSends.set(flight, sending);
+		try {
+			await sending;
+		} catch (error) {
+			ctx.control.dropSend(sessionId, key);
+			throw error;
+		} finally {
+			inflightSends.delete(flight);
+		}
+		return { outcome: 'sent', control: controlOf(event.client, sessionId) };
 	}
 
 	async function listJobs(event: AgentCommandEvent) {
@@ -725,15 +1110,26 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			.reverse();
 		for (const delivery of deliveries) {
 			const project = byKey.get(delivery.projectKey)!;
-			jobs.push(view(event.hostId, project, project.canonicalProjectPath!, delivery.taskId, delivery.at));
+			jobs.push(view(event, project, project.canonicalProjectPath!, delivery.taskId, delivery.at));
 		}
 		return { jobs };
 	}
 
 	async function abort(event: AgentCommandEvent, project: AgentProjectInfo) {
+		if (text(event.args, 'sessionId')) {
+			if (!event.client.scopes.includes('start')) throw new AgentAccessFailure('forbidden', 'Stopping a conversation needs the start permission');
+			const { sessionId, lane } = openConversation(event.client, project, event.args);
+			await stillAllowed(event);
+			requireControl(event.client, sessionId);
+			await ctx.abortLane(project.id, lane.laneId);
+			ctx.notify(event.client, project, 'aborted', lane.laneId);
+			return { outcome: 'abort_requested', control: controlOf(event.client, sessionId) };
+		}
 		const jobId = requireText(event.args, 'jobId');
 		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const job = view(event.hostId, project, queuePath, jobId, delivery.at);
+		const job = view(event, project, queuePath, jobId, delivery.at);
+		// Un lavoro mai condotto (client senza `answer`) si ferma come prima.
+		if (job.ref.sessionId && ctx.control.entry(job.ref.sessionId)) requireControl(event.client, job.ref.sessionId);
 		if (job.final) throw new AgentAccessFailure('rejected', `Job already ${job.status}`, { job });
 		if (!job.ref.sessionId) {
 			if (job.status === 'starting') throw new AgentAccessFailure('rejected', 'Job is starting; read it again and abort once running');
@@ -741,24 +1137,35 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			await stillAllowed(event);
 			await ctx.deleteTask(project.id, jobId);
 			ctx.notify(event.client, project, 'cancelled', null);
-			return { outcome: 'cancelled', job: view(event.hostId, project, queuePath, jobId, delivery.at) };
+			return { outcome: 'cancelled', job: view(event, project, queuePath, jobId, delivery.at) };
 		}
 		if (!event.client.scopes.includes('start')) throw new AgentAccessFailure('forbidden', 'Stopping a running job needs the start permission');
 		if (!job.transcriptAvailable || !job.ref.laneId) {
 			throw new AgentAccessFailure('rejected', 'The job session is not running in Studio');
 		}
 		await stillAllowed(event);
+		if (ctx.control.entry(job.ref.sessionId)) requireControl(event.client, job.ref.sessionId);
 		await ctx.abortLane(project.id, job.ref.laneId);
 		ctx.notify(event.client, project, 'aborted', job.ref.laneId);
-		return { outcome: 'abort_requested', job: view(event.hostId, project, queuePath, jobId, delivery.at) };
+		return { outcome: 'abort_requested', job: view(event, project, queuePath, jobId, delivery.at) };
+	}
+
+	/** Anteprima di un lavoro proprio (`jobId`) o di una conversazione aperta (`sessionId`). */
+	function previewTarget(event: AgentCommandEvent, project: AgentProjectInfo) {
+		const previewId = requireText(event.args, 'previewId');
+		if (text(event.args, 'sessionId')) {
+			const { lane, session, sessionId, jobId } = openConversation(event.client, project, event.args);
+			const origin = { sessionId, laneId: lane.laneId, workspacePath: lane.workspacePath };
+			return { origin, preview: findPreview(jobId, origin, session, previewId) };
+		}
+		const jobId = requireText(event.args, 'jobId');
+		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
+		const { origin, session } = resolve(event.client, event.hostId, project, queuePath, jobId, delivery.at);
+		return { origin, preview: findPreview(jobId, origin, session, previewId) };
 	}
 
 	async function presentPreview(event: AgentCommandEvent, project: AgentProjectInfo) {
-		const jobId = requireText(event.args, 'jobId');
-		const previewId = requireText(event.args, 'previewId');
-		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const { origin, session } = resolve(event.hostId, project, queuePath, jobId, delivery.at);
-		const preview = findPreview(jobId, origin, session, previewId);
+		const { origin, preview } = previewTarget(event, project);
 		const lane = laneOf(project, origin?.laneId ?? null);
 		if (!origin?.laneId || !lane || (lane.status && lane.status !== 'active')) {
 			throw new AgentAccessFailure('not_found', 'The lane of this job is no longer open in Studio');
@@ -775,11 +1182,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	}
 
 	async function previewSnapshot(event: AgentCommandEvent, project: AgentProjectInfo) {
-		const jobId = requireText(event.args, 'jobId');
-		const previewId = requireText(event.args, 'previewId');
-		const { queuePath, delivery } = ownedJob(event.client, project, jobId);
-		const { origin, session } = resolve(event.hostId, project, queuePath, jobId, delivery.at);
-		const preview = findPreview(jobId, origin, session, previewId);
+		const { origin, preview } = previewTarget(event, project);
 		const lane = laneOf(project, origin?.laneId ?? null);
 		const cwd = lane?.workspacePath ?? origin?.workspacePath ?? null;
 		if (!cwd) throw new AgentAccessFailure('not_found', 'The lane workspace of this job is gone');
@@ -843,7 +1246,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		};
 	}
 
-	return async function handle(event: AgentCommandEvent): Promise<void> {
+	async function handle(event: AgentCommandEvent): Promise<void> {
 		try {
 			const projectId = text(event.args, 'projectId');
 			let data: Record<string, unknown> | undefined;
@@ -891,6 +1294,31 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				case 'close_project':
 					data = await closeProject(event);
 					break;
+				case 'list_conversations':
+					if (projectId) allowedProject(event.client, projectId);
+					data = await listConversations(event);
+					break;
+				case 'get_conversation':
+					data = await getConversation(event, allowedProject(event.client, projectId));
+					break;
+				case 'answer_question':
+					data = await answerQuestion(event, allowedProject(event.client, projectId));
+					break;
+				case 'send_message':
+					data = await sendMessage(event, allowedProject(event.client, projectId));
+					break;
+				case 'take_control':
+					data = await takeControl(event, allowedProject(event.client, projectId));
+					break;
+				case 'release_control':
+					data = await releaseControl(event, allowedProject(event.client, projectId));
+					break;
+				case 'list_roles':
+					data = { roles: ctx.roles() };
+					break;
+				case 'quota':
+					data = { ...(await ctx.quota()) };
+					break;
 				default:
 					throw new AgentAccessFailure('unsupported', `Unknown operation '${String(event.op)}'`);
 			}
@@ -902,11 +1330,15 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 					: { code: 'failed', message: error instanceof Error ? error.message : String(error), outcome: 'unknown' };
 			await ctx.reportResult(event.commandId, false, withoutReadDetails(event.client, failure));
 		}
-	};
+	}
+
+	return Object.assign(handle, { observe });
 }
 
 /** Campi del lavoro visibili anche senza `read`: riferimenti ed esito. */
-const JOB_FIELDS_WITHOUT_READ: Record<string, true> = { ref: true, status: true, reason: true, attention: true, final: true, destination: true };
+const JOB_FIELDS_WITHOUT_READ: Record<string, true> = {
+	ref: true, status: true, reason: true, attention: true, final: true, destination: true, control: true
+};
 
 /**
  * Campi dell'anteprima visibili anche senza `read`: riferimento ed esito del

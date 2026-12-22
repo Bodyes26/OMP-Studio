@@ -269,6 +269,87 @@ describe('Diario: documenti e righe scritte a mano', () => {
 	});
 });
 
+describe('Decisioni: ricerca, nomi e validita\'', () => {
+	const run = (params: Parameters<typeof runProjectDocs>[1], now = NOW) => runProjectDocs(root, params, 'abcdef12-0000', now);
+
+	it('trova una decisione che sta solo nei registri fuori dal diario (DEC-001)', () => {
+		const manifest = initProject(root, 'repo', NOW).manifest;
+		write('docs/requisiti/coda.md', '# Coda\n\n| COD-001 | Riordino manuale con trascinamento |\n');
+		write('docs/altro.md', '# Altro\n\nRiordino manuale con trascinamento\n');
+		const hits = searchDocs(root, manifest, 'riordino trascinamento');
+		assert.deepEqual(hits.map((h) => `${h.rel}:${h.line}`), ['docs/requisiti/coda.md:3']);
+	});
+
+	it('una riga con una sola parola su quattro non e\' un risultato', () => {
+		const manifest = initProject(root, 'repo', NOW).manifest;
+		appendDiary(root, manifest, 'Riordino degli appunti', 'sessione e', NOW);
+		assert.equal(searchDocs(root, manifest, 'riordino manuale coda trascinamento').length, 0);
+	});
+
+	it('cerca anche col nome precedente, nei due sensi, e dice quale (DEC-002)', async () => {
+		const manifest = initProject(root, 'repo', NOW).manifest;
+		appendDiary(root, manifest, 'Il worktree si chiude da solo', 'sessione e', NOW);
+		appendDiary(root, manifest, 'Nuovo planet nel cielo', 'sessione e', NOW);
+		await run({ action: 'names', query: 'Corsia', text: 'worktree, lane' });
+		await run({ action: 'names', query: 'corsia', text: 'Lane, ramo di lavoro' });
+		assert.match(read('docs/progetto/nomi.md'), /^- Corsia: worktree, lane, ramo di lavoro$/m);
+		const hits = searchDocs(root, manifest, 'corsia');
+		assert.equal(hits.length, 1, '«lane» non vale dentro «planet»');
+		assert.equal(hits[0].via, 'worktree');
+		assert.equal(searchDocs(root, manifest, 'worktree')[0].via, undefined);
+		appendDiary(root, manifest, 'La corsia resta aperta', 'sessione e', NOW);
+		assert.ok(searchDocs(root, manifest, 'worktree').some((h) => h.via === 'Corsia'));
+	});
+
+	it('mostra ambito, scadenza passata e decisione che la supera, senza toccare il testo (DEC-003)', async () => {
+		const manifest = initProject(root, 'repo', NOW).manifest;
+		await run({ action: 'update', doc: 'decisioni', text: 'Deroga: copia manuale dei file', scope: 'Windows', review: '2026-10-01' });
+		let [hit] = searchDocs(root, manifest, 'deroga copia', 20, NOW);
+		assert.equal(hit.scope, 'Windows');
+		assert.equal(hit.reviewDue, true);
+		assert.equal(searchDocs(root, manifest, 'deroga copia', 20, new Date(2026, 8, 30))[0].reviewDue, undefined);
+
+		const done = await run({ action: 'annotate', doc: 'decisioni', query: 'copia manuale dei file', supersededBy: 'copia automatica' });
+		assert.ok(!done.isError);
+		assert.match(read(manifest.docs.decisioni), /Deroga: copia manuale dei file .*\[superata da: copia automatica, 2026-10-08\]|Deroga: copia manuale dei file .*\[superseded by: copia automatica, 2026-10-08\]/);
+		[hit] = searchDocs(root, manifest, 'deroga copia', 20, NOW);
+		assert.match(hit.supersededBy ?? '', /copia automatica/);
+		assert.match((await run({ action: 'search', query: 'deroga copia' })).content[0].text, /↳ .*copia automatica/);
+	});
+
+	it('riconosce lo stato scritto a mano in testa alla sezione', () => {
+		const manifest = initProject(root, 'repo', NOW).manifest;
+		write('docs/requisiti/decisioni.md', '# R\n\n## Promozione\n\n**Stato (2026-12-01):** superato da S11-R1. Resto.\n\nLa candidate si promuove.\n\n## Altra\n\nLa candidate resta.\n');
+		const hits = searchDocs(root, manifest, 'candidate');
+		assert.equal(hits.find((h) => h.section === 'Promozione')?.supersededNote, 'superato da S11-R1');
+		assert.equal(hits.find((h) => h.section === 'Altra')?.supersededNote, undefined);
+	});
+
+	it('non annota se il testo e\' ambiguo, in tabella o fuori dai documenti', async () => {
+		initProject(root, 'repo', NOW);
+		write('docs/requisiti/x.md', '# X\n\nScelta ripetuta qui\n\nScelta ripetuta qui\n\n| Riga di tabella unica |\n');
+		write('src/codice.md', 'Testo fuori dai documenti\n');
+		const before = read('docs/requisiti/x.md');
+		for (const [doc, query] of [
+			['docs/requisiti/x.md', 'Scelta ripetuta'],
+			['docs/requisiti/x.md', 'Riga di tabella'],
+			['src/codice.md', 'Testo fuori dai'],
+			['../fuori.md', 'Testo fuori dai']
+		]) {
+			assert.equal((await run({ action: 'annotate', doc, query, scope: 'Windows' })).isError, true, `${doc} ${query}`);
+		}
+		assert.equal(read('docs/requisiti/x.md'), before);
+	});
+
+	it('una nota non fa passare per modificata a mano la sezione dell\'agente', async () => {
+		initProject(root, 'repo', NOW);
+		await run({ action: 'update', doc: 'decisioni', mode: 'add_section', section: 'Archivio', text: 'Usiamo SQLite per lo storico' });
+		await run({ action: 'annotate', doc: 'decisioni', query: 'Usiamo SQLite', scope: 'macOS' });
+		const replaced = await run({ action: 'update', doc: 'decisioni', mode: 'replace_section', section: 'Archivio', text: 'Nuovo testo' });
+		assert.ok(!replaced.isError);
+	});
+});
+
 describe('Diario: fuori o dentro git', () => {
 	it('sposta i file di default e lascia al loro posto quelli mappati', () => {
 		write('docs/DECISIONS.md', '# Decisioni\n');

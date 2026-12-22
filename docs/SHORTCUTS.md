@@ -67,7 +67,8 @@ Le scorciatoie globali catturate dall'app vivono dietro il modificatore **`Ctrl+
 | `Ctrl+F4` | Editor | Chiude il file corrente |
 | `Click destro` / `Menu` / `Shift+F10` | Tessera progetto | Apre il pannello del progetto e lo tiene fissato (al posto del menu della WebView) |
 | `Click destro` / `Menu` / `Shift+F10` | Campi di testo / Input | Apre il menu contestuale di modifica (Annulla, Ripeti, Taglia, Copia, Incolla, Seleziona tutto) |
-| `Click destro` / `Menu` / `Shift+F10` | Editor di codice | Apre il menu contestuale Monaco (Annulla, Ripeti, Taglia, Copia, Incolla, Seleziona tutto, Salva, Diff) |
+| `Shift+F12` | Editor di codice | Trova usi: cerca nel progetto il nome sotto il cursore e mostra i risultati al posto dell'albero |
+| `Click destro` / `Menu` / `Shift+F10` | Editor di codice | Apre il menu contestuale Monaco (Chiedi all'agente, Trova usi, Annulla, Ripeti, Taglia, Copia, Incolla, Seleziona tutto, Salva, Diff) |
 | `Click destro` / `Menu` / `Shift+F10` | Schede aperte (Tab) | Apre il menu della scheda (Salva, Diff, Copia percorso, Mostra in Esplora file/Finder, Chiudi, Chiudi gli altri) |
 | `Click destro` / `Menu` / `Shift+F10` | Albero dei file (File/Cartella/Radice) | Apre il menu del file o della cartella (Nuovo file/cartella, Aggiorna, Apri nel terminale, Mostra nel file manager, Rinomina, Sposta nel Cestino) |
 | `Click destro` / `Menu` / `Shift+F10` | Terminale PTY | Apre il menu contestuale del terminale (Copia, Incolla, Seleziona tutto, Pulisci visualizzazione) |

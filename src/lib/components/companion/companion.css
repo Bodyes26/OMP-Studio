@@ -454,6 +454,45 @@
 	overflow: hidden;
 	min-width: 0;
 	align-self: stretch;
+	position: relative;
+}
+
+/* Sovrapposta e non nel flusso: comparendo non deve spostare nessuna riga. */
+.rail-arrivals {
+	position: absolute;
+	bottom: 34px;
+	left: 50%;
+	translate: -50% 0;
+	z-index: 1;
+	padding: 4px 12px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-full);
+	background: var(--bg-overlay);
+	box-shadow: var(--shadow-overlay);
+	color: var(--ink);
+	font: inherit;
+	font-size: var(--text-caption);
+	cursor: pointer;
+}
+
+.rail-arrivals:hover {
+	background: var(--bg-hover);
+}
+
+.rail-arrivals:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.priority-project.gone,
+.working-row.gone,
+.global-queue-item.gone {
+	opacity: 0.55;
+}
+
+.priority-project.gone {
+	cursor: default;
+	background: transparent;
 }
 
 .priority-rail > .rail-section:not(.global-queue):not(.parked-section) {

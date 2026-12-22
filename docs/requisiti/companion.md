@@ -1,0 +1,39 @@
+# Companion — registro dei requisiti
+
+**Origine:** task S76, S77, S78 (schede C47, M751–M757, M759, M761, M762). **Approvazione:** questionario del 2026-12-22.
+
+## Fonti
+
+- **F1 — Uso reale, 2026-12-22:** «ho sempre quella finestra companion sul monitor […] ci scrivo quello che mi hanno detto collegandolo subito al progetto. Così poi è salvato come task» e «mi permette di rispondere immediatamente senza […] mettere focus su studio. I due utilizzi principali sono questi: quindi salvare velocemente e scrivere e rispondere velocemente.»
+- **F2 — Allineamento:** «Possiamo portare le ultime modifiche che abbiamo fatto all'ASK […] e al Composer per renderli pari pari.»
+- **F3 — Da leggere:** «leggo la chat da studio. E comunque mi rimane nel companion come da leggere. […] lì devo andare a cliccare OK, è un po' una noia.»
+- **F4 — Progetti chiusi:** «se non ho il progetto aperto su studio, non posso salvare il task dalla companion».
+- **F5 — Questionario:** elenco fermo «sì»; ritiro notifiche «Mac e Windows»; silenzio «solo progetto»; S78 eliminato.
+
+## Requisiti
+
+| ID | Stato | Requisito | Scenario | Fonte |
+| --- | --- | --- | --- | --- |
+| CPN-001 | attivo | Una risposta letta in Studio non resta «da leggere» nel Companion, e «OK» nel Companion vale in Studio. Una risposta senza fine turno registrato (sessione ripresa, turno interrotto) non è da leggere, come in Studio. | Turno concluso con Studio in secondo piano, poi lettura in chat: la riga sparisce senza «OK». | F3 |
+| CPN-002 | attivo | Un task si salva anche in un progetto locale chiuso, scelto con `#`. Il progetto non si apre. Un nome uguale preferisce il progetto aperto; un nome citato nel testo senza `#` non sceglie mai un progetto chiuso. | Studio con A aperto e B chiuso: `#B` + testo → task nella coda di B, visibile all'apertura. | F4 |
+| CPN-003 | attivo | Con puntatore o tastiera sull'elenco le righe restano ferme: lo stato si aggiorna, una voce chiusa si disattiva sul posto, i nuovi si contano a parte. Le righe si riordinano all'uscita o dopo 8 secondi senza movimento. | Mouse sulla riga B, si chiude A e arriva C: B resta sotto il puntatore, A è disattivata, compare «1 arrivo». | F5, C47 |
+| CPN-004 | attivo | La notifica di una domanda si ritira quando la domanda è chiusa, da qualunque dispositivo, su macOS e Windows. Le altre notifiche del progetto restano. Una domanda chiusa prima dell'invio non notifica. | Domanda notificata, risposta dal telefono: la notifica sparisce. | F5, M755 |
+| CPN-005 | attivo | «Silenzia questo progetto» ferma notifiche di sistema e lampeggio per tutte le copie, su questa macchina, finché non si riattiva. Domande ed esiti restano visibili e contati. | Progetto silenziato con domanda: badge e Companion la mostrano, nessuna notifica. | F5, M762 |
+| CPN-006 | attivo | I due composer del Companion hanno la palette `@` della chat e le immagini come nella chat; la risposta accetta immagini. Le immagini di una domanda si ingrandiscono. | Incollare uno screenshot nella risposta e inviarlo; citare un simbolo in un nuovo task. | F2 |
+
+## Esclusi
+
+- 2026-12-22, S77: statistiche delle interruzioni (M751), sala d'attesa (M753), «non ora» (M756), riepilogo al rientro (M759).
+- 2026-12-22, S78: ascolto e risposta a voce (M757).
+- 2026-12-22, S76: ritardo della notifica durante la scrittura (M752) e riassunto prima della domanda (M761).
+
+## Verifica
+
+| Data | ID | Scenario ed esito |
+| --- | --- | --- |
+| 2026-12-22 | CPN-001, CPN-003 | `test/companion-list.test.ts` superato. Companion vero nel browser con dati simulati: riga ferma, voce chiusa disattivata, arrivo contato, riordino all'uscita; risposta letta che sparisce; «OK» inviato alla finestra principale. |
+| 2026-12-22 | CPN-002 | Stesso test: omonimi, nome in una frase, incolla. Nel browser: `#` su progetto chiuso, task scritto nella sua coda con immagine e avvio manuale. |
+| 2026-12-22 | CPN-004 | `test/notification-withdraw.test.ts` e test Rust `project_notifications` superati. Su macOS 27.3 due notifiche reali inviate da un programma di prova: ritirata solo quella indicata. Codice Windows non compilato. |
+| 2026-12-22 | CPN-005 | Stesso test: nessuna notifica, conteggio invariato, riattivazione. Voce e campanella provate nel browser. |
+| 2026-12-22 | CPN-006 | Nel browser: immagine nel testo, palette `@`, risposta con sola immagine, ingrandimento ed Esc. |
+| — | Tutti | Da provare nell'app sulla Nightly, soprattutto su Windows. |

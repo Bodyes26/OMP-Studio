@@ -366,10 +366,13 @@
 			if (!isCaptureTarget(rootEl)) return;
 			session.flashNotice('error',String((event as CustomEvent).detail || ''));
 		}
+		const focusFromEditor = () => focus();
+		window.addEventListener('studio-focus-composer',focusFromEditor);
 		window.addEventListener('studio-quote',quote);
 		window.addEventListener('studio-capture',capture);
 		window.addEventListener('studio-capture-error',captureError);
 		return () => {
+			window.removeEventListener('studio-focus-composer',focusFromEditor);
 			window.removeEventListener('studio-quote',quote);
 			window.removeEventListener('studio-capture',capture);
 			window.removeEventListener('studio-capture-error',captureError);

@@ -16,6 +16,8 @@ export interface LocalProjectRef {
 	name: string;
 	label?: string;
 	path?: string;
+	/** Registrato ma non aperto: lo sceglie solo un `#` esplicito (CPN-002). */
+	closed?: boolean;
 }
 
 export interface LocalDirectiveRef {
@@ -118,9 +120,11 @@ function resolveProjectCandidates(
 		}
 	}
 
-	if (exactMatches.length > 0) return exactMatches;
-	if (prefixMatches.length > 0) return prefixMatches;
-	return substringMatches;
+	const candidates =
+		exactMatches.length > 0 ? exactMatches : prefixMatches.length > 0 ? prefixMatches : substringMatches;
+	// Stesso nome aperto e chiuso: vale quello su cui si sta lavorando.
+	const open = candidates.filter((p) => !p.closed);
+	return open.length > 0 ? open : candidates;
 }
 
 /**
@@ -297,6 +301,9 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 		const matchedByWholeWord: LocalProjectRef[] = [];
 
 		for (const p of projects) {
+			// «generale» o «laboratorio» in una frase non spediscono il task in
+			// un progetto che non e' nemmeno aperto.
+			if (p.closed) continue;
 			const candidateNames: string[] = [];
 			if (p.name && p.name.trim().length > 1) candidateNames.push(p.name.trim());
 			if (p.label && p.label.trim().length > 1) candidateNames.push(p.label.trim());

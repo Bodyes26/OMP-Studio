@@ -23,7 +23,7 @@ export interface ProjectDocsManifest {
 export const MANIFEST_REL = '.omp/progetto.json';
 
 /** Token nel prompt per ogni turno: la riga aggiunta dall'estensione (stima). */
-export const PROMPT_LINE_TOKENS = 60;
+export const PROMPT_LINE_TOKENS = 85;
 
 function toPosix(path: string): string {
 	return path.replace(/\\/g, '/');
@@ -167,13 +167,71 @@ export function chunkMarkdown(rel: string, md: string): DocChunk[] {
 	return chunks;
 }
 
+/** File dei nomi precedenti (DEC-002), come `namesRel` dell'estensione. */
+export function namesRel(manifest: ProjectDocsManifest): string {
+	return defaultManifest(manifest.storage).docs.scopo.replace(/[^/]+$/, 'nomi.md');
+}
+
+/** Decisioni e requisiti tenuti fuori dai documenti del diario (DEC-001). */
+export function isDecisionFile(rel: string): boolean {
+	return /\.(?:md|markdown)$/i.test(rel) &&
+		(rel.startsWith('docs/') || !rel.includes('/')) &&
+		/(decision|(?:^|\/)adrs?\/|requisit|requirement)/i.test(rel);
+}
+
+export interface NameGroup {
+	current: string;
+	previous: string[];
+}
+
+/** Righe `- Nome attuale: nome vecchio, altro nome`. */
+export function parseNames(md: string): NameGroup[] {
+	const groups: NameGroup[] = [];
+	for (const line of md.split(/\r?\n/)) {
+		const match = /^\s*[-*]\s+([^:]+):\s*(.+)$/.exec(line.replace(/[*`]{1,2}([^*`]+)[*`]{1,2}/g, '$1'));
+		if (!match) continue;
+		const previous = match[2].split(',').map((name) => name.trim()).filter(Boolean);
+		if (previous.length > 0) groups.push({ current: match[1].trim(), previous });
+	}
+	return groups;
+}
+
+function fold(text: string): string {
+	return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+/** Domanda con gli altri nomi delle cose che cita: i testi vecchi usano quelli. */
+export function expandNames(question: string, groups: readonly NameGroup[]): string {
+	const asked = ` ${fold(question).replace(/[^\p{L}\p{N}_-]+/gu, ' ')} `;
+	const extra = groups.flatMap((group) => {
+		const all = [group.current, ...group.previous];
+		return all.some((name) => asked.includes(` ${fold(name)} `)) ? all : [];
+	});
+	return extra.length > 0 ? `${question} (${extra.join(', ')})` : question;
+}
+
 function words(text: string): string[] {
-	return text
-		.toLowerCase()
-		.normalize('NFD')
-		.replace(/[\u0300-\u036f]/g, '')
+	return fold(text)
 		.split(/[^\p{L}\p{N}]+/u)
 		.filter((w) => w.length >= 4);
+}
+
+const ASK_PIECE_CHARS = 2000;
+
+/** I registri sono tabelle lunghe in una sola sezione: si dividono fra le righe. */
+function splitBody(body: string): string[] {
+	if (body.length <= ASK_PIECE_CHARS) return [body];
+	const pieces: string[] = [];
+	let piece = '';
+	for (const line of body.split('\n')) {
+		if (piece && piece.length + line.length > ASK_PIECE_CHARS) {
+			pieces.push(piece);
+			piece = '';
+		}
+		piece += piece ? `\n${line}` : line;
+	}
+	if (piece.trim()) pieces.push(piece);
+	return pieces;
 }
 
 /**
@@ -191,12 +249,15 @@ export function buildAskContext(
 	let order = 0;
 	for (const file of files) {
 		for (const chunk of chunkMarkdown(file.rel, file.text)) {
-			const ws = words(`${chunk.heading} ${chunk.body}`);
-			let score = 0;
-			for (const w of ws) if (q.has(w)) score += 1;
-			// Le voci recenti del diario contano sempre un po': «cosa e' successo» spesso non ripete le parole.
-			if (file.diary) score += 0.5;
-			scored.push({ chunk, score, order: order++ });
+			for (const body of splitBody(chunk.body)) {
+				// Parole distinte: una sezione lunga non deve vincere solo perche' le ripete.
+				const found = new Set(words(`${chunk.heading} ${body}`));
+				let score = 0;
+				for (const w of q) if (found.has(w)) score += 1;
+				// Le voci recenti del diario contano sempre un po': «cosa e' successo» spesso non ripete le parole.
+				if (file.diary) score += 0.5;
+				scored.push({ chunk: { ...chunk, body }, score, order: order++ });
+			}
 		}
 	}
 	const picked = scored

@@ -31,6 +31,10 @@
 	import TurnHeadsUp from './TurnHeadsUp.svelte';
 	import { isHeadsUpToolEntry, type TurnHeadsUp as TurnHeadsUpData } from '../turnHeadsUp';
 	import { headsUpSeen } from '../headsUpSeen.svelte';
+	import TurnReview from './TurnReview.svelte';
+	import { turnReviews } from '../turnReview.svelte';
+	import { locateQuote, type ReviewEvidence, type ReviewPoint, type TodoGaps } from '../turnReview';
+	import { agentUiHooks } from '../ui-context';
 	import CompactionRow from './CompactionRow.svelte';
 	import NoticeRow from './NoticeRow.svelte';
 	import RetryRow from './RetryRow.svelte';
@@ -413,6 +417,29 @@
 		}
 		if (!candidate || headsUpSeen.isSeen(session.sessionId, candidate.text)) return undefined;
 		return candidate;
+	}
+
+	const uiHooks = agentUiHooks();
+
+	/** Lista di lavoro incompleta (CRI-005): le voci aperte contano solo sull'ultimo turno. */
+	function todoGapsFor(userEntryId: number | null | undefined, isLastTurn: boolean): TodoGaps | null {
+		const gaps = transcriptIndex.todoGapsByTurn(session.entries).get(userEntryId ?? -1);
+		if (!gaps) return null;
+		const open = isLastTurn ? gaps.open : [];
+		return open.length + gaps.dropped.length > 0 ? { open, dropped: gaps.dropped } : null;
+	}
+
+	function gotoReviewEvidence(item: ReviewEvidence) {
+		if (item.path) {
+			uiHooks.openFile(item.path);
+			return;
+		}
+		const entry = session.entries.find((candidate: TranscriptEntry) => candidate.kind === 'tool' && candidate.toolCallId === item.toolCallId);
+		gotoHeadsUpTarget(entry?.id ?? null);
+	}
+
+	function gotoReviewQuote(point: ReviewPoint) {
+		gotoHeadsUpTarget(locateQuote(session.entries, point));
 	}
 
 	function gotoHeadsUpTarget(entryId: number | null) {
@@ -1048,7 +1075,28 @@
 						onDismiss={() => headsUpSeen.markSeen(session.sessionId, hu.text)}
 					/>
 				{/if}
-				<TurnFooter data={footer} />
+				<!-- Il controllo costa una chiamata: solo dove si lavora, non nei cassetti di sola lettura. -->
+				{@const reviewTurn =
+					uiHooks.branch && footer.assistantText && typeof footer.userTranscriptId === 'number'
+						? { userEntryId: footer.userTranscriptId, assistantTs: footer.assistantTs ?? null }
+						: null}
+				{@const review = reviewTurn ? turnReviews.get(session, reviewTurn) : null}
+				{@const gaps = todoGapsFor(footer.userTranscriptId, i === displayItems.length - 1)}
+				<TurnFooter
+					data={footer}
+					reviewing={review?.status === 'running'}
+					onReview={reviewTurn ? () => void turnReviews.run(session, reviewTurn) : undefined}
+				/>
+				{#if review || gaps}
+					<TurnReview
+						{review}
+						{gaps}
+						onEvidence={gotoReviewEvidence}
+						onQuote={gotoReviewQuote}
+						onName={(path, line) => uiHooks.openFile(path, line)}
+						onClose={() => reviewTurn && turnReviews.dismiss(session, reviewTurn)}
+					/>
+				{/if}
 			{/if}
 		{/each}
 		{#if historyPending}

@@ -5,6 +5,7 @@
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
+	import { notificationManager } from '#lib/stores/notifications.svelte.ts';
 	import { companionStore } from '#lib/stores/companion.svelte.ts';
 	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { gitDiffStore } from '#lib/stores/gitDiff.svelte.ts';
@@ -40,7 +41,7 @@
 	import {
 		IconArrowLeft, IconArrowRight, IconChevronLeft, IconChevronRight,
 		IconClose, IconCopy, IconGhost, IconLab, IconGitBranch, IconPlus,
-		IconQueue, IconFolderOpen, IconEyeOff, IconCheck
+		IconQueue, IconFolderOpen, IconEyeOff, IconCheck, IconBell, IconBellOff
 	} from '#lib/icons.ts';
 
 	interface Props {
@@ -589,6 +590,13 @@
 						{#if canGit}<button class="menu-row" onclick={() => void navigate('git')}><IconGitBranch /><span>{m.project_tabs_core_git()}</span>{#if upstream && (upstream.behind || upstream.ahead)}<small>{upstream.behind ? `↓ ${upstream.behind}` : ''} {upstream.ahead ? `↑ ${upstream.ahead}` : ''}</small>{/if}<IconChevronRight /></button>{/if}
 						{#if hasWorkspace}<button class="menu-row" onclick={() => void navigate('lanes')}><IconLab /><span>{m.project_tabs_core_lanes()}</span>{#if lanes.length}<small>{lanes.length}</small>{/if}<IconChevronRight /></button><button class="menu-row" onclick={() => { const path = project.canonicalProjectPath; const machine = project.machineId ?? LOCAL_MACHINE; closePanel(); automationsStore.open(path ?? undefined, machine); }}><IconAutomation /><span>{m.l10n_cmp_project_automations()}</span></button>{/if}
 						{#if isDraft}<button class="menu-row" onclick={() => void navigate('associate')}><IconFolderOpen /><span>{m.lab_lane_associate_project()}</span><IconChevronRight /></button>{/if}
+						{#if hasWorkspace}
+							{@const muted = notificationManager.isMuted(project.id)}
+							<button class="menu-row" onclick={() => notificationManager.setMuted(project.id, !muted)}>
+								{#if muted}<IconBell />{:else}<IconBellOff />{/if}
+								<span>{muted ? m.project_popover_unmute() : m.project_popover_mute()}<small class="row-hint">{m.project_popover_mute_hint()}</small></span>
+							</button>
+						{/if}
 						<div class="divider"></div>
 						<div class="reorder-row"><span>{m.project_tabs_core_order()}</span><Tooltip text={manualOrder ? m.project_popover_shift_left() : m.project_tabs_core_manual_order()}><button class="icon-button" disabled={!manualOrder || position <= 0} onclick={() => void shift(-1)} aria-label={m.project_popover_shift_left_aria()}><IconArrowLeft /></button></Tooltip><Tooltip text={manualOrder ? m.project_popover_shift_right() : m.project_tabs_core_manual_order()}><button class="icon-button" disabled={!manualOrder || position < 0 || position >= projectOrder.list.length - 1} onclick={() => void shift(1)} aria-label={m.project_popover_shift_right_aria()}><IconArrowRight /></button></Tooltip></div>
 						{#if onlyHere || !hasWorkspace}

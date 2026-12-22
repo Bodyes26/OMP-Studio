@@ -9,7 +9,10 @@
  */
 
 import type { TranscriptEntry, ToolEntry, AssistantEntry } from '#lib/agent/session.svelte.ts';
+import { editedPaths } from '#lib/agent/turnHeadsUp.ts';
+import { questionContext, questionFields, type QuestionSource } from './questions.ts';
 import type {
+	JobControl,
 	JobPreview,
 	JobQuestion,
 	JobStatus,
@@ -22,6 +25,7 @@ export const MAX_SUMMARY_CHARS = 4000;
 export const MAX_UPDATE_TEXT_CHARS = 1000;
 export const MAX_UPDATES_PER_READ = 50;
 export const PREVIEW_TOOL = 'studio_preview';
+const MAX_FILES = 100;
 
 /** Task ancora in coda, come lo vede il lavoro. */
 export interface JobTaskInput {
@@ -54,12 +58,9 @@ export interface JobSessionInput {
 	entries: readonly TranscriptEntry[];
 }
 
-export interface JobPromptInput {
+export interface JobPromptInput extends QuestionSource {
 	requestId: string;
-	method: string;
-	title: string;
 	message?: string;
-	options: string[];
 	sessionId?: string | null;
 }
 
@@ -71,20 +72,30 @@ export interface JobInput {
 	receiptAt: number | null;
 	task: JobTaskInput | null;
 	starting: boolean;
-	confirmation: { id: string; kind: string; message: string } | null;
+	confirmation: { id: string; kind: string; message: string; files?: string[] } | null;
 	origin: JobOriginInput | null;
 	lane: { laneId: string; title: string; branch: string | null; status: string | null } | null;
 	session: JobSessionInput | null;
 	prompts: JobPromptInput[];
 	completion: { id: string; at: number } | null;
-	/** Destinazione scelta dal dispatcher all'avvio, se nota in questo avvio di Studio. */
-	choice?: { destination: 'main' | 'worktree'; reason: string } | null;
+	/** Perche' il dispatcher ha scelto quella destinazione, se registrato. */
+	choice?: { reason: string } | null;
 	/**
 	 * Ultimo esito letto mentre la sessione del lavoro era aperta: quando la
 	 * corsia passa a un altro lavoro (la Principale apre una sessione nuova
 	 * per ogni task) il lavoro concluso conserva riepilogo e anteprime.
 	 */
-	retained?: { summary: string; previews: JobPreview[]; final?: { status: JobStatus; reason: string } | null } | null;
+	retained?: {
+		summary: string;
+		previews: JobPreview[];
+		files?: string[];
+		lastProgressAt?: number | null;
+		final?: { status: JobStatus; reason: string } | null;
+	} | null;
+	control?: JobControl;
+	/** Cartelle da cui rendere relativi i file modificati. */
+	roots?: readonly string[];
+	now?: number;
 }
 
 /**
@@ -247,6 +258,34 @@ export function previewsOf(entries: readonly TranscriptEntry[]): JobPreview[] {
 	return previews;
 }
 
+/** Ultimo istante in cui la sessione ha prodotto qualcosa (R-AGA-31). */
+export function lastProgressOf(entries: readonly TranscriptEntry[]): number | null {
+	let last: number | null = null;
+	for (const entry of entries) {
+		const at = entry.kind === 'tool' ? (entry.endedAt ?? entry.startedAt) : entry.kind === 'assistant' ? entry.messageTs : null;
+		if (typeof at === 'number' && (last === null || at > last)) last = at;
+	}
+	return last;
+}
+
+/** File toccati dentro il progetto: un percorso fuori dalle radici non esce (R-AGA-22). */
+export function filesOf(entries: readonly TranscriptEntry[], roots: readonly string[]): string[] {
+	const files = new Set<string>();
+	const bases = roots.filter(Boolean).map((root) => `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/`);
+	for (const entry of entries) {
+		if (entry.kind !== 'tool' || entry.running || entry.result?.isError) continue;
+		for (const raw of editedPaths(entry)) {
+			const path = raw.replace(/\\/g, '/');
+			const base = bases.find((candidate) => path.toLowerCase().startsWith(candidate.toLowerCase()));
+			const relative = base ? path.slice(base.length) : path.replace(/^\.\//, '');
+			if (!base && (/^(\/|~|[a-z]:|[a-z][a-z\d+.-]*:\/\/)/i.test(path) || relative.split('/').includes('..'))) continue;
+			files.add(relative);
+			if (files.size >= MAX_FILES) return [...files];
+		}
+	}
+	return [...files];
+}
+
 function questionsOf(input: JobInput): JobQuestion[] {
 	const sessionId = input.origin?.sessionId ?? null;
 	return input.prompts
@@ -257,9 +296,12 @@ function questionsOf(input: JobInput): JobQuestion[] {
 				kind: prompt.method === 'confirm' ? 'confirmation' : 'question',
 				method: prompt.method,
 				title: clip(prompt.title || 'Question', 300),
-				answerIn: 'studio',
-				where: where(input.projectName, input.lane?.title ?? input.origin?.laneTitle ?? null)
+				answerIn: input.control?.owner === 'you' ? 'client' : 'studio',
+				where: where(input.projectName, input.lane?.title ?? input.origin?.laneTitle ?? null),
+				fields: questionFields(prompt)
 			};
+			const context = questionContext(prompt);
+			if (context) question.context = context;
 			if (prompt.message) question.message = clip(prompt.message, MAX_UPDATE_TEXT_CHARS);
 			if (prompt.options.length > 0) question.options = prompt.options.slice(0, 20).map((option) => clip(option, 200));
 			return question;
@@ -322,6 +364,10 @@ function derive(input: JobInput, questions: JobQuestion[]): Derived {
 
 const FINAL: ReadonlySet<JobStatus> = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
 
+export function isFinalStatus(status: JobStatus): boolean {
+	return FINAL.has(status);
+}
+
 export function buildJobView(input: JobInput): JobView {
 	const questions = questionsOf(input);
 	const derived = derive(input, questions);
@@ -329,6 +375,7 @@ export function buildJobView(input: JobInput): JobView {
 	const last = input.session ? lastAssistant(entries) : null;
 	const summary = last ? clip(assistantText(last), MAX_SUMMARY_CHARS) : (input.retained?.summary ?? '');
 	const laneTitle = input.lane?.title ?? input.origin?.laneTitle ?? null;
+	const roots = input.roots ?? [];
 	const view: JobView = {
 		ref: {
 			hostId: input.hostId,
@@ -363,7 +410,8 @@ export function buildJobView(input: JobInput): JobView {
 					confirmationId: input.confirmation.id,
 					kind: input.confirmation.kind,
 					message: input.confirmation.message,
-					where: where(input.projectName, null)
+					where: where(input.projectName, null),
+					...(input.confirmation.files ? { files: input.confirmation.files } : {})
 				}
 			: null,
 		result:
@@ -373,7 +421,15 @@ export function buildJobView(input: JobInput): JobView {
 					? { summary: '', completedAt: input.completion?.at ?? null }
 					: null,
 		previews: input.session ? previewsOf(entries) : (input.retained?.previews ?? []),
-		transcriptAvailable: Boolean(input.session)
+		transcriptAvailable: Boolean(input.session),
+		control: input.control ?? { owner: 'user', changedAt: null, takenByUser: false },
+		lastMessage: summary,
+		activity: {
+			readAt: input.now ?? Date.now(),
+			processAlive: Boolean(input.session?.isOpen && !input.session.exited),
+			lastProgressAt: input.session ? lastProgressOf(entries) : (input.retained?.lastProgressAt ?? null)
+		},
+		files: input.session ? filesOf(entries, roots) : (input.retained?.files ?? [])
 	};
 	if (derived.detail) view.detail = derived.detail;
 	return view;

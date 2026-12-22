@@ -5,7 +5,7 @@
 	// Copia testo dell'assistente, N chiamate tool, durata, modello, costo totale.
 	// Con modifiche ai file, il bilancio `+N −M` del turno: il clic apre il
 	// diff del primo file toccato (lo stesso diff con HEAD del pannello Git).
-	import { IconCopy, IconCheck, IconFork } from '#lib/icons.ts';
+	import { IconCopy, IconCheck, IconCircleCheck, IconFork } from '#lib/icons.ts';
 	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import { formatTokensPerSecond } from '../turnStats';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -30,7 +30,16 @@
 		diff?: TurnDiffStats;
 	}
 
-	let { data }: { data: TurnFooterData } = $props();
+	let {
+		data,
+		reviewing = false,
+		onReview
+	}: {
+		data: TurnFooterData;
+		/** Controllo della risposta in corso (CRI-001). */
+		reviewing?: boolean;
+		onReview?: () => void;
+	} = $props();
 
 	const hooks = agentUiHooks();
 	const branch = hooks.branch;
@@ -141,6 +150,21 @@
 			>
 				<span class="icon" aria-hidden="true"><IconFork /></span>
 				<span>{m.branch_action_fork_here()}</span>
+			</button>
+		</Tooltip>
+	{/if}
+
+	{#if onReview}
+		<Tooltip text={m.turn_review_hint()} placement="top" offset={4}>
+			<button
+				type="button"
+				class="copy-btn"
+				onclick={onReview}
+				aria-disabled={reviewing ? 'true' : undefined}
+				class:is-disabled={reviewing}
+			>
+				<span class="icon" aria-hidden="true"><IconCircleCheck /></span>
+				<span>{m.turn_review_action()}</span>
 			</button>
 		</Tooltip>
 	{/if}

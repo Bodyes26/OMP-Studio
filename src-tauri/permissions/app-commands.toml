@@ -63,6 +63,7 @@ commands.allow = [
     "project_files_list",
     "project_files_search",
     "project_content_search",
+    "project_symbol_usages",
     "path_create_file",
     "path_create_directory",
     "path_rename",
@@ -323,6 +324,7 @@ identifier = "allow-prompt-suggestions"
 description = "Generazione dei suggerimenti di risposta nel composer: chiamata effimera al modello leggero configurato"
 commands.allow = [
     "generate_prompt_suggestions",
+    "review_turn",
     "run_prompt_helper",
     "cancel_prompt_helper"
 ]

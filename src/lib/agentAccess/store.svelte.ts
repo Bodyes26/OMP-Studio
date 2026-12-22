@@ -6,6 +6,7 @@
 
 import { invoke } from '#lib/backend/ipc.ts';
 import type { AgentScope } from './protocol.ts';
+import { agentControl, agentJobRecords, type AgentJobRecord } from './control.svelte.ts';
 
 export interface AgentAccessClient {
 	id: string;
@@ -26,14 +27,32 @@ export interface AgentAccessStatus {
 	hostId: string;
 	lastError: string | null;
 	clients: AgentAccessClient[];
+	/** Copia dell'adapter MCP che Studio tiene nella cartella dati (R-AGA-36). */
+	adapterPath: string;
 }
 
-export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'present', 'manage'];
+export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'answer', 'present', 'manage'];
+
+/** Toglie la conduzione ai client che non possono piu' riceverne le domande (R-AGA-26). */
+export function releaseUnreachable(status: AgentAccessStatus): void {
+	const able = new Set(status.enabled ? status.clients.filter((client) => client.scopes.includes('answer')).map((client) => client.id) : []);
+	for (const clientId of agentControl.leadingClients()) {
+		if (!able.has(clientId)) agentControl.releaseClient(clientId);
+	}
+}
 
 class AgentAccessStore {
 	status = $state<AgentAccessStatus | null>(null);
 	error = $state<string | null>(null);
 	busy = $state(false);
+	readonly jobs = $derived(agentJobRecords.list());
+	/** Collegato da `setupAgentAccess`; `false` se la conversazione non e' piu' aperta. */
+	openJob: (job: AgentJobRecord) => Promise<boolean> = async () => false;
+
+	private apply(status: AgentAccessStatus): void {
+		this.status = status;
+		releaseUnreachable(status);
+	}
 
 	private async run<T>(action: () => Promise<T>): Promise<T | null> {
 		this.busy = true;
@@ -55,7 +74,7 @@ class AgentAccessStore {
 
 	async setEnabled(enabled: boolean): Promise<void> {
 		const status = await this.run(() => invoke<AgentAccessStatus>('agent_access_set_enabled', { enabled }));
-		if (status) this.status = status;
+		if (status) this.apply(status);
 		else await this.load();
 	}
 
@@ -77,12 +96,12 @@ class AgentAccessStore {
 		const status = await this.run(() =>
 			invoke<AgentAccessStatus>('agent_access_update_client', { id, scopes, projects, allProjects })
 		);
-		if (status) this.status = status;
+		if (status) this.apply(status);
 	}
 
 	async revokeClient(id: string): Promise<void> {
 		const status = await this.run(() => invoke<AgentAccessStatus>('agent_access_revoke_client', { id }));
-		if (status) this.status = status;
+		if (status) this.apply(status);
 	}
 }
 

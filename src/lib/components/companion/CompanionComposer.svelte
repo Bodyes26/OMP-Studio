@@ -21,7 +21,7 @@
 
 	/** Voci che la vista passa alla palette: i dati restano della vista, il filtro qui. */
 	export interface CompanionSuggestSources {
-		projects: { name: string; label: string; hue: number; path?: string }[];
+		projects: { name: string; label: string; hue: number; path?: string; closed?: boolean }[];
 		directives: { id?: string; value: string; label: string; hint?: string }[];
 		roles: { value: string; label: string; hint?: string; hue?: number }[];
 		models: { value: string; label: string; hint: string; search: string }[];
@@ -36,7 +36,7 @@
 	// ruolo si sceglie con il badge `!`. In piu' rispetto alla chat il companion
 	// conosce `#progetto` e `!ruolo`, che diventano badge d'identita'.
 	import { m } from '#lib/paraglide/messages.js';
-	import type { AvailableCommand, ImageContent } from '#lib/agent/wire.ts';
+	import type { AvailableCommand } from '#lib/agent/wire.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
 	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
@@ -45,9 +45,10 @@
 		createFileBadgeElement,
 		type ComposerTrigger
 	} from '#lib/agent/composerDoc.ts';
-	import { computeCaretAnchorLeft, loadProjectFiles, rankFileCandidates } from '#lib/agent/fileMention.ts';
+	import { computeCaretAnchorLeft } from '#lib/agent/fileMention.ts';
+	import { referenceSuggestions } from '#lib/agent/referencePalette.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
-	import { SUGGEST_WIDTH, commandSuggestions, fileSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
+	import { SUGGEST_WIDTH, commandSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { matchesLooseQuery } from '#lib/looseSearch.ts';
 	import { resolvePastedTokens } from '#lib/companion/pasteTokens.ts';
 	import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
@@ -66,7 +67,7 @@
 
 	let {
 		editor = $bindable(null as ComposerEditor | null),
-		attachedImages,
+		attachments,
 		sources,
 		fileProjectPath,
 		destinationName = null,
@@ -82,6 +83,7 @@
 		onSave,
 		onFilesAdd,
 		onRemoveImage,
+		onOpenImage,
 		onOpenFileDialog,
 		onSelectProject,
 		onRemoveProject,
@@ -91,7 +93,7 @@
 		onRemoveRole
 	} = $props<{
 		editor?: ComposerEditor | null;
-		attachedImages: ImageContent[];
+		attachments: ComposerAttachment[];
 		sources: CompanionSuggestSources;
 		/** Progetto da cui prendere i file per `@`; vuoto finche' manca `#progetto`. */
 		fileProjectPath: string | null;
@@ -110,7 +112,8 @@
 		onInput: () => void;
 		onSave: () => void;
 		onFilesAdd: (files: FileList | File[]) => void;
-		onRemoveImage: (index: number) => void;
+		onRemoveImage: (id: string | number) => void;
+		onOpenImage: (src: string) => void;
 		onOpenFileDialog: () => void;
 		onSelectProject?: (proj: SelectedProjectMeta) => void;
 		onRemoveProject?: () => void;
@@ -137,17 +140,6 @@
 	let currentTrigger = $state<ComposerTrigger | null>(null);
 	let suggestItems = $state<SuggestionItem[]>([]);
 	let suggestIndex = $state(0);
-	const attachments = $derived<ComposerAttachment[]>(
-		attachedImages.map((img: ImageContent, index: number) => ({
-			id: index,
-			kind: 'image',
-			name: m.companion_attachment_alt({ index: index + 1 }),
-			size: Math.round((img.data.length * 3) / 4),
-			url: `data:${img.mimeType};base64,${img.data}`,
-			mimeType: img.mimeType,
-			tokens: 0
-		}))
-	);
 
 	// `@` senza progetto apre la palette con l'invito a indicarlo: e' l'unico
 	// caso in cui una lista vuota resta a vista.
@@ -170,9 +162,9 @@
 				.slice(0, MAX_PROJECT_ITEMS)
 				.map((p: CompanionSuggestSources['projects'][number]): SuggestionItem => ({
 					kind: 'project',
-					value: p.name,
+					value: p.path ?? p.name,
 					label: p.label,
-					hint: p.name,
+					hint: p.closed ? `${p.name} · ${m.companion_project_closed()}` : p.name,
 					hue: p.hue
 				}));
 		} else if (trigger.kind === '/') {
@@ -204,10 +196,24 @@
 		} else if (fileProjectPath) {
 			const projectPath = fileProjectPath;
 			suggestItems = [];
-			void loadProjectFiles(projectPath, projectStore.machineOfPath(projectPath)).then((files) => {
+			// Stessa palette della chat; senza conversazione mancano solo messaggi e strumenti.
+			void referenceSuggestions(
+				{
+					projectKey: '',
+					cwd: projectPath,
+					laneId: null,
+					machineId: projectStore.machineOfPath(projectPath),
+					sessionId: null,
+					sessionKey: '',
+					entries: []
+				},
+				trigger.query,
+				attachments
+			).then((items) => {
 				// Un tasto arrivato durante il caricamento ha gia' cambiato trigger.
-				if (currentTrigger !== trigger) return;
-				suggestItems = fileSuggestions(rankFileCandidates(trigger.query, files, {}));
+				if (currentTrigger === trigger) suggestItems = items;
+			}).catch(() => {
+				if (currentTrigger === trigger) suggestItems = [];
 			});
 		} else {
 			suggestItems = [];
@@ -234,6 +240,15 @@
 				editor.replaceTrigger(badge, currentTrigger);
 				break;
 			}
+			case 'reference': {
+				const selected = item.category === 'attachment'
+					? attachments.find((a: ComposerAttachment) => String(a.id) === item.id)
+					: undefined;
+				editor.replaceTrigger(null, currentTrigger);
+				if (selected) editor.insertAttachment(selected.id, { forceInline: true });
+				else editor.insertReference(item.label, item.wire);
+				break;
+			}
 			case 'cmd': {
 				const badge = createCommandBadgeElement(item.command.name);
 				editor.replaceTrigger(badge, currentTrigger);
@@ -241,9 +256,9 @@
 			}
 			case 'project': {
 				editor.replaceTrigger(null, currentTrigger);
-				const foundProj = sources.projects.find((p: CompanionSuggestSources['projects'][number]) => p.name === item.value);
+				const foundProj = sources.projects.find((p: CompanionSuggestSources['projects'][number]) => (p.path ?? p.name) === item.value);
 				onSelectProject?.({
-					name: item.value,
+					name: foundProj?.name ?? item.label,
 					label: item.label,
 					hue: item.hue,
 					path: foundProj?.path
@@ -402,13 +417,17 @@
 					aria-label={m.task_editor_images_aria()}
 					transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
 				>
-					{#each attachments as attachment, index (attachment.id)}
+					{#each attachments as attachment (attachment.id)}
 						<div
 							role="listitem"
 							in:badgeReveal={{ duration: 180, blur: 2 }}
 							out:badgeReveal={{ duration: 120, blur: 2 }}
 						>
-							<AttachmentThumb {attachment} onRemove={() => onRemoveImage(index)} />
+							<AttachmentThumb
+								{attachment}
+								onOpen={() => attachment.url && onOpenImage(attachment.url)}
+								onRemove={() => onRemoveImage(attachment.id)}
+							/>
 						</div>
 					{/each}
 				</div>
@@ -416,6 +435,12 @@
 
 			<ComposerEditor
 				bind:this={editor}
+				{attachments}
+				onAttachmentClick={(id) => {
+					const url = attachments.find((a: ComposerAttachment) => a.id === id)?.url;
+					if (url) onOpenImage(url);
+				}}
+				onMissingImage={onOpenFileDialog}
 				placeholder={m.companion_composer_placeholder()}
 				ariaLabel={m.companion_composer_aria()}
 				triggers={['@', '#', '/', '!']}

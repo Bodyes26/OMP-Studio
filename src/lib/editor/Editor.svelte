@@ -18,7 +18,9 @@
 		scheduleGutterDecorations,
 		getAttachedLines,
 		dissolveChangedLines,
-		updateFileModelContent
+		updateFileModelContent,
+		getSymbolAtCursor,
+		type ReadingShift
 	} from './monaco';
 	import { classifyFileReadFailure, decideFileReload } from './fileReloadDecision';
 	import { languageForFile } from './languages';
@@ -62,6 +64,8 @@
 		IconPaste,
 		IconRedo,
 		IconSave,
+		IconSearch,
+		IconSend,
 		IconSelectAll,
 		IconUndo,
 		IconViewCode,
@@ -80,6 +84,8 @@
 		editorDiffRequest,
 		onPreviewRequest,
 		onDirtyFilesChange,
+		onAskAgent,
+		onFindUsages,
 		readOnly = false,
 		headerExtra
 	} = $props<{
@@ -91,6 +97,10 @@
 		editorDiffRequest?: EditorDiffRequest | null;
 		onPreviewRequest?: (filePath: string) => void;
 		onDirtyFilesChange?: (paths: string[]) => void;
+		/** Porta al composer, che ha gia' il riferimento alla selezione (EDC-003). */
+		onAskAgent?: () => void;
+		/** Cerca un nome nel progetto (EDC-004); assente dove manca l'albero. */
+		onFindUsages?: (name: string, origin: { path: string; line: number }) => void;
 		readOnly?: boolean;
 		/** Controlli extra nella testata (es. Fissa della colonna locale, R-MI-96). */
 		headerExtra?: Snippet;
@@ -131,6 +141,32 @@
 	let diskConflicts = $state<Record<string, { diskContent: string }>>({});
 	/** Schede con contenuto in memoria ma stato su disco non verificabile (EXT-011). */
 	let unverifiedFiles = $state<Record<string, boolean>>({});
+	/** Spostamenti da mostrare, per scheda: quello di un file in secondo piano
+	 *  aspetta che lo si guardi (EDC-002). */
+	let readingShifts = $state<Record<string, ReadingShift>>({});
+	const SHIFT_NOTICE_MS = 6000;
+
+	function noteShift(key: string, shift: ReadingShift | null) {
+		if (!shift) return;
+		// Piu' modifiche di fila: conta lo spostamento complessivo.
+		const delta = (readingShifts[key]?.delta ?? 0) + shift.delta;
+		const removed = shift.removed ?? readingShifts[key]?.removed ?? null;
+		const { [key]: _, ...rest } = readingShifts;
+		readingShifts = delta !== 0 || removed ? { ...rest, [key]: { delta, removed } } : rest;
+	}
+
+	const activeShift = $derived(filePath ? (readingShifts[fileKey(projectPath, filePath)] ?? null) : null);
+
+	$effect(() => {
+		if (!activeShift || !filePath) return;
+		const key = fileKey(projectPath, filePath);
+		const timer = setTimeout(() => {
+			const { [key]: _, ...rest } = readingShifts;
+			readingShifts = rest;
+		}, SHIFT_NOTICE_MS);
+		return () => clearTimeout(timer);
+	});
+
 	let saveError = $state<string | null>(null);
 	let loadErrors = $state<Record<string, FileLoadError>>({});
 	let loadedKey: string | null = null;
@@ -460,7 +496,7 @@
 			if (targetPath === filePath && project === projectPath) {
 				currentText = newContent;
 			}
-			updateFileModelContent(abs, newContent);
+			noteShift(targetKey, updateFileModelContent(abs, newContent));
 			setDirty(targetKey, false);
 
 			if (diskConflicts[targetKey]) {
@@ -572,7 +608,7 @@
 			if (targetPath === filePath) {
 				currentText = content;
 			}
-			updateFileModelContent(abs, content);
+			noteShift(targetKey, updateFileModelContent(abs, content));
 			setDirty(targetKey, false);
 			if (targetPath === filePath && editor) {
 				clearGutterDebounce();
@@ -1366,7 +1402,22 @@
 		return false;
 	}
 
+	function findUsagesAtCursor(): boolean {
+		const symbol = editor && filePath && onFindUsages ? getSymbolAtCursor(editor) : null;
+		if (!symbol) return false;
+		onFindUsages?.(symbol.name, { path: filePath!, line: symbol.line });
+		return true;
+	}
+
 	function handleWindowKeydown(event: KeyboardEvent) {
+		// Shift+F12 di Monaco guarda solo i file gia' aperti: qui vale il progetto.
+		if (event.key === 'F12' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+			if (showDiff || !isInsideEditorSurface(event.target)) return;
+			event.preventDefault();
+			event.stopPropagation();
+			findUsagesAtCursor();
+			return;
+		}
 		if (!event.ctrlKey && !event.metaKey) return;
 		if (event.altKey) return;
 		if (swallowsEditorShortcuts(event.target)) return;
@@ -1518,7 +1569,7 @@
 		const items: ContextMenuEntry[] = [
 			{
 				kind: 'item',
-				label: 'Salva',
+				label: m.context_menu_item_save(),
 				icon: IconSave,
 				shortcut: IS_MAC ? 'Cmd+S' : 'Ctrl+S',
 				disabled: !isTabDirty || isTabImage || isTabError,
@@ -1616,10 +1667,38 @@
 		const isDiffOriginal = isReadOnly && showDiff;
 		const readOnlyHint = isDiffOriginal ? m.editor_original_read_only() : m.ui_editor_file_in_sola_lettura_63b0();
 
+		const symbol = isMainEditor && onFindUsages ? getSymbolAtCursor(ed) : null;
+		const codeItems: ContextMenuEntry[] = [];
+		if (isMainEditor && onAskAgent) {
+			codeItems.push({
+				kind: 'item',
+				label: m.editor_ask_agent(),
+				icon: IconSend,
+				disabled: !hasSelection,
+				hint: hasSelection ? undefined : m.editor_no_selection(),
+				run: () => onAskAgent()
+			});
+		}
+		if (isMainEditor && onFindUsages) {
+			codeItems.push({
+				kind: 'item',
+				label: symbol ? m.editor_find_usages_of({ name: symbol.name }) : m.editor_find_usages(),
+				icon: IconSearch,
+				shortcut: 'Shift+F12',
+				disabled: !symbol,
+				hint: symbol ? undefined : m.editor_find_usages_hint(),
+				run: () => {
+					if (symbol && filePath) onFindUsages(symbol.name, { path: filePath, line: symbol.line });
+				}
+			});
+		}
+		if (codeItems.length > 0) codeItems.push({ kind: 'separator' });
+
 		const items: ContextMenuEntry[] = [
+			...codeItems,
 			{
 				kind: 'item',
-				label: m.common_cancel(),
+				label: m.context_menu_item_undo(),
 				icon: IconUndo,
 				shortcut: IS_MAC ? 'Cmd+Z' : 'Ctrl+Z',
 				disabled: isReadOnly,
@@ -1631,7 +1710,7 @@
 			},
 			{
 				kind: 'item',
-				label: 'Ripeti',
+				label: m.context_menu_item_redo(),
 				icon: IconRedo,
 				shortcut: IS_MAC ? 'Cmd+Shift+Z' : 'Ctrl+Y',
 				disabled: isReadOnly,
@@ -1644,7 +1723,7 @@
 			{ kind: 'separator' },
 			{
 				kind: 'item',
-				label: 'Taglia',
+				label: m.context_menu_item_cut(),
 				icon: IconCut,
 				shortcut: IS_MAC ? 'Cmd+X' : 'Ctrl+X',
 				disabled: isReadOnly || !hasSelection,
@@ -1729,7 +1808,7 @@
 			{ kind: 'separator' },
 			{
 				kind: 'item',
-				label: 'Salva',
+				label: m.context_menu_item_save(),
 				icon: IconSave,
 				shortcut: IS_MAC ? 'Cmd+S' : 'Ctrl+S',
 				disabled: !isMainEditor || isReadOnly || !isDirty,
@@ -2065,6 +2144,15 @@
 	{/if}
 
 	<div class="editor-body">
+		{#if activeShift && !showDiff && !loading}
+			<div class="shift-notice" role="status">
+				{activeShift.removed
+					? m.editor_shift_removed({ name: activeShift.removed })
+					: activeShift.delta > 0
+						? m.editor_shift_down({ count: activeShift.delta })
+						: m.editor_shift_up({ count: -activeShift.delta })}
+			</div>
+		{/if}
 		{#if loading}
 			<div class="loading-overlay">
 				<StatusMark status="running" />
@@ -2709,5 +2797,21 @@
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
 		font-family: var(--font-mono);
+	}
+
+	.shift-notice {
+		position: absolute;
+		top: var(--space-2);
+		right: var(--space-4);
+		z-index: var(--z-sticky);
+		max-width: calc(100% - var(--space-4) * 2);
+		padding: var(--space-1) var(--space-3);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-raised);
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		overflow-wrap: anywhere;
+		pointer-events: none;
 	}
 </style>

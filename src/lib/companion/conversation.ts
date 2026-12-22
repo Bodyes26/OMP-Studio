@@ -13,9 +13,14 @@ export interface CompanionAssistantReference {
 	sessionId: string;
 	messageId: string;
 	at: number;
-	// Letto nella finestra principale: la companion ha un proprio store, fermo
-	// all'apertura, e senza questo dato vedeva "da leggere" una risposta gia' letta.
+	/**
+	 * Letto secondo la finestra principale, che e' la sola fonte. Il fine turno
+	 * ha un proprio id, diverso da `messageId`: confrontarli dava sempre
+	 * «da leggere» (CPN-001).
+	 */
 	seen?: boolean;
+	/** Fine turno da segnare come letto con «OK»; assente se non registrato. */
+	completionId?: string;
 }
 
 export interface CompanionAssistantMessage {

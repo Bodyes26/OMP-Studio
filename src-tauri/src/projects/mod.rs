@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tauri::command;
 use tauri::ipc::Response;
 
+pub mod symbol_usages;
+
 pub mod browse;
 pub use browse::*;
 pub mod tasks;

@@ -21,6 +21,7 @@ export interface PasteProjectSource {
 	label: string;
 	hue?: number;
 	path?: string;
+	closed?: boolean;
 }
 
 export interface PasteDirectiveSource {
@@ -150,7 +151,8 @@ function resolveProject(text: string, projects: PasteProjectSource[]): { project
 		id: project.path || project.name,
 		name: project.name,
 		label: project.label,
-		path: project.path ?? ''
+		path: project.path ?? '',
+		closed: project.closed
 	}));
 	const tokens = findProjectTokens(text, refs);
 	if (tokens.length === 0) return { project: null, spans: [] };

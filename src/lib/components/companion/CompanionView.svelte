@@ -16,6 +16,9 @@
 	import { rankFrequentTaskModels } from '#lib/stores/taskSerialization.ts';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { isImageFile, prepareImage } from '#lib/agent/images.ts';
+	import { taskImagesFromAttachments } from '#lib/components/taskEditorDraft.ts';
+	import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+	import CompanionImageView from './CompanionImageView.svelte';
 	import type { AvailableCommand, ImageContent } from '#lib/agent/wire.ts';
 	import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
 	import type ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
@@ -34,7 +37,6 @@
 	import { REVEAL_EASE_CURVE, trayFold } from '#lib/agent/motion.ts';
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
-	import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
 	import CompanionRightRail, { type RailProjectItem } from './CompanionRightRail.svelte';
 	import type { CompanionAskHandlers } from './companionAsk';
 	import type { AskFormDraft, AskFormSubmission } from '#lib/agent/askForm.ts';
@@ -73,7 +75,8 @@
 	let usageOpen = $state(false);
 	let justOpened = $state(false);
 	let leaving = $state(false);
-	let attachedImages = $state<ImageContent[]>([]);
+	let attachments = $state<ComposerAttachment[]>([]);
+	let zoomedImage = $state<string | null>(null);
 	let imageProcessingCount = $state(0);
 	let isFileDialogOpen = false;
 	let attachmentError = $state<string | null>(null);
@@ -171,7 +174,10 @@
 	);
 
 	const parseInput = $derived({
-		projects: knownProjects.map((p) => ({ id: p.id, name: p.name, label: p.label ?? undefined, path: p.canonicalProjectPath ?? '' })),
+		projects: [
+			...knownProjects.map((p) => ({ id: p.id, name: p.name, label: p.label ?? undefined, path: p.canonicalProjectPath ?? '' })),
+			...companionStore.closedProjects.map((p) => ({ id: p.path, name: p.name, label: p.label ?? undefined, path: p.path, closed: true }))
+		],
 		directives: knownDirectives.map((d) => ({ id: d.id, name: directiveDisplayName(d), tag: d.tag, hidden: d.hidden })),
 		roles: configuredRoles.map((role) => role.id),
 		modelSelectors: modelSettingsStore.assignableCatalog.map((model) => model.selector)
@@ -195,14 +201,24 @@
 	});
 
 	const suggestSources = $derived<CompanionSuggestSources>({
-		projects: knownProjects
-			.filter((p) => p.canonicalProjectPath)
-			.map((p) => ({
+		projects: [
+			...knownProjects
+				.filter((p) => p.canonicalProjectPath)
+				.map((p) => ({
+					name: p.name,
+					label: p.label?.trim() || p.name,
+					hue: projectHues.get(p.id) ?? p.hue,
+					path: p.canonicalProjectPath ?? undefined
+				})),
+			// Prima gli aperti: i chiusi si trovano scrivendo il nome (CPN-002).
+			...companionStore.closedProjects.map((p) => ({
 				name: p.name,
 				label: p.label?.trim() || p.name,
-				hue: projectHues.get(p.id) ?? p.hue,
-				path: p.canonicalProjectPath ?? undefined
-			})),
+				hue: p.hue,
+				path: p.path,
+				closed: true
+			}))
+		],
 		directives: knownDirectives.map((d) => ({
 			id: d.id,
 			value: (d.tag ?? directiveDisplayName(d)).replace(/^\//, ''),
@@ -229,7 +245,7 @@
 
 	const local = $derived<LocalQuickTask>(parseQuickTaskLocal(taskInput, parseInput));
 	const isBusy = $derived(isSaving || companionStore.isParsingTask || imageProcessingCount > 0);
-	const canSave = $derived((taskInput.trim().length > 0 || attachedImages.length > 0) && !isBusy);
+	const canSave = $derived((taskInput.trim().length > 0 || attachments.length > 0) && !isBusy);
 	const statusText = $derived(
 		!isBusy
 			? null
@@ -244,7 +260,7 @@
 	);
 	/** Ambiguita' o progetto mancante: dall'AI se ha gia' risposto, altrimenti dal parse locale. */
 	const previewNotes = $derived.by(() => {
-		if (!taskInput.trim() && attachedImages.length === 0) return [];
+		if (!taskInput.trim() && attachments.length === 0) return [];
 		const ambiguities = aiParsed?.ambiguities ?? [];
 		if (ambiguities.length > 0) return ambiguities;
 		const projectPath = selectedProjectMeta?.path ?? (aiParsed ? aiParsed.projectPath : local.projectPath);
@@ -415,20 +431,15 @@
 		for (const p of knownProjects) {
 			const runtime = runtimesMap.get(p.id.toLowerCase());
 			const hasAtt = attentionProjectIds.has(p.id.toLowerCase());
-			const unread = isProjectUnread(
+			// Senza un esito annunciato dalla finestra principale non c'e' nulla
+			// da leggere: una sessione che lavora o interrotta non lo ha.
+			const unread = Boolean(runtime?.latestAssistant) && isProjectUnread(
 				presentation,
 				p.id,
 				runtime?.latestAssistant?.laneId ?? p.lane.laneId,
 				p.lane.agentState,
 				hasAtt,
-				runtime?.latestAssistant,
-				// La finestra principale e' la fonte del "letto"; lo store locale copre
-				// la conferma data dalla companion prima del giro successivo del digest.
-				(sessionId, messageId) =>
-					(runtime?.latestAssistant?.sessionId === sessionId &&
-						runtime.latestAssistant.messageId === messageId &&
-						runtime.latestAssistant.seen === true) ||
-					(sessionCompletions.get(sessionId)?.id === messageId && sessionCompletions.get(sessionId)?.seen === true)
+				runtime?.latestAssistant
 			);
 			if (unread) {
 				set.add(p.id.toLowerCase());
@@ -714,9 +725,10 @@
 		companionStore.parseError = null;
 	}
 
-	async function handleProcessFiles(files: FileList | File[]) {
+	async function prepareImages(files: FileList | File[]): Promise<{ name: string; image: ImageContent }[]> {
 		const candidates = Array.from(files);
-		if (candidates.length === 0) return;
+		const prepared: { name: string; image: ImageContent }[] = [];
+		if (candidates.length === 0) return prepared;
 		imageProcessingCount += 1;
 		attachmentError = null;
 		try {
@@ -729,12 +741,41 @@
 				if ('error' in result) {
 					attachmentError = result.error;
 				} else {
-					attachedImages = [...attachedImages, result];
+					prepared.push({ name: file.name, image: result });
 				}
 			}
 		} finally {
 			imageProcessingCount -= 1;
 		}
+		return prepared;
+	}
+
+	async function handleProcessFiles(files: FileList | File[]) {
+		const added = (await prepareImages(files)).map(({ name, image }): ComposerAttachment => ({
+			id: crypto.randomUUID(),
+			kind: 'image',
+			name,
+			size: Math.floor(image.data.length * 0.75),
+			url: `data:${image.mimeType};base64,${image.data}`,
+			mimeType: image.mimeType,
+			base64: image.data,
+			tokens: 1600
+		}));
+		if (added.length === 0) return;
+		attachments = [...attachments, ...added];
+		await tick();
+		// Come in chat: l'immagine entra nel testo nel punto in cui si scrive.
+		for (const attachment of added) editor?.insertAttachment(attachment.id);
+	}
+
+	async function handleReplyFiles(files: FileList | File[]) {
+		const projectId = presentation.selectedProjectId;
+		if (!projectId) return;
+		// La conversazione si fissa prima dell'attesa: cambiando progetto
+		// l'immagine resta nella risposta per cui era stata incollata.
+		const conv = getOrCreateConversation(presentation, projectId, presentation.selectedLaneId);
+		const added = await prepareImages(files);
+		conv.images = [...conv.images, ...added.map(({ image }) => image)];
 	}
 
 	function triggerFileInput() {
@@ -754,7 +795,7 @@
 
 	async function handleSaveTask() {
 		const text = taskInput.trim();
-		if ((!text && attachedImages.length === 0) || isBusy) return;
+		if ((!text && attachments.length === 0) || isBusy) return;
 
 		const targetProjectPath = selectedProjectMeta?.path ?? local.projectPath;
 		const targetProjectName = selectedProjectMeta?.name ?? local.projectName;
@@ -797,16 +838,16 @@
 				};
 			}
 
-			const ok = await companionStore.saveTask(toSave, attachedImages);
+			const closed = companionStore.closedProjects.some((p) => p.path === toSave?.projectPath);
+			const ok = await companionStore.saveTask(toSave, taskImagesFromAttachments(attachments));
 			if (ok) {
-				successNotice = m.companion_task_saved({
-					project: toSave.projectName || m.companion_task_saved_fallback()
-				});
+				const project = toSave.projectName || m.companion_task_saved_fallback();
+				successNotice = closed ? m.companion_task_saved_closed({ project }) : m.companion_task_saved({ project });
 				companionStore.parseError = null;
 				attachmentError = null;
 				editor?.clear();
 				taskInput = '';
-				attachedImages = [];
+				attachments = [];
 				aiParsed = null;
 				selectedProjectMeta = null;
 				selectedDirectives = [];
@@ -926,7 +967,8 @@
 
 		const conv = getOrCreateConversation(presentation, projectId, laneId);
 		const text = conv.draft.trim();
-		if (!text || conv.isSending || conv.isLoading || conv.loadError || conv.snapshot?.canSend === false) return;
+		const images = conv.images;
+		if ((!text && images.length === 0) || conv.isSending || conv.isLoading || conv.loadError || conv.snapshot?.canSend === false) return;
 
 		if (!conv.snapshot?.sessionId) {
 			setSendReplyError(presentation, projectId, laneId, m.companion_no_active_session());
@@ -942,7 +984,8 @@
 
 		startSendingReply(presentation, projectId, laneId);
 		try {
-			await companionStore.sendConversation(target, text);
+			await companionStore.sendConversation(target, text, $state.snapshot(images));
+			conv.images = conv.images.filter((image) => !images.includes(image));
 			markReplySent(presentation, projectId, laneId, text, repliedMessageId, target.sessionId);
 			presentation.selectedProjectId = null;
 			presentation.selectedRequestId = null;
@@ -1193,7 +1236,8 @@
 		<div class="companion-content" bind:this={contentEl}>
 			<CompanionComposer
 				bind:editor
-				{attachedImages}
+				{attachments}
+				onOpenImage={(src) => (zoomedImage = src)}
 				sources={suggestSources}
 				fileProjectPath={effectiveProjectPath}
 				destinationName={topDestinationName}
@@ -1208,7 +1252,7 @@
 				onInput={handleInput}
 				onSave={() => void handleSaveTask()}
 				onFilesAdd={(files) => void handleProcessFiles(files)}
-				onRemoveImage={(index) => (attachedImages = attachedImages.filter((_, i) => i !== index))}
+				onRemoveImage={(id) => (attachments = attachments.filter((item) => item.id !== id))}
 				onOpenFileDialog={triggerFileInput}
 				onSelectProject={handleSelectProjectMeta}
 				onRemoveProject={handleRemoveProjectMeta}
@@ -1254,6 +1298,9 @@
 									onToggleExpanded={handleToggleExpanded}
 									onDraftChange={(text) => setConversationDraft(presentation, selectedProject.id, presentation.selectedLaneId, text)}
 									onSendReply={() => void handleSendReply()}
+									onReplyFiles={(files) => void handleReplyFiles(files)}
+									onRemoveReplyImage={(index) => (currentConvState.images = currentConvState.images.filter((_, i) => i !== index))}
+									onOpenImage={(src) => (zoomedImage = src)}
 									onReload={handleReloadConversation}
 									onReturnToPrevious={handleReturnToPrevious}
 								/>
@@ -1282,6 +1329,10 @@
 			{/if}
 		</div>
 	</main>
+
+	{#if zoomedImage}
+		<CompanionImageView src={zoomedImage} onClose={() => (zoomedImage = null)} />
+	{/if}
 
 	<input type="file" accept="image/*" multiple bind:this={fileInputEl} onchange={onFileInputChange} hidden />
 </CompanionShell>

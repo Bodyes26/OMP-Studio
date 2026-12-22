@@ -21,6 +21,7 @@ import {
 	parseManifest,
 	previousMonth
 } from '../src/lib/projectDocs/projectDocs.ts';
+import * as app from '../src/lib/projectDocs/projectDocs.ts';
 import * as ext from '../extensions/studio-docs.ts';
 
 describe('Diario lato Studio: contratto con l\'estensione', () => {
@@ -87,6 +88,25 @@ describe('Diario lato Studio: chiedi al diario', () => {
 		assert.doesNotMatch(context, /Si apre dal menu/);
 		const small = buildAskContext('tauri', files, 40);
 		assert.ok(small.length <= 40);
+	});
+
+	it('legge i nomi precedenti come l\'estensione e li aggiunge alla domanda', () => {
+		const md = '# Nomi\n\n- **Corsia**: worktree, lane\n- `Coda`: elenco task\nriga: senza elenco\n';
+		assert.deepEqual(app.parseNames(md), ext.parseNames(md));
+		assert.equal(app.parseNames(md).length, 2);
+		for (const storage of ['repo', 'local'] as const) {
+			assert.equal(app.namesRel(app.defaultManifest(storage)), ext.namesRel(ext.defaultManifest(storage)));
+		}
+		assert.match(app.expandNames('perche\' la corsia?', app.parseNames(md)), /worktree, lane/);
+		assert.equal(app.expandNames('perche\' il planet?', app.parseNames(md)), 'perche\' il planet?');
+	});
+
+	it('di un registro lungo passa le righe pertinenti, non l\'inizio', () => {
+		const rows = Array.from({ length: 400 }, (_, i) => `| X-${i} | voce qualunque numero ${i} con altro testo |`);
+		rows[350] = '| X-350 | riordino trascinamento della coda |';
+		const context = app.buildAskContext('riordino trascinamento', [{ rel: 'docs/requisiti/x.md', text: `# X\n\n${rows.join('\n')}` }]);
+		assert.match(context, /X-350/);
+		assert.ok(context.length < 5000);
 	});
 
 	it('chunkMarkdown ignora i titoli nei blocchi di codice', () => {

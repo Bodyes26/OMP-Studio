@@ -6,7 +6,9 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { agentAccessStore, AGENT_SCOPES, type AgentAccessClient } from '#lib/agentAccess/store.svelte.ts';
-	import type { AgentScope } from '#lib/agentAccess/protocol.ts';
+	import { agentControl, type AgentJobRecord } from '#lib/agentAccess/control.svelte.ts';
+	import type { AgentScope, JobStatus } from '#lib/agentAccess/protocol.ts';
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import Switch from '#lib/ui/Switch.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 
@@ -14,12 +16,52 @@
 		read: () => m.agent_access_scope_read(),
 		queue: () => m.agent_access_scope_queue(),
 		start: () => m.agent_access_scope_start(),
+		answer: () => m.agent_access_scope_answer(),
 		present: () => m.agent_access_scope_present(),
 		manage: () => m.agent_access_scope_manage()
 	};
 
+	const jobLabels: Record<JobStatus, () => string> = {
+		queued: () => m.agent_access_job_queued(),
+		starting: () => m.agent_access_job_starting(),
+		running: () => m.agent_access_job_running(),
+		waiting: () => m.agent_access_job_waiting(),
+		completed: () => m.agent_access_job_completed(),
+		failed: () => m.agent_access_job_failed(),
+		interrupted: () => m.agent_access_job_interrupted(),
+		cancelled: () => m.agent_access_job_cancelled(),
+		unknown: () => m.agent_access_job_unknown()
+	};
+	const MAX_JOBS = 30;
+
+	/** Ricevuta aperta: la conversazione di quel lavoro non e' piu' in Studio. */
+	let receipt = $state<string | null>(null);
+	let copied = $state<string | null>(null);
+
+	async function openJob(job: AgentJobRecord) {
+		if (await agentAccessStore.openJob(job)) settingsStore.open = false;
+		else receipt = job.jobId;
+	}
+
+	/** Forma `mcpServers`, letta dalla maggior parte dei client MCP. */
+	function mcpConfig(client: AgentAccessClient): string {
+		return JSON.stringify(
+			{
+				mcpServers: {
+					'omp-studio': {
+						command: 'node',
+						args: [status?.adapterPath ?? ''],
+						env: { OMP_STUDIO_MCP_CREDENTIAL: client.credentialPath }
+					}
+				}
+			},
+			null,
+			2
+		);
+	}
+
 	let newName = $state('');
-	let newScopes = $state<AgentScope[]>(['read', 'queue', 'start', 'present']);
+	let newScopes = $state<AgentScope[]>(['read', 'queue', 'start', 'answer', 'present']);
 	let newProjects = $state<string[]>([]);
 	let newAllProjects = $state(false);
 	/** Allargare un client esistente a tutti i progetti chiede conferma (R-AGA-20). */
@@ -55,6 +97,7 @@
 	async function copy(text: string) {
 		try {
 			await navigator.clipboard.writeText(text);
+			copied = text;
 		} catch {
 			// Appunti non disponibili: il percorso resta selezionabile a mano.
 		}
@@ -182,13 +225,58 @@
 							{/each}
 						</fieldset>
 					{/if}
+					<p class="muted">{m.agent_access_scope_answer_hint()}</p>
 					<div class="credential">
 						<span class="form-row-desc">{m.agent_access_credential_path()}</span>
 						<code>{client.credentialPath}</code>
-						<button type="button" class="ui-button ui-button-secondary" onclick={() => void copy(client.credentialPath)}>{m.agent_access_copy_path()}</button>
+						<button type="button" class="ui-button ui-button-secondary" onclick={() => void copy(client.credentialPath)}>
+							{copied === client.credentialPath ? m.agent_access_copied() : m.agent_access_copy_path()}
+						</button>
 					</div>
+					<details class="setup">
+						<summary>{m.agent_access_setup_title()}</summary>
+						<p class="muted">{m.agent_access_setup_hint()}</p>
+						<pre>{mcpConfig(client)}</pre>
+						<button type="button" class="ui-button ui-button-secondary" onclick={() => void copy(mcpConfig(client))}>
+							{copied === mcpConfig(client) ? m.agent_access_copied() : m.agent_access_setup_copy()}
+						</button>
+					</details>
 				</div>
 			{/each}
+		{/if}
+	</div>
+
+	<div class="section-block">
+		<span class="block-title">{m.agent_access_jobs_title()}</span>
+		{#if agentAccessStore.jobs.length === 0}
+			<p class="muted">{m.agent_access_jobs_empty()}</p>
+		{:else}
+			<ul class="section-group jobs">
+				{#each agentAccessStore.jobs.slice(0, MAX_JOBS) as job (job.jobId)}
+					{@const leader = agentControl.controllerOf(job.sessionId)}
+					<li>
+						<div class="job-row">
+							<div class="form-row-copy">
+								<span class="form-row-label">{job.title || job.projectName}</span>
+								<span class="form-row-desc">
+									{job.projectName} · {job.clientName} · {jobLabels[job.status]()} · {formatTime(job.createdAt)}
+									{#if leader} · {m.agent_access_job_led_by({ client: leader.clientName })}
+									{:else if agentControl.entry(job.sessionId)} · {m.agent_access_job_led_by_you()}{/if}
+								</span>
+							</div>
+							{#if job.sessionId}
+								<button type="button" class="ui-button ui-button-secondary" onclick={() => void openJob(job)}>{m.agent_access_job_open()}</button>
+							{/if}
+						</div>
+						{#if receipt === job.jobId}
+							<div class="receipt" role="status">
+								<p class="muted">{m.agent_access_job_gone()}</p>
+								<p>{job.summary || m.agent_access_job_no_summary()}</p>
+							</div>
+						{/if}
+					</li>
+				{/each}
+			</ul>
 		{/if}
 	</div>
 
@@ -384,6 +472,56 @@
 		font-size: var(--text-caption);
 		overflow-wrap: anywhere;
 		user-select: all;
+	}
+
+	.setup summary {
+		font-size: var(--text-label);
+		color: var(--ink);
+		cursor: pointer;
+	}
+
+	.setup pre {
+		margin: var(--space-2) 0;
+		padding: var(--space-2);
+		overflow-x: auto;
+		border-radius: var(--radius-md);
+		background: var(--bg-sunken);
+		font-size: var(--text-caption);
+		user-select: all;
+	}
+
+	.jobs {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.jobs li + li {
+		border-top: 1px solid var(--line);
+	}
+
+	.job-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-3);
+	}
+
+	.job-row button {
+		flex: none;
+	}
+
+	.receipt {
+		padding: 0 var(--space-3) var(--space-3);
+		font-size: var(--text-label);
+		color: var(--ink);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.receipt p {
+		margin: 0 0 var(--space-1);
 	}
 
 	.created {

@@ -4,8 +4,12 @@
  * il JSON descritto in `docs/AGENT-ACCESS.md`, che ne e' la forma pubblica.
  */
 
-/** `manage`: aprire, riaprire, creare e chiudere progetti (R-AGA-21). */
-export type AgentScope = 'read' | 'queue' | 'start' | 'present' | 'manage';
+/**
+ * `manage`: aprire, riaprire, creare e chiudere progetti (R-AGA-21).
+ * `answer`: condurre una conversazione, cioe' riportare le risposte
+ * dell'utente e scrivere altri messaggi (R-AGA-25…29).
+ */
+export type AgentScope = 'read' | 'queue' | 'start' | 'present' | 'manage' | 'answer';
 
 /** Client autenticato da Rust: identita', permessi e progetti ammessi. */
 export interface AgentPrincipal {
@@ -30,7 +34,15 @@ export type AgentOp =
 	| 'search_projects'
 	| 'open_project'
 	| 'create_project'
-	| 'close_project';
+	| 'close_project'
+	| 'list_conversations'
+	| 'get_conversation'
+	| 'answer_question'
+	| 'send_message'
+	| 'take_control'
+	| 'release_control'
+	| 'list_roles'
+	| 'quota';
 
 export interface AgentCommandEvent {
 	commandId: string;
@@ -51,6 +63,7 @@ export type AgentErrorCode =
 	| 'invalid_request'
 	| 'render_failed'
 	| 'conflict'
+	| 'user_in_control'
 	| 'studio_unavailable';
 
 export class AgentAccessFailure extends Error {
@@ -89,6 +102,26 @@ export interface JobRef {
 	sessionId: string | null;
 }
 
+/** Campo di una domanda: `value` e' cio' che il client rimanda. */
+export interface QuestionField {
+	id: string;
+	question: string;
+	kind: 'choice' | 'multi_choice' | 'text';
+	required: boolean;
+	options?: Array<{ value: string; label: string; description?: string; recommended?: boolean }>;
+	/** Oltre alle opzioni accetta una risposta scritta. */
+	allowsText?: boolean;
+}
+
+/** Chi conduce la conversazione, visto dal client che legge (R-AGA-25). */
+export interface JobControl {
+	owner: 'user' | 'you' | 'other_client';
+	/** Quando il controllo e' passato di mano l'ultima volta. */
+	changedAt: number | null;
+	/** L'utente l'ha preso in Studio dopo che conduceva questo client. */
+	takenByUser: boolean;
+}
+
 export interface JobQuestion {
 	requestId: string;
 	kind: 'question' | 'confirmation';
@@ -96,9 +129,12 @@ export interface JobQuestion {
 	title: string;
 	message?: string;
 	options?: string[];
-	/** Dove Maurizio risponde: in V1 sempre in Studio. */
-	answerIn: 'studio';
+	/** `client`: la gira il client e ne riporta la risposta (R-AGA-26). */
+	answerIn: 'studio' | 'client';
 	where: string;
+	fields?: QuestionField[];
+	/** Testo del modulo che accompagna i campi. */
+	context?: string;
 }
 
 export type PreviewRenderState = 'pending' | 'rendered' | 'render_errors' | 'unconfirmed' | 'failed';
@@ -152,9 +188,17 @@ export interface JobView {
 		reason: string | null;
 	} | null;
 	questions: JobQuestion[];
-	confirmation: { confirmationId: string; kind: string; message: string; where: string } | null;
+	/** `files`: file locali che Studio chiede se copiare nel worktree nuovo. */
+	confirmation: { confirmationId: string; kind: string; message: string; where: string; files?: string[] } | null;
 	result: { summary: string; completedAt: number | null } | null;
 	previews: JobPreview[];
-	/** Le anteprime e gli aggiornamenti si leggono solo con la sessione aperta in Studio. */
+	/** Gli aggiornamenti si leggono solo con la sessione aperta in Studio. */
 	transcriptAvailable: boolean;
+	control: JobControl;
+	/** Ultimo messaggio dell'agente, anche a lavoro in corso o in attesa. */
+	lastMessage: string;
+	/** Processo vivo e progresso osservato sono due cose diverse (R-AGA-31). */
+	activity: { readAt: number; processAlive: boolean; lastProgressAt: number | null };
+	/** File modificati con gli strumenti di omp, relativi al progetto; i comandi di shell non compaiono. */
+	files: string[];
 }

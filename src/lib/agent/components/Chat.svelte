@@ -58,6 +58,10 @@
 	import type { MachineChoice } from '../machineChoice.ts';
 	import ComposerTray from './ComposerTray.svelte';
 	import LoopComposer from './LoopComposer.svelte';
+	import AgentControlFrame from './AgentControlFrame.svelte';
+	import AgentControlBar from './AgentControlBar.svelte';
+	import { agentControl } from '#lib/agentAccess/control.svelte.ts';
+	import { askQuestionText } from '../askTitle.ts';
 	import SchedulePopover from './SchedulePopover.svelte';
 	import { scheduledMessages } from '../scheduledMessages.svelte';
 	import GoalBanner from './GoalBanner.svelte';
@@ -359,6 +363,13 @@
 		return unsub;
 	});
 	let activeSubagentId = $state<string | null>(null);
+
+	/** Client esterno che conduce questa conversazione (R-AGA-27). */
+	const controller = $derived(readOnly ? null : agentControl.controllerOf(session.sessionId));
+	function takeControl() {
+		agentControl.takeByUser(session.sessionId);
+		void svelteTick().then(() => composerRef?.focus());
+	}
 
 	// --- Obiettivo (goal mode) ------------------------------------------------
 	// L'intervista dell'obiettivo guidato prende il posto del composer; l'obiettivo
@@ -1774,6 +1785,10 @@
 	style:position="absolute"
 	style:inset="0"
 >
+	{#if controller}
+		<!-- Mentre la sessione si apre, in alto c'e' il suo avviso: il comando resta nella barra in basso. -->
+		<AgentControlFrame clientName={controller.clientName} pill={!openingVisible} onTake={takeControl} />
+	{/if}
 	{#if !readOnly && bannerGoal}
 		<GoalBanner
 			goal={bannerGoal}
@@ -2011,7 +2026,7 @@
 			{/if}
 			<!-- Sopra il vassoio: vassoio e composer restano un blocco unico. -->
 			<SuggestionChips
-				chips={composerRef?.visibleSuggestionChips() ?? []}
+				chips={controller ? [] : (composerRef?.visibleSuggestionChips() ?? [])}
 				onSelect={(prompt) => composerRef?.applySuggestionChip(prompt)}
 			/>
 			<PlanTray
@@ -2124,7 +2139,7 @@
 				<Composer
 					bind:this={composerRef}
 					{session}
-					visible={visible && moveDecision === null && (session.pendingUi === null || askMinimized) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
+					visible={visible && moveDecision === null && (session.pendingUi === null || askMinimized || controller !== null) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
 					dropTarget={isDraggingColumn}
 					board={homeTasks.length ? {
 						expanded: boardOpen, selected: selectedTasks.length, cite: citeSelection,
@@ -2135,9 +2150,9 @@
 					{onBeforeFirstPrompt}
 					{machineChoices}
 					{onPickMachine}
-					shellOverride={session.loopSetup || session.loop ? loopShell : undefined}
+					shellOverride={controller ? controlShell : session.loopSetup || session.loop ? loopShell : undefined}
 					dock={trayDock}
-					ask={session.pendingUi && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
+					ask={session.pendingUi && !controller && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
 				/>
 				{#if home && interruptedResume}
 					<Home resume={interruptedResume} />
@@ -2153,6 +2168,15 @@
 							onOpenImage={(data, mimeType) => onOpenImage?.(data, mimeType)} />
 					</div>
 				{/if}
+				{#snippet controlShell()}
+					{#if controller}
+						<AgentControlBar
+							clientName={controller.clientName}
+							question={session.pendingUi ? askQuestionText(session.pendingUi) : null}
+							onTake={takeControl}
+						/>
+					{/if}
+				{/snippet}
 				{#snippet loopShell()}
 					<LoopComposer {session} {visible} />
 				{/snippet}

@@ -19,6 +19,7 @@
 // coda, cosi' una chat lunghissima non rallenta ogni tasto.
 
 import { matchesLooseQuery } from '../looseSearch.ts';
+import { declaredName, symbolRulesFor } from '#lib/editor/symbols.ts';
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { projectStore, normalizeProjectPath, type Project } from '../stores/projects.svelte.ts';
@@ -213,7 +214,13 @@ function rankCandidates(candidates: readonly ReferenceCandidate[], query: string
 	return matched.slice(0, limit).map((entry) => entry.candidate);
 }
 
-function projectForSession(session: AgentSession): Project | undefined {
+/** Cio' che la palette legge di una conversazione: basta anche senza sessione viva. */
+export type ReferenceScope = Pick<
+	AgentSession,
+	'projectKey' | 'cwd' | 'laneId' | 'machineId' | 'sessionId' | 'sessionKey' | 'entries'
+>;
+
+function projectForSession(session: ReferenceScope): Project | undefined {
 	const byId = projectStore.projects.find(
 		(project) => project.id === session.projectKey || project.hostProjectId === session.projectKey
 	);
@@ -227,7 +234,7 @@ function projectForSession(session: AgentSession): Project | undefined {
 	);
 }
 
-function laneForSession(session: AgentSession, project: Project | undefined) {
+function laneForSession(session: ReferenceScope, project: Project | undefined) {
 	if (!project) return undefined;
 	const laneId = session.laneId ?? 'main';
 	if (project.lane.laneId === laneId) return project.lane;
@@ -331,78 +338,6 @@ function isSourceFile(path: string): boolean {
 	}
 }
 
-interface SymbolLineRule {
-	pattern: RegExp;
-}
-
-function symbolRulesFor(path: string): SymbolLineRule[] {
-	const dot = path.lastIndexOf('.');
-	const ext = dot === -1 ? '' : path.slice(dot + 1).toLowerCase();
-	if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts', 'svelte', 'vue'].includes(ext)) {
-		return [
-			{ pattern: /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/ },
-			{ pattern: /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/ },
-			{ pattern: /^(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)/ },
-			{ pattern: /^(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=/ },
-			{ pattern: /^(?:export\s+)?enum\s+([A-Za-z_$][\w$]*)/ },
-			{ pattern: /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/ }
-		];
-	}
-	if (ext === 'py') {
-		return [
-			{ pattern: /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/ },
-			{ pattern: /^\s*class\s+([A-Za-z_]\w*)/ }
-		];
-	}
-	if (ext === 'rs') {
-		return [
-			{ pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/ },
-			{ pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|mod|const|static)\s+([A-Za-z_]\w*)/ }
-		];
-	}
-	if (ext === 'go') {
-		return [
-			{ pattern: /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/ },
-			{ pattern: /^\s*type\s+([A-Za-z_]\w*)/ }
-		];
-	}
-	if (['java', 'kt', 'kts', 'cs', 'swift', 'scala', 'dart'].includes(ext)) {
-		return [
-			{
-				pattern:
-					/^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|open|data|enum|async|override|export)\s+)*(?:class|interface|enum|record|struct|object|fun|func)\s+([A-Za-z_]\w*)/
-			}
-		];
-	}
-	if (['c', 'cc', 'cpp', 'h', 'hpp'].includes(ext)) {
-		return [{ pattern: /^\s*(?:class|struct|enum|namespace|union)\s+([A-Za-z_]\w*)/ }];
-	}
-	if (ext === 'rb') {
-		return [{ pattern: /^\s*(?:def|class|module)\s+([A-Za-z_]\w*[!?=]?)/ }];
-	}
-	if (ext === 'php') {
-		return [
-			{
-				pattern:
-					/^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*(?:function|class|interface|trait|enum)\s+([A-Za-z_]\w*)/
-			}
-		];
-	}
-	if (['sh', 'bash'].includes(ext)) {
-		return [
-			{ pattern: /^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\s*\)/ },
-			{ pattern: /^\s*function\s+([A-Za-z_]\w*)/ }
-		];
-	}
-	if (ext === 'lua') {
-		return [{ pattern: /^\s*(?:local\s+)?function\s+([A-Za-z_]\w*)/ }];
-	}
-	if (['ex', 'exs'].includes(ext)) {
-		return [{ pattern: /^\s*(?:def|defp|defmodule|defprotocol)\s+([A-Za-z_]\w*[!?]?)/ }];
-	}
-	return [];
-}
-
 /**
  * Estrae simboli dichiarati dal sorgente di un file aperto. E' una lettura
  * leggera e deterministica per la palette: niente parser, niente LSP; i
@@ -414,21 +349,14 @@ export function extractSymbolsFromSource(path: string, content: string): SymbolC
 	const rules = symbolRulesFor(path);
 	if (rules.length === 0) return [];
 	const symbols: SymbolCandidate[] = [];
-	const seen = new Set<string>();
 	const lines = content.split(/\r?\n/);
 	const limit = Math.min(lines.length, 4000);
 	for (let i = 0; i < limit; i++) {
 		const line = lines[i];
-		for (const rule of rules) {
-			const match = rule.pattern.exec(line);
-			if (!match || !match[1]) continue;
-			const name = match[1];
-			const key = `${name}@${i + 1}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			symbols.push({ name, path: slashedPath(path), line: i + 1 });
-			if (symbols.length >= MAX_SYMBOLS_PER_FILE) return symbols;
-		}
+		const name = declaredName(rules, line);
+		if (!name) continue;
+		symbols.push({ name, path: slashedPath(path), line: i + 1 });
+		if (symbols.length >= MAX_SYMBOLS_PER_FILE) return symbols;
 	}
 	return symbols;
 }
@@ -875,7 +803,7 @@ export async function referencePrefetchIdle(): Promise<void> {
  * la scelta viene fatta dal chiamante inserendo `wire` senza eseguire nulla.
  */
 export async function referenceSuggestions(
-	session: AgentSession,
+	session: ReferenceScope,
 	query: string,
 	attachments: ComposerAttachment[]
 ): Promise<SuggestionItem[]> {

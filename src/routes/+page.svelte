@@ -171,6 +171,7 @@
 	import { startRemoteProjection } from '#lib/remote/projection.svelte.ts';
 	import { setupRemoteCommands, toDispatchOutcome, type RunTaskOutcome, RemoteCommandFailure, type RemoteCommandExecutor } from '#lib/remote/commands.ts';
 	import { setupAgentAccess } from '#lib/agentAccess/setup.ts';
+	import { agentControl, type AgentJobRecord } from '#lib/agentAccess/control.svelte.ts';
 	import { AgentAccessFailure } from '#lib/agentAccess/protocol.ts';
 	import type { AgentCloseOutcome, AgentCloseReason } from '#lib/agentAccess/handler.ts';
 	import { createTaskCommands } from '#lib/remote/taskCommands.ts';
@@ -227,6 +228,8 @@
 		releaseTerminalGuardClaim,
 		syncExecutionGuardIfChanged
 	} from '#lib/stores/executionGuardRuntime.ts';
+	import UsagesPanel from '#lib/components/UsagesPanel.svelte';
+	import { symbolUsages, type UsageOrigin } from '#lib/editor/symbolUsages.svelte.ts';
 	import LaneReviewModal from '#lib/components/LaneReviewModal.svelte';
 	import { laneLanding } from '#lib/lanes/laneLanding.svelte.ts';
 	import {
@@ -642,6 +645,21 @@
 	});
 
 	let leftSection = $state<SidebarSection>('files');
+
+	/** «Trova usi» dall'editor (EDC-004): i risultati prendono il posto dell'albero. */
+	function findUsagesInTree(project: Project, name: string, origin: UsageOrigin) {
+		if (!project.lane.workspacePath) return;
+		leftSection = 'files';
+		if (isSidebarCollapsed) settingsStore.toggleSidebar();
+		void symbolUsages.find(project.lane.workspacePath, name, origin, project.machineId);
+	}
+
+	function openFileAtLine(projectId: string, filePath: string, line: number) {
+		projectStore.openFile(projectId, filePath);
+		closeActiveSurface();
+		if (projectStore.activeProject?.lane.kind === 'lab') labCenterView = 'editor';
+		terminalOpenRequest = { projectId, filePath, line, id: ++terminalOpenRequestId };
+	}
 
 	function showHistory(path: string) {
 		taskStore.setHistoryView(path, 'sessions');
@@ -1688,7 +1706,7 @@
 			const reference = laneSession ? resolveLatestAssistantReference(laneSession) : undefined;
 			const completion = reference ? sessionCompletions.get(reference.sessionId) : null;
 			const latestAssistant = reference
-				? { ...reference, seen: completion?.id === reference.messageId && completion.seen }
+				? { ...reference, seen: completion?.seen !== false, completionId: completion?.id }
 				: undefined;
 			const availableCommands = laneSession?.availableCommands ? [...laneSession.availableCommands] : undefined;
 			return {
@@ -1716,7 +1734,7 @@
 				const cmds = runtimes[i].availableCommands
 					? runtimes[i].availableCommands.map((c) => `${c.name}:${c.source ?? ''}:${c.description ?? ''}`).join(',')
 					: '';
-				return `${p.id}:${p.name}:${p.label ?? ''}:${p.hue}:${p.colorMode}:${p.lane.laneId}:${p.lane.agentState}:${runtimes[i].provider ?? ''}:${runtimes[i].modelId ?? ''}:${runtimes[i].credentialPin ?? ''}:${runtimes[i].canRunTask ?? false}:${runtimes[i].runBlockReason ?? ''}:${runtimes[i].headsUp ?? ''}:${runtimes[i].latestAssistant ? `${runtimes[i].latestAssistant.sessionId}:${runtimes[i].latestAssistant.messageId}:${runtimes[i].latestAssistant.seen ?? false}` : ''}:${cmds}`;
+				return `${p.id}:${p.name}:${p.label ?? ''}:${p.hue}:${p.colorMode}:${p.lane.laneId}:${p.lane.agentState}:${runtimes[i].provider ?? ''}:${runtimes[i].modelId ?? ''}:${runtimes[i].credentialPin ?? ''}:${runtimes[i].canRunTask ?? false}:${runtimes[i].runBlockReason ?? ''}:${runtimes[i].headsUp ?? ''}:${runtimes[i].latestAssistant ? `${runtimes[i].latestAssistant.sessionId}:${runtimes[i].latestAssistant.messageId}:${runtimes[i].latestAssistant.completionId ?? ''}:${runtimes[i].latestAssistant.seen ?? false}` : ''}:${cmds}`;
 			})
 			.join('|');
 		const activityOnly = runtimes
@@ -1977,6 +1995,21 @@
 		}
 		laneSurfaceStore.setLanePreview(projectId, laneId, filePath);
 		await enterCopy(projectId, { laneId });
+	}
+
+	/**
+	 * «Apri» dall'elenco dei lavori dei client (R-AGA-35). `false` se quella
+	 * conversazione non e' piu' aperta: si mostra la ricevuta, mai un'altra chat.
+	 */
+	async function openAgentJob(job: AgentJobRecord): Promise<boolean> {
+		if (!job.sessionId || !job.laneId) return false;
+		const session = job.laneId === 'main'
+			? sessionRegistry.getMainSession(job.projectId)
+			: sessionRegistry.getLaneSession(job.projectId, job.laneId);
+		if (session?.sessionId !== job.sessionId) return false;
+		if (projectStore.activeId !== job.projectId) projectStore.setActive(job.projectId);
+		await enterCopy(job.projectId, { laneId: job.laneId });
+		return true;
 	}
 
 	/**
@@ -2423,7 +2456,9 @@
 				// Leggiamo recentMessages solo se esiste una potenziale richiesta di attenzione,
 				// e sempre dentro untrack() per evitare che ogni singolo token di streaming
 				// sottoscriva questo effect multi-progetto e scateni una cascata di re-render.
-				const hasAttentionCandidate = Boolean(s.pendingUi || s.blockedQuotaState || s.inferredAttention);
+				// Le richieste di una conversazione condotta da un client le gira lui (R-AGA-26).
+				const hasAttentionCandidate = !agentControl.controllerOf(s.sessionId)
+					&& Boolean(s.pendingUi || s.blockedQuotaState || s.inferredAttention);
 				const attention = hasAttentionCandidate
 					? buildAttentionRequest(
 							{ id: p.id, name: p.name, hue: p.hue },
@@ -2456,7 +2491,9 @@
 			// Calcola lo stato aggregato del progetto: attention > working > finished > idle
 			const candidateStates: string[] = [];
 			for (const s of sessionsToCheck) {
-				if (s.agentState && s.agentState !== 'unknown') {
+				if (s.agentState === 'attention' && agentControl.controllerOf(s.sessionId)) {
+					candidateStates.push('working');
+				} else if (s.agentState && s.agentState !== 'unknown') {
 					candidateStates.push(
 						s.agentState === 'idle' && !s.backgroundPending &&
 						sessionCompletions.get(s.sessionId)?.seen === false ? 'finished' : s.agentState
@@ -2542,6 +2579,11 @@
 			// L'esito non si butta (T11-A1): lo annuncia `handleRunTask` da solo
 			// (MI-2), quindi qui non si ripete.
 			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true });
+		}));
+
+		// «OK» nel Companion: il letto si scrive solo qui (CPN-001).
+		register(listen<{ sessionId: string; completionId: string }>('studio-answer-read', (event) => {
+			sessionCompletions.markSeen(event.payload.sessionId, event.payload.completionId);
 		}));
 
 		// La companion chiede di portare qui il fuoco su un progetto: e' la
@@ -2662,7 +2704,14 @@
 				await quotaStore.refresh(true);
 			},
 			abort: abortRemoteLane,
-			sendPrompt: sendRemotePrompt,
+			sendPrompt: async (projectId, laneId, ...message) => {
+				await sendRemotePrompt(projectId, laneId, ...message);
+				// Dal telefono scrive l'utente: la conversazione torna a lui (R-AGA-27).
+				const session = laneId && laneId !== 'main'
+					? sessionRegistry.getLaneSession(projectId, laneId)
+					: sessionRegistry.getMainSession(projectId);
+				agentControl.takeByUser(session?.sessionId);
+			},
 			stageAttachment: stageRemoteAttachment,
 			refreshContext: refreshRemoteContext,
 			compactContext: compactRemoteContext,
@@ -2772,7 +2821,8 @@
 			setupAgentAccess({
 				executor: remoteExecutor,
 				presentPreview: presentAgentPreview,
-				closeProject: closeProjectForAgent
+				closeProject: closeProjectForAgent,
+				openJob: openAgentJob
 			}).catch((error) => {
 				console.error('[agent-access] Avvio non riuscito:', error);
 				return () => {};
@@ -6941,6 +6991,17 @@
 							/>
 						{:else}
 							{#key `${proj.id}:${proj.lane.laneId}:${proj.lane.workspacePath}`}
+								{@const usageRoot = proj.lane.workspacePath}
+								{@const usageSearch = symbolUsages.get(usageRoot, proj.machineId)}
+								{#if usageSearch}
+									<UsagesPanel
+										search={usageSearch}
+										onOpen={(path, line) => openFileAtLine(proj.id, path, line)}
+										onClose={() => symbolUsages.close(usageRoot, proj.machineId)}
+									/>
+								{/if}
+								<!-- L'albero resta montato: chiudendo gli usi le cartelle sono come prima. -->
+								<div style:display={usageSearch ? 'none' : 'contents'}>
 								<FileTree
 									projectPath={proj.lane.workspacePath}
 									name={proj.name}
@@ -6957,6 +7018,7 @@
 									onPathRenamed={(from: string, to: string, isDir: boolean) => projectStore.renamePath(proj.id, from, to, isDir)}
 									onPathTrashed={(path: string, isDir: boolean) => projectStore.trashPath(proj.id, path, isDir)}
 								/>
+								</div>
 							{/key}
 						{/if}
 					{:else if leftSection === 'git'}
@@ -7166,6 +7228,8 @@
 								editorDiffRequest={editorDiffRequest}
 								headerExtra={localPinHeader}
 								onDirtyFilesChange={(paths: string[]) => (activeDirtyFiles = paths)}
+								onAskAgent={activeSurface === 'gui' ? () => window.dispatchEvent(new CustomEvent('studio-focus-composer')) : undefined}
+								onFindUsages={active.external ? undefined : (name: string, origin: UsageOrigin) => findUsagesInTree(active, name, origin)}
 								onPreviewRequest={(fp: string) => {
 									openPreview(fp);
 								}}

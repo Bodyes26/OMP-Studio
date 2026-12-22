@@ -7,6 +7,7 @@
 import { invoke } from '#lib/backend/ipc.ts';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
+import { loadProjectFiles } from '#lib/agent/fileMention.ts';
 import {
 	DOC_ROLES,
 	MANIFEST_REL,
@@ -14,6 +15,10 @@ import {
 	defaultManifest,
 	diaryRelFor,
 	estimateTokens,
+	expandNames,
+	isDecisionFile,
+	namesRel,
+	parseNames,
 	parseDiary,
 	parseManifest,
 	previousMonth,
@@ -171,9 +176,20 @@ class ProjectDocsStore {
 		this.asks[projectPath] = { ...state, busy: true, answer: null, error: null };
 		try {
 			await this.load(projectPath);
-			const context = buildAskContext(question, this.texts.get(projectPath) ?? []);
+			const manifest = this.view(projectPath).manifest;
+			const own = this.texts.get(projectPath) ?? [];
+			const names = manifest ? await readRel(projectPath, namesRel(manifest)) : null;
+			// Decisioni e requisiti si leggono solo per rispondere: possono essere grandi.
+			const listed = await loadProjectFiles(projectPath, projectStore.machineOfPath(projectPath));
+			const extra = await Promise.all(
+				listed
+					.filter((rel) => isDecisionFile(rel) && !own.some((file) => file.rel === rel))
+					.map(async (rel) => ({ rel, text: (await readRel(projectPath, rel)) ?? '' }))
+			);
+			const asked = expandNames(question, names ? parseNames(names) : []);
+			const context = buildAskContext(asked, [...own, ...extra]);
 			const modelSelector = settingsStore.suggestions.modelSelector.trim() || null;
-			const answer = await invoke<string | null>('project_docs_ask', { question, context, modelSelector });
+			const answer = await invoke<string | null>('project_docs_ask', { question: asked, context, modelSelector });
 			this.asks[projectPath] = { ...this.ask(projectPath), busy: false, answer: answer ?? null, error: answer ? null : 'empty' };
 		} catch (error) {
 			this.asks[projectPath] = {

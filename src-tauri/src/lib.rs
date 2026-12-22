@@ -150,6 +150,7 @@ use directives_ops::{
 mod capture;
 mod prompt_helper_ops;
 mod suggestions_ops;
+mod turn_review_ops;
 use suggestions_ops::generate_prompt_suggestions;
 mod lane_naming_ops;
 use lane_naming_ops::generate_lane_name;
@@ -431,6 +432,7 @@ pub fn run() {
             project_files_list,
             project_files_search,
             project_content_search,
+            projects::symbol_usages::project_symbol_usages,
             path_create_file,
             path_create_directory,
             path_rename,
@@ -591,6 +593,7 @@ pub fn run() {
             refine_task_directive_ai,
             analyze_task_directives_friction,
             generate_prompt_suggestions,
+            turn_review_ops::review_turn,
             prompt_helper_ops::run_prompt_helper,
             capture::capture_request,
             capture::capture_set_shortcut,

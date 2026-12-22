@@ -12,6 +12,7 @@ import {
 	type AgentSessionInfo,
 	type AgentTaskInfo
 } from '../src/lib/agentAccess/handler.ts';
+import { AgentControlStore, AgentJobRecordStore } from '../src/lib/agentAccess/control.svelte.ts';
 import { decodeCursor, encodeCursor } from '../src/lib/agentAccess/jobs.ts';
 import type { AgentCommandEvent, AgentPrincipal, AgentOp, JobUpdate, JobView } from '../src/lib/agentAccess/protocol.ts';
 import type { RunTaskOutcome } from '../src/lib/remote/commands.ts';
@@ -50,6 +51,10 @@ interface Fixture {
 	sessions: Map<string, AgentSessionInfo>;
 	confirmations: Map<string, { id: string; kind: string; message: string }>;
 	prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }>;
+	control: AgentControlStore;
+	records: AgentJobRecordStore;
+	/** Un avvio nuovo di Studio: restano solo le ricevute e il conduttore. */
+	observe(): void;
 	completions: Map<string, { id: string; at: number }>;
 	open: AgentProjectInfo[];
 	known: AgentKnownProject[];
@@ -67,6 +72,10 @@ interface Fixture {
 		created: string[];
 		/** `staticHtml` chiesto a ogni render (RV11-20). */
 		renders: boolean[];
+		answers: Array<{ requestId: string; answer: unknown }>;
+		sent: Array<{ sessionId: string; text: string; mode: string }>;
+		dispatch: string[][];
+		roles: Array<string | undefined>;
 	};
 }
 
@@ -76,6 +85,7 @@ function fixture(
 		render?: () => Promise<PreviewRenderAck | null>;
 		/** Risposta di Rust a `command_alive`: falsa dopo una revoca (RV11-19). */
 		alive?: () => boolean;
+		sendMessage?: () => Promise<void>;
 	} = {}
 ): Fixture {
 	const tasks = new Map<string, AgentTaskInfo>();
@@ -85,7 +95,9 @@ function fixture(
 	const confirmations = new Map<string, { id: string; kind: string; message: string }>();
 	const prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }> = [];
 	const completions = new Map<string, { id: string; at: number }>();
-	const calls: Fixture['calls'] = { deliver: 0, runTask: 0, destinations: [], deleteTask: 0, abort: 0, present: [], notices: [], opened: [], created: [], renders: [] };
+	const calls: Fixture['calls'] = { deliver: 0, runTask: 0, destinations: [], deleteTask: 0, abort: 0, present: [], notices: [], opened: [], created: [], renders: [], answers: [], sent: [], dispatch: [], roles: [] };
+	const control = new AgentControlStore();
+	const records = new AgentJobRecordStore();
 	const open: AgentProjectInfo[] = [
 		{ id: PROJECT, name: 'Demo', canonicalProjectPath: PROJECT, remote: false, external: false, autoDispatch: true },
 		{ id: '/tmp/other', name: 'Other', canonicalProjectPath: '/tmp/other', remote: false, external: false, autoDispatch: false },
@@ -104,8 +116,28 @@ function fixture(
 			{ laneId: 'main', title: 'Main', kind: 'main', status: 'active', agentState: 'idle', branch: 'main', workspacePath: PROJECT },
 			{ laneId: 'wt-1', title: 'Demo UI', kind: 'worktree', status: 'active', agentState: 'working', branch: 'omp/lane-wt-1', workspacePath: '/tmp/wt-1' }
 		],
-		deliver: async ({ projectPath, deliveryId, prompt }) => {
+		control,
+		records,
+		answerPrompt: async (_projectId, _laneId, requestId, answer) => {
+			const index = prompts.findIndex((prompt) => prompt.requestId === requestId);
+			if (index < 0) return false;
+			prompts.splice(index, 1);
+			calls.answers.push({ requestId, answer });
+			return true;
+		},
+		answerDispatch: async (_projectId, _confirmationId, accepted) => {
+			calls.dispatch.push(accepted);
+		},
+		sendMessage: async ({ sessionId, text, mode }) => {
+			await options.sendMessage?.();
+			calls.sent.push({ sessionId, text, mode });
+		},
+		roles: () => [{ id: 'slow', label: 'Slow', model: 'anthropic/claude' }],
+		quota: async () => ({ readAt: 1, providers: [] }),
+		quotaAlert: () => null,
+		deliver: async ({ projectPath, deliveryId, prompt, role }) => {
 			calls.deliver += 1;
+			calls.roles.push(role);
 			const known = receipts.get(deliveryId);
 			if (known) return { taskId: known.taskId, created: false };
 			const taskId = `task-${++counter}`;
@@ -198,7 +230,7 @@ function fixture(
 		await handle(event);
 		return results.get(commandId)!;
 	}
-	return { call, tasks, origins, sessions, confirmations, prompts, completions, open, known, folders, closeBlockers, calls };
+	return { call, control, records, observe: () => handle.observe(HOST), tasks, origins, sessions, confirmations, prompts, completions, open, known, folders, closeBlockers, calls };
 }
 
 function session(entries: TranscriptEntry[], state: Partial<AgentSessionInfo> = {}): AgentSessionInfo {
@@ -724,7 +756,7 @@ describe('accesso agenti: perimetro dei progetti', () => {
 		const withClosed = dataOf<ProjectsData>(await fx.call('list_projects', {}, all));
 		assert.deepEqual(
 			withClosed.projects.find((project) => project.projectId === 'p-closed'),
-			{ projectId: 'p-closed', name: 'Chiuso', open: false }
+			{ projectId: 'p-closed', name: 'Chiuso', location: 'projects/chiuso', open: false }
 		);
 		dataOf(await fx.call('list_lanes', { projectId: 'p-future' }, all));
 		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: 'p-future', prompt: 'x', idempotencyKey: 'fut' }, all));
@@ -888,13 +920,13 @@ describe('accesso agenti: chi non ha read', () => {
 		const fx = fixture();
 		const writer: AgentPrincipal = { ...hermes, scopes: ['queue', 'start'] };
 		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'blind-1' }, writer));
-		assert.deepEqual(Object.keys(queued.job).sort(), ['attention', 'destination', 'final', 'reason', 'ref', 'status']);
+		assert.deepEqual(Object.keys(queued.job).sort(), ['attention', 'control', 'destination', 'final', 'reason', 'ref', 'status']);
 		const jobId = queued.job.ref.jobId;
 		const started = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, writer));
 		assert.equal(started.outcome, 'started');
 		const again = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, writer));
 		assert.equal(again.outcome, 'already_started');
-		assert.deepEqual(Object.keys(again.job).sort(), ['attention', 'destination', 'final', 'reason', 'ref', 'status']);
+		assert.deepEqual(Object.keys(again.job).sort(), ['attention', 'control', 'destination', 'final', 'reason', 'ref', 'status']);
 		assert.ok(!('title' in again.job) && !('lane' in again.job));
 		const full = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }));
 		assert.ok('lane' in full.job, 'con read la vista resta completa');
@@ -919,5 +951,163 @@ describe('accesso agenti: chi non ha read', () => {
 		const full = dataOf<PresentData>(await fx.call('present_preview', { projectId: PROJECT, jobId, previewId: 'call-ok' }, reader));
 		assert.match(full.where ?? '', /OMP Studio/);
 		assert.equal(full.preview?.filePath, 'proto/demo-card.html');
+	});
+});
+
+describe('accesso agenti: conduzione della conversazione', () => {
+	const leader: AgentPrincipal = { ...hermes, scopes: ['read', 'queue', 'start', 'present', 'answer'] };
+	const ask = { requestId: 'q-1', method: 'select', title: 'Which color?', options: ['Red', 'Blue'], sessionId: 'sess-1' };
+
+	async function led(fx: Fixture): Promise<string> {
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'Build a demo card', idempotencyKey: 'demo-1' }, leader));
+		await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId }, leader);
+		return queued.job.ref.jobId;
+	}
+
+	it('chi avvia conduce: la domanda va al client e la risposta torna all\'agente', async () => {
+		const fx = fixture();
+		const jobId = await led(fx);
+		fx.prompts.push({ ...ask });
+		const { job } = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }, leader));
+		assert.equal(job.control.owner, 'you');
+		assert.equal(job.questions[0].answerIn, 'client');
+		assert.deepEqual(job.questions[0].fields?.[0].options?.map((option) => option.value), ['Red', 'Blue']);
+
+		const wrong = await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: 'q-1', answers: [{ id: 'answer', selected: ['Green'] }] }, leader);
+		assert.equal(wrong.error?.code, 'invalid_request');
+		const missing = await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: 'q-1', answers: [] }, leader);
+		assert.equal(missing.error?.code, 'invalid_request');
+		assert.deepEqual(fx.calls.answers, []);
+
+		dataOf(await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: 'q-1', answers: [{ id: 'answer', selected: ['Blue'] }] }, leader));
+		assert.deepEqual(fx.calls.answers, [{ requestId: 'q-1', answer: { action: 'select', value: 'Blue' } }]);
+		const late = await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: 'q-1', answers: [{ id: 'answer', selected: ['Red'] }] }, leader);
+		assert.equal(late.error?.code, 'not_found');
+	});
+
+	it('l\'utente prende il controllo: il client lo viene a sapere, non agisce e riprende solo chiedendolo', async () => {
+		const fx = fixture();
+		const jobId = await led(fx);
+		fx.prompts.push({ ...ask });
+		assert.equal(fx.control.takeByUser('sess-1'), true);
+		const read = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }, leader)).job;
+		assert.equal(read.control.owner, 'user');
+		assert.equal(read.control.takenByUser, true);
+		assert.equal(read.questions[0].answerIn, 'studio');
+
+		const args = { projectId: PROJECT, jobId };
+		const refused = [
+			await fx.call('answer_question', { ...args, requestId: 'q-1', answers: [{ id: 'answer', selected: ['Blue'] }] }, leader),
+			await fx.call('send_message', { ...args, text: 'go on', idempotencyKey: 'm-1' }, leader),
+			await fx.call('abort', args, leader)
+		];
+		assert.deepEqual(refused.map((result) => result.error?.code), ['user_in_control', 'user_in_control', 'user_in_control']);
+		assert.deepEqual([fx.calls.answers.length, fx.calls.sent.length, fx.calls.abort], [0, 0, 0]);
+		// Leggere non riprende il controllo da solo.
+		assert.equal(fx.control.controllerOf('sess-1'), null);
+
+		assert.equal(dataOf<{ outcome: string }>(await fx.call('take_control', args, leader)).outcome, 'taken');
+		dataOf(await fx.call('answer_question', { ...args, requestId: 'q-1', answers: [{ id: 'answer', selected: ['Blue'] }] }, leader));
+		assert.equal(fx.calls.answers.length, 1);
+	});
+
+	it('il controllo preso mentre la risposta e\' in volo la ferma', async () => {
+		const fx: Fixture = fixture({ alive: () => { fx.control.takeByUser('sess-1'); return true; } });
+		const jobId = await enqueueAndStart(fx);
+		fx.control.assign('sess-1', { clientId: leader.id, clientName: leader.name });
+		fx.prompts.push({ ...ask });
+		const result = await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: 'q-1', answers: [{ id: 'answer', selected: ['Blue'] }] }, leader);
+		assert.equal(result.error?.code, 'user_in_control');
+		assert.deepEqual(fx.calls.answers, []);
+	});
+
+	it('senza il permesso di condurre il lavoro resta all\'utente', async () => {
+		const fx = fixture();
+		const jobId = await enqueueAndStart(fx);
+		fx.prompts.push({ ...ask });
+		const { job } = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }));
+		assert.equal(job.control.owner, 'user');
+		assert.equal(job.questions[0].answerIn, 'studio');
+	});
+
+	it('un lavoro accodato dal client ma avviato in Studio lo conduce l\'utente', async () => {
+		const fx = fixture();
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'k' }, leader));
+		const jobId = queued.job.ref.jobId;
+		fx.tasks.delete(jobId);
+		fx.origins.set(jobId, { sessionId: 'sess-1', laneId: 'wt-1', laneTitle: null, branch: null, workspacePath: null, launchedAt: 1, title: 'x', prompt: 'x' });
+		fx.sessions.set('wt-1', session([user(1)]));
+		fx.observe();
+		assert.equal(fx.control.controllerOf('sess-1'), null);
+	});
+
+	it('vede le conversazioni avviate dall\'utente ma non quelle di un altro client', async () => {
+		const fx = fixture();
+		fx.sessions.set('main', session([user(1), assistant(2, 'Half way there')], { sessionId: 'mine', agentState: 'working', isStreaming: true, title: 'My work' }));
+		await led(fx);
+		fx.sessions.set('wt-1', session([user(1), assistant(2, 'other client text')]));
+		const other = { ...leader, id: 'c-other', name: 'Other' };
+		const seen = dataOf<{ conversations: Array<{ ref: { sessionId: string; jobId: string | null }; status: string; lastMessage: string }> }>(
+			await fx.call('list_conversations', {}, other)
+		).conversations;
+		assert.deepEqual(seen.map((entry) => [entry.ref.sessionId, entry.ref.jobId, entry.status, entry.lastMessage]), [['mine', null, 'running', 'Half way there']]);
+		const hidden = await fx.call('get_conversation', { projectId: PROJECT, sessionId: 'sess-1' }, other);
+		assert.equal(hidden.error?.code, 'not_found');
+		const stranger = await fx.call('send_message', { projectId: PROJECT, sessionId: 'mine', text: 'hi', idempotencyKey: 'm' }, leader);
+		assert.equal(stranger.error?.code, 'user_in_control');
+		assert.equal(dataOf<{ outcome: string }>(await fx.call('take_control', { projectId: PROJECT, sessionId: 'mine' }, leader)).outcome, 'taken');
+		assert.equal((await fx.call('take_control', { projectId: PROJECT, sessionId: 'mine' }, other)).error?.code, 'conflict');
+	});
+
+	it('un messaggio ripetuto con la stessa chiave parte una volta sola, e dopo un errore si puo\' rimandare', async () => {
+		let fail = true;
+		const fx = fixture({ sendMessage: async () => { if (fail) throw new Error('process gone'); } });
+		const jobId = await led(fx);
+		const args = { projectId: PROJECT, jobId, text: 'Make it blue', idempotencyKey: 'm-1' };
+		assert.equal((await fx.call('send_message', args, leader)).ok, false);
+		fail = false;
+		const outcomes = (await Promise.all([fx.call('send_message', args, leader), fx.call('send_message', args, leader)])).map((result) => dataOf<{ outcome: string }>(result).outcome);
+		assert.deepEqual(outcomes.sort(), ['already_sent', 'sent']);
+		assert.deepEqual(fx.calls.sent, [{ sessionId: 'sess-1', text: 'Make it blue', mode: 'follow_up' }]);
+		assert.equal((await fx.call('send_message', { ...args, text: 'Make it red' }, leader)).error?.code, 'conflict');
+	});
+
+	it('la ricevuta conserva esito, anteprime, file e motivo quando la corsia passa ad altro', async () => {
+		const fx: Fixture = fixture({
+			runTask: async (taskId) => {
+				fx.tasks.delete(taskId);
+				fx.origins.set(taskId, { sessionId: 'sess-1', laneId: 'wt-1', laneTitle: null, branch: null, workspacePath: '/tmp/wt-1', launchedAt: 2000, title: 'Demo UI', prompt: 'Build a demo card' });
+				return { kind: 'started', laneId: 'wt-1', choice: { destination: 'worktree', reason: 'main_busy' } } as RunTaskOutcome;
+			}
+		});
+		const jobId = await led(fx);
+		const edit = (id: number, path: string): TranscriptEntry =>
+			({ id, kind: 'tool', toolCallId: `e-${id}`, toolName: 'write', args: { path }, result: { content: [] }, running: false, startedAt: 5, endedAt: 9 } as unknown as TranscriptEntry);
+		fx.sessions.set('wt-1', session([user(1), edit(2, '/tmp/wt-1/src/a.ts'), edit(3, '/etc/hosts'), previewTool(4, 'p-1', { filePath: 'proto/card.html' }), assistant(5, 'Done')]));
+		// Nessun client legge: basta il giro di Studio.
+		fx.observe();
+		fx.sessions.set('wt-1', session([], { sessionId: 'sess-2' }));
+		const { job } = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }, leader));
+		assert.equal(job.status, 'completed');
+		assert.equal(job.lastMessage, 'Done');
+		assert.deepEqual(job.files, ['src/a.ts'], 'un percorso fuori dal progetto non esce');
+		assert.equal(job.destination?.reason, 'main_busy');
+		assert.equal(job.activity.processAlive, false);
+		assert.equal(job.activity.lastProgressAt, 9);
+		assert.deepEqual(job.previews.map((preview) => preview.previewId), ['p-1']);
+	});
+
+	it('il consenso sui file locali accetta solo quelli proposti; il ruolo deve esistere', async () => {
+		const fx: Fixture = fixture({ runTask: async () => ({ kind: 'needs_confirmation', confirmationId: 'c-1' }) });
+		const jobId = await led(fx);
+		fx.confirmations.set(jobId, { id: 'c-1', kind: 'local_files', message: 'Copy?', files: ['.env'] } as { id: string; kind: string; message: string });
+		const args = { projectId: PROJECT, jobId, requestId: 'c-1' };
+		assert.equal((await fx.call('answer_question', { ...args, answers: [{ id: 'files', selected: ['.ssh'] }] }, leader)).error?.code, 'invalid_request');
+		dataOf(await fx.call('answer_question', { ...args, answers: [{ id: 'files', selected: ['.env'] }] }, leader));
+		assert.deepEqual(fx.calls.dispatch, [['.env']]);
+
+		assert.equal((await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'r', role: 'nope' }, leader)).error?.code, 'invalid_request');
+		dataOf(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'r', role: 'slow' }, leader));
+		assert.equal(fx.calls.roles.at(-1), 'slow');
 	});
 });

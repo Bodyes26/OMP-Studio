@@ -1,7 +1,8 @@
 import { emit, invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { projectStore, type Project } from './projects.svelte';
-import { settingsStore } from './settings.svelte';
+import { pathKey } from '#lib/utils/paths.ts';
+import { settingsStore, type TaskDefaults } from './settings.svelte';
 import { modelSettingsStore, STANDARD_ROLES, splitModelSelector } from './modelSettings.svelte';
 import {
 	parseProjectTaskFile,
@@ -17,6 +18,7 @@ import { broadcastToWindows, listenFromWindows } from './windowBridge';
 import type { AvailableCommand, ImageContent } from '#lib/agent/wire.ts';
 import { m as messages } from '#lib/paraglide/messages.js';
 import { promptBus, type PromptRequest } from '#lib/agent/promptBus.ts';
+import { agentControl } from '#lib/agentAccess/control.svelte.ts';
 import type { PromptAnswer } from '#lib/agent/askAnswers.ts';
 import type { AskFormRequest, AskFormDraft, AskFormSubmission } from '#lib/agent/askForm.ts';
 import { copyAskFormDraft } from '#lib/agent/askForm.ts';
@@ -129,6 +131,15 @@ export interface CompanionProjectRuntime {
 	availableCommands?: AvailableCommand[];
 }
 
+/** Progetto locale registrato ma non aperto in Studio (CPN-002). */
+export interface CompanionClosedProject {
+	name: string;
+	label?: string | null;
+	hue: number;
+	path: string;
+	taskDefaults?: Partial<TaskDefaults> | null;
+}
+
 export interface CompanionRunTaskPayload {
 	projectId: string;
 	taskId: string;
@@ -153,6 +164,22 @@ export interface QuickTaskAiParsed {
 	ambiguities: string[];
 }
 
+function closedLocalProjects(): CompanionClosedProject[] {
+	const open = new Set(
+		projectStore.localProjects.flatMap((p) => (p.canonicalProjectPath ? [pathKey(p.canonicalProjectPath)] : []))
+	);
+	return projectStore.registeredProjectMetadata
+		.filter((meta) => !open.has(pathKey(meta.path)))
+		.sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0))
+		.map((meta) => ({
+			name: meta.name,
+			label: meta.label,
+			hue: meta.hue ?? 200,
+			path: meta.path,
+			taskDefaults: meta.taskDefaults ? $state.snapshot(meta.taskDefaults) : null
+		}));
+}
+
 class CompanionStore {
 	isCompanionWindow = $state(false);
 	isPinned = $state(false);
@@ -163,6 +190,8 @@ class CompanionStore {
 		// Lo snapshot vuoto e' autorevole quanto uno con progetti aperti.
 		return this.syncedProjects ?? projectStore.projects;
 	}
+	/** Solo nella finestra Companion: la principale legge il proprio catalogo. */
+	closedProjects = $state.raw<CompanionClosedProject[]>([]);
 	projectRuntimes = $state<CompanionProjectRuntime[]>([]);
 	isParsingTask = $state(false);
 	parseError = $state<string | null>(null);
@@ -226,6 +255,11 @@ class CompanionStore {
 				this.syncedProjects = payload ?? [];
 			});
 			if (u2) this.unlisteners.push(u2);
+
+			const uClosed = await listenFromWindows<CompanionClosedProject[]>('studio-closed-projects', (payload) => {
+				this.closedProjects = payload ?? [];
+			});
+			if (uClosed) this.unlisteners.push(uClosed);
 
 			const u4 = await listenFromWindows<CompanionProjectRuntime[]>(
 				'studio-project-runtime',
@@ -300,7 +334,13 @@ class CompanionStore {
 	broadcastState() {
 		void broadcastToWindows('studio-attention-update', $state.snapshot(this.attentionRequests));
 		void broadcastToWindows('studio-projects-update', $state.snapshot(projectStore.projects.filter((p) => !p.external)));
+		void broadcastToWindows('studio-closed-projects', closedLocalProjects());
 		void broadcastToWindows('studio-project-runtime', this.publishedRuntimes);
+	}
+
+	/** «OK» su una risposta: la segna letta nella finestra principale (CPN-001). */
+	async markAnswerRead(sessionId: string, completionId: string): Promise<void> {
+		await emit('studio-answer-read', { sessionId, completionId });
 	}
 
 	/**
@@ -474,7 +514,9 @@ class CompanionStore {
 	 * Garantisce che all'apertura tardiva della Companion le domande pendenti siano
 	 * immediatamente renderizzate, e che le domande risolte vengano rimosse.
 	 */
-	private syncWithPromptBus(pendings: PromptRequest[]) {
+	private syncWithPromptBus(all: PromptRequest[]) {
+		// Le domande di una conversazione condotta da un client le gira lui (R-AGA-26).
+		const pendings = all.filter((pending) => !agentControl.controllerOf(pending.sessionId));
 		if (pendings.length === 0) {
 			const nonAsk = this.attentionRequests.filter((r) => r.pendingUi.kind !== 'ask');
 			if (nonAsk.length !== this.attentionRequests.length) {
@@ -667,8 +709,12 @@ class CompanionStore {
 	 * Invia un messaggio o comando alla sessione della conversazione letta.
 	 * Rifiuta rigorosamente l'invio se la sessione attiva e' cambiata o ambigua.
 	 */
-	async sendConversation(target: CompanionConversationTarget, text: string): Promise<void> {
-		return this.requestConversation('send', { target, text }, (response) => {
+	async sendConversation(
+		target: CompanionConversationTarget,
+		text: string,
+		images: ImageContent[] = []
+	): Promise<void> {
+		return this.requestConversation('send', { target, text, images }, (response) => {
 			if (response.ok !== true) throw new CompanionConversationError('failed', messages.l10n_state_companion_send_not_confirmed());
 		});
 	}
@@ -820,7 +866,13 @@ class CompanionStore {
 					p.canonicalProjectPath &&
 					p.canonicalProjectPath.toLowerCase() === parsed.projectPath!.toLowerCase()
 			);
-			const defaults = { ...settingsStore.taskDefaults, ...(project?.taskDefaults ?? {}) };
+			const closed = project
+				? undefined
+				: this.closedProjects.find((p) => pathKey(p.path) === pathKey(parsed.projectPath!));
+			const defaults = {
+				...settingsStore.taskDefaults,
+				...(project?.taskDefaults ?? closed?.taskDefaults ?? {})
+			};
 			const config = modelSettingsStore.config;
 			// Senza ruolo scelto vale il ruolo predefinito dei task, risolto nel suo
 			// modello come fa l'editor: senza `modelSelector` il task finiva in coda

@@ -24,6 +24,13 @@ import { taskLabel } from '#lib/stores/taskTitle.ts';
 import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 import { renderPreview } from '#lib/prototype/renderRequests.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { quotaStore } from '#lib/stores/quota.svelte.ts';
+import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
+import { STANDARD_ROLE_METAS } from '#lib/stores/modelSettingsHelpers.ts';
+import { roleConfigFromSelector } from '#lib/components/taskRoleConfig.ts';
+import { sendRemotePrompt } from '#lib/remote/sessionCommands.ts';
+import { agentControl, agentJobRecords, type AgentJobRecord } from './control.svelte.ts';
+import { quotaProviders } from './quota.ts';
 import type { DispatchChoice, DispatchReason } from '#lib/lanes/queueDispatch.ts';
 import { RemoteCommandFailure } from '#lib/remote/commands.ts';
 import {
@@ -40,8 +47,13 @@ import {
 	type AgentProjectInfo
 } from './handler.ts';
 import { AgentAccessFailure, type AgentCommandEvent } from './protocol.ts';
+import { agentAccessStore, releaseUnreachable, type AgentAccessStatus } from './store.svelte.ts';
+import { providersMatch } from '#lib/quota/providers.ts';
+import type { AskQuestion } from '#lib/agent/askAnswers.ts';
 
 const COMMAND_EVENT = 'agent-access://command';
+/** Giro delle ricevute: solo letture in memoria, e solo per i lavori non conclusi. */
+const OBSERVE_MS = 5_000;
 
 export interface AgentAccessSetup {
 	executor: RemoteCommandExecutor;
@@ -49,6 +61,8 @@ export interface AgentAccessSetup {
 	presentPreview: (projectId: string, laneId: string, filePath: string) => Promise<void>;
 	/** Chiusura con le stesse condizioni della scheda: niente da confermare, o niente chiusura. */
 	closeProject: (projectId: string) => Promise<AgentCloseOutcome>;
+	/** Porta alla conversazione di un lavoro, se e' ancora quella aperta. */
+	openJob: (job: AgentJobRecord) => Promise<boolean>;
 }
 
 /**
@@ -85,8 +99,14 @@ const ACTION_LABELS: Record<AgentNoticeAction, () => string> = {
 	aborted: () => m.agent_access_action_aborted(),
 	presented: () => m.agent_access_action_presented(),
 	project_opened: () => m.agent_access_action_project_opened(),
-	project_created: () => m.agent_access_action_project_created()
+	project_created: () => m.agent_access_action_project_created(),
+	control_taken: () => m.agent_access_action_control_taken(),
+	control_released: () => m.agent_access_action_control_released()
 };
+
+function roleModels(): Readonly<Record<string, string>> {
+	return (modelSettingsStore.config || modelSettingsStore.draftConfig)?.modelRoles ?? {};
+}
 
 function projectInfo(project: Project): AgentProjectInfo {
 	return {
@@ -155,12 +175,63 @@ function notify(
 }
 
 export async function setupAgentAccess(setup: AgentAccessSetup): Promise<UnlistenFn> {
+	agentAccessStore.openJob = setup.openJob;
 	const handle = createAgentAccessHandler({
 		bootId: crypto.randomUUID(),
 		projects: () => projectStore.projects.map(projectInfo),
 		lanes: lanesOf,
-		deliver: ({ projectPath, deliveryId, prompt }) =>
-			taskStore.deliverQueuedTask({ projectPath, deliveryId, prompt, manualStartOnly: true }),
+		deliver: ({ projectPath, deliveryId, prompt, role }) => {
+			// Un ruolo porta modello e ragionamento configurati, come nel TaskEditor.
+			const config = role ? roleConfigFromSelector(roleModels()[role] ?? '') : null;
+			return taskStore.deliverQueuedTask({
+				projectPath,
+				deliveryId,
+				prompt,
+				manualStartOnly: true,
+				...(role
+					? { options: { role, modelSelector: config?.model || undefined, thinkingLevel: config?.thinking || undefined } }
+					: {})
+			});
+		},
+		control: agentControl,
+		records: agentJobRecords,
+		answerPrompt: (projectId, laneId, requestId, answer) =>
+			promptBus.resolveRequest(requestId, answer, { projectId, laneId }),
+		answerDispatch: async (projectId, confirmationId, accepted) => {
+			await asAgentFailure(() => setup.executor.respondDispatch(projectId, confirmationId, { action: 'files', accepted }));
+		},
+		sendMessage: ({ projectId, laneId, sessionId, text, mode }) =>
+			asAgentFailure(async () => {
+				const session = sessionFor(projectId, laneId);
+				// Il processo puo' essere chiuso: si riprende questa conversazione,
+				// perche' l'invio comune ne aprirebbe una nuova.
+				await session?.ensureOpen(sessionId);
+				if (!session || session.sessionId !== sessionId) {
+					throw new AgentAccessFailure('not_found', 'This conversation is no longer the one open in its lane');
+				}
+				if (agentControl.controllerOf(sessionId) === null) {
+					throw new AgentAccessFailure('user_in_control', 'The user took control of this conversation in Studio');
+				}
+				await sendRemotePrompt(projectId, laneId, text, mode);
+			}),
+		roles: () => {
+			const configured = roleModels();
+			const labels = new Map(STANDARD_ROLE_METAS.map((role) => [role.id, role.label]));
+			return [...new Set([...labels.keys(), ...Object.keys(configured)])].map((id) => ({
+				id,
+				label: labels.get(id) ?? id,
+				model: configured[id] ? roleConfigFromSelector(configured[id]).model || null : null
+			}));
+		},
+		quota: async () => {
+			await quotaStore.refresh();
+			return { readAt: quotaStore.lastFetchedAt, providers: quotaProviders(quotaStore.reports) };
+		},
+		quotaAlert: (provider) => {
+			if (!provider) return null;
+			const found = quotaProviders(quotaStore.reports).find((entry) => providersMatch(entry.provider, provider));
+			return found && found.state !== 'ok' ? found : null;
+		},
 		receipt: (projectPath, deliveryId) => taskStore.deliveryReceipt(projectPath, deliveryId),
 		deliveries: (prefix) => taskStore.deliveriesWithPrefix(prefix),
 		projectKey: (projectPath) => taskStore.keyFor(projectPath),
@@ -197,7 +268,12 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			const id = `local_files:${taskId}`;
 			const found = dispatchConfirmationsStore.findConfirmation(id);
 			if (!found || found.prompt.projectId !== projectId) return null;
-			return { id, kind: found.kind, message: m.l10n_state_run_task_profile_consent() };
+			return {
+				id,
+				kind: found.kind,
+				message: m.l10n_state_run_task_profile_consent(),
+				files: found.prompt.review.pendingCandidates.map((candidate) => candidate.relativePath)
+			};
 		},
 		// Stesso dispatcher della coda e del telefono, destinazione predefinita:
 		// Principale se libera, worktree nuovo se un altro agente ci lavora.
@@ -219,7 +295,9 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 				isStreaming: session.isStreaming,
 				backgroundPending: session.backgroundPending,
 				blockedQuota: Boolean(session.blockedQuotaState),
-				entries: session.entries
+				entries: session.entries,
+				title: session.sessionName,
+				provider: session.model?.provider ?? null
 			};
 		},
 		prompts: (projectId, laneId) =>
@@ -229,7 +307,9 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 				title: request.title,
 				message: request.message,
 				options: [...request.options],
-				sessionId: request.sessionId ?? null
+				sessionId: request.sessionId ?? null,
+				questions: request.questions as AskQuestion[] | undefined,
+				form: request.form
 			})),
 		completion: (sessionId) => {
 			const completion = sessionCompletions.get(sessionId);
@@ -272,10 +352,18 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			);
 		}
 	});
+	const status = await invoke<AgentAccessStatus>('agent_access_status');
+	// Permessi tolti o accesso spento mentre Studio era chiuso: nessuna
+	// conversazione resta affidata a chi non puo' piu' rispondere.
+	releaseUnreachable(status);
+	const observer = setInterval(() => handle.observe(status.hostId), OBSERVE_MS);
 	const unlisten = await listen<AgentCommandEvent>(COMMAND_EVENT, (event) => {
 		if (event.payload) void handle(event.payload);
 	});
 	// Solo da qui Rust consegna i comandi: prima risponde `not_ready`.
 	await invoke('agent_access_frontend_ready');
-	return unlisten;
+	return () => {
+		clearInterval(observer);
+		unlisten();
+	};
 }

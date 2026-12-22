@@ -116,9 +116,9 @@ const ROLE_HINTS: Record<DocRole, { it: string; en: string }> = {
 	}
 };
 
-/** Riga aggiunta al prompt di sistema quando il diario e' attivo (circa 60 token). */
+/** Riga aggiunta al prompt di sistema quando il diario e' attivo (circa 85 token). */
 export const PROMPT_LINE =
-	"Project journal active (project_docs tool: journal + docs on purpose, usage, decisions, history, open questions). Consult it when useful; when a task ends with durable content (decisions and why, what changed for users, milestones, open questions) update journal and docs yourself with project_docs update, citing the source, without asking.";
+	"Project journal active (project_docs tool). Before proposing or reopening a choice, search it there: journal, decisions, requirements, old names, validity. When a task ends with durable content (decisions and why, user-visible changes, milestones, open questions) update journal and docs yourself with project_docs update, citing the source, without asking.";
 
 /* -------------------------------------------------------------- percorsi --- */
 
@@ -920,41 +920,306 @@ function lineCount(path: string): number {
 	return text ? text.split(/\r?\n/).length : 0;
 }
 
-export interface SearchHit {
+/* ---------------------------------------------------- nomi precedenti --- */
+
+/** Nome attuale e nomi con cui la stessa cosa compare nei testi vecchi (DEC-002). */
+export interface NameGroup {
+	current: string;
+	previous: string[];
+}
+
+/** File dei nomi precedenti: accanto ai documenti di default, modificabile a mano. */
+export function namesRel(manifest: ProjectDocsManifest): string {
+	return `${dirname(defaultManifest(manifest.storage).docs.scopo)}/nomi.md`;
+}
+
+/** Righe `- Nome attuale: nome vecchio, altro nome`. */
+export function parseNames(md: string): NameGroup[] {
+	const groups: NameGroup[] = [];
+	for (const line of md.split(/\r?\n/)) {
+		const match = /^\s*[-*]\s+([^:]+):\s*(.+)$/.exec(line.replace(/[*`]{1,2}([^*`]+)[*`]{1,2}/g, "$1"));
+		if (!match) continue;
+		const previous = match[2].split(",").map((name) => name.trim()).filter(Boolean);
+		if (previous.length > 0) groups.push({ current: match[1].trim(), previous });
+	}
+	return groups;
+}
+
+/** Aggiunge nomi precedenti senza togliere quelli gia' scritti. */
+export function addNames(root: string, manifest: ProjectDocsManifest, current: string, previous: string[]): string {
+	const rel = namesRel(manifest);
+	const full = join(root, rel);
+	const lines = (readText(full) ?? tr("# Nomi precedenti\n", "# Previous names\n")).replace(/\s+$/, "").split(/\r?\n/);
+	const at = lines.findIndex((line) => parseNames(line)[0]?.current.toLowerCase() === current.toLowerCase());
+	const known = at === -1 ? [] : parseNames(lines[at])[0].previous;
+	const names = [...known];
+	for (const name of previous) {
+		if (![current, ...names].some((existing) => existing.toLowerCase() === name.toLowerCase())) names.push(name);
+	}
+	const row = `- ${at === -1 ? current : parseNames(lines[at])[0].current}: ${names.join(", ")}`;
+	if (at === -1) {
+		if (lines.length === 1) lines.push("");
+		lines.push(row);
+	} else {
+		lines[at] = row;
+	}
+	writeAtomic(full, `${lines.join("\n")}\n`);
+	return rel;
+}
+
+/* ---------------------------------------------------- validita' (DEC-003) */
+
+export interface Validity {
+	scope?: string;
+	review?: string;
+	/** Data di riesame gia' passata. */
+	reviewDue?: boolean;
+	supersededBy?: string;
+	/** Frase del testo che parla di superamento: puo' riguardare solo un punto. */
+	supersededNote?: string;
+}
+
+const SCOPE_TAG = /\[(?:vale per|applies to):\s*([^\]]+)\]/i;
+const REVIEW_TAG = /\[(?:riesaminare|review):\s*([^\]]+)\]/i;
+const SUPERSEDED_TAG = /\[(?:superata da|superseded by):\s*([^\]]+)\]/i;
+/** Annotazioni scritte a mano prima dei marcatori: «superato da S11-R1». */
+const SUPERSEDED_PROSE = /\b(?:superat[oa]|sostituit[oa]) d(?:a|al|alla|allo|ai)\b[^.;|)]*|\bsuperseded by\b[^.;|)]*/i;
+
+export function validityOf(text: string, now = new Date()): Validity {
+	const validity: Validity = {};
+	const scope = SCOPE_TAG.exec(text)?.[1].trim();
+	const review = REVIEW_TAG.exec(text)?.[1].trim();
+	const superseded = SUPERSEDED_TAG.exec(text)?.[1].trim();
+	const note = superseded ? undefined : SUPERSEDED_PROSE.exec(text)?.[0].replace(/[*`]/g, "").trim().slice(0, 160);
+	if (scope) validity.scope = scope;
+	if (review) {
+		validity.review = review;
+		const date = /^\d{4}-\d{2}-\d{2}/.exec(review)?.[0];
+		if (date && date <= isoDate(now)) validity.reviewDue = true;
+	}
+	if (superseded) validity.supersededBy = superseded;
+	if (note) validity.supersededNote = note;
+	return validity;
+}
+
+/** Marcatori da aggiungere in coda a un testo. */
+export function validityTags(input: { scope?: string; review?: string; supersededBy?: string }, now = new Date()): string {
+	const clean = (value: string | undefined) => value?.replace(/[[\]\r\n]+/g, " ").trim();
+	const scope = clean(input.scope);
+	const review = clean(input.review);
+	const superseded = clean(input.supersededBy);
+	const tags: string[] = [];
+	if (scope) tags.push(tr(`[vale per: ${scope}]`, `[applies to: ${scope}]`));
+	if (review) tags.push(tr(`[riesaminare: ${review}]`, `[review: ${review}]`));
+	if (superseded) tags.push(tr(`[superata da: ${superseded}, ${isoDate(now)}]`, `[superseded by: ${superseded}, ${isoDate(now)}]`));
+	return tags.join(" ");
+}
+
+/* ------------------------------------------------------------- ricerca --- */
+
+export interface SearchHit extends Validity {
 	rel: string;
 	line: number;
 	section: string;
 	text: string;
+	/** Nome precedente (o attuale) che ha prodotto il risultato al posto di quello cercato. */
+	via?: string;
 }
 
-/** Ricerca per parole (tutte presenti nella riga o nella sezione), senza regex dell'utente. */
-export function searchDocs(root: string, manifest: ProjectDocsManifest, query: string, limit = 30): SearchHit[] {
-	const words = query
-		.toLowerCase()
-		.split(/[^\p{L}\p{N}_-]+/u)
-		.filter((w) => w.length >= 3);
-	if (words.length === 0) return [];
-	const files = [...new Set([...DOC_ROLES.map((r) => manifest.docs[r]), ...listDiaryMonths(root, manifest)])];
-	const hits: { hit: SearchHit; score: number }[] = [];
+const DECISION_FILE = /(decision|(?:^|\/)adrs?\/|requisit|requirement)/i;
+
+/** Decisioni e requisiti tenuti fuori dai documenti del diario (DEC-001). */
+export function decisionFiles(root: string, manifest: ProjectDocsManifest): string[] {
+	return existingDocFiles(root, manifest, 400).filter((rel) => DECISION_FILE.test(rel));
+}
+
+function fold(text: string): string {
+	return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function escapeRegExp(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Nome intero: «lane» non deve valere dentro «planet». */
+function hasName(text: string, name: string): boolean {
+	return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(fold(name))}(?![\\p{L}\\p{N}_])`, "u").test(text);
+}
+
+/** Parole di domanda: non dicono cosa si cerca e alzerebbero la soglia. */
+const QUESTION_WORDS = new Set(
+	"perche come cosa quando quale quali dove chi che per con non del della dei delle the and for why how what when which where who did not was are".split(" ")
+);
+
+interface SearchTerm {
+	matches(text: string): boolean;
+	/** Altri nomi della stessa cosa, provati solo se il termine cercato manca. */
+	others: string[];
+}
+
+function searchTerms(query: string, names: readonly NameGroup[]): SearchTerm[] {
+	let rest = fold(query);
+	const byName = new Map<string, Set<string>>();
+	for (const group of names) {
+		const all = [group.current, ...group.previous];
+		for (const name of all) {
+			if (!hasName(rest, name)) continue;
+			// Un nome vecchio puo' valere per piu' cose: si cercano tutte.
+			const others = byName.get(name) ?? new Set<string>();
+			for (const other of all) if (fold(other) !== fold(name)) others.add(other);
+			byName.set(name, others);
+		}
+	}
+	const terms: SearchTerm[] = [];
+	for (const [name, others] of [...byName].sort((a, b) => b[0].length - a[0].length)) {
+		rest = rest.replaceAll(fold(name), " ");
+		terms.push({ matches: (text) => hasName(text, name), others: [...others] });
+	}
+	const words = new Set(rest.split(/[^\p{L}\p{N}_-]+/u).filter((word) => word.length >= 3 && !QUESTION_WORDS.has(word)));
+	for (const word of words) terms.push({ matches: (text) => text.includes(word), others: [] });
+	return terms;
+}
+
+const MAX_HITS_PER_SECTION = 3;
+
+/**
+ * Ricerca per parole in diario, documenti, decisioni e requisiti. Restano le
+ * righe con almeno meta' dei termini, dalla piu' pertinente; a parita' vince
+ * quella piu' in basso, che nei registri e' di solito la piu' recente.
+ */
+export function searchDocs(root: string, manifest: ProjectDocsManifest, query: string, limit = 20, now = new Date()): SearchHit[] {
+	const terms = searchTerms(query, parseNames(readText(join(root, namesRel(manifest))) ?? ""));
+	if (terms.length === 0) return [];
+	const required = Math.ceil(terms.length / 2);
+	const months = new Set(listDiaryMonths(root, manifest));
+	const files = [...new Set([...DOC_ROLES.map((role) => manifest.docs[role]), ...decisionFiles(root, manifest), ...months])];
+	const hits: { hit: SearchHit; score: number; sectionKey: string }[] = [];
 	for (const rel of files) {
 		const text = readText(join(root, rel));
 		if (!text) continue;
 		const lines = text.split(/\r?\n/);
-		let section = "";
-		lines.forEach((line, index) => {
-			const heading = /^#{1,6}\s+(.*)$/.exec(line);
-			if (heading) section = heading[1].trim();
-			const lower = `${section} ${line}`.toLowerCase();
-			const score = words.filter((w) => lower.includes(w)).length;
-			if (score > 0 && line.trim() && !heading) {
-				hits.push({ hit: { rel, line: index + 1, section, text: line.trim().slice(0, 300) }, score });
+		for (const section of splitSections(lines)) {
+			const heading = fold(section.heading);
+			const bodyStart = section.level > 0 ? section.start + 1 : section.start;
+			// Lo stato di una decisione sta in testa alla sezione. Nel diario la
+			// sezione e' un giorno: le sue righe non si riguardano fra loro.
+			const lead = months.has(rel)
+				? ""
+				: lines.slice(bodyStart, section.end).filter((line) => line.trim() && !line.trimStart().startsWith("|")).slice(0, 4)
+					.filter((line) => /^\W*(?:stato|esito|status|outcome)\b/i.test(line)).join("\n");
+			for (let index = bodyStart; index < section.end; index++) {
+				const line = lines[index];
+				if (!line.trim()) continue;
+				const body = fold(line);
+				const scope = `${heading} ${body}`;
+				let score = 0;
+				let inBody = false;
+				let via: string | undefined;
+				for (const term of terms) {
+					if (term.matches(scope)) {
+						score += 1;
+						if (term.matches(body)) inBody = true;
+						continue;
+					}
+					const other = term.others.find((name) => hasName(scope, name));
+					if (other === undefined) continue;
+					score += 1;
+					via ??= other;
+					if (hasName(body, other)) inBody = true;
+				}
+				if (score < required) continue;
+				hits.push({
+					hit: {
+						rel,
+						line: index + 1,
+						section: section.heading,
+						text: line.trim().slice(0, 300),
+						...(via ? { via } : {}),
+						...validityOf(`${section.heading}\n${lead}`, now),
+						...validityOf(line, now)
+					},
+					score: score + (inBody ? 0.5 : 0),
+					sectionKey: `${rel}#${section.start}`
+				});
 			}
-		});
+		}
 	}
+	const perSection = new Map<string, number>();
 	return hits
-		.sort((a, b) => b.score - a.score)
+		.sort((a, b) => b.score - a.score || (a.hit.rel === b.hit.rel ? b.hit.line - a.hit.line : 0))
+		.filter(({ sectionKey }) => {
+			const count = perSection.get(sectionKey) ?? 0;
+			perSection.set(sectionKey, count + 1);
+			return count < MAX_HITS_PER_SECTION;
+		})
 		.slice(0, limit)
-		.map((h) => h.hit);
+		.map(({ hit }) => hit);
+}
+
+export function describeHit(hit: SearchHit): string {
+	const notes: string[] = [];
+	if (hit.supersededBy) notes.push(tr(`SUPERATA: ${hit.supersededBy}`, `SUPERSEDED: ${hit.supersededBy}`));
+	else if (hit.supersededNote) notes.push(tr(`nel testo: «${hit.supersededNote}»`, `in the text: «${hit.supersededNote}»`));
+	if (hit.reviewDue) notes.push(tr(`DA RIESAMINARE dal ${hit.review}`, `REVIEW DUE since ${hit.review}`));
+	else if (hit.review) notes.push(tr(`riesaminare: ${hit.review}`, `review: ${hit.review}`));
+	if (hit.scope) notes.push(tr(`vale per: ${hit.scope}`, `applies to: ${hit.scope}`));
+	if (hit.via) notes.push(tr(`trovata col nome «${hit.via}»`, `found under the name «${hit.via}»`));
+	return `${hit.rel}:${hit.line} [${hit.section || "-"}] ${hit.text}${notes.length > 0 ? `\n    ↳ ${notes.join(" · ")}` : ""}`;
+}
+
+/* ---------------------------------------------------------- annotazione --- */
+
+export interface AnnotateInput {
+	/** Ruolo gia' risolto in percorso, o file di decisioni. */
+	rel: string;
+	/** Parole che individuano un solo paragrafo o titolo. */
+	query: string;
+	tags: string;
+}
+
+/**
+ * Aggiunge marcatori in coda a una decisione esistente, senza riscriverla
+ * (DEC-003). Il testo deve individuare una sola riga: nel dubbio non scrive.
+ */
+export function annotateDecision(root: string, input: AnnotateInput, state: ProjectDocsState): { ok: boolean; message: string } {
+	const full = join(root, input.rel);
+	const text = readText(full);
+	if (text === null) return { ok: false, message: tr(`${input.rel} non esiste.`, `${input.rel} does not exist.`) };
+	const lines = text.split(/\r?\n/);
+	const wanted = fold(input.query).replace(/\s+/g, " ").trim();
+	const found = lines.flatMap((line, index) => (fold(line).replace(/\s+/g, " ").includes(wanted) ? [index] : []));
+	if (found.length !== 1) {
+		return {
+			ok: false,
+			message: tr(
+				`Il testo indicato compare in ${found.length} righe di ${input.rel}: serve un estratto che ne individui una sola.`,
+				`The given text matches ${found.length} lines of ${input.rel}: use an excerpt that identifies exactly one.`
+			)
+		};
+	}
+	const at = found[0];
+	if (lines[at].trimStart().startsWith("|")) {
+		return {
+			ok: false,
+			message: tr(
+				"La riga e' in una tabella: aggiorna il suo stato direttamente nel file.",
+				"The line is in a table: update its status directly in the file."
+			)
+		};
+	}
+	// L'impronta segue la nota solo se la sezione era ancora quella dell'agente.
+	const owned = splitSections(lines).flatMap((section) => {
+		if (section.level === 0) return [];
+		const range = findSection(lines, section.heading);
+		const key = fpKey(input.rel, section.heading);
+		return range && at >= range.bodyStart && at < range.end && state.fingerprints[key] === fingerprint(lines.slice(range.bodyStart, range.end).join("\n"))
+			? [{ key, range }]
+			: [];
+	});
+	lines[at] = `${lines[at].replace(/\s+$/, "")} ${input.tags}`;
+	for (const { key, range } of owned) state.fingerprints[key] = fingerprint(lines.slice(range.bodyStart, range.end).join("\n"));
+	writeAtomic(full, lines.join("\n"));
+	return { ok: true, message: tr(`Annotata ${input.rel}:${at + 1}.`, `Annotated ${input.rel}:${at + 1}.`) };
 }
 
 /* --------------------------------------------------------------- fonti --- */
@@ -1075,7 +1340,7 @@ export async function historyPromptsFor(root: string, limit = 200): Promise<Hist
 }
 
 /** Documentazione gia' presente nel progetto (radice e docs/), esclusi i file del diario. */
-export function existingDocFiles(root: string, manifest: ProjectDocsManifest): string[] {
+export function existingDocFiles(root: string, manifest: ProjectDocsManifest, limit = 60): string[] {
 	const own = new Set([...DOC_ROLES.map((r) => manifest.docs[r]), ...listDiaryMonths(root, manifest)].map((p) => p.toLowerCase()));
 	const out: string[] = [];
 	const push = (rel: string) => {
@@ -1089,7 +1354,7 @@ export function existingDocFiles(root: string, manifest: ProjectDocsManifest): s
 		// radice illeggibile
 	}
 	const walk = (rel: string, depth: number) => {
-		if (depth > 2 || out.length >= 60) return;
+		if (depth > 2 || out.length >= limit) return;
 		let names: string[] = [];
 		try {
 			names = readdirSync(join(root, rel));
@@ -1170,6 +1435,7 @@ export function switchStorage(root: string, target: DocsStorage): { moved: strin
 			next.docs[role] = toDefaults.docs[role];
 		}
 	}
+	move(namesRel(current), namesRel(next));
 	if (current.diaryDir === fromDefaults.diaryDir) {
 		for (const rel of listDiaryMonths(root, current)) {
 			move(rel, `${toDefaults.diaryDir}/${rel.slice(rel.lastIndexOf("/") + 1)}`);
@@ -1377,7 +1643,7 @@ export interface StudioDocsApi {
 }
 
 export interface ProjectDocsParams {
-	action: "list" | "read" | "search" | "update" | "sources" | "init";
+	action: "list" | "read" | "search" | "update" | "annotate" | "names" | "sources" | "init";
 	doc?: string;
 	section?: string;
 	query?: string;
@@ -1386,16 +1652,21 @@ export interface ProjectDocsParams {
 	source?: string;
 	force?: boolean;
 	storage?: DocsStorage;
+	scope?: string;
+	review?: string;
+	supersededBy?: string;
 }
 
 export const PROJECT_DOCS_DESCRIPTION =
 	"Project journal and documents kept by OMP Studio: a monthly journal (doc 'diario') and thematic docs " +
 	"'scopo' (purpose), 'uso' (usage), 'decisioni' (decisions and why), 'storia' (history), 'domande-aperte' (open questions). " +
-	"Actions: list; read (doc, optional section; doc 'diario' or 'diario:YYYY-MM'); search (query); " +
-	"update (doc, text, mode append|add_section|replace_section, section, source); sources (existing docs, git summary, past sessions, history.db prompts: read-only); init (create structure). " +
+	"Actions: list; read (doc, optional section; doc 'diario' or 'diario:YYYY-MM'); search (query: a few specific words; covers journal, docs, decision and requirement files, matches old names too, and flags superseded, expired or limited decisions); " +
+	"update (doc, text, mode append|add_section|replace_section, section, source; for a decision with limits add scope and/or review); annotate (doc: a document or a decision file path from search, query: excerpt identifying one line, plus scope, review and/or supersededBy: adds a note, never rewrites history); names (query: current name, text: earlier names separated by commas); sources (existing docs, git summary, past sessions, history.db prompts: read-only); init (create structure). " +
 	"You maintain them yourself without asking: at the end of a task with durable content add 1-5 journal lines (what changed, what was decided and why, quoting the user's words when useful, what is still open) and update the relevant docs. " +
 	"Skip trivial sessions. Every line must cite its source: 'sessione <id>' (default: current session) or 'commit <sha>'. " +
 	"In the journal, start each line with [work Short descriptive title] or [lavoro Titolo breve] in the user's language. Reuse an existing title only when continuing unfinished work; use a distinct title for a later fix or rework. Cite related commits inline as [commit <sha>] when known. " +
+	"Before proposing or reopening a choice, search it: do not offer again what was already rejected unless something changed, and say so. " +
+	"When a new decision replaces an old one, annotate the old one with supersededBy. When something is renamed, record it with names. " +
 	"Prefer append; replace_section refuses sections edited by hand by the user: then show the user what you want to change and use force: true only after they agree or when they explicitly asked for that change. " +
 	"Write in the user's language, plain words, short sections. Never write omp's own files (~/.omp, history.db, session .jsonl).";
 
@@ -1540,14 +1811,60 @@ export async function runProjectDocs(cwd: string, params: ProjectDocsParams, ses
 		case "search": {
 			const query = (params.query ?? "").trim();
 			if (!query) return errorResult(tr("Errore: 'query' e' obbligatorio.", "Error: 'query' is required."));
-			const hits = searchDocs(root, manifest, query);
+			const hits = searchDocs(root, manifest, query, 20, now);
 			if (hits.length === 0)
 				return textResult(tr(`Nessun risultato per «${query}».`, `No results for «${query}».`), { hits: [] });
-			return textResult(hits.map((h) => `${h.rel}:${h.line} [${h.section || "-"}] ${h.text}`).join("\n"), { hits });
+			return textResult(hits.map(describeHit).join("\n"), { hits });
+		}
+		case "names": {
+			const current = (params.query ?? "").trim();
+			const previous = (params.text ?? "").split(",").map((name) => name.replace(/[\r\n:]+/g, " ").trim()).filter(Boolean);
+			if (!current || /[:\r\n]/.test(current) || previous.length === 0)
+				return errorResult(
+					tr(
+						"Errore: servono 'query' (nome attuale, senza due punti) e 'text' (nomi precedenti separati da virgole).",
+						"Error: 'query' (current name, without colons) and 'text' (earlier names separated by commas) are required."
+					)
+				);
+			const rel = addNames(root, manifest, current, previous);
+			return textResult(
+				tr(`Nomi precedenti aggiornati: ${rel}.`, `Previous names updated: ${rel}.`) + describeDocsCommit(commitDocsFiles(root, [rel], "docs: nomi")),
+				{ rel }
+			);
+		}
+		case "annotate": {
+			const query = (params.query ?? "").trim();
+			const tags = validityTags(params, now);
+			if (query.length < 8 || !tags)
+				return errorResult(
+					tr(
+						"Errore: servono 'query' (estratto di almeno 8 caratteri) e almeno uno fra 'scope', 'review' e 'supersededBy'.",
+						"Error: 'query' (an excerpt of at least 8 characters) and at least one of 'scope', 'review' and 'supersededBy' are required."
+					)
+				);
+			const role = asRole(params.doc);
+			const rel = role ? manifest.docs[role] : toPosix((params.doc ?? "").trim());
+			if (!role && !decisionFiles(root, manifest).includes(rel))
+				return errorResult(
+					tr(
+						`'${params.doc ?? ""}' non e' un documento di progetto ne' un file di decisioni o requisiti.`,
+						`'${params.doc ?? ""}' is neither a project document nor a decision or requirement file.`
+					)
+				);
+			const state = loadState(root);
+			const outcome = annotateDecision(root, { rel, query, tags }, state);
+			if (!outcome.ok) return errorResult(outcome.message);
+			saveState(root, state);
+			// I file di decisioni tenuti a mano possono avere modifiche
+			// dell'utente: si committano solo i documenti del diario.
+			const commit = role ? describeDocsCommit(commitDocsFiles(root, [rel], `docs: ${role}`)) : "";
+			return textResult(outcome.message + commit, { rel });
 		}
 		case "update": {
-			const text = (params.text ?? "").trim();
+			let text = (params.text ?? "").trim();
 			if (!text) return errorResult(tr("Errore: 'text' e' obbligatorio.", "Error: 'text' is required."));
+			const tags = validityTags({ scope: params.scope, review: params.review }, now);
+			if (tags) text = `${text} ${tags}`;
 			const src = normalizeSource(params.source, sessionId);
 			const doc = (params.doc ?? "").trim().toLowerCase();
 			if (doc === "diario" || doc === "journal") {
@@ -1613,7 +1930,7 @@ export default function studioDocsExtension(pi: StudioDocsApi): void {
 		label: tr("Documenti di progetto", "Project Docs"),
 		description: PROJECT_DOCS_DESCRIPTION,
 		parameters: z.object({
-			action: z.enum(["list", "read", "search", "update", "sources", "init"]).describe("Action to perform."),
+			action: z.enum(["list", "read", "search", "update", "annotate", "names", "sources", "init"]).describe("Action to perform."),
 			doc: z
 				.string()
 				.optional()
@@ -1624,6 +1941,9 @@ export default function studioDocsExtension(pi: StudioDocsApi): void {
 			mode: z.enum(["append", "add_section", "replace_section"]).optional().describe("Update mode (default append)."),
 			source: z.string().optional().describe("Source to cite: 'sessione <id>' or 'commit <sha>'. Default: current session."),
 			force: z.boolean().optional().describe("Overwrite a section edited by hand: only after the user agreed."),
+			scope: z.string().optional().describe("Where the decision applies: platform, branch, profile (e.g. 'Windows')."),
+			review: z.string().optional().describe("When to reconsider it: YYYY-MM-DD, or a condition such as 'omp 20'."),
+			supersededBy: z.string().optional().describe("annotate only: the decision that replaces this one."),
 			storage: z.enum(["repo", "local"]).optional().describe("init only: 'repo' (versioned, default) or 'local' (outside git).")
 		}),
 		approval: "read",

@@ -1,6 +1,7 @@
 import { projectStore, type Project } from './projects.svelte';
 import { laneStore } from './lanes.svelte';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
+import { agentControl } from '#lib/agentAccess/control.svelte.ts';
 import type { ProjectId } from '#lib/types/lanes.ts';
 import type { LaneStateSummary } from '#lib/backend/host.ts';
 
@@ -34,6 +35,11 @@ function copyAgentState(p: Project): AgentState {
 	}
 
 	for (const session of sessionRegistry.getSessionsForProject(p.id)) {
+		// La domanda va al client che conduce, non all'utente (R-AGA-26).
+		if (agentControl.controllerOf(session.sessionId) && (session.pendingUi || session.agentState === 'attention')) {
+			candidates.push('working');
+			continue;
+		}
 		if (session.agentState && session.agentState !== 'unknown') candidates.push(session.agentState);
 		if (session.pendingUi) candidates.push('attention');
 	}

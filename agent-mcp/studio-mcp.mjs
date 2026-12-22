@@ -15,14 +15,14 @@ import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
-const SERVER_INFO = { name: 'omp-studio', title: 'OMP Studio', version: '1.0.0' };
+const SERVER_INFO = { name: 'omp-studio', title: 'OMP Studio', version: '2.0.0' };
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 /**
  * Attese lato adapter: quelle di Studio (status/elenchi 10 s, get_job 15 s,
  * enqueue/abort/open/close 30 s, present 20 s, snapshot 45 s, create 60 s,
- * start 90 s) piu' un margine per il socket. Senza margine l'adapter
+ * start e risposte 90 s, messaggi 60 s, quote 45 s) piu' un margine per il socket. Senza margine l'adapter
  * scadrebbe per primo e riporterebbe l'esito sbagliato.
  */
 const OP_TIMEOUT_MS = {
@@ -39,7 +39,15 @@ const OP_TIMEOUT_MS = {
 	search_projects: 20_000,
 	open_project: 35_000,
 	create_project: 65_000,
-	close_project: 35_000
+	close_project: 35_000,
+	list_conversations: 15_000,
+	get_conversation: 20_000,
+	answer_question: 95_000,
+	send_message: 65_000,
+	take_control: 20_000,
+	release_control: 20_000,
+	list_roles: 15_000,
+	quota: 50_000
 };
 
 /**
@@ -47,7 +55,7 @@ const OP_TIMEOUT_MS = {
  * dopo l'invio, non e' cambiato niente e la chiamata si puo' ripetere
  * (AGENT-ACCESS.md, «Errori»).
  */
-const READ_ONLY_OPS = new Set(['status', 'list_projects', 'list_lanes', 'list_jobs', 'get_job', 'preview_snapshot', 'search_projects']);
+const READ_ONLY_OPS = new Set(['status', 'list_projects', 'list_lanes', 'list_jobs', 'get_job', 'preview_snapshot', 'search_projects', 'list_conversations', 'get_conversation', 'list_roles', 'quota']);
 
 /** Cosa dire al client quando scade un'azione che cambia qualcosa: niente retry alla cieca. */
 const TIMEOUT_ADVICE = {
@@ -57,7 +65,11 @@ const TIMEOUT_ADVICE = {
 	present_preview: 'Check the preview in Studio before retrying',
 	open_project: 'Check the project state with studio_search_projects before retrying',
 	create_project: 'Check studio_search_projects before retrying',
-	close_project: 'Check the project state before retrying'
+	close_project: 'Check the project state before retrying',
+	answer_question: 'Read the job or conversation: if the question is gone, the answer arrived',
+	send_message: 'Retry studio_send_message with the same idempotencyKey',
+	take_control: 'Read the conversation control field before retrying',
+	release_control: 'Read the conversation control field before retrying'
 };
 
 const hostIdProp = {
@@ -66,6 +78,9 @@ const hostIdProp = {
 };
 const projectIdProp = { type: 'string', description: 'Explicit Studio project id from studio_list_projects or studio_search_projects. Never inferred.' };
 const jobIdProp = { type: 'string', description: 'Job id returned by studio_enqueue_job or studio_list_jobs.' };
+const sessionIdProp = { type: 'string', description: 'Conversation id (ref.sessionId) from studio_list_conversations or from a job.' };
+/** Una conversazione si indica con il proprio lavoro o con la sessione: mai entrambi. */
+const conversationProps = { projectId: projectIdProp, jobId: { ...jobIdProp, description: `${jobIdProp.description} Pass this or sessionId.` }, sessionId: sessionIdProp };
 const previewIdProp = { type: 'string', description: 'previewId from the job previews (get_job).' };
 
 const TOOLS = [
@@ -119,6 +134,7 @@ const TOOLS = [
 					type: 'string',
 					description: 'Caller-chosen key, 1-128 chars [A-Za-z0-9._:-]. Save it with the job id to retry safely.'
 				},
+				role: { type: 'string', description: 'Optional Studio role id from studio_list_roles; it brings its configured model. Default: the project default.' },
 				hostId: hostIdProp
 			},
 			required: ['projectId', 'prompt', 'idempotencyKey'],
@@ -131,7 +147,7 @@ const TOOLS = [
 		op: 'start',
 		title: 'Start a queued job',
 		description:
-			'Starts the job with the Studio dispatcher. Default destination: the main lane of the project (its main branch) when no turn or dispatch is running there, even with an idle live session; a new worktree only if another agent is working in the main lane. If the main lane is stopped for another reason (for example quota), the outcome is blocked with code main_blocked and nothing is created. destination=new_worktree asks for a new worktree explicitly. The result carries destination {kind, laneId, branch, reason}. Outcomes: started, already_started, starting, needs_confirmation (Maurizio confirms in Studio; this tool never approves), blocked, failed. Calling it again never starts the job twice.',
+			'Starts the job with the Studio dispatcher. Default destination: the main lane of the project (its main branch) when no turn or dispatch is running there, even with an idle live session; a new worktree only if another agent is working in the main lane. If the main lane is stopped for another reason (for example quota), the outcome is blocked with code main_blocked and nothing is created. destination=new_worktree asks for a new worktree explicitly. The result carries destination {kind, laneId, branch, reason}. Outcomes: started, already_started, starting, needs_confirmation (ask the user which confirmation.files to copy into the new worktree, then studio_answer_question with requestId = confirmation.confirmationId), blocked, failed. Calling it again never starts the job twice.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -154,7 +170,7 @@ const TOOLS = [
 		op: 'get_job',
 		title: 'Read job status and new updates',
 		description:
-			'Status (queued, starting, running, waiting, completed, failed, interrupted, cancelled, unknown) with reason, open questions, result summary and previews, plus updates after `cursor`. Save the returned cursor; if cursorExpired is true, rely on the job snapshot. Returns immediately: poll it, do not wait inside the call.',
+			'Status (queued, starting, running, waiting, completed, failed, interrupted, cancelled, unknown) with reason, who controls the conversation (control.owner: you, user, other_client), open questions with their fields, last message, result summary, changed files and previews, plus updates after `cursor`. activity.lastProgressAt says when work was last observed; a live process alone is not progress. quotaAlert is set when the provider of this job is low or exhausted: tell the user. Save the returned cursor; if cursorExpired is true, rely on the job snapshot. Returns immediately: poll it, do not wait inside the call.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -184,11 +200,11 @@ const TOOLS = [
 		name: 'studio_abort_job',
 		op: 'abort',
 		title: 'Cancel or stop my job',
-		description: 'Cancels the job if still queued (queue permission) or stops the running agent turn (start permission). Only jobs of this client.',
+		description: 'Cancels the job if still queued (queue permission) or stops the running agent turn (start permission). Works on jobs of this client, or on a conversation this client controls (sessionId).',
 		inputSchema: {
 			type: 'object',
-			properties: { projectId: projectIdProp, jobId: jobIdProp, hostId: hostIdProp },
-			required: ['projectId', 'jobId'],
+			properties: { ...conversationProps, hostId: hostIdProp },
+			required: ['projectId'],
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
@@ -201,8 +217,8 @@ const TOOLS = [
 			'Opens the preview of the job in the Studio preview viewer, on the job project and lane. Studio does not grab system focus. Needs the present permission.',
 		inputSchema: {
 			type: 'object',
-			properties: { projectId: projectIdProp, jobId: jobIdProp, previewId: previewIdProp, hostId: hostIdProp },
-			required: ['projectId', 'jobId', 'previewId'],
+			properties: { ...conversationProps, previewId: previewIdProp, hostId: hostIdProp },
+			required: ['projectId', 'previewId'],
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -216,13 +232,12 @@ const TOOLS = [
 		inputSchema: {
 			type: 'object',
 			properties: {
-				projectId: projectIdProp,
-				jobId: jobIdProp,
+				...conversationProps,
 				previewId: previewIdProp,
 				includeHtml: { type: 'boolean', description: 'Also return the static HTML artifact (default false).' },
 				hostId: hostIdProp
 			},
-			required: ['projectId', 'jobId', 'previewId'],
+			required: ['projectId', 'previewId'],
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: true, openWorldHint: false }
@@ -276,7 +291,7 @@ const TOOLS = [
 		op: 'close_project',
 		title: 'Close a project',
 		description:
-			'Closes the project tab in Studio. It never deletes files, queue or sessions. If Studio would ask a confirmation (agent working, unsaved changes, queued tasks, automation running) nothing happens and the outcome is needs_confirmation with the reasons: Maurizio decides in Studio. Needs the manage permission. Outcomes: closed, already_closed, needs_confirmation.',
+			'Closes the project tab in Studio. It never deletes files, queue or sessions. If Studio would ask a confirmation (agent working, unsaved changes, queued tasks, automation running) nothing happens and the outcome is needs_confirmation with the reasons: the user decides in Studio. Needs the manage permission. Outcomes: closed, already_closed, needs_confirmation.',
 		inputSchema: {
 			type: 'object',
 			properties: { projectId: projectIdProp, hostId: hostIdProp },
@@ -284,14 +299,126 @@ const TOOLS = [
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_list_conversations',
+		op: 'list_conversations',
+		title: 'List open conversations',
+		description:
+			'Every conversation open in Studio in the projects of this client, including the ones the user started: status, last message, open question count, last progress and who controls it. Use it when the user asks how their work in Studio is going.',
+		inputSchema: {
+			type: 'object',
+			properties: { projectId: { type: 'string', description: 'Optional project filter.' }, hostId: hostIdProp },
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_get_conversation',
+		op: 'get_conversation',
+		title: 'Read one open conversation',
+		description: 'Same content as studio_get_job for any open conversation, also one started by the user. Reading never changes who controls it.',
+		inputSchema: {
+			type: 'object',
+			properties: { ...conversationProps, cursor: { type: 'string', description: 'Cursor from the previous read; omit on the first one.' }, hostId: hostIdProp },
+			required: ['projectId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_answer_question',
+		op: 'answer_question',
+		title: 'Bring the user answer to the agent',
+		description:
+			'Answers an open question of a conversation this client controls. Ask the user first, in this chat, showing question, context and options; pass on what they said. Do not choose for them. Options must be sent by their exact value. decide=true hands the choice to the coding agent: only if the user said so. Fails with user_in_control if the user took over in Studio.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				...conversationProps,
+				requestId: { type: 'string', description: 'questions[].requestId, or confirmation.confirmationId (then answer field "files").' },
+				answers: {
+					type: 'array',
+					description: 'One entry for each answered field of questions[].fields.',
+					items: {
+						type: 'object',
+						properties: {
+							id: { type: 'string', description: 'Field id.' },
+							selected: { type: 'array', items: { type: 'string' }, description: 'Chosen option values.' },
+							text: { type: 'string', description: 'Written answer, for text fields or fields with allowsText.' }
+						},
+						required: ['id'],
+						additionalProperties: false
+					}
+				},
+				decide: { type: 'boolean', description: 'The user explicitly wants the coding agent to decide.' },
+				hostId: hostIdProp
+			},
+			required: ['projectId', 'requestId'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+	},
+	{
+		name: 'studio_send_message',
+		op: 'send_message',
+		title: 'Write in the conversation',
+		description:
+			'Sends another message to the coding agent in the same conversation, for example a correction after a result. Only for conversations this client controls. Retrying with the same idempotencyKey never sends twice.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				...conversationProps,
+				text: { type: 'string', description: 'Message, max 20000 characters.' },
+				idempotencyKey: { type: 'string', description: 'Caller-chosen key, 1-128 chars [A-Za-z0-9._:-], new for every message.' },
+				whileBusy: { type: 'string', enum: ['follow_up', 'steer'], description: 'If the agent is working: follow_up waits for the end of the turn (default), steer reaches it now.' },
+				hostId: hostIdProp
+			},
+			required: ['projectId', 'text', 'idempotencyKey'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_take_control',
+		op: 'take_control',
+		title: 'Take control of a conversation',
+		description:
+			'Makes this client lead an open conversation: its questions come here instead of Studio. Call it only when the user asks you to continue or resume that work, never on your own after they took control. Outcomes: taken, already_yours.',
+		inputSchema: { type: 'object', properties: { ...conversationProps, hostId: hostIdProp }, required: ['projectId'], additionalProperties: false },
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_release_control',
+		op: 'release_control',
+		title: 'Hand a conversation back to the user',
+		description: 'Gives control back to the user in Studio, for example when they say they will continue there.',
+		inputSchema: { type: 'object', properties: { ...conversationProps, hostId: hostIdProp }, required: ['projectId'], additionalProperties: false },
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+	},
+	{
+		name: 'studio_list_roles',
+		op: 'list_roles',
+		title: 'List model roles',
+		description: 'Roles configured in Studio with their model, to pass as role in studio_enqueue_job.',
+		inputSchema: { type: 'object', properties: { hostId: hostIdProp }, additionalProperties: false },
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'studio_quota',
+		op: 'quota',
+		title: 'Read provider usage limits',
+		description: 'Remaining percentage and reset time (epoch ms) of each provider configured in Studio, with state ok, low or exhausted. No account details.',
+		inputSchema: { type: 'object', properties: { hostId: hostIdProp }, additionalProperties: false },
+		annotations: { readOnlyHint: true, openWorldHint: false }
 	}
 ];
 
 const CAPABILITIES = {
 	host: 'local-only',
-	transport: 'unix-socket',
-	answerQuestions: false,
-	approveConfirmations: false,
+	transport: process.platform === 'win32' ? 'named-pipe' : 'unix-socket',
+	answerQuestions: 'needs the answer permission and control of the conversation',
+	approveConfirmations: 'local files for a new worktree only',
 	previews: { kinds: ['studio_preview'], snapshotPng: true, staticHtml: true, present: true },
 	dispatch: { defaultDestination: 'main lane if free, else new worktree', explicit: ['new_worktree'] },
 	projects: {
@@ -519,7 +646,7 @@ async function handleMessage(message) {
 								capabilities: { tools: { listChanged: false } },
 								serverInfo: SERVER_INFO,
 								instructions:
-									'Tools to hand work to OMP Studio on this Mac and read it back. Always pass explicit projectId/jobId (never the project in front); save jobId, idempotencyKey and cursor to resume later, and retry enqueue only with the same idempotencyKey. studio_start_job uses the main lane when it is free, otherwise a new worktree. Poll studio_get_job (no push). Agent questions and dispatch confirmations are answered by the user in Studio: report where, never answer or approve them yourself. To cite Studio objects in studio_enqueue_job.prompt use explicit `@ref:<kind>:<locator>` tokens (e.g. `@ref:task:<jobId>`, `@ref:message:<sessionId>#<seq>`); they need the read permission, never execute anything, and out-of-scope references are rejected without exposing data.'
+									'Tools to hand development work to OMP Studio on this computer and follow it to the end. When the user starts work with you, you stay their only interface: relay every question of the coding agent to them here and bring back their answer with studio_answer_question. Find the project with studio_search_projects (open or create it if needed; if two share a name, compare location and ask), queue with studio_enqueue_job, start with studio_start_job, then poll studio_get_job (no push) until final. Always pass explicit ids, never the project in front; save jobId, idempotencyKey and cursor. Report questions, results, quotaAlert and rendered previews (studio_get_preview_snapshot returns the image). If control.owner becomes user, the user took over in Studio: say so and stop acting on that conversation; call studio_take_control only when they ask you to resume it. For work the user started in Studio use studio_list_conversations. To cite Studio objects in a prompt use `@ref:<kind>:<locator>` tokens (e.g. `@ref:task:<jobId>`); they need the read permission and never execute anything.'
 							}
 						})
 					: undefined;

@@ -73,25 +73,25 @@ OMP Studio tools (MCP server "omp-studio"):
    Use a NEW idempotencyKey for every job (a key is unique per client, across projects).
    On timeout or error with outcome "unknown", call it again with the SAME idempotencyKey.
 3. studio_start_job {projectId, jobId}. Studio picks the main lane if it is free, otherwise a
-   new worktree; report job.destination (kind, branch, reason) to Maurizio. If outcome is
-   needs_confirmation, tell Maurizio to confirm in OMP Studio (confirmation.where); if blocked
-   (code main_blocked: quota), tell him the reason. Do not retry in a loop.
-4. Monitor: call studio_get_job {projectId, jobId, cursor} every 30-60 s, save the returned
-   cursor. Report to Maurizio only when job.attention is true (questions/confirmations/blocks:
-   he answers in Studio, show job.questions[].where) or job.final is true (completed/failed/
-   interrupted/cancelled, with job.result.summary). If cursorExpired is true, use job as the
-   fresh snapshot. If studio_unavailable, Studio is closed: wait and retry later with the same
-   jobId; studio_list_jobs finds jobs again.
-5. Result: for each job.previews[] with render "rendered", call studio_get_preview_snapshot
-   {projectId, jobId, previewId} to get the PNG, and studio_present_preview to open it in
-   Studio for Maurizio. Never answer agent questions or approve confirmations yourself.
+   new worktree; report job.destination. If blocked (main_blocked: quota), tell the user why.
+   Do not retry in a loop.
+4. Monitor: studio_get_job {projectId, jobId, cursor} every 30-60 s, save the cursor. Tell the
+   user about quotaAlert, about job.final with job.lastMessage, and if activity.lastProgressAt
+   is old. After studio_unavailable retry later with the same jobId.
+5. Questions: you are the user's only interface for work started here. When job.questions is not
+   empty, ask the user in this chat, then studio_answer_question. Never choose for them.
+   For a correction use studio_send_message in the same conversation.
+6. If job.control.owner is "user", they took over in Studio: say so and stop acting on it.
+   When they ask you to resume, studio_take_control. For work they started in Studio, read
+   studio_list_conversations.
+7. Result: for each preview with render "rendered", studio_get_preview_snapshot gives the PNG.
 ```
 
 Un monitor esterno (cron, gateway di Hermes) può usare lo stesso schema senza tenere aperta alcuna chiamata: gli basta `projectId`, `jobId` e l'ultimo `cursor`.
 
-## Cosa non fa la V1
+## Cosa non fa
 
-- Non risponde alle domande dell'agente e non approva le conferme: lo fa Maurizio in Studio.
+- Non sceglie al posto dell'utente: gira le domande e riporta le risposte (serve il permesso «Condurre le conversazioni»).
 - Non lavora su un'altra macchina e non usa relay o porte di rete.
 - Non restituisce browser live, diagrammi `studio_diagram` o anteprime dinamiche (`unsupported`).
 - Non manda notifiche push: si interroga `studio_get_job`.
