@@ -4,15 +4,15 @@ Valgono per ogni agente e per ogni modifica al codice di questo repository.
 
 ## Regola fondamentale — MAI PowerShell
 
-Su questa workstation **Sophos termina il processo dell'agente (bun/omp) ogni volta
+Sulla workstation Windows **Sophos termina il processo dell'agente (bun/omp) ogni volta
 che l'agente avvia `powershell.exe`**, qualunque sia il comando: la sessione si
-interrompe e l'evento viene segnalato come comportamento malevolo. Vale per ogni
-progetto e ha priorità su qualsiasi altra istruzione.
+interrompe e l'evento viene segnalato come comportamento malevolo. Il divieto vale su
+ogni sistema e per ogni progetto, e ha priorità su qualsiasi altra istruzione.
 
 - **MAI** eseguire `powershell`, `powershell.exe`, `pwsh` o script `.ps1`, nemmeno
   indirettamente: `cmd /c powershell …`, `.bat` che chiamano PowerShell,
   `-ExecutionPolicy Bypass`, `Add-Type`, script scritti in `%TEMP%`.
-- Consentiti: `cmd.exe /c …`, `.bat` senza PowerShell (es. `Pubblica.bat` →
+- Consentiti su Windows: `cmd.exe /c …`, `.bat` senza PowerShell (es. `Pubblica.bat` →
   MSBuild), git, MSBuild, `sqlcmd`, `curl`, Python e gli strumenti di git-bash.
 - Alternative: validare XML → Python `xml.etree`; elenco processi → `ps`;
   HTTP con credenziali Windows → `curl --negotiate -u :`; query SQL → `sqlcmd`;
@@ -109,7 +109,7 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 2. Aggiungi la voce sotto `## [Unreleased]` nella categoria giusta
    (`Added`, `Changed`, `Fixed`, `Removed`) sia in `CHANGELOG.md` sia in `CHANGELOG.en.md`.
 3. **Chiedi all'utente cosa pubblicare usando sempre il tool `ask`** (MAI solo come testo in chat), proponendo le opzioni nell'ordine:
-   - **A — Pubblica Nightly (predefinita)** (`recommended: 0`): non cambia la versione stabile e
+   - **A — Pubblica Nightly (predefinita)** (`data-recommended`): non cambia la versione stabile e
      lascia il changelog in `[Unreleased]`. L'agente committa **tutte** le
      modifiche del working tree (lavoro corrente e lavori parcheggiati prima),
      esegue il push su `main`, esegue `npm run nightly` (build locale
@@ -123,7 +123,10 @@ delle due è vuota o se la versione esiste già in uno dei due file.
    - **D — Versione stabile specifica**: l'utente indica il numero (o tramite opzione libera del tool `ask`); alla
      conferma l'agente esegue l'intera pipeline fino alla verifica degli
      installer pubblicati.
-   Includi sempre la proposta predefinita **A** (`recommended: 0`), la bozza della voce di
+   `ask` riceve un modulo HTML: un gruppo di radio con le quattro opzioni e l'attributo
+   `data-recommended` sulla **A**, che la consiglia senza preselezionarla. Se l'utente ha
+   già detto cosa fare (es. «commit e push»), esegui quello senza chiedere di nuovo.
+   Includi sempre la bozza della voce di
    changelog e l'indicazione che Nightly non chiude `[Unreleased]`.
 4. Non fare mai commit, push o bump senza risposta esplicita. Se l'utente non
    risponde, il lavoro resta parcheggiato.
@@ -140,107 +143,20 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 
 ## 3. Pubblicazione
 
-### Nightly (predefinita)
+**Prima di pubblicare leggi per intero [docs/PUBBLICAZIONE.md](docs/PUBBLICAZIONE.md)**:
+contiene comandi, preflight e verifica degli installer per Nightly e stabile. Non serve
+leggerlo per gli altri lavori. Valgono sempre queste regole:
 
-La Nightly pubblica il commit corrente di `main` senza modificare i quattro file
-di versione e senza chiudere `[Unreleased]`. La compilazione avviene in locale
-per il sistema operativo in uso, sfruttando la cache di Cargo e Vite ed evitando
-i tempi di attesa della doppia build in cloud.
-
-**La build contiene tutto il lavoro parcheggiato.** Scegliere Nightly alla fine di un
-lavoro significa pubblicare lo stato completo del working tree: ogni modifica
-parcheggiata in precedenza (opzione C, anche da altre chat) entra nello stesso
-commit, push e build, insieme al lavoro corrente. Prima del commit:
-
-- `git status --short` (senza filtro di percorso) per vedere tutto ciò che entra;
-- verifica sull'intero insieme, non solo sull'ultimo lavoro: `npm run verify:nightly`.
-  Il preflight prepara i file generati una volta, sovrappone i controlli indipendenti
-  e riusa solo verifiche riuscite con input identici. Non anteporre la vecchia
-  sequenza check/test/catalogo/Cargo: il publisher rivalida gli input automaticamente.
-  Per diagnosi o per forzare tutti i gate: `npm run verify:nightly -- --full`.
-  Se fallisce il catalogo o l'impronta del setup di omp consulta `docs/COMMANDS.md`
-  (§ 3 e § 6); se fallisce un altro gate correggi la causa, senza cancellare test
-  o forzare prove verdi.
-- controlla che ogni voce di `[Unreleased]` corrisponda a codice presente e viceversa;
-- escludi solo file estranei al progetto (segreti, dump, file temporanei come
-  `.release-notes.md`): se un file ha dubbia natura, chiedi con `ask` prima di committare.
-- il messaggio di commit riassume tutti i lavori inclusi, non solo l'ultimo.
-
-Il riuso e locale in `.omp/cache/`, ignorato da Git: cambiamenti rilevanti,
-prova corrotta o ambiente non classificabile obbligano alla verifica completa.
-Il comando non committa e non pubblica. Il diario reale e le sessioni personali
-non sono input dei test: si verifica la funzione Diario con fixture isolate.
-
-```powershell
-# 1. Commit di tutte le modifiche del working tree (lavori parcheggiati inclusi)
-git status --short
-git add -A
-git commit -m "riepilogo di tutti i lavori inclusi"
-
-# 2. Push su main
-git push origin main
-
-# 3. Build locale e aggiornamento prerelease GitHub
-npm run nightly
-
-# 4. Verifica: gli asset si leggono dalla release per id. `gh release view` e
-#    `releases/tags/nightly` servono un elenco in cache, indietro anche di decine di minuti.
-gh api "repos/{owner}/{repo}/releases/$(gh api 'repos/{owner}/{repo}/releases/tags/nightly' --jq .id)" --jq '{name, prerelease, assets: [.assets[].name]}'
-```
-
-La verifica è completa quando la prerelease `nightly` contiene l'installer del sistema
-operativo in uso (es. `.exe` su Windows) e `nightly.json`. Per compilare la matrice
-multipiattaforma completa in cloud è sempre possibile avviare manualmente
-`gh workflow run nightly.yml --ref main`.
-### Release stabile
-
-```
-npm run release -- --check          # valida allineamento perfetto dei 4 file di versione
-npm run release -- 0.2.0            # bump dei 4 file + chiude [Unreleased] nei due changelog
-node scripts/release.mjs --notes    # note bilingui dell'ultima versione rilasciata
-```
-
-Quando l'utente richiede o conferma il rilascio, l'agente esegue la pipeline. Come per
-la Nightly, il rilascio include **tutte** le modifiche del working tree, parcheggiate
-comprese (per la stabile eseguire `npm run verify:nightly -- --full`, con rimando
-a `docs/COMMANDS.md` se fallisce il catalogo o l'impronta del setup di omp; nessun
-riuso dei gate della Nightly):
-```powershell
-# 1. Bump versioni e chiusura changelog
-npm run release -- 0.2.0
-
-# 2. Estrazione note di release
-{ echo v0.2.0; echo; node scripts/release.mjs --notes; } > .release-notes.md
-
-# 3. Commit di tutto il working tree e tag; il push avvia il workflow multipiattaforma
-git status --short
-git add -A
-git commit -m "release: v0.2.0"
-git tag -a v0.2.0 --cleanup=verbatim -F .release-notes.md
-git push --follow-tags
-```
-
-`.github/workflows/release.yml` compila su runner separati:
-
-- NSIS `.exe` per Windows x64;
-- DMG universale (`aarch64` + `x86_64`) per macOS;
-- `.deb` e `.AppImage` per Linux x64.
-
-La release GitHub viene creata solo quando gli installer di tutte le piattaforme supportate sono pronti. L'agente attende il workflow e controlla con `gh release view v0.2.0 --json assets,url`
-che gli installer siano presenti.
-Per riparare una release già esistente, avvia manualmente lo stesso workflow indicando il tag:
-il job ricompila e carica gli asset con `--clobber`.
-Le note si estraggono con `node scripts/release.mjs --notes`, **non** con
-`npm run release -- --notes`: npm aggiunge il proprio banner allo stdout e finirebbe
-dentro il messaggio del tag. Il tag va creato con `--cleanup=verbatim`: senza, git
-toglie le righe che iniziano con `#`, cioè tutti i titoli delle note (`## Italiano`,
-`### Added`…). Il workflow prende comunque le note dal changelog e usa il messaggio
-del tag solo come ripiego.
-Le voci di changelog sono **rivolte all'utente finale**: cosa cambia per chi usa
-l'app, non quali file sono stati toccati. Una riga per cambiamento,
-all'imperativo/indicativo presente, in italiano in `CHANGELOG.md` e in inglese in
-`CHANGELOG.en.md`. Le note di release estratte da `--notes` contengono entrambe le
-lingue, sotto le intestazioni `## Italiano` e `## English`.
+- Si pubblica solo dopo la risposta esplicita dell'utente (§2).
+- Nightly e stabile includono **tutte** le modifiche del working tree, parcheggiate
+  comprese. Controlla `git status --short` senza filtri ed escludi solo file estranei al
+  progetto (segreti, dump, temporanei); nel dubbio chiedi con `ask`.
+- La Nightly non cambia i file di versione e non chiude `[Unreleased]`.
+- Preflight: `npm run verify:nightly` per la Nightly, `npm run verify:nightly -- --full`
+  per la stabile. Se fallisce correggi la causa, senza cancellare test o forzare prove verdi.
+- La pubblicazione è finita solo quando gli installer sono verificati nella release.
+- Le voci di changelog sono rivolte a chi usa l'app: cosa cambia, non quali file. Una riga
+  per cambiamento, in italiano in `CHANGELOG.md` e in inglese in `CHANGELOG.en.md`.
 
 ## 4. Convenzioni di codice
 
@@ -254,7 +170,13 @@ lingue, sotto le intestazioni `## Italiano` e `## English`.
 
 ## 5. Comandi canonici di build, verifica e ambiente (usare npm)
 
-Tutti i comandi bash devono rispettare l'ambiente Windows della workstation (usare forward slash `/` nei percorsi, evitare variabili `%VAR%` o comandi interni CMD come `dir /s`):
+Il progetto si sviluppa su macOS e Windows: controlla il sistema in uso prima di applicare le regole specifiche. I comandi npm e cargo qui sotto valgono su entrambi.
+
+- **Ovunque**: forward slash `/` nei percorsi, mai PowerShell.
+- **Solo Windows**: evitare variabili `%VAR%` e comandi interni CMD come `dir /s`; vale la regola sul file locking più sotto.
+- **Solo macOS**: DMG e relativo sfondo si generano solo qui.
+
+Comandi:
 
 - **Frontend — Controllo tipi**:
   `npm run check` (esegue automaticamente `svelte-kit sync` prima di `svelte-check`; non usare `npx svelte-check` isolato).
@@ -274,12 +196,13 @@ Tutti i comandi bash devono rispettare l'ambiente Windows della workstation (usa
 - **Timeout comandi di verifica e build (subito 1200s)**:
   Quando si eseguono verifiche complete o build (`npm run verify:nightly`, `npm run nightly`, `cargo test` globale), impostare **SEMPRE subito `timeout: 1200`** (20 minuti) nel tool di esecuzione bash. L'esecuzione di centinaia di test nativi Rust con fork di processi `git.exe` su Windows con antivirus attivo (Sophos) richiede diversi minuti; non usare mai timeout inferiori (es. 180s, 300s o 600s) per non interrompere i test a metà costringendo a ripetere prove già parzialmente eseguite.
 
-## 6. Esplorazione e ricerca: delega Subagent-First
+## 6. Esplorazione e ricerca: quando delegare
 
 Per preservare le quote dei modelli primari (es. Claude Opus, GPT-5.6 Sol) durante le fasi di discussione, analisi e pianificazione:
 
-- **Mai esplorazioni massive sul modello principale**: quando l'indagine richiede di esaminare più di 2 file o effettuare ricerche `grep` diffuse, delegare l'indagine a uno o più subagenti `scout` tramite il tool `task`.
-- Lo scout effettua le letture e restituisce un estratto compatto. Il modello principale effettua la sintesi decisionale e formula il piano in 1–2 turni compatti.
+- **Fai direttamente** letture di file noti, ricerche mirate e lavori su un solo problema, anche se toccano più di 2 file: delegare la semplice lettura o localizzazione costa più di quanto risparmia.
+- **Delega a subagenti `scout`** (tool `task`) solo indagini ampie, su un sottosistema sconosciuto o divisibili in almeno due filoni indipendenti; lanciali insieme e intanto prosegui il lavoro diretto.
+- Lo scout restituisce un estratto compatto con `file:riga`. La sintesi e le decisioni restano al modello principale, che verifica le prove prima di farle proprie.
 - In modalità discussione/pianificazione architetturale, non eseguire script di documentazione grafica (`impeccable`, `ui-ux-pro-max`) se non espressamente richiesto.
 
 ## 7. Requisiti delle funzioni e tracciabilità

@@ -53,6 +53,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Agent checks** — In new sessions the agent repeats its final check only if it fails or the code changes again, and checks more deeply only for risky changes.
 - **Tasks (OMP-01)** — With omp 19.8.7 changes made by subagents appear immediately instead of waiting for the turn to finish.
 - **Roles (OMP-02)** — Distinguish global roles, project overrides and new chat presets. When roles are stored in the session, Studio does not overwrite your global profile.
 - **Modes (OMP-03)** — Resume a native loop by entering the prompt to repeat, change the budget with `/goal budget` and use `/plan on` or `/plan off` without accidentally toggling Plan mode.

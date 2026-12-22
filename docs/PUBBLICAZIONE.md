@@ -1,0 +1,107 @@
+# Pubblicazione
+
+Procedura completa per Nightly e release stabile. Si legge **solo quando l'utente ha
+scelto di pubblicare** (protocollo in `AGENTS.md` §2); regole e divieti sempre validi
+stanno in `AGENTS.md`.
+
+## Nightly (predefinita)
+
+La Nightly pubblica il commit corrente di `main` senza modificare i quattro file
+di versione e senza chiudere `[Unreleased]`. La compilazione avviene in locale
+per il sistema operativo in uso, sfruttando la cache di Cargo e Vite ed evitando
+i tempi di attesa della doppia build in cloud.
+
+**La build contiene tutto il lavoro parcheggiato.** Scegliere Nightly alla fine di un
+lavoro significa pubblicare lo stato completo del working tree: ogni modifica
+parcheggiata in precedenza (opzione C, anche da altre chat) entra nello stesso
+commit, push e build, insieme al lavoro corrente. Prima del commit:
+
+- `git status --short` (senza filtro di percorso) per vedere tutto ciò che entra;
+- verifica sull'intero insieme, non solo sull'ultimo lavoro: `npm run verify:nightly`.
+  Il preflight prepara i file generati una volta, sovrappone i controlli indipendenti
+  e riusa solo verifiche riuscite con input identici. Non anteporre la vecchia
+  sequenza check/test/catalogo/Cargo: il publisher rivalida gli input automaticamente.
+  Per diagnosi o per forzare tutti i gate: `npm run verify:nightly -- --full`.
+  Se fallisce il catalogo o l'impronta del setup di omp consulta `docs/COMMANDS.md`
+  (§ 3 e § 6); se fallisce un altro gate correggi la causa, senza cancellare test
+  o forzare prove verdi.
+- controlla che ogni voce di `[Unreleased]` corrisponda a codice presente e viceversa;
+- escludi solo file estranei al progetto (segreti, dump, file temporanei come
+  `.release-notes.md`): se un file ha dubbia natura, chiedi con `ask` prima di committare.
+- il messaggio di commit riassume tutti i lavori inclusi, non solo l'ultimo.
+
+Il riuso e locale in `.omp/cache/`, ignorato da Git: cambiamenti rilevanti,
+prova corrotta o ambiente non classificabile obbligano alla verifica completa.
+Il comando non committa e non pubblica. Il diario reale e le sessioni personali
+non sono input dei test: si verifica la funzione Diario con fixture isolate.
+
+```bash
+# 1. Commit di tutte le modifiche del working tree (lavori parcheggiati inclusi)
+git status --short
+git add -A
+git commit -m "riepilogo di tutti i lavori inclusi"
+
+# 2. Push su main
+git push origin main
+
+# 3. Build locale e aggiornamento prerelease GitHub
+npm run nightly
+
+# 4. Verifica: gli asset si leggono dalla release per id. `gh release view` e
+#    `releases/tags/nightly` servono un elenco in cache, indietro anche di decine di minuti.
+gh api "repos/{owner}/{repo}/releases/$(gh api 'repos/{owner}/{repo}/releases/tags/nightly' --jq .id)" --jq '{name, prerelease, assets: [.assets[].name]}'
+```
+
+La verifica è completa quando la prerelease `nightly` contiene l'installer del sistema
+operativo in uso (es. `.exe` su Windows) e `nightly.json`. Per compilare la matrice
+multipiattaforma completa in cloud è sempre possibile avviare manualmente
+`gh workflow run nightly.yml --ref main`.
+## Release stabile
+
+```
+npm run release -- --check          # valida allineamento perfetto dei 4 file di versione
+npm run release -- 0.2.0            # bump dei 4 file + chiude [Unreleased] nei due changelog
+node scripts/release.mjs --notes    # note bilingui dell'ultima versione rilasciata
+```
+
+Quando l'utente richiede o conferma il rilascio, l'agente esegue la pipeline. Come per
+la Nightly, il rilascio include **tutte** le modifiche del working tree, parcheggiate
+comprese (per la stabile eseguire `npm run verify:nightly -- --full`, con rimando
+a `docs/COMMANDS.md` se fallisce il catalogo o l'impronta del setup di omp; nessun
+riuso dei gate della Nightly):
+```bash
+# 1. Bump versioni e chiusura changelog
+npm run release -- 0.2.0
+
+# 2. Estrazione note di release
+{ echo v0.2.0; echo; node scripts/release.mjs --notes; } > .release-notes.md
+
+# 3. Commit di tutto il working tree e tag; il push avvia il workflow multipiattaforma
+git status --short
+git add -A
+git commit -m "release: v0.2.0"
+git tag -a v0.2.0 --cleanup=verbatim -F .release-notes.md
+git push --follow-tags
+```
+
+`.github/workflows/release.yml` compila su runner separati:
+
+- NSIS `.exe` per Windows x64;
+- DMG universale (`aarch64` + `x86_64`) per macOS;
+- `.deb` e `.AppImage` per Linux x64.
+
+La release GitHub viene creata solo quando gli installer di tutte le piattaforme supportate sono pronti. L'agente attende il workflow e controlla con `gh release view v0.2.0 --json assets,url`
+che gli installer siano presenti.
+Per riparare una release già esistente, avvia manualmente lo stesso workflow indicando il tag:
+il job ricompila e carica gli asset con `--clobber`.
+Le note si estraggono con `node scripts/release.mjs --notes`, **non** con
+`npm run release -- --notes`: npm aggiunge il proprio banner allo stdout e finirebbe
+dentro il messaggio del tag. Il tag va creato con `--cleanup=verbatim`: senza, git
+toglie le righe che iniziano con `#`, cioè tutti i titoli delle note (`## Italiano`,
+`### Added`…). Il workflow prende comunque le note dal changelog e usa il messaggio
+del tag solo come ripiego.
+Le voci di changelog sono **rivolte all'utente finale**: cosa cambia per chi usa
+l'app, non quali file sono stati toccati. Una riga per cambiamento,
+all'imperativo/indicativo presente, in italiano in `CHANGELOG.md` e in inglese in
+`CHANGELOG.en.md`. Le note di release estratte da `--notes` contengono entrambe le
+lingue, sotto le intestazioni `## Italiano` e `## English`.

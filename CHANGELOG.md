@@ -53,6 +53,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Verifiche degli agenti** — Nelle nuove sessioni l'agente ripete la verifica finale solo se fallisce o se modifica ancora il codice, e approfondisce solo per le modifiche rischiose.
 - **Attività (OMP-01)** — Con omp 19.8.7 le modifiche dei subagenti compaiono subito, senza aspettare la fine del turno.
 - **Ruoli (OMP-02)** — Distingui ruoli globali, scelte di progetto e preset delle nuove chat. Se i ruoli sono salvati nella sessione, Studio non sovrascrive il profilo globale.
 - **Modalità (OMP-03)** — Riprendi un ciclo nativo indicando il testo da ripetere, cambia il budget con `/goal budget` e usa `/plan on` o `/plan off` senza invertire per errore lo stato del Piano.
