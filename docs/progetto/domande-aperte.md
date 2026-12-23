@@ -168,3 +168,5 @@ Ask S33: risolta la scelta del chiarimento, non serve interrompere il modulo. Re
 Ask, confronto v5/5B: preferire il voto immediato con le frecce della v5 o la navigazione neutra con voto 1–3 e decisioni a fianco della 5B? La 5B non sostituisce le scelte approvate. [sessione 01a29498]
 
 Studio Design: come rappresentano e consegnano il design Figma, Paper e strumenti simili (ricerca in corso); forma della regola di traduzione per progetto; cutover dei requisiti R-LAB e ANT verso Studio Design. [sessione 01a2991c]
+
+Browser: serve ancora un Chromium dentro Studio (BRW-001…005) ora che il pannello live è stato rimosso? Sostituisce la domanda del 2026-11-11 su browser-live-v1. [sessione 01a2a3ad]
