@@ -47,6 +47,9 @@ async function shouldNotifyHere(): Promise<boolean> {
 	});
 }
 
+/** Identificativo delle notifiche di aggiornamento: non appartengono a un progetto. */
+const UPDATE_NOTIFICATION = 'studio-update';
+
 class NotificationManager {
 	/** Progetti per cui l'utente ha preso visione portando il progetto a fuoco. */
 	private acknowledgedIds = new Set<string>();
@@ -473,10 +476,26 @@ class NotificationManager {
 			console.warn('Impossibile focalizzare la finestra:', e);
 		}
 
+		if (projectId === UPDATE_NOTIFICATION) {
+			window.dispatchEvent(new Event('studio-open-updates'));
+			return;
+		}
 		if (!projectId || !projectStore.projects.some(project => project.id === projectId)) return;
 		// Come per la tastiera, la presa visione spetta a settledProject
 		// (PERF-017), non al clic che precede il montaggio della destinazione.
 		projectStore.setActive(projectId);
+	}
+
+	/** Il lavoro e' finito e l'aggiornamento aspetta solo il riavvio (AGG-006). */
+	async notifyUpdateReady(): Promise<void> {
+		if (!settingsStore.notifications.enabled || !(await shouldNotifyHere())) return;
+		try {
+			await this.init();
+			if (!(await isPermissionGranted()) && (await requestPermission()) !== 'granted') return;
+			await this.sendProjectNotification(UPDATE_NOTIFICATION, 'OMP Studio', m.updates_ready_notification(), { allowFocused: true });
+		} catch (error) {
+			console.warn('Notifica di riavvio non riuscita:', error);
+		}
 	}
 
 	/**

@@ -1,12 +1,13 @@
 import { untrack } from 'svelte';
 import { invoke, isTauri, listen, LOCAL_MACHINE, routeErrorText, type MachineId } from './ipc.ts';
-import { linkStore, type LinkedMachine } from './link.svelte.ts';
+import { linkStore } from './link.svelte.ts';
 import { currentWaitReasons } from './peerUpdate.svelte.ts';
-import { compareOmpVersions, ompAlignment, ompAskKey, updateFailureObsolete, type WaitReason } from './peerUpdateRules.ts';
+import { compareOmpVersions, updateFailureObsolete, type WaitReason } from './peerUpdateRules.ts';
 import { ompPeersKey, PeerVersionCadence, PEER_VERSION_REFRESH_MS } from './peerVersionCadence.ts';
 import { withProvisionalStatus, withoutProvisionalStatus } from './peerUpdateOperation.ts';
 import { presenceStore } from '#lib/automations/presence.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { ompUpdater } from '#lib/stores/ompUpdater.svelte.ts';
 import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
 import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
 
@@ -16,9 +17,9 @@ import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
  * La versione di omp delle altre macchine si legge con `get_omp_version`
  * instradato (nessun campo nuovo nel collegamento): al rientro di una
  * macchina, quando cambia la sua versione di Studio o l'omp di questa, e ogni
- * 10 minuti. Se una e' indietro la domanda compare qui, una volta per
- * (macchina, versione di la', versione di qui); «Aggiorna» lancia `omp update`
- * sulla macchina indietro, che poi si riavvia del tutto appena e' libera.
+ * 10 minuti. Se una e' indietro lo dice la finestra degli aggiornamenti
+ * (AGG-007): «Aggiorna» lancia `omp update` sulla macchina indietro, che poi si
+ * riavvia del tutto appena e' libera.
  */
 
 /**
@@ -43,14 +44,6 @@ export interface OmpRemoteStatus {
 	error: string | null;
 	/** Segnaposto locale della riga «avvio» scritta prima della chiamata (R-MI-88). */
 	operationId?: string;
-}
-
-export interface OmpProposal {
-	machine: LinkedMachine;
-	/** `peer`: aggiornare l'altra macchina; `here`: aggiornare questa. */
-	where: 'peer' | 'here';
-	peerVersion: string;
-	own: string;
 }
 
 const FOLLOW_INTERVAL_MS = 3000;
@@ -111,14 +104,10 @@ export async function restartStudio(): Promise<boolean> {
 class OmpPeerUpdateStore {
 	/** Versione di omp delle altre macchine in linea, per id. */
 	peerVersions = $state<Record<MachineId, string>>({});
-	/** Domande in coda: la prima e' quella mostrata. */
-	proposals = $state<OmpProposal[]>([]);
 	/** Aggiornamenti chiesti da qui alle altre macchine. */
 	statuses = $state<Record<MachineId, OmpRemoteStatus>>({});
 	/** Aggiornamento di omp su questa macchina, se in corso. */
-	localPhase = $state<OmpUpdatePhase | null>(null);
-	error = $state<string | null>(null);
-	private asked = new Set<string>();
+	private localPhase: OmpUpdatePhase | null = null;
 	private polling = new Set<MachineId>();
 	/** Una sola richiesta `get_omp_version` in volo per macchina (R-MI-67). */
 	private inFlight = new Map<MachineId, Promise<string | null>>();
@@ -128,10 +117,6 @@ class OmpPeerUpdateStore {
 	private cadence = new PeerVersionCadence();
 	private running: Promise<void> | null = null;
 	private started = false;
-
-	get proposal(): OmpProposal | null {
-		return this.proposals[0] ?? null;
-	}
 
 	start(): void {
 		if (this.started || !isTauri()) return;
@@ -150,10 +135,6 @@ class OmpPeerUpdateStore {
 			$effect(() => {
 				void linkStore.onlinePeersKey;
 				untrack(() => this.readPeers(false));
-			});
-			$effect(() => {
-				void ompVersionStore.current;
-				untrack(() => this.propose());
 			});
 		});
 	}
@@ -208,63 +189,12 @@ class OmpPeerUpdateStore {
 		this.statuses = rest;
 	}
 
-	/**
-	 * Accoda le domande (R-MI-68): una per (macchina, versione di la', versione
-	 * di qui); nessuna mentre un aggiornamento e' gia' in corso.
-	 */
-	private propose(): void {
-		const own = ompVersionStore.current;
-		if (!own || this.localPhase) return;
-		const queued = untrack(() => this.proposals);
-		const added: OmpProposal[] = [];
-		for (const machine of linkStore.status.peers) {
-			const peerVersion = this.peerVersions[machine.id];
-			if (!machine.online || !peerVersion) continue;
-			const where = ompAlignment(peerVersion, own);
-			if (!where) continue;
-			const status = this.statuses[machine.id];
-			if (status && !isTerminalPhase(status.phase)) continue;
-			const key = ompAskKey(machine.id, peerVersion, own);
-			if (this.asked.has(key)) continue;
-			// Aggiornare questa macchina e' una domanda sola, anche con piu'
-			// macchine avanti.
-			if (where === 'here' && [...queued, ...added].some((proposal) => proposal.where === 'here')) continue;
-			this.asked.add(key);
-			added.push({ machine, where, peerVersion, own });
-		}
-		if (added.length) this.proposals = [...queued, ...added];
-	}
-
-	dismiss(): void {
-		this.proposals = this.proposals.slice(1);
-	}
-
-	async confirm(): Promise<void> {
-		const proposal = this.proposal;
-		this.dismiss();
-		if (!proposal) return;
-		this.error = null;
-		if (proposal.where === 'here') void this.updateHereAndRestart();
-		else await this.startOn(proposal.machine.id, proposal.own);
-	}
-
 	statusFor(machineId: MachineId): OmpRemoteStatus | null {
 		return this.statuses[machineId] ?? null;
 	}
 
-	/** «Aggiorna omp su M» dalla tessera: la domanda subito, anche se gia' chiesta. */
-	request(machineId: MachineId): void {
-		const machine = linkStore.machineFor(machineId);
-		const own = ompVersionStore.current;
-		const peerVersion = this.peerVersions[machineId];
-		if (!machine || !own || !peerVersion || ompAlignment(peerVersion, own) !== 'peer') return;
-		// Un secondo clic non accoda una seconda domanda per la stessa macchina.
-		if (this.proposals.some((proposal) => proposal.where === 'peer' && proposal.machine.id === machineId)) return;
-		this.proposals = [{ machine, where: 'peer', peerVersion, own }, ...this.proposals];
-	}
-
-	/** R-MI-69: `omp update` e riavvio sull'altra macchina. */
-	private async startOn(machineId: MachineId, target: string): Promise<void> {
+	/** R-MI-69: `omp update` e riavvio sull'altra macchina, fino ad almeno `target`. */
+	async update(machineId: MachineId, target: string): Promise<void> {
 		// La riga «avvio» esiste prima della chiamata (R-MI-88): chi guarda la
 		// tessera non resta zitto mentre l'altra macchina risponde. Un secondo
 		// clic nel frattempo non avvia un altro aggiornamento.
@@ -281,9 +211,11 @@ class OmpPeerUpdateStore {
 			// Rollback con l'errore: sparisce solo la riga provvisoria, un
 			// riscontro vero arrivato nel frattempo resta.
 			this.statuses = withoutProvisionalStatus(this.statuses, machineId, operationId) ?? this.statuses;
-			this.error = errorText(reason);
-			const name = linkStore.machineFor(machineId)?.name ?? machineId;
-			studioUpdaterStore.setBadge(m.omp_peer_update_failed({ name, error: this.error }), 'error', 8000);
+			if (!this.statuses[machineId]) {
+				this.statuses = { ...this.statuses, [machineId]: {
+					requestedBy: linkStore.status.machineId, phase: 'failed', waitingFor: [], error: errorText(reason)
+				} };
+			}
 		} finally {
 			this.launching.delete(machineId);
 		}
@@ -309,10 +241,7 @@ class OmpPeerUpdateStore {
 					if (status === undefined) continue;
 					if (status) {
 						this.statuses = { ...this.statuses, [machineId]: status };
-						if (status.phase === 'failed') {
-							studioUpdaterStore.setBadge(m.omp_peer_update_failed({ name: machine.name, error: status.error ?? '' }), 'error', 8000);
-							break;
-						}
+						if (isTerminalPhase(status.phase)) break;
 						continue;
 					}
 					const version = await this.readPeer(machineId);
@@ -369,9 +298,7 @@ class OmpPeerUpdateStore {
 			} else {
 				// Riavvio chiesto ma non avvenuto entro pochi secondi (uscita
 				// bloccata da un altro percorso): l'avviso non e' piu' vero e
-				// nessuno lo sostituirebbe. Si azzera anche la fase, altrimenti
-				// `propose()` resterebbe zitto per sempre e nessuna macchina
-				// potrebbe piu' chiedere l'allineamento di omp.
+				// nessuno lo sostituirebbe.
 				setTimeout(() => {
 					studioUpdaterStore.setRemoteNotice(null);
 					if (this.localPhase !== 'restarting') return;
@@ -387,9 +314,8 @@ class OmpPeerUpdateStore {
 			}
 		} catch (reason) {
 			const error = errorText(reason);
-			this.error = error;
 			studioUpdaterStore.setRemoteNotice(null);
-			studioUpdaterStore.setBadge(m.omp_peer_update_failed_here({ error }), 'error', 8000);
+			ompUpdater.error = error;
 			phase('failed', [], error);
 		}
 	}

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatVersion } from '../src/lib/utils/version.ts';
-import { getNightlyVersion, normalizeBuildId } from '../scripts/nightly-version.mjs';
+import { getNightlyVersion, nextNightlyNumber, normalizeBuildId, publishedNightlyVersion } from '../scripts/nightly-version.mjs';
 
 describe('Formattazione versioni Studio (formatVersion)', () => {
 	it('formatta versioni stabili standard', () => {
@@ -28,9 +28,9 @@ describe('Formattazione versioni Studio (formatVersion)', () => {
 		);
 	});
 
-	it('preserva build ID brevi (<= 6 cifre)', () => {
-		assert.equal(formatVersion('1.0.2-nightly.743'), '1.0.2-nightly.743');
-		assert.equal(formatVersion('1.0.2-nightly.123456'), '1.0.2-nightly.123456');
+	it('mostra il numero progressivo della Nightly come quarta cifra (AGG-009)', () => {
+		assert.equal(formatVersion('1.12.0-nightly.5'), '1.12.0.5');
+		assert.equal(formatVersion('1.12.0-nightly.12', { prefix: true, compact: true }), 'v1.12.0.12');
 	});
 
 	it('supporta modalita compatta per chip e pulsanti compatti', () => {
@@ -111,6 +111,24 @@ describe('Generazione versione nightly (getNightlyVersion)', () => {
 		assert.ok(match, 'deve corrispondere al pattern nightly');
 		const id = match[1];
 		assert.ok(id.length >= 13, `id deve essere in millisecondi (13 cifre): ${id}`);
+	});
+
+	it('la numerazione prosegue sulla stessa base e riparte da 1 sulla successiva', () => {
+		const current = getNightlyVersion(5);
+		assert.equal(nextNightlyNumber(current), 6);
+		assert.equal(nextNightlyNumber(null), 1);
+		// Ultima Nightly col vecchio schema: base diversa, data in millisecondi.
+		assert.equal(nextNightlyNumber('1.11.1-nightly.1797981112170'), 1);
+	});
+
+	it('legge la Nightly pubblicata dal manifest; solo un 404 vale come «nessuna»', () => {
+		const replies = ['42\n', '7\n', '{"version":"1.12.0-nightly.4"}'];
+		assert.equal(publishedNightlyVersion(() => replies.shift()!), '1.12.0-nightly.4');
+		const fail = (stderr: string) => () => {
+			throw Object.assign(new Error('gh'), { stderr });
+		};
+		assert.equal(publishedNightlyVersion(fail('gh: Not Found (HTTP 404)')), null);
+		assert.throws(() => publishedNightlyVersion(fail('could not connect to api.github.com')));
 	});
 
 	it('rifiuta build-id non numerici o non positivi', () => {

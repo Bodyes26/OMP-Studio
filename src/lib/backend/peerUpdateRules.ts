@@ -118,38 +118,6 @@ export function shouldRequestAutoUpdate(input: AutoUpdateInput): boolean {
 }
 
 /**
- * La riga di una macchina nel modale di aggiornamento (R-MI-64): una sola
- * parola che dica a che punto e', senza aprire nient'altro.
- *
- * - `updated`: alla stessa versione di questa;
- * - `updating`: un aggiornamento e' gia' partito (scaricamento, attesa o
- *   riavvio in corso);
- * - `waiting`: aggiornamento chiesto e in attesa che la macchina sia libera;
- * - `offline`: spenta, non raggiungibile adesso;
- * - `unknown`: in linea ma la versione non e' ancora arrivata (prima del
- *   primo riepilogo, D8): non si dice nulla di sbagliato;
- * - `outdated`: piu' vecchia, si puo' aggiornare con «Aggiorna».
- */
-export type MachineUpdateState = 'updated' | 'updating' | 'waiting' | 'offline' | 'unknown' | 'outdated';
-
-export function machineUpdateState(input: {
-	online: boolean;
-	version: string | null;
-	own: string | null;
-	/** Fase dell'aggiornamento gia' chiesto, se c'e'. */
-	phase?: 'starting' | 'downloading' | 'waiting' | 'installing' | 'failed' | null;
-}): MachineUpdateState {
-	if (!input.online) return 'offline';
-	if (input.phase === 'waiting') return 'waiting';
-	if (input.phase && input.phase !== 'failed') return 'updating';
-	if (!input.version || !input.own) return 'unknown';
-	// «Aggiornata» vale anche per una macchina piu' nuova: non c'e' nulla da
-	// mandarle e, per R-MI-64, a una piu' nuova non si chiede mai nulla.
-	if (input.version && input.own && compareStudioVersions(input.version, input.own) >= 0) return 'updated';
-	return 'outdated';
-}
-
-/**
  * Cosa tiene occupata questa macchina prima di installare e riavviare:
  * agenti al lavoro (anche automazioni), domande in attesa, job chiesti da
  * altre macchine, file non salvati.
@@ -217,9 +185,4 @@ export function updateFailureObsolete(
 ): boolean {
 	if (!target || !current) return false;
 	return compare(current, target) >= 0;
-}
-
-/** Una domanda sola per (macchina, versione di la', versione di qui) (R-MI-68). */
-export function ompAskKey(machineId: string, peer: string, own: string): string {
-	return `${machineId}@${peer}>${own}`;
 }

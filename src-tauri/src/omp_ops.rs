@@ -916,9 +916,11 @@ fn read_reset_settings_sync() -> serde_json::Value {
     parse_reset_settings_yaml(&text)
 }
 
-/// Valida e normalizza il target `<provider>/<credentialId>` prima di passarlo
-/// a `omp usage reset <target>`. Accetta solo provider Codex/Claude e un ID
-/// numerico intero, impedendo qualsiasi iniezione di flag o target invalidi.
+/// Valida e normalizza il target `<provider>/<credentialId>[:<creditId>]` prima
+/// di passarlo a `omp usage reset <target>`. Accetta solo provider Codex/Claude,
+/// un ID numerico intero e un credito senza metacaratteri, impedendo qualsiasi
+/// iniezione di flag o target invalidi. Il credito resta com'e': omp lo confronta
+/// distinguendo maiuscole e minuscole.
 fn validate_reset_target(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let Some((raw_provider, raw_id)) = trimmed.split_once('/') else {
@@ -944,7 +946,22 @@ fn validate_reset_target(raw: &str) -> Result<String, String> {
             ))
         }
     };
-    let id_str = raw_id.trim();
+    let (id_str, credit_id) = match raw_id.split_once(':') {
+        Some((id, credit)) => (id.trim(), Some(credit.trim())),
+        None => (raw_id.trim(), None),
+    };
+    if credit_id.is_some_and(|credit| {
+        credit.is_empty()
+            || credit.len() > 128
+            || !credit
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    }) {
+        return Err(crate::tr!(
+            format!("ID del reset non valido in '{}'.", trimmed),
+            format!("Invalid reset ID in '{}'.", trimmed)
+        ));
+    }
     if id_str.is_empty()
         || id_str.len() > 12
         || !id_str.bytes().all(|b| b.is_ascii_digit())
@@ -967,7 +984,24 @@ fn validate_reset_target(raw: &str) -> Result<String, String> {
         )
         .to_string()
     })?;
-    Ok(format!("{}/{}", provider, cred_id))
+    Ok(match credit_id {
+        Some(credit) => format!("{}/{}:{}", provider, cred_id, credit),
+        None => format!("{}/{}", provider, cred_id),
+    })
+}
+
+/// Prima di omp 19.8.10 il suffisso `:<creditId>` non esiste e l'account non
+/// verrebbe trovato: si toglie, e omp spende il reset offerto dal server, lo
+/// stesso che Studio mostra. Con una versione illeggibile il target resta
+/// intero: al peggio omp lo rifiuta senza spendere nulla.
+fn reset_target_for_version(target: &str, version: Option<&str>) -> String {
+    let predates_credit_ids = version
+        .and_then(|v| semver::Version::parse(v.trim()).ok())
+        .is_some_and(|v| v < semver::Version::new(19, 8, 10));
+    match target.split_once(':') {
+        Some((account, _)) if predates_credit_ids => account.to_string(),
+        _ => target.to_string(),
+    }
 }
 
 fn strip_ansi_codes(input: &str) -> String {
@@ -1062,6 +1096,12 @@ pub struct UsageResetRedeemResult {
 
 fn usage_reset_redeem_sync(canonical_target: String) -> Result<UsageResetRedeemResult, String> {
     let omp_path = get_omp_binary();
+    let canonical_target = if canonical_target.contains(':') {
+        let version = crate::setup::read_omp_version(Path::new(&omp_path));
+        reset_target_for_version(&canonical_target, version.as_deref())
+    } else {
+        canonical_target
+    };
 
     let mut cmd = Command::new(&omp_path);
     cmd.arg("usage").arg("reset").arg(&canonical_target);
@@ -4069,6 +4109,28 @@ riga_non_json_che_viene_ignorata
         assert!(validate_reset_target("openai-codex/-1").is_err());
         assert!(validate_reset_target("openai-codex/").is_err());
         assert!(validate_reset_target("5").is_err());
+
+        // Credito nominato (omp 19.8.10): maiuscole conservate, niente vuoti o metacaratteri
+        assert_eq!(
+            validate_reset_target("claude/10:Full-reset_2612").as_deref(),
+            Ok("anthropic/10:Full-reset_2612")
+        );
+        assert!(validate_reset_target("anthropic/10:").is_err());
+        assert!(validate_reset_target("anthropic/:full").is_err());
+        assert!(validate_reset_target("anthropic/10:full;rm").is_err());
+        assert!(validate_reset_target("anthropic/10:full reset").is_err());
+    }
+
+    #[test]
+    fn target_reset_senza_credito_per_omp_vecchi() {
+        let target = "anthropic/10:full-1";
+        assert_eq!(reset_target_for_version(target, Some("19.8.9")), "anthropic/10");
+        assert_eq!(reset_target_for_version(target, Some("19.8.10")), target);
+        assert_eq!(reset_target_for_version(target, None), target);
+        assert_eq!(
+            reset_target_for_version("anthropic/10", Some("19.8.9")),
+            "anthropic/10"
+        );
     }
 
     #[test]

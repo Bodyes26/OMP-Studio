@@ -11,6 +11,8 @@
 	import { formatDuration } from '../tools/types';
 	import OutputBlock from '../tools/parts/OutputBlock.svelte';
 	import TaskRow from './TaskRow.svelte';
+	import SubagentFailure from './SubagentFailure.svelte';
+	import { groupFailures, isStoppedSubagent } from '../subagentFailure';
 	import {
 		asyncJobToTaskRow,
 		type AsyncJobData,
@@ -21,6 +23,8 @@
 	let { entry }: { entry: SubagentResultEntry } = $props();
 
 	const hooks = agentUiHooks();
+	const failures = $derived(groupFailures(entry.jobs));
+	const jobs = $derived(entry.jobs.filter((job) => !isStoppedSubagent(job)));
 
 	function resolveStatusKind(
 		job: JobResult
@@ -142,7 +146,6 @@
 		// Controlla se esistono dettagli da mostrare nella disclosure
 		const hasDetails = Boolean(
 			bodyContent ||
-				job.envelope?.abortReason ||
 				job.envelope?.mergeSummary ||
 				job.jobType === 'task' ||
 				job.jobType === 'bash' ||
@@ -180,16 +183,21 @@
 </script>
 
 <div class="subagent-result-card">
-	{#if entry.jobs.length > 1}
+	{#if jobs.length > 1}
 		<div class="group-header">
 			<span class="group-title tabular-nums"
-				>{m.l10n_agentcmp_background_results_many({ count: entry.jobs.length })}</span
+				>{m.l10n_agentcmp_background_results_many({ count: jobs.length })}</span
 			>
 		</div>
 	{/if}
 
+	{#each failures as group (group.key)}
+		<SubagentFailure {group} stoppedAt={entry.at} />
+	{/each}
+
+	{#if jobs.length > 0}
 	<div class="jobs-list" role="list">
-		{#each entry.jobs as job, idx (job.jobId || job.agentId || job.envelope?.id || idx)}
+		{#each jobs as job, idx (job.jobId || job.agentId || job.envelope?.id || idx)}
 			{@const model = buildTaskRowModel(job, idx)}
 			{@const subagentId =
 				job.agentId ??
@@ -208,13 +216,6 @@
 						<div class="meta-row size">
 							<span class="meta-label">{m.l10n_agentcmp_meta_size()}</span>
 							<span class="meta-value">{metaSize}</span>
-						</div>
-					{/if}
-
-					{#if job.envelope?.abortReason}
-						<div class="meta-row abort">
-							<span class="meta-label">{m.l10n_agentcmp_meta_interrupted()}</span>
-							<span class="meta-value">{job.envelope.abortReason}</span>
 						</div>
 					{/if}
 
@@ -258,6 +259,7 @@
 			</div>
 		{/each}
 	</div>
+	{/if}
 </div>
 
 <style>
@@ -324,10 +326,6 @@
 	}
 
 	/* Gli esiti di riga sono testo meta, senza riquadro ne' sfondo. */
-	.meta-row.abort {
-		color: var(--danger);
-	}
-
 	.meta-row.merge {
 		color: var(--ink-muted);
 	}

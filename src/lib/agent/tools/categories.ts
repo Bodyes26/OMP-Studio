@@ -12,6 +12,7 @@
 
 import type { AgentToolResult } from '../wire';
 import { m as msg } from '#lib/paraglide/messages.js';
+import { browserCellPath, browserStepsCount } from './browserPath';
 import { describeWait, type WaitContext } from './wait';
 import {
 	asRecord,
@@ -208,7 +209,7 @@ function previewArgs(args: Record<string, unknown>): string | undefined {
 export function categorizeTool(input: CategorizeToolInput): ToolSummary {
 	const toolName = input.toolName || 'tool';
 	const canonical = canonicalToolName(toolName);
-	const category = categoryForTool(toolName);
+	let category = categoryForTool(toolName);
 	const args = input.args ?? {};
 	const result = input.result;
 	const details = asRecord(result?.details);
@@ -319,9 +320,14 @@ export function categorizeTool(input: CategorizeToolInput): ToolSummary {
 		case 'eval': {
 			label = msg.chat_v2_tool_label_eval();
 			detail = str(args.title) ?? (typeof args.code === 'string' ? args.code.trim().split('\n')[0].slice(0, 80) : undefined);
+			const browser = browserCellPath(result);
 			const wallTimeMs = num(details?.wallTimeMs) ?? num(details?.durationMs);
 			const language = str(details?.language) ?? str(args.language);
-			if (wallTimeMs !== undefined) {
+			if (browser) {
+				category = 'web';
+				label = 'Browser';
+				meta = browserStepsCount(browser.steps.length);
+			} else if (wallTimeMs !== undefined) {
 				meta = formatDuration(wallTimeMs);
 			} else if (language) {
 				meta = language;

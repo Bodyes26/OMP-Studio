@@ -60,7 +60,6 @@ graph TB
       CHAT["Chat GUI (Transcript, ToolGroup, Thinking, Composer)"]
       MON["Monaco Editor (Single Instance, Multi-Model, Diff)"]
       PREV["PreviewViewer (Sandboxed Iframe null-origin + CSP 'none')"]
-      BROWSER["BrowserViewer (Superficie Live Browser, Coordinate CSS, Toolbar)"]
     end
   end
 
@@ -168,6 +167,9 @@ lib/
     projectOrder.svelte.ts Viste derivate ordinamento tessere (manuale, MRU, priorità, alfabetico)
     modelSettings.svelte.ts Stato configurazione modelli, ruoli e cataloghi
     studioUpdater.svelte.ts Stato verifiche e avanzamento download aggiornamenti Studio
+    ompUpdater.svelte.ts Verifica e installazione di omp su questa macchina
+    updateCenter.svelte.ts Finestra unica: unisce Studio, omp e macchine collegate, attesa e riavvio
+    updateNews.svelte.ts Novita' lette e da leggere, dai changelog (regole pure in `src/lib/updates/changelog.ts`)
     notifications.svelte.ts Gestione centrale notifiche toast, badge icona e preferenze utente
     rules.svelte.ts     Censimento regole/skill per progetto e proposte di regola memorizzate
     suggestions.svelte.ts Controller per sessione dei suggerimenti dinamici: trigger agent_end, chiave di turno, invalidazione, timeout
@@ -224,7 +226,6 @@ lib/
     UsagePopover.svelte Popover quote, breakdown costi, trend e countdown al reset
     DiagramViewer.svelte Whiteboard interattiva per diagrammi Mermaid
     PreviewViewer.svelte Sandbox isolata in iframe per prototipi UI e vettoriali SVG
-    BrowserViewer.svelte Superficie live Browser con toolbar, rendering frame BLF1 e mapping coordinate CSS
     SetupModal.svelte   Configurazione guidata di primo avvio: installazione OMP, setup credenziali e modelli
     SettingsModal.svelte Centro impostazioni (Generale, Notifiche, Barra, Workspace, Task, Suggerimenti, Modelli, Aspetto, Accessibilità)
     SuggestionsSection.svelte Sezione «Suggerimenti» delle impostazioni per catalogo fissi e opzioni dinamiche
@@ -747,23 +748,20 @@ Tutti gli obiettivi architetturali sono verificati e misurati su build Release:
 | **R16** | Raggruppamento Tool e Accessibilità Chat | Componente `ToolGroup` unificato, autoscroll resiliente durante lo streaming, `listbox`/`option` con roving tabindex e risposte esplicite su `AskCard`. | SUPERATO |
 | **R17** | Notifiche OS e Allerte Icona | Registrazione AUMID `sh.omp.studio`, notifiche toast OS, dot rosso taskbar Windows e badge Dock macOS. | SUPERATO |
 | **R18** | Suggerimenti dinamici effimeri vs residenti | Processo effimero e non residente via `omp -p` (misurati 5,7 s con `smol`, 4,3 s con suffisso `:minimal`, contro ~1,5 s di un processo caldo) perche' l'utente ha accettato la latenza e un processo residente introdurrebbe ciclo di vita, watchdog e rischio di contesto condiviso fra progetti; generazione opt-in (`dynamicEnabled: false` di default) per non consumare chiamate a modello non richieste ad ogni fine turno. | SUPERATO |
-| **R23** | Browser Studio gestito e trasmesso nella colonna centrale | Superficie dedicata BrowserViewer centrale, broker gestito windowless, stream binario BLF1 loopback con backpressure hardware/software, control epochs, takeover atomico e privato, inspector mirato (ring buffer bounded), dialoghi/popup/file/recording espliciti, Chrome Relay target-scoped e teardown crash-safe senza orfani. Lato runtime mai pubblicato e perso; nuova direzione in `DECISIONS.md` («Gate R23 sospeso»). | SOSPESO |
+| **R23** | Browser Studio gestito e trasmesso nella colonna centrale | Runtime mai pubblicato e perso; superficie di Studio rimossa il 2026-12-23. Direzione per un eventuale motore Chromium in `DECISIONS.md` («Gate R23 sospeso»). | SOSPESO |
 | **R24** | Laboratorio prototipi frontend React 19 + Tailwind v4 | Spazio GUI dedicato per esplorare UX/UI con frontend React reali e dati simulati. Concorrenza con il principale, broker confinato `extensions/studio-lab.ts`, VFS chiuso, bundler offline locale (`static/lab/`), revisioni locali atomiche, export autonomo Vite e handoff al principale. Il renderer Chromium dedicato con CDP e watchdog e' stato sostituito dal Gate R30 (iframe sandbox nella WebView di Studio, §9.2). | SUPERATO |
-### 9.1 Browser Studio (Gate R23 — SOSPESO: Studio pronto, runtime assente nell'omp pubblico)
+### 9.1 Percorso dell'agente nel browser
 
-Con l'`omp` pubblico la capability `browser-live-v1` non viene mai annunciata e
-`BrowserViewer` resta sul renderer a screenshot. Quanto segue descrive il disegno
-implementato lato Studio; la parte runtime (punti 3 e 4) non esiste più.
+La superficie live del Gate R23 è stata rimossa il 2026-12-23: con l'`omp` pubblico non si attivava mai. La specifica storica resta in [`BROWSER-STUDIO.md`](BROWSER-STUDIO.md).
 
-Il Gate R23 introduce la superficie Browser nella colonna centrale, alimentata da
-Chromium gestito o da una singola tab Chrome personale autorizzata tramite OMP Browser
-Relay. Entrambi usano il canale loopback autenticato WebSocket e il wire format `BLF1`:
-1. **Backend Rust (`src-tauri/src/browser_live.rs`):** gestisce `browser_live_connect`/`browser_live_disconnect`/`browser_live_send_message`, verifica endpoint strettamente su loopback, riscatta il ticket monouso, decodifica BLF1, applica backpressure, limita code e sessioni simultanee (128 messaggi, max 32 sessioni) e inoltra i controlli senza esporre token o CDP al webview.
-2. **Frontend (`src/lib/agent/browser-live.ts`, `session.svelte.ts`, `BrowserViewer.svelte`):** negozia `browser-live-v1`, mostra il picker esplicito con soli titolo/origine/stato attivo, rende managed e Relay nella stessa superficie, applica focus trap accessibile (`trapFocus`), gestisce riconnessioni automatiche e riusa mapping coordinate, control epochs, takeover privato e inspector mirato.
-3. **Runtime managed (`BrowserSessionBroker`, `BrowserLiveServer`):** mantiene identità progetto/chat/tab, profili isolati per progetto (`~/.omp/browser-profiles/<projectId>`), ticket live monouso, arbitraggio controller e stream bounded newest-frame-wins.
-4. **Runtime Relay (`relay/server.ts`, `relay/bridge.ts`):** il picker usa endpoint loopback dedicati; il consenso emette un grant casuale monouso da 30 secondi e la connessione `/studio/cdp` viene filtrata sul solo target autorizzato. Discovery, attach, comandi ed eventi non vedono altre tab; create/close sono vietati; la revoca disconnette CDP e chiude immediatamente frame/input lasciando Chrome e login intatti. Probe screencast/input/DOM falliscono chiusi con diagnostica sul solo target.
+L'agente usa il browser dentro le celle `eval`. Studio ne ricostruisce il percorso da ciò che arriva col risultato, senza rieseguire nulla:
 
-La specifica autoritativa e il registro implementativo completo sono in [`BROWSER-STUDIO.md`](BROWSER-STUDIO.md).
+1. **Lettura (`src/lib/agent/tools/browserPath.ts`):** legge gli eventi `{ op: 'browser', detail | error }` di `details.cells[].statusEvents` e abbina gli screenshot nell'ordine in cui arrivano. Se i conti non tornano, gli scatti restano senza passo. Copre i valori che sembrano segreti e non mostra mai gli argomenti di codice, cookie e intestazioni.
+2. **Chat:** `BrowserCell.svelte` mostra i passi di una cella, `BrowserTurnShot.svelte` l'ultimo screenshot del turno.
+3. **Vista grande:** `BrowserPathView.svelte` unisce le celle del turno, che il transcript fornisce via contesto (`setBrowserTurnContext`).
+
+Limiti di ciò che omp comunica: niente coordinate dei clic, niente numero di elementi trovati, elenco troncato agli ultimi 200 eventi. Studio non può fermare un'azione. Requisiti in [`requisiti/browser-studio.md`](requisiti/browser-studio.md).
+
 
 
 ### 9.2 Laboratorio Prototipi Frontend (Gate R24 / Gate R30)

@@ -17,7 +17,7 @@ const MAX_PENDING = 500;
 let origin = 'web';
 let pending: string[] = [];
 let dropped = 0;
-let flushTimer: number | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 const snapshotProviders = new Map<string, () => string>();
 let lastSwitch: { at: number; from: string; to: string } | null = null;
@@ -48,7 +48,7 @@ function write(level: LogLevel, category: string, message: string): void {
 		flush();
 		return;
 	}
-	if (flushTimer === null) flushTimer = window.setTimeout(flush, FLUSH_DELAY_MS);
+	if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DELAY_MS);
 }
 
 export const studioLog = {

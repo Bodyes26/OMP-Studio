@@ -48,7 +48,6 @@ describe('Verifica rimozione tooltip ridondanti o fastidiosi', () => {
 			'src/lib/components/QuotaModal.svelte',
 			'src/lib/components/QueueDrawer.svelte',
 			'src/lib/components/TaskEditor.svelte',
-			'src/lib/components/BrowserViewer.svelte',
 			'src/lib/components/DiagramViewer.svelte',
 			'src/lib/components/PreviewViewer.svelte',
 			'src/lib/components/companion/CompanionShell.svelte',

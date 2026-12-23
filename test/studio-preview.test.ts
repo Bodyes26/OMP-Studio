@@ -102,6 +102,29 @@ describe('Estensione studio_preview: sicurezza, confinamento e I/O atomico', () 
 		assert.equal(diagramTool.approval, 'read', 'studio_diagram richiede approval "read"');
 	});
 
+	it('studio_diagram riporta all agente l errore del disegno (ANT-016)', async () => {
+		const tool = registeredTools.get('studio_diagram');
+		assert.ok(tool);
+		const base = process.platform === 'win32' ? join(tempExchangeRoot, 'omp-studio') : join(tempExchangeRoot, '.omp-studio');
+		const run = async (ack: object) => {
+			const known = new Set(existsSync(join(base, 'diagrams')) ? readdirSync(join(base, 'diagrams')) : []);
+			const result = tool.execute('call', { title: 'Flusso', mermaid: 'flowchart LR\n A --> [B' }, undefined, undefined, undefined);
+			const file = readdirSync(join(base, 'diagrams')).find((name) => !known.has(name) && name.endsWith('.json'));
+			assert.ok(file);
+			const ackFile = join(base, 'previews', file.replace('.json', '.ack.json'));
+			writeFileSync(ackFile, JSON.stringify(ack));
+			const value = await result;
+			assert.equal(existsSync(ackFile), false);
+			return value;
+		};
+		const failed = await run({ ok: false, message: 'Parse error', line: 2, text: 'A --> [B' });
+		assert.equal(failed.isError, true);
+		assert.match(failed.content[0].text, /on line 2: A --> \[B[\s\S]*Fix the source/);
+		const drawn = await run({ ok: true });
+		assert.equal(drawn.isError, undefined);
+		assert.match(drawn.content[0].text, /drawn/);
+	});
+
 	it('rifiuta prototipi con codice vuoto', async () => {
 		const previewTool = registeredTools.get('studio_preview');
 		const ctx = {

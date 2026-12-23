@@ -5,10 +5,22 @@
 	// Stato vivo: 'Compattazione…' con shimmer; a conclusione: riepilogo token liberati ed espansione.
 	import type { CompactionEntry } from '../session.svelte';
 	import { formatTokens } from '#lib/utils/format.ts';
+	import { formatTrayDuration } from '../subagentActivity';
 	import { IconContextWindow, IconChevronRight, IconRefresh } from '#lib/icons.ts';
 
 	let { entry, fresh = false }: { entry: CompactionEntry; fresh?: boolean } = $props();
 	let expanded = $state(false);
+
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!entry.running || !entry.startedAt) return;
+		now = Date.now();
+		const timer = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(timer);
+	});
+	const elapsed = $derived(
+		entry.running && entry.startedAt ? formatTrayDuration(now - entry.startedAt) : ''
+	);
 
 	const freedTokens = $derived.by(() => {
 		if (typeof entry.tokensBefore === 'number' && typeof entry.tokensAfter === 'number') {
@@ -20,6 +32,9 @@
 	});
 
 	const compactedLabel = $derived.by(() => {
+		if (entry.tokensBefore !== undefined && entry.tokensAfter !== undefined && entry.tokensAfter < entry.tokensBefore) {
+			return m.chat_v2_compaction_tokens({ before: formatTokens(entry.tokensBefore), after: formatTokens(entry.tokensAfter) });
+		}
 		if (freedTokens) {
 			const tokensStr = typeof freedTokens === 'number' ? formatTokens(freedTokens) : String(freedTokens);
 			return m.chat_v2_compaction_freed({ tokens: tokensStr });
@@ -46,6 +61,7 @@
 		{#if entry.running}
 			<div class="message-static">
 				<span class="message text-shimmer">{m.chat_v2_compaction_running()}</span>
+				{#if elapsed}<span class="elapsed">{elapsed}</span>{/if}
 			</div>
 		{:else if entry.summary}
 			<button
@@ -110,6 +126,12 @@
 		animation: spin 2s linear infinite;
 	}
 
+
+	.elapsed {
+		color: var(--ink-faint);
+		font: var(--text-meta) var(--font-mono);
+		font-variant-numeric: tabular-nums;
+	}
 
 	.message-btn {
 		display: inline-flex;

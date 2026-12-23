@@ -1,4 +1,4 @@
-// Gestore deterministico delle superfici centrali per corsia (Editor, Diagrammi, Anteprime, Browser).
+// Gestore deterministico delle superfici centrali per corsia (Editor, Diagrammi, Anteprime, Design).
 //
 // Invarianti del Gate R27 / PLAN W06:
 // 1. Lo stato della superficie centrale (quale pannello e' aperto e quali dati mostra)
@@ -15,7 +15,7 @@ import {
 	type LaneResolutionResult
 } from './laneRouting.ts';
 
-export type LaneCenterSurface = 'editor' | 'diagram' | 'preview' | 'browser' | 'design';
+export type LaneCenterSurface = 'editor' | 'diagram' | 'preview' | 'design';
 
 export interface LaneDiagramPayload {
 	id: string;
@@ -47,6 +47,8 @@ export interface LaneSurfaceState {
 	diagramPayload: LaneDiagramPayload | null;
 	/** Macchina che ha prodotto il diagramma; `null` per dati storici o locali. */
 	diagramOrigin?: string | null;
+	/** Ultimo diagramma disegnato senza errori: resta visibile se il successivo e' rotto (ANT-013). */
+	diagramLastValid?: LaneDiagramPayload | null;
 	previewFile: string | null;
 	previewTitle?: string | null;
 	/** Macchina che ha prodotto l'anteprima; `null` per dati storici o locali. */
@@ -82,7 +84,6 @@ export class LaneSurfaceManager {
 	// propria dell'istanza e oscurerebbe l'accessor reattivo, lasciando la UI
 	// ferma (anteprime e diagrammi impossibili da chiudere).
 	protected readonly surfaces: Record<string, LaneSurfaceState>;
-	protected readonly browserTabCounts: Record<string, number>;
 	/**
 	 * Contatore delle mutazioni. L'effetto che pubblica i file aperti
 	 * (IMP-011) legge il contatore per accorgersi di una superficie creata
@@ -94,11 +95,9 @@ export class LaneSurfaceManager {
 
 	constructor(
 		surfaces: Record<string, LaneSurfaceState> = {},
-		browserTabCounts: Record<string, number> = {},
 		revisionState: { value: number } = { value: 0 }
 	) {
 		this.surfaces = surfaces;
-		this.browserTabCounts = browserTabCounts;
 		this.revisionState = revisionState;
 	}
 
@@ -147,6 +146,14 @@ export class LaneSurfaceManager {
 		this.touch();
 	}
 
+	/** La Lavagna ha disegnato il diagramma. */
+	markDiagramValid(projectId: string, laneId: string, payload: LaneDiagramPayload): void {
+		const current = this.getLaneSurface(projectId, laneId);
+		if (current.diagramLastValid?.id === payload.id) return;
+		this.surfaces[surfaceKey(projectId, laneId)] = { ...current, diagramLastValid: payload };
+		this.touch();
+	}
+
 	setLanePreview(
 		projectId: string,
 		laneId: string,
@@ -190,16 +197,6 @@ export class LaneSurfaceManager {
 		this.touch();
 	}
 
-	setLaneBrowser(projectId: string, laneId: string): void {
-		const key = surfaceKey(projectId, laneId);
-		const current = this.getLaneSurface(projectId, laneId);
-		this.surfaces[key] = {
-			...current,
-			surface: 'browser'
-		};
-		this.touch();
-	}
-
 	closeLaneSurface(projectId: string, laneId: string): void {
 		const key = surfaceKey(projectId, laneId);
 		const current = this.getLaneSurface(projectId, laneId);
@@ -208,22 +205,6 @@ export class LaneSurfaceManager {
 			surface: 'editor'
 		};
 		this.touch();
-	}
-
-	syncBrowserTabCount(
-		projectId: string,
-		laneId: string,
-		tabCount: number,
-		isEditorActive: boolean
-	): void {
-		const key = surfaceKey(projectId, laneId);
-		const prevCount = this.browserTabCounts[key] ?? 0;
-		this.browserTabCounts[key] = tabCount;
-
-		// Se le tab passano da 0 a > 0 e non c'e' il task editor attivo, apri il browser nella corsia
-		if (tabCount > 0 && prevCount === 0 && !isEditorActive) {
-			this.setLaneBrowser(projectId, laneId);
-		}
 	}
 
 	routeDiagramEvent(

@@ -23,6 +23,9 @@ export function formatVersion(
 	const nightlyMatch = clean.match(/^(\d+\.\d+\.\d+)-nightly\.(\d+)$/);
 	if (nightlyMatch) {
 		const [, semver, buildId] = nightlyMatch;
+		// Numero progressivo: la quinta Nightly verso la 1.12.0 e' 1.12.0.5
+		// (AGG-009). Le build precedenti avevano la data in millisecondi.
+		if (buildId.length < 10) return `${options?.prefix ? 'v' : ''}${semver}.${buildId}`;
 		if (options?.compact) {
 			const display = `${semver}-nightly`;
 			return options?.prefix ? `v${display}` : display;

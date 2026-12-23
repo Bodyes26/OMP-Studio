@@ -22,8 +22,7 @@ describe('Persistenza modifiche schede progetto (tab customizations)', () => {
 				layout: { left: 300, center: 0.6, leftSection: 'sessions', editorOpen: false },
 				lastOpened: 123456789,
 				autoDispatch: true,
-				taskDefaults: { role: 'writer', thinkingLevel: 'high', includeEditorContext: false },
-				browserAllowedOrigins: ['https://example.com']
+				taskDefaults: { role: 'writer', thinkingLevel: 'high', includeEditorContext: false }
 			});
 
 			assert.ok(meta);
@@ -38,7 +37,6 @@ describe('Persistenza modifiche schede progetto (tab customizations)', () => {
 				thinkingLevel: 'high',
 				includeEditorContext: false
 			});
-			assert.deepEqual(meta!.browserAllowedOrigins, ['https://example.com']);
 			assert.deepEqual(meta!.layout, {
 				left: 300,
 				center: 0.6,

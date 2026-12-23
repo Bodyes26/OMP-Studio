@@ -6,8 +6,6 @@
 // non mandare. La forma di `details` per tool e' documentata in
 // `ricerca/TOOL-DETAILS.md`, rilevata sul filo e non dedotta.
 
-import type { BrowserSessionIdentity, RpcCapability } from './browserProtocol';
-
 /* ---------------------------------------------------------------- comandi */
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -43,7 +41,7 @@ export type RpcCommand =
 	| { type: 'get_entries'; since?: string }
 	| { type: 'get_tree' }
 	// Domande a margine (omp 18.6.3+): risposta in streaming con `btw_delta`/`btw_record`.
-	| { type: 'btw'; question: string; recordId?: string }
+	| { type: 'btw'; question: string; recordId?: string; inject?: boolean }
 	| { type: 'btw_cancel'; recordId?: string }
 	| { type: 'get_btw_history' }
 	| { type: 'get_state' }
@@ -83,18 +81,7 @@ export type RpcCommand =
 	| { type: 'get_logout_accounts'; providerId: string }
 	| { type: 'logout'; providerId: string; credentialId: number }
 	| { type: 'get_login_providers' }
-	| { type: 'login'; providerId: string }
-	| { type: 'negotiate_capabilities'; capabilities: RpcCapability[] }
-	| ({ type: 'browser_live_ticket' } & BrowserSessionIdentity)
-	| { type: 'browser_relay_targets' }
-	| { type: 'browser_relay_authorize'; targetId: string }
-	| { type: 'browser_relay_revoke'; browserSessionId: string }
-	| {
-			type: 'browser_origin_decision';
-			projectId: string;
-			origin: string;
-			decision: 'grant' | 'revoke';
-	  };
+	| { type: 'login'; providerId: string };
 
 /** Risposta a un comando: `code` e' presente sui fallimenti tipizzati. */
 export interface RpcResponse {

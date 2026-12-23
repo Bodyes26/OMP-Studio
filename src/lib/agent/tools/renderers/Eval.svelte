@@ -4,22 +4,32 @@
   Rappresenta l'esecuzione di codice interattivo (Python, JavaScript, ecc.)
   in celle REPL. Elenca ogni cella con codice sorgente in monospazio a 12px,
   output prodotto, codice di uscita, durata e stato di errore mirato.
+  Se la cella usa il browser mostra il percorso al posto del codice, che resta
+  apribile (BRW-006); le immagini prodotte da ogni altra cella stanno in fondo.
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import BrowserCell from '../parts/BrowserCell.svelte';
+	import ImageBlock from '../parts/ImageBlock.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
+	import { joinBrowserCells } from '../browserPath';
 	import {
 		asRecord,
 		formatDuration,
 		num,
 		recordList,
+		resultImages,
 		resultText,
 		str,
 		toolStatusLabel,
 		type ToolRenderProps
 	} from '../types';
 
-	let { args, result }: ToolRenderProps = $props();
+	let { args, result, toolCallId }: ToolRenderProps = $props();
+
+	const browserPath = $derived(joinBrowserCells([{ kind: 'tool', toolName: 'eval', toolCallId, result }]));
+	const usesBrowser = $derived(browserPath.steps.length > 0);
+	const images = $derived(usesBrowser ? [] : resultImages(result));
 
 	const details = $derived(asRecord(result?.details));
 
@@ -67,7 +77,7 @@
 	const textFallback = $derived(resultText(result));
 </script>
 
-<div class="eval-body">
+{#snippet code()}
 	{#if cells.length > 0}
 		<div class="cells-list">
 			{#each cells as cell, i (cell.index ?? i)}
@@ -98,6 +108,19 @@
 	{:else if textFallback}
 		<OutputBlock text={textFallback} label={m.l10n_tools_label_eval_output()} />
 	{/if}
+{/snippet}
+
+<div class="eval-body">
+	{#if usesBrowser}
+		<BrowserCell path={browserPath} {toolCallId} />
+		<details class="cell-source">
+			<summary>{m.bpath_code()}</summary>
+			{@render code()}
+		</details>
+	{:else}
+		{@render code()}
+		<ImageBlock {images} />
+	{/if}
 </div>
 
 <style>
@@ -106,6 +129,13 @@
 		flex-direction: column;
 		gap: var(--space-2);
 		min-width: 0;
+	}
+
+	.cell-source > summary {
+		width: fit-content;
+		font-size: var(--text-sm);
+		color: var(--ink-muted);
+		cursor: pointer;
 	}
 
 	.cells-list {

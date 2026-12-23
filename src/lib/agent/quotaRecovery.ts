@@ -69,12 +69,22 @@ const QUOTA_EXHAUSTION_PATTERNS = [
 	/\bRESOURCE_EXHAUSTED\b/i,
 	/\bBILLING_DISABLED\b/i,
 	/\bdaily quota\b/i,
+	// ChatGPT, Command Code, OpenRouter (messaggi reali)
+	/\busage_limit_reached\b/i,
+	/\busage limit has been reached\b/i,
+	/\b(?:reached|hit) your .{0,40}usage limit\b/i,
+	/\binsufficient credits\b/i,
+	/\bquota reached\b/i,
 	// Pattern generici consolidati
 	/\bquota exceeded\b/i,
 	/\brate limit.*(?:quota|spend|credit|balance)\b/i,
 	/\bcrediti esauriti\b/i,
 	/\bquota esaurita\b/i
 ];
+
+export function isQuotaExhaustedText(text: string): boolean {
+	return QUOTA_EXHAUSTION_PATTERNS.some((pattern) => pattern.test(text));
+}
 
 /**
  * Classifica il fallimento terminale su due livelli:
@@ -89,7 +99,7 @@ export function classifyFailureReason(
 
 	// Match su telemetria usage (se lo store segna già exhausted) o su pattern formali
 	const isTelemetryExhausted = telemetryQuotaStatus === 'exhausted';
-	const isTextQuotaMatch = QUOTA_EXHAUSTION_PATTERNS.some((pattern) => pattern.test(text));
+	const isTextQuotaMatch = isQuotaExhaustedText(text);
 
 	if (isTelemetryExhausted || isTextQuotaMatch) {
 		return {

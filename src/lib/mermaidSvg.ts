@@ -2,16 +2,28 @@
 // e dalle anteprime dei file scritti dall'agente.
 
 import { sanitizeSvg } from '#lib/editor/svgSandbox.ts';
+import { flowGraph, type DiagramGraph, type FlowDb } from '#lib/diagramPath.ts';
 
 // Mermaid crea un elemento temporaneo con questo id: due render concorrenti
 // (piu' anteprime montate insieme) non devono condividerlo.
 let renderSeq = 0;
+
+export interface MermaidRender {
+	svg: string;
+	/** Nodi e frecce dei soli diagrammi di flusso; `null` per gli altri tipi. */
+	graph: DiagramGraph | null;
+}
 
 /**
  * SVG sanificato del diagramma, con i colori del tema attivo al momento della
  * chiamata: al cambio tema va richiamata. Lancia se la sorgente non e' valida.
  */
 export async function renderMermaidSvg(source: string): Promise<string> {
+	return (await renderMermaid(source, false)).svg;
+}
+
+/** Come `renderMermaidSvg`, con il grafo da percorrere un passo alla volta. */
+export async function renderMermaid(source: string, withGraph = true): Promise<MermaidRender> {
 	// Import dinamico voluto: Mermaid pesa megabyte e questo modulo sta nel
 	// percorso della chat; statico finirebbe nel bundle iniziale.
 	const [{ default: mermaidApi }, { tokenHex }] = await Promise.all([
@@ -64,8 +76,14 @@ export async function renderMermaidSvg(source: string): Promise<string> {
 			noteTextColor: tokenHex('--ink')
 		}
 	});
-	const { svg } = await mermaidApi.render(`studio-mermaid-${++renderSeq}`, source);
-	return sanitizeSvg(svg);
+	const renderId = `studio-mermaid-${++renderSeq}`;
+	const { svg, diagramType } = await mermaidApi.render(renderId, source);
+	let graph: DiagramGraph | null = null;
+	if (withGraph && diagramType.startsWith('flowchart')) {
+		const parsed = await mermaidApi.mermaidAPI.getDiagramFromText(source);
+		graph = flowGraph(parsed.db as unknown as FlowDb, renderId);
+	}
+	return { svg: sanitizeSvg(svg), graph };
 }
 
 /** Estensioni dei file Mermaid che omp mostra come diagramma. */

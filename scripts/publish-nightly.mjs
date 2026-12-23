@@ -45,7 +45,9 @@ import {
 	VERSION_FILES,
 	computeVersionBumps,
 	getNightlyVersion,
+	nextNightlyNumber,
 	normalizeBuildId,
+	publishedNightlyVersion,
 	read,
 	write
 } from './nightly-version.mjs';
@@ -109,7 +111,7 @@ function printHelp() {
 Uso: npm run nightly -- [opzioni]
 
 Opzioni:
-  --build-id <id>     ID build numerico o timestamp per SemVer (default: ora corrente)
+  --build-id <id>     Numero della Nightly (default: il successivo a quella pubblicata)
   --dry-run           Compila e genera manifest senza pubblicare su GitHub
   --no-upload         Alias di --dry-run
   --skip-build        Salta la compilazione e usa l'installer piu' recente
@@ -502,7 +504,7 @@ async function publish(opts) {
 		process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
 	}
 	const platform = getPlatformConfig();
-	const buildId = normalizeBuildId(opts.buildId);
+	const buildId = opts.buildId ? normalizeBuildId(opts.buildId) : nextNightlyNumber(publishedNightlyVersion());
 	const version = getNightlyVersion(buildId);
 
 	console.log(`\n========================================`);

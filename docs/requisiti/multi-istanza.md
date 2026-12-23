@@ -144,7 +144,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-65 | 2 | Attivo, approvato il 2026-11-24 (F32) | 2026-11-24 (MI51): `GitPanel.svelte` legge origin prima del push e, se manca qualcosa, propone «Scarica e pubblica» (`sync`) | Scenario reale da provare |
 | R-MI-66 | 1 | Attivo, segnalato il 2026-11-24 (F32); precisa R-MI-34 | Causa verificata (partizioni `cdhash:` dell'elemento del portachiavi); la correzione richiede la firma con un'identità Apple con Team ID e l'aggiornamento dei secret di GitHub (MI56) | — |
 | R-MI-67 | 1 | Attivo, approvato il 2026-11-26 (F33) | 2026-11-26: `get_omp_version` letto su ogni macchina in linea e compatibile al rientro, a ogni cambio di versione di Studio o di omp e ogni 10 minuti (`ompPeerUpdate.svelte.ts`) | 2026-11-26: `test/omp-peer-update.test.ts`; scenario con due macchine da provare |
-| R-MI-68 | 1 | Attivo, approvato il 2026-11-26 (F33) | 2026-11-26: `ompAlignment` in `peerUpdateRules.ts`, una domanda per (macchina, versione di là, versione di qui) in `OmpPeerUpdateDialog.svelte` | 2026-11-26: `test/omp-peer-update.test.ts`; scenario con due macchine da provare |
+| R-MI-68 | 1 | Sostituito il 2026-12-23 da AGG-007 (`aggiornamenti.md`), rimozione della domanda confermata; approvato il 2026-11-26 (F33) | 2026-11-26: `ompAlignment` in `peerUpdateRules.ts`, una domanda per (macchina, versione di là, versione di qui) in `OmpPeerUpdateDialog.svelte` | 2026-11-26: `test/omp-peer-update.test.ts`; scenario con due macchine da provare |
 | R-MI-69 | 1 | Attivo, approvato il 2026-11-26 (F33); precisa R-MI-06 | 2026-11-26: `omp_update_remote_start`/`_status`/`_report` in `omp_ops.rs`, aggiornamento e riavvio quando la macchina è libera in `ompPeerUpdate.svelte.ts` | Scenario con due macchine da provare |
 | R-MI-70 | 1 | Attivo, approvato il 2026-11-26 (F33) | 2026-11-26: comando `studio_restart` (`AppHandle::request_restart`, uscita autorizzata come per R-MI-38) al posto del ricaricamento dell'interfaccia | Riavvio reale da provare nell'app installata |
 | R-MI-71 | 2 | Attivo, approvato il 2026-11-28 (F34); precisa R-MI-27 e R-MI-47 | 2026-11-28: `pull_with_snapshot` in `github/sync.rs` per pull, «Sincronizza» e «Aggiorna» (istantanea di R-MI-47 al posto di `--autostash`, conflitti letti prima dell'abort, ripristino esatto di file e ramo su ogni uscita), serializzati dalla `SyncGuard` delle copie; `restore_local_snapshot` in `copies.rs` riporta anche il ramo | 2026-11-28: test Rust `github::sync` (riga locale e commit in arrivo sulla stessa riga: repository identico, stash vuoto); prova con due macchine reali da fare |
@@ -589,6 +589,7 @@ Quando un'altra macchina ha una versione di Studio diversa, la sua tessera, il p
 
 **Accettazione:** con M su una Nightly precedente, un clic da W porta M alla versione di W e il collegamento torna pieno; con un agente al lavoro su M l'installazione aspetta la fine del turno e la tessera lo dice.
 **Precisazione del 2026-11-24 (F32):** l'ultima frase non vale più: una macchina più vecchia dello stesso canale si aggiorna da sola quando un'altra passa a una versione più recente (R-MI-64).
+**Precisazione del 2026-12-23:** «Aggiorna Studio su M» apre la finestra degli aggiornamenti; la conferma separata è rimossa e lo stesso clic può portare anche omp, con un solo riavvio (AGG-007).
 
 ## R-MI-39 — Registro delle azioni remote
 
@@ -854,7 +855,7 @@ Studio legge la versione di omp di ogni macchina abbinata in linea con una versi
 
 ## R-MI-68 — La macchina da cui si guarda propone di allineare omp
 
-**Fonti:** F33.
+**Fonti:** F33. **Sostituito il 2026-12-23 da AGG-007** (`aggiornamenti.md`): la domanda automatica non compare più, l'omp indietro si vede e si aggiorna dalla finestra degli aggiornamenti.
 
 Se omp su un'altra macchina è più vecchio di qui, Studio chiede «Aggiornare omp su {macchina}?» con le due versioni; se è più nuovo, chiede di aggiornare omp qui. Una domanda per (macchina, versione di là, versione di qui) finché l'app resta aperta: «Non ora» non la ripete. Mai verso una versione più vecchia. Vale anche dopo un aggiornamento di Studio sull'altra macchina, al suo rientro.
 

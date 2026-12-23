@@ -34,22 +34,22 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
-	import { rvLift, badgeReveal } from '#lib/agent/motion.ts';
+	import { rvLift } from '#lib/agent/motion.ts';
 	import UsagePopover, { type ProviderHost } from '#lib/components/UsagePopover.svelte';
 	import ProjectPicker from '#lib/components/ProjectPicker.svelte';
 	import ProjectRelink from '#lib/components/ProjectRelink.svelte';
 	import GitPanel from '#lib/components/GitPanel.svelte';
 	import DiagramViewer from '#lib/components/DiagramViewer.svelte';
+	import { confirmDiagram } from '#lib/diagramAck.ts';
 	import PreviewViewer from '#lib/components/PreviewViewer.svelte';
-	import BrowserViewer from '#lib/components/BrowserViewer.svelte';
-	import type StudioUpdateModalSurface from '#lib/components/StudioUpdateModal.svelte';
+	import type UpdateWindowSurface from '#lib/components/updates/UpdateWindow.svelte';
 	import type SettingsModalSurface from '#lib/components/settings/SettingsModal.svelte';
 	import AutomationIndicator from '#lib/components/automations/AutomationIndicator.svelte';
 	import StatusBarChips from '#lib/components/StatusBarChips.svelte';
 	import RemoteBuildAsk from '#lib/components/RemoteBuildAsk.svelte';
-	import PeerUpdateDialog from '#lib/components/PeerUpdateDialog.svelte';
-	import OmpPeerUpdateDialog from '#lib/components/OmpPeerUpdateDialog.svelte';
-	import { restartStudio } from '#lib/backend/ompPeerUpdate.svelte.ts';
+	import UpdateStatusButton from '#lib/components/updates/UpdateStatusButton.svelte';
+	import { ompUpdater } from '#lib/stores/ompUpdater.svelte.ts';
+	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
 	import RemotePreviewDialog from '#lib/components/RemotePreviewDialog.svelte';
 	import MovedSessionDialog from '#lib/agent/components/MovedSessionDialog.svelte';
 	import { closePreviews } from '#lib/backend/remotePreview.svelte.ts';
@@ -100,10 +100,9 @@
 	import { draftTitle } from '#lib/agent/projectDrafts.svelte.ts';
 	import { prepareMergedTask } from '#lib/agent/taskHomeRequest.ts';
 	import EmptyState from '#lib/components/EmptyState.svelte';
-	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
+	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
 	import { ompChangelogStore } from '#lib/stores/ompChangelog.svelte.ts';
-	import type OmpChangelogModalSurface from '#lib/components/OmpChangelogModal.svelte';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 	import FreePoolNotice from '#lib/components/freeModels/FreePoolNotice.svelte';
@@ -708,7 +707,6 @@
 	});
 	const diagramOpen = $derived(currentLaneSurface.surface === 'diagram');
 	const previewFile = $derived(currentLaneSurface.surface === 'preview' ? currentLaneSurface.previewFile : null);
-	const browserOpen = $derived(currentLaneSurface.surface === 'browser');
 	const designOpen = $derived(currentLaneSurface.surface === 'design');
 
 	/**
@@ -936,22 +934,19 @@
 		}
 	});
 
-	let StudioUpdateModalComponent = $state<typeof StudioUpdateModalSurface | null>(null);
-	let studioUpdateModalPromise: Promise<void> | null = null;
-	let studioUpdateModalEverOpened = $state(false);
-	function loadStudioUpdateModal(): Promise<void> {
-		if (StudioUpdateModalComponent) return Promise.resolve();
-		if (!studioUpdateModalPromise) {
-			studioUpdateModalPromise = import('#lib/components/StudioUpdateModal.svelte').then((module) => {
-				StudioUpdateModalComponent = module.default;
-			});
-		}
-		return studioUpdateModalPromise;
+	let UpdateWindowComponent = $state<typeof UpdateWindowSurface | null>(null);
+	let updateWindowPromise: Promise<void> | null = null;
+	let updateWindowEverOpened = $state(false);
+	function loadUpdateWindow(): Promise<void> {
+		updateWindowPromise ??= import('#lib/components/updates/UpdateWindow.svelte').then((module) => {
+			UpdateWindowComponent = module.default;
+		});
+		return updateWindowPromise;
 	}
 	$effect(() => {
-		if (studioUpdaterStore.showModal) {
-			studioUpdateModalEverOpened = true;
-			void loadStudioUpdateModal();
+		if (updateCenter.view) {
+			updateWindowEverOpened = true;
+			void loadUpdateWindow();
 		}
 	});
 
@@ -974,25 +969,6 @@
 		}
 	});
 
-	let OmpChangelogModalComponent = $state<typeof OmpChangelogModalSurface | null>(null);
-	let ompChangelogModalPromise: Promise<void> | null = null;
-	let ompChangelogModalEverOpened = $state(false);
-	function loadOmpChangelogModal(): Promise<void> {
-		if (OmpChangelogModalComponent) return Promise.resolve();
-		if (!ompChangelogModalPromise) {
-			ompChangelogModalPromise = import('#lib/components/OmpChangelogModal.svelte').then((module) => {
-				OmpChangelogModalComponent = module.default;
-			});
-		}
-		return ompChangelogModalPromise;
-	}
-	$effect(() => {
-		if (ompChangelogStore.isModalOpen) {
-			ompChangelogModalEverOpened = true;
-			void loadOmpChangelogModal();
-		}
-	});
-
 	// Quando l'utente si ferma su un altro progetto, idrata la coda e le sue
 	// corsie; le tessere solo attraversate non leggono nulla (PERF-017).
 	$effect(() => {
@@ -1000,16 +976,6 @@
 		if (active?.canonicalProjectPath && !active.external) {
 			void taskStore.loadProject(active.canonicalProjectPath);
 			void laneStore.reconcileProject(active.id, active.canonicalProjectPath);
-		}
-	});
-
-	// Apertura automatica della superficie Browser al rilevamento di una tab live (S41)
-	$effect(() => {
-		for (const p of projectStore.projects) {
-			const session = sessionRegistry.getLaneSession(p.id, p.lane.laneId);
-			const tabCount = session?.browserLiveTabs.length ?? 0;
-			const isEditorActive = Boolean(activeTaskEditor);
-			laneSurfaceStore.syncBrowserTabCount(p.id, p.lane.laneId, tabCount, isEditorActive);
 		}
 	});
 
@@ -1073,8 +1039,7 @@
 				closeConfirm: closeConfirmModalState.open,
 				laneReview: reviewingLane !== null,
 				image: viewingImage !== null,
-				restart: showRestartModal,
-				updatePrompt: showUpdatePromptModal
+				updates: updateCenter.view !== null
 			})
 				.filter(([, open]) => open)
 				.map(([name]) => name);
@@ -1186,6 +1151,7 @@
 		const unlistenDiagram = listen<LaneDiagramPayload>('diagram://new', (e) => {
 			const payload = e.payload;
 			if (!payload) return;
+			void confirmDiagram(payload);
 			handleSurfaceEvent('diagram://new', payload, LOCAL_MACHINE);
 		});
 
@@ -5054,7 +5020,7 @@
 		}
 		if (lowerCmd === '/changelog' || lowerCmd === '/whatsnew') {
 			const showFull = argument.toLowerCase() === 'full';
-			void ompChangelogStore.openModal(showFull);
+			updateCenter.showNews('omp', showFull);
 			return true;
 		}
 		if (lowerCmd === '/terminal') {
@@ -5645,11 +5611,6 @@
 		void handleTerminalOpenFile(projectId, relPath, null);
 	}
 
-	let isCheckingUpdate = $state(false);
-	let updateMessage = $state<string | null>(null);
-	let ompBadgeType = $state<'warn' | 'success' | 'error' | null>(null);
-	let showUpdatePromptModal = $state(false);
-	let showRestartModal = $state(false);
 	let lastSeenLoadError = $state<string | null>(null);
 	let loadErrorDismissed = $state(false);
 
@@ -5691,25 +5652,13 @@
 			loadErrorDismissed = false;
 		}
 	});
-	let pendingUpdateCheck = $state<{
-		has_update: boolean;
-		current_version: string;
-		latest_version: string;
-		message: string;
-	} | null>(null);
-	let isInstallingUpdate = $state(false);
-
-	/** Versione e soglia minima di `omp` dal contratto: sotto la soglia il chip
-	 *  resta acceso finche' l'utente non aggiorna, e il suo click propone
-	 *  l'aggiornamento come per una nuova versione. */
+	/** Versione e soglia minima di `omp` dal contratto: sotto la soglia l'avviso
+	 *  in barra resta acceso finche' l'utente non aggiorna. */
 	function applyContractVersion(status: SetupStatus) {
 		if (status.ompVersion) {
 			ompVersionStore.set(status.ompVersion);
 		}
-		if (status.ompOutdated && status.minOmpVersion && !isInstallingUpdate) {
-			updateMessage = m.page_omp_update_status_outdated({ min: status.minOmpVersion });
-			ompBadgeType = 'error';
-		}
+		ompUpdater.required = status.ompOutdated ? (status.minOmpVersion ?? null) : null;
 	}
 
 	/**
@@ -5821,27 +5770,6 @@
 		setupIncomplete = setupFlow.warnings.length > 0 || status.missing.length > 0;
 	}
 
-	async function checkOmpUpdateSilently() {
-		try {
-			const res: {
-				has_update: boolean;
-				current_version: string;
-				latest_version: string;
-				message: string;
-			} = await invoke('check_omp_update');
-			if (res.current_version && res.current_version !== 'unknown') {
-				ompVersionStore.set(res.current_version);
-			}
-			if (res.has_update) {
-				pendingUpdateCheck = res;
-				updateMessage = m.page_omp_update_status_new_version();
-				ompBadgeType = 'warn';
-			}
-		} catch {
-			// Verifica di background: errori di rete o rate limit non sono bloccanti
-		}
-	}
-
 	/**
 	 * Differisce compiti non critici all'avvio: partono quando la sessione
 	 * attiva e' pronta oppure dopo ~10s (il primo dei due).
@@ -5895,9 +5823,8 @@
 			void loadSettingsModal();
 			void loadSetupExperience();
 			void loadQueueDrawer();
-			void loadStudioUpdateModal();
+			void loadUpdateWindow();
 			void loadShortcutsHelpModal();
-			void loadOmpChangelogModal();
 			void taskStore.loadRemainingProjects();
 			void laneStore.reconcileRemainingProjects();
 			void invoke('companion_prewarm').catch(() => {});
@@ -5916,9 +5843,9 @@
 		window.addEventListener('pointerover', handlePointerOver, { passive: true });
 		void checkSetupContract();
 		studioUpdaterStore.init();
+		updateCenter.start();
 		modelSettingsStore.initHealthWatch();
 		backgroundJobs.init({
-			checkOmpUpdate: () => checkOmpUpdateSilently(),
 			getModelConfig: () => ({
 				modelRoles: modelSettingsStore.config?.modelRoles,
 				knownSelectors: modelSettingsStore.knownSelectors,
@@ -5943,95 +5870,6 @@
 		modelSettingsStore.destroyHealthWatch();
 		backgroundJobs.destroy();
 	});
-	async function handleCheckUpdate() {
-		if (isCheckingUpdate || isInstallingUpdate) return;
-		if (pendingUpdateCheck?.has_update) {
-			showUpdatePromptModal = true;
-			return;
-		}
-		isCheckingUpdate = true;
-		updateMessage = m.page_omp_update_status_checking();
-		ompBadgeType = null;
-		try {
-			const res: {
-				has_update: boolean;
-				current_version: string;
-				latest_version: string;
-				message: string;
-			} = await invoke('check_omp_update');
-			if (res.current_version && res.current_version !== 'unknown') {
-				ompVersionStore.set(res.current_version);
-			}
-			if (res.has_update) {
-				pendingUpdateCheck = res;
-				updateMessage = m.page_omp_update_status_new_version();
-				ompBadgeType = 'warn';
-				showUpdatePromptModal = true;
-			} else {
-				pendingUpdateCheck = null;
-				updateMessage = m.page_omp_update_status_up_to_date();
-				ompBadgeType = 'success';
-				setTimeout(() => {
-					if (!pendingUpdateCheck?.has_update) {
-						updateMessage = null;
-						ompBadgeType = null;
-					}
-				}, 3000);
-			}
-		} catch (e) {
-			console.error("Update check failed", e);
-			updateMessage = m.page_omp_update_status_check_error();
-			ompBadgeType = 'error';
-			setTimeout(() => {
-				if (!pendingUpdateCheck?.has_update) {
-					updateMessage = null;
-					ompBadgeType = null;
-				}
-			}, 3000);
-		} finally {
-			isCheckingUpdate = false;
-		}
-	}
-
-	async function handlePerformUpdate() {
-		showUpdatePromptModal = false;
-		isInstallingUpdate = true;
-		updateMessage = m.page_omp_update_status_installing();
-		ompBadgeType = null;
-		try {
-			await invoke('run_omp_update');
-			await ompVersionStore.refresh();
-			void ompChangelogStore.checkStatus(true);
-			pendingUpdateCheck = null;
-			updateMessage = m.page_omp_update_status_installed();
-			ompBadgeType = 'success';
-			showRestartModal = true;
-		} catch (e) {
-			console.error("Update failed", e);
-			updateMessage = m.page_omp_update_status_update_error();
-			ompBadgeType = 'error';
-			setTimeout(() => {
-				if (!pendingUpdateCheck?.has_update) {
-					updateMessage = null;
-					ompBadgeType = null;
-				}
-			}, 4000);
-		} finally {
-			isInstallingUpdate = false;
-		}
-	}
-
-	// R-MI-70: riavvio completo; ricaricare la pagina lascerebbe vivi i processi omp vecchi.
-	async function handleRestartApp() {
-		showRestartModal = false;
-		try {
-			await restartStudio();
-		} catch (e) {
-			console.error("Restart failed", e);
-			updateMessage = m.page_omp_update_status_update_error();
-			ompBadgeType = 'error';
-		}
-	}
 	let columnsEl = $state<HTMLElement | null>(null);
 	let columnsWidth = $state(0);
 	let columnsHeight = $state(0);
@@ -6433,13 +6271,10 @@
 			usageOpen ||
 			pickerOpen ||
 			queueOpen ||
-			showRestartModal ||
-			showUpdatePromptModal ||
 			reviewingLane !== null ||
 			viewingImage !== null ||
 			movedChat !== null ||
-			studioUpdaterStore.showModal ||
-			ompChangelogStore.isModalOpen ||
+			updateCenter.view !== null ||
 			originPrompt !== null ||
 			dispatchConfirmationsStore.concurrencyPrompt !== null ||
 			dispatchConfirmationsStore.profilePrompt !== null ||
@@ -7182,6 +7017,8 @@
 						<DiagramViewer
 							projectPath={active.lane.workspacePath ?? ''}
 							initialDiagram={currentLaneSurface.diagramPayload}
+							lastValid={currentLaneSurface.diagramLastValid ?? null}
+							onValid={(payload) => laneSurfaceStore.markDiagramValid(active.id, active.lane.laneId, payload)}
 							laneId={active.lane.laneId}
 							projectId={active.id}
 							origin={currentLaneSurface.diagramOrigin ?? null}
@@ -7195,12 +7032,6 @@
 							revision={currentLaneSurface.previewRevision}
 							origin={currentLaneSurface.previewOrigin ?? null}
 							headerExtra={localPinHeader}
-							onClose={() => closeActiveSurface()}
-						/>
-					{:else if browserOpen}
-						<BrowserViewer
-							session={registeredSessionFor(active) ?? null}
-							projectPath={active.lane.workspacePath ?? ''}
 							onClose={() => closeActiveSurface()}
 						/>
 					{:else if designOpen}
@@ -7451,78 +7282,7 @@
 			/>
 		</div>
 		<div class="statusbar-right">
-			<Tooltip text={studioUpdaterStore.currentVersion ? m.page_statusbar_studio_version_title({ version: studioUpdaterStore.currentVersion }) : m.page_statusbar_studio_version_check()}>
-			<button 
-				class="version-btn"
-				class:has-update={studioUpdaterStore.hasUpdate}
-				aria-busy={studioUpdaterStore.isChecking || studioUpdaterStore.isDownloading}
-				onclick={() => {
-					if (studioUpdaterStore.hasUpdate) {
-						studioUpdaterStore.openModal();
-					} else {
-						studioUpdaterStore.checkUpdate(true);
-					}
-				}}
-				aria-label={m.ui__page_verifica_aggiornamenti_omp_studio_e895()}
-			>
-				{#if studioUpdaterStore.isChecking || studioUpdaterStore.isDownloading}
-					<span class="btn-spinner" transition:badgeReveal={{ duration: 160, blur: 2 }}>
-						<StatusMark status="running" />
-					</span>
-				{/if}
-				<span class="version-label">
-					{studioUpdaterStore.currentVersion ? `Studio ${formatVersion(studioUpdaterStore.currentVersion, { prefix: true, compact: true })}` : 'Studio'}
-				</span>
-				{#if studioUpdaterStore.updateBadge}
-					<span 
-						class="update-chip" 
-						class:warn={studioUpdaterStore.badgeType === 'warn'} 
-						class:success={studioUpdaterStore.badgeType === 'success'} 
-						class:error={studioUpdaterStore.badgeType === 'error'}
-						class:info={studioUpdaterStore.badgeType === 'info'}
-						transition:badgeReveal
-					>
-						{#if studioUpdaterStore.badgeType === 'warn'}
-							<span class="chip-dot" aria-hidden="true"></span>
-						{/if}
-						<span class="chip-text">{studioUpdaterStore.updateBadge}</span>
-					</span>
-				{/if}
-			</button>
-			</Tooltip>
-			<Tooltip text={m.page_statusbar_omp_version_check()}>
-			<button 
-				class="version-btn"
-				class:has-update={Boolean(pendingUpdateCheck?.has_update)}
-				aria-busy={isCheckingUpdate || isInstallingUpdate}
-				onclick={handleCheckUpdate}
-				aria-label={m.ui__page_verifica_aggiornamenti_omp_cli_c90f()}
-			>
-				{#if isCheckingUpdate || isInstallingUpdate}
-					<span class="btn-spinner" transition:badgeReveal={{ duration: 160, blur: 2 }}>
-						<StatusMark status="running" />
-					</span>
-				{/if}
-				<span class="version-label">
-					{ompVersionStore.current ? `OMP v${ompVersionStore.current}` : 'OMP'}
-				</span>
-				{#if updateMessage}
-					<span
-						class="update-chip"
-						class:warn={ompBadgeType === 'warn'}
-						class:success={ompBadgeType === 'success'}
-						class:error={ompBadgeType === 'error'}
-						class:info={ompBadgeType === null}
-						transition:badgeReveal
-					>
-						{#if ompBadgeType === 'warn'}
-							<span class="chip-dot" aria-hidden="true"></span>
-						{/if}
-						<span class="chip-text">{updateMessage}</span>
-					</span>
-				{/if}
-			</button>
-			</Tooltip>
+			<UpdateStatusButton />
 			<span class="statusbar-divider" aria-hidden="true"></span>
 			<div
 				class="status-indicator"
@@ -7538,54 +7298,15 @@
 		</div>
 	</footer>
 
-	<ConfirmDialog
-		open={showUpdatePromptModal}
-		title={m.page_modal_update_title()}
-		confirmLabel={m.page_modal_update_btn_update()}
-		cancelLabel={m.page_modal_update_btn_cancel()}
-		onConfirm={handlePerformUpdate}
-		onCancel={() => (showUpdatePromptModal = false)}
-	>
-		<p>{m.page_modal_update_desc()}</p>
-		<p class="modal-sub">
-			{ompVersionStore.current
-				? m.page_modal_update_current_version({ version: ompVersionStore.current })
-				: m.page_modal_update_current_version_unknown()}
-		</p>
-		{#if pendingUpdateCheck?.latest_version}
-			<p class="modal-sub">{m.page_modal_update_latest_version({ version: pendingUpdateCheck.latest_version })}</p>
-		{/if}
-		{#if pendingUpdateCheck?.message}
-			<pre class="update-log">{pendingUpdateCheck.message}</pre>
-		{/if}
-	</ConfirmDialog>
-
-	<ConfirmDialog
-		open={showRestartModal}
-		title={m.page_modal_restart_title()}
-		confirmLabel={m.page_modal_restart_btn_restart()}
-		cancelLabel={m.page_modal_restart_btn_close()}
-		onConfirm={handleRestartApp}
-		onCancel={() => (showRestartModal = false)}
-	>
-		<p>{m.page_modal_restart_desc()}</p>
-		<p>{m.page_modal_restart_sub()}</p>
-	</ConfirmDialog>
-
 	<RemoteBuildAsk />
-	<PeerUpdateDialog />
-	<OmpPeerUpdateDialog paused={showRestartModal || showUpdatePromptModal} />
 	<RemotePreviewDialog />
 	{#if movedChat}<MovedSessionDialog {...movedChat} onClose={() => { movedChat = null; }} />{/if}
 
-	{#if StudioUpdateModalComponent && (studioUpdaterStore.showModal || studioUpdateModalEverOpened)}
-		<StudioUpdateModalComponent />
+	{#if UpdateWindowComponent && updateWindowEverOpened}
+		<UpdateWindowComponent />
 	{/if}
 	{#if ShortcutsHelpModalComponent && (shortcutsModalStore.isOpen || shortcutsHelpModalEverOpened)}
 		<ShortcutsHelpModalComponent />
-	{/if}
-	{#if OmpChangelogModalComponent && (ompChangelogStore.isModalOpen || ompChangelogModalEverOpened)}
-		<OmpChangelogModalComponent />
 	{/if}
 	<PreviewRenderHost />
 	{#if viewingImage}
@@ -7967,141 +7688,6 @@
 		flex-shrink: 0;
 	}
 
-	.version-btn {
-		background: transparent;
-		border: 1px solid transparent;
-		color: var(--ink-faint);
-		font-size: 11px;
-		font-family: var(--font-mono);
-		font-variant-numeric: tabular-nums;
-		height: 20px;
-		padding: 0 6px;
-		border-radius: var(--radius-md);
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		transition: color var(--dur-fast) var(--ease-out),
-			background-color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
-			box-shadow var(--dur-fast) var(--ease-out);
-		white-space: nowrap;
-	}
-
-	.version-btn:hover {
-		color: var(--ink);
-		background: var(--bg-hover);
-		border-color: var(--line);
-	}
-
-	.version-btn:focus-visible {
-		outline: none;
-		border-color: var(--brand);
-		box-shadow: 0 0 0 1px var(--brand);
-	}
-
-	.version-btn.has-update {
-		color: var(--ink-muted);
-		border-color: color-mix(in oklch, var(--warn) 25%, transparent);
-		background: color-mix(in oklch, var(--warn) 6%, transparent);
-	}
-
-	.version-btn.has-update:hover {
-		color: var(--ink);
-		border-color: color-mix(in oklch, var(--warn) 45%, transparent);
-		background: color-mix(in oklch, var(--warn) 12%, transparent);
-	}
-
-	.btn-spinner {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-	}
-
-	.version-label {
-		line-height: 1;
-		letter-spacing: -0.01em;
-	}
-
-	.update-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 600;
-		line-height: 1;
-		letter-spacing: 0.02em;
-		padding: 2px 6px;
-		border-radius: var(--radius-full);
-		background: var(--bg-active);
-		color: var(--ink);
-		box-shadow: inset 0 0 0 1px var(--line);
-		flex-shrink: 0;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out),
-			box-shadow var(--dur-fast) var(--ease-out);
-	}
-
-	.update-chip.warn {
-		background: color-mix(in oklch, var(--warn) 15%, transparent);
-		color: var(--warn);
-		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 35%, transparent);
-	}
-
-	.update-chip.success {
-		background: color-mix(in oklch, var(--success) 14%, transparent);
-		color: var(--success);
-		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--success) 30%, transparent);
-	}
-
-	.update-chip.error {
-		background: color-mix(in oklch, var(--danger) 14%, transparent);
-		color: var(--danger);
-		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--danger) 32%, transparent);
-	}
-
-	.update-chip.info {
-		background: color-mix(in srgb, var(--ink) 8%, transparent);
-		color: var(--ink-muted);
-		box-shadow: inset 0 0 0 1px var(--line);
-	}
-
-	.chip-dot {
-		width: 5px;
-		height: 5px;
-		border-radius: var(--radius-full);
-		flex-shrink: 0;
-		background-color: currentColor;
-	}
-
-	.update-chip.warn .chip-dot {
-		box-shadow: 0 0 5px var(--warn);
-		animation: badge-pulse 2s var(--ease-breathing) infinite;
-	}
-
-	@keyframes badge-pulse {
-		0%, 100% {
-			transform: scale(1);
-			opacity: 1;
-		}
-		50% {
-			transform: scale(1.25);
-			opacity: 0.7;
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.update-chip.warn .chip-dot {
-			animation: none;
-		}
-	}
-
-	:root[data-animations="false"] .update-chip.warn .chip-dot {
-		animation: none;
-	}
-
 	.status-indicator {
 		display: inline-flex;
 		align-items: center;
@@ -8205,25 +7791,6 @@
 	.floating-error-close:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
-	}
-
-	.modal-sub {
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		margin: 0;
-	}
-
-	.update-log {
-		max-height: 120px;
-		overflow-y: auto;
-		background: var(--bg-sunken);
-		padding: var(--space-2);
-		border-radius: var(--radius-sm);
-		font-size: 11px;
-		font-family: var(--font-mono);
-		color: var(--ink-faint);
-		white-space: pre-wrap;
-		margin: 0;
 	}
 
 	.terminal-placeholder {

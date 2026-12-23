@@ -85,7 +85,7 @@ export interface AccountResetSummary {
 	provider: ResetProviderId;
 	providerLabel: 'Codex' | 'Claude';
 	credentialId?: number;
-	/** Target canonico `<provider>/<credentialId>` per `omp usage reset`. */
+	/** Target canonico `<provider>/<credentialId>[:<creditId>]` per `omp usage reset`. */
 	target?: string;
 	accountKey: string;
 	label: string;
@@ -114,7 +114,7 @@ export interface AccountResetSummary {
 	keepCredits: number;
 	minBlockedMinutes: number;
 	salvageHorizonHours: number;
-	/** Vero se il reset e' riscattabile subito e dispone del target `<provider>/<id>`. */
+	/** Vero se il reset e' riscattabile subito e dispone di un target. */
 	canRedeemNow: boolean;
 }
 
@@ -452,6 +452,20 @@ function selectPrimaryCredit(
 	return credits.find((c) => c.usable !== false && c.status !== 'redeemed') ?? credits[0];
 }
 
+/**
+ * Vero quando i reset ancora spendibili azzerano limiti diversi: da omp 19.8.10
+ * il riscatto va fatto nominando il credito (`groupResetCreditsByClears` upstream).
+ */
+function needsExplicitCredit(credits: readonly ResetCreditItem[], nowMs: number): boolean {
+	const kinds = new Set<string>();
+	for (const credit of credits) {
+		if (credit.status === 'expired' || credit.status === 'redeemed' || credit.remainingCount === 0) continue;
+		if (credit.expiresAt && Date.parse(credit.expiresAt) <= nowMs) continue;
+		kinds.add([...new Set(credit.clears ?? [])].sort().join(','));
+	}
+	return kinds.size > 1;
+}
+
 function buildSingleSummary(
 	provider: ResetProviderId,
 	report: QuotaReport | undefined,
@@ -590,7 +604,9 @@ function buildSingleSummary(
 		typeof account?.credentialId === 'number' && Number.isFinite(account.credentialId)
 			? account.credentialId
 			: undefined;
-	const target = credentialId !== undefined ? `${provider}/${credentialId}` : undefined;
+	const creditSuffix =
+		selectedCredit?.id && needsExplicitCredit(credits, nowMs) ? `:${selectedCredit.id}` : '';
+	const target = credentialId !== undefined ? `${provider}/${credentialId}${creditSuffix}` : undefined;
 	const accountKey = `${provider}:${credentialId ?? accountId ?? email ?? fallbackIndex}`;
 
 	const unavailableReason =

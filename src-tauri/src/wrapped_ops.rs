@@ -14,8 +14,7 @@ use crate::omp_ops::open_readonly_db;
 use chrono::{Datelike, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
@@ -200,34 +199,9 @@ pub async fn stats_wrapped(year: Option<i64>) -> Result<WrappedSummary, String> 
 }
 
 fn save_postcard_to(directory: &Path, year: u16, png: &[u8]) -> io::Result<String> {
-    let stem = format!("studio-wrapped-{year}");
-    let mut copy = 1u32;
-    loop {
-        let name = if copy == 1 {
-            format!("{stem}.png")
-        } else {
-            format!("{stem} ({copy}).png")
-        };
-        let path = directory.join(&name);
-        // Anche due salvataggi simultanei devono lasciare intatta la cartolina esistente.
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                copy += 1;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = file.write_all(png) {
-            drop(file);
-            let _ = fs::remove_file(path);
-            return Err(error);
-        }
-        return Ok(name);
-    }
+    crate::downloads::save_new(directory, &format!("studio-wrapped-{year}"), "png", png)
 }
 
-/// Il WebView di macOS annulla i download HTML senza un gestore registrato.
 /// Salva solo il PNG esplicito, nella cartella Download locale; nessun percorso dal client.
 #[command]
 pub async fn wrapped_save_postcard(app: AppHandle, request: Request<'_>) -> Result<String, String> {
@@ -259,6 +233,7 @@ pub async fn wrapped_save_postcard(app: AppHandle, request: Request<'_>) -> Resu
 mod tests {
     use super::*;
     use rusqlite::OpenFlags;
+    use std::fs;
 
     fn schema(conn: &Connection) {
         conn.execute_batch(

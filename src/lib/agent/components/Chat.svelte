@@ -7,11 +7,13 @@
 	// Unico punto di innesto per i ganci verso il guscio (`setAgentUiHooks`).
 
 	import type { AgentSession, QueuedMessage, TranscriptEntry } from '../session.svelte';
-	import type { RestoredQueuedMessage } from '../wire';
+	import type { ImageContent, RestoredQueuedMessage } from '../wire';
 	import type { SuggestionChipItem } from '#lib/stores/promptSuggestions.ts';
 	import { setContext, tick as svelteTick, onDestroy, untrack } from 'svelte';
 	import { chatReveal } from '../motion';
-	import { setAgentUiHooks } from '../ui-context';
+	import { setAgentUiHooks, type BrowserPathRequest } from '../ui-context';
+	import BrowserPathView from './BrowserPathView.svelte';
+	import { repeatRequest, reportRequest, type BrowserStep } from '../tools/browserPath';
 	import { IconArrowDown, IconArrowUp, IconAt, IconClose, IconUndo } from '#lib/icons.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
@@ -217,9 +219,13 @@
 		openFile: (path, line) => onOpenFile?.(path, line),
 		openDiff: (path) => (onOpenDiff ? onOpenDiff(path) : onOpenFile?.(path, null)),
 		openImage: (data, mimeType) => onOpenImage?.(data, mimeType),
+		openBrowserPath: (request) => {
+			browserPathRequest = request;
+		},
 		openSubagent: (id) => {
 			activeSubagentId = id;
 		},
+		readSubagentTrace: (id, untilMs) => session.readSubagentTrace(id, untilMs),
 		cancelSubagent: (id) => {
 			void session.cancelSubagent(id);
 		},
@@ -246,6 +252,24 @@
 	});
 
 	let handoffMessageId = $state<string | null>(null);
+	let browserPathRequest = $state.raw<BrowserPathRequest | null>(null);
+
+	function reportBrowserShot(steps: readonly BrowserStep[], index: number) {
+		const shot = steps[index].shot;
+		if (!shot) return;
+		browserPathRequest = null;
+		const extension = shot.mimeType.split('/')[1] ?? 'png';
+		composerRef?.reportImage(reportRequest(steps, index), `browser-${index + 1}.${extension}`, {
+			type: 'image',
+			...shot
+		});
+	}
+
+	function repeatBrowserPath(steps: readonly BrowserStep[]) {
+		browserPathRequest = null;
+		const { text, shots } = repeatRequest(steps);
+		composerRef?.restoreQueue([{ text, images: shots.map((shot) => ({ type: 'image', ...shot })) }]);
+	}
 	let scrollEl: HTMLElement | null = $state(null);
 	let contentEl: HTMLElement | null = $state(null);
 	let userScrolledUp = $state(false);
@@ -1682,6 +1706,7 @@
 		citeTasks: (text: string) => void;
 		addPaths: (paths: readonly string[]) => Promise<void>;
 		restoreQueue: (entries: readonly RestoredQueuedMessage[]) => void;
+		reportImage: (text: string, name: string, image: ImageContent) => void;
 		visibleSuggestionChips: () => SuggestionChipItem[];
 		applySuggestionChip: (prompt: string) => void;
 	} | null = $state(null);
@@ -2201,6 +2226,16 @@
 			{session}
 			subagentId={activeSubagentId}
 			onClose={() => (activeSubagentId = null)}
+		/>
+	{/if}
+
+	{#if browserPathRequest}
+		<BrowserPathView
+			path={browserPathRequest.path()}
+			stepId={browserPathRequest.stepId}
+			onClose={() => (browserPathRequest = null)}
+			onReport={readOnly ? undefined : reportBrowserShot}
+			onRepeat={readOnly ? undefined : repeatBrowserPath}
 		/>
 	{/if}
 

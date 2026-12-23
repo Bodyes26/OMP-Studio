@@ -18,7 +18,7 @@ import { taskStore } from './tasks.svelte';
 import { projectStore } from './projects.svelte';
 import { githubStore } from './github.svelte';
 import { studioUpdaterStore } from './studioUpdater.svelte';
-import { ompVersionStore } from './ompVersion.svelte';
+import { ompUpdater } from './ompUpdater.svelte';
 import { quotaStore } from './quota.svelte';
 import { windowLabel, broadcastToWindows, listenFromWindows } from './windowBridge';
 import { freshGeneratedTitle, promptHash } from './taskTitle';
@@ -122,7 +122,6 @@ let runningGitFetchPath = $state<string | null>(null);
 // === Stato di updateCheck ===
 let updateCheckPending = $state(false);
 let lastUpdateCheckAt = 0;
-let checkOmpUpdateHook: (() => Promise<void>) | null = null;
 let modelConfigGetter: (() => {
 	modelRoles?: Record<string, string | undefined> | null;
 	knownSelectors?: ReadonlySet<string>;
@@ -482,25 +481,6 @@ function scheduleStartupUpdateCheck(): void {
 	window.addEventListener('studio-active-session-ready', fire, { once: true });
 }
 
-async function checkOmpUpdateSilently(): Promise<void> {
-	if (checkOmpUpdateHook) {
-		await checkOmpUpdateHook();
-		return;
-	}
-	try {
-		const res = await invoke<{
-			has_update: boolean;
-			current_version?: string;
-			latest_version?: string;
-		}>('check_omp_update');
-		if (res.current_version && res.current_version !== 'unknown') {
-			ompVersionStore.set(res.current_version);
-		}
-	} catch {
-		// Non bloccante
-	}
-}
-
 // === Calcolo quota gate per i job AI ===
 function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
 	if (jobId !== 'taskTitles' && jobId !== 'sessionTitles') {
@@ -776,8 +756,8 @@ async function executeUpdateCheck(): Promise<void> {
 	runningState = { label: m.settings_background_jobs_update_check_title(), startedAt: Date.now() };
 
 	try {
-		await studioUpdaterStore.checkUpdate(false);
-		await checkOmpUpdateSilently();
+		await studioUpdaterStore.checkUpdate(true);
+		await ompUpdater.check();
 		lastUpdateCheckAt = Date.now();
 		lastRun.updateCheck = { at: Date.now(), ok: true };
 	} catch (err) {
@@ -1039,7 +1019,6 @@ export const backgroundJobs = {
 	},
 
 	init(options?: {
-		checkOmpUpdate?: () => Promise<void>;
 		getModelConfig?: () => {
 			modelRoles?: Record<string, string | undefined> | null;
 			knownSelectors?: ReadonlySet<string>;
@@ -1048,9 +1027,6 @@ export const backgroundJobs = {
 	}): void {
 		if (windowLabel !== 'main' || isInitialized) return;
 		isInitialized = true;
-		if (options?.checkOmpUpdate) {
-			checkOmpUpdateHook = options.checkOmpUpdate;
-		}
 		if (options?.getModelConfig) {
 			modelConfigGetter = options.getModelConfig;
 		}

@@ -107,7 +107,11 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 
 1. Verifica che la modifica funzioni (smoke test / test mirato).
 2. Aggiungi la voce sotto `## [Unreleased]` nella categoria giusta
-   (`Added`, `Changed`, `Fixed`, `Removed`) sia in `CHANGELOG.md` sia in `CHANGELOG.en.md`.
+   (`Added`, `Changed`, `Fixed`, `Removed`) sia in `CHANGELOG.md` sia in `CHANGELOG.en.md`,
+   nel formato `- **Area: Titolo breve** — testo (ID).` La finestra Novità filtra per area:
+   le aree ammesse, nelle due lingue, sono `CHANGELOG_AREAS` in `scripts/release.mjs`.
+   Se la voce descrive un'impostazione, aggiungi in fondo la destinazione di «Mostrami»,
+   per esempio `<!-- mostra: settings/capture -->`.
 3. **Chiedi all'utente cosa pubblicare usando sempre il tool `ask`** (MAI solo come testo in chat), proponendo le opzioni nell'ordine:
    - **A — Pubblica Nightly (predefinita)** (`data-recommended`): non cambia la versione stabile e
      lascia il changelog in `[Unreleased]`. L'agente committa **tutte** le

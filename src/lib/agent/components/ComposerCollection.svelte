@@ -46,6 +46,10 @@
 			);
 		}
 	}
+	export function annotate(id: ComposerAttachment['id']): Promise<void> | undefined {
+		const item = attachments.find((a: ComposerAttachment) => a.id === id);
+		return item && editPhoto(item, updated => update(item, updated), onMention);
+	}
 	function close(restoreFocus = false) {
 		const target = restoreFocus ? returnFocus : null;
 		selected = null;

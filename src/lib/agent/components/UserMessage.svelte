@@ -231,6 +231,9 @@
 			{entry.deliveryState === 'rejected' ? m.chat_receipt_badge_rejected() : m.chat_receipt_uncertain()}
 		</div>
 	{/if}
+	{#if entry.held}
+		<div class="delivery-state held" role="status">{m.chat_v2_prompt_held_compaction()}</div>
+	{/if}
 	{#if isNonStandardAttribution}
 		<div class="user-attribution">
 			<span class="attribution-badge">{attributionLabel}</span>
@@ -436,6 +439,12 @@
 		border: 1px solid color-mix(in oklch, var(--warn) 30%, var(--line));
 		border-radius: var(--radius-full);
 		padding: 1px 8px;
+	}
+
+	.delivery-state.held {
+		color: var(--ink-muted);
+		background: none;
+		border-color: var(--line);
 	}
 
 	.delivery-state.rejected {

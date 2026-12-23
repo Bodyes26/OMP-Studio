@@ -39,7 +39,7 @@ Per tutte le righe: **approvazione** = questionario del 2026-11-24 e conferma de
 |---|---|---|
 | IMP-001/002, R-MI-42 | Mantenuti / spostati | Modelli, Ruoli e Provider nella navigazione principale; tutte le preferenze conservate nei tre gruppi; sincronizzazione solo per omp. |
 | IMP-003, R-MI-09, R-MI-16/17, R-MI-29/30, R-MI-34, R-MI-43, R-MI-52…56 | Mantenuti | Dispositivi: Panoramica, dettaglio, Aggiungi dispositivo e Mappa. Codice lungo, scoperta LAN, telefoni, permessi, recupero chiave e revoca restano accessibili. |
-| IMP-004, R-MI-38 | Mantenuto / esteso | L'aggiornamento remoto si raggiunge anche dalla schermata Aggiornamenti; restano gli ingressi contestuali e la conferma prima di installare. |
+| IMP-004, R-MI-38 | Mantenuto / esteso; dal 2026-12-23 nella finestra unica (AGG-007) | L'aggiornamento remoto si raggiunge anche dalla schermata Aggiornamenti; restano gli ingressi contestuali e la conferma prima di installare. |
 | IMP-005…011, R-MI-15, R-MI-49…51 | Mantenuti / estesi | Barra di stato e pannello Macchine, Mappa, Statistiche e scorciatoie per le superfici aperte dall'altra macchina. Nessun redesign della PWA. |
 
 ## Sequenza per la prova dopo la Nightly

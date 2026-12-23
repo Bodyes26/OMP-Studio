@@ -306,6 +306,79 @@ describe('Attesa della fine del turno (S4-13)', () => {
 	});
 });
 
+describe('Compattazione scelta dalla scheda (CMP-076...078)', () => {
+	/** omp 19: risponde subito al prompt, poi compatta e manda la fine. */
+	async function compacting(cwd: string) {
+		const opened = openSession(cwd);
+		const { session, client } = opened;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		const prompts: { message: string; streamingBehavior?: string }[] = [];
+		const answer = client.send.bind(client);
+		client.send = async <T,>(command: { type: string; message?: string; streamingBehavior?: string }) => {
+			if (command.type === 'prompt') prompts.push({ message: command.message ?? '', streamingBehavior: command.streamingBehavior });
+			return answer<T>(command);
+		};
+		const running = session.compact(undefined, 'snapcompact');
+		await until(() => prompts.length === 1, 'la riga slash deve partire');
+		client.emit({ type: 'manual_compaction_start', mode: 'snapcompact' } as AgentSessionEvent);
+		await flush();
+		return { ...opened, prompts, running };
+	}
+	const finish = (client: FakeClient) => {
+		client.pageResponder = async () => ({ messages: [{ role: 'compactionSummary', summary: 'S', tokensBefore: 100, tokensAfter: 60 }] });
+		client.emit({ type: 'manual_compaction_end', result: { summary: 'S', tokensBefore: 100 } } as AgentSessionEvent);
+		client.emit({ type: 'command_output', text: 'Snapcompacted. Tokens: 100 -> 60 (saved 40).' } as AgentSessionEvent);
+	};
+	const rows = (session: Session) => session.entries.filter((entry) => entry.kind === 'compaction');
+
+	it('resta in corso dopo la risposta di omp e finisce con i token veri', async () => {
+		const { session, client, running } = await compacting('/tmp/compact-vera');
+		assert.equal(session.isCompacting, true);
+		assert.equal(rows(session)[0]?.running, true);
+		finish(client);
+		assert.equal(await running, true);
+		assert.equal(session.isCompacting, false);
+		assert.deepEqual(rows(session).map((row) => [row.running, row.tokensBefore, row.tokensAfter]), [[false, 100, 60]]);
+	});
+
+	it('i messaggi scritti intanto partono alla fine, in ordine', async (t) => {
+		const { session, client, prompts, running } = await compacting('/tmp/compact-attesa');
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		assert.equal(await session.prompt('primo'), 'deferred');
+		assert.equal(await session.prompt('secondo'), 'deferred');
+		assert.equal(prompts.length, 1, 'omp non deve ricevere nulla mentre compatta');
+		assert.deepEqual(session.entries.filter((e) => e.kind === 'user').map((e) => e.kind === 'user' && e.held), [true, true]);
+		finish(client);
+		await running;
+		await until(() => prompts.length === 2, 'il primo messaggio deve partire');
+		await flush();
+		assert.equal(prompts.length, 2, 'il secondo aspetta che il turno sia partito');
+		client.emit({ type: 'agent_start' });
+		t.mock.timers.tick(50);
+		await until(() => prompts.length === 3, 'il secondo messaggio deve partire');
+		assert.deepEqual(prompts.slice(1).map((p) => p.message), ['primo', 'secondo']);
+		assert.equal(prompts[2].streamingBehavior, 'followUp');
+		await session.close();
+	});
+
+	it('Stop annulla: nessun errore e i messaggi tornano nel composer', async () => {
+		const { session, client, prompts, running } = await compacting('/tmp/compact-stop');
+		const restored: string[] = [];
+		session.registerQueueRestoreHandler((entries) => void restored.push(...entries.map((entry) => entry.text)));
+		await session.prompt('non perdermi');
+		client.abort = async () => {
+			client.emit({ type: 'manual_compaction_end', aborted: true, errorMessage: 'Compaction cancelled' } as AgentSessionEvent);
+		};
+		await session.abort();
+		assert.equal(await running, false);
+		assert.deepEqual([session.isCompacting, session.isAborting, rows(session).length], [false, false, 0]);
+		assert.deepEqual(restored, ['non perdermi']);
+		assert.equal(prompts.length, 1);
+		assert.equal(session.entries.some((entry) => entry.kind === 'notice' && entry.level === 'error'), false);
+	});
+});
+
 describe('Compattazione a run vivo (S4-05)', () => {
 	it('non sostituisce il transcript mentre la risposta sta arrivando', async () => {
 		const { session, client } = openSession('/tmp/compaction-run');

@@ -2,6 +2,7 @@
 // Genera una versione prerelease per la build nightly.
 // Il repository resta sulla versione stabile finche' non viene eseguito release.mjs.
 
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -53,6 +54,11 @@ export function normalizeBuildId(buildId) {
 	return num;
 }
 
+/**
+ * La Nightly precede la prossima versione con funzioni nuove: con la 1.11.0
+ * pubblicata, la quinta e' `1.12.0-nightly.5`, che Studio mostra come 1.12.0.5
+ * (AGG-009). La base non cambia se nel frattempo esce una correzione 1.11.x.
+ */
 export function getNightlyVersion(buildId) {
 	const normalizedId = normalizeBuildId(buildId);
 	const stableVersion = JSON.parse(read('package.json')).version;
@@ -60,8 +66,39 @@ export function getNightlyVersion(buildId) {
 	if (!match) {
 		throw new Error(`La versione sorgente deve essere stabile, ricevuta: ${stableVersion}`);
 	}
-	const [, major, minor, patch] = match;
-	return `${major}.${minor}.${Number(patch) + 1}-nightly.${normalizedId}`;
+	const [, major, minor] = match;
+	return `${major}.${Number(minor) + 1}.0-nightly.${normalizedId}`;
+}
+
+/** Numero della prossima Nightly dopo quella pubblicata; riparte da 1 a ogni nuova base. */
+export function nextNightlyNumber(publishedVersion) {
+	const base = getNightlyVersion(1).split('-')[0];
+	const match = /^(\d+\.\d+\.\d+)-nightly\.(\d+)$/.exec(publishedVersion ?? '');
+	return match?.[1] === base ? Number(match[2]) + 1 : 1;
+}
+
+/**
+ * Versione dell'ultima Nightly pubblicata, `null` se la release non c'e'.
+ * Ogni altro errore si propaga: indovinare il numero ne pubblicherebbe due uguali.
+ * Il manifest si legge per id, perche' la copia per tag resta indietro.
+ */
+export function publishedNightlyVersion(gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
+	let releaseId;
+	try {
+		releaseId = gh(['api', 'repos/{owner}/{repo}/releases/tags/nightly', '--jq', '.id']).trim();
+	} catch (error) {
+		if (/HTTP 404/.test(String(error?.stderr ?? error))) return null;
+		throw error;
+	}
+	const assetId = gh([
+		'api', `repos/{owner}/{repo}/releases/${releaseId}/assets?per_page=100`,
+		'--jq', '.[] | select(.name == "nightly.json") | .id'
+	]).trim();
+	if (!assetId) throw new Error('La release nightly non contiene nightly.json: numero della prossima Nightly sconosciuto');
+	const manifest = JSON.parse(
+		gh(['api', '-H', 'Accept: application/octet-stream', `repos/{owner}/{repo}/releases/assets/${assetId}`])
+	);
+	return manifest.version;
 }
 
 export function computeVersionBumps(version) {
@@ -100,14 +137,17 @@ if (isDirectExecution) {
 	const args = process.argv.slice(2);
 	const checkOnly = args.includes('--check');
 	const printIdOnly = args.includes('--print-id');
+	const nextIdOnly = args.includes('--next-id');
 	const printVersionOnly = args.includes('--print-version');
 	const positional = args.filter(
-		(a) => a !== '--check' && a !== '--print-id' && a !== '--print-version'
+		(a) => a !== '--check' && a !== '--print-id' && a !== '--print-version' && a !== '--next-id'
 	);
 	const rawInput = positional[0] || undefined;
 
 	try {
-		if (printIdOnly) {
+		if (nextIdOnly) {
+			console.log(nextNightlyNumber(publishedNightlyVersion()));
+		} else if (printIdOnly) {
 			console.log(normalizeBuildId(rawInput));
 		} else if (printVersionOnly) {
 			console.log(getNightlyVersion(rawInput));

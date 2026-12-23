@@ -461,7 +461,8 @@ export function parseAsyncResult(content: string, details: unknown): JobResult[]
 			status === 'completed'
 				? 'completed'
 				: status === 'failed'
-					? 'failed'
+					// omp segna `failed` anche i job annullati: l'envelope li distingue.
+					? envelope?.statusKind === 'aborted' ? 'aborted' : 'failed'
 					: status === 'cancelled'
 						? 'aborted'
 						: status === 'running'

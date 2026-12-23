@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	compactCommandLine,
+	compactOutcome,
 	needsCompactChoice,
 	parseCompactArgs,
 	parseCompactOutput
@@ -25,6 +26,22 @@ describe('/compact: modalita', () => {
 		assert.equal(needsCompactChoice({}, false), false);
 		assert.equal(needsCompactChoice({ mode: 'soft' }, true), false);
 		assert.equal(needsCompactChoice({ instructions: 'x' }, true), false);
+	});
+
+	it('riconosce le modalita che omp suggerisce nei suoi errori', () => {
+		assert.deepEqual(parseCompactArgs('smolscan'), { mode: 'smolscan', instructions: undefined });
+	});
+
+	it('l esito viene dall evento di fine, i token dal testo', () => {
+		const output = 'Snapcompacted. Tokens: 100570 -> 66358 (saved 34212).';
+		assert.deepEqual(compactOutcome({ result: { summary: 'S', tokensBefore: 100570 } }, output), {
+			kind: 'done',
+			result: { summary: 'S', tokensBefore: 100570, tokensAfter: 66358 }
+		});
+		assert.deepEqual(compactOutcome({ aborted: true, errorMessage: 'Compaction cancelled' }, ''), { kind: 'cancelled' });
+		const refused = 'snapcompact would not reduce context. Run /compact smolscan instead.';
+		assert.deepEqual(compactOutcome({ errorMessage: refused }, `Snapcompact failed: ${refused}`), { kind: 'failed', error: refused });
+		assert.deepEqual(compactOutcome(null, `Snapcompact failed: ${refused}`), { kind: 'failed', error: refused });
 	});
 
 	it('la riga slash rispecchia la TUI', () => {

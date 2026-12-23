@@ -7,8 +7,17 @@
 // componente intermedio sarebbe rumore che non aggiunge tipi.
 
 import { getContext, setContext } from 'svelte';
+import type { SubagentTraceEvidence } from './subagentFailure';
+import type { BrowserPath } from './tools/browserPath';
 
 const KEY = Symbol('studio-agent-ui');
+const BROWSER_TURN_KEY = Symbol('studio-browser-turn');
+
+/** Percorso nel browser da aprire; `path` e' una funzione perche' dal vivo cresce. */
+export interface BrowserPathRequest {
+	path: () => BrowserPath;
+	stepId?: string;
+}
 
 export interface AgentUiHooks {
 	/** Apre un percorso (relativo o assoluto) nell'editor Monaco. */
@@ -23,8 +32,12 @@ export interface AgentUiHooks {
 	openSettings?(section?: string): void;
 	/** Apre un'immagine base64 nel visualizzatore esistente. */
 	openImage(data: string, mimeType: string): void;
+	/** Apre la vista grande del percorso nel browser (BRW-008). */
+	openBrowserPath?(request: BrowserPathRequest): void;
 	/** Apre il cassetto del transcript di un subagent. */
 	openSubagent(subagentId: string): void;
+	/** Ultimo passo e file di un subagente fermo; assente dove i transcript non si leggono. */
+	readSubagentTrace?(subagentId: string, untilMs?: number): Promise<SubagentTraceEvidence | null>;
 	/** Interrompe l'esecuzione di un subagent attivo. */
 	cancelSubagent?(subagentId: string): void;
 	/** Passa alla scheda TERMINAL di questo progetto. */
@@ -54,6 +67,15 @@ export interface BranchHooks {
 	fromUserMessage(transcriptId: number, mode: 'fork' | 'edit'): void;
 	/** «Dirama da qui» sotto una risposta: nuova sessione fino a fine turno. */
 	afterTurn(turn: { userTranscriptId: number | null; assistantTs: number | null }): void;
+}
+
+/** Il transcript dice ai renderer il percorso del turno di una chiamata. */
+export function setBrowserTurnContext(turnPath: (toolCallId: string) => BrowserPath) {
+	setContext(BROWSER_TURN_KEY, turnPath);
+}
+
+export function browserTurnContext(): ((toolCallId: string) => BrowserPath) | undefined {
+	return getContext(BROWSER_TURN_KEY);
 }
 
 export function setAgentUiHooks(hooks: AgentUiHooks) {

@@ -4,7 +4,8 @@ identifier = "allow-check-studio-update"
 description = "Permette di verificare gli aggiornamenti di Studio e leggere la versione installata"
 commands.allow = [
     "get_studio_version",
-    "check_studio_update"
+    "check_studio_update",
+    "fetch_update_changelog"
 ]
 
 [[permission]]

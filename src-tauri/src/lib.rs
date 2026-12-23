@@ -81,11 +81,13 @@ use omp_ops::{
 };
 mod stats_ops;
 use stats_ops::{stats_open_dashboard, stats_summary, stats_sync};
+mod downloads;
+use downloads::save_diagram;
 mod wrapped_ops;
 use wrapped_ops::{stats_wrapped, wrapped_save_postcard};
 mod studio_updater;
 use studio_updater::{
-    cancel_studio_update_download, check_studio_update, get_studio_version,
+    cancel_studio_update_download, check_studio_update, fetch_update_changelog, get_studio_version,
     install_studio_update_and_restart, start_studio_update_download, studio_restart,
     studio_update_remote_report, studio_update_remote_start, studio_update_remote_status,
     StudioUpdaterState,
@@ -172,12 +174,9 @@ mod doctor_ops;
 use doctor_ops::run_studio_doctor;
 mod subagent_cost;
 use subagent_cost::session_subagent_cost;
+mod subagent_trace;
+use subagent_trace::session_subagent_trace;
 
-pub mod browser_live;
-use browser_live::{
-    browser_live_connect, browser_live_disconnect, browser_live_pick_upload_files,
-    browser_live_send_message, BrowserLiveManager,
-};
 pub mod lab;
 use lab::{
     lab_export, lab_git_commit, lab_git_files_at, lab_git_log, lab_git_restore, lab_index_list,
@@ -264,7 +263,6 @@ pub fn run() {
         .manage(StudioUpdaterState::new())
         .manage(diagrams::DiagramWatcherState::new())
         .manage(projects::ProjectTasksState::new())
-        .manage(BrowserLiveManager::new())
         .manage(PendingOpens::default())
         // Una WebView che si ricarica perde i suoi Channel: le sessioni agente
         // restano vive e la finestra ricaricata le riprende (`rpc_open`, MI02).
@@ -276,12 +274,6 @@ pub fn run() {
                     manager.detach_window(&label);
                 }
                 if let Some(manager) = webview.try_state::<PtyManager>() {
-                    manager.detach_window(&label);
-                }
-                // Il canale live di una tab del browser vive nel processo: senza
-                // stacco resterebbe aperto (WebSocket compreso) fino al tetto di
-                // 32 sessioni (S8-12).
-                if let Some(manager) = webview.try_state::<BrowserLiveManager>() {
                     manager.detach_window(&label);
                 }
                 // Le iscrizioni del collegamento hanno un `Channel` morto dopo la
@@ -423,10 +415,6 @@ pub fn run() {
             rpc_abort,
             rpc_force_kill,
             force_kill_session,
-            browser_live_connect,
-            browser_live_send_message,
-            browser_live_disconnect,
-            browser_live_pick_upload_files,
             tree_read,
             fs_browse,
             project_files_list,
@@ -516,6 +504,7 @@ pub fn run() {
             sessions_search,
             session_credential_pins,
             session_subagent_cost,
+            session_subagent_trace,
             read_historical_session_messages,
             get_omp_version,
             check_omp_update,
@@ -530,6 +519,7 @@ pub fn run() {
             provider_hosts,
             get_studio_version,
             check_studio_update,
+            fetch_update_changelog,
             start_studio_update_download,
             cancel_studio_update_download,
             install_studio_update_and_restart,
@@ -671,6 +661,7 @@ pub fn run() {
             lab_preview_unpublish,
             studio_preview_publish,
             studio_preview_ack,
+            save_diagram,
             preview_file_mtime,
             design::design_overview,
             design::design_history,

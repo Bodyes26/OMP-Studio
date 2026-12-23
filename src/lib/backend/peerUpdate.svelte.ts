@@ -1,8 +1,9 @@
 import { invoke, isTauri, listen, LOCAL_MACHINE, routeErrorText, type MachineId } from './ipc.ts';
-import { linkStore, type LinkedMachine } from './link.svelte.ts';
+import { linkStore } from './link.svelte.ts';
 import { remoteJobs } from './remoteJobs.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { getDirtyEditorPaths } from '#lib/editor/editorActivity.svelte.ts';
+import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { m } from '#lib/paraglide/messages.js';
 import {
 	studioUpdaterStore,
@@ -34,13 +35,11 @@ import {
 export {
 	channelOf,
 	compareStudioVersions,
-	machineUpdateState,
 	needsUpdate,
 	peerBehind,
 	parseStudioVersion,
 	shouldRequestAutoUpdate,
 	waitReasons,
-	type MachineUpdateState,
 	type WaitReason
 } from './peerUpdateRules.ts';
 
@@ -76,13 +75,6 @@ export interface RemoteUpdateStatus {
 	phase: 'starting' | 'downloading' | 'waiting' | 'installing' | 'failed' | 'manual' | 'cancelled';
 	waitingFor: WaitReason[];
 	error: string | null;
-}
-
-export interface UpdateProposal {
-	machine: LinkedMachine;
-	/** Versione di chi chiede: quella a cui si vorrebbe portare l'altra. */
-	own: string;
-	info: StudioUpdateInfo;
 }
 
 export async function currentWaitReasons(): Promise<WaitReason[]> {
@@ -170,11 +162,6 @@ const remoteInstallGate = new SingleOperationGate();
 class PeerUpdateStore {
 	/** Stato dell'aggiornamento in corso su ogni altra macchina. */
 	statuses = $state<Record<MachineId, RemoteUpdateStatus>>({});
-	/** Proposta da confermare (versione diversa da quella di chi chiede compresa). */
-	proposal = $state<UpdateProposal | null>(null);
-	error = $state<string | null>(null);
-	/** «Aggiorna entrambe» a fine Nightly distribuita (R-MI-37). */
-	bothProposal = $state<{ version: string; machineIds: MachineId[] } | null>(null);
 	/** Operazioni seguite, una per macchina (S11-U1). */
 	private operations = new MachineOperationBook();
 	/** Gia' chieste da sole, per (macchina, versione di questa) (R-MI-64). */
@@ -193,7 +180,7 @@ class PeerUpdateStore {
 	start(): void {
 		if (this.started || !isTauri()) return;
 		this.started = true;
-		void listen<{ operationId: string; version: string; asset: StudioReleaseAsset; requestedBy: string }>('studio-update:remote-install', (event) => {
+		void listen<{ operationId: string; version: string; asset: StudioReleaseAsset; requestedBy: string; withOmp?: boolean }>('studio-update:remote-install', (event) => {
 			const { operationId, asset } = event.payload;
 			// Un evento senza identita' non apre un download: non si saprebbe a
 			// quale richiesta appartiene ne' a chi riportarne l'esito (S11-U1).
@@ -202,12 +189,13 @@ class PeerUpdateStore {
 				operationId,
 				origin: 'remote',
 				notice: true,
-				onPhase: report
+				withOmp: event.payload.withOmp,
+				onPhase: reportUpdatePhase
 			});
 		});
-		void listen<{ version: string; machines: MachineId[] }>('link:update-both', (event) => {
-			this.bothProposal = { version: event.payload.version, machineIds: event.payload.machines };
-		});
+		// Nightly distribuita appena pubblicata (R-MI-37): l'avviso in barra porta
+		// alla finestra unica, che aggiorna questa macchina e le altre.
+		void listen('link:update-both', () => { void studioUpdaterStore.checkUpdate(true); });
 		this.followOwnVersion();
 	}
 
@@ -294,39 +282,39 @@ class PeerUpdateStore {
 		}
 	}
 
-	/** Controlla sull'altra macchina e apre la conferma con la versione. */
-	async request(machineId: MachineId, targetVersion?: string): Promise<void> {
-		// Un secondo clic durante il controllo non ne avvia un altro: il dialogo
-		// arriverebbe due volte, alla fine del piu' veloce.
+	/**
+	 * Porta l'altra macchina a `version` (AGG-007). L'altra controlla da se'
+	 * canale, installer e checksum; con `withOmp` aggiorna anche omp prima del
+	 * suo unico riavvio. L'esito, errori compresi, e' lo stato della macchina.
+	 */
+	async update(machineId: MachineId, version: string, withOmp = false): Promise<void> {
+		// Un secondo clic durante il controllo non ne avvia un altro.
 		if (this.checkingFor(machineId)) return;
-		this.error = null;
-		const machine = linkStore.machineFor(machineId);
-		const own = studioUpdaterStore.currentVersion;
-		if (!machine || !own) return;
 		this.setChecking(machineId, true);
 		try {
-			const preferredVersion = targetVersion ?? own;
-			const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel: channelOf(preferredVersion), preferredVersion }, { machine: machineId });
-			this.proposal = { machine, own, info };
+			const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel: channelOf(version), preferredVersion: version }, { machine: machineId });
+			if (!info.has_update || !info.asset || info.latest_version !== version) {
+				this.fail(machineId, version, updateErrorText('update-error:version-unavailable') ?? '');
+				return;
+			}
+			await this.startOn(machineId, info, withOmp);
 		} catch (reason) {
-			this.error = routeErrorText(reason);
+			this.fail(machineId, version, routeErrorText(reason));
 		} finally {
 			this.setChecking(machineId, false);
 		}
 	}
 
-	async confirm(): Promise<void> {
-		const proposal = this.proposal;
-		this.proposal = null;
-		if (!proposal?.info.asset) return;
-		await this.startOn(proposal.machine.id, proposal.info);
+	private fail(machineId: MachineId, version: string, error: string): void {
+		this.statuses = { ...this.statuses, [machineId]: {
+			version, requestedBy: linkStore.status.machineId, phase: 'failed', waitingFor: [], error
+		} };
 	}
 
-	private async startOn(machineId: MachineId, info: StudioUpdateInfo): Promise<void> {
-		// Una richiesta alla volta per macchina: la seconda riceve uno stato
-		// esplicito invece di sostituire la prima (S11-U1).
+	private async startOn(machineId: MachineId, info: StudioUpdateInfo, withOmp = false): Promise<void> {
+		// Una richiesta alla volta per macchina: la seconda mostra quella gia'
+		// in corso invece di sostituirla (S11-U1).
 		if (this.operations.has(machineId)) {
-			this.error = m.t11w5_update_error_already_here();
 			await this.adoptRemoteStatus(machineId);
 			return;
 		}
@@ -343,7 +331,9 @@ class PeerUpdateStore {
 			phase: 'starting', waitingFor: [], error: null
 		});
 		try {
-			const started = await invoke<string | null>('studio_update_remote_start', { version: info.latest_version }, { machine: machineId });
+			// Una macchina meno recente ignora `withOmp`: il suo omp resta segnalato
+			// come indietro e si aggiorna da solo dalla finestra.
+			const started = await invoke<string | null>('studio_update_remote_start', { version: info.latest_version, withOmp }, { machine: machineId });
 			// Una macchina con una versione precedente non restituisce
 			// l'identificativo: si tiene il segnaposto locale, perche' il suo
 			// stato non ne dichiara uno e va seguito come prima.
@@ -361,7 +351,7 @@ class PeerUpdateStore {
 			// Rollback: si toglie solo la riga provvisoria; un riscontro vero
 			// arrivato nel frattempo resta e vince (R-MI-88).
 			this.statuses = withoutProvisionalStatus(this.statuses, machineId, operationId) ?? this.statuses;
-			this.error = updateErrorText(reason) ?? routeErrorText(reason);
+			if (!this.statuses[machineId]) this.fail(machineId, info.latest_version, updateErrorText(reason) ?? routeErrorText(reason));
 			// La macchina sta gia' aggiornando con un'altra richiesta: si mostra
 			// quella, senza seguirla da qui (la segue chi l'ha chiesta).
 			await this.adoptRemoteStatus(machineId);
@@ -381,38 +371,6 @@ class PeerUpdateStore {
 		if (this.operations.current(machineId)) return;
 		if (phaseIsTerminal(status.phase)) return;
 		this.follow(machineId, status.version, status.operationId ?? newUpdateOperationId());
-	}
-
-	/**
-	 * Entrambe alla versione appena pubblicata: l'altra macchina con il suo
-	 * controllo, questa con il proprio; ognuna installa quando e' libera.
-	 * I controlli partono insieme (R-MI-88): in fila l'attesa era la somma
-	 * dei tempi dell'altra macchina e del server.
-	 */
-	async updateBoth(): Promise<void> {
-		const proposal = this.bothProposal;
-		this.bothProposal = null;
-		if (!proposal) return;
-		const channel = channelOf(proposal.version);
-		const checkRemote = async (machineId: MachineId): Promise<void> => {
-			if (this.checkingFor(machineId)) return;
-			this.setChecking(machineId, true);
-			try {
-				const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: machineId }).catch(() => null);
-				if (info?.has_update && info.asset && info.latest_version === proposal.version) await this.startOn(machineId, info);
-			} finally {
-				this.setChecking(machineId, false);
-			}
-		};
-		const [local] = await Promise.all([
-			invoke<StudioUpdateInfo>('check_studio_update', { channel, preferredVersion: proposal.version }, { machine: LOCAL_MACHINE }).catch(() => null),
-			...proposal.machineIds.map(checkRemote)
-		]);
-		if (local?.has_update && local.asset && local.latest_version === proposal.version) {
-			const operationId = newUpdateOperationId();
-			studioUpdaterStore.operationId = operationId;
-			void installWhenIdle(local.asset, { operationId, origin: 'local', notice: false, onPhase: report });
-		}
 	}
 
 	/**
@@ -459,7 +417,7 @@ class PeerUpdateStore {
 	}
 }
 
-function report(operationId: string, phase: RemoteUpdateStatus['phase'], waitingFor: WaitReason[] = [], error: string | null = null): void {
+export function reportUpdatePhase(operationId: string, phase: RemoteUpdateStatus['phase'], waitingFor: WaitReason[] = [], error: string | null = null): void {
 	void invoke('studio_update_remote_report', { operationId, phase, waitingFor, error }, { machine: LOCAL_MACHINE }).catch(() => {});
 }
 
@@ -468,8 +426,10 @@ interface InstallWhenIdleOptions {
 	origin: 'local' | 'remote';
 	/** Avviso locale «un'altra macchina aggiorna Studio qui». */
 	notice: boolean;
+	/** Aggiorna anche omp prima del riavvio (AGG-007). */
+	withOmp?: boolean;
 	/** Riscontro verso la macchina che ha chiesto; assente per un download locale. */
-	onPhase?: typeof report;
+	onPhase?: typeof reportUpdatePhase;
 }
 
 /** Evento di progresso del download, come arriva dal backend. */
@@ -571,6 +531,12 @@ export async function installWhenIdle(
 			}, { machine: LOCAL_MACHINE });
 			await downloaded;
 		} finally { off(); }
+		if (options.withOmp) {
+			// omp non riuscito non trattiene Studio: resta segnalato come indietro
+			// nella finestra di chi ha chiesto, che puo' riprovarlo da solo.
+			await ports.invoke('run_omp_update', {}, { machine: LOCAL_MACHINE })
+				.catch((error) => studioLog.warn('update', `omp non aggiornato prima del riavvio: ${ports.errorText(error)}`));
+		}
 		for (;;) {
 			const reasons = await ports.waitReasons();
 			if (reasons.length === 0) break;

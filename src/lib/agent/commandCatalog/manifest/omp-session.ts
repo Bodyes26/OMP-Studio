@@ -139,7 +139,7 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 		control: 'panel',
 		supported: [...STATUS_LINE_PLACEMENTS],
 		defaultPlacement: null,
-		argsHint: '[show|reset [provider/credential-id|provider/active]]',
+		argsHint: '[show|reset [provider/credential-id|provider/active][:credit-id]]',
 		text: {
 			it: {
 				title: 'Quote e consumi',
@@ -152,7 +152,8 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 				examples: [
 					{ command: '/usage', note: 'Apre la visualizzazione quote, consumi e reset salvati in OMP Studio' },
 					{ command: '/usage reset', note: 'Elenca i reset di rate limit salvati per gli account Codex e Claude con il relativo ID credenziale' },
-					{ command: '/usage reset openai-codex/5', note: 'Riscatta un reset salvato per la credenziale indicata (oppure anthropic/active per l’account attivo)' }
+					{ command: '/usage reset openai-codex/5', note: 'Riscatta un reset salvato per la credenziale indicata (oppure anthropic/active per l’account attivo)' },
+					{ command: '/usage reset anthropic/5:full-reset', note: 'Riscatta il reset con l’ID indicato: serve se l’account ne ha di tipi diversi (omp 19.8.10 o successivo)' }
 				],
 				whenToUse: 'Quando vuoi controllare le quote residue, verificare i reset salvati in scadenza o sbloccare un rate limit Codex o Claude.'
 			},
@@ -167,7 +168,8 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 				examples: [
 					{ command: '/usage', note: 'Open the usage, quota, and saved resets panel in OMP Studio' },
 					{ command: '/usage reset', note: 'List saved rate-limit resets for Codex and Claude accounts with their credential IDs' },
-					{ command: '/usage reset openai-codex/5', note: 'Redeem one saved reset for the specified credential (or anthropic/active for the active account)' }
+					{ command: '/usage reset openai-codex/5', note: 'Redeem one saved reset for the specified credential (or anthropic/active for the active account)' },
+					{ command: '/usage reset anthropic/5:full-reset', note: 'Redeem the reset with this ID: required when the account holds different kinds (omp 19.8.10 or later)' }
 				],
 				whenToUse: 'When you want to inspect remaining quota, check expiring saved resets, or immediately clear a Codex or Claude rate limit.'
 			}

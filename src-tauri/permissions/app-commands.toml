@@ -35,16 +35,6 @@ commands.allow = [
     "rpc_cleanup_automation_sessions"
 ]
 
-[[permission]]
-identifier = "allow-browser-live"
-description = "Stream live binario e backpressure per Browser Studio su loopback autenticato"
-commands.allow = [
-    "browser_live_connect",
-    "browser_live_send_message",
-    "browser_live_disconnect",
-    "browser_live_pick_upload_files"
-]
-
 # Sfogliatore comune (C-P3): legge elenchi di cartelle e file sul disco della
 # macchina che esegue il comando. Sull'altra macchina il confine lo decide il
 # collegamento (D-C5), non l'ACL della finestra.
@@ -183,6 +173,7 @@ commands.allow = [
     "provider_hosts",
     "session_credential_pins",
     "session_subagent_cost",
+    "session_subagent_trace",
     "read_historical_session_messages",
     "stats_summary",
     "stats_sync",
@@ -431,6 +422,7 @@ commands.allow = [
     "lab_preview_unpublish",
     "studio_preview_publish",
     "studio_preview_ack",
+    "save_diagram",
     "preview_file_mtime"
 ]
 
@@ -668,7 +660,6 @@ permissions = [
     "allow-lane-naming",
     "allow-task-titles",
     "allow-project-docs",
-    "allow-browser-live",
     "allow-companion",
     "allow-github",
     "allow-lab",

@@ -420,7 +420,7 @@
 
 	// Stop a due stadi: abort, poi «Forza arresto» se l'agente non si ferma.
 	let stopArmed = $state(false);
-	const canStop = $derived(session.isStreaming || session.backgroundPending || stopArmed);
+	const canStop = $derived(session.isStreaming || session.isCompacting || session.backgroundPending || stopArmed);
 	const stopControl = new TwoStepStop({
 		abort: () => session.abort(),
 		forceKill: () => session.forceKill(),
@@ -432,6 +432,7 @@
 	$effect(() => {
 		void session;
 		void session.runEndSeq;
+		void session.isCompacting;
 		void session.exited;
 		void session.sessionId;
 		stopControl.settle();
@@ -1556,6 +1557,22 @@
 		editorRef.setPlainText(restoreBesideDraft(draft, restored), isSkillCommand);
 		if (images.length > 0) attachments = [...attachments, ...images.map(imageContentToAttachment)];
 		focus();
+	}
+
+	/**
+	 * Porta nella bozza uno screenshot da segnalare (BRW-009) e apre l'editor
+	 * foto sopra: testo e immagine entrano accanto a cio' che c'e' gia'.
+	 */
+	export function reportImage(text: string, name: string, image: ImageContent): void {
+		if (!editorRef) return;
+		const attachment = { ...imageContentToAttachment(image), name };
+		attachments = [...attachments, attachment];
+		editorRef.setPlainText(
+			restoreBesideDraft(editorRef.getWireText(isSkillCommand), text),
+			isSkillCommand
+		);
+		editorRef.focusEnd();
+		void collection?.annotate(attachment.id);
 	}
 
 	const canSend = $derived(

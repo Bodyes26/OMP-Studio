@@ -1319,6 +1319,9 @@ Per azzerare il rischio di discrepanze tra il codice testato e quello distribuit
 
 ## Piano Browser Studio — Gate R23
 
+**Chiuso il 2026-12-23:** pannello rimosso dall'app. Gli step restano come storia; requisiti e cutover in
+[`requisiti/browser-studio.md`](requisiti/browser-studio.md).
+
 **Stato:** pianificato. Gli step sono strettamente sequenziali e fanno riferimento
 alla specifica canonica [`BROWSER-STUDIO.md`](BROWSER-STUDIO.md). Il sorgente
 upstream `can1357/oh-my-pi` non e presente in questo workspace: gli step runtime

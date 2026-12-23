@@ -41,6 +41,8 @@ export interface StudioUpdateInfo {
 	asset?: StudioReleaseAsset | null;
 	release_channel: StudioUpdateChannel;
 	ahead_of_channel: boolean;
+	/** Commit o tag del changelog; assente da una macchina meno recente. */
+	source_ref?: string | null;
 }
 
 export interface StudioDownloadProgress {
@@ -82,26 +84,14 @@ class StudioUpdaterStore {
 	isChecking = $state<boolean>(false);
 	isDownloading = $state<boolean>(false);
 	isInstalling = $state<boolean>(false);
-	showModal = $state<boolean>(false);
 	updateInfo = $state<StudioUpdateInfo | null>(null);
 	hasUpdate = $state<boolean>(false);
-	private normalBadge = $state<string | null>(null);
-	private normalBadgeType = $state<'info' | 'success' | 'warn' | 'error'>('info');
 	/**
-	 * «Studio si riavviera' appena libero», chiesto da un'altra macchina. Vive
-	 * in uno spazio suo e vince sul badge normale finche' la fase remota non
-	 * e' conclusa: prima il controllo in background senza novita' lo azzerava
-	 * e il download completato lo sostituiva per sei secondi, mentre l'attesa
-	 * della macchina libera puo' durare ore (S3-link-front-13).
+	 * «Studio si riavviera' appena libero», chiesto da un'altra macchina. In
+	 * barra vince su ogni altro stato finche' la fase remota non e' conclusa:
+	 * l'attesa della macchina libera puo' durare ore (S3-link-front-13).
 	 */
 	remoteNotice = $state<string | null>(null);
-	/** Il badge visibile: quello remoto, se c'e', altrimenti il badge normale. */
-	get updateBadge(): string | null {
-		return this.remoteNotice ?? this.normalBadge;
-	}
-	get badgeType(): 'info' | 'success' | 'warn' | 'error' {
-		return this.remoteNotice !== null ? 'info' : this.normalBadgeType;
-	}
 	downloadProgress = $state<StudioDownloadProgress | null>(null);
 	/**
 	 * Operazione a cui appartengono il download in corso, il pacchetto
@@ -116,7 +106,6 @@ class StudioUpdaterStore {
 
 	private unlistenProgress: UnlistenFn | null = null;
 	private initialized = false;
-	private badgeTimeout: number | null = null;
 	private settingsStore: Store | null = null;
 
 	async init() {
@@ -154,17 +143,14 @@ class StudioUpdaterStore {
 				} else if (data.status === 'finished') {
 					this.isDownloading = false;
 					this.errorMessage = null;
-					this.setBadge(msg.studio_update_badge_downloaded(), 'success', 6000);
 				} else if (data.status === 'error') {
 					this.isDownloading = false;
 					this.operationId = null;
 					this.errorMessage = data.error || msg.ui_ts_studioupdater_errore_sconosciuto_durante_il_download_dc0e();
-					this.setBadge(msg.ui_ts_studioupdater_errore_download_ca1b(), 'error', 5000);
 				} else if (data.status === 'cancelled') {
 					this.isDownloading = false;
 					this.operationId = null;
 					this.downloadProgress = null;
-					this.setBadge(null);
 				}
 			});
 		} catch (e) {
@@ -173,29 +159,7 @@ class StudioUpdaterStore {
 
 	}
 
-	setBadge(text: string | null, type: 'info' | 'success' | 'warn' | 'error' = 'info', autoClearMs = 0) {
-		clearTimeout(this.badgeTimeout ?? undefined);
-		this.badgeTimeout = null;
-		this.normalBadge = text;
-		this.normalBadgeType = type;
-		if (text && autoClearMs > 0) {
-			this.badgeTimeout = window.setTimeout(() => {
-				// L'avviso remoto non scade con il badge normale: lo toglie solo
-				// la fine della fase remota (S3-link-front-13).
-				if (!this.hasUpdate) {
-					this.normalBadge = null;
-				} else {
-					this.normalBadge = formatVersion(this.updateInfo?.latest_version, { prefix: true, compact: true }) || null;
-					this.normalBadgeType = 'warn';
-				}
-			}, autoClearMs);
-		}
-	}
-
-	/**
-	 * «Un'altra macchina aggiorna Studio qui»: spazio separato dal badge normale,
-	 * che nessun controllo in background cancella (S3-link-front-13, R-MI-64).
-	 */
+	/** «Un'altra macchina aggiorna Studio qui» (S3-link-front-13, R-MI-64). */
 	setRemoteNotice(text: string | null): void {
 		this.remoteNotice = text;
 	}
@@ -215,7 +179,6 @@ class StudioUpdaterStore {
 		this.updateInfo = null;
 		this.hasUpdate = false;
 		this.errorMessage = null;
-		this.setBadge(null);
 
 		try {
 			await this.settingsStore?.set('studioUpdateChannel', channel);
@@ -224,44 +187,22 @@ class StudioUpdaterStore {
 			console.error('Impossibile salvare il canale aggiornamenti', e);
 		}
 
-		await this.checkUpdate(true);
+		await this.checkUpdate();
 	}
-	async checkUpdate(manual = true) {
+	/** Con `silent` un errore di rete non si mostra: e' il controllo periodico. */
+	async checkUpdate(silent = false) {
 		if (this.isChecking || this.isDownloading) return;
 		this.isChecking = true;
-		this.errorMessage = null;
-
-		if (manual) {
-			this.setBadge(msg.ui_ts_studioupdater_verifica_a26a(), 'info');
-		}
+		if (!silent) this.errorMessage = null;
 
 		try {
 			const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel: this.channel });
 			this.updateInfo = info;
 			this.currentVersion = info.current_version;
 			this.hasUpdate = info.has_update;
-
-			if (info.has_update) {
-				this.setBadge(formatVersion(info.latest_version, { prefix: true, compact: true }), 'warn');
-				if (manual) {
-					this.showModal = true;
-				}
-			} else {
-				if (manual) {
-					this.setBadge(msg.studio_update_badge_up_to_date(), 'success', 3500);
-					this.showModal = true;
-				} else {
-					this.setBadge(null);
-				}
-			}
 		} catch (e: unknown) {
 			console.error(msg.ui_ts_studioupdater_verifica_aggiornamenti_studio_fallita_2dcd(), e);
-			const errStr = extractErrorMessage(e);
-			this.errorMessage = errStr;
-			if (manual) {
-				this.setBadge(msg.ui_ts_studioupdater_errore_5fe4(), 'error', 4000);
-				this.showModal = true;
-			}
+			if (!silent) this.errorMessage = extractErrorMessage(e);
 		} finally {
 			this.isChecking = false;
 		}
@@ -275,7 +216,6 @@ class StudioUpdaterStore {
 
 		if (!this.updateInfo.asset.sha256) {
 			this.errorMessage = msg.studio_update_sha_missing_error();
-			this.setBadge(msg.studio_update_badge_unverified(), 'error', 4000);
 			return;
 		}
 
@@ -306,7 +246,6 @@ class StudioUpdaterStore {
 			this.operationId = null;
 			this.errorMessage = updateErrorText(e) ?? extractErrorMessage(e);
 			this.downloadProgress = null;
-			this.setBadge(msg.ui_ts_studioupdater_errore_5fe4(), 'error', 4000);
 		}
 	}
 
@@ -321,7 +260,6 @@ class StudioUpdaterStore {
 		this.operationId = null;
 		this.isDownloading = false;
 		this.downloadProgress = null;
-		this.setBadge(null);
 	}
 	async installAndRestart(operationId: string | null = this.operationId): Promise<InstallOutcome> {
 		if (!operationId) {
@@ -378,20 +316,11 @@ class StudioUpdaterStore {
 		}
 	}
 
-	openModal() {
-		this.showModal = true;
-	}
-
-	closeModal() {
-		this.showModal = false;
-	}
-
 	destroy() {
 		if (this.unlistenProgress) {
 			this.unlistenProgress();
 			this.unlistenProgress = null;
 		}
-		clearTimeout(this.badgeTimeout ?? undefined);
 	}
 }
 

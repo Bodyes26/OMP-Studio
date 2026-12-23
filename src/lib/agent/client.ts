@@ -51,16 +51,12 @@ const DICTATION_COMMANDS: Record<string, true> = { dictation_start: true, dictat
 /** `abort`, `abort_bash` e `abort_and_restore_queue` hanno priorita' massima e
  *  non devono mai attendere il timeout di un minuto: l'interruzione deve agire
  *  subito, e se omp e' bloccato la risposta di ripristino va persa in fretta
- *  (l'escalation a `forceKill` resta comunque disponibile).
- *  `negotiate_capabilities` sta nella stessa lista per il motivo opposto: e'
- *  un handshake locale che o risponde subito o non e' supportato, e non deve
- *  ne' tenere aperta la sessione ne' cadere con l'abort dell'utente. */
+ *  (l'escalation a `forceKill` resta comunque disponibile). */
 const FAST_COMMAND_TIMEOUT_MS = 4_000;
 const FAST_COMMANDS: Record<string, true> = {
 	abort: true,
 	abort_bash: true,
 	abort_and_restore_queue: true,
-	negotiate_capabilities: true,
 	// omp lo esegue fuori dalla coda dei comandi e risponde subito.
 	btw_cancel: true
 };

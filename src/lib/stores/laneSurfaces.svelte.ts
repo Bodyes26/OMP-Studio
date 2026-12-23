@@ -1,4 +1,4 @@
-// Store reattivo delle superfici centrali per corsia (Editor, Diagrammi, Anteprime, Browser).
+// Store reattivo delle superfici centrali per corsia (Editor, Diagrammi, Anteprime, Design).
 //
 // Invarianti del Gate R27 / PLAN W06:
 // 1. Lo stato della superficie centrale (quale pannello e' aperto e quali dati mostra)
@@ -25,7 +25,6 @@ export type {
 
 // Proxy `$state` passati alla base: le mutazioni `surfaces[key] = ...` restano reattive.
 const surfaces = $state<Record<string, LaneSurfaceState>>({});
-const browserTabCounts = $state<Record<string, number>>({});
 const revisionState = $state<{ value: number }>({ value: 0 });
 
-export const laneSurfaceStore = new LaneSurfaceManager(surfaces, browserTabCounts, revisionState);
+export const laneSurfaceStore = new LaneSurfaceManager(surfaces, revisionState);

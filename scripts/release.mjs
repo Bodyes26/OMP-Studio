@@ -125,6 +125,56 @@ function formatBilingualNotes(itBody, enBody) {
 }
 
 /**
+ * Aree di Studio usate dalla finestra Novita' (AGG-005), nelle due lingue.
+ * Ogni voce non ancora rilasciata comincia con `**Area: Titolo** — `.
+ */
+export const CHANGELOG_AREAS = {
+	Chat: 'Chat',
+	Composer: 'Composer',
+	Domande: 'Questions',
+	Editor: 'Editor',
+	Git: 'Git',
+	Coda: 'Queue',
+	Companion: 'Companion',
+	Notifiche: 'Notifications',
+	Remote: 'Remote',
+	Macchine: 'Machines',
+	Agenti: 'Agents',
+	Laboratorio: 'Lab',
+	Design: 'Design',
+	Modelli: 'Models',
+	Progetti: 'Projects',
+	Prestazioni: 'Performance',
+	Impostazioni: 'Settings',
+	Aggiornamenti: 'Updates'
+};
+
+/** Voci senza area nota, o con aree diverse fra le due lingue. */
+export function changelogAreaErrors(itBody, enBody) {
+	const areas = (body) =>
+		body.split(/\r?\n/)
+			.filter((line) => line.startsWith('- '))
+			.map((line) => ({ line, area: /^- \*\*([^:*]+): [^*]+\*\* — \S/.exec(line)?.[1] }));
+	const errors = [];
+	const [it, en] = [areas(itBody), areas(enBody)];
+	const known = { 'CHANGELOG.md': Object.keys(CHANGELOG_AREAS), 'CHANGELOG.en.md': Object.values(CHANGELOG_AREAS) };
+	for (const [file, entries] of [['CHANGELOG.md', it], ['CHANGELOG.en.md', en]]) {
+		for (const { line, area } of entries) {
+			if (!known[file].includes(area)) {
+				errors.push(`${file}: voce senza «**Area: Titolo** — » valida: ${line.slice(0, 80)}`);
+			}
+		}
+	}
+	if (errors.length > 0) return errors;
+	it.forEach(({ area, line }, index) => {
+		if (en[index] && CHANGELOG_AREAS[area] !== en[index].area) {
+			errors.push(`area diversa fra IT ed EN: ${line.slice(0, 80)}`);
+		}
+	});
+	return errors;
+}
+
+/**
  * Problemi che impediscono di pubblicare una sezione nelle due lingue:
  * categorie `###` ripetute finirebbero doppie nelle note pubblicate,
  * categorie o conteggi diversi fra IT ed EN vogliono dire una traduzione
@@ -292,7 +342,10 @@ for (const { path } of CHANGELOG_FILES) {
 	pendingByFile.set(path, pendingSection);
 }
 const pending = pendingByFile.get('CHANGELOG.md');
-const structureErrors = changelogStructureErrors(pending, pendingByFile.get('CHANGELOG.en.md'));
+const structureErrors = [
+	...changelogStructureErrors(pending, pendingByFile.get('CHANGELOG.en.md')),
+	...changelogAreaErrors(pending, pendingByFile.get('CHANGELOG.en.md'))
+];
 if (structureErrors.length) {
 	console.error('[Unreleased] non è pronta per le note di rilascio:');
 	for (const error of structureErrors) console.error(`  - ${error}`);

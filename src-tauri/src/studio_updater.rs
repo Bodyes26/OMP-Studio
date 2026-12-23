@@ -39,6 +39,9 @@ pub struct StudioUpdateInfo {
     pub asset: Option<StudioReleaseAsset>,
     pub release_channel: StudioUpdateChannel,
     pub ahead_of_channel: bool,
+    /// Commit o tag da cui leggere il changelog di questa versione (AGG-003).
+    #[serde(default)]
+    pub source_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +139,8 @@ pub struct GithubRelease {
 #[derive(Debug, Clone, Deserialize)]
 pub struct NightlyManifest {
     pub version: String,
+    #[serde(default)]
+    pub commit: Option<String>,
     pub published_at: Option<String>,
     #[serde(default)]
     pub sha256: Option<String>,
@@ -154,6 +159,7 @@ pub struct StudioReleaseCandidate {
     pub published_at: Option<String>,
     pub manifest_checksums: std::collections::HashMap<String, String>,
     pub manifest_sha256: Option<String>,
+    pub source_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -929,8 +935,47 @@ async fn fetch_nightly_release(
         published_at,
         manifest_checksums: checksums,
         manifest_sha256,
+        source_ref: manifest.commit,
     }))
 }
+
+/// Indirizzo del changelog di una versione. Il riferimento arriva dal manifest
+/// o dalla release: si accettano solo commit interi e tag di versione, cosi'
+/// nessun valore puo' cambiare repository o percorso.
+fn changelog_url(product: &str, reference: &str, english: bool) -> Option<String> {
+    let is_commit = reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_tag = reference
+        .strip_prefix('v')
+        .is_some_and(|version| semver::Version::parse(version).is_ok());
+    if !is_commit && !is_tag {
+        return None;
+    }
+    match product {
+        "studio" => {
+            let file = if english { "CHANGELOG.en.md" } else { "CHANGELOG.md" };
+            Some(format!("https://raw.githubusercontent.com/{GITHUB_REPO}/{reference}/{file}"))
+        }
+        "omp" => Some(format!(
+            "https://raw.githubusercontent.com/can1357/oh-my-pi/{reference}/packages/coding-agent/CHANGELOG.md"
+        )),
+        _ => None,
+    }
+}
+
+/// Changelog di una versione non ancora installata, per mostrarne le novita'
+/// prima dell'aggiornamento (AGG-003). Un errore non blocca nulla: la finestra
+/// resta senza elenco.
+#[tauri::command]
+pub async fn fetch_update_changelog(product: String, reference: String, english: bool) -> Result<String, String> {
+    let url = changelog_url(&product, &reference, english).ok_or_else(|| "invalid reference".to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|error| error.to_string())?;
+    response.text().await.map_err(|error| error.to_string())
+}
+
 fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     let left = semver::Version::parse(normalize_version(left)).ok()?;
     let right = semver::Version::parse(normalize_version(right)).ok()?;
@@ -954,6 +999,7 @@ fn no_release_info(current_version: &str, channel: StudioUpdateChannel) -> Studi
         asset: None,
         release_channel: channel,
         ahead_of_channel: false,
+        source_ref: None,
     }
 }
 
@@ -1365,6 +1411,7 @@ pub async fn check_studio_update(
         }
         fetch_latest_stable_release(&client, current_version).await
     }.await?.map(|release| StudioReleaseCandidate {
+        source_ref: Some(release.tag_name.clone()),
         version: normalize_version(&release.tag_name).to_string(),
         published_at: release.published_at.clone(),
         release,
@@ -1446,6 +1493,7 @@ pub async fn check_studio_update(
         asset: best_asset,
         release_channel: candidate.channel,
         ahead_of_channel,
+        source_ref: candidate.source_ref,
     })
 }
 
@@ -2082,6 +2130,7 @@ pub async fn studio_update_remote_start(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
     version: String,
+    with_omp: Option<bool>,
     state: State<'_, StudioUpdaterState>,
 ) -> Result<String, String> {
     let requested_by = request
@@ -2116,6 +2165,8 @@ pub async fn studio_update_remote_start(
             "version": version,
             "asset": asset,
             "requestedBy": requested_by,
+            // Aggiorna anche omp prima dell'unico riavvio (AGG-007).
+            "withOmp": with_omp.unwrap_or(false),
         }),
     ) {
         release_operation(&state.active_update, &state.is_downloading, &operation_id);
@@ -3889,6 +3940,21 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b  OMP.Studio_1.2
                 .map(|s| s.as_str()),
             Some("8e4b2d119c8eb2198217d7ff68bd3ff727924c203a6eb294cbe2fbf20d4006ad")
         );
+    }
+
+    #[test]
+    fn changelog_url_accepts_only_commits_and_version_tags() {
+        let commit = "a".repeat(40);
+        assert_eq!(
+            changelog_url("studio", &commit, true),
+            Some(format!("https://raw.githubusercontent.com/{GITHUB_REPO}/{commit}/CHANGELOG.en.md"))
+        );
+        assert!(changelog_url("studio", "v1.12.0", false).unwrap().ends_with("/v1.12.0/CHANGELOG.md"));
+        assert!(changelog_url("omp", "v19.8.11", true).unwrap().contains("/can1357/oh-my-pi/v19.8.11/"));
+        for reference in ["main", "../../altro/repo/main", "v1.12", "v1.0.0/../../x", ""] {
+            assert_eq!(changelog_url("studio", reference, false), None, "{reference}");
+        }
+        assert_eq!(changelog_url("altro", "v1.0.0", false), None);
     }
 
     #[test]

@@ -20,7 +20,7 @@ import {
 } from './btw';
 
 type BtwCommand =
-	| { type: 'btw'; question: string; recordId?: string }
+	| { type: 'btw'; question: string; recordId?: string; inject: false }
 	| { type: 'btw_cancel'; recordId?: string }
 	| { type: 'get_btw_history' };
 
@@ -218,7 +218,11 @@ export class SessionBtw {
 		const epoch = this.epoch;
 		try {
 			const data = (await this.deps.send(
-				recordId ? { type: 'btw', question, recordId } : { type: 'btw', question }
+				// Esplicito perche' da omp 19.8.11 `btw.inject` e' attivo di default e
+				// metterebbe nella risposta un blocco `<inject>` che il riquadro non gestisce.
+				recordId
+					? { type: 'btw', question, recordId, inject: false }
+					: { type: 'btw', question, inject: false }
 			)) as { record?: unknown } | null;
 			if (epoch !== this.epoch) return false;
 			this.supported = true;

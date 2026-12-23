@@ -7,7 +7,9 @@ stanno in `AGENTS.md`.
 ## Nightly (predefinita)
 
 La Nightly pubblica il commit corrente di `main` senza modificare i quattro file
-di versione e senza chiudere `[Unreleased]`. La compilazione avviene in locale
+di versione e senza chiudere `[Unreleased]`. Il numero è progressivo: con la 1.11.0
+stabile, le Nightly sono 1.12.0.1, 1.12.0.2… (`1.12.0-nightly.2` nei file), una più di
+quella pubblicata; dopo la 1.12.0 ripartono da 1.13.0.1 (AGG-009). La compilazione avviene in locale
 per il sistema operativo in uso, sfruttando la cache di Cargo e Vite ed evitando
 i tempi di attesa della doppia build in cloud.
 
@@ -58,6 +60,12 @@ multipiattaforma completa in cloud è sempre possibile avviare manualmente
 `gh workflow run nightly.yml --ref main`.
 ## Release stabile
 
+**Prima del bump, immagini delle novità (AGG-005).** Scegli in `[Unreleased]` i cambi
+visivi importanti e proponi all'utente con `ask` quali mostrare con un'immagine o una
+breve animazione. Quelle approvate vanno in `assets/novita/` (WebP, PNG o GIF) e si
+collegano in fondo alla voce, nelle due lingue, con
+`<!-- immagine: assets/novita/nome.webp -->`. Una voce senza immagine è valida.
+
 ```
 npm run release -- --check          # valida allineamento perfetto dei 4 file di versione
 npm run release -- 0.2.0            # bump dei 4 file + chiude [Unreleased] nei due changelog
@@ -103,5 +111,6 @@ del tag solo come ripiego.
 Le voci di changelog sono **rivolte all'utente finale**: cosa cambia per chi usa
 l'app, non quali file sono stati toccati. Una riga per cambiamento,
 all'imperativo/indicativo presente, in italiano in `CHANGELOG.md` e in inglese in
-`CHANGELOG.en.md`. Le note di release estratte da `--notes` contengono entrambe le
+`CHANGELOG.en.md`. Ogni voce comincia con `**Area: Titolo** — `: le aree ammesse sono in
+`CHANGELOG_AREAS` (`scripts/release.mjs`) e il rilascio rifiuta le voci senza. Le note di release estratte da `--notes` contengono entrambe le
 lingue, sotto le intestazioni `## Italiano` e `## English`.

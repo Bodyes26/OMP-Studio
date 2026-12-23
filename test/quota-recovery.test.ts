@@ -31,6 +31,14 @@ test('classifyFailureReason riconosce codici ufficiali di quota e crediti', () =
 	const resGoogle = classifyFailureReason('RESOURCE_EXHAUSTED: quota_exceeded for metric generate_requests');
 	assert.equal(resGoogle.kind, 'quota_exhausted');
 
+	// Messaggi reali di ChatGPT, Command Code e OpenRouter
+	for (const text of [
+		'Codex error event: The usage limit has been reached (code=usage_limit_reached)',
+		'You have hit your ChatGPT usage limit (plus plan). Try again in ~12 min.',
+		"429 You've reached your 5-hour usage limit for your plan.",
+		'402 You have insufficient credits to make this request.'
+	]) assert.equal(classifyFailureReason(text).kind, 'quota_exhausted', text);
+
 	// Telemetria usage
 	const resTelemetry = classifyFailureReason('Error communicating with API', 'exhausted');
 	assert.equal(resTelemetry.kind, 'quota_exhausted');

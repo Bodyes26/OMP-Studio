@@ -5,7 +5,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareOmpVersions, ompAlignment, ompAskKey, updateFailureObsolete } from '../src/lib/backend/peerUpdateRules.ts';
+import { compareOmpVersions, ompAlignment, updateFailureObsolete } from '../src/lib/backend/peerUpdateRules.ts';
 import { waitWhileBusy } from '../src/lib/backend/ompPeerUpdate.svelte.ts';
 
 describe('Allineamento di omp fra le macchine (R-MI-68)', () => {
@@ -25,14 +25,6 @@ describe('Allineamento di omp fra le macchine (R-MI-68)', () => {
 		assert.equal(ompAlignment(null, '18.20.1'), null);
 		assert.equal(ompAlignment('18.20.1', undefined), null);
 		assert.equal(ompAlignment('sconosciuta', '18.20.1'), null);
-	});
-
-	it('una nuova versione da una delle due parti e\' una domanda nuova', () => {
-		const first = ompAskKey('win', '18.18.0', '18.20.1');
-		assert.equal(first, ompAskKey('win', '18.18.0', '18.20.1'));
-		assert.notEqual(first, ompAskKey('win', '18.18.0', '18.21.0'));
-		assert.notEqual(first, ompAskKey('win', '18.19.0', '18.20.1'));
-		assert.notEqual(first, ompAskKey('linux', '18.18.0', '18.20.1'));
 	});
 
 	it('un aggiornamento di omp fallito non resta scritto se la macchina e si allineata', () => {

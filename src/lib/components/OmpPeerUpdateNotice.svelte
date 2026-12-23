@@ -6,8 +6,10 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { isTerminalPhase, ompPeerUpdate } from '#lib/backend/ompPeerUpdate.svelte.ts';
-	import { ompAlignment, type WaitReason } from '#lib/backend/peerUpdateRules.ts';
+	import { ompAlignment } from '#lib/backend/peerUpdateRules.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
+	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
+	import { waitReasonText } from '#lib/updates/waitReasonText.ts';
 
 	let { machineId }: { machineId: string } = $props();
 
@@ -16,20 +18,13 @@
 	const peerVersion = $derived(ompPeerUpdate.peerVersions[machineId] ?? null);
 	const behind = $derived(ompAlignment(peerVersion, ompVersionStore.current) === 'peer');
 
-	const reasonLabel: Record<WaitReason, () => string> = {
-		agents: () => m.peer_update_reason_agents(),
-		questions: () => m.peer_update_reason_questions(),
-		jobs: () => m.peer_update_reason_jobs(),
-		unsaved: () => m.peer_update_reason_unsaved()
-	};
-
 	const text = $derived.by(() => {
 		if (!machine?.online || !peerVersion) return '';
 		const name = machine.name;
 		switch (status?.phase) {
 			case 'starting':
 			case 'updating': return m.omp_peer_update_updating({ name });
-			case 'waiting': return m.omp_peer_update_waiting({ name, reasons: status.waitingFor.map((reason) => reasonLabel[reason]()).join(', ') });
+			case 'waiting': return m.omp_peer_update_waiting({ name, reasons: waitReasonText(status.waitingFor) });
 			case 'restarting': return m.omp_peer_update_restarting({ name });
 			case 'failed': return m.omp_peer_update_failed({ name, error: status.error ?? '' });
 			// Rinuncia di chi doveva aggiornare: la riga torna a proporre
@@ -45,7 +40,7 @@
 	<div class="omp-peer-update" class:behind={canStart} role="status">
 		<span>{text}</span>
 		{#if canStart && machine}
-			<button type="button" class="ui-button ui-button-secondary" onclick={() => ompPeerUpdate.request(machineId)}>{m.omp_peer_update_button({ name: machine.name })}</button>
+			<button type="button" class="ui-button ui-button-secondary" onclick={() => updateCenter.show()}>{m.omp_peer_update_button({ name: machine.name })}</button>
 		{/if}
 	</div>
 {/if}

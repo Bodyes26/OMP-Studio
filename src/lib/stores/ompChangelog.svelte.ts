@@ -23,8 +23,6 @@ class OmpChangelogStore {
 	releaseCount = $state(0);
 	unseenMarkdown = $state('');
 	fullMarkdown = $state('');
-	isModalOpen = $state(false);
-	showFull = $state(false);
 	isLoading = $state(false);
 
 	#inflight: Promise<void> | null = null;
@@ -53,27 +51,6 @@ class OmpChangelogStore {
 		})();
 
 		return this.#inflight;
-	}
-
-	/**
-	 * Apre il modale del changelog e contrassegna la versione come vista,
-	 * cosi' il banner nell'empty chat scompare immediatamente.
-	 */
-	async openModal(full = false): Promise<void> {
-		this.showFull = full;
-		this.isModalOpen = true;
-
-		// Se le entry non sono state ancora caricate, prova a rileggerle
-		if (!this.fullMarkdown && !this.unseenMarkdown) {
-			void this.checkStatus(true);
-		}
-
-		// Segna come visto sia sul marker di omp che nello store
-		await this.markSeen();
-	}
-
-	closeModal(): void {
-		this.isModalOpen = false;
 	}
 
 	/**

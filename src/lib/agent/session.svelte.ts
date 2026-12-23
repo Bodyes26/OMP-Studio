@@ -183,6 +183,7 @@ import {
 	sliceVisibleEntries,
 	hasEarlierEntries
 } from './transcriptWindow';
+import type { SubagentTraceEvidence } from './subagentFailure';
 import {
 	ANSWERABLE_UI_METHODS,
 	type AgentMessage,
@@ -226,7 +227,8 @@ import {
 	compactCommandLine,
 	needsCompactChoice,
 	parseCompactArgs,
-	parseCompactOutput,
+	compactOutcome,
+	type CompactionEnd,
 	type CompactMode,
 	type CompactResult
 } from './compactMode';
@@ -247,27 +249,6 @@ import {
 	classifyFailureReason,
 	recommendRecoveryModel
 } from './quotaRecovery';
-import {
-	STUDIO_BROWSER_LIVE_OFFER,
-	browserLiveFrom,
-	checkTicket,
-	parseBrowserSessionIdentity,
-	parseBrowserTabState,
-	readAdvertisedCapabilities,
-	shouldNegotiate,
-	type BrowserFrameMeta,
-	type BrowserInputEvent,
-	type BrowserLiveClientMessage,
-	type BrowserLiveEvent,
-	type BrowserLiveNegotiation,
-	type BrowserLiveStreamHandle,
-	type BrowserLiveTicket,
-	type BrowserRelayProbe,
-	type BrowserRelayTarget,
-	type BrowserSessionIdentity,
-	type BrowserTabState,
-	connectBrowserLive
-} from './browser-live';
 import { classifySystemMessage, noticeDedupKey, type JobResult } from './notices';
 import {
 	OmpEntryCache,
@@ -332,6 +313,8 @@ export interface UserEntry {
 	loopGiro?: number;
 	/** Messaggio d'avvio di un /loop dalla GUI: id del loop, per la riga di riepilogo. */
 	loopStart?: string;
+	/** Scritto durante una compattazione: parte da solo appena finisce (CMP-076). */
+	held?: boolean;
 	/** Invio duraturo (R-MI-95): id correlato con la ricevuta sull'host. */
 	deliveryId?: string;
 	/** Stato locale dell'invio duraturo, visibile solo sulla postazione di invio. */
@@ -413,6 +396,8 @@ export interface CompactionEntry {
 	kind: 'compaction';
 	message: string;
 	running: boolean;
+	/** Inizio (ms), solo dal vivo: la riga mostra da quanto dura. */
+	startedAt?: number;
 	summary?: string;
 	shortSummary?: string;
 	tokensBefore?: number;
@@ -439,6 +424,8 @@ export interface SubagentResultEntry {
 	id: number;
 	kind: 'subagent-result';
 	jobs: JobResult[];
+	/** Arrivo del risultato (ms): separa il lavoro fatto prima da un'eventuale ripresa. */
+	at?: number;
 }
 
 /** Messaggio del protocollo IRC tra agenti o auto-risposta. */
@@ -617,6 +604,12 @@ const RUN_STALE_MS = 20_000;
 /** Un ritentativo silenzioso di un comando accessorio: dopo, se fallisce
  *  ancora, non si insiste (D1: un avviso al massimo per evento). */
 const ACCESSORY_RETRY_MS = 15_000;
+
+function pause(ms: number): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	window.setTimeout(resolve, ms);
+	return promise;
+}
 
 /**
  * La sottoscrizione ai subagenti e' stato idempotente lato omp, ma con il
@@ -1186,6 +1179,23 @@ export class AgentSession {
 	 * da omp 19 l'RPC `handoff` risponde `{}` e i token risparmiati arrivano solo qui.
 	 */
 	private ownCompactionResult: CompactResult | null = null;
+	/** Fine della compattazione avviata con `/compact <modo>` (vedi `compactWithMode`). */
+	private modeCompaction: { end: CompactionEnd | null; finish: () => void } | null = null;
+	/** Stop premuto durante una compattazione: l'annullamento non e' un errore. */
+	private compactionStopped = false;
+	/**
+	 * Messaggi inviati mentre omp compatta (CMP-076). Li tiene Studio e non omp:
+	 * omp ne accetta uno solo e lo esegue comunque anche dopo uno Stop.
+	 */
+	private heldPrompts: {
+		message: string;
+		images: ImageContent[];
+		behavior: StreamingBehavior;
+		options: Parameters<AgentSession['prompt']>[3];
+		entry: UserEntry;
+	}[] = [];
+	private releasingHeld = false;
+	private heldWatchTimer: number | null = null;
 	sessionId = $state<string | null>(null);
 	sessionFile = $state<string | null>(null);
 	sessionName = $state<string | null>(null);
@@ -1343,15 +1353,6 @@ export class AgentSession {
 		this.preflightDeps = deps;
 	}
 
-	/**
-	 * Esito di `browser-live-v1` per questo processo: `null` finche' la
-	 * capability non e' stata negoziata, ed e' esattamente cio' che tiene la
-	 * superficie sul renderer screenshot del tool `browser`.
-	 */
-	browserLive = $state<BrowserLiveNegotiation | null>(null);
-	/** Stato delle tab live, indirizzate da `browserSessionId + tabId`. */
-	browserLiveTabs = $state<BrowserTabState[]>([]);
-	#activeLiveHandles = new Map<string, BrowserLiveStreamHandle>();
 	/** Stato per la tessera di progetto: derivato, non inventato. */
 	agentState = $state<AgentSurfaceState>('unknown');
 	/** Stato di blocco per esaurimento quota o errore irreversibile del provider. */
@@ -2040,7 +2041,6 @@ export class AgentSession {
 		// solo nel prompt perduto (D2, ARCHITECTURE §5.3).
 		this.dropStartupPrompts('chiusura');
 		this.clearPendingUi();
-		this.resetBrowserLive();
 		this.btw.resetForProcess();
 		// Analisi e domanda dedotta appartengono al transcript che si chiude:
 		// precedente e terrebbe sospeso l'auto-dispatch del progetto nuovo.
@@ -2062,14 +2062,6 @@ export class AgentSession {
 		this.entries = [];
 		this.visibleCount = RENDER_WINDOW;
 		this.toolEntries.clear();
-	}
-
-	/** Chiude ogni canale effimero del processo precedente e dimentica le sue capability. */
-	private resetBrowserLive(): void {
-		for (const handle of this.#activeLiveHandles.values()) handle.disconnect();
-		this.#activeLiveHandles.clear();
-		this.browserLive = null;
-		this.browserLiveTabs = [];
 	}
 
 	/**
@@ -2369,313 +2361,6 @@ export class AgentSession {
 		}
 	}
 
-	/**
-	 * Handshake `browser-live-v1` sul frame `ready`.
-	 *
-	 * Contro un runtime precedente il campo `capabilities` non esiste, il
-	 * comando non parte affatto e `browserLive` resta `null`: la superficie
-	 * continua a disegnare gli screenshot del tool `browser`. Anche un
-	 * fallimento della risposta e' un no — non si tenta nessun endpoint che
-	 * non sia stato negoziato.
-	 */
-	private async negotiateCapabilities(readyEvent: AgentSessionEvent) {
-		const advertised = readAdvertisedCapabilities(readyEvent);
-		if (!shouldNegotiate(advertised)) return;
-		try {
-			const data = await this.client.send<{ accepted?: unknown }>({
-				type: 'negotiate_capabilities',
-				capabilities: [STUDIO_BROWSER_LIVE_OFFER]
-			});
-			this.browserLive = browserLiveFrom(data?.accepted);
-		} catch (error) {
-			this.browserLive = null;
-			console.warn('Negoziazione browser-live non riuscita:', error);
-		}
-	}
-
-	/**
-	 * Ticket monouso per il canale live di una tab gia' annunciata dal runtime.
-	 *
-	 * L'identita' non la inventa Studio: e' quella arrivata con
-	 * `browser_live_tab_state`. Il ticket ricevuto viene comunque verificato
-	 * (loopback, scadenza, identita') prima di poter essere usato.
-	 */
-	async requestBrowserLiveTicket(identity: BrowserSessionIdentity): Promise<BrowserLiveTicket | null> {
-		if (!this.browserLive) return null;
-		try {
-			const data = await this.client.send<unknown>({ type: 'browser_live_ticket', ...identity });
-			const check = checkTicket(data, identity);
-			if (check.ok) return check.value;
-			console.warn(`Ticket browser-live rifiutato (${check.code}): ${check.message}`);
-			return null;
-		} catch (error) {
-			console.warn('Richiesta ticket browser-live non riuscita:', error);
-			return null;
-		}
-	}
-
-	/** Elenca soltanto i metadati minimi necessari al picker Relay. */
-	async listBrowserRelayTargets(): Promise<{ probe: BrowserRelayProbe; targets: BrowserRelayTarget[] }> {
-		if (!this.browserLive?.features.includes('chrome-relay')) {
-			throw new Error(messages.l10n_agent_chrome_relay_unavailable());
-		}
-		return await this.client.send<{ probe: BrowserRelayProbe; targets: BrowserRelayTarget[] }>({
-			type: 'browser_relay_targets'
-		});
-	}
-
-	/** Consuma il consenso per un target preciso; il runtime pubblica poi la tab live. */
-	async authorizeBrowserRelayTarget(
-		targetId: string
-	): Promise<{ state: BrowserTabState; probe: BrowserRelayProbe }> {
-		const result = await this.client.send<{ state: BrowserTabState; probe: BrowserRelayProbe }>({
-			type: 'browser_relay_authorize',
-			targetId
-		});
-		const state = parseBrowserTabState(result.state);
-		if (!state || state.mode !== 'chrome-relay') throw new Error(messages.ui_ts_session_stato_relay_non_valido_ac32());
-		const idx = this.browserLiveTabs.findIndex((tab) => tab.browserSessionId === state.browserSessionId);
-		if (idx === -1) this.browserLiveTabs.push(state);
-		else this.browserLiveTabs[idx] = state;
-		return { state, probe: result.probe };
-	}
-
-	/** Revoca immediata: runtime disconnette CDP, live server chiude frame e input. */
-	async revokeBrowserRelayTarget(browserSessionId: string): Promise<number> {
-		const result = await this.client.send<{ revoked: number }>({
-			type: 'browser_relay_revoke',
-			browserSessionId
-		});
-		this.browserLiveTabs = this.browserLiveTabs.filter((tab) => tab.browserSessionId !== browserSessionId);
-		return result.revoked;
-	}
-
-	/**
-	 * Comunica al runtime la decisione dell'utente su un'origine remota.
-	 * L'allow-list che l'agente rispetta vive nel broker: senza questa chiamata
-	 * il consenso resterebbe una scrittura locale di Studio e la tab continuerebbe
-	 * a essere `pending` per il runtime, cioe' il grant non sbloccherebbe nulla
-	 * e la revoca non fermerebbe nulla. Il nuovo stato torna via `tab_state`.
-	 */
-	async setBrowserOriginDecision(
-		projectId: string,
-		origin: string,
-		decision: 'grant' | 'revoke'
-	): Promise<string[]> {
-		const result = await this.client.send<{ allowedOrigins?: unknown }>({
-			type: 'browser_origin_decision',
-			projectId,
-			origin,
-			decision
-		});
-		return Array.isArray(result.allowedOrigins)
-			? result.allowedOrigins.filter((value): value is string => typeof value === 'string')
-			: [];
-	}
-
-	/**
-	 * Connette lo stream live autenticato per la tab indicata.
-	 * Restituisce la funzione di disconnessione o null se il live non e' negoziato.
-	 */
-	async connectLiveTab(
-		identity: BrowserSessionIdentity,
-		onFrame: (frame: { meta: BrowserFrameMeta; imageBase64: string }) => void,
-		onInspectorEvent?: (event: BrowserLiveEvent) => void
-	): Promise<BrowserLiveStreamHandle | null> {
-		const key = `${identity.browserSessionId}::${identity.tabId}`;
-		const previous = this.#activeLiveHandles.get(key);
-		if (previous) {
-			previous.disconnect();
-			this.#activeLiveHandles.delete(key);
-		}
-		const ticket = await this.requestBrowserLiveTicket(identity);
-		if (!ticket) return null;
-		let handle: BrowserLiveStreamHandle;
-		handle = await connectBrowserLive(ticket, (event) => {
-			if (event.type === 'frame') {
-				onFrame({ meta: event.meta, imageBase64: event.imageBase64 });
-			} else if (event.type === 'tab_state') {
-				const state = parseBrowserTabState(event.state);
-				if (state) {
-					const idx = this.browserLiveTabs.findIndex(
-						(t) => t.browserSessionId === state.browserSessionId && t.tabId === state.tabId
-					);
-					if (idx !== -1) this.browserLiveTabs[idx] = state;
-					else this.browserLiveTabs.push(state);
-				}
-			} else if (event.type === 'closed') {
-				if (this.#activeLiveHandles.get(key) === handle) this.#activeLiveHandles.delete(key);
-				this.browserLiveTabs = this.browserLiveTabs.filter(
-					(t) => t.browserSessionId !== event.identity.browserSessionId || t.tabId !== event.identity.tabId
-				);
-			} else if (event.type === 'disconnected') {
-				if (this.#activeLiveHandles.get(key) === handle) this.#activeLiveHandles.delete(key);
-			}
-			onInspectorEvent?.(event);
-		});
-		this.#activeLiveHandles.set(key, handle);
-		return handle;
-	}
-
-	/** Richiede il takeover atomico del controllo della tab. */
-	async requestTakeover(tab: BrowserTabState, input?: BrowserInputEvent): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.sendTakeover(tab.controlEpoch, input);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_requesttakeover_97f2(), err);
-			return false;
-		}
-	}
-
-	/** Invia un evento di input alla tab controllata dall'utente. */
-	async sendTabInput(tab: BrowserTabState, input: BrowserInputEvent): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.sendInput(tab.controlEpoch, input);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_sendtabinput_97c3(), err);
-			return false;
-		}
-	}
-
-	/** Restituisce esplicitamente il controllo della tab all'agente. */
-	async returnControl(tab: BrowserTabState): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.returnControl(tab.controlEpoch);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_returncontrol_d100(), err);
-			return false;
-		}
-	}
-
-	/** Imposta la modalita di privacy (takeover privato). */
-	async setPrivacy(tab: BrowserTabState, privacy: 'normal' | 'private'): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.setPrivacy(privacy);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_setprivacy_3ae6(), err);
-			return false;
-		}
-	}
-
-	/** Richiede l'ispezione del nodo DOM al punto specificato. */
-	async inspectPoint(tab: BrowserTabState, x: number, y: number): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.inspectPoint(x, y);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_inspectpoint_93d3(), err);
-			return false;
-		}
-	}
-
-	/** Richiede l'ispezione mirata di un elemento via selettore o punto. */
-	async inspectElement(tab: BrowserTabState, selector?: string, point?: { x: number; y: number }): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.inspectElement(selector, point);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_inspectelement_5292(), err);
-			return false;
-		}
-	}
-
-	/** Abilita o disabilita lo streaming di console/rete per l'Inspector. */
-	async setInspector(
-		tab: BrowserTabState,
-		enabled: boolean,
-		options?: { console?: boolean; network?: boolean }
-	): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.setInspector(enabled, options);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_setinspector_dbfd(), err);
-			return false;
-		}
-	}
-
-	/** Richiede il corpo della risposta di una richiesta di rete on-demand. */
-	async requestNetworkBody(tab: BrowserTabState, requestId: string): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.requestNetworkBody(requestId);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_requestnetworkbody_35b5(), err);
-			return false;
-		}
-	}
-
-	/** Pulisce i buffer storici dell'Inspector. */
-	async clearInspectorBuffer(
-		tab: BrowserTabState,
-		target: 'console' | 'network' | 'actions' | 'all'
-	): Promise<boolean> {
-		const key = `${tab.browserSessionId}::${tab.tabId}`;
-		const handle = this.#activeLiveHandles.get(key);
-		if (!handle) return false;
-		try {
-			await handle.clearBuffer(target);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_clearinspectorbuffer_49a7(), err);
-			return false;
-		}
-	}
-
-	/**
-	 * Invia un controllo S45 (dialoghi, download, upload, capability, recording)
-	 * sul canale live della tab. Un solo punto di uscita invece di una decina di
-	 * wrapper identici: il messaggio e' gia' tipizzato dal contratto.
-	 */
-	async sendLiveMessage(tab: BrowserTabState, message: BrowserLiveClientMessage): Promise<boolean> {
-		const handle = this.#activeLiveHandles.get(`${tab.browserSessionId}::${tab.tabId}`);
-		if (!handle) return false;
-		try {
-			await handle.sendMessage(message);
-			return true;
-		} catch (err) {
-			console.warn(messages.ui_ts_session_errore_durante_l_invio_del_messaggio_live_9512({ value1: message.type }), err);
-			return false;
-		}
-	}
-
-	/**
-	 * Chiude il file input intercettato con i percorsi scelti nello sfogliatore
-	 * della vista browser. Restituisce il numero di file autorizzati (0 = annullato).
-	 */
-	async completeUploadFiles(tab: BrowserTabState, chooserId: string, paths: string[]): Promise<number> {
-		const handle = this.#activeLiveHandles.get(`${tab.browserSessionId}::${tab.tabId}`);
-		if (!handle) return 0;
-		return await handle.completeUploadFiles(chooserId, paths);
-	}
 	/**
 	 * Riafferma le modalita' di coda e interruzione configurate nelle impostazioni.
 	 * I modi di coda sono stato di sessione lato omp e si resettano a ogni chat:
@@ -3368,7 +3053,7 @@ export class AgentSession {
 						(entry): entry is PlanEntry => entry.kind === 'plan' && entry.sessionId === this.sessionId
 					);
 					const mapped = history ? this.entries : this.mapHistory(collected, this.newHistoryContext(this.entries));
-					this.entries = reanchorEntries(mapped, planEntries);
+					this.entries = [...reanchorEntries(mapped, planEntries), ...this.heldPrompts.map((held) => held.entry)];
 					// La storia autorevole c'e': le righe provvisorie non servono piu'.
 					this.dropProvisional();
 					const cacheHistory = latestPromptCacheObservation(collected);
@@ -3427,9 +3112,72 @@ export class AgentSession {
 	private refreshAfterCompaction(): void {
 		if (this.isStreaming || this.settle.running) {
 			this.rebuildAfterRun = true;
+			void this.releaseHeldPrompts();
 			return;
 		}
-		void this.rebuildTranscript();
+		// I messaggi in attesa partono dopo la rilettura: omp la rifiuta a turno avviato.
+		void this.rebuildTranscript().finally(() => this.releaseHeldPrompts());
+	}
+
+	/** Mette da parte un messaggio scritto durante la compattazione. */
+	private holdPrompt(message: string, images: ImageContent[], behavior: StreamingBehavior, options: Parameters<AgentSession['prompt']>[3]): void {
+		const entry = this.push<UserEntry>({
+			id: this.nextEntryId++,
+			kind: 'user',
+			content: message.trim(),
+			images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+			messageTs: Date.now(),
+			held: true
+		});
+		this.heldPrompts.push({ message, images, behavior, options, entry });
+		this.watchHeldPrompts();
+	}
+
+	/** Un evento di fine perso non deve trattenere i messaggi: si chiede a omp. */
+	private watchHeldPrompts(): void {
+		if (this.heldWatchTimer !== null) return;
+		this.heldWatchTimer = window.setTimeout(() => {
+			this.heldWatchTimer = null;
+			if (this.heldPrompts.length === 0) return;
+			void this.refreshState()
+				.then(() => this.releaseHeldPrompts())
+				.catch(() => {})
+				.finally(() => this.watchHeldPrompts());
+		}, 5000);
+	}
+
+	private async releaseHeldPrompts(): Promise<void> {
+		if (this.releasingHeld || this.isRebuildingTranscript) return;
+		this.releasingHeld = true;
+		try {
+			while (this.heldPrompts.length > 0 && !this.isCompacting && this.isReady) {
+				const next = this.heldPrompts.shift()!;
+				this.removeEntry(next.entry.id);
+				const delivery = await this.prompt(next.message, next.images, next.behavior, next.options);
+				if (delivery === 'failed') {
+					this.restoreQueueToComposer([{ text: next.message, images: next.images }]);
+					this.returnHeldPrompts();
+					return;
+				}
+				// omp rifiuta un secondo prompt fra l'ammissione e l'avvio del turno;
+				// a turno avviato quelli dopo entrano nella sua coda, in ordine.
+				for (let attempt = 0; attempt < 100 && this.heldPrompts.length > 0 && this.awaitingRun && !this.isStreaming; attempt++) {
+					await pause(50);
+				}
+				for (const held of this.heldPrompts) held.behavior = 'followUp';
+			}
+		} finally {
+			this.releasingHeld = false;
+		}
+	}
+
+	/** Compattazione annullata o sessione chiusa: i testi tornano nel composer. */
+	private returnHeldPrompts(): void {
+		const held = this.heldPrompts;
+		if (held.length === 0) return;
+		this.heldPrompts = [];
+		for (const { entry } of held) this.removeEntry(entry.id);
+		this.restoreQueueToComposer(held.map(({ message, images }) => ({ text: message, images })));
 	}
 
 	/** Run concluso: la ricostruzione rinviata dalla compattazione parte ora. */
@@ -3805,41 +3553,13 @@ export class AgentSession {
 				this.invalidateView();
 				this.appliedSetup = { epoch: -1, queue: '', cache: null };
 				this.accessoryRetried.clear();
-				// Le capability appartengono al processo, non alla chat: un
-				// runtime nuovo puo' sostituirne uno precedente e viceversa.
-				this.resetBrowserLive();
-				// Anche il supporto alla quiete e lo stato delle estensioni: un
+				// Il supporto alla quiete e lo stato delle estensioni ripartono: un
 				// processo nuovo puo' essere un omp di un'altra versione, e le
 				// estensioni ripubblicano le loro voci all'avvio.
 				this.resetProcessScopedState();
 				this.btw.resetForProcess();
-				void this.negotiateCapabilities(event);
 				void this.attach();
 				return;
-
-			// `browser-live-v1`: fuori dalla negoziazione questi frame non
-			// esistono. Cadere qui e' il fail-closed, non una svista.
-			case 'browser_live_tab_state': {
-				if (!this.browserLive) return;
-				const state = parseBrowserTabState(event.state);
-				if (!state) return;
-				const index = this.browserLiveTabs.findIndex(
-					(tab) => tab.browserSessionId === state.browserSessionId && tab.tabId === state.tabId
-				);
-				if (index === -1) this.browserLiveTabs.push(state);
-				else this.browserLiveTabs[index] = state;
-				return;
-			}
-
-			case 'browser_live_closed': {
-				if (!this.browserLive) return;
-				const identity = parseBrowserSessionIdentity(event.identity);
-				if (!identity) return;
-				this.browserLiveTabs = this.browserLiveTabs.filter(
-					(tab) => tab.browserSessionId !== identity.browserSessionId || tab.tabId !== identity.tabId
-				);
-				return;
-			}
 
 			case 'studio_delta':
 				this.applyDelta(event);
@@ -4268,6 +3988,7 @@ export class AgentSession {
 								: '';
 				if (output && this.compactCapture) {
 					this.compactCapture.push(output);
+					if (/Tokens:\s*\d|failed:/.test(output)) this.modeCompaction?.finish();
 					return;
 				}
 				if (output && this.capturingContextReport && isContextReportText(output)) {
@@ -4291,7 +4012,7 @@ export class AgentSession {
 
 			case 'auto_compaction_start':
 				this.isCompacting = true;
-				this.push({ id: this.nextEntryId++, kind: 'compaction', message: messages.ui_ts_session_compattazione_del_contesto_in_corso_845b(), running: true });
+				this.push({ id: this.nextEntryId++, kind: 'compaction', message: messages.ui_ts_session_compattazione_del_contesto_in_corso_845b(), running: true, startedAt: Date.now() });
 				return;
 
 			case 'auto_compaction_end': {
@@ -4341,7 +4062,7 @@ export class AgentSession {
 				if (this.ownCompaction) return;
 				this.isCompacting = true;
 				if (!this.lastOfKind('compaction')?.running) {
-					this.push({ id: this.nextEntryId++, kind: 'compaction', message: messages.ui_ts_session_compattazione_del_contesto_in_corso_845b(), running: true });
+					this.push({ id: this.nextEntryId++, kind: 'compaction', message: messages.ui_ts_session_compattazione_del_contesto_in_corso_845b(), running: true, startedAt: Date.now() });
 				}
 				return;
 			}
@@ -4349,6 +4070,13 @@ export class AgentSession {
 			case 'manual_compaction_end': {
 				if (this.ownCompaction) {
 					this.ownCompactionResult = (event.result as CompactResult | undefined) ?? null;
+					const own = this.modeCompaction;
+					if (own) {
+						own.end = event as CompactionEnd;
+						// Il testo con i token arriva subito dopo; un annullamento non ne ha.
+						if (event.aborted) own.finish();
+						else window.setTimeout(own.finish, 500);
+					}
 					return;
 				}
 				this.isCompacting = false;
@@ -4578,7 +4306,6 @@ export class AgentSession {
 			}
 
 			case 'studio_error': {
-				this.resetBrowserLive();
 				this.resetDictationState();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
 				this.endAborting();
@@ -4662,7 +4389,6 @@ export class AgentSession {
 
 			case 'studio_exit': {
 				this.clearPrewalkState();
-				this.resetBrowserLive();
 				const code = typeof event.code === 'number' ? event.code : null;
 				const stderr = Array.isArray(event.stderr)
 					? event.stderr.filter((line): line is string => typeof line === 'string')
@@ -4724,6 +4450,7 @@ export class AgentSession {
 					this.clearSeed();
 				}
 
+				this.returnHeldPrompts();
 				if (this.pendingStartupPrompts.length > 0) {
 					this.dropStartupPrompts('processo terminato');
 					this.pushNotice('error', messages.ui_ts_session_prompt_non_inviato_la_sessione_omp_e_f327());
@@ -4914,7 +4641,8 @@ export class AgentSession {
 				return {
 					id: this.nextEntryId++,
 					kind: 'subagent-result',
-					jobs: classified.jobs
+					jobs: classified.jobs,
+					at: message.timestamp
 				};
 			}
 
@@ -6264,6 +5992,7 @@ export class AgentSession {
 	 * coda (D2).
 	 */
 	dropStartupPrompts(reason: string): void {
+		this.returnHeldPrompts();
 		if (this.pendingStartupPrompts.length === 0) return;
 		const dropped = this.pendingStartupPrompts;
 		this.pendingStartupPrompts = [];
@@ -6703,6 +6432,11 @@ export class AgentSession {
 	): Promise<'sent' | 'deferred' | 'failed' | 'empty'> {
 		const trimmed = message.trim();
 		if (!trimmed && images.length === 0) return 'empty';
+		if (this.isCompacting && !this.isStreaming && this.isReady) {
+			this.holdPrompt(message, images, behavior, options);
+			options.onShown?.();
+			return 'deferred';
+		}
 		// Subito dopo uno Stop omp sta ancora chiudendo il turno: decidere ora
 		// tra prompt e steer leggerebbe uno streaming che sta per finire e il
 		// messaggio verrebbe spedito come steer di un turno gia' interrotto.
@@ -7175,7 +6909,18 @@ export class AgentSession {
 		return new Promise<void>((resolve) => this.abortSettledWaiters.push(resolve));
 	}
 
+	/** Ferma la sola compattazione: nessun turno da chiudere, la conversazione resta com'era. */
+	private async stopCompaction(): Promise<void> {
+		this.compactionStopped = true;
+		this.returnHeldPrompts();
+		await this.client.abort();
+		this.flashNotice('info', messages.chat_v2_compaction_cancelled());
+		// Se omp ha perso l'evento di fine, lo stato vero lo dice lui.
+		await this.refreshState().catch(() => {});
+	}
+
 	async abort() {
+		if (this.isCompacting && !this.isStreaming) return this.stopCompaction();
 		// 1. Notifica lo stato di interruzione e blocca l'accettazione di nuovi delta/messaggi
 		this.isAborting = true;
 		this.abortedRun = true;
@@ -7940,18 +7685,41 @@ export class AgentSession {
 
 	/**
 	 * L'RPC `compact` non porta la modalita': per forzarla si manda a omp la
-	 * riga slash `/compact <modo>`, che omp risolve come nella TUI. L'esito
-	 * arriva come `command_output` (anche il fallimento, non come errore RPC).
+	 * riga slash `/compact <modo>`, che omp risolve come nella TUI.
+	 *
+	 * La risposta al `prompt` dice solo «ricevuto»: omp 19 la manda dopo pochi
+	 * millisecondi e compatta dopo. La fine e' l'evento `manual_compaction_end`
+	 * con il testo che lo segue. Un omp che compatta prima di rispondere ha gia'
+	 * mandato il testo; se non arriva nulla lo si chiede a `get_state`.
 	 */
-	private async compactWithMode(mode: CompactMode, instructions?: string) {
-		this.compactCapture = [];
+	private async compactWithMode(mode: CompactMode, instructions?: string): Promise<CompactResult | null> {
+		const output: string[] = [];
+		const { promise, resolve } = Promise.withResolvers<void>();
+		let finished = false;
+		const run = {
+			end: null as CompactionEnd | null,
+			finish: () => {
+				finished = true;
+				resolve();
+			}
+		};
+		this.compactCapture = output;
+		this.modeCompaction = run;
 		try {
 			await this.client.send({ type: 'prompt', message: compactCommandLine(mode, instructions) });
-			const outcome = parseCompactOutput(this.compactCapture.join('\n'));
-			if (outcome.failed) throw new Error(outcome.failed);
-			return outcome;
+			while (!finished) {
+				await Promise.race([promise, pause(3000)]);
+				if (finished) break;
+				if (this.exited || !this.client.isOpen) throw new Error(messages.l10n_agent_tool_process_ended());
+				const state = await this.client.send<RpcSessionState>({ type: 'get_state' }).catch(() => null);
+				if (state?.isCompacting === false) break;
+			}
+			const outcome = compactOutcome(run.end, output.join('\n'));
+			if (outcome.kind === 'failed') throw new Error(outcome.error);
+			return outcome.kind === 'done' ? outcome.result : null;
 		} finally {
 			this.compactCapture = null;
+			this.modeCompaction = null;
 		}
 	}
 
@@ -7961,22 +7729,28 @@ export class AgentSession {
 		if (this.isCompacting) return false;
 		this.isCompacting = true;
 		this.ownCompaction = true;
+		this.compactionStopped = false;
 		const entryId = this.nextEntryId++;
 		const entry = this.push<CompactionEntry>({
 			id: entryId,
 			kind: 'compaction',
 			message: messages.ui_ts_session_compattazione_del_contesto_in_corso_5036(),
-			running: true
+			running: true,
+			startedAt: Date.now()
 		});
 
 		try {
-			const res: CompactResult = mode
+			const res: CompactResult | null = mode
 				? await this.compactWithMode(mode, customInstructions)
 				: await this.client.send<CompactResult>({
 						type: 'compact',
 						customInstructions: customInstructions || undefined
 					});
 
+			if (res === null) {
+				this.removeEntry(entryId);
+				return false;
+			}
 			this.applyCompactResult(entry, res);
 
 			await this.rebuildTranscript();
@@ -7985,13 +7759,11 @@ export class AgentSession {
 			this.cacheWarmingLast = null;
 			this.invalidateContextReport();
 			void this.refreshCost();
-			this.pushNotice('info', messages.ui_ts_session_compattazione_del_contesto_completata_con_successo_fb0e(), 'studio');
 			return true;
 		} catch (error) {
-			const idx = this.entries.findIndex((e) => e.id === entryId);
-			if (idx !== -1) {
-				this.entries.splice(idx, 1);
-			}
+			this.removeEntry(entryId);
+			// Stop chiude anche la richiesta in corso: non e' un guasto.
+			if (this.compactionStopped) return false;
 			const errStr = error instanceof Error ? error.message : String(error);
 			if (errStr.includes('Nothing to compact') || errStr.includes('session too small') || errStr.includes('no messages')) {
 				this.pushNotice('info', messages.ui_ts_session_nessun_contenuto_da_compattare_la_sessione_e_322e(), 'studio');
@@ -8009,6 +7781,7 @@ export class AgentSession {
 			if (!this.isStreaming) {
 				this.agentState = this.pendingUi ? 'attention' : 'idle';
 			}
+			void this.releaseHeldPrompts();
 		}
 	}
 
@@ -8114,13 +7887,15 @@ export class AgentSession {
 		if (this.isCompacting) return false;
 		this.isCompacting = true;
 		this.ownCompaction = true;
+		this.compactionStopped = false;
 		this.ownCompactionResult = null;
 		const entryId = this.nextEntryId++;
 		const entry = this.push<CompactionEntry>({
 			id: entryId,
 			kind: 'compaction',
 			message: messages.ui_ts_session_passaggio_delle_consegne_handoff_in_corso_bce8(),
-			running: true
+			running: true,
+			startedAt: Date.now()
 		});
 		// Solo la 18.x cambia sessione, ma lo si sa dalla risposta: il flag va
 		// alzato prima, e `refreshState` lo azzera comunque alla prima lettura.
@@ -8168,6 +7943,7 @@ export class AgentSession {
 		} catch (error) {
 			this.expectingSessionTransition = false;
 			this.removeEntry(entryId);
+			if (this.compactionStopped) return false;
 			const errStr = error instanceof Error ? error.message : String(error);
 			if (
 				errStr.includes('Nothing to hand off') ||
@@ -8187,6 +7963,7 @@ export class AgentSession {
 			if (!this.isStreaming) {
 				this.agentState = this.pendingUi ? 'attention' : 'idle';
 			}
+			void this.releaseHeldPrompts();
 		}
 	}
 
@@ -8777,6 +8554,23 @@ export class AgentSession {
 		} catch (error) {
 			this.pushNotice('error', messages.subagent_notice_steer_failed({ id: subagentId, error: this.reason(error) }), 'subagent');
 			return false;
+		}
+	}
+
+	/** Ultimo passo e file modificati di un subagente fermo (VSUB-010). */
+	async readSubagentTrace(subagentId: string, untilMs?: number): Promise<SubagentTraceEvidence | null> {
+		const file = this.sessionFile;
+		if (!file) return null;
+		try {
+			return await this.invoke<SubagentTraceEvidence | null>('session_subagent_trace', {
+				sessionFile: file,
+				subagentId,
+				untilMs: untilMs ?? null
+			});
+		} catch (error) {
+			// La causa resta comunque leggibile: mancano solo i dettagli.
+			console.warn('Errore lettura traccia subagente:', error);
+			return null;
 		}
 	}
 

@@ -317,6 +317,32 @@ test('selectResetPromptCandidate propone riscatto su rate limit e verifica coper
 	assert.equal(summariesBlocked7d[0].isRateLimited, false);
 });
 
+test('il target nomina il credito solo quando i reset spendibili azzerano limiti diversi', () => {
+	const future = new Date(NOW_MS + 86_400_000).toISOString();
+	const past = new Date(NOW_MS - 86_400_000).toISOString();
+	const full = { id: 'full-1', status: 'available', clears: ['anthropic:5h', 'anthropic:7d'], expiresAt: future };
+	const fable = { id: 'Fable-1', status: 'available', clears: ['anthropic:7d:fable'], expiresAt: future };
+	const targetFor = (credits: ResetAccountRaw['credits'], nextCreditId: string) =>
+		buildAccountResetSummaries({
+			resetAccounts: [
+				{ ...FIXTURE_RESET_ACCOUNTS[1], availableCount: 2, redeemableCount: 1, nextCreditId, credits }
+			],
+			nowMs: NOW_MS
+		})[0].target;
+
+	// Tipi diversi: si nomina il credito offerto dal server, non il primo in elenco.
+	assert.equal(targetFor([full, fable], 'Fable-1'), 'anthropic/10:Fable-1');
+	// Stesso tipo, anche con i limiti in altro ordine: la forma breve basta.
+	assert.equal(
+		targetFor([full, { ...full, id: 'full-2', clears: ['anthropic:7d', 'anthropic:5h'] }], 'full-1'),
+		'anthropic/10'
+	);
+	// Un credito non piu' spendibile non conta come secondo tipo.
+	for (const spent of [{ expiresAt: past }, { status: 'redeemed' }, { status: 'expired' }, { remainingCount: 0 }]) {
+		assert.equal(targetFor([full, { ...fable, ...spent }], 'full-1'), 'anthropic/10');
+	}
+});
+
 test('selectResetPromptCandidate rispetta le impostazioni autoRedeem per finestra (5h vs weekly)', () => {
 	const inSixHoursIso = new Date(NOW_MS + 6 * 3_600_000).toISOString();
 

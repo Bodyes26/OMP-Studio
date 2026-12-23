@@ -1,6 +1,6 @@
 # Anteprime dell'agente (`studio_preview`) — registro dei requisiti
 
-Ambito: le anteprime HTML che l'agente crea e apre nel progetto con `studio_preview` (`proto/*.html`). Esclusi i prototipi del Laboratorio (`docs/requisiti/laboratorio.md`).
+Ambito: le anteprime HTML che l'agente crea e apre nel progetto con `studio_preview` (`proto/*.html`) e i diagrammi della Lavagna (`studio_diagram`, ANT-013…015). Esclusi i prototipi del Laboratorio (`docs/requisiti/laboratorio.md`).
 
 ## Fonte e direzione approvata
 
@@ -30,6 +30,11 @@ Evidenza raccolta: ContrattiImmobili 2026-10-22, dopo ogni anteprima l'agente ha
 | ANT-010 | attivo, approvato | Parametro facoltativo `snapshot`: lo strumento restituisce anche un'immagine dell'anteprima renderizzata. | L'agente chiede `snapshot: true` per valutare un layout e riceve l'immagine nel risultato. |
 | ANT-011 | attivo, approvato | Se `.omp/preview.md` contiene token di design, l'anteprima si scrive in HTML/CSS con quei token; altrimenti React + Tailwind è ammesso. | Progetto con `DESIGN.md`: anteprima HTML con le variabili CSS del progetto. |
 | ANT-012 | attivo, approvato il 2026-11-05; precisato il 2026-11-18 (TPR-041) | `Ctrl+Tab` cambia progetto anche con il focus dentro l'anteprima HTML, senza clic sul composer; il bridge inoltra anche `Ctrl+Shift+Tab`, che dal 2026-11-18 passa al progetto precedente (prima: corsia successiva, rimozione confermata dall'utente nel modulo del 2026-11-18), e rispetta le guardie sui dialoghi del guscio. Fonte: utente, «devo cliccare sul composer o un'altra parte della finestra di studio per farglielo prendere è molto fastidioso». | Clic su un campo nell'anteprima, poi `Ctrl+Tab`: passa al progetto successivo senza clic intermedi; `Ctrl+Shift+Tab` torna al precedente. Lo stesso bridge è usato dall'anteprima del Laboratorio. |
+| ANT-013 | attivo, approvato il 2026-12-23 (S13, M652; utente: «sì ci sta») | Se un diagramma nuovo ha un errore, la Lavagna tiene in grigio l'ultimo valido della corsia, con il suo titolo. L'esportazione è bloccata finché resta l'errore. | Diagramma valido, poi uno rotto: si vede il primo in grigio, SVG e PNG non si esportano; arrivato quello corretto, tutto torna normale. Senza un precedente valido compare solo l'errore. |
+| ANT-014 | attivo, approvato il 2026-12-23 | L'errore indica la riga del sorgente scritto dall'agente e il suo testo, anche con commenti o intestazione. | Mermaid dice «line 3», ma con un commento in testa la riga vera è la 4: Studio dice 4. |
+| ANT-015 | attivo, approvato il 2026-12-23 (M654) | Nei diagrammi di flusso «Segui il percorso» accende un passo alla volta: avanti, indietro, ricomincia, clic su un nodo. L'ordine non si inventa: ai bivi e con più inizi sceglie l'utente. Nessun avanzamento automatico, quindi nessuna pausa. Linee senza verso escluse. | Bivio «No / Sì»: la freccia destra non sceglie, il ramo si indica col pulsante; nel ciclo si ripassa dallo stesso nodo. |
+| ANT-016 | attivo, chiesto dall'utente il 2026-12-23 («fixa quei due errori») | `studio_diagram` dice all'agente se il diagramma è stato disegnato; in caso di errore riporta riga e messaggio, così può correggerlo. Conferma la macchina che esegue l'agente. | Sorgente con una parentesi aperta: il risultato dello strumento è un errore con la riga. |
+| ANT-017 | attivo, chiesto dall'utente il 2026-12-23 | «Esporta SVG» e «Esporta PNG» salvano davvero in Download e mostrano il nome del file. | Su macOS la finestra annullava il download e il suggerimento diceva «Copiato negli appunti». |
 
 Proposte non approvate come regole fisse (2026-11-02): densità e assenza di eyebrow/sottotitoli («dipende dalle regole del progetto»), numero massimo di varianti («dipende dalla richiesta»).
 
@@ -37,6 +42,7 @@ Proposte non approvate come regole fisse (2026-11-02): densità e assenza di eye
 
 | Data | Requisiti | Scenario e risultato | Prova |
 |---|---|---|---|
+| 2026-12-23 | ANT-013…015 | Lavagna vera nel browser con due diagrammi reali: primo render rotto, valido → rotto → chiusura e riapertura → valido, bivio, ciclo, più inizi, clic su un nodo, tastiera, SVG esportato intero, diagramma di sequenza senza percorso. Superato. | `test/diagram-path.test.ts`; route temporanea rimossa. Da provare nell'app. |
 | 2026-11-02 | ANT-001 | Test Rust `ensure_preview_rules_*`: copia letterale da radice e da `docs/`, modello quando mancano entrambi, nessuna sovrascrittura di un file esistente. Superato (20/20 in `previews` e `rules_ops`). | `cargo test --lib -- previews rules_ops`, sessione 01a19c54. |
 | 2026-11-02 | ANT-003, 005…008, 011 | Estensione caricata con un `pi` simulato: la descrizione indica il percorso assoluto di `.omp/preview.md`, «Realistic demo data in Italian» con `OMP_STUDIO_LOCALE=it`, divieto di browser/server/screenshot. Superato. | Script temporaneo (rimosso), output nella sessione 01a19c54. |
 | 2026-11-02 | ANT-009 | Strumento reale con ack simulato: esito positivo in 515 ms (testo + immagine), errori con `line 5:9` e `isError`, timeout a 8 s senza invito al browser; nessun file ack residuo. Superato. | Come sopra. |

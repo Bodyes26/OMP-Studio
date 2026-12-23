@@ -4,6 +4,7 @@
 	import { IconRefresh, IconSearch, IconSettings } from '#lib/icons.ts';
 	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
+	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
@@ -78,7 +79,7 @@
 
 	function select(item: NavItem): void {
 		if (item.id === 'updates') {
-			studioUpdaterStore.openModal();
+			updateCenter.show();
 			return;
 		}
 		if (item.modelTab) modelSettingsStore.activeTab = item.modelTab;

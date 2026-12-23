@@ -463,6 +463,14 @@ function errorResult(text: string): ToolResult {
 	return { content: [{ type: "text", text }], isError: true };
 }
 
+/** Esito del disegno scritto da `confirmDiagram` (src/lib/diagramAck.ts). */
+interface DiagramAck {
+	ok: boolean;
+	message?: string;
+	line?: number;
+	text?: string;
+}
+
 interface DiagramParams {
 	title: string;
 	mermaid: string;
@@ -488,13 +496,14 @@ export default function studioExtension(pi: StudioExtensionApi) {
 			"Use this whenever the user asks to explain, visualize or evaluate a process, architecture, flow, state machine, " +
 			"database schema or plan. Provide Mermaid syntax. Supported: flowchart, sequenceDiagram, classDiagram, " +
 			"erDiagram, stateDiagram-v2, gantt, mindmap, timeline. The user sees the rendered diagram next to the editor; " +
-			"the terminal only shows a short confirmation.",
+			"the terminal only shows a short confirmation. The result reports whether Studio could draw it: " +
+			"on a syntax error, fix the source and call the tool again.",
 		parameters: z.object({
 			title: z.string().describe("Short human title shown above the diagram, e.g. 'Auth flow'"),
 			mermaid: z.string().describe("Mermaid diagram source, without ``` fences")
 		}),
 		approval: "read",
-		async execute(toolCallId, params: DiagramParams, _signal, _onUpdate, ctx) {
+		async execute(toolCallId, params: DiagramParams, signal, _onUpdate, ctx) {
 			const title = String(params.title || "Diagram").slice(0, 120);
 			const mermaid = String(params.mermaid || "");
 			if (!mermaid.trim()) {
@@ -559,14 +568,38 @@ export default function studioExtension(pi: StudioExtensionApi) {
 				return errorResult(tr(`Errore nella scrittura del file di scambio del diagramma: ${msg}`, `Error writing diagram exchange file: ${msg}`));
 			}
 
+			// Studio disegna il diagramma e conferma nella cartella delle
+			// anteprime, gia' ripulita dal suo watcher (ANT-016).
+			const ackDir = join(dirname(base), "previews");
+			mkdirSync(ackDir, { recursive: true });
+			const ackFile = join(ackDir, `${slug}.ack.json`);
+			const ack = await waitForJsonFile<DiagramAck>(ackFile, ackDir, () => true, 8000, signal);
+			try {
+				unlinkSync(ackFile);
+			} catch {}
+
+			if (!ack) {
+				return textResult(
+					tr(
+						`Diagramma "${title}" inviato alla Lavagna, ma Studio non ha confermato di averlo disegnato.`,
+						`Diagram "${title}" sent to the whiteboard, but Studio did not confirm it was drawn.`
+					),
+					{ studioFile: file, timeout: true }
+				);
+			}
+			if (!ack.ok) {
+				const where = ack.line ? tr(` alla riga ${ack.line}: ${ack.text}`, ` on line ${ack.line}: ${ack.text}`) : "";
+				return errorResult(
+					tr(
+						`Il diagramma "${title}" ha un errore${where}\n${ack.message}\nCorreggi il sorgente e richiama lo strumento.`,
+						`Diagram "${title}" has an error${where}\n${ack.message}\nFix the source and call the tool again.`
+					)
+				);
+			}
 			return textResult(
-				tr(
-					`Diagramma "${title}" inviato alla whiteboard di OMP Studio (${basename(file)}).`,
-					`Diagram "${title}" sent to OMP Studio whiteboard (${basename(file)}).`
-				),
-				{
-				studioFile: file
-			});
+				tr(`Diagramma "${title}" disegnato sulla Lavagna di Studio.`, `Diagram "${title}" drawn on the Studio whiteboard.`),
+				{ studioFile: file }
+			);
 		}
 	});
 

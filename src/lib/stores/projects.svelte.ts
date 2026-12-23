@@ -13,7 +13,6 @@ import { perfMark } from '#lib/perf.ts';
 import { homeDir } from '@tauri-apps/api/path';
 import { debounce } from 'lodash-es';
 import { settingsStore, type TaskDefaults } from './settings.svelte';
-import { extractOrigin, isLocalOrigin } from '#lib/agent/browser-live.ts';
 import {
 	canonicalProjectPath,
 	createMainLane,
@@ -77,8 +76,6 @@ export interface Project {
 	autoDispatchAt?: number;
 	/** Default dei task di questo progetto: sovrascrivono taskDefaults globali. */
 	taskDefaults: Partial<TaskDefaults> | null;
-	/** Origini remote autorizzate per Browser Studio (S43). Persistite per progetto. */
-	browserAllowedOrigins?: string[];
 	/** Configurazione bozza libera del Laboratorio (contratto §7). */
 	labDraft?: { prototypeId: string } | null;
 	/** Ripresa automatica dell'ultima chat nelle corsie worktree (--continue). */
@@ -108,7 +105,6 @@ interface StoredProject {
 	autoDispatch?: boolean;
 	autoDispatchAt?: number;
 	taskDefaults?: Partial<TaskDefaults> | null;
-	browserAllowedOrigins?: string[];
 	labDraft?: { prototypeId: string } | null;
 	/** Ultima identità nota (R-MI-45): l'unione in barra non attende git. */
 	identity?: KnownCopyIdentity | null;
@@ -422,7 +418,6 @@ class ProjectStore {
 						lastOpened: typeof p.lastOpened === 'number' ? p.lastOpened : 0,
 						autoDispatch: false,
 						taskDefaults: null,
-						browserAllowedOrigins: p.browserAllowedOrigins,
 						worktreeResumeChat: false,
 						external: true
 					};
@@ -468,7 +463,6 @@ class ProjectStore {
 					autoDispatch: p.autoDispatch === true,
 					autoDispatchAt: typeof p.autoDispatchAt === 'number' ? p.autoDispatchAt : undefined,
 					taskDefaults: p.taskDefaults && typeof p.taskDefaults === 'object' ? p.taskDefaults : null,
-					browserAllowedOrigins: p.browserAllowedOrigins,
 					worktreeResumeChat: p.worktreeResumeChat ?? true,
 					external: false,
 					// L'identità salvata unisce la tessera al primo disegno (R-MI-45).
@@ -588,7 +582,6 @@ class ProjectStore {
 			lastOpened: p.lastOpened,
 			autoDispatch: p.autoDispatch,
 			taskDefaults: p.taskDefaults ? $state.snapshot(p.taskDefaults) : null,
-			browserAllowedOrigins: p.browserAllowedOrigins ? [...p.browserAllowedOrigins] : undefined,
 			worktreeResumeChat: p.worktreeResumeChat
 		});
 		if (!meta || !p.canonicalProjectPath) return;
@@ -651,7 +644,6 @@ class ProjectStore {
 				autoDispatch: p.autoDispatch,
 				autoDispatchAt: p.autoDispatchAt,
 				taskDefaults: p.taskDefaults ? $state.snapshot(p.taskDefaults) : null,
-				browserAllowedOrigins: p.browserAllowedOrigins,
 				labDraft: p.labDraft ?? undefined,
 				identity: p.identity ? $state.snapshot(p.identity) : undefined,
 				worktreeResumeChat: p.worktreeResumeChat,
@@ -713,7 +705,6 @@ class ProjectStore {
 			lastOpened: logicalClock.now(),
 			autoDispatch: resolved.autoDispatch,
 			taskDefaults: resolved.taskDefaults,
-			browserAllowedOrigins: resolved.browserAllowedOrigins,
 			worktreeResumeChat: resolved.worktreeResumeChat,
 			external: false
 		};
@@ -770,7 +761,6 @@ class ProjectStore {
 			lastOpened: logicalClock.now(),
 			autoDispatch: false,
 			taskDefaults: null,
-			browserAllowedOrigins: undefined,
 			worktreeResumeChat: false,
 			external: true
 		};
@@ -800,34 +790,6 @@ class ProjectStore {
 		if (!canonical) return;
 		this.projectRoot = canonical;
 		this.save();
-	}
-	/** Concede l'autorizzazione persistente a un'origine remota per il progetto specificato (S43). */
-	grantBrowserOrigin(projectId: string, originOrUrl: string) {
-		const origin = extractOrigin(originOrUrl);
-		if (!origin || isLocalOrigin(origin)) return;
-		const project = this.projects.find((p) => p.id === projectId);
-		if (!project) return;
-		const current = project.browserAllowedOrigins ?? [];
-		if (!current.includes(origin)) {
-			project.browserAllowedOrigins = [...current, origin];
-			this.save();
-		}
-	}
-
-	/** Revoca immediatamente l'autorizzazione a un'origine remota per il progetto (S43). */
-	revokeBrowserOrigin(projectId: string, originOrUrl: string) {
-		const origin = extractOrigin(originOrUrl);
-		if (!origin) return;
-		const project = this.projects.find((p) => p.id === projectId);
-		if (!project || !project.browserAllowedOrigins) return;
-		project.browserAllowedOrigins = project.browserAllowedOrigins.filter((o) => o !== origin);
-		this.save();
-	}
-
-	/** Restituisce l'elenco delle origini remote autorizzate per il progetto. */
-	getBrowserAllowedOrigins(projectId: string): string[] {
-		const project = this.projects.find((p) => p.id === projectId);
-		return project?.browserAllowedOrigins ?? [];
 	}
 
 	openScratchpad() {

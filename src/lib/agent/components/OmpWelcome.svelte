@@ -8,6 +8,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
 	import { ompChangelogStore } from '#lib/stores/ompChangelog.svelte.ts';
+	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
 
 	let { visible = true, loading = false }: { visible?: boolean; loading?: boolean } = $props();
@@ -122,7 +123,7 @@
 			<button
 				type="button"
 				class="update-notice-btn"
-				onclick={() => void ompChangelogStore.openModal()}
+				onclick={() => updateCenter.showNews('omp')}
 				title={m.page_omp_update_notice_tooltip()}
 			>
 				<span class="sparkle" aria-hidden="true">✦</span>

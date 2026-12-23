@@ -654,6 +654,19 @@ con il descrittore `commandcode.json` di questa macchina: due limiti (finestra
 runtime non è mai arrivata a un `omp` pubblico ed è andata persa. Vedi
 «Gate R23 sospeso: Chromium posseduto da Studio» qui sotto.
 
+### Pannello live rimosso, percorso in chat (2026-12-23)
+
+**Decisione.** Via il pannello Browser di S38-S47 (circa 9.300 righe con i test). Al suo
+posto Studio mostra il percorso che l'agente fa nel browser: passi, screenshot, errori.
+
+**Perché.** Con l'`omp` pubblico il pannello non si attivava mai. Intanto l'agente usa il
+browser dentro `eval`: 671 celle in 250 sessioni, 327 con screenshot che la chat non
+mostrava. I dati per ricostruire il percorso arrivano già.
+
+**Limite accettato.** Studio osserva e non interviene: niente blocco prima di un invio,
+niente selettori ambigui. Un controllo che non può fermare il clic darebbe falsa
+sicurezza. Se un giorno arriva Chromium dentro Studio, si riparte da BRW-001…005.
+
 ### Gate R23 sospeso: Chromium posseduto da Studio (2026-11-12)
 
 **Fatti.** Il runtime di S38-S47 viveva sui branch locali `feat/s38…`, `feat/s39…`,

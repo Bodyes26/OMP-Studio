@@ -22,7 +22,6 @@ export interface StoredProjectMetadata {
 	layout?: Partial<ProjectLayout>;
 	autoDispatch?: boolean;
 	taskDefaults?: Partial<TaskDefaults> | null;
-	browserAllowedOrigins?: string[];
 	worktreeResumeChat?: boolean;
 	lastOpened?: number;
 }
@@ -36,7 +35,6 @@ export interface ResolvedProjectTabInfo {
 	layout: ProjectLayout;
 	autoDispatch: boolean;
 	taskDefaults: Partial<TaskDefaults> | null;
-	browserAllowedOrigins?: string[];
 	worktreeResumeChat: boolean;
 }
 
@@ -202,7 +200,6 @@ export function buildProjectMetadata(p: {
 	lastOpened?: number;
 	autoDispatch?: boolean;
 	taskDefaults?: Partial<TaskDefaults> | null;
-	browserAllowedOrigins?: string[];
 	worktreeResumeChat?: boolean;
 }): StoredProjectMetadata | null {
 	if (!p.canonicalProjectPath) return null;
@@ -229,9 +226,6 @@ export function buildProjectMetadata(p: {
 		lastOpened: typeof p.lastOpened === 'number' ? p.lastOpened : Date.now(),
 		autoDispatch: p.autoDispatch === true,
 		taskDefaults: p.taskDefaults && typeof p.taskDefaults === 'object' ? p.taskDefaults : null,
-		browserAllowedOrigins: Array.isArray(p.browserAllowedOrigins)
-			? [...p.browserAllowedOrigins]
-			: undefined,
 		worktreeResumeChat: p.worktreeResumeChat ?? true
 	};
 }
@@ -270,9 +264,6 @@ export function resolveProjectTabInfo(
 		autoDispatch: meta?.autoDispatch === true,
 		taskDefaults:
 			meta?.taskDefaults && typeof meta.taskDefaults === 'object' ? meta.taskDefaults : null,
-		browserAllowedOrigins: Array.isArray(meta?.browserAllowedOrigins)
-			? [...meta.browserAllowedOrigins]
-			: undefined,
 		worktreeResumeChat: meta?.worktreeResumeChat ?? true
 	};
 }

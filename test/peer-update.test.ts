@@ -10,7 +10,6 @@ import {
 	autoUpdateKey,
 	channelOf,
 	compareStudioVersions,
-	machineUpdateState,
 	needsUpdate,
 	parseStudioVersion,
 	peerBehind,
@@ -103,18 +102,6 @@ describe('Aggiornamento di un\'altra macchina (R-MI-38, R-MI-64)', () => {
 			peer: { id: 'pc', online: false, version: '1.10.0' },
 			asked: new Set()
 		}), false);
-	});
-
-	it('la riga di ogni macchina nel modale dice stato e versione (R-MI-64)', () => {
-		const own = '1.10.1';
-		assert.equal(machineUpdateState({ online: true, version: '1.10.1', own }), 'updated');
-		assert.equal(machineUpdateState({ online: true, version: '1.10.1-nightly.3', own }), 'outdated');
-		assert.equal(machineUpdateState({ online: true, version: '1.10.2', own }), 'updated', 'a una piu nuova non si chiede nulla');
-		assert.equal(machineUpdateState({ online: false, version: '1.10.1', own }), 'offline');
-		assert.equal(machineUpdateState({ online: true, version: null, own }), 'unknown', 'prima del primo riepilogo');
-		assert.equal(machineUpdateState({ online: true, version: '1.10.1', own, phase: 'downloading' }), 'updating');
-		assert.equal(machineUpdateState({ online: true, version: '1.10.0', own, phase: 'waiting' }), 'waiting');
-		assert.equal(machineUpdateState({ online: true, version: '1.10.0', own, phase: 'failed' }), 'outdated');
 	});
 
 	it('un errore smette di valere quando la macchina e\' gia\' arrivata (R-MI-38)', () => {
@@ -265,6 +252,40 @@ describe('Un aggiornamento chiesto da un altra macchina (T11-U2, T11-U3)', () =>
 		assert.equal(startedArgs?.operationId, 'remote-1', 'il download parte con l identificativo giusto');
 		assert.equal(installedWith, 'remote-1', 'si installa il pacchetto di questa richiesta');
 		assert.deepEqual(notices, ['in arrivo', null], 'avviso mostrato e poi tolto');
+	});
+
+	it('aggiorna omp prima dell unico riavvio, e un errore di omp non trattiene Studio (AGG-007)', async () => {
+		for (const ompFails of [false, true]) {
+			const steps: string[] = [];
+			let finish: (() => void) | null = null;
+			await installWhenIdle(
+				{ name: 'OMP-Studio.dmg', size: 10, download_url: 'https://github.com/x/y', sha256: 'a'.repeat(64) },
+				{ operationId: 'remote-2', origin: 'remote', notice: false, withOmp: true },
+				{
+					store: {
+						operationId: null, errorMessage: null, installNotice: null, setRemoteNotice() {},
+						async installAndRestart() { steps.push('riavvio'); return 'restarting' as const; }
+					},
+					async invoke(command) {
+						steps.push(command);
+						if (command === 'start_studio_update_download') finish?.();
+						else if (ompFails) throw new Error('rete assente');
+						return null;
+					},
+					async listen(_event, handler) {
+						finish = () => handler({ payload: { status: 'finished', operation_id: 'remote-2' } });
+						return () => {};
+					},
+					async waitReasons() { return []; },
+					async sleep() {},
+					errorText: (error) => String(error),
+					incomingNotice: () => '',
+					claim: () => 'claimed' as const,
+					release: () => {}
+				}
+			);
+			assert.deepEqual(steps, ['start_studio_update_download', 'run_omp_update', 'riavvio']);
+		}
 	});
 
 	it('traduce i codici del backend e lascia intatto il resto (T11-U3)', () => {

@@ -1,4 +1,6 @@
-# Browser Studio — Specifica canonica
+# Browser Studio — Specifica storica
+
+> **Rimosso il 2026-12-23.** Il pannello descritto qui non è più nell'app. Il documento resta come riferimento per un eventuale motore Chromium dentro Studio. Requisiti e motivi: [`requisiti/browser-studio.md`](requisiti/browser-studio.md).
 
 **Stato:** S38-S47 implementati (contratto `browser-live-v1`, broker/Chromium gestito, stream binario BLF1, BrowserViewer centrale, control epochs, takeover privato, policy origini top-level, ticket fail-closed e redazione dati, inspector mirato, dialoghi/popup/file/recording, Chrome Relay su tab autorizzata, hardening di recovery/concorrenza/memoria/accessibilità e matrice E2E).
 

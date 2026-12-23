@@ -1,0 +1,58 @@
+# Aggiornamenti e Novità — requisiti
+
+Una sola finestra per aggiornare Studio e omp, qui e sui computer collegati, e un solo
+posto per leggere che cosa cambia. Nasce dai task S15 e S16 della coda.
+
+**Fonte:** questionari del 2026-12-23 e prototipo `proto/aggiornamenti-novita.html`
+(locale, non versionato), approvato lo stesso giorno. Approvazione, implementazione e
+verifica sono tenute separate: una riga «implementato» non dice che lo scenario è stato
+provato nell'app installata.
+
+## Requisiti
+
+| ID | Stato | Requisito | Scenario |
+|---|---|---|---|
+| AGG-001 | Attivo, approvato il 2026-12-23 | Una finestra sola nella scena del π di pietra: versione installata piccola, versione nuova scolpita, tre novità, canale e un'azione. Studio comanda il numero; omp lo prende quando è l'unico a cambiare, e allora il canale non si vede. | C'è solo un nuovo omp: il numero grande è 19.8.11 e il pulsante dice «Aggiorna omp». |
+| AGG-002 | Attivo, approvato il 2026-12-23 | Nella barra in basso un solo pulsante con entrambe le versioni e un avviso alla volta. Dopo il riavvio dice «N novità»: nessuna finestra si apre da sola. | Dopo un aggiornamento la chat resta com'è e in basso compare «7 novità». |
+| AGG-003 | Attivo, approvato il 2026-12-23 | Prima di aggiornare si leggono le novità della versione disponibile, confrontata con quella installata. Senza rete la finestra funziona, senza elenco. | Fra 1.12.0.4 e 1.12.0.5 compaiono solo le voci aggiunte. |
+| AGG-004 | Attivo, approvato il 2026-12-23 | «Novità» raccoglie Studio e omp con filtri per area e ricerca; «Mostrami» apre l'impostazione descritta, solo per funzioni già installate. | Cerco «github» e «Mostrami» apre Impostazioni › GitHub. |
+| AGG-005 | Attivo, approvato il 2026-12-23 | Ogni voce del changelog dichiara un'area e un titolo, uguali nelle due lingue; il rilascio rifiuta le altre. Le immagini accompagnano solo le versioni stabili: l'agente le propone, l'utente le approva, una voce senza immagine è valida. | Una voce senza area blocca `npm run release`. |
+| AGG-006 | Attivo, approvato il 2026-12-23 | Lo scarico parte solo a mano. Con lavoro in corso Studio dice che cosa aspetta e offre «Riavvia subito» o «Avvisami quando finiscono»; a lavoro finito chiede il riavvio, non lo fa da solo. | Due agenti lavorano: finiscono, arriva la notifica, il riavvio resta un clic. |
+| AGG-007 | Attivo, approvato il 2026-12-23 | «Aggiorna tutto» porta Studio e omp alle versioni nuove qui e sui computer collegati, con un solo riavvio per computer. Dalla riga di un computer si può aggiornare una voce sola. I computer collegati si riavviano da soli quando sono liberi. | PC indietro di Studio e omp: scarica entrambi e si riavvia una volta. |
+| AGG-008 | Attivo, approvato il 2026-12-23 | Con un solo computer non c'è la tabella: omp è una riga sotto il numero, se cambia. La percentuale è quella reale dello scarico di Studio; `omp update` non dichiara avanzamento e non si annulla, quindi un'onda sale sulla pietra. Colori dal tema, movimento ridotto rispettato. | Aggiorno solo omp: nessuna percentuale e nessun «Annulla». |
+| AGG-009 | Attivo, approvato il 2026-12-23 | Le Nightly si numerano 1.12.0.1, 1.12.0.2…: la base è la prossima versione con funzioni nuove e il numero riparte da 1 quando esce la stabile. Nei file resta `1.12.0-nightly.5`. | Dopo la 1.12.0 la prima Nightly è 1.13.0.1. |
+
+## Cutover
+
+Le rimozioni sono state chieste e confermate una per una il 2026-12-23.
+
+| Prima | Esito | Dove |
+|---|---|---|
+| IMP-004, computer collegati nella schermata di aggiornamento | Mantenuto | Righe della finestra unica (AGG-007) |
+| R-MI-38, aggiornare l'altro computer | Mantenuto | Voce nella riga del computer; «Aggiorna Studio su M» apre la finestra |
+| R-MI-38, conferme «Aggiorna Studio su PC» e «Aggiorna entrambe» | Rimosso, confermato | Il clic nella finestra è già la scelta |
+| R-MI-64, aggiornamento automatico dei computer più vecchi | Mantenuto | Invariato |
+| R-MI-67, lettura della versione di omp altrove | Mantenuto | Invariato |
+| R-MI-68, domanda automatica «Aggiornare omp su PC?» | Rimosso, confermato | Riga del computer indietro nella finestra |
+| R-MI-69, R-MI-70, `omp update` remoto e riavvio completo | Mantenuto | Invariato; con Studio nello stesso giro il riavvio è uno (AGG-007) |
+| Finestra di aggiornamento di omp e domanda «Riavvia» successiva | Rimosso, confermato | Finestra unica (AGG-001, AGG-006) |
+| Finestra delle novità di omp | Rimosso, confermato | Scheda «omp» di Novità; `/changelog full` mostra tutta la storia |
+| Pulsanti separati Studio e OMP nella barra | Rimosso, confermato | Pulsante unico (AGG-002) |
+| Collegamento alla release su GitHub | Mantenuto, richiesto il 2026-12-23 | Piede della finestra, accanto al canale |
+| Nome del file e checksum nella finestra | Rimosso, confermato il 2026-12-23 («si possono escludere») | La verifica del checksum prima di installare resta |
+
+## Implementazione e verifica
+
+| ID | Implementazione | Verifica |
+|---|---|---|
+| AGG-001, 008 | `src/lib/components/updates/` (`UpdateWindow`, `UpdateView`, `stoneScene.ts`), `updateCenter.svelte.ts`, `ompUpdater.svelte.ts` | 2026-12-23: finestra reale nel browser con dati simulati, disponibile, in corso, in attesa, solo omp, un computer o due, temi chiaro e scuro. Installazione vera da provare |
+| AGG-002 | `UpdateStatusButton.svelte` | 2026-12-23: avvisi nel browser. Primo riavvio dopo un aggiornamento da provare |
+| AGG-003 | `src/lib/updates/changelog.ts`, `updateNews.svelte.ts`, comando `fetch_update_changelog` | 2026-12-23: `test/update-news.test.ts`, test Rust `changelog_url_accepts_only_commits_and_version_tags`. Confronto con una Nightly pubblicata da provare |
+| AGG-004 | `NewsView.svelte` | 2026-12-23: filtri e ricerca nel browser. «Mostrami» da provare nell'app |
+| AGG-005 | `CHANGELOG_AREAS` e `changelogAreaErrors` in `scripts/release.mjs` | 2026-12-23: `test/release-changelog.test.ts`; il controllo sulle voci del repository è in `test/update-news.test.ts` |
+| AGG-006 | `updateCenter.svelte.ts`, `notifyUpdateReady` | Attesa e notifica da provare nell'app installata |
+| AGG-007 | `withOmp` in `studio_update_remote_start` e `installWhenIdle` | 2026-12-23: `test/peer-update.test.ts`, richiesta unica osservata nel browser. Due computer da provare; un computer con una versione precedente ignora `withOmp` e aggiorna solo Studio |
+| AGG-009 | `scripts/nightly-version.mjs`, `formatVersion` | 2026-12-23: `test/studio-updater.test.ts`. Prima Nightly numerata da pubblicare |
+
+**Primo passaggio.** La base passa da 1.11.1 a 1.12.0: finché un computer collegato ha la
+Nightly vecchia, fra i due restano solo i comandi di aggiornamento (R-MI-10).

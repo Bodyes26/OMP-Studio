@@ -109,6 +109,7 @@ export { default as IconDiff } from '@lucide/svelte/icons/file-diff';
 
 // Menu contestuali e modifica testo.
 export { default as IconUndo } from '@lucide/svelte/icons/undo';
+export { default as IconRoute } from '@lucide/svelte/icons/route';
 export { default as IconRedo } from '@lucide/svelte/icons/redo';
 export { default as IconCut } from '@lucide/svelte/icons/scissors';
 export { default as IconPaste } from '@lucide/svelte/icons/clipboard-paste';

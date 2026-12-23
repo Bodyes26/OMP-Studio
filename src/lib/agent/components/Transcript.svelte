@@ -34,7 +34,7 @@
 	import TurnReview from './TurnReview.svelte';
 	import { turnReviews } from '../turnReview.svelte';
 	import { locateQuote, type ReviewEvidence, type ReviewPoint, type TodoGaps } from '../turnReview';
-	import { agentUiHooks } from '../ui-context';
+	import { agentUiHooks, setBrowserTurnContext } from '../ui-context';
 	import CompactionRow from './CompactionRow.svelte';
 	import NoticeRow from './NoticeRow.svelte';
 	import RetryRow from './RetryRow.svelte';
@@ -63,6 +63,14 @@
 	import { RENDER_WINDOW } from '../transcriptWindow';
 	import { lexMarkdown } from '../markdown';
 	import { buildAskHistory } from '../askHistory';
+	import BrowserTurnShot from './BrowserTurnShot.svelte';
+	import {
+		browserCellPath,
+		browserTurnPath,
+		joinBrowserCells,
+		type BrowserPath,
+		type BrowserStep
+	} from '../tools/browserPath';
 
 	let {
 		session,
@@ -420,6 +428,44 @@
 	}
 
 	const uiHooks = agentUiHooks();
+	setBrowserTurnContext((toolCallId) => browserTurnPath(session.entries, toolCallId));
+
+	/**
+	 * Ultimo screenshot di ogni turno (BRW-007), sotto la riga che lo contiene:
+	 * nel gruppo di strumenti, chiuso a fine turno, non lo vedrebbe nessuno.
+	 */
+	const browserShots = $derived.by(() => {
+		const out = new Map<number, { path: BrowserPath; step: BrowserStep; toolCallId: string }>();
+		let cells: ToolEntry[] = [];
+		let at = -1;
+		let toolCallId = '';
+		const closeTurn = () => {
+			if (at >= 0) {
+				const path = joinBrowserCells(cells);
+				const step = path.steps.findLast((entry) => entry.shot);
+				if (step) out.set(at, { path, step, toolCallId });
+			}
+			cells = [];
+			at = -1;
+		};
+		displayItems.forEach((item, index) => {
+			if (item.kind === 'single' && item.entry.kind === 'user') closeTurn();
+			const entries =
+				item.kind === 'tool-group' ? item.entries : item.kind === 'single' ? [item.entry] : [];
+			for (const entry of entries) {
+				if (entry.kind !== 'tool' || entry.toolName !== 'eval') continue;
+				const path = browserCellPath(entry.result);
+				if (!path) continue;
+				cells.push(entry);
+				if (path.steps.some((step) => step.shot)) {
+					at = index;
+					toolCallId = entry.toolCallId;
+				}
+			}
+		});
+		closeTurn();
+		return out;
+	});
 
 	/** Lista di lavoro incompleta (CRI-005): le voci aperte contano solo sull'ultimo turno. */
 	function todoGapsFor(userEntryId: number | null | undefined, isLastTurn: boolean): TodoGaps | null {
@@ -1063,6 +1109,10 @@
 					<RowBoundary name="plan"><PlanEntryView {session} entry={item.entry} /></RowBoundary>
 				{:else if item.entry.kind === 'guided-goal'}
 					<RowBoundary name="guided-goal"><GuidedGoalEntry entry={item.entry} {session} /></RowBoundary>
+				{/if}
+				{#if browserShots.has(i)}
+					{@const last = browserShots.get(i)!}
+					<BrowserTurnShot path={last.path} step={last.step} toolCallId={last.toolCallId} />
 				{/if}
 			</div>
 			{@const footer = turnFootersByIndex.get(i)}

@@ -170,7 +170,7 @@ describe('SessionBtw', () => {
 		assert.equal(btw.open, true);
 		const ok = await btw.ask('  Quanto manca?  ');
 		assert.equal(ok, true);
-		assert.deepEqual(sent.at(-1), { type: 'btw', question: 'Quanto manca?' });
+		assert.deepEqual(sent.at(-1), { type: 'btw', question: 'Quanto manca?', inject: false });
 		assert.equal(btw.selectedId, 'r1');
 		assert.equal(btw.pending, null);
 		assert.equal(btw.busy, true);
@@ -192,7 +192,7 @@ describe('SessionBtw', () => {
 		btw.records = [record({ id: 'r1', status: 'complete', answer: 'A' })];
 		btw.selectTopic('r1');
 		await btw.ask('E poi?');
-		assert.deepEqual(sent.at(-1), { type: 'btw', question: 'E poi?', recordId: 'r1' });
+		assert.deepEqual(sent.at(-1), { type: 'btw', question: 'E poi?', recordId: 'r1', inject: false });
 		assert.equal(btw.selectedRunning, true);
 	});
 

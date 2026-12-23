@@ -11,8 +11,6 @@
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import Switch from '#lib/ui/Switch.svelte';
 
-	const activeProject = $derived(projectStore.projects.find((p) => p.id === projectStore.activeId) ?? null);
-
 	// L'input numero permette di digitare fuori range mentre si scrive: il
 	// valore va riportato dentro i limiti solo al commit, non a ogni tasto.
 	function clamp(value: number, min: number, max: number, fallback: number): number {
@@ -226,51 +224,6 @@
 			</div>
 		</div>
 	</div>
-
-	<!-- Origini Browser autorizzate (S43) -->
-	<div class="section-block">
-		<span class="block-title">{m.settings_workspace_origins_title()}</span>
-		<div class="section-group">
-			{#if activeProject}
-				{@const allowedOrigins = projectStore.getBrowserAllowedOrigins(activeProject.id)}
-				{#if allowedOrigins.length === 0}
-					<div class="form-row">
-						<div class="form-row-copy">
-							<span class="form-row-label">{m.settings_workspace_origins_none()}</span>
-							<span class="form-row-desc">
-								{m.settings_workspace_origins_local_before()}<code>localhost</code>, <code>127.0.0.1</code>{m.settings_workspace_origins_local_after()}
-							</span>
-						</div>
-					</div>
-				{:else}
-					{#each allowedOrigins as origin}
-						<div class="form-row">
-							<div class="form-row-copy">
-								<span class="form-row-label"><code>{origin}</code></span>
-								<span class="form-row-desc">{m.settings_workspace_origin_allowed_for({ name: activeProject.name })}</span>
-							</div>
-							<div class="form-row-control">
-								<button
-									type="button"
-									class="ui-button ui-button-ghost btn-revoke-origin"
-									onclick={() => projectStore.revokeBrowserOrigin(activeProject.id, origin)}
-								>
-									{m.settings_workspace_origin_revoke()}
-								</button>
-							</div>
-						</div>
-					{/each}
-				{/if}
-			{:else}
-				<div class="form-row">
-					<div class="form-row-copy">
-						<span class="form-row-label">{m.settings_workspace_no_active_project()}</span>
-						<span class="form-row-desc">{m.ui_workspacesection_seleziona_un_progetto_per_visualizzare_e_gestire_6b13()}</span>
-					</div>
-				</div>
-			{/if}
-		</div>
-	</div>
 </div>
 
 <style>
@@ -362,10 +315,5 @@
 
 	.input-text {
 		width: 240px;
-	}
-
-	.btn-revoke-origin:hover:not(:disabled) {
-		color: var(--danger);
-		background: color-mix(in oklab, var(--danger) 10%, transparent);
 	}
 </style>
