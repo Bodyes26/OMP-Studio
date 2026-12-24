@@ -631,6 +631,13 @@ fn stale_socket_is_removed_only_when_the_connection_is_refused() {
 
     // Nessuno ascolta: ECONNREFUSED, il file si toglie.
     drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    // Un processo avviato da un altro test puo' ereditare il socket per
+    // l'istante fra fork ed exec: si aspetta che nessuno lo tenga piu'.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "il socket resta in ascolto");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     super::server::clear_stale_socket(&path).unwrap();
     assert!(!path.exists());
 
