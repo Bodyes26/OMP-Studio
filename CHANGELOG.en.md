@@ -66,6 +66,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Agents: A branch for an agent** — `corsia_avvia` can assign an existing branch to a separate agent, even without GitHub. Switching branches in the same folder keeps the chat and moves the activity indicator to the checked-out branch (RAM-018, RAM-020, RAM-021).
 
 ### Changed
+- **Models: Commands from omp 19.8.14** — Settings › Commands and the `/` menu describe `/dose`, which adjusts neurons on compatible models, and `/text-tools`, with a warning about its risk.
 - **Updates: Nightly numbers** — Nightlies have a readable progressive number: 1.12.0.1, 1.12.0.2 and so on (AGG-009).
 - **Agents: Final checks** — In new sessions the agent repeats its final check only if it fails or the code changes again, and checks more deeply only for risky changes.
 - **Agents: Subagent changes** — With omp 19.8.7 changes made by subagents appear immediately instead of waiting for the turn to finish (OMP-01).
@@ -93,6 +94,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Chat: Consistent cards** — Chat cards (questions, plan, goal, compaction, move) share title, buttons, badges and focus ring; truncated text shows the full content on hover, and icon-only buttons have a tooltip.
 - **Chat: Compaction from the keyboard** — The compaction choice works entirely from the keyboard: Enter confirms the selected option, arrows and 1/2/3 change it; in narrow columns the options stack (CMP-072).
 - **Questions: Notes and images** — The question form's note and image attachment sit on one discreet, keyboard-reachable row (CMP-074).
+- **Machines: Nightly no longer stalls** — If the other computer is not available for the build, its part moves to the cloud after 10 seconds without an answer: the countdown is in the button. You can still wait, publish only your system or cancel (R-MI-37).
 - **Machines: Diverging copies warning** — The diverging-copies warning between machines no longer appears during automatic sync or while a session is working: it shows for real divergences, or for uncommitted changes left by a finished session when you start a new one (R-MI-93).
 - **Chat: Shortcuts on macOS** — On macOS the shortcuts shown in chat use ⌘ and ⌥ like the rest of the app.
 
@@ -106,6 +108,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Fixed
 
 - **Chat: Honest compaction** — After you pick the type, the chat stays "compacting" until omp has really finished, without the false busy-session warning. Meanwhile you can write: the message starts by itself at the end. Stop cancels it and nothing is lost (CMP-076…078).
+- **Updates: Readable window** — The updates and what's new window has a solid background: the chat no longer shows through behind the text (AGG-001, AGG-004).
 - **Chat: Export diagrams** — On macOS, "Export SVG" and "Export PNG" on the whiteboard now really save the file to Downloads and show its name (ANT-017).
 - **Chat: The agent fixes broken diagrams** — If a diagram has an error the agent is told, with the line to fix (ANT-016).
 - **Models: Exhausted limits recognized** — When ChatGPT or another provider says you reached the usage limit or ran out of credits, the card says so clearly and offers to wait for the reset, instead of reporting a generic provider error.

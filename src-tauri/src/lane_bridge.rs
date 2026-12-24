@@ -919,8 +919,8 @@ async fn handle_machine(
         }
         MachineRoute::Chiedi => {
             // La finestra mostra la domanda e risponde con
-            // `lane_bridge_respond`; l'attesa e' quella dell'utente, senza
-            // un limite stretto (un giorno copre una finestra dimenticata).
+            // `lane_bridge_respond`, da sola dopo 10 secondi (R-MI-37). Un
+            // giorno e' solo il limite per una finestra che non risponde.
             let request_id = generate_request_id();
             let (tx, rx) = oneshot::channel::<serde_json::Value>();
             PENDING_REQUESTS.lock().insert(request_id.clone(), tx);

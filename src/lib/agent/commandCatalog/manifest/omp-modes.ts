@@ -1,5 +1,5 @@
 // Voci del catalogo per le modalita' operative, la gestione dei modelli
-// e gli strumenti di controllo di omp (21 comandi builtin).
+// e gli strumenti di controllo di omp.
 //
 // L'ordine esportato qui rispetta l'ordine di fabbrica stabilito nel contratto.
 // fast, slow e prewalk hanno defaultPlacement come chip nella riga di stato (statusLine),
@@ -885,6 +885,98 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 				],
 				whenToUse:
 					'When a model wanders or repeats itself and you want to try different sampling in this chat only.'
+			}
+		}
+	},
+	{
+		id: 'dose',
+		origin: 'omp',
+		category: 'models',
+		icon: 'IconBrain',
+		control: 'none',
+		supported: [],
+		defaultPlacement: null,
+		argsHint: '[preset[*scale] | L<layer>N<neuron>±<dose> ... | off]',
+		text: {
+			it: {
+				title: 'Dosaggio dei neuroni',
+				summary:
+					'Spinge singoli neuroni del modello nella sessione corrente, con un preset o uno per uno. Funziona solo sui modelli che lo supportano, come Muse Glimmer 1.5 su Stencil Cloud.',
+				benefits: [
+					'I preset si possono attenuare e combinare senza conoscere i singoli neuroni.',
+					'Il dosaggio resta quando riprendi la sessione e vale solo con il modello per cui lo hai impostato.'
+				],
+				examples: [
+					{ command: '/dose', note: 'Mostra il dosaggio attivo o i preset disponibili' },
+					{ command: '/dose cheese*0.5 caps', note: 'Combina due preset, il primo a metà intensità' },
+					{ command: '/dose L43N1087+0.2', note: 'Spinge un solo neurone; un valore negativo lo spinge al contrario' },
+					{ command: '/dose off', note: 'Toglie ogni dosaggio' }
+				],
+				whenToUse:
+					'Per esperimenti sul comportamento di un modello compatibile. Ogni modifica fa ripartire la cache del prompt della conversazione.'
+			},
+			en: {
+				title: 'Neuron doses',
+				summary:
+					'Pushes single neurons of the model in the current session, by preset or one by one. Works only on models that support it, such as Muse Glimmer 1.5 on Stencil Cloud.',
+				benefits: [
+					'Presets can be scaled and mixed without knowing the individual neurons.',
+					'Doses survive resuming the session and apply only with the model they were set for.'
+				],
+				examples: [
+					{ command: '/dose', note: 'Show the active doses or the available presets' },
+					{ command: '/dose cheese*0.5 caps', note: 'Mix two presets, the first at half strength' },
+					{ command: '/dose L43N1087+0.2', note: 'Push a single neuron; a negative value pushes the other way' },
+					{ command: '/dose off', note: 'Remove every dose' }
+				],
+				whenToUse:
+					'For experiments on how a compatible model behaves. Each change starts a new prompt cache for the conversation.'
+			}
+		}
+	},
+	{
+		id: 'text-tools',
+		origin: 'omp',
+		category: 'security',
+		icon: 'IconWarning',
+		control: 'none',
+		supported: [],
+		defaultPlacement: null,
+		argsHint: '[on|off|reset|status]',
+		text: {
+			it: {
+				title: 'Strumenti scritti come testo',
+				summary:
+					'Decide se eseguire le chiamate a strumenti che il modello corrente scrive come testo. Pericoloso: un file, una pagina web o un’immagine possono indurre il modello a scriverne una.',
+				benefits: [
+					'Rende utilizzabili i modelli che sanno chiamare strumenti solo scrivendoli come testo.',
+					'La scelta è salvata per il singolo modello e si può annullare; di norma queste chiamate sono rifiutate.'
+				],
+				examples: [
+					{ command: '/text-tools status', note: 'Dice se le chiamate scritte come testo vengono eseguite' },
+					{ command: '/text-tools on', note: 'Pericoloso: le esegue per questo modello, anche nelle sessioni future' },
+					{ command: '/text-tools off', note: 'Le rifiuta senza altri avvisi' },
+					{ command: '/text-tools reset', note: 'Dimentica la scelta salvata per questo modello' }
+				],
+				whenToUse:
+					'Solo se un modello di cui ti fidi non ha altro modo di usare gli strumenti. I provider che supportano le chiamate normali non lo permettono.'
+			},
+			en: {
+				title: 'Tools written as text',
+				summary:
+					'Decides whether to run tool calls the current model writes as text. Dangerous: a file, a web page or an image can get the model to write one.',
+				benefits: [
+					'Makes models usable when they can call tools only by writing them as text.',
+					'The choice is saved per model and can be undone; by default these calls are refused.'
+				],
+				examples: [
+					{ command: '/text-tools status', note: 'Show whether calls written as text run' },
+					{ command: '/text-tools on', note: 'Dangerous: run them for this model, in future sessions too' },
+					{ command: '/text-tools off', note: 'Refuse them without further notices' },
+					{ command: '/text-tools reset', note: 'Forget the choice saved for this model' }
+				],
+				whenToUse:
+					'Only when a model you trust has no other way to use tools. Providers that support regular tool calls do not allow it.'
 			}
 		}
 	},

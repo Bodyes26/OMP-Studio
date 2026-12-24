@@ -66,6 +66,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Agenti: Un ramo a un agente** — `corsia_avvia` può affidare un ramo esistente a un agente separato, anche senza GitHub. Un cambio di ramo nella stessa cartella mantiene la chat e sposta l'indicatore di attività sul ramo effettivo (RAM-018, RAM-020, RAM-021).
 
 ### Changed
+- **Modelli: Comandi di omp 19.8.14** — Impostazioni › Comandi e il menu `/` descrivono `/dose`, che regola i neuroni dei modelli compatibili, e `/text-tools`, con l'avviso sul rischio che comporta.
 - **Aggiornamenti: Numero delle Nightly** — Le Nightly hanno un numero progressivo leggibile: 1.12.0.1, 1.12.0.2 e così via (AGG-009).
 - **Agenti: Verifiche finali** — Nelle nuove sessioni l'agente ripete la verifica finale solo se fallisce o se modifica ancora il codice, e approfondisce solo per le modifiche rischiose.
 - **Agenti: Modifiche dei subagenti** — Con omp 19.8.7 le modifiche dei subagenti compaiono subito, senza aspettare la fine del turno (OMP-01).
@@ -93,6 +94,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Chat: Schede uniformi** — Le schede in chat (domande, piano, obiettivo, compattazione, spostamento) condividono titolo, pulsanti, badge e anello di focus; i testi tagliati mostrano il contenuto completo al passaggio e i pulsanti solo icona hanno un suggerimento.
 - **Chat: Compattazione da tastiera** — La scelta della compattazione si usa tutta da tastiera: Invio conferma la scelta selezionata, frecce e 1/2/3 la cambiano; nelle colonne strette le opzioni si dispongono in colonna (CMP-072).
 - **Domande: Note e immagini** — La nota del modulo di domanda e l'allegato immagine stanno su una riga discreta, raggiungibile da tastiera (CMP-074).
+- **Macchine: Nightly che non resta ferma** — Se l'altro computer non è disponibile per la build, dopo 10 secondi senza risposta la sua parte passa al cloud: il conto alla rovescia è nel pulsante. Puoi ancora attendere, pubblicare solo il tuo sistema o annullare (R-MI-37).
 - **Macchine: Avviso di copie divergenti** — L'avviso di copie divergenti fra macchine non compare più durante la sincronizzazione automatica né mentre una sessione sta lavorando: appare per divergenze reali o per modifiche non committate lasciate da una sessione finita quando ne apri una nuova (R-MI-93).
 - **Chat: Scorciatoie su macOS** — Su macOS le scorciatoie mostrate in chat usano ⌘ e ⌥ come il resto dell'app.
 
@@ -106,6 +108,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Fixed
 
 - **Chat: Compattazione sincera** — Dopo aver scelto il tipo, la chat resta «in compattazione» finché omp ha finito davvero, senza il falso avviso di sessione occupata. Intanto puoi scrivere: il messaggio parte da solo alla fine. Con Stop annulli e non perdi nulla (CMP-076…078).
+- **Aggiornamenti: Finestra leggibile** — La finestra degli aggiornamenti e delle novità ha uno sfondo pieno: la chat non traspare più sotto i testi (AGG-001, AGG-004).
 - **Chat: Esporta i diagrammi** — Su macOS «Esporta SVG» e «Esporta PNG» della Lavagna ora salvano davvero il file in Download e ne mostrano il nome (ANT-017).
 - **Chat: L'agente corregge i diagrammi rotti** — Se un diagramma ha un errore l'agente lo viene a sapere, con la riga da sistemare (ANT-016).
 - **Modelli: Limite esaurito riconosciuto** — Quando ChatGPT o un altro provider dice che hai raggiunto il limite d'uso o finito i crediti, la scheda lo scrive chiaramente e propone di aspettare il reset, invece di parlare di un generico errore del provider.

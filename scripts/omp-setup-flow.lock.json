@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "package": "@oh-my-pi/pi-coding-agent",
-  "ompVersion": "19.7.0",
-  "packageVersion": "19.7.0",
+  "ompVersion": "19.8.14",
+  "packageVersion": "19.8.14",
   "setupVersion": 3,
   "scenes": [
     {
@@ -43,9 +43,11 @@
     }
   ],
   "files": {
-    "src/config/setup-version.ts": "a4e46b78214aa2cdb4c1b86c2d423ad435ca984f41f9bbf3d9df98be3339b0d6",
+    "src/config/setup-version.ts": "e87357860dbdf9771725d297e5b5f6f98a87f40e7f5799fff654b4082a6fcd89",
     "src/ui/setup/index.ts": "c6aa6c8e52a4bdeaf94d87bccb4463b8d312ceed120ec6c394a0016e7c98381b",
-    "src/ui/setup/scenes/choice.tsx": "7240b6eca6ba28936e3a8f13642bb30ca3754f58e201b8dc290ba24d8fea50b2",
+    "src/ui/setup/scenes/changed-default.css": "17fb97c57c2306aa1493887c9410747de087f340d2443d990081097b5591c184",
+    "src/ui/setup/scenes/changed-default.tsx": "b80e06cbae70e23e97c8bc6df2b6febb3c1dd686f1f73242a2ad0da57904b0bf",
+    "src/ui/setup/scenes/choice.tsx": "3f3ebb7a7529ed9443e7c0c8b1de08cd5c99342a8a711a032b5f0deef75264f4",
     "src/ui/setup/scenes/composer.tsx": "44608e46c8462b8df8915d432cc235c568a91354b0233c9b4410d6ffdf2e3a7a",
     "src/ui/setup/scenes/glyph.tsx": "91ddb8006e9c23027892b212cafb12063a12651dc51ab996724f99ec47fb45f2",
     "src/ui/setup/scenes/model.tsx": "7903476f053a087dbe3b5a8d7bd3bd3a31484a47bbdbf5a72231c57b264d8b09",
@@ -53,7 +55,7 @@
     "src/ui/setup/scenes/theme.tsx": "167479a26943c6ae0f7f560a66b4ddb1979100f18ba8b4a7f6d9860a6668311b",
     "src/ui/setup/scenes/updates.tsx": "74a595d8ff976ecba38a41dfdba4752b0939a043309a68e414a2b12a648258a1",
     "src/ui/setup/splash.tsx": "bda618427bcb77b965fa75454ac1a428bda5a0f2e0a8cfa807b57f129e310bd0",
-    "src/ui/setup/types.ts": "eb4205a604585c51258225d71ba4d2701abc1ce7848e557864eca2871dc736df",
-    "src/ui/setup/wizard.tsx": "3fb2aa4b1dc42a07aa791d3f4d27a8890363f5b167f879f2c9ffa72967d5f76c"
+    "src/ui/setup/types.ts": "328bda216107c372a1291bef04195c7bf7f7b06c227caf20c7fc83f75e6fdaaf",
+    "src/ui/setup/wizard.tsx": "2c47da043eb92151ed3a54c8f035deab5cb7e9984316ae410673ae4ad2b2412b"
   }
 }

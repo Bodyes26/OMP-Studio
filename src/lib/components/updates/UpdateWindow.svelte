@@ -29,7 +29,9 @@
 	:global(.dialog-surface.update-window) {
 		position: relative;
 		max-width: 860px;
-		background: var(--bg-sunken);
-		background: light-dark(var(--bg-base), var(--bg-sunken));
+		/* Niente light-dark(): la build lo traduce in variabili che esistono solo con
+		   un color-scheme dichiarato nel CSS, mentre qui lo imposta theme.ts. Lo
+		   sfondo diventava trasparente. */
+		background: var(--bg-base);
 	}
 </style>
