@@ -17,6 +17,7 @@ import {
 import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 import { DISSOLVE_MAX_DELAY_MS, DISSOLVE_MS } from '#lib/switchDissolve.ts';
 import { joinProjectPath, pathKey } from '#lib/utils/paths.ts';
+import { editorMachineAuthority, editorModelKey } from './workspaceCachePolicy';
 
 export type { EditorSelectionInfo, ActiveEditorInfo };
 
@@ -126,35 +127,47 @@ function editorSettingsOptions(): monaco.editor.IEditorOptions & monaco.editor.I
 	};
 }
 
+const DEFAULT_EDITOR_MACHINE = 'local';
 const models = new Map<string, monaco.editor.ITextModel>();
 /** Ultimo file richiesto: serve ad agganciare il modello se l'editor viene
  *  creato dopo `openFileModel` (host DOM non ancora montato). */
-let activePath: string | null = null;
-/** Vista (scroll, cursore, folding) per path: Monaco la perde a ogni
- *  `setModel`, quindi cambiare file o progetto riporterebbe il file in cima. */
+let activeKey: string | null = null;
+/** Vista (scroll, cursore, folding) per (macchina, path): Monaco la perde a
+ *  ogni `setModel`, quindi cambiare file o progetto riporterebbe il file in cima. */
 const viewStates = new Map<string, monaco.editor.ICodeEditorViewState>();
-/** Path del modello agganciato all'editor: chiave con cui salvare la vista
+/** Chiave del modello agganciato all'editor: chiave con cui salvare la vista
  *  prima di sostituirlo. */
-let attachedPath: string | null = null;
+let attachedKey: string | null = null;
 
-function stashViewState() {
-	if (!editorInstance || !attachedPath) return;
-	const state = editorInstance.saveViewState();
-	if (state) viewStates.set(attachedPath, state);
+function keyPath(key: string): string {
+	const separator = key.indexOf('\u0000');
+	return separator === -1 ? key : key.slice(separator + 1);
 }
 
-function attachModel(path: string, model: monaco.editor.ITextModel) {
+function keyMachine(key: string): string {
+	const separator = key.indexOf('\u0000');
+	return separator === -1 ? DEFAULT_EDITOR_MACHINE : key.slice(0, separator);
+}
+
+function stashViewState() {
+	if (!editorInstance || !attachedKey) return;
+	const state = editorInstance.saveViewState();
+	if (state) viewStates.set(attachedKey, state);
+}
+
+function attachModel(machine: string, path: string, model: monaco.editor.ITextModel) {
+	const key = editorModelKey(machine, path);
 	if (!editorInstance) return;
 	if (editorInstance.getModel() === model) {
-		attachedPath = path;
+		attachedKey = key;
 		notifyActiveEditorChange();
 		return;
 	}
 	clearGutterDebounce();
 	stashViewState();
 	editorInstance.setModel(model);
-	attachedPath = path;
-	const state = viewStates.get(path);
+	attachedKey = key;
+	const state = viewStates.get(key);
 	if (state) editorInstance.restoreViewState(state);
 	notifyActiveEditorChange();
 }
@@ -169,11 +182,18 @@ function underRoot(absPath: string, root: string): boolean {
  * `ownerRoot` e' il progetto dell'editor che chiede l'istanza: un modello
  * agganciato da un altro progetto non passa al nuovo contenitore, altrimenti
  * cambiando progetto il file lasciato resterebbe a schermo finche' arriva il
- * proprio (PERF-017).
+ * proprio (PERF-017). `ownerMachine` tiene separate le copie con lo stesso
+ * percorso su macchine diverse.
  */
-export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
-	const ours = (path: string | null): path is string =>
-		path !== null && (ownerRoot === undefined || underRoot(path, ownerRoot));
+export function getEditorInstance(
+	container: HTMLElement,
+	ownerRoot?: string,
+	ownerMachine: string = DEFAULT_EDITOR_MACHINE
+) {
+	const ours = (key: string | null): key is string =>
+		key !== null &&
+		keyMachine(key) === ownerMachine &&
+		(ownerRoot === undefined || underRoot(keyPath(key), ownerRoot));
 	if (!editorInstance) {
 		initMonaco();
 		editorInstance = monaco.editor.create(container, {
@@ -191,8 +211,8 @@ export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
 			folding: true
 		});
 		watchEditorActivity(editorInstance);
-		const pending = ours(activePath) ? models.get(activePath) : undefined;
-		if (pending && activePath) attachModel(activePath, pending);
+		const pending = ours(activeKey) ? models.get(activeKey) : undefined;
+		if (pending && activeKey) attachModel(ownerMachine, keyPath(activeKey), pending);
 	} else if (editorInstance.getContainerDomNode() !== container) {
 		clearGutterDebounce();
 		// Passa al nuovo editor solo un modello di file nostro. Senza file
@@ -200,8 +220,8 @@ export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
 		// modello vuoto proprio che `dispose()` distrugge insieme all'editor:
 		// ripassarlo a `create` lancia "Model is disposed!" dentro l'effetto
 		// Svelte, e Svelte smette di aggiornare tutta l'interfaccia.
-		const carriedPath = ours(attachedPath) ? attachedPath : null;
-		const carriedModel = carriedPath ? (models.get(carriedPath) ?? null) : null;
+		const carriedKey = ours(attachedKey) ? attachedKey : null;
+		const carriedModel = carriedKey ? (models.get(carriedKey) ?? null) : null;
 		stashViewState();
 		disposeEditorActivity?.();
 		disposeEditorActivity = null;
@@ -222,45 +242,58 @@ export function getEditorInstance(container: HTMLElement, ownerRoot?: string) {
 			folding: true
 		});
 		watchEditorActivity(editorInstance);
-		if (carriedModel && carriedPath) {
-			attachedPath = carriedPath;
-			const carriedState = viewStates.get(carriedPath);
+		if (carriedModel && carriedKey) {
+			attachedKey = carriedKey;
+			const carriedState = viewStates.get(carriedKey);
 			if (carriedState) editorInstance.restoreViewState(carriedState);
 		} else {
-			attachedPath = null;
-			const pending = ours(activePath) ? models.get(activePath) : undefined;
-			if (pending && activePath) attachModel(activePath, pending);
+			attachedKey = null;
+			const pending = ours(activeKey) ? models.get(activeKey) : undefined;
+			if (pending && activeKey) attachModel(ownerMachine, keyPath(activeKey), pending);
 		}
 	}
 	return editorInstance;
 }
 
 /** `absPath` e' il path assoluto del file: due progetti con lo stesso file
- *  relativo devono avere modelli e URI distinti. */
-export function openFileModel(absPath: string, content: string, language?: string) {
-	activePath = absPath;
-	let model = models.get(absPath);
+ *  relativo e due macchine con lo stesso percorso devono avere modelli e URI
+ *  distinti (PERF-020). */
+export function openFileModel(
+	absPath: string,
+	content: string,
+	language?: string,
+	machine: string = DEFAULT_EDITOR_MACHINE
+) {
+	const key = editorModelKey(machine, absPath);
+	activeKey = key;
+	let model = models.get(key);
 	if (!model) {
-		model = monaco.editor.createModel(content, language, monaco.Uri.file(absPath));
-		models.set(absPath, model);
+		const baseUri = monaco.Uri.file(absPath);
+		// La macchina sta nell'authority: il path resta quello del file, cosi'
+		// estensione, trova usi e definizione continuano a risolverlo.
+		const authority = editorMachineAuthority(machine);
+		const uri = authority ? baseUri.with({ authority }) : baseUri;
+		model = monaco.editor.createModel(content, language, uri);
+		models.set(key, model);
 	}
-	attachModel(absPath, model);
+	attachModel(machine, absPath, model);
 }
 
 /** Rilascia il testo non salvato quando il relativo tab viene chiuso. */
-export function disposeFileModel(absPath: string) {
-	const model = models.get(absPath);
+export function disposeFileModel(absPath: string, machine: string = DEFAULT_EDITOR_MACHINE) {
+	const key = editorModelKey(machine, absPath);
+	const model = models.get(key);
 	if (model) {
 		if (editorInstance?.getModel() === model) {
 			clearGutterDebounce();
 			editorInstance.setModel(null);
-			attachedPath = null;
+			attachedKey = null;
 		}
 		model.dispose();
-		models.delete(absPath);
+		models.delete(key);
 	}
-	viewStates.delete(absPath);
-	if (activePath === absPath) activePath = null;
+	viewStates.delete(key);
+	if (activeKey === key) activeKey = null;
 	notifyActiveEditorChange();
 }
 
@@ -292,8 +325,8 @@ export function revealLineInEditor(line: number) {
 	return true;
 }
 
-export function getCurrentFileContent(absPath: string): string | null {
-	const model = models.get(absPath);
+export function getCurrentFileContent(absPath: string, machine: string = DEFAULT_EDITOR_MACHINE): string | null {
+	const model = models.get(editorModelKey(machine, absPath));
 	return model ? model.getValue(undefined, true) : null;
 }
 
@@ -311,11 +344,16 @@ export interface ReadingShift {
  * La vista si corregge anche per i file in secondo piano. null se il modello
  * non c'e' o nessuno lo stava leggendo.
  */
-export function updateFileModelContent(absPath: string, content: string): ReadingShift | null {
-	const model = models.get(absPath);
+export function updateFileModelContent(
+	absPath: string,
+	content: string,
+	machine: string = DEFAULT_EDITOR_MACHINE
+): ReadingShift | null {
+	const key = editorModelKey(machine, absPath);
+	const model = models.get(key);
 	if (!model) return null;
 	const attached = editorInstance?.getModel() === model ? editorInstance : null;
-	const state = attached ? attached.saveViewState() : (viewStates.get(absPath) ?? null);
+	const state = attached ? attached.saveViewState() : (viewStates.get(key) ?? null);
 	const before = model.getLinesContent();
 	const after = content.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
 	const map = alignLines(before, after);
@@ -370,7 +408,7 @@ export function updateFileModelContent(absPath: string, content: string): Readin
 		}
 	};
 	if (attached) attached.restoreViewState(moved);
-	else viewStates.set(absPath, moved);
+	else viewStates.set(key, moved);
 	return { delta: reading.line - watched, removed: reading.removed };
 }
 
@@ -391,11 +429,11 @@ export function getActiveEditorInfo(): {
 	selection: EditorSelectionInfo | null;
 } {
 	if (!editorInstance) {
-		return { activePath, selection: null };
+		return { activePath: activeKey ? keyPath(activeKey) : null, selection: null };
 	}
 
 	const model = editorInstance.getModel();
-	const path = activePath;
+	const path = activeKey ? keyPath(activeKey) : null;
 	const hasFocus = editorInstance.hasWidgetFocus() || editorInstance.hasTextFocus();
 
 	const selection = editorInstance.getSelection();

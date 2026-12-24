@@ -215,7 +215,53 @@ pub struct ConnectionContext {
     pub pending_commands: Mutex<VecDeque<RemoteCommandEvent>>,
     pub chat_events: Mutex<VecDeque<PendingChatEvent>>,
     pub chat_event_notify: Arc<Notify>,
-    pub http_client: reqwest::Client,
+    /// Client HTTP creato al primo uso (PERF-020): caricare i certificati
+    /// nativi all'avvio costava ~120 ms sul thread principale.
+    pub http_client: LazyHttpClient,
+}
+
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+}
+
+/// Client HTTP inizializzato al primo uso. Il `Deref` mantiene i chiamanti
+/// esistenti (`ctx.http_client.post(...)`) corretti anche se la costruzione
+/// avviene solo alla prima richiesta, fuori dal thread UI (PERF-020).
+pub struct LazyHttpClient {
+    client: std::sync::OnceLock<reqwest::Client>,
+}
+
+impl LazyHttpClient {
+    fn new() -> Self {
+        Self {
+            client: std::sync::OnceLock::new(),
+        }
+    }
+
+    async fn get_async(&self) -> reqwest::Client {
+        if let Some(client) = self.client.get() {
+            return client.clone();
+        }
+        let built = match tokio::runtime::Handle::try_current() {
+            Ok(handle) => handle
+                .spawn_blocking(build_http_client)
+                .await
+                .unwrap_or_else(|_| build_http_client()),
+            Err(_) => build_http_client(),
+        };
+        self.client.get_or_init(|| built).clone()
+    }
+}
+
+impl std::ops::Deref for LazyHttpClient {
+    type Target = reqwest::Client;
+
+    fn deref(&self) -> &reqwest::Client {
+        self.client.get_or_init(build_http_client)
+    }
 }
 
 impl ConnectionContext {
@@ -265,11 +311,13 @@ impl ConnectionContext {
             pending_commands: Mutex::new(VecDeque::with_capacity(PENDING_COMMAND_BUFFER_CAP)),
             chat_events: Mutex::new(VecDeque::with_capacity(64)),
             chat_event_notify: Arc::new(Notify::new()),
-            http_client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .unwrap_or_default(),
+            http_client: LazyHttpClient::new(),
         })
+    }
+
+    /// Client HTTP condiviso, costruito al primo uso fuori dal thread UI.
+    pub async fn http_client(&self) -> reqwest::Client {
+        self.http_client.get_async().await
     }
 
     /// Verifica se la sessione indicata corrisponde a quella attualmente attiva.
@@ -1208,7 +1256,8 @@ async fn check_relay_health_incompatible(
 ) {
     let healthz_url = format!("{}/healthz", relay_http_url.trim_end_matches('/'));
     let resp = ctx
-        .http_client
+        .http_client()
+        .await
         .get(&healthz_url)
         .timeout(Duration::from_secs(5))
         .send()

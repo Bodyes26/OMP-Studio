@@ -6,12 +6,13 @@
 // profondita' dentro il transcript e infilare quattro callback in ogni
 // componente intermedio sarebbe rumore che non aggiunge tipi.
 
-import { getContext, setContext } from 'svelte';
+import { getContext, hasContext, setContext } from 'svelte';
 import type { SubagentTraceEvidence } from './subagentFailure';
 import type { BrowserPath } from './tools/browserPath';
 
 const KEY = Symbol('studio-agent-ui');
 const BROWSER_TURN_KEY = Symbol('studio-browser-turn');
+const ON_SCREEN_KEY = Symbol('studio-chat-on-screen');
 
 /** Percorso nel browser da aprire; `path` e' una funzione perche' dal vivo cresce. */
 export interface BrowserPathRequest {
@@ -67,6 +68,25 @@ export interface BranchHooks {
 	fromUserMessage(transcriptId: number, mode: 'fork' | 'edit'): void;
 	/** «Dirama da qui» sotto una risposta: nuova sessione fino a fine turno. */
 	afterTurn(turn: { userTranscriptId: number | null; assistantTs: number | null }): void;
+}
+
+/**
+ * La chat dichiara se e' a schermo (PERF-020). Il guscio tiene montata una chat
+ * per corsia: cronometri, lessicatura e rivelazione di quelle nascoste si
+ * fermano e si riallineano al ritorno.
+ */
+export function setChatOnScreen(onScreen: () => boolean) {
+	setContext(ON_SCREEN_KEY, onScreen);
+}
+
+/** Fuori da una chat (cassetti, anteprime) cio' che e' montato e' visibile. */
+export function chatOnScreen(): () => boolean {
+	return getContext<(() => boolean) | undefined>(ON_SCREEN_KEY) ?? (() => true);
+}
+
+/** Dentro una chat la barra «Cita / Copia» la monta `Chat`, una volta sola. */
+export function hasChatQuoteSelection(): boolean {
+	return hasContext(ON_SCREEN_KEY);
 }
 
 /** Il transcript dice ai renderer il percorso del turno di una chiamata. */

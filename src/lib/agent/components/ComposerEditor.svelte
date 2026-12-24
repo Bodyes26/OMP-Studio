@@ -136,6 +136,15 @@
 	// cambiati): il primo giro di riconoscimento torna completo, poi si
 	// riprende il percorso incrementale intorno al cursore.
 	let needsFullRecognize = false;
+	// Presenza di nodi e badge tracciati dal solo MutationObserver: al posto
+	// delle vecchie regole strutturali che ricalcolavano gli stili di mezzo
+	// documento.
+	let hasEditorContent = $state(false);
+	let hasEditorBadge = $state(false);
+	// Il trigger annuncia subito i suoi campi; il rect del caret si legge una
+	// sola volta per frame, dopo la mutazione del DOM, non dentro l'evento.
+	let caretMeasureFrame = 0;
+	let caretMeasureTrigger: ComposerTrigger | null = null;
 
 	const attachmentList = $derived<ComposerAttachment[]>(attachments ?? []);
 	const inlineFeatures = $derived(attachments !== undefined);
@@ -1267,7 +1276,9 @@
 
 	function handleKeyUp(e: KeyboardEvent) {
 		if (!CARET_KEYS.has(e.key)) return;
-		sync();
+		// Le frecce spostano il caret senza cambiare il documento: niente
+		// notifica alla bozza, altrimenti ogni pressione la riscrive.
+		sync(false);
 	}
 
 	function handleInput(e: Event) {
@@ -1606,22 +1617,60 @@
 		editorEl?.focus();
 	}
 
+	function sameTriggerFields(a: ComposerTrigger | null, b: ComposerTrigger | null): boolean {
+		return (
+			a?.kind === b?.kind &&
+			a?.query === b?.query &&
+			a?.node === b?.node &&
+			a?.start === b?.start
+		);
+	}
+
+	function sameTrigger(a: ComposerTrigger | null, b: ComposerTrigger | null): boolean {
+		return (
+			sameTriggerFields(a, b) &&
+			a?.caretRect.left === b?.caretRect.left &&
+			a?.caretRect.top === b?.caretRect.top
+		);
+	}
+
+	function cancelCaretMeasure() {
+		if (caretMeasureFrame) cancelAnimationFrame(caretMeasureFrame);
+		caretMeasureFrame = 0;
+		caretMeasureTrigger = null;
+	}
+
+	function measureCaretRect() {
+		caretMeasureFrame = 0;
+		const trigger = caretMeasureTrigger;
+		caretMeasureTrigger = null;
+		if (!trigger || !editorEl || !editorEl.contains(trigger.node)) return;
+		// Un trigger diverso o gia' chiuso non va misurato: l'ultimo sync ha
+		// gia' accodato il proprio frame.
+		if (!sameTriggerFields(trigger, lastTrigger)) return;
+		const range = document.createRange();
+		range.setStart(trigger.node, trigger.start);
+		range.setEnd(trigger.node, Math.min(trigger.node.length, trigger.start + 1));
+		const rect = range.getBoundingClientRect();
+		publishTrigger({ ...trigger, caretRect: { left: rect.left, top: rect.top } });
+	}
+
+	function scheduleCaretMeasure(trigger: ComposerTrigger) {
+		caretMeasureTrigger = trigger;
+		if (caretMeasureFrame) return;
+		caretMeasureFrame = requestAnimationFrame(measureCaretRect);
+	}
+
 	function publishTrigger(trigger: ComposerTrigger | null) {
 		// Il keyup delle frecce non cambia il trigger: ripubblicarlo ricrea la
 		// palette nel parent e riporta la selezione alla prima voce.
-		if (
-			trigger?.kind === lastTrigger?.kind &&
-			trigger?.query === lastTrigger?.query &&
-			trigger?.node === lastTrigger?.node &&
-			trigger?.start === lastTrigger?.start &&
-			trigger?.caretRect.left === lastTrigger?.caretRect.left &&
-			trigger?.caretRect.top === lastTrigger?.caretRect.top
-		) return;
+		if (sameTrigger(trigger, lastTrigger)) return;
+		if (!trigger) cancelCaretMeasure();
 		lastTrigger = trigger;
 		onTriggerChange?.(trigger);
 	}
 
-	function sync() {
+	function sync(notify = true) {
 		if (!editorEl) return;
 		// Solo presenza di testo, senza concatenare l'intera bozza a ogni tasto:
 		// `textContent` su un prompt lungo copiava tutto il testo piu' volte.
@@ -1632,9 +1681,22 @@
 			if (!hasBadge && editorEl.innerHTML) editorEl.innerHTML = '';
 			isBlank = !hasBadge;
 		}
-		onInput?.();
+		if (notify) onInput?.();
 
-		publishTrigger(readTrigger());
+		const trigger = readTrigger();
+		if (!trigger) {
+			cancelCaretMeasure();
+			publishTrigger(null);
+			return;
+		}
+		// Stessi campi: si conserva il rect gia' pubblicato finche' il frame
+		// non ne misura uno nuovo, cosi' la palette non salta a zero.
+		const announced =
+			sameTriggerFields(trigger, lastTrigger) && lastTrigger
+				? { ...trigger, caretRect: lastTrigger.caretRect }
+				: trigger;
+		publishTrigger(announced);
+		scheduleCaretMeasure(trigger);
 	}
 
 	export function dismissCurrentTrigger(trigger: { node: Text; start: number }): void {
@@ -1652,10 +1714,13 @@
 		const node = sel.anchorNode;
 		if (!node || node.nodeType !== Node.TEXT_NODE || !editorEl.contains(node)) return null;
 
-		const fullText = node.textContent ?? '';
+		const textNode = node as Text;
 		const offset = sel.anchorOffset;
 		const sliceStart = Math.max(0, offset - TRIGGER_LOOKBEHIND);
-		const before = fullText.slice(sliceStart, offset);
+		// Solo la finestra prima del caret: un prompt lungo in un unico nodo
+		// non viene piu' copiato per intero a ogni tasto.
+		const before = textNode.substringData(sliceStart, offset - sliceStart);
+		const previous = sliceStart > 0 ? textNode.substringData(sliceStart - 1, 1) : '';
 
 		let kind: ComposerTriggerKind | null = null;
 		let query = '';
@@ -1666,7 +1731,7 @@
 			if (
 				match.index === 0 &&
 				sliceStart > 0 &&
-				!/[\s\u00A0]/.test(fullText[sliceStart - 1] ?? '')
+				!/[\s\u00A0]/.test(previous)
 			) {
 				continue;
 			}
@@ -1681,18 +1746,14 @@
 			return null;
 		}
 
-		// Calcolo coordinate Range rettangolo del caret
-		const range = document.createRange();
-		range.setStart(node, start);
-		range.setEnd(node, start + 1);
-		const rect = range.getBoundingClientRect();
-
+		// Il rect del caret si misura nel frame successivo, una volta sola e
+		// dopo la mutazione del DOM; qui non si forza alcun layout.
 		return {
 			kind,
 			query,
-			node: node as Text,
+			node: textNode,
 			start,
-			caretRect: { left: rect.left, top: rect.top }
+			caretRect: { left: 0, top: 0 }
 		};
 	}
 
@@ -1728,13 +1789,40 @@
 		};
 	});
 
-	$effect(() => () => clearRecognizeTimer());
+	$effect(() => () => {
+		clearRecognizeTimer();
+		cancelCaretMeasure();
+	});
+
+	function readEditorPresence(el: HTMLElement) {
+		let content = false;
+		for (const child of el.childNodes) {
+			if (child.nodeType === Node.COMMENT_NODE || child.nodeType === Node.PROCESSING_INSTRUCTION_NODE) continue;
+			if (child.nodeType === Node.TEXT_NODE && (child.textContent?.length ?? 0) === 0) continue;
+			content = true;
+			break;
+		}
+		if (hasEditorContent !== content) hasEditorContent = content;
+		const badge = el.querySelector('.chat-badge') !== null;
+		if (hasEditorBadge !== badge) hasEditorBadge = badge;
+	}
+
+	$effect(() => {
+		const el = editorEl;
+		if (!el) return;
+		untrack(() => readEditorPresence(el));
+		if (typeof MutationObserver === 'undefined') return;
+		const observer = new MutationObserver(() => readEditorPresence(el));
+		observer.observe(el, { childList: true, characterData: true, subtree: true });
+		return () => observer.disconnect();
+	});
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	class="composer-editor-wrapper"
 	class:drag-over={dropActive}
+	class:has-content={hasEditorContent}
 	onmousedown={focusEditorFromPadding}
 >
 	{#if isBlank}
@@ -1753,6 +1841,7 @@
 		spellcheck="false"
 		class="composer-editable"
 		class:disabled
+		class:has-badge={hasEditorBadge}
 		oninput={handleInput}
 		onkeyup={handleKeyUp}
 		onclick={handleClick}
@@ -1761,7 +1850,7 @@
 			if (inlineFeatures && !isComposing && recognizeInline(true)) sync();
 			publishTrigger(null);
 		}}
-		onfocus={sync}
+		onfocus={() => sync(false)}
 		onpaste={handlePaste}
 		onkeydown={handleKeyDown}
 		ondragstart={handleDragStart}
@@ -1821,8 +1910,7 @@
 		user-select: none;
 	}
 
-	.composer-editor-wrapper:has(.composer-editable:not(:empty)) .editor-placeholder,
-	.composer-editor-wrapper:has(:global([data-kind])) .editor-placeholder {
+	.composer-editor-wrapper.has-content .editor-placeholder {
 		display: none !important;
 	}
 
@@ -1852,7 +1940,7 @@
 	   non ci sta nella riga da 24 px: con almeno un badge l'editor alza
 	   l'interlinea e la transizione accompagna il cambio di altezza quando
 	   il primo badge compare o l'ultimo sparisce (D006). */
-	.composer-editable:has(:global(.chat-badge)) {
+	.composer-editable.has-badge {
 		line-height: 32px;
 	}
 

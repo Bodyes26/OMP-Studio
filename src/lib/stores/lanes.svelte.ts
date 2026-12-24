@@ -62,6 +62,26 @@ function cloneLane(record: LaneRecord): LaneRecord {
 	return { ...record, openFiles: [...record.openFiles] };
 }
 
+/** Coalesce delle raffiche di modifiche: il disco vede solo l'ultimo stato. */
+const SAVE_COALESCE_MS = 100;
+
+function sameLaneValue(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (!Array.isArray(left) || !Array.isArray(right)) return false;
+	return left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
+/** Solo i campi cambiati: un patch identico non deve toccare il proxy ne' il disco. */
+function changedLanePatch(lane: LaneRecord, patch: LanePatch): Record<string, unknown> | null {
+	const changed: Record<string, unknown> = {};
+	for (const key of Object.keys(patch) as Array<keyof LanePatch>) {
+		const next = patch[key];
+		if (sameLaneValue((lane as unknown as Record<string, unknown>)[key], next)) continue;
+		changed[key] = key === 'openFiles' && Array.isArray(next) ? [...next] : next;
+	}
+	return Object.keys(changed).length > 0 ? changed : null;
+}
+
 function cloneProfile(profile: ProjectWorktreeProfile): ProjectWorktreeProfile {
 	return {
 		...profile,
@@ -101,6 +121,8 @@ class LaneStore {
 	private mutationGeneration = 0;
 	private persistedGeneration = 0;
 	private saveLoop: Promise<void> | null = null;
+	private quietTimer: ReturnType<typeof setTimeout> | null = null;
+	private quietWaiters: Array<() => void> = [];
 	private readonly reconciledProjects = new Set<string>();
 
 	constructor() {
@@ -395,6 +417,7 @@ class LaneStore {
 			this.persistedGeneration = this.mutationGeneration;
 			return Promise.resolve();
 		}
+		if (this.quietWaiters.length > 0) this.scheduleQuiet();
 		if (!this.saveLoop) {
 			const loop = this.drainSaves();
 			this.saveLoop = loop;
@@ -405,6 +428,31 @@ class LaneStore {
 				.catch(() => undefined);
 		}
 		return this.saveLoop;
+	}
+
+	private scheduleQuiet(): void {
+		if (this.quietTimer !== null) clearTimeout(this.quietTimer);
+		this.quietTimer = setTimeout(() => {
+			this.quietTimer = null;
+			const waiters = this.quietWaiters.splice(0);
+			for (const release of waiters) release();
+		}, SAVE_COALESCE_MS);
+	}
+
+	private waitQuiet(): Promise<void> {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.quietWaiters.push(resolve);
+		this.scheduleQuiet();
+		return promise;
+	}
+
+	private releaseQuiet(): void {
+		if (this.quietTimer !== null) {
+			clearTimeout(this.quietTimer);
+			this.quietTimer = null;
+		}
+		const waiters = this.quietWaiters.splice(0);
+		for (const release of waiters) release();
 	}
 
 	private async drainSaves(): Promise<void> {
@@ -423,6 +471,9 @@ class LaneStore {
 			}
 		}
 		while (this.persistedGeneration < this.mutationGeneration) {
+			// PERF-020: aspetta la fine della raffica prima di scrivere il file intero.
+			await this.waitQuiet();
+			if (this.persistedGeneration >= this.mutationGeneration) break;
 			const targetGeneration = this.mutationGeneration;
 			const document = serializeLaneStoreDocument(
 				$state.snapshot(this.lanes),
@@ -473,21 +524,22 @@ class LaneStore {
 			// Solo in memoria, fino al prossimo riepilogo dell'host: file aperti e
 			// stato visto restano di chi guarda, il registro e' della sua macchina.
 			const lane = remote.find((candidate) => candidate.laneId === targetLaneId);
-			if (lane) Object.assign(lane, patch);
+			if (lane) Object.assign(lane, changedLanePatch(lane, patch) ?? {});
 			return;
 		}
 		await this.init();
-		// Lo stato dell'agente non e' su disco: riscrivere lanes.json a ogni
-		// cambio di stato era solo I/O sprecato, e uno store in sola lettura
-		// non deve impedire di aggiornarlo in memoria.
-		const persisted = lanePatchTouchesPersistedFields(patch);
-		if (persisted) this.assertWritable();
 		const lane = this.lanes.find(
 			(candidate) => candidate.projectId === ownerProjectId && candidate.laneId === targetLaneId
 		);
 		if (!lane) throw new Error(m.lane_error_not_found_id({ id: targetLaneId }));
-		Object.assign(lane, patch);
-		if (patch.openFiles) lane.openFiles = [...patch.openFiles];
+		const changed = changedLanePatch(lane, patch);
+		if (!changed) return;
+		// Lo stato dell'agente non e' su disco: riscrivere lanes.json a ogni
+		// cambio di stato era solo I/O sprecato, e uno store in sola lettura
+		// non deve impedire di aggiornarlo in memoria.
+		const persisted = lanePatchTouchesPersistedFields(changed);
+		if (persisted) this.assertWritable();
+		Object.assign(lane, changed);
 		if (!persisted) return;
 		await this.persistMutation();
 	}
@@ -989,6 +1041,7 @@ class LaneStore {
 
 	async flush(): Promise<void> {
 		await this.init();
+		this.releaseQuiet();
 		await this.saveLoop;
 	}
 }

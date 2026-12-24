@@ -10,6 +10,11 @@ import {
 	DEFAULT_BACKGROUND_JOBS_SETTINGS,
 	parseBackgroundJobsSettings
 } from '../src/lib/stores/backgroundJobsHelpers.ts';
+import {
+	GIT_FETCH_FOCUS_MIN_INTERVAL_MS,
+	GIT_FETCH_MIN_INTERVAL_MS,
+	gitFetchDuePaths
+} from '../src/lib/stores/backgroundJobs.svelte.ts';
 
 describe('Background Jobs - Pure Decisions', () => {
 	describe('evaluateQuotaGate', () => {
@@ -281,5 +286,29 @@ describe('Background Jobs - Pure Decisions', () => {
 			assert.equal(parsed.jobs.gitFetch.enabled, true);
 			assert.equal(parsed.jobs.updateCheck.enabled, false);
 		});
+	});
+});
+
+describe('Cadenza del fetch Git al ritorno a fuoco (PERF-020)', () => {
+	it('con orologio finto: 90 s per repo al fuoco, 5 min al tick, il gesto forza', () => {
+		const start = 1_700_000_000_000;
+		const first = '/dev/progetto-uno';
+		const second = '/dev/progetto-due';
+		const lastFetchAt = new Map<string, number>([[first, start]]);
+		// Un alt-tab ravvicinato non rifetcha.
+		assert.deepEqual(gitFetchDuePaths([first], lastFetchAt, start + 89_999, 'focus'), []);
+		assert.deepEqual(gitFetchDuePaths([first], lastFetchAt, start + 90_000, 'focus'), [first]);
+		// Il comando esplicito dell'utente salta il minimo.
+		assert.deepEqual(gitFetchDuePaths([first], lastFetchAt, start + 1, 'manual'), [first]);
+		// Il tick periodico resta a cinque minuti.
+		assert.deepEqual(gitFetchDuePaths([first], lastFetchAt, start + 299_999, 'timer'), []);
+		assert.deepEqual(gitFetchDuePaths([first], lastFetchAt, start + GIT_FETCH_MIN_INTERVAL_MS, 'timer'), [first]);
+		// Il minimo e' per repository: uno appena letto non blocca l'altro.
+		lastFetchAt.set(second, start + 30_000);
+		assert.deepEqual(gitFetchDuePaths([first, second], lastFetchAt, start + 90_000, 'focus'), [first]);
+		assert.deepEqual(
+			gitFetchDuePaths([first, second], lastFetchAt, start + 90_000 + GIT_FETCH_FOCUS_MIN_INTERVAL_MS, 'focus'),
+			[first, second]
+		);
 	});
 });

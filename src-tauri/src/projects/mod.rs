@@ -1723,20 +1723,20 @@ pub async fn project_git_ignored(project_path: String) -> Result<Vec<String>, St
         .map_err(|error| task_error("project_git_ignored", error))
 }
 
+pub(crate) const IGNORED_ARGS: &[&str] = &[
+    "ls-files",
+    "-z",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+];
+
 pub(crate) fn git_ignored_sync(project_path: &str) -> Vec<String> {
-    let Some(out) = run_git(
-        project_path,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-        ],
-    ) else {
-        return Vec::new();
-    };
+    run_git(project_path, IGNORED_ARGS).as_deref().map(parse_ignored).unwrap_or_default()
+}
+
+pub(crate) fn parse_ignored(out: &[u8]) -> Vec<String> {
     out.split(|&b| b == 0)
         .filter_map(|raw| std::str::from_utf8(raw).ok())
         .map(|path| path.replace('\\', "/").trim_end_matches('/').to_string())

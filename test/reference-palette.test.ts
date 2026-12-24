@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
 import { branchStore } from '../src/lib/stores/branches.svelte.ts';
+import { i18n } from '../src/lib/i18n/i18n.svelte.ts';
 import {
+	prefetchReferencePalette,
 	referencePrefetchIdle,
 	referenceSuggestions,
 	extractSymbolsFromSource
@@ -383,6 +385,173 @@ describe('palette unificata dei riferimenti @', () => {
 		const touchedItem = touchedItems.find((item) => item.kind === 'file' && item.item.path === 'src/lib/Toccato.ts');
 		assert.ok(touchedItem && touchedItem.kind === 'file');
 		assert.equal(touchedItem.item.priority, 'touched');
+	});
+
+	it('riflette le mutazioni sul posto di transcript, task e progetto', async () => {
+		const userEntry = { id: 1, kind: 'user' as const, content: 'prima bozza', images: [] };
+		const assistantBlock = { type: 'text' as const, text: 'risposta iniziale' };
+		const assistantEntry = {
+			id: 2,
+			kind: 'assistant' as const,
+			blocks: [assistantBlock],
+			stopReason: 'stop'
+		};
+		const toolEntry = {
+			id: 3,
+			kind: 'tool' as const,
+			toolCallId: 'call-live',
+			toolName: 'bash',
+			args: { command: 'npm test' },
+			intent: 'Prima intenzione',
+			running: true,
+			startedAt: 1,
+			result: undefined as { isError: boolean; content: unknown[] } | undefined
+		};
+		const changedEntries = [userEntry, assistantEntry, toolEntry] as unknown as TranscriptEntry[];
+		const session = fakeSession(`${root}/a`, changedEntries);
+		await warm(session);
+		const baseline = await referenceSuggestions(session, 'prima', attachments, { refresh: false });
+		assert.ok(
+			baseline.some(
+				(item) => item.kind === 'reference' && item.category === 'message' && item.wire === '@ref:message:sess-a#1'
+			)
+		);
+
+		userEntry.content = 'testo aggiornato';
+		const userUpdated = await referenceSuggestions(session, 'aggiornato', attachments, { refresh: false });
+		assert.ok(
+			userUpdated.some(
+				(item) => item.kind === 'reference' && item.category === 'message' && item.wire === '@ref:message:sess-a#1'
+			)
+		);
+		const userOld = await referenceSuggestions(session, 'bozza', attachments, { refresh: false });
+		assert.ok(
+			!userOld.some(
+				(item) => item.kind === 'reference' && item.category === 'message' && item.wire === '@ref:message:sess-a#1'
+			)
+		);
+
+		assert.equal(assistantBlock.text, 'risposta iniziale');
+		assistantBlock.text = 'risposta aggiornata';
+		const assistantUpdated = await referenceSuggestions(session, 'aggiornata', attachments, { refresh: false });
+		assert.ok(
+			assistantUpdated.some(
+				(item) => item.kind === 'reference' && item.category === 'message' && item.wire === '@ref:message:sess-a#2'
+			)
+		);
+
+		toolEntry.intent = 'Nuova intenzione';
+		toolEntry.running = false;
+		toolEntry.result = { isError: true, content: [] };
+		const toolUpdated = await referenceSuggestions(session, 'Nuova', attachments, { refresh: false });
+		const toolItem = toolUpdated.find(
+			(item) => item.kind === 'reference' && item.category === 'tool' && item.wire === '@ref:tool:sess-a#call-live'
+		);
+		assert.ok(toolItem && toolItem.kind === 'reference');
+		assert.equal(toolItem.label, 'Nuova intenzione');
+
+		const taskA = taskStore.tasks.find((task) => task.id === 'task-a');
+		assert.ok(taskA);
+		taskA.prompt = 'Lavoro rinominato';
+		const taskUpdated = await referenceSuggestions(session, 'rinominato', attachments, { refresh: false });
+		const taskItem = taskUpdated.find(
+			(item) => item.kind === 'reference' && item.category === 'task' && item.wire === '@ref:task:task-a'
+		);
+		assert.ok(taskItem && taskItem.kind === 'reference');
+		assert.equal(taskItem.label, 'Lavoro rinominato');
+
+		const projectA = projectStore.projects.find((project) => project.id === 'p-a');
+		assert.ok(projectA);
+		projectA.label = 'Etichetta nuova';
+		const projectUpdated = await referenceSuggestions(session, 'Etichetta', attachments, { refresh: false });
+		const projectItem = projectUpdated.find(
+			(item) => item.kind === 'reference' && item.category === 'project' && item.wire === '@ref:project:p-a'
+		);
+		assert.ok(projectItem && projectItem.kind === 'reference');
+		assert.equal(projectItem.label, 'Etichetta nuova');
+		const taskHint = projectUpdated.find(
+			(item) => item.kind === 'reference' && item.category === 'task' && item.wire === '@ref:task:task-a'
+		);
+		assert.ok(taskHint && taskHint.kind === 'reference');
+		assert.equal(taskHint.hint, 'Etichetta nuova');
+	});
+
+	it('ripubblica il catalogo file quando la lettura in sottofondo termina dopo il debounce', async () => {
+		const session = fakeSession(`${root}/a`, entries());
+		await warm(session);
+		const before = await referenceSuggestions(session, 'composer', attachments, { refresh: false });
+		assert.ok(
+			before.some((item) => item.kind === 'file' && item.item.path === 'src/lib/Composer.svelte')
+		);
+
+		// Interno Tauri finto installato da beforeEach: qui si rallenta solo l'IPC dei file.
+		const internals = globals.__TAURI_INTERNALS__ as {
+			invoke: (cmd: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown>;
+		};
+		const originalInvoke = internals.invoke;
+		const realNow = Date.now;
+		let release: ((files: string[]) => void) | null = null;
+		scenario.files = ['src/lib/NuovoCatalogo.ts', 'docs/guida.md'];
+		internals.invoke = (cmd, args, options) => {
+			if (cmd !== 'project_files_list') return originalInvoke(cmd, args, options);
+			const { promise, resolve } = Promise.withResolvers<string[]>();
+			release = resolve;
+			return promise;
+		};
+		Date.now = () => realNow() + 20_000;
+		try {
+			const refreshing = prefetchReferencePalette(session);
+			const releaseRead = release;
+			assert.ok(releaseRead);
+			const stale = await referenceSuggestions(session, 'NuovoCatalogo', attachments, { refresh: false });
+			assert.ok(
+				!stale.some((item) => item.kind === 'file' && item.item.path === 'src/lib/NuovoCatalogo.ts')
+			);
+			releaseRead(scenario.files);
+			assert.equal(await refreshing, true);
+			const fresh = await referenceSuggestions(session, 'NuovoCatalogo', attachments, { refresh: false });
+			assert.ok(
+				fresh.some((item) => item.kind === 'file' && item.item.path === 'src/lib/NuovoCatalogo.ts')
+			);
+		} finally {
+			Date.now = realNow;
+			internals.invoke = originalInvoke;
+		}
+	});
+
+	it('ricostruisce i gruppi quando cambia la lingua', async () => {
+		const previousLocale = i18n.locale;
+		taskStore.tasks = [
+			task('task-a', `${root}/a`, 'Composer'),
+			task('task-b', `${root}/b`, 'Composer di B'),
+			task('task-empty', `${root}/a`, '')
+		] as unknown as typeof taskStore.tasks;
+		const session = fakeSession(`${root}/a`, entries());
+		i18n.locale = 'en';
+		try {
+			const english = await referenceSuggestions(session, '', attachments, { refresh: false });
+			const enTask = english.find(
+				(item) =>
+					item.kind === 'reference' &&
+					item.category === 'task' &&
+					item.wire === '@ref:task:task-empty'
+			);
+			assert.ok(enTask && enTask.kind === 'reference');
+			assert.equal(enTask.label, 'Untitled task');
+
+			i18n.locale = 'it';
+			const italian = await referenceSuggestions(session, '', attachments, { refresh: false });
+			const itTask = italian.find(
+				(item) =>
+					item.kind === 'reference' &&
+					item.category === 'task' &&
+					item.wire === '@ref:task:task-empty'
+			);
+			assert.ok(itTask && itTask.kind === 'reference');
+			assert.equal(itTask.label, 'Task senza titolo');
+		} finally {
+			i18n.locale = previousLocale;
+		}
 	});
 
 	it('estrae simboli dal sorgente aperto senza dipendere dall editor', () => {

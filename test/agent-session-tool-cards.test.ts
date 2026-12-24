@@ -127,6 +127,49 @@ describe('Card dei tool (S4-09)', () => {
 		assert.equal(after?.running, false);
 	});
 
+	it('fuori schermo tiene solo l ultimo parziale e lo scarica al ritorno o alla fine del tool', async () => {
+		const { session, client } = await openSession('/tmp/card-buffer');
+		session.setOnScreen(false);
+		client.emit({ type: 'agent_start' });
+		client.emit({ type: 'turn_start' });
+		client.emit({ type: 'tool_execution_start', toolCallId: 'b1', toolName: 'bash', args: { command: 'ls' } });
+		client.emit({
+			type: 'tool_execution_update',
+			toolCallId: 'b1',
+			toolName: 'bash',
+			partialResult: { content: [{ type: 'text', text: 'uno' }] }
+		});
+		client.emit({
+			type: 'tool_execution_update',
+			toolCallId: 'b1',
+			toolName: 'bash',
+			partialResult: { content: [{ type: 'text', text: 'due' }] }
+		});
+		assert.equal(toolCard(session, 'b1')?.result, undefined, 'fuori schermo il parziale non si applica subito');
+
+		session.setOnScreen(true);
+		assert.equal(
+			(toolCard(session, 'b1')?.result as { content: { text: string }[] } | undefined)?.content[0]?.text,
+			'due',
+			'al ritorno a schermo vale solo l ultimo parziale'
+		);
+
+		session.setOnScreen(false);
+		client.emit({
+			type: 'tool_execution_update',
+			toolCallId: 'b1',
+			toolName: 'bash',
+			partialResult: { content: [{ type: 'text', text: 'tre' }] }
+		});
+		client.emit({ type: 'tool_execution_end', toolCallId: 'b2', toolName: 'bash' });
+		assert.equal(
+			(toolCard(session, 'b1')?.result as { content: { text: string }[] } | undefined)?.content[0]?.text,
+			'tre',
+			'un tool_execution_end scarica subito i parziali in attesa'
+		);
+		await session.close();
+	});
+
 	it('il contesto di una card wait viva segue i subagenti, quella conclusa resta congelata', async () => {
 		const { session, client } = await openSession('/tmp/card-wait');
 		client.emit({ type: 'agent_start' });

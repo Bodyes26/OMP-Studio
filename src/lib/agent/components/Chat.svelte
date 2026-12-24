@@ -11,7 +11,7 @@
 	import type { SuggestionChipItem } from '#lib/stores/promptSuggestions.ts';
 	import { setContext, tick as svelteTick, onDestroy, untrack } from 'svelte';
 	import { chatReveal } from '../motion';
-	import { setAgentUiHooks, type BrowserPathRequest } from '../ui-context';
+	import { setAgentUiHooks, setChatOnScreen, type BrowserPathRequest } from '../ui-context';
 	import BrowserPathView from './BrowserPathView.svelte';
 	import { repeatRequest, reportRequest, type BrowserStep } from '../tools/browserPath';
 	import { IconArrowDown, IconArrowUp, IconAt, IconClose, IconUndo } from '#lib/icons.ts';
@@ -73,6 +73,7 @@
 	import QueueChips from './QueueChips.svelte';
 	import SubagentDrawer from './SubagentDrawer.svelte';
 	import SuggestionChips from './SuggestionChips.svelte';
+	import QuoteSelection from './QuoteSelection.svelte';
 	import Transcript from './Transcript.svelte';
 	import { RENDER_WINDOW } from '../transcriptWindow';
 	import {
@@ -92,7 +93,6 @@
 	import OriginCheckStrip from './OriginCheckStrip.svelte';
 	import MoveDecisionCard from './MoveDecisionCard.svelte';
 	import OutcomeRow from '#lib/ui/OutcomeRow.svelte';
-	import PhoneHandoffDialog from '#lib/remote/PhoneHandoffDialog.svelte';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 	import { remoteMessageId } from '#lib/remote/chatProjection.ts';
 	import {
@@ -203,6 +203,10 @@
 	$effect(() => {
 		session.setViewVisible(visible && settled);
 	});
+	$effect(() => {
+		session.setOnScreen(visible);
+	});
+	setChatOnScreen(() => visible);
 	// Arrivando su questa chat da un cambio di progetto partito da un
 	// composer, il fuoco passa al composer subito, senza aspettare
 	// l'assestamento: la chat lasciata e' nascosta e il tasto scritto appena
@@ -345,7 +349,9 @@
 	function openAsk() {
 		askMinimizedRequestId = null;
 	}
-	let currentFormDraft = $state<AskFormDraft | null>(null);
+	// Raw: la bozza e' immutabile e la sua identita' serve al modulo per
+	// riconoscere la propria modifica che ritorna.
+	let currentFormDraft = $state.raw<AskFormDraft | null>(null);
 
 	// Spostamento della chat (COM-005, COM-007, COM-008): la scheda decisione
 	// prende il posto del composer, gli esiti restano nel transcript. Lo stato
@@ -524,6 +530,10 @@
 	}
 
 	let lastScrollTop = 0;
+	/** Ultimo gesto dell'utente che puo' aver mosso lo scorrimento, inerzia compresa. */
+	let lastScrollGesture = 0;
+	const SCROLL_GESTURE_MS = 1500;
+	const FIND_GESTURE_MS = 60_000;
 	// Soglia in pixel per considerare l'utente "al fondo" (tolleranza subpixel e font scaling).
 	const SCROLL_THRESHOLD = 40;
 
@@ -633,7 +643,7 @@
 	let timelineMeasureFrame = 0;
 	let timelineThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Durante lo streaming l'altezza cresce a ogni frame: misurare la rotaia a ogni resize era lavoro di layout inutile. */
-	const STREAM_TIMELINE_MEASURE_MS = 140;
+	const STREAM_TIMELINE_MEASURE_MS = 400;
 	let timelineScrub: { point: ReadingPoint; index: number } | null = null;
 	let timelineScrubPointerId: number | null = null;
 	let timelineKeyIndex = 0;
@@ -708,7 +718,12 @@
 		return scrollEl.querySelector<HTMLElement>(`[data-entry-id="${entryId}"]`);
 	}
 
-	function markTarget(row: HTMLElement, mark: TimelineMark, open = false): HTMLElement | null {
+	function markTarget(
+		row: HTMLElement,
+		mark: TimelineMark,
+		open = false,
+		codeBlocks?: Map<HTMLElement, NodeListOf<HTMLElement>>
+	): HTMLElement | null {
 		if (mark.kind === 'answer') {
 			const details = row.querySelector('details');
 			if (details && open) details.open = true;
@@ -716,7 +731,12 @@
 			return row.querySelector<HTMLElement>('[data-ask-answer]');
 		}
 		if (mark.codeIndex !== undefined) {
-			return row.querySelectorAll<HTMLElement>('.markdown-wrap .code-block, .markdown-wrap .file-chips-block')[mark.codeIndex] ?? null;
+			let blocks = codeBlocks?.get(row);
+			if (!blocks) {
+				blocks = row.querySelectorAll<HTMLElement>('.markdown-wrap .code-block, .markdown-wrap .file-chips-block');
+				codeBlocks?.set(row, blocks);
+			}
+			return blocks[mark.codeIndex] ?? null;
 		}
 		return row;
 	}
@@ -746,6 +766,9 @@
 			byId.set(id, row);
 		}
 		const rowGeometries = new Map<number, { top: number; height: number }>();
+		// Un messaggio con molti blocchi di codice ha una tacca per blocco:
+		// l'elenco si cerca una volta per riga, non una per tacca.
+		const codeBlocks = new Map<HTMLElement, NodeListOf<HTMLElement>>();
 		const ratios = new Array<number>(marks.length).fill(0);
 		const loaded = new Set<number>();
 		const metrics: TimelineMetric[] = [];
@@ -767,7 +790,7 @@
 			const rowCenter = rowGeometry.top + rowGeometry.height / 2;
 			ratios[index] = Math.min(1, Math.max(0, rowCenter / scrollHeight));
 			loaded.add(index);
-			const target = markTarget(row, mark);
+			const target = markTarget(row, mark, false, codeBlocks);
 			if (!target) continue;
 			const rect = target.getBoundingClientRect();
 			const top = rect.top - scrollRect.top + scrollTop;
@@ -1372,6 +1395,10 @@
 			readingLocked = false;
 			pinned = true;
 			userScrolledUp = false;
+		} else if (currentScrollTop < lastScrollTop - 2 && pinned && Date.now() - lastScrollGesture > SCROLL_GESTURE_MS) {
+			// Nessuno ha scorso: e' il layout che si e' assestato (righe fuori
+			// vista misurate, chat appena tornata a schermo). Si resta in fondo.
+			requestScrollToBottom();
 		} else if (currentScrollTop < lastScrollTop - 2) {
 			if (distance >= scrollEl.clientHeight / 2) readingLocked = true;
 			// Solo se lo scroll si muove effettivamente verso l'alto l'utente ha deciso
@@ -1494,8 +1521,19 @@
 	// restano attivi finche' la chat e' a schermo, anche ad agente fermo.
 	const IDLE_RESUME_MS = 10_000;
 	let lastInteraction = Date.now();
-	function markInteraction() {
+	function markInteraction(event?: Event) {
 		lastInteraction = Date.now();
+		// La barra Trova del motore (WebView2) sposta la pagina senza altri eventi:
+		// i suoi salti valgono come scorrimento voluto.
+		if (event instanceof KeyboardEvent && (event.key === 'F3' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f'))) {
+			lastScrollGesture = lastInteraction + FIND_GESTURE_MS;
+			return;
+		}
+		// Un gesto che puo' scorrere la conversazione: rotella, tocco, tasti o
+		// barra trascinata. Scrivere nel composer o cambiare corsia non lo e'.
+		if (!(event?.target instanceof Node) || !readingEl?.contains(event.target)) return;
+		if (event.type === 'pointermove' && !(event as PointerEvent).buttons) return;
+		lastScrollGesture = Math.max(lastScrollGesture, lastInteraction);
 	}
 	$effect(() => {
 		if (!visible) return;
@@ -1804,9 +1842,7 @@
 	class="chat-surface"
 	class:task-home={home}
 	class:show-board={home && boardOpen && homeTasks.length > 0}
-	style:visibility={visible ? 'visible' : 'hidden'}
-	style:content-visibility={visible ? 'visible' : 'hidden'}
-	style:pointer-events={visible ? 'auto' : 'none'}
+	class:off-screen={!visible}
 	style:position="absolute"
 	style:inset="0"
 >
@@ -1885,6 +1921,7 @@
 			class="chat-content-container"
 			class:readable={readableColumn}
 		>
+			<QuoteSelection />
 			<Transcript {session} {visible} {historyStart} onPage={pageHistory} onTimelineMarks={receiveTimelineMarks} />
 			{#if session.originCheck}
 				<OriginCheckStrip check={session.originCheck} />
@@ -1959,9 +1996,10 @@
 				{#if timelineMarks.length > 0}
 					<div class="timeline-marks">
 						{#each timelineMarks as mark, index (`${mark.entryId}:${mark.kind}:${mark.codeIndex ?? ''}`)}
-							{@const ratio = tickRatio(index)}
+							<!-- Mentre il testo cresce ogni tacca si sposta di frazioni di pixel:
+							     col decimo di percento cambiano solo quelle che si muovono davvero. -->
 							<i
-								style:top={`${ratio * 100}%`}
+								style:top={`${Math.round(tickRatio(index) * 1000) / 10}%`}
 								class:user-tick={mark.kind === 'user' || mark.kind === 'answer'}
 								class:block-tick={mark.kind === 'code' || mark.kind === 'activity'}
 								class:ask-tick={mark.kind === 'ask'}
@@ -2083,6 +2121,7 @@
 			{/if}
 			{#snippet trayDock()}
 				<ComposerTray
+					{visible}
 					quota={quotaInfo}
 					phases={session.todoPhases}
 					reminder={session.todoReminder}
@@ -2240,12 +2279,14 @@
 	{/if}
 
 	{#if handoffMessageId}
-		<PhoneHandoffDialog
-			projectId={session.hostProjectId}
-			laneId={session.laneId ?? 'main'}
-			messageId={handoffMessageId}
-			onClose={() => (handoffMessageId = null)}
-		/>
+		{#await import('#lib/remote/PhoneHandoffDialog.svelte') then { default: PhoneHandoffDialog }}
+			<PhoneHandoffDialog
+				projectId={session.hostProjectId}
+				laneId={session.laneId ?? 'main'}
+				messageId={handoffMessageId}
+				onClose={() => (handoffMessageId = null)}
+			/>
+		{/await}
 	{/if}
 </div>
 
@@ -2259,6 +2300,19 @@
 		min-width: 0;
 		overflow: hidden;
 		position: relative;
+	}
+	/* Chat montata ma non a schermo. `visibility` e `pointer-events` si
+	   ereditano: cambiarle ricalcolava lo stile di ogni nodo della chat lasciata
+	   e di quella aperta. Il contenuto saltato non si disegna, non prende il
+	   fuoco e non riceve clic; il ritaglio toglie anche lo sfondo (PERF-020). */
+	.chat-surface.off-screen {
+		content-visibility: hidden;
+		clip-path: inset(100%);
+	}
+	@supports not (content-visibility: hidden) {
+		.chat-surface.off-screen {
+			visibility: hidden;
+		}
 	}
 	.chat-surface.task-home {
 		overflow-y: auto;

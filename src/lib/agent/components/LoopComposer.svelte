@@ -29,6 +29,7 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { tick, untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
+	import { documentVisible } from './activityVisibility.svelte';
 
 	let { session, visible = true } = $props<{ session: AgentSession; visible?: boolean }>();
 
@@ -54,13 +55,16 @@
 	// A turno in corso il primo giro diventerebbe uno steer: si avvia a agente fermo.
 	const canStart = $derived(Boolean(draft && preview && draft.prompt.trim() && !session.isStreaming));
 
-	// Orologio del pannello: solo mentre il loop e' vivo.
+	// Orologio del pannello: solo mentre il loop e' vivo e la corsia e' visibile.
+	// Nascosto si ferma; al ritorno riporta subito l'ora corrente.
 	let now = $state(Date.now());
 	$effect(() => {
 		if (!active) {
 			now = Date.now();
 			return;
 		}
+		if (!visible || !documentVisible()) return;
+		now = Date.now();
 		const timer = window.setInterval(() => (now = Date.now()), 1000);
 		return () => window.clearInterval(timer);
 	});

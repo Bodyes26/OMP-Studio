@@ -7,7 +7,7 @@
 	// resa statica (senza animazioni) per messaggi conclusi e storici.
 	// Tipografia della prosa a 15px / 28px (DESIGN §7.14).
 	import { onDestroy, untrack } from 'svelte';
-	import { agentUiHooks } from '../ui-context';
+	import { agentUiHooks, chatOnScreen } from '../ui-context';
 	import { IncrementalMarkdownLexer, lexMarkdown, lexMarkdownInline, lexMarkdownStreaming, type Token, type Tokens } from '../markdown';
 	import { announcementText, parseReveal, splitSentences, type RevealBlock, type RevealResult } from '../reveal';
 	import type { AssistantEntry, Block } from '../session.svelte';
@@ -32,6 +32,7 @@
 	} = $props();
 
 	const hooks = agentUiHooks();
+	const onScreen = chatOnScreen();
 
 	function handleMessageMenu(event: MouseEvent) {
 		if (!hooks.handoffToPhone || !(hooks.canHandoffToPhone?.() ?? true)) return;
@@ -56,8 +57,13 @@
 	);
 	const targetText = $derived(lastBlock?.type === 'text' ? lastBlock.text : '');
 
-	// Lexing con limite di frequenza a ~20 fps (48ms) per evitare ricalcoli inutili
+	// Lexing con limite di frequenza a ~20 fps (48ms) per evitare ricalcoli inutili.
+	// Un paragrafo lungo ancora aperto si rilessa tutto a ogni giro: la pausa
+	// cresce con il costo misurato, cosi' il testo non occupa mai piu' di un
+	// quarto del thread (PERF-020).
 	const STREAM_PARSE_INTERVAL_MS = 48;
+	const STREAM_PARSE_MAX_INTERVAL_MS = 400;
+	let parseInterval = STREAM_PARSE_INTERVAL_MS;
 	let throttledText = $state('');
 	let throttledTokens = $state<Token[] | null>(null);
 	let lastParseTime = 0;
@@ -85,6 +91,12 @@
 	}
 
 	const scheduler = new RevealScheduler();
+	/** Unita' arrivate a chat nascosta: compaiono gia' ferme, senza rivelarsi tutte insieme. */
+	let staticUnits = $state(0);
+	let staticKey = '';
+	let suspended = false;
+	/** Al ritorno a schermo cio' che e' gia' arrivato non si annuncia: si riparte dalle frasi nuove. */
+	let skipAnnounced = false;
 
 	// Chiave dell'ultimo blocco di testo visto in streaming: serve agli annunci
 	// per frasi, che non devono rileggere lo storico ne' ogni singolo token.
@@ -213,11 +225,47 @@
 	$effect(() => {
 		const key = `${entry.id}:${lastBlockIndex}`;
 		const streamingText = isStreamingLastText;
+		// Chat nascosta: il testo in arrivo non si legge nemmeno, cosi' i
+		// frammenti non fanno ripartire l'effetto. Si riallinea al ritorno.
+		if (!onScreen() && streamingText) {
+			clearThrottleTimer();
+			scheduler.suspend();
+			suspended = true;
+			return;
+		}
 		const text = targetText;
 		// Cache e scheduler sono uscite dell'effetto: rileggerle lo farebbe
 		// ripartire con i nuovi array a ogni passaggio (effect_update_depth_exceeded).
-		untrack(() => applyText(key, text, streamingText));
+		untrack(() => {
+			if (staticKey !== key) {
+				staticKey = key;
+				staticUnits = 0;
+			}
+			if (suspended) throttledTokens = null;
+			applyText(key, text, streamingText);
+			if (!onScreen()) {
+				scheduler.suspend();
+			} else if (suspended) {
+				staticUnits = scheduler.catchUp();
+				skipAnnounced = true;
+			}
+			suspended = false;
+		});
 	});
+
+	function parseStreaming(key: string, text: string) {
+		const started = performance.now();
+		throttledText = text;
+		throttledTokens = lexStreaming(key, text);
+		revealParsedText = text;
+		revealParsedTokens = throttledTokens;
+		scheduler.update(key, text, true, throttledTokens);
+		lastParseTime = performance.now();
+		parseInterval = Math.min(
+			STREAM_PARSE_MAX_INTERVAL_MS,
+			Math.max(STREAM_PARSE_INTERVAL_MS, (lastParseTime - started) * 4)
+		);
+	}
 
 	function applyText(key: string, targetText: string, isStreamingLastText: boolean) {
 		if (!isStreamingLastText) {
@@ -234,27 +282,17 @@
 		const now = performance.now();
 		const elapsed = now - lastParseTime;
 
-		if (elapsed >= STREAM_PARSE_INTERVAL_MS || !throttledTokens) {
+		if (elapsed >= parseInterval || !throttledTokens) {
 			clearThrottleTimer();
-			throttledText = targetText;
-			throttledTokens = lexStreaming(key, targetText);
-			revealParsedText = targetText;
-			revealParsedTokens = throttledTokens;
-			lastParseTime = now;
-			scheduler.update(key, throttledText, true, throttledTokens ?? undefined);
+			parseStreaming(key, targetText);
 		} else {
 			clearThrottleTimer();
 			const timerKey = key;
 			throttleTimer = window.setTimeout(() => {
 				throttleTimer = null;
 				if (timerKey !== `${entry.id}:${lastBlockIndex}`) return;
-				throttledText = targetText;
-				throttledTokens = lexStreaming(timerKey, targetText);
-				revealParsedText = throttledText;
-				revealParsedTokens = throttledTokens;
-				lastParseTime = performance.now();
-				scheduler.update(timerKey, throttledText, true, throttledTokens ?? undefined);
-			}, STREAM_PARSE_INTERVAL_MS - elapsed);
+				parseStreaming(timerKey, targetText);
+			}, parseInterval - elapsed);
 		}
 	}
 
@@ -286,6 +324,11 @@
 			announceKey = key;
 			announcedCount = 0;
 			announced = '';
+		}
+		if (skipAnnounced) {
+			skipAnnounced = false;
+			announcedCount = Math.max(announcedCount, complete);
+			return;
 		}
 		if (complete <= announcedCount) return;
 		const delta = announcementText(parsed.units, announcedCount, complete);
@@ -360,7 +403,7 @@
 																<div class="item-content">
 																	{#each vis as u, ui (u.index)}
 																		{#if ui > 0}{' '}{/if}
-																		<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
+																		<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 																	{/each}
 																</div>
 															</li>
@@ -384,7 +427,7 @@
 																<div class="item-content">
 																	{#each vis as u, ui (u.index)}
 																		{#if ui > 0}{' '}{/if}
-																		<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
+																		<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 																	{/each}
 																</div>
 															</li>
@@ -394,13 +437,13 @@
 											{/if}
 										{:else if seg.block.kind === 'code'}
 											{#if seg.block.units[0].index < scheduler.revealedCount}
-												<div class="rv-lift">
+												<div class:rv-lift={seg.block.units[0].index >= staticUnits}>
 													<CodeBlock lang={seg.block.lang} text={seg.block.units[0].text} />
 												</div>
 											{/if}
 										{:else if seg.block.kind === 'table' || seg.block.kind === 'blockquote'}
 											{#if seg.block.units[0].index < scheduler.revealedCount}
-												<div class="rv-lift">
+												<div class:rv-lift={seg.block.units[0].index >= staticUnits}>
 													<Markdown tokens={lexMarkdown(seg.block.units[0].text)} />
 												</div>
 											{/if}
@@ -415,7 +458,7 @@
 												>
 													{#each vis as u, ui (u.index)}
 														{#if ui > 0}{' '}{/if}
-														<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
+														<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 													{/each}
 												</svelte:element>
 											{/if}
@@ -427,7 +470,7 @@
 												<p class="paragraph">
 													{#each vis as u, ui (u.index)}
 														{#if ui > 0}{' '}{/if}
-														<span class="rv-blur"><MarkdownInline tokens={inlineTokens(u.text)} /></span>
+														<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
 													{/each}
 												</p>
 											{/if}

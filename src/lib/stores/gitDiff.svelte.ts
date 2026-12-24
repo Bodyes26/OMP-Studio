@@ -1,20 +1,15 @@
 import { invoke } from '#lib/backend/ipc.ts';
 import { pathKey } from '#lib/utils/paths.ts';
 import { projectStore } from './projects.svelte.ts';
-import { gitStateStore } from './gitState.svelte.ts';
+import { gitStateStore, type GitStatusRefreshDetail } from './gitState.svelte.ts';
+
+export type { GitStatusRefreshDetail };
 
 export interface GitDiffStats {
 	additions: number;
 	deletions: number;
 	files: number;
 	isRepo: boolean;
-}
-
-export interface GitStatusRefreshDetail {
-	projectPath?: string;
-	/** Macchina che ha prodotto il cambiamento: stesso percorso su due copie
-	 * sono due stati diversi (R-MI-45). */
-	machine?: string;
 }
 
 const CACHE_TTL_MS = 5_000;
@@ -55,6 +50,11 @@ class GitDiffStore {
 		// Lo stato unico e' la fonte: senza questo la tessera resterebbe ferma
 		// fino alla scadenza mentre il pannello Git mostra gia' il nuovo stato.
 		gitStateStore.markStale(projectPath);
+	}
+
+	/** Lo stato del repository e' gia' stato riletto: si prende quello. */
+	markSharedFresh(projectPath: string): void {
+		this.updatedAt.delete(pathKey(projectPath));
 	}
 
 	/** Marca obsoleti tutti i progetti tranne quello indicato. */

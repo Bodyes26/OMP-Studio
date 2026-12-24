@@ -39,9 +39,8 @@
 	import ProjectPicker from '#lib/components/ProjectPicker.svelte';
 	import ProjectRelink from '#lib/components/ProjectRelink.svelte';
 	import GitPanel from '#lib/components/GitPanel.svelte';
-	import DiagramViewer from '#lib/components/DiagramViewer.svelte';
 	import { confirmDiagram } from '#lib/diagramAck.ts';
-	import PreviewViewer from '#lib/components/PreviewViewer.svelte';
+	import AlertBanner from '#lib/components/AlertBanner.svelte';
 	import type UpdateWindowSurface from '#lib/components/updates/UpdateWindow.svelte';
 	import type SettingsModalSurface from '#lib/components/settings/SettingsModal.svelte';
 	import AutomationIndicator from '#lib/components/automations/AutomationIndicator.svelte';
@@ -58,7 +57,6 @@
 	import { copySwitchPlan, type CopySwitchDestination } from '#lib/agent/machineSwitch.ts';
 	import { beginTransit, endTransit, updateTransit } from '#lib/agent/machineTransit.ts';
 	import MachineTransitVeil from '#lib/components/MachineTransitVeil.svelte';
-	import AutomationsView from '#lib/components/automations/AutomationsView.svelte';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { presenceStore } from '#lib/automations/presence.svelte.ts';
 	import PresenceDialogs from '#lib/components/automations/PresenceDialogs.svelte';
@@ -92,7 +90,6 @@
 	import { inspection } from '#lib/agent/inspection.svelte.ts';
 	import PromptInspector from '#lib/agent/components/PromptInspector.svelte';
 	import { photoEditor } from '#lib/agent/photoEditor.svelte.ts';
-	import PhotoEditor from '#lib/agent/components/PhotoEditor.svelte';
 	import { chatReveal } from '#lib/agent/motion.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { fly } from 'svelte/transition';
@@ -118,8 +115,8 @@
 	import GitPreflightDialog from '#lib/components/machines/GitPreflightDialog.svelte';
 	import type { OutcomeSample } from '#lib/stores/machineAlerts.ts';
 	import type { DesktopHostSnapshot } from '#lib/backend/host.ts';
-	import { ensureTaskOnCopy, samePathLoose } from '#lib/stores/remoteQueue.ts';
-	import { loadCachedHosts, saveCachedHosts } from '#lib/stores/remoteHostCache.ts';
+	import { ensureTaskOnCopy } from '#lib/stores/remoteQueue.ts';
+	import { flushCachedHosts, loadCachedHosts, mergeCachedHosts, saveCachedHosts } from '#lib/stores/remoteHostCache.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { machineChoices, type MachineChoice, type MachineCopy } from '#lib/agent/machineChoice.ts';
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
@@ -253,13 +250,12 @@
 		sessionOpenItemsTracker,
 		type SessionOpenItems
 	} from '#lib/stores/sessionOpenItems.ts';
-	import LabPreview from '#lib/lab/LabPreview.svelte';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
 	import PreviewRenderHost from '#lib/prototype/PreviewRenderHost.svelte';
 	import { labApi } from '#lib/lab/api.ts';
 	import type { TerminalSessionInfo } from '#lib/terminal/terminal.ts';
 	import { invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
-	import { onMount, tick, untrack } from 'svelte';
+	import { flushSync, onMount, tick, untrack } from 'svelte';
 	import { resolveTaskBranchLane, deleteCreatedTaskBranch } from '#lib/lanes/taskBranchLaunch.ts';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
 	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
@@ -305,6 +301,8 @@
 	function openAutomations(runId?: string, machine: string = LOCAL_MACHINE) {
 		automationSessionId = null;
 		automationSession = null;
+		// Gesto esplicito: la superficie si carica subito, non attende la coda idle.
+		void automationsViewSurface.load();
 		automationsStore.open(undefined, machine);
 		if (runId) automationsStore.selectedRunId = runId;
 	}
@@ -530,6 +528,16 @@
 		const plan: Array<[string, Array<{ key: string; hostPath: string; tasks: StudioTask[] }>]> = [];
 		for (const [machine, snapshot] of Object.entries(linkStore.hosts)) {
 			if (snapshot.reduced) continue;
+			// Indice per percorso una volta per host: senza, ogni progetto filtrava
+			// l'intera coda dell'host (O(progetti x task), PERF-020).
+			const tasksByPath = new Map<string, StudioTask[]>();
+			const pathKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+			for (const task of snapshot.tasks) {
+				const key = pathKey(task.projectPath);
+				const bucket = tasksByPath.get(key);
+				if (bucket) bucket.push(task);
+				else tasksByPath.set(key, [task]);
+			}
 			const entries: Array<{ key: string; hostPath: string; tasks: StudioTask[] }> = [];
 			for (const project of projectStore.projects) {
 				if (project.machineId !== machine || !project.canonicalProjectPath || !project.hostProjectId) continue;
@@ -538,7 +546,7 @@
 				entries.push({
 					key: normalizeProjectPath(project.canonicalProjectPath).toLowerCase(),
 					hostPath,
-					tasks: snapshot.tasks.filter((task) => samePathLoose(task.projectPath, hostPath))
+					tasks: tasksByPath.get(pathKey(hostPath)) ?? []
 				});
 			}
 			plan.push([machine, entries]);
@@ -564,14 +572,22 @@
 
 	// Ultimo riepilogo di ogni macchina, per riaprire Studio con l'altra spenta
 	// e ritrovare le sue tessere (R-MI-11) e le code su cui lasciare task (R-MI-15).
-	$effect(() => {
-		const hosts = $state.snapshot(linkStore.hosts);
-		untrack(() => void saveCachedHosts(hosts));
-	});
 	const cachedHostsApplied = new Set<string>();
 	let cachedHosts: Record<string, DesktopHostSnapshot> | null = null;
+	let cachedHostsReady = $state(false);
+	// PERF-020: si scrive solo dopo la lettura e l'applicazione iniziale, e
+	// mai togliendo le macchine ancora abbinate (un peer spento conserva la
+	// sua tessera).
 	$effect(() => {
-		if (!projectStore.ready) return;
+		const hosts = linkStore.hosts;
+		const peers = linkStore.status.peers;
+		// Senza chiave l'elenco delle macchine e' vuoto perche' illeggibile, non perche' revocato.
+		if (!cachedHostsReady || !linkStore.ready || linkStore.status.keyMissing) return;
+		const merged = mergeCachedHosts(hosts, cachedHosts, peers.map((peer) => peer.id));
+		untrack(() => void saveCachedHosts(merged));
+	});
+	$effect(() => {
+		if (!projectStore.ready || !linkStore.ready) return;
 		const peers = linkStore.status.peers.map((peer) => ({ id: peer.id, name: peer.name, online: peer.online }));
 		untrack(() => void (async () => {
 			cachedHosts ??= await loadCachedHosts();
@@ -594,6 +610,7 @@
 				cachedHostsApplied.delete(machine);
 				projectStore.removeRemoteMachine(machine);
 			}
+			if (!cachedHostsReady) cachedHostsReady = true;
 		})());
 	});
 	$effect(() => copySyncStore.start());
@@ -675,6 +692,18 @@
 	// niente dissolvenza; il fuoco del composer passa alla chat che compare.
 	let lastSwitchKey: string | null = null;
 	let lastSwitchProject: string | null = null;
+	/** Un tasto o un clic nel frame del cambio agisce sulla corsia nuova, non su quella ancora disegnata. */
+	function settleBeforeInput() {
+		if (projectSettle.settleForInput()) flushSync();
+	}
+	/** Dal cambio alla chat disegnata (PERF-020): l'assestamento arriva dopo il disegno. */
+	let endSwitchSpan: ((outcome?: string) => void) | null = null;
+	$effect(() => {
+		if (projectSettle.id !== projectStore.activeId) return;
+		if (projectSettle.laneId !== (projectStore.activeProject?.lane.laneId ?? null)) return;
+		endSwitchSpan?.();
+		endSwitchSpan = null;
+	});
 	$effect.pre(() => {
 		const projectId = projectStore.activeId;
 		const laneId = projectStore.activeProject?.lane.laneId ?? null;
@@ -688,8 +717,9 @@
 					kind === 'project' && focused instanceof Element && focused.closest('.chat-surface .composer-root') !== null
 				);
 				markSwitch(kind, !burst);
+				endSwitchSpan = perfSpan('switch', kind);
 			}
-			projectSettle.follow(projectId);
+			projectSettle.follow(projectId, laneId);
 		});
 		lastSwitchKey = key;
 		lastSwitchProject = projectId;
@@ -698,13 +728,25 @@
 	const settledProject = $derived(
 		projectSettle.id === projectStore.activeId ? projectStore.activeProject : null
 	);
-	const currentLaneSurface = $derived.by(() => {
-		const proj = projectStore.activeProject;
-		if (!proj) {
-			return laneSurfaceStore.getLaneSurface('', '');
+	/**
+	 * Corsia mostrata da albero, pannello Git e centro (PERF-020). Al cambio di
+	 * corsia restano su quella lasciata finche' la chat d'arrivo non e'
+	 * disegnata: rimontarli nello stesso istante faceva aspettare la chat.
+	 */
+	let shownLane: { projectId: string; lane: Project['lane'] } | null = null;
+	const settledLane = $derived.by(() => {
+		const project = settledProject;
+		if (!project) return null;
+		if (projectSettle.laneId === project.lane.laneId || shownLane?.projectId !== project.id) {
+			shownLane = { projectId: project.id, lane: project.lane };
 		}
-		return laneSurfaceStore.getLaneSurface(proj.id, proj.lane.laneId);
+		return shownLane.lane;
 	});
+	const currentLaneSurface = $derived(
+		settledProject && settledLane
+			? laneSurfaceStore.getLaneSurface(settledProject.id, settledLane.laneId)
+			: laneSurfaceStore.getLaneSurface('', '')
+	);
 	const diagramOpen = $derived(currentLaneSurface.surface === 'diagram');
 	const previewFile = $derived(currentLaneSurface.surface === 'preview' ? currentLaneSurface.previewFile : null);
 	const designOpen = $derived(currentLaneSurface.surface === 'design');
@@ -735,11 +777,12 @@
 	function openPreview(filePath: string, origin: string | null = null) {
 		const proj = projectStore.activeProject;
 		if (proj) {
+			void previewViewerSurface.load();
 			laneSurfaceStore.setLanePreview(proj.id, proj.lane.laneId, filePath, { origin });
 		}
 	}
 	let labCenterView = $state<'preview' | 'editor'>('preview');
-	const isLabLane = $derived(projectStore.activeProject?.lane.kind === 'lab');
+	const isLabLane = $derived((settledLane ?? projectStore.activeProject?.lane)?.kind === 'lab');
 	$effect.pre(() => {
 		const project = projectStore.activeProject;
 		modelSettingsStore.projectPath = project && !projectStore.isRemote(project)
@@ -864,12 +907,23 @@
 
 	// Caricamento immediato del terminale se una corsia visibile ha superficie 'terminal'
 	$effect(() => {
+		const settled = settledProject;
+		const shown = settledLane ?? settled?.lane;
 		for (const p of projectStore.projects) {
 			const mountedLanes = laneOrchestrator.getMountedLanes(p);
 			for (const lane of mountedLanes) {
-				const isLaneActive = p.id === projectStore.activeId && p.lane.laneId === lane.laneId;
-				const currentSurface = isLaneActive ? p.lane.surface : lane.surface;
-				if (lane.kind !== 'lab' && currentSurface === 'terminal') {
+				const isActiveProject = p.id === projectStore.activeId;
+				// PERF-020: la corsia attiva in transizione aspetta il settle, cosi'
+				// il chunk non parte nel tick del clic.
+				if (isActiveProject && p.id === settled?.id && lane.laneId === shown?.laneId) {
+					if (shown && shown.kind !== 'lab' && shown.surface === 'terminal') {
+						void loadTerminal();
+						return;
+					}
+					continue;
+				}
+				if (isActiveProject && lane.laneId === p.lane.laneId) continue;
+				if (lane.kind !== 'lab' && lane.surface === 'terminal') {
 					void loadTerminal();
 					return;
 				}
@@ -966,6 +1020,78 @@
 		if (shortcutsModalStore.isOpen) {
 			shortcutsHelpModalEverOpened = true;
 			void loadShortcutsHelpModal();
+		}
+	});
+
+	/**
+	 * PERF-020: un solo schema per le superfici rare. Al fallimento la promessa
+	 * si azzera e resta `failed`, cosi' il retry riprova davvero lo stesso
+	 * import() invece di riusare per sempre il rifiuto; il segnaposto nomina
+	 * l'errore con riprova finche' il chunk non arriva.
+	 */
+	type LazySurface<T> = {
+		readonly component: T | null;
+		readonly failed: boolean;
+		load: () => Promise<void>;
+		retry: () => Promise<void>;
+	};
+
+	function createLazySurface<T>(importer: () => Promise<{ default: T }>): LazySurface<T> {
+		let component = $state<T | null>(null);
+		let failed = $state(false);
+		let pending: Promise<void> | null = null;
+		function load(): Promise<void> {
+			if (component) return Promise.resolve();
+			if (!pending) {
+				failed = false;
+				pending = importer()
+					.then((module) => {
+						component = module.default;
+					})
+					.catch((error) => {
+						failed = true;
+						console.error('Caricamento superficie fallito:', error);
+					})
+					.finally(() => {
+						if (!component) pending = null;
+					});
+			}
+			return pending;
+		}
+		return {
+			get component() { return component; },
+			get failed() { return failed; },
+			load,
+			retry: () => load()
+		};
+	}
+
+	const diagramViewerSurface = createLazySurface(() => import('#lib/components/DiagramViewer.svelte'));
+	const previewViewerSurface = createLazySurface(() => import('#lib/components/PreviewViewer.svelte'));
+	const automationsViewSurface = createLazySurface(() => import('#lib/components/automations/AutomationsView.svelte'));
+	const photoEditorSurface = createLazySurface(() => import('#lib/agent/components/PhotoEditor.svelte'));
+	const labPreviewSurface = createLazySurface(() => import('#lib/lab/LabPreview.svelte'));
+
+	$effect(() => {
+		if (diagramOpen) void diagramViewerSurface.load();
+	});
+	$effect(() => {
+		if (previewFile) void previewViewerSurface.load();
+	});
+	$effect(() => {
+		if (automationsStore.opened) void automationsViewSurface.load();
+	});
+	$effect(() => {
+		if (photoEditor.active) void photoEditorSurface.load();
+	});
+	$effect(() => {
+		for (const p of projectStore.projects) {
+			for (const lane of laneOrchestrator.getMountedLanes(p)) {
+				if (lane.kind === 'lab' && lane.workspacePath && lane.labPrototypeId) {
+					void labPreviewSurface.load();
+					return;
+				}
+			}
 		}
 	});
 
@@ -1079,8 +1205,10 @@
 				project_id: payload.project_id
 			};
 			if (event === 'diagram://new') {
+				void diagramViewerSurface.load();
 				laneSurfaceStore.routeDiagramEvent({ ...common, mermaid: payload.mermaid ?? '' }, context, origin);
 			} else {
+				void previewViewerSurface.load();
 				laneSurfaceStore.routePreviewEvent(
 					{ ...common, file_path: payload.file_path ?? '', snapshot: payload.snapshot, design_id: payload.design_id, render: payload.render },
 					context,
@@ -1654,10 +1782,55 @@
 	// richiesta di attenzione.
 	let runtimeStructuralDigest = '';
 	let runtimeActivityDigest = '';
+	let runtimeVisible = false;
 	let runtimeBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 	$effect(() => {
 		const companionVisible = companionStore.isCompanionVisible;
+		const remoteActive = remoteStore.status.enabled && remoteStore.status.paired;
+		// PERF-020: a finestra nascosta e senza telefono non si costruisce nulla;
+		// se serve solo la proiezione remota si fermano i campi che le servono.
+		if (!companionVisible && !remoteActive) {
+			if (runtimeBroadcastTimer) {
+				clearTimeout(runtimeBroadcastTimer);
+				runtimeBroadcastTimer = null;
+			}
+			runtimeStructuralDigest = '';
+			runtimeActivityDigest = '';
+			runtimeVisible = false;
+			return;
+		}
 		const companionProjects = projectStore.projects.filter((p) => !p.external);
+		if (!companionVisible) {
+			const runtimes: CompanionProjectRuntime[] = companionProjects.map((p) => {
+				const { provider, modelId } = resolveProjectRuntime(p);
+				const gate = automationGate(p.id);
+				const laneSession = registeredSessionFor(p);
+				const activity = laneSession?.activityLine;
+				const headsUp =
+					laneSession?.headsUp && !laneSession.isStreaming && !headsUpSeen.isSeen(laneSession.sessionId, laneSession.headsUp.text)
+						? laneSession.headsUp.text
+						: undefined;
+				return {
+					projectId: p.id,
+					provider,
+					modelId,
+					modelLabel: shortModelLabel(modelId),
+					canRunTask: gate.ready,
+					runBlockReason: gate.ready ? undefined : `${gate.detail} ${gate.hint}`.trim(),
+					activity: activity ? { ...activity } : undefined,
+					headsUp
+				};
+			});
+			companionStore.projectRuntimes = runtimes;
+			if (runtimeBroadcastTimer) {
+				clearTimeout(runtimeBroadcastTimer);
+				runtimeBroadcastTimer = null;
+			}
+			runtimeStructuralDigest = '';
+			runtimeActivityDigest = '';
+			runtimeVisible = false;
+			return;
+		}
 		const runtimes: CompanionProjectRuntime[] = companionProjects.map((p) => {
 			const { provider, modelId, credentialPin } = resolveProjectRuntime(p);
 			const gate = automationGate(p.id);
@@ -1707,29 +1880,24 @@
 			.map((r) => (r.activity ? `${r.activity.kind}:${r.activity.at}` : ''))
 			.join('|');
 
-		// Finestra nascosta: non si trasmette nulla e i digest si azzerano, cosi'
-		// alla riapertura il primo giro pubblica lo stato completo.
-		const remoteActive = remoteStore.status.enabled && remoteStore.status.paired;
-		if (remoteActive && !companionVisible) {
-			companionStore.projectRuntimes = runtimes;
-		}
-
-		if (!companionVisible) {
-			if (runtimeBroadcastTimer) {
-				clearTimeout(runtimeBroadcastTimer);
-				runtimeBroadcastTimer = null;
-			}
-			runtimeStructuralDigest = '';
-			runtimeActivityDigest = '';
-			return;
-		}
-
 		const structuralChanged = structural !== runtimeStructuralDigest;
 		const activityChanged = activityOnly !== runtimeActivityDigest;
 		if (!structuralChanged && !activityChanged) return;
-		runtimeStructuralDigest = structural;
-		runtimeActivityDigest = activityOnly;
 
+		const publish = (broadcast: boolean) => {
+			runtimeStructuralDigest = structural;
+			runtimeActivityDigest = activityOnly;
+			companionStore.publishProjectRuntimes(runtimes);
+			// Un solo invio dei runtime: `broadcastState` qui manda il resto.
+			if (broadcast) companionStore.broadcastState(false);
+		};
+		// Al ritorno a vista si pubblica subito, senza attendere il throttle;
+		// gli aggiornamenti successivi restano limitati a 250 ms/1 s.
+		if (!runtimeVisible) {
+			runtimeVisible = true;
+			publish(true);
+			return;
+		}
 		// Throttle a valle: l'ultimo valore vince sempre, gli intermedi si
 		// scartano. La sola riga di attivita' cambia a ogni tool e vale un
 		// secondo di attesa; uno stato o un modello diverso e' un cambio che
@@ -1737,8 +1905,8 @@
 		if (runtimeBroadcastTimer) clearTimeout(runtimeBroadcastTimer);
 		runtimeBroadcastTimer = setTimeout(() => {
 			runtimeBroadcastTimer = null;
-			companionStore.publishProjectRuntimes(runtimes);
-			companionStore.broadcastState();
+			// L'attivita' non cambia progetti/attenzioni: si manda solo il runtime.
+			publish(structuralChanged);
 		}, structuralChanged ? 250 : 1000);
 
 		return () => {
@@ -1959,6 +2127,7 @@
 				'Studio is showing another machine copy of this project; Maurizio switches copy in Studio, then present again'
 			);
 		}
+		void previewViewerSurface.load();
 		laneSurfaceStore.setLanePreview(projectId, laneId, filePath);
 		await enterCopy(projectId, { laneId });
 	}
@@ -4415,6 +4584,14 @@
 		void autoDispatchEpoch;
 		const candidates: AutoDispatchCandidate[] = [];
 		for (const project of projectStore.projects) {
+			// PERF-020: progetti remoti/senza cartella non possono avviare nulla;
+			// con auto-avvio spento serve almeno un task programmato, e per
+			// saperlo bastano struttura/stato della coda (non il testo).
+			if (projectStore.isRemote(project) || !project.canonicalProjectPath) continue;
+			if (!project.autoDispatch) {
+				const key = normalizeProjectPath(project.canonicalProjectPath).toLowerCase();
+				if (!taskStore.tasks.some((task) => task.projectPath === key && task.schedule !== undefined)) continue;
+			}
 			const candidate = autoDispatchCandidateFor(project);
 			if (candidate) candidates.push(candidate);
 		}
@@ -4515,21 +4692,22 @@
 	 * riaprono. Cosa scrivere lo decide `sessionOpenItemsTracker` (RV11-13…16).
 	 */
 	$effect(() => {
-		const proj = projectStore.activeProject;
-		if (!proj) return;
+		const proj = settledProject;
+		const lane = settledLane;
+		if (!proj || !lane) return;
 		// Una superficie nata su una chiave nuova si vede solo dal contatore.
 		void laneSurfaceStore.version;
-		const surface = laneSurfaceStore.getLaneSurface(proj.id, proj.lane.laneId);
+		const surface = laneSurfaceStore.getLaneSurface(proj.id, lane.laneId);
 		sessionOpenItemsTracker.observe({
 			projectId: proj.id,
-			laneId: proj.lane.laneId,
-			scope: openItemsScope(proj.machineId ?? LOCAL_MACHINE, proj.lane.laneId, proj.lane.workspacePath),
+			laneId: lane.laneId,
+			scope: openItemsScope(proj.machineId ?? LOCAL_MACHINE, lane.laneId, lane.workspacePath),
 			sessionId:
-				(proj.lane.surface === 'gui'
-					? registeredSessionFor(proj)?.sessionId
-					: terminalMeta[runtimeKey(proj)]?.sessionId) ?? null,
-			openFiles: [...proj.lane.openFiles],
-			activeFile: proj.lane.activeFile,
+				(lane.surface === 'gui'
+					? registeredSessionFor(proj, lane.laneId)?.sessionId
+					: terminalMeta[runtimeKey(proj, lane.laneId)]?.sessionId) ?? null,
+			openFiles: [...lane.openFiles],
+			activeFile: lane.activeFile,
 			previewFile: surface.surface === 'preview' ? surface.previewFile : null
 		});
 	});
@@ -5348,6 +5526,9 @@
 	 * barra e porta via la coda dalla vista.
 	 */
 	async function persistWorkBeforeQuit() {
+		// PERF-020: Cmd+Q arriva da exit-requested senza onCloseRequested; il
+		// testo in sospeso dell'editor dev'essere nel task prima dei salvataggi.
+		taskStore.flushEditorDrafts();
 		for (const p of projectStore.projects) {
 			if (!p.canonicalProjectPath) continue;
 			// Specchio di un progetto che vive su un'altra macchina (RV-F7): qui
@@ -5376,7 +5557,8 @@
 			projectStore.flushSave(),
 			laneStore.flush(),
 			settingsStore.flush(),
-			taskStore.flushGlobal()
+			taskStore.flushGlobal(),
+			flushCachedHosts()
 		]);
 	}
 
@@ -5675,18 +5857,23 @@
 	 */
 	async function checkSetupContract() {
 		try {
-			// I progetti salvati arrivano dal disco in modo asincrono: senza
-			// attendere, un utente con progetti vedrebbe il setup solo perché la
-			// lista è ancora vuota.
-			await Promise.all([projectStore.init(), laneStore.init()]);
-			const status = await setupFlow.readStatus();
+			// I progetti salvati arrivano dal disco in modo asincrono (S09): la
+			// decisione li attende, altrimenti un utente con progetti vedrebbe
+			// il setup solo perche' la lista e' ancora vuota. Stato e progresso
+			// non dipendono da progetti ne' da corsie e partono insieme (PERF-020).
+			const progressPromise = setupFlow.readProgress();
+			const [status] = await Promise.all([
+				setupFlow.readStatus(),
+				projectStore.init(),
+				laneStore.init()
+			]);
 			if (!status) return;
 			applyContractVersion(status);
 			// Il chip resta acceso anche per i soli avvisi non bloccanti (SET-021):
 			// è lì che finiscono, non in un'apertura automatica della finestra.
 			setupIncomplete = setupFlow.warnings.length > 0 || status.missing.length > 0;
 
-			const progress: SetupProgress | null = await setupFlow.readProgress();
+			const progress: SetupProgress | null = await progressPromise;
 			const blocked = setupFlow.blockingMissing.length > 0;
 			// Senza file di progresso si conta come concluso chi ha già passato il
 			// wizard di omp (`setupVersion` alla soglia): chi aggiorna Studio con omp
@@ -5770,6 +5957,84 @@
 		setupIncomplete = setupFlow.warnings.length > 0 || status.missing.length > 0;
 	}
 
+	/** Un giro di inattivita' del browser; WebKit non espone requestIdleCallback. */
+	function runWhenIdle(callback: () => void, timeoutMs = 250): void {
+		const idle = (window as Window & {
+			requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+		}).requestIdleCallback;
+		if (typeof idle === 'function') {
+			idle.call(window, () => callback(), { timeout: timeoutMs });
+		} else {
+			window.setTimeout(callback, 120);
+		}
+	}
+
+	// PERF-020: la prewarm della Companion costava una seconda webview mentre
+	// l'utente cominciava a usare la principale; ora parte solo dopo 4 s di
+	// quiete, o subito se il puntatore va sul comando Companion.
+	const COMPANION_QUIET_MS = 4000;
+	let lastUserActivityAt = performance.now();
+	let companionPrewarmTimer: number | null = null;
+	let companionPrewarmed = false;
+	let bootQueueCancelled = false;
+
+	function prewarmCompanion(): void {
+		if (companionPrewarmed) return;
+		companionPrewarmed = true;
+		if (companionPrewarmTimer !== null) {
+			window.clearTimeout(companionPrewarmTimer);
+			companionPrewarmTimer = null;
+		}
+		void invoke('companion_prewarm').catch(() => {});
+	}
+
+	function scheduleCompanionPrewarm(): void {
+		if (companionPrewarmed || bootQueueCancelled) return;
+		const quietLeft = Math.max(0, COMPANION_QUIET_MS - (performance.now() - lastUserActivityAt));
+		companionPrewarmTimer = window.setTimeout(() => {
+			companionPrewarmTimer = null;
+			if (companionPrewarmed || bootQueueCancelled) return;
+			if (performance.now() - lastUserActivityAt < COMPANION_QUIET_MS) {
+				scheduleCompanionPrewarm();
+				return;
+			}
+			prewarmCompanion();
+		}, Math.max(quietLeft, 50));
+	}
+
+	/** Coda idle sequenziale: un compito per giro, nell'ordine di probabilita' d'uso. */
+	function runBootIdleQueue(): void {
+		const jobs: Array<() => void | Promise<unknown>> = [
+			() => loadSettingsModal(),
+			() => loadQueueDrawer(),
+			() => loadEditor(),
+			() => loadTerminal(),
+			() => taskStore.loadRemainingProjects(),
+			() => laneStore.reconcileRemainingProjects(),
+			() => ompChangelogStore.checkStatus(),
+			() => loadUpdateWindow(),
+			() => loadShortcutsHelpModal(),
+			() => loadSetupExperience()
+		];
+		const next = (index: number): void => {
+			if (index >= jobs.length) {
+				scheduleCompanionPrewarm();
+				return;
+			}
+			runWhenIdle(() => {
+				if (bootQueueCancelled) return;
+				Promise.resolve()
+					.then(() => jobs[index]())
+					.catch(() => {})
+					.finally(() => {
+						// Il prossimo giro passa da runWhenIdle: nessun burst nello stesso tick.
+						next(index + 1);
+					});
+			});
+		};
+		next(0);
+	}
+
 	/**
 	 * Differisce compiti non critici all'avvio: partono quando la sessione
 	 * attiva e' pronta oppure dopo ~10s (il primo dei due).
@@ -5817,18 +6082,16 @@
 		// interroga `setup_status` che popola gia' la versione senza spawnare
 		// un processo `omp --version` separato a vuoto.
 		scheduleDeferredBootTask(() => {
-			void ompChangelogStore.checkStatus();
-			void loadEditor();
-			void loadTerminal();
-			void loadSettingsModal();
-			void loadSetupExperience();
-			void loadQueueDrawer();
-			void loadUpdateWindow();
-			void loadShortcutsHelpModal();
-			void taskStore.loadRemainingProjects();
-			void laneStore.reconcileRemainingProjects();
-			void invoke('companion_prewarm').catch(() => {});
+			runBootIdleQueue();
 		});
+
+		// Un gesto dell'utente rimanda la prewarm della Companion: 4 s di quiete.
+		const markUserActivity = () => {
+			lastUserActivityAt = performance.now();
+		};
+		for (const event of ['pointerdown', 'keydown', 'wheel'] as const) {
+			window.addEventListener(event, markUserActivity, { passive: true });
+		}
 
 		// Prefetch anticipato su pointerover per evitare latenza al click
 		const handlePointerOver = (e: PointerEvent) => {
@@ -5838,6 +6101,8 @@
 			} else if (target?.closest?.('.queue-chip')) {
 				void loadQueueDrawer();
 				void taskStore.loadRemainingProjects();
+			} else if (target?.closest?.('.companion-chip')) {
+				prewarmCompanion();
 			}
 		};
 		window.addEventListener('pointerover', handlePointerOver, { passive: true });
@@ -5854,10 +6119,18 @@
 		});
 		return () => {
 			disposed = true;
+			bootQueueCancelled = true;
+			if (companionPrewarmTimer !== null) {
+				window.clearTimeout(companionPrewarmTimer);
+				companionPrewarmTimer = null;
+			}
 			stopHost?.();
 			presenceStore.destroy();
 			automationsStore.destroy();
 			window.removeEventListener('pointerover', handlePointerOver);
+			for (const event of ['pointerdown', 'keydown', 'wheel'] as const) {
+				window.removeEventListener(event, markUserActivity);
+			}
 		};
 	});
 
@@ -5930,11 +6203,14 @@
 	const centerMin = $derived(effectiveLayout === 'vertical' ? panelBounds.topMin : panelBounds.centerMin);
 	const centerMax = $derived(effectiveLayout === 'vertical' ? panelBounds.topMax : panelBounds.centerMax);
 
-	// Solo per il progetto su cui ci si ferma (PERF-017).
+	// Solo per il progetto e la corsia su cui ci si ferma (PERF-017, PERF-020).
 	$effect(() => {
 		const p = settledProject;
-		const path = p?.lane.kind === 'git' && !p.external ? p.lane.workspacePath : null;
-		if (path) untrack(() => { void githubStore.loadUpstreamStatus(path); });
+		const lane = settledLane;
+		const path = p && lane?.kind === 'git' && !p.external ? lane.workspacePath : null;
+		if (path && !githubStore.wasUpstreamRefreshedRecently(path)) {
+			untrack(() => { void githubStore.loadUpstreamStatus(path); });
+		}
 	});
 
 	// Assicura .omp/preview.md alla prima attivazione del progetto nella sessione (ANT-001)
@@ -5980,10 +6256,11 @@
 	// stato della cartella precedente.
 	let gitAvailabilityKey = '';
 	$effect(() => {
-		const project = projectStore.activeProject;
-		const path = project?.lane.workspacePath ?? '';
-		if (!path) return;
-		const machine = project?.machineId ?? LOCAL_MACHINE;
+		const project = settledProject;
+		const lane = settledLane;
+		const path = lane?.workspacePath ?? '';
+		if (!project || !path) return;
+		const machine = project.machineId ?? LOCAL_MACHINE;
 		const key = `${machine}\u0000${path}`;
 		if (gitAvailabilityKey === key) return;
 		gitAvailabilityKey = key;
@@ -6458,6 +6735,8 @@
 </script>
 
 <svelte:window
+	onkeydowncapture={settleBeforeInput}
+	onpointerdowncapture={settleBeforeInput}
 	onkeydown={(event) => { restoringView = false; handleKeydown(event); }}
 	oninput={() => { restoringView = false; }}
 	onkeyup={(event) => {
@@ -6469,6 +6748,17 @@
 />
 
 <div class="app-layout">
+	{#snippet lazySurfaceError(retry: () => Promise<void>)}
+		<div class="lazy-surface-error">
+			<AlertBanner
+				variant="error"
+				title={m.surface_error_title()}
+				message={m.surface_error_desc()}
+				retryLabel={m.surface_error_retry()}
+				onRetry={retry}
+			/>
+		</div>
+	{/snippet}
 	<TopBar
 		onUsageClick={(anchor) => { usageAnchor = anchor ?? null; usageOpen = !usageOpen; }}
 		onNewProject={() => pickerOpen = true}
@@ -6808,9 +7098,10 @@
 						<ColumnPlaceholder kind="rows" />
 					{:else if settledProject}
 						{@const proj = settledProject}
+						{@const lane = settledLane ?? proj.lane}
 					{#key `${proj.id}:${proj.machineId ?? 'local'}`}
 					<ProjectScope machine={proj.machineId}>
-					{#if !proj.lane.workspacePath}
+					{#if !lane.workspacePath}
 						<div style="padding: var(--space-2); color: var(--ink-faint);">
 							{m.page_scratchpad_notice()}
 						</div>
@@ -6825,8 +7116,8 @@
 								onPromote={() => projectStore.promoteExternal(proj.id)}
 							/>
 						{:else}
-							{#key `${proj.id}:${proj.lane.laneId}:${proj.lane.workspacePath}`}
-								{@const usageRoot = proj.lane.workspacePath}
+							{#key `${proj.id}:${lane.laneId}:${lane.workspacePath}`}
+								{@const usageRoot = lane.workspacePath}
 								{@const usageSearch = symbolUsages.get(usageRoot, proj.machineId)}
 								{#if usageSearch}
 									<UsagesPanel
@@ -6838,12 +7129,12 @@
 								<!-- L'albero resta montato: chiudendo gli usi le cartelle sono come prima. -->
 								<div style:display={usageSearch ? 'none' : 'contents'}>
 								<FileTree
-									projectPath={proj.lane.workspacePath}
+									projectPath={lane.workspacePath}
 									name={proj.name}
 									onFileSelect={(file: string) => {
 										projectStore.openFile(proj.id, file);
 										closeActiveSurface();
-										if (proj.lane.kind === 'lab') {
+										if (lane.kind === 'lab') {
 											labCenterView = 'editor';
 										}
 									}}
@@ -6857,8 +7148,8 @@
 							{/key}
 						{/if}
 					{:else if leftSection === 'git'}
-						{#key `${proj.id}:${proj.lane.laneId}:${proj.lane.workspacePath}`}
-							{@const path = proj.canonicalProjectPath ?? proj.lane.workspacePath}
+						{#key `${proj.id}:${lane.laneId}:${lane.workspacePath}`}
+							{@const path = proj.canonicalProjectPath ?? lane.workspacePath}
 							{@const gate = queueGateFor(proj.id)}
 							{#snippet history(commits: CommitInfo[])}
 								{#if agentErrors[runtimeKey(proj)]}
@@ -6872,7 +7163,7 @@
 									onCommit={(hash) => { commitFocus = { hash, nonce: Date.now() }; }}
 									canAutomate={gate.ready}
 									automationReason={gate.label}
-									currentSessionId={(proj.lane.surface === 'gui'
+									currentSessionId={(lane.surface === 'gui'
 										? registeredSessionFor(proj)?.sessionId : terminalMeta[runtimeKey(proj)]?.sessionId) ?? null}
 									copies={sessionCopiesFor(proj)}
 									pendingSessionId={pendingResumeSessionId}
@@ -6881,8 +7172,8 @@
 							{/snippet}
 							{#if isGitAvailable}
 								<GitPanel
-									projectPath={proj.lane.workspacePath}
-									history={proj.lane.kind === 'lab' ? undefined : history}
+									projectPath={lane.workspacePath}
+									history={lane.kind === 'lab' ? undefined : history}
 									onOpenWorkingDiff={(p) => handleGitPanelDiff(p, 'working')}
 									onOpenCommitDiff={(p, hash) => handleGitPanelDiff(p, 'commit', hash)}
 									openCommitHash={commitFocus?.hash ?? null}
@@ -6890,7 +7181,7 @@
 									onOpenBranchDiff={(p, opts) =>
 										handleGitPanelDiff(p, opts?.baseRev ? 'base' : 'working', undefined, opts)}
 								/>
-							{:else if proj.lane.kind !== 'lab'}
+							{:else if lane.kind !== 'lab'}
 								{@render history([])}
 							{:else}
 								<div class="history-error">{m.git_no_repo()}</div>
@@ -6910,7 +7201,7 @@
 								void handleTerminalOpenFile(proj.id, relPath, null);
 								closeActiveSurface();
 							}}
-							agentBusy={proj.lane.agentState === 'working' || proj.lane.agentState === 'attention'}
+							agentBusy={lane.agentState === 'working' || lane.agentState === 'attention'}
 							onInitJournal={(storage) => void handleInitJournal(proj.id, storage)}
 						/>
 					{/if}
@@ -6972,7 +7263,14 @@
 					aria-labelledby={isLabLane ? 'lab-view-tab-editor' : undefined}
 				>
 				{#if automationsStore.opened}
-					<AutomationsView onClose={closeAutomations} onOpenSession={(id) => void openAutomationSession(id, automationsStore.machine)} />
+					{#if automationsViewSurface.component}
+						{@const AutomationsViewComponent = automationsViewSurface.component}
+						<AutomationsViewComponent onClose={closeAutomations} onOpenSession={(id) => void openAutomationSession(id, automationsStore.machine)} />
+					{:else if automationsViewSurface.failed}
+						{@render lazySurfaceError(automationsViewSurface.retry)}
+					{:else}
+						<ColumnPlaceholder kind="editor" />
+					{/if}
 				{:else if automationSessionId !== null}
 					<div class="automation-session">
 						<div class="automation-session-header">
@@ -7008,41 +7306,56 @@
 					<ColumnPlaceholder kind="editor" />
 				{:else if settledProject}
 					{@const active = settledProject}
+					{@const lane = settledLane ?? active.lane}
 					{#key `${active.id}:${active.machineId ?? 'local'}`}
 					{#snippet localPinHeader()}
-						<LocalViewPinControls projectId={active.id} laneId={active.lane.laneId} />
+						<LocalViewPinControls projectId={active.id} laneId={lane.laneId} />
 					{/snippet}
 					<ProjectScope machine={active.machineId}>
 					{#if diagramOpen}
-						<DiagramViewer
-							projectPath={active.lane.workspacePath ?? ''}
-							initialDiagram={currentLaneSurface.diagramPayload}
-							lastValid={currentLaneSurface.diagramLastValid ?? null}
-							onValid={(payload) => laneSurfaceStore.markDiagramValid(active.id, active.lane.laneId, payload)}
-							laneId={active.lane.laneId}
-							projectId={active.id}
-							origin={currentLaneSurface.diagramOrigin ?? null}
-							headerExtra={localPinHeader}
-							onClose={() => closeActiveSurface()}
-						/>
+						{#if diagramViewerSurface.component}
+							{@const DiagramViewerComponent = diagramViewerSurface.component}
+							<DiagramViewerComponent
+								projectPath={lane.workspacePath ?? ''}
+								initialDiagram={currentLaneSurface.diagramPayload}
+								lastValid={currentLaneSurface.diagramLastValid ?? null}
+								onValid={(payload) => laneSurfaceStore.markDiagramValid(active.id, lane.laneId, payload)}
+								laneId={lane.laneId}
+								projectId={active.id}
+								origin={currentLaneSurface.diagramOrigin ?? null}
+								headerExtra={localPinHeader}
+								onClose={() => closeActiveSurface()}
+							/>
+						{:else if diagramViewerSurface.failed}
+							{@render lazySurfaceError(diagramViewerSurface.retry)}
+						{:else}
+							<ColumnPlaceholder kind="editor" />
+						{/if}
 					{:else if previewFile}
-						<PreviewViewer
-							projectPath={active.lane.workspacePath ?? ''}
-							filePath={previewFile}
-							revision={currentLaneSurface.previewRevision}
-							origin={currentLaneSurface.previewOrigin ?? null}
-							headerExtra={localPinHeader}
-							onClose={() => closeActiveSurface()}
-						/>
+						{#if previewViewerSurface.component}
+							{@const PreviewViewerComponent = previewViewerSurface.component}
+							<PreviewViewerComponent
+								projectPath={lane.workspacePath ?? ''}
+								filePath={previewFile}
+								revision={currentLaneSurface.previewRevision}
+								origin={currentLaneSurface.previewOrigin ?? null}
+								headerExtra={localPinHeader}
+								onClose={() => closeActiveSurface()}
+							/>
+						{:else if previewViewerSurface.failed}
+							{@render lazySurfaceError(previewViewerSurface.retry)}
+						{:else}
+							<ColumnPlaceholder kind="editor" />
+						{/if}
 					{:else if designOpen}
 						{#if DesignSurface}
 							<SurfaceBoundary name="design">
 								<DesignSurface
-									projectPath={active.lane.workspacePath ?? ''}
+									projectPath={lane.workspacePath ?? ''}
 									designId={currentLaneSurface.designId}
 									revision={currentLaneSurface.designRevision}
 									onClose={() => closeActiveSurface()}
-									onDesignChange={(id: string) => laneSurfaceStore.rememberLaneDesign(active.id, active.lane.laneId, id)}
+									onDesignChange={(id: string) => laneSurfaceStore.rememberLaneDesign(active.id, lane.laneId, id)}
 								/>
 							</SurfaceBoundary>
 						{:else}
@@ -7051,9 +7364,9 @@
 					{:else if EditorComponent}
 						<SurfaceBoundary name="editor">
 							<EditorComponent
-								projectPath={active.lane.workspacePath ?? ''}
-								filePaths={active.lane.openFiles}
-								filePath={active.lane.activeFile}
+								projectPath={lane.workspacePath ?? ''}
+								filePaths={lane.openFiles}
+								filePath={lane.activeFile}
 								readOnly={Boolean(active.canonicalProjectPath && automationsStore.projectIsReserved(active.canonicalProjectPath, active.machineId ?? LOCAL_MACHINE))}
 								openFileRequest={terminalOpenRequest?.projectId === active.id ? terminalOpenRequest : null}
 								editorDiffRequest={editorDiffRequest}
@@ -7078,7 +7391,14 @@
 				{#if photoEditor.active || inspection.current}
 					<div class="composer-tool" transition:chatReveal={{duration:190,distance:5}}>
 						{#if photoEditor.active}
-							<PhotoEditor />
+							{#if photoEditorSurface.component}
+								{@const PhotoEditorComponent = photoEditorSurface.component}
+								<PhotoEditorComponent />
+							{:else if photoEditorSurface.failed}
+								{@render lazySurfaceError(photoEditorSurface.retry)}
+							{:else}
+								<ColumnPlaceholder kind="editor" />
+							{/if}
 						{:else if inspection.current}
 							{#key inspection.current}<PromptInspector request={inspection.current} />{/key}
 						{/if}
@@ -7092,7 +7412,7 @@
 					{#each mountedLanes as lane (lane.laneId)}
 						{#if lane.kind === 'lab' && lane.workspacePath && lane.labPrototypeId}
 							{@const isLaneActive = p.id === projectStore.activeId && p.lane.laneId === lane.laneId}
-							{@const visible = !automationWorkspaceOpen && isLaneActive && labCenterView === 'preview' && projectSettle.id === p.id}
+							{@const visible = !automationWorkspaceOpen && isLaneActive && labCenterView === 'preview' && projectSettle.id === p.id && projectSettle.laneId === lane.laneId}
 							<div
 								class="lab-preview-layer"
 								class:visible
@@ -7100,22 +7420,29 @@
 								role={isLaneActive ? 'tabpanel' : undefined}
 								aria-labelledby={isLaneActive ? 'lab-view-tab-preview' : undefined}
 							>
-								<LabPreview
-									projectId={p.id}
-									laneId={lane.laneId}
-									prototypeId={lane.labPrototypeId}
-									workspacePath={lane.workspacePath}
-									projectPath={p.canonicalProjectPath}
-									{visible}
-									session={laneOrchestrator.getOrCreateAgentSession(p, lane)}
-									onRunEnd={() => {
-										// La richiesta e' finita: se l'utente sta guardando questa
-										// corsia, riporta al centro l'anteprima aggiornata.
-										if (projectStore.activeId === p.id && projectStore.activeProject?.lane.laneId === lane.laneId) {
-											labCenterView = 'preview';
-										}
-									}}
-								/>
+								{#if labPreviewSurface.component}
+									{@const LabPreviewComponent = labPreviewSurface.component}
+									<LabPreviewComponent
+										projectId={p.id}
+										laneId={lane.laneId}
+										prototypeId={lane.labPrototypeId}
+										workspacePath={lane.workspacePath}
+										projectPath={p.canonicalProjectPath}
+										{visible}
+										session={laneOrchestrator.getOrCreateAgentSession(p, lane)}
+										onRunEnd={() => {
+											// La richiesta e' finita: se l'utente sta guardando questa
+											// corsia, riporta al centro l'anteprima aggiornata.
+											if (projectStore.activeId === p.id && projectStore.activeProject?.lane.laneId === lane.laneId) {
+												labCenterView = 'preview';
+											}
+										}}
+									/>
+								{:else if labPreviewSurface.failed}
+									{@render lazySurfaceError(labPreviewSurface.retry)}
+								{:else}
+									<ColumnPlaceholder kind="editor" />
+								{/if}
 							</div>
 						{/if}
 					{/each}
@@ -7187,7 +7514,7 @@
 								<Chat
 									session={laneOrchestrator.getOrCreateAgentSession(p, lane)}
 									visible={isLaneActive}
-									settled={projectSettle.id === p.id}
+									settled={projectSettle.id === p.id && projectSettle.laneId === lane.laneId}
 									onOpenFile={(filePath, line) => handleTerminalOpenFile(p.id, filePath, line ?? null)}
 									onOpenDiff={lane.kind === 'lab' ? undefined : (filePath) => void handleChatOpenDiff(p.id, filePath)}
 									onOpenImage={(data, mimeType) => (viewingImage = { data, mimeType })}
@@ -7575,6 +7902,9 @@
 
 	.center-surface {
 		height: 100%;
+	}
+	.lazy-surface-error {
+		padding: var(--space-4);
 	}
 	.conversation-layer, .composer-tool, .task-overlay { position:absolute; inset:0; min-height:0; min-width:0 }
 	.conversation-layer { transition:filter var(--dur-slow) var(--ease-out),opacity var(--dur-base) var(--ease-out) }

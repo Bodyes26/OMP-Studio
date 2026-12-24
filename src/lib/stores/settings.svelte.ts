@@ -666,17 +666,24 @@ class SettingsStore {
 	}
 
 	private async load() {
+		// PERF-020: le tre letture indipendenti partono insieme; ognuna conserva
+		// il proprio fallback non bloccante, cosi' un guasto non spegne le altre.
+		const warmingPromise = invoke<string>('get_cache_warming_setting').catch(() => null);
 		try {
 			this.store = await loadSharedSettings();
-			this.apply(parseSettings(await this.store.get<unknown>('studioSettings')));
-			applyPerfLegacy(await this.store.get<unknown>('perfLegacy'));
+			const [rawSettings, rawPerfLegacy] = await Promise.all([
+				this.store.get<unknown>('studioSettings'),
+				this.store.get<unknown>('perfLegacy')
+			]);
+			this.apply(parseSettings(rawSettings));
+			applyPerfLegacy(rawPerfLegacy);
 		} catch {
 			// Impostazioni illeggibili: si lavora con i default, senza bloccare
 			// l'avvio. Il costo di un errore qui deve restare zero.
 			this.store = null;
 		}
 		try {
-			const persistedWarming = await invoke<string>('get_cache_warming_setting');
+			const persistedWarming = await warmingPromise;
 			if (persistedWarming === 'off' || persistedWarming === 'streaming' || persistedWarming === 'idle') {
 				this.general.cacheWarming = persistedWarming;
 			}

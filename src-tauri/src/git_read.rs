@@ -55,6 +55,77 @@ pub(crate) fn head_branch(path: &Path) -> Option<String> {
     Some("HEAD".to_string())
 }
 
+/// Radice dell'albero di lavoro, come `rev-parse --show-toplevel`: `None` se
+/// gix non risponde o il repository e' nudo. Il percorso si risolve come git
+/// (link e maiuscole reali), cosi' il valore coincide con quello della CLI.
+pub(crate) fn work_tree_root(path: &Path) -> Option<PathBuf> {
+    let repo = open(path)?;
+    let workdir = repo.workdir()?.to_path_buf();
+    Some(git_style_path(workdir.canonicalize().unwrap_or(workdir)))
+}
+
+/// Percorso con la forma dei comandi git: slash anche su Windows, senza il
+/// prefisso UNC che `canonicalize` aggiunge.
+#[cfg(windows)]
+fn git_style_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| text.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or_else(|| text.into_owned());
+    PathBuf::from(stripped.replace('\\', "/"))
+}
+
+#[cfg(not(windows))]
+fn git_style_path(path: PathBuf) -> PathBuf {
+    path
+}
+
+/// `symbolic-ref --quiet --short HEAD` letto in processo: `Some(None)` per HEAD
+/// staccato, `None` se gix non risponde e decide la CLI.
+pub(crate) fn current_branch(path: &Path) -> Option<Option<String>> {
+    let repo = open(path)?;
+    let branch = repo
+        .head()
+        .ok()
+        .and_then(|head| head.referent_name().map(|name| name.shorten().to_string()));
+    Some(branch)
+}
+
+/// Vero se HEAD risolve a un commit, come `rev-parse --verify HEAD^{commit}`:
+/// `None` se gix non risponde.
+pub(crate) fn has_head(path: &Path) -> Option<bool> {
+    let repo = open(path)?;
+    let present = repo.head_commit().is_ok();
+    Some(present)
+}
+
+/// Bersaglio di un rif simbolico, come `symbolic-ref --quiet <ref>`:
+/// `Some(Some(nome))` se e' simbolico, `Some(None)` se manca o e' diretto,
+/// `None` se gix non risponde.
+pub(crate) fn symbolic_ref(path: &Path, reference: &str) -> Option<Option<String>> {
+    let repo = open(path)?;
+    let reference = match repo.try_find_reference(reference) {
+        Ok(Some(reference)) => reference,
+        Ok(None) => return Some(None),
+        Err(_) => return None,
+    };
+    Some(reference.target().try_name().map(|name| name.to_string()))
+}
+
+/// `config user.email` letto dalla configurazione, senza processo:
+/// `Some(None)` quando la chiave manca, `None` se gix non risponde.
+pub(crate) fn user_email(path: &Path) -> Option<Option<String>> {
+    let repo = open(path)?;
+    let value = repo
+        .config_snapshot()
+        .string("user.email")
+        .map(|text| text.to_string().trim().to_string())
+        .filter(|text| !text.is_empty());
+    Some(value)
+}
+
 /// `rev-parse --is-shallow-repository`. La cartella comune di gix puo' essere
 /// relativa a `current_dir`, quindi il file `shallow` si risolve qui invece di
 /// affidarsi a `Repository::is_shallow`, che lo cerca rispetto alla directory
@@ -286,6 +357,63 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&lane);
+    }
+
+    /// PERF-020: le letture in processo che l'overview usa al posto dei
+    /// processi git danno lo stesso risultato della CLI.
+    #[test]
+    fn gix_e_cli_danno_gli_stessi_dati_di_overview() {
+        let root = std::env::temp_dir().join(format!("git-read-overview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        init_repo(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        assert!(git_ok(&root, &["config", "user.email", "prova@example.com"]));
+        assert!(git_ok(&root, &["remote", "add", "origin", "https://example.invalid/org/repo.git"]));
+        assert!(git_ok(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]));
+        assert!(git_ok(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]));
+
+        let toplevel = git(&root, &["rev-parse", "--show-toplevel"]);
+        assert_eq!(
+            work_tree_root(&root).map(|path| path.to_string_lossy().to_string()),
+            Some(toplevel.clone())
+        );
+        assert_eq!(
+            work_tree_root(&root.join("sub")).map(|path| path.to_string_lossy().to_string()),
+            Some(toplevel),
+            "sottocartella"
+        );
+        assert_eq!(Some(true), has_head(&root));
+        assert_eq!(Some(Some("main".to_string())), current_branch(&root));
+        assert_eq!(
+            Some(Some("refs/heads/main".to_string())),
+            symbolic_ref(&root, "HEAD")
+        );
+        assert_eq!(
+            Some(Some("refs/remotes/origin/main".to_string())),
+            symbolic_ref(&root, "refs/remotes/origin/HEAD")
+        );
+        assert_eq!(Some(None), symbolic_ref(&root, "refs/remotes/origin/mancante"));
+        assert_eq!(Some(Some("prova@example.com".to_string())), user_email(&root));
+
+        assert!(git_ok(&root, &["checkout", "-q", "--detach", "HEAD"]));
+        assert_eq!(Some(None), current_branch(&root));
+        assert_eq!(Some(true), has_head(&root));
+
+        let empty = std::env::temp_dir().join(format!("git-read-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(git_ok(&empty, &["init", "-q", "--initial-branch=main"]));
+        assert_eq!(Some(false), has_head(&empty));
+        assert_eq!(Some(Some("main".to_string())), current_branch(&empty));
+
+        let plain = std::env::temp_dir().join(format!("git-read-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&plain);
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(None, work_tree_root(&plain));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&plain);
     }
 
     /// PF-G4: differenziale su un merge in corso (MERGE_HEAD) e su un

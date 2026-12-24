@@ -84,6 +84,20 @@ export class TerminalSession {
 	private readonly machineId: MachineId;
 	private readonly hostProjectId: string | null;
 	private continueLast = false;
+	/** Falso per le corsie non visibili: niente render, fit ne' resize del PTY (PERF-020). */
+	private visible: boolean;
+	/** Primo fit con dimensioni reali e PTY aperti: solo dopo si parcheggia l'host. */
+	private ready = false;
+	/** Vero quando l'host interno e' a display:none perche' nascosto e gia' pronto. */
+	private parked = false;
+	/** I webfont sono diventati pronti mentre il terminale era nascosto. */
+	private pendingFontFit = false;
+	/** Timer del fit alla comparsa: alla prima misura il layout puo' non essere pronto. */
+	private visibleFitTimer: number | null = null;
+	/** Ultima dimensione chiesta da questo terminale: evita richieste uguali a ogni fit. */
+	private requestedSize: { cols: number; rows: number } | null = null;
+	/** Dimensione effettiva comunicata dal backend (minimo fra i consumatori). */
+	private effectiveSize: { cols: number; rows: number } | null = null;
 	/** Contesto WebAudio per il campanello, creato al primo bell e riusato:
 	 *  aprirne uno per ogni bell sarebbe inutile e piu' lento. */
 	private audioCtx: AudioContext | null = null;
@@ -137,9 +151,11 @@ export class TerminalSession {
 		launchArgs: string[] | null = null,
 		laneId: string | null = null,
 		projectId: string | null = null,
-		continueLast: boolean = false
+		continueLast: boolean = false,
+		visible: boolean = true
 	) {
 		this.container = container;
+		this.visible = visible;
 		this.pendingResume = resumeSessionId;
 		this.launchArgs = launchArgs;
 		this.laneId = laneId;
@@ -240,9 +256,14 @@ export class TerminalSession {
 		});
 
 		// I webfont vengono caricati in modo asincrono: xterm misura la cella
-		// prima che siano pronti, quindi va rimisurata quando lo sono.
+		// prima che siano pronti, quindi va rimisurata quando lo sono. Da
+		// nascosto non si rifa' misura: il fit avverra' alla prima comparsa (PERF-020).
 		document.fonts.ready.then(() => {
 			if (this.disposed) return;
+			if (!this.visible) {
+				this.pendingFontFit = true;
+				return;
+			}
 			this.term.options.fontFamily = terminalFontFamily();
 			this.fit();
 		});
@@ -278,6 +299,8 @@ export class TerminalSession {
 		});
 
 		this.resizeObserver = new ResizeObserver(() => {
+			// Un terminale nascosto non ridimensiona il PTY (PERF-020).
+			if (!this.visible || this.parked) return;
 			// Primo giro subito: trascinando il divisore la viewport non deve
 			// restare con la larghezza vecchia fine a quando si ferma. I
 			// ridimensionamenti successivi sono coalescenti a 50 ms, cosi' il PTY
@@ -286,7 +309,7 @@ export class TerminalSession {
 			clearTimeout(this.resizeTimeout ?? undefined);
 			this.resizeTimeout = window.setTimeout(() => {
 				this.resizeTimeout = null;
-				this.fit();
+				if (this.visible) this.fit();
 			}, 50);
 		});
 
@@ -675,7 +698,14 @@ export class TerminalSession {
 						cols > 65535 || rows > 65535) throw new Error('Invalid terminal dimensions');
 					this.flushTerminalOutput();
 					this.term.write('', () => {
-						if (!this.disposed && epoch === this.ptyEpoch) this.term.resize(cols, rows);
+						if (!this.disposed && epoch === this.ptyEpoch) {
+							const changed =
+								this.effectiveSize?.cols !== cols || this.effectiveSize?.rows !== rows;
+							this.effectiveSize = { cols, rows };
+							if (changed || this.term.cols !== cols || this.term.rows !== rows) {
+								this.term.resize(cols, rows);
+							}
+						}
 					});
 				} else if (message && typeof message === 'object' && 'type' in message && message.type === 'studio_pty_exit') {
 					// Il processo e' uscito da solo (S8-19): il frame arriva sullo
@@ -693,6 +723,8 @@ export class TerminalSession {
 					// «uscito» invece di restare al lavoro.
 					this.ptyEpoch++;
 					this.ptyId = null;
+					this.requestedSize = null;
+					this.effectiveSize = null;
 					this.currentState = 'unknown';
 					this.setHold(holdReset());
 					this.setInputPending(0);
@@ -736,6 +768,9 @@ export class TerminalSession {
 			args.push('--continue');
 		}
 		try {
+			// Da nascosto in fase di avvio l'host e' ancora impaginato: il PTY
+			// nasce con le misure vere, non con un 80x24 che impaginerebbe male
+			// la TUI di omp. Dopo l'apertura l'host viene parcheggiato.
 			this.fit();
 			const cols = this.term.cols || 80;
 			const rows = this.term.rows || 24;
@@ -757,6 +792,10 @@ export class TerminalSession {
 				return;
 			}
 			this.ptyId = ptyId;
+			// Il PTY nasce con le colonne/righe richieste: il fit successivo
+			// manda un `pty_resize` solo se la dimensione e' davvero cambiata.
+			this.requestedSize = { cols, rows };
+			this.effectiveSize = { cols, rows };
 
 			this.fit();
 			void this.refreshSessionInfo();
@@ -764,7 +803,24 @@ export class TerminalSession {
 			console.error("Failed to open PTY", e);
 			this.endBootHint();
 			this.term.write(`\r\n\x1b[31m${msg.terminal_start_failed({ error: String(e) })}\x1b[0m\r\n`);
+		} finally {
+			if (!this.disposed && epoch === this.ptyEpoch) {
+				this.ready = true;
+				if (!this.visible) this.park();
+			}
 		}
+	}
+
+	private park() {
+		if (this.parked || this.disposed) return;
+		this.parked = true;
+		this.container.style.display = 'none';
+	}
+
+	private unpark() {
+		if (!this.parked) return;
+		this.parked = false;
+		this.container.style.display = '';
 	}
 
 	private invoke<T>(command: BackendCommand, args?: InvokeArgs): Promise<T> {
@@ -772,7 +828,7 @@ export class TerminalSession {
 	}
 
 	public fit() {
-		if (this.disposed) return;
+		if (this.disposed || this.parked) return;
 		const { clientWidth, clientHeight } = this.container;
 		// Un container nascosto o non ancora disposto misura 0: un fit in quello
 		// stato produce cols/rows assurdi e taglia il contenuto.
@@ -781,14 +837,66 @@ export class TerminalSession {
 			const size = this.fitAddon.proposeDimensions();
 			if (!size || size.cols < 1 || size.rows < 1) return;
 			if (this.ptyId === null) {
-				this.term.resize(size.cols, size.rows);
+				if (this.term.cols !== size.cols || this.term.rows !== size.rows) {
+					this.term.resize(size.cols, size.rows);
+				}
 			} else {
-				void this.invoke('pty_resize', { ptyId: this.ptyId, cols: size.cols, rows: size.rows })
-					.catch((error) => console.error('Ridimensionamento PTY:', error));
+				// Stessa misura gia' chiesta da questo terminale: niente richiesta
+				// duplicata. La misura effettiva del backend e' un'altra cosa (minimo
+				// fra piu' consumatori) e non deve sopprimere la nostra richiesta.
+				if (
+					this.requestedSize?.cols === size.cols &&
+					this.requestedSize?.rows === size.rows
+				) return;
+				const cols = size.cols;
+				const rows = size.rows;
+				this.requestedSize = { cols, rows };
+				void this.invoke('pty_resize', { ptyId: this.ptyId, cols, rows }).catch((error) => {
+					console.error('Ridimensionamento PTY:', error);
+					if (this.requestedSize?.cols === cols && this.requestedSize?.rows === rows) {
+						this.requestedSize = null;
+					}
+				});
 			}
 		} catch (e) {
 			console.error("Fit error", e);
 		}
+	}
+
+	/**
+	 * Un terminale nascosto continua a ricevere e parsare l'output (titoli,
+	 * attivita' e stato restano completi), ma non disegna ne' ridimensiona il
+	 * PTY; al ritorno visibile un solo fit e un refresh completo (PERF-020).
+	 */
+	public setVisible(visible: boolean) {
+		if (this.disposed || this.visible === visible) return;
+		this.visible = visible;
+		if (!visible) {
+			if (this.resizeTimeout !== null) {
+				window.clearTimeout(this.resizeTimeout);
+				this.resizeTimeout = null;
+			}
+			if (this.visibleFitTimer !== null) {
+				window.clearTimeout(this.visibleFitTimer);
+				this.visibleFitTimer = null;
+			}
+			if (this.ready) this.park();
+			return;
+		}
+		this.unpark();
+		if (this.pendingFontFit) {
+			this.pendingFontFit = false;
+			this.term.options.fontFamily = terminalFontFamily();
+		}
+		this.fit();
+		this.term.refresh(0, Math.max(0, this.term.rows - 1));
+		// Alla comparsa il layout puo' assestarsi un istante dopo: un secondo
+		// fit a misura pronta, senza duplicare `pty_resize` se e' gia' uguale.
+		if (this.visibleFitTimer !== null) window.clearTimeout(this.visibleFitTimer);
+		this.visibleFitTimer = window.setTimeout(() => {
+			this.visibleFitTimer = null;
+			if (!this.disposed && this.visible) this.fit();
+		}, 10);
 	}
 
 	/** Riapplica a caldo le preferenze correnti, senza mai ricreare il
@@ -895,6 +1003,8 @@ export class TerminalSession {
 			}
 			this.ptyId = null;
 		}
+		this.requestedSize = null;
+		this.effectiveSize = null;
 		this.term.reset();
 		this.currentState = 'unknown';
 		this.setHold(holdReset());
@@ -939,6 +1049,8 @@ export class TerminalSession {
 		this.ptyEpoch++;
 		const ptyId = this.ptyId;
 		this.ptyId = null;
+		this.requestedSize = null;
+		this.effectiveSize = null;
 		if (ptyId === null) return;
 		try {
 			await this.invoke('pty_close', { ptyId });
@@ -968,6 +1080,10 @@ export class TerminalSession {
 		this.resizeObserver.disconnect();
 		this.unsubscribeTheme();
 		clearTimeout(this.resizeTimeout ?? undefined);
+		if (this.visibleFitTimer !== null) {
+			window.clearTimeout(this.visibleFitTimer);
+			this.visibleFitTimer = null;
+		}
 		if (this.audioCtx) {
 			void this.audioCtx.close().catch(() => {});
 			this.audioCtx = null;

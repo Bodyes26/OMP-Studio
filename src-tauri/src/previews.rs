@@ -442,25 +442,31 @@ pub struct PreviewFileStamp {
     pub size: u64,
 }
 
-/// Percorso del prototipo confinato nella radice del progetto: la stessa
-/// proprieta' di `resolve_path` dei progetti, senza risolverne i nomi ambigui
-/// (qui serve solo sapere se il file che l'anteprima mostra e' cambiato).
-fn preview_file_stamp(project_path: &str, rel: &str) -> Result<PreviewFileStamp, String> {
-    let missing = Ok(PreviewFileStamp { exists: false, modified: 0, size: 0 });
-    if project_path.trim().is_empty() || rel.trim().is_empty() || rel.contains('\0') {
-        return missing;
+/// Radice canonica del progetto, riusata da tutte le impronte di una stat batch.
+///
+/// Usa la stringa cosi' com'e' arrivata: e' la stessa che `link/access.rs` ha
+/// autorizzato contro le radici. Convertire i backslash qui dopo
+/// l'autorizzazione farebbe canonicalizzare una radice diversa da quella
+/// concessa (PERF-020).
+fn project_base(project_path: &str) -> Option<PathBuf> {
+    if project_path.trim().is_empty() {
+        return None;
     }
-    #[cfg(not(target_os = "windows"))]
-    let clean_project_path = project_path.replace('\\', "/");
-    #[cfg(target_os = "windows")]
-    let clean_project_path = project_path.to_string();
-    let Ok(base) = std::fs::canonicalize(&clean_project_path) else { return missing };
+    std::fs::canonicalize(project_path).ok()
+}
+
+/// Impronta confinata di un file relativo a una radice gia' canonica.
+fn preview_file_stamp_at(base: &Path, rel: &str) -> Result<PreviewFileStamp, String> {
+    let missing = PreviewFileStamp { exists: false, modified: 0, size: 0 };
+    if rel.trim().is_empty() || rel.contains('\0') {
+        return Ok(missing);
+    }
     let relative = rel.replace('\\', "/");
     let Ok(target) = std::fs::canonicalize(base.join(relative.trim_start_matches('/'))) else {
-        return missing;
+        return Ok(missing);
     };
-    if !target.starts_with(&base) || !target.is_file() {
-        return missing;
+    if !target.starts_with(base) || !target.is_file() {
+        return Ok(missing);
     }
     let meta = std::fs::metadata(&target).map_err(|e| {
         crate::tr!(
@@ -477,6 +483,18 @@ fn preview_file_stamp(project_path: &str, rel: &str) -> Result<PreviewFileStamp,
     Ok(PreviewFileStamp { exists: true, modified, size: meta.len() })
 }
 
+/// Percorso del prototipo confinato nella radice del progetto: la stessa
+/// proprieta' di `resolve_path` dei progetti, senza risolverne i nomi ambigui
+/// (qui serve solo sapere se il file che l'anteprima mostra e' cambiato).
+fn preview_file_stamp(project_path: &str, rel: &str) -> Result<PreviewFileStamp, String> {
+    let missing = Ok(PreviewFileStamp { exists: false, modified: 0, size: 0 });
+    if project_path.trim().is_empty() || rel.trim().is_empty() || rel.contains('\0') {
+        return missing;
+    }
+    let Some(base) = project_base(project_path) else { return missing };
+    preview_file_stamp_at(&base, rel)
+}
+
 #[tauri::command]
 pub async fn preview_file_mtime(project_path: String, rel: String) -> Result<PreviewFileStamp, String> {
     let _span = crate::perf_trace::span("preview", "preview_file_mtime");
@@ -488,6 +506,54 @@ pub async fn preview_file_mtime(project_path: String, rel: String) -> Result<Pre
                 format!("preview_file_mtime task failed: {e}")
             )
         })?
+}
+
+/// Impronta di un file in una stat batch (PERF-020): al ritorno su una corsia
+/// o un progetto si controllano mtime e dimensione di tutte le schede con una
+/// sola chiamata, e solo i file cambiati vengono riletti.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileStamp {
+    pub rel: String,
+    pub exists: bool,
+    /// Millisecondi dall'epoca dell'ultima modifica; 0 se il file system non la da'.
+    pub modified: u64,
+    pub size: u64,
+}
+
+fn file_stat_many_sync(project_path: &str, rels: &[String]) -> Vec<ProjectFileStamp> {
+    let base = project_base(project_path);
+    rels.iter()
+        .map(|rel| {
+            let missing = PreviewFileStamp { exists: false, modified: 0, size: 0 };
+            let stamp = match base.as_deref() {
+                Some(base) => preview_file_stamp_at(base, rel).unwrap_or(missing),
+                None => missing,
+            };
+            ProjectFileStamp {
+                rel: rel.clone(),
+                exists: stamp.exists,
+                modified: stamp.modified,
+                size: stamp.size,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn file_stat_many(
+    project_path: String,
+    rels: Vec<String>,
+) -> Result<Vec<ProjectFileStamp>, String> {
+    let _span = crate::perf_trace::span("preview", "file_stat_many");
+    tokio::task::spawn_blocking(move || file_stat_many_sync(&project_path, &rels))
+        .await
+        .map_err(|e| {
+            crate::tr!(
+                format!("Task file_stat_many fallito: {e}"),
+                format!("file_stat_many task failed: {e}")
+            )
+        })
 }
 
 /// Pulizia a tempo della cartella di scambio (PF-P4): ack non letti e JSON di
@@ -758,6 +824,55 @@ mod tests {
         assert!(!preview_file_stamp(&root_str, "../escape.html").unwrap().exists);
         assert!(!preview_file_stamp("", "proto/card.html").unwrap().exists);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PERF-020: la stat batch restituisce un'impronta per ogni percorso
+    /// richiesto e resta confinata come quella singola.
+    #[test]
+    fn file_stat_many_stamps_each_requested_file() {
+        let root = std::env::temp_dir().join(format!("omp-test-prev-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proto")).unwrap();
+        std::fs::write(root.join("proto/card.html"), "<p>uno</p>").unwrap();
+        let root_str = root.to_string_lossy().to_string();
+        let rels = vec![
+            "proto/card.html".to_string(),
+            "proto/missing.html".to_string(),
+            "../escape.html".to_string(),
+        ];
+        let stamps = file_stat_many_sync(&root_str, &rels);
+        assert_eq!(stamps.len(), 3);
+        assert_eq!(stamps[0].rel, "proto/card.html");
+        assert!(stamps[0].exists);
+        assert_eq!(stamps[0].size, "<p>uno</p>".len() as u64);
+        assert!(!stamps[1].exists);
+        assert!(!stamps[2].exists, "un percorso fuori radice non si legge");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PERF-020: la radice canonica e' esattamente la stringa autorizzata da
+    /// `link/access.rs`; i backslash non diventano separatori dopo.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn file_stat_many_keeps_the_authorized_root_string() {
+        let temp = std::env::temp_dir().join(format!("omp-test-prev-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let project = temp.join("project");
+        let outside = temp.join("outside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "fuori").unwrap();
+        std::fs::write(project.join("ok.txt"), "dentro").unwrap();
+        let tricky = format!("{}\\..\\outside", project.to_string_lossy());
+        let rels = vec!["secret.txt".to_string()];
+        assert!(
+            !file_stat_many_sync(&tricky, &rels)[0].exists,
+            "una radice con backslash non deve risolversi in un'altra cartella"
+        );
+        let inside = vec!["ok.txt".to_string()];
+        let stamps = file_stat_many_sync(&project.to_string_lossy(), &inside);
+        assert!(stamps[0].exists);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

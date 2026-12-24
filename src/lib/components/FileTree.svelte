@@ -8,7 +8,7 @@
 	import { Lingering, motionReduced, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import { revealEase } from '#lib/agent/motion.ts';
 	import type { TransitionConfig } from 'svelte/transition';
-	import { onDestroy, setContext, getContext, tick } from 'svelte';
+	import { onDestroy, setContext, getContext, tick, untrack } from 'svelte';
 	import FileTree from './FileTree.svelte';
 	import { registerSnapshot, pendingSwitch, switchSnapshot, dissolve } from '#lib/switchDissolve.ts';
 	import {
@@ -58,7 +58,7 @@
 		type TreeEntry
 	} from './fileTreeProvisional.ts';
 	import type { GitStatusRefreshDetail } from '#lib/stores/gitDiff.svelte.ts';
-	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
+	import { gitStateStore, type GitStateSnapshot } from '#lib/stores/gitState.svelte.ts';
 	import { REVEAL_LABEL } from '#lib/utils/platform.ts';
 
 	let {
@@ -430,9 +430,50 @@
 
 	let lastGitStatusLoadedAt = 0;
 
-	async function loadGitStatus(force = false) {
+	function applyGitSnapshotData(statuses: Record<string, string>, ignored: readonly string[]) {
+		// Un evento di scrittura cambia solo i contenuti, non le decorazioni:
+		// riusare gli stessi oggetti evita di rimappare e rifare le mappe per
+		// ogni nodo dell'albero (PERF-020).
+		const previousKeys = Object.keys(rootGitStatusesRaw);
+		let sameStatuses = previousKeys.length === Object.keys(statuses).length;
+		if (sameStatuses) {
+			for (const key of previousKeys) {
+				if (rootGitStatusesRaw[key] !== statuses[key]) {
+					sameStatuses = false;
+					break;
+				}
+			}
+		}
+		if (!sameStatuses) rootGitStatusesRaw = statuses;
+		if (ignored.length === 0) {
+			if (rootIgnored.size > 0) rootIgnored = NO_IGNORED;
+			return;
+		}
+		let same = ignored.length === rootIgnored.size;
+		if (same) {
+			for (const path of ignored) {
+				if (!rootIgnored.has(path)) {
+					same = false;
+					break;
+				}
+			}
+		}
+		if (!same) rootIgnored = new Set(ignored);
+	}
+
+	function applyGitSnapshot(snapshot: GitStateSnapshot) {
+		applyGitSnapshotData(snapshot.statuses || {}, snapshot.ignored);
+	}
+
+	/**
+	 * `shared`: basta lo stato che `gitStateStore` ha gia' letto (o la cache del
+	 * backend, valida finche' il watcher non segnala un cambiamento). Rileggere
+	 * per forza a ogni montaggio costava una lettura intera per cambio di
+	 * corsia (PERF-020).
+	 */
+	async function loadGitStatus(force = false, shared = false) {
 		if (!projectPath) return;
-		if (!force && Date.now() - lastGitStatusLoadedAt < 5000) return;
+		if (!force && !shared && Date.now() - lastGitStatusLoadedAt < 5000) return;
 		try {
 			// PF-G1: decorazioni e cartelle ignorate sono campi dello stato unico
 			// del repository; con l'interruttore `gitWatch` restano i due comandi.
@@ -443,8 +484,7 @@
 			});
 			if (snapshot) {
 				lastGitStatusLoadedAt = Date.now();
-				rootGitStatusesRaw = snapshot.statuses || {};
-				rootIgnored = snapshot.ignored.length > 0 ? new Set(snapshot.ignored) : NO_IGNORED;
+				applyGitSnapshot(snapshot);
 				return;
 			}
 			const [res, ignored] = await Promise.all([
@@ -452,12 +492,10 @@
 				invoke<string[]>('project_git_ignored', { projectPath }).catch(() => [] as string[])
 			]);
 			lastGitStatusLoadedAt = Date.now();
-			rootGitStatusesRaw = res.statuses || {};
-			rootIgnored = ignored.length > 0 ? new Set(ignored) : NO_IGNORED;
+			applyGitSnapshotData(res.statuses || {}, ignored);
 		} catch {
 			// Progetto non git o comando fallito: lo stato git degrada a vuoto
-			rootGitStatusesRaw = {};
-			rootIgnored = NO_IGNORED;
+			applyGitSnapshotData({}, []);
 		}
 	}
 
@@ -479,7 +517,15 @@
 					void loadEntries();
 				}
 			}
-			void loadGitStatus(true);
+			// Decorazioni gia' note: a schermo col primo disegno dell'albero.
+			// Dentro `untrack` perche' aplicarli legge e scrive le decorazioni:
+			// tracciarle farebbe ripartire l'effetto e azzererebbe il timer
+			// della ricerca (PERF-020).
+			untrack(() => {
+				const known = gitStateStore.snapshotFor(projectPath, backend.machine);
+				if (known) applyGitSnapshot(known);
+			});
+			void loadGitStatus(false, true);
 			// Il sottopercorso serve a riportare gli stati di git sulla radice
 			// del repository sui percorsi del progetto: una lettura per progetto,
 			// poi la memoria dello store.
@@ -498,7 +544,7 @@
 				) {
 					return;
 				}
-				void loadGitStatus(true);
+				void loadGitStatus(!detail?.fresh, detail?.fresh);
 			};
 
 			// Rientro a fuoco: rilettura vera, la cache non deve mascherare un

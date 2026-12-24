@@ -144,6 +144,36 @@ export class RevealEngine {
 		this.#notify();
 	}
 
+	/**
+	 * Chat nascosta: niente scatti che nessuno vede. Se il testo e' gia'
+	 * concluso si passa subito alla resa statica (PERF-020).
+	 */
+	suspend(): void {
+		this.#clearTimers();
+		if (!this.done || this.settled) return;
+		this.revealedCount = this.parsed?.totalUnits ?? this.revealedCount;
+		this.settled = true;
+		this.ghostLines = [];
+		this.#notify();
+	}
+
+	/**
+	 * Ritorno a schermo: cio' che e' arrivato nel frattempo compare intero e la
+	 * rivelazione riprende dalla frase successiva. Restituisce quante unita'
+	 * sono gia' a schermo.
+	 */
+	catchUp(): number {
+		this.#clearTimers();
+		if (this.parsed && !this.settled) {
+			this.revealedCount = Math.max(this.revealedCount, this.parsed.completeUnits);
+			this.ghostLines = this.done ? [] : computeGhostLines(this.parsed.pendingChars(this.revealedCount));
+			this.#lastAt = this.#timers.now();
+			this.#pump();
+		}
+		this.#notify();
+		return this.revealedCount;
+	}
+
 	dispose(): void {
 		this.#clearTimers();
 	}

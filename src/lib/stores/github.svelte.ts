@@ -564,18 +564,28 @@ class GithubStore {
 	}
 
 	/** Riprova del controllo di fondo sospeso, una sola volta per percorso. */
-	private scheduleRemoteResume(projectPath: string, force: boolean): void {
+	private scheduleRemoteResume(
+		projectPath: string,
+		force: boolean,
+		minIntervalMs: number = this.REMOTE_CHECK_INTERVAL_MS
+	): void {
 		const key = normalizeProjectPath(projectPath).toLowerCase();
 		if (this.remoteResumeTimers.has(key)) return;
 		const timer = window.setTimeout(() => {
 			this.remoteResumeTimers.delete(key);
-			void this.checkRemote(projectPath, force);
+			void this.checkRemote(projectPath, force, minIntervalMs);
 		}, 1_000);
 		this.remoteResumeTimers.set(key, timer);
 	}
 
-	/** Il controllo remoto non tocca il checkout e non apre prompt di credenziali. */
-	async checkRemote(projectPath: string, force = false): Promise<void> {
+	/** Il controllo remoto non tocca il checkout e non apre prompt di credenziali.
+	 * `minIntervalMs` lascia al fuoco la propria soglia (90 s) senza toccare i
+	 * cinque minuti degli altri chiamanti (PERF-020). */
+	async checkRemote(
+		projectPath: string,
+		force = false,
+		minIntervalMs: number = this.REMOTE_CHECK_INTERVAL_MS
+	): Promise<void> {
 		await settingsStore.init();
 		const key = normalizeProjectPath(projectPath).toLowerCase();
 		if (!key || !settingsStore.backgroundJobs.enabled || !settingsStore.backgroundJobs.jobs.gitFetch.enabled) return;
@@ -584,7 +594,7 @@ class GithubStore {
 		if (
 			!force && (
 				this.isSyncingByPath[key] ||
-				Date.now() - (this.remoteCheckedAt.get(key) ?? 0) < this.REMOTE_CHECK_INTERVAL_MS
+				Date.now() - (this.remoteCheckedAt.get(key) ?? 0) < minIntervalMs
 			)
 		) return;
 
@@ -593,7 +603,7 @@ class GithubStore {
 		// TM-11 (R-MI-89): la macchina sta rispondendo a un gesto; il controllo
 		// di fondo riparte fra un secondo invece di contendere il posto.
 		if (pendingCalls.waitingOn(owner).count > 0) {
-			this.scheduleRemoteResume(projectPath, force);
+			this.scheduleRemoteResume(projectPath, force, minIntervalMs);
 			return;
 		}
 		const request = (async () => {

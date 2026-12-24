@@ -100,7 +100,8 @@ impl RemoteManager {
 
         let response = self
             .ctx
-            .http_client
+            .http_client()
+            .await
             .post(&pair_endpoint)
             .json(&request_body)
             .timeout(Duration::from_secs(15))

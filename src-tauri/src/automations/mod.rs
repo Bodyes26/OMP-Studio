@@ -146,6 +146,14 @@ pub fn interactive_active_count() -> usize {
     engine_now().map_or(0, |e| e.interactive_active_count())
 }
 
+/// Sveglia il thread di tick quando cambia qualcosa che puo' renderlo utile
+/// (PERF-020). Chiamabile da cache quota e comandi senza tenere il lock.
+pub fn wake_engine() {
+    if let Some(engine) = engine_now() {
+        engine.wake();
+    }
+}
+
 pub fn is_project_locked(path: &str, excluding_execution: Option<&str>) -> bool {
     engine_now()
         .is_some_and(|e| e.is_project_locked(path, excluding_execution))
@@ -751,7 +759,8 @@ pub async fn automations_activate(
         }
     }
 
-    let _ = engine.app().emit("automations://changed", ());
+    engine.refresh_observer_targets();
+    engine.notify_changed();
     Ok(def)
 }
 
@@ -784,7 +793,8 @@ pub async fn automations_set_state(id: String, state: String) -> Result<(), Stri
         }
     }
 
-    let _ = engine.app().emit("automations://changed", ());
+    engine.refresh_observer_targets();
+    engine.notify_changed();
     Ok(())
 }
 
@@ -792,7 +802,8 @@ pub async fn automations_set_state(id: String, state: String) -> Result<(), Stri
 pub async fn automations_delete(id: String, delete_history: bool) -> Result<(), String> {
     let engine = get_engine()?;
     engine.storage().delete_definition(&id, delete_history)?;
-    let _ = engine.app().emit("automations://changed", ());
+    engine.refresh_observer_targets();
+    engine.notify_changed();
     Ok(())
 }
 
@@ -823,7 +834,7 @@ pub async fn automations_acknowledge(
     engine
         .storage()
         .acknowledge_occurrence(&run_id, resolve_unknown.unwrap_or(false))?;
-    let _ = engine.app().emit("automations://changed", ());
+    engine.notify_changed();
     Ok(())
 }
 
@@ -831,7 +842,7 @@ pub async fn automations_acknowledge(
 pub async fn automations_settings(settings: AutomationSettings) -> Result<(), String> {
     let engine = get_engine()?;
     engine.storage().save_settings(&settings)?;
-    let _ = engine.app().emit("automations://changed", ());
+    engine.notify_changed();
     Ok(())
 }
 

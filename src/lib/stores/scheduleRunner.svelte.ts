@@ -23,6 +23,7 @@ import type { Project } from './projects.svelte';
 import { quotaStore } from './quota.svelte';
 import { taskStore, type StudioTask, type TaskSchedule } from './tasks.svelte';
 import { scheduleStore } from './schedule.svelte';
+import { scheduledMessages } from '#lib/agent/scheduledMessages.svelte.ts';
 import { detectMissedSchedules, nextDueScheduledTask } from '#lib/quota/scheduleQueue.ts';
 import { canConfirmNow } from '#lib/quota/scheduleClock.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
@@ -82,6 +83,15 @@ class ScheduleRunner {
 		scheduleStore.init();
 		return $effect.root(() => {
 			$effect(() => {
+				// PERF-020: il passo e questo giro esistono con task programmati
+				// o messaggi in attesa (non persi, anche «al reset»); `prompt` e
+				// gli altri campi non sono dipendenze qui.
+				const hasTasks = taskStore.tasks.some((task) => task.schedule !== undefined);
+				const hasMessages = scheduledMessages.items.some((item) =>
+					!item.missed && (item.kind === 'reset' || item.dueAt !== null)
+				);
+				scheduleStore.setTasksScheduled(hasTasks || hasMessages);
+				if (!hasTasks) return;
 				void scheduleStore.now;
 				const marks: string[] = [];
 				const completions: Array<{ id: string; schedule: TaskSchedule }> = [];

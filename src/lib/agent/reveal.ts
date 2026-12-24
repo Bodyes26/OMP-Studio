@@ -39,22 +39,27 @@ export interface RevealResult {
 }
 
 /**
- * Controlla se la posizione index nel testo cade all'interno di codice inline
- * (aperto da backtick non chiuso) o di testo in grassetto (** non chiuso).
- * In questi intervalli non e' consentito spezzare le frasi.
+ * Dice se una posizione del testo cade dentro codice inline (backtick non
+ * chiuso) o grassetto (** non chiuso): li' non e' consentito spezzare le frasi.
+ * Le posizioni si chiedono in ordine crescente e la scansione riprende da dove
+ * era arrivata: ripartire da capo a ogni frase costava O(n^2) su un paragrafo
+ * lungo in streaming (PERF-020).
  */
-export function isInsideCodeOrBold(text: string, index: number): boolean {
+export function codeOrBoldScanner(text: string): (index: number) => boolean {
 	let inCode = false;
 	let inBold = false;
-	for (let i = 0; i < index; i++) {
-		if (text[i] === '`' && text[i - 1] !== '\\') {
-			inCode = !inCode;
-		} else if (!inCode && text[i] === '*' && text[i + 1] === '*' && text[i - 1] !== '\\') {
-			inBold = !inBold;
-			i++;
+	let i = 0;
+	return (index) => {
+		for (; i < index; i++) {
+			if (text[i] === '`' && text[i - 1] !== '\\') {
+				inCode = !inCode;
+			} else if (!inCode && text[i] === '*' && text[i + 1] === '*' && text[i - 1] !== '\\') {
+				inBold = !inBold;
+				i++;
+			}
 		}
-	}
-	return inCode || inBold;
+		return inCode || inBold;
+	};
 }
 
 /**
@@ -88,10 +93,11 @@ export function splitSentences(text: string): string[] {
 	let lastIndex = 0;
 	SENTENCE_END.lastIndex = 0;
 	let match: RegExpExecArray | null;
+	const isInsideCodeOrBold = codeOrBoldScanner(text);
 
 	while ((match = SENTENCE_END.exec(text)) !== null) {
 		const splitPos = match.index;
-		if (isInsideCodeOrBold(text, splitPos)) {
+		if (isInsideCodeOrBold(splitPos)) {
 			continue;
 		}
 		parts.push(text.slice(lastIndex, splitPos));

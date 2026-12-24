@@ -105,6 +105,9 @@ struct InnerPresenceState {
     locale: String,
     main_window_visible: bool,
     tray_handle: Option<TrayIcon>,
+    /// Ultimo stato effettivamente disegnato nel menu/tooltip: attenzione,
+    /// lingua e conteggi (PERF-020).
+    tray_shown: Option<(bool, String, usize, usize)>,
 }
 
 static STATE: Mutex<Option<InnerPresenceState>> = Mutex::new(None);
@@ -230,8 +233,13 @@ fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
 // Creazione e Aggiornamento Menu / Tray
 // =========================================================================
 
-fn build_tray_menu(app: &AppHandle, attention: bool, locale: &str) -> Result<Menu<tauri::Wry>, String> {
-    let (auto_count, interactive_count) = get_active_counts();
+fn build_tray_menu(
+    app: &AppHandle,
+    attention: bool,
+    locale: &str,
+    auto_count: usize,
+    interactive_count: usize,
+) -> Result<Menu<tauri::Wry>, String> {
     let is_it = crate::i18n::is_italian(locale);
 
     let status_label = if is_it {
@@ -342,7 +350,14 @@ fn build_tray_menu(app: &AppHandle, attention: bool, locale: &str) -> Result<Men
 fn create_tray(app: &AppHandle) -> Result<TrayIcon, String> {
     // Il menu nasce nella lingua gia' nota al backend (l'inglese prima che il
     // frontend sincronizzi con `desktop_presence_set_locale`).
-    let menu = build_tray_menu(app, false, crate::i18n::code())?;
+    let (auto_count, interactive_count) = get_active_counts();
+    let menu = build_tray_menu(
+        app,
+        false,
+        crate::i18n::code(),
+        auto_count,
+        interactive_count,
+    )?;
     let icon = Image::from_bytes(TRAY_ICON_BYTES).map_err(|e| {
         crate::tr!(
             format!("Caricamento icona tray fallito: {e}"),
@@ -402,27 +417,46 @@ pub fn refresh_automation_counts(app: &AppHandle) {
 fn update_tray_menu_state(app: &AppHandle) {
     let mut lock = STATE.lock();
     if let Some(state) = &mut *lock {
-        if let Some(tray) = &state.tray_handle {
-            if let Ok(new_menu) = build_tray_menu(app, state.attention, &state.locale) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-            let (auto_count, _) = get_active_counts();
-            let tip = if state.attention {
-                crate::tr!(
-                    "OMP Studio — Attenzione richiesta",
-                    "OMP Studio — Attention required"
-                )
-                .to_string()
-            } else if auto_count > 0 {
-                crate::tr!(
-                    format!("OMP Studio — {auto_count} automazioni in corso"),
-                    format!("OMP Studio — {auto_count} automations in progress")
-                )
-            } else {
-                "OMP Studio".to_string()
-            };
-            let _ = tray.set_tooltip(Some(tip));
+        let Some(tray) = &state.tray_handle else {
+            return;
+        };
+        let (auto_count, interactive_count) = get_active_counts();
+        let rendered = (
+            state.attention,
+            state.locale.clone(),
+            auto_count,
+            interactive_count,
+        );
+        // La notifica di attenzione porta anche i conteggi aggiornati: la
+        // deduplica guarda tutto cio' che il menu mostra, non solo il booleano.
+        if state.tray_shown.as_ref() == Some(&rendered) {
+            return;
         }
+        if let Ok(new_menu) = build_tray_menu(
+            app,
+            state.attention,
+            &state.locale,
+            auto_count,
+            interactive_count,
+        ) {
+            let _ = tray.set_menu(Some(new_menu));
+        }
+        let tip = if state.attention {
+            crate::tr!(
+                "OMP Studio — Attenzione richiesta",
+                "OMP Studio — Attention required"
+            )
+            .to_string()
+        } else if auto_count > 0 {
+            crate::tr!(
+                format!("OMP Studio — {auto_count} automazioni in corso"),
+                format!("OMP Studio — {auto_count} automations in progress")
+            )
+        } else {
+            "OMP Studio".to_string()
+        };
+        let _ = tray.set_tooltip(Some(tip));
+        state.tray_shown = Some(rendered);
     }
 }
 
@@ -483,6 +517,7 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         locale: crate::i18n::code().to_string(),
         main_window_visible: initial_visible,
         tray_handle,
+        tray_shown: None,
     };
     *STATE.lock() = Some(inner);
 
@@ -1013,17 +1048,26 @@ pub fn desktop_presence_open_automations(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn desktop_presence_set_attention(app: AppHandle, attention: bool) -> Result<(), String> {
-    {
+    let changed = {
         let mut lock = STATE.lock();
-        if let Some(st) = &mut *lock {
-            st.attention = attention;
+        match &mut *lock {
+            Some(st) => {
+                let changed = st.attention != attention;
+                st.attention = attention;
+                changed
+            }
+            None => true,
         }
-    }
+    };
+    // Aggiorna sempre: il frontend invia questa chiamata anche quando
+    // cambiano solo i lavori attivi con la stessa attenzione (PERF-020).
     update_tray_menu_state(&app);
-    let _ = app.emit(
-        "desktop-presence://attention-changed",
-        serde_json::json!({ "attention": attention }),
-    );
+    if changed {
+        let _ = app.emit(
+            "desktop-presence://attention-changed",
+            serde_json::json!({ "attention": attention }),
+        );
+    }
     Ok(())
 }
 
@@ -1039,6 +1083,16 @@ pub fn desktop_presence_get_active_jobs(_app: AppHandle) -> Result<ActiveJobsSum
 
 #[tauri::command]
 pub fn desktop_presence_set_locale(app: AppHandle, locale: String) -> Result<(), String> {
+    {
+        let lock = STATE.lock();
+        if let Some(st) = &*lock {
+            // PERF-020: al primo invio all'avvio la lingua e' gia' quella di
+            // init (default inglese): non si ricostruisce lo stesso menu.
+            if st.locale == locale {
+                return Ok(());
+            }
+        }
+    }
     crate::i18n::set_locale(&locale);
     {
         let mut lock = STATE.lock();

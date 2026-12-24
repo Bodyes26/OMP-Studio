@@ -237,13 +237,22 @@
 	});
 
 	const GROUPS: PickerGroup[] = ['window', 'elsewhere', 'closed'];
-	const entries = $derived.by(() => {
-		const all = filterPickerEntries(
-			buildPickerEntries(tileSources, elsewhereSources, closedSources),
-			new Set(machineFilter),
-			query
-		);
-		return GROUPS.flatMap((group) => all.filter((entry) => entry.group === group));
+	// La composizione delle voci non dipende dalla ricerca: si rifa' solo
+	// quando cambiano le sorgenti, non a ogni tasto (PERF-020).
+	const builtEntries = $derived(buildPickerEntries(tileSources, elsewhereSources, closedSources));
+	const filteredEntries = $derived(
+		filterPickerEntries(builtEntries, new Set(machineFilter), query)
+	);
+	const entries = $derived(GROUPS.flatMap((group) => filteredEntries.filter((entry) => entry.group === group)));
+	// Indice di ogni riga calcolato una volta: niente `indexOf` O(N) per riga.
+	const groupedEntries = $derived.by(() => {
+		const byGroup: Record<PickerGroup, Array<{ entry: PickerEntry; itemIndex: number }>> = {
+			window: [],
+			elsewhere: [],
+			closed: []
+		};
+		entries.forEach((entry, index) => byGroup[entry.group].push({ entry, itemIndex: 1 + index }));
+		return byGroup;
 	});
 
 	function groupLabel(group: PickerGroup): string {
@@ -278,6 +287,9 @@
 	// La voce scelta con le frecce deve restare visibile: l'elenco e' piu' alto
 	// della palette e senza questo la selezione finirebbe fuori dallo schermo.
 	$effect(() => {
+		// Da chiuso la palette non deve restare agganciata a tutta la catena
+		// delle voci (provenance, copie, filtri): si iscrive solo da aperta.
+		if (!open) return;
 		void selectedIndex;
 		const container = rowsEl;
 		if (!container) return;
@@ -830,7 +842,7 @@
 				<div class="empty-row">{m.project_picker_group_none()}</div>
 			{/if}
 			{#each GROUPS as group (group)}
-				{@const groupEntries = entries.filter((entry) => entry.group === group)}
+				{@const groupEntries = groupedEntries[group]}
 				{@const statusRows = group === 'elsewhere' ? machineReadRows : []}
 				{#if groupEntries.length > 0 || statusRows.length > 0}
 					<div class="section-label"><span>{groupLabel(group)} · {groupEntries.length}</span></div>
@@ -846,8 +858,7 @@
 							</div>
 						{/each}
 					{/if}
-					{#each groupEntries as entry (entry.key)}
-						{@const itemIndex = 1 + entries.indexOf(entry)}
+					{#each groupEntries as { entry, itemIndex } (entry.key)}
 						{@const isSelected = selectedIndex === itemIndex}
 						{@const entryOpenError = openErrorFor(entry)}
 						<div

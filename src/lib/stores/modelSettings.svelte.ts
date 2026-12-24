@@ -554,13 +554,27 @@ class ModelSettingsStore {
 	}
 
 	private updateAuthentication(providerId: string, authentication: ProviderAuthentication) {
-		this.providers = this.providers.map((provider) =>
-			provider.id === providerId ? { ...provider, authentication } : provider
-		);
+		const index = this.providers.findIndex((provider) => provider.id === providerId);
+		if (index >= 0) {
+			const current = this.providers[index].authentication;
+			// PERF-020: una lettura identica non deve sostituire l'array reattivo.
+			if (
+				current.status !== authentication.status ||
+				current.checkedAt !== authentication.checkedAt ||
+				(current.detail ?? null) !== (authentication.detail ?? null)
+			) {
+				this.providers = this.providers.map((provider, i) =>
+					i === index ? { ...provider, authentication } : provider
+				);
+			}
+		}
 		if (this.healthReport && authentication.status !== 'reauth_required') {
-			this.healthReport = { ...this.healthReport, findings: this.healthReport.findings.filter((finding) =>
+			const filtered = this.healthReport.findings.filter((finding) =>
 				finding.currentProvider !== providerId || finding.code !== 'provider_reauth_required'
-			) };
+			);
+			if (filtered.length !== this.healthReport.findings.length) {
+				this.healthReport = { ...this.healthReport, findings: filtered };
+			}
 		}
 	}
 
@@ -592,9 +606,30 @@ class ModelSettingsStore {
 		return check;
 	}
 
+	/** PERF-020: ultimo esito riportato per provider, per non ripetere `verified`. */
+	private observedAuthentication = new Map<
+		string,
+		{ outcome: 'verified' | 'reauth_required' | 'unavailable'; at: number }
+	>();
+
 	async observeAuthentication(providerId: string, outcome: 'verified' | 'reauth_required' | 'unavailable'): Promise<void> {
+		// PERF-020: il backend rilegge tutte le credenziali a ogni esito; un
+		// `verified` gia' confermato e ancora visibile come verificato negli ultimi
+		// 5 minuti non aggiunge nulla. Se lo stato e' cambiato (o l'esito e' un
+		// fallimento) si riporta subito, e solo dopo la conferma dell'IPC si deduplica.
+		const previous = this.observedAuthentication.get(providerId);
+		const current = this.providers.find((provider) => provider.id === providerId)?.authentication;
+		if (
+			outcome === 'verified' &&
+			previous?.outcome === 'verified' &&
+			Date.now() - previous.at < 5 * 60_000 &&
+			current?.status === 'verified'
+		) {
+			return;
+		}
 		try {
 			const authentication = await invoke<ProviderAuthentication>('record_provider_authentication', { providerId, outcome });
+			this.observedAuthentication.set(providerId, { outcome, at: Date.now() });
 			this.updateAuthentication(providerId, authentication);
 		} catch {
 			// Nessuna scrittura di credenziali: l'esito resta solo diagnostico.

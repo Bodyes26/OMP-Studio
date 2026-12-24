@@ -101,7 +101,9 @@ export function chatReveal(
 		distance = 3
 	}: ChatRevealParams = {}
 ): TransitionConfig {
-	if (motionReduced()) return { duration: 0 };
+	// Durata nulla (caricamenti massivi, chat nascosta): leggere lo stile
+	// costerebbe un ricalcolo di layout per ogni riga montata.
+	if (duration === 0 || motionReduced()) return { duration: 0 };
 	const style = getComputedStyle(node);
 	const opacity = pixels(style.opacity);
 	const height = pixels(style.height);

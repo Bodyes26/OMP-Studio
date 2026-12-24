@@ -236,6 +236,18 @@ const CACHE_TTL_MS = 10_000;
 const projectFilesInflight = new Map<string, Promise<string[]>>();
 
 /**
+ * Ultimo elenco disponibile in cache, anche scaduto: la palette mostra subito
+ * i candidati e aggiorna in sottofondo quando la palette si apre.
+ */
+export function cachedProjectFiles(
+	projectPath: string,
+	machine: MachineId = LOCAL_MACHINE
+): string[] | null {
+	if (!projectPath) return null;
+	return projectFilesCache.get(`${machine}::${projectPath}`)?.files ?? null;
+}
+
+/**
  * Carica e memorizza nella cache l'elenco dei file del progetto attivo.
  * `machine` e' la macchina che possiede il percorso: la cache e' per
  * macchina, perche' lo stesso percorso su due macchine sono due alberi.

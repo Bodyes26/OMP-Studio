@@ -97,7 +97,7 @@
 	// arrivano dall'effect sotto, altrimenti un draft in arrivo sovrascrive
 	// la modifica che l'utente sta ancora scrivendo.
 	let appliedDraft = untrack(() => draft);
-	let localDraft = $state<AskFormDraft>(untrack(() => copyAskFormDraft(draft)));
+	let localDraft = $state.raw<AskFormDraft>(untrack(() => copyAskFormDraft(draft)));
 
 	// Sincronizzazione in arrivo dalla prop draft quando cambia esternamente (es. sync da Companion)
 	$effect(() => {
@@ -105,17 +105,17 @@
 		untrack(() => {
 			if (incoming === appliedDraft) return;
 			appliedDraft = incoming;
-			localDraft = copyAskFormDraft(incoming);
+			// La bozza e' immutabile: ogni modifica locale parte da una copia,
+			// quindi condividere l'istanza non crea alias mutabili.
+			localDraft = incoming;
 		});
 	});
 
 	function commitDraft(next: AskFormDraft) {
 		// `next` e' gia' una copia fresca di localDraft: nessun alias col vecchio stato.
 		localDraft = next;
-		// Solo l'eco della stessa istanza e' locale: altre viste del modulo
-		// devono ricevere anche le modifiche della finestra corrente.
-		appliedDraft = copyAskFormDraft(next);
-		onDraft(appliedDraft);
+		appliedDraft = next;
+		onDraft(next);
 	}
 
 	function createEmptyErrors(): Record<string, string> {
@@ -656,8 +656,11 @@
 		anchorEl = null;
 	}
 
+	// In WebKit l'etichetta da' il fuoco al suo radio dopo il change che monta
+	// il campo: il testo lo prende a clic concluso, altrimenti lo perde subito.
 	function focusNode(node: HTMLInputElement) {
-		node.focus();
+		const timer = setTimeout(() => node.focus());
+		return { destroy: () => clearTimeout(timer) };
 	}
 
 	function isoOf(year: number, month: number, day: number): string {
@@ -1049,7 +1052,24 @@
 		hint: number;
 	}
 )}
-	<label class="ask-opt" class:disabled={opts.disabled} class:selected={opts.checked}>
+	{@const writable = opts.other && opts.checked}
+	<!-- Con «Altro» gia' scelto tutta la riga porta al testo. A scelta multipla
+	     il segno di spunta resta l'unico punto che toglie la scelta.
+	     Da tastiera ci pensa handleKeyDown, che fa clic sul radio. -->
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+	<label
+		class="ask-opt"
+		class:disabled={opts.disabled}
+		class:selected={opts.checked}
+		class:writable
+		onmousedown={(e) => { if (writable) e.preventDefault(); }}
+		onclick={(e) => {
+			if (!writable) return;
+			if (field.multi && (e.target as Element).closest('.choice-sr, .choice-mark')) return;
+			e.preventDefault();
+			e.currentTarget.querySelector<HTMLInputElement>('.other-inline')?.focus();
+		}}
+	>
 		<input
 			class="sr-only choice-sr"
 			type={field.multi ? 'checkbox' : 'radio'}
@@ -1058,7 +1078,7 @@
 			disabled={opts.disabled}
 			required={opts.required}
 			checked={opts.checked}
-			tabindex={opts.other && opts.checked ? -1 : undefined}
+			tabindex={writable ? -1 : undefined}
 			onchange={(e) => {
 				if (opts.other) {
 					if (field.multi) toggleOtherCheckbox(field.name, e.currentTarget.checked);
@@ -1071,7 +1091,7 @@
 			<svg viewBox="0 0 16 16"><path d="M3.2 8.3 6.4 11.4 12.6 4.6" /></svg>
 		</span>
 		<span class="ask-opt-body">
-			{#if opts.other && opts.checked}
+			{#if writable}
 				<input
 					class="other-inline"
 					type="text"
@@ -2269,7 +2289,7 @@
 		text-align: center;
 	}
 	.ask-opt:hover .opt-key { color: var(--ink); }
-	.ask-opt:has(:focus-visible) {
+	.ask-opt:has(.choice-sr:focus-visible) {
 		outline: none;
 		border-color: var(--brand-ink);
 		box-shadow: var(--ask-focus);
@@ -2321,6 +2341,10 @@
 	}
 	.ask-opt:has(.choice-sr:checked) .choice-mark path,
 	.picker-row.on .choice-mark path { stroke-dashoffset: 0; }
+	.ask-opt.writable { cursor: text; }
+	.ask-opt.writable .choice-mark.box { cursor: pointer; }
+	/* Mentre si scrive bastano la riga scelta e il cursore: nessun anello */
+	.other-inline:focus-visible { outline: none; }
 	.other-inline {
 		width: 100%;
 		border: 0;

@@ -3,8 +3,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tauri::command;
 
 const VERIFIED_TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -35,10 +36,30 @@ struct Observation {
     checked_at: i64,
 }
 
+/// Impronta di un file su disco: mtime e dimensione bastano per dire se
+/// `agent.db` o il suo `-wal` sono stati toccati dall'ultima lettura.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+/// Impronta completa delle sorgenti delle credenziali. La chiave d'ambiente di
+/// Command Code non sta in `agent.db`: se cambia, la firma va ricalcolata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScanStamp {
+    db: FileStamp,
+    wal: Option<FileStamp>,
+    env_key: Option<[u8; 32]>,
+}
+
 #[derive(Default)]
 struct AuthStore {
     credentials: HashMap<String, CredentialInfo>,
     observations: HashMap<String, Observation>,
+    /// Ultima impronta gia' scandita: se non cambia, `refresh_credentials` non
+    /// riapre SQLite ne' rifa' gli hash di tutte le credenziali.
+    scanned: Option<ScanStamp>,
 }
 
 static AUTH_STORE: LazyLock<Mutex<AuthStore>> = LazyLock::new(|| Mutex::new(AuthStore::default()));
@@ -61,9 +82,50 @@ fn dto(status: &'static str, checked_at: Option<i64>) -> ProviderAuthenticationD
     }
 }
 
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
+}
+
+fn credentials_db_path() -> Option<std::path::PathBuf> {
+    let mut path = crate::omp_ops::agent_dir()?;
+    path.push("agent.db");
+    Some(path)
+}
+
+/// Impronta delle sorgenti delle credenziali, o `None` se `agent.db` non si
+/// legge: in quel caso si lascia fare la lettura vera, che riporta l'errore.
+fn credentials_scan_stamp(db_path: &Path) -> Option<ScanStamp> {
+    let db = file_stamp(db_path)?;
+    let mut wal_path = db_path.as_os_str().to_os_string();
+    wal_path.push("-wal");
+    let wal = file_stamp(Path::new(&wal_path));
+    let env_key = std::env::var("COMMAND_CODE_API_KEY")
+        .ok()
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .map(|key| {
+            let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+            digest
+        });
+    Some(ScanStamp { db, wal, env_key })
+}
+
 /// Una lettura per snapshot, fuori dal lock dello stato. I segreti entrano solo nell'hash.
 /// Anche un login nello stesso secondo cambia firma se cambia il contenuto della credenziale.
 pub fn refresh_credentials() -> Result<(), String> {
+    // La lettura e' chiamata a ogni passo assistente e a ogni aggiornamento
+    // quote (PERF-020): se il database e il suo -wal non sono cambiati, la
+    // firma gia' calcolata e' ancora quella corretta.
+    let stamp = credentials_db_path().and_then(|path| credentials_scan_stamp(&path));
+    if let Some(stamp) = &stamp {
+        if AUTH_STORE.lock().scanned.as_ref() == Some(stamp) {
+            return Ok(());
+        }
+    }
     let conn = crate::omp_ops::open_readonly_db("agent.db")?;
     let mut stmt = conn.prepare(
         "SELECT provider, id, updated_at, disabled_cause, data FROM auth_credentials ORDER BY id"
@@ -160,6 +222,7 @@ pub fn refresh_credentials() -> Result<(), String> {
         observation.signature == credentials.get(provider).map(|info| info.signature)
     });
     store.credentials = credentials;
+    store.scanned = stamp;
     Ok(())
 }
 
@@ -624,6 +687,27 @@ pub async fn check_provider_authentication(
     Ok(save_observation(&provider, expected, status))
 }
 
+/// Vero se lo stesso esito sulle stesse credenziali e' gia' registrato da poco.
+/// Arriva a ogni passo assistente: riscriverlo aggiornerebbe solo `checkedAt`
+/// e farebbe ricostruire lo stato reattivo al frontend. `reauth_required` non
+/// passa di qui perche' e' un guasto e va sempre registrato subito.
+fn already_observed(
+    store: &AuthStore,
+    provider: &str,
+    expected: Option<[u8; 32]>,
+    status: &'static str,
+    now: i64,
+) -> bool {
+    if status == "reauth_required" {
+        return false;
+    }
+    store.observations.get(provider).is_some_and(|observation| {
+        observation.status == status
+            && observation.signature == expected
+            && now.saturating_sub(observation.checked_at) < CHECK_DEBOUNCE_MS
+    })
+}
+
 #[command]
 pub async fn record_provider_authentication(
     provider_id: String,
@@ -651,6 +735,13 @@ pub async fn record_provider_authentication(
     refresh_credentials()?;
     let provider = canonical_provider(&provider_id);
     let expected = signature(provider);
+    let now = Utc::now().timestamp_millis();
+    {
+        let store = AUTH_STORE.lock();
+        if already_observed(&store, provider, expected, status, now) {
+            return Ok(cached_state(&store, provider, true, now));
+        }
+    }
     Ok(save_observation(provider, expected, status))
 }
 
@@ -746,6 +837,75 @@ mod tests {
         assert_eq!(http_status(403), "unavailable");
         assert_eq!(http_status(401), "reauth_required");
         assert_eq!(http_status(429), "verified");
+    }
+
+    #[test]
+    fn l_impronta_del_database_cambia_con_db_o_wal() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-test-provider-auth-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("agent.db");
+        std::fs::write(&db, b"uno").unwrap();
+        let first = credentials_scan_stamp(&db).expect("impronta del db");
+        assert_eq!(
+            credentials_scan_stamp(&db).unwrap(),
+            first,
+            "senza modifiche l'impronta resta uguale"
+        );
+        std::fs::write(&db, b"due byte").unwrap();
+        let grown = credentials_scan_stamp(&db).unwrap();
+        assert_ne!(grown, first, "una dimensione diversa invalida l'impronta");
+        std::fs::write(dir.join("agent.db-wal"), b"log").unwrap();
+        let with_wal = credentials_scan_stamp(&db).unwrap();
+        assert_ne!(with_wal, grown, "anche il -wal entra nell'impronta");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lo_stesso_esito_recente_non_si_riscrive_mentre_il_guasto_si() {
+        let mut store = AuthStore::default();
+        let signature = Some([7; 32]);
+        store.observations.insert(
+            "example".into(),
+            Observation {
+                signature,
+                status: "verified",
+                checked_at: 1_000,
+            },
+        );
+        assert!(already_observed(
+            &store,
+            "example",
+            signature,
+            "verified",
+            1_000 + CHECK_DEBOUNCE_MS - 1
+        ));
+        assert!(!already_observed(
+            &store,
+            "example",
+            signature,
+            "verified",
+            1_000 + CHECK_DEBOUNCE_MS
+        ));
+        assert!(!already_observed(
+            &store,
+            "example",
+            Some([8; 32]),
+            "verified",
+            1_001
+        ));
+        assert!(!already_observed(&store, "example", signature, "unavailable", 1_001));
+        assert!(!already_observed(
+            &store,
+            "example",
+            signature,
+            "reauth_required",
+            1_001
+        ));
     }
 
     #[test]

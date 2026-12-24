@@ -30,6 +30,8 @@ class OmpSync {
 	errors = $state<Record<string, string>>({});
 	busy = $state(false);
 	private baseline: Record<string, Base> = {};
+	/** Vero solo quando riconciliazione o applicazione hanno cambiato la base. */
+	private baselineDirty = false;
 	private loading: Promise<void> | null = null;
 	/** Giro chiesto mentre un altro era in corso: riparte appena quello finisce. */
 	private pendingSync: { only?: string } | null = null;
@@ -38,6 +40,7 @@ class OmpSync {
 		return this.loading ??= (async () => {
 			this.preferences = await invoke<Preferences>('omp_sync_preferences', {}, scope);
 			try { this.baseline = JSON.parse(localStorage.getItem(storageKey) ?? '{}'); } catch { this.baseline = {}; }
+			this.baselineDirty = false;
 		})().catch((error) => { this.loading = null; throw error; });
 	}
 
@@ -107,7 +110,11 @@ class OmpSync {
 			}
 		} finally {
 			this.busy = false;
-			localStorage.setItem(storageKey, JSON.stringify(this.baseline));
+			// PERF-020: senza cambi la scrittura periodica era solo attrito.
+			if (this.baselineDirty) {
+				localStorage.setItem(storageKey, JSON.stringify(this.baseline));
+				this.baselineDirty = false;
+			}
 			const queued = this.pendingSync;
 			this.pendingSync = null;
 			if (queued !== null) void this.sync(queued.only);
@@ -129,7 +136,14 @@ class OmpSync {
 			const b = there.get(key) ?? empty(a);
 			const id = `${machine}/${key}`;
 			const [ah, bh] = await Promise.all([digest(a.text), digest(b.text)]);
-			if (ah === bh) { this.baseline[id] = { here: ah, there: bh }; continue; }
+			if (ah === bh) {
+				const known = this.baseline[id];
+				if (!known || known.here !== ah || known.there !== bh) {
+					this.baseline[id] = { here: ah, there: bh };
+					this.baselineDirty = true;
+				}
+				continue;
+			}
 			const previous = this.baseline[id];
 			let fromHere: boolean;
 			if (previous) {
@@ -155,12 +169,14 @@ class OmpSync {
 		const docs = await invoke<Document[]>('omp_sync_snapshot', fromHere ? {} : { machine }, { machine: target });
 		const after = await digest(docs.find((d) => ids(d) === ids(a))?.text ?? null);
 		this.baseline[`${machine}/${ids(a)}`] = fromHere ? { here: ah, there: after } : { here: after, there: bh };
+		this.baselineDirty = true;
 	}
 
 	async resolve(conflict: Conflict, keepHere: boolean): Promise<void> {
 		const { machine, here, there } = conflict;
 		await this.apply(machine, here, there, keepHere, await digest(here.text), await digest(there.text));
 		localStorage.setItem(storageKey, JSON.stringify(this.baseline));
+		this.baselineDirty = false;
 		this.conflicts = this.conflicts.filter((c) => c.id !== conflict.id);
 	}
 }

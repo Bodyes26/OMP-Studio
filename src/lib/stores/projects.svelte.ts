@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import type { DesktopHostSnapshot, LaneStateSummary, OpenItemsLane } from '#lib/backend/host.ts';
 import { m } from '#lib/paraglide/messages.js';
@@ -7,6 +8,7 @@ import {
 	parseTabsSnapshot,
 	serializeTabsSnapshot,
 	TABS_SNAPSHOT_KEY,
+	TABS_SNAPSHOT_MAX,
 	type TabsSnapshot
 } from './tabsSnapshot';
 import { perfMark } from '#lib/perf.ts';
@@ -150,12 +152,59 @@ function readTabsSnapshot(): TabsSnapshot<Project> | null {
 	}
 }
 
-function writeTabsSnapshot(activeId: string | null, projects: readonly Project[]): void {
+function writeTabsSnapshot(raw: string): void {
 	try {
-		localStorage.setItem(TABS_SNAPSHOT_KEY, serializeTabsSnapshot(activeId, projects));
+		localStorage.setItem(TABS_SNAPSHOT_KEY, raw);
 	} catch {
 		// Quota o modalita' privata: la barra si disegna appena arriva il disco.
 	}
+}
+
+/**
+ * Campi che la barra legge al primo fotogramma (PERF-020): i tab aperti
+ * restano fuori, cosi' aprire o chiudere file non riscrive l'istantanea.
+ */
+function tabsSnapshotProject(project: Project): Project {
+	const lane = project.lane;
+	return {
+		id: project.id,
+		machineId: project.machineId,
+		hostProjectId: project.hostProjectId,
+		name: project.name,
+		label: project.label,
+		canonicalProjectPath: project.canonicalProjectPath,
+		hue: project.hue,
+		colorMode: project.colorMode,
+		lane: {
+			projectId: lane.projectId,
+			laneId: lane.laneId,
+			title: lane.title,
+			workspacePath: lane.workspacePath,
+			branch: lane.branch,
+			baseCommit: lane.baseCommit,
+			targetBranch: lane.targetBranch,
+			createdAt: lane.createdAt,
+			status: lane.status,
+			origin: lane.origin,
+			agentState: lane.agentState,
+			openFiles: [],
+			activeFile: null,
+			surface: lane.surface,
+			kind: lane.kind,
+			labPrototypeId: lane.labPrototypeId,
+			titleLocked: lane.titleLocked,
+			adopted: lane.adopted
+		},
+		layout: project.layout,
+		lastOpened: project.lastOpened,
+		autoDispatch: project.autoDispatch,
+		autoDispatchAt: project.autoDispatchAt,
+		taskDefaults: project.taskDefaults,
+		labDraft: project.labDraft,
+		worktreeResumeChat: project.worktreeResumeChat,
+		external: project.external,
+		identity: project.identity
+	};
 }
 
 class ProjectStore {
@@ -179,6 +228,9 @@ class ProjectStore {
 	 * fetch, code e salvataggi leggono solo l'elenco operativo.
 	 */
 	private snapshotProjects = $state.raw<Project[]>([]);
+	private tabsFrame: number | null = null;
+	private tabsPending: string | null = null;
+	private tabsWritten: string | null = null;
 
 	/** Cio' che la barra disegna: l'istantanea prima del disco, poi i progetti veri. */
 	get tabsProjects(): Project[] {
@@ -213,22 +265,51 @@ class ProjectStore {
 		void this.init();
 		if (typeof window !== 'undefined') {
 			window.addEventListener('beforeunload', () => {
+				this.flushTabsSnapshot();
 				void this.save.flush();
 			});
-			// Ogni cambio di ordine, nome, macchina o progetto attivo aggiorna
-			// l'istantanea per il prossimo avvio.
+			// Ogni cambio degli stessi campi aggiorna l'istantanea per il
+			// prossimo avvio; la scrittura e' al massimo una per fotogramma.
 			$effect.root(() => {
 				$effect(() => {
 					// Prima del disco `projects` e' vuoto per ignoranza, non per
 					// scelta: scriverlo cancellerebbe l'istantanea buona.
 					if (!this.ready) return;
-					const projects = this.projects;
-					const activeId = this.activeId;
-					writeTabsSnapshot(activeId, projects);
+					const serialized = serializeTabsSnapshot(
+						this.activeId,
+						this.projects.slice(0, TABS_SNAPSHOT_MAX).map(tabsSnapshotProject)
+					);
+					untrack(() => this.queueTabsSnapshot(serialized));
 				});
 				return () => {};
 			});
 		}
+	}
+
+	private queueTabsSnapshot(serialized: string): void {
+		if (serialized === this.tabsWritten || serialized === this.tabsPending) return;
+		this.tabsPending = serialized;
+		if (this.tabsFrame !== null) return;
+		const schedule = typeof requestAnimationFrame === 'function'
+			? requestAnimationFrame
+			: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 16) as unknown as number;
+		this.tabsFrame = schedule(() => {
+			this.tabsFrame = null;
+			this.flushTabsSnapshot();
+		});
+	}
+
+	private flushTabsSnapshot(): void {
+		if (this.tabsFrame !== null) {
+			if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.tabsFrame);
+			else clearTimeout(this.tabsFrame);
+			this.tabsFrame = null;
+		}
+		const pending = this.tabsPending;
+		this.tabsPending = null;
+		if (pending === null || pending === this.tabsWritten) return;
+		this.tabsWritten = pending;
+		writeTabsSnapshot(pending);
 	}
 
 	/**

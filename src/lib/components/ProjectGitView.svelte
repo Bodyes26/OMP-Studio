@@ -11,7 +11,7 @@
 	import { IconArrowDown, IconArrowUp, IconCheck, IconGitBranch } from '#lib/icons.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { gitApiFor, type PrInfo } from '#lib/git/api.ts';
-	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
+	import { gitStateStore, type GitStatusRefreshDetail } from '#lib/stores/gitState.svelte.ts';
 	import { projectStore, normalizeProjectPath, type Project } from '#lib/stores/projects.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 
@@ -32,13 +32,13 @@
 	let error = $state<string | null>(null);
 
 	let request = 0;
-	async function read(target: string, owner: string) {
+	async function read(target: string, owner: string, fresh = false) {
 		const id = ++request;
 		reading = true;
 		error = null;
 		pr = null;
 		try {
-			const state = await gitStateStore.load(target, { machine: owner, force: true });
+			const state = await gitStateStore.load(target, { machine: owner, force: !fresh });
 			if (id !== request) return;
 			if (!state) {
 				error = m.git_remote_status_error();
@@ -59,12 +59,12 @@
 		if (!target) return;
 		void untrack(() => read(target, owner));
 		const onRefresh = (event: Event) => {
-			const detail = (event as CustomEvent<{ projectPath?: string; machine?: string }>).detail;
+			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
 			if (detail?.projectPath && normalizeProjectPath(detail.projectPath).toLowerCase() !== normalizeProjectPath(target).toLowerCase()) {
 				return;
 			}
 			if (detail?.machine && detail.machine !== machine) return;
-			void read(target, owner);
+			void read(target, owner, detail?.fresh);
 		};
 		window.addEventListener('git-status-refresh', onRefresh);
 		return () => {

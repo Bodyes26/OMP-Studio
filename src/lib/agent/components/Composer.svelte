@@ -95,7 +95,8 @@
 	import { taskHandoff, registerComposer, type TaskSeed } from '../taskHandoff.svelte.ts';
 	import { projectDrafts, saveProjectDraft, deleteProjectDraft, type ProjectDraft } from '../projectDrafts.svelte.ts';
 	import { inspectPrompt } from '../inspection.svelte.ts';
-	import { referenceSuggestions } from '../referencePalette.ts';
+	import { prefetchReferencePalette, referenceSuggestions } from '../referencePalette.ts';
+	import { preservedSuggestionIndex } from '../suggestSelection.ts';
 	import { requestCapture, isCaptureTarget } from '../capture.ts';
 	import SuggestPanel, { type SuggestionItem } from './SuggestPanel.svelte';
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
@@ -418,6 +419,65 @@
 	let suggestItems = $state<SuggestionItem[]>([]);
 	let suggestIndex = $state(0);
 
+	// La palette si ancora al caret dell'editor; il rect del composer si
+	// aggiorna a frame unito e non a ogni tasto, cosi' il posizionamento non
+	// legge il layout dentro l'evento.
+	interface RootAnchorRect {
+		left: number;
+		top: number;
+		bottom: number;
+		width: number;
+	}
+	const paletteOpen = $derived(currentTrigger !== null);
+	let rootAnchorRect = $state<RootAnchorRect | null>(null);
+	let rootAnchorFrame = 0;
+
+	function scheduleRootAnchor() {
+		if (rootAnchorFrame) return;
+		rootAnchorFrame = requestAnimationFrame(() => {
+			rootAnchorFrame = 0;
+			if (!rootEl) return;
+			const rect = rootEl.getBoundingClientRect();
+			const current = rootAnchorRect;
+			if (
+				current &&
+				current.left === rect.left &&
+				current.top === rect.top &&
+				current.bottom === rect.bottom &&
+				current.width === rect.width
+			) return;
+			rootAnchorRect = {
+				left: rect.left,
+				top: rect.top,
+				bottom: rect.bottom,
+				width: rect.width
+			};
+		});
+	}
+
+	// Mentre la palette e' chiusa non serve osservare il composer: si aggancia
+	// solo all'apertura e si stacca alla chiusura.
+	$effect(() => {
+		const el = rootEl;
+		if (!el || !visible || !paletteOpen) return;
+		scheduleRootAnchor();
+		let observer: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			observer = new ResizeObserver(() => scheduleRootAnchor());
+			observer.observe(el);
+		}
+		const onResize = () => scheduleRootAnchor();
+		window.addEventListener('resize', onResize);
+		return () => {
+			observer?.disconnect();
+			window.removeEventListener('resize', onResize);
+			if (rootAnchorFrame) {
+				cancelAnimationFrame(rootAnchorFrame);
+				rootAnchorFrame = 0;
+			}
+		};
+	});
+
 	// Stop a due stadi: abort, poi «Forza arresto» se l'agente non si ferma.
 	let stopArmed = $state(false);
 	const canStop = $derived(session.isStreaming || session.isCompacting || session.backgroundPending || stopArmed);
@@ -523,7 +583,20 @@
 	const toolbarRightPins = $derived(partitioned.right);
 	// Prima le scelte del turno. I comandi di modalita' rimangono nel menu
 	// Chat quando tutte le pillole non starebbero accanto a modello e invio.
+	let toolbarEl = $state<HTMLDivElement | null>(null);
 	let toolbarWidth = $state(0);
+$effect(() => {
+	const el = toolbarEl;
+	if (!el || !visible || shellOverride || ask) return;
+	const update = () => {
+		toolbarWidth = el.clientWidth;
+	};
+	update();
+	if (typeof ResizeObserver === 'undefined') return;
+	const observer = new ResizeObserver(update);
+	observer.observe(el);
+	return () => observer.disconnect();
+});
 	const foldedPins = $derived(standardChat && toolbarWidth < 960
 		? partitioned.center.filter(pin => !pin.id.startsWith('ctl.') &&
 			(pin.id !== 'plan' || !session.plan.active) &&
@@ -708,31 +781,71 @@
 
 
 
-	// Aggiornamento suggerimenti palette
+	// Aggiornamento suggerimenti palette. Il rect del trigger cambia al frame
+	// con lo stesso oggetto logico: l'effetto guarda solo tipo e query, cosi'
+	// il debounce non riparte per un nuovo rect.
+	const triggerKind = $derived(currentTrigger?.kind ?? null);
+	const triggerQuery = $derived(currentTrigger?.query ?? '');
+	let suggestLoadToken = 0;
+	let appliedSuggestQuery = '\u0000';
+
+	/** Carica e applica i suggerimenti solo se sessione, tipo e query sono ancora quelli. */
+	function loadReferenceSuggestions(target: AgentSession, query: string, files: ComposerAttachment[]): void {
+		const token = ++suggestLoadToken;
+		void referenceSuggestions(target, query, files, { refresh: false }).then(items => {
+			if (token !== suggestLoadToken || target !== session) return;
+			const latest = untrack(() => currentTrigger);
+			if (!latest || latest.kind !== '@' || latest.query !== query) return;
+			// Stessa query: la voce scelta resta selezionata per identita' anche
+			// se il catalogo ripubblicato la sposta; solo se sparisce torna a 0.
+			const nextIndex =
+				appliedSuggestQuery === query
+					? preservedSuggestionIndex(
+							untrack(() => suggestItems),
+							untrack(() => suggestIndex),
+							items
+						)
+					: 0;
+			suggestItems = items;
+			suggestIndex = nextIndex;
+			appliedSuggestQuery = query;
+		}).catch(() => {
+			if (token !== suggestLoadToken || target !== session) return;
+			const latest = untrack(() => currentTrigger);
+			if (latest?.kind === '@' && latest.query === query) {
+				suggestItems = [];
+				suggestIndex = 0;
+				appliedSuggestQuery = '\u0000';
+			}
+		});
+	}
+
 	$effect(() => {
-		if (!currentTrigger) {
+		const kind = triggerKind;
+		const q = triggerQuery;
+		if (!kind) {
+			suggestLoadToken += 1;
+			appliedSuggestQuery = '\u0000';
 			suggestItems = [];
 			suggestIndex = 0;
 			return;
 		}
 
-		const q = currentTrigger.query;
-		if (currentTrigger.kind === '@') {
-			const trigger = currentTrigger;
+		if (kind === '@') {
 			const target = session;
 			let stale = false;
 			const files = attachments;
 			const timer = setTimeout(() => {
-				void referenceSuggestions(target,q,files).then(items => {
-					if (stale || currentTrigger !== trigger || target !== session) return;
-					suggestItems = items;
-					suggestIndex = 0;
-				}).catch(() => {
-					if (!stale && currentTrigger === trigger) suggestItems = [];
-				});
+				if (!stale) loadReferenceSuggestions(target, q, files);
 			}, q ? 65 : 0);
-			return () => { stale = true; clearTimeout(timer); };
+			return () => {
+				stale = true;
+				clearTimeout(timer);
+				suggestLoadToken += 1;
+			};
 		} else {
+			suggestLoadToken += 1;
+			appliedSuggestQuery = '\u0000';
 			suggestItems = commandSuggestions(allCommands, q);
 			suggestIndex = 0;
 		}
@@ -744,19 +857,20 @@
 	const SUGGEST_MAX_HEIGHT = 330;
 	const LINE_HEIGHT = 24;
 	const suggestAnchor = $derived.by(() => {
-		if (!currentTrigger || !rootEl) return { left: 0, bottom: 0, top: undefined };
-		const rootRect = rootEl.getBoundingClientRect();
-		const left = computeCaretAnchorLeft(currentTrigger.caretRect, rootRect, SUGGEST_WIDTH);
-		if (currentTrigger.caretRect.top < SUGGEST_MAX_HEIGHT) {
+		if (!currentTrigger || !rootAnchorRect) return { left: 0, bottom: 0, top: undefined };
+		const caret = currentTrigger.caretRect;
+		const rootRect = rootAnchorRect;
+		const left = computeCaretAnchorLeft(caret, rootRect, SUGGEST_WIDTH);
+		if (caret.top < SUGGEST_MAX_HEIGHT) {
 			return {
 				left,
 				bottom: 0,
-				top: currentTrigger.caretRect.top - rootRect.top + LINE_HEIGHT + 6
+				top: caret.top - rootRect.top + LINE_HEIGHT + 6
 			};
 		}
 		return {
 			left,
-			bottom: Math.max(0, rootRect.bottom - currentTrigger.caretRect.top + 6),
+			bottom: Math.max(0, rootRect.bottom - caret.top + 6),
 			top: undefined
 		};
 	});
@@ -1154,7 +1268,7 @@
 
 	$effect(() => {
 		const el = controlsStripEl;
-		if (!el) return;
+		if (!el || !visible || shellOverride || ask) return;
 		// Rilegge le misure anche quando cambiano i pin o la larghezza.
 		void toolbarCenterPins;
 		updateStripFades();
@@ -1844,7 +1958,23 @@
 			placeholder={placeholderText}
 			onSend={(isAlt) => handleSubmit(isAlt)}
 			onFilesPaste={(files) => void addFiles(files)}
-			onTriggerChange={(tr) => (currentTrigger = tr)}
+			onTriggerChange={(tr) => {
+				const opened = tr !== null && currentTrigger === null;
+				const opensReference = tr?.kind === '@' && currentTrigger?.kind !== '@';
+				currentTrigger = tr;
+				if (opened || opensReference) scheduleRootAnchor();
+				if (!tr || !opensReference) return;
+				const target = session;
+				void prefetchReferencePalette(target).then((refreshed) => {
+					if (!refreshed || target !== session) return;
+					const latest = untrack(() => currentTrigger);
+					if (!latest || latest.kind !== '@') return;
+					// La lettura dei file puo' finire dopo il debounce: si ripubblica per
+					// la query corrente, non per quella di quando la palette si e' aperta,
+					// conservando la voce selezionata.
+					loadReferenceSuggestions(target, latest.query, untrack(() => attachments));
+				});
+			}}
 			onKeydownFilter={handleKeydownFilter}
 			onInput={() => {
 				draftRevision += 1;
@@ -1853,7 +1983,7 @@
 		/>
 
 		<!-- Barra inferiore: controlli modello, ruolo, allegati, contesto, invio -->
-		<div class="composer-toolbar" bind:clientWidth={toolbarWidth}>
+		<div class="composer-toolbar" bind:this={toolbarEl}>
 			<!-- Azioni primarie fisse a sinistra: allegati e menzione @ (secondo il layout) -->
 			<div class="toolbar-left">
 				{#if standardChat}
@@ -1994,9 +2124,10 @@
 				onwheel={handleStripWheel}
 				onscroll={updateStripFades}
 			>
-				{#each toolbarCenterPins as pin (pin.id)}
+				{#each toolbarCenterPins as pin, index (pin.id)}
 					<span
 						class="toolbar-pin-item"
+						class:role-prev={toolbarCenterPins[index + 1]?.id === 'ctl.role'}
 						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
 						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
@@ -2385,6 +2516,7 @@
 			{activeRole}
 			{isLab}
 			{layout}
+			visible={visible || Boolean(ask)}
 			draftTokens={draftTokensEstimate}
 			onActivateCommand={handlePinnedCommand}
 			onInsertMention={() => {
@@ -2586,7 +2718,7 @@
 	.composer-shell.fresh {--editor-min-height:52px; --text-chat:var(--text-prose)}
 	@container (min-width: 661px) {
 		.composer-toolbar {gap:var(--space-2)}
-		.toolbar-controls-strip .toolbar-pin-item:has(+ .toolbar-pin-item .role-name) {
+		.toolbar-controls-strip .toolbar-pin-item.role-prev {
 			padding-inline-end:var(--space-2);
 			margin-inline-end:var(--space-1);
 			border-inline-end:1px solid var(--line);

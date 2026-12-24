@@ -71,7 +71,8 @@
 		onOpenSubagent,
 		onCancelSubagent,
 		quota,
-		btw
+		btw,
+		visible = true
 	} = $props<{
 		phases?: TodoPhase[];
 		reminder?: { attempt: number; max: number } | null;
@@ -84,6 +85,8 @@
 		onCancelSubagent?: (id: string) => void;
 		quota?: QuotaTrayInfo;
 		btw?: BtwTrayInfo;
+		/** Il composer ospite e' nascosto: niente aggiornamenti finche' non torna. */
+		visible?: boolean;
 	}>();
 
 	const dockId = $props.id();
@@ -270,23 +273,65 @@
 	const btwLinger = new Lingering<BtwTrayInfo>();
 	const panelLinger = new Lingering<DockPanel>();
 
+	// Le Lingering cambiano solo quando il contenuto mostrato cambia davvero:
+	// un evento della sessione che produce un nuovo array uguale non deve
+	// riavviare uscite e ridisegnare sotto display:none.
+	function contentKey(value: unknown): string {
+		return value === undefined ? '' : JSON.stringify(value);
+	}
+	let todoKey = '\u0000';
+	let subsKey = '\u0000';
+	let queueKey = '\u0000';
+	let askKey = '\u0000';
+	let btwKey = '\u0000';
+	let panelKey = '\u0000';
 	$effect(() => {
-		todoLinger.update(hasTodo ? phases : undefined);
+		if (!visible) return;
+		const value = hasTodo ? phases : undefined;
+		const key = contentKey(value);
+		if (key === todoKey) return;
+		todoKey = key;
+		todoLinger.update(value);
 	});
 	$effect(() => {
-		subsLinger.update(hasSubs ? subagents : undefined);
+		if (!visible) return;
+		const value = hasSubs ? subagents : undefined;
+		const key = contentKey(value);
+		if (key === subsKey) return;
+		subsKey = key;
+		subsLinger.update(value);
 	});
 	$effect(() => {
-		queueLinger.update(hasQueue ? queueCount : undefined);
+		if (!visible) return;
+		const value = hasQueue ? queueCount : undefined;
+		const key = contentKey(value);
+		if (key === queueKey) return;
+		queueKey = key;
+		queueLinger.update(value);
 	});
 	$effect(() => {
-		askLinger.update(questionMinimized);
+		if (!visible) return;
+		const value = questionMinimized;
+		const key = contentKey(value);
+		if (key === askKey) return;
+		askKey = key;
+		askLinger.update(value);
 	});
 	$effect(() => {
-		btwLinger.update(btw);
+		if (!visible) return;
+		const value = btw;
+		const key = contentKey(value);
+		if (key === btwKey) return;
+		btwKey = key;
+		btwLinger.update(value);
 	});
 	$effect.pre(() => {
-		panelLinger.update(activePanel ?? undefined);
+		if (!visible) return;
+		const value = activePanel ?? undefined;
+		const key = contentKey(value);
+		if (key === panelKey) return;
+		panelKey = key;
+		panelLinger.update(value);
 	});
 	onDestroy(() => {
 		todoLinger.dispose();

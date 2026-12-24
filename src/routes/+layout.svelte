@@ -7,6 +7,7 @@
 	import ContextMenu from '#lib/components/ContextMenu.svelte';
 	import { installStudioLogCapture } from '#lib/diagnostics/capture.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
+	import { windowLabel } from '#lib/stores/windowBridge.ts';
 	import { perfMark } from '#lib/perf.ts';
 
 	let { children } = $props();
@@ -27,7 +28,9 @@
 	// dipendono attendono la stessa promessa memoizzata.
 	void settingsStore.init();
 	i18n.initialize();
-	void linkStore.initialize();
+	// La Companion non usa linkStore: nella finestra nascosta di prewarm
+	// aprirebbe tre IPC e listener di rete inutili (PERF-020).
+	if (windowLabel !== 'companion') void linkStore.initialize();
 
 	// La preferenza persistita governa Paraglide senza ricaricare la WebView:
 	// cambiare lingua non deve interrompere RPC, terminali o sessioni in corso.

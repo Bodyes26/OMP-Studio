@@ -730,8 +730,15 @@ export interface DeltaBatchItem {
  * sincronizzati con requestAnimationFrame (con fallback a throttle ~16ms).
  * Evita continui re-render reattivi e ricalcoli markdown durante
  * emissioni ad alta frequenza.
+ *
+ * Con la chat non a schermo (`setBackground`) nessuno guarda il testo che
+ * cresce: i frammenti si accumulano e passano a intervalli larghi. Non si
+ * perde nulla: ogni evento che non e' un delta svuota prima l'accumulo, e il
+ * ritorno a schermo lo applica subito (PERF-020).
  */
 export class StreamBatcher {
+	static readonly BACKGROUND_FLUSH_MS = 250;
+	private background = false;
 	private pending = new Map<string, DeltaBatchItem>();
 	private rafId: number | null = null;
 	private timeoutId: number | null = null;
@@ -761,6 +768,20 @@ export class StreamBatcher {
 			return;
 		}
 
+		if (this.background) {
+			if (this.timeoutId !== null) return;
+			const host = frameHost();
+			if (!host) {
+				this.flush();
+				return;
+			}
+			this.timeoutId = host.setTimeout(() => {
+				this.timeoutId = null;
+				this.flush();
+			}, StreamBatcher.BACKGROUND_FLUSH_MS);
+			return;
+		}
+
 		if (this.rafId === null) {
 			const host = frameHost();
 			if (host?.requestAnimationFrame) {
@@ -786,6 +807,13 @@ export class StreamBatcher {
 				this.flush();
 			}
 		}
+	}
+
+	/** Chat a schermo o no: tornando a schermo il testo accumulato si applica subito. */
+	setBackground(background: boolean) {
+		if (this.background === background) return;
+		this.background = background;
+		this.flush();
 	}
 
 	flush() {

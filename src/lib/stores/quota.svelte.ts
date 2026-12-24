@@ -152,7 +152,9 @@ class QuotaStore {
 		buildAccountResetSummaries({
 			reports: this.reports,
 			resetAccounts: this.resetListRaw?.accounts,
-			resetSettings: this.resetListRaw?.resetSettings ?? this.rawJson?.resetSettings
+			// `usage_snapshot` riporta sempre le impostazioni appena lette; la
+			// cache dei reset puo' avere un `resetSettings` piu' vecchio.
+			resetSettings: this.rawJson?.resetSettings ?? this.resetListRaw?.resetSettings
 		})
 	);
 
@@ -386,7 +388,12 @@ class QuotaStore {
 					{ machine, background }
 				),
 				invoke<ProviderHost[]>('provider_hosts', undefined, { machine, background }).catch(() => [] as ProviderHost[]),
-				invoke<{ raw_json: UsageResetListRaw }>('usage_reset_list', { force }, { machine, background }).catch(() => null)
+				// I reset cambiano con un riscatto, non con un turno: li rilegge il gesto (PERF-020).
+				invoke<{ raw_json: UsageResetListRaw }>(
+					'usage_reset_list',
+					{ force, invalidate: force && !background },
+					{ machine, background }
+				).catch(() => null)
 			]);
 			// Una lettura superata da una piu' nuova non sovrascrive il dato.
 			if (seq !== this.requestSeq) return;

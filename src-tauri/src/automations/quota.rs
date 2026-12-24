@@ -24,10 +24,8 @@ pub struct QuotaEvaluation {
     pub usable_account_id: Option<String>,
 }
 
-/// Cache interna per i report di utilizzo (`omp usage --json`), TTL 60 secondi.
-/// Evita lo spawning di subprocess per ogni controllo di quota / titolo AI.
-static QUOTA_USAGE_CACHE: LazyLock<Mutex<Option<(Instant, Value)>>> =
-    LazyLock::new(|| Mutex::new(None));
+/// Lo scheduler condivide la cache di `omp_ops` (PERF-020): la stessa lettura
+/// serve popover e automazioni, senza un secondo `omp usage`.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 /// Oltre il TTL il rapporto resta utilizzabile come ultimo dato noto finche'
 /// non e' davvero vecchio. L'aggiornamento e' in background e puo' fallire o
@@ -36,12 +34,19 @@ const CACHE_TTL: Duration = Duration::from_secs(60);
 /// abbonamento). Oltre questo limite il dato non e' piu' credibile e si torna
 /// a fail-closed come documentato da AUT-032.
 const CACHE_STALE_TTL: Duration = Duration::from_secs(600);
+/// Ultimo dato noto per lo scheduler: sopravvive all'invalidazione di fine
+/// turno della cache UI finche' non scade `CACHE_STALE_TTL` (PERF-001).
+static LAST_KNOWN_USAGE: LazyLock<Mutex<Option<(Instant, Value)>>> =
+    LazyLock::new(|| Mutex::new(None));
 
-/// Aggiorna manualmente la cache dei report di utilizzo.
+/// Aggiorna manualmente la cache condivisa dei report di utilizzo.
 pub fn update_cached_usage(value: Value) {
-    if let Ok(mut lock) = QUOTA_USAGE_CACHE.lock() {
-        *lock = Some((Instant::now(), value));
+    let at = crate::omp_ops::current_sample_instant().unwrap_or_else(Instant::now);
+    if let Ok(mut lock) = LAST_KNOWN_USAGE.lock() {
+        *lock = Some((at, value.clone()));
     }
+    crate::omp_ops::store_observed_usage(value);
+    crate::automations::wake_engine();
 }
 
 /// Un solo aggiornamento in volo: lo scheduler non deve accodare processi.
@@ -53,9 +58,6 @@ static USAGE_REFRESH_LAST_ATTEMPT: LazyLock<Mutex<Option<Instant>>> =
     LazyLock::new(|| Mutex::new(None));
 /// Distanza minima fra due tentativi di aggiornamento della cache.
 const USAGE_REFRESH_RETRY: Duration = Duration::from_secs(60);
-/// Limite concesso a `omp usage --json` in background (S9-04). Lo scheduler non
-/// ha alcun timeout da aspettare: se il figlio non risponde viene abbattuto.
-const USAGE_REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Chiede in background di rileggere `omp usage --json`, senza bloccare chi
 /// chiama. Il tick delle automazioni passa di qui quando la cache e' scaduta e
@@ -80,8 +82,20 @@ pub fn request_usage_refresh() {
         *last = Some(Instant::now());
     }
     std::thread::spawn(move || {
-        if let Some(value) = fetch_usage_report(USAGE_REFRESH_TIMEOUT) {
-            update_cached_usage(value);
+        // Stessa pipeline di `usage_snapshot` (fonti aggiuntive, resetSettings,
+        // observe_usage) sotto il single-flight condiviso, con l'istante
+        // iniziale del campione (PERF-020).
+        let updated = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime
+                .block_on(crate::omp_ops::refresh_shared_usage_snapshot(CACHE_TTL))
+                .is_some(),
+            Err(_) => false,
+        };
+        if updated {
+            crate::automations::wake_engine();
         }
         USAGE_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
     });
@@ -123,50 +137,111 @@ pub fn request_usage_refresh_when_ready() {
     });
 }
 
-fn fetch_usage_report(timeout: Duration) -> Option<Value> {
-    let omp_binary = crate::omp_ops::get_omp_binary();
-    let mut cmd = std::process::Command::new(&omp_binary);
-    cmd.args(["usage", "--json"]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    // Helper unico di `omp` (S8-04): alla scadenza abbatte il figlio e ne
-    // raccoglie il log per-PID, cosa che un cattura generica non fa.
-    let out = match crate::omp_ops::omp_capture_with_timeout(cmd, timeout) {
-        Ok(out) => out,
-        Err(_) => return None,
-    };
-    serde_json::from_slice::<Value>(&out.stdout).ok()
-}
-
-/// Eta' di una voce della cache. Nei test l'eta' si impone: `Instant` e'
-/// opaco e sottrarre un'ora all'orologio di sistema non e' portabile (su una
-/// macchina appena avviata l'istante andrebbe sotto zero).
-#[cfg(test)]
-static TEST_CACHE_AGE: Mutex<Option<Duration>> = Mutex::new(None);
-
-#[cfg(test)]
-fn cached_age(at: Instant) -> Duration {
-    match TEST_CACHE_AGE.lock() {
-        Ok(forced) => forced.unwrap_or_else(|| at.elapsed()),
-        Err(_) => at.elapsed(),
-    }
-}
-
-#[cfg(not(test))]
-fn cached_age(at: Instant) -> Duration {
-    at.elapsed()
-}
-
-/// Ultimo rapporto noto e sua eta'. Chi valuta decide se il dato e' fresco,
-/// scaduto ma ancora credibile, oppure troppo vecchio.
+/// Ultimo rapporto noto e sua eta'. Prima si guarda la cache condivisa; se e'
+/// stata svuotata dall'invalidazione di fine turno (o contiene una lettura
+/// partita prima del turno) vale l'ultimo dato noto del scheduler, come prima
+/// di condividere la cache (PERF-001). Un campione presente ma scaduto oltre
+/// `CACHE_STALE_TTL` resta fail-closed.
 fn cached_usage() -> Option<(Duration, Value)> {
-    let lock = QUOTA_USAGE_CACHE.lock().ok()?;
-    let (at, val) = lock.as_ref()?;
-    Some((cached_age(*at), val.clone()))
+    if let Some((age, value, valid_after_invalidation)) =
+        crate::omp_ops::shared_usage_raw_entry()
+    {
+        if valid_after_invalidation {
+            if age > CACHE_STALE_TTL {
+                return None;
+            }
+            let sampled_at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+            if let Ok(mut lock) = LAST_KNOWN_USAGE.lock() {
+                *lock = Some((sampled_at, value.clone()));
+            }
+            return Some((age, value));
+        }
+    }
+    let lock = LAST_KNOWN_USAGE.lock().ok()?;
+    let (at, value) = lock.as_ref()?;
+    let age = at.elapsed();
+    (age <= CACHE_STALE_TTL).then(|| (age, value.clone()))
+}
+
+/// Distanza di retry quando la finestra di rinnovo non e' determinabile.
+const QUOTA_RECHECK_RETRY_MS: i64 = 60_000;
+
+fn provider_for_quota(model_or_role: &str) -> Option<String> {
+    let roles = read_model_roles_cached();
+    let resolved = resolve_model_selector(model_or_role, &roles);
+    let clean = resolved.split(':').next().unwrap_or(&resolved).trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some((provider, _)) = clean.split_once('/') {
+        Some(provider.trim().to_string())
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+/// Quando rivalutare una quota bloccata (o un avviso in esecuzione): al
+/// prossimo rinnovo dichiarato dal report, altrimenti dopo un breve retry.
+pub fn next_recheck_at(model_or_role: &str, evaluation: &QuotaEvaluation, now_ms: i64) -> i64 {
+    let retry_at = now_ms.saturating_add(QUOTA_RECHECK_RETRY_MS);
+    let provider = evaluation
+        .provider
+        .clone()
+        .or_else(|| provider_for_quota(model_or_role));
+    let Some(provider) = provider else {
+        return retry_at;
+    };
+    let Some((_, raw)) = crate::omp_ops::shared_usage_with_age(CACHE_STALE_TTL) else {
+        return retry_at;
+    };
+    let Some(reports) = raw.get("reports").and_then(|value| value.as_array()) else {
+        return retry_at;
+    };
+    let mut earliest: Option<i64> = None;
+    for report in reports {
+        let Some(report_provider) = report.get("provider").and_then(|value| value.as_str())
+        else {
+            continue;
+        };
+        if !providers_match(report_provider, &provider) {
+            continue;
+        }
+        let Some(limits) = report.get("limits").and_then(|value| value.as_array()) else {
+            continue;
+        };
+        for limit in limits {
+            let window_id = limit
+                .get("window")
+                .and_then(|window| window.get("id"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let label = limit.get("label").and_then(|value| value.as_str()).unwrap_or("");
+            let duration_ms = limit
+                .get("window")
+                .and_then(|window| window.get("durationMs"))
+                .and_then(|value| value.as_f64());
+            let category = categorize_window(window_id, label, duration_ms);
+            if let Some(breached) = evaluation.window.as_deref() {
+                if category != breached {
+                    continue;
+                }
+            }
+            let resets_at = limit
+                .get("window")
+                .and_then(|window| window.get("resetsAt"))
+                .or_else(|| limit.get("resetsAt"))
+                .and_then(|value| {
+                    value
+                        .as_i64()
+                        .or_else(|| value.as_f64().map(|number| number as i64))
+                })
+                .map(|value| if value < 1_000_000_000_000 { value * 1000 } else { value });
+            if let Some(instant) = resets_at.filter(|instant| *instant > now_ms) {
+                earliest = Some(earliest.map_or(instant, |current| current.min(instant)));
+            }
+        }
+    }
+    earliest.unwrap_or(retry_at)
 }
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
@@ -804,15 +879,18 @@ mod tests {
     fn cache_scaduta_conserva_il_rapporto_precedente_e_non_avvisa_senza_dati() {
         // Un solo test perche' la cache e' un globale: due test in parallelo si
         // sovrascriverebbero il rapporto a vicenda.
-        update_cached_usage(rapporto_anthropic());
         // Nessun `omp usage` dai test: la richiesta di refresh non deve
         // generare processi ne' sovrascrivere la cache a meta' del controllo.
         USAGE_REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
+        *LAST_KNOWN_USAGE.lock().unwrap() = None;
 
         // Scaduta da poco: il rapporto precedente resta la base. Prima di
         // RV-X1-1 qui si valutava senza dati e un abbonamento finiva in
         // `unknown` con avviso AUT-078 a ogni scadenza.
-        *TEST_CACHE_AGE.lock().unwrap() = Some(CACHE_TTL + Duration::from_secs(30));
+        crate::omp_ops::set_shared_usage_for_test(
+            Instant::now() - (CACHE_TTL + Duration::from_secs(30)),
+            rapporto_anthropic(),
+        );
         let evaluation = evaluate(
             "anthropic/claude-opus-5-5",
             &AutomationQuotaPolicy::default(),
@@ -827,7 +905,10 @@ mod tests {
 
         // Troppo vecchia: il dato non e' piu' credibile, si torna a
         // fail-closed (AUT-032) ma senza avviso di riserva attraversata.
-        *TEST_CACHE_AGE.lock().unwrap() = Some(CACHE_STALE_TTL + Duration::from_secs(1));
+        crate::omp_ops::set_shared_usage_for_test(
+            Instant::now() - (CACHE_STALE_TTL + Duration::from_secs(1)),
+            rapporto_anthropic(),
+        );
         let expired = evaluate(
             "anthropic/claude-opus-5-5",
             &AutomationQuotaPolicy::default(),
@@ -836,7 +917,68 @@ mod tests {
         assert_eq!(expired.reason.as_deref(), Some("unknown"));
         assert!(!crossed_reserve(&expired), "unknown non e' riserva attraversata");
 
-        *TEST_CACHE_AGE.lock().unwrap() = None;
+        // Dopo un'invalidazione (fine turno) il consumo precedente resta come
+        // ultimo dato noto: nessuna quota "sparita" se la nuova lettura manca.
+        crate::omp_ops::set_shared_usage_for_test(Instant::now(), rapporto_anthropic());
+        let fresh = evaluate(
+            "anthropic/claude-opus-5-5",
+            &AutomationQuotaPolicy::default(),
+        );
+        assert!(fresh.allowed);
+        crate::omp_ops::invalidate_usage_cache();
+        let fallback = evaluate(
+            "anthropic/claude-opus-5-5",
+            &AutomationQuotaPolicy::default(),
+        );
+        assert!(
+            fallback.allowed,
+            "ultimo dato noto conservato dopo l'invalidazione: {:?}",
+            fallback
+        );
+
+        // Rivalutazione al prossimo rinnovo dichiarato, altrimenti retry.
+        let now = 1_700_000_000_000_i64;
+        let resets_at = now + 120_000;
+        let report = serde_json::json!({
+            "reports": [{
+                "provider": "anthropic",
+                "limits": [{
+                    "id": "anthropic:5h",
+                    "label": "5h",
+                    "window": {
+                        "id": "5h",
+                        "durationMs": 18_000_000.0,
+                        "resetsAt": resets_at
+                    },
+                    "amount": { "remainingFraction": 0.0 },
+                    "status": "exhausted"
+                }]
+            }]
+        });
+        crate::omp_ops::set_shared_usage_for_test(Instant::now(), report);
+        let blocked = QuotaEvaluation {
+            allowed: false,
+            provider: Some("anthropic".to_string()),
+            remaining_pct: Some(0.0),
+            window: Some("short".to_string()),
+            reason: Some("quotaFloor".to_string()),
+            usable_account_id: None,
+        };
+        assert_eq!(
+            next_recheck_at("anthropic/claude-opus-5-5", &blocked, now),
+            resets_at
+        );
+        let other_provider = QuotaEvaluation {
+            provider: Some("google".to_string()),
+            ..blocked.clone()
+        };
+        assert_eq!(
+            next_recheck_at("google/gemini-x", &other_provider, now),
+            now + QUOTA_RECHECK_RETRY_MS
+        );
+
+        crate::omp_ops::clear_shared_usage_for_test();
+        *LAST_KNOWN_USAGE.lock().unwrap() = None;
         USAGE_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
     }
 }

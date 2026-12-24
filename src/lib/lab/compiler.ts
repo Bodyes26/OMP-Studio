@@ -10,7 +10,7 @@
 //  6. JSX in modalita' sviluppo (`jsxDev`) verso lo shim `react/jsx-dev-runtime` del Lab, che marca
 //     ogni elemento host con `data-lab-loc="file:riga:colonna"` per «Indica» (R42).
 
-import * as esbuild from 'esbuild-wasm';
+import type * as esbuild from 'esbuild-wasm';
 import {
 	buildEsmShUrl,
 	isExactVersion,
@@ -46,6 +46,16 @@ const ENTRY_CANDIDATES = [
 const EXTENSION_CANDIDATES = ['.tsx', '.ts', '.jsx', '.js', '.json', '.css'] as const;
 
 let esbuildInitPromise: Promise<void> | null = null;
+let esbuildModulePromise: Promise<typeof esbuild> | null = null;
+
+/**
+ * PERF-020: esbuild-wasm (224 KB di runtime JS) entra solo al primo uso, non
+ * con il bundle iniziale; la promessa memoizzata lo carica una volta sola.
+ */
+function loadEsbuild(): Promise<typeof esbuild> {
+	if (!esbuildModulePromise) esbuildModulePromise = import('esbuild-wasm');
+	return esbuildModulePromise;
+}
 
 export async function ensureEsbuildInitialized(wasmUrl = '/lab/esbuild.wasm'): Promise<void> {
 	if (esbuildInitPromise) return esbuildInitPromise;
@@ -54,6 +64,7 @@ export async function ensureEsbuildInitialized(wasmUrl = '/lab/esbuild.wasm'): P
 		// PF-0.4: l'avvio di esbuild-wasm e' la parte fissa del primo build.
 		const closeSpan = perfSpan('lab', 'esbuild initialize');
 		try {
+			const esbuild = await loadEsbuild();
 			const maybeGlobal: Record<string, unknown> = globalThis;
 			const hasNodeProcess = 'process' in maybeGlobal && typeof maybeGlobal.process === 'object' && maybeGlobal.process !== null;
 			const nodeVersions = hasNodeProcess
@@ -349,6 +360,7 @@ export class LabIncrementalCompiler {
 
 	try {
 		await ensureEsbuildInitialized();
+		const esbuild = await loadEsbuild();
 		const result = await esbuild.build({
 			entryPoints: [entryPath],
 			bundle: true,

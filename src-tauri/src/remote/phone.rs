@@ -88,7 +88,8 @@ pub async fn remote_create_handoff(
     let (relay, credential) = relay_and_credential(&state)?;
     let response = state
         .ctx
-        .http_client
+        .http_client()
+        .await
         .post(format!("{relay}/v1/host/handoff"))
         .bearer_auth(&credential)
         .json(&serde_json::json!({
@@ -131,7 +132,8 @@ pub async fn remote_list_phones(app: AppHandle) -> Result<Vec<HostPhone>, String
     let (relay, credential) = relay_and_credential(&state)?;
     let response = state
         .ctx
-        .http_client
+        .http_client()
+        .await
         .get(format!("{relay}/v1/host/devices"))
         .bearer_auth(&credential)
         .timeout(std::time::Duration::from_secs(15))

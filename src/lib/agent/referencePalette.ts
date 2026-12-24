@@ -24,12 +24,15 @@ import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { projectStore, normalizeProjectPath, type Project } from '../stores/projects.svelte.ts';
 import { taskStore } from '../stores/tasks.svelte.ts';
+import type { StudioTask } from '../stores/taskSerialization.ts';
 import { branchStore } from '../stores/branches.svelte.ts';
 import { laneStore } from '../stores/lanes.svelte.ts';
 import { taskLabel } from '../stores/taskTitle.ts';
+import { i18n } from '#lib/i18n/i18n.svelte.ts';
 import { previewsFromEntry } from '../agentAccess/jobs.ts';
 import {
 	extractTouchedFilesFromTranscript,
+	cachedProjectFiles,
 	isExcludedPath,
 	loadProjectFiles,
 	rankFileCandidates,
@@ -120,6 +123,116 @@ const symbolCache = new Map<string, { value: SymbolCandidate[]; at: number }>();
 const symbolInflight = new Map<string, Promise<void>>();
 const folderCache = new WeakMap<readonly string[], FolderCache>();
 const touchedCache = new WeakMap<readonly TranscriptEntry[], { key: string; value: string[] }>();
+// Le letture in sottofondo cambiano i candidati quando arrivano: una
+// revisione per cache invalida i gruppi preparati senza rileggere la query.
+let commitRevision = 0;
+let symbolRevision = 0;
+const EMPTY_FILES: readonly string[] = [];
+
+// Identita' stabile di un oggetto (array di file, overview, voci): WeakMap
+// non trattiene nulla e distingue due elenchi con lo stesso contenuto.
+const objectStamps = new WeakMap<object, number>();
+let nextObjectStamp = 1;
+function objectStamp(value: object | null | undefined): number {
+	if (!value) return 0;
+	let stamp = objectStamps.get(value);
+	if (stamp === undefined) {
+		stamp = nextObjectStamp++;
+		objectStamps.set(value, stamp);
+	}
+	return stamp;
+}
+
+// Task e progetti si mutano sul posto: snapshot per oggetto + revisione
+// contano le modifiche senza ricostruire i candidati a ogni query.
+interface ProjectSnapshot {
+	id: Project['id'];
+	name: string;
+	label: Project['label'];
+	canonicalProjectPath: Project['canonicalProjectPath'];
+	hostProjectId: Project['hostProjectId'];
+	external: boolean;
+}
+const projectSnapshots = new WeakMap<Project, ProjectSnapshot>();
+let projectCatalogRevision = 0;
+let projectOrder = '';
+let lastProjectsRef: readonly Project[] | null = null;
+
+function currentProjectRevision(): number {
+	const projects = projectStore.projects;
+	let order = '';
+	for (const project of projects) {
+		order += `${project.id}\u0001`;
+		const cached = projectSnapshots.get(project);
+		if (
+			cached &&
+			cached.id === project.id &&
+			cached.name === project.name &&
+			cached.label === project.label &&
+			cached.canonicalProjectPath === project.canonicalProjectPath &&
+			cached.hostProjectId === project.hostProjectId &&
+			cached.external === project.external
+		) continue;
+		projectCatalogRevision += 1;
+		projectSnapshots.set(project, {
+			id: project.id,
+			name: project.name,
+			label: project.label,
+			canonicalProjectPath: project.canonicalProjectPath,
+			hostProjectId: project.hostProjectId,
+			external: project.external
+		});
+	}
+	if (projects !== lastProjectsRef || order !== projectOrder) {
+		lastProjectsRef = projects;
+		projectOrder = order;
+		projectCatalogRevision += 1;
+	}
+	return projectCatalogRevision;
+}
+
+interface TaskSnapshot {
+	id: string;
+	projectPath: string;
+	prompt: string;
+	title: string | undefined;
+	titleHash: string | undefined;
+}
+const taskSnapshots = new WeakMap<StudioTask, TaskSnapshot>();
+let taskCatalogRevision = 0;
+let taskOrder = '';
+let lastTasksRef: readonly StudioTask[] | null = null;
+
+function currentTaskRevision(): number {
+	const tasks = taskStore.tasks;
+	let order = '';
+	for (const task of tasks) {
+		order += `${task.id}\u0001`;
+		const cached = taskSnapshots.get(task);
+		if (
+			cached &&
+			cached.id === task.id &&
+			cached.projectPath === task.projectPath &&
+			cached.prompt === task.prompt &&
+			cached.title === task.title &&
+			cached.titleHash === task.titleHash
+		) continue;
+		taskCatalogRevision += 1;
+		taskSnapshots.set(task, {
+			id: task.id,
+			projectPath: task.projectPath,
+			prompt: task.prompt,
+			title: task.title,
+			titleHash: task.titleHash
+		});
+	}
+	if (tasks !== lastTasksRef || order !== taskOrder) {
+		lastTasksRef = tasks;
+		taskOrder = order;
+		taskCatalogRevision += 1;
+	}
+	return taskCatalogRevision;
+}
 
 /**
  * File toccati dall'agente su tutta la cronologia, come prima della palette
@@ -254,13 +367,17 @@ function relativeOpenFile(workspacePath: string, raw: string): string | null {
 	return isSafeRelativePath(file) ? file : null;
 }
 
-/** Avvia in sottofondo la lettura dei commit e restituisce subito l'ultima lista. */
-function recentCommits(projectPath: string, machine: MachineId): CommitInfo[] {
+/**
+ * Avvia in sottofondo la lettura dei commit e restituisce subito l'ultima lista.
+ * `refresh` resta falso mentre si digita: solo all'apertura della palette si
+ * puo' ripartire con una lettura scaduta, senza IPC a ogni pausa di scrittura.
+ */
+function recentCommits(projectPath: string, machine: MachineId, refresh = true): CommitInfo[] {
 	if (!projectPath) return [];
 	const key = `${machine}::${projectPath}`;
 	const cached = commitCache.get(key);
 	const stale = !cached || Date.now() - cached.at >= COMMIT_TTL_MS;
-	if (stale && !commitInflight.has(key)) {
+	if (stale && (refresh || !cached) && !commitInflight.has(key)) {
 		const request = invoke<CommitInfo[]>(
 			'git_recent_commits',
 			{ projectPath, limit: 30 },
@@ -268,10 +385,12 @@ function recentCommits(projectPath: string, machine: MachineId): CommitInfo[] {
 		)
 			.then((list) => {
 				commitCache.set(key, { value: Array.isArray(list) ? list : [], at: Date.now() });
+				commitRevision += 1;
 			})
 			.catch(() => {
 				// Un progetto non Git o irraggiungibile non tiene in vita il fallimento per sempre.
 				commitCache.set(key, { value: [], at: Date.now() });
+				commitRevision += 1;
 			})
 			.finally(() => {
 				commitInflight.delete(key);
@@ -281,10 +400,11 @@ function recentCommits(projectPath: string, machine: MachineId): CommitInfo[] {
 	return cached?.value ?? [];
 }
 
-function branchCandidates(project: Project | undefined): BranchCandidate[] {
+function branchCandidates(project: Project | undefined, refresh = true): BranchCandidate[] {
 	if (!project || !project.canonicalProjectPath) return [];
 	// `ensure` avvia la lettura condivisa con la barra dei rami; qui non si aspetta.
-	branchStore.ensure(project);
+	// Mentre si digita non si tocca lo store se l'overview c'e' gia'.
+	if (refresh || !branchStore.overviewFor(project)) branchStore.ensure(project);
 	const overview = branchStore.overviewFor(project);
 	if (!overview) return [];
 	return overview.branches.map((branch) => ({
@@ -362,11 +482,16 @@ export function extractSymbolsFromSource(path: string, content: string): SymbolC
 }
 
 /** Simboli del file letto in sottofondo e riusati per un po': nessuna lettura a ogni tasto. */
-function cachedSourceSymbols(workspacePath: string, machine: MachineId, rel: string): SymbolCandidate[] {
+function cachedSourceSymbols(
+	workspacePath: string,
+	machine: MachineId,
+	rel: string,
+	refresh = true
+): SymbolCandidate[] {
 	const key = `${machine}::${comparablePath(workspacePath)}::${rel}`;
 	const cached = symbolCache.get(key);
 	const stale = !cached || Date.now() - cached.at >= SYMBOL_TTL_MS;
-	if (stale && !symbolInflight.has(key)) {
+	if (stale && (refresh || !cached) && !symbolInflight.has(key)) {
 		const request = invoke<{ content: string }>(
 			'file_read',
 			{ projectPath: workspacePath, rel },
@@ -377,10 +502,12 @@ function cachedSourceSymbols(workspacePath: string, machine: MachineId, rel: str
 				const symbols =
 					content && content.length <= MAX_SOURCE_CHARS ? extractSymbolsFromSource(rel, content) : [];
 				symbolCache.set(key, { value: symbols, at: Date.now() });
+				symbolRevision += 1;
 			})
 			.catch(() => {
 				// File leggibile solo dall'editor o sparito: nessun simbolo, ma niente ritentativi a raffica.
 				symbolCache.set(key, { value: [], at: Date.now() });
+				symbolRevision += 1;
 			})
 			.finally(() => {
 				symbolInflight.delete(key);
@@ -450,7 +577,8 @@ function collectSymbolCandidates(
 	workspacePath: string,
 	machine: MachineId,
 	files: readonly string[],
-	entries: readonly TranscriptEntry[]
+	entries: readonly TranscriptEntry[],
+	refresh = true
 ): SymbolCandidate[] {
 	const result: SymbolCandidate[] = [];
 	const seen = new Set<string>();
@@ -464,7 +592,7 @@ function collectSymbolCandidates(
 	const sourceFiles = files.filter(isSourceFile).slice(0, MAX_OPEN_FILES_FOR_SYMBOLS);
 	if (!workspacePath) return result;
 	for (const rel of sourceFiles) {
-		for (const candidate of cachedSourceSymbols(workspacePath, machine, rel)) push(candidate);
+		for (const candidate of cachedSourceSymbols(workspacePath, machine, rel, refresh)) push(candidate);
 	}
 	return result;
 }
@@ -579,6 +707,147 @@ function collectTaskCandidates(): ReferenceCandidate[] {
 	return out;
 }
 
+interface CachedMessageText {
+	kind: 'user' | 'assistant';
+	userContent?: string;
+	blocks?: readonly unknown[];
+	blockCount?: number;
+	lastText?: string;
+	clean: string;
+	label: string;
+	search: string;
+	/** Cresce a ogni riscrittura: la revisione dei gruppi la usa come firma. */
+	version: number;
+}
+
+// Il testo normalizzato di un messaggio si calcola una volta per entry: la
+// stessa entry resta nella finestra della palette a ogni tasto della query.
+const messageTextCache = new WeakMap<TranscriptEntry, CachedMessageText>();
+let messageTextVersion = 0;
+
+interface ToolSnapshot {
+	version: number;
+	toolCallId: string | undefined;
+	toolName: string | undefined;
+	intent: string | undefined;
+	running: boolean;
+	isError: boolean;
+	args: unknown;
+	result: unknown;
+	details: unknown;
+}
+const toolSnapshots = new WeakMap<ToolEntry, ToolSnapshot>();
+let toolSnapshotVersion = 0;
+
+function toolSnapshotFor(entry: ToolEntry): number {
+	const cached = toolSnapshots.get(entry);
+	const args = entry.args;
+	const result = entry.result;
+	const isError = Boolean(result?.isError);
+	const details = result?.details;
+	if (
+		cached &&
+		cached.toolCallId === entry.toolCallId &&
+		cached.toolName === entry.toolName &&
+		cached.intent === entry.intent &&
+		cached.running === entry.running &&
+		cached.isError === isError &&
+		cached.args === args &&
+		cached.result === result &&
+		cached.details === details
+	) return cached.version;
+	toolSnapshotVersion += 1;
+	toolSnapshots.set(entry, {
+		version: toolSnapshotVersion,
+		toolCallId: entry.toolCallId,
+		toolName: entry.toolName,
+		intent: entry.intent,
+		running: entry.running,
+		isError,
+		args,
+		result,
+		details
+	});
+	return toolSnapshotVersion;
+}
+
+interface EntryRevisions {
+	message: string;
+	tool: string;
+}
+
+/** Firme leggere delle entry: un cambio sul posto cambia una revisione. */
+function entryRevisions(entries: readonly TranscriptEntry[]): EntryRevisions {
+	let message = '';
+	let tool = '';
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
+		if (entry.kind === 'user' || entry.kind === 'assistant') {
+			message += `${cachedMessageText(entry).version}:${entry.id};`;
+		} else if (entry.kind === 'tool') {
+			tool += `${toolSnapshotFor(entry)}:${entry.id};`;
+		}
+	}
+	return { message, tool };
+}
+
+function assistantLastText(blocks: readonly { type?: string; text?: string }[]): string {
+	for (let i = blocks.length - 1; i >= 0; i--) {
+		const block = blocks[i];
+		if (block.type === 'text') return block.text ?? '';
+	}
+	return '';
+}
+
+type MessageEntry = Extract<TranscriptEntry, { kind: 'user' | 'assistant' }>;
+
+function cachedMessageText(entry: MessageEntry): CachedMessageText {
+	const cached = messageTextCache.get(entry);
+	if (entry.kind === 'user') {
+		const raw = entry.content ?? '';
+		if (cached?.kind === 'user' && cached.userContent === raw) return cached;
+		const clean = raw.slice(0, 4000).replace(/\s+/g, ' ').trim();
+		const next: CachedMessageText = {
+			kind: 'user',
+			userContent: raw,
+			clean,
+			label: clipLine(clean, 80),
+			search: `${clean.slice(0, 2000)} #${entry.id}`,
+			version: ++messageTextVersion
+		};
+		messageTextCache.set(entry, next);
+		return next;
+	}
+	const blocks = entry.blocks ?? [];
+	const lastText = assistantLastText(blocks as readonly { type?: string; text?: string }[]);
+	if (
+		cached?.kind === 'assistant' &&
+		cached.blocks === (blocks as readonly unknown[]) &&
+		cached.blockCount === blocks.length &&
+		cached.lastText === lastText
+	) {
+		return cached;
+	}
+	const text = (blocks as readonly { type?: string; text?: string }[])
+		.filter((block) => block.type === 'text')
+		.map((block) => block.text)
+		.filter(Boolean)
+		.join('\n');
+	const clean = text.slice(0, 4000).replace(/\s+/g, ' ').trim();
+	const next: CachedMessageText = {
+		kind: 'assistant',
+		blocks: blocks as readonly unknown[],
+		blockCount: blocks.length,
+		lastText,
+		clean,
+		label: clipLine(clean, 80),
+		search: `${clean.slice(0, 2000)} #${entry.id}`,
+		version: ++messageTextVersion
+	};
+	messageTextCache.set(entry, next);
+	return next;
+}
+
 function collectMessageCandidates(
 	entries: readonly TranscriptEntry[],
 	sessionId: string
@@ -588,30 +857,20 @@ function collectMessageCandidates(
 	let order = 0;
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
-		let text = '';
-		let role = '';
-		if (entry.kind === 'user') {
-			text = entry.content ?? '';
-			role = m.suggest_reference_message_user();
-		} else if (entry.kind === 'assistant') {
-			text = (entry.blocks ?? [])
-				.filter((block) => block.type === 'text')
-				.map((block) => block.text)
-				.filter(Boolean)
-				.join('\n');
-			role = m.suggest_reference_message_assistant();
-		} else {
-			continue;
-		}
-		const clean = text.slice(0, 4000).replace(/\s+/g, ' ').trim();
-		if (!clean || !Number.isFinite(entry.id)) continue;
+		if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
+		const info = cachedMessageText(entry);
+		if (!info.clean || !Number.isFinite(entry.id)) continue;
+		const role =
+			entry.kind === 'user'
+				? m.suggest_reference_message_user()
+				: m.suggest_reference_message_assistant();
 		out.push(
 			makeCandidate(
 				messageReference(sessionId, entry.id),
-				clipLine(clean, 80),
+				info.label,
 				`${role} · #${entry.id}`,
 				order++,
-				`${clean.slice(0, 2000)} #${entry.id}`
+				info.search
 			)
 		);
 	}
@@ -797,16 +1056,27 @@ export async function referencePrefetchIdle(): Promise<void> {
 	await Promise.all([...commitInflight.values(), ...symbolInflight.values()]);
 }
 
-/**
- * Voci della palette `@` per il composer della chat: file (stessa ricerca di
- * sempre) piu' tutte le categorie di riferimenti disponibili. Solo letture:
- * la scelta viene fatta dal chiamante inserendo `wire` senza eseguire nulla.
- */
-export async function referenceSuggestions(
-	session: ReferenceScope,
-	query: string,
-	attachments: ComposerAttachment[]
-): Promise<SuggestionItem[]> {
+interface ReferenceLane {
+	activeFile?: string | null;
+	openFiles?: readonly string[];
+	branch?: string | null;
+	workspacePath?: string | null;
+}
+
+interface ReferenceContext {
+	project: Project | undefined;
+	lane: ReferenceLane | undefined;
+	workspacePath: string;
+	machine: MachineId;
+	allEntries: readonly TranscriptEntry[];
+	entries: readonly TranscriptEntry[];
+	fileContext: FileRankingContext;
+	fileContextKey: string;
+	openFiles: string[];
+	sessionId: string;
+}
+
+function referenceContext(session: ReferenceScope): ReferenceContext {
 	const project = projectForSession(session);
 	const lane = laneForSession(session, project);
 	const workspacePath = session.cwd || lane?.workspacePath || project?.lane.workspacePath || project?.canonicalProjectPath || '';
@@ -827,33 +1097,178 @@ export async function referenceSuggestions(
 	addOpenFile(lane?.activeFile);
 	for (const raw of lane?.openFiles ?? []) addOpenFile(raw);
 	for (const raw of fileContext.touchedFiles ?? []) addOpenFile(raw);
+	return {
+		project,
+		lane,
+		workspacePath,
+		machine,
+		allEntries,
+		entries,
+		fileContext,
+		fileContextKey: `${fileContext.activeFile ?? ''}\u0001${(fileContext.openFiles ?? []).join('\u0002')}\u0001${(fileContext.touchedFiles ?? []).join('\u0002')}`,
+		openFiles,
+		sessionId: session.sessionId ?? session.sessionKey ?? ''
+	};
+}
 
-	// Prefetch in sottofondo: Git e sorgenti non bloccano i suggerimenti file.
-	if (workspacePath) recentCommits(workspacePath, machine);
-	if (project) branchStore.ensure(project);
-	if (workspacePath) {
-		for (const rel of openFiles.slice(0, MAX_OPEN_FILES_FOR_SYMBOLS)) {
-			cachedSourceSymbols(workspacePath, machine, rel);
+function attachmentsFingerprint(attachments: readonly ComposerAttachment[]): string {
+	let out = '';
+	for (const attachment of attachments) {
+		out += `${attachment.id}\u0001${attachment.kind}\u0001${attachment.name}\u0001${attachment.size}\u0001${attachment.path ?? ''}\u0001${attachment.mimeType ?? ''}\u0002`;
+	}
+	return out;
+}
+
+interface CachedGroup {
+	key: string;
+	items: ReferenceCandidate[];
+}
+
+interface GroupsCache {
+	groups: Partial<Record<ReferenceKind, CachedGroup>>;
+}
+
+// Il lavoro di ricerca della palette che non dipende dalla query vive qui:
+// a ogni tasto si riusano i gruppi non cambiati e si esegue solo il ranking.
+const groupsCache = new WeakMap<ReferenceScope, GroupsCache>();
+
+function cachedGroup(
+	session: ReferenceScope,
+	kind: ReferenceKind,
+	key: string,
+	build: () => ReferenceCandidate[]
+): ReferenceCandidate[] {
+	let cache = groupsCache.get(session);
+	if (!cache) {
+		cache = { groups: {} };
+		groupsCache.set(session, cache);
+	}
+	const cached = cache.groups[kind];
+	if (cached && cached.key === key) return cached.items;
+	const items = build();
+	cache.groups[kind] = { key, items };
+	return items;
+}
+
+function prefetchContext(context: ReferenceContext): Promise<void> {
+	const files = context.workspacePath
+		? loadProjectFiles(context.workspacePath, context.machine)
+		: Promise.resolve<string[]>([]);
+	if (context.workspacePath) {
+		recentCommits(context.workspacePath, context.machine, true);
+		for (const rel of context.openFiles.slice(0, MAX_OPEN_FILES_FOR_SYMBOLS)) {
+			cachedSourceSymbols(context.workspacePath, context.machine, rel, true);
 		}
 	}
+	if (context.project) branchStore.ensure(context.project);
+	return files.then(
+		() => undefined,
+		() => undefined
+	);
+}
 
-	const files = workspacePath ? await loadProjectFiles(workspacePath, machine) : [];
+/**
+ * Rinnova in sottofondo lo scaduto quando la palette si apre: files, commit e
+ * simboli non devono ripartire a ogni pausa di digitazione. La promessa si
+ * chiude quando la lettura dei file termina e dice se il catalogo in cache e'
+ * cambiato, cosi' chi ha la palette aperta puo' ripubblicarlo.
+ */
+export function prefetchReferencePalette(session: ReferenceScope): Promise<boolean> {
+	const context = referenceContext(session);
+	const before = context.workspacePath
+		? cachedProjectFiles(context.workspacePath, context.machine)
+		: null;
+	return prefetchContext(context).then(() => {
+		if (!context.workspacePath || !before) return false;
+		const after = cachedProjectFiles(context.workspacePath, context.machine);
+		return after !== null && after !== before;
+	});
+}
 
-	const sessionId = session.sessionId ?? session.sessionKey ?? '';
+/**
+ * Voci della palette `@` per il composer della chat: file (stessa ricerca di
+ * sempre) piu' tutte le categorie di riferimenti disponibili. Solo letture:
+ * la scelta viene fatta dal chiamante inserendo `wire` senza eseguire nulla.
+ * Con `refresh: false` (mentre si digita) non partono letture scadute.
+ */
+export async function referenceSuggestions(
+	session: ReferenceScope,
+	query: string,
+	attachments: ComposerAttachment[],
+	options?: { refresh?: boolean }
+): Promise<SuggestionItem[]> {
+	const refresh = options?.refresh ?? true;
+	const context = referenceContext(session);
+	if (refresh) void prefetchContext(context);
+	let files: readonly string[];
+	if (!context.workspacePath) {
+		files = EMPTY_FILES;
+	} else {
+		const cached = cachedProjectFiles(context.workspacePath, context.machine);
+		files = cached ?? (await loadProjectFiles(context.workspacePath, context.machine));
+	}
+	const revisions = entryRevisions(context.entries);
+	const projectRevision = currentProjectRevision();
+	const taskRevision = currentTaskRevision();
+	const attachmentsKey = attachmentsFingerprint(attachments ?? []);
+	const locale = i18n.locale;
+	const workspaceKey = `${context.workspacePath}\u0001${context.machine}`;
+	const branchOverview = context.project ? branchStore.overviewFor(context.project) : null;
+	const branches = branchOverview?.branches;
+	const laneBranch = context.lane?.branch ?? null;
+	// La lingua entra in ogni chiave: etichette e hint localizzati cambiano
+	// anche quando sorgenti e query sono le stesse.
+	const branchKey = `${locale}|${workspaceKey}|${laneBranch ?? ''}|${objectStamp(branchOverview)}:${objectStamp(branches)}:${branches?.length ?? 0}`;
+	const folderKey = `${locale}|${objectStamp(files)}|${context.fileContextKey}`;
+	const symbolKey = `${locale}|${workspaceKey}|${context.openFiles.join('\u0002')}|${revisions.tool}|${symbolRevision}`;
+	const taskKey = `${locale}|${taskRevision}|${projectRevision}`;
+	const messageKey = `${locale}|${context.sessionId}|${revisions.message}`;
+	const toolKey = `${locale}|${context.sessionId}|${revisions.tool}`;
+	const commitKey = `${locale}|${workspaceKey}|${commitRevision}`;
+	const attachmentKey = `${locale}|${attachmentsKey}`;
+	const projectKey = `${locale}|${projectRevision}`;
+	const previewKey = `${locale}|${context.sessionId}|${revisions.tool}`;
+
 	const groups: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {
-		folder: collectFolderCandidates(files, fileContext),
-		symbol: collectSymbolOptionCandidates(collectSymbolCandidates(workspacePath, machine, openFiles, entries)),
-		task: collectTaskCandidates(),
-		message: collectMessageCandidates(entries, sessionId),
-		tool: collectToolCandidates(entries, sessionId),
-		branch: collectBranchCandidates(branchCandidates(project), lane?.branch ?? null),
-		commit: collectCommitCandidates(workspacePath ? recentCommits(workspacePath, machine) : []),
-		attachment: collectAttachmentCandidates(attachments ?? []),
-		project: collectProjectCandidates(),
-		preview: collectPreviewCandidates(entries, sessionId)
+		folder: cachedGroup(session, 'folder', folderKey, () =>
+			collectFolderCandidates(files, context.fileContext)
+		),
+		symbol: cachedGroup(session, 'symbol', symbolKey, () =>
+			collectSymbolOptionCandidates(
+				collectSymbolCandidates(
+					context.workspacePath,
+					context.machine,
+					context.openFiles,
+					context.entries,
+					refresh
+				)
+			)
+		),
+		task: cachedGroup(session, 'task', taskKey, () => collectTaskCandidates()),
+		message: cachedGroup(session, 'message', messageKey, () =>
+			collectMessageCandidates(context.entries, context.sessionId)
+		),
+		tool: cachedGroup(session, 'tool', toolKey, () =>
+			collectToolCandidates(context.entries, context.sessionId)
+		),
+		branch: cachedGroup(session, 'branch', branchKey, () =>
+			collectBranchCandidates(branchCandidates(context.project, refresh), laneBranch)
+		),
+		commit: cachedGroup(session, 'commit', commitKey, () =>
+			collectCommitCandidates(
+				context.workspacePath ? recentCommits(context.workspacePath, context.machine, refresh) : []
+			)
+		),
+		attachment: cachedGroup(session, 'attachment', attachmentKey, () =>
+			collectAttachmentCandidates(attachments ?? [])
+		),
+		project: cachedGroup(session, 'project', projectKey, () => collectProjectCandidates()),
+		preview: cachedGroup(session, 'preview', previewKey, () =>
+			collectPreviewCandidates(context.entries, context.sessionId)
+		)
 	};
 
-	const fileItems = fileSuggestions(rankFileCandidates(query, files, fileContext, FILE_LIMIT));
+	const fileItems = fileSuggestions(rankFileCandidates(query, files, context.fileContext, FILE_LIMIT));
 	const referenceItems = referenceSuggestionsFrom(referenceItemsFor(query, groups));
 	return [...fileItems, ...referenceItems];
 }

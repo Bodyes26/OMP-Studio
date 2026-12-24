@@ -6,24 +6,36 @@
  * mutua esclusione e la proiezione delle CWD occupate (AUT-042).
  */
 
+const LOCAL_MACHINE_ID = 'local';
 const dirtyProjectsMap = new Map<string, Set<string>>();
+
+/** Lo stesso percorso su macchine diverse sono buffer distinti (PERF-020). */
+function dirtyKey(projectPath: string, machine: string): string {
+	return `${machine}\u0000${projectPath}`;
+}
 
 /**
  * Registra o rimuove lo stato di un file non salvato per un determinato progetto.
  */
-export function registerEditorDirty(projectPath: string, filePath: string, isDirty: boolean): void {
+export function registerEditorDirty(
+	projectPath: string,
+	filePath: string,
+	isDirty: boolean,
+	machine: string = LOCAL_MACHINE_ID
+): void {
 	if (!projectPath || !filePath) return;
-	let files = dirtyProjectsMap.get(projectPath);
+	const key = dirtyKey(projectPath, machine);
+	let files = dirtyProjectsMap.get(key);
 	if (isDirty) {
 		if (!files) {
 			files = new Set<string>();
-			dirtyProjectsMap.set(projectPath, files);
+			dirtyProjectsMap.set(key, files);
 		}
 		files.add(filePath);
 	} else if (files) {
 		files.delete(filePath);
 		if (files.size === 0) {
-			dirtyProjectsMap.delete(projectPath);
+			dirtyProjectsMap.delete(key);
 		}
 	}
 }
@@ -31,8 +43,8 @@ export function registerEditorDirty(projectPath: string, filePath: string, isDir
 /**
  * Notifica la chiusura o cancellazione di un intero progetto.
  */
-export function unregisterProjectDirty(projectPath: string): void {
-	dirtyProjectsMap.delete(projectPath);
+export function unregisterProjectDirty(projectPath: string, machine: string = LOCAL_MACHINE_ID): void {
+	dirtyProjectsMap.delete(dirtyKey(projectPath, machine));
 }
 
 /**
@@ -40,22 +52,37 @@ export function unregisterProjectDirty(projectPath: string): void {
  * Esportato per il contesto parent e l'arbitro delle automazioni (AUT-042).
  */
 export function getDirtyEditorPaths(): string[] {
-	return Array.from(dirtyProjectsMap.keys());
+	const seen = new Set<string>();
+	const paths: string[] = [];
+	for (const key of dirtyProjectsMap.keys()) {
+		const separator = key.indexOf('\u0000');
+		const path = separator === -1 ? key : key.slice(separator + 1);
+		if (seen.has(path)) continue;
+		seen.add(path);
+		paths.push(path);
+	}
+	return paths;
 }
 
 /**
  * Restituisce i file non salvati per un determinato progetto.
  */
-export function getDirtyFilesForProject(projectPath: string): string[] {
-	const files = dirtyProjectsMap.get(projectPath);
+export function getDirtyFilesForProject(
+	projectPath: string,
+	machine: string = LOCAL_MACHINE_ID
+): string[] {
+	const files = dirtyProjectsMap.get(dirtyKey(projectPath, machine));
 	return files ? Array.from(files) : [];
 }
 
 /**
  * Ritorna true se il progetto ha modifiche non ancora salvate nell'editor.
  */
-export function isProjectEditorDirty(projectPath: string): boolean {
-	const files = dirtyProjectsMap.get(projectPath);
+export function isProjectEditorDirty(
+	projectPath: string,
+	machine: string = LOCAL_MACHINE_ID
+): boolean {
+	const files = dirtyProjectsMap.get(dirtyKey(projectPath, machine));
 	return Boolean(files && files.size > 0);
 }
 

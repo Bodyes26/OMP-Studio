@@ -224,22 +224,29 @@ fn tree(path: &Path, tail: &str, depth: usize, out: &mut Vec<String>) -> Result<
 }
 
 #[tauri::command]
-pub(crate) fn omp_sync_preferences(app: tauri::AppHandle, value: Option<Preferences>) -> Result<Preferences, String> {
-    let _guard = LOCK.lock();
-    if let Some(value) = value {
-        let path = pref_path(&app)?;
-        crate::fs_atomic::atomic_write(&path, &serde_json::to_vec(&value).map_err(|e| e.to_string())?)?;
-        Ok(value)
-    } else { read_prefs(&app) }
+pub(crate) async fn omp_sync_preferences(app: tauri::AppHandle, value: Option<Preferences>) -> Result<Preferences, String> {
+    // PERF-020: I/O e parsing fuori dal thread principale; il lock resta
+    // dentro il blocco perche' serializza le stesse operazioni di prima.
+    tokio::task::spawn_blocking(move || {
+        let _guard = LOCK.lock();
+        if let Some(value) = value {
+            let path = pref_path(&app)?;
+            crate::fs_atomic::atomic_write(&path, &serde_json::to_vec(&value).map_err(|e| e.to_string())?)?;
+            Ok(value)
+        } else { read_prefs(&app) }
+    })
+    .await
+    .map_err(|e| format!("omp_sync_preferences task: {e}"))?
 }
-fn peer(request: &tauri::ipc::Request<'_>, machine: Option<String>) -> Result<String, String> {
+fn peer(request: tauri::ipc::Request<'_>, machine: Option<String>) -> Result<String, String> {
     request.headers().get("x-studio-authenticated-peer").and_then(|v| v.to_str().ok()).map(str::to_owned)
         .or(machine).ok_or_else(|| "Missing paired machine".into())
 }
 
 #[tauri::command]
-pub(crate) fn omp_sync_snapshot(app: tauri::AppHandle, request: tauri::ipc::Request<'_>, machine: Option<String>) -> Result<Vec<Document>, String> {
-    let peer = peer(&request, machine)?;
+pub(crate) async fn omp_sync_snapshot(app: tauri::AppHandle, request: tauri::ipc::Request<'_>, machine: Option<String>) -> Result<Vec<Document>, String> {
+    let peer = peer(request, machine)?;
+    tokio::task::spawn_blocking(move || {
     let _guard = LOCK.lock();
     let prefs = read_prefs(&app)?;
     let Some(categories) = prefs.categories.get(&peer) else { return Ok(Vec::new()); };
@@ -275,11 +282,15 @@ pub(crate) fn omp_sync_snapshot(app: tauri::AppHandle, request: tauri::ipc::Requ
         }
     }
     Ok(docs)
+    })
+    .await
+    .map_err(|e| format!("omp_sync_snapshot task: {e}"))?
 }
 
 #[tauri::command]
-pub(crate) fn omp_sync_apply(app: tauri::AppHandle, request: tauri::ipc::Request<'_>, machine: Option<String>, document: Document, expected: Option<String>) -> Result<(), String> {
-    let peer = peer(&request, machine)?;
+pub(crate) async fn omp_sync_apply(app: tauri::AppHandle, request: tauri::ipc::Request<'_>, machine: Option<String>, document: Document, expected: Option<String>) -> Result<(), String> {
+    let peer = peer(request, machine)?;
+    tokio::task::spawn_blocking(move || {
     let _guard = LOCK.lock();
     let prefs = read_prefs(&app)?;
     let category = document.category.as_str();
@@ -331,6 +342,9 @@ pub(crate) fn omp_sync_apply(app: tauri::AppHandle, request: tauri::ipc::Request
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
         crate::fs_atomic::atomic_write(&path, text.as_bytes())
     } else if path.exists() { std::fs::remove_file(path).map_err(|e| e.to_string()) } else { Ok(()) }
+    })
+    .await
+    .map_err(|e| format!("omp_sync_apply task: {e}"))?
 }
 
 #[cfg(test)]

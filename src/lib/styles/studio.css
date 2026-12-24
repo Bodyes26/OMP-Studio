@@ -228,7 +228,11 @@
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: shimmer-text 2.8s linear infinite;
+  /* Il gradiente ritagliato sul testo si ridisegna sulla CPU a ogni passo: 20
+     al secondo bastano all'occhio, e il livello proprio evita di ridisegnare
+     anche il testo intorno (PERF-020). */
+  animation: shimmer-text 2.8s steps(56) infinite;
+  will-change: opacity;
 }
 
 @supports not ((background-clip: text) or (-webkit-background-clip: text)) {
@@ -368,7 +372,7 @@
   );
   background-size: 200% 100%;
   filter: blur(2.5px);
-  animation: shimmer-text 1.6s linear infinite;
+  animation: shimmer-text 1.6s steps(32) infinite;
   transition: width 0.45s var(--ease-reveal);
 }
 

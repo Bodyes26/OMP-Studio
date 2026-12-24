@@ -154,7 +154,13 @@ function startReactivityWatchdog(): void {
 	});
 	let missed = 0;
 	let stalledAt: number | null = null;
-	window.setInterval(() => {
+	let timer: number | null = null;
+	const stop = () => {
+		if (timer === null) return;
+		window.clearInterval(timer);
+		timer = null;
+	};
+	const beatOnce = () => {
 		// Si confrontano conteggi, non tempi: con la finestra nascosta il timer
 		// rallenta fino a un battito al minuto, ma la sentinella lo segue sempre
 		// nel microtask successivo finche' Svelte funziona.
@@ -172,7 +178,23 @@ function startReactivityWatchdog(): void {
 			);
 		}
 		beat++;
-	}, HEARTBEAT_MS);
+	};
+	// PERF-020: a finestra nascosta nessuno guarda l'interfaccia: il battito
+	// non tiene sveglio il timer, e al ritorno si riparte azzerati.
+	const start = () => {
+		if (timer !== null || document.visibilityState === 'hidden') return;
+		timer = window.setInterval(beatOnce, HEARTBEAT_MS);
+	};
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'hidden') {
+			stop();
+		} else {
+			missed = 0;
+			stalledAt = null;
+			start();
+		}
+	});
+	start();
 }
 
 function windowLabel(): string {

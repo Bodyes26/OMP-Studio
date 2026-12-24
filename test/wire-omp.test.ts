@@ -299,6 +299,32 @@ describe('Wire OMP e comandi', () => {
 			}
 		});
 
+		it('a chat nascosta accumula e al ritorno a schermo consegna subito (PERF-020)', () => {
+			const flushed: DeltaBatchItem[][] = [];
+			const frames: Array<() => void> = [];
+			const timers: Array<{ cb: () => void; ms: number }> = [];
+			Reflect.set(globalThis, 'window', {
+				requestAnimationFrame: (cb: () => void) => frames.push(cb),
+				setTimeout: (cb: () => void, ms: number) => timers.push({ cb, ms }),
+				clearTimeout: () => {},
+				cancelAnimationFrame: () => {}
+			});
+			try {
+				const batcher = new StreamBatcher((items) => flushed.push(items));
+				batcher.setBackground(true);
+				for (const piece of ['uno ', 'due ', 'tre ']) batcher.push('text', 0, piece);
+				assert.equal(frames.length, 0, 'nessun frame richiesto');
+				assert.deepEqual(timers.map((t) => t.ms), [StreamBatcher.BACKGROUND_FLUSH_MS]);
+				assert.equal(flushed.length, 0);
+				batcher.setBackground(false);
+				assert.equal(flushed[0][0].delta, 'uno due tre ');
+				batcher.push('text', 0, 'quattro');
+				assert.equal(frames.length, 1, 'a schermo si torna al ritmo dei frame');
+			} finally {
+				Reflect.deleteProperty(globalThis, 'window');
+			}
+		});
+
 		it('filtra delta di tipo toolcall evitando la creazione di falsi blocchi di ragionamento', () => {
 			// Simula il comportamento di filtering adottato in session.svelte.ts:
 			// solo 'text' e 'thinking' vengono propagati nei blocchi assistente.

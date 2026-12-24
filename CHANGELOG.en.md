@@ -77,6 +77,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Queue: Order and scheduling** — The queue measures tasks near the viewport first. Dragging shows the destination and saves the order only on drop; Esc cancels. You can also undo a schedule change from the row (PERF-018, PERF-019).
 - **Remote: Previews from chat** — Studio Remote can open a preview from chat without the browser blocking navigation (R-REM-07).
 - **Editor: Visible saving** — Controls, menus and selections respond at a consistent pace. Editor tabs show save progress and confirmation, and jumping to a line briefly highlights it (PERF-018).
+- **Performance: Instant branch switching** — Moving between branches while agents are working is about five times faster: the chat appears first, the file tree and editor right after, without rebuilding the editor (PERF-020).
+- **Performance: Lighter background agents** — Chats you are not looking at keep working but use far less processor time, and the visible one uses less than half. When you return, all the text is already there (PERF-020).
+- **Performance: Startup and Git reads** — At startup Studio loads only what it needs and prepares the rest afterwards. Git status is read once per change, even with many branches open, and with no active automations no periodic check runs (PERF-020).
 - **Performance: Smoother typing** — The editor avoids copying the file on every keystroke. Forms with attachments sync bursts of edits together while showing what you type immediately (PERF-019).
 - **Remote: Focus in previews** — On phones, focus stays in the open preview and returns when you close it. Companion and Lab pause measurements in hidden views (PERF-018, PERF-019).
 - **Questions: Question in the composer's place** — The agent's question takes the composer's place in the same frame, and goal, todos, subagents and queue live in the composer's top edge instead of a separate bar; no more zero counters.
@@ -107,6 +110,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Chat: Stays at the bottom when switching branches** — When you return to a chat with a working agent you stay on the latest message, instead of finding yourself further up with “New messages” (PERF-020).
+- **Editor: Saving after a branch switch** — After moving to another branch of the same project, “Save” and “Save all” always act on the files of the branch shown (PERF-020).
+- **Chat: Click anywhere to write “Other”** — In the agent's questions, once “Other” is selected, a click anywhere on the option lets you type, and the focus box around the text is gone. In multiple-choice questions, use the check mark to deselect it (ASK-032).
 - **Chat: Honest compaction** — After you pick the type, the chat stays "compacting" until omp has really finished, without the false busy-session warning. Meanwhile you can write: the message starts by itself at the end. Stop cancels it and nothing is lost (CMP-076…078).
 - **Updates: Readable window** — The updates and what's new window has a solid background: the chat no longer shows through behind the text (AGG-001, AGG-004).
 - **Chat: Export diagrams** — On macOS, "Export SVG" and "Export PNG" on the whiteboard now really save the file to Downloads and show its name (ANT-017).

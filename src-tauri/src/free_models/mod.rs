@@ -17,6 +17,7 @@ mod sources;
 mod writer;
 
 pub use observe::observe_frame;
+pub(crate) use observe::observes_kind;
 
 use catalog::{CatalogProvider, ProviderCatalog};
 use classify::ProbeOutcome;

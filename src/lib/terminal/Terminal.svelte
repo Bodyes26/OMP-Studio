@@ -67,7 +67,8 @@
 			launchArgs,
 			laneId,
 			projectId,
-			continueLast
+			continueLast,
+			visible
 		);
 		session.onHoldChange = (hold) => onHoldChange?.(hold);
 		sessionRef?.(session);
@@ -96,14 +97,11 @@
 		if (session) session.destroy();
 	});
 
-	// Il riadattamento va rimandato di un tick: alla comparsa il contenitore
-	// non ha ancora le dimensioni finali. Il timer va annullato, o un cambio
-	// rapido di scheda lascerebbe un `fit` in volo su un terminale distrutto.
+	// La visibilita' e' uno stato della sessione (PERF-020): da nascosto il
+	// parser continua a ricevere l'output, ma niente fit ne' ridisegno; al
+	// ritorno visibile un solo fit + refresh.
 	$effect(() => {
-		if (!visible || !session) return;
-		const current = session;
-		const timer = window.setTimeout(() => current.fit(), 10);
-		return () => window.clearTimeout(timer);
+		session?.setVisible(visible);
 	});
 
 	// Le preferenze del terminale si applicano a caldo: leggere i singoli
@@ -184,17 +182,20 @@
 	}
 </script>
 
-<!-- Il nodo e' solo l'host di xterm; l'elemento interattivo con ruolo e focus viene creato da xterm. -->
+<!-- Il nodo esterno conserva dimensione e posizione; l'host interno e' quello
+     che xterm osserva: la sessione lo lascia impaginato finche' PTY e misure
+     reali non sono pronti, poi lo parcheggia con display:none (PERF-020). -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div 
-	bind:this={container} 
-	class="terminal-container" 
+<div
+	class="terminal-container"
 	style:visibility={visible ? 'visible' : 'hidden'}
 	style:pointer-events={visible ? 'auto' : 'none'}
 	style:position="absolute"
 	style:inset="0"
 	oncontextmenu={handleContextMenu}
-></div>
+>
+	<div bind:this={container} class="terminal-host"></div>
+</div>
 
 <style>
 	.terminal-container {
@@ -204,6 +205,11 @@
 		background-color: var(--bg-sunken);
 		/* The inset is used when position is absolute */
 		inset: 0;
+	}
+
+	.terminal-host {
+		width: 100%;
+		height: 100%;
 	}
 
 	/* Force canvas renderer to respect our CSS variables if needed, though we set hex in JS */

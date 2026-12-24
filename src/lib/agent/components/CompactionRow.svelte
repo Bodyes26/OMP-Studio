@@ -7,13 +7,20 @@
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { formatTrayDuration } from '../subagentActivity';
 	import { IconContextWindow, IconChevronRight, IconRefresh } from '#lib/icons.ts';
+	import { documentVisible } from './activityVisibility.svelte';
+	import { chatOnScreen } from '../ui-context';
 
-	let { entry, fresh = false }: { entry: CompactionEntry; fresh?: boolean } = $props();
+	let {
+		entry,
+		fresh = false
+	}: { entry: CompactionEntry; fresh?: boolean } = $props();
 	let expanded = $state(false);
+	const onScreen = chatOnScreen();
 
 	let now = $state(Date.now());
 	$effect(() => {
 		if (!entry.running || !entry.startedAt) return;
+		if (!onScreen() || !documentVisible()) return;
 		now = Date.now();
 		const timer = setInterval(() => (now = Date.now()), 1000);
 		return () => clearInterval(timer);

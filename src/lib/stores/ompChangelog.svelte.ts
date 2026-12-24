@@ -34,14 +34,16 @@ class OmpChangelogStore {
 		this.#inflight = (async () => {
 			this.isLoading = true;
 			try {
-				const status = await invoke<OmpChangelogStatus>('get_omp_changelog_status');
+				// PERF-020: il markdown completo serve solo alle viste che lo
+				// mostrano (`force`), non a ogni controllo di stato.
+				const status = await invoke<OmpChangelogStatus>('get_omp_changelog_status', { full: force });
 				this.hasUnseenUpdate = status.hasUnseen;
 				this.currentVersion = status.currentVersion;
 				this.lastSeenVersion = status.lastSeenVersion;
 				this.changeCount = status.changeCount;
 				this.releaseCount = status.releaseCount;
 				this.unseenMarkdown = status.unseenMarkdown;
-				this.fullMarkdown = status.fullMarkdown;
+				if (force) this.fullMarkdown = status.fullMarkdown;
 			} catch (e) {
 				console.warn('Verifica changelog OMP fallita:', e);
 			} finally {

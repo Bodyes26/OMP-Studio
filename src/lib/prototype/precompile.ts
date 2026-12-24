@@ -12,7 +12,6 @@
 // tenere allineata a Babel (i due parser segnalano lo stesso errore in punti
 // diversi). Lo stesso vale per l'interruttore `previewPrecompile`.
 
-import * as esbuild from 'esbuild-wasm';
 import { ensureEsbuildInitialized } from '#lib/lab/compiler.ts';
 import { perfLegacy } from '#lib/perfLegacy.ts';
 import { perfSpan } from '#lib/perf.ts';
@@ -33,6 +32,8 @@ export async function transformPrototypeDirect(code: string): Promise<Precompile
 	const close = perfSpan('preview', 'esbuild transform');
 	try {
 		await ensureEsbuildInitialized();
+		// PERF-020: esbuild-wasm si carica alla prima compilazione, non all'avvio.
+		const esbuild = await import('esbuild-wasm');
 		const result = await esbuild.transform(code, {
 			loader: 'tsx',
 			// React UMD del documento: niente import di jsx-runtime.

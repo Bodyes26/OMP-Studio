@@ -228,8 +228,16 @@ export class LaneOrchestrator {
 			(l) => l.projectId === project.id && l.laneId === project.lane.laneId
 		);
 		if (existing) {
+			// PERF-020: un cambio corsia senza modifiche a tab e superficie non
+			// deve toccare il record ne' riscrivere lanes.json.
+			const openFiles = project.lane.openFiles;
+			const sameFiles = existing.openFiles.length === openFiles.length
+				&& existing.openFiles.every((file, index) => file === openFiles[index]);
+			if (sameFiles && existing.activeFile === project.lane.activeFile && existing.surface === project.lane.surface) {
+				return;
+			}
 			await laneStore.updateLane(project.id as ProjectId, project.lane.laneId, {
-				openFiles: [...project.lane.openFiles],
+				openFiles: [...openFiles],
 				activeFile: project.lane.activeFile,
 				surface: project.lane.surface
 			});

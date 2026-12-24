@@ -330,8 +330,43 @@
 		}
 
 		flushSystemSegment();
-		return foldLoop(finalItems);
+		return reuseItems(foldLoop(finalItems));
 	});
+
+	/**
+	 * Elementi dell'ultimo giro, per chiave. Una riga che mostra le stesse entry
+	 * conserva il proprio oggetto: senza, ogni strumento avviato o concluso
+	 * rivalutava tutte le righe gia' a schermo (PERF-020).
+	 */
+	let itemsByKey = new Map<string | number, DisplayItem>();
+	function itemKey(item: DisplayItem): string | number {
+		return item.kind === 'single' ? item.entry.id : `${item.kind}-${item.id}`;
+	}
+	function sameItem(a: DisplayItem, b: DisplayItem): boolean {
+		if (a.kind !== b.kind) return false;
+		if (a.kind === 'tool-group' || a.kind === 'system-group') {
+			const before: readonly TranscriptEntry[] = a.entries;
+			const after: readonly TranscriptEntry[] = (b as typeof a).entries;
+			return before.length === after.length && before.every((entry, i) => entry === after[i]);
+		}
+		if (a.kind === 'todo-trace') {
+			const other = b as typeof a;
+			return a.entry === other.entry && a.trace === other.trace && a.countTool === other.countTool;
+		}
+		if ('entry' in a) return a.entry === (b as typeof a).entry;
+		return false;
+	}
+	function reuseItems(items: DisplayItem[]): DisplayItem[] {
+		const next = new Map<string | number, DisplayItem>();
+		for (let i = 0; i < items.length; i++) {
+			const key = itemKey(items[i]);
+			const known = itemsByKey.get(key);
+			if (known && sameItem(known, items[i])) items[i] = known;
+			next.set(key, items[i]);
+		}
+		itemsByKey = next;
+		return items;
+	}
 
 	/** Cache dei titoli dei giri ripiegati per non rileggere i blocchi di testo. */
 	const loopHeadlineCache = new Map<string, string>();
@@ -611,7 +646,10 @@
 		}
 		function recordSignature(entry: TranscriptEntry): void {
 			let hash = mix(currentTurnSignature, entry.id);
-			if (entry.kind === 'assistant') {
+			// La risposta in scrittura non entra nel pie' e `streamingActive` la
+			// distingue gia' nella cache: leggerne i blocchi farebbe ripartire
+			// questo calcolo su tutte le righe a ogni frammento (PERF-020).
+			if (entry.kind === 'assistant' && !(session.isStreaming && entry.id === session.activeAssistantId)) {
 				hash = mix(hash, entry.blocks.length);
 				for (const block of entry.blocks) {
 					hash = mix(hash, block.type === 'text' ? block.text.length : block.type.length);
@@ -1017,7 +1055,7 @@
 		     ferro si riempie sul posto quando omp e' pronto. -->
 		<OmpWelcome {visible} loading={session.isLoading} />
 	{:else}
-		{#each displayItems as item, i (item.kind === 'single' ? item.entry.id : `${item.kind}-${item.id}`)}
+		{#each displayItems as item, i (itemKey(item))}
 			{@const kind = entryKind(item)}
 			{@const prevKind = i > 0 ? entryKind(displayItems[i - 1]) : null}
 			<div
@@ -1027,7 +1065,7 @@
 				class:turn-boundary={kind === 'user' && i > 0}
 				class:after-user={prevKind === 'user'}
 				class:system-tight={kind === 'system' && prevKind === 'system'}
-				in:chatReveal={{ duration: disableAnimations || historyStart !== null ? 0 : 210 }}
+				in:chatReveal={{ duration: disableAnimations || historyStart !== null || !visible ? 0 : 210 }}
 			>
 				{#if item.kind === 'tool-group'}
 					<ToolGroup entries={item.entries} activeAssistantId={session.activeAssistantId}

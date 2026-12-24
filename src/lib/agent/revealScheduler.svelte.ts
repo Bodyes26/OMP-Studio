@@ -43,6 +43,16 @@ export class RevealScheduler {
 		this.parsed = this.#engine.parsed;
 	}
 
+	/** Chat nascosta: vedi `RevealEngine.suspend`. */
+	suspend(): void {
+		this.#engine.suspend();
+	}
+
+	/** Ritorno a schermo: vedi `RevealEngine.catchUp`. */
+	catchUp(): number {
+		return this.#engine.catchUp();
+	}
+
 	reset(): void {
 		this.#engine.reset();
 		this.revealedCount = 0;

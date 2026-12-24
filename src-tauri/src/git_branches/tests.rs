@@ -255,6 +255,38 @@ fn overview_espone_default_upstream_sparito_e_worktree() {
         .all(|b| !b.ref_name.ends_with("/HEAD")));
 }
 
+/// PERF-020: le letture passate a gix o al calcolo in processo danno gli
+/// stessi campi dei comandi git che l'overview usava prima.
+#[test]
+fn overview_in_processo_coincide_con_la_cli() {
+    let fixture = fixture("overview-cli");
+    let bare = fixture.container.join("remote.git");
+    init_bare(&bare);
+    let root = &fixture.root;
+    init_repo(root, "main");
+    write_file(root, "app/file.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["remote", "add", "origin", &path_str(&bare)]);
+    git_in(root, &["push", "-q", "-u", "origin", "main"]);
+    git_in(root, &["remote", "set-head", "origin", "-a"]);
+
+    let app = root.join("app");
+    let view = overview::overview(&path_str(&app)).expect("overview");
+    let cli = |args: &[&str]| text(&git_in(&app, args));
+    assert_eq!(view.repo_root, cli(&["rev-parse", "--show-toplevel"]));
+    assert_eq!(
+        view.project_subpath,
+        cli(&["rev-parse", "--show-prefix"]).trim_end_matches('/')
+    );
+    assert_eq!(view.default_branch.as_deref(), Some("main"));
+    assert_eq!(view.primary_branch.as_deref(), Some("main"));
+    assert!(!view.unborn);
+    assert_eq!(
+        view.user_email.as_deref(),
+        Some(cli(&["config", "user.email"]).as_str())
+    );
+}
+
 #[test]
 fn overview_rileva_repository_senza_commit() {
     let fixture = fixture("unborn");

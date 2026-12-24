@@ -341,11 +341,19 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 
 /// Percorso del progetto dentro il repository ('' se coincide con la radice).
 ///
-/// `rev-parse --show-prefix` e' l'unica fonte che usa la stessa forma dei
-/// percorsi stampati da git: su macOS un percorso scritto con maiuscole diverse
-/// da quelle su disco non si presta piu' a `strip_prefix` (il caso veniva
-/// riportato come radice e ogni esclusione spariva).
+/// PERF-020: i due percorsi si risolvono con `canonicalize`, che risolve anche
+/// maiuscole e link come fa git; cosi' non serve un processo. Il vecchio
+/// `rev-parse --show-prefix` resta il ripiego.
 pub(crate) fn project_subpath(root: &Path, project_path: &Path) -> String {
+    if let (Ok(root_real), Ok(project_real)) = (root.canonicalize(), project_path.canonicalize()) {
+        if let Ok(relative) = project_real.strip_prefix(&root_real) {
+            return relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+        }
+    }
     if let Ok(output) = run_git(project_path, &["rev-parse", "--show-prefix"]) {
         if output.status.success() {
             let value = stdout_text(&output);

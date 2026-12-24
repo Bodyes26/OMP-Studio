@@ -12,6 +12,7 @@ import { isGitOpError, type BranchOverview } from '#lib/git/api.ts';
 import { gitApiFor } from '#lib/git/api.ts';
 import { projectStore, normalizeProjectPath, type Project } from '#lib/stores/projects.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
+import { gitStateStore, gitStateSignature, type GitStatusRefreshDetail } from '#lib/stores/gitState.svelte.ts';
 import type { ProjectId } from '#lib/types/lanes.ts';
 
 const EVENT_MIN_INTERVAL_MS = 1_500;
@@ -25,6 +26,19 @@ interface BranchEntry {
 	loading: boolean;
 	error: string | null;
 	loadedAt: number;
+	/** Impronta Git gia' vista per percorso: se non cambia l'overview non cambia (PERF-020). */
+	seen: Record<string, string>;
+}
+
+interface RepoEventHint {
+	root?: string;
+	generation?: number;
+	fresh?: boolean;
+	force?: boolean;
+}
+
+function seenKey(path: string): string {
+	return normalizeProjectPath(path).toLowerCase();
 }
 
 function worktreePaths(project: Project): string[] {
@@ -80,6 +94,7 @@ class BranchStore {
 	private remoteListeners = new Map<string, () => void>();
 	private lastLoad = new Map<string, number>();
 	private pendingTimers = new Map<string, number>();
+	private pendingHints = new Map<string, RepoEventHint>();
 	private inFlight = new Map<string, Promise<void>>();
 	/** Riletture forzate chieste mentre un load era gia' in volo. */
 	private queuedForce = new Set<string>();
@@ -94,6 +109,36 @@ class BranchStore {
 
 	overviewFor(project: Project): BranchOverview | null {
 		return this.entryFor(project)?.overview ?? null;
+	}
+
+	/** Overview ancora coerente con tutti gli snapshot Git noti del repository:
+	 * il pannello la riusa invece di rilanciare `git_branches_overview` (PERF-020). */
+	freshOverviewFor(project: Project): BranchOverview | null {
+		const entry = this.entryFor(project);
+		if (!entry?.overview) return null;
+		let checked = 0;
+		for (const path of entry.paths) {
+			const snapshot = gitStateStore.snapshotFor(path, entry.machine);
+			if (!snapshot) continue;
+			checked += 1;
+			const signature = gitStateSignature(snapshot);
+			// Peer senza impronta di refs/config: non si puo' dire che nulla e'
+			// cambiato, quindi il pannello rilegge (PERF-020).
+			if (signature === null || entry.seen[seenKey(path)] !== signature) return null;
+		}
+		return checked > 0 ? entry.overview : null;
+	}
+
+	/** Firme degli snapshot esistenti prima di chiedere l'overview: quella
+	 * risposta riflette almeno lo stesso stato (PERF-020). */
+	private seenAt(paths: readonly string[], machine: MachineId): Record<string, string> {
+		const seen: Record<string, string> = {};
+		for (const path of paths) {
+			const snapshot = gitStateStore.snapshotFor(path, machine);
+			const signature = snapshot ? gitStateSignature(snapshot) : null;
+			if (signature !== null) seen[seenKey(path)] = signature;
+		}
+		return seen;
 	}
 
 	/** Rami nascosti dalla barra: restano apribili dall'elenco completo. */
@@ -143,7 +188,8 @@ class BranchStore {
 				overview: null,
 				loading: false,
 				error: null,
-				loadedAt: 0
+				loadedAt: 0,
+				seen: {}
 			};
 		}
 		const paths = worktreePaths(project);
@@ -187,10 +233,13 @@ class BranchStore {
 				overview: null,
 				loading: false,
 				error: null,
-				loadedAt: 0
+				loadedAt: 0,
+				seen: {}
 			};
 		}
-		this.entries[key] = { ...this.entries[key], loading: true, paths: worktreePaths(project) };
+		const paths = worktreePaths(project);
+		const seen = this.seenAt(paths, machine);
+		this.entries[key] = { ...this.entries[key], loading: true, paths };
 
 		const promise = (async () => {
 			try {
@@ -202,7 +251,8 @@ class BranchStore {
 					overview,
 					loading: false,
 					error: null,
-					loadedAt: Date.now()
+					loadedAt: Date.now(),
+					seen
 				};
 				this.lastLoad.set(key, Date.now());
 			} catch (error) {
@@ -227,12 +277,21 @@ class BranchStore {
 		if (this.listenersStarted || typeof window === 'undefined') return;
 		this.listenersStarted = true;
 		void listen<{ root: string; generation: number }>('git://state', (event) => {
-			this.onRepositoryEvent(event.payload?.root, LOCAL_MACHINE);
+			const payload = event.payload;
+			this.onRepositoryEvent(payload?.root, LOCAL_MACHINE, {
+				root: payload?.root,
+				generation: payload?.generation
+			});
 		});
 		window.addEventListener('git-status-refresh', (event) => {
-			const detail = (event as CustomEvent<{ projectPath?: string; machine?: MachineId }>).detail;
+			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
 			if (!detail?.projectPath) return;
-			this.onRepositoryEvent(detail.projectPath, detail.machine ?? LOCAL_MACHINE);
+			this.onRepositoryEvent(detail.projectPath, (detail.machine ?? LOCAL_MACHINE) as MachineId, {
+				root: detail.projectPath,
+				generation: detail.generation,
+				fresh: detail.fresh === true,
+				force: detail.fresh !== true
+			});
 		});
 		this.syncRemoteListeners();
 	}
@@ -249,7 +308,13 @@ class BranchStore {
 			this.remoteListeners.set(peer.id, () => {});
 			void listen<{ root: string; generation: number }>(
 				`link:event:${peer.id}:git://state`,
-				(event) => this.onRepositoryEvent(event.payload?.root, peer.id as MachineId)
+				(event) => {
+					const payload = event.payload;
+					this.onRepositoryEvent(payload?.root, peer.id as MachineId, {
+						root: payload?.root,
+						generation: payload?.generation
+					});
+				}
 			).then((unlisten) => {
 				if (this.remoteListeners.has(peer.id)) this.remoteListeners.set(peer.id, unlisten);
 				else unlisten();
@@ -257,45 +322,69 @@ class BranchStore {
 		}
 	}
 
-	private onRepositoryEvent(root: string | undefined, machine: MachineId): void {
+	private onRepositoryEvent(root: string | undefined, machine: MachineId, hint: RepoEventHint = {}): void {
 		if (!root) return;
 		this.syncRemoteListeners();
-		const rootKey = normalizeProjectPath(root).toLowerCase();
+		// Se lo stato unico segue gia' il percorso, il suo `git-status-refresh`
+		// fresco portera' la decisione: reagire anche al `git://state` diretto
+		// rilancerebbe l'overview prima della lettura (PERF-020).
+		const directEvent = hint.generation !== undefined && hint.fresh === undefined;
+		if (directEvent && gitStateStore.isTracked(root, machine)) return;
+		const rootKey = seenKey(root);
 		for (const [key, entry] of Object.entries(this.entries)) {
 			if (entry.machine !== machine) continue;
 			// Il watcher notifica la radice Git anche per progetti aperti
 			// da una sottocartella e per i rispettivi worktree.
 			const matches = entry.paths.some((path) => {
-				const normalized = normalizeProjectPath(path).toLowerCase();
+				const normalized = seenKey(path);
 				return normalized === rootKey || (normalized.startsWith(rootKey) &&
 					(normalized[rootKey.length] === '/' || normalized[rootKey.length] === '\\'));
 			});
 			if (!matches) continue;
-			this.scheduleReload(key);
+			this.scheduleReload(key, { ...hint, root });
 		}
 	}
 
 	/** Una raffica di eventi (agente che scrive) costa una sola rilettura. */
-	private scheduleReload(key: string): void {
+	private scheduleReload(key: string, hint: RepoEventHint): void {
+		const previous = this.pendingHints.get(key);
+		// Radici diverse nella stessa finestra (copia principale e una corsia):
+		// tenere solo l'ultima potrebbe saltare il controllo della prima, quindi
+		// il giro differito rilegge comunque (PERF-020).
+		const differentRoot = previous?.root !== undefined &&
+			hint.root !== undefined &&
+			seenKey(previous.root) !== seenKey(hint.root);
+		const merged: RepoEventHint = previous
+			? {
+				...previous,
+				...hint,
+				force: previous.force === true || hint.force === true || differentRoot,
+				generation: hint.generation ?? previous.generation
+			}
+			: hint;
 		const wait = Math.max(
 			0,
 			EVENT_MIN_INTERVAL_MS - (Date.now() - (this.lastLoad.get(key) ?? 0))
 		);
 		if (wait === 0) {
-			this.reload(key);
+			this.pendingHints.delete(key);
+			this.reloadFromEvent(key, merged);
 			return;
 		}
+		this.pendingHints.set(key, merged);
 		if (this.pendingTimers.has(key)) return;
 		this.pendingTimers.set(
 			key,
 			window.setTimeout(() => {
 				this.pendingTimers.delete(key);
-				this.reload(key);
+				const pending = this.pendingHints.get(key) ?? {};
+				this.pendingHints.delete(key);
+				this.reloadFromEvent(key, pending);
 			}, wait)
 		);
 	}
 
-	private reload(key: string): void {
+	private reloadFromEvent(key: string, hint: RepoEventHint): void {
 		const project = projectStore.projects.find(
 			(candidate) =>
 				candidate.canonicalProjectPath &&
@@ -305,7 +394,25 @@ class BranchStore {
 			// Progetto chiuso: la prossima apertura rilegge da zero.
 			const { [key]: _removed, ...rest } = this.entries;
 			this.entries = rest;
+			this.pendingHints.delete(key);
 			return;
+		}
+		const entry = this.entries[key];
+		if (!hint.force && entry?.overview && hint.root) {
+			const seen = entry.seen[seenKey(hint.root)];
+			const snapshot = gitStateStore.snapshotFor(hint.root, entry.machine);
+			const signature = snapshot ? gitStateSignature(snapshot) : null;
+			// Senza generazione coerente lo snapshot potrebbe essere quello di
+			// prima dell'evento: meglio rileggere che credere a un dato vecchio.
+			const current = snapshot !== null && (
+				hint.generation !== undefined
+					? snapshot.generation >= hint.generation
+					: hint.fresh === true
+			);
+			if (signature !== null && seen !== undefined && current && signature === seen) {
+				this.lastLoad.set(key, Date.now());
+				return;
+			}
 		}
 		this.lastLoad.set(key, Date.now());
 		void this.load(project, true);

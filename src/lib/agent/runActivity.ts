@@ -106,34 +106,36 @@ export function runActivityReset(state: RunActivity, now: number): RunActivity {
 
 export function reduceRunActivity(state: RunActivity, event: AgentSessionEvent, now: number): RunActivity {
 	const type = event.type;
-	let next = state;
-	if (isRunActivityEvent(type)) next = { ...next, lastActivityAt: now };
+	// PERF-020: lo stato vive in un campo privato non reattivo; aggiornare
+	// l'orologio in place evita un record nuovo per ogni delta e progresso.
+	if (isRunActivityEvent(type)) state.lastActivityAt = now;
 	switch (type) {
 		case 'agent_start':
-			if (next.awaitingRun) next = { ...next, awaitingRun: false, awaitingSince: null };
-			return next;
+			if (!state.awaitingRun) return state;
+			return { ...state, awaitingRun: false, awaitingSince: null };
 		case 'auto_retry_start':
-			return { ...next, retrying: true };
+			return state.retrying ? state : { ...state, retrying: true };
 		case 'auto_retry_end':
-			return next.retrying ? { ...next, retrying: false } : next;
+			return state.retrying ? { ...state, retrying: false } : state;
 		case 'agent_end':
 			// Un `agent_end` non terminale e' proprio la pausa prima del nuovo
 			// tentativo: il retry resta aperto. Quello terminale chiude tutto.
-			if (event.isTerminal === false) return next;
-			return next.retrying || next.awaitingRun
-				? { ...next, retrying: false, awaitingRun: false, awaitingSince: null }
-				: next;
+			if (event.isTerminal === false) return state;
+			return state.retrying || state.awaitingRun
+				? { ...state, retrying: false, awaitingRun: false, awaitingSince: null }
+				: state;
 		case 'prompt_result':
 			// L'esito del prompt chiude l'attesa: o il run e' partito (e lo yield
 			// e' gia' passato), o il prompt non ha mai raggiunto l'agente.
-			return next.awaitingRun ? { ...next, awaitingRun: false, awaitingSince: null } : next;
+			return state.awaitingRun ? { ...state, awaitingRun: false, awaitingSince: null } : state;
 		case 'error':
 		case 'agent_error':
 		case 'studio_error':
 		case 'studio_exit':
-			return { ...next, awaitingRun: false, awaitingSince: null, retrying: false };
+			if (!state.awaitingRun && !state.retrying && state.awaitingSince === null) return state;
+			return { ...state, awaitingRun: false, awaitingSince: null, retrying: false };
 		default:
-			return next;
+			return state;
 	}
 }
 

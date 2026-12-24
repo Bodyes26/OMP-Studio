@@ -21,7 +21,8 @@
 	 */
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { runPromptHelper } from '#lib/agent/promptHelper.ts';
 	import { findReferences } from '#lib/agent/referenceSyntax.ts';
 	import { withMergeCleanup } from '#lib/agent/taskHomeRequest.ts';
@@ -222,6 +223,40 @@
 
 	let deleteArmed = $state(false);
 	let deleteTimer: number | null = null;
+	/** Commit del testo differito: un tasto non deve far partire sweep e salvataggi. */
+	const TEXT_COMMIT_MS = 300;
+	let textCommitTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingCommitTask: StudioTask | null = null;
+
+	function cancelTextCommit(): void {
+		if (textCommitTimer !== null) {
+			clearTimeout(textCommitTimer);
+			textCommitTimer = null;
+		}
+		pendingCommitTask = null;
+	}
+
+	function flushTextCommit(): boolean {
+		if (pendingCommitTask === null) return false;
+		const target = pendingCommitTask;
+		cancelTextCommit();
+		return commitExistingTask(target);
+	}
+
+	function scheduleTextCommit(): void {
+		if (isPrepared) {
+			markContentDirty();
+			return;
+		}
+		pendingCommitTask = task;
+		if (textCommitTimer !== null) clearTimeout(textCommitTimer);
+		textCommitTimer = setTimeout(() => {
+			textCommitTimer = null;
+			const target = pendingCommitTask;
+			pendingCommitTask = null;
+			if (target) commitExistingTask(target);
+		}, TEXT_COMMIT_MS);
+	}
 	let editorRef = $state<ComposerEditor | null>(null);
 	let composerEl = $state<HTMLElement | null>(null);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -676,6 +711,9 @@
 		const editor = editorRef;
 		const key = draftKey();
 		if (!editor || key === lastTaskKey) return;
+		// Prima di caricare un altro task, il testo in sospeso va nel task che
+		// lo conteneva: `task` e' gia' il nuovo, quindi serve il bersaglio salvato.
+		flushTextCommit();
 		lastTaskKey = key;
 		untrack(() => loadDraft(editor));
 		void tick().then(() => editor.focusEnd());
@@ -821,11 +859,7 @@
 		return saveExistingTask();
 	}
 
-	function saveExistingTask(): boolean {
-		if (isPrepared) {
-			markDirty();
-			return true;
-		}
+	function commitExistingTask(target: StudioTask): boolean {
 		// L'editor rimanda anche immagini e opzioni a ogni tasto: al gruppo si
 		// dice solo cio' che l'utente ha davvero cambiato, altrimenti un
 		// salvataggio a vuoto batterebbe la modifica fatta altrove sullo stesso
@@ -841,17 +875,30 @@
 		if (!changed.content && !changed.options) return false;
 		if (changed.content) userEditedContent = true;
 		taskStore.updateTask(
-			task.id,
+			target.id,
 			storedPrompt,
 			changed.images ? copyTaskImages(attachedImages) : undefined,
 			changed.options ? copyTaskOptions(options) : undefined,
-			task.projectPath
+			target.projectPath
 		);
 		baselinePrompt = storedPrompt;
 		if (changed.images) baselineImages = copyTaskImages(attachedImages);
 		if (changed.options) baselineOptions = copyTaskOptions(options);
-		if (changed.content) requestTaskTitle(task.id, task.projectPath);
+		if (changed.content) requestTaskTitle(target.id, target.projectPath);
 		return true;
+	}
+
+	function saveExistingTask(): boolean {
+		if (isPrepared) {
+			cancelTextCommit();
+			markDirty();
+			return true;
+		}
+		// Qualunque azione che legge il task (chiusura, avvio, opzioni) scrive
+		// subito anche il testo ancora in sospeso.
+		const target = pendingCommitTask ?? task;
+		cancelTextCommit();
+		return commitExistingTask(target);
 	}
 
 	function handleEditorInput() {
@@ -860,7 +907,7 @@
 		if (nextPrompt === prompt) return;
 		prompt = nextPrompt;
 		if (isPrepared) markContentDirty();
-		else saveExistingTask();
+		else scheduleTextCommit();
 	}
 
 	async function loadAvailableCommands() {
@@ -1535,6 +1582,7 @@
 			window.clearTimeout(deleteTimer ?? undefined);
 			deleteTimer = null;
 			presentedTaskId = null;
+			cancelTextCommit();
 			if (isPrepared) {
 				closedExplicitly = true;
 				presentedTaskId = null;
@@ -1552,9 +1600,39 @@
 		deleteTimer = window.setTimeout(() => (deleteArmed = false), 4000);
 	}
 
+	onMount(() => {
+		// Il testo in sospeso non deve perdersi uscendo o chiudendo l'editor.
+		const flush = () => {
+			if (pendingCommitTask) flushTextCommit();
+		};
+		// Anche l'uscita da menu/tray che non passa da onCloseRequested deve
+		// scrivere il testo in sospeso prima di `persistWorkBeforeQuit`.
+		const unregisterFlush = taskStore.registerEditorDraftFlush(flush);
+		window.addEventListener('beforeunload', flush);
+		window.addEventListener('pagehide', flush);
+		let unlistenClose: (() => void) | undefined;
+		if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+			void getCurrentWindow().onCloseRequested((event) => {
+				// Il wrapper Tauri chiude se nessun ascoltatore previene: la
+				// chiusura la decide il guscio, qui si salva e basta.
+				event.preventDefault();
+				flush();
+			}).then((off) => {
+				unlistenClose = off;
+			}).catch(() => {});
+		}
+		return () => {
+			unregisterFlush();
+			window.removeEventListener('beforeunload', flush);
+			window.removeEventListener('pagehide', flush);
+			unlistenClose?.();
+		};
+	});
+
 	onDestroy(() => {
 		window.clearTimeout(deleteTimer ?? undefined);
 		merging?.abort();
+		if (!isPrepared && pendingCommitTask) flushTextCommit();
 		if (isPrepared && !preparedPersisted && dirty && !closedExplicitly) {
 			stagePreparedLocally();
 		}
@@ -1588,6 +1666,9 @@
 	class="task-editor"
 	aria-label={m.task_editor_region_aria()}
 	onkeydown={handleRootKeydown}
+	onfocusout={(event) => {
+		if (!event.currentTarget.contains(event.relatedTarget as Node | null)) flushTextCommit();
+	}}
 	in:rvLift={{ duration: entering ? undefined : 0 }}
 >
 	<header class="task-head">

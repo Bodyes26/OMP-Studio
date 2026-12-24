@@ -350,8 +350,16 @@ class CopySyncStore {
 		let activeId = untrack(() => projectStore.activeId);
 		let online = untrack(() => this.onlineSignature());
 		const transitions = setInterval(() => {
-			const nextActive = projectStore.activeId;
+			// PERF-020: senza collegamento o gemella raggiungibile non c'e' nulla
+			// da sincronizzare; al ritorno dei peer il cambio di firma sveglia.
+			const reachable = linkStore.status.enabled
+				&& linkStore.status.peers.some((peer) => peer.online && peer.compatible);
 			const nextOnline = this.onlineSignature();
+			if (!reachable) {
+				online = nextOnline;
+				return;
+			}
+			const nextActive = projectStore.activeId;
 			const peerBack = nextOnline !== online && linkStore.status.peers.some((peer) => peer.online);
 			const projectChanged = nextActive !== activeId;
 			activeId = nextActive;

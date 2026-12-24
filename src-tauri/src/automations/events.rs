@@ -11,9 +11,21 @@
 use super::model::{AutomationDefinition, AutomationEvent, AutomationProject};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+
+/// Callback che sveglia il motore quando arriva un evento o un risultato git (PERF-020).
+pub(crate) type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+/// Lavoro affidato all'unico worker Git persistente (PERF-020).
+struct GitJob {
+    project_path: PathBuf,
+    last_commit: Option<String>,
+    generation: u64,
+}
 
 /// Intervallo di polling Git di sicurezza ridotto a 1 minuto (quando non vi sono eventi filesystem su .git o in worktree con gitdir esterno).
 const GIT_POLL_INTERVAL_MS: i64 = 60_000;
@@ -54,6 +66,9 @@ struct ProjectGitState {
     in_flight: bool,
     needs_check: bool,
     last_poll_ms: i64,
+    /// Cambia quando l'osservazione riparte: i risultati in volo piu' vecchi
+    /// vengono scartati invece di ripristinare la baseline vecchia (PERF-020).
+    generation: u64,
 }
 
 /// Esito di una lettura Git in background per evitare blocchi dell'engine (AUT-013).
@@ -65,6 +80,7 @@ struct GitPollResult {
     is_dirty: bool,
     commit_msg: Option<String>,
     error: Option<String>,
+    generation: u64,
 }
 
 /// Metadati di una radice approvata e monitorata dal file watcher.
@@ -87,6 +103,11 @@ pub struct Observer {
     file_rx: Receiver<Result<notify::Event, notify::Error>>,
     git_tx: Sender<GitPollResult>,
     git_rx: Receiver<GitPollResult>,
+    /// Canale verso l'unico worker Git, creato al primo bisogno (PERF-020).
+    git_jobs: Option<Sender<GitJob>>,
+    /// Progetti richiesti dalle definizioni abilitate con trigger Git (PERF-020).
+    git_observed: HashSet<PathBuf>,
+    waker_slot: Arc<StdMutex<Option<WakeFn>>>,
     watched_roots: HashMap<PathBuf, WatchedRoot>,
     git_states: HashMap<PathBuf, ProjectGitState>,
     activity_ledger: HashMap<PathBuf, i64>,
@@ -97,16 +118,36 @@ pub struct Observer {
     queued_lifecycle_events: Vec<ObservedAutomationEvent>,
     studio_started_emitted: bool,
     errors: HashSet<String>,
+    #[cfg(test)]
+    git_dispatched: usize,
 }
 impl Observer {
     /// Inizializza un nuovo Observer configurando i canali asincroni e il watcher di sistema.
     pub fn new() -> Self {
         let (file_tx, file_rx) = channel();
         let mut errors = HashSet::new();
+        let waker_slot: Arc<StdMutex<Option<WakeFn>>> = Arc::new(StdMutex::new(None));
+        let waker_for_watcher = Arc::clone(&waker_slot);
 
         let watcher =
             match notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+                // Linux inotify notifica anche gli ACCESSI in lettura: `git status`
+                // apre `.git` e senza questo filtro si riattivava da solo in loop.
+                if let Ok(event) = &res {
+                    if is_access_event(&event.kind) {
+                        return;
+                    }
+                }
                 let _ = file_tx.send(res);
+                // Sveglia subito il motore: senza, l'evento resterebbe nel canale
+                // fino alla scadenza del prossimo timer (PERF-020).
+                let waker = waker_for_watcher
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone());
+                if let Some(wake) = waker {
+                    wake();
+                }
             }) {
                 Ok(w) => Some(w),
                 Err(e) => {
@@ -125,6 +166,9 @@ impl Observer {
             file_rx,
             git_tx,
             git_rx,
+            git_jobs: None,
+            git_observed: HashSet::new(),
+            waker_slot,
             watched_roots: HashMap::new(),
             git_states: HashMap::new(),
             activity_ledger: HashMap::new(),
@@ -135,7 +179,21 @@ impl Observer {
             queued_lifecycle_events: Vec::new(),
             studio_started_emitted: false,
             errors,
+            #[cfg(test)]
+            git_dispatched: 0,
         }
+    }
+
+    /// Registra la funzione con cui svegliare il motore a eventi o risultati Git.
+    pub(crate) fn set_waker(&mut self, waker: WakeFn) {
+        if let Ok(mut slot) = self.waker_slot.lock() {
+            *slot = Some(waker);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dispatched_git_checks(&self) -> usize {
+        self.git_dispatched
     }
 
     /// Aggiorna l'insieme dei progetti, definizioni attive e percorsi soppressi.
@@ -201,7 +259,7 @@ impl Observer {
             current_known.insert(proj.id.clone(), proj.clone());
 
             // Assicura la presenza nello stato Git
-            self.git_states
+                self.git_states
                 .entry(path_buf)
                 .or_insert_with(|| ProjectGitState {
                     last_commit: None,
@@ -211,6 +269,7 @@ impl Observer {
                     in_flight: false,
                     needs_check: true,
                     last_poll_ms: 0,
+                    generation: 0,
                 });
         }
         self.known_projects = current_known;
@@ -226,6 +285,59 @@ impl Observer {
             self.definitions.iter().map(|d| d.id.clone()).collect();
         self.pending_file_bursts
             .retain(|_k, burst| active_def_ids.contains(&burst.definition_id));
+
+        // PERF-020: si osservano solo i progetti chiesti da definizioni git
+        // attive; senza definizioni git non si avvia alcun processo.
+        let mut git_observed = HashSet::new();
+        for def in &self.definitions {
+            let has_git_trigger = def.triggers.iter().any(|trig| {
+                matches!(
+                    trig.kind.as_str(),
+                    "gitCommit" | "gitBranch" | "gitDirty" | "gitClean"
+                )
+            });
+            // Un filtro `activity` si alimenta anche dalle transizioni dirty
+            // del polling git: senza trigger git/file va comunque osservato.
+            let has_activity_filter = def
+                .targets
+                .filters
+                .iter()
+                .any(|filter| filter.kind == "activity");
+            if !has_git_trigger && !has_activity_filter {
+                continue;
+            }
+            if def.targets.project_paths.is_empty() {
+                for p in projects {
+                    git_observed.insert(PathBuf::from(&p.path));
+                }
+            } else {
+                for p in projects {
+                    let project_norm = super::engine::normalize_project_path(&p.path);
+                    if def
+                        .targets
+                        .project_paths
+                        .iter()
+                        .any(|tp| super::engine::normalize_project_path(tp) == project_norm)
+                    {
+                        git_observed.insert(PathBuf::from(&p.path));
+                    }
+                }
+            }
+        }
+        // Se un progetto smette di essere osservato, la sua vecchia baseline
+        // non vale piu': al prossimo riavvio si riparte da zero e i risultati
+        // ancora in volo vengono scartati (PERF-020).
+        let ended: Vec<PathBuf> = self
+            .git_observed
+            .difference(&git_observed)
+            .cloned()
+            .collect();
+        for path in ended {
+            if let Some(state) = self.git_states.get_mut(&path) {
+                reset_git_state(state);
+            }
+        }
+        self.git_observed = git_observed;
 
         // 4. Calcola le radici locali approvate da monitorare
         let mut required_roots: HashSet<PathBuf> = HashSet::new();
@@ -246,16 +358,10 @@ impl Observer {
                             required_roots.insert(PathBuf::from(&p.path));
                         }
                     }
-                } else if matches!(
-                    trig.kind.as_str(),
-                    "gitCommit" | "gitBranch" | "gitDirty" | "gitClean"
-                ) {
-                    for p in projects {
-                        required_roots.insert(PathBuf::from(&p.path));
-                    }
                 }
             }
         }
+        required_roots.extend(self.git_observed.iter().cloned());
 
         self.synchronize_watched_roots(required_roots);
     }
@@ -429,6 +535,13 @@ impl Observer {
             .and_then(|s| s.last_branch.clone())
     }
 
+    /// Legge il branch al momento dell'ammissione senza dipendere dal polling
+    /// Git (PERF-020): le automazioni a calendario con vincolo di ramo non
+    /// hanno necessariamente un trigger git.
+    pub fn current_branch_now(&self, project_path: &str) -> Option<String> {
+        branch_at(project_path)
+    }
+
     /// Restituisce l'hash del commit attualmente noto per il progetto.
     pub fn current_commit(&self, project_path: &str) -> Option<String> {
         self.git_states
@@ -528,6 +641,9 @@ impl Observer {
                 }
             };
 
+            if is_access_event(&event.kind) {
+                continue;
+            }
             let change_type = classify_notify_kind(&event.kind);
 
             for path in event.paths {
@@ -657,9 +773,12 @@ impl Observer {
                 Some(s) => s,
                 None => continue,
             };
+            // Risultato di un'osservazione chiusa nel frattempo: scartato.
+            if state.generation != res.generation {
+                continue;
+            }
 
             state.in_flight = false;
-            state.needs_check = false;
 
             if let Some(err) = res.error {
                 self.errors.insert(crate::tr!(
@@ -776,37 +895,130 @@ impl Observer {
         }
     }
 
-    /// Avvia letture Git su thread worker bounded per i progetti che lo richiedono.
+    /// Avvia letture Git sull'unico worker persistente per i progetti osservati.
     fn schedule_git_checks(&mut self, now_ms: i64) {
-        for (path, state) in self.git_states.iter_mut() {
+        let observed: Vec<PathBuf> = self.git_observed.iter().cloned().collect();
+        for path in observed {
+            let job = {
+                let Some(state) = self.git_states.get_mut(&path) else {
+                    continue;
+                };
+                if state.in_flight {
+                    continue;
+                }
+                let interval_elapsed = now_ms - state.last_poll_ms >= GIT_POLL_INTERVAL_MS;
+                if !(state.needs_check || interval_elapsed) {
+                    continue;
+                }
+                GitJob {
+                    project_path: path.clone(),
+                    last_commit: state.last_commit.clone(),
+                    generation: state.generation,
+                }
+            };
+
+            self.ensure_git_worker();
+            let send_result = match &self.git_jobs {
+                Some(tx) => tx.send(job).map_err(|_| {
+                    crate::tr!(
+                        "Worker Git non disponibile",
+                        "Git worker is not available"
+                    )
+                    .to_string()
+                }),
+                None => Err(crate::tr!(
+                    "Worker Git non avviato",
+                    "Git worker could not start"
+                )
+                .to_string()),
+            };
+            match send_result {
+                Ok(()) => {
+                    crate::git_state::note_spawn();
+                    if let Some(state) = self.git_states.get_mut(&path) {
+                        state.in_flight = true;
+                        state.last_poll_ms = now_ms;
+                        // Azzerato al lancio: un evento .git arrivato durante il
+                        // controllo resta cosi' come richiesta di un altro giro.
+                        state.needs_check = false;
+                    }
+                    #[cfg(test)]
+                    {
+                        self.git_dispatched += 1;
+                    }
+                }
+                Err(error) => {
+                    if let Some(state) = self.git_states.get_mut(&path) {
+                        state.in_flight = false;
+                        state.last_poll_ms = now_ms;
+                        state.needs_check = false;
+                    }
+                    self.errors.insert(crate::tr!(
+                        format!("Avvio controllo Git fallito: {error}"),
+                        format!("Starting the Git check failed: {error}")
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Avvia una sola volta il worker Git persistente (PERF-020).
+    fn ensure_git_worker(&mut self) {
+        if self.git_jobs.is_some() {
+            return;
+        }
+        let (jobs_tx, jobs_rx) = channel::<GitJob>();
+        let result_tx = self.git_tx.clone();
+        let waker_slot = Arc::clone(&self.waker_slot);
+        let spawned = std::thread::Builder::new()
+            .name("omp-git-observer".to_string())
+            .spawn(move || {
+                while let Ok(job) = jobs_rx.recv() {
+                    let result = check_git_project(
+                        &job.project_path,
+                        job.last_commit.as_deref(),
+                        job.generation,
+                    );
+                    let _ = result_tx.send(result);
+                    let waker = waker_slot.lock().ok().and_then(|slot| slot.clone());
+                    if let Some(wake) = waker {
+                        wake();
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.git_jobs = Some(jobs_tx),
+            Err(e) => {
+                self.errors.insert(crate::tr!(
+                    format!("Creazione worker Git fallita: {e}"),
+                    format!("Creating the Git worker thread failed: {e}")
+                ));
+            }
+        }
+    }
+
+    /// Prossima scadenza dell'osservatore (controlli Git e burst file) per il risveglio (PERF-020).
+    pub fn next_wake_ms(&self, now_ms: i64) -> Option<i64> {
+        let mut next: Option<i64> = None;
+        let mut consider = |instant: i64| {
+            next = Some(next.map_or(instant, |current| current.min(instant)));
+        };
+        for path in &self.git_observed {
+            let Some(state) = self.git_states.get(path) else {
+                continue;
+            };
             if state.in_flight {
                 continue;
             }
-
-            let interval_elapsed = now_ms - state.last_poll_ms >= GIT_POLL_INTERVAL_MS;
-            if state.needs_check || interval_elapsed {
-                state.in_flight = true;
-                state.last_poll_ms = now_ms;
-
-                let tx = self.git_tx.clone();
-                let proj_path = path.clone();
-
-                std::thread::Builder::new()
-                    .name("omp-git-observer".to_string())
-                    .spawn(move || {
-                        let result = check_git_project(&proj_path);
-                        let _ = tx.send(result);
-                    })
-                    .map_err(|e| {
-                        state.in_flight = false;
-                        self.errors.insert(crate::tr!(
-                            format!("Creazione worker thread Git fallita: {e}"),
-                            format!("Creating the Git worker thread failed: {e}")
-                        ));
-                    })
-                    .ok();
-            }
+            let due = state.last_poll_ms + GIT_POLL_INTERVAL_MS;
+            consider(if state.needs_check { now_ms } else { due });
         }
+        for burst in self.pending_file_bursts.values() {
+            let quiet_due = burst.last_event_at_ms + burst.quiet_ms;
+            let max_due = burst.first_event_at_ms + burst.max_wait_ms;
+            consider(quiet_due.min(max_due));
+        }
+        next
     }
 
     /// Rilascia gli eventi file pendenti che hanno concluso la quiete o superato il tempo massimo di attesa.
@@ -865,6 +1077,47 @@ impl Observer {
 impl Default for Observer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Azzera un'osservazione Git per far ripartire la baseline da zero (PERF-020).
+fn reset_git_state(state: &mut ProjectGitState) {
+    state.last_commit = None;
+    state.last_branch = None;
+    state.last_is_dirty = None;
+    state.baseline_initialized = false;
+    state.in_flight = false;
+    state.needs_check = true;
+    state.last_poll_ms = 0;
+    state.generation = state.generation.wrapping_add(1);
+}
+
+/// Branch corrente in sola lettura, in-process con gix e ripiego CLI bounded.
+fn branch_at(project_path: &str) -> Option<String> {
+    let path = Path::new(project_path);
+    if !path.exists() || is_network_path(path) {
+        return None;
+    }
+    if let Some(branch) = crate::git_read::head_branch(path) {
+        if branch.is_empty() || branch == "HEAD" {
+            return None;
+        }
+        return Some(branch);
+    }
+    match run_git_bounded(
+        path,
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        Duration::from_millis(1500),
+    ) {
+        Ok(out) if out.status.success() => {
+            let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if branch.is_empty() || branch == "HEAD" {
+                None
+            } else {
+                Some(branch)
+            }
+        }
+        _ => None,
     }
 }
 
@@ -936,6 +1189,12 @@ fn normalize_path_for_compare(p: &Path) -> String {
     }
 }
 
+/// Gli accessi in lettura non sono modifiche: inotify li emette anche quando
+/// `git status` apre `.git`, cosa che riattiverebbe il polling in loop.
+fn is_access_event(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Access(_))
+}
+
 /// Classifica il tipo di modifica dal notify::EventKind.
 fn classify_notify_kind(kind: &EventKind) -> &'static str {
     match kind {
@@ -983,10 +1242,15 @@ fn run_git_bounded(
     args: &[&str],
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
+    crate::git_state::note_spawn();
+    let _span = crate::perf_trace::span("git", crate::perf_trace::command_label("git", args));
     let mut cmd = crate::git_env::command(cwd);
     cmd.args(args);
     crate::git_env::no_prompt_at_all(&mut cmd);
     crate::git_env::english(&mut cmd);
+    if matches!(args.first().copied(), Some("status" | "log")) {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
 
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
@@ -999,30 +1263,56 @@ fn run_git_bounded(
             )
         })?;
 
+    // Le pipe vanno lette mentre il figlio lavora: con stdout oltre il buffer
+    // (~64 KB, es. status porcelain v2) il figlio si bloccherebbe in scrittura
+    // fino al timeout.
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(pipe) = stdout_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(pipe) = stderr_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = child.wait_with_output().map_err(|e| {
-                    crate::tr!(
-                        format!("Lettura output git fallita: {e}"),
-                        format!("Reading git output failed: {e}")
-                    )
-                })?;
-                return Ok(output);
+            Ok(Some(status)) => {
+                let stdout = stdout_reader.join().unwrap_or_default();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                return Ok(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
             }
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
                     return Err(crate::tr!(
                         format!("Timeout su git {:?}", args),
                         format!("Timeout on git {:?}", args)
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(crate::tr!(
                     format!("Errore nel monitoraggio del processo git: {e}"),
                     format!("Error monitoring the git process: {e}")
@@ -1032,71 +1322,83 @@ fn run_git_bounded(
     }
 }
 
+/// Estrae commit, branch e stato dirty da `git status --porcelain=v2 --branch -z`.
+fn parse_status_v2(stdout: &[u8]) -> (Option<String>, Option<String>, bool) {
+    let mut commit = None;
+    let mut head: Option<String> = None;
+    let mut dirty = false;
+    for record in stdout.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        if let Some(rest) = record.strip_prefix(b"# branch.oid ") {
+            let value = String::from_utf8_lossy(rest).trim().to_string();
+            if !value.is_empty() && value != "(initial)" {
+                commit = Some(value);
+            }
+            continue;
+        }
+        if let Some(rest) = record.strip_prefix(b"# branch.head ") {
+            head = Some(String::from_utf8_lossy(rest).trim().to_string());
+            continue;
+        }
+        if record.starts_with(b"#") {
+            continue;
+        }
+        dirty = true;
+    }
+    // Stessa semantica di `rev-parse --abbrev-ref HEAD`: staccato, sconosciuto
+    // o repository senza commit non hanno un branch corrente.
+    let branch = match head.as_deref() {
+        Some("(detached)") | Some("(unknown)") | Some("") | None => None,
+        Some(_) if commit.is_none() => None,
+        Some(name) => Some(name.to_string()),
+    };
+    (commit, branch, dirty)
+}
+
 /// Ispezione completa ma veloce dello stato locale Git di un progetto.
-fn check_git_project(project_path: &Path) -> GitPollResult {
-    // 1. Commit HEAD hash: git rev-parse HEAD
-    let commit = match run_git_bounded(project_path, &["rev-parse", "HEAD"], GIT_COMMAND_TIMEOUT) {
-        Ok(out) if out.status.success() => {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        }
-        _ => None,
-    };
-
-    // 2. Branch corrente: git rev-parse --abbrev-ref HEAD
-    let branch = match run_git_bounded(
+/// PERF-020: un solo `status --porcelain=v2 --branch -z` e `log -1` solo se
+/// l'HEAD e' cambiato rispetto all'ultima osservazione.
+fn check_git_project(
+    project_path: &Path,
+    previous_commit: Option<&str>,
+    generation: u64,
+) -> GitPollResult {
+    let (commit, branch, is_dirty, status_err) = match run_git_bounded(
         project_path,
-        &["rev-parse", "--abbrev-ref", "HEAD"],
+        &["status", "--porcelain=v2", "--branch", "-z"],
         GIT_COMMAND_TIMEOUT,
     ) {
         Ok(out) if out.status.success() => {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if s.is_empty() || s == "HEAD" {
-                None
-            } else {
-                Some(s)
-            }
-        }
-        _ => None,
-    };
-
-    // 3. Verifica modifiche non committate (dirty): git status --porcelain
-    let (is_dirty, status_err) = match run_git_bounded(
-        project_path,
-        &["status", "--porcelain"],
-        GIT_COMMAND_TIMEOUT,
-    ) {
-        Ok(out) if out.status.success() => {
-            let s = String::from_utf8_lossy(&out.stdout);
-            let has_modifications = s.lines().any(|l| !l.trim().is_empty());
-            (has_modifications, None)
+            let (commit, branch, dirty) = parse_status_v2(&out.stdout);
+            (commit, branch, dirty, None)
         }
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            (false, Some(err))
+            (None, None, false, Some(err))
         }
-        Err(e) => (false, Some(e)),
+        Err(e) => (None, None, false, Some(e)),
     };
 
-    // 4. Titolo dell'ultimo commit per detail: git log -1 --format=%s
-    let commit_msg = match run_git_bounded(
-        project_path,
-        &["log", "-1", "--format=%s"],
-        GIT_COMMAND_TIMEOUT,
-    ) {
-        Ok(out) if out.status.success() => {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
+    let commit_msg = if previous_commit.is_some()
+        && commit.is_some()
+        && commit.as_deref() != previous_commit
+    {
+        // Con scadenza: l'unico worker non puo' restare bloccato su log.
+        match run_git_bounded(
+            project_path,
+            &["log", "-1", "--format=%s"],
+            GIT_COMMAND_TIMEOUT,
+        ) {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                (!text.is_empty()).then_some(text)
             }
+            _ => None,
         }
-        _ => None,
+    } else {
+        None
     };
 
     GitPollResult {
@@ -1106,6 +1408,7 @@ fn check_git_project(project_path: &Path) -> GitPollResult {
         is_dirty,
         commit_msg,
         error: status_err,
+        generation,
     }
 }
 
@@ -1191,4 +1494,240 @@ fn match_wildcard(pat: &[u8], text: &[u8]) -> bool {
     }
 
     p == pat.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_in(cwd: &Path, args: &[&str]) -> String {
+        let mut command = std::process::Command::new("git");
+        command.current_dir(cwd).args(args);
+        crate::git_env::sanitize(&mut command);
+        let output = command.output().expect("git disponibile nei test");
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn temp_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-events-{}-{}-{}",
+            name,
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git_in(&dir, &["init", "-q"]);
+        git_in(&dir, &["config", "user.email", "test@example.invalid"]);
+        git_in(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("a.txt"), "uno\n").unwrap();
+        git_in(&dir, &["add", "a.txt"]);
+        git_in(&dir, &["commit", "-q", "-m", "uno"]);
+        dir
+    }
+
+    fn git_definition(project_path: &str) -> AutomationDefinition {
+        serde_json::from_value(serde_json::json!({
+            "id": "g",
+            "revision": 1,
+            "name": "g",
+            "state": "enabled",
+            "action": { "kind": "prompt", "prompt": "x" },
+            "targets": { "source": "selected", "projectPaths": [project_path] },
+            "triggers": [{ "id": "t", "kind": "gitCommit" }],
+            "policy": { "timezone": "UTC" },
+            "createdAt": 0,
+            "updatedAt": 0
+        }))
+        .unwrap()
+    }
+
+    fn poll_until(
+        observer: &mut Observer,
+        timeout_ms: u64,
+        mut ready: impl FnMut(&Observer) -> bool,
+    ) -> Vec<ObservedAutomationEvent> {
+        let mut events = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            events.extend(observer.poll(now_millis()));
+            if ready(observer) {
+                return events;
+            }
+            assert!(Instant::now() < deadline, "timeout in attesa del controllo git");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn senza_definizioni_git_non_avvia_processi() {
+        let mut observer = Observer::new();
+        let projects = vec![AutomationProject {
+            id: "perf020".to_string(),
+            path: "/cartella/fittizia/perf020".to_string(),
+            name: "perf020".to_string(),
+            open: true,
+            workspace_paths: Vec::new(),
+        }];
+        let baseline = crate::git_state::spawn_count();
+        observer.update(&projects, &[], &[]);
+        let _ = observer.poll(1_000);
+        let _ = observer.poll(61_000);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(observer.dispatched_git_checks(), 0);
+        assert_eq!(
+            crate::git_state::spawn_count(),
+            baseline,
+            "a riposo senza definizioni git non parte alcun processo"
+        );
+    }
+
+    #[test]
+    fn eventi_di_accesso_ignorati() {
+        assert!(is_access_event(&EventKind::Access(
+            notify::event::AccessKind::Any
+        )));
+        assert!(!is_access_event(&EventKind::Modify(
+            notify::event::ModifyKind::Any
+        )));
+    }
+
+    #[test]
+    fn filtro_activity_osserva_il_progetto_senza_trigger_git() {
+        let project_path = "/cartella/fittizia/activity".to_string();
+        let projects = vec![AutomationProject {
+            id: "p".to_string(),
+            path: project_path.clone(),
+            name: "p".to_string(),
+            open: true,
+            workspace_paths: Vec::new(),
+        }];
+        let definition: AutomationDefinition = serde_json::from_value(serde_json::json!({
+            "id": "cal",
+            "revision": 1,
+            "name": "cal",
+            "state": "enabled",
+            "action": { "kind": "prompt", "prompt": "x" },
+            "targets": {
+                "source": "selected",
+                "projectPaths": [project_path],
+                "filters": [{ "kind": "activity", "period": "today" }]
+            },
+            "triggers": [{ "id": "t", "kind": "daily", "time": "09:00" }],
+            "policy": { "timezone": "UTC" },
+            "createdAt": 0,
+            "updatedAt": 0
+        }))
+        .unwrap();
+        let mut observer = Observer::new();
+        observer.update(&projects, &[definition], &[]);
+        let _ = observer.poll(now_millis());
+        assert_eq!(
+            observer.dispatched_git_checks(),
+            1,
+            "il progetto con filtro activity viene osservato"
+        );
+    }
+
+    #[test]
+    fn ramo_letto_al_momento_senza_polling_git() {
+        let dir = temp_repo("branch");
+        let project_path = dir.to_string_lossy().to_string();
+        let initial = git_in(&dir, &["branch", "--show-current"]);
+        let projects = vec![AutomationProject {
+            id: "p".to_string(),
+            path: project_path.clone(),
+            name: "p".to_string(),
+            open: true,
+            workspace_paths: Vec::new(),
+        }];
+        let mut observer = Observer::new();
+        observer.update(&projects, &[], &[]);
+        assert_eq!(observer.current_branch(&project_path), None);
+        assert_eq!(observer.current_branch_now(&project_path), Some(initial));
+        git_in(&dir, &["checkout", "-q", "-b", "alt"]);
+        assert_eq!(
+            observer.current_branch_now(&project_path),
+            Some("alt".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_oltre_la_pipe_non_scade() {
+        let dir = temp_repo("pipe");
+        for index in 0..1_600 {
+            let name = format!("file-{index:05}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt");
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let output = run_git_bounded(
+            &dir,
+            &["status", "--porcelain=v2", "--branch", "-z"],
+            Duration::from_secs(5),
+        )
+        .expect("git status non deve scadere leggendo stdout");
+        assert!(output.status.success());
+        assert!(
+            output.stdout.len() > 64 * 1024,
+            "output atteso oltre 64 KB, ricevuti {}",
+            output.stdout.len()
+        );
+        let (_, _, dirty) = parse_status_v2(&output.stdout);
+        assert!(dirty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn riavvio_osservazione_git_riparte_da_baseline_e_scarta_in_volo() {
+        let dir = temp_repo("baseline");
+        let project_path = dir.to_string_lossy().to_string();
+        let projects = vec![AutomationProject {
+            id: "p".to_string(),
+            path: project_path.clone(),
+            name: "p".to_string(),
+            open: true,
+            workspace_paths: Vec::new(),
+        }];
+        let definition = git_definition(&project_path);
+        let mut observer = Observer::new();
+
+        // Un risultato in volo all'uscita dall'osservazione non deve
+        // ripristinare la baseline vecchia.
+        observer.update(&projects, std::slice::from_ref(&definition), &[]);
+        let _ = observer.poll(now_millis());
+        observer.update(&projects, &[], &[]);
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = observer.poll(now_millis());
+        assert_eq!(
+            observer.current_commit(&project_path),
+            None,
+            "risultato in volo scartato dopo la fine dell'osservazione"
+        );
+
+        // Prima osservazione dopo la riabilitazione: baseline, nessun replay.
+        observer.update(&projects, std::slice::from_ref(&definition), &[]);
+        let events = poll_until(&mut observer, 3_000, |obs| {
+            obs.current_commit(&project_path).is_some()
+        });
+        assert!(events.iter().all(|event| event.event.kind != "gitCommit"));
+        observer.update(&projects, &[], &[]);
+        std::fs::write(dir.join("b.txt"), "due\n").unwrap();
+        git_in(&dir, &["add", "b.txt"]);
+        git_in(&dir, &["commit", "-q", "-m", "due"]);
+        observer.update(&projects, std::slice::from_ref(&definition), &[]);
+        let events = poll_until(&mut observer, 3_000, |obs| {
+            obs.current_commit(&project_path).is_some()
+        });
+        assert!(
+            events.iter().all(|event| event.event.kind != "gitCommit"),
+            "nessun evento retroattivo contro una baseline precedente"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

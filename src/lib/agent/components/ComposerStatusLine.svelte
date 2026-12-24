@@ -57,6 +57,7 @@
 		activeRole,
 		isLab,
 		layout,
+		visible = true,
 		draftTokens = 0,
 		onActivateCommand,
 		onInsertMention
@@ -65,6 +66,7 @@
 		activeRole: string | null;
 		isLab: boolean;
 		layout?: ComposerLayout | null;
+		visible?: boolean;
 		draftTokens?: number;
 		onActivateCommand?: (entry: CommandManifestEntry) => void;
 		onInsertMention?: () => void;
@@ -116,7 +118,8 @@
 			(prewalkState !== 'off' || (prewalkIntoModel !== '' && activeRole !== prewalkIntoRole))
 	);
 	$effect(() => {
-		if (!isLab && session.isReady) void session.ensurePrewalkTargets();
+		if (!visible || isLab || !session.isReady) return;
+		void session.ensurePrewalkTargets();
 	});
 	const limit = $derived(session.usageLimit);
 	const totalCost = $derived(session.totalCost);
@@ -285,8 +288,9 @@
 	const widthCache = new Map<string, CachedWidth>();
 
 	// Chiave delle misure che dipendono dal testo mostrato, non solo dall'elenco
-	// dei pin: bozza, contesto, limiti, costo, estensioni, Piano e lingua
-	// cambiano la larghezza delle voci mentre la riga e' gia' montata.
+	// dei pin: contesto, limiti, costo, estensioni, Piano e lingua cambiano la
+	// larghezza delle voci mentre la riga e' gia' montata. `draftTokens` cambia
+	// ogni pochi tasti: la voce si rimisura dal ResizeObserver dedicato, non qui.
 	const measureKey = $derived.by(() => {
 		const limitKey = limit
 			? `${limit.stage}:${limit.resetsAtSec ?? ''}:${
@@ -294,7 +298,6 @@
 				}:${'extraUsage' in limit ? String(limit.extraUsage) : ''}`
 			: 'none';
 		return [
-			draftTokens,
 			session.contextUsage?.tokens ?? '',
 			session.contextUsage?.contextWindow ?? '',
 			session.model?.contextWindow ?? '',
@@ -314,15 +317,37 @@
 		].join('~');
 	});
 
-	function checkOverflow() {
+	function measuredWidth(node: HTMLElement, id: string, text: string, remeasure: boolean): number {
+		const cached = widthCache.get(id);
+		// Finche' il testo non cambia la larghezza resta quella della cache: la
+		// lettura di offsetWidth forza il layout a ogni voce.
+		if (!remeasure && cached && cached.text === text) return cached.width;
+		const width = node.offsetWidth;
+		if (width > 0 && (!cached || cached.width !== width || cached.text !== text)) {
+			widthCache.set(id, { width, text });
+		}
+		return width > 0 ? width : (cached?.width ?? 0);
+	}
+
+	function checkOverflow(remeasure = false) {
 		if (!lineEl) return;
 		const gap = 8;
 		const overflowBtnWidth = 32;
+		const nodes = lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id]');
+		// Aggiorna solo le voci il cui testo e' cambiato (o che il ResizeObserver
+		// dichiara ridimensionate): niente offsetWidth a ogni giro.
+		for (const node of nodes) {
+			const id = node.dataset.pinId;
+			if (!id) continue;
+			measuredWidth(node, id, (node.textContent ?? '').trim(), remeasure);
+		}
 		// Le voci del Piano stanno sempre davanti: lo spazio per i pin e' il resto.
 		// La somma include il gap che separa il prefisso dalla prima voce.
 		let planWidth = 0;
-		for (const node of lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id^="plan"]')) {
-			planWidth += node.offsetWidth + gap;
+		for (const node of nodes) {
+			const id = node.dataset.pinId;
+			if (!id || !id.startsWith('plan')) continue;
+			planWidth += (widthCache.get(id)?.width ?? 0) + gap;
 		}
 		const containerWidth = lineEl.clientWidth - planWidth;
 		// Se il prefisso Piano non lascia spazio, tutti i pin vanno nell'overflow:
@@ -330,20 +355,6 @@
 		if (containerWidth <= 0) {
 			overflowCutIndex = activePins.length > 0 ? 0 : -1;
 			return;
-		}
-
-		// Aggiorna le larghezze misurate per ogni voce attualmente disegnata nel DOM.
-		// La cache ricorda anche il testo: se il contenuto cambia (contatore, lingua,
-		// font) la voce viene rimisurata.
-		const nodes = lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id]');
-		for (const node of nodes) {
-			const id = node.dataset.pinId;
-			if (!id || node.offsetWidth <= 0) continue;
-			const text = (node.textContent ?? '').trim();
-			const cached = widthCache.get(id);
-			if (!cached || cached.width !== node.offsetWidth || cached.text !== text) {
-				widthCache.set(id, { width: node.offsetWidth, text });
-			}
 		}
 
 		let cumulative = 0;
@@ -377,22 +388,25 @@
 		overflowCutIndex === -1 ? [] : activePins.slice(overflowCutIndex)
 	);
 
-	$effect(() => {
-		if (!lineEl) return;
-		// Rilancia al cambio delle voci attive e delle misure che dipendono dal
-		// testo: la larghezza delle voci cambia con contatore, limiti, costo,
-		// estensioni, Piano e lingua.
-		void measureKey;
-		void activePins.map((pin) => `${pin.id}:${pin.form}`).join('|');
-		void visiblePins.map((pin) => pin.id).join('|');
-		// Le voci Piano non stanno in visiblePins ma occupano spazio nella riga.
-		void session.plan.active;
-		void session.plan.planFilePath;
-		void session.plan.review !== null;
-		void session.isStreaming;
+	// Struttura della riga: cambia solo quando cambiano le voci o il prefisso
+	// Piano, non a ogni testo aggiornato (contatore, costo).
+	const structureKey = $derived.by(() =>
+		[
+			activePins.map((pin) => `${pin.id}:${pin.form}`).join('|'),
+			visiblePins.map((pin) => pin.id).join('|'),
+			session.plan.active ? 'plan' : '',
+			session.plan.planFilePath && !session.plan.nativeOnly ? 'plan-file' : '',
+			!session.isStreaming && session.plan.review === null ? 'plan-review' : ''
+		].join('~')
+	);
 
+	// Effetto strutturale: crea e aggancia il ResizeObserver solo mentre la
+	// riga e' visibile e quando cambiano le voci disegnate.
+	$effect(() => {
+		if (!lineEl || !visible) return;
+		void structureKey;
 		const ro = new ResizeObserver(() => {
-			checkOverflow();
+			checkOverflow(true);
 		});
 		ro.observe(lineEl);
 		// Osservare anche le singole voci: un testo o un font caricato puo'
@@ -400,11 +414,16 @@
 		for (const node of lineEl.querySelectorAll<HTMLElement>('.status-entry[data-pin-id]')) {
 			ro.observe(node);
 		}
-
-		// Misura al primo mount (senza flicker perche' parte con -1 e adatta nel primo frame)
-		checkOverflow();
-
 		return () => ro.disconnect();
+	});
+
+	// Effetto di misura: solo quando il contenuto o la struttura cambiano, e
+	// una volta quando la riga torna visibile (nessun lavoro da nascosta).
+	$effect(() => {
+		if (!lineEl || !visible) return;
+		void measureKey;
+		void structureKey;
+		checkOverflow();
 	});
 
 	// Il menu overflow non deve sopravvivere alla scomparsa del pulsante «…» o a un

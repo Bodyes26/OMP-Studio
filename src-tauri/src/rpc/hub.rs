@@ -216,9 +216,9 @@ impl SessionHub {
         }
         self.track_run(kind, &frame);
         // FREE-015: ogni frame di ogni sessione passa di qui, quindi e' il posto
-        // giusto per accorgersi di un modello del pool che fallisce. `observe_frame`
-        // esce subito per i tipi che non gli interessano.
-        {
+        // giusto per accorgersi di un modello del pool che fallisce. Il lock del
+        // modello attivo si prende solo per i pochi tipi che lo possono cambiare.
+        if crate::free_models::observes_kind(kind) {
             let mut active = self.active_model.lock();
             if let Some(model) = crate::free_models::observe_frame(kind, &frame, active.as_deref()) {
                 *active = Some(model);
@@ -261,9 +261,14 @@ impl SessionHub {
         match kind {
             "agent_start" => self.running.store(true, Ordering::Release),
             "agent_end" => {
-                let terminal = serde_json::from_str::<serde_json::Value>(frame)
+                #[derive(serde::Deserialize)]
+                struct AgentEndPeek {
+                    #[serde(rename = "isTerminal")]
+                    is_terminal: Option<bool>,
+                }
+                let terminal = serde_json::from_str::<AgentEndPeek>(frame)
                     .ok()
-                    .and_then(|value| value.get("isTerminal").and_then(serde_json::Value::as_bool))
+                    .and_then(|peek| peek.is_terminal)
                     .unwrap_or(true);
                 if terminal { self.running.store(false, Ordering::Release); }
             }

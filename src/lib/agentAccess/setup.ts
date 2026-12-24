@@ -356,7 +356,12 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 	// Permessi tolti o accesso spento mentre Studio era chiuso: nessuna
 	// conversazione resta affidata a chi non puo' piu' rispondere.
 	releaseUnreachable(status);
-	const observer = setInterval(() => handle.observe(status.hostId), OBSERVE_MS);
+	const observer = setInterval(() => {
+		// PERF-020: senza accesso attivo o client non c'e' nulla da osservare.
+		const current = agentAccessStore.status ?? status;
+		if (!current.enabled || current.clients.length === 0) return;
+		handle.observe(current.hostId);
+	}, OBSERVE_MS);
 	const unlisten = await listen<AgentCommandEvent>(COMMAND_EVENT, (event) => {
 		if (event.payload) void handle(event.payload);
 	});

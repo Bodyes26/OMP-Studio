@@ -45,6 +45,9 @@ struct Observation {
 /// cambia). I guasti visti vengono segnalati qui; `report_failure` ignora i
 /// selettori fuori dal pool e deduplica.
 pub fn observe_frame(kind: &str, frame: &str, active_model: Option<&str>) -> Option<String> {
+    if !observes_kind(kind) {
+        return None;
+    }
     let observation = inspect(kind, frame, active_model);
     for (selector, error) in observation.failures {
         if remember_failure(&selector, &error) {
@@ -52,6 +55,19 @@ pub fn observe_frame(kind: &str, frame: &str, active_model: Option<&str>) -> Opt
         }
     }
     observation.active_model
+}
+
+/// Vero se il tipo di frame puo' dire qualcosa al pool (FREE-015): l'hub lo
+/// usa per non prendere il lock del modello attivo su tutti gli altri frame.
+pub(crate) fn observes_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "retry_fallback_applied"
+            | "retry_fallback_succeeded"
+            | "auto_retry_end"
+            | "message_end"
+            | "subagent_progress"
+    )
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -215,6 +231,14 @@ fn inspect(kind: &str, frame: &str, active_model: Option<&str>) -> Observation {
         // L'istantanea del subagente ripete il suo modello risolto: un retry in
         // corso o un retry fallito dicono quale modello sta male.
         "subagent_progress" => {
+            // Arriva piu' volte al secondo ed e' da 20-28 KB (PERF-020): senza
+            // un retry in corso o fallito non c'e' nessun guasto da segnalare,
+            // quindi non si paga il parse dell'istantanea intera.
+            if !frame.contains("\"resolvedModel\"")
+                || !(frame.contains("\"retryState\"") || frame.contains("\"retryFailure\""))
+            {
+                return Observation::default();
+            }
             let Some(parsed) = parse::<SubagentProgressFrame<'_>>(frame) else {
                 return Observation::default();
             };

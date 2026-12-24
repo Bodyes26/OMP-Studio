@@ -24,6 +24,11 @@ pub(super) const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 /// primo byte nel flusso completo: chi si ricollega riparte da li'.
 pub(crate) trait ByteSink: Send {
     fn deliver(&mut self, offset: u64, bytes: &[u8]) -> bool;
+    /// Come `deliver`, ma con il buffer gia' posseduto: chi lo puo' spedire
+    /// senza un'altra copia (il `Channel`) lo prende cosi' com'e'.
+    fn deliver_owned(&mut self, offset: u64, bytes: Vec<u8>) -> bool {
+        self.deliver(offset, &bytes)
+    }
     fn snapshot(&mut self, offset: u64, bytes: Vec<u8>) -> bool {
         self.deliver(offset, &bytes)
     }
@@ -38,6 +43,9 @@ pub(crate) struct ChannelByteSink(pub Channel<Response>);
 impl ByteSink for ChannelByteSink {
     fn deliver(&mut self, _offset: u64, bytes: &[u8]) -> bool {
         self.0.send(Response::new(bytes.to_vec())).is_ok()
+    }
+    fn deliver_owned(&mut self, _offset: u64, bytes: Vec<u8>) -> bool {
+        self.0.send(Response::new(bytes)).is_ok()
     }
     fn snapshot(&mut self, _offset: u64, bytes: Vec<u8>) -> bool {
         self.0.send(Response::new(bytes)).is_ok()
@@ -91,21 +99,65 @@ impl TerminalHub {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn publish(&self, bytes: &[u8]) {
+        self.publish_chunks(vec![bytes.to_vec()]);
+    }
+
+    /// Riceve i pezzi ancora separati come li ha letti il PTY
+    /// (PERF-020): il merge in un unico messaggio per il consumatore avviene
+    /// qui, una sola volta, e con un solo consumatore il buffer viene ceduto
+    /// al sink senza il `to_vec()` del `Channel`. Il parser vt100 resta sempre
+    /// aggiornato: la storia e' troncata a 1 MiB e un replay non garantisce
+    /// lo stesso snapshot.
+    pub(crate) fn publish_chunks(&self, mut chunks: Vec<Vec<u8>>) {
         let mut inner = self.inner.lock();
         let offset = inner.written;
-        inner.written += bytes.len() as u64;
-        inner.screen.process(bytes);
-        inner
-            .consumers
-            .retain_mut(|consumer| consumer.sink.deliver(offset, bytes));
-        if inner.consumers.is_empty() && inner.orphaned_since.is_none() {
-            inner.orphaned_since = Some(Instant::now());
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        inner.written += total as u64;
+        // Il parser VT vede lo stesso flusso di byte: spezzato o intero non
+        // cambia il risultato, la sua macchina a stati e' continua.
+        for part in &chunks {
+            inner.screen.process(part);
         }
-        inner.history.extend(bytes.iter().copied());
+        for part in &chunks {
+            inner.history.extend(part.iter().copied());
+        }
         let excess = inner.history.len().saturating_sub(HISTORY_MAX_BYTES);
         if excess > 0 {
             inner.history.drain(..excess);
+        }
+        if inner.consumers.len() == 1 && !chunks.is_empty() {
+            let bytes = if chunks.len() == 1 {
+                chunks.pop().expect("un pezzo")
+            } else {
+                let mut merged = Vec::with_capacity(total);
+                for part in &chunks {
+                    merged.extend_from_slice(part);
+                }
+                merged
+            };
+            if !inner.consumers[0].sink.deliver_owned(offset, bytes) {
+                inner.consumers.clear();
+            }
+        } else if !chunks.is_empty() && !inner.consumers.is_empty() {
+            if chunks.len() == 1 {
+                let part = &chunks[0];
+                inner
+                    .consumers
+                    .retain_mut(|consumer| consumer.sink.deliver(offset, part));
+            } else {
+                let mut merged = Vec::with_capacity(total);
+                for part in &chunks {
+                    merged.extend_from_slice(part);
+                }
+                inner
+                    .consumers
+                    .retain_mut(|consumer| consumer.sink.deliver(offset, &merged));
+            }
+        }
+        if inner.consumers.is_empty() && inner.orphaned_since.is_none() {
+            inner.orphaned_since = Some(Instant::now());
         }
     }
 
@@ -317,6 +369,58 @@ mod tests {
         assert_eq!(first_screen.screen().contents(), "$ npm test\nok 1\nok 2");
         assert_eq!(late_screen.screen().contents(), first_screen.screen().contents());
         assert_eq!(late_screen.screen().cursor_position(), first_screen.screen().cursor_position());
+    }
+
+    #[test]
+    fn i_pezzi_del_pty_arrivano_in_un_unico_messaggio_senza_copia_del_sink() {
+        struct OwnedRecorder {
+            out: Arc<Mutex<Vec<u8>>>,
+            owned: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl ByteSink for OwnedRecorder {
+            fn deliver(&mut self, _offset: u64, bytes: &[u8]) -> bool {
+                self.out.lock().extend_from_slice(bytes);
+                true
+            }
+            fn deliver_owned(&mut self, _offset: u64, bytes: Vec<u8>) -> bool {
+                self.owned
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.out.lock().extend_from_slice(&bytes);
+                true
+            }
+        }
+
+        let hub = TerminalHub::new(80, 24);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let owned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        hub.attach(
+            Box::new(OwnedRecorder {
+                out: out.clone(),
+                owned: owned.clone(),
+            }),
+            "main".into(),
+            Some((80, 24)),
+            None,
+        )
+        .unwrap();
+        hub.publish_chunks(vec![b"ciao ".to_vec(), b"mondo".to_vec()]);
+        assert_eq!(*out.lock(), b"ciao mondo");
+        assert_eq!(
+            owned.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "il buffer unito va ceduto al sink"
+        );
+
+        hub.publish_chunks(vec![b"!".to_vec()]);
+        assert_eq!(*out.lock(), b"ciao mondo!");
+        assert_eq!(owned.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Lo snapshot VT e la storia vedono lo stesso flusso.
+        let (late, late_out) = recorder();
+        hub.attach(late, "late".into(), None, None).unwrap();
+        let mut screen = vt100::Parser::new(24, 80, 0);
+        screen.process(&late_out.lock());
+        assert_eq!(screen.screen().contents(), "ciao mondo!");
     }
 
     #[test]

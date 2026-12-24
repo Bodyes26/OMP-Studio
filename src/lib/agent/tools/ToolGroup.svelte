@@ -13,6 +13,7 @@
   - Clic su qualsiasi riga (dal vivo o nel riepilogo) espande inline il corpo del renderer esistente.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AssistantEntry, ToolEntry } from '../session.svelte';
 	import { IconCheck, IconChevronRight, IconClose, IconQuote } from '#lib/icons.ts';
@@ -38,6 +39,7 @@
 	import Markdown from '../components/Markdown.svelte';
 	import { lexMarkdown } from '../markdown';
 	import { asRecord, formatElapsed, str } from './types';
+	import { chatOnScreen } from '../ui-context';
 	import { isSvgFileName } from '#lib/editor/svgSandbox.ts';
 	import { isMermaidFileName } from '#lib/mermaidSvg.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
@@ -87,10 +89,13 @@
 	});
 
 	// Cronometro condiviso: attivo mentre c'è attività in corso
+	const onScreen = chatOnScreen();
 	$effect(() => {
-		if (!isLive) return;
+		if (!isLive || !onScreen()) return;
 		return subscribeStopwatch();
 	});
+	/** Nella chat nascosta il cronometro resta sull'ultimo valore, senza rincorrere quello di un'altra. */
+	const elapsedNow = () => (onScreen() ? stopwatchNow() : untrack(stopwatchNow));
 
 	// Calcolo della durata complessiva
 	const durationLabel = $derived.by(() => {
@@ -99,7 +104,7 @@
 		if (startTimes.length === 0) return formatElapsed(0);
 		const start = Math.min(...startTimes);
 		if (isLive) {
-			const now = stopwatchNow();
+			const now = elapsedNow();
 			return formatElapsed(Math.max(0, now - start));
 		}
 		const endTimes = toolEntries
@@ -230,7 +235,7 @@
 			{#if isWait || (!item.running && (item.summary.meta || item.summary.diff))}
 				<span class="row-tail tabular-nums">
 					{#if isWait && item.entry.kind === 'tool'}
-						<span class="row-meta tabular-nums">{formatElapsed(Math.max(0, (item.entry.running ? stopwatchNow() : item.entry.endedAt ?? item.entry.startedAt) - item.entry.startedAt))}</span>
+						<span class="row-meta tabular-nums">{formatElapsed(Math.max(0, (item.entry.running ? elapsedNow() : item.entry.endedAt ?? item.entry.startedAt) - item.entry.startedAt))}</span>
 					{/if}
 					{#if item.summary.meta}
 						<span class="row-meta" class:meta-fail={item.fail}>{item.summary.meta}</span>

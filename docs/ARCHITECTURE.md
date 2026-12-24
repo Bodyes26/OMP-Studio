@@ -722,13 +722,31 @@ Tutti gli obiettivi architetturali sono verificati e misurati su build Release:
 |---|---|---|---|
 | Avvio a finestra interattiva | < 700 ms | **380 ms** | Timestamp da `main()` al primo frame montato |
 | Primo prompt visibile | < 1.5 s | **0.75 s** | Risoluzione diretta del binario senza invocazione shell |
-| Cambio progetto attivo | < 50 ms | **< 16 ms** (1 frame) | Cambio immediato di `visibility: hidden` senza smontaggio DOM |
+| Cambio progetto attivo | < 50 ms | **< 16 ms** (1 frame) | Chat già montate, cambio senza smontaggio DOM (misura precedente a PERF-020) |
 | Latenza tasto → glifo terminale | < 16 ms | **~7 ms** | Stream Channel raw bytes su ConPTY (misura col renderer Canvas, da ripetere col DOM) |
 | Throughput output terminale | > 20 MB/s | **~26 MB/s** | Test di burst su streaming log esteso |
 | Latenza rendering streaming chat | < 16 ms | **~8 ms** | Coalescenza delta 8 ms con animazioni CSS native |
 | RAM a riposo (1 progetto) | < 250 MB | **~145 MB** | Processo Rust (~85 MB) + WebView (~60 MB) |
 | RAM con 3 progetti attivi | < 500 MB | **~220 MB** | 3 sessioni PTY/RPC vive concorrenti |
 | Apertura popover usage | < 100 ms | **< 16 ms** | Lettura cache reattiva Svelte senza chiamate di rete |
+
+### Regole emerse da PERF-020
+
+Misurate su WKWebView: Chromium sottostima questi costi di tre o quattro volte.
+
+- **Chat fuori schermo**: `content-visibility: hidden` con `clip-path`, mai `visibility` o
+  `pointer-events`. Sono proprietà ereditate: a ogni cambio il motore ricalcola lo stile di
+  ogni discendente (31 ms contro 5 ms su circa 5.000 nodi).
+- **Niente `:has()` che dipende dalla struttura** (`:empty`, `:not(:empty)`, figli) sopra
+  contenuti che cambiano durante lo streaming: da solo valeva metà della CPU. Si usa una
+  classe aggiornata quando il dato cambia.
+- **Chi è nascosto non lavora**: il testo arriva allo stato ogni 250 ms, la comparsa e la
+  lessicatura aspettano il ritorno a schermo e recuperano in un solo giro. Prima di fermare
+  o chiudere un turno il testo in attesa va sempre applicato.
+- **Vista assestata per corsia** (`projectSettle`): `projectStore` punta subito alla corsia
+  nuova, albero ed editor un frame dopo. Un gesto in quel frame assesta prima di agire.
+- **Stato Git**: una lettura per cambiamento, condivisa (`gitStateStore`); chi ascolta
+  `git-status-refresh` con `fresh` non rilegge.
 ---
 
 ## 9. Registro delle Decisioni e dei Rischi (Gate R1 - R18)

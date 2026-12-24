@@ -713,17 +713,29 @@ static USAGE_FETCH: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 pub(crate) const USAGE_CACHE_TTL: Duration = Duration::from_secs(90);
 const USAGE_FORCE_FLOOR: Duration = Duration::from_secs(10);
+/// I reset salvati cambiano solo dopo un riscatto o fuori da Studio: PERF-020
+/// li tiene in cache molto piu' a lungo del consumo, che cambia a ogni turno.
+pub(crate) const USAGE_RESET_CACHE_TTL: Duration = Duration::from_secs(1800);
 
 /// Istante dell'ultima invalidazione (fine di un turno). Una lettura partita
 /// **prima** e finita dopo scrive in cache un campione vecchio: le voci si
 /// timbrano con l'istante di partenza della lettura, e quelle precedenti
 /// all'invalidazione non valgono piu' (PF-Q2).
 static USAGE_INVALIDATED_AT: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+/// Invalidazione separata dei reset: la fine di un turno non li tocca (PERF-020).
+static USAGE_RESET_INVALIDATED_AT: LazyLock<Mutex<Option<Instant>>> =
+    LazyLock::new(|| Mutex::new(None));
 
-/// Scarta il valore in cache: la lettura successiva spawna `omp usage`.
+/// Scarta il valore di consumo in cache: la lettura successiva spawna `omp usage`.
+/// I reset restano validi: non cambiano perche' e' finito un turno (PERF-020).
 pub fn invalidate_usage_cache() {
     *USAGE_INVALIDATED_AT.lock() = Some(Instant::now());
     *USAGE_CACHE.lock() = None;
+}
+
+/// Scarta l'elenco dei reset salvati (riscatto o aggiornamento esplicito).
+pub fn invalidate_usage_reset_cache() {
+    *USAGE_RESET_INVALIDATED_AT.lock() = Some(Instant::now());
     *USAGE_RESET_CACHE.lock() = None;
 }
 
@@ -733,10 +745,110 @@ fn usage_entry_fresh(at: Instant, max_age: Duration) -> bool {
     at.elapsed() <= max_age && invalidated.is_none_or(|cut| at >= cut)
 }
 
+/// Come `usage_entry_fresh`, sul timestamp di invalidazione dei reset.
+fn reset_entry_fresh(at: Instant, max_age: Duration) -> bool {
+    let invalidated = *USAGE_RESET_INVALIDATED_AT.lock();
+    at.elapsed() <= max_age && invalidated.is_none_or(|cut| at >= cut)
+}
+
 fn cached_usage(max_age: Duration) -> Option<serde_json::Value> {
     let guard = USAGE_CACHE.lock();
     let (at, value) = guard.as_ref()?;
     usage_entry_fresh(*at, max_age).then(|| value.clone())
+}
+
+/// Rapporto usage condiviso con lo scheduler delle automazioni (PERF-020):
+/// stesse voci di `usage_snapshot`, con l'eta' per distinguere fresco e stantio.
+pub(crate) fn shared_usage_with_age(
+    max_age: Duration,
+) -> Option<(Duration, serde_json::Value)> {
+    let guard = USAGE_CACHE.lock();
+    let (at, value) = guard.as_ref()?;
+    let age = at.elapsed();
+    (age <= max_age && usage_entry_fresh(*at, max_age)).then(|| (age, value.clone()))
+}
+
+/// Voce grezza della cache condivisa, con `valida=false` se precede l'ultima
+/// invalidazione; serve al ripiego dell'ultimo dato noto delle automazioni.
+pub(crate) fn shared_usage_raw_entry() -> Option<(Duration, serde_json::Value, bool)> {
+    let guard = USAGE_CACHE.lock();
+    let (at, value) = guard.as_ref()?;
+    let invalidated = *USAGE_INVALIDATED_AT.lock();
+    Some((
+        at.elapsed(),
+        value.clone(),
+        invalidated.is_none_or(|cut| *at >= cut),
+    ))
+}
+
+thread_local! {
+    /// Istante iniziale della lettura in corso: `observe_usage` ripubblica la
+    /// cache tramite questo, non con l'ora di completamento (PERF-020).
+    static USAGE_SAMPLE_INSTANT: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn current_sample_instant() -> Option<Instant> {
+    USAGE_SAMPLE_INSTANT.with(|cell| cell.get())
+}
+
+/// Pubblica un rapporto con l'istante iniziale del campione, se in corso.
+pub(crate) fn store_observed_usage(value: serde_json::Value) {
+    let at = current_sample_instant().unwrap_or_else(Instant::now);
+    *USAGE_CACHE.lock() = Some((at, value));
+}
+
+/// Rilegge il consumo con la stessa pipeline di `usage_snapshot` (fonti
+/// aggiuntive, `resetSettings`, `observe_usage`) sotto `USAGE_FETCH`.
+pub(crate) async fn refresh_shared_usage_snapshot(
+    max_age: Duration,
+) -> Option<serde_json::Value> {
+    let _serializzato = USAGE_FETCH.lock().await;
+    if let Some(raw_json) = cached_usage(max_age) {
+        return Some(raw_json);
+    }
+    match fetch_and_publish_usage_locked().await {
+        Ok(report) => Some(report.raw_json),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_shared_usage_for_test(at: Instant, value: serde_json::Value) {
+    *USAGE_INVALIDATED_AT.lock() = None;
+    *USAGE_CACHE.lock() = Some((at, value));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_shared_usage_for_test() {
+    *USAGE_INVALIDATED_AT.lock() = None;
+    *USAGE_CACHE.lock() = None;
+}
+
+async fn fetch_and_publish_usage_locked() -> Result<UsageReport, String> {
+    // Timbro di partenza: se un turno finisce durante la lettura, la voce
+    // risulta precedente all'invalidazione e non si riusa.
+    let sampled_at = Instant::now();
+    let mut report = tokio::task::spawn_blocking(usage_snapshot_sync)
+        .await
+        .map_err(|e| {
+            crate::tr!(
+                format!("Task usage_snapshot: {}", e),
+                format!("usage_snapshot task: {}", e)
+            )
+        })??;
+    let extra = extra_usage_reports().await;
+    merge_extra_reports(&mut report.raw_json, extra, now_ms());
+    if let Some(obj) = report.raw_json.as_object_mut() {
+        obj.insert("resetSettings".to_string(), read_reset_settings_sync());
+    }
+    let previous_instant = USAGE_SAMPLE_INSTANT.with(|cell| cell.replace(Some(sampled_at)));
+    crate::provider_auth::observe_usage(&report.raw_json);
+    USAGE_SAMPLE_INSTANT.with(|cell| cell.set(previous_instant));
+    crate::provider_auth::check_commandcode_if_due().await;
+    *USAGE_CACHE.lock() = Some((sampled_at, report.raw_json.clone()));
+    crate::automations::wake_engine();
+    Ok(report)
 }
 
 /// Le sorgenti di quota aggiuntive (sotto) si fondono qui: il popover mostra
@@ -763,26 +875,7 @@ pub async fn usage_snapshot(force: bool, invalidate: Option<bool>) -> Result<Usa
         return Ok(UsageReport { raw_json });
     }
 
-    // Timbro di partenza: se un turno finisce durante la lettura, la voce
-    // risulta precedente all'invalidazione e non si riusa.
-    let sampled_at = Instant::now();
-    let mut report = tokio::task::spawn_blocking(usage_snapshot_sync)
-        .await
-        .map_err(|e| {
-            crate::tr!(
-                format!("Task usage_snapshot: {}", e),
-                format!("usage_snapshot task: {}", e)
-            )
-        })??;
-    let extra = extra_usage_reports().await;
-    merge_extra_reports(&mut report.raw_json, extra, now_ms());
-    if let Some(obj) = report.raw_json.as_object_mut() {
-        obj.insert("resetSettings".to_string(), read_reset_settings_sync());
-    }
-    crate::provider_auth::observe_usage(&report.raw_json);
-    crate::provider_auth::check_commandcode_if_due().await;
-    *USAGE_CACHE.lock() = Some((sampled_at, report.raw_json.clone()));
-    Ok(report)
+    fetch_and_publish_usage_locked().await
 }
 
 // --- Reset di rate limit salvati (Codex e Claude, omp 18.9+) ---
@@ -799,7 +892,7 @@ static USAGE_RESET_CACHE: LazyLock<Mutex<Option<(Instant, serde_json::Value)>>> 
 fn cached_usage_resets(max_age: Duration) -> Option<serde_json::Value> {
     let guard = USAGE_RESET_CACHE.lock();
     let (at, value) = guard.as_ref()?;
-    usage_entry_fresh(*at, max_age).then(|| value.clone())
+    reset_entry_fresh(*at, max_age).then(|| value.clone())
 }
 
 fn yaml_auto_redeem_opt(
@@ -914,6 +1007,44 @@ fn read_reset_settings_sync() -> serde_json::Value {
     path.push("config.yml");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     parse_reset_settings_yaml(&text)
+}
+
+/// Vero se omp puo' riscattare automaticamente almeno una finestra: a fine
+/// turno l'elenco dei reset in cache puo' essere cambiato da solo.
+fn auto_redeem_enabled(reset_settings: &serde_json::Value) -> bool {
+    let Some(providers) = reset_settings.as_object() else {
+        return false;
+    };
+    for policy in providers.values() {
+        if policy.get("autoRedeem").and_then(|value| value.as_str()) == Some("yes") {
+            return true;
+        }
+        if policy
+            .get("autoRedeemByWindow")
+            .and_then(|value| value.as_object())
+            .is_some_and(|windows| {
+                windows
+                    .values()
+                    .any(|value| value.as_str() == Some("yes"))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn should_invalidate_resets(
+    force: bool,
+    invalidate: Option<bool>,
+    reset_settings: &serde_json::Value,
+) -> bool {
+    if invalidate.unwrap_or(false) {
+        return true;
+    }
+    // Il fine turno arriva come `force=true, invalidate=false`: i reset vanno
+    // riletti solo se omp ha il riscatto automatico attivo (PERF-020).
+    force && invalidate != Some(true) && auto_redeem_enabled(reset_settings)
 }
 
 /// Valida e normalizza il target `<provider>/<credentialId>[:<creditId>]` prima
@@ -1056,20 +1187,29 @@ fn usage_reset_list_sync() -> Result<UsageReport, String> {
 }
 
 #[command]
-pub async fn usage_reset_list(force: bool) -> Result<UsageReport, String> {
-    let max_age = if force {
-        USAGE_FORCE_FLOOR
-    } else {
-        USAGE_CACHE_TTL
-    };
-    if let Some(raw_json) = cached_usage_resets(max_age) {
+pub async fn usage_reset_list(force: bool, invalidate: Option<bool>) -> Result<UsageReport, String> {
+    // PERF-020: i reset non cambiano a ogni fine turno, ma con il riscatto
+    // automatico di omp possono cambiare da soli: in quel caso si invalidano.
+    let reset_settings = read_reset_settings_sync();
+    if should_invalidate_resets(force, invalidate, &reset_settings) {
+        invalidate_usage_reset_cache();
+    }
+    let max_age = USAGE_RESET_CACHE_TTL;
+    if let Some(mut raw_json) = cached_usage_resets(max_age) {
+        // Le impostazioni di riscatto arrivano fresche, non dalla cache vecchia.
+        if let Some(obj) = raw_json.as_object_mut() {
+            obj.insert("resetSettings".to_string(), reset_settings);
+        }
         return Ok(UsageReport { raw_json });
     }
 
     // PF-Q2: stesso giro single-flight di `usage_snapshot` (le due letture
     // partono insieme): un solo `omp usage` per volta, mai due processi.
     let _serializzato = USAGE_FETCH.lock().await;
-    if let Some(raw_json) = cached_usage_resets(max_age) {
+    if let Some(mut raw_json) = cached_usage_resets(max_age) {
+        if let Some(obj) = raw_json.as_object_mut() {
+            obj.insert("resetSettings".to_string(), reset_settings);
+        }
         return Ok(UsageReport { raw_json });
     }
 
@@ -1150,8 +1290,8 @@ pub async fn usage_reset_redeem(target: String) -> Result<UsageResetRedeemResult
         })??;
     // Svuota subito entrambe le cache cosi' il refresh immediatamente successivo
     // legge le quote e il saldo reset aggiornati senza aspettare USAGE_FORCE_FLOOR.
-    *USAGE_CACHE.lock() = None;
-    *USAGE_RESET_CACHE.lock() = None;
+    invalidate_usage_cache();
+    invalidate_usage_reset_cache();
     Ok(result)
  }
 
@@ -3190,7 +3330,8 @@ fn fetch_omp_changelog_sync() -> Result<String, String> {
 }
 
 /// Calcola lo stato del changelog verificando la versione vista e contando le novita'.
-pub fn get_omp_changelog_status_sync() -> Result<OmpChangelogStatus, String> {
+/// PERF-020: il markdown completo viaggia solo se il chiamante lo chiede.
+fn get_omp_changelog_status_sync_with_full(include_full: bool) -> Result<OmpChangelogStatus, String> {
     let current_raw = get_omp_version_sync().unwrap_or_else(|_| "unknown".to_string());
     let current_ver_clean = current_raw
         .trim_start_matches("omp/")
@@ -3283,7 +3424,7 @@ pub fn get_omp_changelog_status_sync() -> Result<OmpChangelogStatus, String> {
         change_count: total_changes,
         release_count,
         unseen_markdown,
-        full_markdown: full_text,
+        full_markdown: if include_full { full_text } else { String::new() },
     })
 }
 
@@ -3303,9 +3444,21 @@ pub fn mark_omp_changelog_seen_sync(target_version: Option<String>) -> Result<()
     write_last_changelog_version(&clean)
 }
 
+/// Compatibilita' per chi legge lo stato completo senza argomenti.
+pub fn get_omp_changelog_status_sync() -> Result<OmpChangelogStatus, String> {
+    get_omp_changelog_status_sync_with_full(true)
+}
+
 #[command]
-pub async fn get_omp_changelog_status() -> Result<OmpChangelogStatus, String> {
-    tokio::task::spawn_blocking(get_omp_changelog_status_sync)
+pub async fn get_omp_changelog_status(full: Option<bool>) -> Result<OmpChangelogStatus, String> {
+    let include_full = full.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if include_full {
+            get_omp_changelog_status_sync()
+        } else {
+            get_omp_changelog_status_sync_with_full(false)
+        }
+    })
         .await
         .map_err(|e| {
             crate::tr!(
@@ -4300,6 +4453,16 @@ riga_non_json_che_viene_ignorata
     }
 
     #[test]
+    fn i_reset_si_invalidano_a_fine_turno_solo_con_riscatto_automatico() {
+        let enabled = parse_reset_settings_yaml("claudeResets:\n  autoRedeem5h: yes\n");
+        let disabled = parse_reset_settings_yaml("");
+        assert!(should_invalidate_resets(true, Some(false), &enabled));
+        assert!(!should_invalidate_resets(true, Some(false), &disabled));
+        assert!(should_invalidate_resets(false, Some(true), &disabled));
+        assert!(!should_invalidate_resets(false, Some(false), &enabled));
+    }
+
+    #[test]
     fn la_cache_di_quota_scade_si_invalida_e_scarta_letture_partite_prima() {
         // PF-Q2: il TTL e' quello del poll (90 s). Un valore piu' vecchio non si
         // serve; la fine di un turno lo scarta comunque.
@@ -4327,6 +4490,21 @@ riga_non_json_che_viene_ignorata
         let after = Instant::now();
         *USAGE_CACHE.lock() = Some((after, serde_json::json!({ "nuovo": true })));
         assert_eq!(cached_usage(USAGE_CACHE_TTL), Some(serde_json::json!({ "nuovo": true })));
+
+        // `observe_usage` durante una lettura partita prima di un turno non
+        // ripubblica con l'ora di completamento: resta timbrata all'inizio.
+        let sampled_before_turn = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        invalidate_usage_cache();
+        let previous = USAGE_SAMPLE_INSTANT.with(|cell| cell.replace(Some(sampled_before_turn)));
+        store_observed_usage(serde_json::json!({ "vecchio": "observe" }));
+        USAGE_SAMPLE_INSTANT.with(|cell| cell.set(previous));
+        assert!(
+            cached_usage(USAGE_CACHE_TTL).is_none(),
+            "campione iniziato prima del turno scartato anche via observe_usage"
+        );
+        *USAGE_CACHE.lock() = None;
+        *USAGE_INVALIDATED_AT.lock() = None;
     }
 
     #[test]

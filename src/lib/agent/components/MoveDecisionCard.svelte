@@ -16,6 +16,7 @@
 		type MoveDecisionRequest,
 		type MoveDecisionStepKey
 	} from '../sessionMove.ts';
+	import { documentVisible } from './activityVisibility.svelte';
 
 	let { decision, visible = true }: { decision: MoveDecisionRequest; visible?: boolean } = $props();
 
@@ -50,11 +51,13 @@
 	});
 
 	// L'attesa dell'agente mostra quanto dura: un'attesa muta sembra un blocco.
+	// Nascosta o in secondo piano la scheda non tiene un timer; al ritorno
+	// riporta subito il tempo reale trascorso.
 	let elapsed = $state(0);
 	$effect(() => {
-		if (decision.waitingSince === null) return;
 		const since = decision.waitingSince;
-		elapsed = 0;
+		if (since === null || !visible || !documentVisible()) return;
+		elapsed = Math.max(0, Math.floor((Date.now() - since) / 1000));
 		const timer = setInterval(() => {
 			elapsed = Math.max(0, Math.floor((Date.now() - since) / 1000));
 		}, 1000);

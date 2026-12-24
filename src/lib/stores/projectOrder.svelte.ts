@@ -1,5 +1,5 @@
 import { getLocale } from '#lib/paraglide/runtime.js';
-import { projectStore, type Project } from './projects.svelte';
+import { projectStore, normalizeProjectPath, type Project } from './projects.svelte';
 import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { settingsStore } from './settings.svelte';
 import { taskStore } from './tasks.svelte';
@@ -45,6 +45,84 @@ function identityOfCopy(project: Project, multiMachine: boolean): RepositoryIden
 	});
 }
 
+interface ListMemo {
+	source: readonly Project[];
+	key: string;
+	value: Project[];
+}
+
+interface GroupsMemo {
+	list: Project[];
+	signature: string;
+	decisions: unknown;
+	canonical: unknown;
+	value: Project[][];
+	byProject: Map<string, Project[]>;
+}
+
+interface UnifiedMemo {
+	groups: Project[][];
+	activeId: string | null;
+	waiting: string;
+	value: Project[];
+}
+
+function sameProjectRefs(a: readonly Project[], b: readonly Project[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+function listKey(
+	projects: readonly Project[],
+	order: string,
+	closing: readonly string[],
+	locale: string,
+	queued: Record<string, number> | null
+): string {
+	let key = `${order}\u0000${locale}\u0000${closing.join(',')}\u0000`;
+	for (const p of projects) {
+		const path = p.canonicalProjectPath;
+		const count = queued && path ? queued[normalizeProjectPath(path).toLowerCase()] ?? 0 : 0;
+		key += `${p.id}\u0001${p.external ? 1 : 0}\u0001${p.labDraft ? 1 : 0}\u0001${path ?? ''}\u0001${p.name}\u0001${p.machineId ?? ''}\u0001${p.lane.laneId}\u0001${p.lane.workspacePath ?? ''}\u0001${p.lane.agentState ?? ''}\u0001${p.lastOpened ?? 0}\u0001${p.identity?.repoSlug ?? ''}\u0001${p.identity?.rootCommit ?? ''}\u0001${count}\u0002`;
+	}
+	return key;
+}
+
+/**
+ * Firme delle identità: legge gli stessi campi di `identityOfCopy` senza
+ * rifare la risoluzione dei gruppi (PERF-020). Le decisioni e i nomi canonici
+ * sono confrontati per riferimento nel chiamante.
+ */
+function identitySignature(projects: readonly Project[]): string {
+	let signature = '';
+	for (const p of projects) {
+		const path = p.canonicalProjectPath;
+		if (!path) {
+			signature += `${p.id}\u0001\u0002`;
+			continue;
+		}
+		const lanePath = p.lane.workspacePath ?? null;
+		const status = githubStore.upstreamFor(p.machineId, path)
+			?? (lanePath && lanePath !== (path as string) ? githubStore.upstreamFor(p.machineId, lanePath) : null);
+		const known = projectStore.knownIdentityOf(p);
+		signature += `${p.id}\u0001${path}\u0001${p.machineId ?? ''}\u0001${lanePath ?? ''}\u0001${status?.repoSlug ?? ''}\u0001${status?.rootCommit ?? ''}\u0001${known?.repoSlug ?? ''}\u0001${known?.rootCommit ?? ''}\u0002`;
+	}
+	return signature;
+}
+
+function copiesByProject(groups: Project[][]): Map<string, Project[]> {
+	const byProject = new Map<string, Project[]>();
+	for (const group of groups) {
+		for (const project of group) {
+			byProject.set(project.id, group.filter((other) => other.id !== project.id));
+		}
+	}
+	return byProject;
+}
+
 /**
  * Vista ordinata dei progetti secondo `settingsStore.projectBar.order`.
  *
@@ -57,6 +135,10 @@ function identityOfCopy(project: Project, multiMachine: boolean): RepositoryIden
  * cosi' tornando a `fixed` l'ordine manuale e' intatto.
  */
 class ProjectOrder {
+	private listMemo: ListMemo | null = null;
+	private groupsMemo: GroupsMemo | null = null;
+	private unifiedMemo: UnifiedMemo | null = null;
+
 	/**
 	 * Le copie dello stesso repository raggruppate per identità (R-MI-12).
 	 * La barra mostra una tessera per gruppo tramite `unified`; `list` resta
@@ -66,7 +148,33 @@ class ProjectOrder {
 	get groups(): Project[][] {
 		// Si parte da `list`, non dall'array grezzo: la barra itera `unified` e
 		// l'ordinamento scelto (alfabetico, priorità, recenti) deve valere anche lì.
-		const projects = this.list;
+		const list = this.list;
+		const signature = identitySignature(list);
+		const decisions = projectLinks.decisions;
+		const canonical = projectLinks.canonical;
+		const memo = this.groupsMemo;
+		if (
+			memo &&
+			memo.list === list &&
+			memo.signature === signature &&
+			memo.decisions === decisions &&
+			memo.canonical === canonical
+		) {
+			return memo.value;
+		}
+		const value = this.buildGroups(list);
+		this.groupsMemo = {
+			list,
+			signature,
+			decisions,
+			canonical,
+			value,
+			byProject: copiesByProject(value)
+		};
+		return value;
+	}
+
+	private buildGroups(projects: Project[]): Project[][] {
 		const multiMachine = projects.some((p) => Boolean(p.machineId && p.machineId !== LOCAL_MACHINE));
 		const identities = projects.map((p) => identityOfCopy(p, multiMachine));
 		// Un gruppo accoglie solo copie di macchine diverse (RV-F2): due cloni
@@ -115,15 +223,32 @@ class ProjectOrder {
 	 * riprendere invece di una sessione vuota su un'altra macchina.
 	 */
 	get unified(): Project[] {
-		return this.groups.map((group) => group.length === 1
+		const groups = this.groups;
+		const activeId = projectStore.activeId;
+		// Solo i gruppi con più copie consultano lo stato di attenzione: la
+		// chiave lo legge una volta per tessera e riusa il risultato invariato.
+		const waiting = groups
+			.map((group) => group.length === 1 ? '' : group.map((p) => (copyNeedsAttention(p) ? '1' : '0')).join(''))
+			.join('\u0002');
+		const memo = this.unifiedMemo;
+		if (memo && memo.groups === groups && memo.activeId === activeId && memo.waiting === waiting) {
+			return memo.value;
+		}
+		const value = groups.map((group) => group.length === 1
 			? group[0]
-			: group.find((p) => p.id === projectStore.activeId) ?? tileCopy(group, copyNeedsAttention) ?? group[0]
+			: group.find((p) => p.id === activeId) ?? tileCopy(group, copyNeedsAttention) ?? group[0]
 		);
+		this.unifiedMemo = { groups, activeId, waiting, value };
+		return value;
 	}
 
 	/** Le altre copie dello stesso progetto, per il segno nella tessera. */
 	copiesOf(project: Project): Project[] {
 		const groups = this.groups;
+		const memo = this.groupsMemo;
+		if (memo && memo.value === groups) {
+			return memo.byProject.get(project.id) ?? [];
+		}
 		const group = groups.find((members) => members.some((p) => p.id === project.id));
 		return group ? group.filter((p) => p.id !== project.id) : [];
 	}
@@ -133,24 +258,30 @@ class ProjectOrder {
 		// (R-MI-88): spariscono al clic e tornano sole se la chiusura fallisce.
 		// Prima del disco la barra disegna l'istantanea delle schede (PF-A1);
 		// tutto il resto di Studio legge `projectStore.projects`.
-		const projects = projectStore.tabsProjects.filter((p) => !p.external && !projectStore.closingRemote.includes(p.id));
+		const source = projectStore.tabsProjects;
 		const order = settingsStore.projectBar.order;
+		const closing = projectStore.closingRemote;
+		const queued = order === 'priority' ? taskStore.queuedCountByProject : null;
+		const key = listKey(source, order, closing, getLocale(), queued);
+		const memo = this.listMemo;
+		if (memo && memo.key === key && sameProjectRefs(memo.source, source)) return memo.value;
+
+		const projects = source.filter((p) => !p.external && !closing.includes(p.id));
+		let value: Project[];
 
 		if (order === 'alpha') {
-			return [...projects].sort((a, b) => a.name.localeCompare(b.name, getLocale()));
-		}
-
-		if (order === 'priority') {
+			value = [...projects].sort((a, b) => a.name.localeCompare(b.name, getLocale()));
+		} else if (order === 'priority') {
 			const entries = projects.map((p, index) => {
-				const queued = p.canonicalProjectPath
-					? taskStore.queuedCountFor(p.canonicalProjectPath)
+				const count = p.canonicalProjectPath
+					? queued?.[normalizeProjectPath(p.canonicalProjectPath).toLowerCase()] ?? 0
 					: 0;
 				let rank: number;
 				if (p.lane.agentState === 'attention') rank = 0;
-				else if (queued > 0) rank = 1;
+				else if (count > 0) rank = 1;
 				else if (p.lane.agentState === 'working') rank = 2;
 				else rank = 3;
-				return { p, index, rank, queued };
+				return { p, index, rank, queued: count };
 			});
 			entries.sort((a, b) => {
 				if (a.rank !== b.rank) return a.rank - b.rank;
@@ -159,12 +290,15 @@ class ProjectOrder {
 				// A pari merito l'ordine manuale (indice originale) resta stabile.
 				return a.index - b.index;
 			});
-			return entries.map((entry) => entry.p);
+			value = entries.map((entry) => entry.p);
+		} else {
+			// 'fixed': l'ordine manuale e' l'unica verita'. 'mru': l'array e' gia'
+			// mantenuto in ordine da `projectStore.setActive`.
+			value = projects;
 		}
 
-		// 'fixed': l'ordine manuale e' l'unica verita'. 'mru': l'array e' gia'
-		// mantenuto in ordine da `projectStore.setActive`.
-		return projects;
+		this.listMemo = { source, key, value };
+		return value;
 	}
 }
 

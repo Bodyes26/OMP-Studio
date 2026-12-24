@@ -1336,11 +1336,35 @@ fn worktree_info(
     })
 }
 
+fn spawn_join<T>(
+    result: std::thread::Result<Result<T, WorktreeError>>,
+) -> Result<T, WorktreeError> {
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err(WorktreeError::new(
+            WorktreeErrorCode::Internal,
+            crate::tr!(
+                "Lettura Git in parallelo interrotta",
+                "Parallel Git read interrupted"
+            ),
+        )),
+    }
+}
+
 fn list_sync(project_path: &str) -> Result<Vec<WorktreeInfo>, WorktreeError> {
     let context = discover_repository(project_path)?;
-    ensure_repository_has_commit(&context)?;
-    let registrations = branch_registrations(&context)?;
-    porcelain_worktrees(&context)?
+    // PERF-020: le tre letture indipendenti partono insieme invece di
+    // sommarsi in serie; gli errori restano nell'ordine di prima.
+    let (commit_check, registrations_result, worktrees_result) = std::thread::scope(|scope| {
+        let commit_check = scope.spawn(|| ensure_repository_has_commit(&context));
+        let registrations = scope.spawn(|| branch_registrations(&context));
+        let worktrees = scope.spawn(|| porcelain_worktrees(&context));
+        (commit_check.join(), registrations.join(), worktrees.join())
+    });
+    spawn_join(commit_check)?;
+    let registrations = spawn_join(registrations_result)?;
+    let worktrees = spawn_join(worktrees_result)?;
+    worktrees
         .into_iter()
         .map(|raw| worktree_info(&context, &registrations, raw))
         .collect()
@@ -1348,22 +1372,50 @@ fn list_sync(project_path: &str) -> Result<Vec<WorktreeInfo>, WorktreeError> {
 
 fn list_branches_sync(args: ListBranchesArgs) -> Result<BranchListOutcome, WorktreeError> {
     let context = discover_repository(&args.project_path)?;
-    ensure_repository_has_commit(&context)?;
-    let inspection = inspect_sync_with_context(&context)?;
+    // PERF-020: sei letture indipendenti in parallelo al posto di una catena
+    // seriale; la precedenza degli errori resta quella sequenziale.
+    let (commit_check, inspection_result, worktrees_result, registrations_result, local_result, remote_result) =
+        std::thread::scope(|scope| {
+            let commit_check = scope.spawn(|| ensure_repository_has_commit(&context));
+            let inspection = scope.spawn(|| inspect_sync_with_context(&context));
+            let worktrees = scope.spawn(|| porcelain_worktrees(&context));
+            let registrations = scope.spawn(|| branch_registrations(&context));
+            let local = scope.spawn(|| {
+                require_git(
+                    &context.repository_root,
+                    &git_args(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]),
+                    WorktreeErrorCode::GitCommandFailed,
+                    crate::tr!(
+                        "Impossibile elencare i branch locali",
+                        "Cannot list the local branches"
+                    ),
+                )
+            });
+            let remote = scope.spawn(|| {
+                run_git(
+                    &context.repository_root,
+                    &git_args(&["for-each-ref", "--format=%(refname)", "refs/remotes"]),
+                )
+            });
+            (
+                commit_check.join(),
+                inspection.join(),
+                worktrees.join(),
+                registrations.join(),
+                local.join(),
+                remote.join(),
+            )
+        });
+    spawn_join(commit_check)?;
+    let inspection = spawn_join(inspection_result)?;
+    let worktrees = spawn_join(worktrees_result)?;
+    let registrations = spawn_join(registrations_result)?;
+    let local_output = spawn_join(local_result)?;
+    let remote_output = spawn_join(remote_result)?;
     let primary_branch = inspection
         .current_branch
         .clone()
         .unwrap_or_else(|| "main".to_string());
-    let worktrees = porcelain_worktrees(&context)?;
-    let registrations = branch_registrations(&context)?;
-
-    // Branch locali
-    let local_output = require_git(
-        &context.repository_root,
-        &git_args(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]),
-        WorktreeErrorCode::GitCommandFailed,
-        crate::tr!("Impossibile elencare i branch locali", "Cannot list the local branches"),
-    )?;
     let local_text = String::from_utf8_lossy(&local_output.stdout);
     let local_names: Vec<String> = local_text
         .lines()
@@ -1378,14 +1430,10 @@ fn list_branches_sync(args: ListBranchesArgs) -> Result<BranchListOutcome, Workt
     let remote_names: Vec<String> = {
         // Ref completa e non `:short`: con un locale che contiene `/` il nome
         // abbreviato diventerebbe ambiguo (`remotes/upstream/x`).
-        let output = run_git(
-            &context.repository_root,
-            &git_args(&["for-each-ref", "--format=%(refname)", "refs/remotes"]),
-        )?;
-        if !output.status.success() {
+        if !remote_output.status.success() {
             Vec::new()
         } else {
-            let text = String::from_utf8_lossy(&output.stdout);
+            let text = String::from_utf8_lossy(&remote_output.stdout);
             text.lines()
                 .filter_map(|line| {
                     line.trim_end_matches('\r')

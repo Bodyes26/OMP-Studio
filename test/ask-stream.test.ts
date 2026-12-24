@@ -196,11 +196,14 @@ describe('AskStreamTracker: anteprima da studio_delta di tipo toolcall', () => {
 		const lines = readFileSync(join(ROOT, 'fixtures', 'chat-v2', 'ask-real.ndjson'), 'utf8')
 			.split('\n')
 			.filter((l) => l.trim().length > 0);
-		const tracker = new AskStreamTracker();
+		// PERF-020: clock finto per provare il limite di un parse ogni 50 ms.
+		let clock = 0;
+		const tracker = new AskStreamTracker({ now: () => clock });
 		const counts: number[] = [];
 		let sawPartial = false;
 		let finalCount = 0;
 		for (const frame of asBackendFrames(lines)) {
+			clock += 20;
 			const inner = frame.assistantMessageEvent;
 			if (frame.type === 'studio_delta' && frame.kind === 'toolcall') {
 				// Come AgentSession.applyDelta: nessun nome di tool nel frame.
@@ -223,6 +226,27 @@ describe('AskStreamTracker: anteprima da studio_delta di tipo toolcall', () => {
 		assert.ok(counts.at(-1)! >= counts[0], 'le domande crescono con i delta');
 		assert.equal(finalCount, 2);
 		assert.equal(tracker.current?.toolCallId, 'call_817847');
+	});
+
+	it('delta ravvicinati non riparsano: parse limitato e finale garantito su toolcall_end', () => {
+		let now = 0;
+		const tracker = new AskStreamTracker({ now: () => now });
+		assert.equal(tracker.start(0, { id: 'c1', name: 'ask' }), true);
+		assert.equal(tracker.delta(0, '{"questions":[{"question":"A"'), true);
+		const first = tracker.current;
+		now += 10;
+		assert.equal(tracker.delta(0, ',"options":[{"label":"B"}]'), false);
+		assert.equal(tracker.current, first, 'nessun reparse prima dei 50 ms');
+		now += 40;
+		assert.equal(tracker.delta(0, '}]}'), true);
+		assert.notEqual(tracker.current, first);
+		now += 1;
+		assert.equal(tracker.delta(0, ' '), false);
+		assert.equal(
+			tracker.end(0, { id: 'c1', name: 'ask', arguments: { questions: [{ question: 'Finale', options: [] }] } }),
+			true
+		);
+		assert.equal(tracker.current?.state.questions[0]?.question, 'Finale');
 	});
 
 	it('i delta di un altro tool sullo stesso indice non entrano nell\'anteprima', () => {

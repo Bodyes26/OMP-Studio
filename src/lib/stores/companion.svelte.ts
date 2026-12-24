@@ -330,12 +330,16 @@ class CompanionStore {
 		this.unlisteners = [];
 	}
 
-	/** Notifica a tutte le finestre lo stato attuale dei progetti e delle attenzioni. */
-	broadcastState() {
+	/**
+	 * Notifica a tutte le finestre lo stato attuale dei progetti e delle attenzioni.
+	 * I runtime si possono omettere quando li manda gia' `publishProjectRuntimes`,
+	 * per non trasmetterli due volte (PERF-020).
+	 */
+	broadcastState(includeRuntimes = true) {
 		void broadcastToWindows('studio-attention-update', $state.snapshot(this.attentionRequests));
 		void broadcastToWindows('studio-projects-update', $state.snapshot(projectStore.projects.filter((p) => !p.external)));
 		void broadcastToWindows('studio-closed-projects', closedLocalProjects());
-		void broadcastToWindows('studio-project-runtime', this.publishedRuntimes);
+		if (includeRuntimes) void broadcastToWindows('studio-project-runtime', this.publishedRuntimes);
 	}
 
 	/** «OK» su una risposta: la segna letta nella finestra principale (CPN-001). */

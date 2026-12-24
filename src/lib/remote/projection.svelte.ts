@@ -91,33 +91,79 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			})
 			.catch(() => {});
 	};
-	pollIdle();
-	const idleTimer = setInterval(pollIdle, 30_000);
+
 	const cleanupRoot = $effect.root(() => {
+		// PERF-020: si proietta con un telefono abbinato o il collegamento
+		// attivo (anche senza peer in linea, per lo snapshot che Rust conserva);
+		// spenti entrambi non si costruisce nulla.
+		const phoneEnabled = $derived(remoteStore.status.enabled && remoteStore.status.paired);
+		// Il collegamento attivo pubblica anche senza peer in linea: Rust
+		// conserva l'ultimo snapshot per il peer che torna e le radici locali
+		// restano aggiornate (R-MI-11); le parti in cache rendono il giro piccolo.
+		const desktopEnabled = $derived(linkStore.status.enabled);
+
 		$effect(() => {
-			const enabled = remoteStore.status.enabled;
-			const paired = remoteStore.status.paired;
+			if (!phoneEnabled && !desktopEnabled) return;
+			pollIdle();
+			const timer = setInterval(pollIdle, 30_000);
+			return () => clearInterval(timer);
+		});
 
-			const phoneEnabled = enabled && paired;
-			const desktopEnabled = linkStore.status.enabled;
-			if (!phoneEnabled && !desktopEnabled) {
-				publisher.reset();
-				return;
-			}
+		const projects = $derived(projectOrder.list.filter((project) => !project.machineId || project.machineId === 'local'));
+		const localIds = $derived(new Set(projects.map((project) => String(project.id))));
+		const lanes = $derived(laneStore.lanes.filter((lane) => localIds.has(lane.projectId)));
+		const tasks = $derived(taskStore.ownTasks);
+		// L'orologio degli schemi si legge solo quando c'e' un task programmato:
+		// il suo battito non deve ricostruire la proiezione a riposo.
+		const scheduleNow = $derived(tasks.some((task) => task.schedule !== undefined) ? scheduleStore.now : Date.now());
 
-			// Registrazione delle dipendenze reattive di Studio
-			const projects = projectOrder.list.filter((project) => !project.machineId || project.machineId === 'local');
-			const localIds = new Set(projects.map((project) => String(project.id)));
-			// Dipendenze reattive per le conferme di avvio
-			const _pendingProfile = dispatchConfirmationsStore.profilePrompt;
-			const activeId = projectStore.activeId;
-			const lanes = laneStore.lanes.filter((lane) => localIds.has(lane.projectId));
+		// Dipendenze e calcoli separati per parte: una variazione di attivita'
+		// delle sessioni non rifa' identita' progetti e corsie (PERF-020).
+		const projectInputs = $derived(projects.map((p) => {
+			const upstream = p.canonicalProjectPath
+				? githubStore.upstreamByPath[normalizeProjectPath(p.canonicalProjectPath).toLowerCase()]
+				: undefined;
+			const slug = upstream?.repoSlug ?? null;
+			const identityInput = {
+				canonicalProjectPath: p.canonicalProjectPath,
+				upstream,
+				canonicalSlug: slug ? projectLinks.canonicalSlug(slug) : null,
+				// Il nome attuale dello slug conta sempre sul canale, non solo
+				// con la multi-istanza accesa: le copie le confronta la PWA,
+				// che vede tutte le macchine abbinate al relay (R-REM-17).
+				multiMachine: true
+			};
+			return {
+				id: p.id,
+				name: p.name,
+				canonicalProjectPath: p.canonicalProjectPath,
+				hue: p.hue,
+				autoDispatch: p.autoDispatch,
+				identity: publishedProjectIdentity({
+					...identityInput,
+					confirmedRoot: (root) => projectLinks.isConfirmed(root, copyKeyOf(p))
+				}),
+				lastUsedAt: p.lastOpened ?? null
+			};
+		}));
+
+		const laneInputRows = $derived(lanes.map((l) => ({
+			projectId: l.projectId,
+			laneId: l.laneId,
+			title: l.title,
+			surface: l.surface,
+			kind: l.kind,
+			agentState: l.agentState
+		})));
+
+		const hostState = $derived.by(() => {
+			// Dipendenze reattive per le conferme di avvio.
+			void dispatchConfirmationsStore.profilePrompt;
+			// Superfici centrali (IMP-011): un'anteprima aperta o chiusa qui deve
+			// arrivare all'altra macchina senza aspettare un altro cambio di stato.
+			void laneSurfaceStore.version;
 			const runtimes = companionStore.projectRuntimes;
 			const attentions = companionStore.attentionRequests;
-			// Solo le code dei progetti di questa macchina: gli specchi delle code
-			// di altre macchine (R-MI-15) non sono di questo host.
-			const tasks = taskStore.ownTasks;
-			const now = scheduleStore.now;
 			const quotaReports = quotaStore.reports;
 			const quotaFetchedAt = quotaStore.lastFetchedAt;
 			const theme = themeAnchors;
@@ -126,52 +172,10 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				modelSettingsStore.draftConfig?.modelRoles ||
 				{};
 			const knownSelectors = modelSettingsStore.knownSelectors;
-			// Superfici centrali (IMP-011): un'anteprima aperta o chiusa qui deve
-			// arrivare all'altra macchina senza aspettare un altro cambio di stato.
-			void laneSurfaceStore.version;
-			// Chiave di fusione delle copie (R-REM-17) e ultimo uso (R-REM-18): la
-			// stessa regola della barra, cosi' telefono e computer uniscono le
-			// stesse copie. Le decisioni «stesso progetto» valgono anche qui: una
-			// copia senza origin si fonde solo se l'utente l'ha confermata.
-			//
-			const projectInputs = projects.map((p) => {
-				const upstream = p.canonicalProjectPath
-					? githubStore.upstreamByPath[normalizeProjectPath(p.canonicalProjectPath).toLowerCase()]
-					: undefined;
-				const slug = upstream?.repoSlug ?? null;
-				const identityInput = {
-					canonicalProjectPath: p.canonicalProjectPath,
-					upstream,
-					canonicalSlug: slug ? projectLinks.canonicalSlug(slug) : null,
-					// Il nome attuale dello slug conta sempre sul canale, non solo
-					// con la multi-istanza accesa: le copie le confronta la PWA,
-					// che vede tutte le macchine abbinate al relay (R-REM-17).
-					multiMachine: true
-				};
-				return {
-					id: p.id,
-					name: p.name,
-					canonicalProjectPath: p.canonicalProjectPath,
-					hue: p.hue,
-					autoDispatch: p.autoDispatch,
-					identity: publishedProjectIdentity({
-						...identityInput,
-						confirmedRoot: (root) => projectLinks.isConfirmed(root, copyKeyOf(p))
-					}),
-					lastUsedAt: p.lastOpened ?? null
-				};
-			});
-			const hostState = buildHostState({
+			return buildHostState({
 				projects: projectInputs,
-				activeProjectId: activeId,
-				lanes: lanes.map((l) => ({
-					projectId: l.projectId,
-					laneId: l.laneId,
-					title: l.title,
-					surface: l.surface,
-					kind: l.kind,
-					agentState: l.agentState
-				})),
+				activeProjectId: projectStore.activeId,
+				lanes: laneInputRows,
 				sessions: (projectId, laneId) => {
 					const s = sessionRegistry.getLaneSession(projectId, laneId);
 					if (s) {
@@ -240,7 +244,7 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				attentionRequests: attentions,
 				tasks,
 				resolveScheduleTarget: (t) => {
-					const target = scheduleStore.targetFor(t, now);
+					const target = scheduleStore.targetFor(t, scheduleNow);
 					return { dueAt: target.dueAt, provider: target.provider };
 				},
 				candidateTaskIdForProject: (projId) => {
@@ -263,103 +267,135 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				knownSelectors,
 				dispatchConfirmationsForProject: (pId) => dispatchConfirmationsStore.getConfirmationsForProject(pId)
 			});
+		});
 
-			// L'identità nota (git letto o record salvato) viaggia nello snapshot
-			// desktop: le altre macchine uniscono la tessera dal primo disegno
-			// senza attendere il loro `git_upstream_status` (R-MI-45).
-			// `knownIdentityOf` copre già lo stato git letto (lo registra
-			// `rememberGitIdentity`) e il record salvato: un solo punto.
-			const desktopProjects = projects.map((project) => ({
-				...project,
-				identity: projectStore.knownIdentityOf(project)
-			}));
-			// Editor e anteprime aperte qui (IMP-011): chi guarda dall'altra
-			// macchina le vede senza rifare l'apertura. Viaggiano i percorsi
-			// relativi, non il contenuto dei file.
-			const openItems = collectLocalOpenItems(projects);
-			// S69, R-MI-94: reclami di esecuzione locali e scelte note viaggiano
-			// nello snapshot; la versione rende l'effetto dipendente dai cambi.
+		// Parti dello snapshot desktop in cache separata: una variazione di
+		// attivita' non rifa' identita', tab aperti o reclami (PERF-020).
+		// L'identità nota (git letto o record salvato) viaggia nello snapshot
+		// desktop: le altre macchine uniscono la tessera dal primo disegno
+		// senza attendere il loro `git_upstream_status` (R-MI-45).
+		const desktopProjects = $derived(projects.map((project) => ({
+			...project,
+			identity: projectStore.knownIdentityOf(project)
+		})));
+		// Editor e anteprime aperte qui (IMP-011): chi guarda dall'altra
+		// macchina le vede senza rifare l'apertura. Viaggiano i percorsi
+		// relativi, non il contenuto dei file.
+		const openItems = $derived(collectLocalOpenItems(projects));
+		// S69, R-MI-94: reclami di esecuzione locali e scelte note viaggiano
+		// nello snapshot; la versione rende l'effetto dipendente dai cambi.
+		const executionSnapshot = $derived.by(() => {
 			void executionGuardStore.version;
-			const executionClaims = executionClaimsForSnapshot();
-			const executionChoices = executionChoicesForSnapshot();
-			// Stato per corsia (F9): le sessioni delle corsie non principali non
-			// arrivano al viewer per altra via, quindi badge e heads-up delle
-			// corsie remote in background si reggono su questo riepilogo. Si parte
-			// dalle sessioni per coprire anche una corsia appena aperta, che il
-			// registro su disco non ha ancora.
-			const laneStates = buildLaneStates(projects.flatMap((project) => {
-				const rows = new Map<string, LaneStateInput>();
-				const note = (laneId: string, recordState: string | null | undefined) => {
-					if (rows.has(laneId)) return;
-					rows.set(laneId, laneStateRow(
-						project.id,
-						laneId,
-						recordState,
-						sessionRegistry.getLaneSession(project.id, laneId)
-					));
-				};
-				for (const session of sessionRegistry.getSessionsForProject(project.id)) {
-					note(session.laneId ?? 'main', undefined);
-				}
-				note(project.lane.laneId, project.lane.agentState);
-				for (const lane of lanes) {
-					if (lane.projectId !== project.id) continue;
-					if (lane.status === 'archived' || lane.status === 'closed') continue;
-					note(lane.laneId, lane.agentState);
-				}
-				return [...rows.values()];
-			}));
-			const desktopState: DesktopHostSnapshot = {
-				version: 1,
-				platform: linkStore.status.platform,
-				projectRoot: projectStore.projectRoot,
-				projects: desktopProjects,
-				lanes,
-				tasks,
-				sessions: projects.flatMap((project) => sessionRegistry.getSessionsForProject(project.id).map((session) => ({
+			return { claims: executionClaimsForSnapshot(), choices: executionChoicesForSnapshot() };
+		});
+		const desktopSessions = $derived(projects.flatMap((project) =>
+			sessionRegistry.getSessionsForProject(project.id).map((session) => {
+				// Il client puo' essere sostituito quando omp esce e riprende la
+				// stessa sessione: `isReady`/`exited` sono le dipendenze reattive.
+				void session.isReady;
+				void session.exited;
+				return {
 					projectId: project.id, laneId: session.laneId ?? 'main',
 					rpcId: session.client.id, sessionId: session.sessionId
-				}))),
-				laneStates,
-				state: hostState,
-				// Decisioni «stesso progetto / diversi» per le altre macchine (R-MI-44).
-				linkDecisions: projectLinks.shared(),
-				openItems,
-				executionClaims,
-				executionChoices
+				};
+			})
+		));
+		// Stato per corsia (F9): le sessioni delle corsie non principali non
+		// arrivano al viewer per altra via, quindi badge e heads-up delle
+		// corsie remote in background si reggono su questo riepilogo. Si parte
+		// dalle sessioni per coprire anche una corsia appena aperta, che il
+		// registro su disco non ha ancora.
+		const laneStates = $derived(buildLaneStates(projects.flatMap((project) => {
+			const rows = new Map<string, LaneStateInput>();
+			const note = (laneId: string, recordState: string | null | undefined) => {
+				if (rows.has(laneId)) return;
+				rows.set(laneId, laneStateRow(
+					project.id,
+					laneId,
+					recordState,
+					sessionRegistry.getLaneSession(project.id, laneId)
+				));
 			};
-			const desktopJson = desktopEnabled ? JSON.stringify(desktopState) : '';
-			// I canali sono indipendenti. Aggiungere i dati per il telefono
-			// soltanto dopo aver serializzato la proiezione per gli altri PC.
-			let phoneKey = '';
-			if (phoneEnabled && phoneActionNotices.size) {
-				for (const project of hostState.projects) {
-					const notices = phoneActionNotices.get(project.id);
-					if (!notices) continue;
-					project.actionNotices = notices;
-					phoneKey += notices.map(n => n.id).join(',');
-				}
+			for (const session of sessionRegistry.getSessionsForProject(project.id)) {
+				note(session.laneId ?? 'main', undefined);
 			}
-			const key = desktopEnabled ? (phoneEnabled ? `both:${phoneKey}:` : 'desktop:') + desktopJson
-				: JSON.stringify(hostState);
+			note(project.lane.laneId, project.lane.agentState);
+			for (const lane of lanes) {
+				if (lane.projectId !== project.id) continue;
+				if (lane.status === 'archived' || lane.status === 'closed') continue;
+				note(lane.laneId, lane.agentState);
+			}
+			return [...rows.values()];
+		})));
+
+		// I canali sono indipendenti: il desktop si costruisce solo se c'e' una
+		// macchina in linea; il telefono solo se e' abbinato.
+		const desktopState = $derived.by<DesktopHostSnapshot>(() => ({
+			version: 1,
+			platform: linkStore.status.platform,
+			projectRoot: projectStore.projectRoot,
+			projects: desktopProjects,
+			lanes,
+			tasks,
+			sessions: desktopSessions,
+			laneStates,
+			state: hostState,
+			// Decisioni «stesso progetto / diversi» per le altre macchine (R-MI-44).
+			linkDecisions: projectLinks.shared(),
+			openItems,
+			executionClaims: executionSnapshot.claims,
+			executionChoices: executionSnapshot.choices
+		}));
+
+		const phoneSnapshot = $derived.by(() => {
+			const base = hostState;
+			if (!phoneActionNotices.size) return { state: base, key: '' };
+			let key = '';
+			let changed = false;
+			const projectsWithNotices = base.projects.map((project) => {
+				const notices = phoneActionNotices.get(project.id);
+				if (!notices) return project;
+				changed = true;
+				key += notices.map((notice) => notice.id).join(',');
+				return { ...project, actionNotices: notices };
+			});
+			return { state: changed ? { ...base, projects: projectsWithNotices } : base, key };
+		});
+
+		// Una sola serializzazione per snapshot desktop, riusata quando cambia
+		// solo il canale telefono (PERF-020).
+		const desktopJson = $derived(desktopEnabled ? JSON.stringify(desktopState) : '');
+
+		$effect(() => {
+			const phone = phoneEnabled;
+			const desktop = desktopEnabled;
+			if (!phone && !desktop) {
+				publisher.reset();
+				return;
+			}
+			const phoneState = phone ? phoneSnapshot : null;
+			const json = desktopJson;
+			let key: string;
+			if (json && phoneState) key = `both:${phoneState.key}:${json}`;
+			else if (json) key = `desktop:${json}`;
+			else key = JSON.stringify(phoneState!.state);
 			publisher.schedule(key, async () => {
-				if (phoneEnabled && desktopEnabled) {
+				if (phoneState && json) {
 					const results = await Promise.allSettled([
-						remoteBridge.publishState(hostState),
-						invoke('link_publish_state', { state: desktopJson })
+						remoteBridge.publishState(phoneState.state),
+						invoke('link_publish_state', { state: json })
 					]);
 					for (const result of results) if (result.status === 'rejected') throw result.reason;
-				} else if (phoneEnabled) {
-					await remoteBridge.publishState(hostState);
+				} else if (phoneState) {
+					await remoteBridge.publishState(phoneState.state);
 				} else {
-					await invoke('link_publish_state', { state: desktopJson });
+					await invoke('link_publish_state', { state: json });
 				}
 			});
 		});
 	});
 
 	return () => {
-		clearInterval(idleTimer);
 		publisher.reset();
 		cleanupRoot();
 		unlistenTheme();

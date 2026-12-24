@@ -269,6 +269,7 @@
 	);
 
 	let rovingKey = $state<string>(MAIN_LANE_ID);
+	const activePillKey = $derived(pills.visible.find((pill) => pill.isActive)?.key ?? project.lane.laneId);
 
 	$effect(() => {
 		// Le cartelle dei worktree cambiano con le corsie: il token tiene
@@ -284,8 +285,7 @@
 	});
 
 	$effect(() => {
-		const activePill = pills.visible.find((pill) => pill.isActive);
-		rovingKey = activePill?.key ?? project.lane.laneId;
+		rovingKey = activePillKey;
 	});
 
 	onMount(() => {
@@ -322,14 +322,34 @@
 		});
 	}
 
+	let revealedPillKey = '';
 	$effect(() => {
-		const key = rovingKey;
-		if (!tablistTrackEl || !key) return;
-		const tab =
-			Array.from(tablistTrackEl.querySelectorAll<HTMLElement>('[data-pill-key]')).find(
-				(el) => el.dataset.pillKey === key
-			) ?? null;
-		revealTab(tab);
+		// Solo il cambio di pill attiva deve far scorrere la barra: il roaming
+		// da frecce ha gia' fatto `revealTab` e non deve forzare un'altra
+		// misura di layout (PERF-020). Lo scorrimento parte dopo il primo
+		// disegno: nell'effetto forzerebbe il layout prima che la chat nuova
+		// sia dipinta (profilo del cambio corsia).
+		const key = activePillKey;
+		if (!tablistTrackEl || !key || key === revealedPillKey) return;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const frame = requestAnimationFrame(() => {
+			timer = setTimeout(() => {
+				timer = null;
+				const tab =
+					tablistTrackEl
+						? Array.from(tablistTrackEl.querySelectorAll<HTMLElement>('[data-pill-key]')).find(
+								(el) => el.dataset.pillKey === key
+							) ?? null
+						: null;
+				if (!tab) return;
+				revealedPillKey = key;
+				revealTab(tab);
+			}, 0);
+		});
+		return () => {
+			cancelAnimationFrame(frame);
+			if (timer !== null) clearTimeout(timer);
+		};
 	});
 
 	$effect(() => {

@@ -1141,12 +1141,17 @@ impl Storage {
             let wp_json =
                 serde_json::to_string(&p.workspace_paths).unwrap_or_else(|_| "[]".to_string());
             conn.execute(
+                // PERF-020: un contesto aggiornato spesso ripete gli stessi
+                // progetti; la WHERE evita di riscrivere le righe identiche.
                 "INSERT INTO registered_projects (id, path, name, open, workspace_paths_json)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(path) DO UPDATE SET
                     name = excluded.name,
                     open = excluded.open,
-                    workspace_paths_json = excluded.workspace_paths_json",
+                    workspace_paths_json = excluded.workspace_paths_json
+                 WHERE name IS NOT excluded.name
+                    OR open IS NOT excluded.open
+                    OR workspace_paths_json IS NOT excluded.workspace_paths_json",
                 params![p.id, p.path, p.name, if p.open { 1 } else { 0 }, wp_json],
             )
             .map_err(|e| {

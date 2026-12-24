@@ -2705,19 +2705,24 @@ pub struct FastForwardReport {
     pub skipped: Option<String>,
 }
 
-/// Nome, cima e upstream (ref completo e nome breve) di ogni branch locale con
-/// una upstream configurata.
-fn branches_with_upstream(dir: &Path) -> Result<Vec<(String, String, String, String)>, String> {
+/// Nome, cima, upstream (ref completo e nome breve) e stato del tracciamento
+/// di ogni branch locale con una upstream configurata. Una sola chiamata:
+/// `%(upstream:track)` da' ahead/behind/gone senza un processo per branch
+/// (PERF-020).
+type TrackedBranch = (String, String, String, String, String);
+
+fn branches_with_upstream(dir: &Path) -> Result<Vec<TrackedBranch>, String> {
     let raw = git(dir, &["for-each-ref",
-        "--format=%(refname:short)%09%(objectname)%09%(upstream)%09%(upstream:short)", "refs/heads"])?;
+        "--format=%(refname:short)%09%(objectname)%09%(upstream)%09%(upstream:short)%09%(upstream:track)", "refs/heads"])?;
     Ok(raw.lines().filter_map(|line| {
         let mut fields = line.split('\t');
         let name = fields.next()?.trim().to_owned();
         let commit = fields.next()?.trim().to_owned();
         let upstream_ref = fields.next()?.trim().to_owned();
         let upstream = fields.next()?.trim().to_owned();
+        let track = fields.next().unwrap_or_default().trim().to_owned();
         (!upstream_ref.is_empty() && !upstream.is_empty() && is_hash(&commit))
-            .then_some((name, commit, upstream_ref, upstream))
+            .then_some((name, commit, upstream_ref, upstream, track))
     }).collect())
 }
 
@@ -2733,24 +2738,28 @@ fn fast_forward_upstream(dir: &Path, busy: &[String]) -> Result<Vec<UpstreamSync
     // delle copie.
     let has_detached = worktrees.keys().any(|branch| branch.is_empty());
     let mut report = Vec::new();
-    for (name, mine, upstream_ref, upstream) in branches_with_upstream(dir)? {
-        // La cima della upstream si legge una volta sola: `advance` la
-        // confronta con il vecchio valore, senza inseguire un fetch. Una
-        // upstream potata (branch remota cancellata) non ha un commit da
+    for (name, mine, upstream_ref, upstream, track) in branches_with_upstream(dir)? {
+        let (gone, ahead, behind) = crate::git_branches::overview::parse_track(Some(track.as_str()));
+        // Una upstream potata (branch remota cancellata) non ha un commit da
         // raggiungere: non e' indietro, quindi non c'e' niente da riportare.
-        let Ok(target) = git(dir, &["rev-parse", "--verify", "-q", &upstream_ref]) else { continue };
-        let (ahead, behind) = counts(dir, &mine, &target)?;
+        if gone { continue; }
+        let ahead = u32::try_from(ahead.unwrap_or(0)).unwrap_or(u32::MAX);
+        let behind = u32::try_from(behind.unwrap_or(0)).unwrap_or(u32::MAX);
         let mut entry = UpstreamSync { name: name.clone(), upstream, ahead, behind, state: UpstreamState::Equal, reason: None };
         if behind > 0 {
-            entry.state = if ahead > 0 {
+            if ahead > 0 {
                 // Mai merge ne' rebase verso origin: resta da risolvere a mano.
-                UpstreamState::Diverged
+                entry.state = UpstreamState::Diverged;
             } else {
-                match advance(dir, &name, &mine, &target, worktrees.get(&name), has_detached, busy) {
+                // La cima della upstream si legge una volta sola e solo per i
+                // branch che devono avanzare (PERF-020): `advance` la confronta
+                // con il vecchio valore, senza inseguire un fetch.
+                let Ok(target) = git(dir, &["rev-parse", "--verify", "-q", &upstream_ref]) else { continue };
+                entry.state = match advance(dir, &name, &mine, &target, worktrees.get(&name), has_detached, busy) {
                     Ok(()) => UpstreamState::Advanced,
                     Err(reason) => { entry.reason = Some(reason); UpstreamState::Pending }
-                }
-            };
+                };
+            }
         } else if ahead > 0 {
             entry.state = UpstreamState::Ahead;
         }
@@ -3990,6 +3999,61 @@ mod tests {
         let report = fast_forward_upstream(&work, &[work.to_string_lossy().to_string()]).unwrap();
         assert_eq!(ff(&report, "main"), (UpstreamState::Pending, Some("busy".into())));
         assert_ne!(run(&work, &["rev-parse", "HEAD"]), head);
+    }
+
+    /// PERF-020: lo stato per branch viene da `%(upstream:track)` in un solo
+    /// processo, con gli stessi esiti dei vecchi `rev-parse` + `rev-list`.
+    /// Copre allineato, avanti, indietro, divergente e upstream sparita.
+    #[test]
+    fn l_esito_del_fast_forward_coincide_con_i_conteggi_di_track() {
+        let (_root, origin, work) = origin_pair();
+        let other = publisher(_root.0.as_path(), &origin, "other");
+        for branch in ["behind", "div", "gone"] {
+            run(&other, &["checkout", "-q", "-b", branch, "origin/main"]);
+            if branch != "gone" {
+                commit(&other, &format!("{branch}.txt"), &format!("{branch}\n"));
+            }
+            run(&other, &["push", "-q", "-u", "origin", branch]);
+        }
+        run(&other, &["checkout", "-q", "main"]);
+        run(&work, &["fetch", "-q", "--prune"]);
+
+        // Allineato e avanti seguono origin/main.
+        run(&work, &["branch", "aligned", "main"]);
+        run(&work, &["branch", "--set-upstream-to=origin/main", "aligned"]);
+        run(&work, &["branch", "ahead", "main"]);
+        run(&work, &["branch", "--set-upstream-to=origin/main", "ahead"]);
+        run(&work, &["checkout", "-q", "ahead"]);
+        commit(&work, "ahead-local.txt", "locale\n");
+        run(&work, &["checkout", "-q", "main"]);
+        // Indietro: base vecchia, upstream avanti di uno.
+        run(&work, &["branch", "behind", "main"]);
+        run(&work, &["branch", "--set-upstream-to=origin/behind", "behind"]);
+        // Divergente: upstream avanti e locale avanti, su file diversi.
+        run(&work, &["branch", "diverged", "main"]);
+        run(&work, &["branch", "--set-upstream-to=origin/div", "diverged"]);
+        run(&work, &["checkout", "-q", "diverged"]);
+        commit(&work, "div-local.txt", "locale\n");
+        run(&work, &["checkout", "-q", "main"]);
+        // Upstream sparita: il rif remoto viene potato dopo la config.
+        run(&work, &["branch", "gone", "main"]);
+        run(&work, &["branch", "--set-upstream-to=origin/gone", "gone"]);
+        run(&other, &["push", "-q", "origin", "--delete", "gone"]);
+        run(&work, &["fetch", "-q", "--prune"]);
+
+        let report = fast_forward_upstream(&work, &[]).unwrap();
+        let entry = |name: &str| report.iter().find(|entry| entry.name == name).unwrap();
+        assert_eq!((entry("main").state, entry("main").ahead, entry("main").behind), (UpstreamState::Equal, 0, 0));
+        assert_eq!((entry("aligned").state, entry("aligned").ahead, entry("aligned").behind), (UpstreamState::Equal, 0, 0));
+        assert_eq!((entry("ahead").state, entry("ahead").ahead, entry("ahead").behind), (UpstreamState::Ahead, 1, 0));
+        assert_eq!((entry("behind").state, entry("behind").ahead, entry("behind").behind), (UpstreamState::Advanced, 0, 1));
+        assert_eq!((entry("diverged").state, entry("diverged").ahead, entry("diverged").behind), (UpstreamState::Diverged, 1, 1));
+        assert!(!report.iter().any(|entry| entry.name == "gone"), "upstream sparita omessa");
+        assert_eq!(
+            run(&work, &["rev-parse", "refs/heads/behind"]),
+            run(&other, &["rev-parse", "refs/heads/behind"]),
+            "la branch indietro e' avanzata alla cima remota"
+        );
     }
 
     #[test]

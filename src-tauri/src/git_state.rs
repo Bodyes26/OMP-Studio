@@ -104,6 +104,10 @@ pub struct GitStateSnapshot {
     /// Impronta delle cime locali (16 esadecimali): viaggia nel battito della
     /// gemella (D-P3) e distingue «niente e' cambiato» da «rileggi».
     pub heads_fingerprint: Option<String>,
+    /// Impronta di refs, FETCH_HEAD, config e HEAD: distingue un cambio di
+    /// remote/base/rif remoti da una semplice scrittura nell'albero (PERF-020).
+    #[serde(default)]
+    pub refs_fingerprint: Option<String>,
     pub diff_stats: GitDiffStats,
     /// Stato per percorso, come `project_git_status` (`U`, `M`, `A`, `D`, `R`,
     /// `C`): l'albero file lo usa per le decorazioni.
@@ -135,6 +139,7 @@ impl GitStateSnapshot {
             changed_files: 0,
             heads: Vec::new(),
             heads_fingerprint: None,
+            refs_fingerprint: None,
             diff_stats: GitDiffStats::default(),
             statuses: HashMap::new(),
             ignored: Vec::new(),
@@ -157,6 +162,19 @@ struct RepoEntry {
     tree_degraded: std::sync::atomic::AtomicBool,
     cache: Mutex<Option<(u64, Instant, Arc<GitStateSnapshot>)>>,
     read_gate: Mutex<()>,
+    /// Numero della lettura che inizia sotto `read_gate` (PERF-020): una
+    /// forzata riusa un esito solo se la lettura e' partita dopo la richiesta.
+    read_started: AtomicU64,
+    /// Forzate arrivate e non ancora servite: la prossima lettura alza la
+    /// generazione una volta sola e le serve tutte.
+    pending_force: AtomicU64,
+    /// Richieste ferme sul cancello: lo snapshot dell'ultima lettura si tiene
+    /// solo finche' qualcuno puo' riusarlo (PERF-020).
+    waiting: AtomicU64,
+    /// Sequenza dell'ultima lettura riuscita, tenuta anche senza snapshot.
+    last_seq: AtomicU64,
+    /// Esito dell'ultima lettura riuscita, finche' ci sono chiamanti in attesa.
+    last_read: Mutex<Option<Arc<GitStateSnapshot>>>,
     watch: Mutex<Option<WatchHandle>>,
 }
 
@@ -170,6 +188,11 @@ impl RepoEntry {
             tree_degraded: std::sync::atomic::AtomicBool::new(false),
             cache: Mutex::new(None),
             read_gate: Mutex::new(()),
+            read_started: AtomicU64::new(0),
+            pending_force: AtomicU64::new(0),
+            waiting: AtomicU64::new(0),
+            last_seq: AtomicU64::new(0),
+            last_read: Mutex::new(None),
             watch: Mutex::new(None),
         }
     }
@@ -180,6 +203,27 @@ impl RepoEntry {
 
     fn invalidate(&self) {
         *self.cache.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+        // Lo snapshot tenuto per chi aspettava non serve piu': la sequenza
+        // resta, cosi' chi arriva dopo non lo crede valido (PERF-020).
+        *self.last_read.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+
+    /// Esito dell'ultima lettura riuscita, se e' partita dopo `since`: una
+    /// forzata arrivata prima di quella lettura la puo' riusare (PERF-020).
+    fn reusable_since(&self, since: u64) -> Option<Arc<GitStateSnapshot>> {
+        if self.last_seq.load(Ordering::SeqCst) <= since {
+            return None;
+        }
+        let last = self.last_read.lock().unwrap_or_else(|poison| poison.into_inner());
+        last.clone()
+    }
+
+    /// Libera lo snapshot tenuto per il riuso appena nessuno aspetta piu':
+    /// resta solo la sequenza, cosi' il registro non trattiene lo stato.
+    fn forget_snapshot_if_idle(&self) {
+        if self.waiting.load(Ordering::SeqCst) == 0 {
+            *self.last_read.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+        }
     }
 
     /// Cache valida solo con il watcher acceso, senza l'interruttore legacy e
@@ -289,13 +333,9 @@ pub(crate) fn git_paths(root: &Path) -> Option<GitPaths> {
         let common = crate::git_read::common_dir(root)
             .or_else(|| git_cli_path(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
         let git_dir = crate::git_read::open_git_dir(root).unwrap_or_else(|| common.clone());
-        let work_tree = crate::git_read::is_inside_work_tree(root).and_then(|inside| {
-            if inside {
-                git_cli_path(root, &["rev-parse", "--show-toplevel"])
-            } else {
-                None
-            }
-        });
+        // gix risolve la radice in processo; niente CLI a ogni snapshot da una
+        // sottocartella (PERF-020).
+        let work_tree = crate::git_read::work_tree_root(root);
         (git_dir, work_tree)
     };
     let common_dir = common_dir_of(&git_dir);
@@ -368,8 +408,12 @@ pub fn identity(root: &Path) -> (Option<String>, Option<String>) {
     let Some(paths) = git_paths(root) else {
         return (None, None);
     };
+    identity_with_paths(root, &paths)
+}
+
+fn identity_with_paths(root: &Path, paths: &GitPaths) -> (Option<String>, Option<String>) {
     let key = registry_key(root);
-    let stamp = identity_stamp(&paths);
+    let stamp = identity_stamp(paths);
     if let Some(entry) = IDENTITY_CACHE
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -380,7 +424,7 @@ pub fn identity(root: &Path) -> (Option<String>, Option<String>) {
             return entry.identity;
         }
     }
-    let identity = identity_read(root, &paths);
+    let identity = identity_read(root, paths);
     let mut cache = IDENTITY_CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
     if cache.len() >= IDENTITY_CAP {
         cache.clear();
@@ -496,22 +540,51 @@ fn trace_cache(hit: bool, root: &Path) {
 /// altrimenti una sola lettura per tutti i chiamanti nello stesso istante.
 pub fn snapshot_blocking(root: &Path, force: bool) -> Result<GitStateSnapshot, String> {
     let entry = entry_for(root);
-    // `force` (controllo di sicurezza, fuoco, gesto manuale) alza la generazione
-    // e non guarda la cache: un evento perso non lascia dati fermi (P0-1).
-    if force || crate::perf_flags::legacy(crate::perf_flags::Legacy::GitWatch) {
-        entry.bump();
-        entry.invalidate();
-    } else if let Some(snapshot) = entry.cached() {
-        trace_cache(true, root);
-        return Ok((*snapshot).clone());
+    let must_refresh = force || crate::perf_flags::legacy(crate::perf_flags::Legacy::GitWatch);
+    if must_refresh {
+        // La forzata chiede uno stato letto da qui in avanti: la prossima
+        // lettura che parte alza la generazione e serve tutte le forzate in
+        // attesa, senza una lettura per richiesta (PERF-020).
+        entry.pending_force.fetch_add(1, Ordering::SeqCst);
     }
-    let _span = crate::perf_trace::span("git", format!("git-state {}", root.display()));
-    let gate = entry.read_gate.lock().unwrap_or_else(|poison| poison.into_inner());
-    if !force {
+    if !must_refresh {
         if let Some(snapshot) = entry.cached() {
             trace_cache(true, root);
             return Ok((*snapshot).clone());
         }
+    }
+    // Si conta l'attesa prima di leggere la sequenza: chi legge un numero
+    // minore della lettura che parte dopo e' gia' contato, quindi lo snapshot
+    // resta finche' non lo prende.
+    entry.waiting.fetch_add(1, Ordering::SeqCst);
+    // Numero dell'ultima lettura partita: una lettura con numero maggiore e'
+    // partita dopo questa richiesta e il suo esito si puo' riusare.
+    let request_seq = entry.read_started.load(Ordering::SeqCst);
+    let _span = crate::perf_trace::span("git", format!("git-state {}", root.display()));
+    let gate = entry.read_gate.lock().unwrap_or_else(|poison| poison.into_inner());
+    entry.waiting.fetch_sub(1, Ordering::SeqCst);
+    if !must_refresh {
+        if let Some(snapshot) = entry.cached() {
+            trace_cache(true, root);
+            entry.forget_snapshot_if_idle();
+            return Ok((*snapshot).clone());
+        }
+    } else if let Some(snapshot) = entry.reusable_since(request_seq) {
+        // La lettura e' partita dopo la richiesta: riflette il disco da quel
+        // momento in poi, quindi la forzata la riusa invece di rileggere.
+        trace_cache(true, root);
+        entry.forget_snapshot_if_idle();
+        return Ok((*snapshot).clone());
+    }
+    // Sotto il cancello: il numero serve a distinguere le letture iniziate
+    // dopo le forzate in attesa da quelle gia' in corso prima.
+    let read_seq = entry.read_started.fetch_add(1, Ordering::SeqCst) + 1;
+    // Una lettura nuova rende obsoleto l'esito precedente tenuto per il riuso.
+    *entry.last_read.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    if entry.pending_force.swap(0, Ordering::SeqCst) > 0 {
+        // Una sola lettura nuova per tutte le forzate in attesa (P0-1).
+        entry.bump();
+        entry.invalidate();
     }
     // La generazione si legge prima: se il watcher scatta durante la lettura
     // la cache resta legata alla generazione vecchia e la prossima richiesta
@@ -526,9 +599,62 @@ pub fn snapshot_blocking(root: &Path, force: bool) -> Result<GitStateSnapshot, S
     trace_cache(false, root);
     let stored = Arc::new(snapshot.clone());
     *entry.cache.lock().unwrap_or_else(|poison| poison.into_inner()) =
-        Some((generation, Instant::now(), stored));
+        Some((generation, Instant::now(), stored.clone()));
+    entry.last_seq.store(read_seq, Ordering::SeqCst);
+    // Lo snapshot serve solo a chi sta gia' aspettando il cancello: senza
+    // attese resta la sola sequenza e il registro non trattiene lo stato.
+    let keep = entry.waiting.load(Ordering::SeqCst) > 0;
+    *entry.last_read.lock().unwrap_or_else(|poison| poison.into_inner()) =
+        keep.then_some(stored);
     drop(gate);
     Ok(snapshot)
+}
+
+/// Letture `git` contemporanee sulla stessa cartella, nell'ordine dato. Sono
+/// tutte di sola lettura e senza lock (`GIT_OPTIONAL_LOCKS=0`); `None` salta
+/// la voce senza avviare nulla.
+fn run_git_together<const N: usize>(
+    root: &str,
+    commands: [Option<&[&str]>; N],
+) -> [Option<Vec<u8>>; N] {
+    std::thread::scope(|scope| {
+        let workers = commands.map(|command| {
+            command.map(|args| scope.spawn(move || crate::projects::run_git(root, args)))
+        });
+        workers.map(|worker| {
+            let worker = worker?;
+            // Il contatore dei test e' per thread: il processo lanciato dal
+            // thread di appoggio conta per chi ha chiesto la lettura.
+            #[cfg(test)]
+            note_spawn();
+            worker.join().unwrap_or(None)
+        })
+    })
+}
+
+/// La cartella e' la radice dell'albero di lavoro, non una sua sottocartella.
+fn is_work_tree_root(root: &Path) -> bool {
+    root.join(".git").exists()
+}
+
+/// Percorsi non tracciati di `status --porcelain -u -z`, nella forma di
+/// `ls-files --others -z`.
+fn untracked_of_status_v1(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut entries = raw.split(|byte| *byte == 0);
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        if entry[0] == b'?' {
+            out.extend_from_slice(&entry[3..]);
+            out.push(0);
+        } else if matches!(entry[0], b'R' | b'C') || matches!(entry[1], b'R' | b'C') {
+            // Il nome di partenza di una rinomina e' un segmento a parte.
+            entries.next();
+        }
+    }
+    out
 }
 
 fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, String> {
@@ -540,10 +666,24 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
         ));
     }
 
-    // Una sola lettura dello stato: branch, upstream, ahead/behind, HEAD,
-    // modifiche e mappa per percorso. `-z` toglie le virgolette dai nomi.
-    let Some(status_out) = crate::projects::run_git(&root_text, &["status", "--porcelain=v2", "--branch", "-z"])
-    else {
+    // Letture indipendenti fra loro, lanciate insieme (PERF-020): in fila
+    // costavano la somma dei processi, cosi' costano il piu' lento.
+    // Lo stato v2 porta branch, upstream, ahead/behind, HEAD e modifiche;
+    // `-z` toglie le virgolette dai nomi. Da una sottocartella `status` guarda
+    // l'intero repository, quindi `ls-files --others` parte insieme a loro.
+    let root_is_work_tree = is_work_tree_root(root);
+    const UNTRACKED_OTHERS: &[&str] = &["ls-files", "--others", "--exclude-standard", "-z"];
+    let [status_out, statuses_out, diff, ignored, others_out] = run_git_together(
+        &root_text,
+        [
+            Some(&["status", "--porcelain=v2", "--branch", "-z"][..]),
+            Some(&["status", "--porcelain", "-u", "-z"][..]),
+            Some(&["diff", "HEAD", "--numstat", "-M"][..]),
+            Some(crate::projects::IGNORED_ARGS),
+            (!root_is_work_tree).then_some(UNTRACKED_OTHERS),
+        ],
+    );
+    let Some(status_out) = status_out else {
         return Ok(GitStateSnapshot::empty(&root_text, generation));
     };
 
@@ -553,8 +693,9 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
     // `-u` scavalca `status.showUntrackedFiles=no`). Lo stato v2 sopra
     // raggruppa una cartella nuova in una voce sola: non basta piu' per la
     // mappa, quindi la mappa si legge con lo stesso comando di prima.
-    let statuses = crate::projects::run_git(&root_text, &["status", "--porcelain", "-u", "-z"])
-        .map(|raw| crate::projects::parse_status_v1_map(&raw))
+    let statuses = statuses_out
+        .as_deref()
+        .map(crate::projects::parse_status_v1_map)
         .unwrap_or_default();
     let mut snapshot = GitStateSnapshot {
         root: root_text.clone(),
@@ -574,6 +715,7 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
         changed_files: status.changed_files,
         heads: Vec::new(),
         heads_fingerprint: None,
+        refs_fingerprint: None,
         diff_stats: GitDiffStats { is_repo: true, ..GitDiffStats::default() },
         statuses,
         ignored: Vec::new(),
@@ -596,9 +738,18 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
     }
 
     // Differenze rispetto a HEAD: stesso comando e stesso parser di
-    // `git_diff_stats`, con i file non tracciati contati uno per uno.
-    let diff = crate::projects::run_git(&root_text, &["diff", "HEAD", "--numstat", "-M"]);
-    let untracked = crate::projects::run_git(&root_text, &["ls-files", "--others", "--exclude-standard", "-z"]);
+    // `git_diff_stats`, con i file non tracciati contati uno per uno. Alla
+    // radice dell'albero `status -u` li elenca gia' tutti; da una sottocartella
+    // `status` guarda l'intero repository e serve `ls-files`, che ne resta
+    // dentro. Se la forma v1 non risponde si ripiega su `ls-files`.
+    let untracked = if root_is_work_tree {
+        match statuses_out.as_deref() {
+            Some(raw) => Some(untracked_of_status_v1(raw)),
+            None => crate::projects::run_git(&root_text, UNTRACKED_OTHERS),
+        }
+    } else {
+        others_out
+    };
     if let Some(diff) = diff.as_deref() {
         snapshot.diff_stats = crate::projects::parse_git_diff_stats(diff);
     } else {
@@ -613,7 +764,7 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
     if let Some(diff) = diff.as_deref() {
         snapshot.numstat = crate::projects::parse_numstat_map(diff);
     }
-    snapshot.ignored = crate::projects::git_ignored_sync(&root_text);
+    snapshot.ignored = ignored.as_deref().map(crate::projects::parse_ignored).unwrap_or_default();
 
     let heads = local_heads(root).unwrap_or_default();
     let mut fingerprint_text = String::new();
@@ -629,9 +780,16 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
         .collect();
     snapshot.heads_fingerprint = Some(fingerprint_of(&fingerprint_text));
 
-    let (repo_slug, root_commit) = identity(root);
+    // Un solo `git_paths` per snapshot: identita' e impronta di refs/config
+    // riusano la stessa risoluzione in processo (PERF-020).
+    let paths = git_paths(root);
+    let (repo_slug, root_commit) = paths
+        .as_ref()
+        .map(|paths| identity_with_paths(root, paths))
+        .unwrap_or((None, None));
     snapshot.repo_slug = repo_slug;
     snapshot.root_commit = root_commit;
+    snapshot.refs_fingerprint = paths.as_ref().and_then(refs_fingerprint_with);
 
     Ok(snapshot)
 }
@@ -755,6 +913,65 @@ pub fn fingerprint(root: &Path) -> Option<String> {
     ] {
         // Ricorsivo: un ramo `feature/x` vive in una sottocartella, e la data
         // della cartella non cambia quando il suo file viene riscritto.
+        let start = files.len();
+        collect_files(&dir, &mut files);
+        files[start..].sort();
+    }
+    let mut text = String::new();
+    for path in files {
+        let meta = std::fs::metadata(&path).ok();
+        let modified = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_nanos())
+            .unwrap_or(0);
+        let len = meta.map(|meta| meta.len()).unwrap_or(0);
+        text.push_str(&format!("{} {modified} {len}\n", path.to_string_lossy()));
+    }
+    Some(fingerprint_of(&text))
+}
+
+/// Impronta dei soli cambi che spostano overview/config/rif: config, rif
+/// locali e remoti, packed-refs, FETCH_HEAD, HEAD e stato di merge/rebase.
+/// L'indice e l'albero di lavoro restano fuori: una raffica di scritture ai
+/// file non deve costare una rilettura dell'overview (PERF-020).
+fn refs_fingerprint_with(paths: &GitPaths) -> Option<String> {
+    let mut files = vec![
+        paths.git_dir.join("HEAD"),
+        paths.git_dir.join("MERGE_HEAD"),
+        paths.git_dir.join("CHERRY_PICK_HEAD"),
+        paths.git_dir.join("REVERT_HEAD"),
+        paths.git_dir.join("REBASE_HEAD"),
+        paths.git_dir.join("FETCH_HEAD"),
+        paths.common_dir.join("config"),
+        paths.common_dir.join("packed-refs"),
+    ];
+    let worktrees = paths.common_dir.join("worktrees");
+    if let Ok(entries) = std::fs::read_dir(&worktrees) {
+        let mut extra = Vec::new();
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for name in ["HEAD", "gitdir", "locked"] {
+                let file = dir.join(name);
+                if file.exists() {
+                    extra.push(file);
+                }
+            }
+        }
+        extra.sort();
+        files.extend(extra);
+    }
+    for dir in [
+        paths.git_dir.join("rebase-merge"),
+        paths.git_dir.join("rebase-apply"),
+        paths.common_dir.join("refs/heads"),
+        paths.common_dir.join("refs/remotes"),
+        paths.common_dir.join("reftable"),
+    ] {
         let start = files.len();
         collect_files(&dir, &mut files);
         files[start..].sort();
@@ -1577,6 +1794,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// PERF-020: i non tracciati si ricavano da `status -u` invece che da un
+    /// `ls-files` in piu'. Cartelle nuove annidate, un repository dentro
+    /// l'altro, rinomine e nomi con spazi e accenti danno le stesse
+    /// statistiche; da una sottocartella resta il conteggio della sola cartella.
+    #[test]
+    fn i_non_tracciati_dallo_stato_coincidono_con_ls_files() {
+        let root = populated("non-tracciati-ls");
+        std::fs::create_dir_all(root.join("nuova/dentro")).unwrap();
+        std::fs::write(root.join("nuova/dentro/uno.txt"), "a\nb\n").unwrap();
+        std::fs::write(root.join("nuova/con spazio è.txt"), "a\n").unwrap();
+        let nested = root.join("annidato");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        std::fs::write(nested.join("x.txt"), "x\n").unwrap();
+        std::fs::write(root.join("da-rinominare.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        git(&root, &["add", "da-rinominare.txt"]);
+        git(&root, &["commit", "-qm", "base"]);
+        git(&root, &["mv", "da-rinominare.txt", "rinominato.txt"]);
+
+        for dir in [root.clone(), root.join("nuova")] {
+            let snapshot = snapshot_blocking(&dir, true).unwrap();
+            let diff = crate::projects::git_diff_stats_for_test(dir.to_str().unwrap());
+            assert_eq!(snapshot.diff_stats, diff, "{}", dir.display());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// HEAD staccato, merge in corso e repository senza commit: gli stessi
     /// campi delle letture di oggi, senza processi in piu'.
     #[test]
@@ -1732,6 +1976,32 @@ mod tests {
             &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "secondo"],
         );
         assert_ne!(before, fingerprint(&root).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PERF-020: lo snapshot tenuto per il riuso resta solo finche' qualcuno
+    /// aspetta il cancello, e l'invalidazione lo libera subito.
+    #[test]
+    fn lo_snapshot_in_attesa_di_riuso_si_libera() {
+        let root = populated("riuso");
+        let entry = entry_for(&root);
+        entry.waiting.store(1, Ordering::SeqCst);
+        let _ = snapshot_blocking(&root, true).unwrap();
+        assert!(entry.last_read.lock().unwrap().is_some(), "un atteso puo' riusarlo");
+        let seq = entry.last_seq.load(Ordering::SeqCst);
+        assert!(seq > 0);
+        entry.waiting.store(0, Ordering::SeqCst);
+        entry.forget_snapshot_if_idle();
+        assert!(entry.last_read.lock().unwrap().is_none(), "senza attese si libera");
+        assert_eq!(entry.last_seq.load(Ordering::SeqCst), seq, "resta la sequenza");
+
+        entry.waiting.store(1, Ordering::SeqCst);
+        let _ = snapshot_blocking(&root, true).unwrap();
+        assert!(entry.last_read.lock().unwrap().is_some());
+        entry.waiting.store(0, Ordering::SeqCst);
+        invalidate(&root);
+        assert!(entry.last_read.lock().unwrap().is_none(), "l'invalidazione libera lo snapshot");
+        assert!(entry.last_seq.load(Ordering::SeqCst) > seq);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2046,6 +2316,53 @@ mod tests {
         git(&root, &["update-ref", "refs/heads/feature/annidato", "HEAD"]);
         assert_ne!(nested, after_commit);
         assert_ne!(after_commit, fingerprint(&root).unwrap(), "ramo annidato riscritto");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn refs_fingerprint(root: &Path) -> Option<String> {
+        refs_fingerprint_with(&git_paths(root)?)
+    }
+
+    #[test]
+    fn impronta_rif_copre_le_corsie_mai_aperte() {
+        let root = temp("rif-corsie");
+        init(&root);
+        let worktree = temp("rif-corsie-wt");
+        let _ = std::fs::remove_dir_all(&worktree);
+        git(
+            &root,
+            &["worktree", "add", "-q", "-b", "corsia", worktree.to_string_lossy().as_ref()],
+        );
+        let before = refs_fingerprint(&root).unwrap();
+        let worktrees = root.join(".git/worktrees");
+        let dir = std::fs::read_dir(&worktrees)
+            .unwrap()
+            .flatten()
+            .next()
+            .unwrap()
+            .path();
+        std::fs::write(dir.join("locked"), "in uso\n").unwrap();
+        let locked = refs_fingerprint(&root).unwrap();
+        assert_ne!(before, locked, "locked della corsia");
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/altra\n").unwrap();
+        assert_ne!(locked, refs_fingerprint(&root).unwrap(), "HEAD della corsia");
+
+        // Formato reftable: un ramo nuovo vive sotto common_dir/reftable.
+        let before_reftable = refs_fingerprint(&root).unwrap();
+        std::fs::create_dir_all(root.join(".git/reftable")).unwrap();
+        std::fs::write(root.join(".git/reftable/tables.list"), "tabella\n").unwrap();
+        assert_ne!(before_reftable, refs_fingerprint(&root).unwrap(), "reftable");
+
+        // Da una sottocartella l'impronta non deve lanciare processi git.
+        let sub = root.join("sotto");
+        std::fs::create_dir_all(sub.join("dir")).unwrap();
+        let before_spawns = spawn_count();
+        for _ in 0..3 {
+            assert!(refs_fingerprint(&sub).is_some());
+        }
+        assert_eq!(spawn_count(), before_spawns, "sottocartella senza processi");
+
+        let _ = std::fs::remove_dir_all(&worktree);
         let _ = std::fs::remove_dir_all(&root);
     }
 

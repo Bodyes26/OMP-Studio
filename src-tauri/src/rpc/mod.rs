@@ -13,8 +13,11 @@
 //!    `assistantMessageEvent.partial` e in `message`): inoltrarli tutti
 //!    costerebbe O(n^2) byte su IPC per una singola risposta lunga.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::io::{BufRead, BufReader, Write};
+use std::marker::PhantomData;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
@@ -23,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use parking_lot::Mutex;
+use serde::de;
 use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
@@ -1063,21 +1067,173 @@ struct FramePeek<'a> {
     supported_protocol_versions: Option<Vec<u8>>,
     #[serde(rename = "assistantMessageEvent")]
     assistant_message_event: Option<AssistantEventPeek<'a>>,
+    /// Chiave d'accorpamento di `tool_execution_update`, letta nello stesso
+    /// parse del frame (PERF-020): un secondo parse completo per i due tipi di
+    /// progresso costava quanto tutto il resto della pipeline.
+    #[serde(borrow, rename = "toolCallId")]
+    tool_call_id: Option<TolerantStr<'a>>,
+    #[serde(borrow)]
+    payload: Option<PayloadId<'a>>,
 }
 
-/// Chiave d'accorpamento degli aggiornamenti di progresso (S1-rpc-07). Si legge
-/// solo per i due tipi che si accorpano: un `payload` di forma diversa in un
-/// altro frame non deve far fallire la lettura di `FramePeek`.
-#[derive(Deserialize)]
-struct ProgressKeyPeek<'a> {
-    #[serde(rename = "toolCallId")]
-    tool_call_id: Option<&'a str>,
-    payload: Option<ProgressPayloadPeek<'a>>,
+/// Stringa JSON che resta in prestito quando il JSON non ha escape. Serve un
+/// visitatore esplicito perche' il `Cow` di serde dentro un `Option` finisce
+/// sempre in `Owned`, annullando il guadagno.
+struct BorrowedStr<'a>(Cow<'a, str>);
+
+impl std::ops::Deref for BorrowedStr<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
 }
 
-#[derive(Deserialize)]
-struct ProgressPayloadPeek<'a> {
-    id: Option<&'a str>,
+impl<'de: 'a, 'a> Deserialize<'de> for BorrowedStr<'a> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct BorrowedVisitor<'a>(PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> de::Visitor<'de> for BorrowedVisitor<'a> {
+            type Value = BorrowedStr<'a>;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("una stringa JSON")
+            }
+            fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E> {
+                Ok(BorrowedStr(Cow::Borrowed(value)))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(BorrowedStr(Cow::Owned(value.to_owned())))
+            }
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(BorrowedStr(Cow::Owned(value)))
+            }
+        }
+        deserializer.deserialize_str(BorrowedVisitor(PhantomData))
+    }
+}
+
+/// Legge un campo accessorio come stringa senza mai far fallire il parse del
+/// frame: `FramePeek` decide coalescenza e `sessionId`, e un campo di forma
+/// inattesa non deve degradarle. Prende in prestito il testo quando il JSON
+/// non contiene escape.
+#[derive(Default)]
+struct TolerantStr<'a>(Option<Cow<'a, str>>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for TolerantStr<'a> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TolerantVisitor<'a>(PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> de::Visitor<'de> for TolerantVisitor<'a> {
+            type Value = TolerantStr<'a>;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("qualsiasi valore JSON")
+            }
+            fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E> {
+                Ok(TolerantStr(Some(Cow::Borrowed(value))))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(TolerantStr(Some(Cow::Owned(value.to_owned()))))
+            }
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(TolerantStr(Some(Cow::Owned(value))))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(TolerantStr(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(TolerantStr(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(TolerantStr(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(TolerantStr(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(TolerantStr(None))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(TolerantStr(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                TolerantStr::deserialize(d)
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(TolerantStr(None))
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+                Ok(TolerantStr(None))
+            }
+        }
+        deserializer.deserialize_any(TolerantVisitor(PhantomData))
+    }
+}
+
+/// Id del `payload` di `subagent_progress` (seconda chiave d'accorpamento,
+/// S1-rpc-07). Si legge nello stesso parse del frame; un `payload` di altra
+/// forma viene consumato e ignorato senza far fallire `FramePeek`.
+#[derive(Default)]
+struct PayloadId<'a>(Option<Cow<'a, str>>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for PayloadId<'a> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PayloadVisitor<'a>(PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> de::Visitor<'de> for PayloadVisitor<'a> {
+            type Value = PayloadId<'a>;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("qualsiasi valore JSON")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id = None;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key == "id" {
+                        let value: TolerantStr<'de> = map.next_value()?;
+                        id = value.0;
+                    } else {
+                        map.next_value::<de::IgnoredAny>()?;
+                    }
+                }
+                Ok(PayloadId(id))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(PayloadId(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                PayloadId::deserialize(d)
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(PayloadId(None))
+            }
+        }
+        deserializer.deserialize_any(PayloadVisitor(PhantomData))
+    }
 }
 
 /// Correlazione di una `response`, letta a parte: un `id` di forma inattesa
@@ -1106,7 +1262,10 @@ struct AssistantEventPeek<'a> {
     kind: &'a str,
     #[serde(rename = "contentIndex")]
     content_index: Option<u32>,
-    delta: Option<String>,
+    /// Prestito quando il delta non ha escape: una `String` per ogni token
+    /// veniva poi ricopiata nel buffer, quindi due allocazioni per token.
+    #[serde(borrow)]
+    delta: Option<BorrowedStr<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -1150,8 +1309,12 @@ impl DeltaBuffer {
         out.push_str(&self.content_index.to_string());
         out.push_str(",\"delta\":");
         // `to_string` su una stringa produce un letterale JSON valido con
-        // tutti gli escape: e' l'unica parte che non conviene fare a mano.
-        out.push_str(&serde_json::Value::String(self.text).to_string());
+        // tutti gli escape, senza il `Value` intermedio che allocherebbe una
+        // mappa e una stringa in piu' a ogni flush.
+        match serde_json::to_string(&self.text) {
+            Ok(escaped) => out.push_str(&escaped),
+            Err(_) => out.push_str("\"\""),
+        }
         out.push('}');
         out
     }
@@ -1325,21 +1488,21 @@ fn spawn_progress_flusher(progress: Arc<ProgressCoalescer>) {
 }
 
 /// Aggiornamento di progresso accorpabile: la chiave dice quale istantanea
-/// sostituisce, `None` per i frame che vanno inoltrati subito. La chiave si
-/// legge solo per i due tipi accorpabili, cosi' un frame qualsiasi non paga
-/// nessun parse in piu' e non puo' fallire.
-fn progress_key(peek: &FramePeek<'_>, line: &str) -> Option<String> {
+/// sostituisce, `None` per i frame che vanno inoltrati subito. Gli id sono
+/// gia' nel `FramePeek`, quindi qui non si rilegge il frame.
+fn progress_key(peek: &FramePeek<'_>) -> Option<String> {
     match peek.kind? {
-        "tool_execution_update" | "subagent_progress" => {}
-        _ => return None,
-    }
-    let key: ProgressKeyPeek = serde_json::from_str(line).ok()?;
-    match peek.kind? {
-        "tool_execution_update" => key.tool_call_id.map(|id| format!("tool:{id}")),
-        _ => key
+        "tool_execution_update" => peek
+            .tool_call_id
+            .as_ref()
+            .and_then(|id| id.0.as_deref())
+            .map(|id| format!("tool:{id}")),
+        "subagent_progress" => peek
             .payload
-            .and_then(|payload| payload.id)
+            .as_ref()
+            .and_then(|payload| payload.0.as_deref())
             .map(|id| format!("subagent:{id}")),
+        _ => None,
     }
 }
 
@@ -1887,7 +2050,7 @@ fn dispatch(
     };
     // Aggiornamenti di progresso: l'ultimo per chiave vince entro
     // `PROGRESS_WINDOW`. Senza chiave (payload inatteso) passano subito.
-    if let Some(key) = peek.as_ref().and_then(|peek| progress_key(peek, line)) {
+    if let Some(key) = peek.as_ref().and_then(progress_key) {
         progress.push(key, &label, frame);
     } else {
         progress.publish(&label, frame);
@@ -3703,6 +3866,36 @@ mod tests {
     fn rifiuta_una_lunghezza_dichiarata_diversa() {
         let mut assembly = None;
         assert!(reassemble(&chunk("c1", 0, 1, 99, "0123456789"), &mut assembly).is_err());
+    }
+
+    #[test]
+    fn il_frame_peek_legge_delta_con_escape_e_chiavi_di_progresso() {
+        let delta = r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"riga \"x\"\n"}}"#;
+        let peek: FramePeek = serde_json::from_str(delta).unwrap();
+        assert_eq!(
+            peek.assistant_message_event.unwrap().delta.as_deref(),
+            Some("riga \"x\"\n")
+        );
+
+        let plain = r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ciao"}}"#;
+        let peek: FramePeek = serde_json::from_str(plain).unwrap();
+        let event = peek.assistant_message_event.unwrap();
+        assert!(
+            matches!(event.delta.unwrap().0, Cow::Borrowed("ciao")),
+            "un delta senza escape deve restare in prestito"
+        );
+
+        let update = r#"{"type":"tool_execution_update","toolCallId":"c\"1","payload":42}"#;
+        let peek: FramePeek = serde_json::from_str(update).unwrap();
+        assert_eq!(progress_key(&peek).as_deref(), Some("tool:c\"1"));
+
+        let subagent = r#"{"type":"subagent_progress","payload":{"id":"s1","rest":[1,2]}}"#;
+        let peek: FramePeek = serde_json::from_str(subagent).unwrap();
+        assert_eq!(progress_key(&peek).as_deref(), Some("subagent:s1"));
+
+        let odd = r#"{"type":"tool_execution_update","toolCallId":7,"payload":{"id":3}}"#;
+        let peek: FramePeek = serde_json::from_str(odd).unwrap();
+        assert_eq!(progress_key(&peek), None);
     }
 
     #[test]

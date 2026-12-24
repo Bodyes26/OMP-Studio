@@ -1038,28 +1038,33 @@ pub(crate) fn open_session(
         const MAX_COALESCED_BYTES: usize = 256 * 1024;
         let mut pending: Option<Vec<u8>> = None;
         loop {
-            let mut coalesced = match pending.take() {
+            let first = match pending.take() {
                 Some(chunk) => chunk,
                 None => match rx.recv() {
                     Ok(chunk) => chunk,
                     Err(_) => break,
                 },
             };
+            let mut total = first.len();
+            let mut batch = vec![first];
 
-            while coalesced.len() < MAX_COALESCED_BYTES {
+            while total < MAX_COALESCED_BYTES {
                 match rx.try_recv() {
                     Ok(next) => {
-                        if coalesced.len() + next.len() > MAX_COALESCED_BYTES && !coalesced.is_empty() {
+                        if total + next.len() > MAX_COALESCED_BYTES && total > 0 {
                             pending = Some(next);
                             break;
                         }
-                        coalesced.extend_from_slice(&next);
+                        total += next.len();
+                        batch.push(next);
                     }
                     Err(_) => break,
                 }
             }
 
-            hub.publish(&coalesced);
+            // Niente merge in un buffer temporaneo: l'hub costruisce il solo
+            // messaggio per il consumatore, e i pezzi restano quelli letti.
+            hub.publish_chunks(batch);
         }
     });
 

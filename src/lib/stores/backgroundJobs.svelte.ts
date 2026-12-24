@@ -66,8 +66,26 @@ function getTaskQuietDelayMs(): number {
 }
 const TICK_MS = 60_000;
 const SESSION_INDEX_MIN_INTERVAL_MS = 60_000;
-const GIT_FETCH_MIN_INTERVAL_MS = 5 * 60_000;
+export const GIT_FETCH_MIN_INTERVAL_MS = 5 * 60_000;
+/** Al ritorno in primo piano il fetch non deve ripetersi a ogni alt-focus:
+ * un minimo di 90 s per repository, piu' basso del tick periodico (PERF-020). */
+export const GIT_FETCH_FOCUS_MIN_INTERVAL_MS = 90_000;
 const UPDATE_CHECK_MIN_INTERVAL_MS = 6 * 3600 * 1000;
+
+export type GitFetchTrigger = 'timer' | 'focus' | 'manual';
+
+/** Percorsi da mettere in coda per il trigger: il gesto esplicito salta il
+ * minimo, fuoco e tick lo rispettano (PERF-020). Puro per i test a orologio finto. */
+export function gitFetchDuePaths(
+	targetPaths: readonly string[],
+	lastFetchAt: ReadonlyMap<string, number>,
+	now: number,
+	trigger: GitFetchTrigger
+): string[] {
+	if (trigger === 'manual') return [...targetPaths];
+	const minInterval = trigger === 'focus' ? GIT_FETCH_FOCUS_MIN_INTERVAL_MS : GIT_FETCH_MIN_INTERVAL_MS;
+	return targetPaths.filter((path) => now - (lastFetchAt.get(normalizeProjectPath(path).toLowerCase()) ?? 0) >= minInterval);
+}
 
 // === Stato dei taskTitles ===
 type TimerHandle = ReturnType<typeof setTimeout>;
@@ -114,7 +132,12 @@ let sessionIndexPending = $state(false);
 let lastSessionIndexAt = 0;
 
 // === Stato di gitFetch ===
-const gitFetchQueue: string[] = [];
+interface QueuedGitFetch {
+	path: string;
+	force: boolean;
+	minIntervalMs: number;
+}
+const gitFetchQueue: QueuedGitFetch[] = [];
 const gitFetchQueued = new Set<string>();
 const lastProjectFetchAt = new Map<string, number>();
 let runningGitFetchPath = $state<string | null>(null);
@@ -417,23 +440,21 @@ function getOpenCanonicalPaths(): string[] {
 	return paths;
 }
 
-function enqueueGitFetch(force = false): void {
+function enqueueGitFetch(trigger: GitFetchTrigger = 'timer'): void {
 	if (windowLabel !== 'main') return;
 	// PF-A1: fino alla riconciliazione `projects` contiene l'istantanea del
 	// primo fotogramma, che puo' nominare un repository tolto dal disco. Ogni
 	// ingresso (tick, fuoco, «esegui ora») passa di qui: nessun fetch prima.
 	// `startProjectJobs` lo rilancia appena i progetti sono quelli veri.
 	if (!projectStore.ready) return;
-	const targets = getOpenCanonicalPaths();
-	const now = Date.now();
+	const targets = gitFetchDuePaths(getOpenCanonicalPaths(), lastProjectFetchAt, Date.now(), trigger);
+	const force = trigger === 'manual';
+	const minIntervalMs = trigger === 'focus' ? GIT_FETCH_FOCUS_MIN_INTERVAL_MS : GIT_FETCH_MIN_INTERVAL_MS;
 	for (const path of targets) {
 		const key = normalizeProjectPath(path).toLowerCase();
-		if (!force && now - (lastProjectFetchAt.get(key) ?? 0) < GIT_FETCH_MIN_INTERVAL_MS) {
-			continue;
-		}
 		if (!gitFetchQueued.has(key) && runningGitFetchPath !== key) {
 			gitFetchQueued.add(key);
-			gitFetchQueue.push(path);
+			gitFetchQueue.push({ path, force, minIntervalMs });
 		}
 	}
 	if (gitFetchQueue.length > 0) void drain();
@@ -721,8 +742,9 @@ async function executeSessionIndex(): Promise<void> {
 }
 
 async function executeGitFetch(): Promise<void> {
-	const path = gitFetchQueue.shift();
-	if (!path) return;
+	const next = gitFetchQueue.shift();
+	if (!next) return;
+	const { path } = next;
 	const key = normalizeProjectPath(path).toLowerCase();
 	gitFetchQueued.delete(key);
 	runningGitFetchPath = key;
@@ -739,7 +761,7 @@ async function executeGitFetch(): Promise<void> {
 	lastProjectFetchAt.set(key, Date.now());
 
 	try {
-		await githubStore.checkRemote(path, true);
+		await githubStore.checkRemote(path, next.force, next.minIntervalMs);
 		lastRun.gitFetch = { at: Date.now(), ok: true };
 	} catch (err) {
 		lastRun.gitFetch = { at: Date.now(), ok: false, detail: String(err) };
@@ -963,7 +985,7 @@ export const backgroundJobs = {
 			void drain();
 			enqueueSessionIndex(true);
 		} else if (id === 'gitFetch') {
-			enqueueGitFetch(false);
+			enqueueGitFetch('timer');
 		} else if (id === 'updateCheck') {
 			enqueueUpdateCheck(false);
 		}
@@ -987,7 +1009,7 @@ export const backgroundJobs = {
 		cancelledSessionFor.clear();
 		sweepUntitledTasks();
 		enqueueSessionIndex(false);
-		enqueueGitFetch(false);
+		enqueueGitFetch('timer');
 		enqueueUpdateCheck(false);
 		void drain();
 	},
@@ -1010,7 +1032,7 @@ export const backgroundJobs = {
 				enqueueSessionIndex(true);
 				break;
 			case 'gitFetch':
-				enqueueGitFetch(true);
+				enqueueGitFetch('manual');
 				break;
 			case 'updateCheck':
 				enqueueUpdateCheck(true);
@@ -1036,8 +1058,10 @@ export const backgroundJobs = {
 				$effect(() => {
 					void settingsStore.backgroundJobs.enabled;
 					void settingsStore.backgroundJobs.jobs.taskTitles.enabled;
+					// PERF-020: solo struttura/stato della coda. Il testo del prompt
+					// lo legge lo sweep dentro `untrack`, al momento del giro.
 					for (const task of taskStore.tasks) {
-						void [task.id, task.status, task.prompt, task.title, task.titleHash];
+						void [task.id, task.status, task.title, task.titleHash];
 					}
 					untrack(sweepUntitledTasks);
 				});
@@ -1045,11 +1069,10 @@ export const backgroundJobs = {
 			});
 
 			const handleFocus = () => {
-				// Al ritorno in primo piano origin si rilegge subito: e' il
-				// momento in cui l'utente si siede, e i commit arrivati mentre
-				// era via devono applicarsi da soli (R-MI-58). Il toggle dei job
-				// in background resta rispettato dal drain.
-				enqueueGitFetch(true);
+				// Al ritorno in primo piano origin si rilegge se e' passato il
+				// minimo di 90 s (PERF-020): l'alt-tab ripetuto non deve
+				// rifetchare tutti i progetti. Il gesto esplicito resta forzato.
+				enqueueGitFetch('focus');
 				sweepUntitledTasks();
 				void drain();
 			};
@@ -1095,7 +1118,7 @@ export const backgroundJobs = {
 			}
 			sweepUntitledTasks();
 			enqueueSessionIndex(false);
-			enqueueGitFetch(false);
+			enqueueGitFetch('timer');
 			enqueueUpdateCheck(false);
 			void drain();
 		}, TICK_MS);
@@ -1106,7 +1129,7 @@ export const backgroundJobs = {
 		scheduleStartupUpdateCheck();
 		const startProjectJobs = () => {
 			enqueueSessionIndex(false);
-			enqueueGitFetch(false);
+			enqueueGitFetch('timer');
 			sweepUntitledTasks();
 			void drain();
 		};

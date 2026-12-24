@@ -4,8 +4,18 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { formatElapsed } from '../tools/types';
+	import { documentVisible } from './activityVisibility.svelte';
+	import { chatOnScreen } from '../ui-context';
 
-	let { startedAt = null, label = null }: { startedAt?: number | null; label?: string | null } = $props();
+	let {
+		startedAt = null,
+		label = null
+	}: {
+		startedAt?: number | null;
+		label?: string | null;
+	} = $props();
+
+	const onScreen = chatOnScreen();
 
 	let now = $state(Date.now());
 	const elapsed = $derived(startedAt != null ? Math.max(0, now - startedAt) : 0);
@@ -22,10 +32,12 @@
 	// a un passo dal ricreare il timer a ogni frame.
 	$effect(() => {
 		const anchor = startedAt;
-		if (anchor == null) return;
+		if (anchor == null || !onScreen() || !documentVisible()) return;
 
 		let stopped = false;
 		let timer: ReturnType<typeof setTimeout>;
+		const current = Date.now();
+		now = current;
 
 		const tick = () => {
 			if (stopped) return;
@@ -36,7 +48,7 @@
 			timer = setTimeout(tick, stamp - anchor < 60_000 ? 100 : 1000);
 		};
 
-		timer = setTimeout(tick, 100);
+		timer = setTimeout(tick, current - anchor < 60_000 ? 100 : 1000);
 		return () => {
 			stopped = true;
 			clearTimeout(timer);

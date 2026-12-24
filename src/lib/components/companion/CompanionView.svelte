@@ -2,7 +2,8 @@
 	import './companion.css';
 	import { m } from '#lib/paraglide/messages.js';
 	import { onMount, tick, untrack } from 'svelte';
-	import { emit, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
+	import { emit, isTauri, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
+	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { companionStore, type AttentionRequest, type QuickTaskAiParsed } from '#lib/stores/companion.svelte.ts';
 	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import { quotaStore } from '#lib/stores/quota.svelte.ts';
@@ -624,6 +625,31 @@
 		}
 	}
 
+	/**
+	 * PERF-020: la finestra di prewarm resta nascosta finche' l'utente non la
+	 * evoca. I dati che servono al primo disegno (progetti, attenzioni, code)
+	 * arrivano dagli eventi della finestra principale e restano attivi; quota,
+	 * orologio degli schedule e catalogo modelli partono alla prima apertura
+	 * vera, cosi' la prewarm non paga IPC e poller che nessuno guarda.
+	 */
+	let surfaceLoaded = false;
+	function loadCompanionSurface() {
+		if (surfaceLoaded) return;
+		surfaceLoaded = true;
+		quotaStore.init();
+		scheduleStore.init();
+		void modelSettingsStore.ensureLoaded();
+	}
+
+	function windowIsVisible(): Promise<boolean> {
+		if (!isTauri()) return Promise.resolve(true);
+		try {
+			return getCurrentWindow().isVisible().catch(() => true);
+		} catch {
+			return Promise.resolve(true);
+		}
+	}
+
 	function trackListener(registration: Promise<UnlistenFn>) {
 		void registration.then((fn) => {
 			if (viewDisposed) fn();
@@ -632,16 +658,19 @@
 	}
 
 	onMount(() => {
+		// Il canale eventi resta attivo anche da nascosta: al primo summon la
+		// lista progetti e le attenzioni sono gia' quelle vere (PERF-020).
 		void companionStore.init();
-		refreshCompanionState();
-		void quotaStore.init();
-		scheduleStore.init();
 		void settingsStore.init();
-		void modelSettingsStore.ensureLoaded();
-		void tick().then(() => {
-			editor?.focusEnd();
+		void windowIsVisible().then((visible) => {
+			if (viewDisposed || !visible) return;
+			loadCompanionSurface();
+			refreshCompanionState();
+			void tick().then(() => {
+				editor?.focusEnd();
+			});
+			playOpenAnimation();
 		});
-		playOpenAnimation();
 
 		companionStore.setExitAnimation({
 			play: () => {
@@ -656,6 +685,7 @@
 
 		trackListener(
 			listen('companion-summon', () => {
+				loadCompanionSurface();
 				refreshCompanionState();
 				playOpenAnimation();
 				void tick().then(() => editor?.focusEnd());
@@ -797,20 +827,24 @@
 		const text = taskInput.trim();
 		if ((!text && attachments.length === 0) || isBusy) return;
 
-		const targetProjectPath = selectedProjectMeta?.path ?? local.projectPath;
-		const targetProjectName = selectedProjectMeta?.name ?? local.projectName;
-		const targetRole = selectedRole?.kind === 'role' ? selectedRole.value : local.role;
-		const targetModelSelector = selectedRole?.kind === 'model' ? selectedRole.value : local.modelSelector;
-		const confirmedDirectiveIds = selectedDirectives.map((d) => d.id);
-		const targetDirectiveIds = [...new Set([...confirmedDirectiveIds, ...local.directiveIds])];
-
-		if (!text && !targetProjectPath) {
-			companionStore.parseError = m.ui_companionview_indica_il_progetto_con_prima_di_salvare_4185();
-			return;
-		}
-
 		isSaving = true;
 		try {
+			// PERF-020: la prewarm non carica il catalogo finche' non serve. Al
+			// primo salvataggio va atteso, altrimenti `!ruolo` e i modelli non
+			// si risolvono e il token sparisce dal task.
+			await modelSettingsStore.ensureConfigAndCatalog();
+			const targetProjectPath = selectedProjectMeta?.path ?? local.projectPath;
+			const targetProjectName = selectedProjectMeta?.name ?? local.projectName;
+			const targetRole = selectedRole?.kind === 'role' ? selectedRole.value : local.role;
+			const targetModelSelector = selectedRole?.kind === 'model' ? selectedRole.value : local.modelSelector;
+			const confirmedDirectiveIds = selectedDirectives.map((d) => d.id);
+			const targetDirectiveIds = [...new Set([...confirmedDirectiveIds, ...local.directiveIds])];
+
+			if (!text && !targetProjectPath) {
+				companionStore.parseError = m.ui_companionview_indica_il_progetto_con_prima_di_salvare_4185();
+				return;
+			}
+
 			let toSave: QuickTaskAiParsed | null = null;
 
 			if (targetProjectPath) {

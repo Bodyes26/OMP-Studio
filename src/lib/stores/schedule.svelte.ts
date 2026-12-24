@@ -42,12 +42,76 @@ export interface ScheduleLabel {
 
 class ScheduleStore {
 	/** Ora dell'ultimo giro: legarla qui rende ogni etichetta reattiva al passo dell'orologio. */
-	now = $state(Date.now());
+	private clockNow = $state(Date.now());
 	/** Avvio di questa finestra: separa i reset passati a Studio chiuso. */
 	readonly appStartedAt = Date.now();
 
 	private clock: ScheduleClock | null = null;
+	private clockActive = false;
+	/** Ultima lettura di `now`: tiene acceso il passo finche' un'etichetta lo legge. */
+	private labelReadAt = 0;
+	private labelProbe: ReturnType<typeof setTimeout> | null = null;
 	private readonly listeners = new Set<(reason: ScheduleTickReason) => void>();
+
+	/**
+	 * PERF-020: il passo periodico gira solo con task programmati o finche'
+	 * un'etichetta a schermo legge `now`. Senza orologio acceso si legge
+	 * l'ora vera, cosi' un'etichetta appena montata non parte stantia.
+	 */
+	get now(): number {
+		const clockNow = this.clockNow;
+		if (this.clockActive) {
+			// Un'etichetta letta a ogni battito resta visibile: il probe qui
+			// sotto puo' riprendere subito dopo lo spegnimento.
+			this.labelReadAt = Date.now();
+			return clockNow;
+		}
+		const current = Date.now();
+		this.labelReadAt = current;
+		this.armLabelProbe();
+		return current;
+	}
+
+	/** Accende o spegne il passo periodico in base ai task programmati. */
+	setTasksScheduled(active: boolean): void {
+		if (this.clockActive === active) return;
+		this.clockActive = active;
+		this.clock?.setActive(active);
+		if (active) this.stopLabelProbe();
+		// Anche allo spegnimento le etichette gia' montate devono rivedere
+		// l'ora e, se visibili, riarmare il probe invece di restare ferme.
+		this.clockNow = Date.now();
+	}
+
+	private stopLabelProbe(): void {
+		if (this.labelProbe !== null) {
+			clearTimeout(this.labelProbe);
+			this.labelProbe = null;
+		}
+	}
+
+	/**
+	 * Un'etichetta letta (per esempio in Companion, senza runner) tiene vivo
+	 * un passo leggero: ogni giro riscrive `clockNow`; se nessuna etichetta
+	 * rilegge `now`, il probe si spegne da solo.
+	 */
+	private armLabelProbe(): void {
+		if (this.labelProbe !== null || this.clockActive || typeof window === 'undefined') return;
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		this.labelProbe = setTimeout(() => {
+			this.labelProbe = null;
+			if (this.clockActive) return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			const before = this.labelReadAt;
+			this.clockNow = Date.now();
+			this.labelProbe = setTimeout(() => {
+				this.labelProbe = null;
+				if (this.clockActive) return;
+				if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+				if (this.labelReadAt > before) this.armLabelProbe();
+			}, 50);
+		}, 30_000);
+	}
 
 	/** Avvia l'orologio (idempotente). Senza `window` resta fermo. */
 	init(): void {
@@ -70,13 +134,17 @@ class ScheduleStore {
 				}
 			},
 			(now, reason) => {
-				this.now = now;
+				this.clockNow = now;
 				// Dopo lo standby lo snapshot di usage e' vecchio: si rilegge
 				// (dalla cache del backend, non forzato) prima di decidere.
 				if (reason === 'wake') void quotaStore.refresh(false);
 				for (const listener of this.listeners) listener(reason);
-			}
+			},
+			undefined,
+			false
 		);
+		// Si parte fermi: `setTasksScheduled` accende il passo quando serve.
+		this.clock.setActive(this.clockActive);
 	}
 
 	onTick(listener: (reason: ScheduleTickReason) => void): () => void {

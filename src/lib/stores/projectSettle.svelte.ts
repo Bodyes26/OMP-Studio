@@ -1,5 +1,6 @@
 /**
- * Progetto «assestato» (PERF-017): quello su cui l'utente si e' fermato.
+ * Vista «assestata» (PERF-017, PERF-020): il progetto e la corsia su cui
+ * l'utente si e' fermato.
  *
  * Tessere e chat seguono subito `projectStore.activeId`: la chat di ogni
  * progetto e' gia' montata e mostrarla costa un cambio di stile. Albero,
@@ -42,7 +43,10 @@ const browserScheduler: SettleScheduler = {
 export class ProjectSettle {
 	/** Progetto le cui viste pesanti sono montate. */
 	id = $state<string | null>(null);
+	/** Corsia di quel progetto le cui viste pesanti sono montate. */
+	laneId = $state<string | null>(null);
 	private target: string | null = null;
+	private targetLane: string | null = null;
 	private holding = false;
 	private cancelPaint: Cancel | null = null;
 	private cancelHold: Cancel | null = null;
@@ -56,15 +60,16 @@ export class ProjectSettle {
 		this.scheduler = scheduler;
 	}
 
-	/** Un cambio e' in attesa: il progetto attivo non e' ancora assestato. */
+	/** Un cambio e' in attesa: la vista attiva non e' ancora assestata. */
 	get pending(): boolean {
-		return this.target !== this.id;
+		return this.target !== this.id || this.targetLane !== this.laneId;
 	}
 
-	/** Il progetto attivo e' cambiato. */
-	follow(activeId: string | null): void {
+	/** Il progetto attivo, o la sua corsia a schermo, e' cambiato. */
+	follow(activeId: string | null, activeLaneId: string | null = null): void {
 		this.target = activeId;
-		if (activeId === this.id) {
+		this.targetLane = activeLaneId;
+		if (!this.pending) {
 			this.clearPaint();
 			return;
 		}
@@ -97,6 +102,18 @@ export class ProjectSettle {
 		// La chat dell'ultimo passo e' gia' a schermo: niente frame da aspettare.
 		if (this.painted) this.commit();
 		else this.schedulePaint();
+	}
+
+	/**
+	 * Un gesto arrivato prima dell'assestamento: albero ed editor mostrano
+	 * ancora la vista lasciata, e il gesto deve valere per quella nuova. Con il
+	 * modificatore tenuto si sta scorrendo e resta tutto in attesa. Restituisce
+	 * se qualcosa e' cambiato (PERF-020).
+	 */
+	settleForInput(): boolean {
+		if (!this.pending || this.holding) return false;
+		this.commit();
+		return true;
 	}
 
 	/**
@@ -150,6 +167,7 @@ export class ProjectSettle {
 		this.cancelMark = null;
 		this.painted = false;
 		this.id = this.target;
+		this.laneId = this.targetLane;
 	}
 }
 

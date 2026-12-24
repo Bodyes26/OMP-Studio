@@ -254,6 +254,7 @@
 
 	"studio_preview_publish": ["routed", "files"],
 	"preview_file_mtime": ["routed", "read"],
+	"file_stat_many": ["routed", "read"],
 	"studio_preview_ack": ["routed", "read"],
 	"save_diagram": ["local", "local"],
 	"design_overview": ["routed", "read"],

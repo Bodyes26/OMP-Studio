@@ -77,6 +77,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Coda: Ordine e programmazione** — La coda misura prima i task vicini alla vista. Il trascinamento indica la destinazione e salva l’ordine solo al rilascio; Esc annulla. Puoi annullare anche un cambio di programmazione dalla riga (PERF-018, PERF-019).
 - **Remote: Anteprime dalla chat** — In Studio Remote puoi aprire un’anteprima dalla chat senza che il browser blocchi il passaggio alla nuova schermata (R-REM-07).
 - **Editor: Salvataggio visibile** — Comandi, menu e selezioni rispondono con un ritmo comune. Nelle schede dell’editor vedi il salvataggio in corso e la conferma; quando salti a una riga, questa si evidenzia per un istante (PERF-018).
+- **Prestazioni: Cambio di ramo immediato** — Passare da un ramo all'altro con agenti al lavoro è circa cinque volte più rapido: la chat compare per prima, albero ed editor subito dopo, senza ricostruire l'editor (PERF-020).
+- **Prestazioni: Agenti in sottofondo più leggeri** — Le chat che non stai guardando continuano a lavorare ma consumano molto meno processore, e quella visibile meno della metà. Quando ci torni trovi già tutto il testo (PERF-020).
+- **Prestazioni: Avvio e letture Git** — All'avvio Studio carica solo ciò che serve e prepara il resto dopo. Lo stato Git si legge una volta sola per cambiamento, anche con molti rami aperti, e senza automazioni attive non parte nessun controllo periodico (PERF-020).
 - **Prestazioni: Scrittura più fluida** — L’editor evita di ricopiare il file a ogni battuta e le domande con allegati sincronizzano le modifiche ravvicinate insieme, senza aspettare per mostrare ciò che scrivi (PERF-019).
 - **Remote: Focus nelle anteprime** — Sul telefono l’anteprima trattiene il focus finché è aperta e lo restituisce alla chiusura. Companion e Laboratorio sospendono le misure delle viste nascoste (PERF-018, PERF-019).
 - **Domande: Domanda al posto del composer** — La domanda dell'agente prende il posto del composer nello stesso riquadro, e obiettivo, todo, subagenti e coda vivono nel bordo superiore del composer invece che in una barra separata; niente più contatori a zero.
@@ -107,6 +110,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Chat: Resta in fondo cambiando ramo** — Tornando a una chat con l'agente al lavoro resti sull'ultimo messaggio, senza ritrovarti più in alto con «Nuovi messaggi» (PERF-020).
+- **Editor: Salvataggio dopo un cambio di ramo** — Dopo il passaggio a un altro ramo dello stesso progetto, «Salva» e «Salva tutto» agiscono sempre sui file del ramo mostrato (PERF-020).
+- **Chat: «Altro» si scrive cliccando ovunque** — Nelle domande dell'agente, con «Altro» scelto, un clic in qualsiasi punto dell'opzione ti fa scrivere, e il riquadro di focus attorno al testo non c'è più. Nelle scelte multiple la togli dal segno di spunta (ASK-032).
 - **Chat: Compattazione sincera** — Dopo aver scelto il tipo, la chat resta «in compattazione» finché omp ha finito davvero, senza il falso avviso di sessione occupata. Intanto puoi scrivere: il messaggio parte da solo alla fine. Con Stop annulli e non perdi nulla (CMP-076…078).
 - **Aggiornamenti: Finestra leggibile** — La finestra degli aggiornamenti e delle novità ha uno sfondo pieno: la chat non traspare più sotto i testi (AGG-001, AGG-004).
 - **Chat: Esporta i diagrammi** — Su macOS «Esporta SVG» e «Esporta PNG» della Lavagna ora salvano davvero il file in Download e ne mostrano il nome (ANT-017).

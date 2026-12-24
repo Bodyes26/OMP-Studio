@@ -19,7 +19,9 @@ export const PENDING_VISIBLE_AFTER_MS = 400;
 /** Oltre questa soglia un gesto lungo lo si dice «ancora in corso» (D-TM1). */
 export const PENDING_STILL_RUNNING_MS = 5_000;
 
-const TICK_MS = 100;
+// Dopo la soglia di visibilita' le eta' sono in secondi: un battito al secondo
+// basta, e prima della soglia non serve proprio svegliarsi (PERF-020).
+const TICK_MS = 1_000;
 
 /** Attesa visibile di una macchina: solo gesti oltre la soglia. */
 export interface PendingWait {
@@ -51,7 +53,7 @@ class PendingCalls {
 	begin(machine: string, command: string, background = false): number {
 		const id = this.nextId++;
 		this.entries[id] = { machine, command, background, startedAt: Date.now() };
-		this.ensureTicker();
+		if (!background) this.ensureTicker();
 		return id;
 	}
 
@@ -60,6 +62,7 @@ class PendingCalls {
 		if (this.entries[id] === undefined) return;
 		delete this.entries[id];
 		if (!this.hasGestures()) this.stopTicker();
+		else this.ensureTicker();
 	}
 
 	/**
@@ -106,17 +109,36 @@ class PendingCalls {
 		return false;
 	}
 
+	/**
+	 * Un solo timeout: il primo battito cade quando il gesto piu' vecchio
+	 * diventa visibile, poi ogni secondo. Fuori dalla finestra (test, avvio)
+	 * nessuno deve restare in vita: le eta' si leggono al momento e basta.
+	 */
 	private ensureTicker(): void {
-		if (this.ticker !== null) return;
-		// Fuori dalla finestra (test, avvio) nessuno deve restare in vita: le eta'
-		// si leggono al momento e basta.
-		if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return;
-		this.ticker = window.setInterval(() => { this.revision += 1; }, TICK_MS);
+		if (this.ticker !== null) {
+			clearTimeout(this.ticker);
+			this.ticker = null;
+		}
+		if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+		const now = Date.now();
+		let next: number | null = null;
+		for (const entry of Object.values(this.entries)) {
+			if (entry.background) continue;
+			const visibleAt = entry.startedAt + PENDING_VISIBLE_AFTER_MS;
+			if (visibleAt > now) next = next === null ? visibleAt : Math.min(next, visibleAt);
+			else if (next === null) next = now + TICK_MS;
+		}
+		if (next === null) return;
+		this.ticker = window.setTimeout(() => {
+			this.ticker = null;
+			this.revision += 1;
+			this.ensureTicker();
+		}, Math.max(0, next - now));
 	}
 
 	private stopTicker(): void {
 		if (this.ticker === null) return;
-		clearInterval(this.ticker);
+		clearTimeout(this.ticker);
 		this.ticker = null;
 	}
 }

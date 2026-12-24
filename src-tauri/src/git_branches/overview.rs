@@ -153,8 +153,37 @@ struct DefaultBranch {
 
 pub(crate) fn overview(project_path: &str) -> Result<BranchOverview, GitOpError> {
     let project = Path::new(project_path);
-    let root = super::repo_root(project)?;
+    // PERF-020: la radice si ricava con gix; la CLI resta il ripiego.
+    let root = match crate::git_read::work_tree_root(project) {
+        Some(root) => root,
+        None => super::repo_root(project)?,
+    };
     build(&root, project, true)
+}
+
+fn join_scoped<T>(worker: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    worker
+        .join()
+        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
+/// `rev-parse --absolute-git-dir` in processo, con la CLI come ripiego.
+fn operation_of(root: &Path) -> Option<GitOperation> {
+    let dir = crate::git_read::open_git_dir(root).or_else(|| git_dir(root).ok())?;
+    super::operation_at(&dir)
+}
+
+/// Vero se HEAD risolve a un commit: gix in processo, CLI come ripiego.
+fn repository_has_head(root: &Path) -> bool {
+    crate::git_read::has_head(root).unwrap_or_else(|| has_head(root))
+}
+
+/// Nome breve del branch di HEAD: gix in processo, CLI come ripiego.
+fn head_branch_name(root: &Path) -> Option<String> {
+    match crate::git_read::current_branch(root) {
+        Some(branch) => branch,
+        None => super::current_branch(root),
+    }
 }
 
 /// `merged_checks=false` evita i controlli di ancestralita': il diff di un
@@ -164,10 +193,31 @@ pub(crate) fn build(
     project_path: &Path,
     merged_checks: bool,
 ) -> Result<BranchOverview, GitOpError> {
-    let refs = for_each_ref(root)?;
-    let worktrees = worktrees(root)?;
-    let remotes = remotes(root)?;
-    let studio = studio_config(root)?;
+    // PERF-020: le letture git indipendenti partono insieme; quelle in
+    // processo (gix, canonicalize) girano mentre i processi lavorano.
+    let (refs, worktrees, remotes, studio, operation, user_email, subpath) =
+        std::thread::scope(|scope| {
+            let refs = scope.spawn(|| for_each_ref(root));
+            let worktrees = scope.spawn(|| worktrees(root));
+            let remotes = scope.spawn(|| remotes(root));
+            let studio = scope.spawn(|| studio_config(root));
+            let operation = operation_of(root);
+            let user_email = user_email(root);
+            let subpath = project_subpath(root, project_path);
+            (
+                join_scoped(refs),
+                join_scoped(worktrees),
+                join_scoped(remotes),
+                join_scoped(studio),
+                operation,
+                user_email,
+                subpath,
+            )
+        });
+    let refs = refs?;
+    let worktrees = worktrees?;
+    let remotes = remotes?;
+    let studio = studio?;
 
     let mut local: HashMap<String, usize> = HashMap::new();
     let mut remote_refs: HashSet<String> = HashSet::new();
@@ -180,11 +230,11 @@ pub(crate) fn build(
     }
 
     let remote_names: Vec<String> = remotes.iter().map(|remote| remote.name.clone()).collect();
-    let unborn = local.is_empty() && !has_head(root);
+    let unborn = local.is_empty() && !repository_has_head(root);
     let default = default_branch(root, &remote_names, |name| local.contains_key(name)).or_else(|| {
         // Repository senza commit: il default e' il ramo che HEAD nominera'
         // al primo commit.
-        unborn.then(|| super::current_branch(root)).flatten().map(|name| DefaultBranch {
+        unborn.then(|| head_branch_name(root)).flatten().map(|name| DefaultBranch {
             name,
             remote: None,
             source: BaseSource::Conventional,
@@ -198,9 +248,6 @@ pub(crate) fn build(
     let primary_detached = primary
         .map(|entry| entry.detached || entry.branch.is_none())
         .unwrap_or(false);
-    let operation = git_dir(root).ok().and_then(|dir| super::operation_at(&dir));
-    let user_email = user_email(root);
-    let subpath = project_subpath(root, project_path);
 
     // Occupazione: ramo -> (cartella, e' la copia principale, lock, prunable).
     let mut occupancy: HashMap<String, (String, bool, Option<String>, Option<String>)> =
@@ -497,36 +544,51 @@ fn mark_merged(
         };
         by_base.entry(base).or_default().push(index);
     }
-    for (base, indices) in by_base {
-        let Some(full) = context.full_ref(&base) else {
-            continue;
-        };
-        let output = run_git(
-            root,
-            &[
-                "for-each-ref",
-                &format!("--merged={full}"),
-                "--format=%(refname)",
-                "refs/heads",
-            ],
-        )?;
-        if !output.status.success() {
-            return Err(GitOpError::output(
-                crate::tr!(
-                    "Impossibile leggere i rami integrati",
-                    "Cannot read the merged branches"
-                ),
-                &output,
-            ));
-        }
-        let merged: HashSet<String> = stdout_text(&output)
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("refs/heads/"))
-            .map(str::to_string)
-            .collect();
-        for index in indices {
-            if merged.contains(&branches[index].name) {
-                branches[index].merged_into_base = true;
+    let tasks: Vec<(String, Vec<usize>)> = by_base
+        .into_iter()
+        .filter_map(|(base, indices)| context.full_ref(&base).map(|full| (full, indices)))
+        .collect();
+    // PERF-020: una base distinta e' indipendente dall'altra, quindi i
+    // controlli partono insieme invece di sommarsi; al massimo quattro per
+    // volta, oltre si saturerebbero thread e processi git (Windows con
+    // antivirus li paga cari).
+    const PARALLEL_BASES: usize = 4;
+    for batch in tasks.chunks(PARALLEL_BASES) {
+        let results = std::thread::scope(|scope| {
+            let workers: Vec<_> = batch
+                .iter()
+                .map(|(full, _)| {
+                    scope.spawn(move || {
+                        let merged = format!("--merged={full}");
+                        run_git(
+                            root,
+                            &["for-each-ref", &merged, "--format=%(refname)", "refs/heads"],
+                        )
+                    })
+                })
+                .collect();
+            workers.into_iter().map(join_scoped).collect::<Vec<_>>()
+        });
+        for ((_, indices), result) in batch.iter().zip(results) {
+            let output = result?;
+            if !output.status.success() {
+                return Err(GitOpError::output(
+                    crate::tr!(
+                        "Impossibile leggere i rami integrati",
+                        "Cannot read the merged branches"
+                    ),
+                    &output,
+                ));
+            }
+            let merged: HashSet<String> = stdout_text(&output)
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("refs/heads/"))
+                .map(str::to_string)
+                .collect();
+            for &index in indices {
+                if merged.contains(&branches[index].name) {
+                    branches[index].merged_into_base = true;
+                }
             }
         }
     }
@@ -600,6 +662,11 @@ fn parse_refs(bytes: &[u8]) -> Vec<RefRecord> {
 }
 
 fn user_email(root: &Path) -> Option<String> {
+    // PERF-020: la configurazione si legge in processo; la CLI resta il
+    // ripiego quando gix non risponde.
+    if let Some(value) = crate::git_read::user_email(root) {
+        return value;
+    }
     let output = run_git(root, &["config", "user.email"]).ok()?;
     if !output.status.success() {
         return None;
@@ -622,11 +689,17 @@ fn default_branch(
         .collect();
     for remote in ordered {
         let reference = format!("refs/remotes/{remote}/HEAD");
-        let output = run_git(root, &["symbolic-ref", "--quiet", &reference]).ok();
-        let Some(output) = output.filter(|output| output.status.success()) else {
-            continue;
+        let target = match crate::git_read::symbolic_ref(root, &reference) {
+            Some(Some(target)) => target,
+            Some(None) => continue,
+            None => {
+                let output = run_git(root, &["symbolic-ref", "--quiet", &reference]).ok();
+                let Some(output) = output.filter(|output| output.status.success()) else {
+                    continue;
+                };
+                stdout_text(&output).trim().to_string()
+            }
         };
-        let target = stdout_text(&output).trim().to_string();
         if let Some(name) = target.strip_prefix(&format!("refs/remotes/{remote}/")) {
             return Some(DefaultBranch {
                 name: name.to_string(),
@@ -647,7 +720,7 @@ fn default_branch(
     None
 }
 
-fn parse_track(track: Option<&str>) -> (bool, Option<i64>, Option<i64>) {
+pub(crate) fn parse_track(track: Option<&str>) -> (bool, Option<i64>, Option<i64>) {
     let Some(track) = track else {
         return (false, None, None);
     };

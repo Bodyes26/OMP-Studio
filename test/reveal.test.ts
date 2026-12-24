@@ -2,7 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	splitSentences,
-	isInsideCodeOrBold,
 	isOpenCodeFence,
 	isTailComplete,
 	parseReveal,
@@ -198,6 +197,46 @@ describe('reveal: motore puro di rivelazione del testo (Gate R32 - C05)', () => 
 			assert.equal(engine.settled, false);
 			clock.advance(0);
 			assert.equal(engine.revealedCount, 1);
+		});
+	});
+
+	describe('chat nascosta (PERF-020)', () => {
+		const text = 'Una frase. Due frasi. Tre frasi. Quattro frasi. Cinque';
+		function manualTimers() {
+			const jobs = new Map<number, () => void>();
+			let next = 1;
+			return {
+				jobs,
+				timers: {
+					setTimeout: (cb: () => void) => { jobs.set(next, cb); return next++; },
+					clearTimeout: (id: unknown) => { jobs.delete(id as number); },
+					now: () => 0
+				}
+			};
+		}
+
+		it('sospesa non lascia scatti in volo; al ritorno il testo arrivato compare intero', () => {
+			const { jobs, timers } = manualTimers();
+			const engine = new RevealEngine(timers);
+			engine.update('k', 'Una frase. Due', true, 'blur');
+			engine.suspend();
+			assert.equal(jobs.size, 0);
+			engine.update('k', text, true, 'blur');
+			assert.equal(engine.catchUp(), 4, 'le quattro frasi chiuse sono gia\' a schermo');
+			assert.equal(engine.settled, false, 'la quinta continua a rivelarsi');
+			engine.update('k', `${text} frasi. Sei`, true, 'blur');
+			assert.equal(jobs.size, 1);
+		});
+
+		it('conclusa mentre e\' nascosta passa subito alla resa statica', () => {
+			const { jobs, timers } = manualTimers();
+			const engine = new RevealEngine(timers);
+			engine.update('k', text, true, 'blur');
+			engine.update('k', text, false, 'blur');
+			engine.suspend();
+			assert.equal(engine.settled, true);
+			assert.equal(engine.revealedCount, 5);
+			assert.equal(jobs.size, 0);
 		});
 	});
 

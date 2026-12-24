@@ -7,11 +7,11 @@
 //! Applica un debounce di ~200 ms prima di notificare il frontend con `studio://file-changed`.
 
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tauri::{command, AppHandle, Emitter};
 
@@ -21,10 +21,29 @@ pub struct FileChangedPayload {
     pub path: String,
 }
 
+/// Stato condiviso fra il watcher, il callback di notify e il task di debounce.
+struct WatcherShared {
+    /// Mappa condivisa col callback: aggiornarla basta per cambiare i file
+    /// riconosciuti senza ricreare il watcher di sistema.
+    lookup: RwLock<HashMap<String, String>>,
+    /// Cartelle padre volute, per percorso normalizzato.
+    parent_norm: RwLock<HashMap<String, PathBuf>>,
+    /// Cartelle realmente osservate: notify puo' togliere da solo il watch di
+    /// una cartella eliminata, quindi va aggiornata anche dagli eventi.
+    watched_dirs: RwLock<HashSet<PathBuf>>,
+}
+
+enum WatcherCommand {
+    WatchDir(PathBuf),
+}
+
 struct WatcherHandle {
-    _watcher: RecommendedWatcher,
+    watcher: Arc<Mutex<RecommendedWatcher>>,
     _task: tokio::task::JoinHandle<()>,
     stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    shared: Arc<WatcherShared>,
+    /// Cartelle padre volute per l'insieme corrente di percorsi.
+    parent_dirs: HashSet<PathBuf>,
 }
 
 impl Drop for WatcherHandle {
@@ -178,25 +197,12 @@ pub fn filter_matching_paths(
     matched
 }
 
-/// Ricostruisce il `RecommendedWatcher` sulle cartelle genitore dell'unione dei
-/// percorsi osservati. Lo stato resta preso per tutta la ricostruzione: chi
-/// chiama deve avere gia' aggiornato `owners` sotto lo stesso lock.
-fn rebuild_watcher_locked(
-    app: &AppHandle,
-    state: &mut WatcherState,
-    all_paths: Vec<String>,
-) -> Result<(), String> {
-    // Interrompe e rilascia il watcher precedente
-    state.active_handle = None;
-
-    if all_paths.is_empty() {
-        return Ok(());
-    }
-
+/// Mappa di lookup e cartelle padre volute per l'unione dei percorsi osservati.
+fn desired_watch(all_paths: &[String]) -> (HashMap<String, String>, HashSet<PathBuf>) {
     let mut lookup = HashMap::new();
     let mut parent_dirs = HashSet::new();
 
-    for raw in &all_paths {
+    for raw in all_paths {
         let p = Path::new(raw);
         let norm_raw = normalize_for_compare(p);
         lookup.insert(norm_raw, raw.clone());
@@ -215,18 +221,170 @@ fn rebuild_watcher_locked(
             }
         }
     }
+    (lookup, parent_dirs)
+}
+
+/// Cartelle da togliere e da aggiungere rispetto a quelle realmente osservate.
+/// Una cartella voluta ma non ancora in `watched_dirs` rientra in `to_add`
+/// quando esiste: se prima mancava, un nuovo `file_watch_set` deve poterla
+/// osservare senza ricostruire tutto.
+fn watch_diff(
+    watched: &HashSet<PathBuf>,
+    parent_dirs: &HashSet<PathBuf>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let to_remove = watched.difference(parent_dirs).cloned().collect();
+    let to_add = parent_dirs
+        .difference(watched)
+        .filter(|dir| dir.is_dir())
+        .cloned()
+        .collect();
+    (to_remove, to_add)
+}
+
+/// Vero se lookup, cartelle volute e cartelle realmente osservate coincidono:
+/// solo allora il watcher di sistema non va toccato.
+fn watch_is_current(
+    lookup_equal: bool,
+    parents_equal: bool,
+    diff: &(Vec<PathBuf>, Vec<PathBuf>),
+) -> bool {
+    lookup_equal && parents_equal && diff.0.is_empty() && diff.1.is_empty()
+}
+
+fn parent_norm_map(parent_dirs: &HashSet<PathBuf>) -> HashMap<String, PathBuf> {
+    parent_dirs
+        .iter()
+        .map(|dir| (normalize_for_compare(dir), dir.clone()))
+        .collect()
+}
+
+/// Toglie dalle cartelle osservate quelle che non esistono piu': notify puo'
+/// aver tolto il watch da solo senza che nessuno lo sappia.
+fn prune_missing_dirs(watched: &mut HashSet<PathBuf>) {
+    watched.retain(|dir| dir.is_dir());
+}
+
+/// Aggiorna `watched_dirs` in base a un evento notify. Una cartella osservata
+/// eliminata esce dalle cartelle osservate, cosi' la ricreazione la
+/// riregistra; un evento su una cartella voluta non piu' osservata la
+/// restituisce da riosservare subito. Fuori dal lock del watcher.
+fn apply_dir_event(
+    shared: &WatcherShared,
+    kind: &EventKind,
+    event_paths: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut to_watch = Vec::new();
+    for path in event_paths {
+        let norm = normalize_for_compare(path);
+        let dir = {
+            let parent_norm = shared.parent_norm.read();
+            parent_norm.get(&norm).cloned()
+        };
+        let Some(dir) = dir else { continue };
+        if matches!(kind, EventKind::Remove(_)) {
+            shared.watched_dirs.write().remove(&dir);
+        } else if !shared.watched_dirs.read().contains(&dir) && dir.is_dir() {
+            to_watch.push(dir);
+        }
+    }
+    to_watch
+}
+
+/// Aggiorna il `RecommendedWatcher` sulle cartelle genitore dell'unione dei
+/// percorsi osservati. Lo stato resta preso per tutta la ricostruzione: chi
+/// chiama deve avere gia' aggiornato `owners` sotto lo stesso lock.
+///
+/// Se l'insieme voluto non e' cambiato il watcher di sistema resta com'e'
+/// (PERF-020): un `file_watch_set` a ogni apertura/chiusura tab o cambio
+/// corsia non deve creare e distruggere un watcher (e perdere gli eventi in
+/// debounce). Se cambiano solo poche cartelle si aggiungono o tolgono quelle;
+/// se notify rifiuta, si ricostruisce da zero.
+fn rebuild_watcher_locked(
+    app: &AppHandle,
+    state: &mut WatcherState,
+    all_paths: Vec<String>,
+) -> Result<(), String> {
+    if all_paths.is_empty() {
+        state.active_handle = None;
+        return Ok(());
+    }
+
+    let (lookup, parent_dirs) = desired_watch(&all_paths);
+
+    if let Some(handle) = state.active_handle.as_mut() {
+        {
+            let mut watched = handle.shared.watched_dirs.write();
+            prune_missing_dirs(&mut watched);
+        }
+        let diff = {
+            let watched = handle.shared.watched_dirs.read();
+            watch_diff(&watched, &parent_dirs)
+        };
+        if watch_is_current(
+            *handle.shared.lookup.read() == lookup,
+            handle.parent_dirs == parent_dirs,
+            &diff,
+        ) {
+            return Ok(());
+        }
+        let (to_remove, to_add) = diff;
+        let mut updated = true;
+        {
+            let mut watcher = handle.watcher.lock();
+            for dir in &to_remove {
+                if watcher.unwatch(dir).is_err() {
+                    updated = false;
+                    break;
+                }
+            }
+            if updated {
+                for dir in &to_add {
+                    if watcher.watch(dir, RecursiveMode::NonRecursive).is_err() {
+                        updated = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if updated {
+            let mut watched = handle.shared.watched_dirs.write();
+            for dir in to_remove {
+                watched.remove(&dir);
+            }
+            for dir in to_add {
+                watched.insert(dir);
+            }
+            drop(watched);
+            *handle.shared.lookup.write() = lookup;
+            *handle.shared.parent_norm.write() = parent_norm_map(&parent_dirs);
+            handle.parent_dirs = parent_dirs;
+            return Ok(());
+        }
+    }
+
+    // Interrompe e rilascia il watcher precedente
+    state.active_handle = None;
 
     let (tx_events, mut rx_events) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel::<WatcherCommand>();
 
-    let lookup_cb = lookup.clone();
+    let shared = Arc::new(WatcherShared {
+        lookup: RwLock::new(lookup),
+        parent_norm: RwLock::new(parent_norm_map(&parent_dirs)),
+        watched_dirs: RwLock::new(HashSet::new()),
+    });
+    let shared_cb = shared.clone();
     let mut watcher = RecommendedWatcher::new(
         move |res: Result<Event, notify::Error>| {
             if let Ok(event) = res {
                 if !is_change_event(&event.kind) {
                     return;
                 }
-                let matched = filter_matching_paths(&event.paths, &lookup_cb);
+                for dir in apply_dir_event(&shared_cb, &event.kind, &event.paths) {
+                    let _ = control_tx.send(WatcherCommand::WatchDir(dir));
+                }
+                let matched = filter_matching_paths(&event.paths, &shared_cb.lookup.read());
                 if !matched.is_empty() {
                     let _ = tx_events.send(matched);
                 }
@@ -244,10 +402,14 @@ fn rebuild_watcher_locked(
     for dir in &parent_dirs {
         if dir.is_dir() {
             // Osservazione NonRecursive della cartella padre: sopravvive a rename-over atomici
-            let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+            if watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+                shared.watched_dirs.write().insert(dir.clone());
+            }
         }
     }
-
+    let watcher = Arc::new(Mutex::new(watcher));
+    let task_watcher = watcher.clone();
+    let task_shared = shared.clone();
     let app_handle = app.clone();
     let task = tokio::spawn(async move {
         let mut pending_paths: HashSet<String> = HashSet::new();
@@ -256,6 +418,20 @@ fn rebuild_watcher_locked(
             tokio::select! {
                 _ = &mut stop_rx => {
                     break;
+                }
+                command = control_rx.recv() => {
+                    if let Some(WatcherCommand::WatchDir(dir)) = command {
+                        let already = task_shared.watched_dirs.read().contains(&dir);
+                        if !already && dir.is_dir() {
+                            let watched = task_watcher
+                                .lock()
+                                .watch(&dir, RecursiveMode::NonRecursive)
+                                .is_ok();
+                            if watched {
+                                task_shared.watched_dirs.write().insert(dir);
+                            }
+                        }
+                    }
                 }
                 msg = rx_events.recv() => {
                     match msg {
@@ -298,9 +474,11 @@ fn rebuild_watcher_locked(
     });
 
     state.active_handle = Some(WatcherHandle {
-        _watcher: watcher,
+        watcher,
         _task: task,
         stop_tx: Some(stop_tx),
+        shared,
+        parent_dirs,
     });
 
     Ok(())
@@ -420,6 +598,122 @@ mod tests {
         assert_eq!(normalize_for_compare(p2), "c:/users/nome/progetto/file.rs");
         #[cfg(not(target_os = "windows"))]
         assert_eq!(normalize_for_compare(p2), "C:/Users/Nome/Progetto/file.rs");
+    }
+
+    #[test]
+    fn l_insieme_osservato_resta_uguale_per_gli_stessi_percorsi() {
+        let dir = temp_test_dir("piano");
+        let first = dir.join("a.rs");
+        let second = dir.join("b.rs");
+        fs::write(&first, "a").unwrap();
+        fs::write(&second, "b").unwrap();
+        let paths = vec![
+            first.to_string_lossy().to_string(),
+            second.to_string_lossy().to_string(),
+        ];
+        let (lookup, parents) = desired_watch(&paths);
+        let (lookup_again, parents_again) = desired_watch(&paths);
+        assert_eq!(lookup, lookup_again);
+        assert_eq!(parents, parents_again);
+
+        // Chiudere una tab nella stessa cartella cambia la mappa dei file ma
+        // non le cartelle osservate: il watcher di sistema non va ricreato.
+        let (lookup_one, parents_one) = desired_watch(&paths[..1]);
+        assert_eq!(parents_one, parents, "stessa cartella padre");
+        assert_ne!(lookup_one, lookup);
+
+        // Un file in un'altra cartella cambia le cartelle da osservare.
+        let other_dir = dir.join("altra");
+        fs::create_dir_all(&other_dir).unwrap();
+        let moved = vec![other_dir.join("c.rs").to_string_lossy().to_string()];
+        let (_, moved_parents) = desired_watch(&moved);
+        assert_ne!(moved_parents, parents);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn una_cartella_eliminata_esce_dalle_osservate_e_la_ricreazione_la_riregistra() {
+        let dir = fs::canonicalize(temp_test_dir("ricrea")).unwrap();
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let shared = WatcherShared {
+            lookup: RwLock::new(HashMap::new()),
+            parent_norm: RwLock::new(parent_norm_map(&HashSet::from([sub.clone()]))),
+            watched_dirs: RwLock::new(HashSet::from([sub.clone()])),
+        };
+
+        // Notify toglie il watch alla rimozione: anche le nostre cartelle
+        // osservate devono dimenticare la cartella.
+        fs::remove_dir(&sub).unwrap();
+        let rewatching = apply_dir_event(
+            &shared,
+            &EventKind::Remove(notify::event::RemoveKind::Folder),
+            std::slice::from_ref(&sub),
+        );
+        assert!(rewatching.is_empty());
+        assert!(!shared.watched_dirs.read().contains(&sub));
+
+        // La cartella madre osservata segnala la ricreazione: va riosservata.
+        fs::create_dir(&sub).unwrap();
+        let rewatching = apply_dir_event(
+            &shared,
+            &EventKind::Create(notify::event::CreateKind::Folder),
+            std::slice::from_ref(&sub),
+        );
+        assert_eq!(rewatching, vec![sub.clone()]);
+        shared.watched_dirs.write().insert(sub.clone());
+        assert!(apply_dir_event(
+            &shared,
+            &EventKind::Create(notify::event::CreateKind::Folder),
+            std::slice::from_ref(&sub),
+        )
+        .is_empty());
+
+        // Rimossa senza eventi: al prossimo file_watch_set la potatura la toglie,
+        // cosi' se nel frattempo e' ricreata watch_diff la rimette in to_add.
+        fs::remove_dir(&sub).unwrap();
+        let mut watched = shared.watched_dirs.write();
+        prune_missing_dirs(&mut watched);
+        assert!(watched.is_empty());
+        fs::create_dir(&sub).unwrap();
+        let paths = vec![sub.join("file.rs").to_string_lossy().to_string()];
+        let (_, parent_dirs) = desired_watch(&paths);
+        assert!(parent_dirs.contains(&sub));
+        let diff = watch_diff(&watched, &parent_dirs);
+        assert!(diff.1.contains(&sub));
+        drop(watched);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn una_cartella_creata_dopo_non_resta_fuori_dal_watcher() {
+        // Base gia' canonica: cosi' creando la cartella il piano non cambia
+        // per via di un percorso canonico aggiunto, come su filesystem senza
+        // link simbolici sopra la temp dir.
+        let dir = fs::canonicalize(temp_test_dir("tardiva")).unwrap();
+        let late = dir.join("tardiva");
+        let file = late.join("a.rs");
+        let paths = vec![file.to_string_lossy().to_string()];
+        let (lookup, parents) = desired_watch(&paths);
+        assert_eq!(parents, HashSet::from([late.clone()]));
+        // Prima della creazione la cartella non esiste e non e' osservata.
+        let watched = HashSet::new();
+
+        // Dopo la creazione, con gli stessi percorsi richiesti, il piano resta
+        // uguale ma la cartella deve entrare fra quelle da aggiungere.
+        fs::create_dir_all(&late).unwrap();
+        let (lookup_later, parents_later) = desired_watch(&paths);
+        assert_eq!(lookup_later, lookup);
+        assert_eq!(parents_later, parents);
+        let diff = watch_diff(&watched, &parents_later);
+        assert!(diff.0.is_empty());
+        assert!(diff.1.iter().any(|parent| parent == &late), "la cartella creata va osservata");
+        assert!(
+            !watch_is_current(true, true, &diff),
+            "un insieme di percorsi uguale non basta se manca una cartella esistente"
+        );
+        assert!(watch_is_current(true, true, &(Vec::new(), Vec::new())));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

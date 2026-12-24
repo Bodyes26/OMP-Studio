@@ -54,7 +54,11 @@
 	$effect(() => {
 		void selected;
 		const index = tabs.findIndex((tab) => tab.id === selected && !tab.disabled);
-		if (index >= 0) revealTab(tabEls[index] ?? null);
+		if (index < 0) return;
+		const tab = tabEls[index] ?? null;
+		// Dopo il disegno: `scrollIntoView` forza il layout dell'intero documento.
+		const frame = requestAnimationFrame(() => revealTab(tab));
+		return () => cancelAnimationFrame(frame);
 	});
 
 	const effectiveFocusedId = $derived.by(() => {

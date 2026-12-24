@@ -417,7 +417,23 @@ export interface StreamAskSnapshot {
 export class AskStreamTracker {
 	#raw = '';
 	#index: number | null = null;
+	#lastParseAt = -Infinity;
+	readonly #now: () => number;
+	readonly #parseIntervalMs: number;
 	current: StreamAskSnapshot | null = null;
+
+	/** PERF-020: il clock e' iniettabile per provare il limitatore senza timer reali. */
+	constructor(options: { now?: () => number; parseIntervalMs?: number } = {}) {
+		this.#now = options.now ?? (() => Date.now());
+		this.#parseIntervalMs = options.parseIntervalMs ?? 50;
+	}
+
+	private parse(toolCallId: string | null): void {
+		this.current = {
+			toolCallId,
+			state: parsePartialAskStream(this.#raw)
+		};
+	}
 
 	/** Vero se l'anteprima e' cambiata. */
 	start(index: number, call: StreamToolCallRef | undefined): boolean {
@@ -432,6 +448,7 @@ export class AskStreamTracker {
 		}
 		this.#raw = '';
 		this.#index = index;
+		this.#lastParseAt = -Infinity;
 		this.current = { toolCallId: call.id ?? null, state: { questions: [], complete: false } };
 		return true;
 	}
@@ -442,12 +459,16 @@ export class AskStreamTracker {
 		if (this.#index !== index) {
 			this.#raw = '';
 			this.#index = index;
+			this.#lastParseAt = -Infinity;
 		}
 		this.#raw += delta;
-		this.current = {
-			toolCallId: call?.id ?? this.current?.toolCallId ?? null,
-			state: parsePartialAskStream(this.#raw)
-		};
+		const toolCallId = call?.id ?? this.current?.toolCallId ?? null;
+		// PERF-020: rileggere l'intero JSON riparato a ogni delta era O(n^2):
+		// l'anteprima si aggiorna al massimo ogni 50 ms, `end` chiude sempre.
+		const now = this.#now();
+		if (now - this.#lastParseAt < this.#parseIntervalMs) return false;
+		this.#lastParseAt = now;
+		this.parse(toolCallId);
 		return true;
 	}
 
@@ -455,6 +476,7 @@ export class AskStreamTracker {
 		this.#raw = '';
 		if (call?.name !== 'ask') return false;
 		this.#index = index;
+		this.#lastParseAt = -Infinity;
 		this.current = {
 			toolCallId: call.id ?? this.current?.toolCallId ?? null,
 			state: parsePartialAskStream(call.arguments)
@@ -465,6 +487,7 @@ export class AskStreamTracker {
 	reset(): void {
 		this.#raw = '';
 		this.#index = null;
+		this.#lastParseAt = -Infinity;
 		this.current = null;
 	}
 }

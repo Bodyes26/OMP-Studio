@@ -214,9 +214,24 @@ class TaskStore {
 	 * cancellerebbe task e ricevuta della prima.
 	 */
 	private readonly deliveryChains = new Map<string, Promise<void>>();
+	/** Flush dei testi in sospeso degli editor di task aperti (PERF-020). */
+	private readonly editorDraftFlushes = new Set<() => void>();
 
 	constructor() {
 		void this.init();
+	}
+
+	/** Registra il flush dell'editor aperto; la funzione restituita lo toglie. */
+	registerEditorDraftFlush(flush: () => void): () => void {
+		this.editorDraftFlushes.add(flush);
+		return () => {
+			this.editorDraftFlushes.delete(flush);
+		};
+	}
+
+	/** Scrive subito il testo in sospeso degli editor aperti (uscita/chiarimento). */
+	flushEditorDrafts(): void {
+		for (const flush of [...this.editorDraftFlushes]) flush();
 	}
 
 	/** Registra il ponte di replica; `null` lo spegne (progetto non condiviso). */
@@ -468,7 +483,8 @@ class TaskStore {
 			// locale: altrimenti il primo riepilogo dell'host lo scambia per un
 			// task cancellato altrove e lo fa sparire mentre lo si scrive.
 			for (const task of local) {
-				if (queue.known.get(task.id) !== JSON.stringify(task)) queue.edits.add(task.id);
+				const knownJson = queue.known.get(task.id);
+				if (knownJson === undefined || knownJson !== JSON.stringify(task)) queue.edits.add(task.id);
 			}
 			const outcome = mergeHostQueue(
 				local,
@@ -491,8 +507,10 @@ class TaskStore {
 			queue.known = new Map(outcome.tasks
 				.filter((task) => !edits.has(task.id))
 				.map((task) => [task.id, JSON.stringify(task)]));
+			// PERF-020: confronto per campo con uscita rapida sull'identita':
+			// la fusione restituisce spesso gli stessi oggetti locali.
 			const same = outcome.tasks.length === local.length &&
-				outcome.tasks.every((task, index) => JSON.stringify(task) === JSON.stringify(local[index]));
+				outcome.tasks.every((task, index) => task === local[index] || sameFieldValue(task, local[index]));
 			if (!same) {
 				tasks = [...tasks.filter((task) => task.projectPath !== entry.key), ...outcome.tasks];
 				changed = true;
@@ -1450,6 +1468,20 @@ class TaskStore {
 			if (task.status === 'queued' || task.status === 'dispatching') count++;
 		}
 		return count;
+	}
+
+	/**
+	 * Code in attesa raggruppate per progetto: la barra conta i badge di tutte
+	 * le tessere con una sola passata sull'elenco invece di filtrare e
+	 * riordinare l'intero array per ogni copia (PERF-020).
+	 */
+	get queuedTasksByProject(): Record<string, StudioTask[]> {
+		const byProject: Record<string, StudioTask[]> = {};
+		for (const task of this.tasks) {
+			if (task.status !== 'queued') continue;
+			(byProject[task.projectPath] ??= []).push(task);
+		}
+		return byProject;
 	}
 
 	/** Una sola passata su tutti i task: usato dalla barra per tutti i badge insieme. */

@@ -9,7 +9,7 @@ use std::process::Command;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::command;
 
 #[cfg(target_os = "windows")]
@@ -1948,12 +1948,58 @@ pub async fn remove_agent_model_override(agent: String) -> Result<(), String> {
 // Catalogo Modelli (da models.db + models.json)
 // -----------------------------------------------------------------------------
 
-async fn read_cached_models_catalog() -> Result<Vec<ModelDto>, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileFingerprint {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileFingerprint {
+        path: path.to_path_buf(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DbFingerprint {
+    main: Option<FileFingerprint>,
+    wal: Option<FileFingerprint>,
+}
+
+/// Impronta del database con il suo `-wal`: SQLite aggiorna il WAL senza
+/// toccare mtime e lunghezza del file principale.
+fn db_fingerprint(db_path: Option<PathBuf>) -> DbFingerprint {
+    let Some(path) = db_path else {
+        return DbFingerprint {
+            main: None,
+            wal: None,
+        };
+    };
+    let wal_path = PathBuf::from(format!("{}-wal", path.to_string_lossy()));
+    DbFingerprint {
+        main: file_fingerprint(&path),
+        wal: file_fingerprint(&wal_path),
+    }
+}
+
+type CachedModelsDb = Option<(DbFingerprint, Vec<ModelDto>)>;
+
+static CACHED_MODELS_DB: LazyLock<Mutex<CachedModelsDb>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// `(catalogo, db aperto)`: se l'apertura fallisce non si mette in cache un
+/// catalogo vuoto, cosi' la chiamata successiva riprova come faceva prima.
+fn read_models_db_uncached() -> Result<(Vec<ModelDto>, bool), String> {
     let mut catalog = Vec::new();
     let mut seen_selectors = std::collections::HashSet::new();
+    let mut opened = false;
 
-    // 1. Leggi models.db
     if let Ok(conn) = open_readonly_db("models.db") {
+        opened = true;
         let mut stmt = conn
             .prepare("SELECT provider_id, models FROM model_cache ORDER BY updated_at DESC")
             .map_err(|e| e.to_string())?;
@@ -2062,8 +2108,41 @@ async fn read_cached_models_catalog() -> Result<Vec<ModelDto>, String> {
         }
     }
 
+    Ok((catalog, opened))
+}
+
+/// Base `models.db` parsata e tenuta in cache finche' l'impronta del database
+/// (file principale e `-wal`) non cambia (PERF-020).
+fn read_models_db_cached() -> Result<Vec<ModelDto>, String> {
+    let fingerprint = db_fingerprint(get_db_path("models.db"));
+    {
+        let guard = CACHED_MODELS_DB
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some((cached, models)) = guard.as_ref() {
+            if *cached == fingerprint {
+                return Ok(models.clone());
+            }
+        }
+    }
+    let (parsed, opened) = read_models_db_uncached()?;
+    if opened {
+        *CACHED_MODELS_DB
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((fingerprint, parsed.clone()));
+    }
+    Ok(parsed)
+}
+
+fn read_cached_models_catalog_blocking() -> Result<Vec<ModelDto>, String> {
+    let mut catalog = read_models_db_cached()?;
+    let mut seen_selectors: std::collections::HashSet<String> =
+        catalog.iter().map(|m| m.selector.clone()).collect();
+
     // 2. Leggi provider e modelli custom da models.json
-    let custom_defs = get_custom_providers().await?;
+    let agent = require_agent_dir()?;
+    let custom_defs =
+        read_custom_providers_paths(&agent.join("models.json"), &agent.join("models.yml"))?;
     for (provider_name, p_def) in custom_defs.providers {
         for m in p_def.models {
             let selector = format!("{}/{}", provider_name, m.id);
@@ -2090,6 +2169,17 @@ async fn read_cached_models_catalog() -> Result<Vec<ModelDto>, String> {
     }
 
     Ok(catalog)
+}
+
+async fn read_cached_models_catalog() -> Result<Vec<ModelDto>, String> {
+    tokio::task::spawn_blocking(read_cached_models_catalog_blocking)
+        .await
+        .map_err(|e| {
+            crate::tr!(
+                format!("Task get_models_catalog: {}", e),
+                format!("get_models_catalog task: {}", e)
+            )
+        })?
 }
 
 fn merge_live_into_catalog(catalog: &mut Vec<ModelDto>, live: &[ModelDto]) {
@@ -2138,8 +2228,7 @@ fn parse_available_models(stdout: &[u8]) -> Result<Vec<ModelDto>, String> {
         })
 }
 
-#[command]
-pub async fn get_available_models_catalog() -> Result<Vec<ModelDto>, String> {
+async fn fetch_available_models_from_omp() -> Result<Vec<ModelDto>, String> {
     let omp_path = crate::omp_ops::get_omp_binary();
     let output = tokio::task::spawn_blocking(move || {
         let mut cmd = Command::new(omp_path);
@@ -2177,6 +2266,80 @@ pub async fn get_available_models_catalog() -> Result<Vec<ModelDto>, String> {
     parse_available_models(&output.stdout)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct AvailableCatalogKey {
+    agent_db: DbFingerprint,
+    models_json: Option<FileFingerprint>,
+    models_yml: Option<FileFingerprint>,
+    config_yml: Option<FileFingerprint>,
+}
+
+fn available_catalog_key() -> AvailableCatalogKey {
+    let agent_db = db_fingerprint(get_db_path("agent.db"));
+    let agent = agent_dir();
+    let models_json = agent
+        .as_ref()
+        .and_then(|dir| file_fingerprint(&dir.join("models.json")));
+    let models_yml = agent
+        .as_ref()
+        .and_then(|dir| file_fingerprint(&dir.join("models.yml")));
+    let config_yml = agent
+        .as_ref()
+        .and_then(|dir| file_fingerprint(&dir.join("config.yml")));
+    AvailableCatalogKey {
+        agent_db,
+        models_json,
+        models_yml,
+        config_yml,
+    }
+}
+
+/// TTL breve: il catalogo live costa un processo `omp` e riflette credenziali
+/// che possono cambiare fuori da Studio (PERF-020).
+const AVAILABLE_CATALOG_TTL: Duration = Duration::from_secs(15);
+type AvailableCatalog = Option<(Instant, AvailableCatalogKey, Vec<ModelDto>)>;
+
+static AVAILABLE_CATALOG_CACHE: LazyLock<Mutex<AvailableCatalog>> = LazyLock::new(|| Mutex::new(None));
+static AVAILABLE_CATALOG_FETCH: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+fn cached_available_models(key: &AvailableCatalogKey) -> Option<Vec<ModelDto>> {
+    let guard = AVAILABLE_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let (at, cached_key, models) = guard.as_ref()?;
+    (at.elapsed() <= AVAILABLE_CATALOG_TTL && cached_key == key).then(|| models.clone())
+}
+
+/// Scarta il catalogo live: lo chiamano i comandi di refresh e le modifiche
+/// a credenziali/provider custom (PERF-020).
+pub fn invalidate_available_models_cache() {
+    *AVAILABLE_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = None;
+}
+
+#[command]
+pub async fn get_available_models_catalog() -> Result<Vec<ModelDto>, String> {
+    let key = available_catalog_key();
+    if let Some(models) = cached_available_models(&key) {
+        return Ok(models);
+    }
+    // Single-flight: due richieste ravvicinate (Impostazioni e
+    // `get_model_providers`) condividono un solo processo `omp models`.
+    let _single_flight = AVAILABLE_CATALOG_FETCH.lock().await;
+    let key = available_catalog_key();
+    if let Some(models) = cached_available_models(&key) {
+        return Ok(models);
+    }
+    let models = fetch_available_models_from_omp().await?;
+    let sampled_at = Instant::now();
+    *AVAILABLE_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some((sampled_at, key, models.clone()));
+    Ok(models)
+}
+
 #[command]
 pub async fn refresh_models_catalog() -> Result<Vec<ModelDto>, String> {
     let omp_path = crate::omp_ops::get_omp_binary();
@@ -2193,6 +2356,10 @@ pub async fn refresh_models_catalog() -> Result<Vec<ModelDto>, String> {
         crate::omp_ops::omp_capture(cmd)
     })
     .await;
+    *CACHED_MODELS_DB
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = None;
+    invalidate_available_models_cache();
     get_models_catalog().await
 }
 
@@ -2528,12 +2695,14 @@ pub async fn get_custom_providers() -> Result<CustomProvidersFile, String> {
 
 #[command]
 pub async fn save_custom_providers(data: CustomProvidersFile) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
         save_custom_providers_paths(&agent.join("models.json"), &agent.join("models.yml"), &data)
     })
     .await
-    .map_err(|e| task_error("save_custom_providers", e))?
+    .map_err(|e| task_error("save_custom_providers", e))?;
+    invalidate_available_models_cache();
+    result
 }
 
 fn remove_custom_provider_from_root(root: &mut serde_yaml::Mapping, provider: &str) -> bool {
@@ -2580,12 +2749,14 @@ fn remove_custom_provider_paths(
 }
 
 pub async fn remove_custom_provider(provider: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
         remove_custom_provider_paths(&agent.join("models.json"), &agent.join("models.yml"), &provider)
     })
     .await
-    .map_err(|e| task_error("remove_custom_provider", e))?
+    .map_err(|e| task_error("remove_custom_provider", e))?;
+    invalidate_available_models_cache();
+    result
 }
 
 // -----------------------------------------------------------------------------
@@ -2816,7 +2987,7 @@ pub async fn get_auth_accounts(provider_id: Option<String>) -> Result<Vec<AuthAc
 
 #[command]
 pub async fn remove_auth_account(provider: String, credential_id: i64) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let conn = open_readwrite_db("agent.db")?;
         let target = canonical_provider_id(&provider).to_string();
         // Prova canonical + originale + alias inverso per i buggati storici.
@@ -2857,7 +3028,9 @@ pub async fn remove_auth_account(provider: String, credential_id: i64) -> Result
         ))
     })
     .await
-    .map_err(|e| task_error("remove_auth_account", e))?
+    .map_err(|e| task_error("remove_auth_account", e))?;
+    invalidate_available_models_cache();
+    result
 }
 
 // -----------------------------------------------------------------------------

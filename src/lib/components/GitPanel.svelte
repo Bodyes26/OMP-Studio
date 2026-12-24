@@ -1,3 +1,46 @@
+<script module lang="ts">
+	/** Dati dell'ultima lettura del pannello per macchina+percorso: al cambio
+	 * di corsia il componente rimonta e mostra subito quello che sapeva, poi
+	 * rilegge in sottofondo (PERF-020). Le dimensioni restano piccole. */
+	interface CachedPanel {
+		overview: import('#lib/git/api.ts').BranchOverview | null;
+		operationState: import('#lib/git/api.ts').OperationState | null;
+		diff: import('#lib/git/api.ts').BranchDiff | null;
+		pr: import('#lib/git/api.ts').PrInfo | null;
+		capability: import('#lib/git/api.ts').PrCapability | null;
+		lastCommit: import('./git/types.ts').CommitInfo | null;
+		commits: import('./git/types.ts').CommitInfo[];
+		fallbackStatuses: Record<string, string> | null;
+		fallbackNumstat: Record<string, { insertions: number | null; deletions: number | null }> | null;
+		notGit: boolean;
+		readError: import('./git/errorText.ts').UiError | null;
+		prKey: string;
+		prLoaded: boolean;
+		prError: string | null;
+	}
+
+	const PANEL_CACHE_LIMIT = 8;
+	const panelCache = new Map<string, CachedPanel>();
+
+	function readPanelCache(key: string): CachedPanel | null {
+		const hit = panelCache.get(key);
+		if (!hit) return null;
+		panelCache.delete(key);
+		panelCache.set(key, hit);
+		return hit;
+	}
+
+	function writePanelCache(key: string, entry: CachedPanel): void {
+		panelCache.delete(key);
+		panelCache.set(key, entry);
+		while (panelCache.size > PANEL_CACHE_LIMIT) {
+			const oldest = panelCache.keys().next().value;
+			if (oldest === undefined) break;
+			panelCache.delete(oldest);
+		}
+	}
+</script>
+
 <script lang="ts">
 	/**
 	 * Colonna Git centrata sul ramo attivo (RAM-009..015, DESIGN §Colonna sinistra).
@@ -54,7 +97,8 @@
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
-	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
+	import { gitStateStore, gitStateSignature, type GitStatusRefreshDetail } from '#lib/stores/gitState.svelte.ts';
+	import { branchStore } from '#lib/stores/branches.svelte.ts';
 	import { ActionsPollGate } from '#lib/stores/actionsPollGate.ts';
 	import { createGitSafetyPoller } from '#lib/stores/gitPoll.ts';
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
@@ -88,29 +132,31 @@
 	// percorso: due copie sullo stesso percorso vivono su macchine diverse.
 	const api = gitApiFor(backend.machine);
 	const prGate = new ActionsPollGate(60_000);
+	const panelCacheId = `${backend.machine}\u0000${projectPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
+	const cachedPanel = readPanelCache(panelCacheId);
 
 	let panelEl = $state<HTMLDivElement | null>(null);
-	let overview = $state<BranchOverview | null>(null);
-	let operationState = $state<OperationState | null>(null);
-	let diff = $state<BranchDiff | null>(null);
-	let pr = $state<PrInfo | null>(null);
-	let capability = $state<PrCapability | null>(null);
-	let lastCommit = $state<CommitInfo | null>(null);
-	let commits = $state<CommitInfo[]>([]);
-	let fallbackStatuses = $state<Record<string, string> | null>(null);
+	let overview = $state<BranchOverview | null>(cachedPanel?.overview ?? null);
+	let operationState = $state<OperationState | null>(cachedPanel?.operationState ?? null);
+	let diff = $state<BranchDiff | null>(cachedPanel?.diff ?? null);
+	let pr = $state<PrInfo | null>(cachedPanel?.pr ?? null);
+	let capability = $state<PrCapability | null>(cachedPanel?.capability ?? null);
+	let lastCommit = $state<CommitInfo | null>(cachedPanel?.lastCommit ?? null);
+	let commits = $state<CommitInfo[]>(cachedPanel?.commits ?? []);
+	let fallbackStatuses = $state<Record<string, string> | null>(cachedPanel?.fallbackStatuses ?? null);
 	let fallbackNumstat = $state<Record<string, { insertions: number | null; deletions: number | null }> | null>(
-		null
+		cachedPanel?.fallbackNumstat ?? null
 	);
 
-	let loading = $state(true);
+	let loading = $state(!cachedPanel);
 	let refreshing = $state(false);
-	let notGit = $state(false);
-	let readError = $state<UiError | null>(null);
+	let notGit = $state(cachedPanel?.notGit ?? false);
+	let readError = $state<UiError | null>(cachedPanel?.readError ?? null);
 
 	let prLoading = $state(false);
-	let prLoaded = $state(false);
-	let prKey = '';
-	let prError = $state<string | null>(null);
+	let prLoaded = $state(cachedPanel?.prLoaded ?? false);
+	let prKey = cachedPanel?.prKey ?? '';
+	let prError = $state<string | null>(cachedPanel?.prError ?? null);
 
 	let running = $state<string | null>(null);
 	let actionError = $state<UiError | null>(null);
@@ -133,6 +179,25 @@
 	let openCommitApplied = '';
 	let olderCommit = $state<CommitInfo | null>(null);
 	let missingCommit = $state(false);
+
+	function rememberPanel(): void {
+		writePanelCache(panelCacheId, {
+			overview,
+			operationState,
+			diff,
+			pr,
+			capability,
+			lastCommit,
+			commits,
+			fallbackStatuses,
+			fallbackNumstat,
+			notGit,
+			readError,
+			prKey,
+			prLoaded,
+			prError
+		});
+	}
 
 	function findCommit(hash: string): CommitInfo | null {
 		const wanted = hash.toLowerCase();
@@ -235,6 +300,13 @@
 	let booted = false;
 	let localRequest = 0;
 	let branchToken = 0;
+	/** Firma dell'ultimo giro completo: un evento `fresh` con la stessa firma
+	 * aggiorna solo i file di lavoro dallo snapshot (PERF-020). */
+	let lastFullSignature: string | null = null;
+	/** Giro completo in corso: un evento leggero si accoda invece di annullarlo. */
+	let fullInFlight = false;
+	let fullAttempt = 0;
+	let pendingLightRefresh = false;
 	let observedHead: string | undefined;
 	// Cambia a ogni aggiornamento esplicito: il confronto ramo/base salta
 	// l'attesa dello store, come le altre sezioni della colonna.
@@ -381,17 +453,66 @@
 		return pathKey(target) === normalizedKey;
 	}
 
-	async function refreshLocal(force = false) {
+	/** `shared`: lo stato del repository e' quello gia' in `gitStateStore` (PERF-020). */
+	async function refreshLocal(force = false, shared = false) {
 		const target = projectPath;
 		if (!target) return;
 		if (!force && Date.now() - lastLocalAt < 1500) return;
+		const sharedSnapshot = shared ? gitStateStore.snapshotFor(target, backend.machine) : null;
+		const snapshotSignature = sharedSnapshot ? gitStateSignature(sharedSnapshot) : null;
+		// Un evento leggero durante un giro completo si accoda PRIMA di toccare
+		// `localRequest`: altrimenti annullerebbe il giro e la coda non
+		// ripartirebbe, lasciando diff e storia vuoti (PERF-020).
+		if (shared && fullInFlight) {
+			pendingLightRefresh = true;
+			return;
+		}
 		const request = ++localRequest;
 		const token = branchToken;
 		const isCurrent = () => request === localRequest && sameProject(target) && token === branchToken;
+		// Un evento `fresh` con ramo, cima, upstream, impronta refs/config e
+		// impronta locale uguali all'ultimo giro completo non puo' cambiare
+		// overview, diff o storia: i file di lavoro arrivano dallo snapshot,
+		// l'operazione in corso va riletta.
+		if (
+			shared &&
+			snapshotSignature !== null &&
+			lastFullSignature !== null &&
+			snapshotSignature === lastFullSignature
+		) {
+			refreshing = true;
+			try {
+				const ops = await api.operationState(target).catch(() => null);
+				if (!isCurrent()) return;
+				fallbackStatuses = null;
+				fallbackNumstat = null;
+				operationState = ops;
+				lastLocalAt = Date.now();
+			} finally {
+				if (isCurrent()) {
+					refreshing = false;
+					loading = false;
+					rememberPanel();
+				}
+			}
+			return;
+		}
+		const attempt = ++fullAttempt;
+		fullInFlight = true;
+		pendingLightRefresh = false;
+		lastFullSignature = null;
+		// L'overview si legge prima dello snapshot: la firma va confrontata
+		// prima e dopo il giro, per non attribuirle uno stato piu' nuovo.
+		const beforeSnapshot = gitStateStore.snapshotFor(target, backend.machine);
+		const signatureBefore = beforeSnapshot ? gitStateSignature(beforeSnapshot) : null;
 		refreshing = true;
 		try {
+			const project = projectForPath(target);
+			// Con `force` (gesto, sicurezza, cambio reale) l'overview si rilegge
+			// sempre: solo un mount o un evento possono riusare quella condivisa.
+			const sharedOverview = !force && project ? branchStore.freshOverviewFor(project) : null;
 			const [ov, ops] = await Promise.all([
-				api.overview(target),
+				sharedOverview ? Promise.resolve(sharedOverview) : api.overview(target),
 				api.operationState(target).catch(() => null)
 			]);
 			if (!isCurrent()) return;
@@ -399,8 +520,9 @@
 			operationState = ops;
 			notGit = false;
 			readError = null;
-			const state = await gitStateStore.load(target, { machine: backend.machine, force });
+			const state = await gitStateStore.load(target, { machine: backend.machine, force: force && !shared });
 			if (!isCurrent()) return;
+			const fullSignature = state ? gitStateSignature(state) : null;
 			if (state) {
 				fallbackStatuses = null;
 				fallbackNumstat = null;
@@ -439,6 +561,13 @@
 			if (openCommitHash && /^[0-9a-f]{7,40}$/i.test(openCommitHash) && openCommitKey() !== openCommitApplied) {
 				scheduleOpenCommit();
 			}
+			const afterSnapshot = gitStateStore.snapshotFor(target, backend.machine);
+			const signatureAfter = afterSnapshot ? gitStateSignature(afterSnapshot) : null;
+			lastFullSignature = fullSignature !== null &&
+				signatureBefore === fullSignature &&
+				signatureAfter === fullSignature
+				? fullSignature
+				: null;
 			lastLocalAt = Date.now();
 		} catch (error) {
 			if (!isCurrent()) return;
@@ -449,10 +578,19 @@
 			} else {
 				readError = failure;
 			}
+			lastFullSignature = null;
 		} finally {
 			if (isCurrent()) {
 				refreshing = false;
 				loading = false;
+				rememberPanel();
+			}
+			if (fullAttempt === attempt) {
+				fullInFlight = false;
+				if (pendingLightRefresh) {
+					pendingLightRefresh = false;
+					void refreshLocal(true, true);
+				}
 			}
 		}
 	}
@@ -494,15 +632,18 @@
 			prError = force ? uiError(error).text : null;
 		} finally {
 			if (key === prKey) prLoading = false;
+			rememberPanel();
 		}
 	}
 
-	async function refreshAll(force = true) {
-		await refreshLocal(force);
+	async function refreshAll(force = true, shared = false) {
+		await refreshLocal(force, shared);
 		await refreshPr(force);
 	}
 
 	async function refreshAllExplicit() {
+		const project = projectForPath(projectPath);
+		if (project) void branchStore.refresh(project, true);
 		await refreshAll(true);
 		changesRefreshToken += 1;
 	}
@@ -510,7 +651,7 @@
 	$effect(() => {
 		if (!projectPath || booted) return;
 		booted = true;
-		untrack(() => void refreshAll(true));
+		untrack(() => void refreshAll(false, true));
 
 		const poller = createGitSafetyPoller({
 			run: (reason) => {
@@ -524,10 +665,10 @@
 		document.addEventListener('visibilitychange', onVisibility);
 
 		const onGitRefresh = (event: Event) => {
-			const detail = (event as CustomEvent<{ projectPath?: string; machine?: string }>).detail;
+			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
 			if (detail?.machine && detail.machine !== backend.machine) return;
 			if (detail?.projectPath && !sameProject(detail.projectPath)) return;
-			void refreshLocal(true);
+			void refreshLocal(true, detail?.fresh);
 			void refreshPr(false);
 		};
 		window.addEventListener('git-status-refresh', onGitRefresh);
@@ -556,6 +697,7 @@
 		if (!observation.changed) return;
 		branchToken += 1;
 		localRequest += 1;
+		lastFullSignature = null;
 		const from = observation.from || m.gitcol_detached();
 		const to = observation.to || m.gitcol_detached();
 		branchChange = from === to ? null : { from, to };
@@ -901,6 +1043,10 @@
 		if (!branchName || running) return;
 		await perform('base', async () => {
 			await api.setBase(projectPath, branchName, ref);
+			// La base vive nella configurazione: l'overview condivisa e' vecchia
+			// finche' non si rilegge (PERF-020).
+			const project = projectForPath(projectPath);
+			if (project) void branchStore.refresh(project, true);
 			actionNotice = m.gitcol_base_set({ base: ref ?? m.gitcol_base_unknown() });
 		});
 	}

@@ -605,6 +605,12 @@ const RUN_STALE_MS = 20_000;
  *  ancora, non si insiste (D1: un avviso al massimo per evento). */
 const ACCESSORY_RETRY_MS = 15_000;
 
+/** PERF-020: raffica di richieste di refresh git dello stesso run. */
+const GIT_STATUS_REFRESH_DEBOUNCE_MS = 300;
+
+/** PERF-020: cadenza massima con cui si applicano i parziali dei tool fuori schermo. */
+const TOOL_UPDATE_FLUSH_MS = 500;
+
 function pause(ms: number): Promise<void> {
 	const { promise, resolve } = Promise.withResolvers<void>();
 	window.setTimeout(resolve, ms);
@@ -801,13 +807,17 @@ export class AgentSession {
 
 	subscribeRemoteChat(listener: (event: RemoteChatEvent) => void): () => void {
 		this.remoteChatListeners.add(listener);
+		// Una superficie remota legge anche i parziali dei tool: si applicano subito.
+		this.flushPendingToolUpdates();
 		// Una superficie remota chiede i progressi di questa chat: la
 		// sottoscrizione deve restare accesa anche a chat non visibile (C4).
 		if (this.remoteChatListeners.size === 1 && !this.viewVisible && this.isReady) {
 			this.applySubagentSubscription('vista remota');
 		}
+		this.paceStream();
 		return () => {
 			this.remoteChatListeners.delete(listener);
+			this.paceStream();
 			if (this.remoteChatListeners.size === 0 && !this.viewVisible && this.isReady) {
 				this.applySubagentSubscription('vista remota');
 			}
@@ -1478,8 +1488,27 @@ export class AgentSession {
 	private subagentEventSeq = 0;
 	private subagentRefresh: Promise<void> | null = null;
 	private subagentRefreshQueued = false;
+	/** Costo subagenti: una lettura IPC alla volta (PERF-020). */
+	private subagentCostRefresh: Promise<void> | null = null;
+	private subagentCostQueued = false;
 	/** La chat di questa sessione e' a schermo: vedi `setViewVisible`. */
 	private viewVisible = true;
+	/** La chat e' disegnata, anche se il cambio di vista non si e' ancora assestato. */
+	private onScreen = true;
+	/**
+	 * PERF-020: notifica `git-status-refresh` accorpata: edit/write, fine
+	 * turno e fine run dello stesso run producono una sola notifica.
+	 */
+	private gitStatusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	/**
+	 * PERF-020: parziali `tool_execution_update` di una chat non a schermo e
+	 * senza superfici remote: solo l'ultimo per tool, applicato ogni 500 ms o
+	 * subito quando qualcosa lo legge.
+	 */
+	private pendingToolUpdates = new Map<string, AgentToolResult>();
+	private pendingToolFlushTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Refresh dei contesti `wait` accorpato a un microtask. */
+	private waitContextsRefreshQueued = false;
 	/** Ricostruzione rinviata a fine run (compattazione a run vivo, S4-05). */
 	private rebuildAfterRun = false;
 	/** Run interrotto dall'utente: un `agent_end` tardivo non e' un turno finito. */
@@ -1995,6 +2024,11 @@ export class AgentSession {
 		// sessione appena chiusa e la ripresa non aprirebbe nulla.
 		this.opening = null;
 		this.openTarget = null;
+		// PERF-020: il testo e i parziali accumulati vanno applicati finche'
+		// streaming e abort sono ancora attivi.
+		this.deltaBatcher.flush();
+		this.flushPendingToolUpdates();
+		this.flushRefreshWaitContexts();
 		// La chiusura e' osservabile dagli effetti: si marca la sessione non
 		// pronta prima di invalidare l'analisi, altrimenti per un frame la coda
 		// risulterebbe libera e l'auto-dispatch potrebbe correre contro close().
@@ -2036,6 +2070,11 @@ export class AgentSession {
 		for (const timer of this.accessoryRetryTimers) window.clearTimeout(timer);
 		this.accessoryRetryTimers = [];
 		this.accessoryRetried.clear();
+		if (this.gitStatusRefreshTimer !== null) {
+			clearTimeout(this.gitStatusRefreshTimer);
+			this.gitStatusRefreshTimer = null;
+		}
+		this.discardPendingToolUpdates();
 		this.clearSubagentSubscriptionRetry();
 		// Il task in attesa dell'insediamento torna in coda: il suo testo vive
 		// solo nel prompt perduto (D2, ARCHITECTURE §5.3).
@@ -2045,7 +2084,6 @@ export class AgentSession {
 		// Analisi e domanda dedotta appartengono al transcript che si chiude:
 		// precedente e terrebbe sospeso l'auto-dispatch del progetto nuovo.
 		this.suggestions.invalidate();
-		this.deltaBatcher.clear();
 		this.resetProcessScopedState();
 		await this.client.close(replacing);
 	}
@@ -2464,6 +2502,76 @@ export class AgentSession {
 	}
 
 	/**
+	 * Ritmo del testo in arrivo (PERF-020): a schermo segue i frame, nascosta
+	 * si accumula. Chi guarda da un altro dispositivo conta come schermo.
+	 * Separato da `setViewVisible`, che aspetta l'assestamento: tornando sulla
+	 * chat il testo accumulato deve esserci gia' nel primo disegno.
+	 */
+	setOnScreen(onScreen: boolean): void {
+		if (this.onScreen === onScreen) return;
+		this.onScreen = onScreen;
+		if (onScreen) this.flushPendingToolUpdates();
+		this.paceStream();
+	}
+
+	private paceStream(): void {
+		this.deltaBatcher.setBackground(!this.onScreen && this.remoteChatListeners.size === 0);
+	}
+
+	/** PERF-020: accorpa le richieste di refresh git di un run in una sola notifica. */
+	private scheduleGitStatusRefresh(): void {
+		if (this.gitStatusRefreshTimer !== null) clearTimeout(this.gitStatusRefreshTimer);
+		this.gitStatusRefreshTimer = setTimeout(() => {
+			this.gitStatusRefreshTimer = null;
+			notifyGitStatusRefresh(this.cwd);
+		}, GIT_STATUS_REFRESH_DEBOUNCE_MS);
+	}
+
+	/** A fine run la notifica e' garantita subito, senza aspettare il timer. */
+	private flushGitStatusRefresh(): void {
+		if (this.gitStatusRefreshTimer !== null) {
+			clearTimeout(this.gitStatusRefreshTimer);
+			this.gitStatusRefreshTimer = null;
+		}
+		notifyGitStatusRefresh(this.cwd);
+	}
+
+	/** Serba solo l'ultimo parziale del tool; un solo timer per sessione. */
+	private queuePendingToolUpdate(toolCallId: string, partialResult: AgentToolResult): void {
+		this.pendingToolUpdates.set(toolCallId, partialResult);
+		if (this.pendingToolFlushTimer !== null) return;
+		this.pendingToolFlushTimer = setTimeout(() => {
+			this.pendingToolFlushTimer = null;
+			this.flushPendingToolUpdates();
+		}, TOOL_UPDATE_FLUSH_MS);
+	}
+
+	/** Applica i parziali in attesa letti dagli eventi o dal ritorno a schermo. */
+	private flushPendingToolUpdates(): void {
+		if (this.pendingToolFlushTimer !== null) {
+			clearTimeout(this.pendingToolFlushTimer);
+			this.pendingToolFlushTimer = null;
+		}
+		if (this.pendingToolUpdates.size === 0) return;
+		const pending = this.pendingToolUpdates;
+		for (const [toolCallId, result] of pending) {
+			const entry = this.toolEntries.get(toolCallId);
+			if (!entry) continue;
+			if (!entry.running && entry.result?.isError) continue;
+			entry.result = result;
+		}
+		pending.clear();
+	}
+
+	private discardPendingToolUpdates(): void {
+		if (this.pendingToolFlushTimer !== null) {
+			clearTimeout(this.pendingToolFlushTimer);
+			this.pendingToolFlushTimer = null;
+		}
+		this.pendingToolUpdates.clear();
+	}
+
+	/**
 	 * La chat e' a schermo (C4/S14-04). Con la chat non visibile i progressi
 	 * dei subagenti non servono a nessuno: la sottoscrizione passa a `off` e
 	 * non viaggia un solo frame di progresso. Al ritorno si ripristina il
@@ -2670,7 +2778,7 @@ export class AgentSession {
 		for (const id of Array.from(this.subagentTouchSeq.keys())) {
 			if (!seen.has(id)) this.subagentTouchSeq.delete(id);
 		}
-		this.refreshWaitContexts();
+		this.scheduleRefreshWaitContexts();
 	}
 
 	/**
@@ -2805,6 +2913,9 @@ export class AgentSession {
 			const shouldIgnoreStreamingResurrection =
 				state.isStreaming && !this.settle.running && !this.backgroundPending;
 			if (!shouldIgnoreStreamingResurrection) {
+				// PERF-020: uno snapshot che spegne lo stream non deve scartare
+				// l'ultimo testo ancora accumulato dalla chat nascosta.
+				if (!state.isStreaming) this.deltaBatcher.flush();
 				this.isStreaming = state.isStreaming;
 			}
 			if (!this.isStreaming && this.agentState === 'working' && !this.backgroundPending) {
@@ -3747,14 +3858,25 @@ export class AgentSession {
 			}
 
 			case 'tool_execution_update': {
-				const entry = typeof event.toolCallId === 'string' ? this.toolEntries.get(event.toolCallId) : undefined;
+				const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : null;
+				const entry = toolCallId ? this.toolEntries.get(toolCallId) : undefined;
 				if (!entry || !event.partialResult) return;
 				if (!entry.running && entry.result?.isError) return;
+				// PERF-020: nessuno guarda la chat: si tiene l'ultimo parziale e si
+				// applica al massimo ogni 500 ms, mai fuori ordine col suo tool.
+				if (toolCallId && !this.onScreen && this.remoteChatListeners.size === 0) {
+					this.queuePendingToolUpdate(toolCallId, event.partialResult);
+					return;
+				}
 				entry.result = event.partialResult;
 				return;
 			}
 
 			case 'tool_execution_end': {
+				this.flushPendingToolUpdates();
+				// PERF-020: una wait chiusa nello stesso giro di un progresso
+				// deve ricevere l'ultimo contesto prima di essere chiusa.
+				this.flushRefreshWaitContexts();
 				const entry = typeof event.toolCallId === 'string' ? this.toolEntries.get(event.toolCallId) : undefined;
 				if (entry) {
 					if (event.result && (!entry.result || !entry.result.isError)) entry.result = event.result;
@@ -3765,7 +3887,7 @@ export class AgentSession {
 					// `refreshWaitContexts` scandivano tutte le card del run.
 					if (typeof event.toolCallId === 'string') this.toolEntries.delete(event.toolCallId);
 					this.backgroundJobs = observeSessionJobs(this.backgroundJobs, entry.toolName, entry.args, entry.result?.details);
-					this.refreshWaitContexts();
+					this.scheduleRefreshWaitContexts();
 					this.publishRemoteEntry(entry);
 				}
 				if (
@@ -3773,7 +3895,7 @@ export class AgentSession {
 					(entry.toolName === 'edit' || entry.toolName === 'write') &&
 					entry.result?.isError !== true
 				) {
-					notifyGitStatusRefresh(this.cwd);
+					this.scheduleGitStatusRefresh();
 				}
 				if (entry?.toolName === 'ask' && this.streamAsk?.toolCallId === event.toolCallId) {
 					this.clearStreamAsk();
@@ -3812,6 +3934,7 @@ export class AgentSession {
 				return;
 
 			case 'agent_end': {
+				this.flushPendingToolUpdates();
 				// `abortedRun` copre l'`agent_end` tardivo: dopo lo Stop la rete a
 				// 2,5 s spegne `isAborting`, e il turno chiuso un istante dopo
 				// sarebbe stato contato come concluso (analisi post-turno,
@@ -3850,7 +3973,7 @@ export class AgentSession {
 				this.noteGoalAttemptEnd(wasAborting);
 				void this.reconcile();
 				this.captureAssistantActivity();
-				notifyGitStatusRefresh(this.cwd);
+				this.flushGitStatusRefresh();
 				if (!wasAborting) this.captureHeadsUp();
 				if (!this.pendingUi && !wasAborting) {
 					this.suggestions.notifyTurnEnd();
@@ -3866,6 +3989,7 @@ export class AgentSession {
 			// omp 18.8+: la sessione e' quieta, nulla la risveglera'. E' qui, non
 			// su `agent_end`, che il lavoro e' davvero finito.
 			case 'session_settled': {
+				this.flushPendingToolUpdates();
 				this.isStreaming = false;
 				this.isCompacting = false;
 				this.settle = settleOnSessionSettled();
@@ -3899,6 +4023,7 @@ export class AgentSession {
 				this.markWorking();
 				return;
 			case 'turn_end':
+				this.flushPendingToolUpdates();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
 				this.isCompacting = false;
@@ -3908,7 +4033,7 @@ export class AgentSession {
 				this.scheduleRunWatch();
 				void this.reconcile();
 				this.captureAssistantActivity();
-				notifyGitStatusRefresh(this.cwd);
+				this.scheduleGitStatusRefresh();
 				return;
 
 			case 'notice': {
@@ -4306,6 +4431,8 @@ export class AgentSession {
 			}
 
 			case 'studio_error': {
+				this.flushPendingToolUpdates();
+				this.flushRefreshWaitContexts();
 				this.resetDictationState();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
 				this.endAborting();
@@ -4342,6 +4469,8 @@ export class AgentSession {
 
 			case 'error':
 			case 'agent_error': {
+				this.flushPendingToolUpdates();
+				this.flushRefreshWaitContexts();
 				const msg =
 					typeof event.error === 'string'
 						? event.error
@@ -4388,6 +4517,8 @@ export class AgentSession {
 			}
 
 			case 'studio_exit': {
+				this.flushPendingToolUpdates();
+				this.flushRefreshWaitContexts();
 				this.clearPrewalkState();
 				const code = typeof event.code === 'number' ? event.code : null;
 				const stderr = Array.isArray(event.stderr)
@@ -4637,7 +4768,7 @@ export class AgentSession {
 			case 'subagent-result': {
 				if (live) this.reconcileSubagentsFromJobs(classified.jobs);
 				this.backgroundJobs = finishSessionJobs(this.backgroundJobs, classified.jobs);
-				this.refreshWaitContexts();
+				this.scheduleRefreshWaitContexts();
 				return {
 					id: this.nextEntryId++,
 					kind: 'subagent-result',
@@ -4777,6 +4908,7 @@ export class AgentSession {
 	/** Il lavoro in background e' finito: lo stato torna quello di un turno concluso. */
 	private onSettled() {
 		this.stopSettlePoll();
+		this.deltaBatcher.flush();
 		this.isStreaming = false;
 		this.isCompacting = false;
 		if (this.agentState === 'working') this.agentState = this.resolveSettledState();
@@ -4911,6 +5043,7 @@ export class AgentSession {
 		this.subagentRefreshQueued = false;
 		this.appliedSubagentSubscription = null;
 		this.clearSubagentSubscriptionRetry();
+		this.discardPendingToolUpdates();
 		this.backgroundJobs = [];
 		this.applyRunActivity(runActivityReset(this.runActivity, Date.now()));
 		this.lastLocalHandoffRevision = ++this.stateRevision;
@@ -5198,18 +5331,42 @@ export class AgentSession {
 		// spread lo lascerebbe appeso, quindi si prende dal progress quando c'e'.
 		else {
 			const current = this.subagents[existing];
-			this.subagents[existing] = {
-				...current,
-				...progress,
-				retryState: payload.progress ? progress.retryState : current.retryState,
-				id: key
-			};
+			// PERF-020: si muta l'oggetto reattivo gia' in `subagents` e si
+			// toccano solo i campi cambiati; niente nuova istanza da proxare.
+			const target = current as unknown as Record<string, unknown>;
+			for (const field of Object.keys(progress) as (keyof AgentProgress)[]) {
+				if (field === 'id' || field === 'retryState') continue;
+				const value = progress[field];
+				if (target[field as string] === value) continue;
+				target[field as string] = value;
+			}
+			const retryState = payload.progress ? progress.retryState : current.retryState;
+			if (current.retryState !== retryState) current.retryState = retryState;
+			if (current.id !== key) current.id = key;
 		}
-		this.refreshWaitContexts();
+		this.scheduleRefreshWaitContexts();
 
 		if (progress.status === 'completed' || progress.status === 'failed' || progress.status === 'aborted') {
 			void this.refreshSubagentCost();
 		}
+	}
+
+	/** PERF-020: un frame di progresso aggiorna al piu' una volta le card `wait`. */
+	private scheduleRefreshWaitContexts(): void {
+		if (this.waitContextsRefreshQueued) return;
+		this.waitContextsRefreshQueued = true;
+		queueMicrotask(() => {
+			if (!this.waitContextsRefreshQueued) return;
+			this.waitContextsRefreshQueued = false;
+			this.refreshWaitContexts();
+		});
+	}
+
+	/** Scarica subito un refresh `wait` in attesa prima di chiudere o fermare una card. */
+	private flushRefreshWaitContexts(): void {
+		if (!this.waitContextsRefreshQueued) return;
+		this.waitContextsRefreshQueued = false;
+		this.refreshWaitContexts();
 	}
 
 	/** Aggiorna solo le identita gia presenti nell'attesa; a fine chiamata il contesto resta congelato. */
@@ -6921,13 +7078,17 @@ export class AgentSession {
 
 	async abort() {
 		if (this.isCompacting && !this.isStreaming) return this.stopCompaction();
+		// PERF-020: il testo accorpato di una chat nascosta e i parziali dei tool
+		// vanno applicati prima di spegnere lo streaming o alzare l'abort.
+		this.deltaBatcher.flush();
+		this.flushPendingToolUpdates();
+		this.flushRefreshWaitContexts();
 		// 1. Notifica lo stato di interruzione e blocca l'accettazione di nuovi delta/messaggi
 		this.isAborting = true;
 		this.abortedRun = true;
 		this.suggestions.invalidate();
 		this.turnStartedAt = null;
 		this.isCompacting = false;
-		this.deltaBatcher.clear();
 		this.clearStreamAsk();
 
 		if (this.assistantEntry) {
@@ -7007,6 +7168,10 @@ export class AgentSession {
 	 * Fase 2 dell'escalation: forza l'arresto immediato del processo e dell'albero dei figli (SIGKILL).
 	 */
 	async forceKill() {
+		// PERF-020: come per abort(), si applica prima il testo accorpato.
+		this.deltaBatcher.flush();
+		this.flushPendingToolUpdates();
+		this.flushRefreshWaitContexts();
 		this.clearPrewalkState();
 		this.endAborting();
 		this.abortedRun = true;
@@ -7015,7 +7180,6 @@ export class AgentSession {
 		this.isCompacting = false;
 		this.agentState = 'idle';
 		this.suggestions.invalidate();
-		this.deltaBatcher.clear();
 		this.clearStreamAsk();
 
 		if (this.assistantEntry) {
@@ -7316,6 +7480,8 @@ export class AgentSession {
 	private resetLiveSessionState(): void {
 		this.plan.onSessionReset();
 		this.clearNativeLoop();
+		// PERF-020: svuota l'accumulo prima di spegnere lo streaming o azzerare le voci.
+		this.deltaBatcher.flush();
 		// Un cambio di sessione non e' un inizio di lavoro sulla destinazione: le
 		// prese in carico appese si tolgono qui, senza aspettare la scadenza.
 		for (const id of this.pendingPromptFeedback) machineFeedback.release(id);
@@ -7325,6 +7491,7 @@ export class AgentSession {
 		this.entries = [];
 		this.clearGuidedGoal();
 		this.toolEntries.clear();
+		this.discardPendingToolUpdates();
 		this.clearStreamAsk();
 		this.assistantEntry = null;
 		this.activeAssistantId = null;
@@ -8577,16 +8744,34 @@ export class AgentSession {
 	/**
 	 * Legge via IPC il costo totale sostenuto dai subagenti scansionando i transcript su disco.
 	 */
-	async refreshSubagentCost() {
-		const file = this.sessionFile;
-		if (!file) return;
+	async refreshSubagentCost(): Promise<void> {
+		// PERF-020: una lettura in volo non si sovrappone; pero' l'ultima
+		// richiesta arrivata nel frattempo fa un giro in piu' sul file corrente.
+		if (this.subagentCostRefresh) {
+			this.subagentCostQueued = true;
+			return this.subagentCostRefresh;
+		}
+		if (!this.sessionFile) return;
+		const { promise: pending, resolve: done } = Promise.withResolvers<void>();
+		this.subagentCostRefresh = pending;
 		try {
-			const cost = await this.invoke<number>('session_subagent_cost', { sessionFile: file });
-			if (typeof cost === 'number' && Number.isFinite(cost)) {
-				this.subagentCost = cost;
-			}
-		} catch (error) {
-			console.warn('Errore lettura costo subagenti:', error);
+			do {
+				this.subagentCostQueued = false;
+				const file: string | null = this.sessionFile;
+				if (!file) break;
+				try {
+					const cost = await this.invoke<number>('session_subagent_cost', { sessionFile: file });
+					// Una risposta per una sessione diversa da quella corrente non vale.
+					if (this.sessionFile === file && typeof cost === 'number' && Number.isFinite(cost)) {
+						this.subagentCost = cost;
+					}
+				} catch (error) {
+					console.warn('Errore lettura costo subagenti:', error);
+				}
+			} while (this.subagentCostQueued);
+		} finally {
+			this.subagentCostRefresh = null;
+			done();
 		}
 	}
 

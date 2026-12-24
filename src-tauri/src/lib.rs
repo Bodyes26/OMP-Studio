@@ -44,7 +44,7 @@ use github::{
 pub mod process_tree;
 use process_tree::{lane_processes_list, lane_processes_stop};
 mod previews;
-use previews::{preview_file_mtime, studio_preview_ack};
+use previews::{file_stat_many, preview_file_mtime, studio_preview_ack};
 mod pty;
 use pty::{
     pty_close, pty_force_kill, pty_open, pty_resize, pty_session_info, pty_write, PtyManager,
@@ -663,6 +663,7 @@ pub fn run() {
             studio_preview_ack,
             save_diagram,
             preview_file_mtime,
+            file_stat_many,
             design::design_overview,
             design::design_history,
             design::design_files,

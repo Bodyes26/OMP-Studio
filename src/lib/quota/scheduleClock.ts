@@ -27,6 +27,8 @@ export interface ScheduleClockEnv {
 export interface ScheduleClock {
 	/** Giro immediato, per esempio dopo una modifica della coda. */
 	tick: (reason?: ScheduleTickReason) => void;
+	/** Accende/spegne il passo periodico; fuoco e visibilita' restano ascoltati. */
+	setActive: (active: boolean) => void;
 	dispose: () => void;
 }
 
@@ -38,10 +40,13 @@ export function isWakeGap(previous: number, now: number, intervalMs = SCHEDULE_T
 export function createScheduleClock(
 	env: ScheduleClockEnv,
 	onTick: (now: number, reason: ScheduleTickReason) => void,
-	intervalMs = SCHEDULE_TICK_MS
+	intervalMs = SCHEDULE_TICK_MS,
+	initiallyActive = true
 ): ScheduleClock {
 	let last = env.now();
 	let disposed = false;
+	let active = initiallyActive;
+	let handle: unknown = null;
 
 	const tick = (reason: ScheduleTickReason) => {
 		if (disposed) return;
@@ -51,20 +56,40 @@ export function createScheduleClock(
 		onTick(now, effective);
 	};
 
-	const handle = env.setInterval(() => tick('interval'), intervalMs);
+	const startInterval = () => {
+		if (handle === null && !disposed) handle = env.setInterval(() => tick('interval'), intervalMs);
+	};
+	const stopInterval = () => {
+		if (handle === null) return;
+		env.clearInterval(handle);
+		handle = null;
+	};
+	if (active) {
+		startInterval();
+	}
 	const unlisten = [
 		env.listen?.('focus', () => tick('focus')),
 		env.listen?.('visible', () => tick('visible'))
 	].filter((fn): fn is () => void => typeof fn === 'function');
-
-	tick('start');
+	if (active) tick('start');
 
 	return {
 		tick: (reason = 'manual') => tick(reason),
+		setActive: (value: boolean) => {
+			if (disposed || active === value) return;
+			active = value;
+			if (active) {
+				// Riacceso dopo una pausa: il buco non e' standby del sistema.
+				last = env.now();
+				startInterval();
+			} else {
+				stopInterval();
+			}
+		},
 		dispose: () => {
 			if (disposed) return;
 			disposed = true;
-			env.clearInterval(handle);
+			stopInterval();
 			for (const fn of unlisten) fn();
 		}
 	};

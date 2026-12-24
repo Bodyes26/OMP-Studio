@@ -235,10 +235,19 @@
 		// Dipende solo da cio' che cambia davvero l'elenco delle chiuse.
 		void project.id;
 		void closedSignature;
-		const path = project.canonicalProjectPath;
+		void project.canonicalProjectPath;
 		void project.labDraft;
 		untrack(() => {
 			void reloadClosed();
+		});
+	});
+
+	$effect(() => {
+		// Il diff Git dipende dalla cartella del progetto, non dall'elenco
+		// delle corsie chiuse: chiuderne una non deve chiedere lo stato diff (PERF-020).
+		void project.id;
+		const path = project.canonicalProjectPath;
+		untrack(() => {
 			if (path) void gitDiffStore.load(path);
 		});
 	});

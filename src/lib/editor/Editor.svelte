@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
+	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { selectionRail } from '#lib/ui/selectionRail.ts';
 	import { revealEase } from '#lib/agent/motion.ts';
@@ -23,6 +23,19 @@
 		type ReadingShift
 	} from './monaco';
 	import { classifyFileReadFailure, decideFileReload } from './fileReloadDecision';
+	import { isStatBatchUnsupportedError, planFreshness } from './workspaceCachePolicy';
+	import {
+		capWorkspaceFiles,
+		pruneWorkspaceCaches,
+		workspaceCacheForKey,
+		workspaceCacheFor,
+		workspaceFileKey as fileKey,
+		type FileLoadError,
+		type FileState,
+		type ViewMode,
+		type WorkspaceCache
+	} from './workspaceCache.svelte.ts';
+	import type { PreviewFileStamp } from '#lib/prototype/focusReload.ts';
 	import { languageForFile } from './languages';
 	import type { EditorDiffRequest } from './editorDiffRequest';
 	import { LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
@@ -50,7 +63,8 @@
 	import { IS_MAC, REVEAL_LABEL } from '#lib/utils/platform.ts';
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
-	import { getDirtyFilesForProject, registerEditorDirty, registerEditorSaveAll } from './editorActivity.svelte.ts';
+	import { registerEditorDirty, registerEditorSaveAll } from './editorActivity.svelte.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import {
 		IconCheck,
 		IconChevronLeft,
@@ -109,66 +123,51 @@
 		return ['html', 'htm', 'jsx', 'tsx'].includes(path.split('.').pop()?.toLowerCase() || '');
 	}
 
-	type FileLoadError = 'too_large' | 'binary' | 'generic' | 'deleted' | 'unverified';
-
-	interface FileState {
-		initialContent: string;
-		gitHeadContent: string | null;
-		currentText: string;
-		decorationIds: string[];
-		checkAfterSave?: boolean;
-	}
-
-	/** `code` mostra solo Monaco, `split` Monaco piu' anteprima, `preview` solo
-	 *  l'anteprima. Vale solo per i tipi con anteprima (markdown, SVG). */
-	type ViewMode = 'code' | 'split' | 'preview';
-
-	const fileStates = new Map<string, FileState>();
 	const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'bmp', 'ico'];
 
 	let editorRoot = $state<HTMLElement>();
 	let container = $state<HTMLElement>();
 	let diffContainer = $state<HTMLElement>();
 	let splitContainer = $state<HTMLElement>();
-	// I modelli Monaco sopravvivono allo smontaggio della superficie.
-	// Anche una scheda in secondo piano va protetta prima di riattivarla.
-	const mountedRoot = untrack(() => projectPath);
-	let dirtyFiles = $state<Record<string, boolean>>(Object.fromEntries(
-		getDirtyFilesForProject(mountedRoot).map(path => [fileKey(mountedRoot, path), true])
-	));
-	/** TM-9: `file_write` in corso per scheda; il segno resta finche' non risolve. */
-	let savingFiles = $state<Record<string, boolean>>({});
-	let diskConflicts = $state<Record<string, { diskContent: string }>>({});
-	/** Schede con contenuto in memoria ma stato su disco non verificabile (EXT-011). */
-	let unverifiedFiles = $state<Record<string, boolean>>({});
+	// Lo stato per-file vive in una cache di modulo per radice workspace
+	// (PERF-020): il ritorno su una corsia o un progetto riusa contenuto,
+	// HEAD, decorazioni e vista, e verifica solo le impronte su disco.
+	let workspace = $derived(workspaceCacheFor(backend.machine, projectPath));
+
+	// L'espulsione scrive stato reattivo: resta fuori dalla derivazione e dal
+	// tracciamento (PERF-020).
+	$effect(() => {
+		const keepKey = workspace.key;
+		untrack(() => pruneWorkspaceCaches(keepKey));
+	});
 	/** Spostamenti da mostrare, per scheda: quello di un file in secondo piano
 	 *  aspetta che lo si guardi (EDC-002). */
-	let readingShifts = $state<Record<string, ReadingShift>>({});
 	const SHIFT_NOTICE_MS = 6000;
 
 	function noteShift(key: string, shift: ReadingShift | null) {
 		if (!shift) return;
 		// Piu' modifiche di fila: conta lo spostamento complessivo.
-		const delta = (readingShifts[key]?.delta ?? 0) + shift.delta;
-		const removed = shift.removed ?? readingShifts[key]?.removed ?? null;
-		const { [key]: _, ...rest } = readingShifts;
-		readingShifts = delta !== 0 || removed ? { ...rest, [key]: { delta, removed } } : rest;
+		const ws = workspaceCacheForKey(backend.machine, key);
+		const delta = (ws.readingShifts[key]?.delta ?? 0) + shift.delta;
+		const removed = shift.removed ?? ws.readingShifts[key]?.removed ?? null;
+		const { [key]: _, ...rest } = ws.readingShifts;
+		ws.readingShifts = delta !== 0 || removed ? { ...rest, [key]: { delta, removed } } : rest;
 	}
 
-	const activeShift = $derived(filePath ? (readingShifts[fileKey(projectPath, filePath)] ?? null) : null);
+	const activeShift = $derived(filePath ? (workspace.readingShifts[fileKey(projectPath, filePath)] ?? null) : null);
 
 	$effect(() => {
 		if (!activeShift || !filePath) return;
+		const ws = workspace;
 		const key = fileKey(projectPath, filePath);
 		const timer = setTimeout(() => {
-			const { [key]: _, ...rest } = readingShifts;
-			readingShifts = rest;
+			const { [key]: _, ...rest } = ws.readingShifts;
+			ws.readingShifts = rest;
 		}, SHIFT_NOTICE_MS);
 		return () => clearTimeout(timer);
 	});
 
 	let saveError = $state<string | null>(null);
-	let loadErrors = $state<Record<string, FileLoadError>>({});
 	let loadedKey: string | null = null;
 	let requestedKey: string | null = null;
 	let handledOpenFileRequest = 0;
@@ -197,6 +196,21 @@
 	let currentText = $state('');
 	let diffEditorInstance: any = null;
 	let editor: any = null;
+	// Ultima dimensione con cui Monaco e' stato misurato: un layout chiesto
+	// senza cambio di dimensione e' solo lavoro inutile (PERF-020).
+	let laidOutWidth = -1;
+	let laidOutHeight = -1;
+
+	function layoutEditorIfSizeChanged() {
+		if (!editor || !container) return;
+		const width = container.clientWidth;
+		const height = container.clientHeight;
+		if (width < 2 || height < 2) return;
+		if (width === laidOutWidth && height === laidOutHeight) return;
+		laidOutWidth = width;
+		laidOutHeight = height;
+		editor.layout({ width, height });
+	}
 
 	let splitPercent = $state(50);
 	let isResizing = $state(false);
@@ -213,18 +227,13 @@
 		return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 	}
 
-	let isDirty = $derived(filePath ? dirtyFiles[fileKey(projectPath, filePath)] === true : false);
+	let isDirty = $derived(filePath ? workspace.dirtyFiles[fileKey(projectPath, filePath)] === true : false);
 	let isImage = $derived(filePath ? isImageFile(filePath) : false);
 	let isPdf = $derived(filePath ? isPdfFile(filePath) : false);
 	let isSvg = $derived(filePath ? filePath.split('.').pop()?.toLowerCase() === 'svg' : false);
 	let isMarkdown = $derived(filePath ? ['md', 'markdown'].includes(filePath.split('.').pop()?.toLowerCase() || '') : false);
 	let isMermaid = $derived(filePath ? isMermaidFileName(filePath) : false);
 
-	// Vista scelta per file: la chiave e' fileKey, non il path, cosi' due
-	// progetti con lo stesso file relativo non si sovrascrivono la scelta.
-	// Vive fuori da FileState perche' sopravvive al caricamento e serve anche
-	// prima che il contenuto sia arrivato.
-	let viewModes = $state<Record<string, ViewMode>>({});
 	let tabsTrackEl = $state<HTMLElement | null>(null);
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
@@ -238,23 +247,33 @@
 	let activeFileError = $derived.by<FileLoadError | null>(() => {
 		if (!filePath || !projectPath) return null;
 		const key = fileKey(projectPath, filePath);
-		const error = loadErrors[key] ?? null;
+		const error = workspace.loadErrors[key] ?? null;
 		// Una scheda mai caricata con la lettura impossibile resta un errore:
 		// senza contenuto in memoria non c'e' niente da mostrare al posto suo.
 		// Se invece il file era gia' aperto (macchina spenta dopo) la scheda
 		// resta com'e' e l'avviso vive nella banda sopra l'editor (F11-E3).
-		if (error === 'unverified' && !fileStates.has(key)) return 'unverified';
+		if (error === 'unverified' && !workspace.files.has(key)) return 'unverified';
 		return error === 'unverified' ? null : error;
 	});
 	let activeFileUnverified = $derived.by(() => {
 		if (!filePath || !projectPath) return false;
 		const key = fileKey(projectPath, filePath);
-		return loadErrors[key] === 'unverified' || unverifiedFiles[key] === true;
+		return workspace.loadErrors[key] === 'unverified' || workspace.unverifiedFiles[key] === true;
 	});
 	let viewMode = $derived.by<ViewMode>(() => {
 		if (!filePath || !previewCapable) return 'code';
-		return viewModes[fileKey(projectPath, filePath)] ?? 'split';
+		return workspace.viewModes[fileKey(projectPath, filePath)] ?? 'split';
 	});
+	// Un file testuale e' l'unico che vuole Monaco: codice, split, anteprima e
+	// diff condividono lo stesso host sempre nel DOM, cosi' cambiare vista o
+	// corsia non distrugge l'istanza (PERF-020).
+	let textFileView = $derived(
+		Boolean(filePath) && !isPdf && !isImage && (showDiff || !activeFileError)
+	);
+	let monacoHidden = $derived(
+		!textFileView || showDiff || (previewCapable && viewMode === 'preview')
+	);
+	let monacoSplit = $derived(textFileView && !showDiff && previewCapable && viewMode === 'split');
 	let markdownTokens = $derived(isMarkdown && viewMode !== 'code' ? lexMarkdown(currentText) : []);
 	let mermaidSvg = $state('');
 	let mermaidError = $state<string | null>(null);
@@ -295,7 +314,7 @@
 		if (!projectPath) return [];
 		const prefix = `${projectPath}\u0000`;
 		const paths: string[] = [];
-		for (const [key, dirty] of Object.entries(dirtyFiles)) {
+		for (const [key, dirty] of Object.entries(workspace.dirtyFiles)) {
 			if (dirty && key.startsWith(prefix)) {
 				paths.push(key.slice(prefix.length));
 			}
@@ -308,71 +327,93 @@
 		onDirtyFilesChange?.(paths);
 	});
 
-	const knownFilesByProject = new Map<string, Set<string>>();
-
-	$effect(() => {
-		const currentProject = projectPath;
-		const currentPaths = filePaths;
-		if (!currentProject) return;
-
-		const currentSet = new Set<string>(currentPaths);
-		const prefix = `${currentProject}\u0000`;
-
-		// Smaltisce fileState, vista, errori e modelli Monaco dei file di questo progetto non piu' in filePaths
-		for (const key of Array.from(fileStates.keys())) {
-			if (key.startsWith(prefix)) {
-				const path = key.slice(prefix.length);
-				if (!currentSet.has(path)) {
-					fileStates.delete(key);
-					delete loadErrors[key];
-					delete diskConflicts[key];
-					delete unverifiedFiles[key];
-					clearDirty(key);
-					clearViewMode(key);
-					disposeFileModel(joinProjectPath(currentProject, path));
-				}
-			}
-		}
-		for (const key of Object.keys(loadErrors)) {
-			if (key.startsWith(prefix)) {
-				const path = key.slice(prefix.length);
-				if (!currentSet.has(path)) {
-					delete loadErrors[key];
-				}
-			}
-		}
-
-		const prev = knownFilesByProject.get(currentProject);
-		if (prev) {
-			for (const oldFile of prev) {
-				if (!currentSet.has(oldFile)) {
-					disposeFileModel(joinProjectPath(currentProject, oldFile));
-				}
-			}
-		}
-		knownFilesByProject.set(currentProject, currentSet);
-	});
 	const editorOwnerId = `editor:${crypto.randomUUID()}`;
 
-	// Mantiene l'insieme dei percorsi osservati allineato alle tab attualmente aperte (EXT-011)
+	// Mantiene l'insieme dei percorsi osservati allineato alle tab attualmente aperte (EXT-011).
+	// Dipende solo dall'elenco: aprire o chiudere una scheda non rilegge le altre (PERF-020).
 	$effect(() => {
 		const currentProject = projectPath;
-		const currentPaths = filePaths;
-		if (!currentProject || currentPaths.length === 0) {
+		if (!currentProject || filePaths.length === 0) {
 			void invoke('file_watch_set', { owner: editorOwnerId, paths: [] });
 			return;
 		}
-		const absPaths = currentPaths.map((p: string) => joinProjectPath(currentProject, p));
+		const absPaths = filePaths.map((p: string) => joinProjectPath(currentProject, p));
 		void invoke('file_watch_set', { owner: editorOwnerId, paths: absPaths });
+	});
 
-		// All'attivazione del progetto, verifica le modifiche su disco per tutte le tab in cache (EXT-011)
-		for (const p of currentPaths) {
-			const key = fileKey(currentProject, p);
-			const cached = fileStates.get(key);
-			if (cached) {
-				void syncFileFromDisk(currentProject, p, key, cached);
+	type FileStampRow = PreviewFileStamp & { rel: string };
+
+	/**
+	 * Impronte in un solo comando. `null` se la macchina non conosce
+	 * `file_stat_many` (versione precedente, R-MI-10) o la chiamata fallisce:
+	 * il chiamante ripiega sulla lettura dei file come prima.
+	 */
+	async function statFiles(
+		project: string,
+		rels: string[]
+	): Promise<Record<string, PreviewFileStamp> | null> {
+		const ws = workspaceCacheFor(backend.machine, project);
+		if (!ws.statBatchSupported) return null;
+		const out: Record<string, PreviewFileStamp> = Object.create(null);
+		if (rels.length === 0) return out;
+		try {
+			const rows = await invoke<FileStampRow[]>('file_stat_many', { projectPath: project, rels });
+			for (const row of rows) {
+				out[row.rel] = { exists: row.exists, modified: row.modified, size: row.size };
+			}
+			return out;
+		} catch (error) {
+			// Niente errori a schermo: il chiamante ripiega sulla lettura. Solo
+			// un comando sconosciuto/non instradabile si disattiva per sempre:
+			// un errore di rete o temporaneo si ritenta al giro successivo.
+			if (isStatBatchUnsupportedError(error)) ws.statBatchSupported = false;
+			return null;
+		}
+	}
+
+	async function statFile(project: string, rel: string): Promise<PreviewFileStamp | null> {
+		const stamps = await statFiles(project, [rel]);
+		return stamps && Object.hasOwn(stamps, rel) ? stamps[rel] : null;
+	}
+
+	/**
+	 * Una sola stat batch per le tab in cache: solo i file con impronta
+	 * cambiata vengono riletti (PERF-020, EXT-011). Se la stat non riesce si
+	 * torna alla verifica per file_read, cosi' gli avvisi «non verificabile»
+	 * restano quelli di prima.
+	 */
+	async function refreshCachedFiles(project: string) {
+		const ws = workspaceCacheFor(backend.machine, project);
+		const paths = untrack(() => [...filePaths]);
+		const cached = paths
+			.map((path) => ({ path, key: fileKey(project, path) }))
+			.filter((entry) => ws.files.has(entry.key));
+		if (cached.length === 0) return;
+		const entries = cached.map((entry) => ({
+			key: entry.path,
+			stamp: ws.files.get(entry.key)?.stamp ?? null
+		}));
+		const stamps = await statFiles(project, cached.map((entry) => entry.path));
+		const stale = new Set(planFreshness(entries, stamps));
+		for (const entry of cached) {
+			const state = ws.files.get(entry.key);
+			if (!state) continue;
+			const stamp = stamps && Object.hasOwn(stamps, entry.path) ? stamps[entry.path] : null;
+			if (stale.has(entry.path)) {
+				void syncFileFromDisk(project, entry.path, entry.key, state, stamp);
+			} else if (stamp) {
+				state.stamp = stamp;
 			}
 		}
+	}
+
+	// La freschezza segue l'attivazione di progetto/corsia e della scheda
+	// attiva, non l'elenco delle tab (PERF-020).
+	$effect(() => {
+		const currentProject = projectPath;
+		void filePath;
+		if (!currentProject) return;
+		void refreshCachedFiles(currentProject);
 	});
 
 	let unlistenFileChanged: UnlistenFn | null = null;
@@ -405,11 +446,7 @@
 		let unlisten: UnlistenFn | null = null;
 		void backend.listenResync(() => {
 			if (!active) return;
-			for (const file of filePaths) {
-				const key = fileKey(projectPath, file);
-				const cached = fileStates.get(key);
-				if (cached) void syncFileFromDisk(projectPath, file, key, cached);
-			}
+			void refreshCachedFiles(projectPath);
 		}).then((cleanup) => {
 			if (active) unlisten = cleanup;
 			else cleanup();
@@ -421,24 +458,77 @@
 	});
 
 	/** Toglie il segno «non verificabile» dopo una lettura riuscita (EXT-011). */
-	function clearUnverified(targetKey: string) {
-		if (!unverifiedFiles[targetKey] && loadErrors[targetKey] !== 'unverified') return;
-		if (unverifiedFiles[targetKey]) {
-			const { [targetKey]: _, ...remaining } = unverifiedFiles;
-			unverifiedFiles = remaining;
+	function clearUnverified(ws: WorkspaceCache, targetKey: string) {
+		if (!ws.unverifiedFiles[targetKey] && ws.loadErrors[targetKey] !== 'unverified') return;
+		if (ws.unverifiedFiles[targetKey]) {
+			const { [targetKey]: _, ...remaining } = ws.unverifiedFiles;
+			ws.unverifiedFiles = remaining;
 		}
-		if (loadErrors[targetKey] === 'unverified') {
-			const { [targetKey]: _, ...remaining } = loadErrors;
-			loadErrors = remaining;
+		if (ws.loadErrors[targetKey] === 'unverified') {
+			const { [targetKey]: _, ...remaining } = ws.loadErrors;
+			ws.loadErrors = remaining;
 		}
 	}
 
-	async function syncFileFromDisk(project: string, targetPath: string, targetKey: string, state: FileState) {
+	/**
+	 * Deduplica le sync concorrenti per la stessa scheda (PERF-020): una
+	 * richiesta che arriva mentre una lettura e' in volo ne chiede una sola
+	 * ripetuta dopo, con lo stato piu' recente.
+	 */
+	function syncFileFromDisk(
+		project: string,
+		targetPath: string,
+		targetKey: string,
+		state: FileState,
+		knownStamp: PreviewFileStamp | null = null
+	): Promise<void> {
+		const ws = workspaceCacheFor(backend.machine, project);
+		if (ws.files.get(targetKey) !== state) return Promise.resolve();
+		const request = { path: targetPath, stamp: knownStamp };
+		const inFlight = ws.syncs.get(targetKey);
+		if (inFlight) {
+			ws.queuedSyncs.set(targetKey, request);
+			return inFlight;
+		}
+		const run = (async () => {
+			let next: typeof request | undefined = request;
+			try {
+				while (next) {
+					ws.queuedSyncs.delete(targetKey);
+					const current = ws.files.get(targetKey);
+					if (!current) break;
+					await syncFileFromDiskOnce(ws, project, next.path, targetKey, current, next.stamp);
+					next = ws.queuedSyncs.get(targetKey);
+				}
+			} finally {
+				ws.syncs.delete(targetKey);
+				const queued = ws.queuedSyncs.get(targetKey);
+				if (queued) {
+					ws.queuedSyncs.delete(targetKey);
+					const current = ws.files.get(targetKey);
+					if (current) {
+						void syncFileFromDisk(project, queued.path, targetKey, current, queued.stamp);
+					}
+				}
+			}
+		})();
+		ws.syncs.set(targetKey, run);
+		return run;
+	}
+
+	async function syncFileFromDiskOnce(
+		ws: WorkspaceCache,
+		project: string,
+		targetPath: string,
+		targetKey: string,
+		state: FileState,
+		knownStamp: PreviewFileStamp | null
+	) {
 		const abs = joinProjectPath(project, targetPath);
 
 		// Un evento del watcher puo' precedere la risposta di file_write.
 		// Non ricaricare il buffer mentre l'utente scrive o annulla modifiche.
-		if (savingFiles[targetKey]) {
+		if (ws.savingFiles[targetKey]) {
 			state.checkAfterSave = true;
 			return;
 		}
@@ -457,15 +547,17 @@
 			readFailure = classifyFileReadFailure(error);
 		}
 
-		if (fileStates.get(targetKey) !== state) return;
-		if (savingFiles[targetKey]) {
+		if (ws.files.get(targetKey) !== state) return;
+		if (ws.savingFiles[targetKey]) {
 			state.checkAfterSave = true;
 			return;
 		}
 		if (baseline !== state.initialContent) return;
-		clearUnverified(targetKey);
+		clearUnverified(ws, targetKey);
 
-		const currentContent = getCurrentFileContent(abs) ?? state.currentText;
+		// Dopo l'ultima attesa (file_read) i controlli valgono fino
+		// all'applicazione: nessuna stat da attendere in mezzo (PERF-020).
+		const currentContent = getCurrentFileContent(abs, ws.machine) ?? state.currentText;
 		const decision = decideFileReload({
 			diskContent,
 			readFailure,
@@ -473,39 +565,39 @@
 			currentContent
 		});
 
-		// Macchina spenta, file bloccato o collegamento caduto: non e' una
-		// cancellazione. Il contenuto in memoria resta e la scheda dice che lo
-		// stato su disco non si puo' verificare (EXT-011, F11-E3).
 		if (decision.action === 'unverified') {
-			unverifiedFiles = { ...unverifiedFiles, [targetKey]: true };
-			return;
-		}
-
-		if (decision.action === 'ignore') {
-			if (diskConflicts[targetKey]) {
-				const { [targetKey]: _, ...remaining } = diskConflicts;
-				diskConflicts = remaining;
+			// Macchina spenta, file bloccato o collegamento caduto: non e' una
+			// cancellazione. Il contenuto in memoria resta e la scheda dice che lo
+			// stato su disco non si puo' verificare (EXT-011, F11-E3).
+			ws.unverifiedFiles = { ...ws.unverifiedFiles, [targetKey]: true };
+		} else if (decision.action === 'ignore') {
+			if (ws.diskConflicts[targetKey]) {
+				const { [targetKey]: _, ...remaining } = ws.diskConflicts;
+				ws.diskConflicts = remaining;
 			}
-			return;
-		}
-
-		if (decision.action === 'reload') {
+			if (ws.loadErrors[targetKey]) {
+				// File sparito e tornato identico: l'errore «eliminato» non
+				// deve restare sulla scheda.
+				const { [targetKey]: _, ...remaining } = ws.loadErrors;
+				ws.loadErrors = remaining;
+			}
+		} else if (decision.action === 'reload') {
 			const newContent = decision.content;
 			state.initialContent = newContent;
 			state.currentText = newContent;
 			if (targetPath === filePath && project === projectPath) {
 				currentText = newContent;
 			}
-			noteShift(targetKey, updateFileModelContent(abs, newContent));
-			setDirty(targetKey, false);
+			noteShift(targetKey, updateFileModelContent(abs, newContent, ws.machine));
+			setDirty(targetKey, false, ws);
 
-			if (diskConflicts[targetKey]) {
-				const { [targetKey]: _, ...remaining } = diskConflicts;
-				diskConflicts = remaining;
+			if (ws.diskConflicts[targetKey]) {
+				const { [targetKey]: _, ...remaining } = ws.diskConflicts;
+				ws.diskConflicts = remaining;
 			}
-			if (loadErrors[targetKey]) {
-				const { [targetKey]: _, ...remaining } = loadErrors;
-				loadErrors = remaining;
+			if (ws.loadErrors[targetKey]) {
+				const { [targetKey]: _, ...remaining } = ws.loadErrors;
+				ws.loadErrors = remaining;
 			}
 			if (targetPath === filePath && project === projectPath && editor) {
 				clearGutterDebounce();
@@ -516,101 +608,117 @@
 					state.decorationIds
 				);
 			}
-			return;
-		}
-
-		if (decision.action === 'conflict') {
-			diskConflicts = {
-				...diskConflicts,
+		} else if (decision.action === 'conflict') {
+			ws.diskConflicts = {
+				...ws.diskConflicts,
 				[targetKey]: { diskContent: decision.diskContent }
 			};
-			return;
-		}
-
-		if (decision.action === 'deleted') {
+		} else if (decision.action === 'deleted') {
 			if (currentContent === state.initialContent) {
-				loadErrors = { ...loadErrors, [targetKey]: 'deleted' };
+				ws.loadErrors = { ...ws.loadErrors, [targetKey]: 'deleted' };
 			} else {
-				diskConflicts = {
-					...diskConflicts,
+				ws.diskConflicts = {
+					...ws.diskConflicts,
 					[targetKey]: { diskContent: '' }
 				};
 			}
 		}
+
+		// L'impronta usata e' quella presa PRIMA di questa lettura: se un
+		// agente scrive nel frattempo il file risulta cambiato al giro dopo.
+		// Senza impronta certa resta null e il prossimo giro rilegge.
+		if (diskContent !== null) {
+			state.stamp = knownStamp?.exists ? knownStamp : null;
+		} else if (readFailure === 'missing') {
+			state.stamp = { exists: false, modified: 0, size: 0 };
+		} else {
+			state.stamp = null;
+		}
 	}
 
 	async function handleFileChangedOnDisk(changedPath: string) {
-		if (!projectPath || !filePaths || filePaths.length === 0) return;
+		const project = projectPath;
+		const paths = filePaths;
+		if (!project || !paths || paths.length === 0) return;
 		const normChanged = normalizeProjectPath(changedPath);
 
 		// Individua la tab aperta corrispondente al percorso notificato
-		const matchingTab = filePaths.find((tabPath: string) => {
-			const abs = joinProjectPath(projectPath, tabPath);
+		const matchingTab = paths.find((tabPath: string) => {
+			const abs = joinProjectPath(project, tabPath);
 			return pathKey(abs) === pathKey(normChanged);
 		});
 		if (!matchingTab) return;
 
+		const ws = workspaceCacheFor(backend.machine, project);
 		const targetPath = matchingTab;
-		const targetKey = fileKey(projectPath, targetPath);
+		const targetKey = fileKey(project, targetPath);
 
-		const state = fileStates.get(targetKey);
+		const state = ws.files.get(targetKey);
 		// Se il file non e' ancora mai stato aperto/istanziato in memoria/Monaco
 		if (!state) {
 			try {
-				await invoke('file_read', { projectPath, rel: targetPath });
-				if (loadErrors[targetKey] === 'deleted' || loadErrors[targetKey] === 'unverified') {
-					const { [targetKey]: _, ...remaining } = loadErrors;
-					loadErrors = remaining;
+				await invoke('file_read', { projectPath: project, rel: targetPath });
+				if (ws.loadErrors[targetKey] === 'deleted' || ws.loadErrors[targetKey] === 'unverified') {
+					const { [targetKey]: _, ...remaining } = ws.loadErrors;
+					ws.loadErrors = remaining;
 				}
-				clearUnverified(targetKey);
+				clearUnverified(ws, targetKey);
 			} catch (error) {
 				// Anche qui solo il file davvero inesistente e' «cancellato»:
 				// una macchina spenta lascia la scheda e dice «non verificabile».
-				loadErrors = {
-					...loadErrors,
+				ws.loadErrors = {
+					...ws.loadErrors,
 					[targetKey]: classifyFileReadFailure(error) === 'missing' ? 'deleted' : 'unverified'
 				};
 			}
 			return;
 		}
 
-		await syncFileFromDisk(projectPath, targetPath, targetKey, state);
+		await syncFileFromDisk(project, targetPath, targetKey, state, null);
 	}
 	/** Riprova a leggere dal disco una scheda «non verificabile» (EXT-011). */
 	async function retryUnverified() {
 		if (!projectPath || !filePath) return;
-		const key = fileKey(projectPath, filePath);
-		const state = fileStates.get(key);
+		const project = projectPath;
+		const path = filePath;
+		const ws = workspaceCacheFor(backend.machine, project);
+		const key = fileKey(project, path);
+		const state = ws.files.get(key);
 		if (!state) {
-			await load(projectPath, filePath, key);
+			await load(project, path, key);
 			return;
 		}
-		await syncFileFromDisk(projectPath, filePath, key, state);
+		await syncFileFromDisk(project, path, key, state, null);
 	}
 	async function reloadConflictFromDisk(targetPath: string) {
 		if (!projectPath) return;
-		const targetKey = fileKey(projectPath, targetPath);
-		const conflict = diskConflicts[targetKey];
+		const project = projectPath;
+		const ws = workspaceCacheFor(backend.machine, project);
+		const targetKey = fileKey(project, targetPath);
+		const conflict = ws.diskConflicts[targetKey];
 		let content = conflict?.diskContent;
 		if (content === undefined || content === null || content === '') {
 			try {
-				const res = await invoke<{ content: string }>('file_read', { projectPath, rel: targetPath });
+				const res = await invoke<{ content: string }>('file_read', { projectPath: project, rel: targetPath });
 				content = res.content;
 			} catch {
 				return;
 			}
 		}
-		const state = fileStates.get(targetKey);
-		const abs = joinProjectPath(projectPath, targetPath);
+		const state = ws.files.get(targetKey);
+		const abs = joinProjectPath(project, targetPath);
 		if (state) {
+			// Applica il disco in modo sincrono: nessuna attesa fra baseline,
+			// modello e dirty, cosi' le battute durante l'IPC non si perdono.
 			state.initialContent = content;
 			state.currentText = content;
-			if (targetPath === filePath) {
+			state.stamp = null;
+			if (targetPath === filePath && project === projectPath) {
 				currentText = content;
 			}
-			noteShift(targetKey, updateFileModelContent(abs, content));
-			setDirty(targetKey, false);
-			if (targetPath === filePath && editor) {
+			noteShift(targetKey, updateFileModelContent(abs, content, ws.machine));
+			setDirty(targetKey, false, ws);
+			if (targetPath === filePath && project === projectPath && editor) {
 				clearGutterDebounce();
 				state.decorationIds = updateGutterDecorations(
 					editor,
@@ -620,26 +728,25 @@
 				);
 			}
 		}
-		const { [targetKey]: _, ...remaining } = diskConflicts;
-		diskConflicts = remaining;
+		const { [targetKey]: _, ...remaining } = ws.diskConflicts;
+		ws.diskConflicts = remaining;
 	}
 
 	function keepLocalConflict(targetPath: string) {
 		if (!projectPath) return;
-		const targetKey = fileKey(projectPath, targetPath);
-		const conflict = diskConflicts[targetKey];
-		const state = fileStates.get(targetKey);
+		const project = projectPath;
+		const ws = workspaceCacheFor(backend.machine, project);
+		const targetKey = fileKey(project, targetPath);
+		const conflict = ws.diskConflicts[targetKey];
+		const state = ws.files.get(targetKey);
 		if (state && conflict) {
 			state.initialContent = conflict.diskContent;
-			state.currentText = getCurrentFileContent(joinProjectPath(projectPath, targetPath)) ?? state.currentText;
-			setDirty(targetKey, state.currentText !== state.initialContent);
+			state.currentText = getCurrentFileContent(joinProjectPath(project, targetPath), ws.machine) ?? state.currentText;
+			state.stamp = null;
+			setDirty(targetKey, state.currentText !== state.initialContent, ws);
 		}
-		const { [targetKey]: _, ...remaining } = diskConflicts;
-		diskConflicts = remaining;
-	}
-
-	function fileKey(project: string, path: string): string {
-		return `${project}\u0000${path}`;
+		const { [targetKey]: _, ...remaining } = ws.diskConflicts;
+		ws.diskConflicts = remaining;
 	}
 
 	function isImageFile(path: string): boolean {
@@ -654,39 +761,43 @@
 		return path.split(/[\\/]/).pop() || path;
 	}
 
-	function setDirty(key: string, value: boolean) {
-		if (dirtyFiles[key] === value) return;
-		dirtyFiles = { ...dirtyFiles, [key]: value };
+	function setDirty(key: string, value: boolean, target?: WorkspaceCache) {
+		const ws = target ?? workspaceCacheForKey(backend.machine, key);
+		if (ws.dirtyFiles[key] === value) return;
+		ws.dirtyFiles = { ...ws.dirtyFiles, [key]: value };
 		const parts = key.split('\u0000');
 		if (parts.length === 2) {
-			registerEditorDirty(parts[0], parts[1], value);
+			registerEditorDirty(parts[0], parts[1], value, ws.machine);
 		}
 	}
 
 	function setSaving(key: string, value: boolean) {
-		if ((savingFiles[key] === true) === value) return;
+		const ws = workspaceCacheForKey(backend.machine, key);
+		if ((ws.savingFiles[key] === true) === value) return;
 		if (value) {
-			savingFiles = { ...savingFiles, [key]: true };
+			ws.savingFiles = { ...ws.savingFiles, [key]: true };
 			return;
 		}
-		const { [key]: _, ...remaining } = savingFiles;
-		savingFiles = remaining;
+		const { [key]: _, ...remaining } = ws.savingFiles;
+		ws.savingFiles = remaining;
 	}
 
-	function clearDirty(key: string) {
-		if (!(key in dirtyFiles)) return;
-		const { [key]: _, ...remaining } = dirtyFiles;
-		dirtyFiles = remaining;
+	function clearDirty(key: string, target?: WorkspaceCache) {
+		const ws = target ?? workspaceCacheForKey(backend.machine, key);
+		if (!(key in ws.dirtyFiles)) return;
+		const { [key]: _, ...remaining } = ws.dirtyFiles;
+		ws.dirtyFiles = remaining;
 		const parts = key.split('\u0000');
 		if (parts.length === 2) {
-			registerEditorDirty(parts[0], parts[1], false);
+			registerEditorDirty(parts[0], parts[1], false, ws.machine);
 		}
 	}
 
 	function clearViewMode(key: string) {
-		if (!(key in viewModes)) return;
-		const { [key]: _, ...remaining } = viewModes;
-		viewModes = remaining;
+		const ws = workspaceCacheForKey(backend.machine, key);
+		if (!(key in ws.viewModes)) return;
+		const { [key]: _, ...remaining } = ws.viewModes;
+		ws.viewModes = remaining;
 	}
 
 	function setViewMode(mode: ViewMode) {
@@ -698,7 +809,7 @@
 			disposeDiff();
 			clearDiffOverrides();
 		}
-		viewModes = { ...viewModes, [fileKey(projectPath, filePath)]: mode };
+		workspace.viewModes = { ...workspace.viewModes, [fileKey(projectPath, filePath)]: mode };
 	}
 
 	const VIEW_CYCLE: ViewMode[] = ['split', 'preview', 'code'];
@@ -719,11 +830,23 @@
 	}
 
 	function activateLoadedFile(project: string, path: string, key: string, state: FileState, isFresh = false) {
+		const ws = workspaceCacheFor(backend.machine, project);
+		ws.touchFile(key);
 		loadedKey = key;
-		openFileModel(joinProjectPath(project, path), state.initialContent, languageForFile(path, state.initialContent));
+		openFileModel(
+			joinProjectPath(project, path),
+			state.initialContent,
+			languageForFile(path, state.initialContent),
+			ws.machine
+		);
 
-		const content = getCurrentFileContent(joinProjectPath(project, path)) ?? state.currentText;
-		if (isFresh && !dirtyFiles[key]) {
+		const content = getCurrentFileContent(joinProjectPath(project, path), ws.machine) ?? state.currentText;
+		if (!state.gitHeadLoaded) {
+			// Base Git mancante (o invalidata da un cambio HEAD): si rilegge
+			// appena il file torna attivo.
+			void fetchGitHeadInBackground(project, path, key, state);
+		}
+		if (isFresh && !ws.dirtyFiles[key]) {
 			// All'apertura da disco il testo effettivo istanziato nel modello fa da baseline canonica,
 			// prevenendo falsi dirty se Monaco effettua normalizzazioni interne.
 			state.initialContent = content;
@@ -731,7 +854,7 @@
 		gitHeadContent = state.gitHeadContent;
 		state.currentText = content;
 		currentText = content;
-		setDirty(key, content !== state.initialContent);
+		setDirty(key, content !== state.initialContent, ws);
 
 		if (editor) {
 			clearGutterDebounce();
@@ -741,7 +864,6 @@
 				content,
 				state.decorationIds
 			);
-			setTimeout(() => editor?.layout(), 10);
 		}
 		dissolveSwitchedLines();
 		// Un diff rispetto alla base aspetta i due contenuti da git: mostrarlo
@@ -791,7 +913,32 @@
 		dissolve(labels);
 	});
 
-	async function fetchGitHeadInBackground(project: string, path: string, key: string, targetState: FileState) {
+	function fetchGitHeadInBackground(project: string, path: string, key: string, targetState: FileState): Promise<void> {
+		const ws = workspaceCacheFor(backend.machine, project);
+		const inFlight = ws.headFetches.get(key);
+		if (inFlight && inFlight.state === targetState && inFlight.head === ws.headCommit) {
+			return inFlight.promise;
+		}
+		const entry = {
+			head: ws.headCommit,
+			state: targetState,
+			promise: Promise.resolve()
+		};
+		entry.promise = fetchGitHeadNow(project, path, key, targetState, ws, ws.headCommit).finally(() => {
+			if (ws.headFetches.get(key) === entry) ws.headFetches.delete(key);
+		});
+		ws.headFetches.set(key, entry);
+		return entry.promise;
+	}
+
+	async function fetchGitHeadNow(
+		project: string,
+		path: string,
+		key: string,
+		targetState: FileState,
+		ws: WorkspaceCache,
+		expectedHead: string | null | undefined
+	) {
 		const endHead = perfSpan('editor', `head ${path}`);
 		try {
 			const gitRes = await invoke<{ content: string; exists: boolean }>('file_git_head', {
@@ -800,13 +947,12 @@
 			});
 			endHead(gitRes.exists ? 'ok' : 'missing');
 
-			// Se lo stato per questa chiave e' cambiato nel frattempo (es. chiusura scheda o riapertura),
-			// scartiamo il risultato obsoleto per evitare corse.
-			if (fileStates.get(key) !== targetState) {
-				return;
-			}
+			// Stato sostituito o HEAD cambiato durante l'IPC: risultato vecchio.
+			if (ws.files.get(key) !== targetState) return;
+			if (ws.headCommit !== expectedHead) return;
 
 			targetState.gitHeadContent = gitRes.exists ? gitRes.content : null;
+			targetState.gitHeadLoaded = true;
 
 			// Se questo file e' attualmente visualizzato nell'editor, applichiamo subito le decorazioni
 			if (loadedKey === key && requestedKey === key) {
@@ -816,7 +962,7 @@
 					targetState.decorationIds = updateGutterDecorations(
 						editor,
 						targetState.gitHeadContent,
-						getCurrentFileContent(joinProjectPath(project, path)) ?? targetState.currentText,
+						getCurrentFileContent(joinProjectPath(project, path), ws.machine) ?? targetState.currentText,
 						targetState.decorationIds
 					);
 				}
@@ -827,29 +973,86 @@
 		}
 	}
 
+	/**
+	 * HEAD del repository cambiato: la base Git letta per i buffer in cache non
+	 * vale piu'. Si invalida tutto e si rilegge solo per la scheda attiva; le
+	 * altre lo faranno alla loro attivazione (PERF-020).
+	 */
+	function handleHeadCommit(project: string, head: string | null) {
+		const ws = workspaceCacheFor(backend.machine, project);
+		if (ws.headCommit === undefined) {
+			ws.headCommit = head;
+			// Prima osservazione: cio' che era in cache non dichiara il commit
+			// su cui e' stato letto, quindi la base si rilegge.
+			if (ws.files.size === 0) return;
+		} else if (ws.headCommit === head) {
+			return;
+		} else {
+			ws.headCommit = head;
+		}
+		for (const state of ws.files.values()) {
+			state.gitHeadContent = null;
+			state.gitHeadLoaded = false;
+		}
+		if (project !== projectPath || !filePath) return;
+		const key = fileKey(project, filePath);
+		const state = ws.files.get(key);
+		if (!state) return;
+		gitHeadContent = null;
+		if (editor) {
+			clearGutterDebounce();
+			state.decorationIds = updateGutterDecorations(
+				editor,
+				null,
+				getCurrentFileContent(joinProjectPath(project, filePath), ws.machine) ?? state.currentText,
+				state.decorationIds
+			);
+		}
+		void fetchGitHeadInBackground(project, filePath, key, state);
+	}
+
+	$effect(() => {
+		const project = projectPath;
+		const snapshot = project ? gitStateStore.snapshotFor(project, backend.machine) : null;
+		if (!snapshot) return;
+		const head = snapshot.headCommit;
+		untrack(() => handleHeadCommit(project, head));
+	});
+
 	async function load(project: string, path: string, key: string) {
-		const cached = fileStates.get(key);
+		const ws = workspaceCacheFor(backend.machine, project);
+		const cached = ws.files.get(key);
 		if (cached) {
 			const endOpen = perfSpan('editor', `open ${path} cached`);
 			activateLoadedFile(project, path, key, cached, false);
 			endOpen('ok');
-			void syncFileFromDisk(project, path, key, cached);
 			return;
 		}
 		loading = true;
-		delete loadErrors[key];
-		clearUnverified(key);
+		if (ws.loadErrors[key]) {
+			const { [key]: _, ...remaining } = ws.loadErrors;
+			ws.loadErrors = remaining;
+		}
+		clearUnverified(ws, key);
 		const endOpen = perfSpan('editor', `open ${path} uncached`);
 		try {
+			// Impronta PRIMA della lettura: una scrittura in mezzo non puo'
+			// passare per contenuto aggiornato (PERF-020).
+			const before = await statFile(project, path);
 			const res: { content: string } = await invoke('file_read', { projectPath: project, rel: path });
 
 			const state: FileState = {
 				initialContent: res.content,
 				gitHeadContent: null,
+				gitHeadLoaded: false,
 				currentText: res.content,
-				decorationIds: []
+				decorationIds: [],
+				stamp: before?.exists ? before : null,
+				lastUsed: 0
 			};
-			fileStates.set(key, state);
+			ws.files.set(key, state);
+			ws.touchFile(key);
+			capWorkspaceFiles(ws, key);
 
 			if (requestedKey === key) {
 				activateLoadedFile(project, path, key, state, true);
@@ -858,8 +1061,7 @@
 				endOpen('stale');
 			}
 
-			// Recupera HEAD in background per mostrare il file all'istante
-			void fetchGitHeadInBackground(project, path, key, state);
+			// HEAD recuperato da `activateLoadedFile` per la scheda attiva.
 		} catch (error: any) {
 			endOpen('error');
 			const errStr = typeof error === 'string' ? error : error?.message || String(error);
@@ -869,10 +1071,10 @@
 			} else if (errStr.includes('ERR_FILE_BINARY')) {
 				errType = 'binary';
 			}
-			loadErrors = { ...loadErrors, [key]: errType };
-			fileStates.delete(key);
+			ws.loadErrors = { ...ws.loadErrors, [key]: errType };
+			ws.files.delete(key);
 			clearDirty(key);
-			disposeFileModel(joinProjectPath(project, path));
+			disposeFileModel(joinProjectPath(project, path), ws.machine);
 			if (requestedKey === key) {
 				loadedKey = key;
 			}
@@ -1024,17 +1226,27 @@
 		}
 	});
 
+	// Lo stesso host Monaco torna visibile passando da codice, split, anteprima
+	// e diff: si riallinea solo se la dimensione e' davvero cambiata (PERF-020).
+	$effect(() => {
+		void monacoSplit;
+		if (monacoHidden) return;
+		const frame = requestAnimationFrame(layoutEditorIfSizeChanged);
+		return () => cancelAnimationFrame(frame);
+	});
+
 	$effect(() => {
 		const host = container;
-		if (!host) return;
+		if (!host || !textFileView) return;
 
-		editor = untrack(() => getEditorInstance(host, projectPath || undefined));
+		const existed = editor !== null;
+		editor = untrack(() => getEditorInstance(host, projectPath || undefined, backend.machine));
 		const disposables: { dispose: () => void }[] = [];
 
-		// Nessun `addCommand` qui: Monaco viene ricreato quando cambia il
-		// contenitore DOM (split <-> non split), quindi comandi agganciati
-		// all'istanza sparirebbero senza preavviso. Le scorciatoie stanno tutte
-		// nell'handler di finestra, che vale anche fuori dall'area di testo.
+		// Nessun `addCommand` qui: i listener si riagganciano quando l'effetto
+		// riparte (es. ritorno da immagine a file testuale). Le scorciatoie
+		// stanno tutte nell'handler di finestra, che vale anche fuori dall'area
+		// di testo.
 
 		const ctxListener = editor.onContextMenu((e: any) => {
 			handleEditorContextMenu(e.event.browserEvent, editor);
@@ -1046,10 +1258,10 @@
 		const changeListener = editor.onDidChangeModelContent(() => {
 			if (!filePath || !projectPath || !loadedKey) return;
 			const targetKey = loadedKey;
-			const state = fileStates.get(targetKey);
-			if (!state) return;
 			const model = editor?.getModel();
 			if (!model || targetKey !== fileKey(projectPath, filePath)) return;
+			const state = workspace.files.get(targetKey);
+			if (!state) return;
 			if (savedKey === targetKey) savedKey = null;
 			// Una lunghezza diversa basta a riconoscere una modifica. In codice puro
 			// evitiamo di ricostruire l'intero file ad ogni tasto. A parita' di
@@ -1059,12 +1271,12 @@
 				state.currentText = model.getValue(undefined, true);
 				currentText = state.currentText;
 			}
-			setDirty(targetKey, differentLength || state.currentText !== state.initialContent);
+			setDirty(targetKey, differentLength || state.currentText !== state.initialContent, workspace);
 
 			// Debounce (~150 ms) per evitare di ricalcolare il diff riga per riga a ogni tasto premuto
 			scheduleGutterDecorations(() => {
 				if (loadedKey !== targetKey) return;
-				const currentState = fileStates.get(targetKey);
+				const currentState = workspace.files.get(targetKey);
 				if (!currentState || !editor || editor.getModel() !== model) return;
 				currentState.currentText = model.getValue(undefined, true);
 				currentState.decorationIds = updateGutterDecorations(
@@ -1079,7 +1291,13 @@
 			disposables.push(changeListener);
 		}
 
-		editor.layout();
+		if (existed) {
+			layoutEditorIfSizeChanged();
+		} else if (host.clientWidth >= 2 && host.clientHeight >= 2) {
+			// La creazione misura gia' il contenitore: nessun layout in piu'.
+			laidOutWidth = host.clientWidth;
+			laidOutHeight = host.clientHeight;
+		}
 
 		return () => {
 			clearGutterDebounce();
@@ -1094,7 +1312,7 @@
 		if (!host || !showDiff || !filePath) return;
 		disposeDiff();
 		const original = diffOriginalOverride ?? gitHeadContent ?? '';
-		const modified = diffModifiedOverride ?? getCurrentFileContent(joinProjectPath(projectPath, filePath)) ?? currentText;
+		const modified = diffModifiedOverride ?? getCurrentFileContent(joinProjectPath(projectPath, filePath), backend.machine) ?? currentText;
 		const diffInst = createDiffEditorInstance(
 			host,
 			original,
@@ -1183,17 +1401,19 @@
 		editor = null;
 	});
 
-	async function saveFileByPath(targetPath: string) {
+	async function saveFileByPath(targetPath: string, root: string | null = projectPath) {
 		if (readOnly) return;
-		if (!targetPath || !projectPath || isImageFile(targetPath) || isPdfFile(targetPath)) return;
-		const key = fileKey(projectPath, targetPath);
-		if (savingFiles[key]) return;
+		if (!targetPath || !root || isImageFile(targetPath) || isPdfFile(targetPath)) return;
+		const project = root;
+		const ws = workspaceCacheFor(backend.machine, project);
+		const key = fileKey(project, targetPath);
+		if (ws.savingFiles[key]) return;
 		// Protezione assoluta: mai salvare file rifiutati (es. troppo grandi o binari)
 		// per evitare sovrascritture distruttive su disco con contenuto vuoto.
-		if (loadErrors[key] === 'too_large' || loadErrors[key] === 'binary') return;
-		const state = fileStates.get(key);
-		const abs = joinProjectPath(projectPath, targetPath);
-		const content = getCurrentFileContent(abs) ?? state?.currentText;
+		if (ws.loadErrors[key] === 'too_large' || ws.loadErrors[key] === 'binary') return;
+		const state = ws.files.get(key);
+		const abs = joinProjectPath(project, targetPath);
+		const content = getCurrentFileContent(abs, ws.machine) ?? state?.currentText;
 		if (content === null || content === undefined) return;
 		// Un salvataggio su un'altra macchina non è confermato dal disco locale:
 		// l'esito lo dà solo la destinazione (IMP-006).
@@ -1203,31 +1423,40 @@
 			machineId: backend.machine,
 			// Il percorso e' della corsia: il riscontro deve comparire sotto il
 			// composer di QUEL progetto, non di ogni progetto della macchina.
-			projectId: machineFeedback.projectIdForPath(projectPath)
+			projectId: machineFeedback.projectIdForPath(project)
 		}) : null;
 		setSaving(key, true);
 		try {
-			await invoke('file_write', { projectPath, rel: targetPath, content });
+			await invoke('file_write', { projectPath: project, rel: targetPath, content });
 			if (op !== null) machineFeedback.confirm(op);
-			if (fileStates.get(key) !== state) return;
+			if (ws.files.get(key) !== state) return;
 			// Il disco conferma la versione inviata, non le battute successive.
-			const live = getCurrentFileContent(abs) ?? state?.currentText ?? content;
+			const live = getCurrentFileContent(abs, ws.machine) ?? state?.currentText ?? content;
 			if (state) {
 				state.initialContent = content;
 				state.currentText = live;
+				// Dopo una scrittura l'impronta non e' certa (un altro agente
+				// puo' scrivere subito dopo): il giro successivo rilegge.
+				state.stamp = null;
 			}
 			if (loadedKey === key) {
 				currentText = live;
 			}
-			setDirty(key, live !== content);
+			setDirty(key, live !== content, ws);
 			if (live === content && !closing && editorRoot?.isConnected) {
 				clearTimeout(savedTimer);
 				savedKey = key;
 				savedTimer = setTimeout(() => (savedKey = null), 1200);
 			}
-			delete diskConflicts[key];
-			delete loadErrors[key];
-			clearUnverified(key);
+			if (key in ws.diskConflicts) {
+				const { [key]: _, ...remaining } = ws.diskConflicts;
+				ws.diskConflicts = remaining;
+			}
+			if (key in ws.loadErrors) {
+				const { [key]: _, ...remaining } = ws.loadErrors;
+				ws.loadErrors = remaining;
+			}
+			clearUnverified(ws, key);
 			if (state && loadedKey === key && editor) {
 				clearGutterDebounce();
 				state.decorationIds = updateGutterDecorations(
@@ -1245,9 +1474,10 @@
 			if (op !== null) machineFeedback.fail(op, String(error));
 		} finally {
 			setSaving(key, false);
-			if (state?.checkAfterSave && fileStates.get(key) === state && editorRoot?.isConnected) {
+			if (state?.checkAfterSave && ws.files.get(key) === state && editorRoot?.isConnected) {
 				state.checkAfterSave = false;
-				void syncFileFromDisk(mountedRoot, targetPath, key, state);
+				// La radice viva del salvataggio, non quella catturata al mount (PERF-020).
+				void syncFileFromDisk(project, targetPath, key, state, null);
 			}
 		}
 	}
@@ -1261,12 +1491,16 @@
 	// solo i file elencati nel blocco, che sono i buffer aperti qui. Quando uno
 	// resta sporco (scrittura fallita, file rifiutato) si rifiuta: la scheda
 	// mostra l'errore e non sposta la chat lasciando il file indietro.
-	onMount(() => {
+	// Il salvatore segue la radice viva della corsia e si ri-registra al cambio (PERF-020).
+	$effect(() => {
 		const ownPath = projectPath;
+		const machine = backend.machine;
+		if (!ownPath) return;
 		registerEditorSaveAll(ownPath, async (files) => {
 			if (readOnly) throw new Error(m.ui_editor_file_in_sola_lettura_63b0());
-			for (const file of files) await saveFileByPath(file);
-			const remaining = files.filter((file) => dirtyFiles[fileKey(ownPath, file)] === true);
+			for (const file of files) await saveFileByPath(file, ownPath);
+			const ws = workspaceCacheFor(machine, ownPath);
+			const remaining = files.filter((file) => ws.dirtyFiles[fileKey(ownPath, file)] === true);
 			if (remaining.length > 0) throw new Error(remaining.join(', '));
 		});
 		return () => registerEditorSaveAll(ownPath, null);
@@ -1285,8 +1519,8 @@
 	};
 	let closing = $state.raw<CloseRequest | null>(null);
 	let closeError = $state('');
-	const closingDirty = $derived(closing?.paths.filter(path => dirtyFiles[fileKey(projectPath, path)]) ?? []);
-	const closingBusy = $derived(closing?.paths.some(path => savingFiles[fileKey(projectPath, path)]) ?? false);
+	const closingDirty = $derived(closing?.paths.filter(path => workspace.dirtyFiles[fileKey(projectPath, path)]) ?? []);
+	const closingBusy = $derived(closing?.paths.some(path => workspace.savingFiles[fileKey(projectPath, path)]) ?? false);
 
 	function requestClose(path?: string, keep?: string) {
 		const projectId = projectStore.activeId;
@@ -1295,7 +1529,7 @@
 		if (!paths.length) return;
 		closeError = '';
 		const request = { projectId, root: projectPath, paths, keep, all: !path };
-		if (paths.some(p => dirtyFiles[fileKey(projectPath, p)] || savingFiles[fileKey(projectPath, p)])) {
+		if (paths.some(p => workspace.dirtyFiles[fileKey(projectPath, p)] || workspace.savingFiles[fileKey(projectPath, p)])) {
 			closing = request;
 		} else {
 			finishClose(request);
@@ -1315,16 +1549,23 @@
 			disposeDiff();
 			showDiff = false;
 		}
+		const ws = workspaceCacheFor(backend.machine, root);
 		for (const path of paths) {
 			const key = fileKey(root, path);
-			fileStates.delete(key);
+			ws.files.delete(key);
 			if (savedKey === key) savedKey = null;
-			delete loadErrors[key];
-			delete diskConflicts[key];
-			clearUnverified(key);
+			if (key in ws.loadErrors) {
+				const { [key]: _, ...remaining } = ws.loadErrors;
+				ws.loadErrors = remaining;
+			}
+			if (key in ws.diskConflicts) {
+				const { [key]: _, ...remaining } = ws.diskConflicts;
+				ws.diskConflicts = remaining;
+			}
+			clearUnverified(ws, key);
 			clearDirty(key);
 			clearViewMode(key);
-			disposeFileModel(joinProjectPath(root, path));
+			disposeFileModel(joinProjectPath(root, path), ws.machine);
 		}
 		if (keep) projectStore.closeOtherFiles(projectId, keep);
 		else if (all) projectStore.closeAllFiles(projectId);
@@ -1335,15 +1576,16 @@
 		const request = closing;
 		if (!request || closingBusy) return;
 		closeError = '';
+		const ws = workspaceCacheFor(backend.machine, request.root);
 		for (const path of closingDirty) {
 			const key = fileKey(request.root, path);
-			if (diskConflicts[key]) {
+			if (ws.diskConflicts[key]) {
 				closeError = m.editor_close_conflict({ path });
 				return;
 			}
-			await saveFileByPath(path);
+			await saveFileByPath(path, request.root);
 			if (closing !== request || !editorRoot?.isConnected || projectPath !== request.root) return;
-			if (dirtyFiles[key]) {
+			if (ws.dirtyFiles[key]) {
 				closeError = m.editor_close_failed({ path }) + (saveError ? ` ${saveError}` : '');
 				return;
 			}
@@ -1561,9 +1803,9 @@
 		if (!projectPath) return;
 
 		const tabKey = fileKey(projectPath, tabPath);
-		const isTabDirty = dirtyFiles[tabKey] === true;
+		const isTabDirty = workspace.dirtyFiles[tabKey] === true;
 		const isTabImage = isImageFile(tabPath);
-		const isTabError = Boolean(loadErrors[tabKey]);
+		const isTabError = Boolean(workspace.loadErrors[tabKey]);
 		const revealLabel = REVEAL_LABEL;
 
 		const items: ContextMenuEntry[] = [
@@ -1870,7 +2112,7 @@
 		if (resizeFrame !== null) return;
 		resizeFrame = requestAnimationFrame(() => {
 			resizeFrame = null;
-			editor?.layout();
+			layoutEditorIfSizeChanged();
 		});
 	}
 
@@ -1893,7 +2135,7 @@
 			cancelAnimationFrame(resizeFrame);
 			resizeFrame = null;
 		}
-		editor?.layout();
+		layoutEditorIfSizeChanged();
 	}
 
 	function handleSplitterKeydown(event: KeyboardEvent) {
@@ -1957,10 +2199,10 @@
 		>
 			{#each filePaths as path (path)}
 				{@const isActive = path === filePath}
-				{@const isTabDirty = dirtyFiles[fileKey(projectPath, path)] === true}
-				{@const isTabSaving = savingFiles[fileKey(projectPath, path)] === true}
+				{@const isTabDirty = workspace.dirtyFiles[fileKey(projectPath, path)] === true}
+				{@const isTabSaving = workspace.savingFiles[fileKey(projectPath, path)] === true}
 				{@const justSaved = savedKey === fileKey(projectPath, path) && !isTabDirty}
-				{@const hasConflict = !!diskConflicts[fileKey(projectPath, path)]}
+				{@const hasConflict = !!workspace.diskConflicts[fileKey(projectPath, path)]}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
 					class="editor-tab"
@@ -2101,7 +2343,7 @@
 							type="button"
 							class="ui-button ui-button-primary"
 							class:save-failed={Boolean(saveError)}
-							disabled={!!filePath && savingFiles[fileKey(projectPath, filePath)]}
+							disabled={!!filePath && workspace.savingFiles[fileKey(projectPath, filePath)]}
 							onclick={() => void saveCurrentFile()}
 						>{m.project_popover_btn_save()}</button>
 					</Tooltip>
@@ -2121,7 +2363,7 @@
 		</div>
 	{/if}
 
-	{#if filePath && diskConflicts[fileKey(projectPath, filePath)]}
+	{#if filePath && workspace.diskConflicts[fileKey(projectPath, filePath)]}
 		<div class="external-conflict-banner" role="alert">
 			<span class="conflict-message">{m.editor_external_conflict_banner()}</span>
 			<div class="conflict-actions">
@@ -2143,7 +2385,7 @@
 		</div>
 	{/if}
 
-	<div class="editor-body">
+	<div class="editor-body" bind:this={splitContainer}>
 		{#if activeShift && !showDiff && !loading}
 			<div class="shift-notice" role="status">
 				{activeShift.removed
@@ -2204,45 +2446,49 @@
 				{projectPath}
 				{filePath}
 			/>
-		{:else if showDiff}
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div
-				class="diff-wrapper"
-				bind:this={diffContainer}
-				oncontextmenu={(event) => handleEditorContextMenu(event, diffEditorInstance?.getModifiedEditor() ?? null)}
-			></div>
-		{:else if previewCapable && viewMode === 'preview'}
-			<div class="preview-only">
-				{#if isSvg}
-					<div class="svg-preview-viewport">
-						<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
-					</div>
-				{:else if isMermaid}
-					<div class="mermaid-preview-viewport">
-						{#if mermaidError}
-							<div class="mermaid-error" role="alert">{mermaidError}</div>
-						{:else if mermaidSvg}
-							<div class="mermaid-host">{@html mermaidSvg}</div>
-						{/if}
-					</div>
-				{:else}
-					<div class="markdown-preview-viewport">
-						<div class="markdown-column">
-							<Markdown tokens={markdownTokens} />
+		{/if}
+		<!-- Un solo host Monaco, sempre nello stesso nodo: codice, split,
+		     anteprima, diff e cambio corsia non lo smontano (PERF-020). -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="monaco-host"
+			class:is-hidden={monacoHidden}
+			class:in-split={monacoSplit}
+			bind:this={container}
+			style:height={monacoSplit ? `${splitPercent}%` : null}
+			oncontextmenu={(event) => handleEditorContextMenu(event, editor)}
+		></div>
+		{#if textFileView}
+			{#if showDiff}
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div
+					class="diff-wrapper"
+					bind:this={diffContainer}
+					oncontextmenu={(event) => handleEditorContextMenu(event, diffEditorInstance?.getModifiedEditor() ?? null)}
+				></div>
+			{:else if previewCapable && viewMode === 'preview'}
+				<div class="preview-only">
+					{#if isSvg}
+						<div class="svg-preview-viewport">
+							<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
 						</div>
-					</div>
-				{/if}
-			</div>
-		{:else if previewCapable && viewMode === 'split'}
-			<div class="split-container" bind:this={splitContainer}>
-				<div class="split-top" style="height: {splitPercent}%;">
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div
-						class="monaco-host"
-						bind:this={container}
-						oncontextmenu={(event) => handleEditorContextMenu(event, editor)}
-					></div>
+					{:else if isMermaid}
+						<div class="mermaid-preview-viewport">
+							{#if mermaidError}
+								<div class="mermaid-error" role="alert">{mermaidError}</div>
+							{:else if mermaidSvg}
+								<div class="mermaid-host">{@html mermaidSvg}</div>
+							{/if}
+						</div>
+					{:else}
+						<div class="markdown-preview-viewport">
+							<div class="markdown-column">
+								<Markdown tokens={markdownTokens} />
+							</div>
+						</div>
+					{/if}
 				</div>
+			{:else if previewCapable && viewMode === 'split'}
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 				<!-- Il separatore e' anche un controllo da tastiera: senza valore e
 				     tasti, chi non usa il puntatore non poteva ridimensionare la
@@ -2284,14 +2530,7 @@
 						</div>
 					{/if}
 				</div>
-			</div>
-		{:else}
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div
-				class="monaco-host"
-				bind:this={container}
-				oncontextmenu={(event) => handleEditorContextMenu(event, editor)}
-			></div>
+			{/if}
 		{/if}
 	</div>
 </div>
@@ -2640,24 +2879,32 @@
 		width: 100%;
 		position: relative;
 		overflow: hidden;
-	}
-
-	.monaco-host, .diff-wrapper {
-		width: 100%;
-		height: 100%;
-	}
-
-	.split-container {
-		width: 100%;
-		height: 100%;
 		display: flex;
 		flex-direction: column;
 	}
 
-	.split-top {
+	.monaco-host {
 		width: 100%;
-		position: relative;
-		overflow: hidden;
+		flex: 1 1 auto;
+		min-height: 0;
+	}
+
+	/* Nascosto ma con la stessa misura: anteprima e diff si sovrappongono e
+	   Monaco non vede un ridimensionamento da 0 al ritorno (PERF-020). */
+	.monaco-host.is-hidden {
+		position: absolute;
+		inset: 0;
+		visibility: hidden;
+		pointer-events: none;
+	}
+
+	.monaco-host.in-split {
+		flex: 0 0 auto;
+	}
+
+	.diff-wrapper {
+		width: 100%;
+		height: 100%;
 	}
 
 	/* Come gli splitter delle colonne: si colora solo la linea da 1 px, in

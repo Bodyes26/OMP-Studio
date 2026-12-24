@@ -34,10 +34,15 @@ class ThemeStore {
 	async init() {
 		// Il colore del guscio non puo' dipendere dal fatto che le impostazioni
 		// o `omp` rispondano: in caso di guasto si parte comunque dal default.
+		// PERF-020: la lettura da `omp` parte subito in parallelo; se esiste un
+		// tema scelto in Studio vince comunque quello e il risultato si scarta.
+		const userThemePromise = invoke<string | null>('omp_user_theme').catch(() => null);
 		try {
 			this.store = await loadSharedSettings();
-			const stored = (await this.store.get('theme')) as string | null;
-			const storedPickerMode = (await this.store.get('themePickerMode')) as ThemeMode | null;
+			const [stored, storedPickerMode] = await Promise.all([
+				this.store.get('theme') as Promise<string | null>,
+				this.store.get('themePickerMode') as Promise<ThemeMode | null>
+			]);
 			if (storedPickerMode === 'dark' || storedPickerMode === 'light') {
 				this.pickerMode = storedPickerMode;
 			}
@@ -50,12 +55,8 @@ class ThemeStore {
 		}
 
 		if (!this.bridged) {
-			try {
-				const userTheme = (await invoke('omp_user_theme')) as string | null;
-				if (userTheme && THEMES[userTheme]) this.current = userTheme;
-			} catch {
-				// `omp` non raggiungibile: resta il default.
-			}
+			const userTheme = await userThemePromise;
+			if (userTheme && THEMES[userTheme]) this.current = userTheme;
 		}
 
 		applyAnchors(anchorsFor(THEMES[this.current]));

@@ -755,11 +755,12 @@ export class PromptBus {
 		if (this.isClosed(requestId)) return;
 		const req = this.requests.get(requestId);
 		if (req && req.status !== 'pending') return;
-		const copied = copyAskFormDraft(draft);
+		// PERF-020: il chiamante passa gia' una copia immutabile (AskForm la
+		// crea a ogni modifica); il bus la prende in carico senza ricopiarla.
 		// Stato locale immediato; storage e finestre seguono coalescati.
-		this.formDrafts.set(requestId, copied);
+		this.formDrafts.set(requestId, draft);
 		if (req) {
-			req.formDraft = copied;
+			req.formDraft = draft;
 		}
 		this.draftBroadcasts.add(requestId);
 		this.draftStorageDirty = true;
@@ -772,12 +773,14 @@ export class PromptBus {
 	 */
 	getFormDraft(requestId: string): AskFormDraft | undefined {
 		if (!requestId) return undefined;
+		// PERF-020: la bozza e' immutabile dopo la consegna; restituirla diretta
+		// evita una copia profonda a ogni lettura degli iscritti.
 		const memDraft = this.formDrafts.get(requestId);
-		if (memDraft) return copyAskFormDraft(memDraft);
+		if (memDraft) return memDraft;
 		const reqDraft = this.requests.get(requestId)?.formDraft;
-		if (reqDraft) return copyAskFormDraft(reqDraft);
+		if (reqDraft) return reqDraft;
 		const formDraft = this.requests.get(requestId)?.form?.draft;
-		if (formDraft) return copyAskFormDraft(formDraft);
+		if (formDraft) return formDraft;
 		return undefined;
 	}
 

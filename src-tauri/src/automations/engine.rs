@@ -6,16 +6,53 @@ use crate::automations::runner::{self, CommandOutcome, CommandRequest};
 use crate::automations::secrets;
 use crate::automations::storage::{chrono_now_ms, uuid_v4, Storage};
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+/// Risveglio del thread di tick su cambio o scadenza (PERF-020): sostituisce
+/// il risveglio fisso ogni secondo che interrogava SQLite anche a riposo.
+pub(crate) struct WakeSignal {
+    generation: Mutex<u64>,
+    condvar: Condvar,
+}
+
+impl WakeSignal {
+    fn new() -> Self {
+        Self {
+            generation: Mutex::new(0),
+            condvar: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn notify(&self) {
+        let mut generation = self.generation.lock();
+        *generation = generation.wrapping_add(1);
+        self.condvar.notify_all();
+    }
+
+    fn generation(&self) -> u64 {
+        *self.generation.lock()
+    }
+
+    fn wait_for_change(&self, observed: u64, timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let mut generation = self.generation.lock();
+        if *generation != observed {
+            return;
+        }
+        self.condvar.wait_for(&mut generation, timeout);
+    }
+}
 
 /// Cap delle automazioni AI concorrenti. Non dipende dalle corsie aperte:
 /// il vecchio `maxAgentCount` era il soft-cap delle corsie, rimosso (RAM-002).
@@ -40,6 +77,12 @@ pub struct Engine {
     current_host_epoch: Arc<Mutex<Option<String>>>,
     monitoring_since: i64,
     stop_flag: Arc<AtomicBool>,
+    wake: Arc<WakeSignal>,
+    /// Prima scadenza utile osservata dall'ultimo tick; `i64::MAX` = nessuna.
+    next_wake_ms: Arc<AtomicI64>,
+    /// Almeno una definizione abilitata: limita l'attesa per non perdere
+    /// scadenze dopo sospensione o salto dell'orologio (PERF-020).
+    has_enabled_definitions: AtomicBool,
 }
 
 impl Engine {
@@ -90,8 +133,17 @@ impl Engine {
             current_host_epoch: Arc::new(Mutex::new(None)),
             monitoring_since: now,
             stop_flag: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(WakeSignal::new()),
+            next_wake_ms: Arc::new(AtomicI64::new(i64::MAX)),
+            has_enabled_definitions: AtomicBool::new(false),
         });
 
+        {
+            let wake = Arc::clone(&engine.wake);
+            if let Some(observer) = engine.observer.lock().as_mut() {
+                observer.set_waker(Arc::new(move || wake.notify()));
+            }
+        }
         engine.start_tick_loop();
         // Prima valutazione di quota a cache fredda: la rilettura di
         // `omp usage` parte alla prima composer pronta (PF-A3), cosi' non
@@ -103,6 +155,7 @@ impl Engine {
 
     pub fn shutdown(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.wake.notify();
 
         // 1. Segnala ai comandi in corso
         let runners = self.running_commands.lock().clone();
@@ -172,11 +225,11 @@ impl Engine {
                 return false;
             }
             // Verifica branch se vincolato
-            if !occ.definition.branches.is_empty() {
-                let obs_guard = self.observer.lock();
-                for t in &occ.targets {
-                    if let Some(obs) = obs_guard.as_ref() {
-                        if let Some(curr_br) = obs.current_branch(&t.path) {
+                            if !occ.definition.branches.is_empty() {
+                                let obs_guard = self.observer.lock();
+                                for t in &occ.targets {
+                                    if let Some(obs) = obs_guard.as_ref() {
+                                        if let Some(curr_br) = obs.current_branch_now(&t.path) {
                             if !occ.definition.branches.iter().any(|b| b == &curr_br) {
                                 return false;
                             }
@@ -232,8 +285,24 @@ impl Engine {
         Ok(())
     }
 
+    pub fn refresh_observer_targets(&self) {
+        self.update_observer_targets();
+    }
+
+    pub fn notify_changed(&self) {
+        self.emit_changed();
+    }
+
+    pub fn wake(&self) {
+        self.wake.notify();
+    }
+
     fn update_observer_targets(&self) {
         let definitions = self.storage.get_definitions().unwrap_or_default();
+        self.has_enabled_definitions.store(
+            definitions.iter().any(|def| def.state == "enabled"),
+            Ordering::SeqCst,
+        );
         let registered = self.storage.get_registered_projects().unwrap_or_default();
         let suppressed: Vec<String> = self.project_locks.lock().keys().cloned().collect();
 
@@ -243,13 +312,61 @@ impl Engine {
         }
     }
 
+    fn schedule_wake(&self, at_ms: i64) {
+        if at_ms <= 0 {
+            return;
+        }
+        let mut current = self.next_wake_ms.load(Ordering::SeqCst);
+        while at_ms < current {
+            match self.next_wake_ms.compare_exchange(
+                current,
+                at_ms,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    fn next_wait(&self, now_ms: i64) -> Duration {
+        let next = self.next_wake_ms.load(Ordering::SeqCst);
+        let computed = if next == i64::MAX {
+            Duration::from_secs(3600)
+        } else {
+            let delta = next.saturating_sub(now_ms);
+            if delta <= 0 {
+                Duration::from_millis(1)
+            } else {
+                Duration::from_millis(delta as u64)
+            }
+        };
+        cap_wait(computed, self.has_enabled_definitions.load(Ordering::SeqCst))
+    }
+
     fn start_tick_loop(self: &Arc<Self>) {
         let engine = Arc::clone(self);
         std::thread::spawn(move || {
+            let mut last_finished: Option<Instant> = None;
             while !engine.stop_flag.load(Ordering::SeqCst) {
+                // Mai piu' di un tick al secondo anche con molti eventi file.
+                let spacing = remaining_tick_delay(last_finished, Instant::now());
+                if !spacing.is_zero() {
+                    std::thread::sleep(spacing);
+                    if engine.stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+                let observed = engine.wake.generation();
                 let now = chrono_now_ms();
                 engine.tick(now);
-                std::thread::sleep(Duration::from_millis(1000));
+                last_finished = Some(Instant::now());
+                if engine.stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let wait = engine.next_wait(chrono_now_ms());
+                engine.wake.wait_for_change(observed, wait);
             }
         });
     }
@@ -259,6 +376,7 @@ impl Engine {
         if !self.context_ready.load(Ordering::SeqCst) {
             return;
         }
+        self.next_wake_ms.store(i64::MAX, Ordering::SeqCst);
         let last_retention = *self.last_retention_check_ms.lock();
         if now_ms - last_retention > 3_600_000 {
             *self.last_retention_check_ms.lock() = now_ms;
@@ -271,9 +389,20 @@ impl Engine {
                 crate::studio_log::log(crate::studio_log::Level::Warn, "automations", e);
             }
         }
+        let retained_at = *self.last_retention_check_ms.lock();
+        self.schedule_wake(retained_at.saturating_add(3_600_001));
 
         // 2. Poll eventi dall'Observer (Git, file, agente, studio)
         self.poll_observer_events(now_ms);
+        let observer_next = {
+            let obs_guard = self.observer.lock();
+            obs_guard
+                .as_ref()
+                .and_then(|obs| obs.next_wake_ms(now_ms))
+        };
+        if let Some(due) = observer_next {
+            self.schedule_wake(due);
+        }
 
         // 3. Valutazione trigger a calendario / intervalli
         self.evaluate_calendar_triggers(now_ms);
@@ -308,6 +437,13 @@ impl Engine {
                                 "quota_crossed_inrun",
                             );
                         }
+                        // Anche senza attraversamento ora, rivaluta al
+                        // prossimo rinnovo/retry (PERF-020).
+                        self.schedule_wake(quota::next_recheck_at(
+                            &pa.model,
+                            &q_eval,
+                            now_ms,
+                        ));
                     }
                 }
             }
@@ -518,6 +654,22 @@ impl Engine {
                                 };
                                 let _ = self.enqueue_occurrence(def, ev, sched_at);
                             }
+                            // Prossima scadenza dopo questa: il thread dorme
+                            // fino ad allora invece di interrogare ogni secondo.
+                            if let Ok(future) = calendar::next_occurrences(
+                                trigger,
+                                &def.policy.timezone,
+                                now_ms,
+                                1,
+                                def.created_at,
+                                last_finished,
+                            ) {
+                                if let Some(&next_at) = future.first() {
+                                    self.schedule_wake(next_at);
+                                }
+                            }
+                        } else {
+                            self.schedule_wake(sched_at);
                         }
                     }
                 }
@@ -705,17 +857,20 @@ impl Engine {
                         "timeout",
                     );
                     self.emit_changed();
+                } else {
+                    self.schedule_wake(occ.deadline.saturating_add(1));
                 }
             } else if occ.state == "needsInput" {
                 // Timeout attesa risposta umana (AUT-044)
                 let limit_ms = (occ.definition.policy.human_wait_minutes as i64) * 60_000;
                 for exec in &occ.executions {
                     if exec.state == "needsInput" {
-                        let is_expired = if let Some(h_dead) = exec.human_deadline {
-                            now_ms > h_dead
+                        let deadline_at = if let Some(h_dead) = exec.human_deadline {
+                            Some(h_dead)
                         } else {
-                            now_ms - exec.started_at.unwrap_or(now_ms) > limit_ms
+                            exec.started_at.map(|started| started + limit_ms)
                         };
+                        let is_expired = deadline_at.is_some_and(|at| now_ms > at);
 
                         if is_expired {
                             crate::rpc::close_automation_execution(&self.app, &exec.id);
@@ -749,6 +904,8 @@ impl Engine {
                                 "timeout",
                             );
                             self.emit_changed();
+                        } else if let Some(at) = deadline_at {
+                            self.schedule_wake(at.saturating_add(1));
                         }
                     }
                 }
@@ -793,6 +950,14 @@ impl Engine {
                                     "timeout",
                                 );
                                 self.emit_changed();
+                            } else if let Some(since) = exec.active_since {
+                                // Limite attivo superato quando now > since +
+                                // timeout - active_duration; allo scoccare si
+                                // risveglia il tick senza polling a vuoto.
+                                let due = since.saturating_add(
+                                    timeout_limit_ms - exec.active_duration_ms as i64,
+                                );
+                                self.schedule_wake(due.saturating_add(1));
                             }
                         }
                     }
@@ -928,6 +1093,10 @@ impl Engine {
         {
             locks.remove(&norm);
         }
+        drop(locks);
+        // Il progetto torna libero: le occorrenze in attesa ripartono subito
+        // senza aspettare un timer (PERF-020).
+        self.wake.notify();
     }
 
     pub fn project_path_for_id(&self, project_id: &str) -> Option<String> {
@@ -1354,13 +1523,14 @@ impl Engine {
                             continue;
                         }
 
-                        // Verifica branch se specificato
+                        // Verifica branch se specificato: lettura puntuale, le
+                        // definizioni senza trigger git non hanno polling (PERF-020).
                         if !occ.definition.branches.is_empty() {
                             let obs_guard = self.observer.lock();
                             let mut branch_mismatch = false;
                             for t in &occ.executions[exec_idx].targets {
                                 if let Some(obs) = obs_guard.as_ref() {
-                                    if let Some(curr_br) = obs.current_branch(&t.path) {
+                                    if let Some(curr_br) = obs.current_branch_now(&t.path) {
                                         if !occ.definition.branches.iter().any(|b| b == &curr_br) {
                                             branch_mismatch = true;
                                             break;
@@ -1377,6 +1547,13 @@ impl Engine {
                         // Verifica quote native (AUT-030, AUT-031, AUT-032, AUT-076)
                         let q_eval = quota::evaluate(&pa.model, &occ.definition.policy.quota);
                         if !q_eval.allowed {
+                            // Rivaluta al prossimo rinnovo o retry, non alla
+                            // scadenza dell'occorrenza (PERF-020).
+                            self.schedule_wake(quota::next_recheck_at(
+                                &pa.model,
+                                &q_eval,
+                                now_ms,
+                            ));
                             continue;
                         }
 
@@ -1395,6 +1572,11 @@ impl Engine {
                         occ.executions[exec_idx].active_since = Some(now_ms);
                         occ.state = "running".to_string();
                         occ_changed = true;
+                        let timeout_ms =
+                            (occ.definition.policy.timeout_minutes as i64) * 60_000;
+                        self.schedule_wake(
+                            now_ms.saturating_add(timeout_ms).saturating_add(1),
+                        );
 
                         self.running_ai_executions.lock().insert(exec_id.clone());
                         self.spawn_ai_execution(
@@ -1467,6 +1649,7 @@ impl Engine {
         let engine_locks = Arc::clone(&self.project_locks);
         let engine_running = Arc::clone(&self.running_commands);
         let pending_project_reqs = Arc::clone(&self.pending_project_requests);
+        let wake = Arc::clone(&self.wake);
 
         // Risolvi cwd esplicita (AUT-024)
         let cwd_path = if let Some(first) = targets.first() {
@@ -1525,6 +1708,7 @@ impl Engine {
             };
             let _ = storage.set_execution_update(&update, None);
             let _ = app.emit("automations://changed", ());
+            wake.notify();
             return;
         }
 
@@ -1620,6 +1804,9 @@ impl Engine {
             }
 
             let _ = app.emit("automations://changed", ());
+            // Il completamento puo' sbloccare occorrenze in attesa o far
+            // scadere subito un timeout: il tick va risvegliato (PERF-020).
+            wake.notify();
         });
     }
 
@@ -2254,10 +2441,35 @@ impl Engine {
 
     fn emit_changed(&self) {
         let _ = self.app.emit("automations://changed", ());
+        self.wake.notify();
     }
 
     pub fn storage(&self) -> &Storage {
         &self.storage
+    }
+}
+
+/// Intervallo minimo fra la fine di un tick e l'inizio del successivo: gli
+/// eventi file non devono moltiplicare i tick oltre la cadenza di prima.
+const MIN_TICK_INTERVAL: Duration = Duration::from_secs(1);
+
+fn remaining_tick_delay(last_finished: Option<Instant>, now: Instant) -> Duration {
+    match last_finished {
+        Some(finished) => MIN_TICK_INTERVAL.saturating_sub(now.saturating_duration_since(finished)),
+        None => Duration::ZERO,
+    }
+}
+
+/// Limite all'attesa del thread di tick quando esiste almeno una definizione
+/// abilitata: un salto dell'orologio o una sospensione non devono rimandare
+/// una scadenza calendariale di un'ora (PERF-020).
+const MAX_WAIT_WITH_DEFINITIONS: Duration = Duration::from_secs(15);
+
+fn cap_wait(computed: Duration, has_enabled_definitions: bool) -> Duration {
+    if has_enabled_definitions && computed > MAX_WAIT_WITH_DEFINITIONS {
+        MAX_WAIT_WITH_DEFINITIONS
+    } else {
+        computed
     }
 }
 
@@ -2453,6 +2665,29 @@ fn title_slot_admissible(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intervallo_minimo_fra_due_tick() {
+        let base = Instant::now();
+        assert_eq!(remaining_tick_delay(None, base), Duration::ZERO);
+        assert_eq!(
+            remaining_tick_delay(Some(base), base + Duration::from_millis(300)),
+            Duration::from_millis(700)
+        );
+        assert_eq!(
+            remaining_tick_delay(Some(base), base + Duration::from_secs(2)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn attesa_limitata_con_definizioni_abilitate() {
+        let hour = Duration::from_secs(3600);
+        assert_eq!(cap_wait(hour, true), MAX_WAIT_WITH_DEFINITIONS);
+        assert_eq!(cap_wait(hour, false), hour);
+        let short = Duration::from_secs(5);
+        assert_eq!(cap_wait(short, true), short);
+    }
 
     #[test]
     fn titolo_ammesso_senza_altri_titoli() {

@@ -128,7 +128,10 @@ function applyPeers(status: LinkStatus, peers: LinkedMachine[]): void {
 class LinkStore {
 	status = $state<LinkStatus>({ enabled: false, name: '', machineId: '', platform: '', relayUrl: '', hasRelayToken: false, relayReachable: null, peers: [], keyMissing: false });
 	replacements = $state<LinkedMachine[]>([]);
-	hosts = $state<Record<string, DesktopHostSnapshot>>({});
+	// PERF-020: $state.raw perche' tutti i lettori sono in sola lettura: lo
+	// snapshot dell'host e' grande e il proxy profondo lo percorreva a ogni
+	// lettura; si sostituisce il record invece di mutarlo.
+	hosts = $state.raw<Record<string, DesktopHostSnapshot>>({});
 	/** Corsie occupate da sessioni remote; la revisione scarta i riepiloghi vecchi. */
 	activity = $state<LaneActivitySnapshot>({ revision: NO_ACTIVITY.revision, lanes: [] });
 	/**
@@ -153,6 +156,8 @@ class LinkStore {
 		.map((peer) => `${peer.id}@${peer.version ?? ''}@${peer.online}`)
 		.join('|'));
 	loading = $state(false);
+	/** Vero dopo la prima lettura riuscita di `link_status`. */
+	ready = $state(false);
 	busy = $state(false);
 	/** Ultimo guasto del collegamento, gia' tradotto: Dispositivi lo mostra e l'avviso lo annuncia (R-MI-79). */
 	error = $state<string | null>(null);
@@ -212,11 +217,14 @@ class LinkStore {
 			capabilities: peer.capabilities ?? []
 		})));
 		const known = new Set(status.peers.map((peer) => peer.id));
-		for (const machine of Object.keys(this.hosts)) {
+		let hosts = this.hosts;
+		for (const machine of Object.keys(hosts)) {
 			if (known.has(machine)) continue;
-			delete this.hosts[machine];
+			if (hosts === this.hosts) hosts = { ...hosts };
+			delete hosts[machine];
 			projectStore.removeRemoteMachine(machine);
 		}
+		if (hosts !== this.hosts) this.hosts = hosts;
 		for (const peer of status.peers) {
 			if (!peer.online) {
 				projectStore.markRemoteMachineOffline(peer.id);
@@ -321,7 +329,8 @@ class LinkStore {
 			this.setError('invalid_host_snapshot', machine);
 			return;
 		}
-		this.hosts[machine] = state;
+		// Sostituzione immutabile: con $state.raw e' l'unico modo di avvisare i lettori.
+		this.hosts = { ...this.hosts, [machine]: state };
 		// Il primo riepilogo e' la risposta dell'host: da qui la macchina e'
 		// «in linea» (D8) e le aperture in attesa partono (D6). Vale pero' solo
 		// se il collegamento la vede in linea: un riepilogo applicato dalla
@@ -392,7 +401,10 @@ class LinkStore {
 	}
 
 	initialize(): Promise<void> {
-		if (!isTauri()) return Promise.resolve();
+		if (!isTauri()) {
+			this.ready = true;
+			return Promise.resolve();
+		}
 		return this.initializing ??= this.load();
 	}
 
@@ -434,6 +446,7 @@ class LinkStore {
 	async refresh(): Promise<void> {
 		this.apply(await invoke<LinkStatus>('link_status'));
 		this.error = null;
+		this.ready = true;
 	}
 
 	/**

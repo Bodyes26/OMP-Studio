@@ -11,7 +11,7 @@
 	import { themeStore } from '#lib/stores/theme.svelte.ts';
 	import { automaticProjectHue, THEMES } from '#lib/theme.ts';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { revealEase } from '#lib/agent/motion.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
@@ -356,6 +356,8 @@
 	 *  oppure la prima se nessun progetto lo e' (all'avvio, o dopo la chiusura
 	 *  dell'ultimo attivo), altrimenti la barra diventerebbe irraggiungibile
 	 *  da tastiera. */
+	const unified = $derived(projectOrder.unified);
+	const queuedByProject = $derived(taskStore.queuedTasksByProject);
 	const externalProjects = $derived(projectStore.projects.filter((p) => p.external));
 	const isExternalActive = $derived(Boolean(projectStore.activeProject?.external));
 	const lastUsedExternal = $derived(
@@ -377,11 +379,11 @@
 	}
 
 	const rovingTabId = $derived(
-		projectOrder.unified.some((candidate) => candidate.id === projectStore.activeId)
+		unified.some((candidate) => candidate.id === projectStore.activeId)
 			? projectStore.activeId
 			: isExternalActive
 				? 'external-tab'
-				: projectOrder.unified[0]?.id ?? (externalProjects.length > 0 ? 'external-tab' : null)
+				: unified[0]?.id ?? (externalProjects.length > 0 ? 'external-tab' : null)
 	);
 
 	/** Tooltip e aria-label per la chip impostazioni: se c'e' un avviso di salute
@@ -397,6 +399,22 @@
 		const { scrollLeft, scrollWidth, clientWidth } = tabsTrackEl;
 		canScrollLeft = scrollLeft > 2;
 		canScrollRight = scrollLeft + clientWidth < scrollWidth - 2;
+	}
+
+	/** Misure e scroll dopo il primo disegno: nel tick del clic/lavoro di layout
+	 * forzerebbe il layout prima che la vista nuova sia dipinta (PERF-020). */
+	function afterPaint(work: () => void): () => void {
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const frame = requestAnimationFrame(() => {
+			timer = setTimeout(() => {
+				timer = null;
+				work();
+			}, 0);
+		});
+		return () => {
+			cancelAnimationFrame(frame);
+			if (timer !== null) clearTimeout(timer);
+		};
 	}
 
 	function scrollTabs(delta: number) {
@@ -419,23 +437,25 @@
 	$effect(() => {
 		const activeId = projectStore.activeId;
 		if (!activeId || !tabsTrackEl) return;
-		const activeEl = tabsTrackEl.querySelector<HTMLElement>(`[data-tab-id="${activeId}"]`);
-		if (activeEl) {
-			activeEl.scrollIntoView({
-				behavior: motionReduced() ? 'auto' : 'smooth',
-				block: 'nearest',
-				inline: 'nearest'
-			});
-		}
-		updateScrollState();
+		return afterPaint(() => {
+			if (!tabsTrackEl) return;
+			const activeEl = tabsTrackEl.querySelector<HTMLElement>(`[data-tab-id="${activeId}"]`);
+			if (activeEl) {
+				activeEl.scrollIntoView({
+					behavior: motionReduced() ? 'auto' : 'smooth',
+					block: 'nearest',
+					inline: 'nearest'
+				});
+			}
+			updateScrollState();
+		});
 	});
 
 	$effect(() => {
 		// Tracciamo il numero di progetti per ricalcolare lo scorrimento
-		void projectOrder.unified.length;
-		if (tabsTrackEl) {
-			requestAnimationFrame(updateScrollState);
-		}
+		void unified.length;
+		if (!tabsTrackEl) return;
+		return afterPaint(updateScrollState);
 	});
 
 
@@ -463,7 +483,9 @@
 	async function refreshTopBarProject(
 		project: Project,
 		reason: 'interval' | 'focus' | 'visible' | 'event' | 'boot',
-		force = false
+		force = false,
+		/** Lo stato e' gia' stato riletto: si aggiorna la tessera senza rileggerlo. */
+		fresh = false
 	): Promise<boolean> {
 		const workspacePath = project.lane.kind !== 'lab' ? project.lane.workspacePath : null;
 		if (!workspacePath) return false;
@@ -475,7 +497,10 @@
 
 		// Se non e' forzato ed entrambi gli stati sono gia' freschi (< 5 s),
 		// saltiamo per evitare spawn git inutili e tracciamento a vuoto.
-		if (
+		if (fresh) {
+			gitDiffStore.markSharedFresh(workspacePath);
+			githubStore.markUpstreamStale(identityPath);
+		} else if (
 			!force &&
 			gitDiffStore.wasRefreshedRecently(workspacePath, 5000) &&
 			githubStore.wasUpstreamRefreshedRecently(identityPath, 5000)
@@ -625,7 +650,12 @@
 		}
 		bootQueue.push(...pending);
 		if (!bootStopped) void drainBootQueue();
+	});
 
+	// Ascoltatori, poller e battito vivono quanto la barra: prima questo
+	// effetto dipendeva anche dall'elenco progetti, quindi ogni cambio di
+	// corsia o stato agente li smontava e ricreava, `listen` compreso (PERF-020).
+	$effect(() => untrack(() => {
 		const handleGitRefresh = (event: Event) => {
 			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
 			const projectPath = detail?.projectPath;
@@ -639,7 +669,7 @@
 					)
 				);
 				if (proj) {
-					void refreshTopBarProject(proj, 'event', true);
+					void refreshTopBarProject(proj, 'event', !detail?.fresh, detail?.fresh);
 				}
 				return;
 			}
@@ -729,9 +759,8 @@
 			else stopBeat = stop;
 		});
 
-		// La coda d'avvio NON si ferma qui: questo cleanup gira anche a ogni
-		// riesecuzione dell'effetto, ed era la causa delle tessere mai unite
-		// (R-MI-45). Si ferma solo quando la barra viene smontata.
+		// La coda d'avvio resta nell'effetto sopra, che riparte a ogni cambio
+		// di progetto; qui si chiude solo quanto la barra viene smontata.
 		return () => {
 			window.removeEventListener('git-status-refresh', handleGitRefresh);
 			window.removeEventListener('focus', onSafetyFocus);
@@ -741,7 +770,7 @@
 			disposed = true;
 			stopBeat?.();
 		};
-	});
+	}));
 
 	$effect(() => () => {
 		bootStopped = true;
@@ -1306,13 +1335,14 @@
 			     agganciare `aria-controls`, e inventarne uno che non punta a
 			     niente sarebbe peggio dell'assenza. -->
 			<div class="tabs" role="tablist" aria-orientation="horizontal" aria-label={m.topbar_open_projects()}>
-		{#each projectOrder.unified as p, tileIndex (p.id)}
+		{#each unified as p, tileIndex (p.id)}
 			{@const otherCopies = projectOrder.copiesOf(p)}
 			<!-- Il badge conta le code di tutte le copie, una volta per id
 			     (R-MI-13, F7): il lavoro replicato non vale doppio. -->
 			{@const queued = countQueuedAcrossCopies([p, ...otherCopies].map((copy) =>
-				copy.canonicalProjectPath ? taskStore.tasksFor(copy.canonicalProjectPath) : []))}
-			{@const ready = canRunTask?.(p.id) ?? false}
+				copy.canonicalProjectPath
+					? queuedByProject[normalizeProjectPath(copy.canonicalProjectPath).toLowerCase()] ?? []
+					: []))}
 			{@const isActive = projectStore.activeId === p.id}
 			{@const showName = isActive || settingsStore.projectBar.label === 'name'}
 			{@const queueStyle = settingsStore.projectBar.queueBadge}
@@ -1327,7 +1357,7 @@
 				  (upstream.ahead > 0 ? m.topbar_upstream_ahead_aria({ count: upstream.ahead }) : '')
 				: ''}
 			{@const aggState = groupAgentState([p, ...otherCopies])}
-			{@const jumpLabel = projectJumpHints.visible ? projectJumpLabel(tileIndex, projectOrder.unified.length) : null}
+			{@const jumpLabel = projectJumpHints.visible ? projectJumpLabel(tileIndex, unified.length) : null}
 			{@const prov = provenance(p)}
 			{@const diverged = prov.kind === 'copies' && copyDivergence(p) !== null}
 			{@const pending = prov.kind === 'copies' && copyPending(p).length > 0}
@@ -1434,6 +1464,7 @@
 								{#if queueStyle === 'dot'}
 									<span class="tab-queue-dot" aria-hidden="true" title={m.topbar_queue_count_label({ count: queued })}></span>
 								{:else}
+									{@const ready = queueStyle === 'count-state' ? (canRunTask?.(p.id) ?? false) : false}
 									<span
 										class="tab-queue"
 										class:ready={queueStyle === 'count-state' && ready}

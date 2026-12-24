@@ -16,7 +16,7 @@
 		splitInlineText
 	} from '../markdownReferences';
 	import { openReference } from '../referenceNavigation';
-	import { agentUiHooks, hasAgentUiHooks } from '../ui-context';
+	import { agentUiHooks, hasAgentUiHooks, hasChatQuoteSelection } from '../ui-context';
 	import MarkdownInline from './MarkdownInline.svelte';
 	import FileMentionChip from './FileMentionChip.svelte';
 	import ReferencePill from './ReferencePill.svelte';
@@ -36,6 +36,9 @@
 
 	const hooks = agentUiHooks();
 	const hasFileActions = hasAgentUiHooks();
+	// In chat la barra «Cita / Copia» e' una sola, montata da `Chat`: una per
+	// frase erano migliaia di componenti in una conversazione lunga (PERF-020).
+	const chatOwnsSelection = hasChatQuoteSelection();
 	const previewSource = chatPreview();
 	const remote = $derived(Boolean(previewSource && previewSource().machine !== LOCAL_MACHINE));
 	const preview = (href: string) => previewSource ? requestPreview(previewSource(), href) : false;
@@ -159,7 +162,7 @@
 	{/if}
 {/each}
 
-{#if manageSelection}<QuoteSelection />{/if}
+{#if manageSelection && !chatOwnsSelection}<QuoteSelection />{/if}
 
 <style>
 	.codespan {

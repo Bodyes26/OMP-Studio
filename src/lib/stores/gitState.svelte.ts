@@ -40,6 +40,31 @@ export interface GitStateEvent {
 	source?: 'git' | 'worktree' | 'write' | string;
 }
 
+/** Firma dei campi che decidono overview, pannello e storia: un evento `fresh`
+ * con la stessa impronta non richiede di rileggerli (PERF-020). `null` se il
+ * peer non manda l'impronta di refs/config: non si salta nessuna rilettura. */
+export function gitStateSignature(snapshot: GitStateSnapshot): string | null {
+	if (!snapshot.refsFingerprint) return null;
+	return [
+		snapshot.branch,
+		snapshot.headCommit ?? '',
+		snapshot.upstream ?? '',
+		snapshot.upstreamGone ? '1' : '0',
+		snapshot.ahead,
+		snapshot.behind,
+		snapshot.headsFingerprint ?? '',
+		snapshot.refsFingerprint
+	].join('\u0000');
+}
+
+/** Lo snapshot copre l'evento solo se la sua generazione non e' anteriore. */
+export function gitSnapshotCoversGeneration(
+	snapshot: GitStateSnapshot | null,
+	generation: number | undefined
+): boolean {
+	return snapshot !== null && (generation === undefined || snapshot.generation >= generation);
+}
+
 /** Tutto ciò che `git_upstream_status` dava, più cime, generazione e letture
  * che prima erano comandi separati (`project_git_status`, `git_diff_stats`,
  * `project_git_ignored`, `git_working_numstat`). */
@@ -74,6 +99,10 @@ export interface GitStateSnapshot {
 	changedFiles: number;
 	heads: GitBranchHead[];
 	headsFingerprint: string | null;
+	/** Impronta di refs/remotes, FETCH_HEAD, config e HEAD: i cambi che
+	 * spostano overview e base senza muovere le cime locali (PERF-020).
+	 * Assente su peer vecchi: chi la legge non deve saltare la rilettura. */
+	refsFingerprint?: string | null;
 	diffStats: GitDiffStatsSnapshot;
 	statuses: Record<string, string>;
 	ignored: string[];
@@ -84,6 +113,27 @@ export interface GitStateReadOptions {
 	machine?: MachineId;
 	background?: boolean;
 	force?: boolean;
+	/**
+	 * Un evento ha gia' alzato la generazione nel backend: serve una lettura
+	 * partita da adesso, ma non una seconda invalidazione (PERF-020).
+	 */
+	changed?: boolean;
+}
+
+/**
+ * Dettaglio di `git-status-refresh`. `fresh`: lo stato del repository e' gia'
+ * stato riletto e sta in `gitStateStore`; chi ascolta lo prende da li' con una
+ * lettura normale, senza chiederne un'altra al backend (PERF-020).
+ */
+export interface GitStatusRefreshDetail {
+	projectPath?: string;
+	/** Macchina che ha prodotto il cambiamento: stesso percorso su due copie
+	 * sono due stati diversi (R-MI-45). */
+	machine?: string;
+	fresh?: boolean;
+	/** Generazione della lettura appena fatta: dice ai consumatori se lo
+	 * snapshot che vedono e' davvero quello dell'evento (PERF-020). */
+	generation?: number;
 }
 
 /** Salute del watcher come la riporta il backend (RV11-02, D-R5). */
@@ -102,10 +152,20 @@ const COALESCE_MS = 2_000;
  * repository: un agente che scrive ogni pochi secondi non deve costare piu'
  * dei vecchi poll (P2-12). */
 const EVENT_MIN_INTERVAL_MS = 1_200;
+/** Richieste forzate nate dallo stesso gesto (il ritorno a fuoco avvisa barra,
+ * albero e pannello insieme): la lettura appena partita vale per tutte. */
+const JOIN_MS = 30;
 
 interface Target {
 	path: string;
 	machine: MachineId;
+}
+
+interface QueuedRead {
+	path: string;
+	options: GitStateReadOptions;
+	promise: Promise<GitStateSnapshot | null>;
+	resolve: (value: GitStateSnapshot | null) => void;
 }
 
 class GitStateStore {
@@ -116,7 +176,11 @@ class GitStateStore {
 	private eventTimers = new Map<string, number>();
 	private updatedAt = new Map<string, number>();
 	private pending = new Map<string, Promise<GitStateSnapshot | null>>();
-	private queued = new Set<string>();
+	/** La lettura in volo e' forzata? Una forzata non si aggancia a una normale. */
+	private pendingForce = new Set<string>();
+	/** Una sola rilettura accodata per repository; chi arriva dopo aspetta la stessa. */
+	private queued = new Map<string, QueuedRead>();
+	private startedAt = new Map<string, number>();
 	private watched = new Set<string>();
 	private listenersStarted = false;
 	/** Repository oltre il tetto del watcher: si rileggono ogni minuto (D-R5). */
@@ -133,6 +197,13 @@ class GitStateStore {
 	snapshotFor(projectPath: string, machine: MachineId = LOCAL_MACHINE): GitStateSnapshot | null {
 		if (!pathKey(projectPath)) return null;
 		return this.snapshots[this.keyOf(projectPath, machine)] ?? null;
+	}
+
+	/** Un consumatore segue gia' questo percorso: dopo l'evento lo store
+	 * rilegge e manda `git-status-refresh` fresco (PERF-020). */
+	isTracked(projectPath: string, machine: MachineId = LOCAL_MACHINE): boolean {
+		if (!pathKey(projectPath)) return false;
+		return this.targets.has(this.keyOf(projectPath, machine));
 	}
 
 	/** Vero quando il percorso ha uno stato fresco (la barra evita il spawn). */
@@ -210,16 +281,44 @@ class GitStateStore {
 
 		// Solo fusione di chiamanti ravvicinati: chi ha bisogno di un dato
 		// fresco (sicurezza, fuoco, gesto) passa `force` e rilegge davvero.
-		if (!force && Date.now() - (this.updatedAt.get(key) ?? 0) < COALESCE_MS) {
+		if (!force && !options.changed && Date.now() - (this.updatedAt.get(key) ?? 0) < COALESCE_MS) {
 			return Promise.resolve(this.snapshots[key] ?? null);
 		}
 
 		const current = this.pending.get(key);
 		if (current) {
-			if (force) this.queued.add(key);
-			return current;
+			// Un `changed` e' arrivato dopo l'inizio della lettura in volo:
+			// non si aggancia a un esito forse anteriore all'evento (PERF-020).
+			// Una forzata entra nel JOIN_MS solo con un'altra forzata: ad una
+			// normale in volo non basta la lettura del backend, serve una nuova.
+			const pendingForced = this.pendingForce.has(key);
+			const wantsReread = options.changed === true ||
+				(force && (!pendingForced || Date.now() - (this.startedAt.get(key) ?? 0) > JOIN_MS));
+			if (!wantsReread) return current;
+			const existing = this.queued.get(key);
+			if (existing) {
+				existing.options = {
+					...existing.options,
+					...options,
+					force: existing.options.force === true || force || options.force === true,
+					changed: existing.options.changed === true || options.changed === true
+				};
+				return existing.promise;
+			}
+			const deferred = Promise.withResolvers<GitStateSnapshot | null>();
+			const queued: QueuedRead = {
+				path: projectPath,
+				options: { ...options, force: force || options.force === true },
+				promise: deferred.promise,
+				resolve: deferred.resolve
+			};
+			this.queued.set(key, queued);
+			return queued.promise;
 		}
 
+		this.startedAt.set(key, Date.now());
+		if (force) this.pendingForce.add(key);
+		else this.pendingForce.delete(key);
 		// `force` va fino al backend: `git_state_refresh` alza la generazione
 		// prima di leggere, cosi' nessuna cache la intercetta (P0-1).
 		const request = invoke<GitStateSnapshot>(
@@ -241,7 +340,14 @@ class GitStateStore {
 			})
 			.finally(() => {
 				this.pending.delete(key);
-				if (this.queued.delete(key)) void this.load(projectPath, { ...options, force: true });
+				this.pendingForce.delete(key);
+				const next = this.queued.get(key);
+				if (next && this.queued.delete(key)) {
+					this.updatedAt.delete(key);
+					void this.load(next.path, next.options)
+						.then((snapshot) => next.resolve(snapshot))
+						.catch(() => next.resolve(null));
+				}
 			});
 
 		this.pending.set(key, request);
@@ -328,8 +434,8 @@ class GitStateStore {
 		this.listenersStarted = true;
 		void listen<GitStateEvent>('git://state', (event) => this.onStateEvent(event.payload));
 		window.addEventListener('git-status-refresh', (event) => {
-			const detail = (event as CustomEvent<{ projectPath?: string }>).detail;
-			this.markStale(detail?.projectPath);
+			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
+			if (!detail?.fresh) this.markStale(detail?.projectPath);
 		});
 		this.syncRemoteListeners();
 	}
@@ -367,7 +473,7 @@ class GitStateStore {
 			const current = this.snapshots[key];
 			if (current && current.generation === event.generation) continue;
 			this.updatedAt.delete(key);
-			this.scheduleEventLoad(key, target, machine, event.root);
+			this.scheduleEventLoad(key, target, machine, event.root, event.generation);
 		}
 	}
 
@@ -377,17 +483,31 @@ class GitStateStore {
 	 * deve costare un `status` + `diff` + due `ls-files` (P2-12). L'ultima
 	 * modifica di una raffica non si perde: resta un giro differito.
 	 */
-	private scheduleEventLoad(key: string, target: Target, machine: MachineId, root: string): void {
+	private scheduleEventLoad(
+		key: string,
+		target: Target,
+		machine: MachineId,
+		root: string,
+		eventGeneration?: number
+	): void {
 		const now = Date.now();
 		const last = this.lastEventLoad.get(key) ?? 0;
 		const wait = Math.max(0, EVENT_MIN_INTERVAL_MS - (now - last));
 		const reload = () => {
 			this.eventTimers.delete(key);
 			this.lastEventLoad.set(key, Date.now());
-			void this.load(target.path, { machine, force: true }).then(() => {
+			void this.load(target.path, { machine, changed: true }).then((snapshot) => {
 				if (typeof window === 'undefined') return;
+				const fresh = snapshot !== null && gitSnapshotCoversGeneration(snapshot, eventGeneration);
 				window.dispatchEvent(
-					new CustomEvent('git-status-refresh', { detail: { projectPath: root, machine } })
+					new CustomEvent<GitStatusRefreshDetail>('git-status-refresh', {
+						detail: {
+							projectPath: root,
+							machine,
+							fresh,
+							generation: snapshot?.generation
+						}
+					})
 				);
 			});
 		};

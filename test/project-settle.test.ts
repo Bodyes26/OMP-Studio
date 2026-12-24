@@ -119,6 +119,34 @@ describe('projectSettle', () => {
 		assert.equal(settle.id, 'a');
 	});
 
+	it('un cambio di corsia nello stesso progetto si assesta dopo il disegno della chat (PERF-020)', () => {
+		const clock = fakeScheduler();
+		const settle = new ProjectSettle(clock.scheduler);
+		settle.follow('a', 'main');
+		assert.equal(settle.laneId, 'main', 'la prima vista si monta subito');
+		settle.follow('a', 'wt-1');
+		assert.equal(settle.pending, true);
+		assert.equal(settle.laneId, 'main', 'albero ed editor restano sulla corsia lasciata');
+		settle.follow('a', 'wt-2');
+		clock.paint();
+		assert.deepEqual([settle.id, settle.laneId], ['a', 'wt-2'], 'wt-1 non si e\' mai montata');
+		settle.follow('a', 'main');
+		settle.follow('a', 'wt-2');
+		assert.equal(settle.pending, false);
+	});
+
+	it('un gesto prima dell\'assestamento vale per la vista nuova, non mentre si scorre (PERF-020)', () => {
+		const { settle } = startedOn('a');
+		settle.follow('b', 'wt-1');
+		assert.equal(settle.settleForInput(), true);
+		assert.deepEqual([settle.id, settle.laneId], ['b', 'wt-1']);
+		assert.equal(settle.settleForInput(), false);
+		settle.hold();
+		settle.follow('c');
+		assert.equal(settle.settleForInput(), false);
+		assert.equal(settle.id, 'b');
+	});
+
 	it('il fuoco della chat passa a una sola chat', () => {
 		const { settle } = startedOn('a');
 		settle.noteChatFocus(true);
