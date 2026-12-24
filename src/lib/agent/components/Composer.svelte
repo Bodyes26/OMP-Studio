@@ -58,7 +58,7 @@
 		type DroppedImage
 	} from '#lib/agent/chatDrop.ts';
 	import { tick, untrack, type Snippet } from 'svelte';
-	import { routeComposerSubmit, remainingAfterSend } from '#lib/agent/composerSubmit.ts';
+	import { routeComposerSubmit, remainingAfterSend, remainingDraftText } from '#lib/agent/composerSubmit.ts';
 	import {
 		composerDraft,
 		forgetComposerDraft,
@@ -95,9 +95,22 @@
 	import { taskHandoff, registerComposer, type TaskSeed } from '../taskHandoff.svelte.ts';
 	import { projectDrafts, saveProjectDraft, deleteProjectDraft, type ProjectDraft } from '../projectDrafts.svelte.ts';
 	import { inspectPrompt } from '../inspection.svelte.ts';
-	import { prefetchReferencePalette, referenceSuggestions } from '../referencePalette.ts';
+	import {
+		prefetchReferencePalette,
+		referenceBranchToken,
+		referenceSuggestions,
+		subscribeReferencePaletteSources
+	} from '../referencePalette.ts';
 	import { preservedSuggestionIndex } from '../suggestSelection.ts';
-	import { requestCapture, isCaptureTarget } from '../capture.ts';
+	import {
+		requestCapture,
+		isCaptureTarget,
+		markCaptureComposerFocus
+	} from '../capture.ts';
+	import { photoEditor } from '../photoEditor.svelte.ts';
+	import { formatPhotoNotesBlock } from '../photoEditorModel.ts';
+	import { photoNoteLabels } from '../photoEditorLabels.ts';
+	import { clearSelectionSnapshot } from '../selectionContext.ts';
 	import SuggestPanel, { type SuggestionItem } from './SuggestPanel.svelte';
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import ComposerNoticeStrip from './ComposerNoticeStrip.svelte';
@@ -123,7 +136,7 @@
 	import { resolveLayout, itemsInZone, partitionToolbar } from '#lib/agent/commandCatalog/layout.ts';
 	import { COMMAND_MANIFEST } from '#lib/agent/commandCatalog/manifest/index.ts';
 	import { resolveCommandText } from '../commandCatalog/text.ts';
-	import type { CommandManifestEntry } from '#lib/agent/commandCatalog/types.ts';
+	import type { CommandManifestEntry, PinnedCommand } from '#lib/agent/commandCatalog/types.ts';
 	import { flip } from 'svelte/animate';
 	import { scale } from 'svelte/transition';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
@@ -137,6 +150,7 @@
 		IconChevronUp,
 		IconSparkles,
 		IconPlan,
+		IconMore,
 		IconAside,
 		IconClose,
 		IconQuote,
@@ -213,7 +227,7 @@
 	let rootEl = $state<HTMLDivElement | null>(null);
 	let editorRef = $state<ReturnType<typeof ComposerEditor> | null>(null);
 	let controlsStripEl = $state<HTMLDivElement | null>(null);
-	type MenuKind = 'mode' | 'attach' | 'role' | 'model' | 'thinking' | 'context' | 'sendMode' | null;
+	type MenuKind = 'mode' | 'attach' | 'role' | 'model' | 'thinking' | 'more' | 'context' | 'sendMode' | null;
 	let activeMenu = $state<MenuKind>(null);
 	/** Sfogliatore aperto dal menu allega: `files` o `folders`. */
 	let attachPalette = $state<'files' | 'folders' | null>(null);
@@ -265,6 +279,11 @@
 	const suspended = $derived(taskHandoff.session === session);
 	const standardChat = $derived(!session.labConfig && !!switchFrom?.canonicalProjectPath && !switchFrom.external);
 	const interactive = $derived(visible && !suspended && !shellOverride && projectStore.activeId === session.projectKey);
+	// Se l'assistente viene smontato (cambio progetto/task/superficie) non
+	// deve restare il pannello «Classificazione in corso» con Annulla inerte.
+	$effect(() => {
+		if (!standardChat || !interactive) waiting = false;
+	});
 	async function suspend() {
 		parkedDraftId = undefined;
 		if (!editorRef || isDraftEmpty()) return null;
@@ -372,6 +391,9 @@
 		window.addEventListener('studio-quote',quote);
 		window.addEventListener('studio-capture',capture);
 		window.addEventListener('studio-capture-error',captureError);
+		const shell = rootEl?.querySelector<HTMLElement>('.composer-shell') ?? rootEl;
+		// Consegna anche una cattura arrivata quando nessun composer era visibile.
+		if (shell) markCaptureComposerFocus(shell);
 		return () => {
 			window.removeEventListener('studio-focus-composer',focusFromEditor);
 			window.removeEventListener('studio-quote',quote);
@@ -392,6 +414,19 @@
 	function addDocuments(text:string, items: readonly ComposerAttachment[]) {
 		const paths = items.filter(a => a.path && a.kind !== 'image').map(a => `- ${a.path}`).join('\n');
 		return !paths ? text : text ? `${text}\n\n${m.chat_v2_composer_attachments_block()}\n${paths}` : paths;
+	}
+
+	/** Testo corrente del composer: serve all'editor foto e alla bozza. */
+	function currentComposerText(): string {
+		return editorRef?.getWireText(isSkillCommand) ?? '';
+	}
+
+	/** Note scritte sulle foto (CMP-047/048): solo dove ce n'e' almeno una con un testo. */
+	function appendPhotoNotes(text: string, items: readonly ComposerAttachment[]): string {
+		const blocks = items.flatMap((item) => item.photoNotes?.some((note) => note.kind !== 'blackout' && note.text.trim())
+			? [formatPhotoNotesBlock(item.name, item.photoNotes, photoNoteLabels())]
+			: []);
+		return [text, ...blocks].filter((part) => part.trim()).join('\n\n');
 	}
 
 	function inspect() {
@@ -415,6 +450,7 @@
 	const MOVE_MS = 230;
 
 	let currentTrigger = $state<ComposerTrigger | null>(null);
+	let paletteBranchToken = -1;
 
 	let suggestItems = $state<SuggestionItem[]>([]);
 	let suggestIndex = $state(0);
@@ -590,21 +626,62 @@ $effect(() => {
 	if (!el || !visible || shellOverride || ask) return;
 	const update = () => {
 		toolbarWidth = el.clientWidth;
+		fitToolbar();
 	};
-	update();
+	untrack(update);
+	// Col carattere di ripiego le etichette hanno un'altra larghezza.
+	void document.fonts?.ready.then(update);
 	if (typeof ResizeObserver === 'undefined') return;
 	const observer = new ResizeObserver(update);
 	observer.observe(el);
 	return () => observer.disconnect();
 });
-	const foldedPins = $derived(standardChat && toolbarWidth < 960
-		? partitioned.center.filter(pin => !pin.id.startsWith('ctl.') &&
-			(pin.id !== 'plan' || !session.plan.active) &&
-			(pin.id !== 'btw' || (!session.btw.open && !session.btw.busy)))
-		: []);
+	// Una modalita' accesa resta in barra: li' si vede e si spegne.
+	const foldablePins = $derived(partitioned.center.filter(pin => !pin.id.startsWith('ctl.') &&
+		(pin.id !== 'plan' || !session.plan.active) &&
+		(pin.id !== 'btw' || (showBtwButton && !session.btw.open && !session.btw.busy))));
+	const foldedPins = $derived(standardChat && toolbarWidth < 960 ? foldablePins : []);
+	// Senza menu Chat (Laboratorio, progetti esterni) i comandi di troppo vanno nel menu «…».
+	const spillPins = $derived(foldedPins.length ? [] : foldablePins);
 	const toolbarCenterPins = $derived(foldedPins.length
 		? partitioned.center.filter(pin => !foldedPins.includes(pin))
 		: partitioned.center);
+
+	// La barra non scorre: ruolo, modello e thinking si leggono sempre. Se lo spazio
+	// manca cede un elemento alla volta, dal meno utile: slot di Migliora/Ispeziona
+	// (sono anche nel menu Chat), altri comandi (nel menu «…»), massimo e poi numeri del
+	// contesto (restano anello e tooltip), etichette delle modalita' accese, nome del modello.
+	const FIT_STEPS = ['actions', 'extras', 'context-max', 'context-numbers', 'labels', 'model'];
+	let toolbarFit = $state('');
+
+	/** Prova i passi in ordine, nel DOM e nello stesso frame: nessuna larghezza da ricordare. */
+	function fitToolbar() {
+		const bar = toolbarEl;
+		const strip = controlsStripEl;
+		if (!bar || !strip || !bar.clientWidth) return;
+		const fits = (fit: string) => {
+			bar.dataset.fit = fit;
+			return strip.scrollWidth <= strip.clientWidth;
+		};
+		const tightest = FIT_STEPS.join(' ');
+		// La seconda riga si decide contando sempre Stop (34 px) e la scelta di invio
+		// (23 px): il composer non cambia altezza quando il turno parte o finisce.
+		const reserve = (canStop ? 0 : 34) + (session.isStreaming ? 0 : 23);
+		strip.style.marginInlineEnd = `${reserve}px`;
+		const oneRow = fits(tightest);
+		strip.style.marginInlineEnd = '';
+		let fit = oneRow ? tightest : `${tightest} rows`;
+		for (let step = 0; oneRow && step < FIT_STEPS.length; step += 1) {
+			const candidate = FIT_STEPS.slice(0, step).join(' ');
+			if (fits(candidate)) {
+				fit = candidate;
+				break;
+			}
+		}
+		bar.dataset.fit = fit;
+		toolbarFit = fit;
+	}
+
 	const manifestMap = $derived(new Map(COMMAND_MANIFEST.map((entry) => [entry.id, entry])));
 	const fastControl = $derived(
 		resolveFastModeControl(session.model, {
@@ -792,7 +869,12 @@ $effect(() => {
 	/** Carica e applica i suggerimenti solo se sessione, tipo e query sono ancora quelli. */
 	function loadReferenceSuggestions(target: AgentSession, query: string, files: ComposerAttachment[]): void {
 		const token = ++suggestLoadToken;
-		void referenceSuggestions(target, query, files, { refresh: false }).then(items => {
+		// Punti e aree della foto aperta: stessa ricerca e stesso inserimento
+		// dei riferimento, con il token canonico @foto[nome#n] (CMP-048).
+		void referenceSuggestions(target, query, files, {
+			refresh: false,
+			photoTargets: photoEditor.mentionTargets()
+		}).then(items => {
 			if (token !== suggestLoadToken || target !== session) return;
 			const latest = untrack(() => currentTrigger);
 			if (!latest || latest.kind !== '@' || latest.query !== query) return;
@@ -849,6 +931,34 @@ $effect(() => {
 			suggestItems = commandSuggestions(allCommands, q);
 			suggestIndex = 0;
 		}
+	});
+
+	// Commit e simboli arrivano in sottofondo dopo l'apertura della palette:
+	// con la palette @ aperta si ripubblica la query corrente.
+	$effect(() => {
+		if (!visible) return;
+		return subscribeReferencePaletteSources(() => {
+			const trigger = untrack(() => currentTrigger);
+			if (trigger?.kind !== '@') return;
+			loadReferenceSuggestions(session, trigger.query, untrack(() => attachments));
+		});
+	});
+
+	// I rami vivono in uno store reattivo: l'arrivo dell'overview cambia il
+	// token e fa ripubblicare la palette senza riaprirla.
+	$effect(() => {
+		if (currentTrigger?.kind !== '@') {
+			paletteBranchToken = -1;
+			return;
+		}
+		const token = referenceBranchToken(session);
+		if (paletteBranchToken !== -1 && token !== paletteBranchToken) {
+			const trigger = untrack(() => currentTrigger);
+			if (trigger?.kind === '@') {
+				loadReferenceSuggestions(session, trigger.query, untrack(() => attachments));
+			}
+		}
+		paletteBranchToken = token;
 	});
 
 	// La palette si apre sopra la riga in cui si sta scrivendo, allineata al trigger,
@@ -1139,6 +1249,7 @@ $effect(() => {
 			editorRef.replaceTrigger(null,currentTrigger);
 			currentTrigger = null;
 			if (selected) editorRef.insertAttachment(selected.id,{forceInline:true});
+			else if (item.wire.startsWith('@foto[')) editorRef.insertPlainText(`${item.wire} `);
 			else editorRef.insertReference(item.label,item.wire);
 		} else if (item.kind === 'cmd') {
 			const cmd = item.command;
@@ -1222,64 +1333,17 @@ $effect(() => {
 		void applyThinkingLevel(next);
 	}
 
-	/**
-	 * Se la striscia controlli ha overflow orizzontale e l'utente usa la rotellina
-	 * verticale senza asse orizzontale, converte il movimento in scorrimento orizzontale.
-	 */
-	function handleStripWheel(e: WheelEvent) {
-		if (!controlsStripEl) return;
-		if (e.deltaY && !e.deltaX) {
-			if (controlsStripEl.scrollWidth > controlsStripEl.clientWidth) {
-				e.preventDefault();
-				controlsStripEl.scrollLeft += e.deltaY;
-			}
-		}
-	}
-
-	// La barra di scorrimento e' nascosta: la sfumatura sui bordi dice che ci sono
-	// altri controlli e funge da indizio anche per chi usa la tastiera.
-	let stripFadeStart = $state(false);
-	let stripFadeEnd = $state(false);
-
-	function updateStripFades() {
-		if (!controlsStripEl) return;
-		const max = controlsStripEl.scrollWidth - controlsStripEl.clientWidth;
-		stripFadeStart = controlsStripEl.scrollLeft > 1;
-		stripFadeEnd = max > 1 && controlsStripEl.scrollLeft < max - 1;
-	}
-
-	function handleStripKeydown(e: KeyboardEvent, el: HTMLDivElement) {
-		if (e.target !== el) return;
-		const step = 96;
-		if (e.key === 'ArrowRight') {
-			e.preventDefault();
-			el.scrollLeft += step;
-		} else if (e.key === 'ArrowLeft') {
-			e.preventDefault();
-			el.scrollLeft -= step;
-		} else if (e.key === 'Home') {
-			e.preventDefault();
-			el.scrollLeft = 0;
-		} else if (e.key === 'End') {
-			e.preventDefault();
-			el.scrollLeft = el.scrollWidth;
-		}
-	}
-
+	// La larghezza della barra la segue il ResizeObserver; qui cio' che ne cambia il contenuto.
+	const contextLabel = $derived(`${formatTokens(contextUsedTokens)}/${formatTokens(contextWindowMax)}`);
 	$effect(() => {
-		const el = controlsStripEl;
-		if (!el || !visible || shellOverride || ask) return;
-		// Rilegge le misure anche quando cambiano i pin o la larghezza.
-		void toolbarCenterPins;
-		updateStripFades();
-		const observer = new ResizeObserver(updateStripFades);
-		observer.observe(el);
-		const onKeyDown = (event: KeyboardEvent) => handleStripKeydown(event, el);
-		el.addEventListener('keydown', onKeyDown);
-		return () => {
-			observer.disconnect();
-			el.removeEventListener('keydown', onKeyDown);
-		};
+		if (!visible || shellOverride || ask) return;
+		void [
+			toolbarLeftPins, toolbarCenterPins, toolbarRightPins, spillPins,
+			activeRole, activeModelName, session.model?.provider, contextLabel,
+			session.isStreaming, canStop, stopArmed, showDictation, standardChat,
+			session.plan.active, session.btw.open, session.btw.busy
+		];
+		fitToolbar();
 	});
 
 	/**
@@ -1455,7 +1519,8 @@ $effect(() => {
 		// Un nuovo invio chiude l'esito precedente, errori compresi.
 		session.dismissComposerNotice();
 		try {
-			let wireText = prepared ?? editorRef.getWireText(isSkillCommand);
+			const sentDraftWire = editorRef.getWireText(isSkillCommand);
+			let wireText = prepared ?? sentDraftWire;
 			// I comandi di Studio passano dal guscio prima di omp; cio' che il
 			// guscio non riconosce (skill, comandi delle estensioni) va a omp.
 			const route = routeComposerSubmit(wireText);
@@ -1485,7 +1550,6 @@ $effect(() => {
 				? onBeforeFirstPrompt
 				: undefined;
 			const sent = [...attachments];
-			const sentRevision = draftRevision;
 			// «Usa nel messaggio»: la citazione della domanda a margine entra
 			// nel contesto solo adesso, in testa al messaggio inviato.
 			const quote = session.btw.quote;
@@ -1517,6 +1581,7 @@ $effect(() => {
 				);
 			}
 			wireText = addDocuments(wireText,sent);
+			wireText = appendPhotoNotes(wireText, sent);
 			const imagesToSend: ImageContent[] = sent
 				.filter((a) => a.kind === 'image' && a.base64)
 				.map((a) => ({ type: 'image', data: a.base64!, mimeType: a.mimeType || 'image/jpeg' }));
@@ -1529,12 +1594,19 @@ $effect(() => {
 			const clearSent = () => {
 				if (cleared) return;
 				cleared = true;
-				if (draftRevision === sentRevision) clearAfterSend(sent);
+				// Anche con testo nuovo scritto durante l'invio si rimuove solo cio'
+				// che e' partito: il messaggio successivo e i suoi allegati restano.
+				clearAfterSend(sent, sentDraftWire);
 				if (quote && session.btw.quote === quote) session.btw.clearQuote();
 				sentNotes?.clear();
 			};
 			const result = await session.prompt(wireText, imagesToSend, behavior, gate ? { gate, onShown: clearSent } : {});
-			if (result === 'sent' || result === 'deferred') clearSent();
+			if (result === 'sent' || result === 'deferred') {
+				// L'istantanea fissata ha accompagnato questo invio: si toglie solo
+				// dopo che il contesto e' stato incorporato nel messaggio reale.
+				clearSelectionSnapshot(session);
+				clearSent();
+			}
 		} catch (error) {
 			session.flashNotice(
 				'error',
@@ -1576,6 +1648,9 @@ $effect(() => {
 	function clearDraftText(): void {
 		editorRef?.clear();
 		currentTrigger = null;
+		// La bozza ripristinata non e' piu' nel composer: non deve essere
+		// cancellata ne' sovrascritta da un invio o una sospensione successivi.
+		restoredDraftId = undefined;
 		forgetComposerDraft(draftKey());
 	}
 
@@ -1605,10 +1680,19 @@ $effect(() => {
 	}
 
 	/** Dopo l'invio restano gli allegati aggiunti mentre la richiesta era in volo. */
-	function clearAfterSend(sent: ComposerAttachment[]): void {
+	function clearAfterSend(sent: ComposerAttachment[], sentDraftWire: string): void {
 		consumeStoredDraft();
 		collection?.reset();
-		clearDraftText();
+		const currentWire = currentComposerText();
+		if (!editorRef || currentWire === sentDraftWire) {
+			clearDraftText();
+		} else {
+			const remainder = remainingDraftText(currentWire, sentDraftWire);
+			currentTrigger = null;
+			forgetComposerDraft(draftKey());
+			if (remainder) editorRef.setPlainText(remainder, isSkillCommand);
+			else clearDraftText();
+		}
 		releaseAttachments(sent);
 		attachments = remainingAfterSend(attachments, sent);
 	}
@@ -1895,6 +1979,7 @@ $effect(() => {
 			bind:this={collection}
 			bind:attachments
 			covered={currentSegments.some(s => (s.t === 'attachment' || s.t === 'attachmentRef') && s.id === attachments[0]?.id)}
+			getComposerText={currentComposerText}
 			onMention={text => editorRef?.insertPlainText(text)}
 			onInsert={id => {
 				if (attachmentSelection) editorRef?.restoreSelection(attachmentSelection);
@@ -1978,12 +2063,30 @@ $effect(() => {
 			onKeydownFilter={handleKeydownFilter}
 			onInput={() => {
 				draftRevision += 1;
+				if (photoEditor.active) photoEditor.syncComposerText(wireDraft);
 				rememberDraft(wireDraft);
 			}}
 		/>
 
 		<!-- Barra inferiore: controlli modello, ruolo, allegati, contesto, invio -->
-		<div class="composer-toolbar" bind:this={toolbarEl}>
+		{#snippet foldedItem(pin: PinnedCommand)}
+			{@const entry = manifestMap.get(pin.id)}
+			{#if entry}
+				<button type="button" role="menuitem" class="ui-press"
+					disabled={pin.id === 'plan' ? session.plan.handingOff : isPinnedCommandDisabled(entry)}
+					title={pin.id === 'fast' ? fastTooltipText() : undefined}
+					aria-label={pin.id === 'fast' ? fastTooltipText() : undefined}
+					onclick={() => {
+						activeMenu = null;
+						if (pin.id === 'btw') session.btw.toggle();
+						else if (pin.id === 'plan') void session.plan.toggle();
+						else handlePinnedCommand(entry);
+					}}>
+					{resolveCommandText(entry).title}
+				</button>
+			{/if}
+		{/snippet}
+		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
 			<!-- Azioni primarie fisse a sinistra: allegati e menzione @ (secondo il layout) -->
 			<div class="toolbar-left">
 				{#if standardChat}
@@ -2002,23 +2105,7 @@ $effect(() => {
 								<button type="button" role="menuitem" class="ui-press" disabled={!wireDraft.trim()} onclick={() => {activeMenu=null;assist?.improve()}}><IconSparkles />{m.cmp_improve()}</button>
 								{#if foldedPins.length}
 									<div class="mode-rule"></div>
-									{#each foldedPins as pin (pin.id)}
-										{@const entry = manifestMap.get(pin.id)}
-										{#if entry && (pin.id !== 'btw' || showBtwButton)}
-											<button type="button" role="menuitem" class="ui-press"
-												disabled={pin.id === 'plan' ? session.plan.handingOff : isPinnedCommandDisabled(entry)}
-												title={pin.id === 'fast' ? fastTooltipText() : undefined}
-												aria-label={pin.id === 'fast' ? fastTooltipText() : undefined}
-												onclick={() => {
-													activeMenu = null;
-													if (pin.id === 'btw') session.btw.toggle();
-													else if (pin.id === 'plan') void session.plan.toggle();
-													else handlePinnedCommand(entry);
-												}}>
-												{resolveCommandText(entry).title}
-											</button>
-										{/if}
-									{/each}
+									{#each foldedPins as pin (pin.id)}{@render foldedItem(pin)}{/each}
 								{/if}
 							</div>
 						{/snippet}
@@ -2027,6 +2114,7 @@ $effect(() => {
 				{#each toolbarLeftPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
+						onoutroend={fitToolbar}
 						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
 						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
@@ -2109,25 +2197,21 @@ $effect(() => {
 				<span class="toolbar-divider" aria-hidden="true"></span>
 			{/if}
 
-			<!-- Striscia controlli sessione a scorrimento orizzontale (ruolo, modello, thinking,
-			     pillole piano/btw/ripeti e qualsiasi altro comando fissato dall'utente).
-			     E' focalizzabile per scorrere con le frecce quando la barra e' nascosta. -->
-			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<!-- Controlli della sessione: ruolo, modello, thinking e gli altri comandi
+			     fissati dall'utente. Non scorre: vedi fitToolbar. -->
 			<div
 				class="toolbar-controls-strip"
-				class:fade-start={stripFadeStart}
-				class:fade-end={stripFadeEnd}
 				bind:this={controlsStripEl}
 				role="group"
 				aria-label={m.composer_controls_strip_aria()}
-				tabindex="0"
-				onwheel={handleStripWheel}
-				onscroll={updateStripFades}
 			>
 				{#each toolbarCenterPins as pin, index (pin.id)}
 					<span
 						class="toolbar-pin-item"
 						class:role-prev={toolbarCenterPins[index + 1]?.id === 'ctl.role'}
+						class:pin-model={pin.id === 'ctl.model'}
+						class:pin-spill={spillPins.includes(pin)}
+						onoutroend={fitToolbar}
 						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
 						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
@@ -2164,11 +2248,12 @@ $effect(() => {
 									class="plan-pill ui-press"
 									class:on={planActive}
 									aria-pressed={planActive}
+									aria-label={isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}
 									disabled={session.plan.handingOff}
 									onclick={() => void session.plan.toggle()}
 								>
 									<IconPlan aria-hidden="true" />
-									{isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}
+									<span class="plan-pill-label">{isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}</span>
 									{#if planActive}<span class="plan-pill-x" aria-hidden="true"><IconClose /></span>{/if}
 								</button>
 							</Tooltip>
@@ -2297,6 +2382,24 @@ $effect(() => {
 						{/if}
 					</span>
 				{/each}
+				{#if spillPins.length}
+					<span class="toolbar-spill">
+						<MenuButton
+							open={activeMenu === 'more'}
+							title={m.composer_more_commands()}
+							width="min(204px, calc(100vw - 16px))"
+							onToggle={() => (activeMenu = activeMenu === 'more' ? null : 'more')}
+							onClose={() => (activeMenu = null)}
+						>
+							{#snippet trigger()}<span class="toolbar-attach-icon"><IconMore /></span>{/snippet}
+							{#snippet children()}
+								<div class="mode-items">
+									{#each spillPins as pin (pin.id)}{@render foldedItem(pin)}{/each}
+								</div>
+							{/snippet}
+						</MenuButton>
+					</span>
+				{/if}
 			</div>
 
 			<!-- Parte destra: Finestra di contesto e Pulsante Invio/Stop -->
@@ -2316,6 +2419,7 @@ $effect(() => {
 				{#each toolbarRightPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
+						onoutroend={fitToolbar}
 						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
 						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
@@ -2758,16 +2862,69 @@ $effect(() => {
 	}
 		.send-original {position:absolute;bottom:calc(100% + 6px);right:0;max-width:calc(100vw - 24px);white-space:normal;text-align:left;border:1px solid var(--line);border-radius:var(--radius-xl);padding:7px 12px;color:var(--brand-ink);background:var(--bg-raised);font-size:var(--text-label);box-shadow:var(--shadow-dock);cursor:pointer;z-index:var(--z-sticky)}
 	@container (max-width:660px) {
-		.draft-actions,.toolbar-right .context-numbers,.btw-pill-label {display:none}
-		.toolbar-controls-strip .model-name-label {max-inline-size:100px}
 		.toolbar-controls-strip :global(.menu-button) {padding-inline:5px}
 	}
-	@container (max-width:470px) {
-		.composer-toolbar {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px}
-		.toolbar-controls-strip {grid-row:1;grid-column:1/-1}
-		.toolbar-left,.toolbar-right {grid-row:2}
-		.toolbar-left {min-width:0;overflow-x:auto;scrollbar-width:none}
-		.toolbar-divider {display:none}
+
+	/* I passi di fitToolbar, cumulativi: ogni nome e' cio' che la barra ha ceduto. */
+	.composer-toolbar[data-fit~='actions'] .draft-actions,
+	.composer-toolbar[data-fit~='context-max'] .context-max,
+	.composer-toolbar[data-fit~='context-numbers'] .context-numbers,
+	.composer-toolbar[data-fit~='extras'] .pin-spill,
+	.composer-toolbar[data-fit~='labels'] .btw-pill-label,
+	.composer-toolbar[data-fit~='labels'] .plan-pill-label,
+	.composer-toolbar[data-fit~='model'] .pin-model .chevron-indicator,
+	.composer-toolbar[data-fit~='rows'] .toolbar-divider {
+		display: none;
+	}
+	.composer-toolbar[data-fit~='context-max'] .context-numbers {
+		min-inline-size: 6ch;
+	}
+	.toolbar-spill {
+		display: none;
+	}
+	.composer-toolbar[data-fit~='extras'] .toolbar-spill {
+		display: inline-flex;
+	}
+	/* Il nome del modello si accorcia con l'ellissi; quello intero e' nel tooltip. */
+	.composer-toolbar[data-fit~='model'] .toolbar-controls-strip > .pin-model {
+		flex: 0 1 auto;
+		min-width: 88px;
+	}
+	.composer-toolbar[data-fit~='model'] .pin-model :global(:is(.menu-button-container, .tooltip-wrapper, .menu-button)) {
+		min-width: 0;
+		max-width: 100%;
+	}
+	.composer-toolbar[data-fit~='model'] .pin-model .model-name-label {
+		flex: 0 1 auto;
+		min-width: 0;
+	}
+	.composer-toolbar[data-fit~='rows'] {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 2px;
+	}
+	.composer-toolbar[data-fit~='rows'] .toolbar-controls-strip {
+		grid-row: 1;
+		grid-column: 1 / -1;
+	}
+	.composer-toolbar[data-fit~='rows'] .toolbar-controls-strip > .pin-model {
+		min-width: 0;
+	}
+	.composer-toolbar[data-fit~='rows'] :is(.toolbar-left, .toolbar-right) {
+		grid-row: 2;
+	}
+	/* In colonne minime i pulsanti di sinistra vanno a capo: mai sotto l'invio. */
+	.composer-toolbar[data-fit~='rows'] .toolbar-left {
+		min-width: 0;
+		flex-wrap: wrap;
+	}
+	@container (max-width: 300px) {
+		.composer-toolbar[data-fit~='rows'] .toolbar-left .chevron-indicator {
+			display: none;
+		}
+		.composer-toolbar[data-fit~='rows'] .toolbar-right {
+			gap: 2px;
+		}
 	}
 
 	.toolbar-left {
@@ -2834,35 +2991,8 @@ $effect(() => {
 		gap: 2px;
 		flex: 1 1 auto;
 		min-width: 0;
-		overflow-x: auto;
-		overflow-y: hidden;
+		overflow: hidden;
 		white-space: nowrap;
-		scrollbar-width: none;
-		-ms-overflow-style: none;
-		--fade: 28px;
-	}
-
-	.toolbar-controls-strip::-webkit-scrollbar {
-		display: none;
-	}
-
-	/* La barra e' nascosta: la dissolvenza dice che la striscia scorre ancora. */
-	.toolbar-controls-strip.fade-end {
-		mask-image: linear-gradient(to right, var(--ink) calc(100% - var(--fade)), transparent);
-	}
-
-	.toolbar-controls-strip.fade-start {
-		mask-image: linear-gradient(to right, transparent, var(--ink) var(--fade));
-	}
-
-	.toolbar-controls-strip.fade-start.fade-end {
-		mask-image: linear-gradient(
-			to right,
-			transparent,
-			var(--ink) var(--fade),
-			var(--ink) calc(100% - var(--fade)),
-			transparent
-		);
 	}
 
 	.toolbar-controls-strip > * {
@@ -3058,27 +3188,6 @@ $effect(() => {
 		align-items: center;
 		gap: 6px;
 		flex-shrink: 0;
-	}
-
-	@container (max-width: 340px) {
-		.context-max {
-			display: none;
-		}
-		.context-numbers {
-			min-inline-size: 6ch;
-		}
-	}
-
-	@container (max-width: 270px) {
-		.context-numbers {
-			display: none;
-		}
-		.toolbar-divider {
-			display: none;
-		}
-		.btw-pill-label {
-			display: none;
-		}
 	}
 
 	.context-ring {

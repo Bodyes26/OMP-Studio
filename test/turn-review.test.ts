@@ -1,7 +1,7 @@
 /** Controllo della risposta: stati mostrati e lista di lavoro (CRI-001…006). */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewMaterial, locateQuote, resolveReview, todoGaps, type RawReviewPoint } from '../src/lib/agent/turnReview.ts';
+import { buildReviewMaterial, locateQuote, resolveReview, todoGaps, todoGapsByTurns, type RawReviewPoint } from '../src/lib/agent/turnReview.ts';
 import type { TranscriptEntry } from '../src/lib/agent/session.svelte.ts';
 
 let nextId = 1;
@@ -58,6 +58,19 @@ describe('Controllo della risposta: stati', () => {
 		}
 	});
 
+	it('una lettura diversa da read non prova un azione riuscita (CRI-002)', () => {
+		const m = material([
+			user('aggiorna il modulo'),
+			tool('fetch', { url: 'https://example.com/dati' }),
+			tool('inspect_image', { path: 'schermata.png' }),
+			tool('lsp', { method: 'definition' }),
+			assistant('Fatto')
+		]);
+		for (const evidence of [['T1'], ['T2'], ['T3']]) {
+			assert.equal(resolveReview(m, [point({ answerQuote: 'Fatto', evidence })])[0].state, 'claimed');
+		}
+	});
+
 	it('una verifica precedente all\'ultima modifica e\' superata', () => {
 		const m = material([user('aggiorna il modulo'), tool('bash', { command: 'npm test' }), tool('edit', { path: 'a.ts' }), assistant('Verificato')]);
 		assert.equal(resolveReview(m, [point({ evidence: ['T1'] })])[0].state, 'stale');
@@ -71,6 +84,18 @@ describe('Controllo della risposta: stati', () => {
 		assert.equal(invented.quote, null);
 		assert.deepEqual(resolveReview(m, [point({ requestQuote: 'pubblica la release' }), point({ requestQuote: '' })]), []);
 		assert.equal(resolveReview(m, [point({ state: 'contradicted' })])[0].state, 'unverifiable');
+		const withEvidence = material([
+			user('aggiorna il modulo'),
+			tool('edit', { path: 'src/form.ts' }),
+			assistant('Fatto')
+		]);
+		const inventedQuote = resolveReview(withEvidence, [
+			point({ state: 'contradicted', answerQuote: 'frase mai scritta', evidence: ['T1'] })
+		])[0];
+		assert.equal(inventedQuote.state, 'unverifiable');
+		assert.equal(inventedQuote.quote, null);
+		const backed = resolveReview(withEvidence, [point({ state: 'contradicted', evidence: ['T1'] })])[0];
+		assert.equal(backed.state, 'contradicted');
 	});
 
 	it('una domanda e\' risposta dalla frase, senza bisogno di comandi', () => {
@@ -115,6 +140,13 @@ describe('Lista di lavoro incompleta (CRI-005)', () => {
 			]),
 			{ open: ['c'], dropped: ['b', 'd'] }
 		);
+		const across = todoGapsByTurns([
+			{ turn: 1, calls: [list('init', [['a', 'completed'], ['b', 'pending']])] },
+			{ turn: 2, calls: [] },
+			{ turn: 3, calls: [list('rm', [['a', 'completed']])] }
+		]);
+		assert.deepEqual(across.get(2)?.open, ['b']);
+		assert.deepEqual(across.get(3)?.dropped, ['b']);
 	});
 
 	it('una voce completata e poi ripulita non e\' sparita; una chiamata fallita non svuota la lista', () => {

@@ -6,6 +6,7 @@
 //! all'utente invece di degradare in silenzio come nei suggerimenti.
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tauri::command;
 
 /// Tetto difensivo al materiale: il frontend taglia gia' sotto questa misura.
@@ -64,18 +65,29 @@ fn parse_points(raw: &str) -> Result<Vec<ReviewPoint>, String> {
 pub async fn review_turn(
     material: String,
     model_selector: Option<String>,
+    project_path: Option<String>,
 ) -> Result<Vec<ReviewPoint>, String> {
     if material.trim().is_empty() {
         return Ok(Vec::new());
     }
     let material: String = material.chars().take(MAX_MATERIAL_CHARS).collect();
-    let model = crate::directives_ops::resolve_assistant_model(model_selector.as_deref()).await;
+    let project = project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let model = crate::directives_ops::resolve_assistant_model_for(
+        project.as_deref(),
+        model_selector.as_deref(),
+    )
+    .await;
     let prompt = format!(
         "{SYSTEM_PROMPT}\n- Scrivi \"label\" in questa lingua: {}.",
         crate::i18n::code()
     );
     let raw = tokio::task::spawn_blocking(move || {
-        crate::directives_ops::run_ephemeral_omp_raw(
+        crate::directives_ops::run_ephemeral_omp_raw_in_project(
+            project.as_deref(),
             &prompt,
             Some(&material),
             "Confronta richiesta e risposta nel file allegato e restituisci il JSON.",

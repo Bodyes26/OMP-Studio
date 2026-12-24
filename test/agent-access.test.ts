@@ -12,9 +12,10 @@ import {
 	type AgentSessionInfo,
 	type AgentTaskInfo
 } from '../src/lib/agentAccess/handler.ts';
-import { AgentControlStore, AgentJobRecordStore } from '../src/lib/agentAccess/control.svelte.ts';
+import { AgentControlStore, AgentJobRecordStore, agentControl } from '../src/lib/agentAccess/control.svelte.ts';
+import { releaseUnreachable } from '../src/lib/agentAccess/store.svelte.ts';
 import { decodeCursor, encodeCursor } from '../src/lib/agentAccess/jobs.ts';
-import type { AgentCommandEvent, AgentPrincipal, AgentOp, JobUpdate, JobView } from '../src/lib/agentAccess/protocol.ts';
+import type { AgentCommandEvent, AgentPrincipal, AgentOp, AgentScope, JobUpdate, JobView } from '../src/lib/agentAccess/protocol.ts';
 import type { RunTaskOutcome } from '../src/lib/remote/commands.ts';
 import type { TranscriptEntry } from '../src/lib/agent/session.svelte.ts';
 import type { PreviewRenderAck } from '../src/lib/prototype/renderRequests.ts';
@@ -49,7 +50,7 @@ interface Fixture {
 	tasks: Map<string, AgentTaskInfo>;
 	origins: Map<string, AgentOriginInfo>;
 	sessions: Map<string, AgentSessionInfo>;
-	confirmations: Map<string, { id: string; kind: string; message: string }>;
+	confirmations: Map<string, { id: string; kind: string; message: string; files?: string[] }>;
 	prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }>;
 	control: AgentControlStore;
 	records: AgentJobRecordStore;
@@ -86,13 +87,16 @@ function fixture(
 		/** Risposta di Rust a `command_alive`: falsa dopo una revoca (RV11-19). */
 		alive?: () => boolean;
 		sendMessage?: () => Promise<void>;
+		/** Accesso vivo del client: falso dopo una revoca o un permesso tolto. */
+		converse?: (clientId: string, projectId: string) => boolean;
 	} = {}
 ): Fixture {
 	const tasks = new Map<string, AgentTaskInfo>();
 	const receipts = new Map<string, { taskId: string; at: number; projectKey: string }>();
 	const origins = new Map<string, AgentOriginInfo>();
 	const sessions = new Map<string, AgentSessionInfo>();
-	const confirmations = new Map<string, { id: string; kind: string; message: string }>();
+	const confirmations = new Map<string, { id: string; kind: string; message: string; files?: string[] }>();
+	const principals = new Map<string, AgentPrincipal>();
 	const prompts: Array<{ requestId: string; method: string; title: string; options: string[]; sessionId: string }> = [];
 	const completions = new Map<string, { id: string; at: number }>();
 	const calls: Fixture['calls'] = { deliver: 0, runTask: 0, destinations: [], deleteTask: 0, abort: 0, present: [], notices: [], opened: [], created: [], renders: [], answers: [], sent: [], dispatch: [], roles: [] };
@@ -117,6 +121,16 @@ function fixture(
 			{ laneId: 'wt-1', title: 'Demo UI', kind: 'worktree', status: 'active', agentState: 'working', branch: 'omp/lane-wt-1', workspacePath: '/tmp/wt-1' }
 		],
 		control,
+		canConverse: (clientId, projectId) => {
+			if (options.converse) return options.converse(clientId, projectId);
+			const client = principals.get(clientId);
+			return Boolean(
+				client &&
+				client.scopes.includes('read') &&
+				client.scopes.includes('answer') &&
+				(client.allProjects || client.projects.includes(projectId))
+			);
+		},
 		records,
 		answerPrompt: async (_projectId, _laneId, requestId, answer) => {
 			const index = prompts.findIndex((prompt) => prompt.requestId === requestId);
@@ -226,6 +240,7 @@ function fixture(
 	const handle = createAgentAccessHandler(ctx);
 	async function call(op: AgentOp, args: Record<string, unknown>, client: AgentPrincipal = hermes): Promise<Result> {
 		const commandId = `cmd-${++counter}`;
+		principals.set(client.id, client);
 		const event: AgentCommandEvent = { commandId, op, args, client, hostId: HOST };
 		await handle(event);
 		return results.get(commandId)!;
@@ -1100,7 +1115,7 @@ describe('accesso agenti: conduzione della conversazione', () => {
 	it('il consenso sui file locali accetta solo quelli proposti; il ruolo deve esistere', async () => {
 		const fx: Fixture = fixture({ runTask: async () => ({ kind: 'needs_confirmation', confirmationId: 'c-1' }) });
 		const jobId = await led(fx);
-		fx.confirmations.set(jobId, { id: 'c-1', kind: 'local_files', message: 'Copy?', files: ['.env'] } as { id: string; kind: string; message: string });
+		fx.confirmations.set(jobId, { id: 'c-1', kind: 'local_files', message: 'Copy?', files: ['.env'] });
 		const args = { projectId: PROJECT, jobId, requestId: 'c-1' };
 		assert.equal((await fx.call('answer_question', { ...args, answers: [{ id: 'files', selected: ['.ssh'] }] }, leader)).error?.code, 'invalid_request');
 		dataOf(await fx.call('answer_question', { ...args, answers: [{ id: 'files', selected: ['.env'] }] }, leader));
@@ -1109,5 +1124,99 @@ describe('accesso agenti: conduzione della conversazione', () => {
 		assert.equal((await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'r', role: 'nope' }, leader)).error?.code, 'invalid_request');
 		dataOf(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'r', role: 'slow' }, leader));
 		assert.equal(fx.calls.roles.at(-1), 'slow');
+	});
+});
+
+describe('accesso agenti: permessi vivi della conduzione', () => {
+	const leader: AgentPrincipal = { ...hermes, scopes: ['read', 'queue', 'start', 'present', 'answer'] };
+
+	it('senza il progetto o senza read la conversazione torna all\'utente', () => {
+		const base = { supported: true, enabled: true, listening: true, socketPath: '', hostId: 'h', lastError: null, adapterPath: '' };
+		const client = (scopes: AgentScope[], projects: string[]) => ({
+			id: 'c-live',
+			name: 'Live',
+			scopes,
+			projects,
+			allProjects: false,
+			createdAt: 1,
+			credentialPath: '',
+			lastUsedAt: null
+		});
+		agentControl.assign('sess-01', { clientId: 'c-live', clientName: 'Live' }, '/p');
+		releaseUnreachable({ ...base, clients: [client(['answer'], ['/p'])] });
+		assert.equal(agentControl.controllerOf('sess-01'), null, 'serve anche read');
+		agentControl.assign('sess-01', { clientId: 'c-live', clientName: 'Live' }, '/p');
+		releaseUnreachable({ ...base, clients: [client(['read', 'answer'], [])] });
+		assert.equal(agentControl.controllerOf('sess-01'), null, "il progetto non e' piu' nell'ambito");
+		agentControl.assign('sess-01', { clientId: 'c-live', clientName: 'Live' }, '/p');
+		releaseUnreachable({ ...base, clients: [client(['read', 'answer'], ['/p'])] });
+		assert.equal(agentControl.controllerOf('sess-01')?.clientId, 'c-live');
+		agentControl.takeByUser('sess-01');
+	});
+
+	it('un client revocato durante l\'avvio non riceve la conduzione', async () => {
+		let allowed = true;
+		const fx: Fixture = fixture({
+			converse: () => allowed,
+			runTask: async (taskId) => {
+				allowed = false;
+				fx.tasks.delete(taskId);
+				fx.origins.set(taskId, { sessionId: 'sess-1', laneId: 'wt-1', laneTitle: 'Demo UI', branch: null, workspacePath: '/tmp/wt-1', launchedAt: 2000, title: 'Demo UI', prompt: 'x' });
+				fx.sessions.set('wt-1', session([user(1)], { agentState: 'working' }));
+				return { kind: 'started', laneId: 'wt-1' };
+			}
+		});
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'rev-1' }, leader));
+		const started = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId: queued.job.ref.jobId }, leader));
+		assert.equal(started.job.control.owner, 'user');
+		assert.equal(fx.control.controllerOf('sess-1'), null);
+		fx.observe();
+		assert.equal(fx.control.controllerOf('sess-1'), null, 'il giro di osservazione non la riassegna');
+	});
+
+	it('dopo un consenso annullato il lavoro avviato dall\'utente resta all\'utente', async () => {
+		const fx: Fixture = fixture({
+			runTask: async (taskId) => {
+				fx.confirmations.set(taskId, { id: `local_files:${taskId}`, kind: 'local_files', message: 'Copy?' });
+				return { kind: 'needs_confirmation', confirmationId: `local_files:${taskId}`, message: 'Copy?' };
+			}
+		});
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'cancel-1' }, leader));
+		const jobId = queued.job.ref.jobId;
+		const started = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, leader));
+		assert.equal(started.outcome, 'needs_confirmation');
+		// L'utente chiude il dialogo sui file e avvia il lavoro dalla coda.
+		fx.confirmations.delete(jobId);
+		fx.tasks.delete(jobId);
+		fx.origins.set(jobId, { sessionId: 'sess-1', laneId: 'wt-1', laneTitle: 'Demo UI', branch: null, workspacePath: '/tmp/wt-1', launchedAt: 2000, title: 'Demo UI', prompt: 'x' });
+		fx.sessions.set('wt-1', session([user(1)]));
+		fx.observe();
+		assert.equal(fx.control.controllerOf('sess-1'), null);
+		const read = dataOf<GetJobData>(await fx.call('get_job', { projectId: PROJECT, jobId }, leader));
+		assert.equal(read.job.control.owner, 'user');
+	});
+
+	it('il consenso sui file locali risponde solo a chi l\'ha chiesto e con start', async () => {
+		const fx: Fixture = fixture({
+			runTask: async (taskId) => {
+				fx.confirmations.set(taskId, { id: `local_files:${taskId}`, kind: 'local_files', message: 'Copy?', files: ['.env'] });
+				return { kind: 'needs_confirmation', confirmationId: `local_files:${taskId}`, message: 'Copy?' };
+			}
+		});
+		const noStart: AgentPrincipal = { ...hermes, scopes: ['read', 'queue', 'answer'] };
+		const queued = dataOf<EnqueueData>(await fx.call('enqueue', { projectId: PROJECT, prompt: 'x', idempotencyKey: 'consent-user' }, noStart));
+		const jobId = queued.job.ref.jobId;
+		// Avvio dell'utente: il client non e' il richiedente del consenso.
+		fx.confirmations.set(jobId, { id: `local_files:${jobId}`, kind: 'local_files', message: 'Copy?', files: ['.env'] });
+		const userStarted = await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: `local_files:${jobId}`, answers: [{ id: 'files', selected: ['.env'] }] }, noStart);
+		assert.equal(userStarted.error?.code, 'user_in_control');
+		assert.deepEqual(fx.calls.dispatch, []);
+		// Avvio chiesto dal client, che pero' non ha il permesso start.
+		fx.confirmations.delete(jobId);
+		const asked = dataOf<StartData>(await fx.call('start', { projectId: PROJECT, jobId }, noStart));
+		assert.equal(asked.outcome, 'needs_confirmation');
+		const denied = await fx.call('answer_question', { projectId: PROJECT, jobId, requestId: `local_files:${jobId}`, answers: [{ id: 'files', selected: ['.env'] }] }, noStart);
+		assert.equal(denied.error?.code, 'forbidden');
+		assert.deepEqual(fx.calls.dispatch, []);
 	});
 });

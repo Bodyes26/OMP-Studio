@@ -41,6 +41,7 @@
 			row.status.kind !== 'providerDisabled' &&
 			row.status.kind !== 'userExcluded' &&
 			row.status.kind !== 'needsFreeAccount' &&
+			row.status.kind !== 'trialBills' &&
 			row.status.kind !== 'preempted'
 	);
 </script>

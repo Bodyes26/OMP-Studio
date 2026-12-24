@@ -174,48 +174,44 @@ function resolveLiveSelection(scope: SelectionScope | null | undefined): LiveSel
 	return { ...resolved, projectKey: project.key };
 }
 
-function snapshotMatches(snapshot: StoredSnapshot, reference: ActiveSelectionReference): boolean {
-	return (
-		snapshot.file === reference.file &&
-		samePath(snapshot.absolutePath, reference.absolutePath) &&
-		snapshot.startLine === reference.startLine &&
-		snapshot.endLine === reference.endLine &&
-		snapshot.startColumn === reference.startColumn &&
-		snapshot.endColumn === reference.endColumn
-	);
+function snapshotReference(snapshot: StoredSnapshot): ActiveSelectionReference {
+	return {
+		file: snapshot.file,
+		absolutePath: snapshot.absolutePath,
+		startLine: snapshot.startLine,
+		endLine: snapshot.endLine,
+		startColumn: snapshot.startColumn,
+		endColumn: snapshot.endColumn,
+		snapshot: true,
+		text: snapshot.text
+	};
 }
 
 /**
  * Riferimento della selezione attiva per la sessione/progetto indicato, oppure
- * null. Se per quella stessa selezione e' stata fissata un'istantanea, il
- * riferimento torna con `snapshot: true` e il testo catturato.
+ * null. Un'istantanea fissata resta valida anche se la selezione viva cambia o
+ * si chiude, finche' l'utente non la toglie o il messaggio non viene inviato;
+ * il riferimento dinamico compare solo in assenza di istantanea.
  */
 export function getActiveSelectionReference(
 	scope: SelectionScope | null | undefined
 ): ActiveSelectionReference | null {
 	const live = resolveLiveSelection(scope);
-	if (!live) return null;
-	const stored = snapshots.get(live.projectKey);
-	if (stored && snapshotMatches(stored, live.reference)) {
-		return { ...live.reference, snapshot: true, text: stored.text };
-	}
-	return live.reference;
+	const key = live?.projectKey ?? resolveScopeProject(scope)?.key;
+	const stored = key ? snapshots.get(key) : undefined;
+	if (stored) return snapshotReference(stored);
+	return live?.reference ?? null;
 }
 
 /** Azione esplicita: fissa o toglie l'istantanea della selezione corrente. */
 export function toggleSelectionSnapshot(scope: SelectionScope | null | undefined): boolean {
-	const live = resolveLiveSelection(scope);
-	if (!live) {
-		const project = resolveScopeProject(scope);
-		if (project && snapshots.delete(project.key)) notifySnapshotChange();
-		return false;
-	}
-	const existing = snapshots.get(live.projectKey);
-	if (existing && snapshotMatches(existing, live.reference)) {
-		snapshots.delete(live.projectKey);
+	const project = resolveScopeProject(scope);
+	if (project && snapshots.delete(project.key)) {
 		notifySnapshotChange();
 		return false;
 	}
+	const live = resolveLiveSelection(scope);
+	if (!live) return false;
 	snapshots.set(live.projectKey, {
 		file: live.reference.file,
 		absolutePath: live.reference.absolutePath,

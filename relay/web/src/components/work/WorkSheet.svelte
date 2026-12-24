@@ -427,11 +427,17 @@
 					</button>
 				</header>
 				<div class="list">
-					{#each sortProjects(workSheet.projects) as candidate (candidate.id)}
-						<button type="button" class="item" onclick={() => workSheet.setProject(candidate.id)} aria-pressed={candidate.id === workSheet.projectId}>
-							<span class="dot {getProjectStatus(candidate)}" aria-hidden="true"></span>
-							<span class="item-text"><strong>{candidate.name}</strong></span>
-							{#if candidate.id === workSheet.projectId}
+					{#each workSheet.projectGroups as group (group.key)}
+						{@const candidate = group.primary.project}
+						<button
+							type="button"
+							class="item"
+							onclick={() => workSheet.setProject(candidate.id, group.primary.hostId)}
+							aria-pressed={group.key === workSheet.group?.key}
+						>
+							<span class="dot {group.status}" aria-hidden="true"></span>
+							<span class="item-text"><strong>{group.name}</strong></span>
+							{#if group.key === workSheet.group?.key}
 								<span class="check" aria-hidden="true"><IconCheck /></span>
 							{/if}
 						</button>

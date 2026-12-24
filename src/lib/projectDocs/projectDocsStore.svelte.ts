@@ -189,7 +189,12 @@ class ProjectDocsStore {
 			const asked = expandNames(question, names ? parseNames(names) : []);
 			const context = buildAskContext(asked, [...own, ...extra]);
 			const modelSelector = settingsStore.suggestions.modelSelector.trim() || null;
-			const answer = await invoke<string | null>('project_docs_ask', { question: asked, context, modelSelector });
+			const answer = await invoke<string | null>('project_docs_ask', {
+				question: asked,
+				context,
+				modelSelector,
+				projectPath
+			});
 			this.asks[projectPath] = { ...this.ask(projectPath), busy: false, answer: answer ?? null, error: answer ? null : 'empty' };
 		} catch (error) {
 			this.asks[projectPath] = {

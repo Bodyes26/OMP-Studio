@@ -946,7 +946,7 @@ class LaneStore {
 		ownerProjectId: ProjectId,
 		targetLaneId: LaneId,
 		reason: LaneArchiveReason = 'integrated',
-		options: { stopProcesses?: boolean } = {}
+		options: { stopProcesses?: boolean; discardIgnored?: boolean } = {}
 	): Promise<LaneArchiveOutcome> {
 		await this.init();
 		this.assertWritable();
@@ -980,13 +980,13 @@ class LaneStore {
 		}
 		if (this.isTauri && project?.canonicalProjectPath && lane.workspacePath) {
 			try {
-				await invoke('worktree_remove', {
-					args: {
-						projectPath: project.canonicalProjectPath,
-						worktreePath: lane.workspacePath,
-						stopProcesses: options.stopProcesses === true
-					}
-				});
+				const removeArgs: Record<string, unknown> = {
+					projectPath: project.canonicalProjectPath,
+					worktreePath: lane.workspacePath,
+					stopProcesses: options.stopProcesses === true
+				};
+				if (options.discardIgnored === true) removeArgs.discardIgnored = true;
+				await invoke('worktree_remove', { args: removeArgs });
 			} catch (error) {
 				const diagnosis = classifyWorktreeRemovalError(error);
 				if (diagnosis.failure === 'processes-active') {

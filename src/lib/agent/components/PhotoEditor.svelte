@@ -445,6 +445,7 @@
 	}
 
 	function deleteAnnotation(id: string): void {
+		if (photoEditor.saving) return;
 		if (photoEditor.removeAnnotation(id)) {
 			if (selectedId === id) {
 				selectedId = null;
@@ -1168,6 +1169,7 @@
 												type="button"
 												class="pe-row-action"
 												aria-label={m.photo_legend_mention_action({ n: String(item.n) })}
+												disabled={photoEditor.saving}
 												onclick={() => insertMention(item.annotation)}
 											><IconAt /></button>
 										</Tooltip>
@@ -1181,6 +1183,7 @@
 											type="button"
 											class="pe-row-action pe-row-delete"
 											aria-label={m.photo_legend_remove_aria({ label: item.label })}
+											disabled={photoEditor.saving}
 											onclick={() => deleteAnnotation(item.id)}
 										><IconTrash /></button>
 									</Tooltip>
@@ -1212,6 +1215,7 @@
 									rows={selected.kind === 'label' ? 1 : 2}
 									aria-label={m.photo_note_label()}
 									placeholder={textPlaceholder(selected)}
+									disabled={photoEditor.saving}
 									value={selected.text}
 									onfocus={handleTextFocus}
 									onblur={() => (textHistoryArmed = false)}

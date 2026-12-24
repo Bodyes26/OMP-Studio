@@ -2874,7 +2874,14 @@ pub async fn check_omp_update() -> Result<OmpUpdateCheck, String> {
         })?
 }
 
+/// Un solo `omp update` per volta sullo stesso binario, da qualunque percorso
+/// arrivi (locale, remoto o `withOmp`): due processi contemporanei si pestano
+/// i piedi, su Windows il secondo fallisce per il file in uso. Il secondo
+/// chiamante aspetta il primo invece di avviarne un altro.
+static OMP_UPDATE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
 fn run_omp_update_sync() -> Result<String, String> {
+    let _guard = OMP_UPDATE_LOCK.lock();
     let omp_path = get_omp_binary();
     let mut cmd = Command::new(&omp_path);
     cmd.arg("update");

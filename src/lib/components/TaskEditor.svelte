@@ -112,11 +112,14 @@
 		copyAttachments,
 		copyTaskImages,
 		copyTaskOptions,
+		hasPersistableTaskContent,
 		imageFromAttachment,
+		promptWithAttachmentPaths,
 		seedBranch,
 		shouldApplyRoleDefault,
 		syncEditorDraft,
 		taskImagesFromAttachments,
+		unpersistableAttachments,
 		type ExternalTaskDraft
 	} from './taskEditorDraft';
 	import ScheduleChip from './schedule/ScheduleChip.svelte';
@@ -280,7 +283,10 @@
 	const allCommands = $derived(mergeCommands(STUDIO_SLASH_COMMANDS, session?.availableCommands ?? []));
 	const isSkill = (name: string) => isSkillName(allCommands, name);
 	const attachedImages = $derived(taskImagesFromAttachments(attachments));
-	const hasContent = $derived(prompt.trim().length > 0 || attachments.length > 0);
+	// Solo cio' che il task sa conservare abilita il salvataggio: documenti
+	// senza percorso non vengono conteggiati e vanno rimossi prima di salvare.
+	const unsupportedAttachments = $derived(unpersistableAttachments(attachments));
+	const hasContent = $derived(hasPersistableTaskContent(prompt, attachments));
 
 	const effectiveSchedule = $derived<TaskSchedule | undefined>(
 		isPrepared ? localSchedule : task.schedule
@@ -615,7 +621,11 @@
 	}
 
 	function composeStoredPrompt(includeContext: boolean, captureLive: boolean): string {
-		let body = storedFromVisible(prompt, includeContext, editorContextRaw);
+		let body = storedFromVisible(
+			promptWithAttachmentPaths(prompt, attachments),
+			includeContext,
+			editorContextRaw
+		);
 		if (includeContext && captureLive && !editorContextRaw) {
 			const reference = getActiveSelectionReference(selectionScope);
 			if (reference) body = appendSelectionReference(body, reference);
@@ -872,6 +882,9 @@
 		);
 		// Svuotare temporaneamente il campo non equivale a eliminare il task.
 		if (!hasContent) return false;
+		// Un allegato non persistibile non puo' sparire in un salvataggio
+		// riuscito: si rifiuta qui, lasciando l'editor com'e'.
+		if (unpersistableAttachments(attachments).length > 0) return false;
 		if (!changed.content && !changed.options) return false;
 		if (changed.content) userEditedContent = true;
 		taskStore.updateTask(
@@ -1250,6 +1263,9 @@
 	function enqueuePrepared(): string | null {
 		if (!isPrepared) return task.id;
 		if (preparedPersisted) return task.id;
+		// Un documento senza percorso non sopravvive al riavvio: si rifiuta
+		// prima di scrivere, lasciando intatto cio' che l'utente ha nell'editor.
+		if (unpersistableAttachments(attachments).length > 0) return null;
 		const storedPrompt = composeStoredPrompt(options.includeEditorContext !== false, true);
 		const images = copyTaskImages(attachedImages);
 		const finalOptions = copyTaskOptions(options);
@@ -1505,6 +1521,9 @@
 
 	function saveAndClose() {
 		if (merging) return;
+		// Un allegato non persistibile blocca il salvataggio anche da tastiera:
+		// l'editor resta aperto con il suo contenuto e l'avviso visibile.
+		if (unsupportedAttachments.length > 0) return;
 		// CMP-004: al salvataggio si mostra prima cosa prepara Studio; chiudere
 		// l'anteprima non invia nulla, la pressione successiva conferma.
 		if (!reviewing && hasContent) {
@@ -1520,7 +1539,8 @@
 				onClose(false);
 				return;
 			}
-			enqueuePrepared();
+			const id = enqueuePrepared();
+			if (!id) return;
 			closedExplicitly = true;
 			presentedTaskId = null;
 			onClose(true);
@@ -1812,6 +1832,13 @@
 						</div>
 					{/each}
 				</div>
+			{/if}
+			{#if unsupportedAttachments.length > 0}
+				<p class="attachments-warning" role="alert">
+					{m.task_editor_attachments_unsupported({
+						names: unsupportedAttachments.map((attachment) => attachment.name).join(', ')
+					})}
+				</p>
 			{/if}
 
 			{#if options.includeEditorContext !== false}
@@ -2266,6 +2293,13 @@
 		flex-wrap: wrap;
 		gap: var(--space-2);
 		padding: 10px 12px 2px;
+	}
+
+	.attachments-warning {
+		margin: 0;
+		padding: 0 12px;
+		color: var(--danger);
+		font-size: var(--text-label, 12px);
 	}
 
 	.schedule-chip-slot {

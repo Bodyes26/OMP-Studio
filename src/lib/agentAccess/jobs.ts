@@ -55,6 +55,8 @@ export interface JobSessionInput {
 	isStreaming: boolean;
 	backgroundPending: boolean;
 	blockedQuota: boolean;
+	/** La sessione ha un Piano in attesa di approvazione in Studio (R-AGA-25). */
+	planReview?: boolean;
 	entries: readonly TranscriptEntry[];
 }
 
@@ -347,7 +349,16 @@ function derive(input: JobInput, questions: JobQuestion[]): Derived {
 	}
 	if (questions.length > 0) return { status: 'waiting', reason: 'agent_question' };
 	if (session.blockedQuota) return { status: 'waiting', reason: 'quota_blocked', detail: 'Provider quota exhausted; decide in Studio.' };
-	if (session.agentState === 'attention') return { status: 'waiting', reason: 'agent_attention' };
+	if (session.agentState === 'attention') {
+		if (session.planReview) {
+			return {
+				status: 'waiting',
+				reason: 'plan_review',
+				detail: 'The agent proposed a plan: it is approved or refined in Studio, not from here.'
+			};
+		}
+		return { status: 'waiting', reason: 'agent_attention' };
+	}
 	if (session.isStreaming || session.agentState === 'working' || session.backgroundPending) {
 		return { status: 'running', reason: session.backgroundPending ? 'background_work' : 'agent_working' };
 	}

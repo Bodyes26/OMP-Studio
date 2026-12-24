@@ -1,7 +1,7 @@
 import { projectStore, type Project } from './projects.svelte';
 import { laneStore } from './lanes.svelte';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
-import { agentControl } from '#lib/agentAccess/control.svelte.ts';
+import { clientHandlesAttention } from '#lib/agentAccess/control.svelte.ts';
 import type { ProjectId } from '#lib/types/lanes.ts';
 import type { LaneStateSummary } from '#lib/backend/host.ts';
 
@@ -35,8 +35,9 @@ function copyAgentState(p: Project): AgentState {
 	}
 
 	for (const session of sessionRegistry.getSessionsForProject(p.id)) {
-		// La domanda va al client che conduce, non all'utente (R-AGA-26).
-		if (agentControl.controllerOf(session.sessionId) && (session.pendingUi || session.agentState === 'attention')) {
+		// Solo una domanda che il client conduce puo' girare va a lui: un Piano
+		// da approvare o un blocco restano attenzione per l'utente (R-AGA-25).
+		if (clientHandlesAttention(session)) {
 			candidates.push('working');
 			continue;
 		}

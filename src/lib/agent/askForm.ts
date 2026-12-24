@@ -297,6 +297,9 @@ export function buildAskFormSubmission(model: AskFormModel, draft: AskFormDraft,
 		if (draft.clarifications && Object.hasOwn(draft.clarifications, current.name)) {
 			const text = draft.clarifications[current.name];
 			if (text.trim()) clarifications[current.name] = text;
+			// Il ripiego di un input nascosto omonimo non e' una risposta: se il
+			// campo chiede chiarimenti va tolto o il parser lo rifiuta (ASK-019).
+			delete values[current.name];
 			continue;
 		}
 		let value = draft.data[current.name];

@@ -536,6 +536,39 @@ describe('Diario: commit di chi scrive (R-MI-46)', () => {
 		assert.equal(git(['status', '--porcelain']), '');
 	});
 
+	it('annotate accetta un file di decisioni mappato ma non committa le modifiche dell utente', async () => {
+		gitRepo();
+		write('docs/DECISIONS.md', '# Decisioni\n\n## Scelta\n\nDeroga: copia manuale dei file\n');
+		await runProjectDocs(root, { action: 'init' }, 'sess1234abcd', NOW);
+		git(['add', '-A']);
+		git(['commit', '-qm', 'diario iniziale']);
+		// Modifica non committata dell'utente nello stesso file mappato.
+		write('docs/DECISIONS.md', read('docs/DECISIONS.md') + '\nRiga scritta a mano dall\'utente.\n');
+		const before = git(['rev-parse', 'HEAD']);
+
+		const byPath = await runProjectDocs(
+			root,
+			{ action: 'annotate', doc: 'docs/DECISIONS.md', query: 'copia manuale dei file', supersededBy: 'copia automatica' },
+			'sess1234abcd',
+			NOW
+		);
+		assert.equal(byPath.isError, undefined, byPath.content[0].text);
+		assert.match(read('docs/DECISIONS.md'), /\[superata da: copia automatica/);
+		assert.equal(git(['rev-parse', 'HEAD']), before, 'il percorso mappato non si committa');
+
+		const byRole = await runProjectDocs(
+			root,
+			{ action: 'annotate', doc: 'decisioni', query: 'copia manuale dei file', scope: 'Windows' },
+			'sess1234abcd',
+			NOW
+		);
+		assert.equal(byRole.isError, undefined, byRole.content[0].text);
+		assert.match(read('docs/DECISIONS.md'), /\[vale per: Windows\]/);
+		assert.equal(git(['rev-parse', 'HEAD']), before, 'nemmeno l alias del ruolo committa il file mappato');
+		assert.match(read('docs/DECISIONS.md'), /Riga scritta a mano dall'utente\./);
+		assert.match(git(['status', '--porcelain']), /^M docs\/DECISIONS\.md$/m);
+	});
+
 	it('non committa con HEAD staccato e lo dice nel risultato', async () => {
 		gitRepo();
 		await runProjectDocs(root, { action: 'init' }, 'sess1234abcd', NOW);

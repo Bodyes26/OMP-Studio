@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		m,
 		ui_catalogtab_aggiungi_come_fallback_6dd1 as addAsFallbackLabel,
@@ -24,6 +25,11 @@
 	} from '#lib/icons.ts';
 	import { matchesLooseQuery } from '#lib/looseSearch.ts';
 	import ProviderLogo from './ProviderLogo.svelte';
+	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+
+	onMount(() => {
+		void freeModelsStore.load();
+	});
 
 	let searchQuery = $state('');
 	let filterVision = $state(false);
@@ -148,13 +154,14 @@
 	}
 
 	function handleAssignToRole(roleId: string, model: ModelDto) {
-		if (!modelSettingsStore.canEditRoles) return;
+		if (!modelSettingsStore.canEditRoles || modelSettingsStore.isRoleLocked(roleId)) return;
 		modelSettingsStore.setRoleModel(roleId, model.selector);
 		openAssignMenuFor = null;
 		modelSettingsStore.showToast(m.ui_catalogtab_modello_assegnato_al_ruolo_value1_6cd2({ value1: roleId }));
 	}
 
 	function handleAddAsFallback(roleId: string, model: ModelDto) {
+		if (modelSettingsStore.isRoleLocked(roleId)) return;
 		modelSettingsStore.addFallback(roleId, model.selector);
 		openAssignMenuFor = null;
 		modelSettingsStore.showToast(m.catalog_tab_added_as_fallback({ role: roleId }));
@@ -372,7 +379,7 @@
 								<div class="assign-menu">
 									<div class="assign-section-title">{m.catalog_tab_assign_to_role()}</div>
 									<div class="assign-grid">
-										{#each modelSettingsStore.configurationRoles.filter((role) => modelSupportsRole(mDto, role.id)) as r (r.id)}
+										{#each modelSettingsStore.configurationRoles.filter((role) => modelSupportsRole(mDto, role.id) && !modelSettingsStore.isRoleLocked(role.id)) as r (r.id)}
 											{@const RoleIcon = r.icon}
 											{@const isAssigned = isRoleAssigned(r.id, mDto)}
 											<button
@@ -398,7 +405,7 @@
 
 									<div class="assign-section-title">{addAsFallbackLabel()}</div>
 									<div class="assign-grid">
-										{#each modelSettingsStore.configurationRoles.filter((role) => modelSupportsRole(mDto, role.id)) as r (r.id)}
+										{#each modelSettingsStore.configurationRoles.filter((role) => modelSupportsRole(mDto, role.id) && !modelSettingsStore.isRoleLocked(role.id)) as r (r.id)}
 											{@const isFallback = isRoleFallback(r.id, mDto)}
 											<button
 												type="button"

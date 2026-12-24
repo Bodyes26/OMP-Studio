@@ -15,15 +15,21 @@ import {
 	compareRelinkCandidate,
 	hasRelinkScope,
 	isAbsoluteProjectPath,
+	movePathSettingEntry,
 	planRelinkFreeze,
 	relinkRecoversQueue,
+	renameExcludedPath,
 	type RelinkCandidate,
 	type RelinkRecord
 } from '../src/lib/stores/projectRelink.ts';
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { projectRelink } from '../src/lib/stores/projectRelink.svelte.ts';
 import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
-import { parsePersistedState } from '../src/lib/stores/taskSerialization.ts';
+import {
+	parsePersistedState,
+	parseProjectTasksFile,
+	type StudioTask
+} from '../src/lib/stores/taskSerialization.ts';
 import { MAIN_LANE_ID, canonicalProjectPath, createMainLane, projectId } from '../src/lib/types/lanes.ts';
 
 function localProject(path: string): Project {
@@ -177,6 +183,48 @@ describe('Ricerca limitata e selezione separata (R-MI-100)', () => {
 		assert.deepEqual(activeQueueAliases('/nuovo/uno', records), ['/vecchio/uno']);
 		assert.deepEqual(activeHistoryPaths('/altro', records), ['/altro']);
 	});
+
+	it('dopo A -> B -> C storico e coda seguono tutta la catena senza cicli', () => {
+		const base = { projectId: 'p', at: 1, scopes: { tile: true, history: true, queue: true }, active: true };
+		const records: RelinkRecord[] = [
+			{ ...base, id: '1', oldPath: '/virtuale/a', newPath: '/virtuale/b' },
+			{ ...base, id: '2', oldPath: '/virtuale/b', newPath: '/virtuale/c' }
+		];
+		assert.deepEqual(activeHistoryPaths('/virtuale/c', records), [
+			'/virtuale/c',
+			'/virtuale/b',
+			'/virtuale/a'
+		]);
+		assert.deepEqual(activeQueueAliases('/virtuale/c', records), ['/virtuale/b', '/virtuale/a']);
+
+		const cycle: RelinkRecord[] = [
+			{ ...base, id: '3', oldPath: '/virtuale/c', newPath: '/virtuale/a' }
+		];
+		assert.deepEqual(activeHistoryPaths('/virtuale/c', [...records, ...cycle]), [
+			'/virtuale/c',
+			'/virtuale/b',
+			'/virtuale/a'
+		]);
+	});
+
+	it('sposta esclusione dai modelli gratuiti e preferenze Actions senza doppioni', () => {
+		const excluded = renameExcludedPath(['/vecchio/progetto', '/altro'], '/vecchio/progetto', '/nuovo/progetto');
+		assert.equal(excluded.changed, true);
+		assert.deepEqual(excluded.excluded, ['/nuovo/progetto', '/altro']);
+		const duplicate = renameExcludedPath(
+			['/vecchio/progetto', '/nuovo/progetto'],
+			'/vecchio/progetto',
+			'/nuovo/progetto'
+		);
+		assert.deepEqual(duplicate.excluded, ['/nuovo/progetto']);
+
+		const prefs = { enabled: true, companion: false, remote: true };
+		const moved = movePathSettingEntry({ '/vecchio/progetto': prefs }, '/vecchio/progetto', '/nuovo/progetto');
+		assert.equal(moved.changed, true);
+		assert.deepEqual(moved.entries, { '/nuovo/progetto': prefs });
+		const back = movePathSettingEntry(moved.entries, '/nuovo/progetto', '/vecchio/progetto');
+		assert.deepEqual(back.entries, { '/vecchio/progetto': prefs });
+	});
 });
 
 describe('Task recuperati fermi (R-MI-100)', () => {
@@ -225,12 +273,72 @@ describe('Task recuperati fermi (R-MI-100)', () => {
 		assert.equal(taskStore.tasks[1].schedule?.missed, true, 'un programmato fermo non parte da solo');
 		assert.equal(taskStore.tasks[2].manualStartOnly, true, 'gia manuale resta com era');
 
+		const internals = taskStore as unknown as {
+			fileContent(key: string, tasks: readonly StudioTask[]): string;
+		};
+		const storedWhileFrozen = parseProjectTasksFile(internals.fileContent(path, taskStore.tasks), path);
+		assert.equal(storedWhileFrozen[0]?.manualStartOnly, undefined, 'il fermo non va nel file');
+		assert.equal(storedWhileFrozen[1]?.schedule?.missed, undefined, 'il fermo non va nel file');
+
 		taskStore.clearRelinkFreeze(path);
 		assert.equal(taskStore.tasks[0].manualStartOnly, undefined);
 		assert.equal(taskStore.tasks[1].manualStartOnly, undefined);
 		assert.equal(taskStore.tasks[1].schedule?.missed, undefined);
 		assert.equal(taskStore.tasks[2].manualStartOnly, true);
 		taskStore.tasks = [];
+	});
+
+	it('riprogrammare un task fermato toglie il fermo anche alla rilettura', () => {
+		const path = '/virtuale/riprogrammato/progetto';
+		const future = 9_999_999_999_999;
+		const task: StudioTask = {
+			id: 'b',
+			projectPath: path,
+			prompt: 'B',
+			position: 0,
+			createdAt: 2,
+			updatedAt: 2,
+			status: 'queued',
+			schedule: { kind: 'at', origin: 'user', setAt: 2, notBefore: future }
+		};
+		taskStore.tasks = [task];
+		taskStore.freezeRecoveredTasks(path);
+		assert.equal(taskStore.tasks[0].schedule?.missed, true);
+
+		taskStore.setSchedule('b', { kind: 'at', origin: 'user', setAt: 10, notBefore: future }, path);
+		assert.equal(taskStore.tasks[0].schedule?.missed, undefined, 'il nuovo orario non parte fermo');
+
+		const internals = taskStore as unknown as {
+			relinkFrozen: Record<string, { taskId: string }[]>;
+			applyRelinkFreezeTo(key: string, tasks: readonly StudioTask[]): void;
+		};
+		assert.equal(internals.relinkFrozen[path], undefined, 'il record del fermo e stato tolto');
+		// Simula la rilettura del file: senza record il fermo non torna.
+		internals.applyRelinkFreezeTo(path, taskStore.tasks);
+		assert.equal(taskStore.tasks[0].schedule?.missed, undefined);
+		taskStore.tasks = [];
+	});
+
+	it('la catena dei percorsi resta anche nelle origini della coda', () => {
+		const pathA = '/virtuale/catena/a';
+		const pathB = '/virtuale/catena/b';
+		const pathC = '/virtuale/catena/c';
+		taskStore.origins = [
+			{
+				projectPath: pathA,
+				sessionId: 'sess-a',
+				taskId: 'task-a',
+				title: 'A',
+				launchedAt: 1
+			}
+		];
+		taskStore.relinkQueueAlias(pathB, pathA);
+		taskStore.relinkQueueAlias(pathC, pathB);
+		assert.equal(taskStore.originsFor(pathC).some((origin) => origin.sessionId === 'sess-a'), true);
+		assert.equal(taskStore.historyView(pathB), 'works');
+		taskStore.removeQueueAlias(pathC, pathB);
+		taskStore.removeQueueAlias(pathB, pathA);
+		taskStore.origins = [];
 	});
 });
 

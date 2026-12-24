@@ -280,6 +280,8 @@
 				return;
 			}
 		}
+		// Dentro un link Markdown la pillola non deve far seguire l'anchor.
+		event.preventDefault();
 		event.stopPropagation();
 		openReference(reference, {
 			openFile: onOpenFile,

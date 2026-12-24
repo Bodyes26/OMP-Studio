@@ -77,7 +77,8 @@ export function nameLaneFromPrompt(projectId: string, laneId: string, prompt: st
 			const generatedName = await invoke<string | null>('generate_lane_name', {
 				kind,
 				prompt: text,
-				existingNames
+				existingNames,
+				projectPath: project?.canonicalProjectPath ?? null
 			});
 
 			if (!generatedName) return;
@@ -163,7 +164,8 @@ export async function nameExistingPrototypeIfLong(
 		const generatedName = await invoke<string | null>('generate_lane_name', {
 			kind: 'lab',
 			prompt,
-			existingNames
+			existingNames,
+			projectPath: project?.canonicalProjectPath ?? null
 		});
 
 		if (generatedName) {

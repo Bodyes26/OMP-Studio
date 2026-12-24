@@ -256,6 +256,7 @@ export function matchesWorkQuery(work: WorkItem, query: string): boolean {
 	if (!needle) return true;
 	const haystack = [
 		work.text,
+		work.detail ?? '',
 		work.date,
 		...work.sessions.flatMap((link) => [link.id, link.sourceId, link.entry?.title ?? '', link.entry?.prompt ?? '']),
 		...work.commits.flatMap((link) => [link.hash, link.short, link.subject, link.sourceId])
@@ -273,7 +274,7 @@ export function matchesCommitQuery(item: CommitHistoryItem, query: string): bool
 		item.short,
 		item.subject,
 		item.author,
-		...item.works.map((work) => work.text),
+		...item.works.flatMap((work) => [work.text, work.detail ?? '']),
 		...item.sessions.flatMap((link) => [link.id, link.sourceId, link.entry?.title ?? '', link.entry?.prompt ?? ''])
 	]
 		.join(' ')

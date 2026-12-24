@@ -6,7 +6,7 @@
 //! punteggio; dentro ogni fascia i provider si alternano, perche' un limite al minuto
 //! colpisce tutto il provider e la catena farebbe tentativi inutili in fila.
 
-use super::catalog::ProviderCatalog;
+use super::catalog::{ProviderCatalog, Stability};
 use super::classify::ProbeOutcome;
 use super::settings::FreeModelsSettings;
 use super::{Exclusion, FreeModelEntry};
@@ -53,6 +53,9 @@ pub enum RowStatus {
     Denied { reason: String },
     /// Provider a quota su account senza fatturazione non ancora confermato.
     NeedsFreeAccount,
+    /// Piano di prova che alla fine della quota continua a fatturare la stessa
+    /// chiave: non entra nel pool automatico (FREE-002).
+    TrialBills,
 }
 
 impl RowStatus {
@@ -134,6 +137,11 @@ fn eligibility(entry: &FreeModelEntry, ctx: &PoolContext<'_>) -> Result<Tier, Ro
     }
     if ctx.disabled_providers.contains(&entry.candidate.provider) {
         return Err(RowStatus::ProviderDisabled);
+    }
+    if ctx.catalog.provider_for_omp(&entry.candidate.provider).is_some_and(|p| {
+        p.stability == Stability::Trial && p.bills_after_trial()
+    }) {
+        return Err(RowStatus::TrialBills);
     }
     if entry.candidate.needs_free_account
         && !ctx
@@ -447,5 +455,31 @@ mod tests {
         settings.confirmed_free_accounts = vec!["google-ai-studio".into()];
         let plan = build(&models, &ctx(&settings, &catalog, &disabled, &[]));
         assert_eq!(plan.pool, ["google/gemini-flash"]);
+    }
+
+    #[test]
+    fn piano_di_prova_senza_dichiarazione_resta_fuori() {
+        let provider = entry("prova/x", Some(ProbeOutcome::Ok));
+        let catalog: ProviderCatalog = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "generatedAt": "x",
+            "providers": [{
+                "id": "prova", "label": "Prova", "status": "active", "stability": "trial",
+                "omp": {"custom": {"id": "prova", "baseUrl": "https://prova.example/v1", "api": "openai-completions", "auth": "apiKey"}},
+                "requirement": {"it": "a", "en": "a"}, "details": {"it": "b", "en": "b"},
+                "limits": {"it": "", "en": ""}, "privacy": {"text": {"it": "", "en": ""}},
+                "region": {"it": "", "en": ""},
+                "discovery": {"kind": "ompAllowlist", "ids": ["prova/*"], "requiresFreeAccount": false}
+            }]
+        }))
+        .unwrap();
+        let disabled = HashSet::new();
+        let settings = FreeModelsSettings::default();
+        let plan = build(&[provider], &ctx(&settings, &catalog, &disabled, &[]));
+        assert_eq!(
+            plan.statuses["prova/x"],
+            RowStatus::TrialBills,
+            "un piano di prova senza billsAfterTrial vale come fatturabile"
+        );
     }
 }

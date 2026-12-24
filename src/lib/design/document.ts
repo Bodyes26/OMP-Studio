@@ -128,6 +128,14 @@ export function writeHtml(doc: PaperDocument, args: WriteHtmlArgs): { doc: Paper
 	};
 }
 
+/** Vero se il livello, o un suo discendente, e' un prototipo interattivo (Embed). */
+export function containsEmbed(doc: PaperDocument, nodeId: string): boolean {
+	const node = doc.nodes[nodeId];
+	if (!node) return false;
+	if (node.component === 'Embed') return true;
+	return node.children.some((child) => containsEmbed(doc, child));
+}
+
 /** La tavola (o il livello di primo piano) dentro cui un nodo viene disegnato. */
 export function topLevelOf(doc: PaperDocument, nodeId: string): NodeRecord {
 	const reader = readerOf(doc);
@@ -172,6 +180,34 @@ export function pageFrames(doc: PaperDocument, pageId = firstPageId(doc)): Frame
 		}));
 }
 
+/** Attributo HTML sicuro per un valore che va dentro virgolette doppie. */
+function escapeAttr(value: string): string {
+	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/**
+ * Un Embed figlio viene disegnato dal nucleo come iframe verso `/__op/embed/`,
+ * rotta che esiste solo nel server di OpenPaper: in Studio nessuno la serve e
+ * il riquadro resterebbe vuoto. Al suo posto si mette il suo HTML in un iframe
+ * `srcdoc` con la stessa sandbox (`allow-scripts`, senza `allow-same-origin`),
+ * cosi' la tela e lo snapshot mostrano il prototipo anche dentro una tavola o
+ * un wrapper.
+ */
+function inlineNestedEmbeds(html: string, doc: PaperDocument): string {
+	const frame = /<iframe src="\/__op\/embed\/([^/"]+)\/([^"?]+)\?v=[^"]*"([^>]*)><\/iframe>/g;
+	return html.replace(frame, (match, _fileId: string, encodedId: string, attrs: string) => {
+		let nodeId: string;
+		try {
+			nodeId = decodeURIComponent(encodedId);
+		} catch {
+			return match;
+		}
+		const node = doc.nodes[nodeId];
+		if (!node || node.component !== 'Embed' || node.html === undefined) return match;
+		return `<iframe srcdoc="${escapeAttr(node.html)}"${attrs}></iframe>`;
+	});
+}
+
 /**
  * Documento HTML autonomo di un livello di primo piano, con il livello in
  * (0,0) e il corpo grande quanto lui: per l'iframe della tela e per lo
@@ -183,7 +219,7 @@ export function frameDocumentHtml(doc: PaperDocument, nodeId: string): string {
 	const width = pxValue(top.styles.width) ?? FALLBACK.width;
 	const height = pxValue(top.styles.height) ?? FALLBACK.height;
 	const pageId = Object.values(doc.pages).find((p) => p.rootId === top.parentId)?.id;
-	const page = renderDocumentHtml(reader, STUDIO_RENDER, {
+	const rendered = renderDocumentHtml(reader, STUDIO_RENDER, {
 		rootIds: [top.id],
 		offsetX: pxValue(top.styles.left) ?? 0,
 		offsetY: pxValue(top.styles.top) ?? 0,
@@ -191,6 +227,7 @@ export function frameDocumentHtml(doc: PaperDocument, nodeId: string): string {
 		fontCss: [],
 		extraCss: `html,body{width:${width}px;height:${height}px}`
 	});
+	const page = inlineNestedEmbeds(rendered, doc);
 	// L'harness dell'anteprima legge questa misura: cattura la tavola e misura i livelli.
 	return page.replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="studio-design-frame" content="${width} ${height}">`);
 }

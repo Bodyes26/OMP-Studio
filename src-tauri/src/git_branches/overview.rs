@@ -58,6 +58,7 @@ pub struct StudioBranchMeta {
     pub base_commit: Option<String>,
     pub target_branch: Option<String>,
     pub integrated_commit: Option<String>,
+    pub integrated_target: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -311,6 +312,31 @@ pub(crate) fn build(
             record.upstream_short.as_deref(),
             upstream_gone,
         );
+        // La ricevuta vale solo finche' il commit integrato e' ancora
+        // contenuto nel target: un reset o una riscrittura lo rende falso.
+        if let Some(commit) = config.integrated_commit.as_deref() {
+            let target_ref = config
+                .integrated_target
+                .as_deref()
+                .and_then(|target| context.full_ref(target))
+                .or_else(|| {
+                    config
+                        .target_branch
+                        .as_deref()
+                        .and_then(|target| context.full_ref(target))
+                })
+                .or_else(|| {
+                    base.base_ref
+                        .as_deref()
+                        .and_then(|reference| context.full_ref(reference))
+                });
+            let still_in_target = target_ref.is_some_and(|target| {
+                super::is_ancestor(root, commit, &target).unwrap_or(false)
+            });
+            if !still_in_target {
+                config.integrated_commit = None;
+            }
+        }
         let occupied = occupancy.get(name);
         let is_default = default
             .as_ref()
@@ -337,6 +363,7 @@ pub(crate) fn build(
                 base_commit: config.base_commit.clone(),
                 target_branch: config.target_branch.clone(),
                 integrated_commit: config.integrated_commit.clone(),
+                integrated_target: config.integrated_target.clone(),
             },
             base_ref: base.base_ref.clone(),
             base_source: base.source,

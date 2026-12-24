@@ -1844,7 +1844,14 @@ export async function runProjectDocs(cwd: string, params: ProjectDocsParams, ses
 				);
 			const role = asRole(params.doc);
 			const rel = role ? manifest.docs[role] : toPosix((params.doc ?? "").trim());
-			if (!role && !decisionFiles(root, manifest).includes(rel))
+			// Un percorso puo' essere un documento del diario (anche mappato su
+			// un file esistente) o un registro di decisioni/requisiti trovato
+			// dalla ricerca: `decisionFiles` esclude i file gia' mappati, quindi
+			// vanno uniti i due insiemi.
+			const known = role !== null
+				|| DOC_ROLES.some((candidate) => manifest.docs[candidate] === rel)
+				|| decisionFiles(root, manifest).includes(rel);
+			if (!known)
 				return errorResult(
 					tr(
 						`'${params.doc ?? ""}' non e' un documento di progetto ne' un file di decisioni o requisiti.`,
@@ -1855,9 +1862,11 @@ export async function runProjectDocs(cwd: string, params: ProjectDocsParams, ses
 			const outcome = annotateDecision(root, { rel, query, tags }, state);
 			if (!outcome.ok) return errorResult(outcome.message);
 			saveState(root, state);
-			// I file di decisioni tenuti a mano possono avere modifiche
-			// dell'utente: si committano solo i documenti del diario.
-			const commit = role ? describeDocsCommit(commitDocsFiles(root, [rel], `docs: ${role}`)) : "";
+			// Solo i documenti gestiti dal diario (il percorso predefinito del
+			// ruolo) si committano: un file esistente mappato dall'utente puo'
+			// avere modifiche non committate sue, che `commit --only` prenderebbe.
+			const managed = role !== null && rel === defaultManifest(manifest.storage).docs[role];
+			const commit = managed ? describeDocsCommit(commitDocsFiles(root, [rel], `docs: ${role}`)) : "";
 			return textResult(outcome.message + commit, { rel });
 		}
 		case "update": {

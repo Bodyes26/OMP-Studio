@@ -815,7 +815,7 @@ impl Runtime {
         let action = command.get("action").cloned().unwrap_or_else(|| json!({}));
         let snapshot = match peer {
             Some(id) => self.guard.apply_peer(id, &action)?,
-            None => self.guard.apply_local(&action)?,
+            None => self.guard.apply_local(&self.id, &action)?,
         };
         // `from` dice chi ha provocato l'aggiornamento: la finestra usa
         // l'id del peer per rimpiazzare i suoi reclami, senza scambiarli con

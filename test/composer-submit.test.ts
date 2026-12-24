@@ -5,7 +5,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { STUDIO_SLASH_COMMANDS } from '../src/lib/agent/commands.ts';
-import { choosePasteContent, findSlashCommand, remainingAfterSend, routeComposerSubmit } from '../src/lib/agent/composerSubmit.ts';
+import {
+	choosePasteContent,
+	findSlashCommand,
+	remainingAfterSend,
+	remainingDraftText,
+	routeComposerSubmit
+} from '../src/lib/agent/composerSubmit.ts';
 import { segmentsToWireText } from '../src/lib/agent/composerDoc.ts';
 import {
 	composerChord,
@@ -165,5 +171,13 @@ describe('Composer: allegati dopo l\'invio', () => {
 		const late = { id: 'c' };
 		assert.deepEqual(remainingAfterSend([a, b, late], [a, b]), [late]);
 		assert.deepEqual(remainingAfterSend([a], []), [a]);
+	});
+
+	it('toglie dal testo corrente solo il messaggio inviato e conserva il nuovo', () => {
+		assert.equal(remainingDraftText('primo', 'primo'), '');
+		assert.equal(remainingDraftText('primo secondo', 'primo'), 'secondo');
+		assert.equal(remainingDraftText('prima secondo', 'secondo'), 'prima');
+		assert.equal(remainingDraftText('pri nuovo mo', 'primo'), 'nuovo');
+		assert.equal(remainingDraftText('nuovo', ''), 'nuovo');
 	});
 });

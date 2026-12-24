@@ -43,6 +43,13 @@ describe('Riferimenti nelle risposte (CMP-040..044)', () => {
 		assert.deepEqual(part, [{ type: 'text', text: 'vedi Editor.svelte in due punti' }]);
 	});
 
+	it('lascia codice i comandi e le coppie con barra dentro un codespan', () => {
+		for (const text of ['cat src/app.ts', 'npm test -- src/a.test.ts', 'key/value', 'a/b', 'ls src | grep ts']) {
+			assert.equal(parseInlineCodeReference(text), null);
+		}
+		assert.equal(parseInlineCodeReference('./src/app.ts')?.kind, 'file');
+	});
+
 	it('distingue anteprime, commit e percorso impostazioni', () => {
 		const preview = parseInlineCodeReference('proto/player.html');
 		assert.equal(preview?.kind, 'preview');

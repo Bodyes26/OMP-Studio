@@ -11,6 +11,7 @@
 	import { queueDeleteConfirm } from '#lib/stores/queueDeleteConfirm.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { splitTaskText, taskLabel } from '#lib/stores/taskTitle.ts';
+	import { stripEditorContext } from '#lib/editor/editorContextParsing.ts';
 	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { directiveDisplayName } from '#lib/stores/taskDirectives.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
@@ -146,7 +147,9 @@
 		Boolean(text.headline && text.headlineSource === 'generated')
 	);
 	const promptContent = $derived.by(() => {
-		const trimmed = task.prompt.trim();
+		// Il contesto editor resta nel task per il dispatch, ma non e' testo
+		// da mostrare nella coda (CMP-063, CMP-064).
+		const trimmed = stripEditorContext(task.prompt).trim();
 		if (trimmed) return trimmed;
 		if (imageCount > 0) return m.queue_drawer_attached_images({ count: imageCount });
 		return m.agent_panel_empty_prompt();
@@ -501,7 +504,7 @@
 				class="body dense"
 				class:expanded
 				class:finished
-				class:placeholder={!task.prompt.trim()}
+				class:placeholder={!stripEditorContext(task.prompt).trim()}
 				class:overflowing={overflowing && !expanded}
 				use:queueRowMeasure={{
 					measure: updateMeasure,

@@ -1,5 +1,6 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { spawn } from 'node:child_process';
@@ -40,11 +41,32 @@ function listen(server: Server, socket: string): Promise<void> {
 	return promise;
 }
 
+/** Prova d'identita' attesa dall'adapter per un nonce, con il token di prova. */
+function challengeProof(nonce: string): string {
+	const tokenHash = createHash('sha256').update(TOKEN, 'utf8').digest('hex');
+	return createHmac('sha256', tokenHash).update(`omp-studio-agent:${nonce}`, 'utf8').digest('hex');
+}
+
+/** Risponde alla sfida d'identita' e dice se la riga era una sfida. */
+function answerChallenge(connection: Socket, line: string): boolean {
+	let parsed: Record<string, unknown>;
+	try {
+		parsed = JSON.parse(line) as Record<string, unknown>;
+	} catch {
+		return false;
+	}
+	if (typeof parsed.challenge !== 'string') return false;
+	const proof = challengeProof(parsed.challenge);
+	connection.write(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { proof } })}\n`);
+	return true;
+}
+
 /** Finto Studio: risponde con `reply` e registra le richieste. */
 function fakeStudio(socket: string, reply: (request: Record<string, unknown>) => unknown): Promise<{ server: Server; requests: Record<string, unknown>[] }> {
 	const requests: Record<string, unknown>[] = [];
 	const server = createServer((connection) => {
-		createInterface({ input: connection }).once('line', (line) => {
+		createInterface({ input: connection }).on('line', (line) => {
+			if (answerChallenge(connection, line)) return;
 			const request = JSON.parse(line) as Record<string, unknown>;
 			requests.push(request);
 			connection.end(`${JSON.stringify(reply(request))}\n`);
@@ -83,7 +105,11 @@ describe('adapter MCP di Studio', () => {
 
 	it('un timeout di lettura e ripetibile, quello di un\'azione resta sconosciuto', async () => {
 		const socket = join(dir, 'hang.sock');
-		const server = createServer(() => {});
+		const server = createServer((connection) => {
+			createInterface({ input: connection }).on('line', (line) => {
+				answerChallenge(connection, line);
+			});
+		});
 		await listen(server, socket);
 		try {
 			const loaded = loadCredential(credential('hang', socket));
@@ -130,7 +156,8 @@ describe('adapter MCP di Studio', () => {
 			connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { marker: 'slow' } })}\n`);
 		};
 		const server = createServer((connection) => {
-			createInterface({ input: connection }).once('line', (line) => {
+			createInterface({ input: connection }).on('line', (line) => {
+				if (answerChallenge(connection, line)) return;
 				const request = JSON.parse(line) as Record<string, unknown>;
 				if (request.op === 'get_job') {
 					slow = connection;
@@ -266,7 +293,8 @@ describe('adapter MCP di Studio: chiusura di stdin', () => {
 		const blob = 'x'.repeat(1024 * 1024);
 		const socket = join(dir, 'large.sock');
 		const server = createServer((connection) => {
-			createInterface({ input: connection }).once('line', () => {
+			createInterface({ input: connection }).on('line', (line) => {
+				if (answerChallenge(connection, line)) return;
 				connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { frontendReady: true, blob } })}\n`);
 			});
 		});
@@ -293,7 +321,8 @@ describe('adapter MCP di Studio: chiusura di stdin', () => {
 	it('risponde alle chiamate in corso anche se il client chiude stdin subito', async () => {
 		const socket = join(dir, 'slow.sock');
 		const server = createServer((connection) => {
-			createInterface({ input: connection }).once('line', () => {
+			createInterface({ input: connection }).on('line', (line) => {
+				if (answerChallenge(connection, line)) return;
 				setTimeout(() => connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: 'host-1', data: { frontendReady: true } })}\n`), 300);
 			});
 		});

@@ -80,3 +80,36 @@ export function remainingAfterSend<T extends { id: string | number }>(
 	const sentIds = new Set(sent.map((item) => item.id));
 	return current.filter((item) => !sentIds.has(item.id));
 }
+
+/**
+ * Testo che resta nell'editor dopo un invio riuscito: toglie dal contenuto
+ * corrente cio' che e' partito, conservando pero' quanto l'utente ha scritto
+ * nel frattempo (dopo, prima o in mezzo al testo inviato).
+ */
+export function remainingDraftText(current: string, sent: string): string {
+	if (!sent) return current.trim();
+	if (current === sent) return '';
+	if (current.startsWith(sent)) return current.slice(sent.length).trim();
+	if (current.endsWith(sent)) return current.slice(0, current.length - sent.length).trim();
+
+	// Inserimento in mezzo: il testo inviato resta un prefisso e un suffisso,
+	// cio' che sta in mezzo e' il nuovo contenuto da tenere.
+	let prefix = 0;
+	const maxPrefix = Math.min(current.length, sent.length);
+	while (prefix < maxPrefix && current.charCodeAt(prefix) === sent.charCodeAt(prefix)) prefix++;
+	let suffix = 0;
+	const maxSuffix = Math.min(current.length - prefix, sent.length - prefix);
+	while (
+		suffix < maxSuffix &&
+		current.charCodeAt(current.length - 1 - suffix) === sent.charCodeAt(sent.length - 1 - suffix)
+	) {
+		suffix++;
+	}
+	if (prefix + suffix >= sent.length) {
+		return current.slice(prefix, current.length - suffix).trim();
+	}
+
+	// Il testo e' stato riscritto: non si sa piu' distinguere il vecchio dal
+	// nuovo. Meglio lasciarlo intero che togliere lettere a un messaggio mai partito.
+	return current.trim();
+}

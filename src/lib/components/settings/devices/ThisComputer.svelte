@@ -211,6 +211,18 @@
 			/>
 			<span>{m.devices_relay_status()}: {relayLabel()}</span>
 		</span>
+		{#if remoteStore.status.relayVersion}
+			<span class="status-line" data-testid="relay-version">
+				<span>{m.devices_relay_version({ version: remoteStore.status.relayVersion })}</span>
+			</span>
+		{/if}
+		{#if remoteStore.status.connection === 'incompatible' && remoteStore.status.updateNeeded}
+			<p class="field-hint" role="status" data-testid="relay-update-needed">
+				{remoteStore.status.updateNeeded === 'studio'
+					? m.devices_relay_update_studio({ version: remoteStore.status.relayVersion ?? '—' })
+					: m.devices_relay_update_relay({ version: remoteStore.status.relayVersion ?? '—' })}
+			</p>
+		{/if}
 		{#if linkStore.status.enabled}
 			<span class="status-line">
 				<StatusMark

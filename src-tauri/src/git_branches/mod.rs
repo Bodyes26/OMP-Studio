@@ -186,7 +186,7 @@ pub(crate) fn operation_in(cwd: &Path) -> Option<GitOperation> {
 pub(crate) fn conflict_paths(cwd: &Path) -> Result<Vec<String>, GitOpError> {
     let output = run_git(
         cwd,
-        &["diff", "--name-only", "--diff-filter=U", "-z"],
+        &["diff", "--no-relative", "--name-only", "--diff-filter=U", "-z"],
     )?;
     if !output.status.success() {
         return Err(GitOpError::output(
@@ -261,39 +261,47 @@ pub(crate) struct WorktreeEntry {
     pub prunable: Option<String>,
 }
 
-/// Prima voce di `git worktree list`: la copia principale del clone.
-pub(crate) fn worktrees(cwd: &Path) -> Result<Vec<WorktreeEntry>, GitOpError> {
-    let output = run_git(cwd, &["worktree", "list", "--porcelain", "-z"])?;
-    if !output.status.success() {
-        return Err(GitOpError::output(
-            crate::tr!(
-                "Impossibile leggere i worktree del repository",
-                "Cannot read the repository worktrees"
-            ),
-            &output,
-        ));
-    }
+/// Legge `git worktree list --porcelain`: con `-z` i campi sono separati da
+/// NUL, senza `-z` da righe; un campo vuoto chiude il record.
+fn parse_worktree_entries(stdout: &[u8], nul: bool) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
-    for raw in output.stdout.split(|byte| *byte == 0) {
-        let line = String::from_utf8_lossy(raw);
-        let line = line.trim_end_matches('\r');
-        if line.is_empty() {
+    let fields: Vec<&[u8]> = if nul {
+        stdout.split(|byte| *byte == 0).collect()
+    } else {
+        stdout.split(|byte| *byte == b'\n').collect()
+    };
+    for raw in fields {
+        let field = if nul {
+            raw
+        } else {
+            raw.strip_suffix(b"\r").unwrap_or(raw)
+        };
+        if field.is_empty() {
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
             continue;
         }
-        let entry = current.get_or_insert_with(|| WorktreeEntry {
-            path: PathBuf::new(),
-            branch: None,
-            detached: false,
-            locked: None,
-            prunable: None,
-        });
-        if let Some(rest) = line.strip_prefix("worktree ") {
-            entry.path = PathBuf::from(rest);
-        } else if line == "detached" {
+        if let Some(rest) = field.strip_prefix(b"worktree ") {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            current = Some(WorktreeEntry {
+                path: PathBuf::from(String::from_utf8_lossy(rest).to_string()),
+                branch: None,
+                detached: false,
+                locked: None,
+                prunable: None,
+            });
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        let line = String::from_utf8_lossy(field);
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line == "detached" {
             entry.detached = true;
         } else if let Some(rest) = line.strip_prefix("branch refs/heads/") {
             entry.branch = Some(rest.to_string());
@@ -306,7 +314,79 @@ pub(crate) fn worktrees(cwd: &Path) -> Result<Vec<WorktreeEntry>, GitOpError> {
     if let Some(entry) = current.take() {
         entries.push(entry);
     }
-    Ok(entries)
+    entries
+}
+
+/// Prima voce di `git worktree list`: la copia principale del clone.
+pub(crate) fn worktrees(cwd: &Path) -> Result<Vec<WorktreeEntry>, GitOpError> {
+    // `-z` esiste da Git 2.36: sui Git precedenti si ripiega sulle righe.
+    let output = run_git(cwd, &["worktree", "list", "--porcelain", "-z"])?;
+    if output.status.success() {
+        return Ok(parse_worktree_entries(&output.stdout, true));
+    }
+    let fallback = run_git(cwd, &["worktree", "list", "--porcelain"])?;
+    if !fallback.status.success() {
+        return Err(GitOpError::output(
+            crate::tr!(
+                "Impossibile leggere i worktree del repository",
+                "Cannot read the repository worktrees"
+            ),
+            &fallback,
+        ));
+    }
+    Ok(parse_worktree_entries(&fallback.stdout, false))
+}
+
+/// Aggiunge alle esclusioni l'altra estremita' di una rinomina: escludere
+/// `b.txt` dopo `git mv a.txt b.txt` deve escludere anche `a.txt`, altrimenti
+/// diff e commit registrano la cancellazione del vecchio percorso.
+pub(crate) fn expand_rename_excludes(root: &Path, excluded: &[String]) -> Vec<String> {
+    let mut expanded = excluded.to_vec();
+    if excluded.is_empty() {
+        return expanded;
+    }
+    let output = match run_git(root, &["diff", "HEAD", "-M", "--name-status", "-z"]) {
+        Ok(output) if output.status.success() => output,
+        _ => return expanded,
+    };
+    let mut parts = output.stdout.split(|byte| *byte == 0);
+    let mut renames: Vec<(String, String)> = Vec::new();
+    while let Some(status) = parts.next() {
+        if status.is_empty() {
+            continue;
+        }
+        let kind = String::from_utf8_lossy(status).chars().next().unwrap_or(' ');
+        let Some(first) = parts.next() else {
+            break;
+        };
+        let first = String::from_utf8_lossy(first).replace('\\', "/");
+        if kind == 'R' || kind == 'C' {
+            let Some(second) = parts.next() else {
+                break;
+            };
+            let second = String::from_utf8_lossy(second).replace('\\', "/");
+            if kind == 'R' && !first.is_empty() && !second.is_empty() {
+                renames.push((first, second));
+            }
+            continue;
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (old, new) in &renames {
+            let has_old = expanded.iter().any(|path| path == old);
+            let has_new = expanded.iter().any(|path| path == new);
+            if has_old && !has_new {
+                expanded.push(new.clone());
+                changed = true;
+            } else if has_new && !has_old {
+                expanded.push(old.clone());
+                changed = true;
+            }
+        }
+    }
+    expanded
 }
 
 pub(crate) fn path_string(path: &Path) -> String {
@@ -414,6 +494,8 @@ pub(crate) struct StudioConfig {
     /// Ricevuta di integrazione (squash/merge registrato da Studio).
     pub integrated_commit: Option<String>,
     pub integrated_source: Option<String>,
+    /// Target reale della ricevuta, distinto dal target registrato della corsia.
+    pub integrated_target: Option<String>,
 }
 
 /// Tutte le chiavi `branch.<nome>.ompStudio*` in un solo processo: con 300
@@ -455,6 +537,7 @@ pub(crate) fn studio_config(root: &Path) -> Result<std::collections::HashMap<Str
             "ompstudiobaseref" => entry.base_ref = Some(value),
             "ompstudiointegratedcommit" => entry.integrated_commit = Some(value),
             "ompstudiointegratedsource" => entry.integrated_source = Some(value),
+            "ompstudiointegratedtarget" => entry.integrated_target = Some(value),
             _ => {}
         }
     }

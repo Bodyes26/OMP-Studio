@@ -38,6 +38,8 @@ export interface StudioBranchMeta {
 	targetBranch: string | null;
 	/** Ricevuta di integrazione di Studio (squash/merge registrato). */
 	integratedCommit: string | null;
+	/** Target reale della ricevuta, quando la chiave e' presente. */
+	integratedTarget?: string | null;
 }
 
 export interface BranchInfo {
@@ -102,6 +104,7 @@ export interface BranchOverview {
 /** Errore tipizzato dei comandi git per ramo. */
 export type GitOpErrorCode =
 	| 'dirty'
+	| 'ignored_files'
 	| 'operation_in_progress'
 	| 'busy_process'
 	| 'checked_out_elsewhere'
@@ -225,10 +228,12 @@ export interface OperationState {
 }
 
 export type PrState = 'open' | 'closed' | 'merged';
-export type CheckState = 'success' | 'failure' | 'pending' | 'none';
+export type CheckState = 'success' | 'failure' | 'pending' | 'none' | 'unknown';
 
 export interface PrCheck {
 	name: string;
+	/** Nome del workflow, quando il provider lo fornisce (RAM-013). */
+	workflow?: string | null;
 	state: CheckState;
 	url: string | null;
 }
@@ -283,8 +288,17 @@ export function gitApiFor(machine: MachineId) {
 		renameBranch: (projectPath: string, from: string, to: string) =>
 			call<void>('git_branch_rename', projectPath, { projectPath, from, to }),
 
-		deleteBranch: (projectPath: string, name: string, force: boolean, remote: string | null) =>
-			call<BranchDeleteResult>('git_branch_delete', projectPath, { projectPath, name, force, remote }),
+		deleteBranch: (
+			projectPath: string,
+			name: string,
+			force: boolean,
+			remote: string | null,
+			discardIgnored = false
+		) => {
+			const args: Record<string, unknown> = { projectPath, name, force, remote };
+			if (discardIgnored) args.discardIgnored = true;
+			return call<BranchDeleteResult>('git_branch_delete', projectPath, args);
+		},
 
 		/** Crea un ramo locale che segue `remoteRef` (es. `origin/feature/x`). */
 		trackBranch: (projectPath: string, remoteRef: string) =>
@@ -341,7 +355,7 @@ export function gitApiFor(machine: MachineId) {
 		prCreate: (projectPath: string, branch: string, base: string, title: string, body: string, draft: boolean) =>
 			call<PrInfo>('pr_create', projectPath, { projectPath, branch, base, title, body, draft }),
 		prMerge: (projectPath: string, number: number, method: 'merge' | 'squash' | 'rebase', headSha: string | null) =>
-			call<{ merged: boolean; message: string | null }>('pr_merge', projectPath, {
+			call<{ merged: boolean; queued?: boolean; message: string | null }>('pr_merge', projectPath, {
 				projectPath,
 				number,
 				method,

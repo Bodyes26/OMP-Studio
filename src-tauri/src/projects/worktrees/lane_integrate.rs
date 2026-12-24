@@ -36,6 +36,7 @@ use super::{
 const RECEIPT_COMMIT: &str = "ompStudioIntegratedCommit";
 const RECEIPT_SOURCE: &str = "ompStudioIntegratedSource";
 const RECEIPT_STRATEGY: &str = "ompStudioIntegratedStrategy";
+const RECEIPT_TARGET: &str = "ompStudioIntegratedTarget";
 const MAX_MESSAGE_BYTES: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -512,7 +513,12 @@ fn abort_merge(cwd: &Path) -> Result<(), WorktreeError> {
 }
 
 fn clear_receipt(context: &super::RepositoryContext, branch: &str) {
-    for suffix in [RECEIPT_COMMIT, RECEIPT_SOURCE, RECEIPT_STRATEGY] {
+    for suffix in [
+        RECEIPT_COMMIT,
+        RECEIPT_SOURCE,
+        RECEIPT_STRATEGY,
+        RECEIPT_TARGET,
+    ] {
         super::config_unset(context, branch, suffix);
     }
 }
@@ -1059,7 +1065,7 @@ fn rollback_ref(
     Ok(())
 }
 
-fn diff_name_only_z(cwd: &Path, from: &str, to: &str) -> Result<Vec<String>, WorktreeError> {
+pub(super) fn diff_name_only_z(cwd: &Path, from: &str, to: &str) -> Result<Vec<String>, WorktreeError> {
     let output = require_git(
         cwd,
         &git_args(&["diff", "--name-only", "--no-renames", "-z", from, to]),
@@ -1193,7 +1199,7 @@ fn ignored_files_overwritten(
     Ok(hits)
 }
 
-fn ensure_no_ignored_overwrite(root: &Path, changed: &[String]) -> Result<(), WorktreeError> {
+pub(super) fn ensure_no_ignored_overwrite(root: &Path, changed: &[String]) -> Result<(), WorktreeError> {
     let hits = ignored_files_overwritten(root, changed)?;
     if hits.is_empty() {
         return Ok(());
@@ -1903,15 +1909,19 @@ fn lane_branch_state(
     let tip = resolve_commit(&context.repository_root, &format!("refs/heads/{branch}"))?;
     let target = super::config_get(context, &branch, "ompStudioTargetBranch")?
         .unwrap_or_else(|| "main".to_string());
+    let receipt_target = super::config_get(context, &branch, "ompStudioIntegratedTarget")?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| target.clone());
     let receipt = read_config_receipt(context, &branch)?;
     let target_exists = super::branch_exists(context, &target)?;
+    let receipt_target_exists = super::branch_exists(context, &receipt_target)?;
     let integrated = match &receipt {
         Some(receipt) if receipt.source == tip => {
-            target_exists
+            receipt_target_exists
                 && is_ancestor(
                     &context.repository_root,
                     &receipt.commit,
-                    &format!("refs/heads/{target}"),
+                    &format!("refs/heads/{receipt_target}"),
                 )?
         }
         _ => {
@@ -2114,15 +2124,16 @@ pub(crate) fn delete_lane_branch_sync(args: DeleteLaneBranchArgs) -> Result<(), 
     }
     if state.adopted {
         if state.integrated {
-            let output = run_git(
-                &context.repository_root,
-                &git_args(&["branch", "-d", &branch]),
-            )?;
-            if !output.status.success() {
-                return Err(WorktreeError::with_detail(
+            // L'integrazione e' verificata sul target registrato, non su HEAD:
+            // la copia principale puo' essere su un altro ramo, quindi
+            // `branch -d` fallirebbe. Come per le corsie non adottate si prova
+            // `-d` e si ripiega su `-D` solo dopo la verifica.
+            let deleted = delete_branch(&context, &branch, false)?
+                || delete_branch(&context, &branch, true)?;
+            if !deleted {
+                return Err(WorktreeError::new(
                     WorktreeErrorCode::GitCommandFailed,
-                    crate::tr!("Git non ha eliminato il branch con branch -d", "Git did not delete the branch with branch -d"),
-                    output_detail(&output),
+                    crate::tr!("Git non ha eliminato il branch della corsia", "Git did not delete the lane branch"),
                 ));
             }
             clear_receipt(&context, &branch);

@@ -9,6 +9,7 @@
 
 import { invoke, isTauri, listen } from '#lib/backend/ipc.ts';
 import { settingsStore, type CaptureSettings } from '#lib/stores/settings.svelte.ts';
+import { m } from '#lib/paraglide/messages.js';
 import {
 	CAPTURE_MODES,
 	type CaptureMode
@@ -44,6 +45,7 @@ let initialized = false;
 let backendListeners: Promise<void> | null = null;
 let focusedComposer: HTMLElement | null = null;
 let pendingCaptureTarget: HTMLElement | null = null;
+let pendingCaptures: File[] = [];
 let lastAppliedSignature = '';
 
 function composerRootFor(target: EventTarget | null): HTMLElement | null {
@@ -56,22 +58,30 @@ function isConnected(element: HTMLElement): boolean {
 	return element.isConnected !== false;
 }
 
+function isVisibleElement(element: HTMLElement): boolean {
+	const rects = typeof element.getClientRects === 'function' ? element.getClientRects() : null;
+	if (rects) return rects.length > 0;
+	return element.offsetParent !== undefined && element.offsetParent !== null;
+}
+
 function resolveVisibleComposer(): HTMLElement | null {
 	if (typeof document === 'undefined') return null;
 	const roots = document.querySelectorAll<HTMLElement>('.composer-shell');
 	for (const root of roots) {
 		if (root.isConnected === false) continue;
-		const rects = root.getClientRects?.();
-		const visible = rects ? rects.length > 0 : root.offsetParent !== null;
-		if (visible) return root;
+		if (isVisibleElement(root)) return root;
 	}
 	return null;
 }
 
 /** Radice del composer che deve ricevere la prossima cattura. */
 export function captureTargetRoot(): HTMLElement | null {
-	if (pendingCaptureTarget) return pendingCaptureTarget;
-	if (focusedComposer && isConnected(focusedComposer)) return focusedComposer;
+	if (pendingCaptureTarget && isConnected(pendingCaptureTarget)) return pendingCaptureTarget;
+	if (focusedComposer) {
+		// Una corsia nascosta resta montata ma non e' piu' un bersaglio valido.
+		if (isConnected(focusedComposer) && isVisibleElement(focusedComposer)) return focusedComposer;
+		focusedComposer = null;
+	}
 	const visible = resolveVisibleComposer();
 	if (visible) focusedComposer = visible;
 	return visible;
@@ -85,19 +95,32 @@ export function captureTargetRoot(): HTMLElement | null {
  */
 export function isCaptureTarget(root: HTMLElement | null | undefined): boolean {
 	if (!root) return false;
-	const active = pendingCaptureTarget ?? focusedComposer ?? resolveVisibleComposer();
+	let active = pendingCaptureTarget;
+	if (!active && focusedComposer) {
+		active = isConnected(focusedComposer) && isVisibleElement(focusedComposer) ? focusedComposer : null;
+	}
+	if (!active) active = resolveVisibleComposer();
 	if (active === null) return true;
 	return active === root || active.contains(root) || root.contains(active);
 }
 
 /** Registra esplicitamente il composer focalizzato (opzionale: il focusin basta). */
 export function markCaptureComposerFocus(root: HTMLElement | null): void {
-	if (root && isConnected(root)) focusedComposer = root;
+	if (!root) {
+		focusedComposer = null;
+		return;
+	}
+	if (isConnected(root) && isVisibleElement(root)) {
+		focusedComposer = root;
+		if (pendingCaptures.length > 0) claimPendingCaptures();
+	} else if (focusedComposer === root) {
+		focusedComposer = null;
+	}
 }
 
 function handleFocusIn(event: FocusEvent): void {
 	const root = composerRootFor(event.target);
-	if (root) focusedComposer = root;
+	if (root) markCaptureComposerFocus(root);
 }
 
 function base64ToBytes(dataBase64: string): Uint8Array {
@@ -141,6 +164,13 @@ function focusCaptureComposer(target: HTMLElement | null): void {
  */
 export function deliverCaptureFile(file: File): HTMLElement | null {
 	const target = captureTargetRoot();
+	if (!target && typeof document !== 'undefined') {
+		// Nessun composer visibile: non si perde la cattura, resta per il
+		// prossimo composer che si apre e l'errore lo segnala subito.
+		pendingCaptures.push(file);
+		dispatchCaptureError(m.capture_no_target());
+		return null;
+	}
 	focusCaptureComposer(target);
 	pendingCaptureTarget = target;
 	try {
@@ -151,6 +181,23 @@ export function deliverCaptureFile(file: File): HTMLElement | null {
 		pendingCaptureTarget = null;
 	}
 	return target;
+}
+
+/**
+ * Consegna al composer ora visibile le catture rimaste in attesa perche' non
+ * c'era un destinatario al momento della scorciatoia.
+ */
+export function claimPendingCaptures(): number {
+	if (pendingCaptures.length === 0) return 0;
+	const target = captureTargetRoot();
+	if (!target) return 0;
+	const queued = pendingCaptures;
+	pendingCaptures = [];
+	let delivered = 0;
+	for (const file of queued) {
+		if (deliverCaptureFile(file)) delivered += 1;
+	}
+	return delivered;
 }
 
 function deliverCapturePayload(payload: CapturePayload): void {

@@ -4,11 +4,12 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, watch } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, watch } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import studioDesign from '../extensions/studio-design.ts';
-import { openStore, writeStorageConfig } from '../extensions/design/store.ts';
+import { openStore, studioProjectDir, writeStorageConfig } from '../extensions/design/store.ts';
+import { newDesign } from '../src/lib/design/document.ts';
 
 type Part = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 type Result = { content: Part[]; isError?: boolean; details?: Record<string, unknown> };
@@ -151,19 +152,16 @@ describe('Studio Design: strumenti e versioni', () => {
 			assert.deepEqual(store.read(fileId, ids.firstVersion).nodes[ids.cardId]!.styles, store.read(fileId).nodes[ids.cardId]!.styles);
 		});
 
-		it('ogni versione nuova avvisa Studio, senza render, per aprire Studio Design nella corsia', () => {
+		it('create_file e write_html non aprono Studio Design prima che l\'agente guardi il render', () => {
 			const exchange = join(studioHome, process.platform === 'win32' ? join('omp-studio', 'previews') : join('.omp-studio', 'previews'));
-			const notes = readdirSync(exchange)
-				.filter((name) => name.endsWith('.json') && !name.endsWith('.ack.json'))
-				.map((name) => JSON.parse(readFileSync(join(exchange, name), 'utf8')))
-				.filter((payload) => payload.design_id === fileId);
-			// create_file e i due write_html.
-			assert.equal(notes.length, 3);
-			for (const note of notes) {
-				assert.equal(note.render, false);
-				assert.equal(note.file_path, '');
-				assert.equal(note.cwd, project);
-			}
+			const notes = existsSync(exchange)
+				? readdirSync(exchange)
+						.filter((name) => name.endsWith('.json') && !name.endsWith('.ack.json'))
+						.map((name) => JSON.parse(readFileSync(join(exchange, name), 'utf8')))
+						.filter((payload) => payload.design_id === fileId)
+				: [];
+			// La superficie si apre solo dallo snapshot di get_screenshot (SD-013).
+			assert.equal(notes.length, 0);
 		});
 
 		it('una scrittura identica non crea versioni; un errore nemmeno', async () => {
@@ -290,9 +288,85 @@ describe('Studio Design: strumenti e versioni', () => {
 			assert.ok(!readFileSync(join(project, 'design', fileId, 'pages', readdirSync(join(project, 'design', fileId, 'pages'))[0]!), 'utf8').includes('Dalla corsia'));
 		});
 
-		it('la cartella scelta deve stare dentro il progetto', () => {
+		it('la cartella scelta deve stare dentro il progetto e non dentro .git in nessuna grafia', () => {
 			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: '../fuori' }), /isn't a folder inside the project/);
 			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: '.git/x' }), /isn't a folder inside the project/);
+			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: '.' }), /isn't a folder inside the project/);
+			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: './' }), /isn't a folder inside the project/);
+			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: '.GIT' }), /isn't a folder inside the project/);
+			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: '.Git/x' }), /isn't a folder inside the project/);
+			assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: 'design/.git' }), /isn't a folder inside the project/);
+		});
+
+		it('la cartella scelta non segue link simbolici fuori dal progetto o verso .git', () => {
+			const outside = mkdtempSync(join(tmpdir(), 'studio-design-outside-'));
+			try {
+				try {
+					symlinkSync(join(project, '.git'), join(project, 'verso-git'), 'dir');
+					symlinkSync(outside, join(project, 'verso-fuori'), 'dir');
+				} catch {
+					// Windows senza privilegio dei link: il controllo di percorso
+					// resta coperto dagli altri casi.
+					return;
+				}
+				assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: 'verso-git' }), /isn't a folder inside the project/);
+				assert.throws(() => writeStorageConfig(project, { mode: 'project', folder: 'verso-fuori' }), /isn't a folder inside the project/);
+			} finally {
+				rmSync(outside, { recursive: true, force: true });
+			}
+		});
+	});
+
+	describe('chiave progetto e cambio di archivio', () => {
+		it('due sottomoduli fratelli hanno chiavi di progetto distinte', () => {
+			const base = mkdtempSync(join(tmpdir(), 'studio-design-submodules-'));
+			try {
+				const superRepo = join(base, 'super');
+				const subRepo = join(base, 'sub');
+				mkdirSync(superRepo);
+				mkdirSync(subRepo);
+				git(superRepo, 'init', '-q', '-b', 'main');
+				git(subRepo, 'init', '-q', '-b', 'main');
+				for (const repo of [superRepo, subRepo]) {
+					git(repo, 'config', 'user.name', 'Utente');
+					git(repo, 'config', 'user.email', 'utente@example.invalid');
+				}
+				writeFileSync(join(superRepo, 'a.txt'), 'a\n');
+				writeFileSync(join(subRepo, 's.txt'), 's\n');
+				git(superRepo, 'add', 'a.txt');
+				git(subRepo, 'add', 's.txt');
+				git(superRepo, 'commit', '-q', '-m', 'inizio');
+				git(subRepo, 'commit', '-q', '-m', 'inizio');
+				git(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subRepo, 'm1');
+				git(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subRepo, 'm2');
+				assert.notEqual(studioProjectDir(join(superRepo, 'm1')), studioProjectDir(join(superRepo, 'm2')));
+			} finally {
+				rmSync(base, { recursive: true, force: true });
+			}
+		});
+
+		it('un salvataggio dopo il cambio di configurazione va nell\'archivio nuovo', () => {
+			const project = userProject('studio-design-switch-');
+			try {
+				const fileId = 'coda';
+				const oldStore = openStore(project);
+				const first = oldStore.save(fileId, newDesign('Coda'), { summary: 'prima' });
+				assert.ok(first);
+				// Simula set_storage: la configurazione passa al repository del progetto.
+				writeStorageConfig(project, { mode: 'project', folder: 'design' });
+				const second = oldStore.save(fileId, newDesign('Coda 2'), { summary: 'dopo cambio' });
+				assert.ok(second);
+				const now = openStore(project);
+				assert.equal(now.mode, 'project');
+				assert.equal(now.history(fileId)[0]!.subject, 'dopo cambio');
+				// L'archivio vecchio non ha ricevuto la versione nuova.
+				assert.equal(git(project, 'rev-parse', '--verify', '-q', `refs/studio/design/${fileId}`), second);
+				const oldArchive = join(studioProjectDir(project), 'versions.git');
+				assert.equal(git(project, `--git-dir=${oldArchive}`, 'rev-parse', `refs/studio/design/${fileId}`), first);
+				assert.ok(!existsSync(join(studioProjectDir(project), 'store.lock')));
+			} finally {
+				rmSync(project, { recursive: true, force: true });
+			}
 		});
 	});
 });

@@ -126,12 +126,23 @@ fn probe(root: &Path, segments: &[String], exact: bool) -> Probe {
                     case_changed = true;
                 }
                 actual.push(name);
+                let mut path = root.to_path_buf();
+                for part in &actual {
+                    path.push(part);
+                }
+                // Ogni componente, compreso il bersaglio di un collegamento
+                // simbolico, deve restare sotto la radice canonica: un link
+                // puo' puntare fuori (anche una cartella intermedia), e prima
+                // di sfogliarla o leggerla va rifiutato.
+                let resolved = match path.canonicalize() {
+                    Ok(resolved) => resolved,
+                    Err(error) => return classify_io(&error),
+                };
+                if !resolved.starts_with(root) {
+                    return Probe::Denied;
+                }
                 if index + 1 < segments.len() {
-                    let mut path = root.to_path_buf();
-                    for part in &actual {
-                        path.push(part);
-                    }
-                    match fs::metadata(&path) {
+                    match fs::metadata(&resolved) {
                         Ok(meta) if meta.is_dir() => {}
                         Ok(_) => return Probe::Missing,
                         Err(error) => return classify_io(&error),
@@ -175,6 +186,21 @@ fn read_unique(root: &Path, actual: &[String], case_changed: bool) -> CompareFil
         path.push(part);
         path
     });
+    // Il percorso si rilegge in forma canonica anche qui: un collegamento
+    // cambiato fra `probe` e la lettura non deve portare il contenuto fuori
+    // dalla radice.
+    let path = match path.canonicalize() {
+        Ok(canonical) => canonical,
+        Err(error) => return match classify_io(&error) {
+            Probe::Missing => CompareFileContent::simple("missing"),
+            Probe::Denied => CompareFileContent::simple("denied"),
+            Probe::Error(message) => CompareFileContent { message: Some(message), ..CompareFileContent::simple("error") },
+            _ => CompareFileContent::simple("error"),
+        },
+    };
+    if !path.starts_with(root) {
+        return CompareFileContent::simple("denied");
+    }
     let meta = match fs::metadata(&path) {
         Ok(meta) => meta,
         Err(error) => return match classify_io(&error) {
@@ -415,5 +441,30 @@ mod tests {
         let root = std::env::temp_dir().join(format!("studio-compare-noroot-{}", uuid::Uuid::new_v4()));
         let result = compare_file_sync(&root.to_string_lossy(), "app.css");
         assert_eq!(result.state, "error");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collegamenti_simbolici_fuori_dalla_radice_non_si_leggono() {
+        use std::os::unix::fs::symlink;
+        let project = TempProject::new("symlink");
+        let outside = TempProject::new("symlink-outside");
+        outside.write("segreto.txt", "fuori-radice\n");
+        symlink(outside.0.join("segreto.txt"), project.0.join("link.txt")).unwrap();
+        symlink(&outside.0, project.0.join("esterna")).unwrap();
+
+        let file = compare_file_sync(&project.root(), "link.txt");
+        assert_ne!(
+            file.state, "ok",
+            "un collegamento a un file fuori dalla radice non deve essere letto: {file:?}"
+        );
+        assert!(file.content.is_none(), "nessun contenuto esterno deve essere restituito");
+
+        let dir = compare_file_sync(&project.root(), "esterna/segreto.txt");
+        assert_ne!(
+            dir.state, "ok",
+            "una cartella collegata fuori dalla radice non deve essere seguita: {dir:?}"
+        );
+        assert!(dir.content.is_none(), "nessun contenuto esterno deve essere restituito");
     }
 }

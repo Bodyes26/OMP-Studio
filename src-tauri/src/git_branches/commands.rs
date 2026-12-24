@@ -93,6 +93,9 @@ pub struct DeleteArgs {
     pub force: bool,
     #[serde(default)]
     pub remote: Option<String>,
+    /// Consenso esplicito a eliminare i file ignorati del checkout del ramo.
+    #[serde(default)]
+    pub discard_ignored: bool,
 }
 
 #[tauri::command]
@@ -103,6 +106,7 @@ pub async fn git_branch_delete(args: DeleteArgs) -> Result<BranchDeleteResult, G
             &args.name,
             args.force,
             args.remote.as_deref(),
+            args.discard_ignored,
         )
     })
     .await

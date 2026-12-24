@@ -46,9 +46,10 @@
 			{m.usages_error({ error: search.error ?? '' })}
 		{:else if search.total === 0}
 			{m.usages_empty()}
+			{#if search.incomplete}<br />{m.usages_incomplete()}{:else if search.truncated}<br />{m.usages_truncated({ count: search.total })}{/if}
 		{:else}
 			{m.usages_summary({ count: search.total, files: search.files })}
-			{#if search.truncated}<br />{m.usages_truncated({ count: search.total })}{/if}
+			{#if search.incomplete}<br />{m.usages_incomplete()}{:else if search.truncated}<br />{m.usages_truncated({ count: search.total })}{/if}
 		{/if}
 	</div>
 

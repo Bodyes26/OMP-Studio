@@ -52,7 +52,7 @@ export function homeRowText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHa
 	const split = splitTaskText(task);
 	if (split.headline) return makeText(split.headline, split.body);
 
-	const prompt = task.prompt.trim();
+	const prompt = split.body.trim();
 	if (!prompt) return { title: '', preview: '' };
 	const lines = prompt.split(/\r?\n/);
 	const firstIndex = lines.findIndex((line) => line.trim());

@@ -1,5 +1,5 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
-import { FREE_AUTO_ROLE } from '#lib/freeModels/types.ts';
+import { FREE_AUTO_ROLE, FREE_ROLE } from '#lib/freeModels/types.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { load, type Store } from '@tauri-apps/plugin-store';
 import { restartOmpTerminals } from '../terminal/terminalEvents.ts';
@@ -210,6 +210,105 @@ export interface RoleSuggestionsResponse {
 	fallback: SuggestedModelItem[];
 }
 
+function cloneData<T>(value: T): T {
+	return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Unisce tre stati (bozza, base letta prima, nuovo stato su disco): conserva le
+ * modifiche non salvate dell'utente e applica quelle esterne alle chiavi che
+ * l'utente non ha toccato.
+ */
+function mergeDraftValue(draft: unknown, base: unknown, next: unknown): unknown {
+	if (sameJson(draft, base)) return next;
+	if (
+		typeof draft === 'object' &&
+		draft !== null &&
+		!Array.isArray(draft) &&
+		typeof base === 'object' &&
+		base !== null &&
+		!Array.isArray(base) &&
+		typeof next === 'object' &&
+		next !== null &&
+		!Array.isArray(next)
+	) {
+		const d = draft as Record<string, unknown>;
+		const b = base as Record<string, unknown>;
+		const n = next as Record<string, unknown>;
+		const out: Record<string, unknown> = {};
+		const keys = new Set([...Object.keys(b), ...Object.keys(n), ...Object.keys(d)]);
+		for (const key of keys) {
+			const hasDraft = Object.hasOwn(d, key);
+			const hasBase = Object.hasOwn(b, key);
+			const hasNext = Object.hasOwn(n, key);
+			const draftValue = d[key];
+			const baseValue = b[key];
+			const nextValue = n[key];
+			if (hasDraft) {
+				if (hasBase && sameJson(draftValue, baseValue)) {
+					if (hasNext) out[key] = nextValue;
+				} else if (
+					hasBase &&
+					hasNext &&
+					typeof draftValue === 'object' &&
+					draftValue !== null &&
+					!Array.isArray(draftValue) &&
+					typeof baseValue === 'object' &&
+					baseValue !== null &&
+					!Array.isArray(baseValue) &&
+					typeof nextValue === 'object' &&
+					nextValue !== null &&
+					!Array.isArray(nextValue)
+				) {
+					out[key] = mergeDraftValue(draftValue, baseValue, nextValue);
+				} else {
+					out[key] = draftValue;
+				}
+			} else if (!hasBase && hasNext) {
+				out[key] = nextValue;
+			}
+		}
+		return out;
+	}
+	return draft;
+}
+
+function mergeProviderDraft(
+	oldBase: Record<string, CustomProviderDef>,
+	oldDraft: Record<string, CustomProviderDef>,
+	nextBase: Record<string, CustomProviderDef>,
+	deleted: ReadonlySet<string>
+): Record<string, CustomProviderDef> {
+	const out: Record<string, CustomProviderDef> = {};
+	const ids = new Set([
+		...Object.keys(oldBase),
+		...Object.keys(oldDraft),
+		...Object.keys(nextBase)
+	]);
+	for (const id of ids) {
+		if (deleted.has(id)) continue;
+		const hasDraft = Object.hasOwn(oldDraft, id);
+		const hasBase = Object.hasOwn(oldBase, id);
+		const hasNext = Object.hasOwn(nextBase, id);
+		if (hasDraft) {
+			const draftValue = oldDraft[id];
+			if (hasBase && sameJson(draftValue, oldBase[id])) {
+				if (hasNext) out[id] = cloneData(nextBase[id]);
+			} else if (hasBase && hasNext) {
+				out[id] = mergeDraftValue(draftValue, oldBase[id], nextBase[id]) as CustomProviderDef;
+			} else {
+				out[id] = cloneData(draftValue);
+			}
+		} else if (hasNext) {
+			out[id] = cloneData(nextBase[id]);
+		}
+	}
+	return out;
+}
 
 class ModelSettingsStore {
 	/** Apertura/sezione hanno un'unica fonte: `settingsStore`. Nessun secondo flag da tenere allineato. */
@@ -230,6 +329,9 @@ class ModelSettingsStore {
 	customProviders = $state<Record<string, CustomProviderDef>>({});
 	draftCustomProviders = $state<Record<string, CustomProviderDef>>({});
 	customProvidersLoaded = $state(false);
+	/** `null` finche' la vista dei gratuiti non dice se Studio gestisce il ruolo. */
+	freeRoleManaged = $state<boolean | null>(null);
+	private deletedCustomProviders = new Set<string>();
 	providers = $state<ProviderSummary[]>([]);
 	authAccounts = $state<AuthAccount[]>([]);
 	/** Id accettati da `omp login` (OAuth e chiave API); null finche' nessuna sessione pronta li ha elencati. */
@@ -276,6 +378,14 @@ class ModelSettingsStore {
 			// mostrarlo fra i ruoli assegnabili inviterebbe a romperla a mano.
 			.filter((role) => role.id !== FREE_AUTO_ROLE);
 	});
+
+	setFreeRoleManaged(managed: boolean | null): void {
+		this.freeRoleManaged = managed;
+	}
+
+	isRoleLocked(role: string): boolean {
+		return role === FREE_ROLE && this.freeRoleManaged !== false;
+	}
 
 	hasUnsavedChanges = $derived.by(() => {
 		if (!this.config || !this.draftConfig) return false;
@@ -381,6 +491,50 @@ class ModelSettingsStore {
 			}
 		})();
 		return this.refreshPromise;
+	}
+
+	/**
+	 * Dopo una scrittura della scheda Gratuiti su `models.yml` o `config.yml`
+	 * rilegge i file e riallinea base e bozza: conserva le modifiche non salvate
+	 * dell'utente e prende le voci arrivate dall'altra scheda.
+	 */
+	async realignAfterFreeAction(): Promise<void> {
+		if (!this.customProvidersLoaded && !this.config) return;
+		try {
+			const [cfg, custom] = await Promise.all([
+				this.config
+					? invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs()).catch(() => null)
+					: Promise.resolve(null),
+				this.customProvidersLoaded
+					? invoke<CustomProvidersFile>('get_custom_providers').catch(() => null)
+					: Promise.resolve(null)
+			]);
+			if (cfg && this.configMatchesProject(cfg)) {
+				const oldBase = this.config;
+				const oldDraft = this.draftConfig;
+				this.config = cfg;
+				if (oldBase && oldDraft && !sameJson(oldBase, oldDraft)) {
+					this.draftConfig = mergeDraftValue(oldDraft, oldBase, cfg) as ModelConfigDto;
+				} else {
+					this.draftConfig = cloneData(cfg);
+					this.syncRoleScope(cfg, true);
+				}
+			}
+			if (custom) {
+				const nextBase = cloneData(custom.providers ?? {});
+				const mergedDraft = mergeProviderDraft(
+					this.customProviders,
+					this.draftCustomProviders,
+					nextBase,
+					this.deletedCustomProviders
+				);
+				this.customProviders = nextBase;
+				this.draftCustomProviders = mergedDraft;
+				this.customProvidersLoaded = true;
+			}
+		} catch (e) {
+			console.warn('Riallineamento impostazioni modelli non riuscito:', e);
+		}
 	}
 
 	knownSelectors = $derived.by<ReadonlySet<string>>(() => {
@@ -526,6 +680,7 @@ class ModelSettingsStore {
 			this.customProviders = custom.providers || {};
 			this.draftCustomProviders = JSON.parse(JSON.stringify(custom.providers || {}));
 			this.customProvidersLoaded = true;
+			this.deletedCustomProviders.clear();
 			await Promise.all([this.loadProviders(), this.loadAccounts()]);
 		} catch (e) {
 			console.error('Failed to load model settings:', e);
@@ -765,6 +920,7 @@ class ModelSettingsStore {
 					this.customProviders = custom.providers || {};
 					this.draftCustomProviders = JSON.parse(JSON.stringify(custom.providers || {}));
 					this.customProvidersLoaded = true;
+					this.deletedCustomProviders.clear();
 				}
 			} catch (e) {
 				console.error('ensureLoaded failed:', e);
@@ -940,8 +1096,23 @@ class ModelSettingsStore {
 			}
 
 			if (customChanged && this.customProvidersLoaded) {
-				await invoke('save_custom_providers', { data: { providers: this.draftCustomProviders } });
-				this.customProviders = JSON.parse(JSON.stringify(this.draftCustomProviders));
+				// Un provider presente nel file e assente dalla bozza si elimina solo
+				// se l'utente l'ha cancellato: rileggerlo evita di perdere quelli
+				// collegati da un'altra scheda con una bozza stantia.
+				const latest = await invoke<CustomProvidersFile>('get_custom_providers').catch(
+					() => null
+				);
+				const providers: Record<string, CustomProviderDef> = JSON.parse(
+					JSON.stringify(this.draftCustomProviders)
+				);
+				for (const [id, def] of Object.entries(latest?.providers ?? this.customProviders)) {
+					if (providers[id] || this.deletedCustomProviders.has(id)) continue;
+					providers[id] = JSON.parse(JSON.stringify(def));
+				}
+				await invoke('save_custom_providers', { data: { providers } });
+				this.customProviders = JSON.parse(JSON.stringify(providers));
+				this.draftCustomProviders = JSON.parse(JSON.stringify(providers));
+				this.deletedCustomProviders.clear();
 			}
 			if (customChanged) {
 				// Solo i custom non richiedono un refresh globale costoso: aggiorniamo localmente.
@@ -1042,6 +1213,7 @@ class ModelSettingsStore {
 
 	// Metodi per modificare draftCustomProviders
 	setDraftCustomProvider(name: string, def: CustomProviderDef) {
+		this.deletedCustomProviders.delete(name);
 		this.draftCustomProviders = {
 			...this.draftCustomProviders,
 			[name]: JSON.parse(JSON.stringify(def))
@@ -1049,6 +1221,7 @@ class ModelSettingsStore {
 	}
 
 	deleteDraftCustomProvider(name: string) {
+		this.deletedCustomProviders.add(name);
 		const updated = { ...this.draftCustomProviders };
 		delete updated[name];
 		this.draftCustomProviders = updated;
@@ -1271,7 +1444,7 @@ class ModelSettingsStore {
 
 	// Utility di modifica draftConfig
 	setRoleModel(role: string, modelSelector: string, thinkingLevel?: string) {
-		if (!this.draftConfig || !this.canEditRoles) return;
+		if (!this.draftConfig || !this.canEditRoles || this.isRoleLocked(role)) return;
 		const scope = this.activeRoleScope;
 		let val = modelSelector;
 		if (thinkingLevel && thinkingLevel !== 'auto') {
@@ -1304,7 +1477,7 @@ class ModelSettingsStore {
 	}
 
 	setRoleThinking(role: string, thinkingLevel: string) {
-		if (!this.draftConfig || !this.canEditRoles) return;
+		if (!this.draftConfig || !this.canEditRoles || this.isRoleLocked(role)) return;
 		const current = this.roleValueInScope(role);
 		if (!current) return;
 		const { base } = splitModelSelector(current, this.knownSelectors);
@@ -1323,7 +1496,7 @@ class ModelSettingsStore {
 	}
 
 	removeRole(role: string) {
-		if (!this.draftConfig || !this.canEditRoles) return;
+		if (!this.draftConfig || !this.canEditRoles || this.isRoleLocked(role)) return;
 		if (this.activeRoleScope === 'project') {
 			// Azzerare il ruolo di progetto lo fa ereditare di nuovo dal globale.
 			this.draftConfig.projectModelRoles = {
@@ -1338,7 +1511,7 @@ class ModelSettingsStore {
 	}
 
 	addFallback(role: string, modelSelector: string) {
-		if (!this.draftConfig) return;
+		if (!this.draftConfig || this.isRoleLocked(role)) return;
 		const list = this.draftConfig.fallbackChains[role] ? [...this.draftConfig.fallbackChains[role]] : [];
 		if (!list.includes(modelSelector)) {
 			list.push(modelSelector);
@@ -1350,7 +1523,7 @@ class ModelSettingsStore {
 	}
 
 	removeFallback(role: string, index: number) {
-		if (!this.draftConfig || !this.draftConfig.fallbackChains[role]) return;
+		if (!this.draftConfig || !this.draftConfig.fallbackChains[role] || this.isRoleLocked(role)) return;
 		const list = [...this.draftConfig.fallbackChains[role]];
 		list.splice(index, 1);
 		this.draftConfig.fallbackChains = {
@@ -1360,7 +1533,7 @@ class ModelSettingsStore {
 	}
 
 	moveFallback(role: string, fromIndex: number, toIndex: number) {
-		if (!this.draftConfig || !this.draftConfig.fallbackChains[role]) return;
+		if (!this.draftConfig || !this.draftConfig.fallbackChains[role] || this.isRoleLocked(role)) return;
 		const list = [...this.draftConfig.fallbackChains[role]];
 		if (toIndex < 0 || toIndex >= list.length) return;
 		const [item] = list.splice(fromIndex, 1);
@@ -1434,6 +1607,7 @@ class ModelSettingsStore {
 	}
 
 	resetDraft() {
+		this.deletedCustomProviders.clear();
 		if (this.config) {
 			this.draftConfig = JSON.parse(JSON.stringify(this.config));
 		}

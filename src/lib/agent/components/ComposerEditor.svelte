@@ -1759,9 +1759,12 @@
 
 	// Quando gli allegati cambiano (riordino, rinomina, sostituzione, censura,
 	// rimozione e annullamento) tutti i badge e i riferimenti si aggiornano
-	// nello stesso punto, senza ricreare il testo.
+	// nello stesso punto, senza ricreare il testo. Si leggono anche i
+	// campi mostrati dai badge, cosi' l'effetto reagisce pure alle mutazioni delle
+	// proprieta' e non solo alla nuova identita' dell'array.
 	$effect(() => {
 		const list = attachments ?? [];
+		for (const item of list) void [item.name, item.url];
 		untrack(() => {
 			let changed = refreshAllAttachmentBadges(list);
 			if (inlineFeatures && editorEl) {

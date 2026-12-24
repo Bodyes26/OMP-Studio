@@ -562,8 +562,20 @@ export type RemoteLaneAction =
 	| { op: 'create'; title?: string; origin?: string; surface?: 'gui' | 'terminal' }
 	| { op: 'open_branch'; branch: string; branchKind: 'local' | 'remote'; origin?: string; surface?: 'gui' | 'terminal' }
 	| { op: 'visibility'; target: string; closed: boolean }
-	| { op: 'delete_worktree'; target: string; stopProcesses?: boolean; discardUnintegrated?: boolean }
-	| { op: 'archive'; laneId: string; reason: string; stopProcesses?: boolean }
+	| {
+			op: 'delete_worktree';
+			target: string;
+			stopProcesses?: boolean;
+			discardUnintegrated?: boolean;
+			discardIgnored?: boolean;
+	  }
+	| {
+			op: 'archive';
+			laneId: string;
+			reason: string;
+			stopProcesses?: boolean;
+			discardIgnored?: boolean;
+	  }
 	| { op: 'land'; laneId: string; message?: string; interactive: boolean; confirmed?: boolean };
 
 export type RemoteCommand =

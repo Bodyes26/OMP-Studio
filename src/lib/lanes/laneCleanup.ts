@@ -51,6 +51,30 @@ export function worktreeErrorCode(error: unknown): string | null {
 	return typeof code === 'string' && code ? code : null;
 }
 
+/** Percorsi ignorati dal dettaglio di un errore `ignored_files`, uno per riga. */
+export function ignoredFilesFromDetail(detail: unknown): string[] {
+	if (typeof detail !== 'string') return [];
+	return detail
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0);
+}
+
+/** Elenco dei file ignorati da mostrare in un errore o esito `ignored_files`. */
+export function ignoredFilesFromError(error: unknown): string[] {
+	if (typeof error !== 'object' || error === null || !('detail' in error)) return [];
+	return ignoredFilesFromDetail(error.detail);
+}
+
+/** Primo blocco del dialogo: al massimo 10 file, il resto conta come «e altri N». */
+export function ignoredFilesPreview(files: readonly string[], limit = 10): {
+	shown: string[];
+	more: number;
+} {
+	const shown = files.slice(0, limit);
+	return { shown, more: Math.max(0, files.length - shown.length) };
+}
+
 /**
  * Il backend ha rifiutato di cancellare il branch perche' non riconosce il
  * lavoro come integrato, anche se il riepilogo diceva il contrario (per

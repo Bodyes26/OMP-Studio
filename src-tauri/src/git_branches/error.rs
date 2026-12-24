@@ -12,6 +12,8 @@ use std::process::Output;
 #[serde(rename_all = "snake_case")]
 pub enum GitOpErrorCode {
     Dirty,
+    /// Il checkout del ramo contiene file ignorati che la rimozione cancellerebbe.
+    IgnoredFiles,
     OperationInProgress,
     BusyProcess,
     CheckedOutElsewhere,

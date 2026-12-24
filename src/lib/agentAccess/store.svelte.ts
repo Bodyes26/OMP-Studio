@@ -33,11 +33,30 @@ export interface AgentAccessStatus {
 
 export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'answer', 'present', 'manage'];
 
-/** Toglie la conduzione ai client che non possono piu' riceverne le domande (R-AGA-26). */
+/**
+ * Toglie la conduzione a chi non puo' piu' leggere le domande e rispondere:
+ * accesso spento o non in ascolto, client revocato, senza `read` o `answer`,
+ * oppure progetto fuori dal suo ambito (R-AGA-25, R-AGA-26). Le stesse
+ * verifiche azzerano il segno dei lavori che non sono ancora partiti.
+ */
 export function releaseUnreachable(status: AgentAccessStatus): void {
-	const able = new Set(status.enabled ? status.clients.filter((client) => client.scopes.includes('answer')).map((client) => client.id) : []);
-	for (const clientId of agentControl.leadingClients()) {
-		if (!able.has(clientId)) agentControl.releaseClient(clientId);
+	const reachable = (clientId: string, projectId: string | null): boolean => {
+		if (!status.enabled || status.listening === false || !projectId) return false;
+		const client = status.clients.find((candidate) => candidate.id === clientId);
+		return Boolean(
+			client &&
+			client.scopes.includes('read') &&
+			client.scopes.includes('answer') &&
+			(client.allProjects || client.projects.includes(projectId))
+		);
+	};
+	for (const entry of agentControl.ownedEntries()) {
+		if (!reachable(entry.clientId, entry.projectId)) agentControl.takeByUser(entry.sessionId);
+	}
+	for (const record of agentJobRecords.list()) {
+		if (record.converses && !reachable(record.clientId, record.projectId)) {
+			agentJobRecords.put({ ...record, converses: false, confirmationRequester: null, confirmationAttempt: null });
+		}
 	}
 }
 

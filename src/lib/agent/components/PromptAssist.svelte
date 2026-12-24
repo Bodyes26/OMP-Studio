@@ -867,6 +867,10 @@
 			clearDebounce();
 			pendingSeq += 1;
 			pendingSourceText = '';
+			// Lo smontaggio (cambio progetto, task, domanda, superficie non
+			// interattiva) annulla la richiesta in volo: anche il genitore non
+			// deve restare con il pannello di attesa e «Annulla» inerte.
+			setWaiting(false);
 			abortClassify();
 			abortAutoRewrite();
 			abortReviewRewrite();

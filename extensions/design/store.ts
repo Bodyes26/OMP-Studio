@@ -15,8 +15,8 @@
 // vedono le stesse versioni.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
 	ATTRIBUTES,
 	COMMENTS,
@@ -124,7 +124,22 @@ function projectGit(cwd: string): ProjectGit | null {
 		const out = runGit(null, cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]).toString("utf8").trim().split("\n");
 		const worktree = resolve(out[0]!.trim());
 		const commonDir = resolve(out[1]!.trim());
-		return { worktree, commonDir, mainRoot: dirname(commonDir) };
+		// Un sottomodulo o un repo con git-dir separato ha `dirname(commonDir)`
+		// condiviso fra fratelli: il primo `worktree list` e' la sua radice
+		// principale (la stessa per tutte le corsie) e per un repo ordinario
+		// coincide con `dirname(commonDir)`, quindi la sua chiave non cambia.
+		// Il repo ordinario non passa da `worktree list`: un percorso scritto in
+		// altro modo darebbe un'altra chiave e nasconderebbe i design salvati.
+		let mainRoot = dirname(commonDir);
+		if (basename(commonDir) !== ".git") {
+			try {
+				const first = runGit(null, cwd, ["worktree", "list", "--porcelain"]).toString("utf8").split("\n").find((line) => line.startsWith("worktree "));
+				if (first) mainRoot = resolve(first.slice("worktree ".length).trim());
+			} catch {
+				// Git senza `worktree list`: resta la cartella comune.
+			}
+		}
+		return { worktree, commonDir, mainRoot };
 	} catch {
 		return null;
 	}
@@ -161,25 +176,104 @@ export function readStorageConfig(cwd: string, env: NodeJS.ProcessEnv = process.
 
 /** Scelta per progetto (SD-015). Per "project" la cartella deve stare dentro il progetto e il progetto deve avere Git. */
 export function writeStorageConfig(cwd: string, config: StorageConfig, env: NodeJS.ProcessEnv = process.env): void {
+	let next: StorageConfig = { mode: "studio" };
 	if (config.mode === "project") {
 		const git = projectGit(cwd);
 		if (!git) throw new StoreError("Saving versions in the project needs a Git repository.");
-		checkFolder(git.worktree, config.folder);
+		next = { mode: "project", folder: checkedFolder(git.worktree, config.folder).rel };
 	}
 	const dir = studioProjectDir(cwd, env);
 	mkdirSync(dir, { recursive: true });
-	writeAtomic(join(dir, "config.json"), JSON.stringify(config.mode === "project" ? config : { mode: "studio" }, null, 2) + "\n");
+	const release = acquireStoreLock(dir);
+	try {
+		writeAtomic(join(dir, "config.json"), JSON.stringify(next, null, 2) + "\n");
+	} finally {
+		release();
+	}
 }
 
-function checkFolder(worktree: string, folder: string | undefined): string {
-	const rel = (folder ?? "").trim();
-	const abs = resolve(worktree, rel);
-	const inside = relative(worktree, abs);
-	if (!rel || isAbsolute(rel) || !inside || inside.startsWith("..") || /^\.git([\\/]|$)/.test(inside)) {
-		throw new StoreError(`"${folder}" isn't a folder inside the project.`);
+const LOCK_STALE_MS = 60_000;
+const LOCK_WAIT_MS = 15_000;
+const lockSleeper = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Lock fra processi nella cartella di Studio (stessa cartella di
+ * `StorageLock` in design.rs): un salvataggio dell'estensione e un cambio di
+ * archivio non si intrecciano. La directory creata con `mkdir` e' atomica; una
+ * rimasta oltre un minuto e' di un processo caduto e si puo' togliere.
+ */
+function acquireStoreLock(dir: string): () => void {
+	const path = join(dir, "store.lock");
+	const deadline = Date.now() + LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			mkdirSync(path);
+			return () => {
+				try {
+					rmdirSync(path);
+				} catch {}
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			try {
+				if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
+					rmSync(path, { recursive: true, force: true });
+					continue;
+				}
+			} catch {}
+			if (Date.now() >= deadline) throw new StoreError("The design archive is busy. Try again in a moment.");
+			Atomics.wait(lockSleeper, 0, 0, 25);
+		}
 	}
-	return abs;
 }
+
+/** Risolve anche i link simbolici nella parte di percorso che esiste gia'. */
+function resolveWithSymlinks(target: string): string {
+	let current = target;
+	const missing: string[] = [];
+	for (;;) {
+		try {
+			let real = realpathSync(current);
+			for (let index = missing.length - 1; index >= 0; index--) real = join(real, missing[index]!);
+			return real;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			const parent = dirname(current);
+			if (parent === current) throw error;
+			missing.push(basename(current));
+			current = parent;
+		}
+	}
+}
+
+function checkedFolder(worktree: string, folder: string | undefined): { abs: string; rel: string } {
+	const raw = (folder ?? "").trim().replace(/\\/g, "/");
+	const bad = () => new StoreError(`"${folder}" isn't a folder inside the project.`);
+	if (!raw || raw.startsWith("/") || raw.includes(":") || isAbsolute(raw)) throw bad();
+	const parts: string[] = [];
+	for (const part of raw.split("/")) {
+		if (!part || part === ".") continue;
+		if (part === ".." || part.toLowerCase() === ".git") throw bad();
+		parts.push(part);
+	}
+	if (parts.length === 0) throw bad();
+	const rel = parts.join("/");
+	const abs = resolve(worktree, ...parts);
+	let rootReal: string;
+	let insideReal: string;
+	try {
+		rootReal = realpathSync(resolve(worktree));
+		insideReal = resolveWithSymlinks(abs);
+	} catch {
+		throw bad();
+	}
+	const inside = relative(rootReal, insideReal);
+	if (!inside || inside.startsWith("..") || isAbsolute(inside) || inside.replace(/\\/g, "/").split("/").some((part) => part.toLowerCase() === ".git")) {
+		throw bad();
+	}
+	return { abs, rel };
+}
+
 
 export interface DesignStore {
 	readonly mode: StorageMode;
@@ -232,7 +326,7 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 	if (config.mode === "project") {
 		if (!git) throw new StoreError("This project is set to keep design versions in its Git repository, but it has none.");
 		gitDir = git.commonDir;
-		latestDir = checkFolder(git.worktree, config.folder);
+		latestDir = checkedFolder(git.worktree, config.folder).abs;
 	} else {
 		gitDir = join(studioDir, "versions.git");
 		if (!existsSync(join(gitDir, "HEAD"))) {
@@ -240,41 +334,64 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 			runGit(null, studioDir, ["init", "--bare", "-q", gitDir]);
 		}
 	}
-	const at = (...args: string[]) => runGit(gitDir, studioDir, args);
-	const ref = (id: string) => `${REF_PREFIX}${checkId(id)}`;
-	const tip = (id: string): string | null => {
-		const name = ref(id);
-		try {
-			return at("rev-parse", "--verify", "-q", `${name}^{commit}`).toString("utf8").trim() || null;
-		} catch {
-			return null;
-		}
-	};
 
-	function readAt(rev: string): PaperDocument {
-		const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter(isDesignPath);
-		// Un solo processo per tutti i file: `cat-file --batch` con `<rev>:<percorso>`.
-		const data = runGit(gitDir, studioDir, ["cat-file", "--batch"], paths.map((p) => `${rev}:${p}`).join("\n") + "\n");
-		const texts = new Map<string, string>();
-		let pos = 0;
-		for (const path of paths) {
-			const eol = data.indexOf(0x0a, pos);
-			const header = data.subarray(pos, eol).toString("utf8");
-			pos = eol + 1;
-			const size = Number(/ (\d+)$/.exec(header)?.[1] ?? -1);
-			if (size < 0) continue;
-			texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
-			pos += size + 1;
+	// La configurazione si rilegge sotto il lock prima di salvare: se nel
+	// frattempo l'utente ha cambiato archivio, la versione va in quello nuovo
+	// invece di finire in uno vecchio che la superficie non sta piu' guardando.
+	function resolveCurrent(): { gitDir: string; latestDir: string | null } {
+		const current = readStorageConfig(cwd, env);
+		if (current.mode === "project") {
+			if (!git) throw new StoreError("This project is set to keep design versions in its Git repository, but it has none.");
+			return { gitDir: git.commonDir, latestDir: checkedFolder(git.worktree, current.folder).abs };
 		}
-		return parseDesign((path) => texts.get(path));
+		const dir = join(studioDir, "versions.git");
+		if (!existsSync(join(dir, "HEAD"))) {
+			mkdirSync(dir, { recursive: true });
+			runGit(null, studioDir, ["init", "--bare", "-q", dir]);
+		}
+		return { gitDir: dir, latestDir: null };
 	}
+
+	function ops(targetGitDir: string) {
+		const at = (...args: string[]) => runGit(targetGitDir, studioDir, args);
+		const ref = (id: string) => `${REF_PREFIX}${checkId(id)}`;
+		const tip = (id: string): string | null => {
+			const name = ref(id);
+			try {
+				return at("rev-parse", "--verify", "-q", `${name}^{commit}`).toString("utf8").trim() || null;
+			} catch {
+				return null;
+			}
+		};
+		function readAt(rev: string): PaperDocument {
+			const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter(isDesignPath);
+			// Un solo processo per tutti i file: `cat-file --batch` con `<rev>:<percorso>`.
+			const data = runGit(targetGitDir, studioDir, ["cat-file", "--batch"], paths.map((p) => `${rev}:${p}`).join("\n") + "\n");
+			const texts = new Map<string, string>();
+			let pos = 0;
+			for (const path of paths) {
+				const eol = data.indexOf(0x0a, pos);
+				const header = data.subarray(pos, eol).toString("utf8");
+				pos = eol + 1;
+				const size = Number(/ (\d+)$/.exec(header)?.[1] ?? -1);
+				if (size < 0) continue;
+				texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
+				pos += size + 1;
+			}
+			return parseDesign((path) => texts.get(path));
+		}
+		return { at, ref, tip, readAt };
+	}
+
+	const initial = ops(gitDir);
 
 	return {
 		mode: config.mode,
 		studioDir,
 		latestDir,
 		list() {
-			return at("for-each-ref", "--format=%(refname)", REF_PREFIX)
+			return initial
+				.at("for-each-ref", "--format=%(refname)", REF_PREFIX)
 				.toString("utf8")
 				.split("\n")
 				.map((line) => line.trim().slice(REF_PREFIX.length))
@@ -282,52 +399,60 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 				.sort();
 		},
 		exists(id) {
-			return tip(id) !== null;
+			return initial.tip(id) !== null;
 		},
 		read(id, rev) {
-			const head = tip(id);
+			const head = initial.tip(id);
 			if (!head) throw new StoreError(`File not found: "${id}".`);
-			if (rev === undefined) return readAt(head);
+			if (rev === undefined) return initial.readAt(head);
 			if (!/^[0-9a-f]{4,64}$/i.test(rev)) throw new StoreError(`"${rev}" isn't a version hash.`);
 			// Solo versioni di questo design: un hash di un altro riferimento non si apre da qui.
-			const full = at("rev-parse", "--verify", "-q", `${rev}^{commit}`).toString("utf8").trim();
+			const full = initial.at("rev-parse", "--verify", "-q", `${rev}^{commit}`).toString("utf8").trim();
 			try {
-				at("merge-base", "--is-ancestor", full, head);
+				initial.at("merge-base", "--is-ancestor", full, head);
 			} catch {
 				throw new StoreError(`Version ${rev} isn't in the history of "${id}".`);
 			}
-			return readAt(full);
+			return initial.readAt(full);
 		},
 		save(id, doc, origin) {
-			const parent = tip(id);
-			const files = designFiles(doc);
-			const before = parent ? designFiles(readAt(parent)) : new Map<string, string>();
-			const changed = [...new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
-			if (parent && !changed.length) return null;
-			const labels = [...new Set(changed.map((path) => changeLabel(path, doc)))];
-			const trailers = [
-				origin.tool && `Studio-Tool: ${origin.tool}`,
-				origin.sessionId && `Studio-Session: ${origin.sessionId}`,
-				origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`
-			].filter(Boolean);
-			const message = [origin.summary, "", `Changed: ${labels.join(", ")}`, "", ...trailers, ""].join("\n");
-			const now = Math.floor(Date.now() / 1000);
-			let stream = `commit ${ref(id)}\ncommitter ${IDENTITY} ${now} +0000\ndata ${bytes(message)}\n${message}\n`;
-			if (parent) stream += `from ${parent}\n`;
-			stream += "deleteall\n";
-			for (const [path, text] of files) stream += `M 100644 inline ${path}\ndata ${bytes(text)}\n${text}\n`;
-			stream += "done\n";
-			// fast-import rifiuta un aggiornamento che non discende dal riferimento attuale:
-			// se un'altra corsia ha salvato nel frattempo, l'errore arriva all'agente.
-			runGit(gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
-			const hash = tip(id)!;
-			if (latestDir) writeLatest(join(latestDir, id), doc);
-			return hash;
+			const release = acquireStoreLock(studioDir);
+			try {
+				const current = resolveCurrent();
+				const archive = ops(current.gitDir);
+				const parent = archive.tip(id);
+				const files = designFiles(doc);
+				const before = parent ? designFiles(archive.readAt(parent)) : new Map<string, string>();
+				const changed = [...new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
+				if (parent && !changed.length) return null;
+				const labels = [...new Set(changed.map((path) => changeLabel(path, doc)))];
+				const trailers = [
+					origin.tool && `Studio-Tool: ${origin.tool}`,
+					origin.sessionId && `Studio-Session: ${origin.sessionId}`,
+					origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`
+				].filter(Boolean);
+				const message = [origin.summary, "", `Changed: ${labels.join(", ")}`, "", ...trailers, ""].join("\n");
+				const now = Math.floor(Date.now() / 1000);
+				let stream = `commit ${archive.ref(id)}\ncommitter ${IDENTITY} ${now} +0000\ndata ${bytes(message)}\n${message}\n`;
+				if (parent) stream += `from ${parent}\n`;
+				stream += "deleteall\n";
+				for (const [path, text] of files) stream += `M 100644 inline ${path}\ndata ${bytes(text)}\n${text}\n`;
+				stream += "done\n";
+				// fast-import rifiuta un aggiornamento che non discende dal riferimento attuale:
+				// se un'altra corsia ha salvato nel frattempo, l'errore arriva all'agente.
+				runGit(current.gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
+				const hash = archive.tip(id)!;
+				if (current.latestDir) writeLatest(join(current.latestDir, id), doc);
+				return hash;
+			} finally {
+				release();
+			}
 		},
 		history(id, limit = 20, skip = 0) {
-			if (!tip(id)) return [];
+			if (!initial.tip(id)) return [];
 			const format = "%H%x1f%h%x1f%s%x1f%cI%x1f%(trailers:key=Studio-Session,valueonly,separator=)%x1f%(trailers:key=Studio-Tool-Call,valueonly,separator=)%x1e";
-			return at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, ref(id))
+			return initial
+				.at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, initial.ref(id))
 				.toString("utf8")
 				.split("\x1e")
 				.map((row) => row.trim())

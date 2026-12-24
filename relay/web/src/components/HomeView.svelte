@@ -10,7 +10,7 @@
 	import { connection } from '../connection.svelte.ts';
 	import { navigation } from '../navigation.svelte.ts';
 	import { workSheet } from '../work.svelte.ts';
-	import { groupProjects, quotaSections as quotaSectionsOf, type ProjectGroup } from '../multiMachine.ts';
+	import { groupProjects, lastUsedHostId, quotaSections as quotaSectionsOf, type ProjectGroup } from '../multiMachine.ts';
 	import QuotaStrip from './QuotaStrip.svelte';
 	import ProjectRow from './ProjectRow.svelte';
 	import MachinesSheet from './MachinesSheet.svelte';
@@ -51,9 +51,9 @@
 		stripHost ? (connection.hostStates[stripHost.id]?.state.projects ?? []) : []
 	);
 
-	// "+ Nuovo" senza un progetto scelto: il foglio propone il primo progetto
-	// della macchina usata per ultima.
-	const newWorkHostId = $derived(connection.hosts.find((host) => host.online)?.id ?? connection.hosts[0]?.id ?? '');
+	// "+ Nuovo" senza un progetto scelto: il foglio propone la macchina usata
+	// per ultima (R-REM-20), non semplicemente la prima in linea.
+	const newWorkHostId = $derived(lastUsedHostId(connection.hosts, connection.hostStates));
 
 	function handleOpenBranch(hostId: string, projectId: string, laneId: string): void {
 		navigation.openChat({ hostId, projectId, laneId });

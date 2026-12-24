@@ -172,6 +172,59 @@ export function applyChatEvent(
 	return messages;
 }
 
+function contentSize(message: RemoteChatMessage): number {
+	const blocks = message.blocks ?? [];
+	if (blocks.length > 0) return blocks.reduce((sum, block) => sum + block.text.length, 0);
+	return message.text?.length ?? 0;
+}
+
+/**
+ * Riapplica un evento live sopra la fotografia dello storico. Un evento
+ * `message` porta il messaggio intero: se la fotografia ne ha gia' una
+ * versione piu' avanzata non si torna indietro. Con `offset` la
+ * sovrapposizione di un delta e' nota e `applyChatEvent` evita il doppione.
+ * Senza `offset` (host precedenti) un delta uguale alla coda si salta: se era
+ * legittimo il testo torna completo con il messaggio finale, mentre un
+ * doppione resterebbe in chat.
+ */
+export function applyLiveEventAfterSnapshot(
+	messages: RemoteChatMessage[],
+	event: RemoteChatEvent
+): RemoteChatMessage[] {
+	if (event.kind === 'message') {
+		const index = messages.findIndex((message) => message.id === event.message.id);
+		if (index >= 0) {
+			const current = messages[index]!;
+			const currentTool = current.tool?.status;
+			const incomingTool = event.message.tool?.status;
+			// Un tool passa da running all'esito: l'evento chiude il lavoro anche
+			// se la sua sintesi e' piu' corta della fotografia.
+			if (
+				current.role === 'tool' &&
+				currentTool === 'running' &&
+				incomingTool !== undefined &&
+				incomingTool !== 'running'
+			) {
+				return applyChatEvent(messages, event);
+			}
+			if (contentSize(current) >= contentSize(event.message)) return messages;
+		}
+		return applyChatEvent(messages, event);
+	}
+	if (event.kind !== 'delta') return messages;
+	if (event.offset === undefined) {
+		const blocks = messages.find((message) => message.id === event.messageId)?.blocks ?? [];
+		const blockType = event.block ?? 'text';
+		// Ragionamento e testo possono interlacciarsi: senza indice esplicito il
+		// delta puo' stare in un blocco dello stesso tipo che non e' piu' l'ultimo.
+		const included = event.index !== undefined
+			? blocks[event.index]?.text.endsWith(event.text)
+			: blocks.some((block) => block.type === blockType && block.text.endsWith(event.text));
+		if (included) return messages;
+	}
+	return applyChatEvent(messages, event);
+}
+
 /**
  * Applica una pagina di storico ricevuta da `chat_history`.
  */

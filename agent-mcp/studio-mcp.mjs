@@ -10,6 +10,7 @@
  * lavoro. Contratto: docs/AGENT-ACCESS.md.
  */
 
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -446,6 +447,12 @@ function failure(code, message, outcome = 'none', extra = {}) {
 	return { ok: false, error: { code, message, outcome, ...extra } };
 }
 
+/** Motivi con cui Studio puo' rifiutare prima di dimostrare la propria identita'. */
+const REFUSAL_MESSAGES = {
+	studio_unavailable: 'Agent access is disabled in Studio',
+	unauthenticated: 'Credential unknown or revoked',
+	not_ready: 'Studio is busy: try again shortly'
+};
 /** Il file credenziale si rilegge a ogni chiamata: una revoca vale subito. */
 export function loadCredential(path) {
 	if (!path) {
@@ -476,8 +483,12 @@ export function callStudio(credential, op, args, timeoutMs = OP_TIMEOUT_MS[op] ?
 	return new Promise((resolve) => {
 		let settled = false;
 		let sent = false;
+		let verified = false;
 		let buffer = '';
 		let receivedBytes = 0;
+		const nonce = randomBytes(24).toString('hex');
+		const tokenHash = createHash('sha256').update(credential.token, 'utf8').digest('hex');
+		const expectedProof = createHmac('sha256', tokenHash).update(`omp-studio-agent:${nonce}`, 'utf8').digest('hex');
 		// Una lettura senza risposta non ha effetti; un'azione che cambia
 		// qualcosa ha esito sconosciuto e va verificata prima di ripeterla.
 		const afterSendOutcome = () => (READ_ONLY_OPS.has(op) ? 'none' : 'unknown');
@@ -503,26 +514,60 @@ export function callStudio(credential, op, args, timeoutMs = OP_TIMEOUT_MS[op] ?
 		}, timeoutMs);
 		socket.setEncoding('utf8');
 		socket.on('connect', () => {
-			const request = { v: 1, id: `${op}-${Date.now()}`, clientId: credential.clientId, token: credential.token, op, args };
-			// Da qui la richiesta puo' essere arrivata a Studio: se non risponde
-			// non e' piu' garantito che non sia successo niente.
-			sent = true;
-			socket.write(`${JSON.stringify(request)}\n`);
+			// Prima la sfida d'identita': token e argomenti partono solo verso un
+			// server che dimostra di conoscere l'impronta del token (R-AGA-13).
+			// Su Windows una pipe falsa con lo stesso nome non li riceve.
+			socket.write(`${JSON.stringify({ v: 1, challenge: nonce, clientId: credential.clientId })}\n`);
 		});
 		socket.on('data', (chunk) => {
 			// Il limite e' in byte: il testo UTF-8 puo' pesare piu' dei caratteri.
 			receivedBytes += Buffer.byteLength(chunk, 'utf8');
 			if (receivedBytes > MAX_RESPONSE_BYTES) {
-				finish(failure('failed', 'Studio response too large', afterSendOutcome()));
+				finish(failure('failed', 'Studio response too large', sent ? afterSendOutcome() : 'none'));
 				return;
 			}
 			buffer += chunk;
-			const newline = buffer.indexOf('\n');
-			if (newline < 0) return;
-			try {
-				finish(JSON.parse(buffer.slice(0, newline)));
-			} catch {
-				finish(failure('failed', 'Unreadable answer from Studio', sent ? afterSendOutcome() : 'none'));
+			for (;;) {
+				const newline = buffer.indexOf('\n');
+				if (newline < 0) return;
+				const line = buffer.slice(0, newline);
+				buffer = buffer.slice(newline + 1);
+				if (!verified) {
+					let proofReply;
+					try {
+						proofReply = JSON.parse(line);
+					} catch {
+						finish(failure('failed', 'Unreadable answer from Studio', 'none'));
+						return;
+					}
+					// Un rifiuto arriva prima della prova: si riporta il motivo con un
+					// testo nostro, perche' chi risponde non e' ancora verificato.
+					const refused = proofReply?.ok === false ? REFUSAL_MESSAGES[proofReply.error?.code] : undefined;
+					if (refused) {
+						finish(failure(proofReply.error.code, refused, 'none'));
+						return;
+					}
+					const proof = proofReply?.ok === true && typeof proofReply.data?.proof === 'string' ? proofReply.data.proof : '';
+					const expected = Buffer.from(expectedProof, 'utf8');
+					const got = Buffer.from(proof, 'utf8');
+					if (expected.length !== got.length || !timingSafeEqual(expected, got)) {
+						finish(failure('failed', 'Studio did not prove its identity; nothing was sent', 'none'));
+						return;
+					}
+					verified = true;
+					const request = { v: 1, id: `${op}-${Date.now()}`, clientId: credential.clientId, token: credential.token, op, args };
+					// Da qui la richiesta puo' essere arrivata a Studio: se non risponde
+					// non e' piu' garantito che non sia successo niente.
+					sent = true;
+					socket.write(`${JSON.stringify(request)}\n`);
+					continue;
+				}
+				try {
+					finish(JSON.parse(line));
+				} catch {
+					finish(failure('failed', 'Unreadable answer from Studio', sent ? afterSendOutcome() : 'none'));
+				}
+				return;
 			}
 		});
 		socket.on('error', (error) => {
@@ -561,10 +606,13 @@ export function toToolResult(tool, response, args) {
 	}
 	if (tool.op === 'preview_snapshot') {
 		const { image, staticHtml, ...meta } = data;
+		const sessionId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : null;
+		const jobId = typeof args.jobId === 'string' && args.jobId ? args.jobId : null;
 		const metadata = {
 			hostId: response.hostId,
 			projectId: args.projectId,
-			jobId: args.jobId,
+			jobId,
+			sessionId,
 			...meta,
 			image: image ? { mimeType: image.mimeType, bytes: Math.floor((image.data.length * 3) / 4) } : null,
 			staticHtml: staticHtml ? { bytes: staticHtml.bytes, limits: staticHtml.limits, included: Boolean(args.includeHtml) } : null
@@ -572,10 +620,13 @@ export function toToolResult(tool, response, args) {
 		const content = [textContent(metadata)];
 		if (image) content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
 		if (staticHtml && args.includeHtml) {
+			const ownerPath = sessionId
+				? `conversations/${encodeURIComponent(sessionId)}`
+				: `jobs/${encodeURIComponent(jobId ?? '')}`;
 			content.push({
 				type: 'resource',
 				resource: {
-					uri: `omp-studio://${response.hostId}/jobs/${encodeURIComponent(args.jobId)}/previews/${encodeURIComponent(args.previewId)}.html`,
+					uri: `omp-studio://${response.hostId}/${ownerPath}/previews/${encodeURIComponent(args.previewId)}.html`,
 					mimeType: 'text/html',
 					text: staticHtml.html
 				}

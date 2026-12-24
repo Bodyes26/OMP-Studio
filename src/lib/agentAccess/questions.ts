@@ -77,12 +77,28 @@ export function questionContext(source: QuestionSource): string | undefined {
 export function questionFields(source: QuestionSource): QuestionField[] {
 	if (source.form) {
 		const { form, recommended } = source.form;
+		// La bozza e' la stessa da cui parte la risposta: i valori che
+		// partirebbero senza risposta vanno mostrati al client (R-AGA-26).
+		const draft = createAskFormDraft(source.form);
+		const currentOf = (name: string): string | string[] | undefined => {
+			const value = draft.data[name];
+			if (typeof value === 'string') return value;
+			if (Array.isArray(value)) return value.map(String);
+			return undefined;
+		};
 		const fields = form.fields
 			.filter((field) => field.name)
 			.map((field): QuestionField => {
 				const question = form.questions[field.name] || plain(field.label) || field.name;
+				const current = currentOf(field.name);
 				if (field.kind === 'text') {
-					return { id: field.name, question, kind: 'text', required: field.required };
+					return {
+						id: field.name,
+						question,
+						kind: 'text',
+						required: field.required,
+						...(current !== undefined ? { current } : {})
+					};
 				}
 				return {
 					id: field.name,
@@ -96,21 +112,27 @@ export function questionFields(source: QuestionSource): QuestionField[] {
 							label: plain(option.label) || option.value,
 							...(recommended?.[field.name] === option.value ? { recommended: true } : {})
 						})),
-					...(field.other ? { allowsText: true } : {})
+					...(field.other ? { allowsText: true } : {}),
+					...(current !== undefined ? { current } : {})
 				};
 			});
 		const cards = form.cards
 			.filter((card) => card.name)
-			.map((card): QuestionField => ({
-				id: card.name,
-				question: form.questions[card.name] || blockText(card.blocks) || card.name,
-				kind: 'choice',
-				required: false,
-				options: [
-					{ value: YES, label: card.yes },
-					{ value: NO, label: card.no }
-				]
-			}));
+			.map((card): QuestionField => {
+				const value = draft.data[card.name];
+				const current = typeof value === 'boolean' ? (value ? YES : NO) : currentOf(card.name);
+				return {
+					id: card.name,
+					question: form.questions[card.name] || blockText(card.blocks) || card.name,
+					kind: 'choice',
+					required: false,
+					options: [
+						{ value: YES, label: card.yes },
+						{ value: NO, label: card.no }
+					],
+					...(current !== undefined ? { current } : {})
+				};
+			});
 		return [...fields, ...cards];
 	}
 	if (source.questions?.length) {

@@ -118,6 +118,20 @@ describe('AskTrace: modello dello storico espandibile', () => {
 		assert.deepEqual(history.answers[1].choices, []);
 		assert.equal(history.answers[1].clarification, 'Perche B richiede una migrazione?');
 		assert.equal(history.answers[1].kind, 'answered');
+		assert.equal(history.clarificationOnly, false);
+		const only = buildAskHistory(
+			{ html: '<form></form>' },
+			{
+				details: {
+					answers: [{ name: 'indice', question: 'Indice condiviso', answer: '' }],
+					clarifications: [{ field: 'indice', question: 'Indice condiviso', text: 'Serve una migrazione?' }],
+					delegated: false
+				}
+			},
+			false
+		);
+		assert.equal(only.state, 'answered');
+		assert.equal(only.clarificationOnly, true);
 	});
 
 	it('distingue la delega esplicita all agente', () => {

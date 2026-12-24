@@ -174,7 +174,8 @@ export class SessionSuggestions {
 					modelSelector,
 					maxItems,
 					turnDigest: headsUpRequest?.digest ?? null,
-					wantHeadsUp: headsUpRequest !== null
+					wantHeadsUp: headsUpRequest !== null,
+					projectPath: this.session.cwd || null
 				}),
 				timeoutMs
 			);

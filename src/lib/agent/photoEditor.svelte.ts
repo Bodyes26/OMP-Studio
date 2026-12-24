@@ -5,6 +5,7 @@
 // bozza del messaggio non viene toccata. La chiusura su cambio progetto/corsia
 // passa da `close()`, che azzera sessione, callback e caricamenti in corso.
 
+import type { ImageContent } from './wire';
 import type { ComposerAttachment } from './components/AttachmentThumb.svelte';
 import {
 	FULL_RECT,
@@ -18,6 +19,7 @@ import {
 	isUsableShape,
 	moveAnnotation,
 	orderedLegend,
+	photoMentionNumbersFor,
 	remapAnnotationsToCrop,
 	serializeAnnotations,
 	type NormRect,
@@ -26,12 +28,12 @@ import {
 } from './photoEditorModel.ts';
 import {
 	dataUrlByteSize,
-	dataUrlToBase64,
 	loadPhotoImage,
 	renderPhotoBase,
 	renderPhotoFlat,
 	type RenderedPhoto
 } from './photoEditorRender.ts';
+import { prepareImageDataUrl } from './images.ts';
 
 export type PhotoEditorStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type PhotoEditorErrorCode = 'unreadable' | 'unsupported' | 'canvas' | 'cancel' | 'save' | null;
@@ -110,17 +112,18 @@ function withoutSourcePath(attachment: ComposerAttachment): ComposerAttachment {
 
 export function buildUpdatedPhotoAttachment(
 	original: ComposerAttachment,
-	flat: RenderedPhoto,
+	image: ImageContent,
 	redacted: boolean
 ): ComposerAttachment {
 	const base = redacted ? withoutSourcePath(original) : original;
+	const url = `data:${image.mimeType};base64,${image.data}`;
 	return {
 		...base,
 		kind: 'image',
-		mimeType: 'image/png',
-		url: flat.dataUrl,
-		base64: dataUrlToBase64(flat.dataUrl),
-		size: dataUrlByteSize(flat.dataUrl)
+		mimeType: image.mimeType,
+		url,
+		base64: image.data,
+		size: dataUrlByteSize(url)
 	};
 }
 
@@ -272,9 +275,24 @@ export class PhotoEditorController {
 		if (this.getComposerTextCb) this.composerText = this.getComposerTextCb() ?? '';
 	}
 
+	/** Primo numero libero da richiami ancora nel testo: un richiamo non cambia bersaglio. */
+	private nextFreeNumber(start: number, mentioned: Set<number>): number {
+		let n = Math.max(1, start);
+		while (mentioned.has(n)) n += 1;
+		return n;
+	}
+
+	private resetNextNumber(s: PhotoEditSession): void {
+		if (s.annotations.some(isNumberedAnnotation)) return;
+		// Si riparte da 1 solo quando nessuna menzione superstite lo reclama:
+		// altrimenti il nuovo punto erediterebbe un riferimento gia' scritto.
+		const mentioned = new Set(photoMentionNumbersFor(this.composerText, s.attachment.name));
+		s.nextN = this.nextFreeNumber(1, mentioned);
+	}
+
 	pushHistory(): void {
 		const s = this.currentSession;
-		if (!s) return;
+		if (!s || this.saving) return;
 		if (this.error === 'save' || this.error === 'canvas') this.error = null;
 		const snapshot: PhotoHistorySnapshot = cloneHistoryValue({
 			crop: s.crop,
@@ -289,7 +307,7 @@ export class PhotoEditorController {
 
 	undo(): boolean {
 		const s = this.currentSession;
-		if (!s || s.history.length === 0) return false;
+		if (!s || this.saving || s.history.length === 0) return false;
 		const snapshot = s.history[s.history.length - 1];
 		s.history = s.history.slice(0, -1);
 		s.crop = { ...snapshot.crop };
@@ -307,12 +325,13 @@ export class PhotoEditorController {
 		end?: { x: number; y: number }
 	): PhotoAnnotation | null {
 		const s = this.currentSession;
-		if (!s) return null;
+		if (!s || this.saving) return null;
 		const finish = end ?? start;
 		const id = `photo-${Date.now().toString(36)}-${s.seq + 1}`;
 		let shape: PhotoAnnotation;
 		const numbered = tool === 'point' || tool === 'rect' || tool === 'ellipse';
-		const n = s.nextN;
+		const mentioned = new Set(photoMentionNumbersFor(this.composerText, s.attachment.name));
+		const n = numbered ? this.nextFreeNumber(s.nextN, mentioned) : s.nextN;
 		if (tool === 'point') {
 			shape = { id, kind: 'point', n, x: start.x, y: start.y, text: '' };
 		} else if (tool === 'rect' || tool === 'ellipse' || tool === 'blackout') {
@@ -345,7 +364,7 @@ export class PhotoEditorController {
 
 	replaceAnnotation(id: string, next: PhotoAnnotation): boolean {
 		const s = this.currentSession;
-		if (!s) return false;
+		if (!s || this.saving) return false;
 		let changed = false;
 		s.annotations = s.annotations.map((a) => {
 			if (a.id !== id) return a;
@@ -358,7 +377,7 @@ export class PhotoEditorController {
 
 	updateAnnotationText(id: string, text: string): boolean {
 		const s = this.currentSession;
-		if (!s) return false;
+		if (!s || this.saving) return false;
 		let changed = false;
 		s.annotations = s.annotations.map((a) => {
 			if (a.id !== id || a.kind === 'blackout') return a;
@@ -372,7 +391,7 @@ export class PhotoEditorController {
 
 	moveAnnotationById(id: string, dx: number, dy: number): boolean {
 		const s = this.currentSession;
-		if (!s) return false;
+		if (!s || this.saving) return false;
 		const current = s.annotations.find((a) => a.id === id);
 		if (!current) return false;
 		const moved = moveAnnotation(current, dx, dy, s.crop);
@@ -381,11 +400,11 @@ export class PhotoEditorController {
 
 	removeAnnotation(id: string): boolean {
 		const s = this.currentSession;
-		if (!s) return false;
+		if (!s || this.saving) return false;
 		if (!s.annotations.some((a) => a.id === id)) return false;
 		this.pushHistory();
 		s.annotations = s.annotations.filter((a) => a.id !== id);
-		if (!s.annotations.some(isNumberedAnnotation)) s.nextN = 1;
+		this.resetNextNumber(s);
 		this.highlighted = null;
 		this.touch();
 		return true;
@@ -394,7 +413,7 @@ export class PhotoEditorController {
 	/** Applica un ritaglio espresso in coordinate normalizzate della sorgente. */
 	applyCrop(rect: NormRect): boolean {
 		const s = this.currentSession;
-		if (!s) return false;
+		if (!s || this.saving) return false;
 		const normalized = {
 			x: Math.max(0, Math.min(rect.x, rect.x + rect.width)),
 			y: Math.max(0, Math.min(rect.y, rect.y + rect.height)),
@@ -408,7 +427,7 @@ export class PhotoEditorController {
 		// Le annotazioni completamente fuori dal ritaglio spariscono; l'undo
 		// ripristina anche quelle perche' l'istantanea e' completa.
 		s.annotations = s.annotations.filter((a) => isAnnotationVisibleInCrop(a, clipped));
-		if (!s.annotations.some(isNumberedAnnotation)) s.nextN = 1;
+		this.resetNextNumber(s);
 		this.touch();
 		return true;
 	}
@@ -471,7 +490,7 @@ export class PhotoEditorController {
 
 	/**
 	 * Salva la copia definitiva: brucia ritaglio e censure nella base, poi
-	 * appiattisce le annotazioni in un PNG senza metadati originali. La sessione
+	 * appiattisce le annotazioni in un'immagine senza metadati originali. La sessione
 	 * resta aperta con base pulita e annotazioni ancora modificabili; le censure
 	 * non tornano piu' un livello rimovibile.
 	 */
@@ -482,13 +501,28 @@ export class PhotoEditorController {
 		const cb = this.onSaveCb;
 		this.saving = true;
 		this.error = null;
+		// Istantanea unica: il disegno e' asincrono e il risultato deve
+		// corrispondere a cio' che l'utente vedeva al momento di Applica.
+		const snapshot = {
+			sourceDataUrl: s.sourceDataUrl,
+			width: s.width,
+			height: s.height,
+			crop: { ...s.crop },
+			annotations: s.annotations.map((a) => ({ ...a })),
+			redacted: s.redacted,
+			attachment: { ...s.attachment }
+		};
 		try {
-			const source = { src: s.sourceDataUrl, width: s.width, height: s.height };
-			const base = await renderPhotoBase(source, s.crop, s.annotations);
+			const source = {
+				src: snapshot.sourceDataUrl,
+				width: snapshot.width,
+				height: snapshot.height
+			};
+			const base = await renderPhotoBase(source, snapshot.crop, snapshot.annotations);
 			if (token !== this.opToken || !this.session) return null;
 			const remapped = remapAnnotationsToCrop(
-				s.annotations.filter((a) => a.kind !== 'blackout'),
-				s.crop
+				snapshot.annotations.filter((a) => a.kind !== 'blackout'),
+				snapshot.crop
 			);
 			const flat = await renderPhotoFlat(
 				{ src: base.dataUrl, width: base.width, height: base.height },
@@ -496,17 +530,28 @@ export class PhotoEditorController {
 				remapped
 			);
 			if (token !== this.opToken || !this.session) return null;
-			const redacted = s.redacted || s.annotations.some(isBlackoutAnnotation);
+			// La copia da inviare deve stare nello stesso tetto dimensionale e
+			// base64 di ogni altro allegato, o supera il frame RPC del prompt.
+			const prepared = await prepareImageDataUrl(flat.dataUrl);
+			if (token !== this.opToken || !this.session) return null;
+			if (!('data' in prepared)) {
+				this.error = 'save';
+				return null;
+			}
+			const redacted = snapshot.redacted || snapshot.annotations.some(isBlackoutAnnotation);
 			s.sourceDataUrl = base.dataUrl;
 			s.width = base.width;
 			s.height = base.height;
 			s.crop = { ...FULL_RECT };
 			s.annotations = remapped;
-			if (!remapped.some(isNumberedAnnotation)) s.nextN = 1;
 			s.redacted = redacted;
 			s.history = [];
-			const updated = buildUpdatedPhotoAttachment(s.attachment, flat, redacted);
+			const updated: ComposerAttachment = {
+				...buildUpdatedPhotoAttachment(snapshot.attachment, prepared, redacted),
+				photoNotes: remapped.map((annotation) => ({ ...annotation }))
+			};
 			s.attachment = updated;
+			this.resetNextNumber(s);
 			this.touch();
 			cb?.(updated);
 			return updated;
@@ -522,7 +567,7 @@ export class PhotoEditorController {
 	async openInDesign(): Promise<boolean> {
 		const bridge = designBridge;
 		const s = this.currentSession;
-		if (!bridge || !s) return false;
+		if (!bridge || !s || this.saving) return false;
 		try {
 			const base = await renderPhotoBase(
 				{ src: s.sourceDataUrl, width: s.width, height: s.height },

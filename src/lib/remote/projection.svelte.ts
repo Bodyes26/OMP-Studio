@@ -22,7 +22,7 @@ import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 import { quotaStore } from '#lib/stores/quota.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
-import { agentControl } from '#lib/agentAccess/control.svelte.ts';
+import { clientHandlesAttention } from '#lib/agentAccess/control.svelte.ts';
 import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import { onThemeChange, getCurrentAnchors } from '#lib/theme.ts';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
@@ -57,14 +57,15 @@ function laneStateRow(
 		session && !session.isStreaming && !session.suggestions.isAnalyzing
 			&& !session.pendingUi && !session.inferredAttention
 	);
-	// Condotta da un client esterno: la domanda passa da lui (R-AGA-26).
-	const led = agentControl.controllerOf(session?.sessionId) !== null;
+	// Condotta da un client esterno: solo la domanda che puo' girargli passa da
+	// lui (R-AGA-26); un Piano da approvare resta attenzione per l'utente.
+	const handledByClient = clientHandlesAttention(session ?? {});
 	const agentState = session?.agentState ?? recordState;
 	return {
 		projectId,
 		laneId,
-		agentState: led && agentState === 'attention' ? 'working' : agentState,
-		attention: !led && Boolean(session?.pendingUi || session?.inferredAttention),
+		agentState: handledByClient && agentState === 'attention' ? 'working' : agentState,
+		attention: !handledByClient && Boolean(session?.pendingUi || session?.inferredAttention),
 		headsUp: settled ? session?.headsUp?.text ?? null : null,
 		turn: session?.runEndSeq ?? null
 	};

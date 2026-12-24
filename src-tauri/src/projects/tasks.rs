@@ -12,7 +12,6 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Serialize, Clone)]
@@ -23,16 +22,53 @@ pub struct ProjectTasksChangedEvent {
 
 pub struct ProjectTasksState {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
-    pub last_studio_writes: Mutex<HashMap<String, Instant>>,
+    /// Ultimo contenuto noto per progetto: serve a riconoscere l'eco delle
+    /// scritture di Studio dal contenuto, non con una finestra temporale.
+    last_contents: Mutex<HashMap<String, String>>,
 }
 
 impl ProjectTasksState {
     pub fn new() -> Self {
         Self {
             watchers: Mutex::new(HashMap::new()),
-            last_studio_writes: Mutex::new(HashMap::new()),
+            last_contents: Mutex::new(HashMap::new()),
         }
     }
+
+    /// Ricorda il contenuto scritto da Studio per un progetto.
+    fn remember_studio_content(&self, project_path: &str, content: &str) {
+        self.last_contents
+            .lock()
+            .insert(project_key(project_path), content.to_string());
+    }
+
+    /// Dimentica il contenuto noto di un progetto (watcher rimosso o
+    /// scrittura fallita).
+    fn forget_content(&self, key: &str) {
+        self.last_contents.lock().remove(key);
+    }
+
+    /// Vero se il contenuto letto dal disco e' una modifica esterna da
+    /// notificare. Un contenuto uguale all'ultimo visto (scrittura di Studio o
+    /// evento gia' notificato) non si ripete; un contenuto diverso si notifica
+    /// subito, senza alcuna finestra temporale (TasksAutomations-07).
+    fn take_external_change(&self, project_path: &str, current: Option<&str>) -> bool {
+        let Some(current) = current else {
+            return true;
+        };
+        let key = project_key(project_path);
+        let mut last = self.last_contents.lock();
+        if last.get(&key).map(String::as_str) == Some(current) {
+            return false;
+        }
+        last.insert(key, current.to_string());
+        true
+    }
+}
+
+/// Chiave normalizzata del progetto nelle mappe dello stato del watcher.
+fn project_key(project_path: &str) -> String {
+    project_path.replace('\\', "/").to_lowercase()
 }
 
 /// Radice di progetto accettabile per scrivere `.omp` (S8-03): assoluta ed
@@ -151,23 +187,26 @@ pub async fn project_tasks_write(
     content: String,
     state: State<'_, ProjectTasksState>,
 ) -> Result<(), String> {
-    // Il timestamp va registrato prima della sostituzione: il watcher puo'
-    // vedere il rename prima che il controllo torni qui, e senza il marcatore
-    // interpreterebbe la scrittura di Studio come una modifica esterna.
-    let norm_key = project_path.replace('\\', "/").to_lowercase();
-    state
-        .last_studio_writes
-        .lock()
-        .insert(norm_key, Instant::now());
+    // Il contenuto va registrato prima della sostituzione: il watcher puo'
+    // vedere il rename prima che il controllo torni qui, e senza il
+    // confronto interpreterebbe la scrittura di Studio come esterna.
+    let norm_key = project_key(&project_path);
+    state.remember_studio_content(&project_path, &content);
 
-    tokio::task::spawn_blocking(move || write_tasks_file(&project_path, &content))
+    let result = tokio::task::spawn_blocking(move || write_tasks_file(&project_path, &content))
         .await
         .map_err(|e| {
             crate::tr!(
                 format!("Scrittura della coda dei task interrotta: {e}"),
                 format!("Writing the task queue was interrupted: {e}")
             )
-        })?
+        })?;
+    if result.is_err() {
+        // La scrittura non e' avvenuta: il contenuto atteso spegnerebbe la
+        // notifica di una modifica esterna successiva con lo stesso testo.
+        state.forget_content(&norm_key);
+    }
+    result
 }
 
 /// Registra un watcher filesystem sulla cartella `.omp` per notificare modifiche esterne a `tasks.json`.
@@ -177,7 +216,7 @@ pub async fn project_tasks_watch(
     app_handle: AppHandle,
     state: State<'_, ProjectTasksState>,
 ) -> Result<(), String> {
-    let norm_key = project_path.replace('\\', "/").to_lowercase();
+    let norm_key = project_key(&project_path);
     if state.watchers.lock().contains_key(&norm_key) {
         return Ok(());
     }
@@ -217,13 +256,13 @@ pub async fn project_tasks_watch(
                 _ => return,
             }
 
-            // Verifica se la scrittura è avvenuta da Studio negli ultimi 450 ms
-            let norm = path_clone.replace('\\', "/").to_lowercase();
+            // L'eco della scrittura di Studio si scarta confrontando il
+            // contenuto: cosi' una modifica esterna arrivata subito dopo
+            // non sparisce dietro una finestra temporale.
+            let current = fs::read_to_string(project_tasks_file(&path_clone)).ok();
             if let Some(state_ref) = app_clone.try_state::<ProjectTasksState>() {
-                if let Some(&last_write) = state_ref.last_studio_writes.lock().get(&norm) {
-                    if last_write.elapsed() < Duration::from_millis(450) {
-                        return;
-                    }
+                if !state_ref.take_external_change(&path_clone, current.as_deref()) {
+                    return;
                 }
             }
 
@@ -260,18 +299,18 @@ pub async fn project_tasks_unwatch(
     project_path: String,
     state: State<'_, ProjectTasksState>,
 ) -> Result<(), String> {
-    let norm_key = project_path.replace('\\', "/").to_lowercase();
+    let norm_key = project_key(&project_path);
     state.watchers.lock().remove(&norm_key);
-    // Il marcatore della scrittura di Studio serve solo finche' c'e' un
-    // watcher che lo legge: senza questa riga la mappa cresce a ogni progetto
-    // aperto e chiuso (S8-16).
-    state.last_studio_writes.lock().remove(&norm_key);
+    // Il contenuto noto di Studio serve solo finche' c'e' un watcher che lo
+    // legge: senza questa riga la mappa cresce a ogni progetto aperto e chiuso
+    // (S8-16).
+    state.forget_content(&norm_key);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{project_tasks_file, write_tasks_file};
+    use super::{project_tasks_file, write_tasks_file, ProjectTasksState};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -354,6 +393,38 @@ mod tests {
 
         fs::set_permissions(&omp_dir, permessi_originali).unwrap();
         let _ = fs::remove_dir_all(&project);
+    }
+
+    /// TasksAutomations-07: l'eco di Studio si riconosce dal contenuto, non
+    /// da una finestra di 450 ms che coprirebbe anche una scrittura esterna.
+    #[test]
+    fn riconosce_le_modifiche_esterne_dal_contenuto_non_dal_tempo() {
+        let state = ProjectTasksState::new();
+        let project = "/tmp/omp-studio-task-07";
+        let studio = r#"{"tasks":[]}"#;
+        state.remember_studio_content(project, studio);
+
+        assert!(
+            !state.take_external_change(project, Some(studio)),
+            "l'eco della scrittura di Studio non va notificata"
+        );
+
+        let external = r#"{"tasks":[{"id":"fuori"}]}"#;
+        assert!(
+            state.take_external_change(project, Some(external)),
+            "una scrittura esterna subito dopo Studio va notificata"
+        );
+        assert!(
+            !state.take_external_change(project, Some(external)),
+            "lo stesso contenuto gia' notificato non si ripete"
+        );
+
+        state.remember_studio_content(project, studio);
+        assert!(!state.take_external_change(project, Some(studio)));
+        assert!(
+            state.take_external_change(project, Some(external)),
+            "tornare al contenuto di Studio non spegne le modifiche esterne"
+        );
     }
 
     /// S8-03: un percorso relativo o inesistente (la chiave di un progetto di

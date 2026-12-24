@@ -467,23 +467,23 @@ fn eliminazione_protegge_default_e_rami_occupati_e_conta_i_commit_non_integrati(
     commit_all(root, "feature");
     git_in(root, &["checkout", "-q", "main"]);
 
-    let error = ops::delete_branch(&path_str(root), "feature", false, None).unwrap_err();
+    let error = ops::delete_branch(&path_str(root), "feature", false, None, false).unwrap_err();
     assert_eq!(error.code, GitOpErrorCode::NotMerged);
     assert_eq!(error.detail.as_deref(), Some("1"));
 
     assert_eq!(
-        error_code(ops::delete_branch(&path_str(root), "main", true, None)),
+        error_code(ops::delete_branch(&path_str(root), "main", true, None, false)),
         GitOpErrorCode::Protected
     );
 
     let worktree = fixture.container.join("occupato");
     git_in(root, &["worktree", "add", "-q", "-b", "occupato", &path_str(&worktree)]);
     assert_eq!(
-        error_code(ops::delete_branch(&path_str(root), "occupato", true, None)),
+        error_code(ops::delete_branch(&path_str(root), "occupato", true, None, false)),
         GitOpErrorCode::Protected
     );
 
-    let result = ops::delete_branch(&path_str(root), "feature", true, None).expect("force");
+    let result = ops::delete_branch(&path_str(root), "feature", true, None, false).expect("force");
     assert!(result.deleted_local);
     assert!(!result.deleted_remote);
     assert!(result.remote_error.is_none());
@@ -495,7 +495,7 @@ fn eliminazione_protegge_default_e_rami_occupati_e_conta_i_commit_non_integrati(
     // Pubblicato e poi eliminato anche sul remote.
     git_in(root, &["branch", "tmp", "main"]);
     git_in(root, &["push", "-q", "origin", "tmp"]);
-    let result = ops::delete_branch(&path_str(root), "tmp", false, Some("origin")).expect("delete");
+    let result = ops::delete_branch(&path_str(root), "tmp", false, Some("origin"), false).expect("delete");
     assert!(result.deleted_local);
     assert!(result.deleted_remote, "remote_error: {:?}", result.remote_error);
     let listing = text(&git_in(&bare, &["for-each-ref", "--format=%(refname)", "refs/heads"]));
@@ -1037,10 +1037,20 @@ fn merge_into_squash_scrive_la_ricevuta_e_il_ramo_diventa_eliminabile() {
         text(&git_in(root, &["config", "--get", "branch.feature.ompStudioIntegratedSource"])),
         branch_tip(root, "feature") // la sorgente e' il tip del ramo integrato
     );
+    assert_eq!(
+        text(&git_in(root, &["config", "--get", "branch.feature.ompStudioIntegratedTarget"])),
+        "main"
+    );
+    assert!(
+        !git_out(root, &["config", "--get", "branch.feature.ompStudioTargetBranch"])
+            .status
+            .success(),
+        "merge_into non deve scrivere il target registrato della corsia"
+    );
 
     // Senza il force: la ricevuta prova l'integrazione, il ramo non e' un
     // antenato della base (squash).
-    let deleted = ops::delete_branch(&path_str(root), "feature", false, None).expect("delete");
+    let deleted = ops::delete_branch(&path_str(root), "feature", false, None, false).expect("delete");
     assert!(deleted.deleted_local);
     assert!(git_out(root, &["rev-parse", "--verify", "refs/heads/feature"])
         .status
@@ -1065,7 +1075,7 @@ fn la_ricevuta_non_autorizza_la_perdita_di_commit_successivi() {
     commit_all(root, "dopo");
     git_in(root, &["checkout", "-q", "main"]);
     let tip = branch_tip(root, "feature");
-    let error = ops::delete_branch(&path_str(root), "feature", false, None).unwrap_err();
+    let error = ops::delete_branch(&path_str(root), "feature", false, None, false).unwrap_err();
     assert_eq!(error.code, GitOpErrorCode::NotMerged);
     assert_eq!(branch_tip(root, "feature"), tip);
 }
@@ -1216,7 +1226,7 @@ fn delete_con_un_tag_omonimo_non_crede_integrato_il_ramo() {
     git_in(root, &["tag", "v2", "main"]);
 
     assert_eq!(
-        error_code(ops::delete_branch(&path_str(root), "v2", false, None)),
+        error_code(ops::delete_branch(&path_str(root), "v2", false, None, false)),
         GitOpErrorCode::NotMerged
     );
 }
@@ -1259,7 +1269,7 @@ fn delete_remoto_usa_il_nome_dell_upstream_dopo_la_rinomina() {
     git_in(root, &["push", "-q", "-u", "origin", "originale"]);
     ops::rename_branch(&path_str(root), "originale", "nuovo").expect("rinomina");
 
-    let result = ops::delete_branch(&path_str(root), "nuovo", false, Some("origin"))
+    let result = ops::delete_branch(&path_str(root), "nuovo", false, Some("origin"), false)
         .expect("delete con remoto");
     assert!(result.deleted_local);
     assert!(result.deleted_remote, "remote_error: {:?}", result.remote_error);
@@ -1364,4 +1374,258 @@ fn project_subpath_tollera_la_differenza_di_maiuscole() {
     let lower = root.join("app");
     let view = overview::overview(&path_str(&lower)).expect("overview");
     assert_eq!(view.project_subpath, "App");
+}
+
+#[test]
+fn merge_into_rifiuta_se_sovrascriverebbe_file_ignorati_del_target() {
+    let fixture = fixture("merge-ignored");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, ".gitignore", ".env\n");
+    commit_all(root, "ignora .env");
+    write_file(root, "base.txt", "base\n");
+    commit_all(root, "base");
+
+    // Il checkout principale ha un .env ignorato e non tracciato.
+    write_file(root, ".env", "SEGRETO_LOCALE=1\n");
+
+    // Il ramo feature versiona lo stesso percorso con force-add.
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, ".env", "DAL_RAMO=1\n");
+    git_in(root, &["add", "-f", ".env"]);
+    git_in(root, &["commit", "-q", "-m", "versiona .env"]);
+    git_in(root, &["checkout", "-q", "main"]);
+    write_file(root, ".env", "SEGRETO_LOCALE=1\n");
+
+    let result = ops::merge_into(&path_str(root), "feature", "main", MergeMode::Merge, None);
+    assert!(
+        result.is_err(),
+        "merge_into deve rifiutare prima di sovrascrivere .env ignorato nel target, ottenuto {result:?}: .env ora e' {:?}",
+        std::fs::read_to_string(root.join(".env"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(".env")).unwrap(),
+        "SEGRETO_LOCALE=1\n"
+    );
+}
+
+#[test]
+fn merge_into_rifiuta_con_un_operazione_git_in_corso() {
+    let fixture = fixture("merge-operation");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, "a.txt", "base\n");
+    write_file(root, "b.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "other"]);
+    write_file(root, "a.txt", "other\n");
+    commit_all(root, "other");
+    git_in(root, &["checkout", "-q", "main"]);
+    write_file(root, "a.txt", "main\n");
+    commit_all(root, "main");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "b.txt", "feature\n");
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+    let main_before = branch_tip(root, "main");
+
+    // Rebase di main su other con conflitto: HEAD staccato e rebase in corso.
+    let rebase = git_out(root, &["rebase", "other"]);
+    assert!(
+        !rebase.status.success(),
+        "il rebase deve fermarsi sul conflitto: {}",
+        String::from_utf8_lossy(&rebase.stderr)
+    );
+    let error = ops::merge_into(&path_str(root), "feature", "main", MergeMode::Merge, None)
+        .unwrap_err();
+    assert_eq!(error.code, GitOpErrorCode::OperationInProgress);
+    assert_eq!(
+        branch_tip(root, "main"),
+        main_before,
+        "il ref target non deve muoversi con un rebase in corso"
+    );
+}
+
+#[test]
+fn ricevuta_non_valida_se_il_target_non_contiene_piu_il_commit_integrato() {
+    let fixture = fixture("receipt-reset");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, "file.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "feature.txt", "f\n");
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+    let main_before = branch_tip(root, "main");
+    let feature_tip = branch_tip(root, "feature");
+
+    ops::merge_into(&path_str(root), "feature", "main", MergeMode::Squash, None)
+        .expect("squash");
+    assert_ne!(branch_tip(root, "main"), main_before);
+    // Il target viene riportato indietro: la ricevuta non e' piu' una prova.
+    git_in(root, &["update-ref", "refs/heads/main", &main_before]);
+
+    let view = overview::overview(&path_str(root)).expect("overview");
+    let feature = view.branches.iter().find(|b| b.name == "feature").unwrap();
+    assert!(
+        !feature.merged_into_base,
+        "la ricevuta non deve valere dopo il reset del target"
+    );
+    assert!(feature.studio.integrated_commit.is_none());
+
+    let error = ops::delete_branch(&path_str(root), "feature", false, None, false).unwrap_err();
+    assert_eq!(error.code, GitOpErrorCode::NotMerged);
+    assert_eq!(branch_tip(root, "feature"), feature_tip);
+}
+
+#[test]
+fn merge_manuale_non_cambia_il_target_registrato_della_corsia() {
+    let fixture = fixture("receipt-target");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, "file.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "feature.txt", "f\n");
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+    git_in(root, &["config", "branch.feature.ompStudioTargetBranch", "develop"]);
+
+    ops::merge_into(&path_str(root), "feature", "main", MergeMode::Ff, None)
+        .expect("fast-forward");
+    assert_eq!(
+        text(&git_in(root, &["config", "--get", "branch.feature.ompStudioTargetBranch"])),
+        "develop",
+        "il target registrato della corsia resta develop"
+    );
+    assert_eq!(
+        text(&git_in(root, &["config", "--get", "branch.feature.ompStudioIntegratedTarget"])),
+        "main",
+        "la ricevuta registra il target reale del merge"
+    );
+}
+
+#[test]
+fn merge_into_non_blocca_per_operazione_in_una_corsia_estranea() {
+    let fixture = fixture("foreign-operation");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, "a.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "other"]);
+    write_file(root, "a.txt", "other\n");
+    commit_all(root, "other");
+    git_in(root, &["checkout", "-q", "main"]);
+    write_file(root, "a.txt", "main\n");
+    commit_all(root, "main");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "feature.txt", "f\n");
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+
+    let foreign = fixture.container.join("corsia-estranea");
+    git_in(
+        root,
+        &["worktree", "add", "-q", &path_str(&foreign), "other"],
+    );
+    // Rebase in conflitto nella corsia estranea: non riguarda il target main.
+    let rebase = git_out(&foreign, &["rebase", "main"]);
+    assert!(!rebase.status.success());
+
+    let result = ops::merge_into(&path_str(root), "feature", "main", MergeMode::Ff, None)
+        .expect("l'operazione in una corsia estranea non deve bloccare il merge");
+    assert_eq!(result.result, MergeOutcome::FastForward);
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap().trim(),
+        "main"
+    );
+    assert!(root.join("feature.txt").exists());
+}
+
+#[test]
+fn continua_rifiuta_un_conflitto_oltre_quattro_mib_in_fondo_al_file() {
+    let fixture = fixture("conflict-big");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    let prefix = "riga di riempimento senza conflitto\n".repeat(125_000);
+    write_file(root, "big.txt", &format!("{prefix}originale\n"));
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "big.txt", &format!("{prefix}feature\n"));
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+    write_file(root, "big.txt", &format!("{prefix}main\n"));
+    commit_all(root, "main");
+    let main_before = branch_tip(root, "main");
+
+    let result = ops::merge_in_place(&path_str(root), "feature", MergeMode::Merge)
+        .expect("merge conflittuale");
+    assert_eq!(result.result, MergeOutcome::Conflict);
+    assert!(result.conflicts.iter().any(|path| path == "big.txt"));
+    assert!(
+        std::fs::read_to_string(root.join("big.txt"))
+            .unwrap()
+            .contains("<<<<<<<"),
+        "il blocco di conflitto deve stare oltre i primi 4 MiB"
+    );
+
+    let error = ops::operation_continue(&path_str(root)).unwrap_err();
+    assert_eq!(error.code, GitOpErrorCode::Conflict);
+    assert_eq!(
+        branch_tip(root, "main"),
+        main_before,
+        "nessun commit con i marcatori di conflitto"
+    );
+}
+
+#[test]
+fn continua_non_scambia_una_sottolineatura_markdown_per_un_conflitto() {
+    let fixture = fixture("conflict-markdown");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, "README.md", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "README.md", "feature\n");
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+    write_file(root, "README.md", "main\n");
+    commit_all(root, "main");
+
+    let result = ops::merge_in_place(&path_str(root), "feature", MergeMode::Merge)
+        .expect("merge conflittuale");
+    assert_eq!(result.result, MergeOutcome::Conflict);
+    let resolved = "Titolo\n=======\nqualcosa\n";
+    write_file(root, "README.md", resolved);
+    let state = ops::operation_continue(&path_str(root)).expect("continue");
+    assert_eq!(state.operation, None);
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        resolved
+    );
+}
+
+#[test]
+fn commit_escludendo_una_rinomina_esclude_anche_il_vecchio_percorso() {
+    let fixture = fixture("commit-rename-exclude");
+    init_repo(&fixture.root, "main");
+    let root = &fixture.root;
+    write_file(root, "a.txt", "segreto-uno\nsegreto-due\n");
+    write_file(root, "z.txt", "z\n");
+    commit_all(root, "base");
+    git_in(root, &["mv", "a.txt", "b.txt"]);
+    write_file(root, "z.txt", "z cambiato\n");
+
+    ops::commit(&path_str(root), "senza rinominato", &["b.txt".to_string()])
+        .expect("commit con esclusione della rinomina");
+    let tree = text(&git_in(root, &["ls-tree", "-r", "--name-only", "HEAD"]));
+    assert!(tree.contains("a.txt"), "vecchio percorso ancora nel commit");
+    assert!(!tree.contains("b.txt"), "il file escluso non entra nel commit");
+    let changed = text(&git_in(root, &["show", "--name-only", "--format=", "HEAD"]));
+    assert!(changed.contains("z.txt"));
+    assert!(!changed.contains("a.txt"), "nessuna cancellazione di a.txt");
+    let status = text(&git_in(root, &["status", "--porcelain"]));
+    assert!(status.contains("b.txt"), "b.txt resta fuori dal commit");
+    assert!(status.contains("a.txt"));
 }

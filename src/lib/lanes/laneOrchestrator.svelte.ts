@@ -103,12 +103,24 @@ export class LaneOrchestrator {
 	/** Ultimo ramo aperto in worktree e perche': la barra lo dice senza bloccare. */
 	branchNotice = $state<BranchOpenNotice | null>(null);
 	private checkoutInFlight = new Set<string>();
+	/** Generazione delle aperture per progetto: una richiesta superata non cambia vista. */
+	private openGeneration = new Map<string, number>();
 	/**
 	 * Aperture per ramo in ordine di arrivo. Clic, agente e richiesta remota
 	 * sullo stesso ramo non creano due corsie ne' due checkout: la seconda
 	 * attende la prima e poi riusa cio' che esiste.
 	 */
 	private branchOpenQueue = new Map<string, Promise<unknown>>();
+
+	private nextOpenGeneration(projectId: string): number {
+		const next = (this.openGeneration.get(projectId) ?? 0) + 1;
+		this.openGeneration.set(projectId, next);
+		return next;
+	}
+
+	private isOpenCurrent(projectId: string, token: number): boolean {
+		return this.openGeneration.get(projectId) === token;
+	}
 
 	private enqueueBranchOpen<T>(key: string, action: () => Promise<T>): Promise<T> {
 		const previous = this.branchOpenQueue.get(key) ?? Promise.resolve();
@@ -610,18 +622,24 @@ export class LaneOrchestrator {
 		options: { forceWorktree?: boolean; primaryBranch?: string | null } = {}
 	): Promise<BranchOpenOutcome> {
 		const name = branch.trim();
+		const token = name ? this.nextOpenGeneration(String(project.id)) : 0;
 		return this.enqueueBranchOpen(`${project.id}\u0000${name}`, () =>
-			this.openBranchOnce(project, name, options)
+			this.openBranchOnce(project, name, options, token)
 		);
 	}
 
 	private async openBranchOnce(
 		project: Project,
 		branch: string,
-		options: { forceWorktree?: boolean; primaryBranch?: string | null } = {}
+		options: { forceWorktree?: boolean; primaryBranch?: string | null } = {},
+		token: number
 	): Promise<BranchOpenOutcome> {
 		const name = branch.trim();
 		if (!name) return { kind: 'noop', laneId: null, reason: null };
+		// Un'altra apertura piu' recente sullo stesso progetto ha gia' vinto.
+		if (!this.isOpenCurrent(String(project.id), token)) {
+			return { kind: 'noop', laneId: null, reason: null };
+		}
 		// Il ramo davvero in checkout nella copia principale ha la precedenza
 		// sui nomi persistiti: dopo un `git switch -c` da terminale il record
 		// della corsia main e' vecchio e non deve dirottare il clic.
@@ -644,6 +662,9 @@ export class LaneOrchestrator {
 			if (existing.status === 'closed') {
 				// Riusa la cartella o la ricrea dal ramo: nessun file perso.
 				await laneStore.reopenLane(project, existing.laneId);
+				if (!this.isOpenCurrent(String(project.id), token)) {
+					return { kind: 'noop', laneId: null, reason: null };
+				}
 			}
 			await this.switchLane(project.id as ProjectId, existing.laneId);
 			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
@@ -660,6 +681,11 @@ export class LaneOrchestrator {
 			this.checkoutInFlight.add(String(project.id));
 			try {
 				await gitApiFor((project.machineId ?? LOCAL_MACHINE) as MachineId).switchBranch(project.canonicalProjectPath, name);
+				// Il checkout e' avvenuto, ma se nel frattempo l'utente ha
+				// aperto un altro ramo la vista resta sull'ultima richiesta.
+				if (!this.isOpenCurrent(String(project.id), token)) {
+					return { kind: 'noop', laneId: null, reason: null };
+				}
 				await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
 				void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
 				this.branchNotice = null;
@@ -668,22 +694,37 @@ export class LaneOrchestrator {
 			} catch (error) {
 				if (!isGitOpError(error) || !PRIMARY_FALLBACK_CODES[error.code]) throw error;
 				this.branchNotice = null;
-				return await this.materializeBranch(project, name, error.code as BranchOpenReason);
+				if (!this.isOpenCurrent(String(project.id), token)) {
+					return { kind: 'noop', laneId: null, reason: null };
+				}
+				return await this.materializeBranch(project, name, error.code as BranchOpenReason, token);
 			} finally {
 				this.checkoutInFlight.delete(String(project.id));
 			}
 		}
-		return await this.materializeBranch(project, name, blocked as BranchOpenReason);
+		if (!this.isOpenCurrent(String(project.id), token)) {
+			return { kind: 'noop', laneId: null, reason: null };
+		}
+		return await this.materializeBranch(project, name, blocked as BranchOpenReason, token);
 	}
 
 	private async materializeBranch(
 		project: Project,
 		branch: string,
-		reason: BranchOpenReason
+		reason: BranchOpenReason,
+		token: number
 	): Promise<BranchOpenOutcome> {
+		if (!this.isOpenCurrent(String(project.id), token)) {
+			return { kind: 'noop', laneId: null, reason: null };
+		}
 		// Gia' dentro la coda di questo ramo: la versione pubblica attenderebbe
-		// se stessa.
-		const record = await this.openBranchLaneNow(project, { branch, kind: 'local' });
+		// se stessa. L'attivazione si fa dopo il controllo di generazione,
+		// cosi' una richiesta superata non porta la vista sul ramo vecchio.
+		const record = await this.openBranchLaneNow(project, { branch, kind: 'local', activate: false });
+		if (!this.isOpenCurrent(String(project.id), token)) {
+			return { kind: 'noop', laneId: null, reason: null };
+		}
+		await this.switchLane(project.id as ProjectId, record.laneId as LaneId);
 		this.branchNotice = {
 			projectId: String(project.id),
 			branch,
@@ -818,12 +859,16 @@ export class LaneOrchestrator {
 		projectId: ProjectId,
 		targetLaneId: LaneId,
 		reason: LaneArchiveReason = 'integrated',
-		options: { stopProcesses?: boolean } = {}
+		options: { stopProcesses?: boolean; discardIgnored?: boolean } = {}
 	): Promise<LaneArchiveOutcome> {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		if (project && projectStore.isRemote(project)) {
 			return await archiveRemoteLane(project, {
-				op: 'archive', laneId: targetLaneId, reason, stopProcesses: options.stopProcesses
+				op: 'archive',
+				laneId: targetLaneId,
+				reason,
+				stopProcesses: options.stopProcesses,
+				...(options.discardIgnored === true ? { discardIgnored: true } : {})
 			});
 		}
 		return await laneStore.archiveLane(projectId, targetLaneId, reason, options);

@@ -16,6 +16,7 @@
 	} from '#lib/lanes/laneOrchestrator.svelte.ts';
 	import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
+	import { checkBranchDeleteConsent } from '#lib/git/branchDeleteGuard.ts';
 	import { buildBranchPills, type BranchPill, type PeerBranchInput } from '#lib/lanes/branchPills.ts';
 	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
@@ -52,6 +53,13 @@
 		type LaneUnintegratedLoss
 	} from '#lib/lanes/laneLifecycle.ts';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
+	import { ignoredFilesFromError, ignoredFilesPreview } from '#lib/lanes/laneCleanup.ts';
+	import {
+		dialogForProject,
+		dialogOwnerFor,
+		dialogOwnedBy,
+		type DialogOwner
+	} from '#lib/lanes/projectDialog.ts';
 	import { renameLane, LANE_TITLE_MAX } from '#lib/lanes/laneNaming.ts';
 	import { labApiFor } from '#lib/lab/api.ts';
 	import {
@@ -100,25 +108,38 @@
 	let renameInputEl = $state<HTMLInputElement | null>(null);
 
 	/** Profilo tecnico in attesa del consenso una tantum sui file locali (W10). */
-	let profileReview = $state<ProjectProfileReview | null>(null);
+	let profileReview = $state<{ owner: DialogOwner; review: ProjectProfileReview } | null>(null);
 
 	/** Dialogo «Nuovo ramo». */
 	let newBranchOpen = $state(false);
+	let newBranchOwner = $state<DialogOwner | null>(null);
 	let newBranchName = $state('');
 	let newBranchBase = $state('');
 	let newBranchWithAgent = $state(false);
 	let newBranchBusy = $state(false);
 	let newBranchError = $state<string | null>(null);
-	let pendingNewBranch = $state<{ name: string; base: string; withAgent: boolean } | null>(null);
+	let pendingNewBranch = $state<{
+		owner: DialogOwner;
+		name: string;
+		base: string;
+		withAgent: boolean;
+	} | null>(null);
 
 	/** Dialogo di eliminazione del ramo (RAM-015). */
 	let branchDeleteTarget = $state<{
+		owner: DialogOwner;
 		pill: BranchPill;
 		alsoRemote: boolean;
 		busy: boolean;
 		error: string | null;
+		/** Integrazione verificata nell'ultima lettura: decide l'avviso mostrato. */
+		merged: boolean;
+		/** Cima per cui l'avviso di commit non integrati e' gia' stato mostrato. */
+		warnedTip: string | null;
 		/** Il ramo locale e' gia' sparito: e' fallita solo l'eventuale parte remota. */
 		localDeleted?: boolean;
+		/** File ignorati da eliminare col ramo: serve la conferma esplicita. */
+		ignoredFiles?: string[];
 	} | null>(null);
 
 	/** Domanda dopo merge/PR, aperta anche dalla colonna Git. */
@@ -129,20 +150,27 @@
 
 	/** Corsia la cui eliminazione e' bloccata da processi vivi. */
 	let processBlock = $state<{
+		owner: DialogOwner;
 		laneId: LaneId;
 		title: string;
 		processes: LaneProcessInfo[];
 		discardUnintegrated: boolean;
+		branch?: string;
+		adopted?: boolean;
+		loss?: LaneUnintegratedLoss | null;
+		ignoredFiles?: string[];
 	} | null>(null);
 
 	/** Bersaglio del dialogo di eliminazione definitiva di prototipo/corsia. */
 	let deleteConfirmTarget = $state<{
+		owner: DialogOwner;
 		laneId: LaneId;
 		title: string;
 		branch?: string;
 		prototypeId?: string;
 		loss?: LaneUnintegratedLoss | null;
 		adopted?: boolean;
+		ignoredFiles?: string[];
 	} | null>(null);
 	let cleanupPending = $state<Record<string, string>>({});
 	let deleteError = $state<string | null>(null);
@@ -563,12 +591,24 @@
 		inlineError = null;
 		revealInBar(pill.branch);
 		try {
-			const lane = projectLanes.find((candidate) => candidate.branch === pill.branch);
+			// La corsia `main` (anche con un ramo vecchio) e le corsie chiuse non
+			// sono un worktree vivo: il ramo va riaperto o materializzato.
+			const lane = projectLanes.find(
+				(candidate) =>
+					candidate.kind === 'git' &&
+					candidate.laneId !== MAIN_LANE_ID &&
+					candidate.status !== 'closed' &&
+					candidate.status !== 'archived' &&
+					candidate.branch === pill.branch
+			);
 			if (lane) {
 				await laneOrchestrator.switchLane(project.id as ProjectId, lane.laneId);
 				return;
 			}
-			await laneOrchestrator.openBranchLane(project, { branch: pill.branch, kind: 'local' });
+			await laneOrchestrator.openBranch(project, pill.branch, {
+				forceWorktree: true,
+				primaryBranch: overview?.primaryBranch ?? null
+			});
 			await branchStore.refresh(project, true);
 		} catch (error) {
 			showError(error);
@@ -655,30 +695,95 @@
 
 	function requestDeleteBranch(pill: BranchPill) {
 		if (!pill.branch || pill.isPrimary || pill.isDefault) return;
-		branchDeleteTarget = { pill, alsoRemote: false, busy: false, error: null };
+		const info = overview?.branches.find((candidate) => candidate.name === pill.branch);
+		const tip = info?.tip ?? null;
+		const merged = pill.merged;
+		branchDeleteTarget = {
+			owner: dialogOwnerFor(project),
+			pill,
+			alsoRemote: false,
+			busy: false,
+			error: null,
+			merged,
+			warnedTip: merged ? null : tip
+		};
 	}
 
 	async function executeDeleteBranch() {
-		const target = branchDeleteTarget;
-		if (!target || !target.pill.branch || !project.canonicalProjectPath) return;
+		const target = dialogForProject(branchDeleteTarget, project);
+		if (!target || !target.pill.branch || !project.canonicalProjectPath) {
+			branchDeleteTarget = null;
+			return;
+		}
+		const ownerProject = project;
+		const ownerMachine = (ownerProject.machineId ?? LOCAL_MACHINE) as typeof LOCAL_MACHINE;
+		const canonical = project.canonicalProjectPath;
 		target.busy = true;
 		target.error = null;
 		try {
-			const remote = deleteRemote();
-			const result = await deleteBranchFlow(project, target.pill.branch, {
-				force: true,
-				remote: target.alsoRemote && remote ? remote : null
+			// Rilegge integrazione e cima alla conferma (RAM-015): il force e
+			// l'assenza di avviso valgono solo per lo stato che l'utente vede.
+			const currentOverview = await gitApiFor(ownerMachine).overview(canonical);
+			if (!dialogOwnedBy(target.owner, project)) {
+				branchDeleteTarget = null;
+				return;
+			}
+			const info = currentOverview.branches.find(
+				(candidate) => candidate.name === target.pill.branch
+			);
+			if (!info) {
+				target.error = m.gitcol_err_generic();
+				target.busy = false;
+				return;
+			}
+			const check = checkBranchDeleteConsent(
+				{ tip: info.tip, merged: info.mergedIntoBase },
+				{ warnedTip: target.warnedTip }
+			);
+			if (check.action === 'warn') {
+				// Una cima nuova non e' quella per cui l'avviso era mostrato:
+				// si aggiorna il dialogo e si attende un'altra conferma.
+				branchDeleteTarget = {
+					...target,
+					merged: false,
+					warnedTip: check.tip,
+					busy: false,
+					error: null
+				};
+				return;
+			}
+			const remote =
+				currentOverview.remotes.find((item) => item.name === 'origin')?.name ??
+				currentOverview.remotes[0]?.name ??
+				null;
+			const result = await deleteBranchFlow(ownerProject, target.pill.branch, {
+				force: check.force,
+				remote: target.alsoRemote && remote ? remote : null,
+				discardIgnored: Boolean(target.ignoredFiles?.length)
 			});
 			if (result.remoteError) {
 				target.localDeleted = true;
 				target.error = result.remoteError;
 				target.busy = false;
-				await branchStore.refresh(project, true);
+				await branchStore.refresh(ownerProject, true);
 				return;
 			}
 			branchDeleteTarget = null;
-			await branchStore.refresh(project, true);
+			await branchStore.refresh(ownerProject, true);
 		} catch (error) {
+			if (!dialogOwnedBy(target.owner, project)) {
+				branchDeleteTarget = null;
+				return;
+			}
+			if (isGitOpError(error) && error.code === 'ignored_files') {
+				branchDeleteTarget = {
+					...target,
+					ignoredFiles: ignoredFilesFromError(error),
+					error: null,
+					busy: false
+				};
+				return;
+			}
 			target.error = isGitOpError(error) ? error.message : String(error);
 			target.busy = false;
 		}
@@ -704,7 +809,37 @@
 
 	$effect(() => {
 		void project.id;
+		void project.machineId;
 		void project.lane.laneId;
+		// Un dialogo distruttivo o di creazione appartiene al progetto che lo
+		// ha aperto: se il progetto attivo cambia si chiude senza agire.
+		untrack(() => {
+			if (branchDeleteTarget && !dialogOwnedBy(branchDeleteTarget.owner, project)) {
+				branchDeleteTarget = null;
+			}
+			if (deleteConfirmTarget && !dialogOwnedBy(deleteConfirmTarget.owner, project)) {
+				deleteConfirmTarget = null;
+			}
+			if (processBlock && !dialogOwnedBy(processBlock.owner, project)) {
+				processBlock = null;
+			}
+			if (profileReview && !dialogOwnedBy(profileReview.owner, project)) {
+				profileReview = null;
+			}
+			if (pendingNewBranch && !dialogOwnedBy(pendingNewBranch.owner, project)) {
+				pendingNewBranch = null;
+			}
+			if (
+				newBranchOpen &&
+				(!newBranchOwner || !dialogOwnedBy(newBranchOwner, project))
+			) {
+				newBranchOpen = false;
+				newBranchOwner = null;
+				newBranchName = '';
+				newBranchError = null;
+				newBranchBusy = false;
+			}
+		});
 		return cancelOpen;
 	});
 
@@ -883,7 +1018,12 @@
 
 	function requestDeletePrototype(laneIdValue: LaneId, title: string, prototypeId: string) {
 		deleteError = null;
-		deleteConfirmTarget = { laneId: laneIdValue, title, prototypeId };
+		deleteConfirmTarget = {
+			owner: dialogOwnerFor(project),
+			laneId: laneIdValue,
+			title,
+			prototypeId
+		};
 	}
 
 	function handleTablistKeydown(event: KeyboardEvent) {
@@ -964,6 +1104,7 @@
 	}
 
 	function openNewBranchDialog(withAgent: boolean) {
+		newBranchOwner = dialogOwnerFor(project);
 		newBranchName = '';
 		newBranchBase = overview?.defaultBranch ?? overview?.primaryBranch ?? '';
 		newBranchWithAgent = withAgent;
@@ -973,6 +1114,13 @@
 	}
 
 	async function submitNewBranch() {
+		const owner = newBranchOpen && newBranchOwner ? newBranchOwner : null;
+		if (!owner || !dialogOwnedBy(owner, project)) {
+			newBranchOpen = false;
+			newBranchOwner = null;
+			return;
+		}
+		const ownerProject = project;
 		const name = newBranchName.trim();
 		if (!name) {
 			newBranchError = m.lanestrip_new_branch_name_required();
@@ -980,37 +1128,53 @@
 		}
 		const payload = { name, base: newBranchBase, withAgent: newBranchWithAgent };
 		try {
-			const review = await reviewProjectProfile(project);
-			if (review?.needsConsent) {
-				profileReview = review;
-				pendingNewBranch = payload;
+			const review = await reviewProjectProfile(ownerProject);
+			if (!dialogOwnedBy(owner, project)) {
 				newBranchOpen = false;
+				newBranchOwner = null;
+				return;
+			}
+			if (review?.needsConsent) {
+				profileReview = { owner, review };
+				pendingNewBranch = { owner, ...payload };
+				newBranchOpen = false;
+				newBranchOwner = null;
 				return;
 			}
 		} catch (error) {
 			console.warn('Analisi del profilo di progetto fallita:', error);
 		}
-		await createBranchFrom(payload);
+		if (!dialogOwnedBy(owner, project)) {
+			newBranchOpen = false;
+			newBranchOwner = null;
+			return;
+		}
+		await createBranchFrom(payload, ownerProject);
 	}
 
-	async function createBranchFrom(payload: { name: string; base: string; withAgent: boolean }) {
-		if (!project.canonicalProjectPath) return;
+	async function createBranchFrom(
+		payload: { name: string; base: string; withAgent: boolean },
+		owner: Project
+	) {
+		if (!owner.canonicalProjectPath) return;
+		const ownerMachine = (owner.machineId ?? LOCAL_MACHINE) as typeof LOCAL_MACHINE;
 		newBranchBusy = true;
 		newBranchError = null;
 		try {
-			await gitApiFor(machine).createBranch(
-				project.canonicalProjectPath,
+			await gitApiFor(ownerMachine).createBranch(
+				owner.canonicalProjectPath,
 				payload.name,
 				payload.base || null,
 				false
 			);
-			await branchStore.refresh(project, true);
+			await branchStore.refresh(owner, true);
 			revealInBar(payload.name);
-			await laneOrchestrator.openBranch(project, payload.name, {
+			await laneOrchestrator.openBranch(owner, payload.name, {
 				forceWorktree: payload.withAgent,
 				primaryBranch: overview?.primaryBranch ?? null
 			});
 			newBranchOpen = false;
+			newBranchOwner = null;
 			newBranchName = '';
 		} catch (error) {
 			newBranchError = isGitOpError(error) ? error.message : String(error);
@@ -1034,21 +1198,27 @@
 	}
 
 	async function confirmProfile(accepted: string[]) {
-		const review = profileReview;
+		const current = profileReview;
 		const creation = pendingNewBranch;
 		profileReview = null;
 		pendingNewBranch = null;
-		if (review) {
-			try {
-				await recordAllowlistDecision(project, {
-					accepted,
-					reviewed: review.pendingCandidates.map((candidate) => candidate.relativePath)
-				});
-			} catch (error) {
-				console.error('Registrazione del consenso sui file locali fallita:', error);
-			}
+		if (!current || !dialogOwnedBy(current.owner, project)) return;
+		if (creation && !dialogOwnedBy(creation.owner, project)) return;
+		const ownerProject = project;
+		try {
+			await recordAllowlistDecision(ownerProject, {
+				accepted,
+				reviewed: current.review.pendingCandidates.map((candidate) => candidate.relativePath)
+			});
+		} catch (error) {
+			console.error('Registrazione del consenso sui file locali fallita:', error);
 		}
-		if (creation) await createBranchFrom(creation);
+		if (creation && dialogOwnedBy(current.owner, project)) {
+			await createBranchFrom(
+				{ name: creation.name, base: creation.base, withAgent: creation.withAgent },
+				ownerProject
+			);
+		}
 	}
 
 	function cancelProfile() {
@@ -1097,17 +1267,25 @@
 		branch?: string,
 		adopted?: boolean
 	) {
-		const loss = await inspectUnintegratedWork(project.id as ProjectId, targetLaneId);
+		const owner = dialogOwnerFor(project);
+		const ownerProjectId = project.id as ProjectId;
+		const loss = await inspectUnintegratedWork(ownerProjectId, targetLaneId);
+		if (!dialogOwnedBy(owner, project)) return;
 		deleteError = null;
-		deleteConfirmTarget = { laneId: targetLaneId, title, branch, loss, adopted: adopted ?? false };
+		deleteConfirmTarget = { owner, laneId: targetLaneId, title, branch, loss, adopted: adopted ?? false };
 	}
 
 	async function executeDelete() {
-		const target = deleteConfirmTarget;
-		if (!target) return;
+		const target = dialogForProject(deleteConfirmTarget, project);
+		if (!target) {
+			deleteConfirmTarget = null;
+			return;
+		}
+		const ownerProjectId = project.id as ProjectId;
 		deleteError = null;
 		if (target.prototypeId) {
-			const outcome = await deleteLabPrototype(project.id as ProjectId, target.prototypeId);
+			const outcome = await deleteLabPrototype(ownerProjectId, target.prototypeId);
+			if (!dialogOwnedBy(target.owner, project)) return;
 			if (outcome.kind === 'failed') {
 				deleteError = outcome.message;
 			} else {
@@ -1116,20 +1294,34 @@
 			return;
 		}
 		const discardUnintegrated = Boolean(target.loss);
-		const outcome = await deleteWorktreeLane(project.id as ProjectId, target.laneId, {
-			discardUnintegrated
+		const outcome = await deleteWorktreeLane(ownerProjectId, target.laneId, {
+			discardUnintegrated,
+			discardIgnored: Boolean(target.ignoredFiles?.length)
 		});
+		if (!dialogOwnedBy(target.owner, project)) return;
+		if (outcome.kind === 'ignored-files') {
+			deleteConfirmTarget = { ...target, ignoredFiles: outcome.files };
+			return;
+		}
 		if (outcome.kind === 'unintegrated') {
 			deleteConfirmTarget = { ...target, loss: outcome.loss };
 			return;
 		}
 		if (outcome.kind === 'processes-active') {
+			// Quando subentra il dialogo dei processi, quello di conferma si
+			// chiude: altrimenti resta sotto e ricompare a eliminazione fatta.
 			processBlock = {
+				owner: target.owner,
 				laneId: target.laneId,
 				title: target.title,
 				processes: outcome.processes,
-				discardUnintegrated
+				discardUnintegrated,
+				branch: target.branch,
+				adopted: target.adopted,
+				loss: target.loss,
+				ignoredFiles: target.ignoredFiles
 			};
+			deleteConfirmTarget = null;
 			return;
 		}
 		if (outcome.kind === 'failed') {
@@ -1142,19 +1334,47 @@
 	}
 
 	async function confirmStopProcesses() {
-		const pending = processBlock;
+		const pending = dialogForProject(processBlock, project);
 		processBlock = null;
 		if (!pending) return;
-		const outcome = await deleteWorktreeLane(project.id as ProjectId, pending.laneId, {
+		const ownerProjectId = project.id as ProjectId;
+		const outcome = await deleteWorktreeLane(ownerProjectId, pending.laneId, {
 			stopProcesses: true,
-			discardUnintegrated: pending.discardUnintegrated
+			discardUnintegrated: pending.discardUnintegrated,
+			discardIgnored: Boolean(pending.ignoredFiles?.length)
 		});
+		if (!dialogOwnedBy(pending.owner, project)) return;
+		if (outcome.kind === 'ignored-files') {
+			deleteConfirmTarget = {
+				owner: pending.owner,
+				laneId: pending.laneId,
+				title: pending.title,
+				branch: pending.branch,
+				adopted: pending.adopted,
+				loss: pending.loss,
+				ignoredFiles: outcome.files
+			};
+			return;
+		}
 		if (outcome.kind === 'unintegrated') {
-			deleteConfirmTarget = { laneId: pending.laneId, title: pending.title, loss: outcome.loss };
+			deleteConfirmTarget = {
+				owner: pending.owner,
+				laneId: pending.laneId,
+				title: pending.title,
+				branch: pending.branch,
+				adopted: pending.adopted,
+				loss: outcome.loss,
+				ignoredFiles: pending.ignoredFiles
+			};
 			return;
 		}
 		if (outcome.kind === 'failed') {
 			cleanupPending = { ...cleanupPending, [pending.laneId]: outcome.message };
+			return;
+		}
+		if (outcome.kind === 'deleted') {
+			const { [pending.laneId]: _removed, ...rest } = cleanupPending;
+			cleanupPending = rest;
 		}
 	}
 
@@ -1634,7 +1854,7 @@
 				<p class="branch-dialog-desc">
 					{m.lanestrip_branch_delete_message({ branch: branchDeleteTarget.pill.name })}
 				</p>
-				{#if !branchDeleteTarget.pill.merged}
+				{#if !branchDeleteTarget.merged}
 					<p class="branch-dialog-warn" role="alert">
 						<IconWarning />
 						<span>{m.lanestrip_branch_delete_unmerged()}</span>
@@ -1648,6 +1868,23 @@
 						<input type="checkbox" bind:checked={branchDeleteTarget.alsoRemote} />
 						<span>{m.lanestrip_branch_delete_remote({ remote: deleteRemote() ?? '' })}</span>
 					</label>
+				{/if}
+				{#if branchDeleteTarget.ignoredFiles?.length}
+					{@const ignored = ignoredFilesPreview(branchDeleteTarget.ignoredFiles ?? [])}
+					<div class="branch-dialog-warn" role="alert">
+						<IconWarning />
+						<span>{m.lanestrip_delete_ignored_warning()}</span>
+					</div>
+					<ul class="ignored-files-list">
+						{#each ignored.shown as file (file)}
+							<li title={file}>{file}</li>
+						{/each}
+					</ul>
+					{#if ignored.more > 0}
+						<p class="branch-dialog-hint">
+							{m.lanestrip_delete_ignored_more({ count: ignored.more })}
+						</p>
+					{/if}
 				{/if}
 				{#if branchDeleteTarget.error}
 					<p class="branch-form-error" role="alert">{branchDeleteTarget.error}</p>
@@ -1665,7 +1902,9 @@
 			disabled={branchDeleteTarget?.busy || branchDeleteTarget?.localDeleted}
 			onclick={() => void executeDeleteBranch()}
 		>
-			{m.lanestrip_branch_delete_confirm()}
+			{branchDeleteTarget?.ignoredFiles?.length
+				? m.lanestrip_delete_ignored_confirm()
+				: m.lanestrip_branch_delete_confirm()}
 		</button>
 	{/snippet}
 </Dialog>
@@ -1749,6 +1988,23 @@
 					<span>{m.lanestrip_branch_delete_unmerged()}</span>
 				</p>
 			{/if}
+			{#if !deleteConfirmTarget.prototypeId && deleteConfirmTarget.ignoredFiles?.length}
+				{@const ignored = ignoredFilesPreview(deleteConfirmTarget.ignoredFiles ?? [])}
+				<div class="branch-dialog-warn" role="alert">
+					<IconWarning />
+					<span>{m.lanestrip_delete_ignored_warning()}</span>
+				</div>
+				<ul class="ignored-files-list">
+					{#each ignored.shown as file (file)}
+						<li title={file}>{file}</li>
+					{/each}
+				</ul>
+				{#if ignored.more > 0}
+					<p class="branch-dialog-hint">
+						{m.lanestrip_delete_ignored_more({ count: ignored.more })}
+					</p>
+				{/if}
+			{/if}
 			{#if deleteError}
 				<p class="branch-form-error" role="alert">
 					{m.project_tabs_lanes_delete_failed({ error: deleteError })}
@@ -1763,9 +2019,11 @@
 		<button type="button" class="ui-button ui-button-danger" onclick={() => void executeDelete()}>
 			{deleteError
 				? m.surface_error_retry()
-				: deleteConfirmTarget?.adopted
-					? m.l10n_cmp_lane_discard_confirm()
-					: m.lanestrip_delete_dialog_confirm()}
+				: deleteConfirmTarget?.ignoredFiles?.length
+					? m.lanestrip_delete_ignored_confirm()
+					: deleteConfirmTarget?.adopted
+						? m.l10n_cmp_lane_discard_confirm()
+						: m.lanestrip_delete_dialog_confirm()}
 		</button>
 	{/snippet}
 </Dialog>
@@ -1800,8 +2058,8 @@
 
 <LaneProfileDialog
 	open={profileReview !== null}
-	detection={profileReview?.detection ?? null}
-	candidates={profileReview?.pendingCandidates ?? []}
+	detection={profileReview?.review.detection ?? null}
+	candidates={profileReview?.review.pendingCandidates ?? []}
 	onConfirm={(accepted) => void confirmProfile(accepted)}
 	onCancel={cancelProfile}
 />
@@ -2445,6 +2703,12 @@
 		color: var(--ink-muted);
 	}
 
+	.ignored-files-list {
+		margin: 0;
+		padding-left: 18px;
+		font-size: var(--text-caption);
+		color: var(--ink-muted);
+	}
 	.lane-tab-item.creation-error {
 		color: var(--danger);
 	}

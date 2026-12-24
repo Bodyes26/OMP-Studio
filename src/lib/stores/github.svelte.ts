@@ -856,7 +856,8 @@ class GithubStore {
 			this.actionsErrorByKey[gateKey] = null;
 			return { runs, fresh: true };
 		} catch (e) {
-			console.error('github_get_actions_status', e);
+			// La lettura fallita e' attesa durante un guasto di rete: l'errore
+			// vive in `actionsErrorByKey` per la UI, senza stampa a ogni giro.
 			const message = e instanceof Error ? e.message : String(e);
 			this.actionsErrorByKey[gateKey] = message;
 			const cached = this.actionsByBranch.get(gateKey);

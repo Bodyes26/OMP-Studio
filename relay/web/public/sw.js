@@ -47,21 +47,30 @@ self.addEventListener('fetch', (event) => {
 		return;
 	}
 
-	// 1. Navigazioni HTML: network-first con fallback a index.html in cache
+	// 1. Navigazioni HTML: network-first con fallback all'ultima shell scaricata.
+	// La cache della shell va aggiornata sotto `/index.html` anche quando si
+	// naviga su `/` o su un URL con query: altrimenti un nuovo deploy non
+	// arriverebbe mai nel fallback offline se `sw.js` non cambia.
 	if (event.request.mode === 'navigate') {
 		event.respondWith(
 			fetch(event.request)
 				.then((response) => {
 					if (response.ok) {
-						const clone = response.clone();
-						caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+						const forIndex = response.clone();
+						const forRequest = response.clone();
+						caches.open(CACHE_NAME).then((cache) => {
+							cache.put('/index.html', forIndex);
+							cache.put(event.request, forRequest);
+						});
 					}
 					return response;
 				})
-				.catch(() => {
-					return caches.match('/index.html').then((cached) => {
-						return cached || caches.match('/');
-					});
+				.catch(async () => {
+					return (
+						(await caches.match('/index.html')) ||
+						(await caches.match(event.request)) ||
+						(await caches.match('/'))
+					);
 				})
 		);
 		return;

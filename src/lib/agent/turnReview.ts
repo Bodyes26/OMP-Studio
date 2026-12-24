@@ -22,31 +22,60 @@ export interface TodoGaps {
 	dropped: string[];
 }
 
+/** Turno con le sue chiamate `todo`, in ordine di comparsa nella chat. */
+export interface TodoTurn {
+	turn: number;
+	calls: readonly TodoCallInput[];
+}
+
 /** Confronta le liste scritte nel turno; null se non c'e' niente da segnalare. */
 export function todoGaps(calls: readonly TodoCallInput[]): TodoGaps | null {
+	return todoGapsByTurns([{ turn: 0, calls }]).get(0) ?? null;
+}
+
+/**
+ * Stato della lista attraverso i turni (CRI-005): le voci aperte restano
+ * visibili finche' qualcuno non le completa, e una voce tolta o abbandonata
+ * viene segnalata solo nel turno in cui lo e' diventata.
+ */
+export function todoGapsByTurns(turns: readonly TodoTurn[]): Map<number, TodoGaps> {
 	const last = new Map<string, string>();
 	let current = new Set<string>();
-	for (const call of calls) {
-		if (call.result && 'isError' in call.result && call.result.isError) continue;
-		const { phases, op } = extractPhasesFromCall(call);
-		// Senza voci lette la lista non si considera svuotata, salvo una rimozione.
-		if (op !== 'rm' && !phases.some((phase) => phase.tasks.length > 0)) continue;
-		current = new Set();
-		for (const phase of phases) {
-			for (const task of phase.tasks) {
-				last.set(task.content, task.status);
-				current.add(task.content);
+	const reported = new Set<string>();
+	const out = new Map<number, TodoGaps>();
+	for (const { turn, calls } of turns) {
+		for (const call of calls) {
+			if (call.result && 'isError' in call.result && call.result.isError) continue;
+			const { phases, op } = extractPhasesFromCall(call);
+			// Senza voci lette la lista non si considera svuotata, salvo una rimozione.
+			if (op !== 'rm' && !phases.some((phase) => phase.tasks.length > 0)) continue;
+			current = new Set();
+			for (const phase of phases) {
+				for (const task of phase.tasks) {
+					last.set(task.content, task.status);
+					current.add(task.content);
+				}
 			}
 		}
+		const open: string[] = [];
+		const dropped: string[] = [];
+		for (const [content, status] of last) {
+			if (status === 'completed') {
+				reported.delete(content);
+				continue;
+			}
+			if (status === 'abandoned' || !current.has(content)) {
+				if (reported.has(content)) continue;
+				reported.add(content);
+				dropped.push(content);
+			} else {
+				reported.delete(content);
+				open.push(content);
+			}
+		}
+		if (open.length + dropped.length > 0) out.set(turn, { open, dropped });
 	}
-	const open: string[] = [];
-	const dropped: string[] = [];
-	for (const [content, status] of last) {
-		if (status === 'completed') continue;
-		if (status === 'abandoned' || !current.has(content)) dropped.push(content);
-		else open.push(content);
-	}
-	return open.length + dropped.length > 0 ? { open, dropped } : null;
+	return out;
 }
 
 /* -------------------------------------------------------------- materiale */
@@ -56,7 +85,8 @@ const PREVIOUS_CHARS = 3000;
 const ASK_CHARS = 6000;
 const ANSWER_CHARS = 16_000;
 const MAX_EVIDENCE = 60;
-const LOOK_TOOLS = new Set(['read', 'grep', 'glob', 'find', 'ast_grep', 'web_search', 'wait', 'ask']);
+/** Strumenti che eseguono un comando: una loro riuscita dimostra l'azione. */
+const COMMAND_TOOLS: Record<string, true> = { bash: true, eval: true };
 const HIDDEN_TOOLS = new Set(['todo']);
 
 export interface ReviewEvidence {
@@ -67,7 +97,7 @@ export interface ReviewEvidence {
 	label: string;
 	/** File modificato, se la prova e' una modifica. */
 	path?: string;
-	/** Sola lettura: vale per una domanda, non dimostra un'azione. */
+	/** Non dimostra un'azione: vale per una domanda o come contesto. */
 	look: boolean;
 	ok: boolean;
 	/** Verifica eseguita prima di una modifica successiva nello stesso turno. */
@@ -118,7 +148,9 @@ function evidenceOf(tools: readonly ToolEntry[]): ReviewEvidence[] {
 			toolCallId: tool.toolCallId,
 			label: command ? shortCommand(command) : (path ?? tool.intent ?? tool.toolName),
 			path,
-			look: LOOK_TOOLS.has(tool.toolName),
+			// Prova di un'azione (CRI-002): solo una modifica o un comando del
+			// turno. Le letture valgono per una domanda ma non provano il lavoro.
+			look: !(path || Object.hasOwn(COMMAND_TOOLS, tool.toolName.trim().toLowerCase())),
 			ok: toolSucceeded(tool),
 			stale: Boolean(command && verifyKey(command)) && index < lastEdit
 		};
@@ -264,7 +296,12 @@ export function resolveReview(material: ReviewMaterial, raw: readonly RawReviewP
 
 function stateOf(point: RawReviewPoint, quoted: boolean, evidence: readonly ReviewEvidence[]): ReviewState {
 	if (point.state === 'silent') return 'silent';
-	if (point.state === 'contradicted') return quoted || evidence.length > 0 ? 'contradicted' : 'unverifiable';
+	if (point.state === 'contradicted') {
+		// Una frase citata deve esistere (CRI-003); una contraddizione basata
+		// sulla sola prova reale del turno resta invece valida.
+		const cited = normalizeQuote(point.answerQuote ?? '') !== '';
+		return (cited ? quoted : evidence.length > 0) ? 'contradicted' : 'unverifiable';
+	}
 	if (point.state !== 'addressed') return 'unverifiable';
 	if (point.kind === 'question') return quoted ? 'answered' : 'unverifiable';
 	const proofs = evidence.filter((item) => item.ok && !item.look);

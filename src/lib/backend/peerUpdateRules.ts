@@ -89,6 +89,19 @@ export function peerBehind(peer: PeerVersion, own: string | null): boolean {
 	return compareStudioVersions(peer.version, own) < 0;
 }
 
+/**
+ * Aggiornamento comandato a mano di un'altra macchina (R-MI-38): serve
+ * quando la base non si capisce (R-MI-10) o quando quella macchina e' piu'
+ * vecchia della versione da raggiungere, anche se il canale e' diverso.
+ * L'auto-aggiornamento resta `peerBehind`, che i canali li tiene separati
+ * (R-MI-64): qui si decide solo se offrire l'azione nella finestra unica.
+ */
+export function needsManualUpdate(peer: PeerVersion, own: string | null): boolean {
+	if (!peer.online || !peer.version || !own) return false;
+	if (needsUpdate(peer, own)) return true;
+	return compareStudioVersions(peer.version, own) < 0;
+}
+
 /** Chiave di «gia' chiesto»: una richiesta sola per (macchina, versione di questa). */
 export function autoUpdateKey(machineId: string, version: string): string {
 	return `${machineId}@${version}`;

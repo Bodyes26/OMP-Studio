@@ -78,11 +78,11 @@ export function nextNightlyNumber(publishedVersion) {
 }
 
 /**
- * Versione dell'ultima Nightly pubblicata, `null` se la release non c'e'.
- * Ogni altro errore si propaga: indovinare il numero ne pubblicherebbe due uguali.
- * Il manifest si legge per id, perche' la copia per tag resta indietro.
+ * Manifest dell'ultima Nightly pubblicata (`version` e `commit`), `null` se la
+ * release non c'e'. Ogni altro errore si propaga: indovinare lo stato ne
+ * pubblicherebbe due uguali o una versione su un commit sbagliato.
  */
-export function publishedNightlyVersion(gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
+export function publishedNightlyManifest(gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
 	let releaseId;
 	try {
 		releaseId = gh(['api', 'repos/{owner}/{repo}/releases/tags/nightly', '--jq', '.id']).trim();
@@ -98,7 +98,91 @@ export function publishedNightlyVersion(gh = (args) => execFileSync('gh', args, 
 	const manifest = JSON.parse(
 		gh(['api', '-H', 'Accept: application/octet-stream', `repos/{owner}/{repo}/releases/assets/${assetId}`])
 	);
-	return manifest.version;
+	return { version: manifest.version ?? null, commit: manifest.commit ?? null };
+}
+
+/** Versione dell'ultima Nightly pubblicata, `null` se la release non c'e'. */
+export function publishedNightlyVersion(gh) {
+	return publishedNightlyManifest(gh)?.version ?? null;
+}
+
+/** Ordine fra due Nightly sequenziali: base semver, poi numero (AGG-009). */
+export function compareNightlyVersions(a, b) {
+	const order = (value) => {
+		const match = /^(\d+)\.(\d+)\.(\d+)-nightly\.(\d+)$/.exec(String(value ?? ''));
+		return match ? [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])] : null;
+	};
+	const left = order(a);
+	const right = order(b);
+	if (!left || !right) {
+		const sa = String(a ?? '');
+		const sb = String(b ?? '');
+		return sa === sb ? 0 : sa < sb ? -1 : 1;
+	}
+	for (let index = 0; index < left.length; index++) {
+		if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1;
+	}
+	return 0;
+}
+
+/**
+ * Controlla subito prima della pubblicazione che nessuno abbia pubblicato
+ * durante la build e che il tag nightly non torni indietro. Restituisce il
+ * motivo per fermarsi, o `null` se si puo' pubblicare.
+ */
+export function nightlyPublishConflict({
+	expectedVersion,
+	expectedCommit,
+	initialPublished = null,
+	published = null,
+	tagCommit = null,
+	tagIsAncestor = true
+}) {
+	if (!expectedVersion || !expectedCommit) return 'Versione o commit da pubblicare mancanti: pubblicazione interrotta.';
+	const initialVersion = initialPublished?.version ?? null;
+	const initialCommit = initialPublished?.commit ?? null;
+	const currentVersion = published?.version ?? null;
+	const currentCommit = published?.commit ?? null;
+	if (initialVersion !== currentVersion || initialCommit !== currentCommit) {
+		return `La Nightly pubblicata e' cambiata durante la build (${initialVersion ?? 'nessuna'} -> ${currentVersion ?? 'nessuna'}): pubblicazione interrotta.`;
+	}
+	if (published) {
+		if (!published.version) return 'Il manifest nightly pubblicato non dichiara la versione: pubblicazione interrotta.';
+		if (published.version === expectedVersion) {
+			if (published.commit !== expectedCommit) {
+				return `La versione ${expectedVersion} e' gia' pubblicata sul commit ${published.commit ?? 'sconosciuto'}: pubblicazione interrotta.`;
+			}
+		} else if (compareNightlyVersions(expectedVersion, published.version) < 0) {
+			return `La Nightly pubblicata (${published.version}) e' piu' nuova di ${expectedVersion}: pubblicazione interrotta.`;
+		}
+	}
+	if (tagCommit && tagCommit !== expectedCommit && !tagIsAncestor) {
+		return `Il tag nightly (${tagCommit}) non e' un predecessore di ${expectedCommit}: non si sposta all'indietro.`;
+	}
+	return null;
+}
+
+/** Commit a cui punta il tag `nightly` remoto, o `null` se non esiste. */
+export function remoteNightlyTagCommit() {
+	const output = execFileSync('git', ['ls-remote', 'origin', 'refs/tags/nightly'], {
+		cwd: ROOT,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe']
+	}).trim();
+	return output ? output.split(/\s+/)[0] : null;
+}
+
+/** Vero se `ancestor` e' un predecessore (o uguale) di `descendant`. */
+export function isGitAncestor(ancestor, descendant) {
+	try {
+		execFileSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
+			cwd: ROOT,
+			stdio: 'ignore'
+		});
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 export function computeVersionBumps(version) {
@@ -138,15 +222,43 @@ if (isDirectExecution) {
 	const checkOnly = args.includes('--check');
 	const printIdOnly = args.includes('--print-id');
 	const nextIdOnly = args.includes('--next-id');
+	const publishedJsonOnly = args.includes('--published-json');
+	const publishCheckOnly = args.includes('--publish-check');
 	const printVersionOnly = args.includes('--print-version');
 	const positional = args.filter(
 		(a) => a !== '--check' && a !== '--print-id' && a !== '--print-version' && a !== '--next-id'
+			&& a !== '--published-json' && a !== '--publish-check'
 	);
 	const rawInput = positional[0] || undefined;
 
 	try {
-		if (nextIdOnly) {
+		if (publishCheckOnly) {
+			const expectedVersion = process.env.NIGHTLY_VERSION || '';
+			const expectedCommit = process.env.COMMIT || '';
+			const initialVersion = process.env.INITIAL_PUBLISHED_VERSION || null;
+			const initialCommit = process.env.INITIAL_PUBLISHED_COMMIT || null;
+			const initialPublished = initialVersion || initialCommit
+				? { version: initialVersion, commit: initialCommit }
+				: null;
+			const published = publishedNightlyManifest();
+			const tagCommit = remoteNightlyTagCommit();
+			const conflict = nightlyPublishConflict({
+				expectedVersion,
+				expectedCommit,
+				initialPublished,
+				published,
+				tagCommit,
+				tagIsAncestor: !tagCommit || tagCommit === expectedCommit || isGitAncestor(tagCommit, expectedCommit)
+			});
+			if (conflict) {
+				console.error(conflict);
+				process.exit(1);
+			}
+			console.log(`Nightly ${expectedVersion} da ${expectedCommit}: pubblicazione ancora valida.`);
+		} else if (nextIdOnly) {
 			console.log(nextNightlyNumber(publishedNightlyVersion()));
+		} else if (publishedJsonOnly) {
+			console.log(JSON.stringify(publishedNightlyManifest()));
 		} else if (printIdOnly) {
 			console.log(normalizeBuildId(rawInput));
 		} else if (printVersionOnly) {

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -67,6 +68,7 @@ function makeFixture(): Fixture {
 	const ctx: AgentAccessContext = {
 		bootId: 'boot-1',
 		control: new AgentControlStore(),
+		canConverse: () => true,
 		records: new AgentJobRecordStore(),
 		answerPrompt: async () => true,
 		answerDispatch: async () => undefined,
@@ -289,10 +291,16 @@ describe('riferimenti via MCP: controlli di ambito e integrazione adapter', () =
 		const cred = join(dir, 'cred.json');
 		writeFileSync(cred, JSON.stringify({ version: 1, hostId: HOST, socket, clientId: 'c-hermes', clientName: 'Hermes', token }));
 		const received: Record<string, unknown>[] = [];
+		const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
 		const server = createServer((connection) => {
-			createInterface({ input: connection }).once('line', (line) => {
-				const request = JSON.parse(line) as Record<string, unknown>;
-				received.push(request);
+			createInterface({ input: connection }).on('line', (line) => {
+				const message = JSON.parse(line) as Record<string, unknown>;
+				if (typeof message.challenge === 'string') {
+					const proof = createHmac('sha256', tokenHash).update(`omp-studio-agent:${message.challenge}`, 'utf8').digest('hex');
+					connection.write(`${JSON.stringify({ v: 1, ok: true, hostId: HOST, data: { proof } })}\n`);
+					return;
+				}
+				received.push(message);
 				connection.end(`${JSON.stringify({ v: 1, ok: true, hostId: HOST, data: { stage: 'persisted', created: true } })}\n`);
 			});
 		});

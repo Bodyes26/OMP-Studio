@@ -530,6 +530,33 @@ export interface DeferredEntry {
 	createdAt: number;
 }
 
+/**
+ * Macchina usata per ultima fra tutte le copie note: e' la proposta di «+ Nuovo»
+ * quando nessun progetto e' ancora scelto (R-REM-20). A parita' vince una
+ * macchina in linea, cosi' il foglio non parte da una spenta.
+ */
+export function lastUsedHostId(
+	hosts: readonly HostSummary[],
+	hostStates: Record<string, { state: HostState }>
+): string {
+	let best: { id: string; at: number } | null = null;
+	let bestOnline: { id: string; at: number } | null = null;
+	for (const host of hosts) {
+		for (const project of hostStates[host.id]?.state.projects ?? []) {
+			const at = lastUsed({ hostId: host.id, hostName: host.name, online: host.online, linkMachineId: null, linkPeerIds: null, project });
+			if (!best || at > best.at) best = { id: host.id, at };
+			if (host.online && (!bestOnline || at > bestOnline.at)) bestOnline = { id: host.id, at };
+		}
+	}
+	return (
+		bestOnline?.id ??
+		best?.id ??
+		hosts.find((host) => host.online)?.id ??
+		hosts[0]?.id ??
+		''
+	);
+}
+
 /** Lavori che aspettano il ritorno di una macchina spenta (R-REM-22). */
 export function deferredEntries(hosts: readonly HostSummary[]): DeferredEntry[] {
 	const out: DeferredEntry[] = [];

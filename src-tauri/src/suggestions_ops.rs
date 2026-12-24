@@ -15,6 +15,7 @@
 use crate::directives_ops::EphemeralOutcome;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 /// Timeout massimo di sicurezza (secondi) per l'esecuzione del processo omp effimero.
@@ -232,6 +233,7 @@ pub async fn generate_prompt_suggestions(
     max_items: u8,
     turn_digest: Option<String>,
     want_heads_up: Option<bool>,
+    project_path: Option<String>,
 ) -> Result<PromptSuggestionsResult, String> {
     let want_heads_up = want_heads_up.unwrap_or(false);
     let assistant_trimmed = last_assistant.trim();
@@ -277,19 +279,27 @@ pub async fn generate_prompt_suggestions(
         max_items_clamped
     );
 
+    let project = project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
     let resolved_model =
-        crate::directives_ops::resolve_assistant_model(model_selector.as_deref()).await;
+        crate::directives_ops::resolve_assistant_model_for(project.as_deref(), model_selector.as_deref())
+            .await;
     let prompt = system_prompt();
 
     // Runner condiviso: il timeout vive dentro il runner, cosi' allo scadere il processo
     // viene davvero terminato invece di restare orfano in background.
     let spawned = tokio::task::spawn_blocking(move || {
-        crate::directives_ops::run_ephemeral_omp(
+        crate::directives_ops::run_ephemeral_omp_in_project(
+            project.as_deref(),
             &prompt,
             Some(&context_md),
             &user_prompt,
             resolved_model.as_deref(),
             Duration::from_secs(SUGGESTIONS_TIMEOUT_SECS),
+            None,
         )
     })
     .await;
@@ -430,9 +440,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_assistant_returns_empty() {
-        let res =
-            generate_prompt_suggestions("   ".to_string(), "ciao".to_string(), None, 3, None, None)
-                .await;
+        let res = generate_prompt_suggestions(
+            "   ".to_string(),
+            "ciao".to_string(),
+            None,
+            3,
+            None,
+            None,
+            None,
+        )
+        .await;
         assert_eq!(res.unwrap(), PromptSuggestionsResult::empty());
     }
 }

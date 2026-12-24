@@ -19,7 +19,12 @@ import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import type { ProjectId, LaneId } from '#lib/types/lanes.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
-import { laneBranchDeleteArgs, worktreeErrorMessage } from './laneCleanup';
+import {
+	ignoredFilesFromDetail,
+	ignoredFilesPreview,
+	laneBranchDeleteArgs,
+	worktreeErrorMessage
+} from './laneCleanup';
 import { landingNeedsUserConfirm } from './integrationGate';
 import { landRemoteLane } from './remoteLanes';
 import { confirmDeleteBranchAfterMerge } from '#lib/git/afterMerge.ts';
@@ -789,6 +794,25 @@ export class LaneLandingService {
 				const outcome = await laneStore.archiveLane(project.id as ProjectId, laneId, 'integrated', {
 					stopProcesses: true
 				});
+				if (outcome.kind === 'cleanup-pending' && outcome.diagnosis.code === 'ignored_files') {
+					// L'integrazione e' riuscita: i file ignorati fermano solo la
+					// pulizia automatica. La corsia resta in barra e l'utente la
+					// elimina confermando l'elenco dal dialogo.
+					await laneStore
+						.updateLane(project.id as ProjectId, laneId, {
+							status: 'review_ready',
+							recoveryState: 'cleanup_pending'
+						})
+						.catch(() => undefined);
+					const files = ignoredFilesFromDetail(outcome.diagnosis.detail);
+					const { shown, more } = ignoredFilesPreview(files);
+					const listed = shown.join(', ');
+					const text = m.lane_landing_cleanup_ignored({
+						files: more > 0 ? `${listed} ${m.lanestrip_delete_ignored_more({ count: more })}` : listed
+					});
+					this.findTargetSession(project.id)?.pushNotice('warning', text, 'studio');
+					return;
+				}
 				if (outcome.kind !== 'archived') {
 					const errorMsg =
 						outcome.kind === 'processes-active'

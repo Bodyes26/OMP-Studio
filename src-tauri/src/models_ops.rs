@@ -1373,7 +1373,7 @@ pub async fn save_model_config(mut config: ModelConfigDto) -> Result<(), String>
 pub async fn get_cache_warming_setting() -> Result<String, String> {
     tokio::task::spawn_blocking(|| {
         let agent = require_agent_dir()?;
-        let path = agent.join("config.yml");
+        let path = crate::setup::config_write_path(&agent);
         match read_yaml_mapping(&path)? {
             Some(mapping) => Ok(parse_cache_warming(&mapping)),
             None => Ok("idle".to_string()),
@@ -1393,7 +1393,7 @@ pub async fn set_cache_warming_setting(mode: String) -> Result<(), String> {
     }
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
-        let path = agent.join("config.yml");
+        let path = crate::setup::config_write_path(&agent);
         let _guard = mutation_lock()?;
         let mut mapping = read_yaml_mapping(&path)?.unwrap_or_default();
         let providers_key = yaml_key("providers");
@@ -1582,7 +1582,7 @@ pub fn set_prewalk_settings_path(path: &Path, settings: PrewalkSettingsDto) -> R
 pub async fn get_prewalk_settings() -> Result<PrewalkSettingsDto, String> {
     tokio::task::spawn_blocking(|| {
         let agent = require_agent_dir()?;
-        get_prewalk_settings_path(&agent.join("config.yml"))
+        get_prewalk_settings_path(&crate::setup::config_write_path(&agent))
     })
     .await
     .map_err(|e| task_error("get_prewalk_settings", e))?
@@ -1592,7 +1592,7 @@ pub async fn get_prewalk_settings() -> Result<PrewalkSettingsDto, String> {
 pub async fn set_prewalk_settings(settings: PrewalkSettingsDto) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
-        set_prewalk_settings_path(&agent.join("config.yml"), settings)
+        set_prewalk_settings_path(&crate::setup::config_write_path(&agent), settings)
     })
     .await
     .map_err(|e| task_error("set_prewalk_settings", e))?
@@ -1816,7 +1816,7 @@ pub fn set_subagent_model_settings_path(
 pub async fn get_subagent_model_settings() -> Result<SubagentModelSettingsDto, String> {
     tokio::task::spawn_blocking(|| {
         let agent = require_agent_dir()?;
-        get_subagent_model_settings_path(&agent.join("config.yml"))
+        get_subagent_model_settings_path(&crate::setup::config_write_path(&agent))
     })
     .await
     .map_err(|e| task_error("get_subagent_model_settings", e))?
@@ -1826,10 +1826,17 @@ pub async fn get_subagent_model_settings() -> Result<SubagentModelSettingsDto, S
 pub async fn set_subagent_model_settings(settings: SubagentModelSettingsDto) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
-        set_subagent_model_settings_path(&agent.join("config.yml"), settings)
+        set_subagent_model_settings_path(&crate::setup::config_write_path(&agent), settings)
     })
     .await
-    .map_err(|e| task_error("set_subagent_model_settings", e))?
+    .map_err(|e| task_error("set_subagent_model_settings", e))??;
+    if let Err(error) = crate::free_models::on_settings_written().await {
+        crate::studio_log::warn(
+            "free-models",
+            format!("riallineamento dopo impostazioni subagenti: {error}"),
+        );
+    }
+    Ok(())
 }
 
 /// Un agente con modello imposto da `task.agentModelOverrides`.
@@ -1928,7 +1935,7 @@ pub fn remove_agent_model_override_path(path: &Path, agent: &str) -> Result<(), 
 pub async fn get_agent_model_overrides() -> Result<Vec<AgentModelOverrideDto>, String> {
     tokio::task::spawn_blocking(|| {
         let agent = require_agent_dir()?;
-        get_agent_model_overrides_path(&agent.join("config.yml"))
+        get_agent_model_overrides_path(&crate::setup::config_write_path(&agent))
     })
     .await
     .map_err(|e| task_error("get_agent_model_overrides", e))?
@@ -1938,7 +1945,7 @@ pub async fn get_agent_model_overrides() -> Result<Vec<AgentModelOverrideDto>, S
 pub async fn remove_agent_model_override(agent: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let dir = require_agent_dir()?;
-        remove_agent_model_override_path(&dir.join("config.yml"), &agent)
+        remove_agent_model_override_path(&crate::setup::config_write_path(&dir), &agent)
     })
     .await
     .map_err(|e| task_error("remove_agent_model_override", e))?
@@ -2285,7 +2292,7 @@ fn available_catalog_key() -> AvailableCatalogKey {
         .and_then(|dir| file_fingerprint(&dir.join("models.yml")));
     let config_yml = agent
         .as_ref()
-        .and_then(|dir| file_fingerprint(&dir.join("config.yml")));
+        .and_then(|dir| file_fingerprint(&crate::setup::config_write_path(dir)));
     AvailableCatalogKey {
         agent_db,
         models_json,
@@ -4030,19 +4037,23 @@ pub fn apply_fixes_to_config(
     Ok(())
 }
 
+fn apply_model_fixes_in(agent: &Path, fixes: Vec<ModelFixItem>) -> Result<(), String> {
+    let path = crate::setup::config_write_path(agent);
+    let owned = crate::free_models::owned_roles();
+    // Un fix che nomina `free`/`free-auto` riscriverebbe il pool: quei ruoli
+    // hanno gia' le loro azioni nella sezione dei modelli gratuiti (FREE-004).
+    let fixes: Vec<ModelFixItem> = fixes
+        .into_iter()
+        .filter(|fix| !owned.contains(&fix.role.as_str()))
+        .collect();
+    mutate_model_config_path(&path, move |config| apply_fixes_to_config(config, fixes))
+}
+
 #[command]
 pub async fn apply_model_fixes(fixes: Vec<ModelFixItem>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let agent = require_agent_dir()?;
-        let path = agent.join("config.yml");
-        let owned = crate::free_models::owned_roles();
-        // Un fix che nomina `free`/`free-auto` riscriverebbe il pool: quei ruoli
-        // hanno gia' le loro azioni nella sezione dei modelli gratuiti (FREE-004).
-        let fixes: Vec<ModelFixItem> = fixes
-            .into_iter()
-            .filter(|fix| !owned.contains(&fix.role.as_str()))
-            .collect();
-        mutate_model_config_path(&path, move |config| apply_fixes_to_config(config, fixes))
+        apply_model_fixes_in(&agent, fixes)
     })
     .await
     .map_err(|e| task_error("apply_model_fixes", e))?
@@ -5626,6 +5637,37 @@ mod tests {
             get_model_benchmark_profile("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite");
         assert_eq!(tier5, IntelligenceTier::Tier4);
         assert_eq!(elo5, 1410);
+    }
+
+    #[test]
+    fn apply_model_fixes_aggiorna_config_yaml_esistente() {
+        let dir = TestDir::new("fix-config-yaml");
+        let agent = dir.path().join("agent");
+        fs::create_dir_all(&agent).expect("creazione agent");
+        let yaml = agent.join("config.yaml");
+        fs::write(&yaml, "modelRoles:\n  default: old/model\n").expect("config.yaml iniziale");
+
+        apply_model_fixes_in(
+            &agent,
+            vec![ModelFixItem {
+                role: "default".to_string(),
+                kind: "primary".to_string(),
+                index: None,
+                action: "replace".to_string(),
+                new_selector: Some("new/model".to_string()),
+            }],
+        )
+        .expect("applicazione fix");
+
+        assert!(
+            !agent.join("config.yml").exists(),
+            "il fix non deve creare un config.yml accanto al config.yaml dell'utente"
+        );
+        let config = read_model_config_path(&yaml).expect("rilettura config.yaml");
+        assert_eq!(
+            config.model_roles.get("default"),
+            Some(&"new/model".to_string())
+        );
     }
 
     #[test]

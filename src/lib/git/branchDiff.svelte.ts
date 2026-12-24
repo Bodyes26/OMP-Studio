@@ -47,6 +47,8 @@ class BranchDiffStore {
 	private pendingBase = new Map<string, string>();
 	private timers = new Map<string, number>();
 	private lastLoad = new Map<string, number>();
+	/** Cambia a ogni richiesta che supera quella in volo: le risposte vecchie si scartano. */
+	private generations = new Map<string, number>();
 
 	private apiFor(machine: MachineId): GitApi {
 		let api = this.apis.get(machine);
@@ -111,18 +113,21 @@ class BranchDiffStore {
 		const requestedBaseKey = requestedBase ?? '';
 		const running = this.pending.get(key);
 		if (running) {
-			// Un altro ramo o un'altra base mentre la lettura e' in corso: si
-			// rilegge appena finisce, altrimenti la vista mostrerebbe il confronto
-			// precedente.
+			// Stesso ramo e stessa base: la lettura in corso e' gia' questa.
 			if (
-				(this.pendingBranch.get(key) ?? '') !== (branch ?? '') ||
-				(this.pendingBase.get(key) ?? '') !== requestedBaseKey
+				(this.pendingBranch.get(key) ?? '') === (branch ?? '') &&
+				(this.pendingBase.get(key) ?? '') === requestedBaseKey
 			) {
-				return running.then(() =>
-					this.load(projectPath, machine, branch, { ...options, now: true })
-				);
+				return running;
 			}
-			return running;
+			// Un altro ramo o un'altra base mentre la lettura e' in corso: si
+			// rilegge appena finisce, ma intanto la risposta vecchia non deve
+			// piu' scrivere lo stato (generazione cambiata).
+			this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
+			this.showLoading(key, branch, requestedBase);
+			return running.then(() =>
+				this.load(projectPath, machine, branch, { ...options, now: true })
+			);
 		}
 		const previous = this.states[key];
 		// Cambio ramo o base: e' un gesto esplicito, non si aspetta il timer.
@@ -138,6 +143,8 @@ class BranchDiffStore {
 		// richiesta precedente, magari con un'altra base.
 		this.clearTimer(key);
 		this.lastLoad.set(key, Date.now());
+		const generation = (this.generations.get(key) ?? 0) + 1;
+		this.generations.set(key, generation);
 		this.pendingBranch.set(key, branch ?? '');
 		this.pendingBase.set(key, requestedBaseKey);
 		if (!branch) {
@@ -147,17 +154,22 @@ class BranchDiffStore {
 		this.states[key] = {
 			branch,
 			baseRef: requestedBase,
-			// Una base diversa rende vecchio il diff: non si mostra il confronto
-			// sbagliato mentre arriva quello nuovo.
-			diff: previous?.baseRef === requestedBase ? (previous?.diff ?? null) : null,
+			// Il diff di un altro ramo non e' un confronto valido: si conserva
+			// solo quello dello stesso ramo e della stessa base.
+			diff:
+				previous?.branch === branch && previous?.baseRef === requestedBase
+					? (previous?.diff ?? null)
+					: null,
 			loading: true,
 			error: null,
 			errorCode: null,
 			loadedAt: previous?.loadedAt ?? 0
 		};
-		const request = this.apiFor(machine)
+		let request: Promise<void> | undefined;
+		request = this.apiFor(machine)
 			.diff(projectPath, branch, requestedBase, true)
 			.then((diff) => {
+				if (this.generations.get(key) !== generation) return;
 				this.states[key] = {
 					branch,
 					baseRef: requestedBase,
@@ -169,12 +181,18 @@ class BranchDiffStore {
 				};
 			})
 			.catch((error: unknown) => {
+				if (this.generations.get(key) !== generation) return;
 				const typed = isGitOpError(error) ? error : null;
+				const currentState = this.states[key];
 				this.states[key] = {
 					branch,
 					baseRef: requestedBase,
-					// Il diff precedente resta leggibile: l'errore si mostra sopra.
-					diff: this.states[key]?.diff ?? null,
+					// Il diff precedente resta leggibile solo se e' dello stesso
+					// ramo e della stessa base: l'errore si mostra sopra.
+					diff:
+						currentState?.branch === branch && currentState?.baseRef === requestedBase
+							? (currentState?.diff ?? null)
+							: null,
 					loading: false,
 					error: typed?.message ?? (error instanceof Error ? error.message : String(error)),
 					errorCode: typed?.code ?? null,
@@ -182,12 +200,35 @@ class BranchDiffStore {
 				};
 			})
 			.finally(() => {
-				this.pending.delete(key);
-				this.pendingBranch.delete(key);
-				this.pendingBase.delete(key);
+				if (request && this.pending.get(key) === request) {
+					this.pending.delete(key);
+					this.pendingBranch.delete(key);
+					this.pendingBase.delete(key);
+				}
 			});
 		this.pending.set(key, request);
 		return request;
+	}
+
+	/** Stato di attesa mostrato subito quando una richiesta supera quella in volo. */
+	private showLoading(key: string, branch: string | null, baseRef: string | null): void {
+		const previous = this.states[key];
+		if (!branch) {
+			this.states[key] = emptyState(null, baseRef);
+			return;
+		}
+		this.states[key] = {
+			branch,
+			baseRef,
+			diff:
+				previous?.branch === branch && previous?.baseRef === baseRef
+					? (previous?.diff ?? null)
+					: null,
+			loading: true,
+			error: null,
+			errorCode: null,
+			loadedAt: previous?.loadedAt ?? 0
+		};
 	}
 
 	private schedule(

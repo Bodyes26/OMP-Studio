@@ -35,6 +35,7 @@ import {
 export {
 	channelOf,
 	compareStudioVersions,
+	needsManualUpdate,
 	needsUpdate,
 	peerBehind,
 	parseStudioVersion,

@@ -350,6 +350,22 @@ fn remote_names(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Remoto e nome del ramo dell'upstream configurato, solo se il ref remoto
+/// corrispondente esiste ancora: un upstream sparito non e' una destinazione.
+fn configured_upstream(root: &Path, branch: &str) -> Option<(String, String)> {
+    let remote = config_get(root, &format!("branch.{branch}.remote"))?;
+    if remote == "." {
+        return None;
+    }
+    let merge = config_get(root, &format!("branch.{branch}.merge"))?;
+    let name = merge.strip_prefix("refs/heads/")?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    rev_parse(root, &format!("refs/remotes/{remote}/{name}"))?;
+    Some((remote, name))
+}
+
 fn resolve_push_remote(root: &Path, branch: &str, requested: Option<&str>) -> Option<String> {
     if let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) {
         return Some(requested.to_string());
@@ -403,14 +419,31 @@ pub(crate) fn push(
             ),
         ));
     };
-    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    // Con un upstream configurato si aggiorna il SUO ramo sul remote, non un
+    // ramo omonimo locale: altrimenti il push pubblica una ref nuova e
+    // l'upstream resta indietro. Senza upstream (o sparito) vale il nome
+    // locale.
+    let upstream = configured_upstream(&root, branch)
+        .filter(|(up_remote, _)| up_remote == &remote);
+    let target_branch = match upstream {
+        Some((_, name)) => name,
+        None => branch.to_string(),
+    };
+    let refspec = format!("refs/heads/{branch}:refs/heads/{target_branch}");
+    let tracking_tip = rev_parse(&root, &format!("refs/remotes/{remote}/{target_branch}"));
     let mut args: Vec<String> = vec!["push".to_string(), "--porcelain".to_string()];
     if set_upstream {
         args.push("--set-upstream".to_string());
     }
     if force_with_lease {
-        // Il lease e' l'unico force ammesso, e solo su richiesta esplicita.
-        args.push("--force-with-lease".to_string());
+        // Il lease e' l'unico force ammesso, e solo su richiesta esplicita:
+        // guarda la ref di tracking dell'upstream, non quella del nome locale.
+        match tracking_tip.as_deref() {
+            Some(tip) => args.push(format!(
+                "--force-with-lease=refs/heads/{target_branch}:{tip}"
+            )),
+            None => args.push("--force-with-lease".to_string()),
+        }
         args.push("--force-if-includes".to_string());
     }
     args.push(remote.clone());

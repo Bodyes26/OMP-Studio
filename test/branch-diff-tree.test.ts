@@ -92,11 +92,13 @@ describe('Roll-up delle cartelle (una mappa per cambio di stato)', () => {
 		assert.equal(map.has('src/nuova/'), false);
 	});
 
-	it('riduce i codici a M o U e ignora il vuoto', () => {
+	it('riduce i codici a M o U e include la radice nel roll-up', () => {
 		const map = buildDirStatusMap({ 'a/b.ts': 'D', 'a/c.ts': 'U', '': 'M' });
 		assert.equal(map.get('a'), 'M');
-		assert.deepEqual([...map.keys()], ['a']);
+		assert.equal(map.get(''), 'M');
+		assert.deepEqual([...map.keys()], ['a', '']);
 		assert.equal(buildDirStatusMap({}).size, 0);
+		assert.equal(buildDirStatusMap({ 'src/a.ts': 'U' }).get(''), 'U');
 	});
 });
 

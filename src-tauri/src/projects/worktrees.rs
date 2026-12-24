@@ -104,6 +104,9 @@ pub enum WorktreeErrorCode {
     UnsafeWorktreePath,
     ProcessesActive,
     DirtyWorktree,
+    /// File ignorati che la rimozione cancellerebbe e che non sono copie
+    /// locali dell'allowlist ne' output rigenerabili.
+    IgnoredFiles,
     TargetDirty,
     TargetMoved,
     CheckoutMismatch,
@@ -274,6 +277,10 @@ pub struct RemoveWorktreeArgs {
     /// scelta "Arresta processi e rimuovi" dell'interfaccia, mai un default.
     #[serde(default)]
     pub stop_processes: bool,
+    /// Consenso esplicito a eliminare i file ignorati elencati da un rifiuto
+    /// `IgnoredFiles`: un peer che non conosce il campo lo lascia falso.
+    #[serde(default)]
+    pub discard_ignored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -884,16 +891,26 @@ fn git_path_bytes(bytes: &[u8]) -> PathBuf {
     }
 }
 
-/// `git worktree list --porcelain -z`: ogni attributo e' un campo terminato da
-/// NUL e un NUL in piu' chiude il record. Si legge sui byte e non su una
-/// `String`: un percorso non-UTF-8 non deve far cadere l'intero elenco —
-/// la barra corsie resterebbe in errore per un worktree che non c'entra
-/// (P1-9). Con `-z` nemmeno un percorso con newline spezza il record.
-fn parse_porcelain(stdout: &[u8]) -> Result<Vec<PorcelainWorktree>, WorktreeError> {
+/// `git worktree list --porcelain`: con `-z` ogni attributo e' un campo
+/// terminato da NUL e un NUL in piu' chiude il record; senza `-z` i campi sono
+/// righe. Si legge sui byte e non su una `String`: un percorso non-UTF-8 non
+/// deve far cadere l'intero elenco — la barra corsie resterebbe in errore per
+/// un worktree che non c'entra (P1-9).
+fn parse_porcelain(stdout: &[u8], nul: bool) -> Result<Vec<PorcelainWorktree>, WorktreeError> {
     let mut worktrees = Vec::new();
     let mut current: Option<PorcelainWorktree> = None;
+    let fields: Vec<&[u8]> = if nul {
+        stdout.split(|byte| *byte == 0).collect()
+    } else {
+        stdout.split(|byte| *byte == b'\n').collect()
+    };
 
-    for field in stdout.split(|byte| *byte == 0) {
+    for raw in fields {
+        let field = if nul {
+            raw
+        } else {
+            raw.strip_suffix(b"\r").unwrap_or(raw)
+        };
         if field.is_empty() {
             if let Some(entry) = current.take() {
                 worktrees.push(entry);
@@ -950,13 +967,26 @@ fn parse_porcelain(stdout: &[u8]) -> Result<Vec<PorcelainWorktree>, WorktreeErro
 fn porcelain_worktrees(
     context: &RepositoryContext,
 ) -> Result<Vec<PorcelainWorktree>, WorktreeError> {
-    let output = require_git(
+    // `-z` esiste da Git 2.36: sui Git precedenti si ripiega sulle righe.
+    let output = run_git(
         &context.repository_root,
         &git_args(&["worktree", "list", "--porcelain", "-z"]),
-        WorktreeErrorCode::GitCommandFailed,
-        crate::tr!("Impossibile elencare i worktree Git", "Cannot list the Git worktrees"),
     )?;
-    parse_porcelain(&output.stdout)
+    if output.status.success() {
+        return parse_porcelain(&output.stdout, true);
+    }
+    let fallback = run_git(
+        &context.repository_root,
+        &git_args(&["worktree", "list", "--porcelain"]),
+    )?;
+    if !fallback.status.success() {
+        return Err(WorktreeError::with_detail(
+            WorktreeErrorCode::GitCommandFailed,
+            crate::tr!("Impossibile elencare i worktree Git", "Cannot list the Git worktrees"),
+            output_detail(&fallback),
+        ));
+    }
+    parse_porcelain(&fallback.stdout, false)
 }
 
 fn branch_config_key(branch: &str, suffix: &str) -> String {
@@ -1034,6 +1064,10 @@ pub(crate) fn clear_registration(context: &RepositoryContext, branch: &str) {
         "ompStudioTargetBranch",
         "ompStudioWorktree",
         "ompStudioAdopted",
+        "ompStudioIntegratedCommit",
+        "ompStudioIntegratedSource",
+        "ompStudioIntegratedStrategy",
+        "ompStudioIntegratedTarget",
         ALLOWLIST_KEY,
     ] {
         config_unset(context, branch, suffix);
@@ -1383,7 +1417,7 @@ fn list_branches_sync(args: ListBranchesArgs) -> Result<BranchListOutcome, Workt
             let local = scope.spawn(|| {
                 require_git(
                     &context.repository_root,
-                    &git_args(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]),
+                    &git_args(&["for-each-ref", "--format=%(refname)", "refs/heads"]),
                     WorktreeErrorCode::GitCommandFailed,
                     crate::tr!(
                         "Impossibile elencare i branch locali",
@@ -1417,10 +1451,13 @@ fn list_branches_sync(args: ListBranchesArgs) -> Result<BranchListOutcome, Workt
         .clone()
         .unwrap_or_else(|| "main".to_string());
     let local_text = String::from_utf8_lossy(&local_output.stdout);
+    // Ref completa e non `:short`: con un tag omonimo `:short` stampa
+    // `heads/<ramo>` e il ramo non si apre piu'.
     let local_names: Vec<String> = local_text
         .lines()
-        .map(|l| l.trim_end_matches('\r').trim().to_string())
-        .filter(|l| !l.is_empty())
+        .filter_map(|line| line.trim_end_matches('\r').trim().strip_prefix("refs/heads/"))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
         .collect();
 
     // Branch remoti di OGNI remote: il nome del remote non e' un dettaglio del
@@ -1747,6 +1784,38 @@ fn split_remote_branch(
     Ok((remote, short))
 }
 
+/// Annulla una `worktree add` fallita: rimuove il worktree e, solo se il
+/// ramo e' stato creato in questa chiamata e ha ancora il tip atteso, lo
+/// elimina con `update-ref -d`.
+fn rollback_attach_worktree(
+    context: &RepositoryContext,
+    path: &Path,
+    created_branch: Option<(&str, Option<&str>)>,
+) {
+    let _ = run_git(
+        &context.repository_root,
+        &[
+            OsString::from("worktree"),
+            OsString::from("remove"),
+            OsString::from("--force"),
+            git_path_arg(path),
+        ],
+    );
+    let _ = prune_worktrees(context);
+    if let Some((branch, Some(tip))) = created_branch {
+        let reference = format!("refs/heads/{branch}");
+        let _ = run_git(
+            &context.repository_root,
+            &[
+                OsString::from("update-ref"),
+                OsString::from("-d"),
+                OsString::from(&reference),
+                OsString::from(tip),
+            ],
+        );
+    }
+}
+
 fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> {
     let _mutation = worktree_mutation_lock();
     let context = discover_repository(&args.project_path)?;
@@ -1999,11 +2068,34 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             }
         }
 
+        // Solo un ramo remoto crea qui un nuovo ramo locale: in caso di errore
+        // successivo va rimosso anche quello, se punta ancora al commit creato.
+        let created_branch: Option<(String, Option<String>)> =
+            if args.kind == BranchKind::Remote {
+                let tip = run_git(
+                    &context.repository_root,
+                    &[
+                        OsString::from("rev-parse"),
+                        OsString::from("--verify"),
+                        OsString::from(format!("refs/heads/{local_branch}")),
+                    ],
+                )
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .filter(|tip| !tip.is_empty());
+                Some((local_branch.clone(), tip))
+            } else {
+                None
+            };
+        let created_ref = created_branch
+            .as_ref()
+            .map(|(branch, tip)| (branch.as_str(), tip.as_deref()));
+
         let canonical_path = match path.canonicalize() {
             Ok(p) => p,
             Err(error) => {
-                let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&path)]);
-                let _ = prune_worktrees(&context);
+                rollback_attach_worktree(&context, &path, created_ref);
                 return Err(WorktreeError::with_detail(
                     WorktreeErrorCode::InvalidPath,
                     crate::tr!("Il worktree creato non e' canonicalizzabile", "The created worktree cannot be canonicalized"),
@@ -2016,8 +2108,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             canonical_path.parent().unwrap_or(&canonical_path),
             &context.parent,
         ) {
-            let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&canonical_path)]);
-            let _ = prune_worktrees(&context);
+            rollback_attach_worktree(&context, &canonical_path, created_ref);
             return Err(WorktreeError::new(
                 WorktreeErrorCode::UnsafeWorktreePath,
                 crate::tr!("Git ha creato il worktree fuori dal parent consentito", "Git created the worktree outside the allowed parent"),
@@ -2026,18 +2117,23 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
 
         let workspace_path = canonical_path.join(&context.relative_subpath);
         if !workspace_path.is_dir() {
-            let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&canonical_path)]);
-            let _ = prune_worktrees(&context);
+            rollback_attach_worktree(&context, &canonical_path, created_ref);
             return Err(WorktreeError::new(
                 WorktreeErrorCode::MissingProjectSubpath,
                 crate::tr!("Il branch non contiene la sottocartella aperta in Studio", "The branch does not contain the folder opened in Studio"),
             ));
         }
 
-        let base_commit = if registered_managed {
-            reopen_base_commit(&context, &local_branch, &canonical_path, &target_branch)?
+        let base_commit = match if registered_managed {
+            reopen_base_commit(&context, &local_branch, &canonical_path, &target_branch)
         } else {
-            resolve_head_commit(&canonical_path)?
+            resolve_head_commit(&canonical_path)
+        } {
+            Ok(value) => value,
+            Err(error) => {
+                rollback_attach_worktree(&context, &canonical_path, created_ref);
+                return Err(error);
+            }
         };
         if let Err(error) = register_worktree(
             &context,
@@ -2047,22 +2143,34 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             &target_branch,
             &canonical_path,
         ) {
-            let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&canonical_path)]);
-            let _ = prune_worktrees(&context);
+            rollback_attach_worktree(&context, &canonical_path, created_ref);
             return Err(error);
         }
         let adopted = registered_adopted || !registered_managed;
         if adopted {
             if let Err(error) = config_set(&context, &local_branch, "ompStudioAdopted", "true") {
-                let _ = run_git(&context.repository_root, &[OsString::from("worktree"), OsString::from("remove"), OsString::from("--force"), git_path_arg(&canonical_path)]);
-                let _ = prune_worktrees(&context);
+                rollback_attach_worktree(&context, &canonical_path, created_ref);
                 return Err(error);
             }
         }
 
+        let worktree_text = match path_string(&canonical_path) {
+            Ok(value) => value,
+            Err(error) => {
+                rollback_attach_worktree(&context, &canonical_path, created_ref);
+                return Err(error);
+            }
+        };
+        let workspace_text = match path_string(&workspace_path) {
+            Ok(value) => value,
+            Err(error) => {
+                rollback_attach_worktree(&context, &canonical_path, created_ref);
+                return Err(error);
+            }
+        };
         Ok(WorktreeInfo {
-            worktree_path: path_string(&canonical_path)?,
-            workspace_path: path_string(&workspace_path)?,
+            worktree_path: worktree_text,
+            workspace_path: workspace_text,
             commit: Some(base_commit.clone()),
             branch: Some(local_branch),
             detached: false,
@@ -2327,6 +2435,47 @@ fn stop_or_refuse_processes(root: &Path, stop_processes: bool) -> Result<bool, W
     Ok(true)
 }
 
+/// Nomi di file o cartelle ignorate che non sono dati dell'utente: cache,
+/// metadati e ambienti locali rigenerabili. Valgono solo per il controllo dei
+/// file ignorati alla rimozione, non per l'allowlist o lo scan del profilo.
+const TOLERATED_IGNORED_NAMES: &[&str] = &[
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    "__pycache__",
+    ".pytest_cache",
+    ".venv",
+    ".turbo",
+    ".vite",
+    ".astro",
+    ".cache",
+    ".gradle",
+];
+
+fn is_tolerated_ignored_component(name: &str) -> bool {
+    TOLERATED_IGNORED_NAMES
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+/// `packages` e' rigenerabile solo quando l'intera cartella `packages/` e' la
+/// voce ignorata: un `packages/app/.env` e' lavoro locale da non perdere.
+fn is_regenerable_ignored_path(path: &str, directory_entry: bool) -> bool {
+    let components: Vec<&str> = path.split('/').collect();
+    for (index, component) in components.iter().enumerate() {
+        if component.eq_ignore_ascii_case("packages") {
+            if directory_entry && index + 1 == components.len() {
+                return true;
+            }
+            continue;
+        }
+        if is_generated_directory(component) {
+            return true;
+        }
+    }
+    false
+}
+
 fn ensure_clean_for_removal(root: &Path, allowlisted: &[String]) -> Result<(), WorktreeError> {
     if blocking_changes(root, allowlisted)?.is_empty() {
         Ok(())
@@ -2336,6 +2485,164 @@ fn ensure_clean_for_removal(root: &Path, allowlisted: &[String]) -> Result<(), W
             crate::tr!("Il worktree contiene modifiche o file non tracciati e non verra' rimosso", "The worktree has changes or untracked files and will not be removed"),
         ))
     }
+}
+
+/// Una cartella generata si dichiara da sola con un `.gitignore` a `*` che
+/// ignora anche se stesso (paraglide, inlang, pytest). Con `!.gitignore` e'
+/// invece una cartella tenuta dal progetto per file locali: non basta.
+fn declares_itself_generated(root: &Path, path: &str) -> bool {
+    let target = root.join(path);
+    let mut current = Some(target.as_path());
+    while let Some(dir) = current.filter(|dir| *dir != root && dir.starts_with(root)) {
+        if let Ok(rules) = std::fs::read_to_string(dir.join(".gitignore")) {
+            let mut lines = rules.lines().map(str::trim);
+            if lines.clone().any(|line| line == "*") && !lines.any(|line| line == "!.gitignore") {
+                return true;
+            }
+        }
+        current = dir.parent();
+    }
+    false
+}
+
+/// Oltre questi tetti il confronto non vale l'attesa: si chiede all'utente.
+const MAX_IDENTICAL_FILES: usize = 500;
+const MAX_IDENTICAL_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// La copia principale conserva gia' gli stessi byte: rimuovere la corsia non
+/// perde nulla. Un collegamento, un file illeggibile o diverso vale come perdita.
+fn identical_in_primary(primary: &Path, root: &Path, path: &str) -> bool {
+    let mut pending = vec![PathBuf::from(path)];
+    let mut seen = 0usize;
+    while let Some(relative) = pending.pop() {
+        let local = root.join(&relative);
+        let Ok(meta) = std::fs::symlink_metadata(&local) else { return false };
+        if meta.is_dir() {
+            let Ok(entries) = std::fs::read_dir(&local) else { return false };
+            for entry in entries {
+                let Ok(entry) = entry else { return false };
+                pending.push(relative.join(entry.file_name()));
+            }
+            continue;
+        }
+        seen += 1;
+        if !meta.is_file() || seen > MAX_IDENTICAL_FILES || meta.len() > MAX_IDENTICAL_FILE_BYTES {
+            return false;
+        }
+        let other = primary.join(&relative);
+        if !std::fs::symlink_metadata(&other).is_ok_and(|other| other.is_file() && other.len() == meta.len()) {
+            return false;
+        }
+        match (std::fs::read(&local), std::fs::read(&other)) {
+            (Ok(a), Ok(b)) if a == b => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Cartella della copia principale, se il repository ne ha una e non e' `root`.
+fn primary_checkout_of(root: &Path) -> Option<PathBuf> {
+    let output = run_git(
+        root,
+        &git_args(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let common = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    let primary = common.parent()?.canonicalize().ok()?;
+    (root.canonicalize().ok()? != primary).then_some(primary)
+}
+
+/// File ignorati che la rimozione cancellerebbe e che non sono copie locali
+/// dell'allowlist, output rigenerabili, nomi tollerati o copie identiche a
+/// quelle della copia principale.
+fn unexpected_ignored_files(
+    root: &Path,
+    allowlisted: &[String],
+) -> Result<Vec<String>, WorktreeError> {
+    let output = require_git(
+        root,
+        &git_args(&["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]),
+        WorktreeErrorCode::GitCommandFailed,
+        crate::tr!("Impossibile controllare i file ignorati", "Cannot check ignored files"),
+    )?;
+    let mut blocked: Vec<String> = Vec::new();
+    let primary = std::cell::LazyCell::new(|| primary_checkout_of(root));
+    for raw in output.stdout.split(|byte| *byte == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let entry = String::from_utf8_lossy(raw).replace('\\', "/");
+        let directory_entry = entry.ends_with('/');
+        let path = entry.strip_suffix('/').unwrap_or(&entry);
+        if path.is_empty() {
+            continue;
+        }
+        let tolerated = path
+            .split('/')
+            .any(is_tolerated_ignored_component);
+        if tolerated
+            || is_regenerable_ignored_path(path, directory_entry)
+            || allowlisted
+                .iter()
+                .any(|allowed| lane_integrate::paths_match(allowed, path))
+            || declares_itself_generated(root, path)
+            || primary.as_deref().is_some_and(|primary| identical_in_primary(primary, root, path))
+        {
+            continue;
+        }
+        if !blocked
+            .iter()
+            .any(|existing| lane_integrate::paths_match(existing, &entry))
+        {
+            blocked.push(entry.clone());
+        }
+    }
+    Ok(blocked)
+}
+
+fn ensure_no_unexpected_ignored(
+    root: &Path,
+    allowlisted: &[String],
+    discard_ignored: bool,
+) -> Result<(), WorktreeError> {
+    if discard_ignored {
+        return Ok(());
+    }
+    let files = unexpected_ignored_files(root, allowlisted)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut listed = files.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > 10 {
+        listed.push_str(&crate::tr!(
+            format!(" (e altri {})", files.len() - 10),
+            format!(" (and {} more)", files.len() - 10)
+        ));
+    }
+    Err(WorktreeError::with_detail(
+        WorktreeErrorCode::IgnoredFiles,
+        crate::tr!(
+            format!("Il worktree contiene file ignorati che verrebbero persi: {listed}. Spostali prima di chiuderlo o eliminare il ramo"),
+            format!("The worktree contains ignored files that would be lost: {listed}. Move them before closing it or deleting the branch")
+        ),
+        files.join("\n"),
+    ))
+}
+
+/// Controlli comuni prima di rimuovere un worktree: modifiche locali e file
+/// ignorati che `git worktree remove` cancellerebbe.
+fn ensure_removable(
+    root: &Path,
+    allowlisted: &[String],
+    discard_ignored: bool,
+) -> Result<(), WorktreeError> {
+    ensure_clean_for_removal(root, allowlisted)?;
+    ensure_no_unexpected_ignored(root, allowlisted, discard_ignored)
 }
 
 /// Toglie le copie locali dell'allowlist ancora non tracciate: per Git sono
@@ -2550,6 +2857,7 @@ fn remove_external_worktree(
     root: PathBuf,
     entry: PorcelainWorktree,
     stop_processes: bool,
+    discard_ignored: bool,
 ) -> Result<(), WorktreeError> {
     if same_path(&root, &context.repository_root) {
         return Err(WorktreeError::new(
@@ -2567,35 +2875,13 @@ fn remove_external_worktree(
     if entry.branch.is_none() {
         return Err(not_listed_error());
     }
-    ensure_clean_for_removal(&root, &[])?;
     // `git status` non elenca i file ignorati, ma `worktree remove` li
     // cancella insieme alla cartella: vanno spostati prima, come per la
     // liberazione di un ramo.
-    let ignored = require_git(
-        &root,
-        &git_args(&[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "-z",
-        ]),
-        WorktreeErrorCode::GitCommandFailed,
-        crate::tr!("Impossibile controllare i file ignorati", "Cannot check ignored files"),
-    )?;
-    if !ignored.stdout.is_empty() {
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::DirtyWorktree,
-            crate::tr!(
-                "Il worktree esterno contiene file ignorati: spostali prima di chiuderlo",
-                "The external worktree contains ignored files: move them before closing it"
-            ),
-        ));
-    }
+    ensure_removable(&root, &[], discard_ignored)?;
     if stop_or_refuse_processes(&root, stop_processes)? {
         // Ricontrolla anche gli ignorati scritti alla chiusura del processo.
-        return remove_external_worktree(context, root, entry, false);
+        return remove_external_worktree(context, root, entry, false, discard_ignored);
     }
     let output = run_git(
         &context.repository_root,
@@ -2627,12 +2913,24 @@ fn remove_external_worktree(
     prune_worktrees(context)
 }
 
+/// Controlla che l'aggiornamento del checkout da `from` a `to` non sovrascriva
+/// file ignorati: e' la stessa verifica usata dalla pipeline delle corsie.
+pub(crate) fn ensure_no_ignored_overwrite_between(
+    root: &Path,
+    from: &str,
+    to: &str,
+) -> Result<(), WorktreeError> {
+    let changed = lane_integrate::diff_name_only_z(root, from, to)?;
+    lane_integrate::ensure_no_ignored_overwrite(root, &changed)
+}
+
 /// Senza una corsia aperta non c'e' consenso a fermare processi, eliminare
 /// copie locali o ripulire cartelle non piu' registrate.
 pub(crate) fn remove_branch_checkout(
     project: &str,
     path: &str,
     branch: &str,
+    discard_ignored: bool,
 ) -> Result<(), WorktreeError> {
     let _mutation = worktree_mutation_lock();
     if crate::automations::is_project_locked(project, None)
@@ -2648,23 +2946,17 @@ pub(crate) fn remove_branch_checkout(
     {
         return Err(not_listed_error());
     }
-    // Git rimuove anche i file ignorati senza chiedere conferma.
-    let ignored = require_git(
-        &root,
-        &git_args(&["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]),
-        WorktreeErrorCode::GitCommandFailed,
-        crate::tr!("Impossibile controllare i file ignorati", "Cannot check ignored files"),
-    )?;
-    if !ignored.stdout.is_empty() {
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::DirtyWorktree,
-            format!("{}: {path}", crate::tr!(
-                "Sposta i file ignorati prima di eliminare il ramo",
-                "Move ignored files out before deleting the branch"
-            )),
-        ));
-    }
-    remove_registered(&context, root, entry, false, &[])
+    // Le copie locali dell'allowlist sono copie dei file della copia
+    // principale: vanno passate alla rimozione, che le toglie prima di Git.
+    let allowlisted = allowlist_paths(&context, branch)?;
+    remove_registered(
+        &context,
+        root,
+        entry,
+        false,
+        &allowlisted,
+        discard_ignored,
+    )
 }
 
 fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
@@ -2705,7 +2997,13 @@ fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
                     None => false,
                 };
                 if !managed {
-                    return remove_external_worktree(&context, root, entry, args.stop_processes);
+                    return remove_external_worktree(
+                        &context,
+                        root,
+                        entry,
+                        args.stop_processes,
+                        args.discard_ignored,
+                    );
                 }
             }
             if let Ok(root) = confined_lane_root(&context, &worktree_path) {
@@ -2720,7 +3018,14 @@ fn remove_sync(args: RemoveWorktreeArgs) -> Result<(), WorktreeError> {
         Some(branch) => allowlist_paths(&context, branch)?,
         None => Vec::new(),
     };
-    remove_registered(&context, canonical_path, entry, args.stop_processes, &allowlisted)
+    remove_registered(
+        &context,
+        canonical_path,
+        entry,
+        args.stop_processes,
+        &allowlisted,
+        args.discard_ignored,
+    )
 }
 
 fn remove_registered(
@@ -2729,6 +3034,7 @@ fn remove_registered(
     entry: PorcelainWorktree,
     stop_processes: bool,
     allowlisted: &[String],
+    discard_ignored: bool,
 ) -> Result<(), WorktreeError> {
     if entry.locked_reason.is_some() {
         return Err(WorktreeError::with_detail(
@@ -2740,14 +3046,14 @@ fn remove_registered(
     if stop_processes {
         // Prima il controllo delle modifiche: fermare i processi per poi
         // rifiutare la rimozione interromperebbe il lavoro dell'utente per nulla.
-        ensure_clean_for_removal(&canonical_path, allowlisted)?;
+        ensure_removable(&canonical_path, allowlisted, discard_ignored)?;
         if stop_or_refuse_processes(&canonical_path, true)? {
             // I processi appena fermati potevano aver scritto ancora qualcosa.
-            ensure_clean_for_removal(&canonical_path, allowlisted)?;
+            ensure_removable(&canonical_path, allowlisted, discard_ignored)?;
         }
     } else {
         stop_or_refuse_processes(&canonical_path, false)?;
-        ensure_clean_for_removal(&canonical_path, allowlisted)?;
+        ensure_removable(&canonical_path, allowlisted, discard_ignored)?;
     }
     if !allowlisted.is_empty() {
         remove_allowlist_copies(&canonical_path, allowlisted)?;
@@ -4519,6 +4825,7 @@ mod tests {
             project_path: path_string(&repo.nested).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!Path::new(&created.worktree_path).exists());
@@ -4531,14 +4838,17 @@ mod tests {
         let root = Path::new(&created.worktree_path);
         let project = path_string(&repo.nested).unwrap();
         let delete = |force| crate::git_branches::ops::delete_branch(
-            &project, "omp/lane-wt-2", force, None,
+            &project, "omp/lane-wt-2", force, None, false,
         );
         let local = root.join("prova.html");
         fs::write(&local, "locale").unwrap();
-        assert!(delete(true).is_err());
+        let dirty = delete(true).unwrap_err();
+        assert_eq!(dirty.code, crate::git_branches::GitOpErrorCode::Protected);
         assert_eq!(fs::read_to_string(&local).unwrap(), "locale");
         fs::write(repo.root.join(".git/info/exclude"), "prova.html\n").unwrap();
-        assert!(delete(true).is_err());
+        let ignored = delete(true).unwrap_err();
+        assert_eq!(ignored.code, crate::git_branches::GitOpErrorCode::IgnoredFiles);
+        assert!(ignored.detail.unwrap_or_default().contains("prova.html"));
         assert_eq!(fs::read_to_string(&local).unwrap(), "locale");
         fs::remove_file(local).unwrap();
         assert!(delete(false).unwrap().deleted_local);
@@ -4558,6 +4868,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap_err();
         assert_eq!(dirty.code, WorktreeErrorCode::DirtyWorktree);
@@ -4569,6 +4880,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: path_string(&arbitrary).unwrap(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap_err();
         assert_eq!(unmanaged.code, WorktreeErrorCode::UnmanagedWorktree);
@@ -4585,6 +4897,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: traversal,
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap_err();
         assert_eq!(traversal_error.code, WorktreeErrorCode::PathTraversal);
@@ -4595,6 +4908,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path,
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
     }
@@ -4664,6 +4978,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap_err();
         assert_eq!(blocked.code, WorktreeErrorCode::ProcessesActive);
@@ -4676,6 +4991,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: true,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!worktree.exists());
@@ -5148,6 +5464,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!worktree.exists());
@@ -5718,6 +6035,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created_a.workspace_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!path_a.exists());
@@ -5757,6 +6075,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: path.to_string(),
             stop_processes: false,
+            discard_ignored: false,
         }
     }
 
@@ -6184,6 +6503,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: true,
+            discard_ignored: false,
         })
         .unwrap_err();
         assert_eq!(error.code, WorktreeErrorCode::DirtyWorktree);
@@ -6279,6 +6599,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!ext_dir.exists());
@@ -6323,6 +6644,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         lane_integrate::delete_lane_branch_sync(lane_integrate::DeleteLaneBranchArgs {
@@ -6420,6 +6742,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!worktree.exists());
@@ -6620,6 +6943,7 @@ mod tests {
             project_path: path_string(&repo.nested).unwrap(),
             worktree_path: reopened.workspace_path.clone(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
         assert!(!worktree.exists());
@@ -6669,6 +6993,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: path_string(&child).unwrap(),
             stop_processes: false,
+            discard_ignored: false,
         }).is_err());
         assert!(external.is_dir());
 
@@ -6676,6 +7001,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: path_string(&external).unwrap(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap();
 
@@ -6707,6 +7033,7 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: path_string(&external).unwrap(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap_err();
         assert_eq!(blocked.code, WorktreeErrorCode::DirtyWorktree);
@@ -6723,9 +7050,11 @@ mod tests {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: path_string(&external).unwrap(),
             stop_processes: false,
+            discard_ignored: false,
         })
         .unwrap_err();
-        assert_eq!(blocked.code, WorktreeErrorCode::DirtyWorktree);
+        assert_eq!(blocked.code, WorktreeErrorCode::IgnoredFiles);
+        assert!(blocked.detail.unwrap_or_default().contains("ignorato.txt"));
         assert!(ignored.exists(), "nessun file ignorato viene eliminato");
     }
 
@@ -6822,5 +7151,100 @@ mod tests {
         assert_ne!(repo_remote1.container, repo_remote2.container);
         assert!(repo_remote1.container.join("bare_remote.git").exists());
         assert!(repo_remote2.container.join("bare_remote.git").exists());
+    }
+
+    #[test]
+    fn chiusura_rifiuta_ignorati_fuori_allowlist_e_tollera_i_generati() {
+        let repo = repository(true);
+        let created = create_sync(create_args(&repo, "ig02")).unwrap();
+        let worktree = PathBuf::from(&created.worktree_path);
+        fs::write(repo.root.join(".git/info/exclude"), ".env\n").unwrap();
+        let ignored = worktree.join(".env");
+        fs::write(&ignored, "SEGRETO=1\n").unwrap();
+
+        let result = remove_sync(remove_request(&repo, &created.worktree_path));
+        assert!(
+            matches!(&result, Err(error) if error.code == WorktreeErrorCode::IgnoredFiles),
+            "la chiusura della corsia deve rifiutarsi di cancellare un file ignorato non in allowlist, ottenuto {result:?}"
+        );
+        let error = result.unwrap_err();
+        assert!(error.message.contains(".env"));
+        assert_eq!(error.detail.as_deref(), Some(".env"));
+        assert_eq!(
+            fs::read_to_string(&ignored).unwrap(),
+            "SEGRETO=1\n",
+            "il file ignorato deve restare nel worktree"
+        );
+
+        // `packages` non e' rigenerabile quando la voce ignorata e' un file al
+        // suo interno: in un monorepo `packages/app/.env` e' lavoro locale.
+        fs::remove_file(&ignored).unwrap();
+        let nested = worktree.join("packages").join("app").join(".env");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, "SEGRETO=2\n").unwrap();
+        let result = remove_sync(remove_request(&repo, &created.worktree_path));
+        assert!(
+            matches!(&result, Err(error) if error.code == WorktreeErrorCode::IgnoredFiles),
+            "packages/app/.env non e' un output rigenerabile, ottenuto {result:?}"
+        );
+        assert!(nested.exists());
+
+        // Col consenso esplicito il file ignorato viene eliminato con la corsia.
+        let discard = RemoveWorktreeArgs {
+            discard_ignored: true,
+            ..remove_request(&repo, &created.worktree_path)
+        };
+        remove_sync(discard).unwrap();
+        assert!(!worktree.exists());
+
+        // Casse tollerate e cartelle rigenerabili (anche `packages/` intera)
+        // non bloccano la chiusura.
+        let next = create_sync(create_args(&repo, "ig03")).unwrap();
+        let next_worktree = PathBuf::from(&next.worktree_path);
+        fs::write(
+            repo.root.join(".git/info/exclude"),
+            ".DS_Store\n.venv/\nnode_modules/\npackages/\n",
+        )
+        .unwrap();
+        for relative in [
+            ".DS_Store",
+            ".venv/lib/python",
+            "node_modules/pkg/index.js",
+            "packages/app/index.js",
+        ] {
+            let path = next_worktree.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "generato\n").unwrap();
+        }
+        remove_sync(remove_request(&repo, &next.worktree_path)).unwrap();
+        assert!(
+            !next_worktree.exists(),
+            "casse tollerate e cartelle rigenerabili non devono bloccare la chiusura"
+        );
+
+        // Una cartella con `.gitignore` a `*` si dichiara generata; un file
+        // uguale a quello della copia principale non e' una perdita.
+        fs::write(repo.root.join(".git/info/exclude"), "locale.cfg\ntenuta/dato\n").unwrap();
+        fs::write(repo.root.join("locale.cfg"), "uguale\n").unwrap();
+        let last = create_sync(create_args(&repo, "ig04")).unwrap();
+        let last_worktree = PathBuf::from(&last.worktree_path);
+        fs::create_dir_all(last_worktree.join("generata")).unwrap();
+        fs::write(last_worktree.join("generata/.gitignore"), "*\n").unwrap();
+        fs::write(last_worktree.join("generata/messaggi.js"), "x\n").unwrap();
+        fs::write(last_worktree.join("locale.cfg"), "cambiato\n").unwrap();
+        let changed = remove_sync(remove_request(&repo, &last.worktree_path)).unwrap_err();
+        assert_eq!(changed.detail.as_deref(), Some("locale.cfg"));
+        fs::write(last_worktree.join("locale.cfg"), "uguale\n").unwrap();
+        remove_sync(remove_request(&repo, &last.worktree_path)).unwrap();
+        assert!(!last_worktree.exists());
+        assert_eq!(fs::read_to_string(repo.root.join("locale.cfg")).unwrap(), "uguale\n");
+
+        // `*` con `!.gitignore` e' una cartella tenuta dal progetto: blocca.
+        assert!(!{
+            let kept = repo.root.join("tenuta");
+            fs::create_dir_all(&kept).unwrap();
+            fs::write(kept.join(".gitignore"), "*\n!.gitignore\n").unwrap();
+            declares_itself_generated(&repo.root, "tenuta/dato")
+        });
     }
 }

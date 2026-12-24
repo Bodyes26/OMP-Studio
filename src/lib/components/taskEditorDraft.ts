@@ -1,6 +1,7 @@
 import type { ImageContent } from '#lib/agent/wire.ts';
 import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 import { sameFieldValue, type StudioTaskOptions } from '#lib/stores/taskSerialization.ts';
+import { m } from '#lib/paraglide/messages.js';
 
 /** Dati che il composer della chat passa al task preparato (CMP-003/019). */
 export interface TaskSeedData {
@@ -63,8 +64,8 @@ export function copyAttachments(attachments?: readonly ComposerAttachment[]): Co
 
 /**
  * Converte un allegato immagine del composer in `ImageContent` per il task.
- * Solo le immagini sono persistite nel task: video e documenti restano locali
- * finche' si torna alla chat, cosi' non si perde nulla.
+ * Video e documenti non entrano in `images`: si persistono come riferimenti
+ * testuali al loro percorso, come fa gia' la chat all'invio.
  */
 export function imageFromAttachment(attachment: ComposerAttachment): ImageContent | null {
 	if (attachment.kind !== 'image') return null;
@@ -129,6 +130,56 @@ export function taskImagesFromAttachments(attachments: readonly ComposerAttachme
 		if (image) images.push(image);
 	}
 	return images;
+}
+
+/** Percorso persistente di un documento o video, assente per le immagini. */
+function attachmentPath(attachment: ComposerAttachment): string | null {
+	if (attachment.kind === 'image') return null;
+	const path = typeof attachment.path === 'string' ? attachment.path.trim() : '';
+	return path || null;
+}
+
+/**
+ * Allegati non immagine senza un percorso sul disco: non sopravvivono a un
+ * riavvio e non possono essere salvati nel task senza perdere il riferimento.
+ */
+export function unpersistableAttachments(
+	attachments: readonly ComposerAttachment[]
+): ComposerAttachment[] {
+	return attachments.filter((attachment) => attachmentPath(attachment) === null && attachment.kind !== 'image');
+}
+
+/**
+ * Aggiunge al testo i riferimenti ai documenti con percorso, con lo stesso
+ * blocco che il composer usa all'invio in chat (TasksAutomations-01).
+ */
+export function promptWithAttachmentPaths(
+	prompt: string,
+	attachments: readonly ComposerAttachment[]
+): string {
+	const paths = attachments
+		.map(attachmentPath)
+		.filter((path): path is string => path !== null);
+	if (paths.length === 0) return prompt;
+	const block = `${m.chat_v2_composer_attachments_block()}\n${paths.map((path) => `- ${path}`).join('\n')}`;
+	return prompt.trim() ? `${prompt}\n\n${block}` : block;
+}
+
+/**
+ * Contenuto che il task sa davvero conservare: testo utente, immagini valide o
+ * documenti con un percorso persistente. Cio' che non si salva non conta come
+ * contenuto e viene rifiutato prima del salvataggio.
+ */
+export function hasPersistableTaskContent(
+	prompt: string,
+	attachments: readonly ComposerAttachment[]
+): boolean {
+	if (prompt.trim().length > 0) return true;
+	return attachments.some((attachment) =>
+		attachment.kind === 'image'
+			? imageFromAttachment(attachment) !== null
+			: attachmentPath(attachment) !== null
+	);
 }
 
 /**

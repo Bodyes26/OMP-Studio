@@ -111,6 +111,11 @@ export interface QuestionField {
 	options?: Array<{ value: string; label: string; description?: string; recommended?: boolean }>;
 	/** Oltre alle opzioni accetta una risposta scritta. */
 	allowsText?: boolean;
+	/**
+	 * Valore che parte se il campo resta senza risposta (testo precompilato,
+	 * scelta attuale o carte): il client lo mostra prima di inviare (R-AGA-26).
+	 */
+	current?: string | string[];
 }
 
 /** Chi conduce la conversazione, visto dal client che legge (R-AGA-25). */

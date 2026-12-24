@@ -20,6 +20,8 @@ export interface NameUsages {
 	usages: NameUsage[];
 	/** Nomi con altri risultati oltre il tetto. */
 	truncated: string[];
+	/** Vero se la ricerca ha saltato cartelle o file: non si conclude nulla. */
+	incomplete?: boolean;
 }
 
 export interface DeclaredName {
@@ -153,6 +155,7 @@ function introduces(text: string, name: string): boolean {
 export function nameFindings(names: TurnNames, found: NameUsages): NameFindings {
 	const searched = new Set(namesToSearch(names));
 	const truncated = new Set(found.truncated);
+	const incomplete = found.incomplete === true;
 	const byName = new Map<string, { declarations: NameUsage[]; uses: NameUsage[] }>();
 	for (const usage of found.usages) {
 		const group = byName.get(usage.name) ?? { declarations: [], uses: [] };
@@ -164,7 +167,7 @@ export function nameFindings(names: TurnNames, found: NameUsages): NameFindings 
 	for (const entry of names.added) {
 		const group = byName.get(entry.name);
 		// Senza la dichiarazione nel testo il nome e' gia' stato tolto dopo.
-		if (!searched.has(entry.name) || truncated.has(entry.name) || group?.declarations.length !== 1) continue;
+		if (incomplete || !searched.has(entry.name) || truncated.has(entry.name) || group?.declarations.length !== 1) continue;
 		const [at] = group.declarations;
 		// Ricorsione o uso nella stessa riga: la riga e' una sola, conta come dichiarazione.
 		if (group.uses.length === 0) unused.push({ ...entry, path: at.path, line: at.line });
@@ -173,11 +176,11 @@ export function nameFindings(names: TurnNames, found: NameUsages): NameFindings 
 	for (const { name } of names.removed) {
 		const group = byName.get(name);
 		// Una dichiarazione rimasta altrove (anche omonima) spiega gli usi.
-		if (!searched.has(name) || !group || group.declarations.length > 0) continue;
+		if (incomplete || !searched.has(name) || !group || group.declarations.length > 0) continue;
 		const usages = group.uses.filter((usage) => symbolRulesFor(usage.path).length > 0 && !COMMENT_LINE.test(usage.text));
 		// Un omonimo vivo spiega gli altri usi: meglio tacere che accusare a torto.
 		if (group.uses.some((usage) => introduces(usage.text, name))) continue;
 		if (usages.length > 0) dangling.push({ name, usages });
 	}
-	return { unused, dangling, partial: names.added.length + names.removed.length > MAX_NAMES };
+	return { unused, dangling, partial: incomplete || names.added.length + names.removed.length > MAX_NAMES };
 }

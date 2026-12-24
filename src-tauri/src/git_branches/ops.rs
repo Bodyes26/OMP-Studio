@@ -343,6 +343,7 @@ pub(crate) fn delete_branch(
     name: &str,
     force: bool,
     remote: Option<&str>,
+    discard_ignored: bool,
 ) -> Result<BranchDeleteResult, GitOpError> {
     let project = Path::new(project_path);
     let root = repo_root(project)?;
@@ -388,14 +389,29 @@ pub(crate) fn delete_branch(
         .and_then(|info| info.base_ref.clone())
         .or_else(|| info.and_then(|info| info.upstream.clone()))
         .or_else(|| view.default_branch.clone());
-    // La ricevuta di integrazione di Studio (squash/merge_into) e' una prova
-    // esplicita: dopo un merge il ramo non e' un antenato della base.
-    let receipt = info
-        .and_then(|info| info.studio.integrated_commit.as_deref())
-        .is_some();
     let reference_ref = reference
         .as_deref()
         .map(|reference| qualify_ref(&view, reference));
+    // La ricevuta di integrazione di Studio (squash/merge_into) e' una prova
+    // esplicita solo finche' il commit integrato e' ancora contenuto nel
+    // target: un reset o una riscrittura del target la rendono falsa.
+    let receipt_target_ref = info
+        .and_then(|info| {
+            info.studio
+                .integrated_target
+                .as_deref()
+                .or(info.studio.target_branch.as_deref())
+        })
+        .map(|target| qualify_ref(&view, target))
+        .filter(|target| target.starts_with("refs/"))
+        .or_else(|| reference_ref.clone());
+    let receipt = info
+        .and_then(|info| info.studio.integrated_commit.as_deref())
+        .is_some_and(|commit| {
+            receipt_target_ref
+                .as_deref()
+                .is_some_and(|target| is_ancestor(&root, commit, target).unwrap_or(false))
+        });
 
     if !force && !receipt {
         if let (Some(_), Some(reference_ref)) = (reference.as_deref(), reference_ref.as_deref()) {
@@ -430,12 +446,23 @@ pub(crate) fn delete_branch(
         if let Some(operation) = operation_at(&git_dir(Path::new(path))?) {
             return Err(operation_error(operation));
         }
-        crate::projects::worktrees::remove_branch_checkout(project_path, path, name)
-            .map_err(|err| GitOpError {
-                code: GitOpErrorCode::Protected,
-                message: err.message,
-                detail: err.detail,
-            })?;
+        crate::projects::worktrees::remove_branch_checkout(
+            project_path,
+            path,
+            name,
+            discard_ignored,
+        )
+        .map_err(|err| GitOpError {
+            code: if err.code
+                == crate::projects::worktrees::WorktreeErrorCode::IgnoredFiles
+            {
+                GitOpErrorCode::IgnoredFiles
+            } else {
+                GitOpErrorCode::Protected
+            },
+            message: err.message,
+            detail: err.detail,
+        })?;
     }
 
     // Verificato l'integrazione nella base (o presente la ricevuta), `-D` e'
@@ -690,7 +717,8 @@ pub(crate) fn commit(
     // Le esclusioni sono relative alla RADICE del repository, come i percorsi
     // di `git status`; add e reset girano dalla radice cosi' il commit prende
     // tutto il repository, non solo la sottocartella aperta.
-    let excluded = resolve_excludes(&root, exclude);
+    let excluded =
+        super::expand_rename_excludes(&root, &resolve_excludes(&root, exclude));
     let mut add_args: Vec<String> = vec!["add".to_string(), "-A".to_string(), "--".to_string(), ".".to_string()];
     for path in &excluded {
         add_args.push(format!(":(top,exclude,literal){path}"));
@@ -929,24 +957,31 @@ fn abort_args(operation: GitOperation) -> &'static [&'static str] {
     }
 }
 
-/// Oltre questa soglia si legge solo l'inizio del file: un conflitto reale
-/// espone i marcatori nelle prime righe.
-const MAX_CONFLICT_BYTES: u64 = 4 * 1024 * 1024;
-
 fn has_conflict_markers(root: &Path, repo_relative: &str) -> bool {
     let path = root.join(repo_relative);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(file) = std::fs::File::open(&path) else {
         // File sparito: la cancellazione e' una risoluzione valida.
         return false;
     };
-    let limit = bytes.len().min(MAX_CONFLICT_BYTES as usize);
-    bytes[..limit].split(|byte| *byte == b'\n').any(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        line.starts_with(b"<<<<<<<")
-            || line.starts_with(b"=======")
-            || line.starts_with(b">>>>>>>")
-            || line.starts_with(b"|||||||")
-    })
+    // Streaming fino a EOF: un file grande non deve nascondere un conflitto
+    // oltre il primo blocco letto. Solo apertura e chiusura sono marcatori
+    // inequivocabili: `=======` da solo e' anche una sottolineatura Markdown
+    // (setext) che l'utente puo' aver scritto risolvendo il conflitto.
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match std::io::BufRead::read_until(&mut reader, b'\n', &mut line) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+        let content = line.strip_suffix(b"\n").unwrap_or(&line);
+        let content = content.strip_suffix(b"\r").unwrap_or(content);
+        if content.starts_with(b"<<<<<<<") || content.starts_with(b">>>>>>>") {
+            return true;
+        }
+    }
 }
 
 /// Mette in stage solo i conflitti senza marcatori. Restituisce quelli che
@@ -1084,6 +1119,55 @@ pub(crate) fn operation_abort(workspace_path: &str) -> Result<OperationState, Gi
 // Merge (RAM-014)
 // ---------------------------------------------------------------------------
 
+fn worktree_failure(error: crate::projects::worktrees::WorktreeError) -> GitOpError {
+    let code = match error.code {
+        crate::projects::worktrees::WorktreeErrorCode::GitCommandFailed => GitOpErrorCode::Git,
+        _ => GitOpErrorCode::Dirty,
+    };
+    GitOpError {
+        code,
+        message: error.message,
+        detail: error.detail,
+    }
+}
+
+fn rebase_head_name(git_dir: &Path) -> Option<String> {
+    for sub in ["rebase-merge", "rebase-apply"] {
+        if let Ok(text) = std::fs::read_to_string(git_dir.join(sub).join("head-name")) {
+            let name = text.trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// Nessuna mutazione mentre un'operazione Git e' in corso sul ramo target:
+/// un'operazione in una corsia estranea non blocca il merge (RAM-016).
+fn ensure_no_operation_on_target(root: &Path, target: &str) -> Result<(), GitOpError> {
+    let target_ref = format!("refs/heads/{target}");
+    for entry in worktrees(root)? {
+        let dir = match git_dir(&entry.path) {
+            Ok(dir) => dir,
+            Err(_) => continue,
+        };
+        let on_target = entry.branch.as_deref() == Some(target)
+            || rebase_head_name(&dir).as_deref() == Some(target_ref.as_str());
+        if on_target {
+            if let Some(operation) = super::operation_at(&dir) {
+                return Err(operation_error(operation));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_no_ignored_overwrite(root: &Path, old: &str, new: &str) -> Result<(), GitOpError> {
+    crate::projects::worktrees::ensure_no_ignored_overwrite_between(root, old, new)
+        .map_err(worktree_failure)
+}
+
 pub(crate) fn merge_into(
     project_path: &str,
     source: &str,
@@ -1133,6 +1217,7 @@ pub(crate) fn merge_into(
             crate::tr!("Sorgente e destinazione coincidono", "Source and target are the same branch"),
         ));
     }
+    ensure_no_operation_on_target(&root, &target)?;
     let source_tip = rev_parse(&root, &format!("refs/heads/{source}")).ok_or_else(|| {
         GitOpError::new(GitOpErrorCode::Git, crate::tr!("Ramo sorgente illeggibile", "Unreadable source branch"))
     })?;
@@ -1172,6 +1257,10 @@ pub(crate) fn merge_into(
                 ),
             ));
         }
+        if let Some(entry) = checkout.as_ref() {
+            ensure_no_ignored_overwrite(&entry.path, &old_target, &source_tip)?;
+        }
+        ensure_no_operation_on_target(&root, &target)?;
         move_target(&root, &target, &source_tip, &old_target)?;
         if let Some(entry) = checkout.as_ref() {
             if let Err(error) = sync_checkout(&entry.path, &target, &old_target, &source_tip) {
@@ -1183,7 +1272,7 @@ pub(crate) fn merge_into(
             }
             crate::git_state::invalidate(&entry.path);
         }
-        write_receipt(&root, source, &source_tip, &source_tip, "fast_forward")?;
+        write_receipt(&root, source, &source_tip, &source_tip, "fast_forward", &target)?;
         crate::git_state::invalidate(&root);
         return Ok(MergeResult {
             result: MergeOutcome::FastForward,
@@ -1295,6 +1384,10 @@ pub(crate) fn merge_into(
             crate::tr!("Il commit di merge non e' valido", "The merge commit is not valid"),
         ));
     }
+    if let Some(entry) = checkout.as_ref() {
+        ensure_no_ignored_overwrite(&entry.path, &old_target, &new_commit)?;
+    }
+    ensure_no_operation_on_target(&root, &target)?;
     move_target(&root, &target, &new_commit, &old_target)?;
     if let Some(entry) = checkout.as_ref() {
         if let Err(error) = sync_checkout(&entry.path, &target, &old_target, &new_commit) {
@@ -1309,7 +1402,7 @@ pub(crate) fn merge_into(
         crate::git_state::invalidate(&entry.path);
     }
     let strategy = if mode == MergeMode::Squash { "squash" } else { "merge" };
-    write_receipt(&root, source, &new_commit, &source_tip, strategy)?;
+    write_receipt(&root, source, &new_commit, &source_tip, strategy, &target)?;
     crate::git_state::invalidate(&root);
     Ok(MergeResult {
         result: MergeOutcome::Merged,
@@ -1326,11 +1419,13 @@ fn write_receipt(
     commit: &str,
     source_tip: &str,
     strategy: &str,
+    target: &str,
 ) -> Result<(), GitOpError> {
     for (key, value) in [
         ("ompStudioIntegratedCommit", commit),
         ("ompStudioIntegratedSource", source_tip),
         ("ompStudioIntegratedStrategy", strategy),
+        ("ompStudioIntegratedTarget", target),
     ] {
         let full = format!("branch.{branch}.{key}");
         let output = run_git(

@@ -224,16 +224,16 @@ impl Engine {
             if !quota::evaluate(&pa.model, &occ.definition.policy.quota).allowed {
                 return false;
             }
-            // Verifica branch se vincolato
-                            if !occ.definition.branches.is_empty() {
-                                let obs_guard = self.observer.lock();
-                                for t in &occ.targets {
-                                    if let Some(obs) = obs_guard.as_ref() {
-                                        if let Some(curr_br) = obs.current_branch_now(&t.path) {
-                            if !occ.definition.branches.iter().any(|b| b == &curr_br) {
-                                return false;
-                            }
-                        }
+            // Verifica branch se vincolato: un ramo illeggibile non e' un
+            // permesso, quindi il vincolo fallisce chiuso (AUT-022, AUT-032).
+            if !occ.definition.branches.is_empty() {
+                let obs_guard = self.observer.lock();
+                for t in &occ.targets {
+                    let current = obs_guard
+                        .as_ref()
+                        .and_then(|obs| obs.current_branch_now(&t.path));
+                    if !branch_constraint_matches(&occ.definition.branches, current.as_deref()) {
+                        return false;
                     }
                 }
             }
@@ -1451,6 +1451,22 @@ impl Engine {
                 continue;
             }
 
+            // Ultima difesa (AUT-068, AUT-046): una definizione eliminata,
+            // disattivata, archiviata o sospesa non puo' avviare altre
+            // esecuzioni. L'avvio manuale esplicito resta l'eccezione.
+            let definition = self.storage.get_definition(&occ.automation_id);
+            if !dispatch_definition_allows(definition.as_ref(), &occ) {
+                let reason = crate::tr!(
+                    "Automazione disattivata, archiviata o eliminata",
+                    "Automation disabled, archived or deleted"
+                );
+                if interrupt_waiting_executions_in(&mut occ, reason) {
+                    let _ = self.storage.save_occurrence(&occ);
+                    self.emit_changed();
+                }
+                continue;
+            }
+
             let mut occ_changed = false;
 
             for exec_idx in 0..occ.executions.len() {
@@ -1525,17 +1541,20 @@ impl Engine {
 
                         // Verifica branch se specificato: lettura puntuale, le
                         // definizioni senza trigger git non hanno polling (PERF-020).
+                        // Un ramo illeggibile fallisce chiuso (AUT-022, AUT-032).
                         if !occ.definition.branches.is_empty() {
                             let obs_guard = self.observer.lock();
                             let mut branch_mismatch = false;
                             for t in &occ.executions[exec_idx].targets {
-                                if let Some(obs) = obs_guard.as_ref() {
-                                    if let Some(curr_br) = obs.current_branch_now(&t.path) {
-                                        if !occ.definition.branches.iter().any(|b| b == &curr_br) {
-                                            branch_mismatch = true;
-                                            break;
-                                        }
-                                    }
+                                let current = obs_guard
+                                    .as_ref()
+                                    .and_then(|obs| obs.current_branch_now(&t.path));
+                                if !branch_constraint_matches(
+                                    &occ.definition.branches,
+                                    current.as_deref(),
+                                ) {
+                                    branch_mismatch = true;
+                                    break;
                                 }
                             }
                             drop(obs_guard);
@@ -2619,6 +2638,83 @@ fn try_acquire_lock_keys(
     true
 }
 
+/// Un vincolo di ramo ammette l'avvio solo con un ramo leggibile e presente
+/// nell'elenco; l'assenza di lettura non diventa un permesso (AUT-022, AUT-032).
+fn branch_constraint_matches(branches: &[String], current: Option<&str>) -> bool {
+    if branches.is_empty() {
+        return true;
+    }
+    match current {
+        Some(curr) => branches.iter().any(|b| b == curr),
+        None => false,
+    }
+}
+
+/// Un'occorrenza nasce da un avvio manuale esplicito dell'utente (`run_now`):
+/// quello puo' partire anche se la regola non e' abilitata (AUT-068).
+fn occurrence_is_manual_run(occ: &AutomationOccurrence) -> bool {
+    occ.reasons
+        .iter()
+        .any(|event| event.kind == "manual" && event.origin.as_deref() == Some("interactive"))
+}
+
+/// Il dispatch rilegge la definizione: deve esistere ed essere abilitata,
+/// salvo l'avvio manuale esplicito (AUT-068, AUT-046).
+fn dispatch_definition_allows(
+    definition: Option<&AutomationDefinition>,
+    occ: &AutomationOccurrence,
+) -> bool {
+    if occurrence_is_manual_run(occ) {
+        return true;
+    }
+    matches!(definition, Some(def) if def.state == "enabled")
+}
+
+/// Segna come interrotte le esecuzioni in attesa di un'occorrenza, gia'
+/// avviata o meno, fermo restando cio' che e' gia' in corso (AUT-068).
+fn interrupt_waiting_executions_in(occ: &mut AutomationOccurrence, reason: &str) -> bool {
+    let mut changed = false;
+    if occ.state == "waiting" {
+        occ.state = "interrupted".to_string();
+        changed = true;
+    }
+    for exec in &mut occ.executions {
+        if exec.state == "waiting" {
+            exec.state = "interrupted".to_string();
+            exec.reason = Some(reason.to_string());
+            changed = true;
+        }
+    }
+    if changed && !occ.executions.is_empty() {
+        occ.recompute_state();
+    }
+    changed
+}
+
+/// Segna come interrotte le esecuzioni in attesa di tutte le occorrenze di
+/// una definizione disattivata, archiviata o eliminata (AUT-068). Restituisce
+/// gli id delle occorrenze modificate, da salvare. Estratta dal comando
+/// `automations_set_state` per poterla provare senza `AppHandle`.
+pub(crate) fn interrupt_pending_occurrences(
+    runs: &mut [AutomationOccurrence],
+    automation_id: &str,
+) -> Vec<String> {
+    let reason = crate::tr!(
+        "Automazione disattivata, archiviata o eliminata",
+        "Automation disabled, archived or deleted"
+    );
+    let mut changed = Vec::new();
+    for r in runs.iter_mut() {
+        if r.automation_id != automation_id {
+            continue;
+        }
+        if interrupt_waiting_executions_in(r, reason) {
+            changed.push(r.id.clone());
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 fn release_lock_keys(locks: &Mutex<HashMap<String, String>>, keys: &[String]) {
     let mut guard = locks.lock();
@@ -2858,5 +2954,175 @@ mod tests {
             .map(|d| d.id.as_str())
             .collect();
         assert_eq!(ids, ["giusta", "ogni-progetto"]);
+    }
+
+    #[test]
+    fn disattivare_la_regola_annulla_le_esecuzioni_in_attesa() {
+        let execution = |id: &str, state: &str| AutomationExecution {
+            id: id.to_string(),
+            run_id: "run-a".to_string(),
+            targets: Vec::new(),
+            state: state.to_string(),
+            reason: None,
+            started_at: (state == "running").then_some(1),
+            finished_at: None,
+            exit_code: None,
+            model: None,
+            session_id: None,
+            result: None,
+            question: None,
+            output_truncated: false,
+            active_duration_ms: 0,
+            active_since: None,
+            human_deadline: None,
+        };
+        let mut runs = vec![AutomationOccurrence {
+            id: "run-a".to_string(),
+            automation_id: "auto-1".to_string(),
+            revision: 1,
+            name: "auto".to_string(),
+            scheduled_at: 1,
+            created_at: 1,
+            deadline: 0,
+            state: "running".to_string(),
+            reasons: Vec::new(),
+            targets: Vec::new(),
+            executions: vec![
+                execution("exec-a", "running"),
+                execution("exec-b", "waiting"),
+            ],
+            definition: definition("auto-1", "[]", "[]"),
+            acknowledged: false,
+            requires_review: false,
+        }];
+
+        let changed = interrupt_pending_occurrences(&mut runs, "auto-1");
+        assert_eq!(changed, vec!["run-a".to_string()]);
+        assert_eq!(
+            runs[0].executions[0].state, "running",
+            "l'esecuzione gia' attiva resta visibile (AUT-068)"
+        );
+        assert_eq!(
+            runs[0].executions[1].state, "interrupted",
+            "disattivare la regola deve annullare l'esecuzione in attesa dentro un'occorrenza gia' running"
+        );
+        assert!(runs[0].executions[1].reason.is_some());
+    }
+
+    #[test]
+    fn eliminare_la_regola_annulla_occorrenze_ed_esecuzioni_in_attesa() {
+        let mut runs = vec![
+            AutomationOccurrence {
+                id: "run-attesa".to_string(),
+                automation_id: "auto-1".to_string(),
+                revision: 1,
+                name: "auto".to_string(),
+                scheduled_at: 2,
+                created_at: 2,
+                deadline: 0,
+                state: "waiting".to_string(),
+                reasons: Vec::new(),
+                targets: Vec::new(),
+                executions: vec![AutomationExecution {
+                    id: "exec-attesa".to_string(),
+                    run_id: "run-attesa".to_string(),
+                    targets: Vec::new(),
+                    state: "waiting".to_string(),
+                    reason: None,
+                    started_at: None,
+                    finished_at: None,
+                    exit_code: None,
+                    model: None,
+                    session_id: None,
+                    result: None,
+                    question: None,
+                    output_truncated: false,
+                    active_duration_ms: 0,
+                    active_since: None,
+                    human_deadline: None,
+                }],
+                definition: definition("auto-1", "[]", "[]"),
+                acknowledged: false,
+                requires_review: false,
+            },
+            AutomationOccurrence {
+                id: "run-altra".to_string(),
+                automation_id: "auto-2".to_string(),
+                revision: 1,
+                name: "altra".to_string(),
+                scheduled_at: 3,
+                created_at: 3,
+                deadline: 0,
+                state: "waiting".to_string(),
+                reasons: Vec::new(),
+                targets: Vec::new(),
+                executions: Vec::new(),
+                definition: definition("auto-2", "[]", "[]"),
+                acknowledged: false,
+                requires_review: false,
+            },
+        ];
+
+        let changed = interrupt_pending_occurrences(&mut runs, "auto-1");
+        assert_eq!(changed, vec!["run-attesa".to_string()]);
+        assert_eq!(runs[0].state, "interrupted");
+        assert_eq!(runs[0].executions[0].state, "interrupted");
+        assert!(runs[0].executions[0].reason.is_some());
+        assert_eq!(runs[1].state, "waiting", "le occorrenze di altre regole restano");
+    }
+
+    #[test]
+    fn il_dispatch_richiede_una_definizione_attiva_tranne_l_avvio_manuale() {
+        let mut def = definition("auto-1", "[]", "[]");
+        let mut occ = AutomationOccurrence {
+            id: "run-1".to_string(),
+            automation_id: "auto-1".to_string(),
+            revision: 1,
+            name: "auto".to_string(),
+            scheduled_at: 1,
+            created_at: 1,
+            deadline: 0,
+            state: "waiting".to_string(),
+            reasons: Vec::new(),
+            targets: Vec::new(),
+            executions: Vec::new(),
+            definition: def.clone(),
+            acknowledged: false,
+            requires_review: false,
+        };
+        assert!(dispatch_definition_allows(Some(&def), &occ));
+        assert!(!dispatch_definition_allows(None, &occ));
+        def.state = "disabled".to_string();
+        assert!(!dispatch_definition_allows(Some(&def), &occ));
+        def.state = "suspended".to_string();
+        assert!(!dispatch_definition_allows(Some(&def), &occ));
+
+        occ.reasons.push(AutomationEvent {
+            kind: "manual".to_string(),
+            at: 1,
+            project_path: None,
+            paths: Vec::new(),
+            branch: None,
+            commit: None,
+            origin: Some("interactive".to_string()),
+            detail: None,
+        });
+        assert!(
+            dispatch_definition_allows(Some(&def), &occ),
+            "l'avvio manuale esplicito non dipende dallo stato della regola"
+        );
+        assert!(dispatch_definition_allows(None, &occ));
+    }
+
+    #[test]
+    fn il_vincolo_di_ramo_fallisce_chiuso_senza_lettura() {
+        let main = vec!["main".to_string()];
+        assert!(branch_constraint_matches(&main, Some("main")));
+        assert!(!branch_constraint_matches(&main, Some("dev")));
+        assert!(
+            !branch_constraint_matches(&main, None),
+            "un ramo illeggibile non deve ammettere l'esecuzione"
+        );
+        assert!(branch_constraint_matches(&[], None));
     }
 }

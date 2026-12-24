@@ -9,12 +9,14 @@
 	import type { ComposerAttachment } from './AttachmentThumb.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 
-	let { attachments = $bindable(), covered, onMention, onInsert, onError } = $props<{
+	let { attachments = $bindable(), covered, onMention, onInsert, onError, getComposerText } = $props<{
 		attachments: ComposerAttachment[];
 		covered: boolean;
 		onMention: (text: string) => void;
 		onInsert: (id: string | number) => void;
 		onError: (reason: string) => void;
+		/** Testo corrente del composer: l'editor foto lo usa per evidenziare i richiami. */
+		getComposerText?: () => string;
 	}>();
 	let expanded = $state(false);
 	let removed = $state<{ item: ComposerAttachment; at: number } | null>(null);
@@ -48,7 +50,7 @@
 	}
 	export function annotate(id: ComposerAttachment['id']): Promise<void> | undefined {
 		const item = attachments.find((a: ComposerAttachment) => a.id === id);
-		return item && editPhoto(item, updated => update(item, updated), onMention);
+		return item && editPhoto(item, updated => update(item, updated), onMention, { getComposerText });
 	}
 	function close(restoreFocus = false) {
 		const target = restoreFocus ? returnFocus : null;
@@ -93,12 +95,19 @@
 	}
 	function undo() {
 		if (!removed) return;
-		attachments.splice(removed.at, 0, removed.item);
+		const next = attachments.slice();
+		next.splice(removed.at, 0, removed.item);
+		// Riassegnare l'array: il figlio bindable notifica il genitore solo con
+		// una nuova identita', non con mutazioni sul posto (badge e wire testo).
+		attachments = next;
 		removed = null;
 	}
 	function update(original: ComposerAttachment, replacement: ComposerAttachment) {
 		const i = attachments.indexOf(original);
-		if (i >= 0) attachments[i] = { ...replacement, id: original.id };
+		if (i < 0) return;
+		attachments = attachments.map((item: ComposerAttachment, index: number) =>
+			index === i ? { ...replacement, id: original.id } : item
+		);
 	}
 	async function replace() {
 		const file = picker?.files?.[0], original = replacing;
@@ -148,11 +157,12 @@
 				onchange={(e) => {
 					// Un nome svuotato torna a mostrare quello conservato, invece
 					// di restare vuoto fino alla riapertura del popover (D097).
-					item.name = e.currentTarget.value.trim() || item.name;
-					e.currentTarget.value = item.name;
+					const next = e.currentTarget.value.trim() || item.name;
+					e.currentTarget.value = next;
+					if (next !== item.name) update(item, { ...item, name: next });
 				}}
 			/>
-			<button type="button" onclick={() => {close();editPhoto(item, updated => update(item,updated),onMention)}}>{m.cmp_edit_image()}</button>
+			<button type="button" onclick={() => {close();editPhoto(item, updated => update(item,updated),onMention,{getComposerText})}}>{m.cmp_edit_image()}</button>
 			<button type="button" onclick={() => {replacing = item; close(); picker?.click()}}>{m.cmp_replace()}</button>
 		{:else}<span>{item.name}</span>{/if}
 		<button type="button" onclick={() => {close(); void tick().then(() => onInsert(item.id))}}>{m.cmp_mention()}</button>

@@ -285,7 +285,7 @@ function stepFromCall(call: Call): ParsedStep {
 	// Di un elemento preso per numero non si sa che campo sia: nel dubbio si copre.
 	step.hidden =
 		value === '<hidden>' ||
-		(kind === 'fill' && anonymous) ||
+		((kind === 'fill' || kind === 'select') && anonymous) ||
 		SENSITIVE_FIELD.test(step.target ?? '') ||
 		SECRET_VALUE.test(value);
 	if (!step.hidden) step.value = value;

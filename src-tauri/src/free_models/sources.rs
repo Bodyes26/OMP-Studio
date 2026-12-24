@@ -836,6 +836,7 @@ mod tests {
             status: ProviderStatus::Active,
             recommended: None,
             stability: Stability::Rotating,
+            bills_after_trial: None,
             omp: OmpBinding {
                 builtin_id: builtin.map(str::to_string),
                 custom: custom.map(|id| CustomTemplate {
@@ -1156,6 +1157,120 @@ mod tests {
         assert_eq!(
             candidates[1].context_window, None,
             "un selettore sconosciuto resta senza contesto"
+        );
+    }
+
+    fn entry_with_model(model: &ModelDto, provider: &str, source: &str, needs: bool) -> crate::free_models::FreeModelEntry {
+        crate::free_models::FreeModelEntry {
+            candidate: from_omp_model(
+                model,
+                provider,
+                source,
+                FreeBasis::DeclaredZeroPrice,
+                needs,
+            ),
+            first_seen_at: 0,
+            missing_since: None,
+            exclusion: None,
+            probe: Some(crate::free_models::ProbeRecord {
+                outcome: crate::free_models::classify::ProbeOutcome::Ok,
+                detail: String::new(),
+                at: 0,
+                next_after: None,
+                latency_ms: Some(100),
+            }),
+            runtime: crate::free_models::RuntimeHealth::default(),
+        }
+    }
+
+    #[test]
+    fn modello_di_prova_che_fattura_resta_fuori_dal_pool() {
+        let catalog = crate::free_models::catalog::bundled();
+        let alibaba = catalog
+            .provider("alibaba-model-studio")
+            .expect("alibaba-model-studio nel catalogo incluso");
+        assert_eq!(alibaba.stability, Stability::Trial);
+        assert_eq!(alibaba.bills_after_trial, Some(true));
+        assert!(alibaba.bills_after_trial());
+        let Discovery::OmpAllowlist {
+            ids,
+            requires_free_account,
+        } = &alibaba.discovery
+        else {
+            panic!("alibaba-model-studio deve usare l'allowlist di omp");
+        };
+        let model = omp_model("alibaba-model-studio", "qwen3-coder-plus", Some(200_000));
+        assert!(allowlist_matches(ids, &model));
+        let entry = entry_with_model(
+            &model,
+            "alibaba-model-studio",
+            "omp",
+            *requires_free_account,
+        );
+        let settings = crate::free_models::settings::FreeModelsSettings::default();
+        let disabled: HashSet<String> = HashSet::new();
+        let keys: Vec<String> = Vec::new();
+        let plan = crate::free_models::pool::build(
+            &[entry],
+            &crate::free_models::pool::PoolContext {
+                settings: &settings,
+                catalog: &catalog,
+                disabled_providers: &disabled,
+                user_chain_keys: &keys,
+                now_ms: 10_000_000,
+            },
+        );
+        let selector = "alibaba-model-studio/qwen3-coder-plus";
+        assert!(
+            !plan.pool.iter().any(|item| item == selector),
+            "un modello di prova che fattura dopo la quota non deve entrare nel pool: {:?}",
+            plan.statuses.get(selector)
+        );
+        assert_eq!(
+            plan.statuses.get(selector),
+            Some(&crate::free_models::pool::RowStatus::TrialBills)
+        );
+
+        // Cohere ha una chiave di prova che non fattura: con la conferma entra.
+        let cohere = catalog
+            .provider("cohere")
+            .expect("cohere nel catalogo incluso");
+        assert_eq!(cohere.stability, Stability::Trial);
+        assert_eq!(cohere.bills_after_trial, Some(false));
+        assert!(!cohere.bills_after_trial());
+        let Discovery::OmpAllowlist {
+            ids,
+            requires_free_account,
+        } = &cohere.discovery
+        else {
+            panic!("cohere deve usare l'allowlist di omp");
+        };
+        let cohere_model = omp_model("cohere", "command-a-03-2025", Some(200_000));
+        assert!(allowlist_matches(ids, &cohere_model));
+        let cohere_entry = entry_with_model(
+            &cohere_model,
+            "cohere",
+            "omp",
+            *requires_free_account,
+        );
+        let settings = crate::free_models::settings::FreeModelsSettings {
+            confirmed_free_accounts: vec!["cohere".into()],
+            ..Default::default()
+        };
+        let plan = crate::free_models::pool::build(
+            &[cohere_entry],
+            &crate::free_models::pool::PoolContext {
+                settings: &settings,
+                catalog: &catalog,
+                disabled_providers: &disabled,
+                user_chain_keys: &keys,
+                now_ms: 10_000_000,
+            },
+        );
+        assert!(
+            plan.pool.iter().any(|item| item == "cohere/command-a-03-2025"),
+            "la prova che non fattura entra dopo la conferma: {:?}",
+            plan.statuses.get("cohere/command-a-03-2025")
         );
     }
 }

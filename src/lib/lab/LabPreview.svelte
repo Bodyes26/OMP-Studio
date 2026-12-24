@@ -130,6 +130,15 @@
 	const pendingCaptures = new Map<string, (data: CaptureReply | null) => void>();
 	let captureTimer: number | null = null;
 	let captureSeq = 0;
+	// Una cattura superata (nuova richiesta o corsia nascosta) non deve
+	// scrivere ne' annullare il fotogramma di quella che ha vinto.
+	let captureGeneration = 0;
+
+	function cancelPendingCaptures(): void {
+		const resolvers = [...pendingCaptures.values()];
+		pendingCaptures.clear();
+		for (const resolve of resolvers) resolve(null);
+	}
 
 	interface CaptureReply {
 		ok: boolean;
@@ -529,6 +538,8 @@
 		if (!inspectorReady || !iframeEl || !visible || runtime.isViewingHistorical || notes.notes.length === 0) return;
 		const revision = notes.revision;
 		const reqId = `cap-${++captureSeq}`;
+		const generation = ++captureGeneration;
+		cancelPendingCaptures();
 		const { promise, resolve } = Promise.withResolvers<CaptureReply | null>();
 		pendingCaptures.set(reqId, resolve);
 		postToPreview({ type: 'inspect_capture', reqId, maxSide: 1568 });
@@ -536,9 +547,10 @@
 			if (pendingCaptures.delete(reqId)) resolve(null);
 		}, 12_000);
 		const reply = await promise;
-		// Una nota cambiata o la corsia nascosta nel frattempo: la cattura
-		// successiva partira' quando serve, senza pubblicare a scatola chiusa.
-		if (!visible || revision !== notes.revision) return;
+		// Una cattura superata, una nota cambiata o la corsia nascosta nel
+		// frattempo: la cattura successiva partira' quando serve, senza
+		// pubblicare o cancellare un fotogramma valido a scatola chiusa.
+		if (generation !== captureGeneration || !visible || revision !== notes.revision) return;
 		if (!reply || !reply.ok || !reply.dataUrl || !reply.region) {
 			notes.setFrame(null, 'failed', reply?.error ?? m.l10n_lab_remote_capture_no_reply());
 			return;
@@ -563,6 +575,12 @@
 		void runtime.publishSeq;
 		inspectorReady = false;
 		popover = null;
+		captureGeneration += 1;
+		cancelPendingCaptures();
+		if (captureTimer !== null) {
+			window.clearTimeout(captureTimer);
+			captureTimer = null;
+		}
 	});
 
 	// Revisione storica: strumenti spenti, marker nascosti.
@@ -588,15 +606,17 @@
 	// stato. Alla riapertura si riprende da dove si era rimasti.
 	$effect(() => {
 		const isVisible = visible;
-		if (!inspectorReady) return;
-		postToPreview({ type: 'inspect_visibility', visible: isVisible });
 		if (!isVisible) {
+			captureGeneration += 1;
+			cancelPendingCaptures();
 			if (captureTimer !== null) {
 				window.clearTimeout(captureTimer);
 				captureTimer = null;
 			}
-			return;
 		}
+		if (!inspectorReady) return;
+		postToPreview({ type: 'inspect_visibility', visible: isVisible });
+		if (!isVisible) return;
 		untrack(() => {
 			postToPreview({ type: 'inspect_mode', mode: inspectDisabled ? 'off' : inspectMode });
 			syncInspector();
@@ -614,9 +634,9 @@
 	$effect(() => notes.registerCaptureHandler(() => captureFrame()));
 
 	onDestroy(() => {
+		captureGeneration += 1;
+		cancelPendingCaptures();
 		if (captureTimer !== null) window.clearTimeout(captureTimer);
-		for (const resolve of pendingCaptures.values()) resolve(null);
-		pendingCaptures.clear();
 	});
 
 	function handleWindowKeydown(e: KeyboardEvent): void {

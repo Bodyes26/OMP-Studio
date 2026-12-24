@@ -141,9 +141,13 @@ export function buildDraftRecord(
 	const sessionKey = input.sessionKey.trim();
 	if (!sessionKey) throw new Error('sessionKey mancante nella bozza');
 	const now = options.now ?? Date.now();
-	// Una bozza non si sposta di progetto (F2): se l'id appartiene a un altro
-	// progetto si crea una voce nuova invece di sovrascriverla.
-	const owned = existing && existing.projectId === projectId ? existing : null;
+	// Una bozza non si sposta di progetto (F2) ne' di conversazione: se l'id
+	// appartiene a un altro progetto o a una sessione diversa si crea una voce
+	// nuova invece di sovrascriverla.
+	const owned =
+		existing && existing.projectId === projectId && existing.sessionKey === sessionKey
+			? existing
+			: null;
 	const suppliedId = input.id?.trim();
 	const reusableId = existing && !owned ? undefined : suppliedId;
 	const id = owned?.id ?? (reusableId || options.newId || makeDraftId());

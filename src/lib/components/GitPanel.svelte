@@ -58,7 +58,7 @@
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
-	import { IconCheck, IconChevronDown, IconClose, IconMore, IconRefresh } from '#lib/icons.ts';
+	import { IconCheck, IconChevronDown, IconClose, IconMore, IconRefresh, IconWarning } from '#lib/icons.ts';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
@@ -77,11 +77,12 @@
 	import PullChoiceDialog from './git/PullChoiceDialog.svelte';
 	import CreatePrDialog from './git/CreatePrDialog.svelte';
 	import MergeDialog from './git/MergeDialog.svelte';
-	import { primaryAction, type PrimaryKind } from './git/primaryAction.ts';
+	import { primaryAction, prMergeBlock, type PrimaryKind } from './git/primaryAction.ts';
 	import { reasonText, uiError, type UiError } from './git/errorText.ts';
 	import {
 		gitApiFor,
 		isGitOpError,
+		type BranchDeleteResult,
 		type BranchDiff,
 		type BranchOverview,
 		type GitOperation,
@@ -104,6 +105,7 @@
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 	import { confirmDeleteBranchAfterMerge } from '#lib/git/afterMerge.ts';
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
+	import { ignoredFilesFromError, ignoredFilesPreview } from '#lib/lanes/laneCleanup.ts';
 
 	let {
 		projectPath,
@@ -280,6 +282,7 @@
 	let createPrOpen = $state(false);
 	let deleteDialogOpen = $state(false);
 	let deleteRemote = $state(false);
+	let deleteIgnoredFiles = $state<string[]>([]);
 	let publishRemoteOpen = $state(false);
 	let publishRemoteChoice = $state('');
 	let forcePushOpen = $state(false);
@@ -300,6 +303,8 @@
 	let booted = false;
 	let localRequest = 0;
 	let branchToken = 0;
+	let suggestRequest = 0;
+	let prTextRequest = 0;
 	/** Firma dell'ultimo giro completo: un evento `fresh` con la stessa firma
 	 * aggiorna solo i file di lavoro dallo snapshot (PERF-020). */
 	let lastFullSignature: string | null = null;
@@ -421,6 +426,7 @@
 			mergedIntoBase,
 			isDefault,
 			branchIsPrimary,
+			branchTip: current?.tip ?? null,
 			pr,
 			prFlow,
 			prApi: capability?.api ?? false,
@@ -432,6 +438,15 @@
 			action.kind === 'create_pr' || action.kind === 'merge_pr' || action.kind === 'merge_local';
 		if (prLoading && prDependent) return { kind: action.kind, reason: 'running' as const };
 		return action;
+	});
+
+	// Il motivo del pulsante Merge dipende solo dalla PR, anche quando un
+	// file locale rende «Commit» la primaria della colonna (RAM-009).
+	const prMergeReason = $derived.by(() => {
+		const currentPr = pr;
+		if (!currentPr || currentPr.state !== 'open') return null;
+		const block = prMergeBlock(currentPr);
+		return block ? reasonText(block) : null;
 	});
 
 	const commitBlockReason = $derived.by(() => {
@@ -697,6 +712,8 @@
 		if (!observation.changed) return;
 		branchToken += 1;
 		localRequest += 1;
+		suggestRequest += 1;
+		prTextRequest += 1;
 		lastFullSignature = null;
 		const from = observation.from || m.gitcol_detached();
 		const to = observation.to || m.gitcol_detached();
@@ -710,6 +727,22 @@
 		prLoaded = false;
 		capability = null;
 		prError = null;
+		prTitle = '';
+		prBody = '';
+		prTitleTouched = false;
+		prBodyTouched = false;
+		prTextLoading = false;
+		prCreateError = null;
+		prDraft = false;
+		// Il testo scritto a mano segue i file di lavoro, che un cambio di ramo
+		// nella stessa cartella porta con se'; il suggerimento AI invece vale
+		// solo per il ramo di prima.
+		if (!messageTouched) message = '';
+		suggesting = false;
+		autoSuggestKey = '';
+		actionError = null;
+		actionNotice = null;
+		errorDetailOpen = false;
 		excluded = [];
 		hookError = null;
 		incomingOpen = false;
@@ -769,14 +802,19 @@
 
 	async function suggestMessage() {
 		if (suggesting || messageTouched || workingFiles.length === 0) return;
+		const target = projectPath;
+		const token = branchToken;
+		const request = ++suggestRequest;
 		suggesting = true;
 		try {
-			const res = await api.suggestCommitMessage(projectPath, excluded);
+			const res = await api.suggestCommitMessage(target, excluded);
+			if (request !== suggestRequest || token !== branchToken || !sameProject(target)) return;
 			if (!messageTouched && res.message.trim()) message = res.message.trim();
 		} catch (error) {
+			if (request !== suggestRequest || token !== branchToken || !sameProject(target)) return;
 			actionError = uiError(error);
 		} finally {
-			suggesting = false;
+			if (request === suggestRequest) suggesting = false;
 		}
 	}
 
@@ -815,7 +853,8 @@
 			message = '';
 			messageTouched = false;
 			excluded = [];
-			autoSuggestKey = '';
+			// Il prefill non riparte qui: lo snapshot dei file e' ancora quello
+			// precedente al commit e il backend risponderebbe nothing_to_commit.
 			if (!andPush || !targetBranch) return;
 			// Con il remoto avanti il push sarebbe rifiutato: meglio dirlo subito
 			// e lasciare la primaria su Sync.
@@ -1018,7 +1057,6 @@
 	 * tiene il ramo, poi cancella dal percorso canonico. `force` solo dopo un
 	 * merge verificato (squash compreso). */
 	async function deleteBranch() {
-		deleteDialogOpen = false;
 		const target = branchName;
 		const project = projectForPath(projectPath);
 		if (!target || !project || running) return;
@@ -1028,8 +1066,21 @@
 			pr?.state === 'merged' && Boolean(pr.headSha) && pr.headSha === current?.tip;
 		const force = mergedIntoBase || prMergedHere;
 		const remote = deleteRemote ? (defaultRemote?.name ?? null) : null;
+		const discardIgnored = deleteIgnoredFiles.length > 0;
 		await perform('delete', async () => {
-			const result = await deleteBranchFlow(project, target, { force, remote });
+			let result: BranchDeleteResult | null = null;
+			try {
+				result = await deleteBranchFlow(project, target, { force, remote, discardIgnored });
+			} catch (error) {
+				if (isGitOpError(error) && error.code === 'ignored_files') {
+					deleteIgnoredFiles = ignoredFilesFromError(error);
+					return;
+				}
+				throw error;
+			}
+			if (!result) return;
+			deleteIgnoredFiles = [];
+			deleteDialogOpen = false;
 			actionNotice = result.deletedRemote
 				? m.gitcol_branch_deleted_remote({ branch: target })
 				: m.gitcol_branch_deleted({ branch: target });
@@ -1054,17 +1105,31 @@
 	async function loadPrText() {
 		const base = baseRef;
 		if (!branchName || !base || prTextLoading) return;
+		const target = projectPath;
+		const branch = branchName;
+		const token = branchToken;
+		const request = ++prTextRequest;
 		prTextLoading = true;
 		prCreateError = null;
 		try {
-			const text = await api.suggestPrText(projectPath, branchName, base);
+			const text = await api.suggestPrText(target, branch, base);
+			if (
+				request !== prTextRequest ||
+				token !== branchToken ||
+				!sameProject(target) ||
+				branch !== branchName ||
+				base !== baseRef
+			) {
+				return;
+			}
 			// Il testo suggerito non sovrascrive i campi gia' toccati.
 			if (!prTitleTouched) prTitle = text.title;
 			if (!prBodyTouched) prBody = text.body;
 		} catch (error) {
+			if (request !== prTextRequest || token !== branchToken || !sameProject(target)) return;
 			prCreateError = uiError(error).text;
 		} finally {
-			prTextLoading = false;
+			if (request === prTextRequest) prTextLoading = false;
 		}
 	}
 
@@ -1128,8 +1193,17 @@
 		const currentPr = pr;
 		const target = branchName;
 		if (!currentPr || !target || running) return;
+		const block = prMergeBlock(currentPr);
+		if (block) {
+			actionError = { code: 'unknown', text: reasonText(block), detail: null };
+			return;
+		}
 		const merged = await perform('pr_merge', async () => {
 			const result = await api.prMerge(projectPath, currentPr.number, prMergeMethod, currentPr.headSha);
+			if (result.queued) {
+				actionNotice = m.gitcol_pr_queued();
+				return false;
+			}
 			if (!result.merged) {
 				throw { code: 'rejected', message: result.message ?? '' } satisfies GitOpError;
 			}
@@ -1252,6 +1326,7 @@
 		}
 		if (kind === 'delete_branch') {
 			deleteRemote = false;
+			deleteIgnoredFiles = [];
 			deleteDialogOpen = true;
 		}
 	}
@@ -1264,6 +1339,7 @@
 	function openDeleteDialog() {
 		if (!branchName || branchIsPrimary || isDefault) return;
 		deleteRemote = false;
+		deleteIgnoredFiles = [];
 		deleteDialogOpen = true;
 	}
 
@@ -1644,7 +1720,7 @@
 							{pr}
 							busy={running !== null}
 							refreshing={prLoading}
-							mergeReason={primary.kind === 'merge_pr' && primary.reason ? reasonText(primary.reason) : null}
+							mergeReason={prMergeReason}
 							mergeMethod={prMergeMethod}
 							onMerge={() => void mergePr()}
 							onMethod={(method) => (prMergeMethod = method)}
@@ -1909,11 +1985,34 @@
 	open={deleteDialogOpen}
 	title={m.gitcol_delete_title({ branch: branchName })}
 	message={m.gitcol_delete_body({ branch: branchName })}
-	confirmLabel={m.gitcol_delete_confirm()}
+	confirmLabel={deleteIgnoredFiles.length
+		? m.lanestrip_delete_ignored_confirm()
+		: m.gitcol_delete_confirm()}
+	confirmDisabled={running === 'delete'}
 	tone="danger"
 	onConfirm={() => void deleteBranch()}
-	onCancel={() => (deleteDialogOpen = false)}
+	onCancel={() => {
+		deleteIgnoredFiles = [];
+		deleteDialogOpen = false;
+	}}
 >
+	{#if deleteIgnoredFiles.length}
+		{@const ignored = ignoredFilesPreview(deleteIgnoredFiles)}
+		<div class="branch-dialog-warn" role="alert">
+			<IconWarning />
+			<span>{m.lanestrip_delete_ignored_warning()}</span>
+		</div>
+		<ul class="ignored-files-list">
+			{#each ignored.shown as file (file)}
+				<li title={file}>{file}</li>
+			{/each}
+		</ul>
+		{#if ignored.more > 0}
+			<p class="branch-dialog-hint">
+				{m.lanestrip_delete_ignored_more({ count: ignored.more })}
+			</p>
+		{/if}
+	{/if}
 	{#if defaultRemote}
 		<label class="delete-remote">
 			<input type="checkbox" bind:checked={deleteRemote} />
@@ -2607,6 +2706,27 @@
 
 	.branch-commit .commit-subject {
 		font-size: var(--text-meta);
+		color: var(--ink-muted);
+	}
+
+	.branch-dialog-warn {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-2);
+		margin: 0;
+		color: var(--danger);
+		font-size: var(--text-body);
+	}
+	.branch-dialog-warn :global(svg) {
+		width: 14px;
+		height: 14px;
+		flex-shrink: 0;
+		margin-top: 2px;
+	}
+	.ignored-files-list {
+		margin: 0;
+		padding-left: 18px;
+		font-size: var(--text-caption);
 		color: var(--ink-muted);
 	}
 

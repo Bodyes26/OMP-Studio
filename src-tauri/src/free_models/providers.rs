@@ -405,7 +405,15 @@ fn desired_models(
         if !known.contains(model.id.as_str()) {
             desired.push(model.clone());
         } else if let Some(entry) = eligible.remove(model.id.as_str()) {
-            desired.push(model_from_entry(entry));
+            // Aggiorna solo cio' che la scoperta conosce: input, maxTokens e
+            // ragionamento scelti dall'utente (o scritti a mano) restano.
+            let mut updated = model.clone();
+            updated.name = entry.candidate.name.clone();
+            updated.context_window = entry.candidate.context_window.or(model.context_window);
+            if updated.input.is_none() {
+                updated.input = model_from_entry(entry).input;
+            }
+            desired.push(updated);
         }
     }
     let mut added: Vec<&FreeModelEntry> = eligible.into_values().collect();
@@ -475,6 +483,7 @@ mod tests {
             status,
             recommended: None,
             stability: Stability::Rotating,
+            bills_after_trial: None,
             omp: OmpBinding {
                 builtin_id: builtin.map(str::to_string),
                 custom: custom.map(|id| CustomTemplate {
@@ -646,6 +655,29 @@ mod tests {
         assert_eq!(desired[1].name, "Pagato");
         assert_eq!(desired[2].id, "b-free");
         assert_eq!(desired[3].context_window, None);
+    }
+
+    #[test]
+    fn aggiornamento_conserva_input_capacita_e_ragionamento() {
+        let existing = vec![CustomModelDef {
+            id: "glm-5.3".to_string(),
+            name: "GLM vecchio".to_string(),
+            context_window: Some(128_000),
+            max_tokens: Some(8192),
+            reasoning: Some(true),
+            input: Some(vec!["text".to_string(), "image".to_string()]),
+        }];
+        let entries = vec![entry("free-ai/glm-5.3", "GLM 5.3", Some(200_000))];
+        let desired = desired_models("free-ai", &existing, &entries);
+        assert_eq!(desired.len(), 1);
+        assert_eq!(desired[0].name, "GLM 5.3");
+        assert_eq!(desired[0].context_window, Some(200_000));
+        assert_eq!(
+            desired[0].input,
+            Some(vec!["text".to_string(), "image".to_string()])
+        );
+        assert_eq!(desired[0].max_tokens, Some(8192));
+        assert_eq!(desired[0].reasoning, Some(true));
     }
 
     #[test]

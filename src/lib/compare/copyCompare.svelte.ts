@@ -39,8 +39,9 @@ function copyInfoOf(
 		local: machineId === LOCAL_MACHINE,
 		online: machineId === LOCAL_MACHINE || Boolean(provenance(project).copies.find((copy) => copy.project.id === project.id)?.online),
 		projectPath,
-		// Solo l'editor montato in questa finestra conosce i buffer non salvati.
-		dirtyFiles: active || projectPath ? getDirtyFilesForProject(projectPath) : []
+		// Solo l'editor montato in questa finestra conosce i buffer non salvati;
+		// il registro e' diviso per macchina, quindi va chiesta quella della copia (R-MI-97).
+		dirtyFiles: active || projectPath ? getDirtyFilesForProject(projectPath, machineId) : []
 	};
 }
 

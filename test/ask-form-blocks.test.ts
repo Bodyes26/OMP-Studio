@@ -219,6 +219,19 @@ describe('modello ask: chiarimenti e note delle carte nella risposta', () => {
 		assert.deepEqual({ ...submission.clarifications }, { mode: 'Perche B richiede una migrazione?' });
 	});
 
+	it('un chiarimento su un campo con ripiego nascosto non invia il ripiego', () => {
+		const form = model({
+			fields: [choice('mode', ['a', 'b'])],
+			hidden: [['mode', 'none']]
+		});
+		const draft = createAskFormDraft(request(form));
+		draft.data.mode = 'a';
+		draft.clarifications = { mode: 'Che cosa comporta?' };
+		const submission = buildAskFormSubmission(form, draft, 'submit');
+		assert.equal(submission.data.mode, undefined);
+		assert.deepEqual({ ...submission.clarifications }, { mode: 'Che cosa comporta?' });
+	});
+
 	it('una chiave di chiarimento vuota non diventa ne risposta ne chiarimento', () => {
 		const form = model({ fields: [choice('mode', ['a', 'b'])] });
 		const draft = createAskFormDraft(request(form));

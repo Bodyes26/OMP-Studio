@@ -5,11 +5,10 @@
 //! deve poter credere che la ricerca sia arrivata in fondo.
 
 use super::{
-    canonical_project_base, is_excluded_search_dir, is_git_worktree, is_valid_text_file,
-    path_has_excluded_component,
+    canonical_project_base, is_excluded_search_dir, is_git_worktree, path_has_excluded_component,
 };
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -19,6 +18,30 @@ const MAX_NAMES: usize = 60;
 const MAX_USAGES_PER_NAME: usize = 500;
 const MAX_TEXT_CHARS: usize = 300;
 const DEADLINE: Duration = Duration::from_secs(15);
+const MAX_SEARCH_FILE_SIZE: u64 = 1024 * 1024;
+
+/// EDC-004: la lista nera della ricerca contenuti esclude anche `packages`,
+/// che nei monorepo e' codice del progetto. Senza Git si escludono solo le
+/// cartelle generate o di strumenti, che non rendono incompleto l'elenco.
+const IGNORED_USAGE_DIRS: &[&str] = &[
+    ".git", "node_modules", "bin", "obj", ".vs", "target", ".idea", ".svelte-kit", ".next",
+    ".nuxt", "dist", "build", ".cache",
+];
+
+fn is_ignored_usage_dir(name: &str) -> bool {
+    IGNORED_USAGE_DIRS
+        .iter()
+        .any(|dir| dir.eq_ignore_ascii_case(name))
+}
+
+/// Un percorso escluso che non e' una cartella generata nota (es. `packages`)
+/// e' codice del progetto saltato: l'elenco dei risultati e' incompleto.
+fn has_non_generated_excluded_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy();
+        is_excluded_search_dir(&name) && !is_ignored_usage_dir(&name)
+    })
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct SymbolUsage {
@@ -31,8 +54,10 @@ pub struct SymbolUsage {
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SymbolUsages {
     pub usages: Vec<SymbolUsage>,
-    /// Nomi con altri risultati oltre il tetto.
+    /// Nomi con altri risultati oltre il tetto o con file/cartelle saltati.
     pub truncated: Vec<String>,
+    /// Vero se la ricerca ha saltato cartelle o file (EDC-004).
+    pub incomplete: bool,
 }
 
 fn is_word(c: char) -> bool {
@@ -90,6 +115,15 @@ impl<'a> Collector<'a> {
     }
 }
 
+fn mark_incomplete(collector: &mut Collector, names: &[String]) {
+    collector.found.incomplete = true;
+    for name in names {
+        if !collector.found.truncated.iter().any(|existing| existing == name) {
+            collector.found.truncated.push(name.clone());
+        }
+    }
+}
+
 fn interrupted() -> String {
     crate::tr!(
         "La ricerca nel progetto non è arrivata in fondo.".to_string(),
@@ -98,7 +132,12 @@ fn interrupted() -> String {
 }
 
 /// Righe `percorso NUL numero sep testo`: con `-z` i percorsi restano grezzi.
-fn collect_git_output(output: &[u8], collector: &mut Collector) {
+fn collect_git_output(
+    output: &[u8],
+    collector: &mut Collector,
+    tracked: &HashSet<String>,
+) -> bool {
+    let mut skipped = false;
     for record in output.split(|byte| *byte == b'\n') {
         let Some(nul) = record.iter().position(|byte| *byte == 0) else {
             continue;
@@ -109,14 +148,47 @@ fn collect_git_output(output: &[u8], collector: &mut Collector) {
         let Ok(line) = String::from_utf8_lossy(&rest[..digits]).parse::<usize>() else {
             continue;
         };
-        if path_has_excluded_component(Path::new(&path)) || digits >= rest.len() {
+        if digits >= rest.len() {
+            continue;
+        }
+        // Le cartelle generate restano escluse solo se non sono tracciate:
+        // `packages/` e simili vanno cercati quando Git li conosce (EDC-004).
+        // Saltare una cartella generata non rende incompleto l'elenco; un
+        // percorso del progetto escluso si'.
+        if path_has_excluded_component(Path::new(&path)) && !tracked.contains(&path) {
+            if has_non_generated_excluded_component(Path::new(&path)) {
+                skipped = true;
+            }
             continue;
         }
         collector.add(&path, line, &String::from_utf8_lossy(&rest[digits + 1..]));
     }
+    skipped
+}
+
+async fn tracked_paths(base: &Path, deadline: Duration) -> Result<HashSet<String>, String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.current_dir(base);
+    cmd.args(["ls-files", "-z"]);
+    crate::git_env::sanitize_async(&mut cmd);
+    cmd.kill_on_drop(true);
+    let output = tokio::time::timeout(deadline, cmd.output())
+        .await
+        .map_err(|_| interrupted())?
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).replace('\\', "/"))
+        .collect())
 }
 
 async fn search_git(base: &Path, names: &[String], deadline: Duration) -> Result<SymbolUsages, String> {
+    let tracked = tracked_paths(base, deadline).await?;
     let mut cmd = tokio::process::Command::new("git");
     cmd.current_dir(base);
     cmd.args(["-c", "grep.fullName=false", "grep", "--untracked", "-I", "-n", "-z"]);
@@ -136,34 +208,99 @@ async fn search_git(base: &Path, names: &[String], deadline: Duration) -> Result
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let mut collector = Collector::new(names);
-    collect_git_output(&output.stdout, &mut collector);
+    if collect_git_output(&output.stdout, &mut collector, &tracked) {
+        mark_incomplete(&mut collector, names);
+    }
     Ok(collector.finish())
+}
+
+enum FileContent {
+    Text(String),
+    Binary,
+    Skipped,
+}
+
+fn read_file_for_usages(path: &Path, canonical_base: &Path) -> FileContent {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return FileContent::Skipped;
+    };
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return FileContent::Skipped;
+    }
+    if meta.len() > MAX_SEARCH_FILE_SIZE {
+        return FileContent::Skipped;
+    }
+    let Ok(canonical) = path.canonicalize() else {
+        return FileContent::Skipped;
+    };
+    if !canonical.starts_with(canonical_base) {
+        return FileContent::Skipped;
+    }
+    let Ok(bytes) = fs::read(&canonical) else {
+        return FileContent::Skipped;
+    };
+    if bytes.contains(&0) {
+        return FileContent::Binary;
+    }
+    FileContent::Text(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn search_folder(base: &Path, names: &[String], deadline: Duration) -> Result<SymbolUsages, String> {
     let started = Instant::now();
     let mut collector = Collector::new(names);
     let mut stack = vec![(base.to_path_buf(), String::new())];
+    let mut skipped = false;
     while let Some((dir, rel)) = stack.pop() {
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if started.elapsed() >= deadline {
+            return Err(interrupted());
+        }
+        // Solo la radice illeggibile interrompe la ricerca: una sottocartella
+        // del progetto che non si puo' aprire viene saltata e l'elenco lo dice.
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                if rel.is_empty() {
+                    return Err(interrupted());
+                }
+                skipped = true;
+                continue;
+            }
+        };
+        for entry in entries {
             if started.elapsed() >= deadline {
                 return Err(interrupted());
             }
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(entry) = entry else {
+                skipped = true;
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                skipped = true;
+                continue;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if kind.is_dir() {
-                if !is_excluded_search_dir(&name) {
+                // Le cartelle generate non rendono incompleto l'elenco: lo
+                // sarebbero per ogni progetto con `node_modules` o `target`.
+                if !is_ignored_usage_dir(&name) {
                     stack.push((entry.path(), path));
                 }
             } else if kind.is_file() {
-                if let Some((_, text)) = is_valid_text_file(&entry.path(), base) {
-                    for (index, line) in text.lines().enumerate() {
-                        collector.add(&path, index + 1, line);
+                match read_file_for_usages(&entry.path(), base) {
+                    FileContent::Text(text) => {
+                        for (index, line) in text.lines().enumerate() {
+                            collector.add(&path, index + 1, line);
+                        }
                     }
+                    FileContent::Binary => {}
+                    FileContent::Skipped => skipped = true,
                 }
             }
         }
+    }
+    if skipped {
+        mark_incomplete(&mut collector, names);
     }
     Ok(collector.finish())
 }

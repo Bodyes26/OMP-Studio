@@ -66,9 +66,11 @@
 			<span class="summary-state">
 				{history.state === 'timed-out'
 					? m.chat_v2_ask_timed_out()
-					: history.answers.every((item) => item.kind === 'decided')
-						? m.chat_v2_ask_decide_active()
-						: m.chat_v2_ask_answer_given()}
+					: history.clarificationOnly
+						? m.chat_v2_ask_clarification_given()
+						: history.answers.every((item) => item.kind === 'decided')
+							? m.chat_v2_ask_decide_active()
+							: m.chat_v2_ask_answer_given()}
 			</span>
 			<span class="chevron"><IconChevronRight aria-hidden="true" /></span>
 		</summary>

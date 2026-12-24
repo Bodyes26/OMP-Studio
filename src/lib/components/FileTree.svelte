@@ -44,6 +44,7 @@
 	} from '#lib/icons.ts';
 	import { copyCompare } from '#lib/compare/copyCompare.svelte.ts';
 	import { openTraySendProjectFile } from '#lib/tray/trayActions.svelte.ts';
+	import { getDirtyFilesForProject } from '#lib/editorActivity.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import { branchDiffStore } from '#lib/git/branchDiff.svelte.ts';
 	import { buildDirStatusMap, remapRepoPaths } from '#lib/git/branchDiffTree.ts';
@@ -71,7 +72,7 @@
 		setSize = 1,
 		onFileSelect,
 		onFileDiff,
-		dirtyFilePaths = [],
+		dirtyFilePaths,
 		onPathRenamed,
 		onPathTrashed
 	} = $props<{
@@ -408,19 +409,28 @@
 				break;
 		}
 	}
+	// Le protezioni delle righe leggono il registro condiviso dei file sporchi:
+	// l'ultimo Editor montato non e' l'unica fonte quando la superficie e'
+	// anteprima o diagramma (EditorShell-09). Il prop resta per i chiamanti
+	// che passano gia' la lista.
+	const activeDirtyPaths = $derived(
+		dirtyFilePaths ?? getDirtyFilesForProject(projectPath, backend.machine)
+	);
+
 	// Verifica se il file o un discendente ha modifiche non salvate
 	function isDirtyOrHasDirtyChildren(targetRel: string, isDirectory: boolean): boolean {
-		if (dirtyFilePaths.length === 0) return false;
+		const paths = activeDirtyPaths;
+		if (paths.length === 0) return false;
 		const normalize = (path: string) => {
 			const normalized = path.replace(/\\/g, '/');
 			return isWindows ? normalized.toLowerCase() : normalized;
 		};
 		const normTarget = normalize(targetRel);
 		if (!isDirectory) {
-			return dirtyFilePaths.some((path: string) => normalize(path) === normTarget);
+			return paths.some((path: string) => normalize(path) === normTarget);
 		}
 		const prefix = normTarget === '' ? '' : (normTarget.endsWith('/') ? normTarget : `${normTarget}/`);
-		return dirtyFilePaths.some((path: string) => {
+		return paths.some((path: string) => {
 			const normalized = normalize(path);
 			return prefix === '' || normalized === normTarget || normalized.startsWith(prefix);
 		});
@@ -1742,7 +1752,7 @@
 								setSize={entries.length}
 								onFileSelect={onFileSelect}
 								onFileDiff={onFileDiff}
-								dirtyFilePaths={dirtyFilePaths}
+								dirtyFilePaths={activeDirtyPaths}
 								onPathRenamed={onPathRenamed}
 								onPathTrashed={onPathTrashed}
 							/>

@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatVersion } from '../src/lib/utils/version.ts';
-import { getNightlyVersion, nextNightlyNumber, normalizeBuildId, publishedNightlyVersion } from '../scripts/nightly-version.mjs';
+import {
+	getNightlyVersion,
+	nextNightlyNumber,
+	nightlyPublishConflict,
+	normalizeBuildId,
+	publishedNightlyManifest,
+	publishedNightlyVersion
+} from '../scripts/nightly-version.mjs';
 
 describe('Formattazione versioni Studio (formatVersion)', () => {
 	it('formatta versioni stabili standard', () => {
@@ -131,9 +138,79 @@ describe('Generazione versione nightly (getNightlyVersion)', () => {
 		assert.throws(() => publishedNightlyVersion(fail('could not connect to api.github.com')));
 	});
 
+	it('legge versione e commit del manifest pubblicato per id', () => {
+		const replies = ['42\n', '7\n', '{"version":"1.12.0-nightly.4","commit":"abc123"}'];
+		assert.deepEqual(publishedNightlyManifest(() => replies.shift()!), {
+			version: '1.12.0-nightly.4',
+			commit: 'abc123'
+		});
+	});
+
 	it('rifiuta build-id non numerici o non positivi', () => {
 		assert.throws(() => getNightlyVersion('invalid'));
 		assert.throws(() => getNightlyVersion('0'));
 		assert.throws(() => getNightlyVersion('-5'));
+	});
+});
+
+describe('Pubblicazione Nightly: numero e commit ricontrollati (NLC-009)', () => {
+	const commit = 'c'.repeat(40);
+	const other = 'd'.repeat(40);
+	const base = {
+		expectedVersion: '1.12.0-nightly.5',
+		expectedCommit: commit,
+		initialPublished: { version: '1.12.0-nightly.4', commit: other },
+		published: { version: '1.12.0-nightly.4', commit: other },
+		tagCommit: other,
+		tagIsAncestor: true
+	};
+
+	it('lascia pubblicare quando nulla e cambiato e il tag e indietro', () => {
+		assert.equal(nightlyPublishConflict(base), null);
+	});
+
+	it('si ferma se qualcuno ha pubblicato durante la build', () => {
+		const conflict = nightlyPublishConflict({
+			...base,
+			published: { version: '1.12.0-nightly.5', commit: commit }
+		});
+		assert.match(conflict ?? '', /cambiata durante la build/);
+	});
+
+	it('accetta il completamento della stessa versione sullo stesso commit', () => {
+		const published = { version: '1.12.0-nightly.4', commit: other };
+		assert.equal(nightlyPublishConflict({
+			...base,
+			expectedVersion: '1.12.0-nightly.4',
+			expectedCommit: other,
+			initialPublished: published,
+			published
+		}), null);
+	});
+
+	it('rifiuta la stessa versione su un altro commit e una pubblicazione piu recente', () => {
+		const sameNumber = nightlyPublishConflict({
+			...base,
+			expectedVersion: '1.12.0-nightly.4',
+			expectedCommit: commit,
+			tagIsAncestor: false
+		});
+		assert.match(sameNumber ?? '', /gia' pubblicata sul commit/);
+
+		const newer = nightlyPublishConflict({
+			...base,
+			initialPublished: { version: '1.12.0-nightly.6', commit: other },
+			published: { version: '1.12.0-nightly.6', commit: other }
+		});
+		assert.match(newer ?? '', /piu' nuova/);
+	});
+
+	it('non sposta il tag nightly all indietro', () => {
+		const conflict = nightlyPublishConflict({
+			...base,
+			tagCommit: 'e'.repeat(40),
+			tagIsAncestor: false
+		});
+		assert.match(conflict ?? '', /non si sposta all'indietro/);
 	});
 });

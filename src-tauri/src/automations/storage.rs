@@ -6,6 +6,48 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Converte una riga di `occurrences` nell'occorrenza corrispondente; le
+/// esecuzioni si leggono a parte con una sola query per gruppo di run.
+fn occurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationOccurrence> {
+    let id: String = row.get(0)?;
+    let automation_id: String = row.get(1)?;
+    let revision: i64 = row.get(2)?;
+    let name: String = row.get(3)?;
+    let scheduled_at: i64 = row.get(4)?;
+    let created_at: i64 = row.get(5)?;
+    let deadline: i64 = row.get(6)?;
+    let state: String = row.get(7)?;
+    let acknowledged: i32 = row.get(8)?;
+    let requires_review: i32 = row.get(9)?;
+    let reasons_json: String = row.get(10)?;
+    let targets_json: String = row.get(11)?;
+    let def_json: String = row.get(12)?;
+
+    let reasons = serde_json::from_str::<Vec<AutomationEvent>>(&reasons_json).unwrap_or_default();
+    let targets =
+        serde_json::from_str::<Vec<ResolvedAutomationTarget>>(&targets_json).unwrap_or_default();
+    let definition = serde_json::from_str::<AutomationDefinition>(&def_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+
+    Ok(AutomationOccurrence {
+        id,
+        automation_id,
+        revision: revision as u64,
+        name,
+        scheduled_at,
+        created_at,
+        deadline,
+        state,
+        reasons,
+        targets,
+        executions: Vec::new(),
+        definition,
+        acknowledged: acknowledged != 0,
+        requires_review: requires_review != 0,
+    })
+}
+
 pub struct Storage {
     conn: Arc<Mutex<Connection>>,
     outputs_dir: PathBuf,
@@ -608,51 +650,7 @@ impl Storage {
             ))?;
 
         let rows = stmt
-            .query_map(params![limit as i64], |row| {
-                let id: String = row.get(0)?;
-                let automation_id: String = row.get(1)?;
-                let revision: i64 = row.get(2)?;
-                let name: String = row.get(3)?;
-                let scheduled_at: i64 = row.get(4)?;
-                let created_at: i64 = row.get(5)?;
-                let deadline: i64 = row.get(6)?;
-                let state: String = row.get(7)?;
-                let acknowledged: i32 = row.get(8)?;
-                let requires_review: i32 = row.get(9)?;
-                let reasons_json: String = row.get(10)?;
-                let targets_json: String = row.get(11)?;
-                let def_json: String = row.get(12)?;
-
-                let reasons =
-                    serde_json::from_str::<Vec<AutomationEvent>>(&reasons_json).unwrap_or_default();
-                let targets = serde_json::from_str::<Vec<ResolvedAutomationTarget>>(&targets_json)
-                    .unwrap_or_default();
-                let definition =
-                    serde_json::from_str::<AutomationDefinition>(&def_json).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            12,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?;
-
-                Ok(AutomationOccurrence {
-                    id,
-                    automation_id,
-                    revision: revision as u64,
-                    name,
-                    scheduled_at,
-                    created_at,
-                    deadline,
-                    state,
-                    reasons,
-                    targets,
-                    executions: Vec::new(),
-                    definition,
-                    acknowledged: acknowledged != 0,
-                    requires_review: requires_review != 0,
-                })
-            })
+            .query_map(params![limit as i64], occurrence_from_row)
             .map_err(|e| {
                 crate::tr!(
                     format!("Errore query occorrenze: {}", e),
@@ -674,6 +672,46 @@ impl Storage {
             }
         }
 
+        Ok(occurrences)
+    }
+
+    /// Tutte le occorrenze di una definizione, senza il tetto di 50: la
+    /// disattivazione o l'eliminazione deve poter annullare ogni pendente
+    /// (AUT-068), anche quando le occorrenze recenti sono molte.
+    pub fn get_occurrences_for_automation(
+        &self,
+        automation_id: &str,
+    ) -> Result<Vec<AutomationOccurrence>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, automation_id, revision, name, scheduled_at, created_at, deadline, state, acknowledged, requires_review, reasons_json, targets_json, definition_json
+                 FROM occurrences WHERE automation_id = ?1 ORDER BY scheduled_at DESC, created_at DESC",
+            )
+            .map_err(|e| crate::tr!(
+                format!("Errore prepare query occorrenze: {}", e),
+                format!("Occurrences query preparation error: {}", e)
+            ))?;
+
+        let rows = stmt
+            .query_map(params![automation_id], occurrence_from_row)
+            .map_err(|e| {
+                crate::tr!(
+                    format!("Errore query occorrenze: {}", e),
+                    format!("Occurrences query error: {}", e)
+                )
+            })?;
+
+        let mut occurrences: Vec<AutomationOccurrence> = rows.flatten().collect();
+        if !occurrences.is_empty() {
+            let run_ids: Vec<&str> = occurrences.iter().map(|occ| occ.id.as_str()).collect();
+            let mut by_run = self.get_executions_for_runs_locked(&conn, &run_ids);
+            for occ in &mut occurrences {
+                if let Some(executions) = by_run.remove(&occ.id) {
+                    occ.executions = executions;
+                }
+            }
+        }
         Ok(occurrences)
     }
 
@@ -1683,6 +1721,35 @@ mod tests {
                 altro => panic!("occorrenza inattesa: {altro}"),
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Le occorrenze di una regola si leggono tutte anche quando altre
+    /// occorrenze recenti superano il tetto di 50 (TasksAutomations-02).
+    #[test]
+    fn le_occorrenze_di_una_regola_si_leggono_senza_limite() {
+        let (storage, dir) = temp_storage("occorrenze-per-regola");
+        for index in 0..60 {
+            let mut other = occurrence(&format!("altra-{index}"), Vec::new());
+            other.scheduled_at = 1_000 + index;
+            storage.save_occurrence(&other).unwrap();
+        }
+        let mut target = occurrence("attesa", Vec::new());
+        target.automation_id = "auto-attesa".to_string();
+        target.state = "waiting".to_string();
+        target.scheduled_at = 1;
+        storage.save_occurrence(&target).unwrap();
+
+        let recent = storage.get_occurrences(50).unwrap();
+        assert!(
+            recent.iter().all(|occ| occ.id != "attesa"),
+            "il limite globale da 50 non contiene l'occorrenza della regola"
+        );
+        let all = storage
+            .get_occurrences_for_automation("auto-attesa")
+            .unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "attesa");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

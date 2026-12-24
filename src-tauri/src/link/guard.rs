@@ -36,6 +36,14 @@ pub(crate) struct ExecutionClaim {
     pub machine_id: String,
     #[serde(default)]
     pub machine_name: Option<String>,
+    /// Macchina della finestra che ha pubblicato il reclamo: chi lo riceve
+    /// non puo' spacciarlo per proprio, e la sua risposta non cancella
+    /// quelli pubblicati da un'altra finestra.
+    #[serde(default)]
+    pub publisher: Option<String>,
+    /// Scadenza della prenotazione (ms epoch): un lavoro vivo non la porta.
+    #[serde(default)]
+    pub lease_until: Option<i64>,
     #[serde(default)]
     pub lane_id: Option<String>,
     #[serde(default)]
@@ -165,8 +173,10 @@ fn snapshot_of(inner: &Inner, revision: u64) -> GuardSnapshot {
             .then(a.machine_id.cmp(&b.machine_id))
             .then(a.id.cmp(&b.id))
     });
-    // Un id ripetuto (stesso reclamo rimbalzato) vale una volta sola.
-    claims.dedup_by(|a, b| a.id == b.id);
+    // Un id ripetuto (stesso lavoro pubblicato da due finestre) vale una
+    // volta sola, anche se gli istanti di partenza differiscono.
+    let mut seen = std::collections::HashSet::new();
+    claims.retain(|claim| seen.insert(claim.id.clone()));
     let mut choices: Vec<ExecutionChoice> = inner.choices.values().cloned().collect();
     choices.sort_by(|a, b| a.key.cmp(&b.key).then(a.execution_id.cmp(&b.execution_id)));
     GuardSnapshot { revision, claims, choices }
@@ -184,7 +194,7 @@ impl ExecutionGuard {
 
     /// Azione locale della finestra proprietaria: `sync` (reclami locali
     /// completi, scelte note), `choose` (una scelta) o `state`.
-    pub(crate) fn apply_local(&self, action: &Value) -> Result<GuardSnapshot, String> {
+    pub(crate) fn apply_local(&self, publisher: &str, action: &Value) -> Result<GuardSnapshot, String> {
         let op = action.get("op").and_then(Value::as_str).unwrap_or("state");
         match op {
             "state" => Ok(self.snapshot()),
@@ -192,7 +202,10 @@ impl ExecutionGuard {
                 let claims = action.get("claims").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
                 let claims: Vec<ExecutionClaim> = serde_json::from_value(claims)
                     .map_err(|error| format!("Invalid guard claims: {error}"))?;
-                let claims = sanitize_claims(claims)?;
+                let mut claims = sanitize_claims(claims)?;
+                let publisher: String = publisher.trim().chars().take(MAX_TEXT).collect();
+                if publisher.is_empty() { return Err("Missing publisher".into()); }
+                for claim in &mut claims { claim.publisher = Some(publisher.clone()); }
                 let incoming_choices: Vec<ExecutionChoice> = action
                     .get("choices")
                     .cloned()
@@ -233,7 +246,9 @@ impl ExecutionGuard {
                 let raw_claims = action.get("claims").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
                 let claims: Vec<ExecutionClaim> = serde_json::from_value(raw_claims)
                     .map_err(|error| format!("Invalid guard claims: {error}"))?;
-                let claims = sanitize_claims(claims)?;
+                let mut claims = sanitize_claims(claims)?;
+                let publisher: String = peer.trim().chars().take(MAX_TEXT).collect();
+                for claim in &mut claims { claim.publisher = Some(publisher.clone()); }
                 let incoming_choices: Vec<ExecutionChoice> = action
                     .get("choices")
                     .cloned()
@@ -282,6 +297,8 @@ mod tests {
             branch: "main".into(),
             machine_id: machine.into(),
             machine_name: Some(machine.into()),
+            publisher: None,
+            lease_until: None,
             lane_id: Some("main".into()),
             session_id: None,
             task_id: None,
@@ -296,7 +313,7 @@ mod tests {
     fn due_avvii_simultanei_sullo_stesso_ramo_convivono_nel_registro_ma_restano_distinti() {
         let guard = ExecutionGuard::default();
         let first = guard
-            .apply_local(&json!({ "op": "sync", "claims": [claim("a", "mac", "k#main", 10)] }))
+            .apply_local("mac", &json!({ "op": "sync", "claims": [claim("a", "mac", "k#main", 10)] }))
             .unwrap();
         assert_eq!(first.claims.len(), 1);
         // Il peer porta il proprio reclamo sullo stesso ramo: nessun
@@ -336,7 +353,7 @@ mod tests {
     fn la_scelta_di_conflitto_vince_per_istante_e_resta_condivisa() {
         let guard = ExecutionGuard::default();
         let first = guard
-            .apply_local(&json!({
+            .apply_local("mac", &json!({
                 "op": "choose",
                 "choice": { "key": "k#main", "executionId": "a", "chosenAt": 10, "machineId": "mac" }
             }))
@@ -362,12 +379,12 @@ mod tests {
     #[test]
     fn ingressi_malformati_o_troppi_reclami_vengono_rifiutati_o_limitati() {
         let guard = ExecutionGuard::default();
-        assert!(guard.apply_local(&json!({ "op": "sync", "claims": [{ "id": "x" }] })).is_err());
+        assert!(guard.apply_local("mac", &json!({ "op": "sync", "claims": [{ "id": "x" }] })).is_err());
         let too_many: Vec<ExecutionClaim> = (0..(MAX_CLAIMS + 20))
             .map(|index| claim(&format!("c{index}"), "mac", "k#main", index as i64))
             .collect();
-        let snapshot = guard.apply_local(&json!({ "op": "sync", "claims": too_many })).unwrap();
+        let snapshot = guard.apply_local("mac", &json!({ "op": "sync", "claims": too_many })).unwrap();
         assert_eq!(snapshot.claims.len(), MAX_CLAIMS);
-        assert!(guard.apply_local(&json!({ "op": "boh" })).is_err());
+        assert!(guard.apply_local("mac", &json!({ "op": "boh" })).is_err());
     }
 }

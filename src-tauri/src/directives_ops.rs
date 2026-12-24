@@ -59,16 +59,18 @@ pub(crate) async fn resolve_assistant_model(model_override: Option<&str>) -> Opt
 
 /// Come `resolve_assistant_model`, ma un lavoro in background di `project` segue
 /// la scelta dell'utente sui modelli gratuiti (FREE-021): senza un override
-/// esplicito vale `@free-auto`. `project` resta `None` quando il comando non ha
-/// un progetto (direttive, suggerimenti, titoli): la scelta vale lo stesso, salvo
-/// progetto escluso che li' non e' verificabile.
+/// esplicito vale `@free-auto` solo se il progetto e' noto e non escluso; senza
+/// progetto il pool gratuito non si usa perche' l'esclusione non e' verificabile.
 pub(crate) async fn resolve_assistant_model_for(
     project: Option<&Path>,
     model_override: Option<&str>,
 ) -> Option<String> {
+    let free_pool_allowed = project.is_some_and(|path| !crate::free_models::project_excluded(path));
     if let Some(m) = model_override {
         let trimmed = m.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty()
+            && (free_pool_allowed || !crate::free_models::is_free_role_selector(trimmed))
+        {
             return Some(trimmed.to_string());
         }
     }
@@ -312,31 +314,9 @@ pub(crate) const EPHEMERAL_TIMEOUT: Duration = Duration::from_secs(90);
 ///
 /// Il processo viene terminato allo scadere di `timeout`: senza questa rete un `omp`
 /// bloccato terrebbe occupato per sempre il thread che ha invocato il comando.
-pub(crate) fn run_ephemeral_omp(
-    system_prompt: &str,
-    context: Option<&str>,
-    user_prompt: &str,
-    model_selector: Option<&str>,
-    timeout: Duration,
-) -> Result<EphemeralOutcome, String> {
-    run_ephemeral_omp_scoped(None, system_prompt, context, user_prompt, model_selector, timeout, None)
-}
-
-/// Esegue una chiamata effimera a `omp` con supporto facoltativo alla cancellazione tramite `job_id`.
-pub(crate) fn run_ephemeral_omp_cancellable(
-    system_prompt: &str,
-    context: Option<&str>,
-    user_prompt: &str,
-    model_selector: Option<&str>,
-    timeout: Duration,
-    job_id: Option<&str>,
-) -> Result<EphemeralOutcome, String> {
-    run_ephemeral_omp_scoped(None, system_prompt, context, user_prompt, model_selector, timeout, job_id)
-}
-
-/// Chiamata effimera che conosce il progetto: aggiunge la sovrapposizione del
-/// ruolo `free` quando il modello scelto e' un ruolo gratuito (FREE-021) e
-/// quella del progetto escluso quando il percorso e' noto (FREE-023).
+/// Con `job_id` supporta la cancellazione; aggiunge la sovrapposizione del ruolo
+/// `free` quando il modello scelto e' un ruolo gratuito (FREE-021) e quella del
+/// progetto escluso quando il percorso e' noto (FREE-023).
 pub(crate) fn run_ephemeral_omp_in_project(
     project: Option<&Path>,
     system_prompt: &str,
@@ -375,6 +355,7 @@ pub(crate) fn run_ephemeral_omp_isolated(
     )
 }
 
+/// Esegue una chiamata effimera a `omp` con supporto facoltativo alla cancellazione tramite `job_id`.
 fn run_ephemeral_omp_scoped(
     project: Option<&Path>,
     system_prompt: &str,
@@ -494,8 +475,11 @@ fn run_ephemeral_omp_inner(
     }
     // FREE-021: un lavoro in background su un ruolo gratuito deve poter scorrere
     // la catena del pool (e `tiny`), anche se la configurazione dell'utente ha
-    // spento il ripiego globale.
-    if model_selector.is_some_and(crate::free_models::is_free_role_selector) {
+    // spento il ripiego globale. Senza progetto noto o in un progetto escluso
+    // il pool non si usa (FREE-023).
+    let free_pool_allowed =
+        project.is_some_and(|path| !crate::free_models::project_excluded(path));
+    if free_pool_allowed && model_selector.is_some_and(crate::free_models::is_free_role_selector) {
         if let Some(path) = crate::free_models::free_auto_overlay(true) {
             cmd.arg("--config").arg(path);
         }
@@ -687,12 +671,31 @@ pub(crate) fn run_ephemeral_omp_raw(
     user_prompt: &str,
     model_selector: Option<&str>,
 ) -> Result<String, String> {
-    match run_ephemeral_omp(
+    run_ephemeral_omp_raw_in_project(
+        None,
+        system_prompt,
+        context,
+        user_prompt,
+        model_selector,
+    )
+}
+
+/// Come `run_ephemeral_omp_raw`, ma un lavoro del progetto ne riceve la sovrapposizione.
+pub(crate) fn run_ephemeral_omp_raw_in_project(
+    project: Option<&Path>,
+    system_prompt: &str,
+    context: Option<&str>,
+    user_prompt: &str,
+    model_selector: Option<&str>,
+) -> Result<String, String> {
+    match run_ephemeral_omp_in_project(
+        project,
         system_prompt,
         context,
         user_prompt,
         model_selector,
         EPHEMERAL_TIMEOUT,
+        None,
     )? {
         EphemeralOutcome::Ok(out) => Ok(out),
         EphemeralOutcome::Failed(msg) => Err(msg),
@@ -940,6 +943,7 @@ pub async fn analyze_task_directives_friction(
     existing_directives: Vec<TaskDirectiveDto>,
     model_selector: Option<String>,
 ) -> Result<Vec<TaskDirectiveAiProposal>, String> {
+    let project_path = project_path.trim().to_string();
     let prompts = collect_project_recent_prompts(&project_path, 30);
 
     if prompts.len() < 2 {
@@ -999,9 +1003,12 @@ Devi rispondere ESCLUSIVAMENTE con un array JSON di proposte (da 0 a 3 elementi)
 
     let user_prompt = "Analizza i prompt e le direttive esistenti descritte nel file allegato e proponi da 0 a 3 direttive ricorrenti in formato JSON.";
 
-    let resolved_model = resolve_assistant_model(model_selector.as_deref()).await;
+    let project = PathBuf::from(&project_path);
+    let resolved_model =
+        resolve_assistant_model_for(Some(&project), model_selector.as_deref()).await;
     let raw_response = tokio::task::spawn_blocking(move || {
-        run_ephemeral_omp_raw(
+        run_ephemeral_omp_raw_in_project(
+            Some(&project),
             &system_prompt,
             Some(&context_md),
             user_prompt,

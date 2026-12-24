@@ -4,6 +4,7 @@
  */
 import { invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { getLocale } from '#lib/paraglide/runtime.js';
+import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import {
 	FREE_MODELS_CHANGED_EVENT,
 	type FreeModelsChanged,
@@ -23,7 +24,7 @@ export function localized(text: Localized | null | undefined): string {
 type ChangeListener = (added: PoolChange[], removed: PoolChange[]) => void;
 
 class FreeModelsStore {
-	view = $state<FreeModelsView | null>(null);
+	#view = $state<FreeModelsView | null>(null);
 	loading = $state(false);
 	busy = $state(false);
 	error = $state<string | null>(null);
@@ -31,6 +32,15 @@ class FreeModelsStore {
 	#unlisten: UnlistenFn | null = null;
 	#listening: Promise<void> | null = null;
 	#changeListeners = new Set<ChangeListener>();
+
+	get view(): FreeModelsView | null {
+		return this.#view;
+	}
+
+	set view(value: FreeModelsView | null) {
+		this.#view = value;
+		modelSettingsStore.setFreeRoleManaged(value?.managed ?? null);
+	}
 
 	get settings(): FreeModelsSettings | null {
 		return this.view?.settings ?? null;
@@ -40,6 +50,7 @@ class FreeModelsStore {
 	ensureListening(): Promise<void> {
 		this.#listening ??= listen<FreeModelsChanged>(FREE_MODELS_CHANGED_EVENT, (event) => {
 			this.view = event.payload.view;
+			void modelSettingsStore.realignAfterFreeAction();
 			const { added, removed } = event.payload;
 			if (added.length > 0 || removed.length > 0) {
 				for (const listener of this.#changeListeners) listener(added, removed);
@@ -62,6 +73,7 @@ class FreeModelsStore {
 		try {
 			const view = await task();
 			this.view = view;
+			await modelSettingsStore.realignAfterFreeAction();
 			return view;
 		} catch (error) {
 			this.error = String(error);

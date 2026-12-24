@@ -3,7 +3,7 @@ import { linkStore } from '#lib/backend/link.svelte.ts';
 import { isTerminalPhase, ompPeerUpdate, restartStudio } from '#lib/backend/ompPeerUpdate.svelte.ts';
 import { phaseIsTerminal } from '#lib/backend/peerUpdateOperation.ts';
 import { currentWaitReasons, peerUpdate, reportUpdatePhase } from '#lib/backend/peerUpdate.svelte.ts';
-import { compareOmpVersions, peerBehind, type WaitReason } from '#lib/backend/peerUpdateRules.ts';
+import { compareOmpVersions, needsManualUpdate, type WaitReason } from '#lib/backend/peerUpdateRules.ts';
 import { routeErrorText, type MachineId } from '#lib/backend/ipc.ts';
 import { notificationManager } from './notifications.svelte.ts';
 import { ompChangelogStore } from './ompChangelog.svelte.ts';
@@ -76,7 +76,7 @@ class UpdateCenter {
 			|| (ompStatus && !isTerminalPhase(ompStatus.phase))) return { studio: false, omp: false };
 		const omp = ompPeerUpdate.peerVersions[machineId];
 		return {
-			studio: Boolean(machine && peerBehind(machine, this.studioTarget)),
+			studio: Boolean(machine && needsManualUpdate(machine, this.studioTarget)),
 			omp: Boolean(machine?.online && omp && compareOmpVersions(omp, this.ompTarget) < 0)
 		};
 	}

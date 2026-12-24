@@ -57,6 +57,10 @@
 	let lastRecordId = $state<string | null>(null);
 	let queuedTasks = $state<RelinkTaskSnapshot[]>([]);
 	let freezeLoaded = $state(false);
+	// Ogni richiesta asincrona porta un token: una risposta arrivata dopo un
+	// cambio progetto/candidato non deve aggiornare lo stato corrente (R-MI-100).
+	let scanRequest = 0;
+	let previewRequest = 0;
 
 	const missing = $derived(projectStore.missingProjects);
 	const activeRecords = $derived(projectRelink.activeRecords);
@@ -130,6 +134,9 @@
 	});
 
 	function resetSearchState() {
+		scanRequest += 1;
+		previewRequest += 1;
+		scanning = false;
 		scan = null;
 		scanError = null;
 		selectedPath = null;
@@ -237,18 +244,22 @@
 
 	async function runScan() {
 		if (!targetProject) return;
+		const requestId = ++scanRequest;
 		scanning = true;
 		scanError = null;
 		actionError = null;
 		selectedPath = null;
 		try {
 			const request = buildRelinkSearchRequest({ knownFolders, roots });
-			scan = await invoke<RelinkScan>('project_relink_scan', { request });
+			const result = await invoke<RelinkScan>('project_relink_scan', { request });
+			if (requestId !== scanRequest) return;
+			scan = result;
 		} catch (error) {
+			if (requestId !== scanRequest) return;
 			scanError = m.project_relink_scan_failed({ error: String(error) });
 			scan = null;
 		} finally {
-			scanning = false;
+			if (requestId === scanRequest) scanning = false;
 		}
 	}
 
@@ -280,14 +291,18 @@
 	}
 
 	async function openPreview() {
-		if (!selectedCandidate || !comparison?.selectable) return;
+		const candidate = selectedCandidate;
+		if (!candidate || !comparison?.selectable) return;
+		const candidatePath = candidate.path;
+		const requestId = ++previewRequest;
 		actionError = null;
 		stage = 'preview';
 		queuedTasks = [];
 		freezeLoaded = false;
 		try {
-			const raw = await invoke<string>('project_tasks_read', { projectPath: selectedCandidate.path });
-			const tasks = parseProjectTasksFile(raw ?? '', normalizeProjectPath(selectedCandidate.path).toLowerCase());
+			const raw = await invoke<string>('project_tasks_read', { projectPath: candidatePath });
+			if (requestId !== previewRequest) return;
+			const tasks = parseProjectTasksFile(raw ?? '', normalizeProjectPath(candidatePath).toLowerCase());
 			queuedTasks = tasks
 				.filter((task) => task.status === 'queued')
 				.map((task) => ({
@@ -298,11 +313,13 @@
 				}));
 			freezeLoaded = true;
 		} catch (error) {
+			if (requestId !== previewRequest) return;
 			actionError = errorText(error);
 		}
 	}
 
 	function backToSearch() {
+		previewRequest += 1;
 		actionError = null;
 		stage = 'search';
 	}

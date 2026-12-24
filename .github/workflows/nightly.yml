@@ -42,6 +42,8 @@ jobs:
       commit: ${{ steps.commit.outputs.commit }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       stale: ${{ steps.fresh.outputs.stale }}
+      published_version: ${{ steps.version.outputs.published_version }}
+      published_commit: ${{ steps.version.outputs.published_commit }}
     steps:
       - name: Checkout del commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,11 +105,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          PUBLISHED=$(node scripts/nightly-version.mjs --published-json)
+          PUBLISHED_VERSION=$(PUBLISHED="$PUBLISHED" node -e 'const p=JSON.parse(process.env.PUBLISHED || "null"); process.stdout.write(p?.version ?? "")')
+          PUBLISHED_COMMIT=$(PUBLISHED="$PUBLISHED" node -e 'const p=JSON.parse(process.env.PUBLISHED || "null"); process.stdout.write(p?.commit ?? "")')
           BUILD_ID="${INPUT_BUILD_ID:-$(node scripts/nightly-version.mjs --next-id)}"
           BUILD_ID=$(node scripts/nightly-version.mjs --print-id "$BUILD_ID")
           VERSION=$(node scripts/nightly-version.mjs --print-version "$BUILD_ID")
           echo "build_id=$BUILD_ID" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "published_version=$PUBLISHED_VERSION" >> "$GITHUB_OUTPUT"
+          echo "published_commit=$PUBLISHED_COMMIT" >> "$GITHUB_OUTPUT"
           echo "Build ID unico: $BUILD_ID"
           echo "Versione Nightly: $VERSION"
 
@@ -544,6 +551,23 @@ jobs:
           printf 'Build automatica del commit `%s` sul ramo `main`.\n\nQuesta versione può contenere modifiche non ancora verificate per il canale stabile.\n' \
             "$COMMIT" > nightly-notes.md
 
+      - name: Ricontrolla numero e commit prima di pubblicare
+        id: recheck
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_VERSION: ${{ needs.resolve.outputs.version }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          INITIAL_PUBLISHED_VERSION: ${{ needs.resolve.outputs.published_version }}
+          INITIAL_PUBLISHED_COMMIT: ${{ needs.resolve.outputs.published_commit }}
+        run: |
+          set -euo pipefail
+          # Rilegge il manifest per id e il tag: se durante la build qualcuno ha
+          # pubblicato, ferma tutto prima di qualsiasi scrittura su GitHub.
+          node scripts/nightly-version.mjs --publish-check
+          echo "tag_sha=$(git ls-remote origin refs/tags/nightly | cut -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Pubblica o aggiorna la prerelease nightly in modo fail-safe
         env:
           GH_TOKEN: ${{ github.token }}
@@ -551,6 +575,7 @@ jobs:
           NIGHTLY_VERSION: ${{ needs.resolve.outputs.version }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
           INPUT_COMMIT: ${{ inputs.commit }}
+          EXPECTED_TAG_SHA: ${{ steps.recheck.outputs.tag_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -600,6 +625,7 @@ jobs:
           else
             echo "Creazione nuova prerelease nightly..."
             gh release create nightly release-assets/* nightly.json \
+              --target "$COMMIT" \
               --prerelease \
               --title "Nightly $NIGHTLY_VERSION" \
               --notes-file nightly-notes.md
@@ -608,4 +634,4 @@ jobs:
           # Spostamento del tag git mobile solo dopo che l'upload su GitHub e' riuscito
           echo "Aggiornamento tag git 'nightly' sul commit $COMMIT..."
           git tag -f nightly "$COMMIT"
-          git push origin refs/tags/nightly --force
+          git push --force-with-lease="refs/tags/nightly:${EXPECTED_TAG_SHA}" origin refs/tags/nightly

@@ -8,6 +8,7 @@
 //! Tutte le operazioni di rete hanno un limite di tempo e nessun prompt: una
 //! finestra di credenziali comparsa da sola bloccherebbe la UI per sempre.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -25,7 +26,10 @@ const REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Campi chiesti a `gh pr view`: la forma di `PrInfo` in `src/lib/git/api.ts`.
-const GH_PR_FIELDS: &str = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision,statusCheckRollup";
+const GH_PR_FIELDS: &str = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision,statusCheckRollup,headRepositoryOwner";
+/// Un ramo puo' avere piu' PR (anche di fork diversi): si leggono tutte le
+/// prime pagine e si filtra per proprietario, non solo la prima restituita.
+const GH_PR_LIST_LIMIT: &str = "50";
 
 // ─── Errori ──────────────────────────────────────────────────────────────
 
@@ -394,6 +398,58 @@ fn push_repo(dir: &Path, branch: &str) -> Option<RemoteRepo> {
     remote_repo(dir, &push_remote_name(dir, branch))
 }
 
+/// Nomi dei remote configurati nel repository.
+fn configured_remotes(dir: &Path) -> Vec<String> {
+    run_git(dir, &["remote"], GH_TIMEOUT)
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn local_branch_exists(dir: &Path, branch: &str) -> bool {
+    matches!(
+        run_git(dir, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")], GH_TIMEOUT),
+        Some(out) if out.status.success()
+    )
+}
+
+/// Una base scelta come ref remoto (`origin/main`) non e' un ramo del
+/// repository per GitHub: toglie il prefisso solo se quel remote esiste e
+/// nessun ramo locale ha lo stesso nome completo. `origin/main` diventa
+/// `main`, mentre un ramo locale `release/1.0` resta com'e'.
+fn normalize_base(dir: &Path, base: &str) -> String {
+    let trimmed = base.trim();
+    if trimmed.is_empty() || local_branch_exists(dir, trimmed) {
+        return trimmed.to_string();
+    }
+    let mut best: Option<&str> = None;
+    for remote in configured_remotes(dir) {
+        let Some(rest) = trimmed
+            .strip_prefix(remote.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        if best.is_none_or(|current| rest.len() < current.len()) {
+            best = Some(rest);
+        }
+    }
+    match best {
+        Some(rest) => rest.to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
 fn gh_env(cmd: &mut Command) {
     // gh chiama git al nostro posto: senza `sanitize` un `GIT_DIR` ereditato
     // farebbe leggere a gh un repository diverso da quello della cartella.
@@ -650,6 +706,7 @@ pub struct PrInfo {
 #[serde(rename_all = "camelCase")]
 pub struct PrMergeResult {
     pub merged: bool,
+    pub queued: bool,
     pub message: Option<String>,
 }
 
@@ -674,6 +731,13 @@ struct GhCheck {
     details_url: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GhPrOwner {
+    #[serde(default)]
+    login: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GhPrView {
@@ -693,6 +757,8 @@ struct GhPrView {
     review_decision: Option<String>,
     #[serde(default)]
     status_check_rollup: Option<Vec<GhCheck>>,
+    #[serde(default)]
+    head_repository_owner: Option<GhPrOwner>,
 }
 
 fn map_pr_state(state: &str) -> &'static str {
@@ -802,16 +868,33 @@ fn pr_info_from_gh_json(json: &str) -> Option<PrInfo> {
     serde_json::from_str::<GhPrView>(json).ok().map(PrInfo::from)
 }
 
-/// Testo JSON di `gh pr list --json ...` -> `PrInfo` della PR del ramo.
-fn pr_info_from_gh_list(json: &str, branch: &str) -> Option<PrInfo> {
-    let list: Vec<GhPrView> = serde_json::from_str(json).ok()?;
-    // La lista e' gia' filtrata per head: la verifica evita che una PR
-    // omonima di un fork diverso venga mostrata al posto di quella giusta.
-    let index = list
+/// Sceglie fra le PR elencate da gh quella del ramo e del proprietario del
+/// push: una PR omonima di un fork altrui non deve essere mostrata ne'
+/// proposta per il merge. Preferisce la PR aperta e non ripiega mai su una PR
+/// di un altro proprietario.
+fn select_pr_for_head(list: Vec<GhPrView>, branch: &str, owner: &str) -> Option<PrInfo> {
+    let own: Vec<GhPrView> = list
+        .into_iter()
+        .filter(|pr| {
+            pr.head_ref_name == branch
+                && pr
+                    .head_repository_owner
+                    .as_ref()
+                    .and_then(|owner| owner.login.as_deref())
+                    .is_some_and(|login| login.eq_ignore_ascii_case(owner))
+        })
+        .collect();
+    let index = own
         .iter()
-        .position(|pr| pr.head_ref_name == branch)
+        .position(|pr| map_pr_state(&pr.state) == "open")
         .unwrap_or(0);
-    list.into_iter().nth(index).map(PrInfo::from)
+    own.into_iter().nth(index).map(PrInfo::from)
+}
+
+/// Testo JSON di `gh pr list --json ...` -> `PrInfo` della PR del ramo.
+fn pr_info_from_gh_list(json: &str, branch: &str, owner: &str) -> Option<PrInfo> {
+    let list: Vec<GhPrView> = serde_json::from_str(json).ok()?;
+    select_pr_for_head(list, branch, owner)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -989,7 +1072,8 @@ fn capability_sync(dir: &Path, branch: &str, base: Option<&str>) -> Result<PrCap
     let (provider, api) = effective_provider(&repo);
     let mut effective = repo;
     effective.provider = provider;
-    let compare_url = base.and_then(|base| compare_url(&effective, base, branch));
+    let base = base.map(|base| normalize_base(dir, base));
+    let compare_url = base.as_deref().and_then(|base| compare_url(&effective, base, branch));
     Ok(PrCapability { provider: provider.code().to_string(), api, compare_url })
 }
 
@@ -1045,16 +1129,17 @@ pub async fn pr_status(args: PrStatusArgs) -> Result<Option<PrInfo>, GitOpError>
 fn gh_pr_status(target: &GithubTarget, base: &RemoteRepo) -> Option<PrInfo> {
     let gh = find_authorized_gh_binary()?;
     let slug = base.slug()?;
+    let owner = head_owner(&target.repo)?;
     let mut cmd = Command::new(gh);
     cmd.current_dir(&target.dir);
-    cmd.args(["pr", "list", "--head", &target.branch, "--state", "all", "--limit", "1"]);
+    cmd.args(["pr", "list", "--head", &target.branch, "--state", "all", "--limit", GH_PR_LIST_LIMIT]);
     cmd.args(["--json", GH_PR_FIELDS, "--repo", &repo_flag(base, &slug)]);
     gh_env(&mut cmd);
     let out = capture_with_timeout(&mut cmd, GH_TIMEOUT).ok()??;
     if !out.status.success() {
         return None;
     }
-    pr_info_from_gh_list(&String::from_utf8_lossy(&out.stdout), &target.branch)
+    pr_info_from_gh_list(&String::from_utf8_lossy(&out.stdout), &target.branch, &owner)
 }
 
 async fn rest_pr_status(
@@ -1092,46 +1177,111 @@ async fn rest_pr_status(
     Ok(Some(pr.into_info(checks)))
 }
 
+/// Stato dei check non verificabile: una lettura fallita non deve sembrare
+/// verde ne' «nessun check», perche' il merge resterebbe abilitato.
+fn checks_unknown() -> PrChecks {
+    PrChecks { state: "unknown".to_string(), total: 0, passed: 0, failed: 0, pending: 0, items: Vec::new() }
+}
+
 async fn rest_checks(
     client: &reqwest::Client,
     repo: &RemoteRepo,
     token: &str,
     sha: Option<&str>,
 ) -> PrChecks {
-    let Some(sha) = sha.filter(|sha| !sha.is_empty()) else { return checks_summary(Vec::new()) };
     let Some(slug) = repo.slug() else { return checks_summary(Vec::new()) };
-    let base = api_base(repo);
+    rest_checks_for(client, &api_base(repo), &slug, token, sha).await
+}
+
+/// Dopo `<url>` nella testata `Link`, con `rel="next"`, c'e' la pagina
+/// successiva; `None` se e' l'ultima o l'intestazione manca.
+fn next_page_link(header: Option<&str>) -> Option<String> {
+    let header = header?;
+    for part in header.split(',') {
+        let mut sections = part.split(';');
+        let Some(target) = sections.next() else { continue };
+        let Some(target) = target
+            .trim()
+            .strip_prefix('<')
+            .and_then(|value| value.strip_suffix('>'))
+        else {
+            continue;
+        };
+        if sections.any(|attr| attr.trim() == "rel=\"next\"") {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
+
+/// Legge tutte le pagine di un endpoint REST GitHub finche' c'e' un `next`.
+/// Un errore di rete, HTTP o JSON e' un `Err`: chi chiama non puo' ricavarne
+/// uno stato verde o vuoto.
+async fn rest_get_pages<T: DeserializeOwned>(
+    client: &reqwest::Client,
+    token: &str,
+    url: &str,
+) -> Result<Vec<T>, ()> {
+    let mut next = Some(format!("{url}?per_page=100"));
+    let mut pages = Vec::new();
+    let mut requested = 0u8;
+    while let Some(page_url) = next.take() {
+        requested += 1;
+        // Difesa contro un header Link che rimanda alla stessa pagina.
+        if requested > 20 {
+            return Err(());
+        }
+        let response = client
+            .get(&page_url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !response.status().is_success() {
+            return Err(());
+        }
+        let next_link = response
+            .headers()
+            .get("link")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| next_page_link(Some(value)));
+        pages.push(response.json::<T>().await.map_err(|_| ())?);
+        next = next_link;
+    }
+    Ok(pages)
+}
+
+async fn rest_checks_for(
+    client: &reqwest::Client,
+    api: &str,
+    slug: &str,
+    token: &str,
+    sha: Option<&str>,
+) -> PrChecks {
+    let Some(sha) = sha.filter(|sha| !sha.is_empty()) else { return checks_summary(Vec::new()) };
     let mut items = Vec::new();
 
-    if let Ok(response) = client
-        .get(format!("{base}/repos/{slug}/commits/{sha}/check-runs"))
-        .bearer_auth(token)
-        .send()
-        .await
-    {
-        if response.status().is_success() {
-            if let Ok(runs) = response.json::<RestCheckRuns>().await {
-                for run in runs.check_runs {
-                    let state = check_state(Some(&run.status), run.conclusion.as_deref(), None);
-                    items.push(PrCheck { name: run.name, state: state.to_string(), url: run.details_url });
-                }
-            }
+    let runs_url = format!("{api}/repos/{slug}/commits/{sha}/check-runs");
+    let pages = match rest_get_pages::<RestCheckRuns>(client, token, &runs_url).await {
+        Ok(pages) => pages,
+        Err(()) => return checks_unknown(),
+    };
+    for page in pages {
+        for run in page.check_runs {
+            let state = check_state(Some(&run.status), run.conclusion.as_deref(), None);
+            items.push(PrCheck { name: run.name, state: state.to_string(), url: run.details_url });
         }
     }
 
-    if let Ok(response) = client
-        .get(format!("{base}/repos/{slug}/commits/{sha}/status"))
-        .bearer_auth(token)
-        .send()
-        .await
-    {
-        if response.status().is_success() {
-            if let Ok(statuses) = response.json::<RestCombinedStatus>().await {
-                for status in statuses.statuses {
-                    let state = check_state(None, None, Some(&status.state));
-                    items.push(PrCheck { name: status.context, state: state.to_string(), url: status.target_url });
-                }
-            }
+    let status_url = format!("{api}/repos/{slug}/commits/{sha}/status");
+    let pages = match rest_get_pages::<RestCombinedStatus>(client, token, &status_url).await {
+        Ok(pages) => pages,
+        Err(()) => return checks_unknown(),
+    };
+    for page in pages {
+        for status in page.statuses {
+            let state = check_state(None, None, Some(&status.state));
+            items.push(PrCheck { name: status.context, state: state.to_string(), url: status.target_url });
         }
     }
 
@@ -1216,18 +1366,40 @@ pub async fn pr_create(args: PrCreateArgs) -> Result<PrInfo, GitOpError> {
     let body = args.body;
     let draft = args.draft;
 
-    let (target, head_owner) = blocking(move || prepare_create(&dir, &branch)).await??;
+    let (target, head_owner, base) = blocking(move || {
+        let (target, head_owner) = prepare_create(&dir, &branch)?;
+        let base = normalize_base(&dir, &base);
+        Ok::<_, GitOpError>((target, head_owner, base))
+    })
+    .await??;
     let base_repo = resolve_base_repo(&target.repo, &target.dir).await;
     let plan = CreatePlan { target, base_repo, base, head_owner, title, body, draft };
 
     if let Some(gh) = find_authorized_gh_binary() {
-        let plan_for_gh = plan.clone();
-        match blocking(move || gh_create(&gh, &plan_for_gh)).await {
-            Ok(Ok(info)) => return Ok(info),
-            // gh installata ma non autenticata: se c'e' il token si prova la API.
-            Ok(Err(err)) if err.code == GitOpErrorCode::Auth => {}
-            Ok(Err(err)) => return Err(err),
-            Err(err) => return Err(err),
+        let same_repo = plan.target.repo.slug() == plan.base_repo.slug()
+            && plan.target.repo.host.eq_ignore_ascii_case(&plan.base_repo.host);
+        let org_fork = if same_repo {
+            false
+        } else {
+            let gh_for_check = gh.clone();
+            let dir = plan.target.dir.clone();
+            let host = plan.target.repo.host.clone();
+            let owner = plan.head_owner.clone();
+            blocking(move || owner_is_organization(&gh_for_check, &dir, &host, &owner))
+                .await
+                .unwrap_or(false)
+        };
+        // Per un fork di organizzazione `gh pr create --head org:ramo` non
+        // funziona: con un token si passa direttamente all'API REST.
+        if !(org_fork && studio_token_for(&plan.base_repo).is_some()) {
+            let plan_for_gh = plan.clone();
+            match blocking(move || gh_create(&gh, &plan_for_gh)).await {
+                Ok(Ok(info)) => return Ok(info),
+                // gh installata ma non autenticata: se c'e' il token si prova la API.
+                Ok(Err(err)) if err.code == GitOpErrorCode::Auth => {}
+                Ok(Err(err)) => return Err(err),
+                Err(err) => return Err(err),
+            }
         }
     }
 
@@ -1241,6 +1413,35 @@ pub async fn pr_create(args: PrCreateArgs) -> Result<PrInfo, GitOpError> {
         )
     })?;
     rest_create(&plan, &token).await
+}
+
+/// Il proprietario e' un'organizzazione? `gh pr create --head` accetta solo
+/// utenti nella forma `utente:ramo` per un fork di organizzazione (cli/cli#10093).
+fn owner_is_organization(gh: &Path, dir: &Path, host: &str, owner: &str) -> bool {
+    let mut cmd = Command::new(gh);
+    cmd.current_dir(dir);
+    cmd.args(["api", &format!("users/{owner}"), "--jq", ".type // empty"]);
+    if !host.eq_ignore_ascii_case("github.com") {
+        cmd.args(["--hostname", host]);
+    }
+    gh_env(&mut cmd);
+    match capture_with_timeout(&mut cmd, GH_TIMEOUT) {
+        Ok(Some(out)) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).trim().eq_ignore_ascii_case("organization")
+        }
+        _ => false,
+    }
+}
+
+/// Valore di `--head` per `gh pr create`: quando repository di push e di base
+/// coincidono basta il nome del ramo, perche' gh rifiuta `organizzazione:ramo`
+/// sullo stesso repository (cli/cli#10093). Con un fork serve il proprietario.
+fn head_arg(push: &RemoteRepo, base: &RemoteRepo, head_owner: &str, branch: &str) -> String {
+    if push.slug() == base.slug() && push.host.eq_ignore_ascii_case(&base.host) {
+        branch.to_string()
+    } else {
+        format!("{head_owner}:{branch}")
+    }
 }
 
 fn prepare_create(dir: &Path, branch: &str) -> Result<(GithubTarget, String), GitOpError> {
@@ -1320,7 +1521,8 @@ fn gh_create(gh: &Path, plan: &CreatePlan) -> Result<PrInfo, GitOpError> {
     let mut cmd = Command::new(gh);
     cmd.current_dir(&plan.target.dir);
     cmd.args(["pr", "create", "--base", plan.base.as_str()]);
-    cmd.args(["--head", &format!("{}:{}", plan.head_owner, plan.target.branch)]);
+    let head = head_arg(&plan.target.repo, &plan.base_repo, &plan.head_owner, &plan.target.branch);
+    cmd.args(["--head", head.as_str()]);
     cmd.args(["--title", plan.title.as_str(), "--body-file"]);
     cmd.arg(&body_file.0);
     // Il repository della PR e' sempre quello di base: con un fork non e'
@@ -1514,6 +1716,28 @@ pub async fn pr_merge(args: PrMergeArgs) -> Result<PrMergeResult, GitOpError> {
     rest_merge(&base, &token, number, &method, head_sha.as_deref()).await
 }
 
+/// Stato della PR riletto dopo `gh pr merge`: con la merge queue di GitHub
+/// `gh` esce con successo anche solo accodando la PR, quindi «unita» vale
+/// solo se lo stato riletto e' davvero MERGED.
+fn gh_pr_is_merged(gh: &Path, target: &GithubTarget, base: &RemoteRepo, number: u64) -> bool {
+    #[derive(Deserialize)]
+    struct PrState {
+        state: String,
+    }
+    let Some(slug) = base.slug() else { return false };
+    let mut cmd = Command::new(gh);
+    cmd.current_dir(&target.dir);
+    cmd.args(["pr", "view", &number.to_string(), "--repo", &repo_flag(base, &slug), "--json", "state"]);
+    gh_env(&mut cmd);
+    let Ok(Some(out)) = capture_with_timeout(&mut cmd, GH_TIMEOUT) else { return false };
+    if !out.status.success() {
+        return false;
+    }
+    serde_json::from_slice::<PrState>(&out.stdout)
+        .map(|view| view.state.eq_ignore_ascii_case("MERGED"))
+        .unwrap_or(false)
+}
+
 fn gh_merge(
     gh: &Path,
     target: &GithubTarget,
@@ -1560,13 +1784,19 @@ fn gh_merge(
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
-        return Ok(PrMergeResult { merged: true, message: (!stdout.is_empty()).then_some(stdout) });
+        let merged = gh_pr_is_merged(gh, target, base, number);
+        return Ok(PrMergeResult {
+            merged,
+            queued: !merged,
+            message: (!stdout.is_empty()).then_some(stdout),
+        });
     }
 
     let text = format!("{stderr}\n{stdout}").to_ascii_lowercase();
     if text.contains("already merged") {
         return Ok(PrMergeResult {
             merged: true,
+            queued: false,
             message: Some(crate::tr!("La PR era gia' unita", "The PR was already merged").to_string()),
         });
     }
@@ -1622,7 +1852,7 @@ async fn rest_merge(
     }
     let answer: MergeAnswer = serde_json::from_str(&text).unwrap_or(MergeAnswer { merged: false, message: None });
     if status.is_success() && answer.merged {
-        return Ok(PrMergeResult { merged: true, message: answer.message });
+        return Ok(PrMergeResult { merged: true, queued: false, message: answer.message });
     }
     let message = answer.message.unwrap_or_else(|| text.lines().next().unwrap_or("").to_string());
     let lower = message.to_ascii_lowercase();
@@ -1835,21 +2065,45 @@ mod tests {
     }
 
     #[test]
-    fn lista_gh_sceglie_la_pr_con_head_uguale() {
+    fn lista_gh_sceglie_la_pr_del_proprietario_e_preferisce_quella_aperta() {
         let json = r#"[
-          { "number": 1, "url": "https://github.com/acme/widgets/pull/1", "title": "altra",
-            "state": "OPEN", "isDraft": false, "baseRefName": "main", "headRefName": "other",
-            "headRefOid": "a", "mergeable": "MERGEABLE", "reviewDecision": null,
-            "statusCheckRollup": [] },
-          { "number": 2, "url": "https://github.com/acme/widgets/pull/2", "title": "giusta",
+          { "number": 1, "url": "https://github.com/acme/widgets/pull/1", "title": "fork altrui",
             "state": "OPEN", "isDraft": false, "baseRefName": "main", "headRefName": "feature/x",
+            "headRefOid": "a", "mergeable": "MERGEABLE", "reviewDecision": null,
+            "statusCheckRollup": [], "headRepositoryOwner": { "login": "estraneo" } },
+          { "number": 2, "url": "https://github.com/acme/widgets/pull/2", "title": "vecchia",
+            "state": "MERGED", "isDraft": false, "baseRefName": "main", "headRefName": "feature/x",
             "headRefOid": "b", "mergeable": "MERGEABLE", "reviewDecision": null,
-            "statusCheckRollup": [] }
+            "statusCheckRollup": [], "headRepositoryOwner": { "login": "acme" } },
+          { "number": 3, "url": "https://github.com/acme/widgets/pull/3", "title": "giusta",
+            "state": "OPEN", "isDraft": false, "baseRefName": "main", "headRefName": "feature/x",
+            "headRefOid": "c", "mergeable": "MERGEABLE", "reviewDecision": null,
+            "statusCheckRollup": [], "headRepositoryOwner": { "login": "acme" } }
         ]"#;
-        assert_eq!(pr_info_from_gh_list(json, "feature/x").unwrap().number, 2);
-        // Nessuna corrispondenza: vince la prima restituita da GitHub.
-        assert_eq!(pr_info_from_gh_list(json, "assente").unwrap().number, 1);
-        assert!(pr_info_from_gh_list("[]", "feature/x").is_none());
+        assert_eq!(pr_info_from_gh_list(json, "feature/x", "acme").unwrap().number, 3);
+        // Solo il fork altrui con lo stesso nome di ramo: nessuna PR da mostrare.
+        assert!(pr_info_from_gh_list(json, "feature/x", "nessuno").is_none());
+        assert!(pr_info_from_gh_list("[]", "feature/x", "acme").is_none());
+    }
+
+    #[test]
+    fn head_arg_usa_il_solo_ramo_se_push_e_base_coincidono() {
+        let same = web("git@github.com:acme/widgets.git");
+        assert_eq!(head_arg(&same, &same, "acme", "feature/x"), "feature/x");
+        let fork = web("git@github.com:utente/widgets.git");
+        let base = web("git@github.com:acme/widgets.git");
+        assert_eq!(head_arg(&fork, &base, "utente", "feature/x"), "utente:feature/x");
+    }
+
+    #[test]
+    fn next_page_link_legge_solo_rel_next() {
+        let header = "<https://api.github.com/x?page=2>; rel=\"next\", <https://api.github.com/x?page=5>; rel=\"last\"";
+        assert_eq!(
+            next_page_link(Some(header)).as_deref(),
+            Some("https://api.github.com/x?page=2")
+        );
+        assert_eq!(next_page_link(Some("<https://api.github.com/x?page=1>; rel=\"prev\"")), None);
+        assert_eq!(next_page_link(None), None);
     }
 
     #[test]
@@ -1878,5 +2132,154 @@ mod tests {
             Some(("https://github.com/acme/widgets/pull/123".to_string(), 123))
         );
         assert_eq!(parse_pr_url("nessun link"), None);
+    }
+
+    #[test]
+    fn base_remota_normalizzata_nel_confronto_pr() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        struct AgentDirGuard(Option<std::ffi::OsString>);
+        impl Drop for AgentDirGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("PI_CODING_AGENT_DIR", value),
+                    None => std::env::remove_var("PI_CODING_AGENT_DIR"),
+                }
+            }
+        }
+
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "omp-pr-base-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&dir.0)
+                .args(args)
+                .output()
+                .expect("git disponibile");
+            assert!(
+                out.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "--initial-branch=main"]);
+        git(&["config", "user.name", "OMP Studio Test"]);
+        git(&["config", "user.email", "studio-test@example.invalid"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.0.join("base.txt"), "base\n").unwrap();
+        git(&["add", "base.txt"]);
+        git(&["commit", "-q", "-m", "base"]);
+        // Solo il ramo feature esiste in locale: main vive solo su origin.
+        git(&["branch", "-m", "feature/x"]);
+        git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+
+        // Cartella agent isolata: nessuna lettura della configurazione reale.
+        let _guard = AgentDirGuard(std::env::var_os("PI_CODING_AGENT_DIR"));
+        std::env::set_var("PI_CODING_AGENT_DIR", dir.0.join("agent"));
+
+        let capability = capability_sync(&dir.0, "feature/x", Some("origin/main")).unwrap();
+        assert_eq!(
+            capability.compare_url.as_deref(),
+            Some("https://github.com/acme/widgets/compare/main...feature%2Fx?expand=1"),
+            "la base remota origin/main deve diventare il ramo main nel confronto PR"
+        );
+        // Un ramo locale che si chiama come il ref remoto resta quello scelto.
+        git(&["branch", "origin/main"]);
+        let local_branch = capability_sync(&dir.0, "feature/x", Some("origin/main")).unwrap();
+        assert_eq!(
+            local_branch.compare_url.as_deref(),
+            Some("https://github.com/acme/widgets/compare/origin%2Fmain...feature%2Fx?expand=1"),
+            "un ramo locale omonimo non deve perdere il prefisso"
+        );
+        let local = capability_sync(&dir.0, "feature/x", Some("release/1.0")).unwrap();
+        assert_eq!(
+            local.compare_url.as_deref(),
+            Some("https://github.com/acme/widgets/compare/release%2F1.0...feature%2Fx?expand=1"),
+            "un ramo locale con una barra non deve essere toccato"
+        );
+    }
+
+    /// Server HTTP locale che risponde a un numero fisso di richieste e chiude.
+    fn spawn_checks_server<F>(requests: usize, handler: F) -> (String, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&str, &str) -> String + Send + 'static,
+    {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let base_in_thread = base.clone();
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 2048];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]);
+                let target = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let response = handler(&target, &base_in_thread);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (base, handle)
+    }
+
+    fn json_ok(body: &str, extra_headers: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn check_rest_segue_le_pagine_e_trova_il_fallimento() {
+        let (base, server) = spawn_checks_server(3, |target, base| {
+            if target.contains("/check-runs") {
+                if target.contains("page=2") {
+                    let body = r#"{"check_runs":[{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]}"#;
+                    return json_ok(body, "");
+                }
+                let body = r#"{"check_runs":[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"}]}"#;
+                let link = format!(
+                    "Link: <{base}/repos/acme/widgets/commits/abc/check-runs?per_page=100&page=2>; rel=\"next\"\r\n"
+                );
+                return json_ok(body, &link);
+            }
+            json_ok(r#"{"statuses":[]}"#, "")
+        });
+        let client = reqwest::Client::new();
+        let checks = rest_checks_for(&client, &base, "acme/widgets", "token", Some("abc")).await;
+        server.join().unwrap();
+        assert_eq!(checks.state, "failure", "il fallimento in seconda pagina deve contare");
+        assert_eq!(checks.failed, 1);
+        assert_eq!(checks.passed, 1);
+    }
+
+    #[tokio::test]
+    async fn check_rest_non_verificabile_non_sembra_verde() {
+        let (base, server) = spawn_checks_server(1, |_target, _base| {
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        });
+        let client = reqwest::Client::new();
+        let checks = rest_checks_for(&client, &base, "acme/widgets", "token", Some("abc")).await;
+        server.join().unwrap();
+        assert_eq!(checks.state, "unknown", "un 403 sui check non deve risultare verde o assente");
+        assert_ne!(checks.state, "none");
+        assert_ne!(checks.state, "success");
     }
 }

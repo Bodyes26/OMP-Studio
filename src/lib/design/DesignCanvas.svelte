@@ -2,10 +2,13 @@
   DesignCanvas.svelte — Tela minima di Studio Design (prova tecnica).
 
   Mostra i livelli di primo piano di una pagina di un PaperDocument: ogni
-  tavola e' un iframe sandbox con il proprio documento HTML (srcdoc), mai
-  HTML dell'agente nel DOM di Studio (Gate R15). Le tavole statiche girano con
-  `sandbox=""` (niente script); i livelli Embed, cioe' prototipi interattivi
-  interi, con `allow-scripts` e senza `allow-same-origin`.
+  tavola e' un iframe sandbox con il proprio documento HTML, mai HTML
+  dell'agente nel DOM di Studio (Gate R15). Il documento si prepara e si
+  pubblica dallo stesso percorso di studio_preview (vendor locali e CSP
+  StudioPreview) e si carica per URL: un `srcdoc` erediterebbe la CSP
+  dell'app e bloccherebbe script da CDN e risorse esterne. Le tavole statiche
+  girano con `sandbox=""` (niente script); i livelli Embed, cioe' prototipi
+  interattivi interi, con `allow-scripts` e senza `allow-same-origin`.
 
   Gesti: rotella o trackpad spostano, Ctrl/Cmd + rotella (o pizzico) zooma sul
   puntatore, trascinare lo sfondo sposta, clic seleziona, doppio clic su un
@@ -19,13 +22,18 @@
 		x: number;
 		y: number;
 	}
+	let nextCanvasInstance = 0;
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
+	import { invoke, isTauri } from '#lib/backend/ipc.ts';
+	import { ensurePreviewVendorPublished } from '#lib/prototype/vendor.ts';
+	import { precompilePrototype } from '#lib/prototype/precompile.ts';
+	import { preparePrototype, renderPreparedPrototype } from '#lib/prototype/wrapper.ts';
 	import type { PaperDocument } from './core.ts';
-	import { frameSource, pageFrames, type FrameBox } from './document.ts';
+	import { containsEmbed, frameSource, pageFrames, type FrameBox } from './document.ts';
 
 	let {
 		doc,
@@ -61,6 +69,77 @@
 	let frames = $derived(pageFrames(doc, pageId));
 	// Un documento per tavola, ricalcolato solo quando cambia il documento.
 	let sources = $derived(new Map(frames.map((f) => [f.id, frameSource(doc, f.id)])));
+	// Una tavola con un Embed annidato deve poter eseguire lo script del
+	// prototipo, come nello snapshot; resta comunque isolata (niente
+	// allow-same-origin).
+	let interactiveFrames = $derived(new Set(frames.filter((f) => containsEmbed(doc, f.id)).map((f) => f.id)));
+	const canvasKey = `design-canvas-${++nextCanvasInstance}`;
+	const inTauri = isTauri();
+	let frameUrls = $state<Record<string, string>>({});
+	// Solo sviluppo nel browser (pagina /design-prova): senza Tauri il server
+	// di anteprima non c'e' e la tavola resta un srcdoc, come prima.
+	let frameDocs = $state<Record<string, string>>({});
+	const publishGenerations = new Map<string, number>();
+	const publishedKeys = new Map<string, string>();
+	const publishedSources = new Map<string, string>();
+	let destroyed = false;
+
+	async function publishFrame(frameId: string, title: string, html: string): Promise<void> {
+		const generation = (publishGenerations.get(frameId) ?? 0) + 1;
+		publishGenerations.set(frameId, generation);
+		if (!inTauri) {
+			frameDocs = { ...frameDocs, [frameId]: html };
+			return;
+		}
+		const key = `${canvasKey}:${frameId}:${generation}`;
+		try {
+			const served = await ensurePreviewVendorPublished();
+			const prepared = preparePrototype(title, html);
+			let compiledJs: string | null = null;
+			if (prepared.kind === 'component' && served) {
+				const precompiled = await precompilePrototype(prepared.cleanedCode);
+				compiledJs = precompiled.ok ? precompiled.code : null;
+			}
+			const preparedHtml = renderPreparedPrototype(prepared, title, { compiledJs, legacy: !served });
+			const { url } = await invoke<{ url: string }>('studio_preview_publish', { key, html: preparedHtml, legacy: !served });
+			if (destroyed || publishGenerations.get(frameId) !== generation) {
+				void invoke('lab_preview_unpublish', { key }).catch(() => {});
+				return;
+			}
+			const previous = publishedKeys.get(frameId);
+			if (previous && previous !== key) void invoke('lab_preview_unpublish', { key: previous }).catch(() => {});
+			publishedKeys.set(frameId, key);
+			frameUrls = { ...frameUrls, [frameId]: url };
+		} catch (error) {
+			console.error('[DesignCanvas] pubblicazione della tavola fallita:', error);
+		}
+	}
+
+	// Una tavola nuova si prepara e pubblica come nello snapshot; le tavole
+	// tolte dalla pagina lasciano il server e il loro documento.
+	$effect(() => {
+		const current = sources;
+		const visibleIds = new Set(frames.map((f) => f.id));
+		for (const frame of frames) {
+			const html = current.get(frame.id);
+			if (html === undefined || publishedSources.get(frame.id) === html) continue;
+			publishedSources.set(frame.id, html);
+			void publishFrame(frame.id, frame.name, html);
+		}
+		for (const [frameId, key] of [...publishedKeys]) {
+			if (visibleIds.has(frameId)) continue;
+			publishedKeys.delete(frameId);
+			publishedSources.delete(frameId);
+			publishGenerations.set(frameId, (publishGenerations.get(frameId) ?? 0) + 1);
+			void invoke('lab_preview_unpublish', { key }).catch(() => {});
+		}
+	});
+
+	onDestroy(() => {
+		destroyed = true;
+		for (const key of publishedKeys.values()) void invoke('lab_preview_unpublish', { key }).catch(() => {});
+		publishedKeys.clear();
+	});
 
 	function zoomAt(next: number, cx: number, cy: number) {
 		const target = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
@@ -181,7 +260,7 @@
 	>
 		<div class="world" data-world style:transform="translate({panX}px, {panY}px) scale({zoom})" style:--zoom={zoom}>
 			{#each frames as frame (frame.id)}
-				{@const interactive = frame.component === 'Embed'}
+				{@const interactive = interactiveFrames.has(frame.id)}
 				<div
 					class="frame"
 					class:selected={selectedId === frame.id}
@@ -194,12 +273,21 @@
 					<div class="frame-label">
 						{frame.name}{#if interactive}<span class="kind">{m.design_trial_kind()}</span>{/if}
 					</div>
-					<iframe
-						title={frame.name}
-						srcdoc={sources.get(frame.id)}
-						sandbox={interactive ? 'allow-scripts' : ''}
-						inert={activeId !== frame.id}
-					></iframe>
+					{#if inTauri}
+						<iframe
+							title={frame.name}
+							src={frameUrls[frame.id]}
+							sandbox={interactive ? 'allow-scripts' : ''}
+							inert={activeId !== frame.id}
+						></iframe>
+					{:else}
+						<iframe
+							title={frame.name}
+							srcdoc={frameDocs[frame.id]}
+							sandbox={interactive ? 'allow-scripts' : ''}
+							inert={activeId !== frame.id}
+						></iframe>
+					{/if}
 					{#if activeId !== frame.id}
 						<button
 							type="button"

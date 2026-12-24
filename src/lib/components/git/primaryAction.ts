@@ -38,6 +38,7 @@ export type PrimaryReason =
 	| 'conflicting'
 	| 'checks_failing'
 	| 'checks_pending'
+	| 'checks_unknown'
 	| 'review_changes'
 	| 'primary_branch';
 
@@ -67,6 +68,8 @@ export interface PrimaryState {
 	isDefault: boolean;
 	/** Il ramo e' quello della copia principale: non si elimina. */
 	branchIsPrimary: boolean;
+	/** Cima del ramo locale: una PR unita vale solo se ha unito questa. */
+	branchTip?: string | null;
 	pr: PrInfo | null;
 	/** Esiste un percorso PR: API o pagina di confronto. */
 	prFlow: boolean;
@@ -79,6 +82,20 @@ export interface PrimaryState {
 export interface PrimaryAction {
 	kind: PrimaryKind;
 	reason: PrimaryReason | null;
+}
+
+/**
+ * Motivo per cui una PR aperta non si unisce adesso, indipendente dalla
+ * primaria della colonna (RAM-009): bozza, conflitti, check e review.
+ */
+export function prMergeBlock(pr: PrInfo): PrimaryReason | null {
+	if (pr.draft) return 'draft';
+	if (pr.mergeable === 'conflicting') return 'conflicting';
+	if (pr.checks.state === 'failure') return 'checks_failing';
+	if (pr.checks.state === 'pending') return 'checks_pending';
+	if (pr.checks.state === 'unknown') return 'checks_unknown';
+	if (pr.reviewDecision === 'changes_requested') return 'review_changes';
+	return null;
 }
 
 export function primaryAction(state: PrimaryState): PrimaryAction {
@@ -115,30 +132,29 @@ export function primaryAction(state: PrimaryState): PrimaryAction {
 
 	const aheadOfBase = Math.max(0, state.aheadOfBase);
 	const canMergeIntoBase = Boolean(state.baseRef) && state.baseRef !== state.branch;
+	// Una PR unita chiude il lavoro solo se ha unito proprio la cima attuale:
+	// nuovi commit (o una PR chiusa senza merge) lasciano rifare la PR.
+	const pr = state.pr;
+	const openPr = pr?.state === 'open' ? pr : null;
+	const mergedPrAtTip =
+		pr?.state === 'merged' &&
+		(!pr.headSha || !state.branchTip || pr.headSha === state.branchTip);
 
 	// 5. PR: una aperta si unisce (con i suoi motivi di blocco), altrimenti si crea.
 	if (state.prFlow && hasUpstream) {
-		if (state.pr && state.pr.state === 'open') {
+		if (openPr) {
 			// Ordine dei blocchi: una PR in bozza non si unisce nemmeno se i check
 			// sono verdi; i conflitti contano prima dei check, che sarebbero
 			// comunque da rifare dopo un aggiornamento del ramo.
-			const pr = state.pr;
-			const block: PrimaryReason | null = pr.draft
-				? 'draft'
-				: pr.mergeable === 'conflicting'
-					? 'conflicting'
-					: pr.checks.state === 'failure'
-						? 'checks_failing'
-						: pr.checks.state === 'pending'
-							? 'checks_pending'
-							: pr.reviewDecision === 'changes_requested'
-								? 'review_changes'
-								: null;
+			const block = prMergeBlock(openPr);
+			// Check non leggibili: non si propone il merge come primaria; la
+			// colonna lascia «Aggiorna» e il motivo dice cosa manca.
+			if (block === 'checks_unknown') return pick('none', guard(block));
 			return pick('merge_pr', guard(block));
 		}
 		// Un ramo gia' integrato (magari con squash) non merita una PR: i suoi
 		// commit non sono antenati della base ma il contenuto c'e' gia'.
-		if (!state.pr && !state.mergedIntoBase && aheadOfBase > 0) {
+		if (!mergedPrAtTip && !state.mergedIntoBase && aheadOfBase > 0) {
 			if (!canMergeIntoBase) return pick('create_pr', guard('on_base'));
 			return pick('create_pr', running);
 		}
@@ -151,9 +167,9 @@ export function primaryAction(state: PrimaryState): PrimaryAction {
 		return pick('merge_local', running);
 	}
 
-	// 7. Ramo gia' integrato (locale o PR unita): resta da ripulire. Il ramo
-	// della copia principale e il default non si propongono nemmeno.
-	if (state.mergedIntoBase || state.pr?.state === 'merged') {
+	// 7. Ramo gia' integrato (locale o PR unita sulla cima attuale): resta da
+	// ripulire. Il ramo della copia principale e il default non si propongono.
+	if (state.mergedIntoBase || mergedPrAtTip) {
 		if (state.branchIsPrimary || state.isDefault) return pick('none', running);
 		return pick('delete_branch', running);
 	}

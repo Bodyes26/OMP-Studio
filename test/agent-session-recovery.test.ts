@@ -24,6 +24,8 @@ const { linkStore } = await import('../src/lib/backend/link.svelte.ts');
 const { SessionRegistry } = await import('../src/lib/agent/sessionRegistry.ts');
 const { PromptBus, promptBus } = await import('../src/lib/agent/promptBus.ts');
 const { isExpectedTransportError } = await import('../src/lib/agent/transportErrors.ts');
+const { projectStore } = await import('../src/lib/stores/projects.svelte.ts');
+const { executionGuardStore } = await import('../src/lib/stores/executionGuardStore.svelte.ts');
 
 if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
 	Object.assign(globalThis, { window: globalThis });
@@ -376,6 +378,53 @@ describe('Compattazione scelta dalla scheda (CMP-076...078)', () => {
 		assert.deepEqual(restored, ['non perdermi']);
 		assert.equal(prompts.length, 1);
 		assert.equal(session.entries.some((entry) => entry.kind === 'notice' && entry.level === 'error'), false);
+	});
+
+	it('uno get_state partito prima di /compact non spegne isCompacting', async () => {
+		const { session, client } = openSession('/tmp/compact-stale');
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		const prompts: string[] = [];
+		const answer = client.send.bind(client);
+		const stale = deferred<unknown>();
+		let served = false;
+		client.send = async <T,>(command: { type: string; message?: string }) => {
+			if (command.type === 'get_state' && !served) {
+				served = true;
+				return stale.promise as Promise<T>;
+			}
+			if (command.type === 'prompt') prompts.push(command.message ?? '');
+			return answer<T>(command);
+		};
+		const refreshing = session.refreshState();
+		const running = session.compact(undefined, 'snapcompact');
+		await until(() => prompts.length === 1, 'la riga /compact deve partire');
+		client.emit({ type: 'manual_compaction_start', mode: 'snapcompact' } as AgentSessionEvent);
+		stale.resolve({ sessionId: session.sessionId, isCompacting: false, isStreaming: false });
+		await refreshing;
+		assert.equal(session.isCompacting, true, 'lo snapshot vecchio non deve spegnere la compattazione');
+		assert.equal(await session.prompt('trattenuto'), 'deferred', 'il messaggio resta trattenuto');
+		client.abort = async () => {
+			client.emit({ type: 'manual_compaction_end', aborted: true, errorMessage: 'Compaction cancelled' } as AgentSessionEvent);
+		};
+		await session.abort();
+		await running;
+		await session.close();
+	});
+
+	it('studio_rebind restituisce al composer i messaggi trattenuti senza inviarli alla nuova sessione', async () => {
+		const { session, client, prompts, running } = await compacting('/tmp/compact-rebind');
+		const restored: string[] = [];
+		session.registerQueueRestoreHandler((entries) => void restored.push(...entries.map((entry) => entry.text)));
+		assert.equal(await session.prompt('non spedirlo'), 'deferred');
+		assert.equal(prompts.length, 1, 'solo la riga /compact e partita');
+		client.emit({ type: 'studio_rebind' });
+		assert.deepEqual(restored, ['non spedirlo'], 'il testo trattenuto torna al composer');
+		assert.equal(prompts.length, 1, 'nessun prompt deve partire verso la sessione nuova');
+		assert.equal(session.entries.some((entry) => entry.kind === 'user'), false);
+		client.emit({ type: 'manual_compaction_end', aborted: true, errorMessage: 'Compaction cancelled' } as AgentSessionEvent);
+		await running;
+		await session.close();
 	});
 });
 
@@ -909,4 +958,96 @@ describe('Riapertura della stessa sessione (PF-S3)', () => {
 		assert.equal(secondLanded, true, 'l ultima ripresa atterra');
 	});
 });
+});
+
+describe('LinkMachines-02: il reclamo del prompt differito', () => {
+	function deferredProject(id: string) {
+		return {
+			id,
+			machineId: 'local',
+			hostProjectId: id,
+			name: 'app',
+			label: null,
+			canonicalProjectPath: '/work/app',
+			hue: 200,
+			colorMode: 'auto',
+			lane: {
+				laneId: 'main',
+				workspacePath: '/work/app',
+				branch: 'main',
+				surface: 'gui',
+				agentState: 'idle'
+			},
+			layout: {},
+			lastOpened: 1,
+			autoDispatch: false,
+			taskDefaults: null,
+			worktreeResumeChat: false,
+			external: false,
+			identity: null
+		} as never;
+	}
+
+	it('il prompt differito rilascia il reclamo se scartato e lo riprende quando parte', async () => {
+		const previousProjects = projectStore.projects;
+		try {
+			projectStore.projects = [deferredProject('proj-defer')];
+			let revision = 0;
+			executionGuardStore.configure({
+				selfMachineId: () => 'local',
+				onlineMachines: () => ({}),
+				localClaims: () => [],
+				hostClaims: () => [],
+				hostChoices: () => [],
+				machineName: () => null,
+				async send() {
+					revision += 1;
+					return { revision, claims: [], choices: [] };
+				}
+			});
+			const client = new FakeClient();
+			const session = new AgentSession({
+				cwd: '/work/app',
+				projectKey: 'proj-defer',
+				laneId: 'main',
+				client: client as unknown as OmpRpcClient
+			});
+			session.setPreflightDeps({
+				searchSource: async () => ({ literal: '', matches: [], omitted: 0 }),
+				getGitStatus: async () => ({ statuses: {} }),
+				timeoutMs: 1
+			} as never);
+
+			assert.equal(await session.prompt('trattenuto'), 'deferred');
+			assert.equal(executionGuardStore.localClaims().length, 0, 'il reclamo non resta dopo il differimento');
+			session.clearPendingStartupPrompts();
+			assert.equal(executionGuardStore.localClaims().length, 0, 'scartare il differito non lascia reclami');
+
+			assert.equal(await session.prompt('spedito dopo'), 'deferred');
+			const promptSent = deferred<{ agentInvoked?: boolean }>();
+			const answer = client.send.bind(client);
+			let prompts = 0;
+			client.send = async <T,>(command: { type: string; message?: string }) => {
+				if (command.type === 'prompt') {
+					prompts += 1;
+					return (await promptSent.promise) as T;
+				}
+				return answer<T>(command);
+			};
+			client.emit({ type: 'ready' });
+			await until(() => prompts === 1, 'il prompt differito deve ripartire dopo il ready');
+			assert.ok(
+				executionGuardStore.localClaims().length > 0,
+				'un prompt che parte deve tenere di nuovo il reclamo'
+			);
+			promptSent.resolve({ agentInvoked: true });
+			await until(
+				() => executionGuardStore.localClaims().length === 0,
+				'confermato l\'invio, la sessione viva riprende il reclamo'
+			);
+			await session.close();
+		} finally {
+			projectStore.projects = previousProjects;
+		}
+	});
 });

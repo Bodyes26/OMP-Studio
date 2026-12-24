@@ -42,7 +42,11 @@
 		recordAllowlistDecision,
 		type ProjectProfileReview
 	} from '#lib/lanes/laneProfile.ts';
-	import { unintegratedLoss, type LaneUnintegratedSummary } from '#lib/lanes/laneCleanup.ts';
+	import {
+		ignoredFilesPreview,
+		unintegratedLoss,
+		type LaneUnintegratedSummary
+	} from '#lib/lanes/laneCleanup.ts';
 	import { describeLaneProcess } from '#lib/lanes/processSupervisor.ts';
 	import {
 		MAIN_LANE_ID,
@@ -95,6 +99,8 @@
 		 * branch. Con la sola domanda «Sei sicuro?» il consenso non copre la perdita.
 		 */
 		discard: boolean;
+		/** File ignorati da eliminare col worktree: conferma esplicita richiesta. */
+		ignoredFiles?: string[];
 		/** Oltre questo istante la conferma non elimina piu' nulla. */
 		deadline: number;
 		/** Identifica l'armamento: la barra riparte a ogni nuova conferma. */
@@ -276,7 +282,7 @@
 	 * Armata la conferma sulla riga: barra di 5 s, poi si annulla da sola e
 	 * ripristina la riga. L'eliminazione non e' mai implicita.
 	 */
-	function armConfirm(entry: ClosedLaneEntry, loss: LossRead) {
+	function armConfirm(entry: ClosedLaneEntry, loss: LossRead, ignoredFiles?: string[]) {
 		clearConfirmTimer();
 		confirmToken += 1;
 		const token = confirmToken;
@@ -286,6 +292,7 @@
 			// Una lettura fallita non e' un'assenza di lavoro: la conferma dice la
 			// perdita e solo allora copre la cancellazione dei commit.
 			discard: loss.kind !== 'none',
+			ignoredFiles,
 			deadline: Date.now() + CONFIRM_WINDOW_MS,
 			token
 		};
@@ -379,6 +386,14 @@
 	 * una lettura fallita non diventa mai «niente da perdere».
 	 */
 	function confirmPrompt(state: ConfirmState): string {
+		if (state.ignoredFiles?.length) {
+			const { shown, more } = ignoredFilesPreview(state.ignoredFiles);
+			const files =
+				more > 0
+					? `${shown.join(', ')} ${m.lanestrip_delete_ignored_more({ count: more })}`
+					: shown.join(', ');
+			return m.project_tabs_lanes_confirm_ignored({ files });
+		}
 		if (state.loss.kind === 'known') {
 			return state.loss.loss.commits > 0
 				? m.project_tabs_lanes_confirm_loss({ commits: state.loss.loss.commits })
@@ -652,20 +667,26 @@
 				if (stale(startedAt)) return;
 				if (needsNewConsent(state, fresh)) {
 					busyKey = null;
-					armConfirm(entry, fresh);
+					armConfirm(entry, fresh, state.ignoredFiles);
 					notice = m.project_tabs_lanes_confirm_refreshed();
 					return;
 				}
 				const outcome = await deleteWorktreeLane(ownerId, entry.laneId, {
-					discardUnintegrated: state.discard
+					discardUnintegrated: state.discard,
+					discardIgnored: Boolean(state.ignoredFiles?.length)
 				});
 				if (stale(startedAt)) return;
+				if (outcome.kind === 'ignored-files') {
+					busyKey = null;
+					armConfirm(entry, fresh, outcome.files);
+					return;
+				}
 				if (outcome.kind === 'unintegrated') {
 					// Il lavoro da perdere e' cambiato (o il backend se n'e' accorto
 					// ora): serve un nuovo consenso con i dati aggiornati, mai un
 					// secondo tentativo distruttivo implicito.
 					busyKey = null;
-					armConfirm(entry, { kind: 'known', loss: outcome.loss });
+					armConfirm(entry, { kind: 'known', loss: outcome.loss }, state.ignoredFiles);
 					notice = m.project_tabs_lanes_confirm_refreshed();
 					return;
 				}
@@ -867,7 +888,9 @@
 									data-confirm-apply
 									onclick={() => void confirmDelete()}
 								>
-									{m.project_tabs_lanes_confirm_delete()}
+									{confirming && confirmState?.ignoredFiles?.length
+										? m.lanestrip_delete_ignored_confirm()
+										: m.project_tabs_lanes_confirm_delete()}
 								</button>
 								<button
 									type="button"

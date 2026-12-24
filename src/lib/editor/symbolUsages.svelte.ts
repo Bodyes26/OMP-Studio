@@ -18,6 +18,9 @@ export interface UsageSearch {
 	total: number;
 	files: number;
 	truncated: boolean;
+	/** La ricerca ha saltato cartelle o file: l'elenco non e' completo anche
+	 *  senza superare il tetto dei risultati (EDC-004). */
+	incomplete: boolean;
 	error: string | null;
 }
 
@@ -69,7 +72,7 @@ class SymbolUsagesStore {
 	async find(projectPath: string, name: string, origin: UsageOrigin | null, machine: MachineId = LOCAL_MACHINE): Promise<void> {
 		const key = this.#key(projectPath, machine);
 		const running: UsageSearch = {
-			name, origin, status: 'running', folders: [], total: 0, files: 0, truncated: false, error: null
+			name, origin, status: 'running', folders: [], total: 0, files: 0, truncated: false, incomplete: false, error: null
 		};
 		this.#searches = { ...this.#searches, [key]: running };
 		let next: UsageSearch;
@@ -82,7 +85,8 @@ class SymbolUsagesStore {
 				folders,
 				total: found.usages.length,
 				files: folders.reduce((sum, folder) => sum + folder.files.length, 0),
-				truncated: found.truncated.length > 0
+				truncated: found.truncated.length > 0,
+				incomplete: found.incomplete === true
 			};
 		} catch (error) {
 			next = { ...running, status: 'error', error: error instanceof Error ? error.message : String(error) };

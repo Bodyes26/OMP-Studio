@@ -11,7 +11,7 @@
  * se la cancellazione poi fallisce.
  */
 import { m } from '#lib/paraglide/messages.js';
-import { gitApiFor, type BranchDeleteResult } from '#lib/git/api.ts';
+import { gitApiFor, type BranchDeleteResult, type GitOpError } from '#lib/git/api.ts';
 import { LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
@@ -24,6 +24,8 @@ export interface DeleteBranchOptions {
 	/** Il chiamante ha gia' verificato il merge (RAM-015): il ramo non e' protetto. */
 	force?: boolean;
 	remote?: string | null;
+	/** Consenso esplicito a eliminare file ignorati del worktree del ramo. */
+	discardIgnored?: boolean;
 }
 
 export async function deleteBranchFlow(
@@ -49,9 +51,17 @@ export async function deleteBranchFlow(
 	// prima (i file sporchi o i processi fermano tutto) e si ripristina sotto.
 	if (lane?.adopted === true) {
 		const outcome = await laneOrchestrator.archiveLane(ownerProjectId, lane.laneId as LaneId, 'rejected', {
-			stopProcesses: true
+			stopProcesses: true,
+			discardIgnored: options.discardIgnored === true
 		});
 		if (outcome.kind !== 'archived') {
+			if (outcome.kind === 'cleanup-pending' && outcome.diagnosis.code === 'ignored_files') {
+				throw {
+					code: 'ignored_files',
+					message: outcome.diagnosis.message,
+					detail: outcome.diagnosis.detail ?? undefined
+				} satisfies GitOpError;
+			}
 			throw new Error(
 				outcome.kind === 'processes-active'
 					? m.branch_notice_bring_blocked()
@@ -73,7 +83,8 @@ export async function deleteBranchFlow(
 			canonical,
 			branch,
 			options.force ?? false,
-			options.remote ?? null
+			options.remote ?? null,
+			options.discardIgnored === true
 		);
 		if (lane && !archived) {
 			// Riuscita la cancellazione, il checkout gestito e' gia' stato

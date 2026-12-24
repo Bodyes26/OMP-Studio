@@ -136,6 +136,8 @@ export function rowStatusText(status: RowStatus): string {
 			return status.reason;
 		case 'needsFreeAccount':
 			return m.free_status_needs_free_account();
+		case 'trialBills':
+			return m.free_status_trial_bills();
 		default: {
 			const exhaustive: never = status;
 			return exhaustive;
@@ -164,6 +166,7 @@ export function rowStatusTone(status: RowStatus): StatusTone {
 		case 'failed':
 		case 'preempted':
 		case 'needsFreeAccount':
+		case 'trialBills':
 			return 'warn';
 		case 'ineligible':
 		case 'removed':
@@ -205,6 +208,8 @@ export function poolDepartureReason(status: RowStatus | null): string {
 			return m.free_status_preempted({ key: status.key });
 		case 'needsFreeAccount':
 			return m.free_status_needs_free_account();
+		case 'trialBills':
+			return m.free_status_trial_bills();
 		case 'active':
 		case 'degraded':
 		case 'reserve':

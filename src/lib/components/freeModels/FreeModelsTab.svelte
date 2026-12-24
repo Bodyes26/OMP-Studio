@@ -62,13 +62,14 @@
 		untested: 0,
 		reserve: 1,
 		needsFreeAccount: 2,
-		failed: 3,
-		ineligible: 4,
-		preempted: 5,
-		providerDisabled: 6,
-		userExcluded: 7,
-		denied: 8,
-		removed: 9
+		trialBills: 3,
+		failed: 4,
+		ineligible: 5,
+		preempted: 6,
+		providerDisabled: 7,
+		userExcluded: 8,
+		denied: 9,
+		removed: 10
 	};
 
 	const outRows = $derived(

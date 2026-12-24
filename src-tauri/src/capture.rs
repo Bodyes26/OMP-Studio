@@ -24,8 +24,30 @@ pub const CAPTURE_EVENT: &str = "capture://captured";
 pub const CAPTURE_ERROR_EVENT: &str = "capture://error";
 /// Etichetta della finestra di selezione su Windows.
 pub const OVERLAY_LABEL: &str = "capture-overlay";
-const DEFAULT_SHORTCUT: &str = "CommandOrControl+Alt+Shift+KeyC";
 const DEFAULT_MODE: CaptureMode = CaptureMode::Area;
+
+/// Esito di uno `screencapture` terminato con stato non zero: `Ok(())` e' un
+/// annullamento (Esc senza file e senza stderr), `Err` un errore reale. Lo
+/// stderr si guarda prima del file: un permesso negato o un guasto escono
+/// senza creare il PNG e non devono diventare un annullamento silenzioso.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn interpret_screencapture_failure(file_exists: bool, stderr: &str) -> Result<(), String> {
+    let stderr = stderr.trim();
+    if !stderr.is_empty() {
+        return Err(crate::tr!(
+            format!("Cattura schermo non riuscita: {}", stderr),
+            format!("Screen capture failed: {}", stderr)
+        ));
+    }
+    if !file_exists {
+        return Ok(());
+    }
+    Err(crate::tr!(
+        "Cattura schermo non riuscita",
+        "Screen capture failed"
+    )
+    .to_string())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -234,17 +256,6 @@ enum CaptureStart {
     // chiude l'operazione da se'.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Cancelled,
-}
-
-/// Registra la scorciatoia predefinita all'avvio; il frontend la sostituisce
-/// con quella scelta dall'utente appena le impostazioni sono pronte.
-pub fn init(app: &AppHandle) {
-    if let Err(error) = register_shortcut(app, Some(DEFAULT_SHORTCUT), DEFAULT_MODE) {
-        crate::studio_log::info(
-            "capture",
-            format!("Scorciatoia di cattura predefinita non registrata: {error}"),
-        );
-    }
 }
 
 fn current_mode() -> CaptureMode {
@@ -529,6 +540,9 @@ fn payload_from_png(mode: CaptureMode, png: Vec<u8>) -> CapturePayload {
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
@@ -537,100 +551,18 @@ fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
         return Err("capture image has invalid dimensions".to_string());
     }
 
-    let stride = (width as usize) * 4;
-    let mut raw = Vec::with_capacity((stride + 1) * (height as usize));
-    for row in 0..(height as usize) {
-        raw.push(0); // filtro Nessuno: il PNG resta leggero da generare senza dipendenze extra
-        raw.extend_from_slice(&rgba[row * stride..(row + 1) * stride]);
-    }
-
+    // Compressore zlib del crate image, gia' dipendenza: la cattura 4K resta
+    // di pochi MB invece della copia RGBA grezza da decine di MB.
     let mut out = Vec::new();
-    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
-
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 bit, RGBA, deflate, filtro standard, non interlacciato
-    push_png_chunk(&mut out, b"IHDR", &ihdr);
-    push_png_chunk(&mut out, b"IDAT", &zlib_store(&raw));
-    push_png_chunk(&mut out, b"IEND", &[]);
+    PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|error| {
+            crate::tr!(
+                format!("Codifica della cattura fallita: {error}"),
+                format!("Encoding the capture failed: {error}")
+            )
+        })?;
     Ok(out)
-}
-
-// Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let crc = crc32(&out[start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-// Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (index, slot) in table.iter_mut().enumerate() {
-        let mut value = index as u32;
-        for _ in 0..8 {
-            value = if value & 1 != 0 {
-                0xEDB8_8320 ^ (value >> 1)
-            } else {
-                value >> 1
-            };
-        }
-        *slot = value;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        let index = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = table[index] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-// Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn adler32(data: &[u8]) -> u32 {
-    const MOD: u32 = 65_521;
-    let mut a = 1u32;
-    let mut b = 0u32;
-    for chunk in data.chunks(5552) {
-        for &byte in chunk {
-            a += u32::from(byte);
-            b += a;
-        }
-        a %= MOD;
-        b %= MOD;
-    }
-    (b << 16) | a
-}
-
-/// Zlib con blocchi non compressi: nessuna dipendenza esterna, corretto per
-/// qualunque dimensione (un blocco DEFLATE porta al massimo 65.535 byte).
-// Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn zlib_store(raw: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    if raw.is_empty() {
-        out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
-    } else {
-        let mut offset = 0usize;
-        while offset < raw.len() {
-            let len = (raw.len() - offset).min(65_535);
-            let last = offset + len == raw.len();
-            out.push(if last { 1 } else { 0 });
-            let len16 = len as u16;
-            out.extend_from_slice(&len16.to_le_bytes());
-            out.extend_from_slice(&(!len16).to_le_bytes());
-            out.extend_from_slice(&raw[offset..offset + len]);
-            offset += len;
-        }
-    }
-    out.extend_from_slice(&adler32(raw).to_be_bytes());
-    out
 }
 
 // ------------------------------------------------------------- macOS -------
@@ -643,10 +575,33 @@ mod mac_capture {
     use std::process::Command;
     use std::time::Duration;
 
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+
+    /// Controlla il permesso TCC prima di lanciare `screencapture`: senza
+    /// Registrazione schermo il sistema puo' restituire un'immagine solo
+    /// sfondo o fallire senza messaggio, e l'utente deve sapere dove attivarlo.
+    fn ensure_screen_recording_access() -> Result<(), String> {
+        if unsafe { CGPreflightScreenCaptureAccess() } {
+            return Ok(());
+        }
+        // Il richiamo fa comparire Studio tra le app di Registrazione schermo.
+        let _ = unsafe { CGRequestScreenCaptureAccess() };
+        Err(crate::tr!(
+            "Per catturare lo schermo concedi a Studio il permesso Registrazione schermo in Impostazioni di Sistema > Privacy e sicurezza > Registrazione schermo, poi riprova.",
+            "To capture the screen, allow Studio Screen Recording in System Settings > Privacy & Security > Screen Recording, then try again."
+        )
+        .to_string())
+    }
+
     pub(super) fn capture(
         app: &AppHandle,
         mode: CaptureMode,
     ) -> Result<Option<CapturePayload>, String> {
+        ensure_screen_recording_access()?;
         let path = temp_path(mode);
         let _cleanup = TempCleanup(path.clone());
 
@@ -689,17 +644,9 @@ mod mac_capture {
 
         if !output.status.success() {
             // Esc nella selezione interattiva termina senza file: e' un annullamento.
-            if !path.exists() {
-                return Ok(None);
-            }
             let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.trim().is_empty() {
-                return Ok(None);
-            }
-            return Err(crate::tr!(
-                format!("Cattura schermo non riuscita: {}", stderr.trim()),
-                format!("Screen capture failed: {}", stderr.trim())
-            ));
+            interpret_screencapture_failure(path.exists(), &stderr)?;
+            return Ok(None);
         }
 
         let bytes = std::fs::read(&path).map_err(|error| {
@@ -725,6 +672,7 @@ mod mac_capture {
     /// R-REM-39: cattura la sola finestra principale con `screencapture -l`,
     /// senza mostrarla, portarla in primo piano o ripiegare sullo schermo.
     pub(super) fn capture_window_only(app: &AppHandle) -> Result<Vec<u8>, String> {
+        ensure_screen_recording_access()?;
         let number = window_number(app)?;
         let path = temp_path(CaptureMode::Studio);
         let _cleanup = TempCleanup(path.clone());
@@ -926,6 +874,16 @@ mod win_capture {
                     crate::tr!("Finestra principale non trovata", "Main window not found")
                         .to_string()
                 })?;
+                // Come su macOS: una finestra minimizzata o nascosta va
+                // riportata visibile, altrimenti GetWindowRect/PrintWindow
+                // non hanno una superficie da catturare.
+                let minimized = window.is_minimized().unwrap_or(false);
+                let visible = window.is_visible().unwrap_or(true);
+                if minimized || !visible {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    std::thread::sleep(Duration::from_millis(180));
+                }
                 let hwnd = window.hwnd().map_err(|error| {
                     crate::tr!(
                         format!("Finestra nativa non disponibile: {error}"),
@@ -1340,10 +1298,14 @@ mod win_capture {
             )
             .to_string());
         }
-        if let Ok(image) = capture_window_print(hwnd, width, height) {
-            return Ok(image);
-        }
-        capture_screen_rect(rect.left, rect.top, width, height)
+        // Solo PrintWindow: un BitBlt sullo schermo catturerebbe le finestre
+        // sovrapposte e mostrerebbe una finestra diversa da quella scelta.
+        capture_window_print(hwnd, width, height).map_err(|error| {
+            crate::tr!(
+                format!("Cattura della finestra non riuscita: {error}"),
+                format!("Window capture failed: {error}")
+            )
+        })
     }
 
     fn capture_window_print(hwnd: HWND, width: i32, height: i32) -> Result<RgbaImage, String> {
@@ -1376,7 +1338,24 @@ mod win_capture {
             DeleteObject(bitmap);
             DeleteDC(memory);
             ReleaseDC(std::ptr::null_mut(), screen);
-            image
+            match image {
+                // PrintWindow puo' riuscire con un buffer ancora tutto nero
+                // (finestra minimizzata o compositore GPU): e' un errore,
+                // non una cattura valida.
+                Ok(captured)
+                    if captured
+                        .rgba
+                        .chunks_exact(4)
+                        .all(|pixel| pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0) =>
+                {
+                    Err(crate::tr!(
+                        "PrintWindow non ha restituito il contenuto della finestra: riprova con la finestra visibile",
+                        "PrintWindow did not return the window content: try again with the window visible"
+                    )
+                    .to_string())
+                }
+                other => other,
+            }
         }
     }
 
@@ -1505,5 +1484,22 @@ mod remote_capture_tests {
         assert_eq!(mime, "image/jpeg");
         assert!(data.len() <= REMOTE_CAPTURE_MAX_BASE64_CHARS);
         assert!(data.starts_with("/9j/"));
+    }
+
+    #[test]
+    fn un_errore_di_screencapture_non_diventa_un_annullamento() {
+        // Permesso Registrazione schermo negato: screencapture esce con errore,
+        // nessun file creato e stderr valorizzato. Deve essere un errore visibile,
+        // non un annullamento silenzioso.
+        let denied = interpret_screencapture_failure(
+            false,
+            "screencapture: cannot capture screen: permission denied",
+        );
+        assert!(
+            denied.is_err(),
+            "un errore di screencapture senza file non deve diventare un annullamento silenzioso, ottenuto {denied:?}"
+        );
+        // Esc nella selezione interattiva: nessun file e nessuno stderr = annullamento.
+        assert!(interpret_screencapture_failure(false, "").is_ok());
     }
 }

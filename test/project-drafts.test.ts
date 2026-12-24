@@ -92,6 +92,21 @@ describe('Bozze persistenti del progetto (CMP-010..014)', () => {
 		assert.notEqual(record.id, existing.id);
 	});
 
+	it('un id di una conversazione diversa non sovrascrive la bozza esistente', () => {
+		const existing = buildDraftRecord(null, input({ sessionKey: 'lane:proj-a:main' }), {
+			newId: 'draft-1',
+			now: 100
+		});
+		const record = buildDraftRecord(
+			existing,
+			input({ id: 'draft-1', sessionKey: 'lane:proj-a:altra' }),
+			{ newId: 'draft-nuova', now: 200 }
+		);
+		assert.equal(record.id, 'draft-nuova');
+		assert.equal(record.sessionKey, 'lane:proj-a:altra');
+		assert.notEqual(record.id, existing.id);
+	});
+
 	it('rifiuta bozze senza progetto o senza conversazione', () => {
 		assert.throws(() => buildDraftRecord(null, input({ projectId: '  ' })));
 		assert.throws(() => buildDraftRecord(null, input({ sessionKey: '' })));

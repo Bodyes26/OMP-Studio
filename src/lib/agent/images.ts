@@ -123,7 +123,10 @@ async function loadDecodedSource(file: File | Blob): Promise<DecodedImageSource>
 	}
 
 	// 2. Fallback su FileReader in data URL + Image
-	const dataUrl = await readFileAsDataUrl(file);
+	return loadImageElementSource(await readFileAsDataUrl(file));
+}
+
+async function loadImageElementSource(dataUrl: string): Promise<DecodedImageSource> {
 	const img = new Image();
 	const { promise, resolve, reject } = Promise.withResolvers<void>();
 	img.onload = () => resolve();
@@ -152,14 +155,25 @@ function getBase64(canvas: HTMLCanvasElement, mimeType: string, quality?: number
 	return stripDataPrefix(dataUrl);
 }
 
-export async function prepareImage(
-	file: File | Blob,
+/** Passa al contratto di `prepareImage` una data URL gia' disegnata (copia dell'editor foto). */
+export async function prepareImageDataUrl(
+	dataUrl: string,
 	maxBase64Length = MAX_BASE64_LENGTH
 ): Promise<ImageContent | { error: string }> {
-	let source: DecodedImageSource | null = null;
 	try {
-		source = await loadDecodedSource(file);
+		const source = await loadImageElementSource(dataUrl);
+		return await prepareDecodedImage(source, maxBase64Length);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : msg.l10n_agent_image_prepare_failed_unknown();
+		return { error: message };
+	}
+}
 
+async function prepareDecodedImage(
+	source: DecodedImageSource,
+	maxBase64Length: number
+): Promise<ImageContent | { error: string }> {
+	try {
 		let width = source.width;
 		let height = source.height;
 
@@ -215,6 +229,20 @@ export async function prepareImage(
 		}
 
 		return { error: msg.l10n_agent_image_too_large_for_rpc() };
+	} catch (err) {
+		const message = err instanceof Error ? err.message : msg.l10n_agent_image_prepare_failed_unknown();
+		return { error: message };
+	}
+}
+
+export async function prepareImage(
+	file: File | Blob,
+	maxBase64Length = MAX_BASE64_LENGTH
+): Promise<ImageContent | { error: string }> {
+	let source: DecodedImageSource | null = null;
+	try {
+		source = await loadDecodedSource(file);
+		return await prepareDecodedImage(source, maxBase64Length);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : msg.l10n_agent_image_prepare_failed_unknown();
 		return { error: message };

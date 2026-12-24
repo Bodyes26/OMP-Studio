@@ -67,6 +67,10 @@
 	let storageDraft = $state<DesignStorage>({ mode: 'studio' });
 	let storageError = $state<string | null>(null);
 	let storageBusy = $state(false);
+	// Ogni richiesta asincrona ha un numero: una risposta arrivata dopo un'
+	// altra scelta non deve sostituire la versione che l'utente sta vedendo.
+	let docRequest = 0;
+	let compareRequest = 0;
 
 	const current = $derived(overview?.designs.find((d) => d.id === selected) ?? null);
 	const latest = $derived(versions[0]?.hash ?? null);
@@ -92,6 +96,10 @@
 				if (wanted !== selected) {
 					selected = wanted;
 					pinned = null;
+					doc = null;
+					versions = [];
+					leftDoc = null;
+					rightDoc = null;
 					await loadSelected();
 				}
 				return;
@@ -105,28 +113,45 @@
 
 	async function loadSelected() {
 		const id = selected;
+		const request = ++docRequest;
+		compareRequest += 1;
 		if (!id) {
 			versions = [];
 			doc = null;
+			leftDoc = null;
+			rightDoc = null;
 			return;
 		}
 		try {
 			const [history, document] = await Promise.all([designHistory(backend.invoke, projectPath, id), designAt(backend.invoke, projectPath, id, pinned ?? undefined)]);
-			if (id !== selected) return;
+			if (id !== selected || request !== docRequest) return;
 			versions = history;
 			doc = document;
+			error = null;
 			if (mode === 'compare') await loadCompare();
 		} catch (err) {
+			if (id !== selected || request !== docRequest) return;
+			versions = [];
+			doc = null;
+			leftDoc = null;
+			rightDoc = null;
 			error = describe(err);
 		}
 	}
 
 	async function showVersion(hash: string | null) {
-		pinned = hash === latest ? null : hash;
+		const target = hash === latest ? null : hash;
+		pinned = target;
 		if (!selected) return;
+		const id = selected;
+		const request = ++docRequest;
 		try {
-			doc = await designAt(backend.invoke, projectPath, selected, pinned ?? undefined);
+			const document = await designAt(backend.invoke, projectPath, id, target ?? undefined);
+			if (id !== selected || request !== docRequest || pinned !== target) return;
+			doc = document;
+			error = null;
 		} catch (err) {
+			if (id !== selected || request !== docRequest || pinned !== target) return;
 			error = describe(err);
 		}
 	}
@@ -136,13 +161,21 @@
 		compareRight ??= versions[0]!.hash;
 		compareLeft ??= versions[1]?.hash ?? versions[0]!.hash;
 		const id = selected;
-		const [left, right] = await Promise.all([
-			designAt(backend.invoke, projectPath, id, compareLeft),
-			designAt(backend.invoke, projectPath, id, compareRight)
-		]);
-		if (id !== selected) return;
-		leftDoc = left;
-		rightDoc = right;
+		const leftHash = compareLeft;
+		const rightHash = compareRight;
+		const request = ++compareRequest;
+		try {
+			const [left, right] = await Promise.all([
+				designAt(backend.invoke, projectPath, id, leftHash),
+				designAt(backend.invoke, projectPath, id, rightHash)
+			]);
+			if (id !== selected || request !== compareRequest || compareLeft !== leftHash || compareRight !== rightHash) return;
+			leftDoc = left;
+			rightDoc = right;
+		} catch (err) {
+			if (id !== selected || request !== compareRequest) return;
+			error = describe(err);
+		}
 	}
 
 	async function pickDesign(id: string) {
@@ -150,19 +183,18 @@
 		pinned = null;
 		compareLeft = null;
 		compareRight = null;
+		doc = null;
+		versions = [];
+		leftDoc = null;
+		rightDoc = null;
+		error = null;
 		onDesignChange?.(id);
 		await loadSelected();
 	}
 
 	async function setMode(next: 'canvas' | 'compare') {
 		mode = next;
-		if (next === 'compare') {
-			try {
-				await loadCompare();
-			} catch (err) {
-				error = describe(err);
-			}
-		}
+		if (next === 'compare') await loadCompare();
 	}
 
 	async function detach() {

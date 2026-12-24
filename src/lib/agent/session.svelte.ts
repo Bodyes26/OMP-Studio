@@ -927,14 +927,25 @@ export class AgentSession {
 	/** Annulla la cattura corrente e scarta il testo; gli eventi tardivi restano fuori. */
 	cancelDictation(): void {
 		if (this.dictationCaptureId === null) return;
+		this.stopDictationCapture();
+	}
+
+	/**
+	 * Ferma la cattura lato omp prima di azzerare lo stato locale, perche'
+	 * cambiare sessione o processo non deve lasciare il microfono acceso.
+	 */
+	private stopDictationCapture(): void {
+		const active = this.dictationCaptureId !== null || this.dictationPhase !== 'idle';
 		this.resetDictationState();
-		if (this.isOpen) void this.client.send<DictationStopResult>({ type: 'dictation_stop' }).catch(() => {});
+		if (active && this.isOpen) {
+			void this.client.send<DictationStopResult>({ type: 'dictation_stop' }).catch(() => {});
+		}
 	}
 
 	private finishDictation(captureId: string, text: string, error: string | undefined): void {
 		if (this.dictationCaptureId !== captureId) return;
 		if (this.dictationSessionId !== null && this.sessionId !== this.dictationSessionId) {
-			this.resetDictationState();
+			this.stopDictationCapture();
 			return;
 		}
 		this.resetDictationState();
@@ -976,7 +987,7 @@ export class AgentSession {
 		if (!captureId || captureId !== this.dictationCaptureId) return;
 		if (this.client.epoch !== this.dictationEpoch) return;
 		if (this.dictationSessionId !== null && this.sessionId !== this.dictationSessionId) {
-			this.resetDictationState();
+			this.stopDictationCapture();
 			return;
 		}
 		switch (event.type) {
@@ -1203,6 +1214,9 @@ export class AgentSession {
 		behavior: StreamingBehavior;
 		options: Parameters<AgentSession['prompt']>[3];
 		entry: UserEntry;
+		/** Sessione e processo a cui appartiene il testo trattenuto. */
+		sessionId: string | null;
+		epoch: number;
 	}[] = [];
 	private releasingHeld = false;
 	private heldWatchTimer: number | null = null;
@@ -1461,6 +1475,11 @@ export class AgentSession {
 	private stateRevision = 0;
 	private lastSnapshotRevision = 0;
 	private lastTodoRevision = 0;
+	/**
+	 * Revisione dell'ultimo cambio locale di `isCompacting`: uno snapshot
+	 * partito prima non puo' spegnere o riaccendere la compattazione.
+	 */
+	private lastCompactionRevision = 0;
 	private lastFastRevision = 0;
 	/**
 	 * Generazione della vista (S4-04): avanza a ogni cambio di sessione, come
@@ -1544,6 +1563,8 @@ export class AgentSession {
 	private optimisticUser: UserEntry | null = null;
 	private pendingStartupPrompts: {
 		message: string;
+		/** Testo scritto dall'utente, da rimettere nel composer; `null` se viene da un task. */
+		draft: string | null;
 		images: ImageContent[];
 		behavior: StreamingBehavior;
 		optimisticUser: UserEntry;
@@ -2043,7 +2064,7 @@ export class AgentSession {
 		this.isAttached = false;
 		this.isAttaching = false;
 		this.isStreaming = false;
-		this.isCompacting = false;
+		this.setLocalCompacting(false);
 		this.agentState = 'unknown';
 		this.subagents = [];
 		this.subagentTouchSeq.clear();
@@ -2825,7 +2846,10 @@ export class AgentSession {
 		if (typeof state.sessionId === 'string' && state.sessionId !== this.sessionId) {
 			// Lo storico `/btw` vive accanto al file di sessione: con la sessione cambia.
 			if (this.sessionId !== null) this.btw.resetForSession();
-			this.resetDictationState();
+			// I messaggi trattenuti appartengono alla conversazione di prima:
+			// tornano al composer invece di partire nella sessione nuova.
+			this.returnHeldPrompts();
+			this.stopDictationCapture();
 			this.pendingCompletion = null;
 			this.invalidateContextReport();
 			this.contextProbedStamp = '';
@@ -2928,7 +2952,16 @@ export class AgentSession {
 		// non che e' finito: solo la quiete autorizza a spegnere lo streaming.
 		if (wasBackground && this.settle.settled) this.onSettled();
 		else if (this.backgroundPending) this.scheduleSettlePoll();
-		if (typeof state.isCompacting === 'boolean') this.isCompacting = state.isCompacting;
+		// Uno snapshot partito prima di un cambio locale di compattazione non
+		// deve spegnere o riaccendere il flag; durante una compattazione avviata
+		// da Studio, un `false` in volo non la dichiara finita.
+		if (
+			typeof state.isCompacting === 'boolean' &&
+			revision >= this.lastCompactionRevision &&
+			!(this.ownCompaction && state.isCompacting === false)
+		) {
+			this.isCompacting = state.isCompacting;
+		}
 		if (typeof state.queuedMessageCount === 'number') this.queuedMessageCount = state.queuedMessageCount;
 		// Lo snapshot di `get_state` e' l'autorita' anche sui testi dei chip; se
 		// manca (versione vecchia) restano quelli dell'ultimo `queue_update`.
@@ -3240,7 +3273,15 @@ export class AgentSession {
 			messageTs: Date.now(),
 			held: true
 		});
-		this.heldPrompts.push({ message, images, behavior, options, entry });
+		this.heldPrompts.push({
+			message,
+			images,
+			behavior,
+			options,
+			entry,
+			sessionId: this.sessionId,
+			epoch: this.client.epoch
+		});
 		this.watchHeldPrompts();
 	}
 
@@ -3262,7 +3303,12 @@ export class AgentSession {
 		this.releasingHeld = true;
 		try {
 			while (this.heldPrompts.length > 0 && !this.isCompacting && this.isReady) {
-				const next = this.heldPrompts.shift()!;
+				const next = this.heldPrompts[0]!;
+				if (next.sessionId !== this.sessionId || next.epoch !== this.client.epoch) {
+					this.returnHeldPrompts();
+					return;
+				}
+				this.heldPrompts.shift();
 				this.removeEntry(next.entry.id);
 				const delivery = await this.prompt(next.message, next.images, next.behavior, next.options);
 				if (delivery === 'failed') {
@@ -3561,6 +3607,7 @@ export class AgentSession {
 
 		if (event.type === 'studio_rebind') {
 			this.attachGeneration++;
+			this.dropStartupPrompts('rebind');
 			// Il rebind e' un processo nuovo: l'insediamento e le ricostruzioni
 			// in volo non devono piu' scrivere nella vista.
 			this.invalidateView();
@@ -3571,7 +3618,7 @@ export class AgentSession {
 			this.isAttached = false;
 			this.isReady = false;
 			this.isStreaming = false;
-			this.isCompacting = false;
+			this.setLocalCompacting(false);
 			this.attachEventQueue = [];
 			this.transcriptLoad = null;
 			this.deltaBatcher.clear();
@@ -3588,6 +3635,7 @@ export class AgentSession {
 			this.deltaBatcher.clear();
 			this.clearPendingUi();
 			this.suggestions.invalidate();
+			this.returnHeldPrompts();
 			this.resetLiveSessionState();
 			// Il task che aspettava l'insediamento non e' stato consegnato:
 			// torna in coda (D2, ARCHITECTURE §5.3).
@@ -3956,7 +4004,7 @@ export class AgentSession {
 				this.clearStreamAsk();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				this.assistantEntry = null;
 				this.activeAssistantId = null;
 				this.abortedRun = false;
@@ -3991,7 +4039,7 @@ export class AgentSession {
 			case 'session_settled': {
 				this.flushPendingToolUpdates();
 				this.isStreaming = false;
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				this.settle = settleOnSessionSettled();
 				this.onSettled();
 				this.flushRebuildAfterRun();
@@ -4026,7 +4074,7 @@ export class AgentSession {
 				this.flushPendingToolUpdates();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				this.assistantEntry = null;
 				this.activeAssistantId = null;
 				this.agentState = this.settle.running ? 'working' : this.resolveSettledState();
@@ -4136,12 +4184,12 @@ export class AgentSession {
 			}
 
 			case 'auto_compaction_start':
-				this.isCompacting = true;
+				this.setLocalCompacting(true);
 				this.push({ id: this.nextEntryId++, kind: 'compaction', message: messages.ui_ts_session_compattazione_del_contesto_in_corso_845b(), running: true, startedAt: Date.now() });
 				return;
 
 			case 'auto_compaction_end': {
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				// Come `manual_compaction_end`: una compattazione interrotta o
 				// fallita non si racconta come riuscita. La voce «in corso»
 				// sparisce e l'errore (se c'e' un testo) va negli avvisi. Un
@@ -4185,7 +4233,7 @@ export class AgentSession {
 			// (`ctx.compact()` di un'estensione, `/compact` di un altro client).
 			case 'manual_compaction_start': {
 				if (this.ownCompaction) return;
-				this.isCompacting = true;
+				this.setLocalCompacting(true);
 				if (!this.lastOfKind('compaction')?.running) {
 					this.push({ id: this.nextEntryId++, kind: 'compaction', message: messages.ui_ts_session_compattazione_del_contesto_in_corso_845b(), running: true, startedAt: Date.now() });
 				}
@@ -4204,7 +4252,7 @@ export class AgentSession {
 					}
 					return;
 				}
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				const last = this.lastOfKind('compaction');
 				const result = event.result as CompactResult | undefined;
 				if (last?.running) {
@@ -4433,12 +4481,12 @@ export class AgentSession {
 			case 'studio_error': {
 				this.flushPendingToolUpdates();
 				this.flushRefreshWaitContexts();
-				this.resetDictationState();
+				this.stopDictationCapture();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
 				this.endAborting();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				if (this.assistantEntry) {
 					if (!this.assistantEntry.stopReason) {
 						this.assistantEntry.stopReason = 'error';
@@ -4480,7 +4528,7 @@ export class AgentSession {
 				this.endAborting();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				if (this.assistantEntry) {
 					if (!this.assistantEntry.stopReason) {
 						this.assistantEntry.stopReason = 'error';
@@ -4530,7 +4578,7 @@ export class AgentSession {
 				this.endAborting();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
-				this.isCompacting = false;
+				this.setLocalCompacting(false);
 				this.activeAssistantId = null;
 				this.assistantEntry = null;
 				this.clearStreamAsk();
@@ -4910,7 +4958,7 @@ export class AgentSession {
 		this.stopSettlePoll();
 		this.deltaBatcher.flush();
 		this.isStreaming = false;
-		this.isCompacting = false;
+		this.setLocalCompacting(false);
 		if (this.agentState === 'working') this.agentState = this.resolveSettledState();
 		this.captureCompletion();
 		this.flushRebuildAfterRun();
@@ -5031,6 +5079,11 @@ export class AgentSession {
 		this.runWatchTimer = null;
 	}
 
+	private setLocalCompacting(compacting: boolean): void {
+		this.isCompacting = compacting;
+		this.lastCompactionRevision = ++this.stateRevision;
+	}
+
 	/** Quiete e voci delle estensioni appartengono al processo omp, non alla chat. */
 	private resetProcessScopedState() {
 		this.clearNativeLoop();
@@ -5051,7 +5104,8 @@ export class AgentSession {
 		this.localHandoffBusy = false;
 		this.resetFastModeState();
 		this.dictationAvailable = null;
-		this.resetDictationState();
+		this.returnHeldPrompts();
+		this.stopDictationCapture();
 	}
 
 	/** Invalida lo stato Fast quando il processo o la sessione cambiano. */
@@ -6669,10 +6723,14 @@ export class AgentSession {
 			optimistic.content = fullMessage;
 			this.pendingStartupPrompts.push({
 				message: fullMessage,
+				draft: seed ? null : message,
 				images,
 				behavior,
 				optimisticUser: optimistic
 			});
+			// Il prompt non e' stato ammesso da omp: il reclamo non resta
+			// appeso, verra' ripreso quando il prompt parte davvero.
+			void guard.release?.();
 			return 'deferred';
 		}
 
@@ -6853,6 +6911,22 @@ export class AgentSession {
 				this.entries.push(pending.optimisticUser);
 			}
 			this.optimisticUser = pending.optimisticUser;
+			// Il reclamo era stato rilasciato quando il prompt fu differito:
+			// riparte il controllo prima di spedirlo all'insediamento.
+			const guard = await guardSessionStart(this);
+			if (!guard.allow) {
+				// Il ramo e' stato preso altrove durante l'avvio: i messaggi mai
+				// partiti tornano nel composer, i task tornano in coda.
+				const unsent = queue.slice(queue.indexOf(pending));
+				const unsentIds = new Set(unsent.map((item) => item.optimisticUser.id));
+				this.entries = this.entries.filter((entry) => !unsentIds.has(entry.id));
+				if (this.optimisticUser === pending.optimisticUser) this.optimisticUser = null;
+				const drafts = unsent.flatMap((item) => item.draft === null ? [] : [{ text: item.draft, images: item.images }]);
+				if (drafts.length > 0) this.restoreQueueToComposer(drafts);
+				if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
+				this.onStartupPromptsDropped?.();
+				break;
+			}
 
 			const streaming = this.isStreaming;
 			if (!streaming) this.applyRunActivity(runActivityOnPromptSent(this.runActivity, Date.now()));
@@ -6902,7 +6976,9 @@ export class AgentSession {
 					}
 				}
 				if (ack?.agentInvoked === false) this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+				void guard.release?.();
 			} catch (error) {
+				void guard.release?.();
 				this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
 				if (deliveryId !== null && isUnknownDeliveryError(error)) {
 					pending.optimisticUser.deliveryId = deliveryId;
@@ -6945,19 +7021,36 @@ export class AgentSession {
 		const subscribe = this.receipts.subscribe?.bind(this.receipts);
 		if (!subscribe) return;
 		this.receiptWatchers.get(deliveryId)?.();
-		const unsubscribe = subscribe(deliveryId, (outcome) => {
+		let stopped = false;
+		let unsubscribe: (() => void) | null = null;
+		const stop = () => {
+			if (stopped) return;
+			stopped = true;
+			this.receiptWatchers.delete(deliveryId);
+			unsubscribe?.();
+		};
+		unsubscribe = subscribe(deliveryId, (outcome) => {
 			if (outcome === 'admitted') {
 				entry.deliveryState = 'confirmed';
-				this.receiptWatchers.delete(deliveryId);
+				stop();
 			} else if (outcome === 'rejected') {
 				entry.deliveryState = 'rejected';
-				this.receiptWatchers.delete(deliveryId);
+				stop();
 			} else if (outcome === 'discarded') {
-				this.receiptWatchers.delete(deliveryId);
+				stop();
 				this.removeEntry(entry.id);
 			}
 		});
-		this.receiptWatchers.set(deliveryId, unsubscribe);
+		if (stopped) {
+			// Il deposito ha risposto durante l'iscrizione: niente voce appesa.
+			unsubscribe?.();
+		} else {
+			this.receiptWatchers.set(deliveryId, () => {
+				stopped = true;
+				this.receiptWatchers.delete(deliveryId);
+				unsubscribe?.();
+			});
+		}
 	}
 
 	/** Riporta manualmente nel composer la bozza di un invio incerto (R-MI-95). */
@@ -7088,7 +7181,7 @@ export class AgentSession {
 		this.abortedRun = true;
 		this.suggestions.invalidate();
 		this.turnStartedAt = null;
-		this.isCompacting = false;
+		this.setLocalCompacting(false);
 		this.clearStreamAsk();
 
 		if (this.assistantEntry) {
@@ -7177,7 +7270,7 @@ export class AgentSession {
 		this.abortedRun = true;
 		this.isStreaming = false;
 		this.turnStartedAt = null;
-		this.isCompacting = false;
+		this.setLocalCompacting(false);
 		this.agentState = 'idle';
 		this.suggestions.invalidate();
 		this.clearStreamAsk();
@@ -7478,6 +7571,9 @@ export class AgentSession {
 	 * contenga la sessione di arrivo.
 	 */
 	private resetLiveSessionState(): void {
+		// Un cambio di sessione/processo non manda i testi trattenuti nella
+		// conversazione nuova: tornano al composer di chi li ha scritti.
+		this.returnHeldPrompts();
 		this.plan.onSessionReset();
 		this.clearNativeLoop();
 		// PERF-020: svuota l'accumulo prima di spegnere lo streaming o azzerare le voci.
@@ -7510,12 +7606,12 @@ export class AgentSession {
 		this.localHandoffBusy = false;
 		this.resetFastModeState();
 		this.dictationAvailable = null;
-		this.resetDictationState();
+		this.stopDictationCapture();
 		this.renderedCustomKeys.clear();
 		this.clearQueueState();
 		this.isStreaming = false;
 		this.turnStartedAt = null;
-		this.isCompacting = false;
+		this.setLocalCompacting(false);
 		this.agentState = 'idle';
 		this.emitRemoteChat({ kind: 'reset' });
 		this.visibleCount = RENDER_WINDOW;
@@ -7894,7 +7990,7 @@ export class AgentSession {
 	async compact(customInstructions?: string, mode?: CompactMode): Promise<boolean> {
 		this.compactChoiceOpen = false;
 		if (this.isCompacting) return false;
-		this.isCompacting = true;
+		this.setLocalCompacting(true);
 		this.ownCompaction = true;
 		this.compactionStopped = false;
 		const entryId = this.nextEntryId++;
@@ -7943,7 +8039,7 @@ export class AgentSession {
 			}
 			return false;
 		} finally {
-			this.isCompacting = false;
+			this.setLocalCompacting(false);
 			this.ownCompaction = false;
 			if (!this.isStreaming) {
 				this.agentState = this.pendingUi ? 'attention' : 'idle';
@@ -8052,7 +8148,7 @@ export class AgentSession {
 	 */
 	async handoff(customInstructions?: string): Promise<boolean> {
 		if (this.isCompacting) return false;
-		this.isCompacting = true;
+		this.setLocalCompacting(true);
 		this.ownCompaction = true;
 		this.compactionStopped = false;
 		this.ownCompactionResult = null;
@@ -8075,6 +8171,8 @@ export class AgentSession {
 
 			if (res === null || res === undefined || 'savedPath' in res) {
 				this.removeEntry(entryId);
+				// La nuova sessione non riceve i messaggi trattenuti nella vecchia.
+				this.returnHeldPrompts();
 				this.entries = [];
 				this.toolEntries.clear();
 				this.clearStreamAsk();
@@ -8124,7 +8222,7 @@ export class AgentSession {
 			}
 			return false;
 		} finally {
-			this.isCompacting = false;
+			this.setLocalCompacting(false);
 			this.ownCompaction = false;
 			this.ownCompactionResult = null;
 			if (!this.isStreaming) {

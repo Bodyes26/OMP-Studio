@@ -37,6 +37,8 @@ export interface AskHistory {
 	extra: number;
 	/** Vero se c'e' almeno una risposta/nota/immagine o una delega esplicita. */
 	hasAnswer: boolean;
+	/** Vero quando l'utente ha chiesto solo chiarimenti, senza dare risposte. */
+	clarificationOnly: boolean;
 	/** Vero solo quando la risposta puo' essere raggiunta nel DOM (`data-ask-answer`). */
 	answerAvailable: boolean;
 	/** Vero se sotto il riepilogo c'e' qualcosa da leggere. */
@@ -122,6 +124,11 @@ export function buildAskHistory(
 
 	const waiting = !result && running;
 	const hasAnswer = answers.some((item) => item.kind !== 'none');
+	const hasRealAnswer = answers.some((item) =>
+		item.kind === 'decided' ||
+		(item.kind === 'answered' && (item.choices.length > 0 || !!item.note || item.images.length > 0))
+	);
+	const clarificationOnly = answers.some((item) => !!item.clarification) && !hasRealAnswer;
 	const isError = result?.isError === true;
 
 	let state: AskHistoryState;
@@ -145,5 +152,5 @@ export function buildAskHistory(
 		state !== 'waiting' && (state !== 'closed' || readable.length > 0 || hasExtras);
 	const answerAvailable = !!result && !isError && hasAnswer;
 
-	return { state, answers, headline, extra, hasAnswer, answerAvailable, expandable };
+	return { state, answers, headline, extra, hasAnswer, clarificationOnly, answerAvailable, expandable };
 }

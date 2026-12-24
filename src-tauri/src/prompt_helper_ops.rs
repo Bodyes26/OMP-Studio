@@ -144,6 +144,81 @@ fn is_file_mention_path(path: &str) -> bool {
         && ext.chars().any(|c| c.is_ascii_alphabetic())
 }
 
+const REFERENCE_PREFIX: &str = "@ref:";
+const REFERENCE_KINDS: &[&str] = &[
+    "file",
+    "folder",
+    "symbol",
+    "task",
+    "message",
+    "tool",
+    "branch",
+    "commit",
+    "attachment",
+    "project",
+    "preview",
+];
+
+/// Riconosce un riferimento canonico `@ref:<tipo>:<locator>` (anche con
+/// locator tra virgolette o escape) all'inizio di `src`. Il conteggio usa
+/// tipo e locator normalizzati, non il solo testo grezzo.
+fn match_reference_at(src: &str) -> Option<(String, usize)> {
+    let rest = src.strip_prefix(REFERENCE_PREFIX)?;
+    let colon = rest.find(':')?;
+    let kind = &rest[..colon];
+    if !REFERENCE_KINDS.contains(&kind) {
+        return None;
+    }
+    let prefix_len = REFERENCE_PREFIX.len() + colon + 1;
+    let locator_src = &rest[colon + 1..];
+    if let Some(quoted) = locator_src.strip_prefix('"') {
+        let mut locator = String::new();
+        let mut end_offset = None;
+        let mut chars = quoted.char_indices().peekable();
+        while let Some((offset, ch)) = chars.next() {
+            match ch {
+                '\n' | '\r' => return None,
+                '\\' => {
+                    if let Some(&(_, next)) = chars.peek() {
+                        if next == '"' || next == '\\' {
+                            locator.push(next);
+                            chars.next();
+                            continue;
+                        }
+                    }
+                    locator.push('\\');
+                }
+                '"' => {
+                    if locator.is_empty() {
+                        return None;
+                    }
+                    end_offset = Some(offset + 1);
+                    break;
+                }
+                _ => locator.push(ch),
+            }
+        }
+        let locator_len = end_offset?;
+        let consumed = prefix_len + 1 + locator_len;
+        return Some((format!("@ref:{kind}:{locator}"), consumed));
+    }
+    let locator_end = locator_src
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | '*' | '\\')
+        })
+        .map(|(idx, _)| idx)
+        .unwrap_or(locator_src.len());
+    let trimmed = locator_src[..locator_end].trim_end_matches(|c: char| ".,;:!?)]}".contains(c));
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some((
+        format!("@ref:{kind}:{trimmed}"),
+        prefix_len + trimmed.len(),
+    ))
+}
+
 /// Riconosce una menzione file che inizia esattamente a `src[0] == '@'`.
 /// Restituisce il gettone normalizzato (senza punteggiatura finale) e i byte
 /// consumati nel testo originale.
@@ -175,16 +250,17 @@ fn match_file_mention_at(src: &str) -> Option<(String, usize)> {
         return None;
     }
     let path = trimmed.replace('\\', "/");
-    if !trimmed.starts_with("ref:task:") && !is_file_mention_path(&path) {
+    if !is_file_mention_path(&path) {
         return None;
     }
     Some((format!("@{trimmed}"), 1 + token_len))
 }
 
-/// Conta i riferimenti strutturali per confrontare input e output: menzioni
-/// `@file` (solo a inizio testo o dopo spazio, come nel parser del composer) e
-/// l'eventuale comando slash iniziale. Il conteggio conserva le ripetizioni
-/// volute dall'utente e rende rilevabili perdite, duplicati e invenzioni.
+/// Conta i riferimenti strutturali per confrontare input e output: tutti i
+/// riferimenti canonici `@ref:<tipo>:<locator>` (locator tra virgolette
+/// compreso), le menzioni storiche `@file` e l'eventuale comando slash
+/// iniziale. Il conteggio conserva le ripetizioni volute dall'utente e rende
+/// rilevabili perdite, duplicati e invenzioni.
 fn collect_reference_counts(text: &str) -> BTreeMap<String, usize> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let trimmed = text.trim_start();
@@ -202,11 +278,15 @@ fn collect_reference_counts(text: &str) -> BTreeMap<String, usize> {
     while index < text.len() {
         if text[index..].starts_with('@') {
             let after_boundary = index == 0
-                || text[..index]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace);
+                || text[..index].chars().next_back().is_some_and(|c| {
+                    !(c.is_ascii_alphanumeric() || c == '_' || c == '@')
+                });
             if after_boundary {
+                if let Some((raw, consumed)) = match_reference_at(&text[index..]) {
+                    *counts.entry(raw).or_insert(0) += 1;
+                    index += consumed;
+                    continue;
+                }
                 if let Some((raw, consumed)) = match_file_mention_at(&text[index..]) {
                     *counts.entry(raw).or_insert(0) += 1;
                     index += consumed;
@@ -666,6 +746,19 @@ mod tests {
     #[test]
     fn email_e_numeri_non_sono_riferimenti() {
         assert!(collect_reference_counts("scrivi a foo@bar.it il valore @1.5").is_empty());
+    }
+
+    #[test]
+    fn riferimenti_canonici_e_locator_tra_virgolette_conservati() {
+        let input = "@ref:branch:main e @ref:file:\"src/My File.ts\" e @ref:commit:abc1234";
+        assert!(references_preserved(input, input));
+        assert!(!references_preserved(input, "nessuno"));
+        assert!(!references_preserved(
+            input,
+            "@ref:branch:main e @ref:file:\"src/Altro File.ts\" e @ref:commit:abc1234"
+        ));
+        assert!(!references_preserved("@ref:branch:main", "@ref:branch:dev"));
+        assert!(references_preserved("(@ref:branch:main)", "[@ref:branch:main]"));
     }
 
     #[test]

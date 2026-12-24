@@ -656,6 +656,14 @@
 		anchorEl = null;
 	}
 
+	function closePickerToAnchor() {
+		const face = anchorEl;
+		closePicker();
+		// Il menu si smonta nel flush successivo: il fuoco va rimesso dopo,
+		// altrimenti resta sul pulsante che sta sparendo.
+		queueMicrotask(() => face?.focus());
+	}
+
 	// In WebKit l'etichetta da' il fuoco al suo radio dopo il change che monta
 	// il campo: il testo lo prende a clic concluso, altrimenti lo perde subito.
 	function focusNode(node: HTMLInputElement) {
@@ -741,15 +749,11 @@
 		} else if (value === '__other__') {
 			cloned.data[field.name] = '';
 			cloned.other[field.name] = { enabled: true, text: cloned.other[field.name]?.text ?? '' };
-			const face = anchorEl;
-			closePicker();
-			// Il menu si smonta nel flush successivo: il fuoco va rimesso dopo,
-			// altrimenti resta sul pulsante che sta sparendo.
-			queueMicrotask(() => face?.focus());
+			closePickerToAnchor();
 		} else {
 			cloned.data[field.name] = value;
 			if (cloned.other[field.name]) cloned.other[field.name].enabled = false;
-			closePicker();
+			closePickerToAnchor();
 		}
 		commitDraft(cloned);
 	}
@@ -785,7 +789,7 @@
 		setTextValue(name, iso);
 		const parsed = new Date(`${iso}T12:00:00`);
 		dateCursor = { y: parsed.getFullYear(), m: parsed.getMonth() };
-		closePicker();
+		closePickerToAnchor();
 	}
 
 	$effect(() => {
@@ -959,7 +963,16 @@
 			return;
 		}
 		if (openName || writing) {
-			if (!openName && k === 'enter' && t.matches('input')) consume();
+			if (
+				!openName &&
+				k === 'enter' &&
+				t.matches('input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])')
+			) {
+				consume();
+				if (e.repeat) return;
+				if (correcting || index + 1 >= total) review(index);
+				else go(index + 1);
+			}
 			return;
 		}
 		if (k === '?') { consume(); help = !help; return; }
@@ -1016,7 +1029,7 @@
 		} else if (k === ' ' && t.matches('.choice-sr')) {
 			consume();
 			if (!e.repeat) t.click();
-		} else if (k === 'enter' && (!t.closest('button') || t.matches('.opt-quick'))) {
+		} else if (k === 'enter' && !t.closest('button')) {
 			consume();
 			if (e.repeat) return;
 			if (correcting || index + 1 >= total) review(index);

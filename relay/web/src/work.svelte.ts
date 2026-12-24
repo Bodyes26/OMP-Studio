@@ -38,6 +38,7 @@ import {
 	createTaskCopy,
 	editTaskCopy,
 	groupForProject,
+	groupProjects,
 	machineOptions,
 	machinesAreLinked,
 	proposedMachine,
@@ -95,10 +96,14 @@ export interface QuickSaveRequest {
 export interface WorkImage {
 	id: string;
 	name: string;
+	/** Data URL originale: serve a rifare lo staging se cambia la macchina del lavoro. */
 	url: string;
 	mimeType: string;
 	status: 'staging' | 'ready' | 'error';
 	stagedPath?: string;
+	/** Macchina e progetto su cui vive `stagedPath`: lo staging e' locale a quel disco. */
+	stagedHostId?: string;
+	stagedProjectId?: string;
 	error?: string;
 }
 
@@ -197,12 +202,40 @@ class WorkSheetStore {
 		return this.selectedMachine?.name ?? this.hostName;
 	}
 
+	/**
+	 * Un solo elenco logico di tutti i progetti delle macchine collegate
+	 * (R-REM-17): le copie dello stesso progetto compaiono una volta sola.
+	 * Nel salvataggio rapido il progetto della chat resta la prima voce.
+	 */
+	get projectGroups(): ProjectGroup[] {
+		return groupProjects(connection.hosts, connection.hostStates);
+	}
+
 	get projects(): RemoteProject[] {
-		return connection.hostStates[this.hostId]?.state.projects ?? [];
+		const chat = this.quick;
+		const groups = this.projectGroups;
+		if (chat) {
+			const index = groups.findIndex((group) =>
+				group.copies.some((copy) => copy.hostId === chat.hostId && copy.project.id === chat.projectId)
+			);
+			if (index > 0) groups.unshift(...groups.splice(index, 1));
+		}
+		return groups.map((group) => {
+			if (chat) {
+				const chatCopy = group.copies.find(
+					(copy) => copy.hostId === chat.hostId && copy.project.id === chat.projectId
+				);
+				if (chatCopy) return chatCopy.project;
+			}
+			return group.primary.project;
+		});
 	}
 
 	get project(): RemoteProject | undefined {
-		return this.projects.find((project) => project.id === this.projectId);
+		return (
+			connection.hostStates[this.hostId]?.state.projects.find((project) => project.id === this.projectId) ??
+			this.projects.find((project) => project.id === this.projectId)
+		);
 	}
 
 	get task(): RemoteTask | undefined {
@@ -305,13 +338,26 @@ class WorkSheetStore {
 	openNew({ hostId, projectId, prompt }: { hostId: string; projectId?: string; prompt?: string }): void {
 		this.reset();
 		this.mode = 'new';
-		this.hostId = hostId;
-		this.projectId = projectId && this.projects.some((p) => p.id === projectId) ? projectId : '';
+		const copy = projectId ? this.projectCopy(projectId, hostId) : undefined;
+		this.hostId = copy?.hostId ?? hostId;
+		this.projectId = copy?.project.id ?? '';
 		this.prompt = prompt ?? '';
 		this.isOpen = true;
 		// La macchina proposta e' l'ultima usata (R-REM-20): su un progetto
 		// presente su una macchina sola non c'e' nulla da scegliere.
 		if (this.projectId) this.selectProjectMachine();
+	}
+
+	/** La copia che corrisponde a un id progetto, preferendo quella della macchina indicata. */
+	private projectCopy(projectId: string, hostId?: string): ProjectCopy | undefined {
+		const copies = this.projectGroups.flatMap((group) => group.copies);
+		if (hostId) {
+			const exact = copies.find((copy) => copy.hostId === hostId && copy.project.id === projectId);
+			if (exact) return exact;
+		}
+		const current = copies.find((copy) => copy.hostId === this.hostId && copy.project.id === projectId);
+		if (current) return current;
+		return copies.find((copy) => copy.project.id === projectId);
 	}
 
 	/** «Salva come lavoro» dalla chat: si apre sull'elenco dei progetti (R-REM-36). */
@@ -339,8 +385,14 @@ class WorkSheetStore {
 		this.busy = true;
 		this.quickProjectId = projectId;
 		this.error = null;
-		this.projectId = projectId;
+		const copy = this.projectCopy(projectId, request.hostId);
+		this.hostId = copy?.hostId ?? this.hostId;
+		this.projectId = copy?.project.id ?? projectId;
 		this.selectProjectMachine();
+		// Dopo la scelta della macchina, host e progetto sono quelli della copia
+		// che ricevera' il lavoro: lo staging (R-REM-36) deve usare quella.
+		const targetHostId = this.hostId;
+		const targetProjectId = this.projectId;
 		try {
 			for (const image of request.images) {
 				const extension = image.mimeType === 'image/png' ? 'png' : 'jpg';
@@ -349,16 +401,18 @@ class WorkSheetStore {
 					`${image.name.replace(/\.[^.]+$/, '')}.${extension}`,
 					{ type: image.mimeType }
 				);
-				const staged = await stageFileToHost(file, this.hostId, projectId, null, connection);
+				const staged = await stageFileToHost(file, targetHostId, targetProjectId, null, connection);
 				this.newImages = [
 					...this.newImages,
 					{
 						id: `img-${this.newImages.length}`,
 						name: image.name,
-						url: '',
+						url: `data:${image.mimeType};base64,${image.base64}`,
 						mimeType: image.mimeType,
 						status: 'ready',
-						stagedPath: staged.path
+						stagedPath: staged.path,
+						stagedHostId: targetHostId,
+						stagedProjectId: targetProjectId
 					}
 				];
 			}
@@ -527,12 +581,16 @@ class WorkSheetStore {
 		if (previousHost === this.hostId) void this.loadCatalog();
 	}
 
-	setProject(projectId: string): void {
+	setProject(projectId: string, hostId?: string): void {
 		if (this.mode !== 'new' || this.busy) return;
 		this.view = 'main';
-		if (projectId !== this.projectId) {
+		const copy = this.projectCopy(projectId, hostId);
+		const nextHostId = copy?.hostId ?? hostId ?? this.hostId;
+		const nextProjectId = copy?.project.id ?? projectId;
+		if (nextProjectId !== this.projectId || nextHostId !== this.hostId) {
 			this.openSeq++;
-			this.projectId = projectId;
+			this.hostId = nextHostId;
+			this.projectId = nextProjectId;
 			this.catalog = null;
 			// Le direttive e la destinazione appartengono al progetto precedente.
 			this.directiveIds = [];
@@ -652,7 +710,12 @@ class WorkSheetStore {
 			);
 			try {
 				const result = await stageFileToHost(staged, hostId, projectId, null, connection);
-				this.updateImage(id, { status: 'ready', stagedPath: result.path });
+				this.updateImage(id, {
+					status: 'ready',
+					stagedPath: result.path,
+					stagedHostId: hostId,
+					stagedProjectId: projectId
+				});
 			} catch (err) {
 				this.updateImage(id, { status: 'error', error: errorText(err) });
 			}
@@ -661,6 +724,49 @@ class WorkSheetStore {
 
 	private updateImage(id: string, patch: Partial<WorkImage>): void {
 		this.newImages = this.newImages.map((image) => (image.id === id ? { ...image, ...patch } : image));
+	}
+
+	/**
+	 * Lo staging e' un percorso locale alla macchina che lo ha ricevuto
+	 * (R-REM-20, R-REM-36): prima di creare o modificare il lavoro le immagini
+	 * ancora legate a un'altra copia vengono spedite sulla destinazione vera.
+	 */
+	private async ensureImagesOnTarget(target: ProjectCopy): Promise<void> {
+		const pending = this.newImages.filter(
+			(image) =>
+				image.status === 'ready' &&
+				(image.stagedHostId !== target.hostId || image.stagedProjectId !== target.project.id)
+		);
+		for (const image of pending) {
+			const match = /^data:([^;,]+);base64,(.*)$/.exec(image.url);
+			if (!match) throw { code: 'failed', message: t('chatAttachFailed') } as CommandError;
+			this.updateImage(image.id, { status: 'staging' });
+			try {
+				const mimeType = match[1] || image.mimeType;
+				const extension = mimeType === 'image/png' ? 'png' : 'jpg';
+				const file = new File(
+					[base64ToBlob(match[2]!, mimeType)],
+					`${image.name.replace(/\.[^.]+$/, '')}.${extension}`,
+					{ type: mimeType }
+				);
+				const staged = await stageFileToHost(file, target.hostId, target.project.id, null, connection);
+				this.updateImage(image.id, {
+					status: 'ready',
+					stagedPath: staged.path,
+					stagedHostId: target.hostId,
+					stagedProjectId: target.project.id
+				});
+			} catch (err) {
+				this.updateImage(image.id, {
+					status: 'error',
+					error: errorText(err),
+					stagedPath: undefined,
+					stagedHostId: undefined,
+					stagedProjectId: undefined
+				});
+				throw err;
+			}
+		}
 	}
 
 	/** Con un'azione l'avviso resta di piu': il tempo di leggerlo e decidere. */
@@ -776,6 +882,7 @@ class WorkSheetStore {
 		this.busy = true;
 		try {
 			const target = this.createTarget();
+			await this.ensureImagesOnTarget(target);
 			const command: Extract<RemoteCommand, { kind: 'create_task' }> = {
 				kind: 'create_task',
 				projectId: target.project.id,
@@ -786,21 +893,52 @@ class WorkSheetStore {
 			// Progetto solo su una macchina spenta: il relay conserva il lavoro
 			// e lo consegna al ritorno (R-REM-22), invece di un host_offline.
 			const defer = !target.online && this.deferable;
+			const commandId = crypto.randomUUID();
 			const result = (await connection.sendCommand(target.hostId, command, {
-				deferIfOffline: defer
-			})) as { deferred?: boolean; taskId?: string } | undefined;
+				deferIfOffline: defer,
+				commandId
+			})) as { deferred?: boolean; taskId?: string; commandId?: string } | undefined;
 			// Lo stato mostrato viene dalla risposta del relay, non dalla
 			// deduzione di prima (RV-R2): `frame.deferred` e' ormai esposto.
 			const queued = result?.deferred === true || (defer && result === undefined);
 			const quick = this.quick;
 			quick?.onSaved?.();
-			// «Annulla» toglie il lavoro appena creato e riporta il testo da dove
-			// veniva: il composer della chat o il pannello (R-REM-35, R-REM-36).
+			// «Annulla» toglie il lavoro appena creato o rinviato e riporta il
+			// testo da dove veniva: il composer della chat o il pannello
+			// (R-REM-35, R-REM-36).
 			const taskId = !queued ? result?.taskId : undefined;
+			const deferredCommandId = queued ? result?.commandId ?? commandId : undefined;
 			const reopen = {
 				hostId: this.hostId,
 				projectId: target.project.id,
 				prompt: this.prompt
+			};
+			const draft = {
+				role: this.role,
+				modelSelector: this.modelSelector,
+				thinking: this.thinking,
+				directiveIds: [...this.directiveIds],
+				newImages: [...this.newImages],
+				when: this.when,
+				atTime: this.atTime,
+				newWorktree: this.newWorktree,
+				machineId: this.machineId
+			};
+			const restore = () => {
+				if (quick) {
+					quick.onUndone?.();
+					return;
+				}
+				this.openNew(reopen);
+				this.role = draft.role;
+				this.modelSelector = draft.modelSelector;
+				this.thinking = draft.thinking;
+				this.directiveIds = draft.directiveIds;
+				this.newImages = draft.newImages;
+				this.when = draft.when;
+				this.atTime = draft.atTime;
+				this.newWorktree = draft.newWorktree;
+				this.machineId = draft.machineId;
 			};
 			this.showToast(
 				queued
@@ -809,12 +947,14 @@ class WorkSheetStore {
 				taskId
 					? {
 							label: t('undo'),
-							run: () => void this.undoCreate(target.hostId, target.project.id, taskId, () => {
-								if (quick) quick.onUndone?.();
-								else this.openNew(reopen);
-							})
+							run: () => void this.undoCreate(target.hostId, target.project.id, taskId, restore)
 						}
-					: undefined
+					: deferredCommandId
+						? {
+								label: t('undo'),
+								run: () => void this.undoDeferred(target.hostId, deferredCommandId, restore)
+							}
+						: undefined
 			);
 			this.close();
 		} catch (err) {
@@ -844,16 +984,28 @@ class WorkSheetStore {
 		}
 	}
 
+	/** Annulla un lavoro differito (R-REM-22) e riapre la bozza da cui veniva. */
+	private async undoDeferred(hostId: string, commandId: string, restore: () => void): Promise<void> {
+		this.dismissToast();
+		try {
+			await connection.cancelDeferred(hostId, commandId);
+			restore();
+		} catch (err) {
+			this.showToast(errorText(err));
+		}
+	}
+
 	async save(): Promise<void> {
 		if (this.busy || !this.validate()) return;
-		const command = this.updateCommand();
-		if (!command) {
-			this.close();
-			return;
-		}
 		this.busy = true;
 		try {
 			const target = this.editTarget();
+			await this.ensureImagesOnTarget(target);
+			const command = this.updateCommand();
+			if (!command) {
+				this.close();
+				return;
+			}
 			await connection.sendCommand(target.hostId, { ...command, projectId: target.project.id });
 			this.showToast(t('workUpdatedToast'));
 			this.close();
@@ -898,6 +1050,7 @@ class WorkSheetStore {
 					}
 					return;
 				}
+				await this.ensureImagesOnTarget(target);
 				if (this.withOptions) {
 					const result = (await connection.sendCommand(target.hostId, {
 						kind: 'create_task',
@@ -962,6 +1115,7 @@ class WorkSheetStore {
 					return;
 				}
 				const target: ProjectCopy = decision.copy;
+				await this.ensureImagesOnTarget(target);
 				const update = this.updateCommand();
 				if (update) {
 					// Aggiornamento e avvio sulla stessa copia: l'host che avvia ha

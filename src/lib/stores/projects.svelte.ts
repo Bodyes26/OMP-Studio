@@ -966,6 +966,10 @@ class ProjectStore {
 		if (p.canonicalProjectPath && !this.isRemote(p)) {
 			this.syncProjectMetadata(p);
 		}
+		// Le radici viaggiano con l'annuncio: la pagina rilascia le cache
+		// dell'editor e decide sui file non salvati (EditorShell-08).
+		const closeMachine = p.machineId ?? LOCAL_MACHINE;
+		const closePaths = [p.canonicalProjectPath, p.lane.workspacePath].filter((path) => path !== null);
 		this.projects.splice(idx, 1);
 		// Il runtime del Laboratorio vive con le corsie del progetto (PF-Q4):
 		// chiuso il progetto, si fermano watcher e compilazioni.
@@ -977,7 +981,9 @@ class ProjectStore {
 		}
 		this.save();
 		if (typeof window !== 'undefined') {
-			window.dispatchEvent(new CustomEvent('studio-project-closed', { detail: { projectId: id } }));
+			window.dispatchEvent(
+				new CustomEvent('studio-project-closed', { detail: { projectId: id, machineId: closeMachine, paths: closePaths } })
+			);
 		}
 	}
 

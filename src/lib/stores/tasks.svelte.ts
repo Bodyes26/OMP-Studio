@@ -268,7 +268,28 @@ class TaskStore {
 
 	/** Contenuto del file di progetto, ricevute comprese (si scrivono insieme). */
 	private fileContent(key: string, tasks: readonly StudioTask[]): string {
-		return serializeProjectTasksFile(tasks as StudioTask[], this.receipts.get(key));
+		// Il fermo del ricollegamento vive in memoria (R-MI-100): i flag che ha
+		// aggiunto non devono finire nel file al primo salvataggio della coda.
+		const toWrite = this.relinkFrozen[key]?.length
+			? tasks.map((task) => this.withoutRelinkFreezeFlags(key, task))
+			: tasks;
+		return serializeProjectTasksFile(toWrite as StudioTask[], this.receipts.get(key));
+	}
+
+	/** Copia il task senza i flag aggiunti dal ricollegamento, se ancora fermi. */
+	private withoutRelinkFreezeFlags(key: string, task: StudioTask): StudioTask {
+		const record = this.relinkFrozen[key]?.find((candidate) => candidate.taskId === task.id);
+		if (!record || task.status !== 'queued') return task;
+		const addedManual = record.addedManual === true && task.manualStartOnly === true;
+		const addedMissed = record.markedMissed === true && task.schedule?.missed === true;
+		if (!addedManual && !addedMissed) return task;
+		const copy: StudioTask = { ...task };
+		if (addedManual) delete copy.manualStartOnly;
+		if (addedMissed && copy.schedule) {
+			const { missed: _missed, ...rest } = copy.schedule;
+			copy.schedule = rest;
+		}
+		return copy;
 	}
 
 	/**
@@ -835,10 +856,21 @@ class TaskStore {
 		return merged;
 	}
 
-	/** Chiavi della coda locale per un progetto: la sua e quelle ricollegate (R-MI-100). */
+	/**
+	 * Chiavi della coda locale per un progetto: la sua e quelle ricollegate
+	 * (R-MI-100), seguendo la catena A -> B -> C senza cicli.
+	 */
 	private queueKeysFor(key: string): string[] {
-		const aliases = this.queueAliases[key] ?? [];
-		return aliases.length > 0 ? [key, ...aliases] : [key];
+		const out = [key];
+		const seen = new Set(out);
+		for (let index = 0; index < out.length; index++) {
+			for (const alias of this.queueAliases[out[index]] ?? []) {
+				if (!alias || seen.has(alias)) continue;
+				seen.add(alias);
+				out.push(alias);
+			}
+		}
+		return out;
 	}
 
 	/**
@@ -910,32 +942,51 @@ class TaskStore {
 	}
 
 	/**
-	 * Annulla il fermo dei task recuperati (R-MI-100) sul progetto indicato,
-	 * ripristinando i soli flag aggiunti dal ricollegamento. Non scrive nel
-	 * repository e non tocca il lavoro successivo.
+	 * Toglie il fermo del ricollegamento per i soli task indicati, aggiornando
+	 * il registro persistente. Con `clearFlags` restituisce il task allo stato
+	 * precedente al ricollegamento (R-MI-100).
 	 */
-	clearRelinkFreeze(projectPath: string): void {
+	private dropRelinkFreezeRecords(key: string, ids: readonly string[], clearFlags: boolean): void {
+		const records = this.relinkFrozen[key];
+		if (!records?.length) return;
+		const wanted = new Set(ids);
+		let removed = false;
+		const remaining = records.filter((record) => {
+			if (!wanted.has(record.taskId)) return true;
+			removed = true;
+			if (!clearFlags) return false;
+			const task = this.tasks.find(
+				(candidate) => candidate.projectPath === key && candidate.id === record.taskId
+			);
+			if (!task || task.status !== 'queued') return false;
+			if (record.addedManual && task.manualStartOnly === true) delete task.manualStartOnly;
+			if (record.markedMissed && task.schedule?.missed === true) {
+				const { missed: _missed, ...rest } = task.schedule;
+				task.schedule = rest;
+			}
+			return false;
+		});
+		if (!removed) return;
+		const next = { ...this.relinkFrozen };
+		if (remaining.length > 0) next[key] = remaining;
+		else delete next[key];
+		this.relinkFrozen = next;
+		this.saveGlobal();
+	}
+
+	/**
+	 * Annulla il fermo dei task recuperati (R-MI-100) sul progetto indicato,
+	 * ripristinando i soli flag aggiunti dal ricollegamento. La rimozione
+	 * arriva anche su disco, cosi' una rilettura non rimette i flag.
+	 */
+	async clearRelinkFreeze(projectPath: string): Promise<void> {
 		const key = projectKey(projectPath);
 		const records = this.relinkFrozen[key];
 		if (!records) return;
-		const byId = new Map(records.map((record) => [record.taskId, record]));
-		for (const task of this.tasks) {
-			if (task.projectPath !== key) continue;
-			const record = byId.get(task.id);
-			if (!record) continue;
-			if (task.status === 'queued') {
-				if (record.addedManual && task.manualStartOnly === true) delete task.manualStartOnly;
-				const schedule = task.schedule;
-				if (record.markedMissed && schedule?.missed === true) {
-					const { missed: _missed, ...rest } = schedule;
-					task.schedule = rest;
-				}
-			}
+		this.dropRelinkFreezeRecords(key, records.map((record) => record.taskId), true);
+		if (this.isTauri && this.hydration.isHydrated(key)) {
+			await this.saveProjectImmediate(projectPath, true);
 		}
-		const next = { ...this.relinkFrozen };
-		delete next[key];
-		this.relinkFrozen = next;
-		this.saveGlobal();
 	}
 
 	/** Applica i fermi gia' noti ai task letti dal disco, in sola memoria. */
@@ -1295,7 +1346,7 @@ class TaskStore {
 		return copy;
 	}
 
-	async saveProjectImmediate(projectPath: string): Promise<void> {
+	async saveProjectImmediate(projectPath: string, force = false): Promise<void> {
 		if (!projectPath) return;
 		const key = projectKey(projectPath);
 		const pending = this.pendingProjectSaves.get(key);
@@ -1319,12 +1370,12 @@ class TaskStore {
 		}
 		try {
 			const content = this.fileContent(key, this.tasksFor(projectPath));
-			if (this.lastWritten.get(key) === content) return;
+			if (!force && this.lastWritten.get(key) === content) return;
 			await invoke('project_tasks_write', { projectPath, content });
 			this.lastWritten.set(key, content);
-			// Il watcher Rust scarta volutamente l'eco delle scritture Studio
-			// per 450 ms. Senza un annuncio esplicito l'altra webview non vede
-			// mai questa coda fino a una modifica esterna o al riavvio.
+			// Il watcher Rust riconosce e scarta l'eco delle scritture Studio
+			// dal contenuto. L'annuncio esplicito serve comunque all'altra
+			// webview, che altrimenti aspetterebbe una modifica esterna.
 			await emit('project-tasks-changed', { projectPath, source: windowLabel });
 			// Replica (F19): la coda appena scritta è la verità di questa
 			// macchina; le altre la ricevono e la fondono per task.
@@ -1602,6 +1653,9 @@ class TaskStore {
 	setSchedule(id: string, schedule: TaskSchedule | undefined, projectPath?: string) {
 		const task = this.findTask(id, projectPath);
 		if (!task) return;
+		// Una nuova programmazione e' una riattivazione esplicita: il fermo
+		// del ricollegamento non deve piu' rimarcare il task alla rilettura.
+		this.dropRelinkFreezeRecords(projectKey(task.projectPath), [task.id], true);
 		if (schedule) task.schedule = { ...schedule };
 		else delete task.schedule;
 		this.touch([task], ['schedule']);
@@ -1620,7 +1674,11 @@ class TaskStore {
 			const task = this.taskById(id);
 			if (!task?.schedule) continue;
 			if (missed) task.schedule.missed = true;
-			else delete task.schedule.missed;
+			else {
+				delete task.schedule.missed;
+				// «Avvia ora» e' la riattivazione esplicita del task fermato.
+				this.dropRelinkFreezeRecords(projectKey(task.projectPath), [task.id], true);
+			}
 			// Il segno viaggia con la programmazione: la copia che ha ancora
 			// l'orario non lo rimette in moto alla riconnessione (S11-Q1/Q3).
 			stampTaskFields(task, ['schedule'], at);
@@ -1635,6 +1693,7 @@ class TaskStore {
 			const task = this.taskById(id);
 			if (!task?.schedule) continue;
 			delete task.schedule;
+			this.dropRelinkFreezeRecords(projectKey(task.projectPath), [task.id], true);
 			this.touch([task], ['schedule']);
 			paths.add(task.projectPath);
 		}
@@ -1766,6 +1825,8 @@ class TaskStore {
 	markDispatching(id: string, projectPath?: string) {
 		const task = this.findTask(id, projectPath);
 		if (!task) return;
+		// L'avvio esplicito riattiva il task fermato dal ricollegamento.
+		this.dropRelinkFreezeRecords(projectKey(task.projectPath), [task.id], true);
 		task.status = 'dispatching';
 		// Lo stato e' una transizione (S11-Q3): una copia che ha ancora la voce
 		// «in coda» non deve rimetterla in coda mentre sta partendo.

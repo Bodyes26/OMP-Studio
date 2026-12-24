@@ -8,7 +8,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
-	import { needsUpdate, peerBehind, peerUpdate } from '#lib/backend/peerUpdate.svelte.ts';
+	import { needsManualUpdate, needsUpdate, peerUpdate } from '#lib/backend/peerUpdate.svelte.ts';
 	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
 	import { waitReasonText } from '#lib/updates/waitReasonText.ts';
 	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
@@ -19,7 +19,7 @@
 	const status = $derived(peerUpdate.statusFor(machineId));
 	const own = $derived(studioUpdaterStore.currentVersion);
 	const incompatible = $derived(machine ? needsUpdate(machine, own) : false);
-	const behind = $derived(machine ? peerBehind(machine, own) : false);
+	const needed = $derived(machine ? needsManualUpdate(machine, own) : false);
 
 	const text = $derived.by(() => {
 		if (!machine) return '';
@@ -43,7 +43,7 @@
 	 * casi l'aggiornamento non e' avvenuto e senza il pulsante resterebbe solo
 	 * la riga, senza modo di ritentare (S2-09).
 	 */
-	const canStart = $derived((incompatible || behind) &&
+	const canStart = $derived(needed &&
 		(!status || status.phase === 'failed' || status.phase === 'manual' || status.phase === 'cancelled'));
 </script>
 

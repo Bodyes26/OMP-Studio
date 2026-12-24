@@ -8,6 +8,7 @@
  */
 
 import type { StudioTask } from './taskSerialization';
+import { stripEditorContext } from '#lib/editor/editorContextParsing.ts';
 
 /** Oltre questa lunghezza una prima riga e' un paragrafo, non un titolo. */
 const HEADLINE_MAX_CHARS = 80;
@@ -49,7 +50,9 @@ export function freshGeneratedTitle(task: Pick<StudioTask, 'prompt' | 'title' | 
  * markdown o prima riga breve seguita da altro testo, poi nessun titolo.
  */
 export function splitTaskText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash'>): TaskText {
-	const prompt = task.prompt.trim();
+	// Il contesto editor serve al dispatch ma non e' testo del task: titoli e
+	// anteprime mostrano solo cio' che l'utente ha scritto (CMP-063, CMP-064).
+	const prompt = stripEditorContext(task.prompt).trim();
 	const generated = freshGeneratedTitle(task);
 	if (generated) return { headline: generated, headlineSource: 'generated', body: prompt };
 
@@ -74,8 +77,8 @@ export function splitTaskText(task: Pick<StudioTask, 'prompt' | 'title' | 'title
  * se c'e', altrimenti la prima riga del prompt. `null` per prompt vuoto.
  */
 export function taskLabel(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash'>): string | null {
-	const { headline } = splitTaskText(task);
+	const { headline, body } = splitTaskText(task);
 	if (headline) return headline;
-	return task.prompt.split(/\r?\n/).find((line) => line.trim())?.trim() || null;
+	return body.split(/\r?\n/).find((line) => line.trim())?.trim() || null;
 }
 

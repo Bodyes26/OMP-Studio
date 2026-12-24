@@ -45,10 +45,13 @@ import {
 	VERSION_FILES,
 	computeVersionBumps,
 	getNightlyVersion,
+	isGitAncestor,
 	nextNightlyNumber,
+	nightlyPublishConflict,
 	normalizeBuildId,
-	publishedNightlyVersion,
+	publishedNightlyManifest,
 	read,
+	remoteNightlyTagCommit,
 	write
 } from './nightly-version.mjs';
 
@@ -111,8 +114,9 @@ function printHelp() {
 Uso: npm run nightly -- [opzioni]
 
 Opzioni:
-  --build-id <id>     Numero della Nightly (default: il successivo a quella pubblicata)
-  --dry-run           Compila e genera manifest senza pubblicare su GitHub
+  --build-id <id>     Numero della Nightly (default: il successivo a quella pubblicata;
+                      con --dry-run, senza questo, e' un numero locale provvisorio)
+  --dry-run           Compila e genera manifest senza pubblicare su GitHub ne' interrogarlo
   --no-upload         Alias di --dry-run
   --skip-build        Salta la compilazione e usa l'installer piu' recente
   --no-cloud          Non avviare su GitHub la build degli altri sistemi operativi
@@ -504,18 +508,36 @@ async function publish(opts) {
 		process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
 	}
 	const platform = getPlatformConfig();
-	const buildId = opts.buildId ? normalizeBuildId(opts.buildId) : nextNightlyNumber(publishedNightlyVersion());
+	// Il numero e' calcolato una volta sola qui; prima di pubblicare si
+	// ricontrolla che nessuno abbia pubblicato nel frattempo (AGG-009).
+	let initialPublished = null;
+	let buildId;
+	const provisionalBuild = opts.dryRun && !opts.buildId;
+	if (opts.buildId) {
+		buildId = normalizeBuildId(opts.buildId);
+	} else if (opts.dryRun) {
+		// Dry-run senza --build-id: nessuna chiamata a GitHub, solo un numero
+		// locale per compilare e generare il manifest di prova.
+		buildId = normalizeBuildId();
+	} else {
+		initialPublished = publishedNightlyManifest();
+		buildId = nextNightlyNumber(initialPublished?.version ?? null);
+	}
+	if (!opts.worker && !opts.dryRun && opts.buildId) initialPublished = publishedNightlyManifest();
 	const version = getNightlyVersion(buildId);
 
 	console.log(`\n========================================`);
 	console.log(`  ${opts.worker ? 'Build Nightly per il coordinatore' : 'Pubblicazione Nightly Locale'}`);
 	console.log(`========================================`);
 	console.log(`  Piattaforma:  ${platform.name}`);
-	console.log(`  Build ID:     ${buildId}`);
-	console.log(`  Versione:     ${version}`);
+	console.log(`  Build ID:     ${buildId}${provisionalBuild ? ' (provvisorio)' : ''}`);
+	console.log(`  Versione:     ${version}${provisionalBuild ? ' (provvisoria)' : ''}`);
 	console.log(`  Commit:       ${commitSha}`);
 	console.log(`  Modalita':    ${opts.worker ? 'WORKER (nessun upload)' : opts.dryRun ? 'DRY-RUN (nessun upload)' : 'Pubblicazione GitHub'}`);
 	console.log(`========================================\n`);
+	if (provisionalBuild) {
+		console.warn('Dry-run senza --build-id: numero e versione sono provvisori, GitHub non viene interrogato.');
+	}
 
 	if (!opts.dryRun && !opts.worker) {
 		verifyGhAuth();
@@ -726,6 +748,20 @@ async function publish(opts) {
 
 		// 5. Upload GitHub fail-safe (upload/clobber prima, poi pulizia obsoleti, poi spostamento tag)
 		if (!opts.dryRun) {
+			// Prima di toccare GitHub si rilegge lo stato pubblicato (per id) e il
+			// tag: se qualcuno ha pubblicato durante la build la versione o il
+			// commit non sono piu' quelli giusti, e il tag non puo' tornare indietro.
+			const currentPublished = publishedNightlyManifest();
+			const tagCommit = remoteNightlyTagCommit();
+			const conflict = nightlyPublishConflict({
+				expectedVersion: version,
+				expectedCommit: commitSha,
+				initialPublished,
+				published: currentPublished,
+				tagCommit,
+				tagIsAncestor: !tagCommit || tagCommit === commitSha || isGitAncestor(tagCommit, commitSha)
+			});
+			if (conflict) throw new Error(`Pubblicazione Nightly fermata: ${conflict}`);
 			const uploadStart = performance.now();
 			const uploadFiles = [
 				...stagedInstallers.map((i) => i.path),
@@ -803,6 +839,10 @@ async function publish(opts) {
 					'create',
 					'nightly',
 					...uploadFiles,
+					// gh crea il tag se manca: deve nascere gia' sul commit giusto,
+					// altrimenti il lease qui sotto lo troverebbe spostato.
+					'--target',
+					commitSha,
 					'--prerelease',
 					'--title',
 					`Nightly ${version}`,
@@ -814,7 +854,14 @@ async function publish(opts) {
 			// Spostamento del tag git mobile 'nightly' solo a valle del completamento dell'upload
 			console.log(`\nAggiorno il tag git 'nightly' sul commit ${commitSha}...`);
 			runCommand('git', ['tag', '-f', 'nightly', commitSha]);
-			runCommand('git', ['push', 'origin', 'refs/tags/nightly', '--force']);
+			// Il lease impedisce di spostare il tag se un'altra pubblicazione lo
+			// ha mosso dopo il controllo: il tag nightly non torna mai indietro.
+			runCommand('git', [
+				'push',
+				`--force-with-lease=refs/tags/nightly:${tagCommit ?? ''}`,
+				'origin',
+				'refs/tags/nightly'
+			]);
 
 			// Completa la release con gli installer degli altri sistemi operativi: il
 			// workflow compila lo stesso commit con lo stesso build-id (quindi la stessa

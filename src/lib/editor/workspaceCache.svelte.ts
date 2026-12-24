@@ -3,6 +3,7 @@ import { disposeFileModel, type ReadingShift } from './monaco';
 import { joinProjectPath, pathKey } from '#lib/utils/paths.ts';
 import type { PreviewFileStamp } from '#lib/prototype/focusReload.ts';
 import { pickEviction } from './workspaceCachePolicy';
+import { registerWorkspaceCacheDisposer, unregisterWorkspaceCacheDisposer } from './workspaceCacheRegistry.ts';
 
 export type FileStamp = PreviewFileStamp;
 
@@ -57,6 +58,9 @@ export class WorkspaceCache {
 	/** Sync in volo e richieste accodate per chiave: una sola lettura alla volta. */
 	readonly syncs = new Map<string, Promise<void>>();
 	readonly queuedSyncs = new Map<string, PendingSync>();
+	/** Generazione dell'ultima lettura avviata per chiave: una risposta
+	 *  superata non tocca stato, modello ne' dirty (EditorShell-01). */
+	readonly readGenerations = new Map<string, number>();
 	/** Falso se la macchina non conosce `file_stat_many` (versione precedente, R-MI-10). */
 	statBatchSupported = true;
 	/** Ultimo HEAD osservato per questa radice: se cambia, la base Git in cache decade. */
@@ -84,6 +88,16 @@ export class WorkspaceCache {
 	touchFile(key: string) {
 		const state = this.files.get(key);
 		if (state) state.lastUsed = ++touchClock;
+	}
+
+	beginRead(key: string): number {
+		const next = (this.readGenerations.get(key) ?? 0) + 1;
+		this.readGenerations.set(key, next);
+		return next;
+	}
+
+	isCurrentRead(key: string, generation: number): boolean {
+		return this.readGenerations.get(key) === generation;
 	}
 
 	/** Si chiude solo se nessun buffer e' sporco e nessun salvataggio e' in corso. */
@@ -140,8 +154,16 @@ export function workspaceCacheFor(machine: string, root: string): WorkspaceCache
 	const key = `${machine}\u0000${pathKey(root)}`;
 	let cache = workspaces.get(key);
 	if (!cache) {
-		cache = new WorkspaceCache(key, machine, root);
-		workspaces.set(key, cache);
+		const created = new WorkspaceCache(key, machine, root);
+		cache = created;
+		workspaces.set(key, created);
+		registerWorkspaceCacheDisposer(key, () => {
+			if (workspaces.get(key) !== created) return;
+			workspaces.delete(key);
+			created.dispose();
+			created.dirtyFiles = {};
+			created.savingFiles = {};
+		});
 	}
 	cache.touch();
 	return cache;
@@ -176,6 +198,7 @@ function evictWorkspaces(keepKey: string) {
 		const victim = workspaces.get(victimKey);
 		if (!victim) return;
 		workspaces.delete(victimKey);
+		unregisterWorkspaceCacheDisposer(victimKey);
 		victim.dispose();
 	}
 }

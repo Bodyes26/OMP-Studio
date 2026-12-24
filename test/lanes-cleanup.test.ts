@@ -4,6 +4,9 @@ import {
 	fetchLaneWorktreeListed,
 	fetchUnintegratedLoss,
 	gitLaneServesBranch,
+	ignoredFilesFromDetail,
+	ignoredFilesFromError,
+	ignoredFilesPreview,
 	laneBranchDeleteArgs,
 	laneBranchMatches,
 	laneWorktreeListed,
@@ -50,6 +53,19 @@ describe('pulizia corsie: errori dei comandi worktree', () => {
 		assert.equal(worktreeErrorMessage('testo', 'ripiego'), 'testo');
 		assert.equal(worktreeErrorMessage(null, 'ripiego'), 'ripiego');
 		assert.equal(worktreeErrorMessage({ message: '' }, 'ripiego'), 'ripiego');
+	});
+
+	it('legge la lista dei file ignorati e ne mostra al massimo dieci', () => {
+		assert.deepEqual(ignoredFilesFromDetail(' .env\nnode_modules/ \n\n'), ['.env', 'node_modules/']);
+		assert.deepEqual(ignoredFilesFromError({ code: 'ignored_files', message: 'x', detail: 'a\nb' }), ['a', 'b']);
+		assert.deepEqual(ignoredFilesFromError({ code: 'ignored_files', message: 'x' }), []);
+		assert.deepEqual(ignoredFilesFromError(null), []);
+		const files = Array.from({ length: 12 }, (_, index) => `file-${index}`);
+		assert.deepEqual(ignoredFilesPreview(files), {
+			shown: files.slice(0, 10),
+			more: 2
+		});
+		assert.deepEqual(ignoredFilesPreview(['unico']), { shown: ['unico'], more: 0 });
 	});
 });
 

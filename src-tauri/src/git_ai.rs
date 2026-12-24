@@ -116,19 +116,26 @@ fn repository_root(dir: &Path) -> Result<PathBuf, GitOpError> {
     })
 }
 
-fn pathspecs(exclude: &[String]) -> Vec<String> {
-    if exclude.is_empty() {
+fn normalized_excludes(exclude: &[String]) -> Vec<String> {
+    exclude
+        .iter()
+        .filter_map(|path| {
+            let trimmed = path.trim().replace('\\', "/");
+            let trimmed = trimmed.trim_start_matches("./").trim_start_matches('/');
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+        .collect()
+}
+
+fn pathspecs_for(normalized: &[String]) -> Vec<String> {
+    if normalized.is_empty() {
         return Vec::new();
     }
     let mut specs = vec![".".to_string()];
-    for path in exclude {
-        let trimmed = path.trim().replace('\\', "/");
-        let trimmed = trimmed.trim_start_matches("./").trim_start_matches('/');
-        if !trimmed.is_empty() {
-            // `top`: la voce e' relativa alla radice del repository; `literal`:
-            // un percorso con `*` o `[` e' un nome, non un glob.
-            specs.push(format!(":(top,literal,exclude){trimmed}"));
-        }
+    for path in normalized {
+        // `top`: la voce e' relativa alla radice del repository; `literal`:
+        // un percorso con `*` o `[` e' un nome, non un glob.
+        specs.push(format!(":(top,literal,exclude){path}"));
     }
     specs
 }
@@ -156,7 +163,8 @@ fn collect_commit_summary(dir: &Path, exclude: &[String]) -> Result<CommitSummar
     // I diff girano dalla radice: cosi' le esclusioni relative alla radice
     // valgono anche quando il progetto aperto e' una sottocartella.
     let root = repository_root(dir)?;
-    let specs = pathspecs(exclude);
+    let normalized = normalized_excludes(exclude);
+    let specs = pathspecs_for(&crate::git_branches::expand_rename_excludes(&root, &normalized));
     let has_head = git_stdout(&root, &["rev-parse".to_string(), "--verify".to_string(), "HEAD".to_string()])
         .map(|out| !out.trim().is_empty())
         .unwrap_or(false);
@@ -668,11 +676,11 @@ mod tests {
 
     #[test]
     fn esclusioni_relative_alla_radice_del_repository() {
-        let specs = pathspecs(&[
+        let specs = pathspecs_for(&normalized_excludes(&[
             "src/generated".to_string(),
             "/docs/x".to_string(),
             "  ".to_string(),
-        ]);
+        ]));
         assert_eq!(
             specs,
             vec![
@@ -681,7 +689,58 @@ mod tests {
                 ":(top,literal,exclude)docs/x".to_string(),
             ]
         );
-        assert!(pathspecs(&[]).is_empty());
+        assert!(pathspecs_for(&normalized_excludes(&[])).is_empty());
+    }
+
+    #[test]
+    fn suggerimento_esclude_entrambi_i_percorsi_di_una_rinomina() {
+        let root = std::env::temp_dir().join(format!(
+            "omp-studio-git-ai-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("cartella");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args([
+                    "-c",
+                    "user.name=OMP Studio Test",
+                    "-c",
+                    "user.email=studio-test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                output.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "segreto-uno\nsegreto-due\n").expect("a.txt");
+        std::fs::write(root.join("z.txt"), "z\n").expect("z.txt");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["mv", "a.txt", "b.txt"]);
+        std::fs::write(root.join("z.txt"), "z cambiato\n").expect("z.txt");
+
+        let summary = collect_commit_summary(&root, &["b.txt".to_string()]).expect("summary");
+        assert!(
+            !summary.diff.contains("segreto-uno"),
+            "il diff non deve contenere il file escluso: {}",
+            summary.diff
+        );
+        assert!(!summary.stat.contains("a.txt"));
+        assert!(summary.diff.contains("z cambiato"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

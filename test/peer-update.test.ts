@@ -10,6 +10,7 @@ import {
 	autoUpdateKey,
 	channelOf,
 	compareStudioVersions,
+	needsManualUpdate,
 	needsUpdate,
 	parseStudioVersion,
 	peerBehind,
@@ -82,6 +83,29 @@ describe('Aggiornamento di un\'altra macchina (R-MI-38, R-MI-64)', () => {
 		assert.equal(peerBehind({ online: true, version: '1.10.0' }, '1.10.1'), true, 'stessa stabile, piu vecchia');
 		assert.equal(peerBehind({ online: true, version: '1.10.1-nightly.9' }, '1.10.0'), false, 'piu nuova: niente richieste');
 		assert.equal(peerBehind({ online: false, version: '1.0.0' }, '2.0.0'), false);
+	});
+
+	it('offre l aggiornamento a mano anche con base incompatibile o canale diverso (R-MI-38)', () => {
+		assert.equal(
+			needsManualUpdate({ online: true, version: '1.11.1-nightly.123', compatible: false }, '1.12.0'),
+			true,
+			'base incompatibile: la riga deve offrire l aggiornamento'
+		);
+		assert.equal(
+			needsManualUpdate({ online: true, version: '1.12.0-nightly.5', compatible: true }, '1.12.0'),
+			true,
+			'canale diverso ma versione piu vecchia: si offre a mano'
+		);
+		assert.equal(
+			needsManualUpdate({ online: true, version: '1.13.0-nightly.1', compatible: true }, '1.12.0'),
+			false,
+			'piu nuova: non c e nulla da mandarle'
+		);
+		assert.equal(needsManualUpdate({ online: false, version: '1.11.1', compatible: false }, '1.12.0'), false);
+		assert.equal(needsManualUpdate({ online: true, version: null, compatible: false }, '1.12.0'), false);
+		// La regola automatica resta separata: due canali diversi non si
+		// portano l uno sull altro da soli.
+		assert.equal(peerBehind({ online: true, version: '1.12.0-nightly.5' }, '1.12.0'), false);
 	});
 
 	it('l aggiornamento si chiede da soli una volta per (macchina, versione di questa)', () => {

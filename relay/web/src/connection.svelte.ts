@@ -409,7 +409,10 @@ export class RemoteConnectionManager {
 						// deve poter distinguere «in coda» da «partito» (RV-R2).
 						// `RemoteCommandData` e' un oggetto quando c'e'.
 						const data = typeof frame.data === 'object' && frame.data ? frame.data : {};
-						pending.resolve(frame.deferred ? { ...data, deferred: true } : frame.data);
+						// Il comando differito si annulla con lo stesso commandId (R-REM-22).
+						pending.resolve(
+							frame.deferred ? { ...data, deferred: true, commandId: frame.commandId } : frame.data
+						);
 					} else {
 						pending.reject(frame.error || { code: 'failed', message: t('errCommandFailed') });
 					}
@@ -534,14 +537,14 @@ export class RemoteConnectionManager {
 	async sendCommand(
 		hostId: string,
 		command: RemoteCommand,
-		options?: { deferIfOffline?: boolean }
+		options?: { deferIfOffline?: boolean; commandId?: string }
 	): Promise<unknown> {
 		const socket = this.ws;
 		if (!socket || socket.readyState !== WebSocket.OPEN) {
 			throw { code: 'host_offline', message: t('errRelayNotConnected') } as CommandError;
 		}
 
-		const commandId = crypto.randomUUID();
+		const commandId = options?.commandId ?? crypto.randomUUID();
 		const { promise, resolve, reject } = Promise.withResolvers<unknown>();
 		const timeoutTimer = setTimeout(() => {
 			this.pendingMap.delete(commandId);

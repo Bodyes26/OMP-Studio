@@ -41,26 +41,42 @@
 	});
 
 	// R-REM-38: una richiesta già risolta altrove non deve restare nella
-	// tendina delle notifiche. Se il ritiro push non è arrivato (telefono
-	// offline) si chiude qui appena Remote torna in primo piano.
+	// tendina delle notifiche. Si ritira solo con la connessione attiva e lo
+	// stato autorevole della macchina che ha prodotto l'avviso: prima dello
+	// snapshot una domanda ancora aperta perderebbe l'avviso.
 	$effect(() => {
 		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || typeof Notification === 'undefined') return;
-		const live = new Set<string>();
-		for (const entry of Object.values(connection.hostStates)) {
-			for (const project of entry.state.projects ?? []) {
-				for (const attention of project.attention ?? []) {
-					if (attention.requestId) live.add(attention.requestId);
-				}
-			}
-		}
+		const status = connection.status;
+		const states = connection.hostStates;
+		const hosts = connection.hosts;
+		if (status !== 'connected' || hosts.length === 0 || Object.keys(states).length === 0) return;
 		void navigator.serviceWorker.ready
 			.then((registration) => registration.getNotifications())
 			.then((notifications) => {
-				for (const notification of notifications) {
-					const data = notification.data as { type?: string; requestId?: string } | null;
-					if (data?.type === 'attention' && data.requestId && !live.has(data.requestId)) {
-						notification.close();
+				if (connection.status !== 'connected') return;
+				const live = new Set<string>();
+				for (const entry of Object.values(connection.hostStates)) {
+					for (const project of entry.state.projects ?? []) {
+						for (const attention of project.attention ?? []) {
+							if (attention.requestId) live.add(attention.requestId);
+						}
 					}
+				}
+				const currentStates = connection.hostStates;
+				const currentHosts = connection.hosts;
+				for (const notification of notifications) {
+					const data = notification.data as {
+						type?: string;
+						requestId?: string;
+						hostId?: string;
+					} | null;
+					if (data?.type !== 'attention' || !data.requestId || live.has(data.requestId)) continue;
+					// La macchina dell'avviso deve aver pubblicato il suo stato;
+					// senza hostId (relay vecchio) serve lo stato di tutte.
+					const authoritative = data.hostId
+						? Boolean(currentStates[data.hostId])
+						: currentHosts.length > 0 && currentHosts.every((host) => Boolean(currentStates[host.id]));
+					if (authoritative) notification.close();
 				}
 			})
 			.catch(() => {});

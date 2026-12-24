@@ -101,6 +101,7 @@ describe('Percorso nel browser (BRW-006…BRW-011)', () => {
 				{ detail: `t.fill("#password", "${secret}")` },
 				{ detail: `t.fill("label/Codice di verifica", "${secret}")` },
 				{ detail: `t.id(5).fill("${secret}")` },
+				{ detail: `t.id(5).select("${secret}-scelta")` },
 				{ detail: 't.fill("#campo", "ghp_0123456789abcdefghij")' },
 				{ detail: 't.type("#nome", <hidden>)' },
 				{ detail: `t.setCookies("sessione=${secret}")` },
@@ -111,6 +112,7 @@ describe('Percorso nel browser (BRW-006…BRW-011)', () => {
 		assert.doesNotMatch(JSON.stringify(path), /S3greta|ghp_/);
 		assert.match(path.steps[0].target ?? '', /pagina=2/);
 		assert.ok(path.steps.filter((step) => step.kind === 'fill').every((step) => step.hidden));
+		assert.ok(path.steps.filter((step) => step.kind === 'select').every((step) => step.hidden && step.value === undefined));
 		assert.doesNotMatch(repeatRequest(path.steps).text, /S3greta|ghp_/);
 	});
 

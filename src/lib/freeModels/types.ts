@@ -46,6 +46,8 @@ export interface CatalogProvider {
 	/** Posizione fra i consigliati nel setup; assente = non consigliato. */
 	recommended?: number;
 	stability: Stability;
+	/** Per `trial`: la stessa chiave fattura dopo la prova; assente = si'. */
+	billsAfterTrial?: boolean;
 	omp: OmpBinding;
 	requirement: Localized;
 	details: Localized;
@@ -97,7 +99,8 @@ export type RowStatus =
 	| { kind: 'providerDisabled' }
 	| { kind: 'preempted'; key: string }
 	| { kind: 'denied'; reason: string }
-	| { kind: 'needsFreeAccount' };
+	| { kind: 'needsFreeAccount' }
+	| { kind: 'trialBills' };
 
 export type FreeBasis = 'suffix' | 'declaredZeroPrice' | 'providerFlag' | 'freeOnlyProvider';
 

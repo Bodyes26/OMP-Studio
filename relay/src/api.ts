@@ -579,8 +579,13 @@ export async function handleRequest(
 	// valida non consuma il token e non rivela nulla; con una sessione valida lo
 	// consuma una sola volta e apre il messaggio esatto.
 	if (pathname.startsWith(API.handoffPage)) {
-		if (req.method !== 'GET' && req.method !== 'HEAD') {
-			return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
+		// Solo una navigazione GET consume il codice monouso (R-REM-37): un
+		// HEAD di un link checker non deve bruciare il QR.
+		if (req.method !== 'GET') {
+			return new Response(null, {
+				status: 405,
+				headers: { ...BASE_HEADERS, Allow: 'GET' }
+			});
 		}
 		const redirect = (code: string) =>
 			new Response(null, {

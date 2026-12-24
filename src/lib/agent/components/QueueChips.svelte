@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { stripEditorContext } from '#lib/editor/editorContextParsing.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { Lingering, TRAY_EXIT_MS } from '../motionState.svelte';
 	import type { QueuedMessage } from '../session.svelte';
@@ -25,10 +26,11 @@
 	});
 	$effect(() => () => linger.dispose());
 
-	// Solo per il nome accessibile dei pulsanti: l'anteprima visibile resta il
-	// testo integrale del messaggio, l'ellissi la decide il layout.
+	// Il blocco [Editor Context] serve all'agente ma non e' parte del messaggio:
+	// si toglie da anteprima, etichetta e tooltip, mentre la modifica/ripristino
+	// ricevono ancora il testo integrale del chip (CMP-064).
 	function accessiblePreview(text: string): string {
-		const clean = text.replace(/\s+/g, ' ').trim();
+		const clean = stripEditorContext(text).replace(/\s+/g, ' ').trim();
 		return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
 	}
 </script>
@@ -39,18 +41,19 @@
 	<div class="tray-fold-inner">
 		<div class="queue-list" role="status" aria-label={m.chat_v2_queue_aria()}>
 			{#each linger.shown as chip, index (index)}
+				{@const visible = stripEditorContext(chip.text)}
 				{@const preview = accessiblePreview(chip.text)}
 				<div class="queue-row">
 					<span class="kind">
 						{chip.queue === 'steering' ? m.chat_v2_queue_steer() : m.chat_v2_queue_followup()}
 					</span>
-					<Tooltip text={chip.text} placement="top" offset={6}>
+					<Tooltip text={visible} placement="top" offset={6}>
 						<button
 							type="button"
 							class="message"
 							aria-label={`${m.chat_v2_queue_edit()}: ${preview}`}
 							onclick={() => onEdit(chip)}
-						>{chip.text}</button>
+						>{visible}</button>
 					</Tooltip>
 					<span class="actions">
 						<button

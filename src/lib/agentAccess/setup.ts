@@ -101,7 +101,9 @@ const ACTION_LABELS: Record<AgentNoticeAction, () => string> = {
 	project_opened: () => m.agent_access_action_project_opened(),
 	project_created: () => m.agent_access_action_project_created(),
 	control_taken: () => m.agent_access_action_control_taken(),
-	control_released: () => m.agent_access_action_control_released()
+	control_released: () => m.agent_access_action_control_released(),
+	answered: () => m.agent_access_action_answered(),
+	messaged: () => m.agent_access_action_messaged()
 };
 
 function roleModels(): Readonly<Record<string, string>> {
@@ -176,6 +178,9 @@ function notify(
 
 export async function setupAgentAccess(setup: AgentAccessSetup): Promise<UnlistenFn> {
 	agentAccessStore.openJob = setup.openJob;
+	// Ogni conferma aperta e' un oggetto nuovo: un id debole la distingue
+	// anche quando un'altra conferma prende il posto della precedente (R-AGA-04).
+	const confirmationAttempts = new WeakMap<object, string>();
 	const handle = createAgentAccessHandler({
 		bootId: crypto.randomUUID(),
 		projects: () => projectStore.projects.map(projectInfo),
@@ -194,6 +199,17 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			});
 		},
 		control: agentControl,
+		canConverse: (clientId, projectId) => {
+			const status = agentAccessStore.status;
+			if (!status?.enabled || status.listening === false) return false;
+			const client = status.clients.find((candidate) => candidate.id === clientId);
+			return Boolean(
+				client &&
+				client.scopes.includes('read') &&
+				client.scopes.includes('answer') &&
+				(client.allProjects || client.projects.includes(projectId))
+			);
+		},
 		records: agentJobRecords,
 		answerPrompt: (projectId, laneId, requestId, answer) =>
 			promptBus.resolveRequest(requestId, answer, { projectId, laneId }),
@@ -268,11 +284,17 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			const id = `local_files:${taskId}`;
 			const found = dispatchConfirmationsStore.findConfirmation(id);
 			if (!found || found.prompt.projectId !== projectId) return null;
+			let attempt = confirmationAttempts.get(found.prompt);
+			if (!attempt) {
+				attempt = crypto.randomUUID();
+				confirmationAttempts.set(found.prompt, attempt);
+			}
 			return {
 				id,
 				kind: found.kind,
 				message: m.l10n_state_run_task_profile_consent(),
-				files: found.prompt.review.pendingCandidates.map((candidate) => candidate.relativePath)
+				files: found.prompt.review.pendingCandidates.map((candidate) => candidate.relativePath),
+				attempt
 			};
 		},
 		// Stesso dispatcher della coda e del telefono, destinazione predefinita:
@@ -295,6 +317,7 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 				isStreaming: session.isStreaming,
 				backgroundPending: session.backgroundPending,
 				blockedQuota: Boolean(session.blockedQuotaState),
+				planReview: Boolean(session.plan.review),
 				entries: session.entries,
 				title: session.sessionName,
 				provider: session.model?.provider ?? null
@@ -353,6 +376,8 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 		}
 	});
 	const status = await invoke<AgentAccessStatus>('agent_access_status');
+	// Lo stato serve subito a `canConverse` per i comandi che arrivano dopo.
+	agentAccessStore.status = status;
 	// Permessi tolti o accesso spento mentre Studio era chiuso: nessuna
 	// conversazione resta affidata a chi non puo' piu' rispondere.
 	releaseUnreachable(status);

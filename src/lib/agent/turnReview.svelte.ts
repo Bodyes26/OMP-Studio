@@ -62,7 +62,8 @@ class TurnReviewStore {
 		try {
 			const raw = await invoke<RawReviewPoint[]>('review_turn', {
 				material: material.text,
-				modelSelector: settingsStore.suggestions.modelSelector.trim() || null
+				modelSelector: settingsStore.suggestions.modelSelector.trim() || null,
+				projectPath: session.cwd || null
 			});
 			this.#states[key] = { status: 'done', points: resolveReview(material, raw), truncated: material.truncated, names: await checking };
 		} catch (error) {

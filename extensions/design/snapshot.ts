@@ -116,38 +116,6 @@ export async function snapshotFrame(
 }
 
 /**
- * Avvisa Studio che `id` ha una versione nuova: la corsia apre (o aggiorna)
- * Studio Design. Nessun render: `render: false` e nessun file.
- */
-export function notifyDesign(
-	cwd: string,
-	id: string,
-	origin: { title: string; sessionId: string; toolCallId: string },
-	env: NodeJS.ProcessEnv = process.env
-): void {
-	const base = exchangeDir(env);
-	if (!base) return;
-	mkdirSync(base, { recursive: true });
-	const exchangeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-	const payload = {
-		version: 1,
-		id: exchangeId,
-		title: origin.title,
-		file_path: "",
-		cwd,
-		session_id: origin.sessionId,
-		lane_id: env.OMP_LANE_ID?.trim() || undefined,
-		project_id: env.OMP_PROJECT_ID?.trim() || undefined,
-		snapshot: false,
-		design_id: id,
-		render: false,
-		tool_call_id: origin.toolCallId,
-		created_at: new Date().toISOString()
-	};
-	writeAtomic(join(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
-}
-
-/**
  * Misure note per le tavole di una pagina: quelle dell'ultimo snapshot di ogni
  * tavola, solo se la tavola e' ancora identica a quella misurata. Null se
  * nessuna tavola e' misurata: get_basic_info e get_tree_summary mostrano «?».

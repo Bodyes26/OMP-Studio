@@ -8,6 +8,10 @@
 
 const LOCAL_MACHINE_ID = 'local';
 const dirtyProjectsMap = new Map<string, Set<string>>();
+// Le copie di questo modulo sono lette da Svelte in FileTree: una versione
+// reattiva fa ripartire i derivati quando il registro cambia anche fuori
+// dall'Editor montato (EditorShell-09).
+let dirtyRevision = $state(0);
 
 /** Lo stesso percorso su macchine diverse sono buffer distinti (PERF-020). */
 function dirtyKey(projectPath: string, machine: string): string {
@@ -32,11 +36,12 @@ export function registerEditorDirty(
 			dirtyProjectsMap.set(key, files);
 		}
 		files.add(filePath);
-	} else if (files) {
-		files.delete(filePath);
+		dirtyRevision += 1;
+	} else if (files && files.delete(filePath)) {
 		if (files.size === 0) {
 			dirtyProjectsMap.delete(key);
 		}
+		dirtyRevision += 1;
 	}
 }
 
@@ -44,7 +49,7 @@ export function registerEditorDirty(
  * Notifica la chiusura o cancellazione di un intero progetto.
  */
 export function unregisterProjectDirty(projectPath: string, machine: string = LOCAL_MACHINE_ID): void {
-	dirtyProjectsMap.delete(dirtyKey(projectPath, machine));
+	if (dirtyProjectsMap.delete(dirtyKey(projectPath, machine))) dirtyRevision += 1;
 }
 
 /**
@@ -52,6 +57,7 @@ export function unregisterProjectDirty(projectPath: string, machine: string = LO
  * Esportato per il contesto parent e l'arbitro delle automazioni (AUT-042).
  */
 export function getDirtyEditorPaths(): string[] {
+	void dirtyRevision;
 	const seen = new Set<string>();
 	const paths: string[] = [];
 	for (const key of dirtyProjectsMap.keys()) {
@@ -71,6 +77,7 @@ export function getDirtyFilesForProject(
 	projectPath: string,
 	machine: string = LOCAL_MACHINE_ID
 ): string[] {
+	void dirtyRevision;
 	const files = dirtyProjectsMap.get(dirtyKey(projectPath, machine));
 	return files ? Array.from(files) : [];
 }
@@ -82,6 +89,7 @@ export function isProjectEditorDirty(
 	projectPath: string,
 	machine: string = LOCAL_MACHINE_ID
 ): boolean {
+	void dirtyRevision;
 	const files = dirtyProjectsMap.get(dirtyKey(projectPath, machine));
 	return Boolean(files && files.size > 0);
 }

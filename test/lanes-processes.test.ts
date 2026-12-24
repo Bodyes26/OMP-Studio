@@ -123,6 +123,7 @@ describe('W11 - processi di corsia', () => {
 			detail: 'Terminale (PID 4242)'
 		});
 		assert.equal(active.failure, 'processes-active');
+		assert.equal(active.code, 'processes_active');
 		assert.equal(active.detail, 'Terminale (PID 4242)');
 
 		// Ogni altro errore resta recuperabile, compresi percorso non
@@ -132,6 +133,7 @@ describe('W11 - processi di corsia', () => {
 			'worktree_locked',
 			'metadata_cleanup_failed',
 			'dirty_worktree',
+			'ignored_files',
 			'invalid_path',
 			'unmanaged_worktree',
 			'not_git_repository'

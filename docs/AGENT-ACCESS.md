@@ -13,12 +13,12 @@ client MCP (Hermes, …) ──stdio──▶ agent-mcp/studio-mcp.mjs ──soc
                                                      WebView: coda, dispatcher, conferme, render host
 ```
 
-- **Trasporto**: `~/Library/Application Support/sh.omp.studio/agent-access/studio.sock`, cartella 0700, socket 0600 (se i permessi non si possono impostare l'accesso non parte e Impostazioni mostra l'errore), controllo dell'uid del processo che si collega. Una richiesta per connessione (una riga JSON in, una riga JSON out), al massimo 32 connessioni servite insieme (oltre: `not_ready` immediato, `outcome: none`), risposta consegnata entro 30 s o abbandonata. Nessuna porta TCP, nessun relay. Su Windows il canale è una named pipe `\\.\pipe\omp-studio-agent-<id>`, aperta al solo utente che ha avviato Studio e chiusa ai client remoti.
+- **Trasporto**: `~/Library/Application Support/sh.omp.studio/agent-access/studio.sock`, cartella 0700, socket 0600 (se i permessi non si possono impostare l'accesso non parte e Impostazioni mostra l'errore), controllo dell'uid del processo che si collega. Una richiesta per connessione (una riga JSON in, una riga JSON out), al massimo 32 connessioni servite insieme (oltre: `not_ready` immediato, `outcome: none`), risposta consegnata entro 30 s o abbandonata. Nessuna porta TCP, nessun relay. Su Windows il canale è una named pipe `\\.\pipe\omp-studio-agent-<id>`, aperta al solo utente che ha avviato Studio e chiusa ai client remoti. Prima di mandare il token l'adapter chiede a Studio una prova d'identità (`challenge`): Studio risponde con un HMAC-SHA256 del nonce fatto con l'impronta del token; se la prova non torna, l'adapter si ferma senza inviare token né argomenti. I client con l'adapter precedente restano accettati dal socket.
 - **Accensione**: Impostazioni → Accesso agenti. Spento di fabbrica; spento, il socket non esiste.
 - **Identità**: ogni client ha nome, permessi e ambito dei progetti. Studio conserva solo l'impronta SHA-256 del token; il token sta nel file credenziale `agent-access/clients/<id>.json` (0600), che l'adapter legge dal percorso in `OMP_STUDIO_MCP_CREDENTIAL`. La revoca cancella impronta e file.
 - **Ambito dei progetti** (R-AGA-05, R-AGA-20): «Solo i progetti selezionati» (elenco di id) oppure «Tutti i progetti Studio, anche futuri». Con «tutti» valgono senza nuove spunte i progetti aperti, quelli chiusi che Studio conosce, le cartelle dirette della cartella dei progetti (Impostazioni → Generale) e i repository Git un livello sotto una cartella contenitore (es. `Flowe/flowe-os`), anche quelli che arriveranno. I client creati prima restano sul loro elenco: si allargano solo da Impostazioni, con una conferma, mantenendo id e credenziale.
 - **Permessi**: `read` (stato, progetti, ricerca progetti, corsie, propri lavori, snapshot), `queue` (accodare, annullare un proprio lavoro in coda), `start` (avviare, fermare un proprio lavoro in corso), `present` (aprire un'anteprima nella finestra di Studio), `manage` (aprire, riaprire, creare e chiudere progetti), `answer` (condurre una conversazione). L'ambito dice **quali** progetti; `manage` dice se si possono **gestire**: uno non implica l'altro (R-AGA-21).
-- **Attribuzione**: ogni azione che cambia qualcosa lascia un avviso nella sessione del progetto («Accesso agente (Hermes): …») e una riga `agent-access` in `studio.log` (mai prompt o token).
+- **Attribuzione**: ogni azione che cambia qualcosa lascia un avviso nella sessione del progetto («Accesso agente (Hermes): …»), compresi messaggi e risposte alle domande, e una riga `agent-access` in `studio.log` (mai prompt o token).
 - **Host**: ogni risposta porta `hostId` (stabile, di questa installazione). I tool accettano `hostId` facoltativo: se non è questo host la richiesta fallisce con `wrong_host`. V1 non inoltra mai lavoro a un'altra macchina; le copie di progetti che vivono su un altro computer rispondono `unsupported`.
 
 ## Tool
@@ -53,7 +53,7 @@ Tutti gli id sono espliciti: `projectId` (id del progetto in Studio, da `studio_
 
 `studio_enqueue_job {projectId, prompt, idempotencyKey}` usa la consegna idempotente della coda (la stessa del relay): il task e la ricevuta `agent:<clientId>:<chiave>` si scrivono nello stesso rename atomico di `.omp/tasks.json`. Risposta: `stage: "persisted"`, `created`, `autoStart: false`, `job`.
 
-A un client **senza `read`** `enqueue`, `start` e `abort` (anche negli errori) restituiscono di `job` solo `ref`, `status`, `reason`, `attention`, `final` e `destination`: niente titolo, riepilogo, domande, corsia o anteprime.
+A un client **senza `read`** `enqueue`, `start` e `abort` (anche negli errori) restituiscono di `job` solo `ref`, `status`, `reason`, `attention`, `final` e `destination`: niente titolo, riepilogo, domande, corsia o anteprime. Anche della conferma sui file locali restano solo `confirmationId` e `kind`: nessun nome di file locale né percorso.
 
 - Stessa chiave, stesso prompt → stesso `jobId`, `created: false`. Stessa chiave, prompt diverso → `conflict`. La chiave vale **per client, non per progetto**: riusarla in un altro progetto risponde `conflict` (l'id del lavoro nasce da client e chiave).
 - Il confronto del prompt avviene prima della scrittura: due `enqueue` **simultanei** con la stessa chiave e prompt diversi possono restituire entrambi lo stesso lavoro (il primo arrivato). Usare una chiave nuova per ogni lavoro.
@@ -87,12 +87,14 @@ Ogni task consegnato alla Principale apre una sessione nuova: `ref.sessionId` di
 
 Ogni conversazione ha un solo conduttore (`control.owner`): `you`, `user` o `other_client`.
 
-- Un lavoro avviato con `studio_start_job` da un client con `answer` è condotto dal client. Studio non annuncia le sue domande: il client legge `questions[]`, le gira all'utente e risponde con `studio_answer_question`.
-- `questions[].fields[]` descrive ogni campo: `kind` (`choice`, `multi_choice`, `text`), `options[].value` da rimandare identico, `required`, `allowsText`. `recommended` è un consiglio, mai una risposta. `decide: true` lascia scegliere all'agente di programmazione, solo se l'utente lo ha detto.
+- Un lavoro avviato con `studio_start_job` da un client con `answer` e `read` è condotto dal client. Il controllo resta suo solo finché l'accesso è acceso e in ascolto, il client esiste ancora con `read` e `answer` e il progetto è nel suo ambito; altrimenti torna all'utente e le notifiche riprendono. Studio non annuncia le sue domande: il client legge `questions[]`, le gira all'utente e risponde con `studio_answer_question`.
+- Un consenso sui file locali annullato o un avvio fatto in Studio restano all'utente: la conduzione è del singolo avvio riuscito, non del lavoro. Il consenso sui file locali lo risponde solo il client che ha chiesto quell'avvio (con `start`); un avvio dell'utente risponde `user_in_control`.
+- Un Piano da approvare non passa dal client: resta in Studio, viene annunciato all'utente e il client lo legge come `waiting` con `reason: "plan_review"`.
+- `questions[].fields[]` descrive ogni campo: `kind` (`choice`, `multi_choice`, `text`), `options[].value` da rimandare identico, `required`, `allowsText`. `current` mostra il valore o la scelta che partirebbe senza risposta (testo precompilato, scelta attuale, carte): il client la mostra prima di inviare. `recommended` è un consiglio, mai una risposta. `decide: true` lascia scegliere all'agente di programmazione, solo se l'utente lo ha detto.
 - In Studio la chat resta visibile, con il bordo retinato e «Controllata da <client>». Un clic passa il controllo all'utente, compresa la domanda aperta. Anche rispondere o scrivere dal telefono lo passa all'utente.
 - Da quel momento la lettura riporta `owner: "user"` e `takenByUser: true`; `answer_question`, `send_message` e `abort` rispondono `user_in_control` senza effetti. `studio_take_control` lo riprende: va chiamato solo se l'utente lo chiede.
 - Senza `answer` le domande restano in Studio.
-- `needs_confirmation` sui file locali: `requestId` è `confirmation.confirmationId` e la risposta `[{id: "files", selected: [...]}]`; un elenco vuoto non copia nulla.
+- `needs_confirmation` sui file locali: `requestId` è `confirmation.confirmationId` e la risposta `[{id: "files", selected: [...]}]`; un elenco vuoto non copia nulla. `studio_send_message` segna il messaggio come inviato solo dopo la consegna: se Studio si ricarica o si chiude durante l'invio, il retry con la stessa chiave risponde `failed` con `outcome: "unknown"` invece di un falso `already_sent`.
 
 `activity.processAlive` dice che il processo risponde, `activity.lastProgressAt` quando si è visto l'ultimo progresso. `files[]` elenca i file modificati con gli strumenti di omp; quelli cambiati da comandi di shell non compaiono. `quotaAlert` è valorizzato quando la quota del fornitore in uso è bassa o esaurita.
 
@@ -100,7 +102,7 @@ Studio conserva la ricevuta degli ultimi 200 lavori: dopo un riavvio, o quando l
 
 ## Progetti
 
-`location` porta le ultime due cartelle del percorso e distingue i progetti con lo stesso nome.
+`location` porta le ultime due cartelle del percorso, senza unità Windows né cartella dell'utente (per esempio `C:\dev` → `dev`, `/Users/mario/app` → `app`), e distingue i progetti con lo stesso nome senza esporre percorsi assoluti o nomi utente.
 
 
 - `studio_search_projects {query?}` → `projects[]` con `state`: `open` (con i dati di `studio_list_projects`), `closed` (noto a Studio, si riapre per `projectId`), `folder` (solo ambito «tutti»: cartella mai aperta, si apre per il suo valore `folder`). Le cartelle sono i figli diretti della cartella dei progetti (`folder: "nome"`) e, dentro un figlio che **non** è già un repository, le sottocartelle che sono repository Git principali (`folder: "contenitore/nome"`, `.git` cartella; i worktree con `.git` file restano fuori; massimo 50 sottocartelle esaminate per contenitore). `query` confronta anche il nome del contenitore. Nessun percorso assoluto, nessun livello più profondo; massimo 100 risultati (`more`).
@@ -118,7 +120,7 @@ Fuori perimetro per costruzione: percorsi arbitrari, comandi, segreti, impostazi
 |---|---|
 | `queued` | task in coda (`manual_start`, `scheduled`) |
 | `starting` | task in partenza (`dispatching`) |
-| `waiting` | conferma del dispatcher aperta (`dispatch_confirmation`), domanda dell'agente (`agent_question`, con `questions[]`), quota esaurita (`quota_blocked`), attenzione dell'agente |
+| `waiting` | conferma del dispatcher aperta (`dispatch_confirmation`), domanda dell'agente (`agent_question`, con `questions[]`), quota esaurita (`quota_blocked`), Piano da approvare in Studio (`plan_review`), attenzione dell'agente (`agent_attention`) |
 | `running` | sessione della corsia al lavoro |
 | `completed` | completamento registrato da Studio o turno chiuso con risposta; `result.summary` è l'ultima risposta dell'agente (max 4000 caratteri) |
 | `failed` | il turno è finito con errore |

@@ -18,7 +18,7 @@
 import { basicInfo, displayName, firstPageId, pageIdOfNode, readerOf, tokensContentHash, treeSummary, type PaperDocument } from "../src/lib/design/core.ts";
 import { newDesign, writeHtml } from "../src/lib/design/document.ts";
 import { openStore, StoreError, type DesignStore } from "./design/store.ts";
-import { knownLayout, notifyDesign, snapshotFrame } from "./design/snapshot.ts";
+import { knownLayout, snapshotFrame } from "./design/snapshot.ts";
 
 // ---- tipi dell'API delle estensioni omp (vedi studio-diagram.ts) ------------
 
@@ -148,7 +148,6 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 			for (let n = 2; store.exists(fileId); n++) fileId = `${base}-${n}`;
 			const doc = newDesign(name);
 			store.save(fileId, doc, originOf(ctx, toolCallId, "create_file", `Created “${name}”`));
-			notifyDesign(cwdOf(ctx), fileId, { title: name, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId });
 			return { content: [{ type: "text", text: JSON.stringify({ fileId, name: doc.name, storage: store.mode }, null, 2) }] };
 		}
 	});
@@ -207,7 +206,7 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 	pi.registerTool<{ fileId?: string; html: string; targetNodeId: string; mode: "insert-children" | "replace" }>({
 		name: "write_html",
 		label: "Studio Design",
-		description: `Turn HTML into design layers, inside a node or in its place. Work in small steps: each call adds one visible piece (a header, a row, a group of buttons). Every call is saved as a version of the design.
+		description: `Turn HTML into design layers, inside a node or in its place. Work in small steps: each call adds one visible piece (a header, a row, a group of buttons). Every call is saved as a version of the design; Studio Design opens for the user only after you check the render with get_screenshot (SD-013).
 Markup rules:
 - Styles go in style="..." attributes. A <style> element is resolved into inline styles; its @keyframes are kept and the custom properties of its :root block become the design's tokens, so var(--name) stays a token.
 - Prefer the project's design tokens wherever they exist.
@@ -243,7 +242,6 @@ Markup rules:
 				if (error instanceof StoreError) return errorResult(`The design changed while writing (another chat saved a version). Read it again and retry. (${error.message})`, file);
 				throw error;
 			}
-			if (version) notifyDesign(cwdOf(ctx), file.id, { title: result.doc.name, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId });
 			return dataResult(file.id, result.doc, result.data, { version });
 		}
 	});
@@ -252,7 +250,7 @@ Markup rules:
 		name: "get_screenshot",
 		label: "Studio Design",
 		description:
-			"Capture a node as an image, rendered by Studio in its sandboxed preview (no browser, no server). Studio captures the whole artboard that contains the node, shows it to the user and measures its layers (sizes then appear in get_basic_info and get_tree_summary). Check your work with it after meaningful changes.",
+			"Capture a node as an image, rendered by Studio in its sandboxed preview (no browser, no server). Studio captures the whole artboard that contains the node, shows it to the user and measures its layers (sizes then appear in get_basic_info and get_tree_summary). Check your work with it after meaningful changes: Studio Design opens for the user only when you look at the render with this tool (SD-013).",
 		parameters: z.object({
 			nodeId: z.string().describe("Id of the node to capture."),
 			scale: z.number().optional().describe("Accepted for compatibility with Paper; Studio captures at its own display scale."),

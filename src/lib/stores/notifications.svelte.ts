@@ -117,6 +117,22 @@ class NotificationManager {
 		const ids = new Set([projectId, ...this.groupOf(projectId).map((copy) => copy.id)]);
 		const others = settingsStore.notifications.mutedProjects.filter((id) => !ids.has(id));
 		settingsStore.patchNotifications({ mutedProjects: muted ? [...others, ...ids] : others });
+		if (muted) {
+			// CPN-005: silenziare ferma anche gli avvisi gia' consegnati per P.
+			for (const id of ids) void this.dismissProjectNotifications(id, false);
+		}
+		// Il conteggio del badge resta, ma il lampeggio nativo segue solo i
+		// gruppi non silenziati ancora in attesa.
+		void this.refreshNativeAttention();
+	}
+
+	private async refreshNativeAttention(): Promise<void> {
+		const alert = projectOrder.groups.some((group) => {
+			if (groupAgentState(group) !== 'attention') return false;
+			if (this.acknowledgedIds.has(notificationGroupKey(group))) return false;
+			return !group.some((copy) => this.isMuted(copy.id));
+		});
+		await this.syncNativeAttention(alert);
 	}
 
 	/** Imposta o aggiorna il messaggio dell'Ask per un progetto in modalita' GUI. */
@@ -162,8 +178,12 @@ class NotificationManager {
 			this.acknowledgedIds.delete(key);
 			this.lastNotifiedTimestamps.delete(key);
 			for (const copy of group) this.askMessages.delete(String(copy.id));
-			// Domanda chiusa, da qui o da un altro dispositivo: l'avviso non serve piu' (CPN-004).
-			if (prev === 'attention') {
+			// Domanda chiusa, da qui o da un altro dispositivo: l'avviso non
+			// serve piu' (CPN-004). Dopo un riavvio non c'e' transizione e lo
+			// stato in memoria delle notifiche e' vuoto: la prima lettura dello
+			// stato chiede comunque il ritiro, che il backend fa solo dove sa
+			// ancora riconoscere una notifica di domanda.
+			if (prev === 'attention' || (prev === 'unknown' && newState !== 'unknown')) {
 				for (const copy of group) void this.dismissProjectNotifications(copy.id, true);
 			}
 			await this.syncNativeAttention(false);

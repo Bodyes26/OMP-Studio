@@ -64,7 +64,8 @@
 	import { loadAutomationSession } from '#lib/automations/runtime.svelte.ts';
 	import { getAutomationAssistantActiveCount } from '#lib/automations/assistant.svelte.ts';
 	import { occurrenceNeedsAttention } from '#lib/automations/activity.ts';
-	import { getDirtyEditorPaths } from '#lib/editorActivity.svelte.ts';
+	import { getDirtyEditorPaths, getDirtyFilesForProject, unregisterProjectDirty } from '#lib/editorActivity.svelte.ts';
+	import { disposeWorkspaceCache } from '#lib/editor/workspaceCacheRegistry.ts';
 	import { t as automationText, getLocale as automationLocale } from '#lib/automations/i18n.ts';
 	import type { AutomationContext, AutomationProjectRequest } from '#lib/automations/types.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
@@ -167,7 +168,7 @@
 	import { startRemoteProjection } from '#lib/remote/projection.svelte.ts';
 	import { setupRemoteCommands, toDispatchOutcome, type RunTaskOutcome, RemoteCommandFailure, type RemoteCommandExecutor } from '#lib/remote/commands.ts';
 	import { setupAgentAccess } from '#lib/agentAccess/setup.ts';
-	import { agentControl, type AgentJobRecord } from '#lib/agentAccess/control.svelte.ts';
+	import { agentControl, clientHandlesAttention, type AgentJobRecord } from '#lib/agentAccess/control.svelte.ts';
 	import { AgentAccessFailure } from '#lib/agentAccess/protocol.ts';
 	import type { AgentCloseOutcome, AgentCloseReason } from '#lib/agentAccess/handler.ts';
 	import { createTaskCommands } from '#lib/remote/taskCommands.ts';
@@ -2591,8 +2592,8 @@
 				// Leggiamo recentMessages solo se esiste una potenziale richiesta di attenzione,
 				// e sempre dentro untrack() per evitare che ogni singolo token di streaming
 				// sottoscriva questo effect multi-progetto e scateni una cascata di re-render.
-				// Le richieste di una conversazione condotta da un client le gira lui (R-AGA-26).
-				const hasAttentionCandidate = !agentControl.controllerOf(s.sessionId)
+				// Solo le domande che il client conduce puo' girare le gira lui (R-AGA-26).
+				const hasAttentionCandidate = !clientHandlesAttention(s)
 					&& Boolean(s.pendingUi || s.blockedQuotaState || s.inferredAttention);
 				const attention = hasAttentionCandidate
 					? buildAttentionRequest(
@@ -2626,7 +2627,7 @@
 			// Calcola lo stato aggregato del progetto: attention > working > finished > idle
 			const candidateStates: string[] = [];
 			for (const s of sessionsToCheck) {
-				if (s.agentState === 'attention' && agentControl.controllerOf(s.sessionId)) {
+				if (s.agentState === 'attention' && clientHandlesAttention(s)) {
 					candidateStates.push('working');
 				} else if (s.agentState && s.agentState !== 'unknown') {
 					candidateStates.push(
@@ -2893,7 +2894,8 @@
 					if (action.op === 'delete_worktree') {
 						const outcome = await deleteWorktreeLane(lane.projectId, lane.laneId, {
 							stopProcesses: action.stopProcesses === true,
-							discardUnintegrated: action.discardUnintegrated === true
+							discardUnintegrated: action.discardUnintegrated === true,
+							discardIgnored: action.discardIgnored === true
 						});
 						return { lane: { ...lane }, outcome: { ...outcome } };
 					}
@@ -2921,7 +2923,10 @@
 					owner.id as LaneRecord['projectId'],
 					action.laneId as LaneRecord['laneId'],
 					action.reason as NonNullable<LaneRecord['archiveReason']>,
-					{ stopProcesses: action.stopProcesses }
+					{
+						stopProcesses: action.stopProcesses,
+						discardIgnored: action.discardIgnored === true
+					}
 				);
 				return { outcome: { ...outcome } };
 			},
@@ -5471,11 +5476,27 @@
 				.filter((project) => !project.external && project.canonicalProjectPath)
 				.map((project) => project.canonicalProjectPath!);
 		const onProjectClosed = (event: Event) => {
-			const projectId = (event as CustomEvent<{ projectId?: string }>).detail?.projectId;
+			const detail = (event as CustomEvent<{ projectId?: string; machineId?: string; paths?: string[] }>).detail;
+			const projectId = detail?.projectId;
 			if (!projectId) return;
 			// L'annuncio arriva dopo che il progetto e' uscito dall'elenco:
-			// per questo il percorso non e' nell'evento e la lista dei watcher
-			// da fermare si ricava dai percorsi ancora aperti.
+			// per questo i percorsi arrivano nell'evento e si uniscono alle
+			// corsie worktree ancora caricate (EditorShell-08).
+			const machine = detail?.machineId ?? LOCAL_MACHINE;
+			const roots = new Set<string>(detail?.paths ?? []);
+			for (const lane of laneStore.lanesFor(projectId as ProjectId)) {
+				if (lane.workspacePath) roots.add(lane.workspacePath);
+			}
+			// Il progetto puo' chiudersi anche senza l'utente davanti (telefono,
+			// client esterno, copia remota scollegata): i file non salvati si
+			// scartano solo se li ha scartati lui, altrimenti restano recuperabili.
+			const discard = discardUnsavedOnClose === projectId;
+			if (discard) discardUnsavedOnClose = null;
+			for (const root of roots) {
+				if (!discard && getDirtyFilesForProject(root, machine).length > 0) continue;
+				unregisterProjectDirty(root, machine);
+				disposeWorkspaceCache(machine, root);
+			}
 			// La chiusura non deve aspettare il timer dei runtime della Companion.
 			companionStore.broadcastState();
 			disposeAgentSession(projectId);
@@ -5514,6 +5535,14 @@
 		open: boolean;
 		project?: ProjectCloseTarget;
 	}>({ open: false });
+	/** Progetto di cui l'utente ha appena accettato di perdere i file non salvati. */
+	let discardUnsavedOnClose: string | null = null;
+	/** Chiusura in attesa di conferma perche' il progetto ha file non salvati. */
+	let pendingCloseUnsaved = $state<{
+		id: string;
+		automationReviewed: boolean;
+		count: number;
+	} | null>(null);
 
 	/**
 	 * Uscita da Studio: il task rimasto in spedizione torna in coda e le
@@ -5562,7 +5591,22 @@
 		]);
 	}
 
-	function handleRequestCloseProject(projectId: string, automationReviewed = false) {
+	function projectDirtyFileCount(project: (typeof projectStore.projects)[number]): number {
+		const machine = project.machineId ?? LOCAL_MACHINE;
+		const roots = new Set<string>();
+		if (project.canonicalProjectPath) roots.add(project.canonicalProjectPath);
+		if (project.lane.workspacePath) roots.add(project.lane.workspacePath);
+		for (const lane of laneStore.lanesFor(project.id)) {
+			if (lane.workspacePath) roots.add(lane.workspacePath);
+		}
+		const files = new Set<string>();
+		for (const root of roots) {
+			for (const file of getDirtyFilesForProject(root, machine)) files.add(`${root}\u0000${file}`);
+		}
+		return files.size;
+	}
+
+	function handleRequestCloseProject(projectId: string, automationReviewed = false, dirtyReviewed = false) {
 		const project = projectStore.projects.find((p) => p.id === projectId);
 		if (!project) return;
 		// Chiudere la tessera di un progetto remoto non ferma l'automazione,
@@ -5574,6 +5618,18 @@
 				id: project.id, name: project.label?.trim() || project.name, path: project.canonicalProjectPath
 			};
 			return;
+		}
+		// Le modifiche non salvate non spariscono in silenzio: si chiede una
+		// scelta esplicita, poi il flusso di chiusura di sempre decide su coda
+		// e agente al lavoro (EXT-014, EditorShell-08).
+		// Vale anche per una copia remota: il buffer vive in questa finestra.
+		discardUnsavedOnClose = dirtyReviewed ? project.id : null;
+		if (!dirtyReviewed) {
+			const count = projectDirtyFileCount(project);
+			if (count > 0) {
+				pendingCloseUnsaved = { id: project.id, automationReviewed, count };
+				return;
+			}
 		}
 		// Un task in spedizione non e' ancora una sessione: conta come lavoro
 		// in coda, altrimenti la chiusura lo porta via senza chiedere nulla.
@@ -5645,7 +5701,19 @@
 	}
 
 	function handleCancelCloseModal() {
+		discardUnsavedOnClose = null;
 		closeConfirmModalState = { open: false };
+	}
+
+	function handleConfirmCloseUnsaved() {
+		const target = pendingCloseUnsaved;
+		if (!target) return;
+		pendingCloseUnsaved = null;
+		handleRequestCloseProject(target.id, target.automationReviewed, true);
+	}
+
+	function handleCancelCloseUnsaved() {
+		pendingCloseUnsaved = null;
 	}
 
 	onMount(() => {
@@ -5686,7 +5754,6 @@
 		};
 	}
 
-	let activeDirtyFiles = $state<string[]>([]);
 
 	let terminalOpenRequest = $state<{
 		projectId: string;
@@ -6544,6 +6611,7 @@
 		return settingsStore.open ||
 			shortcutsModalStore.isOpen ||
 			closeConfirmModalState.open ||
+			pendingCloseUnsaved !== null ||
 			setupFlow.open ||
 			usageOpen ||
 			pickerOpen ||
@@ -6821,6 +6889,15 @@
 		<SettingsModalComponent />
 	{/if}
 	<PresenceDialogs />
+	<ConfirmDialog
+		open={pendingCloseUnsaved !== null}
+		title={m.project_close_unsaved_title()}
+		message={m.project_close_unsaved_message({ count: pendingCloseUnsaved?.count ?? 0 })}
+		confirmLabel={m.project_close_unsaved_confirm()}
+		tone="danger"
+		onConfirm={handleConfirmCloseUnsaved}
+		onCancel={handleCancelCloseUnsaved}
+	/>
 	<ConfirmDialog
 		open={pendingAutomationClose !== null}
 		title={automationText('host_close_title')}
@@ -7140,7 +7217,6 @@
 									}}
 									onFileDiff={(path: string, opts?: BranchDiffOpenOptions) =>
 										handleGitPanelDiff(path, opts?.baseRev ? 'base' : 'working', undefined, opts)}
-									dirtyFilePaths={activeDirtyFiles}
 									onPathRenamed={(from: string, to: string, isDir: boolean) => projectStore.renamePath(proj.id, from, to, isDir)}
 									onPathTrashed={(path: string, isDir: boolean) => projectStore.trashPath(proj.id, path, isDir)}
 								/>
@@ -7371,7 +7447,6 @@
 								openFileRequest={terminalOpenRequest?.projectId === active.id ? terminalOpenRequest : null}
 								editorDiffRequest={editorDiffRequest}
 								headerExtra={localPinHeader}
-								onDirtyFilesChange={(paths: string[]) => (activeDirtyFiles = paths)}
 								onAskAgent={activeSurface === 'gui' ? () => window.dispatchEvent(new CustomEvent('studio-focus-composer')) : undefined}
 								onFindUsages={active.external ? undefined : (name: string, origin: UsageOrigin) => findUsagesInTree(active, name, origin)}
 								onPreviewRequest={(fp: string) => {

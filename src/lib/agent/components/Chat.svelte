@@ -1466,6 +1466,17 @@
 		dissolve(rows);
 	}
 
+	// Una compattazione o ricostruzione puo' accorciare lo storico: se la pagina
+	// di lettura non esiste piu' si torna alla coda. Finche' esiste resta ferma,
+	// per non spostare chi sta rileggendo.
+	$effect(() => {
+		if (historyStart === null || historyStart < session.entries.length) return;
+		resetTimelineState();
+		pinned = true;
+		userScrolledUp = false;
+		void svelteTick().then(() => scrollToBottom());
+	});
+
 	// Quando viene seminato un nuovo prompt (lancio da coda), garantisce l'ancoraggio in fondo.
 	$effect(() => {
 		if (session.seededPrompt) {

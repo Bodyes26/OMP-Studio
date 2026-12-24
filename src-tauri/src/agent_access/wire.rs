@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader,
 };
 
 use super::{AccessError, AgentAccess, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
@@ -34,22 +34,61 @@ pub(super) async fn refuse_busy<S: AsyncWrite + Unpin>(mut stream: S, access: &A
     }
 }
 
+fn challenge_request(line: &[u8]) -> Option<(String, String)> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let map = value.as_object()?;
+    if map.contains_key("token") || !map.contains_key("challenge") {
+        return None;
+    }
+    let text = |key: &str| {
+        map.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    Some((text("clientId"), text("challenge")))
+}
+
+async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Vec<u8>, String> {
+    let mut line = Vec::new();
+    let mut limited = tokio::io::AsyncReadExt::take(&mut *reader, MAX_REQUEST_BYTES as u64 + 1);
+    match tokio::time::timeout(READ_TIMEOUT, limited.read_until(b'\n', &mut line)).await {
+        Err(_) => Err("request timeout".into()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Ok(_)) => Ok(line),
+    }
+}
+
 pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     access: &AgentAccess,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half).take(MAX_REQUEST_BYTES as u64 + 1);
-    let mut line = Vec::new();
-    let read = tokio::time::timeout(READ_TIMEOUT, reader.read_until(b'\n', &mut line)).await;
-    let response = match read {
-        Err(_) => return Err("request timeout".into()),
-        Ok(Err(error)) => return Err(error.to_string()),
-        Ok(Ok(_)) if line.len() > MAX_REQUEST_BYTES => access.reply(
+    let mut reader = BufReader::new(read_half);
+    let first = read_line(&mut reader).await?;
+    let response = if let Some((client_id, challenge)) = challenge_request(&first) {
+        // Sfida d'identita' (R-AGA-13): il server dimostra di conoscere
+        // l'impronta del token; solo dopo l'adapter manda la richiesta vera.
+        let reply = access.challenge_reply(&client_id, &challenge);
+        let bytes = serde_json::to_vec(&reply).map_err(|error| error.to_string())?;
+        write_line(&mut write_half, bytes, WRITE_TIMEOUT).await?;
+        let second = read_line(&mut reader).await?;
+        if second.len() > MAX_REQUEST_BYTES {
+            access.reply(
+                None,
+                Err(AccessError::none("invalid_request", "Request too large")),
+            )
+        } else {
+            access.handle_line(&second).await
+        }
+    } else if first.len() > MAX_REQUEST_BYTES {
+        access.reply(
             None,
             Err(AccessError::none("invalid_request", "Request too large")),
-        ),
-        Ok(Ok(_)) => access.handle_line(&line).await,
+        )
+    } else {
+        access.handle_line(&first).await
     };
     let mut bytes = serde_json::to_vec(&response).map_err(|error| error.to_string())?;
     if bytes.len() > MAX_RESPONSE_BYTES {
@@ -66,19 +105,28 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     write_response(&mut write_half, bytes, WRITE_TIMEOUT).await
 }
 
-/// Una riga di risposta con scadenza: un client che non legge perde la
-/// risposta, ma non tiene occupata la connessione (e il suo posto) per sempre.
-pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+async fn write_line<W: AsyncWrite + Unpin>(
     writer: &mut W,
     mut bytes: Vec<u8>,
     deadline: Duration,
 ) -> Result<(), String> {
     bytes.push(b'\n');
-    tokio::time::timeout(deadline, async {
-        writer.write_all(&bytes).await?;
-        writer.shutdown().await
-    })
-    .await
-    .map_err(|_| "response write timeout".to_string())?
-    .map_err(|error| error.to_string())
+    tokio::time::timeout(deadline, writer.write_all(&bytes))
+        .await
+        .map_err(|_| "response write timeout".to_string())?
+        .map_err(|error| error.to_string())
+}
+
+/// Una riga di risposta con scadenza: un client che non legge perde la
+/// risposta, ma non tiene occupata la connessione (e il suo posto) per sempre.
+pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    bytes: Vec<u8>,
+    deadline: Duration,
+) -> Result<(), String> {
+    write_line(writer, bytes, deadline).await?;
+    tokio::time::timeout(deadline, writer.shutdown())
+        .await
+        .map_err(|_| "response write timeout".to_string())?
+        .map_err(|error| error.to_string())
 }

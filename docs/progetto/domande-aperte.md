@@ -171,6 +171,4 @@ Studio Design: come rappresentano e consegnano il design Figma, Paper e strument
 
 Browser: serve ancora un Chromium dentro Studio (BRW-001…005) ora che il pannello live è stato rimosso? Sostituisce la domanda del 2026-11-11 su browser-live-v1. [sessione 01a2a3ad]
 
-L'indirizzo omp-studio.pages.dev appartiene a terzi, ma FEED_URL in src-tauri/src/free_models/catalog.rs vi scarica l'elenco dei modelli gratuiti (con i base_url dei provider) e il sito lo usa come indirizzo proprio. Maurizio ha rimandato la correzione il 2026-12-23: va decisa prima della prossima stabile. [sessione 01a2a3ad]
-
-- Da quale indirizzo leggere l'elenco aggiornato dei modelli gratuiti: file nel repository GitHub di Studio oppure un dominio dell'utente. L'indirizzo attuale non è gestito dall'utente (utente: «ci penso ancora un attimo»). [sessione 01a2a84a]
+Sito di presentazione: serve un indirizzo dell'utente al posto di omp-studio.pages.dev, usato ancora in `site/astro.config.mjs`, `robots.txt` e `sitemap.xml`. L'elenco dei modelli gratuiti non ne dipende più. [sessione 01a2a84a]

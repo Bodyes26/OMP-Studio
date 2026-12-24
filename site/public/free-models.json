@@ -623,6 +623,7 @@
       "label": "Cohere (chiave di prova)",
       "status": "active",
       "stability": "trial",
+      "billsAfterTrial": false,
       "omp": {
         "custom": {
           "id": "cohere",
@@ -841,6 +842,7 @@
       "label": "Alibaba Model Studio (Qwen)",
       "status": "advanced",
       "stability": "trial",
+      "billsAfterTrial": true,
       "omp": {
         "custom": {
           "id": "alibaba-model-studio",

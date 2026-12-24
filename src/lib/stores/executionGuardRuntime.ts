@@ -126,10 +126,10 @@ function sessionClaim(
 	const laneId = session.laneId ?? MAIN_LANE_ID;
 	const lane = laneFor(project, laneId);
 	if (lane?.kind === 'lab') return null;
-	// Le sessioni di un progetto remoto sono lo specchio di un processo che
-	// gira sull'host: il reclamo appartiene alla finestra dell'host.
+	// Anche una sessione su una copia remota sta lavorando davvero: il
+	// reclamo e' della macchina di esecuzione, ma lo pubblica questa finestra
+	// perche' e' l'unica a conoscerne lo stato vivo.
 	const machineId = executionMachineFor(project, selfMachineId);
-	if (machineId !== selfMachineId) return null;
 	const branch = branchForLane(project, laneId, lane);
 	const projectKey = guardProjectKey(project);
 	const key = executionKey(projectKey, branch);
@@ -182,7 +182,14 @@ const hostBridge: ExecutionGuardHost = {
 		for (const [machine, host] of Object.entries(linkStore.hosts)) {
 			for (const claim of host.executionClaims ?? []) {
 				if (!claim || !claim.id || !claim.key) continue;
-				claims.push({ ...claim, machineId: claim.machineId || machine });
+				// Lo snapshot contiene i reclami pubblicati dalla finestra
+				// di quella macchina: un reclamo di un'altra non le appartiene.
+				if (claim.publisher && claim.publisher !== machine) continue;
+				claims.push({
+					...claim,
+					machineId: claim.machineId || machine,
+					publisher: claim.publisher || machine
+				});
 			}
 		}
 		return claims;

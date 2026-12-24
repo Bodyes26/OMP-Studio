@@ -455,6 +455,32 @@ pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
+/// HMAC-SHA256 con chiave l'impronta del token: serve a dimostrare all'adapter
+/// che questo e' il vero Studio senza mai spedire il token (R-AGA-13).
+fn hmac_sha256(key: &[u8], message: &[u8]) -> String {
+    const BLOCK: usize = 64;
+    let mut key_block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        key_block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner_pad = [0x36u8; BLOCK];
+    let mut outer_pad = [0x5cu8; BLOCK];
+    for index in 0..BLOCK {
+        inner_pad[index] ^= key_block[index];
+        outer_pad[index] ^= key_block[index];
+    }
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner_digest);
+    hex(&outer.finalize())
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -867,6 +893,40 @@ impl AgentAccess {
     /// aprire/chiudere (RV11-19).
     pub fn command_alive(&self, command_id: &str) -> bool {
         self.config.lock().enabled && self.pending.lock().contains_key(command_id)
+    }
+
+    /// Risposta alla sfida dell'adapter: HMAC-SHA256 sul nonce con l'impronta
+    /// del token del client. Una pipe o un socket falsi non possono calcolarla
+    /// e l'adapter si ferma prima di mandare token, prompt e argomenti.
+    pub fn challenge_reply(&self, client_id: &str, challenge: &str) -> Value {
+        if challenge.is_empty()
+            || challenge.len() > 128
+            || challenge.chars().any(char::is_control)
+        {
+            return self.reply(
+                None,
+                Err(AccessError::none("invalid_request", "Invalid challenge")),
+            );
+        }
+        let outcome = {
+            let config = self.config.lock();
+            if !config.enabled {
+                Err((
+                    "studio_unavailable",
+                    "Agent access is disabled in Studio",
+                ))
+            } else if let Some(client) = config.clients.iter().find(|client| client.id == client_id)
+            {
+                let message = format!("omp-studio-agent:{challenge}");
+                Ok(hmac_sha256(client.token_hash.as_bytes(), message.as_bytes()))
+            } else {
+                Err(("unauthenticated", "Credential unknown or revoked"))
+            }
+        };
+        match outcome {
+            Ok(proof) => self.reply(None, Ok(json!({ "proof": proof }))),
+            Err((code, message)) => self.reply(None, Err(AccessError::none(code, message))),
+        }
     }
 
     fn authenticate(&self, client_id: &str, token: &str) -> Option<Principal> {

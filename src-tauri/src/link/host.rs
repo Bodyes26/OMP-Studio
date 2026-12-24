@@ -44,6 +44,40 @@ fn require_text(value: &Value, keys: &[&str]) -> Result<(), String> {
     if found { Ok(()) } else { Err(format!("Missing {}", keys.join("/"))) }
 }
 
+/// Gli eventi di Studio Design attraversano il link con soli identificatori e
+/// stato: niente `cwd` ne' `file_path`, che sono percorsi locali della macchina
+/// che ha eseguito l'agente (la cartella render sta fuori dai progetti). La
+/// macchina che riceve apre Studio Design dalla copia del progetto; cosi' non
+/// serve allargare le radici che un peer puo' leggere.
+fn design_event_payload(value: &Value) -> Result<String, String> {
+    let Some(design_id) = value
+        .get("design_id")
+        .and_then(Value::as_str)
+        .filter(|id| crate::design::valid_design_id(id))
+    else {
+        return Err("Invalid design id".into());
+    };
+    let Some(id) = value.get("id").and_then(Value::as_str).filter(|id| !id.trim().is_empty()) else {
+        return Err("Missing preview id".into());
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("id".into(), json!(id));
+    out.insert("design_id".into(), json!(design_id));
+    for key in ["title", "session_id", "lane_id", "project_id", "tool_call_id"] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                out.insert(key.to_owned(), json!(text));
+            }
+        }
+    }
+    for key in ["snapshot", "render"] {
+        if let Some(flag) = value.get(key).and_then(Value::as_bool) {
+            out.insert(key.to_owned(), json!(flag));
+        }
+    }
+    Ok(Value::Object(out).to_string())
+}
+
 fn shared_event(name: &'static str, payload: &str, roots: &super::access::Roots) -> Result<HostEvent, String> {
     if !HOST_EVENTS.contains(&name) { return Err("Unknown host event".into()); }
     if payload.len() > MAX_BODY { return Err("Host event exceeds limit".into()); }
@@ -54,6 +88,9 @@ fn shared_event(name: &'static str, payload: &str, roots: &super::access::Roots)
         roots.authorize("host_event", &value)?;
     } else if name == "preview://new" {
         let value: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+        if value.get("design_id").is_some_and(|id| !id.is_null()) {
+            return Ok(HostEvent { name, payload: design_event_payload(&value)? });
+        }
         require_text(&value, &["file_path", "filePath"])?;
         // `cwd` e' la radice della corsia che ha prodotto il prototipo: come
         // per ogni altro comando deve stare dentro le radici di questa
@@ -677,6 +714,53 @@ mod tests {
     /// e con la forma che il frontend sa leggere. Senza radici (o con un
     /// percorso fuori) l'evento non parte: un peer non deve poter far
     /// parlare la macchina di cartelle che non sono progetti aperti.
+    #[test]
+    fn design_surface_events_cross_the_link_without_local_paths() {
+        let temp = std::env::temp_dir().join(format!("studio-design-event-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut roots = super::super::access::Roots::default();
+        roots.update(&json!({ "projectRoot": temp, "projects": [], "lanes": [] }).to_string()).unwrap();
+        let note = json!({
+            "id": "prev-d1",
+            "title": "Studio Design · Coda",
+            "file_path": "",
+            "cwd": temp.to_string_lossy(),
+            "session_id": "sess-1",
+            "lane_id": "main",
+            "project_id": "p1",
+            "snapshot": false,
+            "design_id": "coda",
+            "render": false,
+            "tool_call_id": "call-1"
+        }).to_string();
+        let accepted = shared_event("preview://new", &note, &roots).unwrap();
+        let value: Value = serde_json::from_str(&accepted.payload).unwrap();
+        assert_eq!(value.get("design_id"), Some(&json!("coda")));
+        assert_eq!(value.get("project_id"), Some(&json!("p1")));
+        assert!(value.get("cwd").is_none(), "nessun percorso locale verso il peer");
+        assert!(value.get("file_path").is_none(), "nessun percorso locale verso il peer");
+        // Lo snapshot arriva dalla cartella render di Studio (fuori dai
+        // progetti) ma porta solo identificatori: passa senza aprire radici.
+        let snapshot = json!({
+            "id": "prev-d2",
+            "title": "Studio Design · Coda",
+            "file_path": "frame.html",
+            "cwd": temp.parent().unwrap().join("render/coda").to_string_lossy(),
+            "session_id": "sess-1",
+            "lane_id": "main",
+            "project_id": "p1",
+            "snapshot": true,
+            "design_id": "coda",
+            "render": true
+        }).to_string();
+        let accepted = shared_event("preview://new", &snapshot, &roots).unwrap();
+        let value: Value = serde_json::from_str(&accepted.payload).unwrap();
+        assert_eq!(value.get("design_id"), Some(&json!("coda")));
+        assert!(value.get("cwd").is_none() && value.get("file_path").is_none());
+        assert!(shared_event("preview://new", &json!({ "id": "prev-d3", "file_path": "", "design_id": "../etc" }).to_string(), &roots).is_err());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
     #[test]
     fn the_git_state_event_stays_inside_the_declared_roots() {
         let temp = std::env::temp_dir().join(format!("studio-git-state-{}", uuid::Uuid::new_v4()));

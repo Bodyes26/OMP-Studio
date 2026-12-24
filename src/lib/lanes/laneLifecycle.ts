@@ -30,6 +30,7 @@ import { m } from '#lib/paraglide/messages.js';
 import {
 	fetchLaneWorktreeListed,
 	fetchUnintegratedLoss,
+	ignoredFilesFromError,
 	laneBranchDeleteArgs,
 	needsDiscardConsent,
 	UNKNOWN_LOSS,
@@ -56,6 +57,8 @@ export type DeleteLaneOutcome =
 	| { kind: 'processes-active'; processes: LaneProcessInfo[] }
 	/** Il branch ha commit mai integrati e manca il consenso a perderli: nulla e' stato toccato. */
 	| { kind: 'unintegrated'; loss: LaneUnintegratedLoss }
+	/** Il worktree contiene file ignorati: serve il consenso esplicito a eliminarli. */
+	| { kind: 'ignored-files'; files: string[]; message: string }
 	| { kind: 'failed'; message: string };
 
 export type { LaneUnintegratedLoss };
@@ -371,7 +374,11 @@ export async function restoreWorktreeLane(project: Project, targetLaneId: LaneId
 export function deleteWorktreeLane(
 	ownerProjectId: ProjectId,
 	targetLaneId: LaneId,
-	options: { stopProcesses?: boolean; discardUnintegrated?: boolean } = {}
+	options: {
+		stopProcesses?: boolean;
+		discardUnintegrated?: boolean;
+		discardIgnored?: boolean;
+	} = {}
 ): Promise<DeleteLaneOutcome> {
 	return runLaneOperation(ownerProjectId, targetLaneId, () =>
 		deleteWorktreeLaneNow(ownerProjectId, targetLaneId, options)
@@ -381,7 +388,11 @@ export function deleteWorktreeLane(
 async function deleteWorktreeLaneNow(
 	ownerProjectId: ProjectId,
 	targetLaneId: LaneId,
-	options: { stopProcesses?: boolean; discardUnintegrated?: boolean } = {}
+	options: {
+		stopProcesses?: boolean;
+		discardUnintegrated?: boolean;
+		discardIgnored?: boolean;
+	} = {}
 ): Promise<DeleteLaneOutcome> {
 	if (targetLaneId === MAIN_LANE_ID) {
 		return { kind: 'failed', message: m.lane_error_delete_main() };
@@ -420,15 +431,22 @@ async function deleteWorktreeLaneNow(
 	let worktreeRemoved = false;
 	if (isTauri() && project?.canonicalProjectPath && lane.workspacePath) {
 		try {
-			await invoke('worktree_remove', {
-				args: {
-					projectPath: project.canonicalProjectPath,
-					worktreePath: lane.workspacePath,
-					stopProcesses: options.stopProcesses === true
-				}
-			}, { machine: project.machineId });
+			const removeArgs: Record<string, unknown> = {
+				projectPath: project.canonicalProjectPath,
+				worktreePath: lane.workspacePath,
+				stopProcesses: options.stopProcesses === true
+			};
+			if (options.discardIgnored === true) removeArgs.discardIgnored = true;
+			await invoke('worktree_remove', { args: removeArgs }, { machine: project.machineId });
 			worktreeRemoved = true;
 		} catch (error) {
+			if (worktreeErrorCode(error) === 'ignored_files') {
+				return {
+					kind: 'ignored-files',
+					files: ignoredFilesFromError(error),
+					message: worktreeErrorMessage(error, m.lane_landing_cleanup_remove_failed())
+				};
+			}
 			const diagnosis = classifyWorktreeRemovalError(error);
 			if (diagnosis.failure === 'processes-active') {
 				const processes = await listLaneProcesses()

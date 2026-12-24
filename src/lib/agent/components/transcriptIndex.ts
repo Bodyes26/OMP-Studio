@@ -22,7 +22,7 @@
 import type { ToolEntry, TranscriptEntry } from '../session.svelte';
 import { TodoTraceTracker, type TodoTraceItem } from '../todoTrace';
 import { agentHeadsUp, isHeadsUpToolEntry } from '../turnHeadsUp';
-import { todoGaps, type TodoGaps } from '../turnReview';
+import { todoGapsByTurns, type TodoGaps, type TodoTurn } from '../turnReview';
 
 type HeadsUpLookup = Map<number, { text: string; entryId: number }>;
 
@@ -44,7 +44,10 @@ export class TranscriptIndex {
 	#todoTraces = new Map<number, TodoTraceItem[]>();
 	/** Turno di ciascuna chiamata `todo`, nello stesso ordine. */
 	#todoTurn: number[] = [];
+	/** Id dei messaggi utente visti, in ordine: ogni turno ha il suo stato. */
+	#turns: number[] = [];
 	#todoGaps = new Map<number, TodoGaps>();
+	#todoGapsTurns = 0;
 
 	/** Chiamate `studio_headsup` per turno (di solito zero o una). */
 	#headsUpByTurn = new Map<number, ToolEntry[]>();
@@ -66,7 +69,9 @@ export class TranscriptIndex {
 		this.#todoSignature = [];
 		this.#todoTraces = new Map();
 		this.#todoTurn = [];
+		this.#turns = [];
 		this.#todoGaps = new Map();
+		this.#todoGapsTurns = 0;
 		this.#headsUpByTurn = new Map();
 		this.#headsUpCache = null;
 		this.#headsUpSignature = [];
@@ -87,6 +92,7 @@ export class TranscriptIndex {
 			const entry = entries[i];
 			if (entry.kind === 'user') {
 				this.#turn = entry.id;
+				this.#turns.push(entry.id);
 			} else if (entry.kind === 'tool') {
 				if (!isHeadsUpToolEntry(entry)) this.#calls.set(this.#turn, (this.#calls.get(this.#turn) ?? 0) + 1);
 				if (entry.toolName === 'todo') {
@@ -117,7 +123,7 @@ export class TranscriptIndex {
 	 */
 	todoTraces(entries: readonly TranscriptEntry[]): Map<number, TodoTraceItem[]> {
 		this.#scan(entries);
-		let changed = this.#todoTraces.size !== this.#todo.length;
+		let changed = this.#todoTraces.size !== this.#todo.length || this.#todoGapsTurns !== this.#turns.length;
 		for (let i = 0; i < this.#todo.length && !changed; i++) {
 			const entry = this.#todo[i];
 			const previous = this.#todoSignature[i];
@@ -151,11 +157,14 @@ export class TranscriptIndex {
 			if (calls) calls.push(entry);
 			else byTurn.set(this.#todoTurn[i], [entry]);
 		});
-		this.#todoGaps = new Map();
-		for (const [turn, calls] of byTurn) {
-			const gaps = todoGaps(calls);
-			if (gaps) this.#todoGaps.set(turn, gaps);
-		}
+		// Anche i turni senza chiamate `todo` ereditano le voci aperte: l'ultimo
+		// turno deve poterle mostrare (CRI-005).
+		const turns: TodoTurn[] = [];
+		const beforeFirst = byTurn.get(-1);
+		if (beforeFirst) turns.push({ turn: -1, calls: beforeFirst });
+		for (const turn of this.#turns) turns.push({ turn, calls: byTurn.get(turn) ?? [] });
+		this.#todoGaps = todoGapsByTurns(turns);
+		this.#todoGapsTurns = this.#turns.length;
 		return traces;
 	}
 

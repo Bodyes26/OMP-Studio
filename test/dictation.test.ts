@@ -325,6 +325,7 @@ describe('OMP-06: dettatura locale', () => {
 		assert.equal(session.dictationPhase, 'idle');
 		assert.equal(session.dictationLevel, 0);
 		assert.equal(session.dictationPreview, '');
+		assert.equal(countCommands(client, 'dictation_stop'), 1, 'il cambio sessione ferma il microfono');
 		client.emit({ type: 'dictation_end', captureId: firstId, text: 'sbagliata' });
 		assert.deepEqual(inserted, []);
 		assert.equal(session.dictationAvailable, true);
@@ -336,16 +337,19 @@ describe('OMP-06: dettatura locale', () => {
 		assert.equal(session.dictationPhase, 'idle');
 		assert.equal(session.dictationAvailable, null);
 		assert.equal(session.canDictate, false);
+		assert.equal(countCommands(client, 'dictation_stop'), 2, 'il rebind ferma il microfono');
 		client.emit({ type: 'dictation_end', captureId: secondId, text: 'sbagliata due' });
 		assert.deepEqual(inserted, []);
 
 		await refresh(session, client, { sessionId: 'S3', dictationAvailable: true });
+		session.isReady = true;
 		const thirdId = await startCapture(session, client);
 		client.emit({ type: 'dictation_state', captureId: thirdId, state: 'recording' });
 		await session.close();
 		assert.equal(session.dictationPhase, 'idle');
 		assert.equal(session.dictationLevel, 0);
 		assert.equal(session.dictationAvailable, null);
+		assert.equal(countCommands(client, 'dictation_stop'), 3, 'la chiusura ferma il microfono');
 		client.emit({ type: 'dictation_end', captureId: thirdId, text: 'sbagliata tre' });
 		assert.deepEqual(inserted, []);
 	});

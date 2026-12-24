@@ -488,18 +488,30 @@ pub fn apply(
 
     // Modelli ammessi per singola chiamata: i ruoli globali sono gia' ammessi; con un
     // elenco esplicito dell'utente servono i selettori del pool (FREE-005).
-    let mut allow = string_list(nested(&mapping, &["task", "perCallModelAllow"]));
+    let stored_allow = string_list(nested(&mapping, &["task", "perCallModelAllow"]));
+    let had_entries = !stored_allow.is_empty();
+    let mut allow = stored_allow.clone();
     allow.retain(|s| !previous.allow_added.contains(s));
-    if has_pool && per_call_model(&mapping) != "off" && !allow.is_empty() {
-        for selector in desired.pool {
-            if !allow.contains(selector) {
-                allow.push(selector.clone());
-                next.allow_added.push(selector.clone());
+    if had_entries && allow.is_empty() {
+        // L'elenco salvato conteneva solo voci aggiunte da Studio: toglierle lo
+        // svuoterebbe e per omp una lista assente ammette tutti i modelli. La
+        // chiave resta com'e' e quelle voci restano riconosciute come di Studio.
+        next.allow_added = stored_allow
+            .into_iter()
+            .filter(|s| previous.allow_added.contains(s))
+            .collect();
+    } else {
+        if has_pool && per_call_model(&mapping) != "off" && !allow.is_empty() {
+            for selector in desired.pool {
+                if !allow.contains(selector) {
+                    allow.push(selector.clone());
+                    next.allow_added.push(selector.clone());
+                }
             }
         }
-    }
-    if !previous.allow_added.is_empty() || !next.allow_added.is_empty() {
-        set_task_list(&mut mapping, "perCallModelAllow", allow);
+        if !previous.allow_added.is_empty() || !next.allow_added.is_empty() {
+            set_task_list(&mut mapping, "perCallModelAllow", allow);
+        }
     }
 
     write_if_changed(&path, &original, &mapping)?;
@@ -754,6 +766,61 @@ mod tests {
 
         apply(&dir, Some(&snapshot), desired(&pool2, &[], &[]), true).unwrap();
         assert_eq!(role_value(&read(&dir), "free").unwrap(), "kilo/b:free");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn allowlist_con_soli_selettori_del_pool_non_diventa_tutti_ammessi() {
+        let dir = temp_dir("allowlist-pool");
+        std::fs::write(dir.join("config.yml"), USER_CONFIG).unwrap();
+        let pool = vec!["kilo/a:free".to_string()];
+        let WriteResult::Written(Some(snapshot)) =
+            apply(&dir, None, desired(&pool, &[], &[]), false).unwrap()
+        else {
+            panic!("scrittura attesa");
+        };
+        assert_eq!(
+            string_list(nested(&read(&dir), &["task", "perCallModelAllow"])),
+            ["openai/gpt", "kilo/a:free"]
+        );
+        assert_eq!(snapshot.allow_added, ["kilo/a:free"]);
+
+        // L'utente toglie il proprio modello e salva il solo gratuito di Studio.
+        let mut mapping = read(&dir);
+        set_task_list(
+            &mut mapping,
+            "perCallModelAllow",
+            vec!["kilo/a:free".to_string()],
+        );
+        let path = config_path(&dir);
+        std::fs::write(
+            &path,
+            serde_yaml::to_string(&Value::Mapping(mapping)).unwrap(),
+        )
+        .unwrap();
+
+        let WriteResult::Written(Some(snapshot)) =
+            apply(&dir, Some(&snapshot), desired(&pool, &[], &[]), false).unwrap()
+        else {
+            panic!("scrittura attesa");
+        };
+        assert_eq!(
+            string_list(nested(&read(&dir), &["task", "perCallModelAllow"])),
+            ["kilo/a:free"],
+            "la restrizione salvata dall'utente non deve diventare 'tutti i modelli'"
+        );
+        assert_eq!(snapshot.allow_added, ["kilo/a:free"]);
+
+        // Anche se il pool si svuota la chiave non sparisce da sola.
+        let WriteResult::Written(_) =
+            apply(&dir, Some(&snapshot), desired(&[], &[], &[]), false).unwrap()
+        else {
+            panic!("scrittura attesa");
+        };
+        assert_eq!(
+            string_list(nested(&read(&dir), &["task", "perCallModelAllow"])),
+            ["kilo/a:free"]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

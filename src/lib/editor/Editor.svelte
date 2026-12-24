@@ -184,9 +184,11 @@
 	let baseDiffLoading = false;
 	/** Contenuti pronti per la scheda richiesta: il riquadro si apre appena e' attiva. */
 	let baseDiffReady = $state<{ projectPath: string; path: string } | null>(null);
-	/** Ogni richiesta di diff base ha un id: una risposta lenta di A non deve
+	/** Ogni richiesta di diff (base o commit) ha un id e un bersaglio
+	 *  (progetto, macchina, file): una risposta lenta di A non deve
 	 *  sovrascrivere il diff chiesto dopo (B, o un confronto con HEAD). */
-	let baseDiffRequestId = 0;
+	let diffRequestId = 0;
+	let diffRequestTarget: { project: string; machine: string; path: string } | null = null;
 	let loading = $state(false);
 	let showDiff = $state(false);
 
@@ -1020,15 +1022,28 @@
 	});
 
 	async function load(project: string, path: string, key: string) {
-		const ws = workspaceCacheFor(backend.machine, project);
+		const machine = backend.machine;
+		const ws = workspaceCacheFor(machine, project);
+		const generation = ws.beginRead(key);
+		// La cache e' condivisa fra istanze: una risposta vale solo se questa
+		// radice e questa lettura sono ancora quelle correnti (EditorShell-01).
+		const isCurrent = () =>
+			ws.isCurrentRead(key, generation) && workspaceCacheFor(machine, project) === ws;
 		const cached = ws.files.get(key);
 		if (cached) {
 			const endOpen = perfSpan('editor', `open ${path} cached`);
-			activateLoadedFile(project, path, key, cached, false);
-			endOpen('ok');
+			if (isCurrent() && requestedKey === key) {
+				// Passando a un file gia' pronto l'overlay della lettura precedente
+				// deve sparire subito (EditorShell-10).
+				loading = false;
+				activateLoadedFile(project, path, key, cached, false);
+				endOpen('ok');
+			} else {
+				endOpen('stale');
+			}
 			return;
 		}
-		loading = true;
+		if (isCurrent() && requestedKey === key) loading = true;
 		if (ws.loadErrors[key]) {
 			const { [key]: _, ...remaining } = ws.loadErrors;
 			ws.loadErrors = remaining;
@@ -1040,6 +1055,10 @@
 			// passare per contenuto aggiornato (PERF-020).
 			const before = await statFile(project, path);
 			const res: { content: string } = await invoke('file_read', { projectPath: project, rel: path });
+			if (!isCurrent()) {
+				endOpen('stale');
+				return;
+			}
 
 			const state: FileState = {
 				initialContent: res.content,
@@ -1055,6 +1074,7 @@
 			capWorkspaceFiles(ws, key);
 
 			if (requestedKey === key) {
+				loading = false;
 				activateLoadedFile(project, path, key, state, true);
 				endOpen('ok');
 			} else {
@@ -1064,6 +1084,9 @@
 			// HEAD recuperato da `activateLoadedFile` per la scheda attiva.
 		} catch (error: any) {
 			endOpen('error');
+			// Una lettura superata, riuscita o fallita, non tocca lo stato
+			// piu' recente ne' il suo modello.
+			if (!isCurrent()) return;
 			const errStr = typeof error === 'string' ? error : error?.message || String(error);
 			let errType: FileLoadError = 'generic';
 			if (errStr.includes('ERR_FILE_TOO_LARGE')) {
@@ -1073,18 +1096,21 @@
 			}
 			ws.loadErrors = { ...ws.loadErrors, [key]: errType };
 			ws.files.delete(key);
-			clearDirty(key);
+			clearDirty(key, ws);
 			disposeFileModel(joinProjectPath(project, path), ws.machine);
 			if (requestedKey === key) {
 				loadedKey = key;
+				loading = false;
 			}
 			console.error('Failed to load file', error);
 		} finally {
-			if (requestedKey === key) loading = false;
+			if (isCurrent() && requestedKey === key) loading = false;
 		}
 	}
 
-	async function openCommitDiff(path: string, hash: string) {
+	async function openCommitDiff(path: string, hash: string, requestId: number) {
+		const project = projectPath;
+		const machine = backend.machine;
 		pendingDiffFile = path;
 		if (path !== filePath) selectFile(path);
 		try {
@@ -1092,12 +1118,16 @@
 			// espressione di revisione verso il comando.
 			const rev = (r: string, parent = false) =>
 				invoke<{ content: string; exists: boolean }>('file_git_rev', {
-					projectPath,
+					projectPath: project,
 					rel: path,
 					rev: r,
 					parent
 				});
 			const [oldRes, newRes] = await Promise.all([rev(hash, true), rev(hash)]);
+			if (requestId !== diffRequestId) return;
+			// Stessa richiesta ma corsia/progetto cambiati: la risposta non e'
+			// piu' del file attivo (EditorShell-03).
+			if (project !== projectPath || machine !== backend.machine) return;
 			diffOriginalOverride = oldRes.exists ? oldRes.content : '';
 			diffModifiedOverride = newRes.exists ? newRes.content : '';
 			if (pendingDiffFile === path && path === filePath) {
@@ -1105,8 +1135,9 @@
 				showDiff = true;
 			}
 		} catch (e) {
+			if (requestId !== diffRequestId) return;
 			console.error('Failed to load commit diff', e);
-			pendingDiffFile = null;
+			if (pendingDiffFile === path) pendingDiffFile = null;
 		}
 	}
 
@@ -1119,7 +1150,9 @@
 	async function openBaseDiff(req: EditorDiffRequest, requestId: number) {
 		const path = req.filePath;
 		const baseRev = req.baseRev;
-		if (!projectPath || !baseRev) return;
+		const project = projectPath;
+		const machine = backend.machine;
+		if (!project || !baseRev) return;
 		baseDiffLoading = true;
 		pendingDiffFile = path;
 		if (path !== filePath) selectFile(path);
@@ -1127,7 +1160,7 @@
 			// Per una rinomina il lato sinistro sta nel percorso vecchio.
 			const rev = (rel: string, r: string) =>
 				invoke<{ content: string; exists: boolean }>('file_git_rev', {
-					projectPath,
+					projectPath: project,
 					rel,
 					rev: r,
 					parent: false
@@ -1137,26 +1170,27 @@
 				? rev(path, req.tipRev)
 				: req.deleted
 					? Promise.resolve({ content: '', exists: false })
-					: invoke<{ content: string }>('file_read', { projectPath, rel: path }).then((res) => ({
+					: invoke<{ content: string }>('file_read', { projectPath: project, rel: path }).then((res) => ({
 							content: res.content,
 							exists: true
 						}));
 			const [oldRes, newRes] = await Promise.all([original, modified]);
 			// Richiesta superata mentre git rispondeva: i contenuti di A non
 			// appartengono piu' alla scheda attiva, si scartano in silenzio.
-			if (requestId !== baseDiffRequestId) return;
+			if (requestId !== diffRequestId) return;
+			if (project !== projectPath || machine !== backend.machine) return;
 			diffOriginalOverride = oldRes.exists ? oldRes.content : '';
 			diffModifiedOverride = newRes.exists ? newRes.content : '';
-			baseDiffReady = { projectPath, path };
+			baseDiffReady = { projectPath: project, path };
 		} catch (e) {
-			if (requestId !== baseDiffRequestId) return;
+			if (requestId !== diffRequestId) return;
 			console.error('Failed to load base diff', e);
 			pendingDiffFile = null;
 			baseDiffReady = null;
 		} finally {
 			// `baseDiffLoading` descrive la richiesta corrente: una risposta
 			// vecchia non deve spegnere quella nuova ancora in volo.
-			if (requestId === baseDiffRequestId) baseDiffLoading = false;
+			if (requestId === diffRequestId) baseDiffLoading = false;
 		}
 	}
 
@@ -1167,14 +1201,23 @@
 		const req = editorDiffRequest;
 		if (!req || req.id === handledEditorDiffRequest || !projectPath) return;
 		handledEditorDiffRequest = req.id;
-		// Ogni nuova richiesta invalida un eventuale diff base ancora in volo.
-		baseDiffRequestId += 1;
+		const project = projectPath;
+		const machine = backend.machine;
+		// Ogni nuova richiesta invalida qualsiasi diff ancora in volo.
+		diffRequestId += 1;
 		baseDiffLoading = false;
 		if (req.mode === 'commit' && req.hash) {
+			diffRequestTarget = { project, machine, path: req.filePath };
 			baseDiffReady = null;
-			void openCommitDiff(req.filePath, req.hash);
+			diffOriginalOverride = null;
+			diffModifiedOverride = null;
+			void openCommitDiff(req.filePath, req.hash, diffRequestId);
 		} else if (req.mode === 'base' && req.baseRev) {
-			void openBaseDiff(req, baseDiffRequestId);
+			diffRequestTarget = { project, machine, path: req.filePath };
+			baseDiffReady = null;
+			diffOriginalOverride = null;
+			diffModifiedOverride = null;
+			void openBaseDiff(req, diffRequestId);
 		} else {
 			clearDiffOverrides();
 			pendingDiffFile = req.filePath;
@@ -1188,8 +1231,20 @@
 	$effect(() => {
 		const path = filePath;
 		const project = projectPath;
+		const machine = backend.machine;
 		disposeDiff();
 		showDiff = false;
+		// Cambiare scheda, corsia o progetto abbandona il diff in volo: la sua
+		// risposta non deve riaprirsi al ritorno sulla scheda (EditorShell-02).
+		if (
+			diffRequestTarget &&
+			(path !== diffRequestTarget.path ||
+				project !== diffRequestTarget.project ||
+				machine !== diffRequestTarget.machine)
+		) {
+			clearDiffOverrides();
+			pendingDiffFile = null;
+		}
 
 		if (!path || !project) {
 			loadedKey = null;
@@ -1215,7 +1270,10 @@
 	// giusta, non quando il file compare su disco.
 	$effect(() => {
 		const ready = baseDiffReady;
-		if (!ready || ready.projectPath !== projectPath || ready.path !== filePath) return;
+		if (!ready) return;
+		if (ready.projectPath !== projectPath || ready.path !== filePath) return;
+		// Consumato una volta sola: tornando sulla scheda il diff resta chiuso.
+		baseDiffReady = null;
 		showDiff = true;
 		pendingDiffFile = null;
 	});
@@ -1257,26 +1315,36 @@
 
 		const changeListener = editor.onDidChangeModelContent(() => {
 			if (!filePath || !projectPath || !loadedKey) return;
+			// Durante il caricamento di un'altra scheda il modello agganciato e'
+			// ancora quello di `loadedKey`: le battute vanno attribuite a quel
+			// file, non scartate perche' diverso dalla scheda in attesa
+			// (EditorShell-05).
 			const targetKey = loadedKey;
 			const model = editor?.getModel();
-			if (!model || targetKey !== fileKey(projectPath, filePath)) return;
-			const state = workspace.files.get(targetKey);
+			if (!model) return;
+			const targetWs = workspaceCacheForKey(backend.machine, targetKey);
+			const state = targetWs.files.get(targetKey);
 			if (!state) return;
 			if (savedKey === targetKey) savedKey = null;
 			// Una lunghezza diversa basta a riconoscere una modifica. In codice puro
 			// evitiamo di ricostruire l'intero file ad ogni tasto. A parita' di
 			// lunghezza serve il confronto esatto (sostituzione, annulla, BOM).
+			const separator = targetKey.indexOf('\u0000');
+			const targetPath = separator === -1 ? targetKey : targetKey.slice(separator + 1);
+			const targetPreviewCapable =
+				['md', 'markdown', 'svg'].includes(targetPath.split('.').pop()?.toLowerCase() ?? '') ||
+				isMermaidFileName(targetPath);
 			const differentLength = model.getValueLength(undefined, true) !== state.initialContent.length;
-			if (!differentLength || previewCapable) {
+			if (!differentLength || targetPreviewCapable) {
 				state.currentText = model.getValue(undefined, true);
-				currentText = state.currentText;
+				if (targetKey === fileKey(projectPath, filePath)) currentText = state.currentText;
 			}
-			setDirty(targetKey, differentLength || state.currentText !== state.initialContent, workspace);
+			setDirty(targetKey, differentLength || state.currentText !== state.initialContent, targetWs);
 
 			// Debounce (~150 ms) per evitare di ricalcolare il diff riga per riga a ogni tasto premuto
 			scheduleGutterDecorations(() => {
 				if (loadedKey !== targetKey) return;
-				const currentState = workspace.files.get(targetKey);
+				const currentState = targetWs.files.get(targetKey);
 				if (!currentState || !editor || editor.getModel() !== model) return;
 				currentState.currentText = model.getValue(undefined, true);
 				currentState.decorationIds = updateGutterDecorations(
@@ -1312,7 +1380,11 @@
 		if (!host || !showDiff || !filePath) return;
 		disposeDiff();
 		const original = diffOriginalOverride ?? gitHeadContent ?? '';
-		const modified = diffModifiedOverride ?? getCurrentFileContent(joinProjectPath(projectPath, filePath), backend.machine) ?? currentText;
+		// Leggere `currentText` prima del fallback lo rende una dipendenza
+		// reattiva: un ricaricamento dal disco aggiorna il lato destro del
+		// confronto anche quando il modello esiste gia' (EditorShell-04).
+		const liveFallback = currentText;
+		const modified = diffModifiedOverride ?? getCurrentFileContent(joinProjectPath(projectPath, filePath), backend.machine) ?? liveFallback;
 		const diffInst = createDiffEditorInstance(
 			host,
 			original,
@@ -1601,7 +1673,8 @@
 	/** Il confronto standard e' HEAD vs disco: ogni richiesta esplicita di
 	 *  questo tipo azzera i contenuti scaricati da una base o da un commit. */
 	function clearDiffOverrides() {
-		baseDiffRequestId += 1;
+		diffRequestId += 1;
+		diffRequestTarget = null;
 		baseDiffLoading = false;
 		diffOriginalOverride = null;
 		diffModifiedOverride = null;

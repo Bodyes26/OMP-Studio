@@ -121,7 +121,9 @@ export type AgentNoticeAction =
 	| 'project_opened'
 	| 'project_created'
 	| 'control_taken'
-	| 'control_released';
+	| 'control_released'
+	| 'answered'
+	| 'messaged';
 
 /** Progetto registrato in Studio (catalogo dei progetti gia' aperti almeno una volta). */
 export interface AgentKnownProject {
@@ -161,7 +163,9 @@ export interface AgentAccessContext {
 	/** Consegna idempotente nella coda vera, con avvio solo manuale. */
 	deliver(input: { projectPath: string; deliveryId: string; prompt: string; role?: string }): Promise<{ taskId: string; created: boolean }>;
 	/** Chi conduce ogni conversazione (R-AGA-25). */
-	control: Pick<AgentControlStore, 'entry' | 'assign' | 'takeByUser' | 'noteSend' | 'dropSend'>;
+	control: Pick<AgentControlStore, 'entry' | 'assign' | 'takeByUser' | 'noteSend' | 'markSent' | 'dropSend'>;
+	/** Il client puo' ancora condurre: acceso, `read` e `answer`, progetto nell'ambito (R-AGA-25). */
+	canConverse(clientId: string, projectId: string): boolean;
 	/** Ricevute dei lavori, su disco (R-AGA-30). */
 	records: Pick<AgentJobRecordStore, 'get' | 'put'>;
 	/** Chiude la domanda aperta; `false` se nel frattempo si e' gia' chiusa. */
@@ -179,7 +183,10 @@ export interface AgentAccessContext {
 	projectKey(projectPath: string): string;
 	task(projectPath: string, taskId: string): AgentTaskInfo | undefined;
 	origin(projectPath: string, taskId: string): AgentOriginInfo | undefined;
-	confirmationFor(projectId: string, taskId: string): { id: string; kind: string; message: string; files?: string[] } | null;
+	confirmationFor(
+		projectId: string,
+		taskId: string
+	): { id: string; kind: string; message: string; files?: string[]; attempt?: string } | null;
 	/**
 	 * Dispatcher comune di Studio. `auto`: Principale se libera, worktree
 	 * nuovo se un altro agente ci lavora, blocco col motivo se e' ferma per
@@ -252,18 +259,19 @@ function deliveryPrefix(client: AgentPrincipal): string {
 }
 
 /**
- * Ultime due cartelle del percorso: distinguono due copie con lo stesso nome
- * senza dire dove sta la home (R-AGA-34).
+ * Ultime due cartelle del percorso, senza unita' Windows ne' cartella
+ * dell'utente: distinguono due copie con lo stesso nome senza esporre
+ * percorsi assoluti o nomi utente (R-AGA-22, R-AGA-34).
  */
 function projectLocation(path: string | null): string | null {
-	return path ? path.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/') : null;
+	if (!path) return null;
+	let parts = path.replace(/\\/g, '/').replace(/^\/\/[?.]\//, '').split('/').filter(Boolean);
+	if (parts[0] && /^[a-z]:$/i.test(parts[0])) parts = parts.slice(1);
+	if (parts[0] && (parts[0].toLowerCase() === 'users' || parts[0].toLowerCase() === 'home')) parts = parts.slice(2);
+	return parts.length > 0 ? parts.slice(-2).join('/') : null;
 }
 
-/** Avvii in corso per lavoro: un secondo «avvia» aspetta il primo (R-AGA-11). */
-const inflightStarts = new Map<string, Promise<unknown>>();
 const START_DESTINATIONS: Record<string, 'auto' | 'new_lane'> = { default: 'auto', new_worktree: 'new_lane' };
-/** Messaggi in volo, per chiave: un retry aspetta il primo invio (R-AGA-29). */
-const inflightSends = new Map<string, Promise<void>>();
 /**
  * Tetto di PNG (base64) + HTML statico in una risposta, sotto i 12 MB del
  * socket: oltre, l'HTML resta fuori e il PNG arriva comunque (RV11-20).
@@ -271,6 +279,10 @@ const inflightSends = new Map<string, Promise<void>>();
 const SNAPSHOT_RESPONSE_BUDGET = 10 * 1024 * 1024;
 
 export function createAgentAccessHandler(ctx: AgentAccessContext) {
+	/** Avvii in corso per lavoro: un secondo «avvia» aspetta il primo (R-AGA-11). */
+	const inflightStarts = new Map<string, Promise<unknown>>();
+	/** Messaggi in volo, per chiave: un retry aspetta il primo invio (R-AGA-29). */
+	const inflightSends = new Map<string, Promise<void>>();
 	/** Spegnimento o revoca arrivati mentre il comando era in volo: niente effetti (RV11-19). */
 	async function stillAllowed(event: AgentCommandEvent): Promise<void> {
 		if (await ctx.commandAlive(event.commandId)) return;
@@ -544,7 +556,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	/**
 	 * Vista del lavoro con la sua sessione. Aggiorna la ricevuta su disco, che
 	 * vale quando la sessione non c'e' piu', e affida la conversazione al
-	 * client che l'ha avviata appena la sessione esiste (R-AGA-25).
+	 * client che l'ha avviata appena la sessione esiste (R-AGA-25). Un client
+	 * revocato o senza piu' accesso al progetto non riceve la conduzione.
 	 */
 	function resolve(
 		client: Pick<AgentPrincipal, 'id' | 'name'>,
@@ -556,8 +569,9 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	) {
 		const record = ctx.records.get(jobId);
 		const sessionId = ctx.origin(queuePath, jobId)?.sessionId;
-		if (sessionId && record?.converses && !ctx.control.entry(sessionId)) {
-			ctx.control.assign(sessionId, { clientId: client.id, clientName: client.name });
+		const canLead = record?.converses === true && ctx.canConverse(client.id, project.id);
+		if (canLead && sessionId && !ctx.control.entry(sessionId)) {
+			ctx.control.assign(sessionId, { clientId: client.id, clientName: client.name }, project.id);
 		}
 		const { input, origin, session } = jobInput(client, hostId, project, queuePath, jobId, receiptAt);
 		const job = buildJobView(input);
@@ -565,7 +579,9 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			jobId,
 			clientId: client.id,
 			clientName: client.name,
-			converses: record?.converses ?? false,
+			converses: canLead,
+			confirmationRequester: record?.confirmationRequester ?? null,
+			confirmationAttempt: record?.confirmationAttempt ?? null,
 			projectId: project.id,
 			projectName: project.name,
 			title: job.title || record?.title || '',
@@ -883,23 +899,38 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		// della revoca sta dentro l'avvio registrato: fra il giro sugli avvii
 		// in volo e la registrazione non ci deve essere un `await`, o due
 		// richieste simultanee partirebbero entrambe (R-AGA-11).
-		// Chi avvia conduce: un lavoro accodato dal client ma avviato in Studio
-		// resta all'utente. Il segno serve anche dopo una conferma sui file.
-		patchRecord(jobId, { converses: event.client.scopes.includes('answer') });
+		// Chi avvia conduce solo se l'avvio parte davvero da questo client: la
+		// conduzione e' del singolo tentativo, non del lavoro (R-AGA-25). Il
+		// segno si mette prima dell'avvio cosi' una revoca durante l'attesa lo
+		// puo' azzerare; un esito diverso da `started` lo spegne comunque sotto.
+		patchRecord(jobId, {
+			converses: ctx.canConverse(event.client.id, project.id),
+			confirmationRequester: null,
+			confirmationAttempt: null
+		});
 		const run = stillAllowed(event).then(() => ctx.runTask(project.id, jobId, destination));
 		inflightStarts.set(jobId, run);
 		let outcome: RunTaskOutcome | void;
 		try {
 			outcome = await run;
 		} catch (error) {
-			patchRecord(jobId, { converses: false });
+			patchRecord(jobId, { converses: false, confirmationRequester: null, confirmationAttempt: null });
 			throw error;
 		} finally {
 			inflightStarts.delete(jobId);
 		}
 		if (outcome?.kind === 'started' && outcome.choice) patchRecord(jobId, { destinationReason: outcome.choice.reason });
-		// Non partito: se poi lo avvia l'utente da Studio, lo conduce lui.
-		if (outcome?.kind !== 'started' && outcome?.kind !== 'needs_confirmation') patchRecord(jobId, { converses: false });
+		if (outcome?.kind === 'started') {
+			patchRecord(jobId, { confirmationRequester: null, confirmationAttempt: null });
+		} else if (outcome?.kind === 'needs_confirmation') {
+			// La conferma sui file appartiene a questo tentativo: solo chi l'ha
+			// chiesta puo' rispondere, e con `start` (R-AGA-04).
+			const attempt = ctx.confirmationFor(project.id, jobId)?.attempt ?? null;
+			patchRecord(jobId, { converses: false, confirmationRequester: event.client.id, confirmationAttempt: attempt });
+		} else {
+			// Non partito: se poi lo avvia l'utente da Studio, lo conduce lui.
+			patchRecord(jobId, { converses: false, confirmationRequester: null, confirmationAttempt: null });
+		}
 		const after = view(event, project, queuePath, jobId, delivery.at);
 		if (!outcome) return { outcome: 'failed', message: 'Studio did not report the start outcome', job: after };
 		switch (outcome.kind) {
@@ -987,7 +1018,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (before.owner === 'other_client') {
 			throw new AgentAccessFailure('conflict', 'Another client is leading this conversation', { control: before });
 		}
-		ctx.control.assign(sessionId, { clientId: event.client.id, clientName: event.client.name });
+		ctx.control.assign(sessionId, { clientId: event.client.id, clientName: event.client.name }, project.id);
 		ctx.notify(event.client, project, 'control_taken', lane.laneId);
 		return { outcome: 'taken', control: controlOf(event.client, sessionId) };
 	}
@@ -1012,6 +1043,23 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 			const { queuePath, delivery } = ownedJob(event.client, project, jobId);
 			const job = view(event, project, queuePath, jobId, delivery.at);
 			if (job.confirmation?.confirmationId === requestId) {
+				const record = ctx.records.get(jobId);
+				const requester = record?.confirmationRequester ?? null;
+				const attempt = ctx.confirmationFor(project.id, jobId)?.attempt ?? null;
+				const sameAttempt = (record?.confirmationAttempt ?? null) === attempt;
+				if (!requester || !sameAttempt || requester !== event.client.id) {
+					const otherClient = Boolean(requester && sameAttempt);
+					throw new AgentAccessFailure(
+						otherClient ? 'conflict' : 'user_in_control',
+						otherClient
+							? 'Another client requested this start; the confirmation is theirs'
+							: 'The user started this job in Studio; the local files confirmation is theirs',
+						{ control: { owner: 'user', changedAt: null, takenByUser: false } }
+					);
+				}
+				if (!event.client.scopes.includes('start')) {
+					throw new AgentAccessFailure('forbidden', 'Answering a local files confirmation needs the start permission');
+				}
 				const offered = job.confirmation.files ?? [];
 				const accepted = replies.flatMap((reply) => reply.selected);
 				if (decide || replies.length !== 1 || replies[0].id !== 'files' || replies[0].text) {
@@ -1022,7 +1070,14 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				}
 				await stillAllowed(event);
 				await ctx.answerDispatch(project.id, requestId, accepted);
-				return { outcome: 'answered', job: view(event, project, queuePath, jobId, delivery.at) };
+				patchRecord(jobId, {
+					confirmationRequester: null,
+					confirmationAttempt: null,
+					converses: ctx.canConverse(event.client.id, project.id)
+				});
+				const answeredJob = view(event, project, queuePath, jobId, delivery.at);
+				ctx.notify(event.client, project, 'answered', answeredJob.ref.laneId);
+				return { outcome: 'answered', job: answeredJob };
 			}
 		}
 		const { lane, sessionId } = openConversation(event.client, project, event.args);
@@ -1037,6 +1092,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (!(await ctx.answerPrompt(project.id, lane.laneId, requestId, answer))) {
 			throw new AgentAccessFailure('not_found', 'This question was closed before the answer arrived; read the conversation again');
 		}
+		ctx.notify(event.client, project, 'answered', lane.laneId);
 		return { outcome: 'answered', control: controlOf(event.client, sessionId) };
 	}
 
@@ -1073,21 +1129,40 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		if (known && known.text !== message) {
 			throw new AgentAccessFailure('conflict', 'idempotencyKey already used for a different message');
 		}
-		if (known) return { outcome: 'already_sent', control: controlOf(event.client, sessionId) };
+		if (known?.state === 'sent') return { outcome: 'already_sent', control: controlOf(event.client, sessionId) };
+		if (known?.state === 'sending') {
+			// Un invio interrotto da ricarica o riavvio non si sa se e' arrivato:
+			// ripeterlo con la stessa chiave risponderebbe una falsa certezza.
+			throw new AgentAccessFailure(
+				'failed',
+				'The previous delivery of this message had an unknown outcome; read the conversation before sending it again with a new key',
+				{ outcome: 'unknown' }
+			);
+		}
 		if (ctx.prompts(project.id, lane.laneId).length > 0) {
 			throw new AgentAccessFailure('rejected', 'The agent is waiting for an answer: use studio_answer_question');
 		}
 		ctx.control.noteSend(sessionId, key, message);
-		const sending = ctx.sendMessage({ projectId: project.id, laneId: lane.laneId, sessionId, text: message, mode: requested });
+		const sending = ctx
+			.sendMessage({ projectId: project.id, laneId: lane.laneId, sessionId, text: message, mode: requested })
+			.then(
+				() => {
+					// Lo stato cambia dentro la stessa promessa attesa dai retry:
+					// quando riprendono, vedono gia' l'esito vero.
+					ctx.control.markSent(sessionId, key);
+				},
+				(error: unknown) => {
+					ctx.control.dropSend(sessionId, key);
+					throw error;
+				}
+			);
 		inflightSends.set(flight, sending);
 		try {
 			await sending;
-		} catch (error) {
-			ctx.control.dropSend(sessionId, key);
-			throw error;
 		} finally {
 			inflightSends.delete(flight);
 		}
+		ctx.notify(event.client, project, 'messaged', lane.laneId);
 		return { outcome: 'sent', control: controlOf(event.client, sessionId) };
 	}
 
@@ -1347,6 +1422,9 @@ const JOB_FIELDS_WITHOUT_READ: Record<string, true> = {
  */
 const PREVIEW_FIELDS_WITHOUT_READ: Record<string, true> = { previewId: true, kind: true, render: true, width: true, height: true };
 
+/** Della conferma sui file senza `read` restano solo id e tipo: i nomi sono del progetto. */
+const CONFIRMATION_FIELDS_WITHOUT_READ: Record<string, true> = { confirmationId: true, kind: true };
+
 /**
  * Accodare, avviare o annullare non da' il diritto di leggere il lavoro: a
  * chi non ha `read` restano riferimenti ed esito, non riepilogo, domande,
@@ -1363,6 +1441,15 @@ function withoutReadDetails(client: AgentPrincipal, payload: Record<string, unkn
 	}
 	if (preview && typeof preview === 'object' && !Array.isArray(preview)) {
 		reduced = { ...reduced, preview: Object.fromEntries(Object.entries(preview).filter(([key]) => PREVIEW_FIELDS_WITHOUT_READ[key])) };
+	}
+	const { confirmation } = payload;
+	if (confirmation && typeof confirmation === 'object' && !Array.isArray(confirmation)) {
+		reduced = {
+			...reduced,
+			confirmation: Object.fromEntries(
+				Object.entries(confirmation).filter(([key]) => CONFIRMATION_FIELDS_WITHOUT_READ[key])
+			)
+		};
 	}
 	if ('where' in reduced) {
 		const { where: _where, ...rest } = reduced;

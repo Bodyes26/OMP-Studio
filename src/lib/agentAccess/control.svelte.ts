@@ -14,22 +14,35 @@ export interface SessionController {
 	clientName: string;
 }
 
+/** Messaggio del client: in invio finche' Studio non ha consegnato. */
+export interface ClientSend {
+	key: string;
+	text: string;
+	state: 'sending' | 'sent';
+}
+
 export interface ControlEntry {
 	/** `null`: conduce l'utente, che ha ripreso il controllo da `last`. */
 	owner: SessionController | null;
 	/** Ultimo client alla conduzione: a lui si comunica il passaggio. */
 	last: SessionController;
+	/** Progetto della conversazione: senza, il controllo non si verifica (R-AGA-25). */
+	projectId: string | null;
 	changedAt: number;
-	/** Messaggi gia' inviati dal client, per non ripeterli su un retry. */
-	sends: Array<{ key: string; text: string }>;
+	/** Messaggi del client, con lo stato della consegna per i retry. */
+	sends: ClientSend[];
 }
 
 export interface AgentJobRecord {
 	jobId: string;
 	clientId: string;
 	clientName: string;
-	/** Il client poteva condurre quando ha chiesto il lavoro. */
+	/** Il client puo' condurre il lavoro: averlo chiesto non basta (R-AGA-25). */
 	converses: boolean;
+	/** Client che ha chiesto l'avvio in attesa di conferma sui file (R-AGA-04). */
+	confirmationRequester?: string | null;
+	/** Conferma precisa chiesta da quel client: una nuova conferma la sostituisce. */
+	confirmationAttempt?: string | null;
 	projectId: string;
 	projectName: string;
 	title: string;
@@ -89,7 +102,13 @@ export class AgentControlStore {
 	}
 
 	private loadEntries(): Record<string, ControlEntry> {
-		return read<ControlEntry>(CONTROL_KEY, (entry) => Boolean(entry.last?.clientId) && Array.isArray(entry.sends));
+		const entries = read<ControlEntry>(CONTROL_KEY, (entry) => Boolean(entry.last?.clientId) && Array.isArray(entry.sends));
+		for (const entry of Object.values(entries)) {
+			entry.projectId = typeof entry.projectId === 'string' ? entry.projectId : null;
+			// Le voci salvate prima della consegna verificata risultano inviate.
+			entry.sends = entry.sends.map((send) => ({ ...send, state: send.state === 'sending' ? 'sending' : 'sent' }));
+		}
+		return entries;
 	}
 
 	entry(sessionId: string | null | undefined): ControlEntry | null {
@@ -101,14 +120,15 @@ export class AgentControlStore {
 		return this.entry(sessionId)?.owner ?? null;
 	}
 
-	assign(sessionId: string, client: SessionController): void {
+	assign(sessionId: string, client: SessionController, projectId: string | null = null): void {
 		const current = this.entries[sessionId];
-		if (current?.owner?.clientId === client.clientId) return;
+		if (current?.owner?.clientId === client.clientId && current.projectId === projectId) return;
 		const owner = { clientId: client.clientId, clientName: client.clientName };
 		delete this.entries[sessionId];
 		this.entries[sessionId] = {
 			owner,
 			last: owner,
+			projectId,
 			changedAt: Date.now(),
 			sends: current?.last.clientId === client.clientId ? current.sends : []
 		};
@@ -125,10 +145,23 @@ export class AgentControlStore {
 		return true;
 	}
 
+	/** Registra il messaggio come in invio: solo dopo la consegna diventa inviato. */
 	noteSend(sessionId: string, key: string, text: string): void {
 		const current = this.entries[sessionId];
 		if (!current) return;
-		this.entries[sessionId] = { ...current, sends: [...current.sends, { key, text }].slice(-MAX_SENDS) };
+		const pending: ClientSend = { key, text, state: 'sending' };
+		this.entries[sessionId] = { ...current, sends: [...current.sends, pending].slice(-MAX_SENDS) };
+		this.persist();
+	}
+
+	/** La consegna e' riuscita: d'ora in poi la stessa chiave non rimanda. */
+	markSent(sessionId: string, key: string): void {
+		const current = this.entries[sessionId];
+		if (!current) return;
+		this.entries[sessionId] = {
+			...current,
+			sends: current.sends.map((send) => (send.key === key ? { ...send, state: 'sent' } : send))
+		};
 		this.persist();
 	}
 
@@ -139,15 +172,22 @@ export class AgentControlStore {
 		this.persist();
 	}
 
-	leadingClients(): Set<string> {
-		return new Set(Object.values(this.entries).flatMap((entry) => (entry.owner ? [entry.owner.clientId] : [])));
-	}
-
-	/** Il client non puo' piu' condurre: le sue conversazioni tornano all'utente. */
+	/** Il client non puo' piu' condurre: conversazioni e ricevute tornano all'utente. */
 	releaseClient(clientId: string): void {
 		for (const [sessionId, entry] of Object.entries(this.entries)) {
 			if (entry.owner?.clientId === clientId) this.takeByUser(sessionId);
 		}
+		for (const record of agentJobRecords.list()) {
+			if (record.clientId !== clientId || !record.converses) continue;
+			agentJobRecords.put({ ...record, converses: false, confirmationRequester: null, confirmationAttempt: null });
+		}
+	}
+
+	/** Conversazioni condotte da un client, con il progetto per ricontrollarne l'accesso. */
+	ownedEntries(): Array<{ sessionId: string; clientId: string; projectId: string | null }> {
+		return Object.entries(this.entries).flatMap(([sessionId, entry]) =>
+			entry.owner ? [{ sessionId, clientId: entry.owner.clientId, projectId: entry.projectId }] : []
+		);
 	}
 
 	private persist(): void {
@@ -182,3 +222,12 @@ export class AgentJobRecordStore {
 
 export const agentControl = new AgentControlStore();
 export const agentJobRecords = new AgentJobRecordStore();
+
+/**
+ * La sessione aspetta una risposta che il client che conduce puo' davvero
+ * girargli (R-AGA-26): solo allora Studio tace. Un Piano da approvare o una
+ * quota ferma non passano dal client e restano attenzione per l'utente.
+ */
+export function clientHandlesAttention(session: { sessionId?: string | null; pendingUi?: unknown }): boolean {
+	return agentControl.controllerOf(session.sessionId) !== null && Boolean(session.pendingUi);
+}

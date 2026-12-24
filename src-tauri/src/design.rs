@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 pub(crate) const REF_PREFIX: &str = "refs/studio/design/";
@@ -92,11 +93,12 @@ fn studio_home() -> Option<PathBuf> {
     }
 }
 
-/// Repository del progetto: cartella di lavoro e repository comune (le
-/// corsie condividono il secondo).
+/// Repository del progetto: cartella di lavoro, repository comune (le corsie
+/// condividono il secondo) e radice principale da cui si ricava la chiave.
 struct ProjectGit {
     worktree: PathBuf,
     common_dir: PathBuf,
+    key_root: PathBuf,
 }
 
 fn project_git(project: &Path) -> Option<ProjectGit> {
@@ -104,7 +106,29 @@ fn project_git(project: &Path) -> Option<ProjectGit> {
     let mut lines = out.lines();
     let worktree = PathBuf::from(lines.next()?.trim());
     let common_dir = PathBuf::from(lines.next()?.trim());
-    Some(ProjectGit { worktree, common_dir })
+    // Un sottomodulo o un repo con git-dir separato ha `dirname(common_dir)`
+    // condiviso fra fratelli: il primo `worktree list` e' la sua radice
+    // principale (la stessa per tutte le corsie); per un repo ordinario
+    // coincide con `dirname(common_dir)`, quindi la sua chiave non cambia.
+    // Il repo ordinario non passa da `worktree list`: un percorso scritto in
+    // altro modo (maiuscole, link) darebbe un'altra chiave e nasconderebbe i
+    // design gia' salvati.
+    let ordinary = common_dir.file_name().is_some_and(|name| name == ".git");
+    let listed = if ordinary {
+        None
+    } else {
+        run_text(git_cmd(project, None), &["worktree", "list", "--porcelain"])
+            .ok()
+            .and_then(|list| {
+                list.lines()
+                    .find_map(|line| line.strip_prefix("worktree "))
+                    .map(|path| PathBuf::from(path.trim()))
+            })
+    };
+    let key_root = listed
+        .or_else(|| common_dir.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| worktree.clone());
+    Some(ProjectGit { worktree, common_dir, key_root })
 }
 
 /// Percorso confrontabile fra estensione (Node) e Studio (Rust): barre in
@@ -117,7 +141,7 @@ fn normalized(path: &Path) -> String {
 /// Chiave del progetto: `p-` + 16 cifre di SHA-256 della cartella principale.
 fn project_key(project: &Path) -> String {
     let root = match project_git(project) {
-        Some(git) => git.common_dir.parent().map(Path::to_path_buf).unwrap_or(git.common_dir),
+        Some(git) => git.key_root,
         None => std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()),
     };
     let digest = Sha256::digest(normalized(&root).as_bytes());
@@ -148,21 +172,73 @@ fn read_storage(project: &Path) -> DesignStorage {
     }
 }
 
-/// Cartella scelta dentro il progetto: relativa, senza uscire, mai dentro `.git`.
-fn checked_folder(worktree: &Path, folder: &str) -> Result<PathBuf, String> {
-    let rel = folder.trim().replace('\\', "/");
-    let bad = rel.is_empty()
-        || rel.starts_with('/')
-        || rel.contains(':')
-        || rel.split('/').any(|part| part == ".." )
-        || rel.split('/').next() == Some(".git");
-    if bad {
+/// Risolve i link simbolici nella parte di percorso che esiste gia'.
+fn resolve_with_symlinks(target: &Path) -> Result<PathBuf, String> {
+    let mut current = target.to_path_buf();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match current.canonicalize() {
+            Ok(mut real) => {
+                for part in missing.into_iter().rev() { real.push(part); }
+                return Ok(real);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = current.file_name().map(|name| name.to_os_string()) else {
+                    return Err(error.to_string());
+                };
+                missing.push(name);
+                if !current.pop() {
+                    return Err(error.to_string());
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// Cartella scelta dentro il progetto: relativa, senza uscire, mai dentro `.git`
+/// (anche cambiando maiuscole o passando per un link simbolico).
+fn checked_folder_rel(worktree: &Path, folder: &str) -> Result<(PathBuf, String), String> {
+    let raw = folder.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    let mut bad = raw.is_empty() || raw.starts_with('/') || raw.contains(':');
+    if !bad {
+        for part in raw.split('/') {
+            if part.is_empty() || part == "." { continue; }
+            if part == ".." || part.eq_ignore_ascii_case(".git") {
+                bad = true;
+                break;
+            }
+            parts.push(part);
+        }
+    }
+    if bad || parts.is_empty() {
         return Err(crate::tr!(
             format!("\"{folder}\" non è una cartella dentro il progetto."),
             format!("\"{folder}\" isn't a folder inside the project.")
         ));
     }
-    Ok(worktree.join(rel.trim_matches('/')))
+    let rel = parts.join("/");
+    let path = worktree.join(&rel);
+    let root = resolve_with_symlinks(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    let resolved = resolve_with_symlinks(&path).map_err(|_| crate::tr!(
+        format!("\"{folder}\" non è una cartella dentro il progetto."),
+        format!("\"{folder}\" isn't a folder inside the project.")
+    ).to_string())?;
+    let inside = resolved.strip_prefix(&root).ok();
+    let valid = matches!(inside, Some(rest) if !rest.as_os_str().is_empty()
+        && rest.components().all(|part| !part.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git")));
+    if !valid {
+        return Err(crate::tr!(
+            format!("\"{folder}\" non è una cartella dentro il progetto."),
+            format!("\"{folder}\" isn't a folder inside the project.")
+        ));
+    }
+    Ok((path, rel))
+}
+
+fn checked_folder(worktree: &Path, folder: &str) -> Result<PathBuf, String> {
+    checked_folder_rel(worktree, folder).map(|(path, _)| path)
 }
 
 /// Dove stanno le versioni di questo progetto.
@@ -172,10 +248,9 @@ pub(crate) struct Archive {
     pub latest_dir: Option<PathBuf>,
 }
 
-/// L'archivio del progetto. `create`: inizializza il repository nudo di Studio
-/// se manca (scrittura); senza, un archivio mai usato e' `None`.
-pub(crate) fn archive(project: &Path, create: bool) -> Result<Option<Archive>, String> {
-    let storage = read_storage(project);
+/// L'archivio corrispondente a una configurazione esplicita (serve a
+/// `set_storage` per preparare il nuovo archivio prima di attivarlo).
+fn archive_for_storage(project: &Path, storage: &DesignStorage, create: bool) -> Result<Option<Archive>, String> {
     if storage.mode == "project" {
         let git = project_git(project).ok_or_else(|| {
             crate::tr!(
@@ -197,6 +272,112 @@ pub(crate) fn archive(project: &Path, create: bool) -> Result<Option<Archive>, S
         run(git_cmd(&dir, None), &["init", "--bare", "-q", &git_dir.to_string_lossy()], None)?;
     }
     Ok(Some(Archive { git_dir, latest_dir: None }))
+}
+
+/// L'archivio del progetto. `create`: inizializza il repository nudo di Studio
+/// se manca (scrittura); senza, un archivio mai usato e' `None`.
+pub(crate) fn archive(project: &Path, create: bool) -> Result<Option<Archive>, String> {
+    archive_for_storage(project, &read_storage(project), create)
+}
+
+/// Lock fra processi nella cartella di Studio (stessa directory `store.lock`
+/// usata dall'estensione): un salvataggio e un cambio di archivio non si
+/// intrecciano. Una directory oltre il minuto e' di un processo caduto.
+struct StorageLock {
+    path: PathBuf,
+}
+
+impl StorageLock {
+    fn acquire(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("store.lock");
+        let started = Instant::now();
+        loop {
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(age) = std::fs::metadata(&path).and_then(|meta| meta.modified()) {
+                        if age.elapsed().is_ok_and(|elapsed| elapsed > Duration::from_secs(60)) {
+                            let _ = std::fs::remove_dir_all(&path);
+                            continue;
+                        }
+                    }
+                    if started.elapsed() > Duration::from_secs(15) {
+                        return Err(crate::tr!(
+                            "L'archivio dei design è occupato. Riprova tra un momento.",
+                            "The design archive is busy. Try again in a moment."
+                        ).to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+}
+
+impl Drop for StorageLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn commit_at(archive: &Archive, reference: &str) -> Option<String> {
+    run_text(in_archive(archive), &["rev-parse", "--verify", "-q", &format!("{reference}^{{commit}}")])
+        .ok()
+        .map(|hash| hash.trim().to_owned())
+        .filter(|hash| is_hash(hash))
+}
+
+fn is_ancestor(archive: &Archive, ancestor: &str, descendant: &str) -> bool {
+    ancestor == descendant
+        || run(in_archive(archive), &["merge-base", "--is-ancestor", ancestor, descendant], None).is_ok()
+}
+
+/// Porta le versioni da un archivio all'altro senza sovrascrivere una cima
+/// piu' recente: avanza solo se la destinazione la precede, lascia la
+/// destinazione se e' gia' avanti, e in caso di storie divergenti tiene
+/// entrambe (l'altra sotto un riferimento di servizio).
+fn copy_design_refs(source: &Archive, target: &Archive) -> Result<(), String> {
+    if source.git_dir == target.git_dir { return Ok(()); }
+    let tips = design_tips(source)?;
+    if tips.is_empty() { return Ok(()); }
+    let incoming = "refs/studio/incoming/design/";
+    let source_path = source.git_dir.to_string_lossy().to_string();
+    let spec = format!("+{REF_PREFIX}*:{incoming}*");
+    run(in_archive(target), &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &source_path, &spec], None)?;
+    let result = (|| -> Result<(), String> {
+        for (id, source_tip) in &tips {
+            let incoming_ref = format!("{incoming}{id}");
+            let tip = commit_at(target, &incoming_ref).unwrap_or_else(|| source_tip.clone());
+            let target_ref = format!("{REF_PREFIX}{id}");
+            match commit_at(target, &target_ref) {
+                None => {
+                    let zero = "0".repeat(tip.len());
+                    run(in_archive(target), &["update-ref", &target_ref, &tip, &zero], None)?;
+                }
+                Some(current) if current == tip => {}
+                Some(current) if is_ancestor(target, &current, &tip) => {
+                    run(in_archive(target), &["update-ref", &target_ref, &tip, &current], None)?;
+                }
+                Some(current) if is_ancestor(target, &tip, &current) => {
+                    // La destinazione ha gia' una versione piu' recente: quella
+                    // resta la cima visibile.
+                }
+                Some(_) => {
+                    let short = &tip[..tip.len().min(12)];
+                    let keep = format!("refs/studio/storage/design/{id}/{short}");
+                    run(in_archive(target), &["update-ref", &keep, &tip], None)?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Ok(refs) = run_text(in_archive(target), &["for-each-ref", "--format=%(refname)", "refs/studio/incoming/"]) {
+        for name in refs.lines().filter(|name| !name.trim().is_empty()) {
+            let _ = run(in_archive(target), &["update-ref", "-d", name.trim()], None);
+        }
+    }
+    result
 }
 
 fn in_archive(archive: &Archive) -> Command {
@@ -407,29 +588,28 @@ fn set_storage(project: &Path, mode: &str, folder: Option<&str>) -> Result<Desig
             let git = project_git(project).ok_or_else(|| {
                 crate::tr!("Serve un repository Git nel progetto.", "The project needs a Git repository.").to_string()
             })?;
-            let folder = folder.unwrap_or("").trim().replace('\\', "/");
-            let dir = checked_folder(&git.worktree, &folder)?;
+            let (dir, rel) = checked_folder_rel(&git.worktree, folder.unwrap_or(""))?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            DesignStorage { mode: "project".into(), folder: Some(folder.trim_matches('/').to_owned()) }
+            DesignStorage { mode: "project".into(), folder: Some(rel) }
         }
         _ => return Err(format!("Unknown storage mode: {mode}")),
     };
-    let previous = archive(project, false)?;
     let dir = studio_dir(project).ok_or("Cannot find Studio's data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())? + "\n";
-    crate::fs_atomic::atomic_write(&dir.join("config.json"), json.as_bytes()).map_err(|e| e.to_string())?;
-    let target = archive(project, true)?.ok_or("Cannot open the design archive")?;
+    let _lock = StorageLock::acquire(&dir)?;
+    let previous = archive(project, false)?;
+    let target = archive_for_storage(project, &next, true)?.ok_or("Cannot open the design archive")?;
     // Le versioni gia' salvate seguono l'archivio: si copiano i riferimenti
-    // (gli oggetti arrivano con loro), nessun commit nuovo.
-    if let Some(previous) = previous.filter(|p| p.git_dir != target.git_dir) {
-        let source = previous.git_dir.to_string_lossy().to_string();
-        let spec = format!("+{REF_PREFIX}*:{REF_PREFIX}*");
-        run(in_archive(&target), &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &source, &spec], None)?;
+    // (gli oggetti arrivano con loro), nessun commit nuovo. Una copia fallita
+    // lascia la configurazione precedente attiva.
+    if let Some(previous) = previous {
+        copy_design_refs(&previous, &target)?;
     }
     for (id, tip) in design_tips(&target)? {
         materialize_latest(&target, &id, &tip)?;
     }
+    let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())? + "\n";
+    crate::fs_atomic::atomic_write(&dir.join("config.json"), json.as_bytes()).map_err(|e| e.to_string())?;
     Ok(next)
 }
 
@@ -535,6 +715,142 @@ mod tests {
         assert!(checked_folder(root, ".git/x").is_err());
         assert!(checked_folder(root, "/abs").is_err());
         assert!(checked_folder(root, "").is_err());
+        // La radice del progetto non e' una cartella del progetto e `.git`
+        // non si aggira con le maiuscole (APFS e Windows non distinguono).
+        assert!(checked_folder(root, ".").is_err());
+        assert!(checked_folder(root, "./").is_err());
+        assert!(checked_folder(root, ".GIT").is_err());
+        assert!(checked_folder(root, ".Git/x").is_err());
+        assert!(checked_folder(root, "design/.git").is_err());
+        assert_eq!(checked_folder(root, "docs/./design").unwrap(), root.join("docs/design"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn la_cartella_scelta_non_esce_dai_link_simbolici() {
+        let base = std::env::temp_dir().join(format!("studio-design-link-{}", uuid::Uuid::new_v4()));
+        let project = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(project.join(".git"), project.join("verso-git")).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("verso-fuori")).unwrap();
+        std::os::unix::fs::symlink(&project, project.join("verso-radice")).unwrap();
+        assert!(checked_folder(&project, "verso-git").is_err());
+        assert!(checked_folder(&project, "verso-fuori").is_err());
+        assert!(checked_folder(&project, "verso-radice").is_err());
+        assert!(checked_folder(&project, "nuova").is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn la_chiave_distingue_i_sottomoduli_e_non_cambia_per_i_repository_ordinari() {
+        let base = std::env::temp_dir().join(format!("studio-design-key-{}", uuid::Uuid::new_v4()));
+        let super_repo = base.join("super");
+        let sub_source = base.join("sorgente");
+        std::fs::create_dir_all(&super_repo).unwrap();
+        std::fs::create_dir_all(&sub_source).unwrap();
+        git_in(&super_repo, &["init", "-q", "-b", "main"]);
+        git_in(&sub_source, &["init", "-q", "-b", "main"]);
+        write_git_identity(&super_repo);
+        write_git_identity(&sub_source);
+        std::fs::write(super_repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(sub_source.join("s.txt"), "s\n").unwrap();
+        git_in(&super_repo, &["add", "a.txt"]);
+        git_in(&sub_source, &["add", "s.txt"]);
+        git_in(&super_repo, &["commit", "-q", "-m", "inizio"]);
+        git_in(&sub_source, &["commit", "-q", "-m", "inizio"]);
+        let source_url = sub_source.to_string_lossy().to_string();
+        git_in(&super_repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &source_url, "m1"]);
+        git_in(&super_repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &source_url, "m2"]);
+        let m1 = project_key(&super_repo.join("m1"));
+        let m2 = project_key(&super_repo.join("m2"));
+        assert_ne!(m1, m2, "due sottomoduli fratelli non condividono la chiave");
+
+        // Per un repository ordinario la chiave resta quella di prima:
+        // SHA-256 della cartella principale (dirname del repository comune).
+        let git = project_git(&super_repo).unwrap();
+        let old_root = git.common_dir.parent().unwrap();
+        let expected = format!("p-{}", &format!("{:x}", Sha256::digest(normalized(old_root).as_bytes()))[..16]);
+        assert_eq!(project_key(&super_repo), expected);
+
+        // Due repository con git-dir separato nella stessa cartella hanno
+        // chiavi distinte.
+        let sep_a = base.join("sep-a");
+        let sep_b = base.join("sep-b");
+        std::fs::create_dir_all(&sep_a).unwrap();
+        std::fs::create_dir_all(&sep_b).unwrap();
+        let git_a = base.join("git-a");
+        let git_b = base.join("git-b");
+        let sep_a_s = sep_a.to_string_lossy().to_string();
+        let git_a_s = git_a.to_string_lossy().to_string();
+        let sep_b_s = sep_b.to_string_lossy().to_string();
+        let git_b_s = git_b.to_string_lossy().to_string();
+        run_text(git_cmd(&base, None), &["init", "-q", "--separate-git-dir", &git_a_s, &sep_a_s]).unwrap();
+        run_text(git_cmd(&base, None), &["init", "-q", "--separate-git-dir", &git_b_s, &sep_b_s]).unwrap();
+        assert_ne!(project_key(&sep_a), project_key(&sep_b));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn write_git_identity(dir: &Path) {
+        git_in(dir, &["config", "user.name", "Utente"]);
+        git_in(dir, &["config", "user.email", "utente@example.invalid"]);
+    }
+
+    fn import_design_commit(archive: &Archive, id: &str, label: &str, parent: Option<&str>) -> String {
+        let manifest = format!("{{\"format\":\"openpaper-design\",\"name\":\"{label}\",\"pages\":[]}}\n");
+        let message = format!("Versione {label}");
+        let mut stream = format!(
+            "commit {REF_PREFIX}{id}\ncommitter OMP Studio <s@x> 1700000000 +0000\ndata {}\n{}\n",
+            message.len(),
+            message
+        );
+        if let Some(parent) = parent {
+            stream.push_str(&format!("from {parent}\n"));
+        }
+        stream.push_str(&format!(
+            "M 100644 inline {MANIFEST}\ndata {}\n{}\n\ndone\n",
+            manifest.len(),
+            manifest
+        ));
+        run(in_archive(archive), &["fast-import", "--quiet", "--done", "--date-format=raw"], Some(stream.as_bytes())).unwrap();
+        run_text(in_archive(archive), &["rev-parse", &format!("{REF_PREFIX}{id}")]).unwrap()
+    }
+
+    #[test]
+    fn il_cambio_di_archivio_non_sovrascrive_una_versione_piu_recente() {
+        let base = std::env::temp_dir().join(format!("studio-design-copy-{}", uuid::Uuid::new_v4()));
+        let source_dir = base.join("source.git");
+        let target_dir = base.join("target.git");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        for dir in [&source_dir, &target_dir] {
+            run_text(git_cmd(&base, None), &["init", "--bare", "-q", &dir.to_string_lossy()]).unwrap();
+        }
+        let source = Archive { git_dir: source_dir, latest_dir: None };
+        let target = Archive { git_dir: target_dir, latest_dir: None };
+
+        // Avanzamento normale: la destinazione segue la sorgente.
+        let ff1 = import_design_commit(&source, "ff", "ff1", None);
+        copy_design_refs(&source, &target).unwrap();
+        assert_eq!(commit_at(&target, &format!("{REF_PREFIX}ff")).as_deref(), Some(ff1.as_str()));
+        let ff2 = import_design_commit(&source, "ff", "ff2", Some(&ff1));
+        copy_design_refs(&source, &target).unwrap();
+        assert_eq!(commit_at(&target, &format!("{REF_PREFIX}ff")).as_deref(), Some(ff2.as_str()));
+
+        // Una versione salvata nella destinazione dopo la copia non si perde
+        // tornando all'archivio vecchio che non la contiene.
+        let v1 = import_design_commit(&source, "coda", "v1", None);
+        copy_design_refs(&source, &target).unwrap();
+        let v2 = import_design_commit(&target, "coda", "v2", Some(&v1));
+        let v3 = import_design_commit(&source, "coda", "v3", Some(&v1));
+        copy_design_refs(&source, &target).unwrap();
+        assert_eq!(commit_at(&target, &format!("{REF_PREFIX}coda")).as_deref(), Some(v2.as_str()));
+        let kept = run_text(in_archive(&target), &["for-each-ref", "--format=%(objectname)", "refs/studio/storage/design/coda"]).unwrap();
+        assert!(kept.lines().any(|hash| hash.trim() == v3.as_str()), "la storia divergente resta raggiungibile: {kept}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -576,6 +892,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(project.join("design/coda").join(MANIFEST)).unwrap(), manifest);
         assert_eq!(overview(&project).unwrap().designs[0].tip, versions[0].hash);
         assert!(set_storage(&project, "project", Some("../fuori")).is_err());
+
+        // Un errore nella copia lascia attiva la configurazione precedente.
+        let studio = studio_dir(&project).unwrap();
+        let _ = std::fs::remove_dir_all(studio.join("versions.git"));
+        std::fs::create_dir_all(studio.join("versions.git")).unwrap();
+        std::fs::write(studio.join("versions.git").join("HEAD"), "rotto\n").unwrap();
+        assert!(set_storage(&project, "studio", None).is_err());
+        assert_eq!(read_storage(&project).mode, "project");
+        assert_eq!(read_storage(&project).folder.as_deref(), Some("design"));
 
         std::env::remove_var("OMP_STUDIO_DESIGN_TEST_HOME");
         let _ = std::fs::remove_dir_all(&home);

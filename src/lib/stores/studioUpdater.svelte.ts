@@ -8,6 +8,7 @@ import { installOutcomeKeepsRunning, installOutcomeNotice } from './studioInstal
 import { newUpdateOperationId, progressBelongsTo, updateErrorText } from '#lib/backend/peerUpdateOperation.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { presenceStore } from '#lib/automations/presence.svelte.ts';
+import { updateNews } from './updateNews.svelte.ts';
 
 export { formatVersion, type FormatVersionOptions };
 
@@ -100,7 +101,16 @@ class StudioUpdaterStore {
 	 * pacchetto sta installando.
 	 */
 	operationId = $state<string | null>(null);
-	errorMessage = $state<string | null>(null);
+	/** Errore del solo controllo: un controllo silenzioso riuscito lo elimina. */
+	checkError = $state<string | null>(null);
+	/** Errore di download o installazione: un controllo silenzioso non lo cancella. */
+	actionError = $state<string | null>(null);
+	get errorMessage(): string | null {
+		return this.actionError ?? this.checkError;
+	}
+	set errorMessage(value: string | null) {
+		this.actionError = value;
+	}
 	/** Esito informativo dell'installazione quando Studio resta aperto (pacchetti .deb). */
 	installNotice = $state<string | null>(null);
 
@@ -142,11 +152,11 @@ class StudioUpdaterStore {
 					this.isDownloading = true;
 				} else if (data.status === 'finished') {
 					this.isDownloading = false;
-					this.errorMessage = null;
+					this.actionError = null;
 				} else if (data.status === 'error') {
 					this.isDownloading = false;
 					this.operationId = null;
-					this.errorMessage = data.error || msg.ui_ts_studioupdater_errore_sconosciuto_durante_il_download_dc0e();
+					this.actionError = data.error || msg.ui_ts_studioupdater_errore_sconosciuto_durante_il_download_dc0e();
 				} else if (data.status === 'cancelled') {
 					this.isDownloading = false;
 					this.operationId = null;
@@ -178,7 +188,11 @@ class StudioUpdaterStore {
 		this.channel = channel;
 		this.updateInfo = null;
 		this.hasUpdate = false;
-		this.errorMessage = null;
+		this.checkError = null;
+		this.actionError = null;
+		// Il canale nuovo propone un'altra versione: le novita' di quella
+		// vecchia non devono restare nella finestra.
+		void updateNews.loadStudioNext(null);
 
 		try {
 			await this.settingsStore?.set('studioUpdateChannel', channel);
@@ -193,36 +207,43 @@ class StudioUpdaterStore {
 	async checkUpdate(silent = false) {
 		if (this.isChecking || this.isDownloading) return;
 		this.isChecking = true;
-		if (!silent) this.errorMessage = null;
+		if (!silent) {
+			this.checkError = null;
+			this.actionError = null;
+		}
 
 		try {
 			const info = await invoke<StudioUpdateInfo>('check_studio_update', { channel: this.channel });
 			this.updateInfo = info;
 			this.currentVersion = info.current_version;
 			this.hasUpdate = info.has_update;
+			this.checkError = null;
+			// Le novita' seguono sempre la versione proposta adesso (AGG-003).
+			void updateNews.loadStudioNext(info.has_update ? (info.source_ref ?? null) : null);
 		} catch (e: unknown) {
 			console.error(msg.ui_ts_studioupdater_verifica_aggiornamenti_studio_fallita_2dcd(), e);
-			if (!silent) this.errorMessage = extractErrorMessage(e);
+			if (!silent) this.checkError = extractErrorMessage(e);
 		} finally {
 			this.isChecking = false;
 		}
 	}
 
 	async startDownload() {
+		this.checkError = null;
 		if (!this.updateInfo?.asset?.download_url) {
-			this.errorMessage = msg.ui_ts_studioupdater_nessun_installer_scaricabile_trovato_negli_asset_di_eb53();
+			this.actionError = msg.ui_ts_studioupdater_nessun_installer_scaricabile_trovato_negli_asset_di_eb53();
 			return;
 		}
 
 		if (!this.updateInfo.asset.sha256) {
-			this.errorMessage = msg.studio_update_sha_missing_error();
+			this.actionError = msg.studio_update_sha_missing_error();
 			return;
 		}
 
 		const operationId = newUpdateOperationId();
 		this.operationId = operationId;
 		this.isDownloading = true;
-		this.errorMessage = null;
+		this.actionError = null;
 		this.downloadProgress = {
 			status: 'downloading',
 			downloaded_bytes: 0,
@@ -244,7 +265,7 @@ class StudioUpdaterStore {
 		} catch (e: unknown) {
 			this.isDownloading = false;
 			this.operationId = null;
-			this.errorMessage = updateErrorText(e) ?? extractErrorMessage(e);
+			this.actionError = updateErrorText(e) ?? extractErrorMessage(e);
 			this.downloadProgress = null;
 		}
 	}
@@ -262,14 +283,15 @@ class StudioUpdaterStore {
 		this.downloadProgress = null;
 	}
 	async installAndRestart(operationId: string | null = this.operationId): Promise<InstallOutcome> {
+		this.checkError = null;
 		if (!operationId) {
 			// Nessuna operazione: non si installa un pacchetto di un'altra
 			// richiesta, ne' uno rimasto da una finestra precedente (S11-U1).
-			this.errorMessage = msg.ui_ts_studioupdater_errore_imprevisto_0405();
+			this.actionError = msg.ui_ts_studioupdater_errore_imprevisto_0405();
 			return 'failed';
 		}
 		this.isInstalling = true;
-		this.errorMessage = null;
+		this.actionError = null;
 		this.installNotice = null;
 		studioLog.info('update', `installazione dell'aggiornamento ${this.updateInfo?.tag_name ?? ''} e riavvio`);
 		try {
@@ -300,7 +322,7 @@ class StudioUpdaterStore {
 			this.isInstalling = false;
 			const errStr = extractErrorMessage(e);
 			studioLog.warn('update', `installazione non riuscita: ${errStr}`);
-			this.errorMessage = errStr;
+			this.actionError = errStr;
 			// L'installazione non e' piu' legata a quel pacchetto: si torna a
 			// poter scaricare, invece di riprovare a installare un pacchetto che
 			// il backend ha potuto eliminare (S11-U1).

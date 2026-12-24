@@ -52,6 +52,7 @@ export type LaneCleanupFailure = 'processes-active' | 'cleanup-pending';
 
 export interface LaneCleanupDiagnosis {
 	failure: LaneCleanupFailure;
+	code: string | null;
 	message: string;
 	detail: string | null;
 }
@@ -132,7 +133,7 @@ export function classifyWorktreeRemovalError(error: unknown): LaneCleanupDiagnos
 
 	const failure: LaneCleanupFailure =
 		code === 'processes_active' ? 'processes-active' : 'cleanup-pending';
-	return { failure, message, detail };
+	return { failure, code, message, detail };
 }
 
 /** Registro nativo dei processi vivi. Fuori da Tauri non c'e' nulla da vedere. */

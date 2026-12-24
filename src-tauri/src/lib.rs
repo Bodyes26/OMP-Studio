@@ -866,7 +866,9 @@ pub fn run() {
             {
                 let _span = perf_trace::span("startup", "global_shortcut");
                 init_global_shortcut(app.handle());
-                capture::init(app.handle());
+                // La scorciatoia di cattura si registra solo quando il frontend
+                // conosce la preferenza salvata (`capture_set_shortcut`): cosi'
+                // una cattura disabilitata non espone nulla all'avvio.
             }
             // `omp` non riesce a togliere i propri log quando il PID del file e'
             // stato riciclato: Studio ci ripassa una volta, fuori dal thread

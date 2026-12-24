@@ -1230,8 +1230,12 @@ export function installLabInspector(win, strings) {
 		);
 		try {
 			const shot = await rasterizeRegion(win, region, { maxSide: maxSide || 1568, skip: (n) => n === host });
+			// In pausa la corsia e' nascosta: la richiesta e' gia' annullata,
+			// non serve (ne' va) rispondere con un fotogramma vecchio.
+			if (paused) return;
 			post({ type: 'inspect_captured', reqId, ok: true, dataUrl: shot.dataUrl, width: shot.width, height: shot.height, scale: shot.scale, region, rects, warnings: shot.warnings });
 		} catch (err) {
+			if (paused) return;
 			post({ type: 'inspect_captured', reqId, ok: false, error: String((err && err.message) || err), region, rects, warnings: [] });
 		}
 	}

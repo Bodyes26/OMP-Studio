@@ -11,6 +11,8 @@
  * con gli smoke test e le usano sia la finestra sia i test.
  */
 
+import { pathKey } from '#lib/utils/paths.ts';
+
 export interface RelinkIdentity {
 	repoSlug?: string | null;
 	rootCommit?: string | null;
@@ -228,6 +230,12 @@ export function planRelinkFreeze(tasks: readonly RelinkTaskSnapshot[]): RelinkFr
 	return { freezeIds, scheduledIds };
 }
 
+/** Impostazioni legate al percorso migrate dal ricollegamento. */
+export interface RelinkPathSettings {
+	freeModelsExcluded?: boolean;
+	actionsProject?: boolean;
+}
+
 export interface RelinkRecord {
 	id: string;
 	at: number;
@@ -239,40 +247,121 @@ export interface RelinkRecord {
 	frozenTaskIds?: string[];
 	/** Percorso del nuovo progetto dove la coda e' stata fermata. */
 	freezePath?: string | null;
+	/** Cosa spostare di nuovo indietro quando si annulla il ricollegamento. */
+	migratedSettings?: RelinkPathSettings;
 }
 
-/** I collegamenti allo storico attivi per un percorso: il percorso stesso per primo. */
+/**
+ * I collegamenti allo storico attivi per un percorso: il percorso stesso per
+ * primo, poi si risale la catena A -> B -> C dei ricollegamenti (R-MI-100).
+ */
 export function activeHistoryPaths(
 	projectPath: string,
 	records: readonly RelinkRecord[]
 ): string[] {
-	const key = relinkPathKey(projectPath);
-	const out: string[] = [];
-	const seen = new Set<string>();
-	const push = (path: string) => {
-		const pathKey = relinkPathKey(path);
-		if (!pathKey || seen.has(pathKey)) return;
-		seen.add(pathKey);
-		out.push(path);
-	};
-	push(projectPath);
-	for (const record of records) {
-		if (!record.active || !record.scopes.history) continue;
-		if (relinkPathKey(record.newPath) === key) push(record.oldPath);
+	const startKey = relinkPathKey(projectPath);
+	if (!startKey) return [];
+	const out: string[] = [projectPath];
+	const seen = new Set<string>([startKey]);
+	const pending: string[] = [startKey];
+	while (pending.length > 0) {
+		const current = pending.shift()!;
+		for (const record of records) {
+			if (!record.active || !record.scopes.history) continue;
+			if (relinkPathKey(record.newPath) !== current) continue;
+			const oldKey = relinkPathKey(record.oldPath);
+			if (!oldKey || seen.has(oldKey)) continue;
+			seen.add(oldKey);
+			out.push(record.oldPath);
+			pending.push(oldKey);
+		}
 	}
 	return out;
 }
 
-/** I percorsi della coda locale collegati a questo progetto (dal piu' recente). */
+/**
+ * I percorsi della coda locale collegati a questo progetto (dal piu' recente),
+ * risalendo la stessa catena dei ricollegamenti senza entrare in cicli.
+ */
 export function activeQueueAliases(
 	projectPath: string,
 	records: readonly RelinkRecord[]
 ): string[] {
-	const key = relinkPathKey(projectPath);
+	const startKey = relinkPathKey(projectPath);
+	if (!startKey) return [];
 	const out: string[] = [];
-	for (const record of [...records].reverse()) {
-		if (!record.active || !record.scopes.queue) continue;
-		if (relinkPathKey(record.newPath) === key) out.push(record.oldPath);
+	const seen = new Set<string>([startKey]);
+	const pending: string[] = [startKey];
+	const newestFirst = [...records].reverse();
+	while (pending.length > 0) {
+		const current = pending.shift()!;
+		for (const record of newestFirst) {
+			if (!record.active || !record.scopes.queue) continue;
+			if (relinkPathKey(record.newPath) !== current) continue;
+			const oldKey = relinkPathKey(record.oldPath);
+			if (!oldKey || seen.has(oldKey)) continue;
+			seen.add(oldKey);
+			out.push(record.oldPath);
+			pending.push(oldKey);
+		}
 	}
 	return out;
+}
+
+/**
+ * Sposta un'esclusione dai modelli gratuiti dal vecchio percorso al nuovo
+ * (FREE-023, GitHubCopies-07), senza creare doppioni.
+ */
+export function renameExcludedPath(
+	excluded: readonly string[],
+	fromPath: string,
+	toPath: string
+): { excluded: string[]; changed: boolean } {
+	const fromKey = pathKey(fromPath);
+	const toKey = pathKey(toPath);
+	if (!fromKey || !toKey || fromKey === toKey) {
+		return { excluded: [...excluded], changed: false };
+	}
+	if (!excluded.some((item) => pathKey(item) === fromKey)) {
+		return { excluded: [...excluded], changed: false };
+	}
+	const next: string[] = [];
+	const seen = new Set<string>();
+	let changed = false;
+	for (const item of excluded) {
+		const mapped = pathKey(item) === fromKey ? toPath : item;
+		if (mapped !== item) changed = true;
+		const key = pathKey(mapped);
+		if (key && seen.has(key)) {
+			changed = true;
+			continue;
+		}
+		if (key) seen.add(key);
+		next.push(mapped);
+	}
+	return { excluded: next, changed };
+}
+
+/**
+ * Sposta in una mappa chiave -> preferenze la voce legata al vecchio percorso
+ * del progetto ricollegato (GitHub Actions, GitHubCopies-07).
+ */
+export function movePathSettingEntry<T>(
+	entries: Readonly<Record<string, T>> | null | undefined,
+	fromPath: string,
+	toPath: string
+): { entries: Record<string, T>; changed: boolean } {
+	const source = entries ?? {};
+	const fromKey = pathKey(fromPath);
+	const toKey = pathKey(toPath);
+	if (!fromKey || !toKey || fromKey === toKey || !(fromKey in source)) {
+		return { entries: { ...source }, changed: false };
+	}
+	const next: Record<string, T> = {};
+	for (const [key, value] of Object.entries(source)) {
+		if (key === fromKey) continue;
+		next[key] = value;
+	}
+	next[toKey] = source[fromKey];
+	return { entries: next, changed: true };
 }

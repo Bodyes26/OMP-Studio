@@ -46,7 +46,7 @@ function requireLifecycleSupport(project: Project): void {
 export async function deleteRemoteWorktree(
 	project: Project,
 	target: string,
-	options: { stopProcesses?: boolean; discardUnintegrated?: boolean }
+	options: { stopProcesses?: boolean; discardUnintegrated?: boolean; discardIgnored?: boolean }
 ): Promise<DeleteLaneOutcome> {
 	requireLifecycleSupport(project);
 	const data = await send(project, { ...options, op: 'delete_worktree', target });

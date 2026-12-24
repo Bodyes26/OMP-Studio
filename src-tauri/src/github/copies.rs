@@ -1195,9 +1195,11 @@ fn snapshot_advance(worktree: &Path, to: &str) -> Result<(), String> {
 /// restituire entrambe senza accorparle.
 ///
 /// `commit` e' un commit il cui albero e' il working tree (file nuovi
-/// compresi) e il cui primo genitore e' `base`; porta nel messaggio i
-/// metadati del backup (`restore::snapshot_message`), cosi' il riferimento che
-/// lo tiene vivo racconta anche a chi appartiene.
+/// compresi) e il cui primo genitore e' `base`; quando l'indice differisce
+/// dalla base ha un secondo genitore con l'albero in stage, cosi' un `git gc`
+/// non lo elimina. Porta nel messaggio i metadati del backup
+/// (`restore::snapshot_message`), cosi' il riferimento che lo tiene vivo
+/// racconta anche a chi appartiene.
 pub(crate) struct LocalSnapshot {
     pub commit: String,
     pub base: String,
@@ -1238,7 +1240,15 @@ pub(crate) fn local_snapshot_for(
         return Ok(None);
     }
     let message = super::restore::snapshot_message(dir, &base, &index_tree, &worktree_tree, operation)?;
-    let commit = commit_tree(dir, &worktree_tree, &base, &message)?;
+    // L'indice ha un albero a se: senza un secondo genitore il suo oggetto
+    // resterebbe raggiungibile solo dal testo del messaggio e un `git gc`
+    // lo potarebbe perdendo la versione in stage (come nell'istantanea WIP).
+    let commit = if index_tree != base_tree {
+        let index_commit = commit_tree(dir, &index_tree, &base, "OMP Studio: indice delle modifiche locali")?;
+        commit_tree_with_parent(dir, &worktree_tree, &base, &index_commit, &message)?
+    } else {
+        commit_tree(dir, &worktree_tree, &base, &message)?
+    };
     Ok(Some(LocalSnapshot {
         commit,
         base,

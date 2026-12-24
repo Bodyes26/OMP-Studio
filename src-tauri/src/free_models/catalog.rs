@@ -1,7 +1,7 @@
 //! Catalogo dei provider che offrono modelli gratuiti (FREE-030).
 //!
-//! La fonte e' `site/public/free-models.json`, pubblicato sul sito di Studio: si
-//! aggiorna senza una nuova release. La stessa copia e' inclusa nel binario e vale
+//! La fonte e' `site/public/free-models.json` sul ramo `main` di GitHub: basta un push
+//! per aggiornarla, senza una nuova release e senza dipendere da un dominio. La stessa copia e' inclusa nel binario e vale
 //! quando il feed non risponde. La scoperta dal vivo resta la fonte su quali modelli
 //! esistono; il catalogo spiega i provider, dice come riconoscerne i gratuiti e quali
 //! modelli escludere.
@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-pub const FEED_URL: &str = "https://omp-studio.pages.dev/free-models.json";
+pub const FEED_URL: &str =
+    "https://raw.githubusercontent.com/Bodyes26/OMP-Studio/main/site/public/free-models.json";
 const CACHE_FILE_NAME: &str = "free-models-feed.json";
 const FEED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 const BUNDLED: &str = include_str!("../../../site/public/free-models.json");
@@ -167,6 +168,11 @@ pub struct CatalogProvider {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<u32>,
     pub stability: Stability,
+    /// Per `stability: trial`: la stessa chiave continua a fatturare a consumo
+    /// quando la prova finisce. Assente = si', perche' un piano di prova senza
+    /// garanzia contraria non deve entrare nel pool automatico (FREE-002).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bills_after_trial: Option<bool>,
     #[serde(default)]
     pub omp: OmpBinding,
     /// Requisito in una riga, mostrato nel setup.
@@ -186,6 +192,14 @@ pub struct CatalogProvider {
     pub excluded_reason: Option<Localized>,
     #[serde(default)]
     pub sources: Vec<SourceRef>,
+}
+
+impl CatalogProvider {
+    /// Un piano di prova che dopo la quota fattura a consumo resta fuori dal
+    /// pool automatico: la stessa chiave continuerebbe a rispondere a pagamento.
+    pub fn bills_after_trial(&self) -> bool {
+        self.bills_after_trial.unwrap_or(true)
+    }
 }
 
 /// Preferenza curata su un modello: `boost` positivo lo anticipa nel pool.

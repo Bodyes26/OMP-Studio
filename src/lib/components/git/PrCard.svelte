@@ -9,7 +9,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconChevronDown, IconExternalLink, IconRefresh } from '#lib/icons.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
-	import type { CheckState, PrInfo } from '#lib/git/api.ts';
+	import type { CheckState, PrCheck, PrInfo } from '#lib/git/api.ts';
 
 	let {
 		pr,
@@ -48,10 +48,15 @@
 		return null;
 	}
 
+	function checkTitle(check: PrCheck): string {
+		return check.workflow ? `${check.name} · ${check.workflow}` : check.name;
+	}
+
 	function checkLabel(state: CheckState): string {
 		if (state === 'success') return m.gitcol_pr_check_success();
 		if (state === 'failure') return m.gitcol_pr_check_failure();
 		if (state === 'pending') return m.gitcol_pr_check_pending();
+		if (state === 'unknown') return m.gitcol_pr_checks_unknown();
 		return m.gitcol_pr_check_none();
 	}
 
@@ -94,6 +99,8 @@
 				<span class="checks-fail">{m.gitcol_pr_checks_failure({ failed: pr.checks.failed, total: pr.checks.total })}</span>
 			{:else if pr.checks.state === 'pending'}
 				<span class="checks-pending">{m.gitcol_pr_checks_pending({ pending: pr.checks.pending, total: pr.checks.total })}</span>
+			{:else if pr.checks.state === 'unknown'}
+				<span class="checks-fail">{m.gitcol_pr_checks_unknown()}</span>
 			{:else}
 				<span class="checks-none">{m.gitcol_pr_checks_none()}</span>
 			{/if}
@@ -102,15 +109,15 @@
 		</button>
 		{#if checksOpen && pr.checks.items.length > 0}
 			<ul class="check-list">
-				{#each pr.checks.items as check (check.name)}
+				{#each pr.checks.items as check, index (`${index}:${check.url ?? ''}`)}
 					<li class="check-row">
 						<span class="check-state" class:ok={check.state === 'success'} class:ko={check.state === 'failure'}>
 							{checkLabel(check.state)}
 						</span>
 						{#if check.url}
-							<button type="button" class="check-name link" onclick={() => onOpen(check.url!)}>{check.name}</button>
+							<button type="button" class="check-name link" onclick={() => onOpen(check.url!)}>{checkTitle(check)}</button>
 						{:else}
-							<span class="check-name">{check.name}</span>
+							<span class="check-name">{checkTitle(check)}</span>
 						{/if}
 					</li>
 				{/each}

@@ -104,3 +104,5 @@ Implementati, da verificare dentro Studio installato dopo il merge e la Nightly:
 Non ancora implementati: SD-001 passaggio da rapido a dedicato, SD-003, SD-006, SD-007, SD-008, SD-009, SD-010, SD-011, SD-012.
 
 Nessun requisito verificato: tutti approvati, non ancora implementati.
+
+2026-12-24, correzioni prima della 1.12.0 (utente: «correggi pure tutto, non solo i più gravi, ma anche tutti gli altri problemi che hanno trovato») — SD-013: la superficie si apre da sola solo dopo che l'agente ha ottenuto il render con `get_screenshot`. SD-015: ogni sottomodulo ha la propria identità; gli altri repository conservano quella di prima. Prova: test Rust `design` e test frontend; Studio installato non provato.

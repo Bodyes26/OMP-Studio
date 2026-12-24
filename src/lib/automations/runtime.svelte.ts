@@ -24,7 +24,7 @@ import type {
 	PromptAction
 } from './types';
 import { rawMessagesToTranscriptEntries } from '#lib/remote/historicalCommands.ts';
-import { buildAutomationPrompt, resolveActionModel } from './runtimeHelpers';
+import { buildAutomationPrompt, resolveActionModel, type ResolvedModelConfig } from './runtimeHelpers';
 import { promptResultError } from '#lib/agent/settle.ts';
 import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 import { t, formatLocale } from './i18n.ts';
@@ -342,8 +342,22 @@ class AutomationRuntimeManager {
 		// 1. Risoluzione modello e controllo Pay-As-You-Go. Lo stato dei modelli
 		// gratuiti decide se `free-auto` esiste: se la vista non è ancora stata
 		// caricata la si chiede ora, senza bloccare a lungo l'esecuzione.
-		if (!freeModelsStore.view) await freeModelsStore.load();
-		const { model, preventPayg, maxCostUsd, notice } = resolveActionModel(action);
+		let resolved: ResolvedModelConfig;
+		try {
+			if (!freeModelsStore.view) await freeModelsStore.load();
+			resolved = resolveActionModel(action);
+		} catch (error) {
+			// Senza modello l'esecuzione non parte: va chiusa subito con il
+			// motivo, non lasciata appesa fino al timeout di un'ora (AUT-026,
+			// AUT-032, AUT-071, FREE-021).
+			await this.sendUpdate({
+				executionId,
+				state: 'error',
+				reason: error instanceof Error ? error.message : String(error)
+			});
+			return;
+		}
+		const { model, preventPayg, maxCostUsd, notice } = resolved;
 		const noticePrefix = notice ? `${notice}\n\n` : '';
 
 		// 2. Costruzione prompt multiprogetto con preservazione skill/conferme

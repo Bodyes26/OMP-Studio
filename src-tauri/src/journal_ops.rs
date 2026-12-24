@@ -7,6 +7,7 @@
 //! cosi' il comando non puo' uscire dalla radice del progetto.
 
 use crate::directives_ops::EphemeralOutcome;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 
@@ -47,6 +48,7 @@ pub async fn project_docs_ask(
     question: String,
     context: String,
     model_selector: Option<String>,
+    project_path: Option<String>,
 ) -> Result<Option<String>, String> {
     let question = question.trim().to_string();
     if question.is_empty() {
@@ -63,16 +65,26 @@ pub async fn project_docs_ask(
         context_md.push('\n');
     }
 
-    let resolved_model =
-        crate::directives_ops::resolve_assistant_model(model_selector.as_deref()).await;
+    let project = project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let resolved_model = crate::directives_ops::resolve_assistant_model_for(
+        project.as_deref(),
+        model_selector.as_deref(),
+    )
+    .await;
     let prompt = system_prompt();
     let spawned = tokio::task::spawn_blocking(move || {
-        crate::directives_ops::run_ephemeral_omp(
+        crate::directives_ops::run_ephemeral_omp_in_project(
+            project.as_deref(),
             &prompt,
             Some(&context_md),
             "Rispondi alla domanda del file allegato rispettando le regole.",
             resolved_model.as_deref(),
             Duration::from_secs(ASK_TIMEOUT_SECS),
+            None,
         )
     })
     .await;
@@ -104,7 +116,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_question_returns_none() {
-        let res = project_docs_ask("   ".to_string(), "x".to_string(), None).await;
+        let res = project_docs_ask("   ".to_string(), "x".to_string(), None, None).await;
         assert_eq!(res.unwrap(), None);
     }
 }

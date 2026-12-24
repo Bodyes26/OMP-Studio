@@ -123,6 +123,9 @@ pub struct FreeModelEntry {
 }
 
 impl FreeModelEntry {
+    /// Scadenza della riprova automatica del ciclo periodico: usa il ritardo
+    /// calcolato per l'esito (24 ore anche per gli esiti locali, per non
+    /// interrogare omp a ogni tick).
     fn needs_probe(&self, now_ms: i64, force: bool) -> bool {
         if self.missing_since.is_some() || self.exclusion.is_some() {
             return false;
@@ -130,6 +133,26 @@ impl FreeModelEntry {
         match &self.probe {
             None => true,
             Some(record) => force || record.next_after.is_some_and(|t| t <= now_ms),
+        }
+    }
+
+    /// Un aggiornamento esplicito o quello dopo il login devono riprovare subito
+    /// gli esiti che dipendono da credenziali o da un'impostazione dell'utente,
+    /// anche se il ritardo di 24 ore non e' scaduto.
+    fn due_now(&self, now_ms: i64, force: bool) -> bool {
+        if self.missing_since.is_some() || self.exclusion.is_some() {
+            return false;
+        }
+        match &self.probe {
+            None => true,
+            Some(record) => {
+                force
+                    || record.next_after.is_some_and(|t| t <= now_ms)
+                    || matches!(
+                        &record.outcome,
+                        ProbeOutcome::Unconfigured | ProbeOutcome::PrivacySetting { .. }
+                    )
+            }
         }
     }
 }
@@ -244,7 +267,7 @@ pub fn merge(
 /// Modelli da provare, raggruppati per provider: mai provati prima, poi i piu' vecchi.
 pub fn probe_plan(models: &[FreeModelEntry], now_ms: i64, force: bool) -> Vec<Vec<String>> {
     let mut by_provider: HashMap<&str, Vec<&FreeModelEntry>> = HashMap::new();
-    for entry in models.iter().filter(|e| e.needs_probe(now_ms, force)) {
+    for entry in models.iter().filter(|e| e.due_now(now_ms, force)) {
         by_provider
             .entry(entry.candidate.provider.as_str())
             .or_default()
@@ -302,6 +325,20 @@ async fn probe_provider(selectors: Vec<String>) -> Vec<(String, ProbeRecord)> {
         results.push((selector, record));
     }
     results
+}
+
+/// Azzera gli esiti legati a credenziali o privacy del provider: dopo un login o
+/// il collegamento di una chiave l'aggiornamento normale deve riprovarli.
+fn clear_provider_probes(
+    models: &mut [FreeModelEntry],
+    provider: &str,
+    matches: impl Fn(&ProbeOutcome) -> bool,
+) {
+    for entry in models.iter_mut().filter(|e| e.candidate.provider == provider) {
+        if entry.probe.as_ref().is_some_and(|probe| matches(&probe.outcome)) {
+            entry.probe = None;
+        }
+    }
 }
 
 /// Registra gli esiti; quelli che valgono per tutto il provider raggiungono anche i
@@ -966,14 +1003,25 @@ pub fn free_auto_overlay(include_tiny: bool) -> Option<PathBuf> {
 }
 
 /// Selettore da usare per i lavori in background di Studio quando l'utente li ha
-/// spostati sui modelli gratuiti (FREE-021): `@free-auto`, salvo progetto escluso.
+/// spostati sui modelli gratuiti (FREE-021): `@free-auto`, ma solo se il
+/// progetto e' noto e non escluso (FREE-023). Senza progetto l'esclusione non
+/// e' verificabile, quindi il pool gratuito non si usa.
 pub fn background_model(project: Option<&Path>) -> Option<String> {
     let (settings, state) = read_state_static()?;
+    background_model_for(&settings, &state, project)
+}
+
+fn background_model_for(
+    settings: &FreeModelsSettings,
+    state: &FreeModelsState,
+    project: Option<&Path>,
+) -> Option<String> {
     let written = state.written.as_ref()?;
     if !settings.enabled || !settings.background || !written.roles.contains_key(writer::FREE_AUTO_ROLE) {
         return None;
     }
-    if project.is_some_and(|p| settings.excludes_project(p)) {
+    let project = project?;
+    if settings.excludes_project(project) {
         return None;
     }
     Some(format!("@{}", writer::FREE_AUTO_ROLE))
@@ -992,6 +1040,19 @@ pub fn owned_roles() -> &'static [&'static str] {
         Some((_, state)) if state.written.is_some() => &writer::OWNED_ROLES,
         _ => &[],
     }
+}
+
+/// Dopo una scrittura di Studio su `config.yml` fuori dai comandi dei modelli
+/// gratuiti (es. `task.perCallModel` acceso): riallinea il pool senza rete, cosi'
+/// i selettori gratuiti entrano subito nell'allowlist (FREE-005).
+pub async fn on_settings_written() -> Result<(), String> {
+    if owned_roles().is_empty() {
+        return Ok(());
+    }
+    let Some(app) = APP.get().cloned() else {
+        return Ok(());
+    };
+    reapply(&app, false).await
 }
 
 /// Le scelte sono arrivate da un'altra macchina: si riscrive il pool locale.
@@ -1106,15 +1167,14 @@ pub async fn free_models_enable_provider(app: AppHandle, provider: String) -> Re
         let dir = data_dir(&app)?;
         let _state_lock = STATE_LOCK.lock().await;
         let mut state = load_state_in(&dir)?;
-        for entry in state.models.iter_mut().filter(|e| e.candidate.provider == provider) {
-            if entry
-                .probe
-                .as_ref()
-                .is_some_and(|p| p.outcome == ProbeOutcome::ProviderDisabled)
-            {
-                entry.probe = None;
-            }
-        }
+        clear_provider_probes(&mut state.models, &provider, |outcome| {
+            matches!(
+                outcome,
+                ProbeOutcome::ProviderDisabled
+                    | ProbeOutcome::Unconfigured
+                    | ProbeOutcome::PrivacySetting { .. }
+            )
+        });
         save_state_in(&dir, &state)?;
     }
     spawn_cycle(&app, false, false);
@@ -1140,6 +1200,18 @@ pub async fn free_models_connect_provider(
 ) -> Result<FreeModelsView, String> {
     let provider = catalog_provider(&app, &provider_id)?;
     providers::connect(&provider, api_key).await?;
+    if let Some(template) = &provider.omp.custom {
+        let dir = data_dir(&app)?;
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut state = load_state_in(&dir)?;
+        clear_provider_probes(&mut state.models, &template.id, |outcome| {
+            matches!(
+                outcome,
+                ProbeOutcome::Unconfigured | ProbeOutcome::PrivacySetting { .. }
+            )
+        });
+        save_state_in(&dir, &state)?;
+    }
     spawn_cycle(&app, true, false);
     current_view(&app).await
 }
@@ -1404,5 +1476,73 @@ mod tests {
         assert!(state.written.is_none());
         assert!(!state.models[0].candidate.needs_free_account);
         assert_eq!(state.models[0].probe.as_ref().unwrap().latency_ms, None);
+    }
+
+    #[test]
+    fn dopo_il_login_un_aggiornamento_normale_riprova_i_non_configurati() {
+        let now_ms = now().timestamp_millis();
+        let entry = entry(
+            "openrouter/meta/muse-ember-1.1:free",
+            "openrouter",
+            Some(record(
+                ProbeOutcome::Unconfigured,
+                "No API key found per openrouter".into(),
+                now(),
+                None,
+            )),
+        );
+        let next_after = entry
+            .probe
+            .as_ref()
+            .and_then(|probe| probe.next_after)
+            .expect("Unconfigured ha una riprova differita");
+        assert!(next_after > now_ms, "la prova e' rimandata di 24 ore");
+
+        let plan = probe_plan(std::slice::from_ref(&entry), now_ms, false);
+        assert_eq!(
+            plan,
+            vec![vec!["openrouter/meta/muse-ember-1.1:free".to_string()]],
+            "dopo il login un aggiornamento normale deve riprovare i modelli Unconfigured"
+        );
+    }
+
+    #[test]
+    fn background_senza_progetto_o_con_progetto_escluso_non_usa_il_pool() {
+        let mut roles = std::collections::BTreeMap::new();
+        roles.insert(writer::FREE_AUTO_ROLE.to_string(), "@free".to_string());
+        let state = FreeModelsState {
+            written: Some(WrittenConfig {
+                roles,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let settings = FreeModelsSettings {
+            enabled: true,
+            background: true,
+            ..Default::default()
+        };
+        let libero = Path::new("/tmp/omp-studio-progetto-libero");
+        let escluso = Path::new("/tmp/omp-studio-progetto-escluso");
+        assert_eq!(
+            background_model_for(&settings, &state, None),
+            None,
+            "senza progetto noto il pool gratuito non si usa"
+        );
+        assert_eq!(
+            background_model_for(&settings, &state, Some(libero)),
+            Some("@free-auto".to_string())
+        );
+        let mut con_esclusione = settings.clone();
+        con_esclusione.excluded_projects = vec![
+            crate::free_models::settings::canonical_project(escluso)
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        assert_eq!(
+            background_model_for(&con_esclusione, &state, Some(escluso)),
+            None,
+            "un progetto escluso non usa @free-auto"
+        );
     }
 }

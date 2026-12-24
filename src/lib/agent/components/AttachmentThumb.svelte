@@ -1,4 +1,6 @@
 <script module lang="ts">
+	import type { PhotoAnnotation } from '../photoEditorModel.ts';
+
 	export interface ComposerAttachment {
 		id: string | number;
 		kind: 'image' | 'video' | 'file';
@@ -10,6 +12,8 @@
 		base64?: string;
 		duration?: number;
 		tokens: number;
+		/** Annotazioni applicate dall'editor foto: il loro testo parte con il messaggio. */
+		photoNotes?: readonly PhotoAnnotation[];
 	}
 </script>
 

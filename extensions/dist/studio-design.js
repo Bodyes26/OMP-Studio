@@ -16444,13 +16444,30 @@ function pageFrames(doc, pageId = firstPageId(doc)) {
     height: pxValue(n.styles.height) ?? FALLBACK.height
   }));
 }
+function escapeAttr2(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function inlineNestedEmbeds(html, doc) {
+  const frame = /<iframe src="\/__op\/embed\/([^/"]+)\/([^"?]+)\?v=[^"]*"([^>]*)><\/iframe>/g;
+  return html.replace(frame, (match, _fileId, encodedId, attrs) => {
+    let nodeId;
+    try {
+      nodeId = decodeURIComponent(encodedId);
+    } catch {
+      return match;
+    }
+    const node = doc.nodes[nodeId];
+    if (!node || node.component !== "Embed" || node.html === void 0) return match;
+    return `<iframe srcdoc="${escapeAttr2(node.html)}"${attrs}></iframe>`;
+  });
+}
 function frameDocumentHtml(doc, nodeId) {
   const top = topLevelOf(doc, nodeId);
   const reader = readerOf(doc);
   const width = pxValue(top.styles.width) ?? FALLBACK.width;
   const height = pxValue(top.styles.height) ?? FALLBACK.height;
   const pageId = Object.values(doc.pages).find((p4) => p4.rootId === top.parentId)?.id;
-  const page = renderDocumentHtml(reader, STUDIO_RENDER, {
+  const rendered = renderDocumentHtml(reader, STUDIO_RENDER, {
     rootIds: [top.id],
     offsetX: pxValue(top.styles.left) ?? 0,
     offsetY: pxValue(top.styles.top) ?? 0,
@@ -16458,6 +16475,7 @@ function frameDocumentHtml(doc, nodeId) {
     fontCss: [],
     extraCss: `html,body{width:${width}px;height:${height}px}`
   });
+  const page = inlineNestedEmbeds(rendered, doc);
   return page.replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="studio-design-frame" content="${width} ${height}">`);
 }
 function frameSource(doc, frameId) {
@@ -16468,8 +16486,8 @@ function frameSource(doc, frameId) {
 // extensions/design/store.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 // src/lib/design/folder.ts
 var MANIFEST = "openpaper.json";
@@ -16727,7 +16745,15 @@ function projectGit(cwd) {
     const out = runGit(null, cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]).toString("utf8").trim().split("\n");
     const worktree = resolve(out[0].trim());
     const commonDir = resolve(out[1].trim());
-    return { worktree, commonDir, mainRoot: dirname(commonDir) };
+    let mainRoot = dirname(commonDir);
+    if (basename(commonDir) !== ".git") {
+      try {
+        const first = runGit(null, cwd, ["worktree", "list", "--porcelain"]).toString("utf8").split("\n").find((line) => line.startsWith("worktree "));
+        if (first) mainRoot = resolve(first.slice("worktree ".length).trim());
+      } catch {
+      }
+    }
+    return { worktree, commonDir, mainRoot };
   } catch {
     return null;
   }
@@ -16750,14 +16776,78 @@ function readStorageConfig(cwd, env = process.env) {
   }
   return { mode: "studio" };
 }
-function checkFolder(worktree, folder) {
-  const rel2 = (folder ?? "").trim();
-  const abs2 = resolve(worktree, rel2);
-  const inside = relative(worktree, abs2);
-  if (!rel2 || isAbsolute(rel2) || !inside || inside.startsWith("..") || /^\.git([\\/]|$)/.test(inside)) {
-    throw new StoreError(`"${folder}" isn't a folder inside the project.`);
+var LOCK_STALE_MS = 6e4;
+var LOCK_WAIT_MS = 15e3;
+var lockSleeper = new Int32Array(new SharedArrayBuffer(4));
+function acquireStoreLock(dir) {
+  const path = join(dir, "store.lock");
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (; ; ) {
+    try {
+      mkdirSync(path);
+      return () => {
+        try {
+          rmdirSync(path);
+        } catch {
+        }
+      };
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      try {
+        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
+          rmSync(path, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+      }
+      if (Date.now() >= deadline) throw new StoreError("The design archive is busy. Try again in a moment.");
+      Atomics.wait(lockSleeper, 0, 0, 25);
+    }
   }
-  return abs2;
+}
+function resolveWithSymlinks(target) {
+  let current = target;
+  const missing = [];
+  for (; ; ) {
+    try {
+      let real = realpathSync(current);
+      for (let index = missing.length - 1; index >= 0; index--) real = join(real, missing[index]);
+      return real;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      const parent = dirname(current);
+      if (parent === current) throw error;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+function checkedFolder(worktree, folder) {
+  const raw = (folder ?? "").trim().replace(/\\/g, "/");
+  const bad = () => new StoreError(`"${folder}" isn't a folder inside the project.`);
+  if (!raw || raw.startsWith("/") || raw.includes(":") || isAbsolute(raw)) throw bad();
+  const parts = [];
+  for (const part of raw.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." || part.toLowerCase() === ".git") throw bad();
+    parts.push(part);
+  }
+  if (parts.length === 0) throw bad();
+  const rel2 = parts.join("/");
+  const abs2 = resolve(worktree, ...parts);
+  let rootReal;
+  let insideReal;
+  try {
+    rootReal = realpathSync(resolve(worktree));
+    insideReal = resolveWithSymlinks(abs2);
+  } catch {
+    throw bad();
+  }
+  const inside = relative(rootReal, insideReal);
+  if (!inside || inside.startsWith("..") || isAbsolute(inside) || inside.replace(/\\/g, "/").split("/").some((part) => part.toLowerCase() === ".git")) {
+    throw bad();
+  }
+  return { abs: abs2, rel: rel2 };
 }
 function checkId(id) {
   if (!DESIGN_ID.test(id)) throw new StoreError(`Invalid fileId "${id}". Use letters, digits, "-" and "_" (create_file returns one).`);
@@ -16789,7 +16879,7 @@ function openStore(cwd, env = process.env) {
   if (config.mode === "project") {
     if (!git) throw new StoreError("This project is set to keep design versions in its Git repository, but it has none.");
     gitDir = git.commonDir;
-    latestDir = checkFolder(git.worktree, config.folder);
+    latestDir = checkedFolder(git.worktree, config.folder).abs;
   } else {
     gitDir = join(studioDir, "versions.git");
     if (!existsSync(join(gitDir, "HEAD"))) {
@@ -16797,91 +16887,115 @@ function openStore(cwd, env = process.env) {
       runGit(null, studioDir, ["init", "--bare", "-q", gitDir]);
     }
   }
-  const at = (...args) => runGit(gitDir, studioDir, args);
-  const ref = (id) => `${REF_PREFIX}${checkId(id)}`;
-  const tip = (id) => {
-    const name = ref(id);
-    try {
-      return at("rev-parse", "--verify", "-q", `${name}^{commit}`).toString("utf8").trim() || null;
-    } catch {
-      return null;
+  function resolveCurrent() {
+    const current = readStorageConfig(cwd, env);
+    if (current.mode === "project") {
+      if (!git) throw new StoreError("This project is set to keep design versions in its Git repository, but it has none.");
+      return { gitDir: git.commonDir, latestDir: checkedFolder(git.worktree, current.folder).abs };
     }
-  };
-  function readAt(rev) {
-    const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter(isDesignPath);
-    const data = runGit(gitDir, studioDir, ["cat-file", "--batch"], paths.map((p4) => `${rev}:${p4}`).join("\n") + "\n");
-    const texts = /* @__PURE__ */ new Map();
-    let pos = 0;
-    for (const path of paths) {
-      const eol = data.indexOf(10, pos);
-      const header2 = data.subarray(pos, eol).toString("utf8");
-      pos = eol + 1;
-      const size = Number(/ (\d+)$/.exec(header2)?.[1] ?? -1);
-      if (size < 0) continue;
-      texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
-      pos += size + 1;
+    const dir = join(studioDir, "versions.git");
+    if (!existsSync(join(dir, "HEAD"))) {
+      mkdirSync(dir, { recursive: true });
+      runGit(null, studioDir, ["init", "--bare", "-q", dir]);
     }
-    return parseDesign((path) => texts.get(path));
+    return { gitDir: dir, latestDir: null };
   }
+  function ops(targetGitDir) {
+    const at = (...args) => runGit(targetGitDir, studioDir, args);
+    const ref = (id) => `${REF_PREFIX}${checkId(id)}`;
+    const tip = (id) => {
+      const name = ref(id);
+      try {
+        return at("rev-parse", "--verify", "-q", `${name}^{commit}`).toString("utf8").trim() || null;
+      } catch {
+        return null;
+      }
+    };
+    function readAt(rev) {
+      const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter(isDesignPath);
+      const data = runGit(targetGitDir, studioDir, ["cat-file", "--batch"], paths.map((p4) => `${rev}:${p4}`).join("\n") + "\n");
+      const texts = /* @__PURE__ */ new Map();
+      let pos = 0;
+      for (const path of paths) {
+        const eol = data.indexOf(10, pos);
+        const header2 = data.subarray(pos, eol).toString("utf8");
+        pos = eol + 1;
+        const size = Number(/ (\d+)$/.exec(header2)?.[1] ?? -1);
+        if (size < 0) continue;
+        texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
+        pos += size + 1;
+      }
+      return parseDesign((path) => texts.get(path));
+    }
+    return { at, ref, tip, readAt };
+  }
+  const initial = ops(gitDir);
   return {
     mode: config.mode,
     studioDir,
     latestDir,
     list() {
-      return at("for-each-ref", "--format=%(refname)", REF_PREFIX).toString("utf8").split("\n").map((line) => line.trim().slice(REF_PREFIX.length)).filter((id) => DESIGN_ID.test(id)).sort();
+      return initial.at("for-each-ref", "--format=%(refname)", REF_PREFIX).toString("utf8").split("\n").map((line) => line.trim().slice(REF_PREFIX.length)).filter((id) => DESIGN_ID.test(id)).sort();
     },
     exists(id) {
-      return tip(id) !== null;
+      return initial.tip(id) !== null;
     },
     read(id, rev) {
-      const head = tip(id);
+      const head = initial.tip(id);
       if (!head) throw new StoreError(`File not found: "${id}".`);
-      if (rev === void 0) return readAt(head);
+      if (rev === void 0) return initial.readAt(head);
       if (!/^[0-9a-f]{4,64}$/i.test(rev)) throw new StoreError(`"${rev}" isn't a version hash.`);
-      const full = at("rev-parse", "--verify", "-q", `${rev}^{commit}`).toString("utf8").trim();
+      const full = initial.at("rev-parse", "--verify", "-q", `${rev}^{commit}`).toString("utf8").trim();
       try {
-        at("merge-base", "--is-ancestor", full, head);
+        initial.at("merge-base", "--is-ancestor", full, head);
       } catch {
         throw new StoreError(`Version ${rev} isn't in the history of "${id}".`);
       }
-      return readAt(full);
+      return initial.readAt(full);
     },
     save(id, doc, origin) {
-      const parent = tip(id);
-      const files = designFiles(doc);
-      const before = parent ? designFiles(readAt(parent)) : /* @__PURE__ */ new Map();
-      const changed = [.../* @__PURE__ */ new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
-      if (parent && !changed.length) return null;
-      const labels = [...new Set(changed.map((path) => changeLabel(path, doc)))];
-      const trailers = [
-        origin.tool && `Studio-Tool: ${origin.tool}`,
-        origin.sessionId && `Studio-Session: ${origin.sessionId}`,
-        origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`
-      ].filter(Boolean);
-      const message = [origin.summary, "", `Changed: ${labels.join(", ")}`, "", ...trailers, ""].join("\n");
-      const now = Math.floor(Date.now() / 1e3);
-      let stream = `commit ${ref(id)}
+      const release = acquireStoreLock(studioDir);
+      try {
+        const current = resolveCurrent();
+        const archive = ops(current.gitDir);
+        const parent = archive.tip(id);
+        const files = designFiles(doc);
+        const before = parent ? designFiles(archive.readAt(parent)) : /* @__PURE__ */ new Map();
+        const changed = [.../* @__PURE__ */ new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
+        if (parent && !changed.length) return null;
+        const labels = [...new Set(changed.map((path) => changeLabel(path, doc)))];
+        const trailers = [
+          origin.tool && `Studio-Tool: ${origin.tool}`,
+          origin.sessionId && `Studio-Session: ${origin.sessionId}`,
+          origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`
+        ].filter(Boolean);
+        const message = [origin.summary, "", `Changed: ${labels.join(", ")}`, "", ...trailers, ""].join("\n");
+        const now = Math.floor(Date.now() / 1e3);
+        let stream = `commit ${archive.ref(id)}
 committer ${IDENTITY} ${now} +0000
 data ${bytes(message)}
 ${message}
 `;
-      if (parent) stream += `from ${parent}
+        if (parent) stream += `from ${parent}
 `;
-      stream += "deleteall\n";
-      for (const [path, text] of files) stream += `M 100644 inline ${path}
+        stream += "deleteall\n";
+        for (const [path, text] of files) stream += `M 100644 inline ${path}
 data ${bytes(text)}
 ${text}
 `;
-      stream += "done\n";
-      runGit(gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
-      const hash = tip(id);
-      if (latestDir) writeLatest(join(latestDir, id), doc);
-      return hash;
+        stream += "done\n";
+        runGit(current.gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
+        const hash = archive.tip(id);
+        if (current.latestDir) writeLatest(join(current.latestDir, id), doc);
+        return hash;
+      } finally {
+        release();
+      }
     },
     history(id, limit = 20, skip = 0) {
-      if (!tip(id)) return [];
+      if (!initial.tip(id)) return [];
       const format = "%H%x1f%h%x1f%s%x1f%cI%x1f%(trailers:key=Studio-Session,valueonly,separator=)%x1f%(trailers:key=Studio-Tool-Call,valueonly,separator=)%x1e";
-      return at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, ref(id)).toString("utf8").split("").map((row) => row.trim()).filter(Boolean).map((row) => {
+      return initial.at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, initial.ref(id)).toString("utf8").split("").map((row) => row.trim()).filter(Boolean).map((row) => {
         const [hash, short, subject, date, sessionId, toolCallId] = row.split("");
         return { hash, short, subject, date, sessionId: sessionId?.trim() || null, toolCallId: toolCallId?.trim() || null };
       });
@@ -16962,28 +17076,6 @@ async function snapshotFrame(store, id, doc, nodeId, origin, opts = {}) {
   rmSync2(ackPath, { force: true });
   if (ack?.layout) writeAtomic2(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
   return { ack, frame, renderPath: join2(dir, fileName) };
-}
-function notifyDesign(cwd, id, origin, env = process.env) {
-  const base = exchangeDir(env);
-  if (!base) return;
-  mkdirSync2(base, { recursive: true });
-  const exchangeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const payload = {
-    version: 1,
-    id: exchangeId,
-    title: origin.title,
-    file_path: "",
-    cwd,
-    session_id: origin.sessionId,
-    lane_id: env.OMP_LANE_ID?.trim() || void 0,
-    project_id: env.OMP_PROJECT_ID?.trim() || void 0,
-    snapshot: false,
-    design_id: id,
-    render: false,
-    tool_call_id: origin.toolCallId,
-    created_at: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  writeAtomic2(join2(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
 }
 function knownLayout(store, id, doc, pageId) {
   const merged = {};
@@ -17066,7 +17158,6 @@ function studioDesignExtension(pi) {
       for (let n = 2; store.exists(fileId); n++) fileId = `${base}-${n}`;
       const doc = newDesign(name);
       store.save(fileId, doc, originOf(ctx, toolCallId, "create_file", `Created \u201C${name}\u201D`));
-      notifyDesign(cwdOf(ctx), fileId, { title: name, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId });
       return { content: [{ type: "text", text: JSON.stringify({ fileId, name: doc.name, storage: store.mode }, null, 2) }] };
     }
   });
@@ -17122,7 +17213,7 @@ function studioDesignExtension(pi) {
   pi.registerTool({
     name: "write_html",
     label: "Studio Design",
-    description: `Turn HTML into design layers, inside a node or in its place. Work in small steps: each call adds one visible piece (a header, a row, a group of buttons). Every call is saved as a version of the design.
+    description: `Turn HTML into design layers, inside a node or in its place. Work in small steps: each call adds one visible piece (a header, a row, a group of buttons). Every call is saved as a version of the design; Studio Design opens for the user only after you check the render with get_screenshot (SD-013).
 Markup rules:
 - Styles go in style="..." attributes. A <style> element is resolved into inline styles; its @keyframes are kept and the custom properties of its :root block become the design's tokens, so var(--name) stays a token.
 - Prefer the project's design tokens wherever they exist.
@@ -17156,14 +17247,13 @@ Markup rules:
         if (error instanceof StoreError) return errorResult(`The design changed while writing (another chat saved a version). Read it again and retry. (${error.message})`, file);
         throw error;
       }
-      if (version) notifyDesign(cwdOf(ctx), file.id, { title: result.doc.name, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId });
       return dataResult(file.id, result.doc, result.data, { version });
     }
   });
   pi.registerTool({
     name: "get_screenshot",
     label: "Studio Design",
-    description: "Capture a node as an image, rendered by Studio in its sandboxed preview (no browser, no server). Studio captures the whole artboard that contains the node, shows it to the user and measures its layers (sizes then appear in get_basic_info and get_tree_summary). Check your work with it after meaningful changes.",
+    description: "Capture a node as an image, rendered by Studio in its sandboxed preview (no browser, no server). Studio captures the whole artboard that contains the node, shows it to the user and measures its layers (sizes then appear in get_basic_info and get_tree_summary). Check your work with it after meaningful changes: Studio Design opens for the user only when you look at the render with this tool (SD-013).",
     parameters: z.object({
       nodeId: z.string().describe("Id of the node to capture."),
       scale: z.number().optional().describe("Accepted for compatibility with Paper; Studio captures at its own display scale."),

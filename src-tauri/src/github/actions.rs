@@ -2,6 +2,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -16,6 +17,8 @@ use super::repos::parse_github_url;
 
 const ACTIONS_RUNS_LIMIT: &str = "20";
 const ACTIONS_SOURCE: &str = "cloud";
+/// Come le richieste PR: una connessione appesa non deve fermare il monitor.
+const ACTIONS_API_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -406,6 +409,7 @@ async fn github_api_get<T: DeserializeOwned>(
     };
     let client = reqwest::Client::builder()
         .user_agent("OMP-Studio")
+        .timeout(ACTIONS_API_TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?;
     let res = client
@@ -419,6 +423,27 @@ async fn github_api_get<T: DeserializeOwned>(
         return Ok(None);
     }
     Ok(res.json::<T>().await.ok())
+}
+
+/// Combina l'esito di `gh` con quello dell'API: una fonte valida basta.
+/// Una lettura fallita da entrambe le fonti e' un errore, non un elenco
+/// vuoto: altrimenti una rete assente sembrerebbe «zero esecuzioni» e il
+/// monitor rinotificherebbe i run gia' conclusi al ritorno della rete.
+fn combine_actions_results(
+    from_gh: Option<Vec<GithubActionRun>>,
+    from_api: Result<Option<Vec<GithubActionRun>>, String>,
+) -> Result<Vec<GithubActionRun>, String> {
+    if let Some(runs) = from_gh {
+        return Ok(runs);
+    }
+    match from_api? {
+        Some(runs) => Ok(runs),
+        None => Err(crate::tr!(
+            "Nessuna risposta da gh o dall'API GitHub: esecuzioni Actions non verificate",
+            "No answer from gh or the GitHub API: Actions runs could not be verified"
+        )
+        .to_string()),
+    }
 }
 
 fn ensure_project_path(project_path: &str) -> Result<PathBuf, String> {
@@ -460,20 +485,22 @@ pub async fn github_get_actions_status(
 
     // 1. Risultato da gh CLI
     if let Some(runs) = from_gh.flatten() {
-        return Ok(runs);
+        return combine_actions_results(Some(runs), Ok(None));
     }
 
     // 2. Prova con token PAT
     let url = format!("https://api.github.com/repos/{slug}/actions/runs");
-    if let Some(data) = github_api_get::<GhApiWorkflowRuns>(&url, &actions_api_query(branch.as_deref())).await? {
-        return Ok(data
-            .workflow_runs
-            .into_iter()
-            .map(|r| map_api_run(r, &slug))
-            .collect());
-    }
-
-    Ok(Vec::new())
+    let from_api = github_api_get::<GhApiWorkflowRuns>(&url, &actions_api_query(branch.as_deref()))
+        .await
+        .map(|data| {
+            data.map(|data| {
+                data.workflow_runs
+                    .into_iter()
+                    .map(|r| map_api_run(r, &slug))
+                    .collect::<Vec<GithubActionRun>>()
+            })
+        });
+    combine_actions_results(None, from_api)
 }
 
 #[tauri::command]
@@ -611,5 +638,19 @@ mod tests {
         assert_eq!(job.url, "https://github.com/o/r/actions/runs/7/job/11");
         assert_eq!(job.steps.len(), 1);
         assert_eq!(job.steps[0].conclusion.as_deref(), Some("failure"));
+    }
+
+    #[test]
+    fn lettura_actions_fallita_e_un_errore_non_un_elenco_vuoto() {
+        // gh fallita e API senza risposta valida (token assente o HTTP 403):
+        // la lettura non e' riuscita e non deve diventare una base vuota.
+        let failed = combine_actions_results(None, Ok(None));
+        assert!(
+            failed.is_err(),
+            "una lettura fallita non deve equivalere a zero esecuzioni, ottenuto {failed:?}"
+        );
+        // Una risposta valida e vuota resta un elenco vuoto.
+        assert!(combine_actions_results(None, Ok(Some(Vec::new()))).is_ok());
+        assert!(combine_actions_results(Some(Vec::new()), Ok(None)).is_ok());
     }
 }

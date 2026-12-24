@@ -764,6 +764,19 @@ pub async fn automations_activate(
     Ok(def)
 }
 
+/// Annulla tutte le occorrenze in attesa di una regola, comprese le esecuzioni
+/// in attesa dentro un'occorrenza gia' avviata, senza limite di 50 (AUT-068).
+fn interrupt_occurrences_of(engine: &Engine, id: &str) {
+    if let Ok(mut runs) = engine.storage().get_occurrences_for_automation(id) {
+        let changed = engine::interrupt_pending_occurrences(&mut runs, id);
+        for r in runs {
+            if changed.contains(&r.id) {
+                let _ = engine.storage().save_occurrence(&r);
+            }
+        }
+    }
+}
+
 #[command]
 pub async fn automations_set_state(id: String, state: String) -> Result<(), String> {
     let engine = get_engine()?;
@@ -771,26 +784,7 @@ pub async fn automations_set_state(id: String, state: String) -> Result<(), Stri
 
     // Se disabilitata o archiviata, annulla le pendenti (AUT-068)
     if state == "disabled" || state == "archived" {
-        if let Ok(runs) = engine.storage().get_occurrences(50) {
-            for mut r in runs {
-                if r.automation_id == id && r.state == "waiting" {
-                    r.state = "interrupted".to_string();
-                    for exec in &mut r.executions {
-                        if exec.state == "waiting" {
-                            exec.state = "interrupted".to_string();
-                            exec.reason = Some(
-                                crate::tr!(
-                                    "Automazione disattivata o archiviata",
-                                    "Automation disabled or archived"
-                                )
-                                .to_string(),
-                            );
-                        }
-                    }
-                    let _ = engine.storage().save_occurrence(&r);
-                }
-            }
-        }
+        interrupt_occurrences_of(&engine, &id);
     }
 
     engine.refresh_observer_targets();
@@ -802,6 +796,9 @@ pub async fn automations_set_state(id: String, state: String) -> Result<(), Stri
 pub async fn automations_delete(id: String, delete_history: bool) -> Result<(), String> {
     let engine = get_engine()?;
     engine.storage().delete_definition(&id, delete_history)?;
+    // Senza lo storico eliminato le occorrenze restano in DB: vanno fermate
+    // qui, altrimenti una pendente scavalcherebbe la regola eliminata.
+    interrupt_occurrences_of(&engine, &id);
     engine.refresh_observer_targets();
     engine.notify_changed();
     Ok(())

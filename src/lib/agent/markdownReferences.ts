@@ -394,6 +394,16 @@ function parseCanonicalToken(raw: string): InlineReference | null {
 	return inlineReferenceFromCanonical(target.kind, target.locator, raw);
 }
 
+/**
+ * Un codespan contiene un comando o una coppia generica piu' spesso di un
+ * percorso: spazi, metacaratteri shell e nomi senza estensione restano testo
+ * copiabile (CMP-041, CMP-043).
+ */
+function isCodePath(path: string): boolean {
+	if (/[\s|&;<>()$`"']/.test(path)) return false;
+	return /\.[A-Za-z0-9_-]{1,10}$/.test(path);
+}
+
 /** Riconosce il contenuto di un codespan o di un percorso in backtick. */
 export function parseInlineCodeReference(input: string): InlineReference | null {
 	const text = stripWrapping(input);
@@ -405,7 +415,10 @@ export function parseInlineCodeReference(input: string): InlineReference | null 
 	if (commit) return commit;
 	const settings = parseSettingsToken(text);
 	if (settings) return settings;
-	return parseFileOrPreview(text, false);
+	const reference = parseFileOrPreview(text, false);
+	if (!reference) return null;
+	const path = reference.kind === 'file' || reference.kind === 'preview' ? reference.path : null;
+	return path && isCodePath(path) ? reference : null;
 }
 
 /** Riconosce l'href (o il testo) di un link Markdown come riferimento locale. */

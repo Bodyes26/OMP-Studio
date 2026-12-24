@@ -26,7 +26,7 @@
 		RemoteProject,
 		RemoteCaptureResult
 	} from '../../../../src/protocol.ts';
-	import { applyChatEvent, applyChatPage } from '../../chat/merge.ts';
+	import { applyChatEvent, applyChatPage, applyLiveEventAfterSnapshot } from '../../chat/merge.ts';
 	import { getLaneStatus, getLaneSummary } from '../../projectHelpers.ts';
 	import Transcript from './Transcript.svelte';
 	import Composer from './Composer.svelte';
@@ -492,66 +492,6 @@
 		} catch (err: unknown) {
 			errorMessage = messageOf(err, t('errFailed'));
 		}
-	}
-
-	function contentSize(message: RemoteChatMessage): number {
-		const blocks = message.blocks ?? [];
-		if (blocks.length > 0) return blocks.reduce((sum, block) => sum + block.text.length, 0);
-		return message.text?.length ?? 0;
-	}
-
-	/**
-	 * Riapplica un evento live sopra la fotografia dello storico. Un evento
-	 * `message` porta il messaggio intero: se la fotografia ne ha gia' una
-	 * versione piu' avanzata non si torna indietro. Un delta viene invece
-	 * applicato solo se il blocco di destinazione non termina gia' con lo
-	 * stesso testo (la fotografia poteva includerlo): cosi' la risposta non
-	 * sparisce e non viene duplicata.
-	 */
-	function applyLiveEventAfterSnapshot(messages: RemoteChatMessage[], event: RemoteChatEvent): RemoteChatMessage[] {
-		if (event.kind === 'message') {
-			const index = messages.findIndex((message) => message.id === event.message.id);
-			if (index >= 0) {
-				const current = messages[index];
-				const currentTool = current.tool?.status;
-				const incomingTool = event.message.tool?.status;
-				// Un tool passa da running all'esito: l'evento chiude il lavoro anche
-				// se la sua sintesi e' piu' corta della fotografia.
-				if (current.role === 'tool' && currentTool === 'running' &&
-					incomingTool !== undefined && incomingTool !== 'running') {
-					return applyChatEvent(messages, event);
-				}
-				if (contentSize(current) >= contentSize(event.message)) return messages;
-			}
-			return applyChatEvent(messages, event);
-		}
-		if (event.kind === 'delta') {
-			// Solo gli host precedenti non indicano la posizione nel blocco.
-			if (event.offset !== undefined) return applyChatEvent(messages, event);
-			const index = messages.findIndex((message) => message.id === event.messageId);
-			if (index >= 0) {
-				const message = messages[index];
-				const blocks = message.blocks ?? [];
-				const blockType = event.block ?? 'text';
-				let target = event.index;
-				if (target === undefined && blocks.length > 0 && blocks[blocks.length - 1].type === blockType) {
-					target = blocks.length - 1;
-				}
-				// Il delta e' gia' in coda alla fotografia: riapplicarlo lo duplicherebbe.
-				if (target !== undefined && blocks[target]?.text.endsWith(event.text)) return messages;
-				if (target === undefined) {
-					// Ragionamento e testo possono interlacciarsi: la fotografia puo'
-					// aver gia' incluso il delta in un blocco dello stesso tipo che non
-					// e' piu' l'ultimo. Senza indice esplicito lo si cerca prima di
-					// creare un blocco nuovo.
-					for (let i = blocks.length - 1; i >= 0; i--) {
-						if (blocks[i].type === blockType && blocks[i].text.endsWith(event.text)) return messages;
-					}
-				}
-			}
-			return applyChatEvent(messages, event);
-		}
-		return messages;
 	}
 
 	/**

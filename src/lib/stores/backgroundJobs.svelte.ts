@@ -23,6 +23,8 @@ import { quotaStore } from './quota.svelte';
 import { windowLabel, broadcastToWindows, listenFromWindows } from './windowBridge';
 import { freshGeneratedTitle, promptHash } from './taskTitle';
 import { normalizeProjectPath } from '../utils/paths';
+import { stripEditorContext } from '../editor/editorContextParsing';
+import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import {
 	BACKGROUND_JOB_ORDER,
 	evaluateQuotaGate,
@@ -113,10 +115,16 @@ function projectPathFromTitleKey(key: string): string | undefined {
 	return separator >= 0 ? key.slice(0, separator) : undefined;
 }
 
+/** Il titolo nasce dal solo testo dell'utente, senza i blocchi di contesto dell'editor. */
+function titlePromptSource(prompt: string): string {
+	return stripEditorContext(prompt).trim();
+}
+
 // === Stato delle sessionTitles ===
 interface SessionTitleJobItem {
 	sessionId: string;
 	prompt: string;
+	projectPath?: string;
 	priority?: boolean;
 	onTitle?: (title: string) => void;
 	resolve: (title: string | null) => void;
@@ -227,7 +235,7 @@ function wantsTaskTitle(taskId: string, projectPath?: string): boolean {
 	if (!settingsStore.backgroundJobs.enabled || !settingsStore.backgroundJobs.jobs.taskTitles.enabled) return false;
 	const key = taskTitleKey(taskId, projectPath);
 	const task = findTaskForTitle(taskId, projectPath);
-	if (!task || task.status !== 'queued' || !task.prompt.trim()) return false;
+	if (!task || task.status !== 'queued' || !titlePromptSource(task.prompt)) return false;
 	// AUT-093: preserva manuali - se il task ha già un titolo manuale (titleHash === 'manual' o !titleHash con title presente), non rigenerare
 	if (task.title && (!task.titleHash || task.titleHash === 'manual')) {
 		return false;
@@ -313,7 +321,7 @@ export function requestSessionTitle(
 	prompt: string,
 	options?: { topPriority?: boolean }
 ): Promise<string | null> {
-	if (windowLabel !== 'main' || !prompt.trim()) {
+	if (windowLabel !== 'main' || !titlePromptSource(prompt)) {
 		return Promise.resolve(null);
 	}
 	const hash = promptHash(prompt);
@@ -325,6 +333,7 @@ export function requestSessionTitle(
 	const item: SessionTitleJobItem = {
 		sessionId,
 		prompt,
+		projectPath: sessionRegistry.findSessionById(sessionId)?.cwd,
 		priority: options?.topPriority ?? false,
 		resolve
 	};
@@ -394,7 +403,7 @@ export async function startSessionTitlesBackfill(): Promise<{ queued: number }> 
 		if (!Array.isArray(untitled)) return { queued: 0 };
 		let queued = 0;
 		for (const entry of untitled) {
-			if (!entry.sessionId || !entry.prompt?.trim() || isSessionAutomationTitled(entry)) continue;
+			if (!entry.sessionId || !titlePromptSource(entry.prompt ?? '') || isSessionAutomationTitled(entry)) continue;
 			const hash = promptHash(entry.prompt);
 			if (
 				failedSessionFor.get(entry.sessionId) === hash ||
@@ -408,6 +417,7 @@ export async function startSessionTitlesBackfill(): Promise<{ queued: number }> 
 			sessionTitlesQueue.push({
 				sessionId: entry.sessionId,
 				prompt: entry.prompt,
+				projectPath: sessionRegistry.findSessionById(entry.sessionId)?.cwd,
 				resolve: () => {}
 			});
 			queued++;
@@ -544,8 +554,16 @@ async function executeTaskTitles(): Promise<boolean> {
 		syncGeneratingState();
 		return true;
 	}
-	const prompt = task.prompt;
-	const hash = promptHash(prompt);
+	const rawPrompt = task.prompt;
+	const prompt = titlePromptSource(rawPrompt);
+	const hash = promptHash(rawPrompt);
+	const projectForTitle = projectPath ?? task.projectPath ?? null;
+	if (!prompt) {
+		taskTitlesQueue.shift();
+		taskTitlesQueued.delete(key);
+		syncGeneratingState();
+		return true;
+	}
 
 	// AUT-041: acquisizione slot globale prima di dequeue e markrunning
 	const claimId = `task_title_${taskId}`;
@@ -585,7 +603,8 @@ async function executeTaskTitles(): Promise<boolean> {
 		title = await invoke<string | null>('generate_task_title', {
 			prompt,
 			model: modelSelector || null,
-			jobId
+			jobId,
+			projectPath: projectForTitle
 		});
 	} catch (err) {
 		if (String(err).toLowerCase().includes('cancel')) {
@@ -634,8 +653,15 @@ async function executeSessionTitles(): Promise<boolean> {
 	const item = sessionTitlesQueue[0];
 	if (!item) return true;
 
-	const prompt = item.prompt;
-	const hash = promptHash(prompt);
+	const rawPrompt = item.prompt;
+	const prompt = titlePromptSource(rawPrompt);
+	if (!prompt) {
+		sessionTitlesQueue.shift();
+		sessionTitleQueuedIds.delete(item.sessionId);
+		item.resolve(null);
+		return true;
+	}
+	const hash = promptHash(rawPrompt);
 
 	// AUT-041: acquisizione slot globale prima di dequeue e markrunning
 	const claimId = `session_title_${item.sessionId}`;
@@ -673,7 +699,8 @@ async function executeSessionTitles(): Promise<boolean> {
 		title = await invoke<string | null>('generate_task_title', {
 			prompt,
 			model: modelSelector || null,
-			jobId
+			jobId,
+			projectPath: item.projectPath ?? null
 		});
 	} catch (err) {
 		if (String(err).toLowerCase().includes('cancel')) {

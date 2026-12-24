@@ -57,6 +57,7 @@ export function reasonText(reason: PrimaryReason): string {
 	if (reason === 'conflicting') return m.gitcol_reason_conflicting();
 	if (reason === 'checks_failing') return m.gitcol_reason_checks_failing();
 	if (reason === 'checks_pending') return m.gitcol_reason_checks_pending();
+	if (reason === 'checks_unknown') return m.gitcol_reason_checks_unknown();
 	if (reason === 'review_changes') return m.gitcol_reason_review_changes();
 	return m.gitcol_reason_primary();
 }

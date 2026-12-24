@@ -7,6 +7,7 @@
 
 use crate::directives_ops::EphemeralOutcome;
 use crate::lane_naming_ops::clean_short_label;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 
@@ -43,17 +44,26 @@ pub async fn generate_task_title(
     prompt: String,
     model: Option<String>,
     job_id: Option<String>,
+    project_path: Option<String>,
 ) -> Result<Option<String>, String> {
     let trimmed = prompt.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
+    let project = project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
     let mut context_md = String::from("# Testo del task:\n");
     context_md.extend(trimmed.chars().take(TITLE_PROMPT_MAX_CHARS));
 
-    let resolved_model = crate::directives_ops::resolve_assistant_model(model.as_deref()).await;
+    let resolved_model =
+        crate::directives_ops::resolve_assistant_model_for(project.as_deref(), model.as_deref())
+            .await;
     let spawned = tokio::task::spawn_blocking(move || {
-        crate::directives_ops::run_ephemeral_omp_cancellable(
+        crate::directives_ops::run_ephemeral_omp_in_project(
+            project.as_deref(),
             &system_prompt(crate::i18n::code()),
             Some(&context_md),
             "Genera l'etichetta rispettando rigorosamente le regole indicate.",

@@ -111,7 +111,13 @@
 			case 'installing':
 			case 'restarting': return { text: m.updates_restarting() };
 			case 'failed': return { text: '', error: status.error || m.updates_bar_error(), update };
-			case 'manual': return { text: m.updates_manual() };
+			case 'manual': {
+				// Un esito terminale non e' un aggiornamento riuscito: se la macchina
+				// e' ancora indietro la riga deve offrire di riprovare (S2-09).
+				const needs = updateCenter.peerNeeds(machine.id)[product];
+				const target = product === 'studio' ? updateCenter.studioTarget : updateCenter.ompTarget;
+				return needs ? { text: m.updates_manual(), to: short(target), update } : { text: m.updates_manual() };
+			}
 		}
 		const needs = updateCenter.peerNeeds(machine.id)[product];
 		const target = product === 'studio' ? updateCenter.studioTarget : updateCenter.ompTarget;

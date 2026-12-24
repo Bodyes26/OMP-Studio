@@ -31,6 +31,13 @@ export interface ExecutionClaim {
 	branch: string;
 	/** Id assoluto della macchina che esegue il lavoro. */
 	machineId: string;
+	/**
+	 * Macchina della finestra che pubblica il reclamo (la esecuzione remota
+	 * e' conosciuta solo da chi ne tiene la sessione). Assente = proprietaria.
+	 */
+	publisher?: string | null;
+	/** Scadenza della prenotazione (ms epoch): dopo non vale piu' come lavoro vivo. */
+	leaseUntil?: number | null;
 	machineName?: string | null;
 	laneId?: string | null;
 	sessionId?: string | null;

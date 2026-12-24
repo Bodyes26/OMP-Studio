@@ -98,6 +98,13 @@ class ExecutionGuardStore {
 
 	private readonly reservations = new Map<string, Reservation>();
 	private readonly explicit = new Map<string, ExecutionClaim>();
+	/**
+	 * Peer in linea il cui ultimo scambio dei reclami non e' riuscito: i
+	 * lavori che se ne conoscono valgono come di una macchina irraggiungibile,
+	 * quindi chiedono conferma. Senza un lavoro noto sul ramo non si blocca
+	 * nulla: un peer con una versione vecchia fermerebbe ogni invio (R-MI-94).
+	 */
+	private readonly unconfirmedPeers = new Set<string>();
 	private host: ExecutionGuardHost | null = null;
 	private stopListening: (() => void) | null = null;
 	private forceQueue: ForcePrompt[] = [];
@@ -148,7 +155,16 @@ class ExecutionGuardStore {
 				this.reservations.delete(id);
 			}
 		}
-		return mergeClaims(provider, [...this.reservations.values()].map((entry) => entry.claim), [...this.explicit.values()]);
+		// La prenotazione e' un lavoro in attesa, non vivo: viaggia con la sua
+		// scadenza cosi' anche le copie smettono di vederla allo scadere.
+		return mergeClaims(
+			provider,
+			[...this.reservations.values()].map((entry) => ({
+				...entry.claim,
+				leaseUntil: entry.at + RESERVATION_TTL_MS
+			})),
+			[...this.explicit.values()]
+		);
 	}
 
 	/**
@@ -159,25 +175,44 @@ class ExecutionGuardStore {
 	 */
 	knownClaims(): ExecutionClaim[] {
 		const self = this.host?.selfMachineId() ?? 'local';
-		const online = this.host?.onlineMachines() ?? {};
+		const connected = this.host?.onlineMachines() ?? {};
 		const local = this.localClaims();
-		const fromLocalRust = this.snapshot.claims.filter((claim) =>
-			claim.machineId !== self && !(claim.machineId in this.peerClaims));
-		const fromPeers = Object.values(this.peerClaims).flat();
 		const observedPeers = new Set(Object.keys(this.peerClaims));
+		const visible = (claim: ExecutionClaim, fallbackPublisher?: string): boolean => {
+			if (typeof claim.leaseUntil === 'number' && claim.leaseUntil <= Date.now()) return false;
+			const publisher = claim.publisher || fallbackPublisher || claim.machineId;
+			// R-MI-94: il lavoro proprio di una macchina spenta resta noto e
+			// chiede conferma; un reclamo pubblicato da una finestra di un'altra
+			// macchina vive finche' quella finestra e' in linea.
+			if (publisher === claim.machineId) return true;
+			return connected[publisher] === true;
+		};
+		const fromLocalRust = this.snapshot.claims.filter((claim) => {
+			const publisher = claim.publisher || claim.machineId;
+			if (publisher === self || observedPeers.has(publisher)) return false;
+			return visible(claim, publisher);
+		});
+		const fromPeers = Object.values(this.peerClaims).flat().filter((claim) => visible(claim));
 		const fromHosts = (this.host?.hostClaims() ?? []).filter((claim) => {
-			if (claim.machineId === self) return false;
+			const publisher = claim.publisher || claim.machineId;
+			if (publisher === self) return false;
 			// Peer in linea con una risposta recente: quella e' autoritativa,
 			// lo snapshot puo' non aver ancora recepito la fine del lavoro.
-			if (online[claim.machineId] === true && observedPeers.has(claim.machineId)) return false;
-			return true;
+			if (connected[publisher] === true && observedPeers.has(publisher)) return false;
+			return visible(claim, publisher);
 		});
 		return mergeClaims(local, fromLocalRust, fromPeers, fromHosts);
 	}
 
 	onlineMap(): Record<string, boolean> {
 		const self = this.host?.selfMachineId() ?? 'local';
-		return { ...(this.host?.onlineMachines() ?? {}), [self]: true };
+		const online: Record<string, boolean> = { ...(this.host?.onlineMachines() ?? {}), [self]: true };
+		// Un peer in linea che non ha confermato lo scambio non rende libero
+		// il ramo: per la decisione vale come non raggiungibile.
+		for (const machine of this.unconfirmedPeers) {
+			if (machine !== self) online[machine] = false;
+		}
+		return online;
 	}
 
 	/** Scelte note: quelle del registro e quelle viste negli snapshot dei peer. */
@@ -234,9 +269,8 @@ class ExecutionGuardStore {
 		this.snapshot = snapshot;
 		const self = this.host?.selfMachineId() ?? 'local';
 		if (from && from !== 'local' && from !== self) {
-			const own = snapshot.claims.filter((claim) => claim.machineId === from && claim.key);
 			const next = { ...this.peerClaims };
-			next[from] = own;
+			next[from] = this.peerOwnClaims(from, snapshot.claims);
 			this.peerClaims = next;
 		}
 		this.mergeKnownChoices(snapshot.choices);
@@ -258,16 +292,57 @@ class ExecutionGuardStore {
 		}
 	}
 
+	/** Reclami dello snapshot pubblicati dalla finestra di `machine`. */
+	private peerOwnClaims(machine: string, claims: readonly ExecutionClaim[]): ExecutionClaim[] {
+		const own: ExecutionClaim[] = [];
+		for (const claim of claims) {
+			if (!claim || !claim.id || !claim.key) continue;
+			// Un reclamo pubblicato da un'altra finestra non appartiene a questa:
+			// la sua risposta non deve sostituirlo ne' cancellarlo.
+			if (claim.publisher && claim.publisher !== machine) continue;
+			own.push(claim.publisher ? claim : { ...claim, publisher: machine });
+		}
+		return own;
+	}
+
 	/** Assorbe la risposta di una macchina: i suoi reclami sono autoritativi. */
 	private mergePeerResponse(machine: string, snapshot: GuardSnapshot | null | undefined): void {
 		if (!snapshot || !Array.isArray(snapshot.claims)) return;
-		const own = snapshot.claims.filter((claim) => claim.machineId === machine && claim.key);
+		const own = this.peerOwnClaims(machine, snapshot.claims);
 		const next = { ...this.peerClaims };
 		next[machine] = own;
 		this.peerClaims = next;
 		this.mergeKnownChoices(snapshot.choices ?? []);
 		for (const claim of snapshot.claims) if (claim.startedAt) logicalClock.observe(claim.startedAt);
 		this.touch();
+	}
+
+	/** Segna un peer come non confermato finche' uno scambio non riesce. */
+	private markPeer(machine: string, reachable: boolean): void {
+		if (reachable) {
+			if (this.unconfirmedPeers.delete(machine)) this.touch();
+			return;
+		}
+		const online = this.host?.onlineMachines() ?? {};
+		if (online[machine] !== true) return;
+		if (!this.unconfirmedPeers.has(machine)) {
+			this.unconfirmedPeers.add(machine);
+			this.touch();
+		}
+	}
+
+	private async exchangePeer(machine: string, action: GuardAction): Promise<GuardSnapshot | null> {
+		const host = this.host;
+		if (!host) return null;
+		try {
+			const snapshot = await host.send(machine, action);
+			this.markPeer(machine, true);
+			return snapshot;
+		} catch {
+			// Peer caduto o rifiuto: non e' una conferma che il ramo e' libero.
+			this.markPeer(machine, false);
+			return null;
+		}
 	}
 
 	private peerMachines(): string[] {
@@ -327,11 +402,8 @@ class ExecutionGuardStore {
 			// Si prosegue comunque: le risposte dei peer restano utili.
 		}
 		await Promise.all(this.peerMachines().map(async (machine) => {
-			try {
-				this.mergePeerResponse(machine, await host.send(machine, action));
-			} catch {
-				// Peer caduto durante il giro: i suoi ultimi reclami restano.
-			}
+			const snapshot = await this.exchangePeer(machine, action);
+			if (snapshot) this.mergePeerResponse(machine, snapshot);
 		}));
 	}
 
@@ -412,15 +484,12 @@ class ExecutionGuardStore {
 			// si scambia lo stesso con i peer.
 		}
 		await Promise.all(this.peerMachines().map(async (machine) => {
-			try {
-				const snapshot = await host.send(machine, action);
+			const snapshot = await this.exchangePeer(machine, action);
+			if (snapshot) {
 				aggregate.push(snapshot);
 				this.mergePeerResponse(machine, snapshot);
-			} catch {
-				// Peer caduto: i suoi ultimi reclami restano e valgono come offline.
 			}
 		}));
-
 		const allClaims = mergeClaims(
 			this.knownClaims(),
 			this.snapshot.claims,
@@ -486,11 +555,8 @@ class ExecutionGuardStore {
 			// Resta coerente in memoria.
 		}
 		await Promise.all(this.peerMachines().map(async (machine) => {
-			try {
-				this.mergePeerResponse(machine, await host.send(machine, action));
-			} catch {
-				// Peer irraggiungibile: al ritorno ricevera' lo stato.
-			}
+			const snapshot = await this.exchangePeer(machine, action);
+			if (snapshot) this.mergePeerResponse(machine, snapshot);
 		}));
 	}
 
@@ -518,11 +584,8 @@ class ExecutionGuardStore {
 			// Resta la scelta locale.
 		}
 		await Promise.all(this.peerMachines().map(async (machine) => {
-			try {
-				this.mergePeerResponse(machine, await host.send(machine, action));
-			} catch {
-				// Al ritorno il sync porta anche le scelte.
-			}
+			const snapshot = await this.exchangePeer(machine, action);
+			if (snapshot) this.mergePeerResponse(machine, snapshot);
 		}));
 		return choice;
 	}

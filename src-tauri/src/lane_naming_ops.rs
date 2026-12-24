@@ -9,6 +9,7 @@
 //!    per non disturbare il flusso utente.
 
 use crate::directives_ops::EphemeralOutcome;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 
@@ -150,6 +151,7 @@ pub async fn generate_lane_name(
     kind: String,
     prompt: String,
     existing_names: Vec<String>,
+    project_path: Option<String>,
 ) -> Result<Option<String>, String> {
     let prompt_trimmed = prompt.trim();
     if prompt_trimmed.is_empty() {
@@ -189,15 +191,23 @@ pub async fn generate_lane_name(
 
     let user_prompt = "Genera il nome rispettando rigorosamente le regole indicate.";
 
-    let resolved_model = crate::directives_ops::resolve_assistant_model(None).await;
+    let project = project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let resolved_model =
+        crate::directives_ops::resolve_assistant_model_for(project.as_deref(), None).await;
 
     let spawned = tokio::task::spawn_blocking(move || {
-        crate::directives_ops::run_ephemeral_omp(
+        crate::directives_ops::run_ephemeral_omp_in_project(
+            project.as_deref(),
             &system_prompt,
             Some(&context_md),
             user_prompt,
             resolved_model.as_deref(),
             Duration::from_secs(NAMING_TIMEOUT_SECS),
+            None,
         )
     })
     .await;

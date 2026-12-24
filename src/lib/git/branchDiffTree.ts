@@ -52,11 +52,25 @@ export function remapRepoPaths<T>(
  */
 export function buildDirStatusMap(statuses: Record<string, string>): Map<string, string> {
 	const acc = new Map<string, { modified: boolean; untracked: boolean }>();
+	const add = (dir: string, untracked: boolean) => {
+		const entry = acc.get(dir);
+		if (entry) {
+			entry.modified ||= !untracked;
+			entry.untracked ||= untracked;
+		} else {
+			acc.set(dir, { modified: !untracked, untracked });
+		}
+	};
 	for (const [rawPath, rawCode] of Object.entries(statuses)) {
 		const path = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
-		if (!path) continue;
 		const code = (rawCode ?? '').trim().toUpperCase();
 		const untracked = code === UNTRACKED || code === '?' || code === '??';
+		// Una voce gia' relativa alla radice del progetto (es. sottocartella
+		// non tracciata) colora la riga radice.
+		if (!path) {
+			add('', untracked);
+			continue;
+		}
 		// Un percorso chiuso da `/` e' una cartella non tracciata intera: lo
 		// stato va sulla cartella, non su un file che non esiste.
 		const dirEntry = path.endsWith('/');
@@ -64,28 +78,14 @@ export function buildDirStatusMap(statuses: Record<string, string>): Map<string,
 		if (!trimmed) continue;
 		const slash = dirEntry ? trimmed.length : trimmed.lastIndexOf('/');
 		let current = slash < 0 ? '' : trimmed.slice(0, slash);
-		while (current) {
-			const entry = acc.get(current);
-			if (entry) {
-				entry.modified ||= !untracked;
-				entry.untracked ||= untracked;
-			} else {
-				acc.set(current, { modified: !untracked, untracked });
-			}
+		for (;;) {
+			add(current, untracked);
+			if (!current) break;
 			const parentSlash = current.lastIndexOf('/');
-			if (parentSlash < 0) break;
-			current = current.slice(0, parentSlash);
+			current = parentSlash < 0 ? '' : current.slice(0, parentSlash);
 		}
 		// La cartella non tracciata merita di comparire anche da sola.
-		if (dirEntry) {
-			const entry = acc.get(trimmed);
-			if (entry) {
-				entry.modified ||= !untracked;
-				entry.untracked ||= untracked;
-			} else {
-				acc.set(trimmed, { modified: !untracked, untracked });
-			}
-		}
+		if (dirEntry) add(trimmed, untracked);
 	}
 	const out = new Map<string, string>();
 	for (const [dir, entry] of acc) out.set(dir, entry.modified ? 'M' : UNTRACKED);

@@ -9,17 +9,22 @@
  */
 
 import { load, type Store } from '@tauri-apps/plugin-store';
-import { invoke, isTauri } from '#lib/backend/ipc.ts';
+import { emit, invoke, isTauri } from '#lib/backend/ipc.ts';
 import {
 	activeHistoryPaths,
 	hasRelinkScope,
 	isAbsoluteProjectPath,
+	movePathSettingEntry,
 	relinkPathKey,
 	relinkRecoversQueue,
+	renameExcludedPath,
+	type RelinkPathSettings,
 	type RelinkRecord,
 	type RelinkScopes
 } from './projectRelink.ts';
 import { normalizeProjectPath, projectStore, pathKey } from './projects.svelte.ts';
+import { settingsStore } from './settings.svelte.ts';
+import { FREE_MODELS_CHANGED_EVENT, type FreeModelsView } from '#lib/freeModels/types.ts';
 import { taskStore } from './tasks.svelte.ts';
 import { laneStore } from './lanes.svelte.ts';
 import { MAIN_LANE_ID, workspacePath, projectId as asProjectId } from '#lib/types/lanes.ts';
@@ -34,6 +39,15 @@ function validScopes(value: unknown): RelinkScopes {
 		history: record.history === true,
 		queue: record.queue === true
 	};
+}
+
+function parseMigratedSettings(value: unknown): RelinkPathSettings | undefined {
+	if (!value || typeof value !== 'object') return undefined;
+	const row = value as Record<string, unknown>;
+	const migrated: RelinkPathSettings = {};
+	if (row.freeModelsExcluded === true) migrated.freeModelsExcluded = true;
+	if (row.actionsProject === true) migrated.actionsProject = true;
+	return migrated.freeModelsExcluded || migrated.actionsProject ? migrated : undefined;
 }
 
 function parseRecords(value: unknown): RelinkRecord[] {
@@ -57,7 +71,8 @@ function parseRecords(value: unknown): RelinkRecord[] {
 			frozenTaskIds: Array.isArray(row.frozenTaskIds)
 				? row.frozenTaskIds.filter((id): id is string => typeof id === 'string')
 				: undefined,
-			freezePath: typeof row.freezePath === 'string' ? row.freezePath : null
+			freezePath: typeof row.freezePath === 'string' ? row.freezePath : null,
+			migratedSettings: parseMigratedSettings(row.migratedSettings)
 		});
 	}
 	return out;
@@ -163,6 +178,7 @@ class ProjectRelinkStore {
 		}
 		if (scopes.tile) {
 			projectStore.relinkProjectPath(project.id, newPath);
+			await this.migratePathSettings(record);
 			if (isTauri()) {
 				void this.syncMainLanePath(project.id, newPath).catch((error) => {
 					console.warn('Percorso della corsia principale non aggiornato:', error);
@@ -196,6 +212,7 @@ class ProjectRelinkStore {
 			) {
 				projectStore.relinkProjectPath(project.id, record.oldPath);
 				tileRestored = true;
+				await this.restorePathSettings(record);
 				if (isTauri()) {
 					void this.syncMainLanePath(project.id, record.oldPath).catch((error) => {
 						console.warn('Percorso della corsia principale non ripristinato:', error);
@@ -204,13 +221,82 @@ class ProjectRelinkStore {
 			}
 		}
 		if (record.scopes.queue) taskStore.removeQueueAlias(record.newPath, record.oldPath);
-		if (record.freezePath) taskStore.clearRelinkFreeze(record.freezePath);
+		if (record.freezePath) await taskStore.clearRelinkFreeze(record.freezePath);
 		this.records = this.records.map((candidate) =>
 			candidate.id === id ? { ...candidate, active: false } : candidate
 		);
 		await this.save();
 		await projectStore.checkMissingProjects();
 		return { record, tileRestored };
+	}
+
+	/**
+	 * Migra le impostazioni indicizzate per percorso (esclusione dai modelli
+	 * gratuiti, preferenze Actions) dal vecchio al nuovo percorso del progetto
+	 * e annota cosa spostare indietro con l'annullamento (GitHubCopies-07).
+	 */
+	private async migratePathSettings(record: RelinkRecord): Promise<void> {
+		const migrated: RelinkPathSettings = {};
+		const actions = movePathSettingEntry(
+			settingsStore.github.actionsProjects,
+			record.oldPath,
+			record.newPath
+		);
+		if (actions.changed) {
+			settingsStore.patchGithub({ actionsProjects: actions.entries });
+			migrated.actionsProject = true;
+		}
+		if (await this.moveFreeModelsExclusion(record.oldPath, record.newPath)) {
+			migrated.freeModelsExcluded = true;
+		}
+		if (migrated.actionsProject || migrated.freeModelsExcluded) {
+			record.migratedSettings = migrated;
+		}
+	}
+
+	/** Riporta indietro le impostazioni per percorso migrate dal ricollegamento. */
+	private async restorePathSettings(record: RelinkRecord): Promise<void> {
+		const migrated = record.migratedSettings;
+		if (!migrated) return;
+		if (migrated.actionsProject) {
+			const actions = movePathSettingEntry(
+				settingsStore.github.actionsProjects,
+				record.newPath,
+				record.oldPath
+			);
+			if (actions.changed) {
+				settingsStore.patchGithub({ actionsProjects: actions.entries });
+			}
+		}
+		if (migrated.freeModelsExcluded) {
+			await this.moveFreeModelsExclusion(record.newPath, record.oldPath);
+		}
+	}
+
+	/** Sposta l'eventuale esclusione dai modelli gratuiti fra due percorsi (FREE-023). */
+	private async moveFreeModelsExclusion(fromPath: string, toPath: string): Promise<boolean> {
+		if (!isTauri()) return false;
+		let view: FreeModelsView;
+		try {
+			view = await invoke<FreeModelsView>('free_models_state');
+		} catch (error) {
+			console.warn('Esclusione modelli gratuiti non letta per il ricollegamento:', error);
+			return false;
+		}
+		const renamed = renameExcludedPath(view.settings.excludedProjects, fromPath, toPath);
+		if (!renamed.changed) return false;
+		const settings = { ...view.settings, excludedProjects: renamed.excluded };
+		try {
+			const updated = await invoke<FreeModelsView>('free_models_set_settings', { settings });
+			// La scheda Gratuiti gia' aperta nello stesso momento riceve la vista nuova.
+			void emit(FREE_MODELS_CHANGED_EVENT, { view: updated, added: [], removed: [] }).catch((error) => {
+				console.warn('Vista modelli gratuiti non aggiornata dopo il ricollegamento:', error);
+			});
+			return true;
+		} catch (error) {
+			console.warn('Esclusione modelli gratuiti non migrata:', error);
+			return false;
+		}
 	}
 
 	private async syncMainLanePath(projectId: string, nextPath: string): Promise<void> {

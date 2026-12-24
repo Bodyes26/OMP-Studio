@@ -9,6 +9,8 @@ use parking_lot::Mutex;
 #[cfg(target_os = "windows")]
 use std::collections::HashMap;
 #[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
 use std::sync::LazyLock;
 #[cfg(target_os = "windows")]
 use tauri::Emitter;
@@ -23,6 +25,34 @@ use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
 #[cfg(target_os = "windows")]
 pub const TOAST_TAG: &str = "alert";
+
+/// File delle notifiche di progetto: dopo un riavvio permette di riconoscere
+/// ancora quali avvisi erano domande (CPN-004).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn notifications_store_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("project-notifications.json"))
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn read_notifications_store(app: &AppHandle) -> Option<String> {
+    let path = notifications_store_path(app)?;
+    std::fs::read_to_string(path).ok()
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn write_notifications_store(app: &AppHandle, raw: String) {
+    let Some(path) = notifications_store_path(app) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, raw);
+}
 
 #[cfg(target_os = "windows")]
 pub fn project_to_group(project_id: &str) -> String {
@@ -114,6 +144,33 @@ static MANAGER: LazyLock<Mutex<WindowsNotificationManager>> = LazyLock::new(|| {
         active_toasts: HashMap::new(),
     })
 });
+
+/// Ultimo avviso notificato per progetto (`true` se domanda), anche fra un
+/// riavvio e l'altro: serve a ritirare le domande gia' chiuse.
+#[cfg(target_os = "windows")]
+static PERSISTED_QUESTIONS: LazyLock<Mutex<HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[cfg(target_os = "windows")]
+static PERSISTED_QUESTIONS_LOADED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+fn hydrate_persisted_questions(app: &AppHandle) {
+    if PERSISTED_QUESTIONS_LOADED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let loaded = read_notifications_store(app)
+        .and_then(|raw| serde_json::from_str::<HashMap<String, bool>>(&raw).ok())
+        .unwrap_or_default();
+    *PERSISTED_QUESTIONS.lock() = loaded;
+}
+
+#[cfg(target_os = "windows")]
+fn persist_questions(app: &AppHandle) {
+    let Ok(raw) = serde_json::to_string(&*PERSISTED_QUESTIONS.lock()) else {
+        return;
+    };
+    write_notifications_store(app, raw);
+}
 
 #[cfg(target_os = "windows")]
 fn show_toast_native(
@@ -212,6 +269,7 @@ pub fn send_project_notification(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        hydrate_persisted_questions(&app);
         let mut manager = MANAGER.lock();
         if !test && !allow_focused && is_main_window_focused(&app) {
             return Ok(());
@@ -238,13 +296,16 @@ pub fn send_project_notification(
         };
 
         let toast = show_toast_native(&aumid, &project_id, &title, &body, silent, on_activate)?;
-        manager.active_toasts.insert(project_id, (toast, question));
+        manager.active_toasts.insert(project_id.clone(), (toast, question));
+        PERSISTED_QUESTIONS.lock().insert(project_id, question);
+        drop(manager);
+        persist_questions(&app);
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (silent, test, allow_focused);
-        macos::send(&app, project_id, title, body, question)
+        let _ = (test, allow_focused);
+        macos::send(&app, project_id, title, body, silent, question)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -265,20 +326,33 @@ pub fn dismiss_project_notifications(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        hydrate_persisted_questions(&app);
         let mut manager = MANAGER.lock();
         // Un progetto ha un solo toast: se nel frattempo un altro avviso ha
-        // sostituito la domanda, quello resta.
-        if questions_only && !matches!(manager.active_toasts.get(&project_id), Some((_, true))) {
+        // sostituito la domanda, quello resta. Dopo un riavvio la mappa dei
+        // toast vivi e' vuota: l'ultimo tipo notificato viene dal file.
+        let active_is_question = manager.active_toasts.get(&project_id).map(|(_, question)| *question);
+        let was_question = match active_is_question {
+            Some(value) => value,
+            None => PERSISTED_QUESTIONS
+                .lock()
+                .get(&project_id)
+                .copied()
+                .unwrap_or(false),
+        };
+        if questions_only && !was_question {
             return Ok(());
         }
         let aumid = get_aumid(&app)?;
         let active = manager.active_toasts.remove(&project_id);
+        PERSISTED_QUESTIONS.lock().remove(&project_id);
+        drop(manager);
+        persist_questions(&app);
         hide_and_clear_toast_native(&aumid, &project_id, active.as_ref().map(|(toast, _)| toast))
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = app;
-        macos::dismiss(&project_id, questions_only);
+        macos::dismiss(&app, &project_id, questions_only);
         Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -293,16 +367,19 @@ pub fn dismiss_project_notifications(
 }
 
 /// Su macOS l'invio resta quello del plugin, che assegna da se' un id casuale:
-/// il ritiro ritrova l'avviso nel centro notifiche per titolo e testo.
+/// il ritiro ritrova l'avviso nel centro notifiche per titolo e testo. Gli
+/// avvisi noti vengono anche salvati su disco, cosi' dopo un riavvio le domande
+/// gia' chiuse si possono ritirare.
 #[cfg(target_os = "macos")]
 mod macos {
     use parking_lot::Mutex;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::LazyLock;
     use tauri::AppHandle;
     use tauri_plugin_notification::NotificationExt;
 
-    #[derive(Clone, PartialEq, Debug)]
+    #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
     pub(super) struct Sent {
         pub title: String,
         pub body: String,
@@ -313,26 +390,61 @@ mod macos {
     const MAX_SENT: usize = 20;
     static SENT: LazyLock<Mutex<HashMap<String, Vec<Sent>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
+    static SENT_LOADED: AtomicBool = AtomicBool::new(false);
+
+    fn hydrate(app: &AppHandle) {
+        if SENT_LOADED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(raw) = super::read_notifications_store(app) else {
+            return;
+        };
+        if let Ok(loaded) = serde_json::from_str::<HashMap<String, Vec<Sent>>>(&raw) {
+            *SENT.lock() = loaded;
+        }
+    }
+
+    fn persist(app: &AppHandle) {
+        if let Ok(raw) = serde_json::to_string(&*SENT.lock()) {
+            super::write_notifications_store(app, raw);
+        }
+    }
+
+    /// Il suono di sistema segue l'impostazione «Segnale sonoro».
+    pub(super) fn sound_name(silent: bool) -> Option<&'static str> {
+        if silent {
+            None
+        } else {
+            Some("NSUserNotificationDefaultSoundName")
+        }
+    }
 
     pub(super) fn send(
         app: &AppHandle,
         project_id: String,
         title: String,
         body: String,
+        silent: bool,
         question: bool,
     ) -> Result<(), String> {
-        app.notification()
+        hydrate(app);
+        let mut builder = app
+            .notification()
             .builder()
             .title(&title)
-            .body(&body)
-            .show()
-            .map_err(|e| e.to_string())?;
+            .body(&body);
+        if let Some(sound) = sound_name(silent) {
+            builder = builder.sound(sound);
+        }
+        builder.show().map_err(|e| e.to_string())?;
         let mut sent = SENT.lock();
         let list = sent.entry(project_id).or_default();
         if list.len() >= MAX_SENT {
             list.remove(0);
         }
         list.push(Sent { title, body, question });
+        drop(sent);
+        persist(app);
         Ok(())
     }
 
@@ -345,14 +457,17 @@ mod macos {
         gone
     }
 
-    pub(super) fn dismiss(project_id: &str, questions_only: bool) {
-        let gone = SENT
-            .lock()
-            .get_mut(project_id)
-            .map(|list| take(list, questions_only))
-            .unwrap_or_default();
+    pub(super) fn dismiss(app: &AppHandle, project_id: &str, questions_only: bool) {
+        hydrate(app);
+        let gone = {
+            let mut sent = SENT.lock();
+            sent.get_mut(project_id)
+                .map(|list| take(list, questions_only))
+                .unwrap_or_default()
+        };
         if !gone.is_empty() {
             remove_delivered(gone);
+            persist(app);
         }
     }
 
@@ -387,6 +502,12 @@ mod macos {
             assert_eq!(list, vec![sent("git", false), sent("done", false)]);
             assert_eq!(take(&mut list, false).len(), 2);
             assert!(list.is_empty());
+        }
+
+        #[test]
+        fn sound_follows_the_notification_setting() {
+            assert_eq!(sound_name(true), None);
+            assert_eq!(sound_name(false), Some("NSUserNotificationDefaultSoundName"));
         }
     }
 }

@@ -37,6 +37,7 @@ import {
 	type PhotoEditSession
 } from '../src/lib/agent/photoEditor.svelte.ts';
 import type { ComposerAttachment } from '../src/lib/agent/components/AttachmentThumb.svelte';
+import type { ImageContent } from '../src/lib/agent/wire.ts';
 
 const ATTACHMENT: ComposerAttachment = {
 	id: 'img-1',
@@ -308,18 +309,52 @@ describe('foto: sessione, numerazione, undo e censura', () => {
 	});
 
 	it('la copia censurata non porta il percorso sorgente, quella normale si', () => {
-		const flat = { dataUrl: 'data:image/png;base64,AAAA', width: 10, height: 10 };
-		const censored = buildUpdatedPhotoAttachment(ATTACHMENT, flat, true);
+		const prepared: ImageContent = { type: 'image', data: 'AAAA', mimeType: 'image/png' };
+		const censored = buildUpdatedPhotoAttachment(ATTACHMENT, prepared, true);
 		assert.equal(Object.hasOwn(censored, 'path'), false, 'nessun percorso della sorgente censurata');
 		assert.equal(censored.id, ATTACHMENT.id);
 		assert.equal(censored.name, ATTACHMENT.name);
 		assert.equal(censored.mimeType, 'image/png');
 		assert.equal(censored.base64, 'AAAA');
-		assert.equal(censored.url, flat.dataUrl);
+		assert.equal(censored.url, 'data:image/png;base64,AAAA');
 		assert.equal(censored.size, 3);
 
-		const normal = buildUpdatedPhotoAttachment(ATTACHMENT, flat, false);
+		const normal = buildUpdatedPhotoAttachment(ATTACHMENT, prepared, false);
 		assert.equal(normal.path, ATTACHMENT.path);
+	});
+
+	it('non riassegna un numero ancora citato nel testo del composer', () => {
+		const s = seedSession();
+		// Un richiamo #1 gia' scritto non viene occupato dal nuovo punto.
+		photoEditor.syncComposerText(`vedi ${formatPhotoMention('schermata app.png', 1)}`);
+		const p1 = photoEditor.addAnnotation('point', { x: 0.2, y: 0.2 })!;
+		assert.equal(p1.kind === 'point' && p1.n, 2);
+
+		// Cancellato il punto, il testo cita #2: il primo numero libero e' 1,
+		// il secondo salta il 2 ancora richiamato.
+		photoEditor.syncComposerText(`vedi ${formatPhotoMention('schermata app.png', 2)}`);
+		photoEditor.removeAnnotation(p1.id);
+		const a = photoEditor.addAnnotation('point', { x: 0.3, y: 0.3 })!;
+		assert.equal(a.kind === 'point' && a.n, 1);
+		const b = photoEditor.addAnnotation('point', { x: 0.4, y: 0.4 })!;
+		assert.equal(b.kind === 'point' && b.n, 3);
+		assert.equal(s.nextN, 4);
+	});
+
+	it('blocca le modifiche mentre il salvataggio e in corso', async () => {
+		const s = seedSession();
+		const black = photoEditor.addAnnotation('blackout', { x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 })!;
+		// save() segna `saving` prima del primo await: in Node il rendering fallisce
+		// ma il blocco delle mutazioni deve valere gia' da quel momento.
+		const pending = photoEditor.save();
+		assert.equal(photoEditor.saving, true);
+		assert.equal(photoEditor.removeAnnotation(black.id), false);
+		assert.equal(photoEditor.addAnnotation('point', { x: 0.5, y: 0.5 }), null);
+		assert.equal(photoEditor.applyCrop({ x: 0, y: 0, width: 0.5, height: 0.5 }), false);
+		assert.equal(photoEditor.undo(), false);
+		await pending;
+		assert.equal(photoEditor.saving, false);
+		assert.equal(s.annotations.length, 1, 'la censura resta nella sessione');
 	});
 
 	it('espone i richiami numerati per palette e trascinamento', () => {

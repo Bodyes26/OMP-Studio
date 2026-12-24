@@ -128,6 +128,34 @@ const touchedCache = new WeakMap<readonly TranscriptEntry[], { key: string; valu
 let commitRevision = 0;
 let symbolRevision = 0;
 const EMPTY_FILES: readonly string[] = [];
+const sourceListeners = new Set<() => void>();
+
+/** Avvisa chi ha la palette aperta che sono arrivate letture in sottofondo. */
+export function subscribeReferencePaletteSources(listener: () => void): () => void {
+	sourceListeners.add(listener);
+	return () => {
+		sourceListeners.delete(listener);
+	};
+}
+
+function notifyReferenceSources(): void {
+	for (const listener of [...sourceListeners]) {
+		try {
+			listener();
+		} catch {
+			// Un consumatore non deve impedire l'aggiornamento degli altri.
+		}
+	}
+}
+
+/** Punti e aree della foto aperta, richiamabili dalla palette `@` (CMP-048). */
+export interface PhotoReferenceTarget {
+	id: string;
+	n: number;
+	kind: 'point' | 'rect' | 'ellipse';
+	text: string;
+	wire: string;
+}
 
 // Identita' stabile di un oggetto (array di file, overview, voci): WeakMap
 // non trattiene nulla e distingue due elenchi con lo stesso contenuto.
@@ -386,11 +414,13 @@ function recentCommits(projectPath: string, machine: MachineId, refresh = true):
 			.then((list) => {
 				commitCache.set(key, { value: Array.isArray(list) ? list : [], at: Date.now() });
 				commitRevision += 1;
+				notifyReferenceSources();
 			})
 			.catch(() => {
 				// Un progetto non Git o irraggiungibile non tiene in vita il fallimento per sempre.
 				commitCache.set(key, { value: [], at: Date.now() });
 				commitRevision += 1;
+				notifyReferenceSources();
 			})
 			.finally(() => {
 				commitInflight.delete(key);
@@ -503,11 +533,13 @@ function cachedSourceSymbols(
 					content && content.length <= MAX_SOURCE_CHARS ? extractSymbolsFromSource(rel, content) : [];
 				symbolCache.set(key, { value: symbols, at: Date.now() });
 				symbolRevision += 1;
+				notifyReferenceSources();
 			})
 			.catch(() => {
 				// File leggibile solo dall'editor o sparito: nessun simbolo, ma niente ritentativi a raffica.
 				symbolCache.set(key, { value: [], at: Date.now() });
 				symbolRevision += 1;
+				notifyReferenceSources();
 			})
 			.finally(() => {
 				symbolInflight.delete(key);
@@ -1151,38 +1183,69 @@ function cachedGroup(
 }
 
 function prefetchContext(context: ReferenceContext): Promise<void> {
+	const tasks: Promise<unknown>[] = [];
 	const files = context.workspacePath
 		? loadProjectFiles(context.workspacePath, context.machine)
 		: Promise.resolve<string[]>([]);
-	if (context.workspacePath) {
-		recentCommits(context.workspacePath, context.machine, true);
-		for (const rel of context.openFiles.slice(0, MAX_OPEN_FILES_FOR_SYMBOLS)) {
-			cachedSourceSymbols(context.workspacePath, context.machine, rel, true);
-		}
-	}
-	if (context.project) branchStore.ensure(context.project);
-	return files.then(
+	tasks.push(files.then(
 		() => undefined,
 		() => undefined
-	);
+	));
+	if (context.workspacePath) {
+		recentCommits(context.workspacePath, context.machine, true);
+		const commitWait = commitInflight.get(`${context.machine}::${context.workspacePath}`);
+		if (commitWait) tasks.push(commitWait);
+		for (const rel of context.openFiles.slice(0, MAX_OPEN_FILES_FOR_SYMBOLS)) {
+			cachedSourceSymbols(context.workspacePath, context.machine, rel, true);
+			const symbolWait = symbolInflight.get(
+				`${context.machine}::${comparablePath(context.workspacePath)}::${rel}`
+			);
+			if (symbolWait) tasks.push(symbolWait);
+		}
+	}
+	if (context.project) {
+		branchStore.ensure(context.project);
+		const entry = branchStore.entryFor(context.project);
+		// Il caricamento e' gia' partito in modo condiviso: si attende quello,
+		// senza rilanciare una lettura dopo un errore.
+		if (entry?.loading) tasks.push(branchStore.refresh(context.project, false));
+	}
+	return Promise.all(tasks).then(() => undefined);
 }
 
 /**
- * Rinnova in sottofondo lo scaduto quando la palette si apre: files, commit e
- * simboli non devono ripartire a ogni pausa di digitazione. La promessa si
- * chiude quando la lettura dei file termina e dice se il catalogo in cache e'
- * cambiato, cosi' chi ha la palette aperta puo' ripubblicarlo.
+ * Rinnova in sottofondo lo scaduto quando la palette si apre: files, commit,
+ * simboli e rami non devono ripartire a ogni pausa di digitazione. La promessa
+ * si chiude quando anche le letture in sottofondo sono arrivate e dice se
+ * qualche sorgente e' cambiata, cosi' chi ha la palette aperta puo' ripubblicarla.
  */
 export function prefetchReferencePalette(session: ReferenceScope): Promise<boolean> {
 	const context = referenceContext(session);
-	const before = context.workspacePath
+	const beforeFiles = context.workspacePath
 		? cachedProjectFiles(context.workspacePath, context.machine)
 		: null;
+	const beforeCommits = commitRevision;
+	const beforeSymbols = symbolRevision;
+	const beforeBranch = context.project ? objectStamp(branchStore.overviewFor(context.project)) : 0;
 	return prefetchContext(context).then(() => {
-		if (!context.workspacePath || !before) return false;
-		const after = cachedProjectFiles(context.workspacePath, context.machine);
-		return after !== null && after !== before;
+		const afterFiles = context.workspacePath
+			? cachedProjectFiles(context.workspacePath, context.machine)
+			: null;
+		const filesChanged = beforeFiles !== null && afterFiles !== null && afterFiles !== beforeFiles;
+		const branchAfter = context.project ? objectStamp(branchStore.overviewFor(context.project)) : 0;
+		return (
+			filesChanged ||
+			commitRevision !== beforeCommits ||
+			symbolRevision !== beforeSymbols ||
+			branchAfter !== beforeBranch
+		);
 	});
+}
+
+/** Identita' dell'overview dei rami per la sessione: cambia quando arriva la lettura. */
+export function referenceBranchToken(session: ReferenceScope): number {
+	const context = referenceContext(session);
+	return context.project ? objectStamp(branchStore.overviewFor(context.project)) : 0;
 }
 
 /**
@@ -1195,9 +1258,10 @@ export async function referenceSuggestions(
 	session: ReferenceScope,
 	query: string,
 	attachments: ComposerAttachment[],
-	options?: { refresh?: boolean }
+	options?: { refresh?: boolean; photoTargets?: readonly PhotoReferenceTarget[] }
 ): Promise<SuggestionItem[]> {
 	const refresh = options?.refresh ?? true;
+	const photoTargets = options?.photoTargets ?? [];
 	const context = referenceContext(session);
 	if (refresh) void prefetchContext(context);
 	let files: readonly string[];
@@ -1211,6 +1275,27 @@ export async function referenceSuggestions(
 	const projectRevision = currentProjectRevision();
 	const taskRevision = currentTaskRevision();
 	const attachmentsKey = attachmentsFingerprint(attachments ?? []);
+	const photoKey = photoTargets
+		.map((target) => `${target.id}\u0001${target.n}\u0001${target.text}\u0001${target.wire}`)
+		.join('\u0002');
+	const photoCandidates: ReferenceCandidate[] = photoTargets.map((target, index) => {
+		const kindLabel =
+			target.kind === 'point'
+				? m.photo_kind_point()
+				: target.kind === 'rect'
+					? m.photo_kind_rect()
+					: m.photo_kind_ellipse();
+		const label = target.text ? `${kindLabel} ${target.n} · ${target.text}` : `${kindLabel} ${target.n}`;
+		return {
+			category: 'attachment' as const,
+			id: `photo:${target.id}`,
+			label,
+			wire: target.wire,
+			hint: target.wire,
+			order: index - photoTargets.length,
+			search: `${label} ${target.wire}`
+		};
+	});
 	const locale = i18n.locale;
 	const workspaceKey = `${context.workspacePath}\u0001${context.machine}`;
 	const branchOverview = context.project ? branchStore.overviewFor(context.project) : null;
@@ -1225,7 +1310,7 @@ export async function referenceSuggestions(
 	const messageKey = `${locale}|${context.sessionId}|${revisions.message}`;
 	const toolKey = `${locale}|${context.sessionId}|${revisions.tool}`;
 	const commitKey = `${locale}|${workspaceKey}|${commitRevision}`;
-	const attachmentKey = `${locale}|${attachmentsKey}`;
+	const attachmentKey = `${locale}|${attachmentsKey}|${photoKey}`;
 	const projectKey = `${locale}|${projectRevision}`;
 	const previewKey = `${locale}|${context.sessionId}|${revisions.tool}`;
 
@@ -1259,9 +1344,10 @@ export async function referenceSuggestions(
 				context.workspacePath ? recentCommits(context.workspacePath, context.machine, refresh) : []
 			)
 		),
-		attachment: cachedGroup(session, 'attachment', attachmentKey, () =>
-			collectAttachmentCandidates(attachments ?? [])
-		),
+		attachment: cachedGroup(session, 'attachment', attachmentKey, () => [
+			...photoCandidates,
+			...collectAttachmentCandidates(attachments ?? [])
+		]),
 		project: cachedGroup(session, 'project', projectKey, () => collectProjectCandidates()),
 		preview: cachedGroup(session, 'preview', previewKey, () =>
 			collectPreviewCandidates(context.entries, context.sessionId)

@@ -157,6 +157,15 @@ describe('Azione primaria della colonna Git', () => {
 		);
 	});
 
+	it('PR aperta con check non leggibili: la primaria non propone il merge', () => {
+		assert.deepEqual(
+			primaryAction(
+				state({ pr: pr({ checks: { state: 'unknown', total: 0, passed: 0, failed: 0, pending: 0, items: [] } }) })
+			),
+			{ kind: 'none', reason: 'checks_unknown' }
+		);
+	});
+
 	it('PR aperta con modifiche richieste: non si unisce', () => {
 		assert.deepEqual(primaryAction(state({ pr: pr({ reviewDecision: 'changes_requested' }) })), {
 			kind: 'merge_pr',

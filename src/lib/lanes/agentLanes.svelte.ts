@@ -948,15 +948,22 @@ class AgentLaneService {
 				details: { ...base, esito: 'scartata' }
 			};
 		}
-		if (outcome.kind === 'unintegrated' || outcome.kind === 'processes-active') {
-			// Commit arrivati nel frattempo o processi vivi: decide l'utente nello stesso dialogo della GUI.
+		if (
+			outcome.kind === 'unintegrated' ||
+			outcome.kind === 'processes-active' ||
+			outcome.kind === 'ignored-files'
+		) {
+			// Commit arrivati nel frattempo, processi vivi o file ignorati:
+			// decide l'utente nello stesso dialogo della GUI.
 			this.requestDelete(project.id, lane.laneId);
 			return {
 				ok: true,
 				text:
 					outcome.kind === 'unintegrated'
 						? m.l10n_state_lane_delete_confirm_dirty({ id: lane.laneId })
-						: m.l10n_state_lane_delete_confirm_processes({ id: lane.laneId }),
+						: outcome.kind === 'processes-active'
+							? m.l10n_state_lane_delete_confirm_processes({ id: lane.laneId })
+							: m.l10n_state_lane_delete_confirm_ignored({ id: lane.laneId }),
 				details: { ...base, esito: 'conferma_utente' }
 			};
 		}
