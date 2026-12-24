@@ -1810,7 +1810,7 @@ mod tests {
         std::fs::write(nested.join("x.txt"), "x\n").unwrap();
         std::fs::write(root.join("da-rinominare.txt"), "1\n2\n3\n4\n5\n").unwrap();
         git(&root, &["add", "da-rinominare.txt"]);
-        git(&root, &["commit", "-qm", "base"]);
+        git(&root, &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-qm", "base"]);
         git(&root, &["mv", "da-rinominare.txt", "rinominato.txt"]);
 
         for dir in [root.clone(), root.join("nuova")] {
