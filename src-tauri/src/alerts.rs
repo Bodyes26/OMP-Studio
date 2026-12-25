@@ -230,7 +230,7 @@ fn win_set_overlay_icon(window: &WebviewWindow, _count: u32) {
             if hr >= 0 && !obj.is_null() {
                 let vtable = *(obj as *mut *mut ITaskbarList3Vtbl);
                 let _ = ((*vtable).HrInit)(obj);
-                let desc = wide(&crate::tr!("Attenzione", "Attention"));
+                let desc = wide(crate::tr!("Attenzione", "Attention"));
                 let _ = ((*vtable).SetOverlayIcon)(
                     obj,
                     hwnd_raw.0 as HWND,

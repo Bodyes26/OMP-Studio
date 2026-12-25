@@ -1366,8 +1366,6 @@ mod tests {
         );
     }
 
-    #[test]
-
     #[cfg(target_os = "windows")]
     #[test]
     fn cmd_start_preserva_percorsi_quotati_e_metacaratteri() {

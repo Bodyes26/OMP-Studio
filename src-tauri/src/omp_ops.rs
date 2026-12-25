@@ -2016,7 +2016,7 @@ fn sessions_list_sync(
         if let Ok(mut stmt) = conn.prepare(
             "SELECT session_id, prompt, MIN(created_at) as created_at 
              FROM history 
-             WHERE (cwd = ?1 OR cwd = ?2 OR replace(lower(cwd), '\\', '/') = ?3) AND prompt NOT LIKE '/%' 
+             WHERE (cwd = ?1 OR cwd = ?2 OR replace(lower(cwd), '\\', '/') = ?3) AND prompt NOT LIKE '/%'
              GROUP BY session_id 
              ORDER BY created_at DESC 
              LIMIT 50",
@@ -2104,7 +2104,7 @@ fn sessions_search_sync(
                 "SELECT h.session_id, h.prompt, h.created_at 
                  FROM history_fts f 
                  JOIN history h ON f.rowid = h.id 
-                 WHERE history_fts MATCH ?1 AND (h.cwd = ?2 OR h.cwd = ?3 OR replace(lower(h.cwd), '\\', '/') = ?4) 
+                 WHERE history_fts MATCH ?1 AND (h.cwd = ?2 OR h.cwd = ?3 OR replace(lower(h.cwd), '\\', '/') = ?4)
                  GROUP BY h.session_id 
                  ORDER BY h.created_at DESC LIMIT 50"
             } else {
