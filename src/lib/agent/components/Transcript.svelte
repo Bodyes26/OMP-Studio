@@ -35,6 +35,9 @@
 	import { locateQuote, type ReviewEvidence, type ReviewPoint, type TodoGaps } from '../turnReview';
 	import { agentUiHooks, setBrowserTurnContext } from '../ui-context';
 	import CompactionRow from './CompactionRow.svelte';
+	import TurnRule from './TurnRule.svelte';
+	import CharWave from '#lib/ui/CharWave.svelte';
+	import GhostText from '#lib/ui/GhostText.svelte';
 	import NoticeRow from './NoticeRow.svelte';
 	import RetryRow from './RetryRow.svelte';
 	import { TurnSpeed } from '../turnStats';
@@ -1065,6 +1068,7 @@
 				class:system-tight={kind === 'system' && prevKind === 'system'}
 				in:chatReveal={{ duration: disableAnimations || historyStart !== null || !visible ? 0 : 210 }}
 			>
+				{#if kind === 'user'}<TurnRule at={item.kind === 'single' && item.entry.kind === 'user' ? item.entry.messageTs : undefined} seed={i} />{/if}
 				{#if item.kind === 'tool-group'}
 					<ToolGroup entries={item.entries} activeAssistantId={session.activeAssistantId}
 						liveTurn={historyStart === null && session.isStreaming && i === displayItems.length - 1} />
@@ -1196,8 +1200,8 @@
 			>
 				{#each PENDING_WIDTHS.slice(0, historyPending.rows) as widths, i (i)}
 					<div class="pending-row" aria-hidden="true">
-						<div class="ghost-line" style:width={widths[0]}></div>
-						<div class="ghost-line" style:width={widths[1]}></div>
+						<GhostText width={widths[0]} seed={i * 2} />
+						<GhostText width={widths[1]} seed={i * 2 + 1} />
 					</div>
 				{/each}
 				<span class="pending-label">{historyPending.label}</span>
@@ -1224,7 +1228,8 @@
 		</div>
 	{:else if showInTurnIdle}
 		<div class="agent-activity in-turn-idle rv-blur" role="status" aria-live="polite">
-			<span class="text-shimmer">{m.chat_v2_thinking_streaming()}</span>
+			<CharWave active={visible} />
+			<span>{m.chat_v2_thinking_streaming()}</span>
 		</div>
 	{:else if session.backgroundPending}
 		<BackgroundWait jobs={session.backgroundJobs} />
@@ -1304,7 +1309,7 @@
 		align-items: center;
 		gap: var(--space-2);
 		width: fit-content;
-		padding: var(--space-1) var(--space-2);
+		min-height: 26px;
 	}
 
 	.agent-activity.in-turn-idle {

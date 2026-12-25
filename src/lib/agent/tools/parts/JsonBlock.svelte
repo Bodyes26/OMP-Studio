@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconChevronRight } from '#lib/icons.ts';
+	import { IconChevronRight, IconFileBraces } from '#lib/icons.ts';
+	import ContentCard from '../../components/ContentCard.svelte';
 	// JSON pieghevole: il ripiego quando non c'e' niente di meglio da dire su
 	// un payload. Usato da `Generic` e dai renderer per gli argomenti che non
 	// hanno una forma propria.
@@ -73,38 +74,39 @@
 </script>
 
 {#if hasContent}
-	<details bind:open>
-		<summary>
-			<span class="chevron" aria-hidden="true"><IconChevronRight /></span>
-			<span>{labelText} · {m.chat_lines_count({ count: lineCount })}</span>
-		</summary>
+	<ContentCard icon={IconFileBraces}>
+		{#snippet heading()}
+			<button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>
+				<span class="chevron" class:open aria-hidden="true"><IconChevronRight /></span>
+				<span>{labelText} · {m.chat_lines_count({ count: lineCount })}</span>
+			</button>
+		{/snippet}
 		{#if open}
 			<pre>{text}</pre>
 		{/if}
-	</details>
+	</ContentCard>
 {/if}
 
 <style>
-	details {
-		min-width: 0;
-	}
-
-	summary {
+	.toggle {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-1);
+		min-width: 0;
+		padding: 4px 0;
+		background: none;
+		border: 0;
 		font-family: var(--font-ui);
 		font-size: var(--text-caption);
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		cursor: pointer;
-		list-style: none;
 		user-select: none;
 		font-variant-numeric: tabular-nums;
 		transition: color var(--dur-fast) var(--ease-out);
 	}
 
-	summary::-webkit-details-marker {
-		display: none;
+	.toggle:hover {
+		color: var(--ink);
 	}
 
 	.chevron {
@@ -114,16 +116,13 @@
 		transition: transform var(--dur-fast) var(--ease-out);
 	}
 
-	details[open] .chevron {
+	.chevron.open {
 		transform: rotate(90deg);
 	}
 
-	summary:hover {
-		color: var(--ink);
-	}
 	pre {
-		margin: var(--space-1) 0 0;
-		padding: var(--space-1) var(--space-2);
+		margin: 0;
+		padding: 11px 12px;
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
 		color: var(--ink-muted);

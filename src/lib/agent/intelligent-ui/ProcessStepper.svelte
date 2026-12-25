@@ -2,7 +2,7 @@
   ProcessStepper.svelte — Intelligent UI: Visualizzatore a fasi / passi operativi per piani e checklist.
 -->
 <script lang="ts">
-	import { IconCheck, IconChevronDown } from '../../icons';
+	import { IconChevronDown, IconStatusDone, IconStatusPending, IconStatusRunning } from '../../icons';
 	import { m } from '../../paraglide/messages.js';
 
 	export interface StepItem {
@@ -20,6 +20,14 @@
 		currentStep?: number;
 	} = $props();
 
+	function statusLabel(status: NonNullable<StepItem['status']>): string {
+		return status === 'done'
+			? m.l10n_intui_step_done()
+			: status === 'current'
+				? m.l10n_intui_step_current()
+				: m.l10n_intui_step_pending();
+	}
+
 	let expandedSteps = $state<Record<number, boolean>>({});
 
 	function toggleStep(idx: number) {
@@ -36,11 +44,13 @@
 			<div class="step-item step-{status}">
 				<div class="step-line" class:hide={idx === steps.length - 1}></div>
 
-				<div class="step-indicator">
+				<div class="step-indicator" role="img" aria-label={statusLabel(status)} title={statusLabel(status)}>
 					{#if status === 'done'}
-						<IconCheck />
+						<IconStatusDone />
+					{:else if status === 'current'}
+						<IconStatusRunning />
 					{:else}
-						<span>{idx + 1}</span>
+						<IconStatusPending />
 					{/if}
 				</div>
 
@@ -78,35 +88,29 @@
 <style>
 	.stepper-card {
 		margin: var(--space-3) 0;
-		padding: var(--space-3);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
-		background: var(--bg-base);
-		/* Container query per layout e target di tocco su colonna chat stretta */
+		/* Container query per i target di tocco su colonna chat stretta */
 		container-type: inline-size;
 	}
 
 	.stepper-list {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-2);
 	}
 
 	.step-item {
 		display: flex;
-		align-items: flex-start;
+		align-items: stretch;
 		gap: var(--space-3);
 		position: relative;
 	}
 
 	.step-line {
 		position: absolute;
-		left: 12px;
-		top: 26px;
-		bottom: -12px;
-		width: 2px;
-		background: var(--line);
-		z-index: 0;
+		left: 6px;
+		top: 19px;
+		bottom: -3px;
+		width: 1px;
+		background: var(--line-strong);
 	}
 
 	.step-line.hide {
@@ -114,49 +118,28 @@
 	}
 
 	.step-indicator {
-		width: 26px;
-		height: 26px;
-		border-radius: 50%;
-		display: inline-grid;
-		place-items: center;
-		flex-shrink: 0;
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		z-index: 1;
+		display: flex;
+		justify-content: center;
+		align-items: flex-start;
+		width: 13px;
+		flex: none;
+		padding-top: 4px;
 		--icon-size: 13px;
-		border: 2px solid var(--line);
-		background: var(--bg-raised);
-		color: var(--ink-muted);
-		transition: var(--transition-control);
+		color: var(--ink-faint);
 	}
 
 	.step-done .step-indicator {
-		background: var(--success);
-		border-color: var(--success);
-		/* Il glifo sopra --success segue il tema: su temi chiari il verde e' scuro
-		   e il bianco fisso restava a contrasto scarso. */
-		color: var(--on-success);
-	}
-	.step-done .step-line {
-		background: var(--success);
+		color: var(--success);
 	}
 
 	.step-current .step-indicator {
-		background: var(--brand);
-		border-color: var(--brand);
-		color: var(--on-brand);
-		box-shadow: 0 0 0 3px color-mix(in oklch, var(--brand) 20%, transparent);
-	}
-
-	.step-pending .step-indicator {
-		opacity: 0.6;
+		color: var(--brand-ink);
 	}
 
 	.step-main {
 		flex: 1;
 		min-width: 0;
-		padding-top: 3px;
+		padding-bottom: 12px;
 	}
 
 	.step-header {
@@ -168,8 +151,9 @@
 	}
 
 	.step-title {
-		font-size: var(--text-label);
-		font-weight: 600;
+		font-size: var(--text-md);
+		line-height: 22px;
+		font-weight: 550;
 		color: var(--ink);
 		overflow-wrap: anywhere;
 		word-break: break-word;
@@ -177,7 +161,6 @@
 
 	.step-pending .step-title {
 		color: var(--ink-muted);
-		font-weight: 500;
 	}
 
 	.expand-arrow {
@@ -193,51 +176,39 @@
 	}
 
 	.step-desc {
-		margin-top: 4px;
 		font-size: var(--text-body);
 		color: var(--ink-muted);
 		line-height: 1.45;
-		padding: 6px 10px;
-		background: var(--bg-raised);
-		border-radius: var(--radius-sm);
 		overflow-wrap: anywhere;
 		word-break: break-word;
 	}
 
-	/* Su schermi touch o colonne chat strette target di tocco >=44px */
+	/* Su touch screen o colonne chat strette target di tocco >=44px */
 	@media (pointer: coarse) {
 		.step-header {
 			min-height: 44px;
 		}
 
 		.step-indicator {
-			margin-top: 9px;
+			padding-top: 15px;
 		}
 
 		.step-line {
-			top: 35px;
+			top: 30px;
 		}
 	}
 
 	@container (max-width: 480px) {
-		.stepper-card {
-			padding: 10px;
-		}
-
-		.step-item {
-			gap: var(--space-2);
-		}
-
 		.step-header {
 			min-height: 44px;
 		}
 
 		.step-indicator {
-			margin-top: 9px;
+			padding-top: 15px;
 		}
 
 		.step-line {
-			top: 35px;
+			top: 30px;
 		}
 	}
 </style>

@@ -27,7 +27,7 @@
 		onChange
 	}: SliderProps = $props();
 
-	// Traccia da 20 px e cursore da 22 px: il disco sporge dalla traccia invece di
+	// Traccia da 20 px e cursore da 22 px: il cursore sporge dalla traccia invece di
 	// esserne contenuto, cosi' si afferra a colpo d'occhio senza bisogno di ombre.
 	const TRACK_H = 20;
 	const KNOB_HALF = 11;
@@ -175,7 +175,7 @@
 	.slider-track {
 		position: relative;
 		height: 20px;
-		border-radius: var(--radius-full);
+		border-radius: var(--radius-sm);
 		background: var(--bg-sunken);
 		border: 1px solid var(--line);
 		cursor: pointer;
@@ -199,7 +199,7 @@
 		position: absolute;
 		inset: -1px auto -1px -1px;
 		width: calc(10px + var(--pos) * (100% - 18px));
-		border-radius: var(--radius-full);
+		border-radius: var(--radius-sm);
 		background: var(--brand);
 		transition: width var(--dur-fast, 120ms) var(--ease-out);
 	}
@@ -215,7 +215,7 @@
 		transform: translate(-50%, -50%);
 		width: 4px;
 		height: 4px;
-		border-radius: var(--radius-full);
+		border-radius: 1px;
 		background: var(--ink-faint);
 		pointer-events: none;
 		transition:
@@ -237,7 +237,7 @@
 	}
 
 	/* Anello nel colore della superficie che ospita lo slider (--slider-ring):
-	   separa il disco dal riempimento senza ombra (Flat-By-Default Rule). */
+	   separa il cursore dal riempimento senza ombra (Flat-By-Default Rule). */
 	.slider-thumb {
 		position: absolute;
 		top: 50%;
@@ -246,7 +246,7 @@
 		width: 22px;
 		height: 22px;
 		box-sizing: border-box;
-		border-radius: var(--radius-full);
+		border-radius: var(--radius-sm);
 		background: var(--ink);
 		border: 2px solid var(--slider-ring, var(--bg-raised));
 		pointer-events: none;

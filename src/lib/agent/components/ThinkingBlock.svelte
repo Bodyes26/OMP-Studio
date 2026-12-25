@@ -8,6 +8,9 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { lexMarkdown } from '../markdown';
 	import Markdown from './Markdown.svelte';
+	import CharWave from '#lib/ui/CharWave.svelte';
+	import { chatReveal } from '../motion';
+	import { chatOnScreen } from '../ui-context';
 	import { IconChevronRight } from '#lib/icons.ts';
 
 	let {
@@ -18,6 +21,7 @@
 		streaming?: boolean;
 	} = $props();
 
+	const onScreen = chatOnScreen();
 	let expanded = $state(lastExpandedPreference);
 
 	function toggleExpanded() {
@@ -43,7 +47,8 @@
 
 {#if streaming}
 	<div class="thinking-streaming rv-blur" role="status" aria-live="polite">
-		<span class="text-shimmer">{m.chat_v2_thinking_streaming()}</span>
+		<CharWave active={onScreen()} />
+		<span>{m.chat_v2_thinking_streaming()}</span>
 	</div>
 {:else if text}
 	<div class="thinking-block rv-blur">
@@ -61,7 +66,7 @@
 			<span class="label">{label}</span>
 		</button>
 		{#if expanded}
-			<div id={bodyId} class="thinking-body">
+			<div id={bodyId} class="thinking-body" transition:chatReveal={{ duration: 210, blur: 3, distance: 2 }}>
 				<Markdown tokens={markdownTokens} />
 			</div>
 		{/if}

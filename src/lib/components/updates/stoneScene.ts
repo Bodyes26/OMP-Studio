@@ -8,7 +8,8 @@ import { STONE } from './stoneMap.ts';
  */
 
 export interface StoneState {
-	layout: 'update' | 'news';
+	/** `start`: solo la pietra, centrata nel suo riquadro (schermata senza progetti, GRA-011). */
+	layout: 'update' | 'news' | 'start';
 	/** Versione (`1.12.0.5`) o percentuale (`42%`). */
 	text: string;
 	/** Versione da cui nasce il numero alla prima comparsa. */
@@ -164,9 +165,10 @@ export class StoneScene {
 		this.#canvas.height = height * ratio;
 		this.#context.setTransform(ratio, 0, 0, ratio, 0, 0);
 		const news = this.#state.layout === 'news';
-		this.#cell = news ? 5.2 : height / STONE.length;
-		const left = news ? -70 : Math.max(width - 64 * this.#cell - 52, width < 560 ? width * 0.42 : 0);
-		const top = news ? height - 190 : 0;
+		const start = this.#state.layout === 'start';
+		this.#cell = news ? 5.2 : start ? Math.min(height / STONE.length, width / 64) : height / STONE.length;
+		const left = news ? -70 : start ? (width - 64 * this.#cell) / 2 : Math.max(width - 64 * this.#cell - 52, width < 560 ? width * 0.42 : 0);
+		const top = news ? height - 190 : start ? (height - STONE.length * this.#cell) / 2 : 0;
 		this.#stone = [];
 		STONE.forEach((row, rowIndex) => {
 			const y = top + (rowIndex + 0.5) * this.#cell;
@@ -208,9 +210,12 @@ export class StoneScene {
 
 	#draw(now: number): void {
 		this.#frame = 0;
+		// Riquadro nascosto (finestra stretta): niente fotogrammi a vuoto.
+		if (!this.#width) return;
 		const context = this.#context;
 		const { fill, dim, accent, layout } = this.#state;
-		const still = this.#still();
+		// La schermata di avvio resta aperta a lungo: senza fuoco la pietra e' ferma.
+		const still = this.#still() || (layout === 'start' && !document.hasFocus());
 		const age = still ? Infinity : now - this.#born;
 		const morph = still ? 1 : Math.min(1, (now - this.#morphAt) / MORPH_MS);
 		const wave = fill === 'wave' ? (still ? 0.5 : ((now / 2600) % 1.35) - 0.15) : null;

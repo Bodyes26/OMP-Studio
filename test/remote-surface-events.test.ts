@@ -24,7 +24,7 @@ import {
 	type SurfacePayload
 } from '../src/lib/remote/surfaceEvents.ts';
 import { resolveTargetLane, type LaneResolutionContext } from '../src/lib/agent/laneRouting.ts';
-import { LaneSurfaceManager, type LanePreviewPayload } from '../src/lib/agent/laneSurfaces.ts';
+import { LaneSurfaceManager, activeSurfaceTab, type LanePreviewPayload } from '../src/lib/agent/laneSurfaces.ts';
 
 const MAC = 'mac-1';
 
@@ -89,6 +89,17 @@ function hostPreview(overrides: Partial<LanePreviewPayload> = {}): LanePreviewPa
 	};
 }
 
+/** La scheda di superficie scelta in una corsia, `null` se si vede il file. */
+function shown(surfaces: LaneSurfaceManager, projectId: string, laneId: string) {
+	return activeSurfaceTab(surfaces.getLaneSurface(projectId, laneId), true);
+}
+
+/** File dell'anteprima a video in una corsia. */
+function previewFile(surfaces: LaneSurfaceManager, projectId: string, laneId: string) {
+	const tab = shown(surfaces, projectId, laneId);
+	return tab?.kind === 'preview' ? tab.filePath : null;
+}
+
 describe('R-MI-77 — superfici dell’altra macchina', () => {
 	let surfaces: LaneSurfaceManager;
 
@@ -142,8 +153,8 @@ describe('R-MI-77 — superfici dell’altra macchina', () => {
 			assert.ok(parsed);
 			const mapped = mapRemoteSurfaceEvent(parsed.machine, parsed.payload, known);
 			assert.equal(mapped, null);
-			assert.equal(surfaces.getLaneSurface('local-omp', 'main').previewFile, null);
-			assert.equal(surfaces.getLaneSurface('local-omp', 'main').surface, 'editor');
+			assert.equal(previewFile(surfaces, 'local-omp', 'main'), null);
+			assert.equal(shown(surfaces, 'local-omp', 'main'), null);
 		});
 
 		it('un id di progetto sconosciuto non si risolve con la sola corsia', () => {
@@ -173,8 +184,8 @@ describe('R-MI-77 — superfici dell’altra macchina', () => {
 			assert.equal(routed.targetProjectId, `${MAC}::p1`);
 			assert.equal(routed.targetLaneId, 'main');
 
-			assert.equal(surfaces.getLaneSurface(`${MAC}::p1`, 'main').previewFile, 'proto/card.html');
-			assert.equal(surfaces.getLaneSurface('local-omp', 'main').surface, 'editor');
+			assert.equal(previewFile(surfaces, `${MAC}::p1`, 'main'), 'proto/card.html');
+			assert.equal(shown(surfaces, 'local-omp', 'main'), null);
 		});
 
 		it('una corsia worktree remota trova la sua superficie con le corsie remote nel contesto', () => {
@@ -196,11 +207,11 @@ describe('R-MI-77 — superfici dell’altra macchina', () => {
 			assert.equal(routed.handled, true);
 			assert.equal(routed.targetLaneId, 'lane-auth');
 			assert.equal(
-				surfaces.getLaneSurface(`${MAC}::p1`, 'lane-auth').previewFile,
+				previewFile(surfaces, `${MAC}::p1`, 'lane-auth'),
 				'proto/login.html'
 			);
 			// La Principale della stessa copia non si muove.
-			assert.equal(surfaces.getLaneSurface(`${MAC}::p1`, 'main').surface, 'editor');
+			assert.equal(shown(surfaces, `${MAC}::p1`, 'main'), null);
 		});
 
 		it('un diagramma remoto arriva alla whiteboard della copia remota', () => {
@@ -213,7 +224,9 @@ describe('R-MI-77 — superfici dell’altra macchina', () => {
 			assert.ok(mapped);
 			const routed = surfaces.routeDiagramEvent(mapped, context);
 			assert.equal(routed.handled, true);
-			assert.equal(surfaces.getLaneSurface(`${MAC}::p1`, 'main').diagramPayload?.id, 'diag-1');
+			const tab = shown(surfaces, `${MAC}::p1`, 'main');
+			assert.ok(tab?.kind === 'diagram');
+			assert.equal(tab.payload.id, 'diag-1');
 		});
 	});
 

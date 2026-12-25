@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { QuotaTone } from '#lib/quota/resolve.ts';
 	import { m } from '#lib/paraglide/messages.js';
+	import Meter from '#lib/ui/Meter.svelte';
 
 	let {
 		label = '',
@@ -9,7 +10,6 @@
 		resetCountdown = '',
 		resetExact = '',
 		valueText = '',
-		delayIndex = 0,
 		plain = false
 	} = $props<{
 		label?: string;
@@ -18,12 +18,9 @@
 		resetCountdown?: string;
 		resetExact?: string;
 		valueText?: string;
-		delayIndex?: number;
 		/** Valore senza barra ne' stato (es. saldo crediti, che non ha un massimo). */
 		plain?: boolean;
 	}>();
-
-	const fillScale = $derived(Math.max(0, Math.min(100, remainingPercent)) / 100);
 
 	// Testo dello stato per WCAG 1.4.1 (segnale non cromatico sempre presente o distintivo)
 	const statusText = $derived(tone === 'bad' ? 'CRIT' : tone === 'warn' ? 'WARN' : 'OK');
@@ -40,11 +37,7 @@
 	const meterAriaLabel = $derived(label || m.quota_chip_label());
 </script>
 
-<div
-	class="quota-limit-row"
-	data-tone={tone}
-	style="--row-delay: {delayIndex}; --fill-scale: {fillScale};"
->
+<div class="quota-limit-row" data-tone={tone}>
 	<div class="limit-top">
 		<span class="limit-label" title={label}>{label}</span>
 		<span class="limit-readout">
@@ -56,23 +49,26 @@
 		</span>
 	</div>
 
-	{#if !plain}
-		<div
-			class="limit-bar"
-			role="meter"
-			aria-valuenow={remainingPercent}
-			aria-valuemin={0}
-			aria-valuemax={100}
-			aria-label={meterAriaLabel}
-			aria-valuetext={meterAriaValueText}
-		>
-			<span class="limit-fill" aria-hidden="true"></span>
-		</div>
-	{/if}
-
-	{#if resetCountdown}
-		<div class="limit-bottom" title={resetExact || undefined}>
-			{m.l10n_cmp_quota_reset_inline({ when: resetCountdown })}
+	{#if !plain || resetCountdown}
+		<div class="limit-bottom">
+			{#if !plain}
+				<div
+					class="limit-meter"
+					role="meter"
+					aria-valuenow={remainingPercent}
+					aria-valuemin={0}
+					aria-valuemax={100}
+					aria-label={meterAriaLabel}
+					aria-valuetext={meterAriaValueText}
+				>
+					<Meter value={remainingPercent / 100} cells={24} />
+				</div>
+			{/if}
+			{#if resetCountdown}
+				<span class="limit-reset" title={resetExact || undefined}>
+					{m.l10n_cmp_quota_reset_inline({ when: resetCountdown })}
+				</span>
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -135,35 +131,27 @@
 		color: var(--ink);
 	}
 
-	.limit-bar {
-		position: relative;
-		height: 4px;
-		margin-top: var(--space-1);
-		border-radius: var(--radius-full);
-		overflow: hidden;
-		background-color: color-mix(in srgb, var(--ink) 8%, transparent);
-	}
-
-	.limit-fill {
-		position: absolute;
-		inset: 0;
-		transform-origin: left center;
-		transform: scaleX(var(--fill-scale, 0));
-		background: var(--row-color);
-		border-radius: inherit;
-		transition: transform var(--dur-fast) var(--ease-reveal);
-		animation: quota-fill-in var(--dur-row) var(--ease-reveal)
-			calc(min(var(--row-delay, 0), 8) * 40ms) both;
-	}
-
-	@keyframes quota-fill-in {
-		from {
-			transform: scaleX(0);
-		}
-	}
-
 	.limit-bottom {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 2px var(--space-2);
 		margin-top: 3px;
+	}
+
+	.limit-meter {
+		display: flex;
+	}
+
+	/* La misura segue il colore di stato della riga, compreso il semaforo opzionale. */
+	.limit-meter :global(.meter) {
+		--meter-ink: var(--row-color);
+	}
+
+	.limit-reset {
+		min-width: 0;
+		margin-left: auto;
 		font-family: var(--font-ui);
 		font-size: var(--text-caption);
 		font-variant-numeric: tabular-nums;
@@ -172,9 +160,5 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		line-height: 1.3;
-	}
-
-	:global([data-animations='false']) .limit-fill {
-		animation: none !important;
 	}
 </style>

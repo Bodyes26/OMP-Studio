@@ -84,45 +84,40 @@
 
 <style>
 	.callout-card {
+		display: grid;
+		grid-template-columns: 14px minmax(0, 1fr);
+		column-gap: 11px;
 		margin: var(--space-3) 0;
-		padding: var(--space-3);
-		border-radius: var(--radius-md);
-		border-left: 3px solid var(--accent-color, var(--brand));
-		background: var(--bg-surface, var(--bg-raised));
-		border-top: 1px solid var(--line-faint, var(--line));
-		border-right: 1px solid var(--line-faint, var(--line));
-		border-bottom: 1px solid var(--line-faint, var(--line));
 		min-width: 0;
-		/* Container query per adattare margini e spezzamento testo su larghezze ridotte */
-		container-type: inline-size;
+		font-size: var(--text-md);
+		line-height: 22px;
+		color: var(--ink);
 	}
 
 	.callout-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		margin-bottom: var(--space-2);
-		font-weight: 600;
-		font-size: var(--text-label);
-		color: var(--accent-color, var(--ink));
+		display: contents;
 	}
 
 	.callout-icon {
 		display: inline-grid;
 		place-items: center;
+		height: 22px;
+		color: var(--accent-color);
 		--icon-size: 14px;
 	}
 
 	.callout-title {
-		letter-spacing: 0.02em;
+		font-weight: 600;
 	}
 
 	.callout-body {
-		font-size: var(--text-body);
-		line-height: 1.55;
-		color: var(--ink);
+		grid-column: 2;
 		overflow-wrap: anywhere;
 		word-break: break-word;
+	}
+
+	.callout-body :global(p:first-child) {
+		margin-top: 0;
 	}
 
 	.callout-body :global(p:last-child) {
@@ -130,38 +125,22 @@
 	}
 
 	.callout-note {
-		--accent-color: var(--brand-ink, #0284c7);
-		--bg-surface: var(--bg-raised);
+		--accent-color: var(--ink-muted);
 	}
 
 	.callout-tip {
-		--accent-color: var(--success, #10b981);
-		--bg-surface: var(--bg-raised);
+		--accent-color: var(--brand-ink);
 	}
 
 	.callout-warning {
-		--accent-color: var(--warn, #f59e0b);
-		--bg-surface: var(--bg-raised);
+		--accent-color: var(--warn);
 	}
 
 	.callout-important {
-		--accent-color: var(--danger, #ef4444);
-		--bg-surface: var(--bg-raised);
+		--accent-color: var(--danger);
 	}
 
 	.callout-success {
-		--accent-color: var(--success, #10b981);
-		--bg-surface: var(--bg-raised);
-	}
-
-	@container (max-width: 400px) {
-		.callout-card {
-			padding: 10px;
-		}
-
-		.callout-title {
-			overflow-wrap: anywhere;
-			word-break: break-word;
-		}
+		--accent-color: var(--success);
 	}
 </style>

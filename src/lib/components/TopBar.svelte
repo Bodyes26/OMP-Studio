@@ -14,7 +14,7 @@
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { onMount, tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
-	import { revealEase } from '#lib/agent/motion.ts';
+	import { badgeReveal, revealEase } from '#lib/agent/motion.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
 	import { IS_MAC, IS_WINDOWS } from '#lib/utils/platform.ts';
@@ -1392,6 +1392,8 @@
 						class:panel-open={panel?.projectId === p.id}
 						class:active-tab={isActive && !!p.canonicalProjectPath}
 						class:has-menu={isActive}
+						style="--proj-hue: {projectHue(p)}"
+						transition:badgeReveal
 						oncontextmenu={(event) => handleTabContextMenu(p.id, event)}
 					>
 				{#if jumpLabel !== null}
@@ -1473,13 +1475,14 @@
 										class:ready={queueStyle === 'count-state' && ready}
 										aria-hidden="true"
 										title={queueBadgeTitle(p, queued, ready)}
-									>{queued}</span>
+									>{ready ? '▸' : ''}{queued}</span>
 								{/if}
 							</span>
 						</span>
 					{/if}
 					{#if gitLanesCount > 0}
 						<span
+							transition:badgeReveal
 							class="tab-lanes-badge"
 							aria-hidden="true"
 							title={m.topbar_lanes_badge_worktree_title({ count: gitLanesCount })}
@@ -1490,6 +1493,7 @@
 					{/if}
 					{#if labLanesCount > 0}
 						<span
+							transition:badgeReveal
 							class="tab-lanes-badge lab"
 							aria-hidden="true"
 							title={m.topbar_lanes_badge_lab_title({ count: labLanesCount })}
@@ -1499,7 +1503,7 @@
 						</span>
 					{/if}
 					{#if gitDiff && hasGitChanges(gitDiff)}
-						<span class="tab-git-diff" aria-hidden="true">
+						<span class="tab-git-diff" aria-hidden="true" transition:badgeReveal>
 							<GitDiffBadge
 								additions={gitDiff.additions}
 								deletions={gitDiff.deletions}
@@ -1508,7 +1512,7 @@
 						</span>
 					{/if}
 					{#if settingsStore.github.showUpstreamBadges && upstream && (upstream.ahead > 0 || upstream.behind > 0)}
-						<span class="tab-upstream" aria-hidden="true">
+						<span class="tab-upstream" aria-hidden="true" transition:badgeReveal>
 							{#if upstream.behind > 0}
 								<span
 									class="upstream-pill behind"
@@ -1531,6 +1535,7 @@
 				</button>
 				{#if isActive}
 					<button
+						transition:badgeReveal
 						type="button"
 						class="tab-menu ui-press"
 						data-project-menu-trigger
@@ -1697,6 +1702,7 @@
 	<div class="controls">
 		{#if setupIncomplete}
 			<button
+				transition:badgeReveal
 				class="setup-chip ui-press"
 				onclick={(e) => { e.stopPropagation(); onSetupClick?.(); }}
 				title={m.topbar_setup_chip_title()}
@@ -1732,7 +1738,7 @@
 			title={settingsChipTitle}
 			aria-label={settingsChipTitle}
 		>
-			<IconSettings /> {m.ui_settingsmodal_impostazioni_d713()}
+			<IconSettings /> <span class="settings-label">{m.ui_settingsmodal_impostazioni_d713()}</span>
 			{#if modelSettingsStore.attentionLevel === 'warn'}
 				<span class="settings-badge warn" aria-hidden="true">!</span>
 			{:else if modelSettingsStore.attentionLevel === 'info'}
@@ -1747,6 +1753,7 @@
 			status={activeQuotaStore.info.status}
 			remainingPct={activeQuotaStore.info.remainingPct}
 			shortName={activeQuotaStore.info.shortName}
+			provider={activeQuotaStore.info.provider}
 			hasLimits={activeQuotaStore.info.hasLimits}
 			title={scheduledSummary.count > 0 ? `${activeQuotaStore.info.tooltip}\n${scheduledTip}` : activeQuotaStore.info.tooltip}
 			ariaLabel={scheduledSummary.count > 0 ? `${activeQuotaStore.info.tooltip}. ${scheduledTip}` : activeQuotaStore.info.tooltip}
@@ -1866,7 +1873,8 @@
 
 	.topbar {
 		height: 48px;
-		background-color: var(--bg-raised);
+		background-color: var(--bg-base);
+		border-bottom: 1px solid var(--line);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -2050,8 +2058,8 @@
 	.tab-scroll-btn {
 		height: 26px;
 		width: 18px;
-		border: 1px solid var(--line);
-		background: var(--bg-raised);
+		border: 0;
+		background: transparent;
 		color: var(--ink-muted);
 		border-radius: var(--radius-md);
 		display: flex;
@@ -2067,13 +2075,11 @@
 	.tab-scroll-btn:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
-		border-color: var(--line-strong);
 	}
 
 	.tab-scroll-btn:active {
 		background: var(--bg-active);
 		color: var(--ink);
-		border-color: var(--line-strong);
 	}
 
 	.tab-scroll-btn:focus-visible {
@@ -2085,15 +2091,15 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		border: 1px solid transparent;
-		border-radius: var(--radius-md);
-		transition: border-color var(--dur-gesture) var(--ease-out);
+		border-radius: var(--radius-sm);
+		transition: background-color var(--dur-gesture) var(--ease-out);
 	}
-	/* Il filetto sta sul contenitore e non sulla tessera: abbraccia insieme
-	   nome e pulsante del menu, come nel prototipo. La tessera ha il suo
-	   bordo trasparente e il suo `overflow: hidden`, che lo taglierebbe. */
-	.tab-container.active-tab { border-color: var(--line-strong); }
-	.tab-container.panel-open { border-color: var(--ink-faint); }
+	/* Targhetta piena (GRA-018): il fondo sta sul contenitore e abbraccia nome e
+	   pulsante del menu. */
+	.tab-container.active-tab {
+		background-color: color-mix(in srgb, oklch(var(--proj-l-fill) var(--proj-c-fill) var(--proj-hue)) 18%, transparent);
+	}
+	.tab-container.panel-open { box-shadow: inset 0 0 0 1px var(--ink-faint); }
 
 	/* Numero del salto Ctrl+N (TPR-042): copre il punto del progetto finche'
 	   si tiene il modificatore. Pieno in `--ink` per staccarsi da tessere
@@ -2127,7 +2133,7 @@
 		animation: none;
 	}
 
-	.tab-container:not(.has-menu) .tab { border-radius: var(--radius-md); }
+	.tab-container:not(.has-menu) .tab { border-radius: var(--radius-sm); }
 
 	.tab-menu {
 		display: grid;
@@ -2136,8 +2142,7 @@
 		height: 30px;
 		padding: 6px;
 		border: 0;
-		border-left: 1px solid var(--line);
-		border-radius: 0 var(--radius-md) var(--radius-md) 0;
+		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 		background: transparent;
 		color: var(--ink-faint);
 		cursor: pointer;
@@ -2172,7 +2177,7 @@
 		left: -2px;
 		width: 2px;
 		border-radius: var(--radius-full);
-		background-color: var(--line-strong);
+		background-color: var(--ink-faint);
 		pointer-events: none;
 		z-index: 2;
 	}
@@ -2191,7 +2196,7 @@
 	.tab,
 	.tab-add {
 		height: 30px;
-		border-radius: var(--radius-md);
+		border-radius: var(--radius-sm);
 		border: none;
 		display: flex;
 		align-items: center;
@@ -2216,7 +2221,7 @@
 	   solo tetto e' sul nome. */
 	.tab {
 		padding: 0 var(--space-2);
-		border-radius: var(--radius-md) 0 0 var(--radius-md);
+		border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 		white-space: nowrap;
 		overflow: hidden;
 	}
@@ -2252,7 +2257,6 @@
 
 	/* Una tessera aperta non e' mai spenta: il progetto che stai guardando
 	   resta leggibile anche quando nessun agente e' al lavoro. */
-	.tab.quiet:not(.active) .tab-code,
 	.tab.quiet:not(.active) .tab-name {
 		color: var(--ink-faint);
 	}
@@ -2277,7 +2281,7 @@
 	/* Tessera con il pannello aperto: l'anello dice da dove esce il pannello,
 	   cosi' con piu' progetti aperti si sa sempre di chi si stanno guardando
 	   le azioni. */
-	.tab-container.panel-open .tab { background-color: color-mix(in srgb, var(--ink) 5%, transparent); }
+	.tab-container.panel-open:not(.active-tab) .tab { background-color: color-mix(in srgb, var(--ink) 5%, transparent); }
 
 	.tab-add {
 		background-color: transparent;
@@ -2370,12 +2374,10 @@
 	}
 
 	.external-count-badge {
-		font-size: var(--text-xs);
-		background: var(--bg-hover);
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
 		color: var(--ink-muted);
-		padding: 0 5px;
-		border-radius: var(--radius-full);
-		margin-left: 4px;
+		margin-left: var(--space-2);
 	}
 
 	.external-popover {
@@ -2445,30 +2447,19 @@
 		background: var(--bg-active);
 	}
 
-	/* Progetto aperto: fondo con tinta leggera del progetto (12%) e nome rivelato.
-	   Nessun riempimento saturo pesante ne' bordi/ombre di elevazione. */
-	.tab.active {
-		background-color: color-mix(in srgb, oklch(var(--proj-l-fill) var(--proj-c-fill) var(--proj-hue)) 12%, transparent);
-	}
-
-	.tab.active:hover {
-		background-color: color-mix(in srgb, oklch(var(--proj-l-fill) var(--proj-c-fill) var(--proj-hue)) 18%, transparent);
-	}
-
-	.tab.active:active {
-		background-color: var(--bg-active);
-	}
-
 	/* Il nome e' l'etichetta del progetto aperto: sale a --ink, mentre le
-	   altre tessere (quando mostrano il nome) restano mute. */
+	   altre tessere (quando mostrano il nome) restano mute. Il fondo pieno lo
+	   dipinge il contenitore. */
+	.tab.active:hover {
+		background-color: color-mix(in srgb, var(--ink) 4%, transparent);
+	}
+
 	.tab.active .tab-name {
 		color: var(--ink);
+		font-weight: 550;
 	}
 
-	.tab.scratchpad.active {
-		background-color: var(--bg-hover);
-	}
-
+	.tab.scratchpad.active,
 	.tab.scratchpad.active:hover,
 	.tab.scratchpad.active:active {
 		background-color: var(--bg-active);
@@ -2520,10 +2511,9 @@
 
 	.tab-code {
 		margin-left: var(--space-2);
-		color: var(--ink);
+		color: oklch(var(--proj-l-ink) var(--proj-c-ink) var(--proj-hue));
 		position: relative;
 		z-index: 1;
-		transition: color var(--dur-calm) var(--ease-out);
 	}
 
 	/* Rivelazione: la larghezza automatica si anima passando da 0fr a 1fr, che
@@ -2596,16 +2586,12 @@
 		--icon-size: 10px;
 		display: inline-flex;
 		align-items: center;
-		gap: 3px;
+		gap: 2px;
 		margin-left: var(--space-2);
-		padding: 1px 5px;
-		border-radius: var(--radius-sm);
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
 		font-weight: 600;
 		color: var(--ink-muted);
-		background-color: var(--bg-hover);
-		border: 1px solid var(--line);
 		line-height: 1;
 		flex-shrink: 0;
 	}
@@ -2616,7 +2602,13 @@
 		flex-shrink: 0;
 	}
 	.tab-lanes-badge + .tab-lanes-badge {
-		margin-left: 3px;
+		margin-left: var(--space-1);
+	}
+
+	/* Il diff in barra e' solo testo: il fondo del componente qui non serve. */
+	.tab-git-diff :global(.git-diff-badge) {
+		background: transparent;
+		padding: 0;
 	}
 
 	/* Dove gira il progetto (R-MI-19): un glifo senza testo, tenue, che si
@@ -2637,27 +2629,30 @@
 	}
 
 
-	/* Stato: sul punto d'identita', mai sul perimetro della tessera. L'anello
-	   attorno al punto non tocca il bordo, quindi non ha angoli da sporcare ne'
-	   un filetto da raddoppiare. Si muove solo quello che chiede una risposta:
-	   "sta lavorando" non chiama nessuno, "finito" e' un fatto. */
-	.tab.attention .tab-dot::after,
-	.tab.finished .tab-dot::after {
-		content: '';
-		position: absolute;
-		inset: -4px;
-		border-radius: var(--radius-full);
-		border: 1.5px solid var(--warn);
-		pointer-events: none;
+	/* Stato: al posto del punto d'identita', con una forma propria. «!» chiede
+	   una risposta, «✓» e' finito, l'anello che gira e' al lavoro. */
+	.tab.attention .tab-dot,
+	.tab.finished .tab-dot {
+		width: 8px;
+		background-color: transparent;
+		display: grid;
+		place-items: center;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		font-weight: 800;
+		line-height: 1;
 	}
 
 	.tab.attention .tab-dot::after {
+		content: '!';
+		color: var(--warn);
 		animation: breathing-amber-ring var(--dur-breathing, 1.9s) var(--ease-breathing, cubic-bezier(0.4, 0, 0.2, 1)) infinite;
 		will-change: opacity;
 	}
 
 	.tab.finished .tab-dot::after {
-		border-color: var(--ink-faint);
+		content: '✓';
+		color: var(--ink-muted);
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -2704,55 +2699,50 @@
 		height: 100%;
 		flex-shrink: 0;
 		z-index: 2;
+		gap: var(--space-3);
 	}
-	.settings-chip {
+	.settings-chip,
+	.setup-chip {
 		background: transparent;
-		border: 1px solid var(--line);
+		border: 0;
 		color: var(--ink-muted);
 		height: 28px;
-		padding: 0 8px;
+		padding: 0 6px;
 		font-size: var(--text-caption);
-		border-radius: var(--radius-md);
+		border-radius: var(--radius-sm);
 		cursor: pointer;
-		margin-right: var(--space-2);
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
+		gap: 5px;
+		white-space: nowrap;
 	}
 
-	.settings-chip:hover {
+	.settings-chip:hover,
+	.setup-chip:hover {
 		color: var(--ink);
-		border-color: var(--brand);
-		background: var(--bg-hover);
-	}
-
-	/* Stato di attenzione per la salute dei modelli: coerente con .setup-chip */
-	.settings-chip.warn {
-		border-color: var(--warn-dim);
-		color: var(--warn);
-	}
-
-	.settings-chip.warn:hover {
-		border-color: var(--warn);
-		background: var(--bg-hover);
-	}
-
-	.settings-chip.info {
-		border-color: var(--brand-dim);
-		color: var(--ink);
-	}
-
-	.settings-chip.info:hover {
-		border-color: var(--brand);
 		background: var(--bg-hover);
 	}
 
 	.settings-chip:active,
-	.settings-chip.warn:active,
-	.settings-chip.info:active {
+	.setup-chip:active {
 		background: var(--bg-active);
 	}
 
+	.settings-chip:focus-visible,
+	.setup-chip:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
+	}
+
+	/* Salute dei modelli e setup mancante: ambra, con il suo segno. */
+	.settings-chip.warn,
+	.setup-chip {
+		color: var(--warn);
+	}
+
+	.settings-chip.info {
+		color: var(--ink);
+	}
 
 	.settings-badge {
 		display: inline-flex;
@@ -2776,37 +2766,20 @@
 		background: var(--brand);
 	}
 
-	/* Il solo chip che ha diritto di usare l'ambra: dice che una cosa manca,
-	   ed e' anche il solo che compare e sparisce da solo. */
-	.setup-chip {
-		background: transparent;
-		border: 1px solid var(--warn-dim);
-		color: var(--warn);
-		height: 28px;
-		padding: 0 8px;
-		font-size: var(--text-caption);
-		border-radius: var(--radius-md);
-		cursor: pointer;
-		margin-right: var(--space-2);
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-	}
-
-	.setup-chip:hover {
-		border-color: var(--warn);
-		background: var(--bg-hover);
-	}
-
-	.setup-chip:active {
-		background: var(--bg-active);
-	}
-
 	.controls :global(.quota-chip) {
 		/* L'allineamento riguarda la barra principale, non la chip del Companion. */
 		height: 28px;
-		padding: 0 8px;
-		margin-right: var(--space-3);
+		margin-right: var(--space-1);
+	}
+
+	/* Finestra stretta: resta l'icona, il nome e' in tooltip e aria-label. */
+	@media (max-width: 760px) {
+		.settings-label {
+			display: none;
+		}
+		.controls {
+			gap: var(--space-1);
+		}
 	}
 
 	/* Native Window Controls */
@@ -2855,12 +2828,11 @@
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
 		font-weight: 600;
-		padding: 1px 4px;
-		border-radius: var(--radius-sm);
 		line-height: 1;
 		display: inline-flex;
 		align-items: center;
 		gap: 2px;
+		margin-left: var(--space-1);
 	}
 
 	.upstream-pill :global(svg) {
@@ -2869,19 +2841,14 @@
 		flex-shrink: 0;
 	}
 
-	/* «Da scaricare» e «da caricare» non sono lo stesso stato: il primo e' un
-	   invito che arriva da fuori, il secondo e' lavoro locale non ancora
-	   condiviso. Stessa sagoma, peso diverso. */
+	/* L'icona e la freccia distinguono «da scaricare» da «da caricare»; il colore
+	   dice che il primo arriva da fuori. */
 	.upstream-pill.behind {
-		background: color-mix(in srgb, var(--brand) 12%, transparent);
 		color: var(--brand-ink);
-		border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
 	}
 
 	.upstream-pill.ahead {
-		background: var(--bg-hover);
 		color: var(--ink-muted);
-		border: 1px solid var(--line);
 	}
 
 	.assistant-prompt {

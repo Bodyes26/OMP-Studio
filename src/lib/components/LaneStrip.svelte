@@ -1453,6 +1453,9 @@
 						title={`${fallbackPrimaryLabel} · ${m.lanestrip_branch_badge_primary()}`}
 						onclick={selectPrimary}
 					>
+						{#if project.lane.laneId === MAIN_LANE_ID}
+							<span class="lane-cursor" aria-hidden="true" transition:badgeReveal>›</span>
+						{/if}
 						<span class="lane-title">{fallbackPrimaryLabel}</span>
 					</button>
 				</div>
@@ -1498,6 +1501,9 @@
 						}}
 						oncontextmenu={(event) => handleContextMenu(event, pill)}
 					>
+						{#if selected}
+							<span class="lane-cursor" aria-hidden="true" transition:badgeReveal>›</span>
+						{/if}
 						{#if pill.isPrimary && pill.kind !== 'lab'}
 							<!-- La copia principale mostra solo il nome: niente icona del
 							     ramo, niente badge, niente glifo della macchina locale. -->
@@ -1559,6 +1565,14 @@
 						{:else}
 							<span class="lane-title">{labelFor(pill)}</span>
 						{/if}
+						<!-- Lo stato ha anche un nome: il segno da solo non basta. -->
+						{#if laneState === 'working'}
+							<span class="sr-only">{m.topbar_agent_state_working()}</span>
+						{:else if pill.conflict || laneState === 'attention'}
+							<span class="sr-only">{m.topbar_agent_state_attention()}</span>
+						{:else if laneState === 'finished' || pill.reviewReady}
+							<span class="sr-only">{m.topbar_agent_state_finished()}</span>
+						{/if}
 
 						{#if pill.isPinned}
 							<span class="pill-pin" title={m.lanestrip_action_pin()}><IconPin /></span>
@@ -1567,7 +1581,7 @@
 							<span class="pill-merged" title={m.branches_merged()}><IconCheck /></span>
 						{/if}
 						{#if pill.dirty}
-							<span class="pill-dirty" title={m.branches_dirty()} role="img" aria-label={m.branches_dirty()}></span>
+							<span class="pill-dirty" title={m.branches_dirty()} role="img" aria-label={m.branches_dirty()}>*</span>
 						{/if}
 						{#if pill.ahead > 0 || pill.behind > 0}
 							<span class="pill-track" aria-label={m.branches_track_summary({ ahead: pill.ahead, behind: pill.behind })}>
@@ -1594,7 +1608,6 @@
 								onReviewLane?.(pill.lane as LaneRecord);
 							}}
 						>
-							<IconDiff />
 							<span class="action-label">{m.lanestrip_action_integrate()}</span>
 						</button>
 					{/if}
@@ -1648,6 +1661,7 @@
 
 			{#if pills.hiddenCount > 0}
 				<button
+					transition:badgeReveal
 					type="button"
 					class="lane-more-btn"
 					title={m.lanestrip_all_branches()}
@@ -1660,7 +1674,7 @@
 
 			<!-- Creazioni in corso o non riuscite (COM-010). -->
 			{#each laneCreations.forProject(project.id) as creation (creation.id)}
-				<div class="lane-tab-item" class:creation-error={creation.status === 'error'}>
+				<div class="lane-tab-item" class:creation-error={creation.status === 'error'} transition:badgeReveal>
 					<button
 						type="button"
 						role="tab"
@@ -1692,7 +1706,7 @@
 			{/each}
 
 			{#each siblings as { copy, lane, key } (key)}
-				<div class="lane-tab-item">
+				<div class="lane-tab-item" transition:badgeReveal>
 					<button
 						type="button"
 						role="tab"
@@ -2070,7 +2084,7 @@
 
 <style>
 	.lane-tab[aria-busy="true"] {
-		background: var(--bg-active);
+		background: var(--bg-hover);
 	}
 	.lane-strip {
 		display: flex;
@@ -2078,7 +2092,7 @@
 		height: 34px;
 		background-color: var(--bg-base);
 		border-bottom: 1px solid var(--line);
-		padding: 0 var(--space-2);
+		padding: 0 var(--space-3);
 		user-select: none;
 		z-index: calc(var(--z-topbar) - 1);
 		flex-shrink: 0;
@@ -2089,10 +2103,10 @@
 	.lane-scroll-btn {
 		height: 24px;
 		width: 18px;
-		border: 1px solid var(--line);
-		background: var(--bg-raised);
+		border: 0;
+		background: transparent;
 		color: var(--ink-muted);
-		border-radius: var(--radius-md);
+		border-radius: var(--radius-sm);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -2108,7 +2122,6 @@
 	.lane-scroll-btn:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
-		border-color: var(--line-strong);
 	}
 
 	.lane-scroll-btn:focus-visible {
@@ -2170,44 +2183,45 @@
 	.lane-tablist {
 		display: flex;
 		align-items: center;
-		gap: 2px;
+		gap: var(--space-3);
 		flex-shrink: 0;
 	}
 
+	/* La scelta e' il segno «›» con il peso, senza riquadro (GRA-018). */
 	.lane-tab-item {
 		display: inline-flex;
 		align-items: center;
-		height: 26px;
-		border-radius: var(--radius-sm);
-		border: 1px solid transparent;
-		background-color: transparent;
+		height: 33px;
 		color: var(--ink-muted);
 		transition: var(--transition-control);
 		position: relative;
 	}
 
 	.lane-tab-item:hover:not(.selected) {
-		background-color: var(--bg-hover);
 		color: var(--ink);
 	}
 
 	.lane-tab-item.selected {
-		background-color: var(--bg-raised);
 		color: var(--ink);
-		border-color: var(--line-strong);
+		font-weight: 600;
+	}
+
+	.lane-cursor {
+		font-family: var(--font-mono);
+		color: var(--brand-ink);
 	}
 
 	.lane-tab-item.attention .lane-type-icon::after,
 	.lane-tab-item.finished .lane-type-icon::after {
-		content: '';
+		content: '!';
 		position: absolute;
-		top: -3px;
-		right: -4px;
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background-color: var(--warn);
-		box-shadow: 0 0 0 1.5px var(--bg-base);
+		top: -6px;
+		right: -5px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		line-height: 1;
+		color: var(--warn);
 		pointer-events: none;
 	}
 
@@ -2218,11 +2232,8 @@
 	}
 
 	.lane-tab-item.finished .lane-type-icon::after {
-		background-color: var(--ink-faint);
-	}
-
-	.lane-tab-item.selected .lane-type-icon::after {
-		box-shadow: 0 0 0 1.5px var(--bg-raised);
+		content: '✓';
+		color: var(--ink-muted);
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -2262,13 +2273,14 @@
 		align-items: center;
 		gap: var(--space-2);
 		height: 100%;
-		padding: 0 var(--space-2);
+		padding: 0 var(--space-1);
 		border: none;
-		border-radius: inherit;
+		border-radius: var(--radius-sm);
 		background: transparent;
 		color: inherit;
 		font-family: inherit;
-		font-size: var(--text-caption);
+		font-weight: inherit;
+		font-size: var(--text-label);
 		cursor: pointer;
 		white-space: nowrap;
 		outline: none;
@@ -2309,28 +2321,30 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background-color: var(--ink-faint);
 		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-weight: 700;
+		color: var(--ink-muted);
 	}
 
 	.lane-signal.attention {
-		background-color: var(--warn);
+		color: var(--warn);
 		animation: breathing-amber-ring var(--dur-breathing, 1.9s)
 			var(--ease-breathing, cubic-bezier(0.4, 0, 0.2, 1)) infinite;
 		will-change: opacity;
 	}
 
-	.lane-signal.finished {
-		background-color: var(--ink-faint);
+	.lane-signal.attention::before {
+		content: '!';
+	}
+
+	.lane-signal.finished::before {
+		content: '✓';
 	}
 
 	.lane-signal.working {
 		width: 12px;
 		height: 12px;
-		background: none;
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -2364,10 +2378,9 @@
 	}
 
 	.pill-dirty {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--warn);
+		font-family: var(--font-mono);
+		font-weight: 700;
+		color: var(--warn);
 		flex-shrink: 0;
 	}
 
@@ -2475,7 +2488,7 @@
 	.lane-action-btn.lane-integrate-btn.ready {
 		margin-right: 4px;
 		color: var(--brand-ink);
-		background-color: color-mix(in srgb, var(--brand) 12%, transparent);
+		font-weight: 600;
 	}
 
 	.lane-action-btn.lane-close-btn:hover {
@@ -2500,8 +2513,8 @@
 		width: 24px;
 		height: 24px;
 		padding: 0;
-		border-radius: var(--radius-md);
-		border: 1px dashed var(--line);
+		border-radius: var(--radius-sm);
+		border: 0;
 		background: transparent;
 		color: var(--ink-muted);
 		cursor: pointer;
@@ -2511,7 +2524,6 @@
 	}
 
 	.lane-new-btn:hover:not(:disabled) {
-		border-color: var(--line-strong);
 		color: var(--ink);
 		background-color: var(--bg-hover);
 	}
@@ -2534,8 +2546,8 @@
 		min-width: 28px;
 		padding: 0 5px;
 		margin-left: 2px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-full);
+		border: 0;
+		border-radius: var(--radius-sm);
 		background: transparent;
 		color: var(--ink-muted);
 		font: inherit;
@@ -2546,7 +2558,6 @@
 
 	.lane-more-btn:hover {
 		color: var(--ink);
-		border-color: var(--line-strong);
 		background: var(--bg-hover);
 	}
 

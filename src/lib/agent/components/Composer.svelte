@@ -2,7 +2,8 @@
 	/**
 	 * Composer v2 (Gate R32).
 	 * Editor contenteditable a badge per @file e /comando, barra strumenti con
-	 * allegati, @, ruolo, modello, thinking, anello di contesto e pulsante Invio/Stop.
+	 * allegati, @, ruolo, modello, thinking e pulsante Invio/Stop; il contesto usato
+	 * sta sul bordo superiore del riquadro (GRA-006).
 	 */
 	import type { AgentSession, QueuedMessage, TranscriptEntry } from '#lib/agent/session.svelte.ts';
 	import type { ImageContent, ModelInfo, ThinkingLevel, AvailableCommand, RestoredQueuedMessage } from '#lib/agent/wire.ts';
@@ -46,7 +47,8 @@
 	import { trackMessage, trackSlash, trackUsage } from '#lib/usage/track.ts';
 	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
-	import { chatReveal } from '#lib/agent/motion.ts';
+	import { badgeReveal, chatReveal } from '#lib/agent/motion.ts';
+	import Meter from '#lib/ui/Meter.svelte';
 	import {
 		MAX_STAGED_ATTACHMENT_BYTES,
 		base64ToBlob,
@@ -615,7 +617,8 @@
 	);
 	const partitioned = $derived(partitionToolbar(toolbarPins));
 	const toolbarLeftPins = $derived(partitioned.left);
-	const toolbarRightPins = $derived(partitioned.right);
+	// A destra c'e' solo il contesto: la sua voce in barra accende il bordo superiore.
+	const showContextEdge = $derived(partitioned.right.length > 0);
 	// Prima le scelte del turno. I comandi di modalita' rimangono nel menu
 	// Chat quando tutte le pillole non starebbero accanto a modello e invio.
 	let toolbarEl = $state<HTMLDivElement | null>(null);
@@ -635,9 +638,8 @@ $effect(() => {
 	observer.observe(el);
 	return () => observer.disconnect();
 });
-	// Una modalita' accesa resta in barra: li' si vede e si spegne.
+	// Una modalita' accesa resta in barra: li' si vede e si spegne. Il Piano ha la sua linguetta.
 	const foldablePins = $derived(partitioned.center.filter(pin => !pin.id.startsWith('ctl.') &&
-		(pin.id !== 'plan' || !session.plan.active) &&
 		(pin.id !== 'btw' || (showBtwButton && !session.btw.open && !session.btw.busy))));
 	const foldedPins = $derived(standardChat && toolbarWidth < 960 ? foldablePins : []);
 	// Senza menu Chat (Laboratorio, progetti esterni) i comandi di troppo vanno nel menu «…».
@@ -648,9 +650,9 @@ $effect(() => {
 
 	// La barra non scorre: ruolo, modello e thinking si leggono sempre. Se lo spazio
 	// manca cede un elemento alla volta, dal meno utile: slot di Migliora/Ispeziona
-	// (sono anche nel menu Chat), altri comandi (nel menu «…»), massimo e poi numeri del
-	// contesto (restano anello e tooltip), etichette delle modalita' accese, nome del modello.
-	const FIT_STEPS = ['actions', 'extras', 'context-max', 'context-numbers', 'labels', 'model'];
+	// (sono anche nel menu Chat), altri comandi (nel menu «…»), etichette delle
+	// modalita' accese, nome del modello.
+	const FIT_STEPS = ['actions', 'extras', 'labels', 'model'];
 	let toolbarFit = $state('');
 
 	/** Prova i passi in ordine, nel DOM e nello stesso frame: nessuna larghezza da ricordare. */
@@ -665,7 +667,8 @@ $effect(() => {
 		const tightest = FIT_STEPS.join(' ');
 		// La seconda riga si decide contando sempre Stop (34 px) e la scelta di invio
 		// (23 px): il composer non cambia altezza quando il turno parte o finisce.
-		const reserve = (canStop ? 0 : 34) + (session.isStreaming ? 0 : 23);
+		// Stop in uscita occupa ancora il suo posto: conta il DOM, non lo stato.
+		const reserve = (bar.querySelector('.stop-slot') ? 0 : 34) + (session.isStreaming ? 0 : 23);
 		strip.style.marginInlineEnd = `${reserve}px`;
 		const oneRow = fits(tightest);
 		strip.style.marginInlineEnd = '';
@@ -1029,6 +1032,7 @@ $effect(() => {
 		(session.contextUsage?.tokens || 0) + draftTokensEstimate
 	);
 	const contextPct = $derived(Math.min(1, contextUsedTokens / contextWindowMax));
+	const contextTone = $derived(contextPct > 0.85 ? 'danger' : contextPct > 0.6 ? 'warn' : 'muted');
 	const contextTooltip = $derived.by(() => {
 		const value = m.composer_context_active({
 			used: formatTokens(contextUsedTokens),
@@ -1334,12 +1338,11 @@ $effect(() => {
 	}
 
 	// La larghezza della barra la segue il ResizeObserver; qui cio' che ne cambia il contenuto.
-	const contextLabel = $derived(`${formatTokens(contextUsedTokens)}/${formatTokens(contextWindowMax)}`);
 	$effect(() => {
 		if (!visible || shellOverride || ask) return;
 		void [
-			toolbarLeftPins, toolbarCenterPins, toolbarRightPins, spillPins,
-			activeRole, activeModelName, session.model?.provider, contextLabel,
+			toolbarLeftPins, toolbarCenterPins, spillPins,
+			activeRole, activeModelName, session.model?.provider,
 			session.isStreaming, canStop, stopArmed, showDictation, standardChat,
 			session.plan.active, session.btw.open, session.btw.busy
 		];
@@ -1487,6 +1490,8 @@ $effect(() => {
 
 	// Invio del messaggio: la bozza rimane intatta finche' omp o la coda locale accettano.
 	let submitting = false;
+	// Conta gli invii partiti: rinasce la freccia e ne anima il ritorno.
+	let sentCount = $state(0);
 	let skipQuotaGate = false;
 	let quotaHold = $state<{ resetsAt?: number } | null>(null);
 
@@ -1594,6 +1599,7 @@ $effect(() => {
 			const clearSent = () => {
 				if (cleared) return;
 				cleared = true;
+				sentCount += 1;
 				// Anche con testo nuovo scritto durante l'invio si rimuove solo cio'
 				// che e' partito: il messaggio successivo e i suoi allegati restano.
 				clearAfterSend(sent, sentDraftWire);
@@ -1874,6 +1880,29 @@ $effect(() => {
 		{@render shellOverride()}
 	{/if}
 
+	<!-- Linguetta del Piano (GRA-008): spunta dal bordo tratteggiato del riquadro. -->
+	{#if planActive}
+		{@const exitLabel = isLab ? m.plan_lab_pill_exit_title() : m.plan_pill_exit_title()}
+		<div class="plan-tab-row" transition:chatReveal={{ duration: MOVE_MS, blur: 3, distance: 4 }}>
+			<span class="plan-tab">
+				<IconPlan aria-hidden="true" />
+				<strong class="plan-tab-name">{isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}</strong>
+				<span class="plan-tab-note">{m.plan_tab_readonly()}</span>
+				<Tooltip text={exitLabel} placement="top" offset={4}>
+					<button
+						type="button"
+						class="plan-tab-close ui-press"
+						aria-label={exitLabel}
+						disabled={session.plan.handingOff}
+						onclick={() => void session.plan.toggle()}
+					>
+						<IconClose />
+					</button>
+				</Tooltip>
+			</span>
+		</div>
+	{/if}
+
 	<!-- Tendina suggerimenti @ o / ancorata sul Range rect del cursore -->
 	{#if currentTrigger && suggestItems.length > 0 && !shellOverride}
 		<SuggestPanel
@@ -1927,6 +1956,45 @@ $effect(() => {
 
 	<!-- Riquadro principale del composer (nascosto, non smontato, sotto /loop) -->
 	<div class="composer-shell" class:fresh={!hasAssistantTurn && !session.isStreaming} class:dragging={dropTarget} class:planmode={planActive} class:shell-hidden={Boolean(shellOverride) && !ask} class:answering={Boolean(ask)}>
+		<!-- Contesto usato sul bordo superiore: apre il pannello di dettaglio. -->
+		{#if showContextEdge}
+			<div class="context-edge">
+				<MenuButton
+					open={activeMenu === 'context'}
+					title={m.chat_v2_composer_context_title()}
+					ariaLabel={contextTooltip}
+					tooltip={contextTooltip}
+					hasPopup="dialog"
+					contentRole="dialog"
+					align="right"
+					width="min(320px, calc(100vw - 16px))"
+					className="context-edge-btn"
+					onToggle={() => (activeMenu = activeMenu === 'context' ? null : 'context')}
+					onClose={() => (activeMenu = null)}
+				>
+					{#snippet trigger()}
+						<Meter value={contextPct} tone={contextTone} stretch />
+						{#if session.cacheWarmingInFlight}
+							<span class="context-warming-dot" aria-hidden="true"></span>
+						{/if}
+						<span class="context-edge-text tone-{contextTone}">
+							{m.composer_context_edge({ percent: Math.round(contextPct * 100), total: formatTokens(contextWindowMax) })}
+						</span>
+					{/snippet}
+					{#snippet children()}
+						<ContextPanel
+							{session}
+							cacheWarmingMode={settingsStore.general.cacheWarming}
+							draftTokens={draftTokensEstimate}
+							onCompact={() => {
+								activeMenu = null;
+								void session.requestCompact();
+							}}
+						/>
+					{/snippet}
+				</MenuButton>
+			</div>
+		{/if}
 		{#if dock}{@render dock()}{/if}
 		{#if ask}
 			<div class="composer-ask-slot">{@render ask()}</div>
@@ -2030,6 +2098,8 @@ $effect(() => {
 			</div>
 		{/if}
 
+		<div class="composer-field">
+		<span class="composer-prompt" aria-hidden="true">›</span>
 		<ComposerEditor
 			bind:this={editorRef}
 			{attachments}
@@ -2065,6 +2135,7 @@ $effect(() => {
 				rememberDraft(wireDraft);
 			}}
 		/>
+		</div>
 
 		{#snippet foldedItem(pin: PinnedCommand)}
 			{@const entry = manifestMap.get(pin.id)}
@@ -2172,24 +2243,22 @@ $effect(() => {
 					</span>
 				{/each}
 				{#if showDictation}
-					<Tooltip text={dictationTooltip} placement="top" offset={6}>
-						<button
-							type="button"
-							class="composer-icon-btn dictation-btn"
-							aria-label={dictationLabel}
-							aria-pressed={dictationActive}
-							disabled={dictationPhase === 'transcribing'}
-							onclick={toggleDictation}
-						>
-							<IconMic />
-						</button>
-					</Tooltip>
+					<span class="toolbar-pin-item" transition:badgeReveal={{ duration: GESTURE_MS }} onoutroend={fitToolbar}>
+						<Tooltip text={dictationTooltip} placement="top" offset={6}>
+							<button
+								type="button"
+								class="composer-icon-btn dictation-btn"
+								aria-label={dictationLabel}
+								aria-pressed={dictationActive}
+								disabled={dictationPhase === 'transcribing'}
+								onclick={toggleDictation}
+							>
+								<IconMic />
+							</button>
+						</Tooltip>
+					</span>
 				{/if}
 			</div>
-
-			{#if toolbarLeftPins.length > 0}
-				<span class="toolbar-divider" aria-hidden="true"></span>
-			{/if}
 
 			<!-- Controlli della sessione: ruolo, modello, thinking e gli altri comandi
 			     fissati dall'utente. Non scorre: vedi fitToolbar. -->
@@ -2199,10 +2268,9 @@ $effect(() => {
 				role="group"
 				aria-label={m.composer_controls_strip_aria()}
 			>
-				{#each toolbarCenterPins as pin, index (pin.id)}
+				{#each toolbarCenterPins as pin (pin.id)}
 					<span
 						class="toolbar-pin-item"
-						class:role-prev={toolbarCenterPins[index + 1]?.id === 'ctl.role'}
 						class:pin-model={pin.id === 'ctl.model'}
 						class:pin-spill={spillPins.includes(pin)}
 						onoutroend={fitToolbar}
@@ -2248,7 +2316,6 @@ $effect(() => {
 								>
 									<IconPlan aria-hidden="true" />
 									<span class="plan-pill-label">{isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}</span>
-									{#if planActive}<span class="plan-pill-x" aria-hidden="true"><IconClose /></span>{/if}
 								</button>
 							</Tooltip>
 						{:else if pin.id === 'ctl.role'}
@@ -2398,11 +2465,11 @@ $effect(() => {
 				{/if}
 			</div>
 
-			<!-- Parte destra: Finestra di contesto e Pulsante Invio/Stop -->
+			<!-- Parte destra: Pulsante Invio/Stop -->
 			<div class="toolbar-right">
 				{#if standardChat}
 					<!-- Lo slot di Migliora/Ispeziona resta largo 56 px: i pulsanti compaiono
-					     con opacita' e visibilita' ma non spostano l'anello del contesto. -->
+					     con opacita' e visibilita' ma non spostano l'invio. -->
 					<div class="draft-actions" class:shown={canSend} aria-hidden={!canSend}>
 						<Tooltip text={m.cmp_improve()} placement="top" offset={6}>
 							<button type="button" class="composer-icon-btn" aria-label={m.cmp_improve()} disabled={!canSend || !wireDraft.trim()} onclick={() => assist?.improve()}><IconSparkles /></button>
@@ -2412,102 +2479,26 @@ $effect(() => {
 						</Tooltip>
 					</div>
 				{/if}
-				{#each toolbarRightPins as pin (pin.id)}
-					<span
-						class="toolbar-pin-item"
-						onoutroend={fitToolbar}
-						animate:flip={{ duration: motionReduced() ? 0 : MOVE_MS }}
-						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
-						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
-					>
-						{#if pin.id === 'ctl.context'}
-							<MenuButton
-								open={activeMenu === 'context'}
-								title={m.chat_v2_composer_context_title()}
-								ariaLabel={contextTooltip}
-								tooltip={contextTooltip}
-								hasPopup="dialog"
-								contentRole="dialog"
-								align="right"
-								width="min(320px, calc(100vw - 16px))"
-								onToggle={() => (activeMenu = activeMenu === 'context' ? null : 'context')}
-								onClose={() => (activeMenu = null)}
-							>
-								{#snippet trigger()}
-									{@const C = 2 * Math.PI * 7}
-									<span class="context-ring-wrap">
-									<svg viewBox="0 0 18 18" class="context-ring" aria-hidden="true">
-										<circle cx="9" cy="9" r="7" fill="none" stroke="var(--line)" stroke-width="2.2" />
-										<circle
-											cx="9"
-											cy="9"
-											r="7"
-											fill="none"
-											stroke={contextPct > 0.85 ? 'var(--danger)' : contextPct > 0.6 ? 'var(--warn)' : 'var(--ink)'}
-											stroke-width="2.2"
-											stroke-linecap="round"
-											stroke-dasharray={C}
-											stroke-dashoffset={C * (1 - contextPct)}
-										/>
-									</svg>
-									{#if session.cacheWarmingInFlight}
-										<span class="context-warming-dot" aria-hidden="true"></span>
-									{/if}
-									</span>
-									<span class="context-numbers font-mono tabular-nums">
-										{formatTokens(contextUsedTokens)}<span class="context-max">/{formatTokens(contextWindowMax)}</span>
-									</span>
-								{/snippet}
-								{#snippet children()}
-									<ContextPanel
-										{session}
-										cacheWarmingMode={settingsStore.general.cacheWarming}
-										draftTokens={draftTokensEstimate}
-										onCompact={() => {
-											activeMenu = null;
-											void session.requestCompact();
-										}}
-									/>
-								{/snippet}
-							</MenuButton>
-						{:else}
-							{@const entry = manifestMap.get(pin.id)}
-							{#if entry}
-								<ComposerPinnedItem
-									{entry}
-									form={pin.form}
-									zone="toolbar"
-									disabled={isPinnedCommandDisabled(entry)}
-									disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
-									active={entry.id === 'fast' && fastControl.on}
-									pressed={entry.id === 'fast' ? fastControl.pressed : false}
-									paused={entry.id === 'fast' && fastControl.paused}
-									tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
-									onActivate={handlePinnedCommand}
-								/>
-							{/if}
-						{/if}
-					</span>
-				{/each}
-
 				<!-- Stop resta disponibile anche durante il lavoro in background, senza bloccare l'invio.
 				     Se l'abort non ferma l'agente, il pulsante si arma come «Forza arresto». -->
 				{#if canStop}
 					{@const stopLabel = stopArmed ? m.force_kill_session_btn() : m.chat_v2_composer_stop_tooltip()}
-					<Tooltip text={stopLabel} placement="top" offset={6}>
-						<button
-							type="button"
-							class="composer-send-btn send-btn stop"
-							class:armed={stopArmed}
-							aria-label={stopLabel}
-							onclick={() => stopControl.press()}
-						>
-							<IconStop />
-							{#if stopArmed}
-								<span class="stop-force-text">{m.force_kill_session_short()}</span>
-							{/if}
-						</button>
-					</Tooltip>
+					<span class="stop-slot" transition:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }} onoutroend={fitToolbar}>
+						<Tooltip text={stopLabel} placement="top" offset={6}>
+							<button
+								type="button"
+								class="composer-send-btn send-btn stop"
+								class:armed={stopArmed}
+								aria-label={stopLabel}
+								onclick={() => stopControl.press()}
+							>
+								<IconStop />
+								{#if stopArmed}
+									<span class="stop-force-text">{m.force_kill_session_short()}</span>
+								{/if}
+							</button>
+						</Tooltip>
+					</span>
 				{/if}
 				<span class="sr-only" aria-live="polite">{stopArmed ? m.chat_v2_composer_stop_armed_announce() : ''}</span>
 				{#if waiting}
@@ -2522,7 +2513,9 @@ $effect(() => {
 								aria-label={sendTooltip}
 								onclick={() => handleSubmit(false)}
 							>
-								<IconArrowUp />
+								{#key sentCount}
+									<span class="send-arrow" class:flown={sentCount > 0}><IconArrowUp /></span>
+								{/key}
 							</button>
 						</Tooltip>
 
@@ -2709,6 +2702,112 @@ $effect(() => {
 		display: none;
 	}
 
+	.context-edge {
+		display: flex;
+		padding: 4px var(--composer-gutter) 0;
+	}
+	.context-edge :global(:is(.menu-button-container, .tooltip-wrapper)) {
+		display: flex;
+		flex: 1;
+		min-width: 0;
+	}
+	.context-edge :global(.menu-button.context-edge-btn) {
+		flex: 1;
+		min-width: 0;
+		height: 18px;
+		gap: 8px;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-sm);
+	}
+	.context-edge-text {
+		flex: none;
+		font-size: var(--text-caption);
+		line-height: 14px;
+		font-variant-numeric: tabular-nums;
+		color: var(--ink-muted);
+	}
+	.context-edge-text.tone-warn { color: var(--warn); }
+	.context-edge-text.tone-danger { color: var(--danger); }
+
+	.composer-field {
+		display: flex;
+		align-items: flex-start;
+		min-width: 0;
+	}
+	.composer-prompt {
+		flex: none;
+		padding: 10px 0 0 var(--composer-gutter);
+		font-family: var(--font-mono);
+		font-size: var(--text-chat);
+		font-weight: 700;
+		line-height: 24px;
+		color: var(--brand-ink);
+		user-select: none;
+	}
+	.composer-field > :global(.composer-editor-wrapper) {
+		flex: 1;
+		padding-left: 8px;
+	}
+	.composer-field :global(.editor-placeholder) {
+		left: 8px;
+	}
+
+	.plan-tab-row {
+		display: flex;
+		padding: 0 18px;
+		/* Si appoggia sul bordo del riquadro e lo copre per la sua larghezza. */
+		margin-bottom: -1px;
+		position: relative;
+		z-index: 1;
+	}
+	.plan-tab {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		height: 24px;
+		padding: 0 4px 0 10px;
+		border: 1px dashed var(--brand-ink);
+		border-bottom: 0;
+		border-radius: var(--radius-md) var(--radius-md) 0 0;
+		background: var(--bg-raised);
+		color: var(--brand-ink);
+		font-size: var(--text-sm);
+		white-space: nowrap;
+		--icon-size: 12px;
+	}
+	.plan-tab-name {
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		font-weight: 700;
+		text-transform: uppercase;
+	}
+	.plan-tab-note {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.plan-tab-close {
+		display: grid;
+		place-items: center;
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+		--icon-size: 11px;
+	}
+	.plan-tab-close:hover:not(:disabled) {
+		background: var(--bg-hover);
+	}
+	.plan-tab-close:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+
 	/* La domanda sostituisce editor e barra; il dock di stato resta visibile. */
 	/* :global perche' i figli vengono anche da altri componenti (editor, dock). */
 	.composer-shell.answering > :global(:not(.composer-ask-slot):not(.composer-dock):not(.composer-dock-tray)) {
@@ -2808,6 +2907,20 @@ $effect(() => {
 		transition: transform var(--dur-fast) var(--ease-out);
 	}
 
+	.stop-slot { display: inline-flex; }
+	.send-arrow {
+		display: inline-flex;
+	}
+	.send-arrow.flown {
+		animation: send-lift var(--dur-move, 230ms) var(--ease-out) backwards;
+	}
+	@keyframes send-lift {
+		from { opacity: 0; transform: translateY(9px); }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.send-arrow.flown { animation: none; }
+	}
+
 	/* Un po' piu' d'aria in alto separa la barra dal testo senza linee. */
 	.composer-toolbar { padding: 6px var(--composer-gutter) 10px; gap:4px }
 	.composer-shell {
@@ -2817,17 +2930,12 @@ $effect(() => {
 	.composer-shell.fresh {--editor-min-height:52px; --text-chat:var(--text-prose)}
 	@container (min-width: 661px) {
 		.composer-toolbar {gap:var(--space-2)}
-		.toolbar-controls-strip .toolbar-pin-item.role-prev {
-			padding-inline-end:var(--space-2);
-			margin-inline-end:var(--space-1);
-			border-inline-end:1px solid var(--line);
-		}
 	}
 	@container (max-width:380px) {
 		.composer-shell.fresh {--editor-min-height:44px;--text-chat:var(--text-prose)}
 	}
 	.composer-shell:focus-within {box-shadow:var(--shadow-dock),0 0 0 2px color-mix(in oklab,var(--brand) 9%,transparent)}
-	.toolbar-left :global(.menu-button.composer-mode) {background:var(--bg-hover);color:var(--ink);gap:4px;font-weight:500;border-radius:var(--radius-md)}
+	.toolbar-left :global(.menu-button.composer-mode) {color:var(--ink);gap:4px;font-weight:500}
 	.cite-tasks {
 		display:flex;align-items:center;gap:6px;--icon-size:14px;
 		background:transparent;color:var(--brand-ink);border:0;
@@ -2862,17 +2970,11 @@ $effect(() => {
 
 	/* I passi di fitToolbar, cumulativi: ogni nome e' cio' che la barra ha ceduto. */
 	.composer-toolbar[data-fit~='actions'] .draft-actions,
-	.composer-toolbar[data-fit~='context-max'] .context-max,
-	.composer-toolbar[data-fit~='context-numbers'] .context-numbers,
 	.composer-toolbar[data-fit~='extras'] .pin-spill,
 	.composer-toolbar[data-fit~='labels'] .btw-pill-label,
 	.composer-toolbar[data-fit~='labels'] .plan-pill-label,
-	.composer-toolbar[data-fit~='model'] .pin-model .chevron-indicator,
-	.composer-toolbar[data-fit~='rows'] .toolbar-divider {
+	.composer-toolbar[data-fit~='model'] .pin-model .chevron-indicator {
 		display: none;
-	}
-	.composer-toolbar[data-fit~='context-max'] .context-numbers {
-		min-inline-size: 6ch;
 	}
 	.toolbar-spill {
 		display: none;
@@ -2935,49 +3037,49 @@ $effect(() => {
 		flex-shrink: 0;
 	}
 
-	.plan-pill {
+	/* Piano e «A margine»: testo e icona. Accesi si riconoscono dalla sottolineatura,
+	   a peso invariato perche' la larghezza non cambi. */
+	.plan-pill,
+	.btw-pill {
 		height: 28px;
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		padding: 0 10px;
-		margin-right: 2px;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--line-strong);
+		flex: none;
+		padding: 0 6px;
+		border: 0;
+		border-radius: var(--radius-sm);
 		color: var(--ink-muted);
 		background: transparent;
 		font-family: var(--font-ui);
 		font-size: var(--text-sm);
-		/* Peso fisso: accendere il piano non deve allargare la pillola e
-		   spostare i controlli vicini. Lo stato lo dicono bordo e tinta. */
 		font-weight: 500;
+		white-space: nowrap;
 		cursor: pointer;
-		flex: none;
+		--icon-size: 14px;
 	}
-	.plan-pill:hover:not(:disabled) {
+	.plan-pill:hover:not(:disabled),
+	.btw-pill:hover:not(:disabled) {
 		background: var(--bg-hover);
 		color: var(--ink);
 	}
-	.plan-pill.on {
-		border-color: color-mix(in srgb, var(--brand) 60%, transparent);
-		background: color-mix(in srgb, var(--brand) 12%, transparent);
+	.plan-pill.on,
+	.btw-pill.on {
 		color: var(--ink);
+		box-shadow: inset 0 -2px var(--brand-ink);
 	}
-	.plan-pill:disabled {
+	.plan-pill.on :global(svg),
+	.btw-pill.on :global(svg) {
+		color: var(--brand-ink);
+	}
+	.plan-pill:disabled,
+	.btw-pill:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
 	}
-	.plan-pill.on :global(svg:first-child) {
-		color: var(--brand-ink);
-	}
-	.plan-pill-x {
-		display: inline-flex;
-		opacity: 0.6;
-		margin-left: 2px;
-		--icon-size: 11px;
-	}
-	:global(.composer-shell.planmode) {
-		border-color: color-mix(in srgb, var(--brand) 55%, transparent);
+	.composer-shell.planmode {
+		border-style: dashed;
+		border-color: var(--brand-ink);
 	}
 
 	.toolbar-controls-strip {
@@ -2994,41 +3096,6 @@ $effect(() => {
 		flex-shrink: 0;
 	}
 
-	.btw-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 28px;
-		padding: 0 10px;
-		flex-shrink: 0;
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-full);
-		background: transparent;
-		color: var(--ink-muted);
-		font-family: var(--font-ui);
-		font-size: var(--text-sm);
-		/* Come la pillola piano: nessun salto di peso fra spento e acceso. */
-		font-weight: 500;
-		white-space: nowrap;
-		cursor: pointer;
-		--icon-size: 14px;
-	}
-	.btw-pill:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-	.btw-pill.on {
-		border-color: color-mix(in oklch, var(--brand) 60%, transparent);
-		background: color-mix(in oklch, var(--brand) 12%, transparent);
-		color: var(--ink);
-	}
-	.btw-pill:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-	.btw-pill.on :global(svg) {
-		color: var(--brand-ink);
-	}
 	.btw-pill-live {
 		width: 7px;
 		height: 7px;
@@ -3117,14 +3184,6 @@ $effect(() => {
 		background: var(--bg-active);
 	}
 
-	.toolbar-divider {
-		width: 1px;
-		height: 16px;
-		background: var(--line);
-		margin: 0 4px;
-		flex-shrink: 0;
-	}
-
 	.active-role-dot {
 		width: 7px;
 		height: 7px;
@@ -3185,27 +3244,13 @@ $effect(() => {
 		flex-shrink: 0;
 	}
 
-	.context-ring {
-		width: 18px;
-		height: 18px;
-		transform: rotate(-90deg);
-	}
-
-	.context-ring-wrap {
-		position: relative;
-		display: inline-flex;
-	}
-
 	/* Riscaldamento della cache in corso: il dettaglio sta nel pannello del contesto. */
 	.context-warming-dot {
-		position: absolute;
-		top: -2px;
-		right: -3px;
-		width: 7px;
-		height: 7px;
+		flex: none;
+		width: 6px;
+		height: 6px;
 		border-radius: var(--radius-full);
 		background: var(--warn);
-		border: 1.5px solid var(--bg-raised);
 		animation: context-warming 1.2s ease-in-out infinite;
 	}
 
@@ -3219,18 +3264,6 @@ $effect(() => {
 		.context-warming-dot {
 			animation: none;
 		}
-	}
-
-	.context-numbers {
-		display: inline-block;
-		min-inline-size: 13ch;
-		text-align: end;
-		font-size: var(--text-caption);
-		color: var(--ink);
-	}
-
-	.context-max {
-		color: var(--ink-faint);
 	}
 
 	/* Pulsante tondo pieno: riprende il raggio del composer che lo contiene.

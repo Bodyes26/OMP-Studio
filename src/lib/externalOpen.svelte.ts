@@ -2,7 +2,14 @@ import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { projectStore, normalizeProjectPath, pathKey } from '#lib/stores/projects.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
+import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
 import { MAIN_LANE_ID, type ProjectId } from '#lib/types/lanes.ts';
+
+/** Un file aperto da fuori si deve vedere anche con un'anteprima o un design davanti. */
+function showFileTab(projectId: string): void {
+	const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+	if (project) laneSurfaceStore.activateSurface(projectId, project.lane.laneId, null);
+}
 
 export interface ExternalRoute {
 	file: string;
@@ -187,11 +194,13 @@ export async function openPaths(paths: string[]): Promise<void> {
 				}
 				projectStore.openFile(decision.projectId, decision.rel);
 				projectStore.setActive(decision.projectId);
+				showFileTab(decision.projectId);
 			} else if (decision?.kind === 'external') {
 				const id = projectStore.openExternal(decision.workdir);
 				if (id) {
 					projectStore.openFile(id, decision.rel);
 					projectStore.setActive(id);
+					showFileTab(id);
 				}
 			}
 		} catch (err) {

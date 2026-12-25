@@ -187,7 +187,7 @@
 			</button>
 			<button
 				type="button"
-				class="ui-button ui-button-secondary"
+				class="ui-button ui-button-ghost"
 				disabled={redeeming}
 				onclick={() => {
 					if (startConfirming) onDismiss?.();
@@ -235,7 +235,7 @@
 			{#if onDismiss}
 				<button
 					type="button"
-					class="ui-button ui-button-secondary"
+					class="ui-button ui-button-ghost"
 					disabled={redeeming}
 					onclick={() => onDismiss?.()}
 				>
@@ -252,9 +252,8 @@
 		flex-direction: column;
 		gap: var(--space-2);
 		padding: var(--space-3);
-		border-radius: var(--radius-lg);
 		background: var(--bg-raised);
-		border: 1px solid var(--line-strong);
+		border-block: 1px solid var(--line-strong);
 		color: var(--ink);
 		font-family: var(--font-ui);
 	}
@@ -262,7 +261,6 @@
 	.usage-reset-card.rate-limited,
 	.usage-reset-card.imminent {
 		border-color: color-mix(in oklch, var(--warn) 45%, var(--line-strong));
-		background: color-mix(in oklch, var(--warn) 8%, var(--bg-raised));
 	}
 
 	.usage-reset-card.auto-informed {
@@ -363,17 +361,15 @@
 		margin: 0;
 		font-size: var(--text-caption);
 		line-height: 1.4;
-		padding: 4px 8px;
-		border-radius: var(--radius-sm);
+		padding: 4px 0;
+		border-top: 1px solid var(--line);
 	}
 
 	.warn-note {
-		background: color-mix(in oklch, var(--danger) 12%, transparent);
 		color: var(--danger);
 	}
 
 	.auto-note {
-		background: color-mix(in oklch, var(--brand) 10%, transparent);
 		color: var(--ink-muted);
 	}
 

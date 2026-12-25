@@ -3,6 +3,8 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { agentUiHooks, browserTurnContext } from '../ui-context';
 	import { browserStepsCount, type BrowserPath, type BrowserStep } from '../tools/browserPath.ts';
+	import { IconGlobe } from '#lib/icons.ts';
+	import ContentCard from './ContentCard.svelte';
 
 	let { path, step, toolCallId }: { path: BrowserPath; step: BrowserStep; toolCallId: string } = $props();
 
@@ -18,37 +20,59 @@
 </script>
 
 {#if step.shot}
-	<button type="button" class="turn-shot" onclick={open} title={m.bpath_open()}>
-		<img src={`data:${step.shot.mimeType};base64,${step.shot.data}`} alt={m.bpath_last_shot_alt()} />
-		<span class="caption">
-			<span class="title">{m.bpath_title()}</span>
-			<span class="tabular-nums">{browserStepsCount(path.steps.length)}</span>
-			{#if errors > 0}
-				<span class="errors tabular-nums">{errors === 1 ? m.bpath_errors_one() : m.bpath_errors_many({ count: errors })}</span>
-			{/if}
-		</span>
-	</button>
+	<div class="turn-shot">
+		<ContentCard icon={IconGlobe}>
+			{#snippet heading()}
+				<span class="title">{m.bpath_title()}</span>
+				<span class="meta">{browserStepsCount(path.steps.length)}</span>
+				{#if errors > 0}
+					<span class="meta errors">{errors === 1 ? m.bpath_errors_one() : m.bpath_errors_many({ count: errors })}</span>
+				{/if}
+			{/snippet}
+			{#snippet actions()}
+				<button type="button" class="cc-act" onclick={open}>{m.bpath_open()}</button>
+			{/snippet}
+			<button type="button" class="shot" onclick={open} title={m.bpath_open()}>
+				<img src={`data:${step.shot!.mimeType};base64,${step.shot!.data}`} alt={m.bpath_last_shot_alt()} />
+			</button>
+		</ContentCard>
+	</div>
 {/if}
 
 <style>
 	.turn-shot {
-		display: flex;
-		flex-direction: column;
-		width: fit-content;
 		max-width: min(420px, 100%);
-		margin: var(--space-2) 0;
-		padding: 0;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-sunken);
-		overflow: hidden;
-		cursor: pointer;
-		text-align: left;
-		transition: border-color var(--dur-fast) var(--ease-out);
 	}
 
-	.turn-shot:hover {
-		border-color: var(--line-strong);
+	.title {
+		font-weight: 550;
+		white-space: nowrap;
+	}
+
+	.meta {
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		color: var(--ink-faint);
+	}
+
+	.errors {
+		color: var(--danger);
+	}
+
+	.shot {
+		display: flex;
+		justify-content: center;
+		width: 100%;
+		padding: 12px;
+		background: none;
+		border: 0;
+		cursor: pointer;
+	}
+
+	.shot:focus-visible {
+		outline: 2px solid var(--brand-ink);
+		outline-offset: -2px;
 	}
 
 	img {
@@ -56,24 +80,5 @@
 		max-width: 100%;
 		max-height: 260px;
 		object-fit: contain;
-	}
-
-	.caption {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-		padding: var(--space-1) var(--space-2);
-		border-top: 1px solid var(--line);
-		font-family: var(--font-ui);
-		font-size: var(--text-meta);
-		color: var(--ink-muted);
-	}
-
-	.title {
-		color: var(--ink);
-	}
-
-	.errors {
-		color: var(--danger);
 	}
 </style>

@@ -124,22 +124,6 @@
 		return reference.kind === 'preview' || reference.kind === 'commit' || reference.kind === 'settings';
 	});
 
-	const tone = $derived.by(() => {
-		switch (reference.kind) {
-			case 'file':
-			case 'symbol':
-				return 'file';
-			case 'preview':
-				return 'preview';
-			case 'commit':
-				return 'commit';
-			case 'settings':
-				return 'settings';
-			default:
-				return 'neutral';
-		}
-	});
-
 	const icon = $derived.by(() => {
 		switch (reference.kind) {
 			case 'file':
@@ -242,6 +226,16 @@
 		}
 	});
 
+	// Nomi che non sono codice (anteprima, impostazioni, task, messaggio): font di interfaccia.
+	const words = $derived(
+		reference.kind === 'preview' ||
+			reference.kind === 'settings' ||
+			(reference.kind !== 'file' &&
+				reference.kind !== 'symbol' &&
+				reference.kind !== 'commit' &&
+				['task', 'message', 'project', 'attachment', 'preview', 'tool'].includes(reference.refKind))
+	);
+
 	// Stato della selezione all'inizio del gesto: WebKit non la azzera quando si
 	// preme un <button>, quindi una selezione rimasta da prima (testo copiato)
 	// bloccherebbe per sempre il clic sulle pillole che contiene.
@@ -292,117 +286,48 @@
 
 {#if interactive}
 	{@const Icon = icon}
-	<button type="button" class="ref-pill ref-pill--{tone}" title={accessibleTitle} onpointerdown={handlePointerDown} onmousedown={handleMouseDown} onclick={handleClick}>
-		<span class="ref-pill-icon"><Icon aria-hidden="true" /></span>
-		<span class="ref-pill-text">{text}</span>
+	<button type="button" class="chat-badge ref-pill" class:ref-pill--words={words} title={accessibleTitle} onpointerdown={handlePointerDown} onmousedown={handleMouseDown} onclick={handleClick}>
+		<span class="chat-badge-glyph ref-pill-icon"><Icon aria-hidden="true" /></span>
+		<span class="chat-badge-name ref-pill-text">{text}</span>
 		{#if metaText}<span class="ref-pill-meta">{metaText}</span>{/if}
 		{#if marker}<span class="ref-pill-marker">{marker}</span>{/if}
 	</button>
 {:else}
 	{@const Icon = icon}
-	<span class="ref-pill ref-pill--{tone} is-static" title={accessibleTitle}>
-		<span class="ref-pill-icon"><Icon aria-hidden="true" /></span>
-		<span class="ref-pill-text">{text}</span>
+	<span class="chat-badge ref-pill" class:ref-pill--words={words} title={accessibleTitle}>
+		<span class="chat-badge-glyph ref-pill-icon"><Icon aria-hidden="true" /></span>
+		<span class="chat-badge-name ref-pill-text">{text}</span>
 		{#if metaText}<span class="ref-pill-meta">{metaText}</span>{/if}
 		{#if marker}<span class="ref-pill-marker">{marker}</span>{/if}
 	</span>
 {/if}
 
 <style>
+	/* Forma e misure vengono da `.chat-badge`; qui solo interazione e code. */
 	.ref-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		max-width: min(260px, 100%);
-		margin: 0 1px;
-		padding: 1px 8px 1px 4px;
-		/* Con line-height 1.45 la pillola resta dentro la riga da 24 px della
-		   prosa senza rimpicciolire il testo (D100). */
-		line-height: 1.45;
-		vertical-align: middle;
-		border: 1px solid var(--ref-pill-border, var(--line));
-		border-radius: var(--radius-full);
-		background: var(--ref-pill-bg, var(--bg-hover));
-		color: var(--ref-pill-ink, var(--ink));
-		font-family: inherit;
-		/* Nei contesti stretti (chip dell'editor a 11 px) la pillola non scende
-		   sotto la didascalia: l'icona si scala con l'em della pillola (D039). */
-		font-size: max(var(--ref-pill-font, 0.88em), var(--text-caption));
-		font-weight: 500;
+		/* Nei contesti stretti (chip dell'editor a 11 px) non scende sotto la
+		   didascalia (D039). */
+		font-size: max(var(--ref-pill-font, 0.86em), var(--text-caption));
 		text-align: left;
-		white-space: nowrap;
-		user-select: all;
-		transition:
-			border-color var(--dur-fast) var(--ease-out),
-			background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.ref-pill--words {
+		font-family: var(--font-ui);
+		font-size: max(var(--ref-pill-font, 0.95em), var(--text-caption));
 	}
 
 	button.ref-pill {
 		cursor: pointer;
 	}
 
-	button.ref-pill:hover,
-	button.ref-pill:focus-visible {
-		border-color: var(--ref-pill-strong, var(--brand));
-		color: var(--ref-pill-hover-ink, var(--brand-ink));
+	button.ref-pill:hover {
+		background: var(--bg-active);
 	}
 
 	button.ref-pill:focus-visible {
-		outline: 2px solid var(--brand);
+		outline: 2px solid var(--brand-ink);
 		outline-offset: 1px;
-	}
-
-	.ref-pill--file,
-	.ref-pill--commit {
-		--ref-pill-bg: color-mix(in oklab, var(--brand) 10%, transparent);
-		--ref-pill-border: color-mix(in oklab, var(--brand) 30%, var(--line));
-		--ref-pill-strong: var(--brand);
-	}
-
-	.ref-pill--preview {
-		--ref-pill-bg: color-mix(in oklab, var(--success) 12%, transparent);
-		--ref-pill-border: color-mix(in oklab, var(--success) 34%, var(--line));
-		--ref-pill-strong: var(--success);
-		--ref-pill-hover-ink: var(--success);
-	}
-
-	.ref-pill--commit {
-		--ref-pill-bg: color-mix(in oklab, var(--warn) 12%, transparent);
-		--ref-pill-border: color-mix(in oklab, var(--warn) 34%, var(--line));
-		--ref-pill-strong: var(--warn);
-		--ref-pill-hover-ink: var(--warn);
-	}
-
-	.ref-pill--settings {
-		--ref-pill-bg: color-mix(in oklab, var(--ink) 6%, transparent);
-		--ref-pill-border: var(--line);
-		--ref-pill-strong: var(--ink-muted);
-		--ref-pill-hover-ink: var(--ink);
-	}
-
-	.ref-pill--neutral {
-		--ref-pill-bg: var(--bg-hover);
-		--ref-pill-border: var(--line);
-		color: var(--ink-muted);
-	}
-
-	.ref-pill-icon {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex: none;
-		width: 1.1em;
-		height: 1.1em;
-		--icon-size: 0.9em;
-		opacity: 0.78;
-	}
-
-	.ref-pill-text {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	.ref-pill-meta,

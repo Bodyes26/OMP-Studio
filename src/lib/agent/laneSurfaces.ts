@@ -1,7 +1,7 @@
-// Gestore deterministico delle superfici centrali per corsia (Editor, Diagrammi, Anteprime, Design).
+// Gestore deterministico delle schede di superficie per corsia (Diagrammi, Anteprime, Design).
 //
 // Invarianti del Gate R27 / PLAN W06:
-// 1. Lo stato della superficie centrale (quale pannello e' aperto e quali dati mostra)
+// 1. Lo stato delle superfici centrali (quali schede sono aperte e quale e' scelta)
 //    e' correlato e confinato alla singola corsia (`projectId` + `laneId`).
 // 2. Un evento generato da un agente in worktree o background non altera la superficie
 //    della corsia attiva: si memorizza nella corsia di destinazione e compare
@@ -14,8 +14,6 @@ import {
 	type LaneResolutionContext,
 	type LaneResolutionResult
 } from './laneRouting.ts';
-
-export type LaneCenterSurface = 'editor' | 'diagram' | 'preview' | 'design';
 
 export interface LaneDiagramPayload {
 	id: string;
@@ -42,22 +40,45 @@ export interface LanePreviewPayload {
 	render?: boolean;
 }
 
+/**
+ * Scheda di una superficie accanto ai file. La chiave e' stabile per tutta la
+ * vita della scheda (il design scelto puo' cambiare senza rimontare la tela).
+ */
+export type SurfaceTab =
+	| {
+			key: string;
+			kind: 'preview';
+			filePath: string;
+			title: string | null;
+			/** Macchina che ha prodotto l'anteprima; `null` per dati storici o locali. */
+			origin: string | null;
+			/** Cresce a ogni riapertura: il viewer rilegge il file. */
+			revision: number;
+	  }
+	| {
+			key: string;
+			kind: 'design';
+			/** Studio Design (SD-001, ritmo rapido); `null` finche' la superficie non ne sceglie uno. */
+			designId: string | null;
+			title: string | null;
+			/** Cresce a ogni versione annunciata: la superficie rilegge l'archivio. */
+			revision: number;
+	  }
+	| {
+			key: string;
+			kind: 'diagram';
+			payload: LaneDiagramPayload;
+			/** Macchina che ha prodotto il diagramma; `null` per dati storici o locali. */
+			origin: string | null;
+			/** Ultimo diagramma disegnato senza errori: resta visibile se il successivo e' rotto (ANT-013). */
+			lastValid: LaneDiagramPayload | null;
+	  };
+
 export interface LaneSurfaceState {
-	surface: LaneCenterSurface;
-	diagramPayload: LaneDiagramPayload | null;
-	/** Macchina che ha prodotto il diagramma; `null` per dati storici o locali. */
-	diagramOrigin?: string | null;
-	/** Ultimo diagramma disegnato senza errori: resta visibile se il successivo e' rotto (ANT-013). */
-	diagramLastValid?: LaneDiagramPayload | null;
-	previewFile: string | null;
-	previewTitle?: string | null;
-	/** Macchina che ha prodotto l'anteprima; `null` per dati storici o locali. */
-	previewOrigin?: string | null;
-	previewRevision: number;
-	/** Studio Design: design aperto nella corsia (SD-001, ritmo rapido). */
-	designId: string | null;
-	/** Cresce a ogni versione annunciata: la superficie rilegge l'archivio. */
-	designRevision: number;
+	/** Schede di superficie, in ordine di apertura; stanno dopo quelle dei file. */
+	tabs: SurfaceTab[];
+	/** Scheda di superficie scelta; `null` mostra il file attivo della corsia. */
+	active: string | null;
 }
 
 export function surfaceKey(projectId: string, laneId: string): string {
@@ -65,17 +86,16 @@ export function surfaceKey(projectId: string, laneId: string): string {
 }
 
 export function createDefaultLaneSurface(): LaneSurfaceState {
-	return {
-		surface: 'editor',
-		diagramPayload: null,
-		diagramOrigin: null,
-		previewFile: null,
-		previewTitle: null,
-		previewOrigin: null,
-		previewRevision: 0,
-		designId: null,
-		designRevision: 0
-	};
+	return { tabs: [], active: null };
+}
+
+/**
+ * La scheda di superficie a video, `null` se si vede il file. Senza file da
+ * mostrare vale la prima scheda rimasta: chiudere l'ultimo file non lascia il
+ * centro vuoto.
+ */
+export function activeSurfaceTab(state: LaneSurfaceState, hasFile: boolean): SurfaceTab | null {
+	return state.tabs.find((tab) => tab.key === state.active) ?? (hasFile ? null : (state.tabs[0] ?? null));
 }
 
 export class LaneSurfaceManager {
@@ -92,6 +112,7 @@ export class LaneSurfaceManager {
 	 * non arrivava all'altra macchina.
 	 */
 	protected readonly revisionState: { value: number };
+	private sequence = 0;
 
 	constructor(
 		surfaces: Record<string, LaneSurfaceState> = {},
@@ -106,23 +127,53 @@ export class LaneSurfaceManager {
 		return this.revisionState.value;
 	}
 
-	private touch(): void {
-		this.revisionState.value += 1;
-	}
-
 	getLaneSurface(projectId: string, laneId: string): LaneSurfaceState {
 		const key = surfaceKey(projectId, laneId);
 		return this.surfaces[key] ?? createDefaultLaneSurface();
 	}
 
-	setLaneSurface(projectId: string, laneId: string, surface: LaneCenterSurface): void {
-		const key = surfaceKey(projectId, laneId);
+	private write(projectId: string, laneId: string, state: LaneSurfaceState): void {
+		this.surfaces[surfaceKey(projectId, laneId)] = state;
+		this.revisionState.value += 1;
+	}
+
+	private newTabKey(): string {
+		this.sequence += 1;
+		return `surface-${this.sequence}`;
+	}
+
+	/** Sostituisce la scheda con la stessa chiave o l'aggiunge in coda, e la attiva. */
+	private openTab(projectId: string, laneId: string, tab: SurfaceTab): void {
+		const { tabs } = this.getLaneSurface(projectId, laneId);
+		const exists = tabs.some((entry) => entry.key === tab.key);
+		this.write(projectId, laneId, {
+			tabs: exists ? tabs.map((entry) => (entry.key === tab.key ? tab : entry)) : [...tabs, tab],
+			active: tab.key
+		});
+	}
+
+	/** Sceglie una scheda di superficie; `null` torna al file. */
+	activateSurface(projectId: string, laneId: string, tabKey: string | null): void {
 		const current = this.getLaneSurface(projectId, laneId);
-		this.surfaces[key] = {
-			...current,
-			surface
-		};
-		this.touch();
+		if (current.active === tabKey) return;
+		this.write(projectId, laneId, { ...current, active: tabKey });
+	}
+
+	/** Chiude una scheda; se era quella scelta passa alla vicina di destra, poi di sinistra. */
+	closeSurface(projectId: string, laneId: string, tabKey: string): void {
+		const current = this.getLaneSurface(projectId, laneId);
+		const index = current.tabs.findIndex((tab) => tab.key === tabKey);
+		if (index < 0) return;
+		const tabs = current.tabs.filter((tab) => tab.key !== tabKey);
+		const active = current.active === tabKey ? ((tabs[index] ?? tabs[index - 1])?.key ?? null) : current.active;
+		this.write(projectId, laneId, { tabs, active });
+	}
+
+	/** «Chiudi gli altri» / «Chiudi tutti»: resta solo la scheda indicata, scelta. */
+	closeOtherSurfaces(projectId: string, laneId: string, keep: string | null): void {
+		const current = this.getLaneSurface(projectId, laneId);
+		const tabs = current.tabs.filter((tab) => tab.key === keep);
+		this.write(projectId, laneId, { tabs, active: tabs[0]?.key ?? null });
 	}
 
 	setLaneDiagram(
@@ -131,80 +182,82 @@ export class LaneSurfaceManager {
 		payload: LaneDiagramPayload,
 		origin?: string | null
 	): void {
-		const key = surfaceKey(projectId, laneId);
-		const current = this.getLaneSurface(projectId, laneId);
-		this.surfaces[key] = {
-			...current,
-			surface: 'diagram',
-			diagramPayload: payload,
-			diagramOrigin: origin ?? null,
-			previewFile: null,
-			previewTitle: current.previewTitle ?? null,
-			previewOrigin: current.previewOrigin ?? null,
-			previewRevision: current.previewRevision ?? 0
-		};
-		this.touch();
+		const current = this.getLaneSurface(projectId, laneId).tabs.find((tab) => tab.kind === 'diagram');
+		this.openTab(projectId, laneId, {
+			key: current?.key ?? this.newTabKey(),
+			kind: 'diagram',
+			payload,
+			origin: origin ?? null,
+			lastValid: current?.lastValid ?? null
+		});
 	}
 
 	/** La Lavagna ha disegnato il diagramma. */
 	markDiagramValid(projectId: string, laneId: string, payload: LaneDiagramPayload): void {
 		const current = this.getLaneSurface(projectId, laneId);
-		if (current.diagramLastValid?.id === payload.id) return;
-		this.surfaces[surfaceKey(projectId, laneId)] = { ...current, diagramLastValid: payload };
-		this.touch();
+		const tab = current.tabs.find((entry) => entry.kind === 'diagram');
+		if (!tab || tab.lastValid?.id === payload.id) return;
+		this.write(projectId, laneId, {
+			...current,
+			tabs: current.tabs.map((entry) => (entry === tab ? { ...tab, lastValid: payload } : entry))
+		});
 	}
 
+	/** Riaprire lo stesso file riattiva la sua scheda e la fa rileggere. */
 	setLanePreview(
 		projectId: string,
 		laneId: string,
 		filePath: string,
 		options: { title?: string | null; origin?: string | null } = {}
 	): void {
-		const key = surfaceKey(projectId, laneId);
-		const current = this.getLaneSurface(projectId, laneId);
-		this.surfaces[key] = {
-			...current,
-			surface: 'preview',
-			diagramPayload: null,
-			diagramOrigin: null,
-			previewFile: filePath,
-			previewTitle: options.title ?? null,
-			previewOrigin: options.origin ?? null,
-			previewRevision: (current.previewRevision ?? 0) + 1
-		};
-		this.touch();
+		const path = filePath.replace(/\\/g, '/');
+		const current = this.getLaneSurface(projectId, laneId).tabs.find(
+			(tab) => tab.kind === 'preview' && tab.filePath.replace(/\\/g, '/') === path
+		);
+		const previous = current?.kind === 'preview' ? current : null;
+		this.openTab(projectId, laneId, {
+			key: previous?.key ?? this.newTabKey(),
+			kind: 'preview',
+			filePath: previous?.filePath ?? filePath,
+			title: options.title || previous?.title || null,
+			origin: options.origin ?? null,
+			revision: (previous?.revision ?? 0) + 1
+		});
 	}
 
-	/** Il design scelto dall'utente nella superficie: non riapre ne' rilegge. */
-	rememberLaneDesign(projectId: string, laneId: string, designId: string): void {
-		const key = surfaceKey(projectId, laneId);
+	/**
+	 * Il design scelto dall'utente nella superficie (o il suo nome): la scheda
+	 * lo segue, senza riaprire ne' rileggere. Un'altra scheda dello stesso
+	 * design si chiude, per non averne due.
+	 */
+	rememberLaneDesign(projectId: string, laneId: string, tabKey: string, designId: string, title?: string): void {
 		const current = this.getLaneSurface(projectId, laneId);
-		if (current.designId === designId) return;
-		this.surfaces[key] = { ...current, designId };
-		this.touch();
+		const tab = current.tabs.find((entry) => entry.key === tabKey);
+		if (tab?.kind !== 'design') return;
+		const name = title ?? (tab.designId === designId ? tab.title : null);
+		if (tab.designId === designId && tab.title === name) return;
+		this.write(projectId, laneId, {
+			...current,
+			tabs: current.tabs
+				.filter((entry) => entry === tab || entry.kind !== 'design' || entry.designId !== designId)
+				.map((entry) => (entry === tab ? { ...tab, designId, title: name } : entry))
+		});
 	}
 
-	/** Apre Studio Design sulla corsia; `designId` null tiene il design gia' scelto. */
-	setLaneDesign(projectId: string, laneId: string, designId: string | null): void {
-		const key = surfaceKey(projectId, laneId);
-		const current = this.getLaneSurface(projectId, laneId);
-		this.surfaces[key] = {
-			...current,
-			surface: 'design',
-			designId: designId ?? current.designId ?? null,
-			designRevision: (current.designRevision ?? 0) + 1
-		};
-		this.touch();
-	}
-
-	closeLaneSurface(projectId: string, laneId: string): void {
-		const key = surfaceKey(projectId, laneId);
-		const current = this.getLaneSurface(projectId, laneId);
-		this.surfaces[key] = {
-			...current,
-			surface: 'editor'
-		};
-		this.touch();
+	/** Apre Studio Design sulla corsia; `designId` null torna al design gia' aperto. */
+	setLaneDesign(projectId: string, laneId: string, designId: string | null, title?: string | null): void {
+		const state = this.getLaneSurface(projectId, laneId);
+		const designs = state.tabs.filter((tab) => tab.kind === 'design');
+		const current = designId
+			? (designs.find((tab) => tab.designId === designId) ?? designs.find((tab) => tab.designId === null))
+			: (designs.find((tab) => tab.key === state.active) ?? designs.at(-1));
+		this.openTab(projectId, laneId, {
+			key: current?.key ?? this.newTabKey(),
+			kind: 'design',
+			designId: designId ?? current?.designId ?? null,
+			title: title || current?.title || null,
+			revision: (current?.revision ?? 0) + 1
+		});
 	}
 
 	routeDiagramEvent(
@@ -250,7 +303,7 @@ export class LaneSurfaceManager {
 		}
 
 		if (payload.design_id) {
-			this.setLaneDesign(resolution.projectId, resolution.laneId, payload.design_id);
+			this.setLaneDesign(resolution.projectId, resolution.laneId, payload.design_id, payload.title);
 		} else {
 			this.setLanePreview(resolution.projectId, resolution.laneId, payload.file_path, {
 				title: payload.title ?? null,

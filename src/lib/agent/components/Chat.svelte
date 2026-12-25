@@ -2133,6 +2133,7 @@
 					phases={session.todoPhases}
 					reminder={session.todoReminder}
 					subagents={session.subagents}
+					working={session.isStreaming || session.backgroundPending}
 					queueCount={session.queuedChips.length}
 					queue={queuedRows}
 					btw={btwTray}

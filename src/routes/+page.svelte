@@ -8,7 +8,7 @@
 	import type TerminalSurface from '#lib/terminal/Terminal.svelte';
 	import TerminalStopButton from '#lib/terminal/TerminalStopButton.svelte';
 	import type { TerminalStopControl } from '#lib/terminal/stopControl.svelte.ts';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Chat from '#lib/agent/components/Chat.svelte';
 	import { AgentSession } from '#lib/agent/session.svelte.ts';
 	import { laneSessionKey, sessionRegistry, type UiResponsePayload } from '#lib/agent/sessionRegistry.ts';
@@ -19,7 +19,8 @@
 	import { goalTitle } from '#lib/agent/guidedGoal.ts';
 	import type { RpcCommand, ThinkingLevel } from '#lib/agent/wire.ts';
 	import ImageModal from '#lib/agent/components/ImageModal.svelte';
-	import { IconNewChat, IconCircleAlert, IconClose, IconInfo } from '#lib/icons.ts';
+	import { IconNewChat, IconCircleAlert, IconClose, IconInfo, IconDesign, IconLab, IconViewPreview } from '#lib/icons.ts';
+	import { activeSurfaceTab } from '#lib/agent/laneSurfaces.ts';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import FileTree from '#lib/components/FileTree.svelte';
 	import type EditorSurface from '#lib/editor/Editor.svelte';
@@ -32,6 +33,7 @@
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import SurfaceBoundary from '#lib/ui/SurfaceBoundary.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import CharWave from '#lib/ui/CharWave.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import { rvLift } from '#lib/agent/motion.ts';
@@ -676,7 +678,7 @@
 	function openFileAtLine(projectId: string, filePath: string, line: number) {
 		trackUsage('file_open', { detail: 'usages' });
 		projectStore.openFile(projectId, filePath);
-		closeActiveSurface();
+		showFileTab();
 		if (projectStore.activeProject?.lane.kind === 'lab') labCenterView = 'editor';
 		terminalOpenRequest = { projectId, filePath, line, id: ++terminalOpenRequestId };
 	}
@@ -751,9 +753,10 @@
 			? laneSurfaceStore.getLaneSurface(settledProject.id, settledLane.laneId)
 			: laneSurfaceStore.getLaneSurface('', '')
 	);
-	const diagramOpen = $derived(currentLaneSurface.surface === 'diagram');
-	const previewFile = $derived(currentLaneSurface.surface === 'preview' ? currentLaneSurface.previewFile : null);
-	const designOpen = $derived(currentLaneSurface.surface === 'design');
+	/** Scheda di superficie a video; `null` quando si vede il file attivo. */
+	const activeSurfaceEntry = $derived(
+		activeSurfaceTab(currentLaneSurface, Boolean(settledLane?.activeFile))
+	);
 
 	/**
 	 * Studio Design: il nucleo di OpenPaper pesa, si carica solo quando la
@@ -761,10 +764,43 @@
 	 */
 	let DesignSurface = $state<typeof DesignSurfaceComponent | null>(null);
 	$effect(() => {
-		if (designOpen && !DesignSurface) {
+		if (activeSurfaceEntry?.kind === 'design' && !DesignSurface) {
 			void import('#lib/design/DesignSurface.svelte').then((module) => (DesignSurface = module.default));
 		}
 	});
+
+	// Una superficie gia' mostrata resta montata e nascosta finche' si guarda la
+	// stessa corsia: l'anteprima non perde lo stato della demo, il design lo zoom.
+	// Le altre schede non si montano prima di essere scelte.
+	const shownSurfaces = new SvelteSet<string>();
+	let shownSurfacesLane = '';
+	$effect.pre(() => {
+		const lane = `${settledProject?.id}:${settledProject?.machineId}:${settledLane?.laneId}`;
+		const key = activeSurfaceEntry?.key;
+		untrack(() => {
+			if (lane !== shownSurfacesLane) {
+				shownSurfacesLane = lane;
+				shownSurfaces.clear();
+			}
+			if (key) shownSurfaces.add(key);
+		});
+	});
+
+	/** Titolo, icona e suggerimento delle schede di superficie, per la barra dell'editor. */
+	const surfaceHeads = $derived(
+		currentLaneSurface.tabs.map((tab) => {
+			if (tab.kind === 'diagram') {
+				const label = tab.payload.title || m.diagram_default_title();
+				return { key: tab.key, label, hint: label, icon: IconLab };
+			}
+			if (tab.kind === 'design') {
+				const label = tab.title ?? m.design_title();
+				return { key: tab.key, label, hint: tab.title ? `${m.design_title()} · ${tab.title}` : label, icon: IconDesign };
+			}
+			const file = tab.filePath.split(/[\\/]/).pop() ?? tab.filePath;
+			return { key: tab.key, label: tab.title ?? file, hint: tab.filePath, icon: IconViewPreview };
+		})
+	);
 
 	function openDesign(designId: string | null = null) {
 		const proj = projectStore.activeProject;
@@ -773,10 +809,11 @@
 		trackUsage('design_open');
 	}
 
-	function closeActiveSurface() {
+	/** Torna al file: le schede di anteprime, design e diagrammi restano aperte. */
+	function showFileTab() {
 		const proj = projectStore.activeProject;
 		if (proj) {
-			laneSurfaceStore.closeLaneSurface(proj.id, proj.lane.laneId);
+			laneSurfaceStore.activateSurface(proj.id, proj.lane.laneId, null);
 		}
 	}
 
@@ -891,7 +928,8 @@
 	// Carica l'editor subito se un progetto ha gia' file aperti o se l'utente ne apre uno
 	$effect(() => {
 		const active = projectStore.activeProject;
-		if (active && (active.lane.activeFile || active.lane.openFiles.length > 0)) {
+		// La barra delle schede vive nell'editor: serve anche con le sole superfici.
+		if (active && (active.lane.activeFile || active.lane.openFiles.length > 0 || surfaceHeads.length > 0)) {
 			void loadEditor();
 		}
 	});
@@ -1080,10 +1118,10 @@
 	const labPreviewSurface = createLazySurface(() => import('#lib/lab/LabPreview.svelte'));
 
 	$effect(() => {
-		if (diagramOpen) void diagramViewerSurface.load();
+		if (activeSurfaceEntry?.kind === 'diagram') void diagramViewerSurface.load();
 	});
 	$effect(() => {
-		if (previewFile) void previewViewerSurface.load();
+		if (activeSurfaceEntry?.kind === 'preview') void previewViewerSurface.load();
 	});
 	$effect(() => {
 		if (automationsStore.opened) void automationsViewSurface.load();
@@ -4728,7 +4766,7 @@
 		if (!proj || !lane) return;
 		// Una superficie nata su una chiave nuova si vede solo dal contatore.
 		void laneSurfaceStore.version;
-		const surface = laneSurfaceStore.getLaneSurface(proj.id, lane.laneId);
+		const shown = activeSurfaceTab(laneSurfaceStore.getLaneSurface(proj.id, lane.laneId), Boolean(lane.activeFile));
 		sessionOpenItemsTracker.observe({
 			projectId: proj.id,
 			laneId: lane.laneId,
@@ -4739,7 +4777,7 @@
 					: terminalMeta[runtimeKey(proj, lane.laneId)]?.sessionId) ?? null,
 			openFiles: [...lane.openFiles],
 			activeFile: lane.activeFile,
-			previewFile: surface.surface === 'preview' ? surface.previewFile : null
+			previewFile: shown?.kind === 'preview' ? shown.filePath : null
 		});
 	});
 
@@ -4766,9 +4804,12 @@
 		for (const file of usable.openFiles) projectStore.openFile(live.id, file);
 		if (usable.activeFile) projectStore.openFile(live.id, usable.activeFile);
 		if (usable.previewFile) laneSurfaceStore.setLanePreview(live.id, laneId, usable.previewFile);
-		// Si chiude solo un'anteprima: browser interno e diagramma restano (RV11-14).
-		else if (usable.openFiles.length > 0 && laneSurfaceStore.getLaneSurface(live.id, laneId).surface === 'preview') {
-			laneSurfaceStore.closeLaneSurface(live.id, laneId);
+		// Si lascia solo un'anteprima: design e diagramma restano davanti (RV11-14).
+		else if (usable.openFiles.length > 0) {
+			const state = laneSurfaceStore.getLaneSurface(live.id, laneId);
+			if (state.tabs.find((tab) => tab.key === state.active)?.kind === 'preview') {
+				laneSurfaceStore.activateSurface(live.id, laneId, null);
+			}
 		}
 	}
 
@@ -5773,7 +5814,7 @@
 		if (!projectStore.activeId) return;
 		trackUsage('git_diff', { detail: from });
 		projectStore.openFile(projectStore.activeId, filePath);
-		closeActiveSurface();
+		showFileTab();
 		editorDiffRequest = {
 			filePath,
 			mode,
@@ -5832,7 +5873,7 @@
 				const cleanPath = filePath.replace(/:\d+(?::\d+)?$/, '');
 				await openPaths([cleanPath]);
 				// openPaths puo' attivare un altro progetto: si libera il centro di quello.
-				closeActiveSurface();
+				showFileTab();
 				return;
 			}
 		}
@@ -5840,7 +5881,7 @@
 		projectStore.openFile(projectId, targetPath);
 		// Anteprima, browser o lavagna coprono l'editor: senza toglierli il file
 		// si apre in una scheda invisibile e il clic sul badge sembra non fare nulla.
-		closeActiveSurface();
+		showFileTab();
 		if (projectStore.activeProject?.lane.kind === 'lab') {
 			labCenterView = 'editor';
 		}
@@ -6690,6 +6731,7 @@
 		const active = projectStore.activeProject;
 		if (selection.rel !== null && active && active.machineId && active.machineId !== LOCAL_MACHINE) {
 			projectStore.openFile(active.id, selection.rel);
+			showFileTab();
 			return;
 		}
 		void openPaths([selection.path]);
@@ -7282,7 +7324,7 @@
 								onFileSelect={(file: string) => {
 									trackUsage('file_open', { detail: 'tree' });
 									projectStore.openFile(proj.id, file);
-									closeActiveSurface();
+									showFileTab();
 								}}
 								onPromote={() => projectStore.promoteExternal(proj.id)}
 							/>
@@ -7305,7 +7347,7 @@
 									onFileSelect={(file: string) => {
 										trackUsage('file_open', { detail: 'tree' });
 										projectStore.openFile(proj.id, file);
-										closeActiveSurface();
+										showFileTab();
 										if (lane.kind === 'lab') {
 											labCenterView = 'editor';
 										}
@@ -7370,7 +7412,7 @@
 							onEditTask={(taskId) => openTask(taskId, proj.canonicalProjectPath!)}
 							onOpenFile={(relPath) => {
 								void handleTerminalOpenFile(proj.id, relPath, null, 'panel');
-								closeActiveSurface();
+								showFileTab();
 							}}
 							agentBusy={lane.agentState === 'working' || lane.agentState === 'attention'}
 							onInitJournal={(storage) => void handleInitJournal(proj.id, storage)}
@@ -7482,57 +7524,69 @@
 					{#snippet localPinHeader()}
 						<LocalViewPinControls projectId={active.id} laneId={lane.laneId} />
 					{/snippet}
+					{#snippet laneSurfaces()}
+						{#each currentLaneSurface.tabs as tab (tab.key)}
+							{@const shown = tab.key === activeSurfaceEntry?.key}
+							{#if shown || shownSurfaces.has(tab.key)}
+								<div class="lane-surface" class:hidden={!shown} inert={!shown}>
+									{#if tab.kind === 'diagram'}
+										{#if diagramViewerSurface.component}
+											{@const DiagramViewerComponent = diagramViewerSurface.component}
+											<DiagramViewerComponent
+												projectPath={lane.workspacePath ?? ''}
+												initialDiagram={tab.payload}
+												lastValid={tab.lastValid}
+												onValid={(payload) => laneSurfaceStore.markDiagramValid(active.id, lane.laneId, payload)}
+												laneId={lane.laneId}
+												projectId={active.id}
+												origin={tab.origin}
+												headerExtra={localPinHeader}
+												active={shown}
+												onClose={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
+											/>
+										{:else if diagramViewerSurface.failed}
+											{@render lazySurfaceError(diagramViewerSurface.retry)}
+										{:else}
+											<ColumnPlaceholder kind="editor" />
+										{/if}
+									{:else if tab.kind === 'preview'}
+										{#if previewViewerSurface.component}
+											{@const PreviewViewerComponent = previewViewerSurface.component}
+											<PreviewViewerComponent
+												projectPath={lane.workspacePath ?? ''}
+												filePath={tab.filePath}
+												revision={tab.revision}
+												origin={tab.origin}
+												headerExtra={localPinHeader}
+												active={shown}
+												onClose={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
+											/>
+										{:else if previewViewerSurface.failed}
+											{@render lazySurfaceError(previewViewerSurface.retry)}
+										{:else}
+											<ColumnPlaceholder kind="editor" />
+										{/if}
+									{:else if DesignSurface}
+										<SurfaceBoundary name="design">
+											<DesignSurface
+												projectPath={lane.workspacePath ?? ''}
+												designId={tab.designId}
+												revision={tab.revision}
+												active={shown}
+												onDetached={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
+												onDesignChange={(id: string, name?: string) =>
+													laneSurfaceStore.rememberLaneDesign(active.id, lane.laneId, tab.key, id, name)}
+											/>
+										</SurfaceBoundary>
+									{:else}
+										<ColumnPlaceholder kind="editor" />
+									{/if}
+								</div>
+							{/if}
+						{/each}
+					{/snippet}
 					<ProjectScope machine={active.machineId}>
-					{#if diagramOpen}
-						{#if diagramViewerSurface.component}
-							{@const DiagramViewerComponent = diagramViewerSurface.component}
-							<DiagramViewerComponent
-								projectPath={lane.workspacePath ?? ''}
-								initialDiagram={currentLaneSurface.diagramPayload}
-								lastValid={currentLaneSurface.diagramLastValid ?? null}
-								onValid={(payload) => laneSurfaceStore.markDiagramValid(active.id, lane.laneId, payload)}
-								laneId={lane.laneId}
-								projectId={active.id}
-								origin={currentLaneSurface.diagramOrigin ?? null}
-								headerExtra={localPinHeader}
-								onClose={() => closeActiveSurface()}
-							/>
-						{:else if diagramViewerSurface.failed}
-							{@render lazySurfaceError(diagramViewerSurface.retry)}
-						{:else}
-							<ColumnPlaceholder kind="editor" />
-						{/if}
-					{:else if previewFile}
-						{#if previewViewerSurface.component}
-							{@const PreviewViewerComponent = previewViewerSurface.component}
-							<PreviewViewerComponent
-								projectPath={lane.workspacePath ?? ''}
-								filePath={previewFile}
-								revision={currentLaneSurface.previewRevision}
-								origin={currentLaneSurface.previewOrigin ?? null}
-								headerExtra={localPinHeader}
-								onClose={() => closeActiveSurface()}
-							/>
-						{:else if previewViewerSurface.failed}
-							{@render lazySurfaceError(previewViewerSurface.retry)}
-						{:else}
-							<ColumnPlaceholder kind="editor" />
-						{/if}
-					{:else if designOpen}
-						{#if DesignSurface}
-							<SurfaceBoundary name="design">
-								<DesignSurface
-									projectPath={lane.workspacePath ?? ''}
-									designId={currentLaneSurface.designId}
-									revision={currentLaneSurface.designRevision}
-									onClose={() => closeActiveSurface()}
-									onDesignChange={(id: string) => laneSurfaceStore.rememberLaneDesign(active.id, lane.laneId, id)}
-								/>
-							</SurfaceBoundary>
-						{:else}
-							<ColumnPlaceholder kind="editor" />
-						{/if}
-					{:else if EditorComponent}
+					{#if EditorComponent}
 						<SurfaceBoundary name="editor">
 							<EditorComponent
 								projectPath={lane.workspacePath ?? ''}
@@ -7542,6 +7596,12 @@
 								openFileRequest={terminalOpenRequest?.projectId === active.id ? terminalOpenRequest : null}
 								editorDiffRequest={editorDiffRequest}
 								headerExtra={localPinHeader}
+								surfaceTabs={surfaceHeads}
+								activeSurfaceKey={activeSurfaceEntry?.key ?? null}
+								surfaceBody={laneSurfaces}
+								onSelectSurface={(key: string | null) => laneSurfaceStore.activateSurface(active.id, lane.laneId, key)}
+								onCloseSurface={(key: string) => laneSurfaceStore.closeSurface(active.id, lane.laneId, key)}
+								onCloseOtherSurfaces={(keep: string | null) => laneSurfaceStore.closeOtherSurfaces(active.id, lane.laneId, keep)}
 								onAskAgent={activeSurface === 'gui' ? () => window.dispatchEvent(new CustomEvent('studio-focus-composer')) : undefined}
 								onFindUsages={active.external ? undefined : (name: string, origin: UsageOrigin) => findUsagesInTree(active, name, origin)}
 								onPreviewRequest={(fp: string) => {
@@ -7552,6 +7612,8 @@
 								}}
 							/>
 						</SurfaceBoundary>
+					{:else if surfaceHeads.length > 0}
+						<ColumnPlaceholder kind="editor" />
 					{/if}
 					</ProjectScope>
 					{/key}
@@ -7787,10 +7849,14 @@
 				role="status"
 				aria-live="polite"
 			>
-				<StatusMark
-					status={activeLaneState === 'working' ? 'running' : activeLaneState === 'finished' ? 'completed' : activeLaneState === 'attention' ? 'attention' : 'pending'}
-					active={activeLaneState === 'working' || activeLaneState === 'attention'}
-				/>
+				{#if activeLaneState === 'working'}
+					<CharWave cells={7} active={!motionReduced()} />
+				{:else}
+					<StatusMark
+						status={activeLaneState === 'finished' ? 'completed' : activeLaneState === 'attention' ? 'attention' : 'pending'}
+						active={activeLaneState === 'attention'}
+					/>
+				{/if}
 				<span class="status-label">{agentStateLabel(activeLaneState)}</span>
 			</div>
 		</div>
@@ -8074,6 +8140,17 @@
 	.center-surface {
 		height: 100%;
 	}
+	/* Sopra il file, nello spazio sotto la barra delle schede. Nascosta, tiene
+	   misura e stato senza essere ridisegnata. */
+	.lane-surface {
+		position: absolute;
+		inset: 0;
+		background: var(--bg-sunken);
+	}
+	.lane-surface.hidden {
+		visibility: hidden;
+		content-visibility: hidden;
+	}
 	.lazy-surface-error {
 		padding: var(--space-4);
 	}
@@ -8156,7 +8233,7 @@
 
 	.statusbar {
 		height: 26px;
-		background-color: var(--bg-raised);
+		background-color: var(--bg-base);
 		border-top: 1px solid var(--line);
 		display: flex;
 		align-items: center;

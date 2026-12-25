@@ -475,7 +475,7 @@
 		background: transparent;
 		border: 1px solid transparent;
 		color: var(--ink-muted);
-		font-size: var(--text-label);
+		font-size: var(--text-caption);
 		cursor: pointer;
 		transition:
 			background-color var(--dur-fast) var(--ease-out),

@@ -32,6 +32,7 @@
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import CharWave from '#lib/ui/CharWave.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import type TerminalSurface from '#lib/terminal/Terminal.svelte';
@@ -421,7 +422,7 @@
 
 			{#if quotaStore.loading && !quotaStore.rawJson}
 				<div class="loading-state">
-					<StatusMark status="running" />
+					<CharWave />
 					<span>{m.quota_querying()}</span>
 				</div>
 			{:else if quotaStore.reports && quotaStore.reports.length > 0}
@@ -447,7 +448,7 @@
 								{#if projectLabels.length > 0}
 									<div class="host-usage">{m.l10n_cmp_quota_in_use_by({ projects: projectLabels.join(', ') })}</div>
 								{/if}
-								{#each dedupeSharedLimits(report.limits) as limit, limitIndex}
+								{#each dedupeSharedLimits(report.limits) as limit}
 									{@const rawUsed = typeof limit.amount?.usedFraction === 'number' ? limit.amount.usedFraction : null}
 									{@const rawRem = typeof limit.amount?.remainingFraction === 'number' ? limit.amount.remainingFraction : null}
 									{@const usedFrac = Math.max(0, Math.min(1, rawUsed ?? (rawRem !== null ? 1 - rawRem : 0)))}
@@ -473,7 +474,6 @@
 										{resetExact}
 										{valueText}
 										plain={isBalance}
-										delayIndex={limitIndex}
 									/>
 								{/each}
 								{#if resetSummary && resetSummary.bankedCount > 0}
@@ -759,23 +759,13 @@
 		text-align: center;
 	}
 
+	/* Avvisi e stati come righe divise da linee (GRA-020). */
 	.quota-alert {
 		display: flex;
 		align-items: flex-start;
 		gap: var(--space-3);
-		padding: var(--space-3);
-		border-radius: var(--radius-md);
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-	}
-
-	.quota-alert.offline {
-		background: var(--bg-sunken);
-		border-color: var(--line);
-	}
-
-	.quota-alert.unconfigured {
-		border-color: var(--line-strong);
+		padding: var(--space-3) 0;
+		border-block: 1px solid var(--line);
 	}
 
 	.alert-icon {
@@ -833,10 +823,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
-		padding: var(--space-3);
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
+		padding: var(--space-3) 0;
+		border-block: 1px solid var(--line);
 	}
 
 	.disabled-header {
@@ -954,21 +942,9 @@
 		flex-direction: column;
 		gap: 3px;
 		margin-top: 2px;
-		padding: 6px 8px;
-		border-radius: var(--radius-md);
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
+		padding: 6px 0;
+		border-top: 1px solid var(--line);
 		font-size: var(--text-xs);
-	}
-
-	.saved-resets-row.expiring-soon {
-		border-color: color-mix(in oklch, var(--warn) 45%, var(--line));
-		background: color-mix(in oklch, var(--warn) 8%, var(--bg-sunken));
-	}
-
-	.saved-resets-row.expiring-imminent {
-		border-color: color-mix(in oklch, var(--danger) 50%, var(--line));
-		background: color-mix(in oklch, var(--danger) 10%, var(--bg-sunken));
 	}
 
 	.saved-resets-main {

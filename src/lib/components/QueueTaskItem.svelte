@@ -610,7 +610,7 @@
 			<div class="actions">
 				<button
 					type="button"
-					class="ui-button ui-button-secondary action run"
+					class="action run"
 					class:blocked
 					class:attention={blocked && attention}
 					disabled={launchBusy}
@@ -627,7 +627,7 @@
 				</button>
 				<button
 					type="button"
-					class="ui-button ui-button-secondary action lane"
+					class="action lane"
 					disabled={launchBusy}
 					title={m.queue_task_new_lane_title()}
 					onclick={(event) => onLaunch({ shiftKey: true, ctrlKey: event.ctrlKey || event.metaKey })}
@@ -702,7 +702,6 @@
 		gap: var(--space-2);
 		padding: var(--space-2);
 		border-bottom: 1px solid var(--line);
-		border-radius: var(--radius-md);
 	}
 
 	.queue-task:hover,
@@ -1215,6 +1214,7 @@
 		margin-top: 2px;
 	}
 
+	/* Righe divise da linee (GRA-020): le azioni sono testo, «Avvia» in accento. */
 	.action {
 		min-width: 0;
 		width: auto;
@@ -1224,8 +1224,7 @@
 		align-items: center;
 		justify-content: center;
 		gap: var(--space-1);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
+		border-radius: var(--radius-sm);
 		color: var(--ink-muted);
 		font-size: var(--text-caption);
 		font-weight: 500;
@@ -1247,32 +1246,20 @@
 	.action:hover:not(:disabled) {
 		background: var(--bg-hover);
 		color: var(--ink);
-		border-color: var(--line-strong);
 	}
 
 	.action.run:not(.blocked) {
-		border-color: color-mix(in srgb, var(--brand) 40%, transparent);
-		background: var(--brand-dim);
-		color: var(--ink);
-	}
-
-	.action.run:not(.blocked):hover:not(:disabled) {
-		border-color: var(--brand);
-		background: color-mix(in srgb, var(--brand-dim) 80%, var(--bg-hover));
+		color: var(--brand-ink);
+		font-weight: 600;
 	}
 
 	.action.run.blocked {
 		cursor: help;
 	}
 
-	.action.run.attention {
-		border-color: color-mix(in srgb, var(--warn) 35%, transparent);
-		color: var(--warn);
-	}
-
+	.action.run.attention,
 	.action.run.attention:hover:not(:disabled) {
-		border-color: var(--warn);
-		background: color-mix(in srgb, var(--warn) 10%, transparent);
+		color: var(--warn);
 	}
 
 	.action:disabled {
@@ -1285,7 +1272,7 @@
 		.action {
 			transition:
 				background-color var(--dur-fast) var(--ease-out),
-				border-color var(--dur-fast) var(--ease-out);
+				color var(--dur-fast) var(--ease-out);
 		}
 	}
 

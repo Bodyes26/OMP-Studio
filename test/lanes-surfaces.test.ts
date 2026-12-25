@@ -23,9 +23,15 @@ import {
 } from '../src/lib/agent/laneRouting.ts';
 import {
 	LaneSurfaceManager,
+	activeSurfaceTab,
 	type LaneDiagramPayload,
 	type LanePreviewPayload
 } from '../src/lib/agent/laneSurfaces.ts';
+
+/** La scheda di superficie scelta in una corsia, `null` se si vede il file. */
+function shown(store: LaneSurfaceManager, projectId: string, laneId: string) {
+	return activeSurfaceTab(store.getLaneSurface(projectId, laneId), true);
+}
 
 describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 	let surfaceStore: LaneSurfaceManager;
@@ -265,7 +271,7 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 
 		it('diagramma generato da worktree non altera la superficie della corsia Principale', () => {
 			// Corsia principale inizia in stato editor
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'main').surface, 'editor');
+			assert.equal(shown(surfaceStore, 'proj-1', 'main'), null);
 
 			const diagramEvent: LaneDiagramPayload = {
 				id: 'diag-feature-1',
@@ -280,15 +286,13 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			assert.equal(routeRes.targetLaneId, 'lane-feature');
 
 			// La corsia Principale deve rimanere intatta su 'editor'!
-			const mainSurface = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.equal(mainSurface.surface, 'editor');
-			assert.equal(mainSurface.diagramPayload, null);
+			assert.deepEqual(surfaceStore.getLaneSurface('proj-1', 'main').tabs, []);
 
 			// La corsia feature ha il diagramma pronto per la visualizzazione immediata!
-			const featureSurface = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
-			assert.equal(featureSurface.surface, 'diagram');
-			assert.equal(featureSurface.diagramPayload?.id, 'diag-feature-1');
-			assert.equal(featureSurface.diagramPayload?.title, 'Diagramma Feature Worktree');
+			const tab = shown(surfaceStore, 'proj-1', 'lane-feature');
+			assert.ok(tab?.kind === 'diagram');
+			assert.equal(tab.payload.id, 'diag-feature-1');
+			assert.equal(tab.payload.title, 'Diagramma Feature Worktree');
 		});
 
 		it('anteprima generata da worktree compare solo nella corsia secondaria', () => {
@@ -305,12 +309,12 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			assert.equal(routeRes.targetLaneId, 'lane-feature');
 
 			// Principale non cambia
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'main').surface, 'editor');
+			assert.equal(shown(surfaceStore, 'proj-1', 'main'), null);
 
 			// Feature ha l'anteprima
-			const featureSurface = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
-			assert.equal(featureSurface.surface, 'preview');
-			assert.equal(featureSurface.previewFile, 'proto/card.html');
+			const tab = shown(surfaceStore, 'proj-1', 'lane-feature');
+			assert.ok(tab?.kind === 'preview');
+			assert.equal(tab.filePath, 'proto/card.html');
 		});
 
 		it('Studio Design: una versione nuova apre la superficie del design nella sua corsia, senza toccare le altre', () => {
@@ -324,19 +328,23 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 				render: false
 			};
 			assert.equal(surfaceStore.routePreviewEvent(note, context).targetLaneId, 'lane-feature');
-			const feature = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
-			assert.equal(feature.surface, 'design');
-			assert.equal(feature.designId, 'coda');
-			assert.equal(feature.previewFile, null, 'non diventa un\'anteprima');
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'main').surface, 'editor');
+			const design = () => {
+				const tab = shown(surfaceStore, 'proj-1', 'lane-feature');
+				assert.ok(tab?.kind === 'design');
+				return tab;
+			};
+			const first = design();
+			assert.equal(first.designId, 'coda');
+			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-feature').tabs.length, 1, 'non diventa un\'anteprima');
+			assert.equal(shown(surfaceStore, 'proj-1', 'main'), null);
 			// Ogni versione annunciata fa rileggere la superficie.
 			surfaceStore.routePreviewEvent({ ...note, id: 'design-note-2' }, context);
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-feature').designRevision, feature.designRevision + 1);
-			// La scelta dell'utente nella superficie resta alla corsia senza rileggere.
-			surfaceStore.rememberLaneDesign('proj-1', 'lane-feature', 'altro');
-			const after = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
-			assert.equal(after.designId, 'altro');
-			assert.equal(after.designRevision, feature.designRevision + 1);
+			assert.equal(design().revision, first.revision + 1);
+			// La scelta dell'utente nella superficie resta alla scheda senza rileggere.
+			surfaceStore.rememberLaneDesign('proj-1', 'lane-feature', first.key, 'altro', 'Altro');
+			assert.equal(design().designId, 'altro');
+			assert.equal(design().title, 'Altro');
+			assert.equal(design().revision, first.revision + 1);
 		});
 
 		it('commutando tra corsie lo stato superficie e indipendente e istantaneo', () => {
@@ -353,19 +361,75 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			surfaceStore.setLanePreview('proj-1', 'lane-feature', 'proto/feature.html');
 
 			// Verifica che la lettura per corsia dia esattamente il proprio stato
-			const mainState = surfaceStore.getLaneSurface('proj-1', 'main');
-			const featureState = surfaceStore.getLaneSurface('proj-1', 'lane-feature');
+			const main = shown(surfaceStore, 'proj-1', 'main');
+			const feature = shown(surfaceStore, 'proj-1', 'lane-feature');
+			assert.ok(main?.kind === 'diagram' && feature?.kind === 'preview');
+			assert.equal(main.payload.id, 'diag-main');
+			assert.equal(feature.filePath, 'proto/feature.html');
 
-			assert.equal(mainState.surface, 'diagram');
-			assert.equal(mainState.diagramPayload?.id, 'diag-main');
+			// Chiudere una scheda su feature torna al file senza toccare Principale
+			surfaceStore.closeSurface('proj-1', 'lane-feature', feature.key);
+			assert.equal(shown(surfaceStore, 'proj-1', 'lane-feature'), null);
+			assert.equal(shown(surfaceStore, 'proj-1', 'main')?.kind, 'diagram');
+		});
 
-			assert.equal(featureState.surface, 'preview');
-			assert.equal(featureState.previewFile, 'proto/feature.html');
+		it('due anteprime, un design e il file: chiusura sulla vicina e riapertura senza doppioni', () => {
+			const tabs = () => surfaceStore.getLaneSurface('proj-1', 'main').tabs;
+			const current = (hasFile = true) =>
+				activeSurfaceTab(surfaceStore.getLaneSurface('proj-1', 'main'), hasFile);
+			surfaceStore.setLanePreview('proj-1', 'main', 'proto/a.html', { title: 'A' });
+			surfaceStore.setLanePreview('proj-1', 'main', 'proto/b.html', { title: 'B' });
+			surfaceStore.setLaneDesign('proj-1', 'main', 'coda');
+			const [a, b, design] = tabs();
+			assert.equal(tabs().length, 3);
+			assert.equal(current()?.key, design.key);
 
-			// Chiusura di una superficie su feature torna a 'editor' senza toccare Principale
-			surfaceStore.closeLaneSurface('proj-1', 'lane-feature');
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'lane-feature').surface, 'editor');
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'main').surface, 'diagram');
+			// Il file si vede senza chiudere nulla.
+			surfaceStore.activateSurface('proj-1', 'main', null);
+			assert.equal(current(), null);
+			assert.equal(tabs().length, 3);
+
+			// Riaprire la stessa anteprima la attiva e la aggiorna, anche con le barre di Windows.
+			surfaceStore.setLanePreview('proj-1', 'main', 'proto\\a.html');
+			const again = current();
+			assert.ok(again?.kind === 'preview');
+			assert.equal(tabs().length, 3);
+			assert.equal(again.key, a.key);
+			assert.equal(again.revision, 2);
+			assert.equal(again.title, 'A');
+			surfaceStore.setLaneDesign('proj-1', 'main', null);
+			assert.equal(current()?.key, design.key);
+			assert.equal(tabs().length, 3);
+
+			// Chiusura: prima la vicina di destra, poi quella di sinistra, poi il file.
+			surfaceStore.activateSurface('proj-1', 'main', b.key);
+			surfaceStore.closeSurface('proj-1', 'main', b.key);
+			assert.equal(current()?.key, design.key);
+			surfaceStore.closeSurface('proj-1', 'main', design.key);
+			assert.equal(current()?.key, a.key);
+			// Chiudere una scheda non scelta non sposta la scelta.
+			surfaceStore.setLanePreview('proj-1', 'main', 'proto/b.html');
+			surfaceStore.closeSurface('proj-1', 'main', a.key);
+			assert.equal(current()?.kind, 'preview');
+			surfaceStore.closeSurface('proj-1', 'main', current()!.key);
+			assert.equal(current(), null);
+		});
+
+		it('senza file aperti il centro mostra la scheda rimasta invece del vuoto', () => {
+			surfaceStore.setLanePreview('proj-1', 'main', 'proto/a.html');
+			surfaceStore.activateSurface('proj-1', 'main', null);
+			const state = surfaceStore.getLaneSurface('proj-1', 'main');
+			assert.equal(activeSurfaceTab(state, true), null);
+			assert.equal(activeSurfaceTab(state, false)?.kind, 'preview');
+		});
+
+		it('un design scelto in una scheda non lascia due schede dello stesso design', () => {
+			surfaceStore.setLaneDesign('proj-1', 'main', 'a');
+			surfaceStore.setLaneDesign('proj-1', 'main', 'b');
+			const second = surfaceStore.getLaneSurface('proj-1', 'main').tabs[1];
+			surfaceStore.rememberLaneDesign('proj-1', 'main', second.key, 'a');
+			const { tabs } = surfaceStore.getLaneSurface('proj-1', 'main');
+			assert.deepEqual(tabs.map((tab) => tab.key), [second.key]);
 		});
 	});
 
@@ -416,8 +480,10 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			);
 			assert.equal(routed.handled, true);
 			assert.equal(routed.targetProjectId, 'mac-1::p1');
-			assert.equal(surfaceStore.getLaneSurface('mac-1::p1', 'main').previewFile, 'proto/card.html');
-			assert.equal(surfaceStore.getLaneSurface('local-omp', 'main').surface, 'editor');
+			const tab = shown(surfaceStore, 'mac-1::p1', 'main');
+			assert.ok(tab?.kind === 'preview');
+			assert.equal(tab.filePath, 'proto/card.html');
+			assert.equal(shown(surfaceStore, 'local-omp', 'main'), null);
 		});
 
 		it('una corsia worktree remota si risolve per id con le corsie remote nel contesto', () => {
@@ -439,7 +505,7 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			);
 			assert.equal(resolution.matched, false);
 			assert.equal(resolution.isAmbiguous, true);
-			assert.equal(surfaceStore.getLaneSurface('local-omp', 'main').surface, 'editor');
+			assert.equal(shown(surfaceStore, 'local-omp', 'main'), null);
 		});
 
 		it('il diagramma remoto arriva sulla whiteboard della copia, in una corsia worktree', () => {
@@ -456,7 +522,9 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			);
 			assert.equal(routed.handled, true);
 			assert.equal(routed.targetLaneId, 'lane-auth');
-			assert.equal(surfaceStore.getLaneSurface('mac-1::p1', 'lane-auth').diagramPayload?.id, 'diag-remote-1');
+			const tab = shown(surfaceStore, 'mac-1::p1', 'lane-auth');
+			assert.ok(tab?.kind === 'diagram');
+			assert.equal(tab.payload.id, 'diag-remote-1');
 		});
 	});
 });

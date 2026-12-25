@@ -12,13 +12,13 @@
 	import type { Token } from '../markdown';
 	import MarkdownInline from '../components/MarkdownInline.svelte';
 	import Tooltip from '../../ui/Tooltip.svelte';
+	import ContentCard from '../components/ContentCard.svelte';
 	import {
 		IconSearch,
 		IconArrowUp,
 		IconArrowDown,
-		IconCopy,
 		IconCheck,
-		IconDownload,
+		IconRows2,
 		IconChevronLeft,
 		IconChevronRight
 	} from '../../icons';
@@ -152,53 +152,35 @@
 	}
 </script>
 
-<div class="smart-table-card">
-	<div class="table-toolbar">
-		<div class="search-box">
-			<span class="search-icon"><IconSearch /></span>
+<ContentCard icon={IconRows2} title={m.content_card_table()} meta={m.smart_table_rows_count({ count: sortedRows.length })}>
+	{#snippet actions()}
+		<label class="search-box">
+			<span class="search-icon" aria-hidden="true"><IconSearch /></span>
 			<input
 				type="search"
 				bind:value={searchQuery}
 				oninput={() => (currentPage = 0)}
 				placeholder={m.smart_table_search_placeholder()}
+				aria-label={m.smart_table_search_placeholder()}
 				class="search-input"
 			/>
-		</div>
-
-		<div class="toolbar-stats">
-			<span class="rows-badge">{m.smart_table_rows_count({ count: sortedRows.length })}</span>
-		</div>
-
-		<div class="toolbar-actions">
-			<Tooltip text={copiedFormat === 'csv' ? m.diagram_copied() : m.smart_table_copy_csv()} placement="top">
-				<button type="button" class="tool-btn" onclick={copyCsv} aria-label={m.smart_table_copy_csv()}>
-					{#if copiedFormat === 'csv'}
-						<IconCheck />
-					{:else}
-						<IconCopy />
-					{/if}
-					<span class="btn-text">CSV</span>
-				</button>
-			</Tooltip>
-
-			<Tooltip text={copiedFormat === 'md' ? m.diagram_copied() : m.smart_table_copy_md()} placement="top">
-				<button type="button" class="tool-btn" onclick={copyMd} aria-label={m.smart_table_copy_md()}>
-					{#if copiedFormat === 'md'}
-						<IconCheck />
-					{:else}
-						<IconCopy />
-					{/if}
-					<span class="btn-text">MD</span>
-				</button>
-			</Tooltip>
-
-			<Tooltip text={m.smart_table_download_csv()} placement="top">
-				<button type="button" class="tool-btn" onclick={downloadCsv} aria-label={m.smart_table_download_csv()}>
-					<IconDownload />
-				</button>
-			</Tooltip>
-		</div>
-	</div>
+		</label>
+		<Tooltip text={copiedFormat === 'csv' ? m.diagram_copied() : m.smart_table_copy_csv()} placement="top">
+			<button type="button" class="cc-act" onclick={copyCsv} aria-label={m.smart_table_copy_csv()}>
+				{#if copiedFormat === 'csv'}<IconCheck />{/if}CSV
+			</button>
+		</Tooltip>
+		<Tooltip text={copiedFormat === 'md' ? m.diagram_copied() : m.smart_table_copy_md()} placement="top">
+			<button type="button" class="cc-act" onclick={copyMd} aria-label={m.smart_table_copy_md()}>
+				{#if copiedFormat === 'md'}<IconCheck />{/if}Markdown
+			</button>
+		</Tooltip>
+		<Tooltip text={m.smart_table_download_csv()} placement="top">
+			<button type="button" class="cc-act" onclick={downloadCsv} aria-label={m.smart_table_download_csv()}>
+				{m.context_menu_item_save()}
+			</button>
+		</Tooltip>
+	{/snippet}
 
 	<div class="table-scroll-container">
 		<table class="data-table">
@@ -240,8 +222,8 @@
 						</td>
 					</tr>
 				{:else}
-					{#each paginatedRows as row, ri}
-						<tr class:striped={ri % 2 === 1}>
+					{#each paginatedRows as row}
+						<tr>
 							{#each row as cell, ci}
 								<td style={cell.align ? `text-align: ${cell.align}` : undefined}>
 									{#if cell.tokens}
@@ -285,48 +267,26 @@
 			</div>
 		</div>
 	{/if}
-</div>
+</ContentCard>
 
 <style>
-	.smart-table-card {
-		margin: var(--space-3) 0;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
-		background: var(--bg-base);
-		overflow: hidden;
-		transition: border-color var(--dur-fast) var(--ease-out);
-		/* Abilita container queries per adattare controlli e prima colonna fissa alla larghezza reale della chat */
-		container-type: inline-size;
-	}
-
-	.smart-table-card:hover {
-		border-color: var(--line-strong);
-	}
-
-	.table-toolbar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-		padding: 6px 10px;
-		background: var(--bg-raised);
-		border-bottom: 1px solid var(--line);
-	}
-
 	.search-box {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		background: var(--bg-overlay);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		padding: 2px 8px;
-		width: min(220px, 45%);
+		flex: 1 1 110px;
+		min-width: 0;
+		max-width: 200px;
+		border-bottom: 1px solid var(--line-strong);
+	}
+
+	.search-box:focus-within {
+		border-bottom-color: var(--brand-ink);
 	}
 
 	.search-icon {
 		color: var(--ink-faint);
-		--icon-size: 13px;
+		--icon-size: 12px;
 		display: inline-grid;
 		place-items: center;
 	}
@@ -335,69 +295,20 @@
 		border: none;
 		background: transparent;
 		color: var(--ink);
-		font-size: var(--text-xs);
+		font-size: var(--text-label);
 		outline: none;
 		width: 100%;
+		min-width: 0;
+		padding: 2px 0;
 	}
 
 	.search-input::placeholder {
 		color: var(--ink-faint);
 	}
 
-	.toolbar-stats {
-		flex: 1;
-		display: flex;
-		align-items: center;
-	}
-
-	.rows-badge {
-		font-size: 11px;
-		font-family: var(--font-mono);
-		color: var(--ink-muted);
-		background: var(--bg-overlay);
-		padding: 1px 6px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line-faint, var(--line));
-	}
-
-	.toolbar-actions {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
-
-	.tool-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		height: 24px;
-		padding: 0 6px;
-		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		font-size: 11px;
-		font-family: var(--font-mono);
-		cursor: pointer;
-		--icon-size: 12px;
-		transition: var(--transition-control);
-	}
-
-	.tool-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
-		border-color: var(--line);
-	}
-
-	.btn-text {
-		font-size: 10px;
-		font-weight: 600;
-	}
-
 	.table-scroll-container {
 		max-height: 480px;
 		overflow: auto;
-		background: var(--bg-sunken);
 		-webkit-overflow-scrolling: touch;
 		scrollbar-width: thin;
 	}
@@ -413,15 +324,15 @@
 		position: sticky;
 		top: 0;
 		z-index: 1;
-		background: var(--bg-raised);
+		background: var(--bg-sunken);
 	}
 
 	.data-table th {
-		padding: 8px 12px;
+		height: 30px;
+		padding: 0 12px;
 		font-size: var(--text-label);
 		font-weight: 600;
-		color: var(--ink);
-		border-bottom: 1px solid var(--line-strong);
+		color: var(--ink-muted);
 		white-space: nowrap;
 		user-select: none;
 	}
@@ -431,7 +342,7 @@
 	}
 
 	.th-sortable:hover {
-		background: var(--bg-hover);
+		color: var(--ink);
 	}
 
 	.th-content {
@@ -459,18 +370,13 @@
 	}
 
 	.data-table td {
-		padding: 7px 12px;
-		border-bottom: 1px solid var(--line);
+		padding: 6px 12px;
+		border-top: 1px solid var(--line);
 		color: var(--ink);
-		font-size: var(--text-body);
 		line-height: 1.45;
 	}
 
-	.data-table tr.striped {
-		background: var(--bg-surface-alt, rgba(0, 0, 0, 0.015));
-	}
-
-	.data-table tr:hover {
+	.data-table tbody tr:hover {
 		background: var(--bg-hover);
 	}
 
@@ -485,13 +391,12 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 6px 12px;
-		background: var(--bg-raised);
+		padding: 4px 12px;
 		border-top: 1px solid var(--line);
 	}
 
 	.page-info {
-		font-size: 11px;
+		font-size: var(--text-caption);
 		font-family: var(--font-mono);
 		color: var(--ink-muted);
 	}
@@ -527,38 +432,17 @@
 		cursor: not-allowed;
 	}
 
-	/* Adattamenti mobile: container query per chat stretta e media query per puntatori touch */
+	/* Chat stretta: prima colonna fissa per non perdere il contesto scorrendo. */
 	@container (max-width: 520px) {
-		.table-toolbar {
-			flex-wrap: wrap;
-			gap: 8px;
-			padding: 8px 10px;
-		}
-
 		.search-box {
-			width: 100%;
+			flex-basis: 100%;
+			max-width: none;
 			min-height: 40px;
-			padding: 0 10px;
 		}
 
 		.search-input {
 			/* 16px impedisce a iOS Safari lo zoom indesiderato al focus dell'input */
 			font-size: 16px;
-		}
-
-		.toolbar-actions {
-			gap: 6px;
-		}
-
-		.tool-btn {
-			min-height: 40px;
-			min-width: 40px;
-			padding: 0 8px;
-			border-radius: var(--radius-md);
-		}
-
-		.th-sortable {
-			padding: 10px 12px;
 		}
 
 		.table-pagination {
@@ -569,30 +453,18 @@
 		.page-nav-btn {
 			width: 40px;
 			height: 40px;
-			min-width: 40px;
-			min-height: 40px;
-			border-radius: var(--radius-md);
 		}
 
-		/* Prima colonna fissa con ombra di stacco per mantenere il contesto durante lo scorrimento */
 		.data-table th:first-child,
 		.data-table td:first-child {
 			position: sticky;
 			left: 0;
 			z-index: 2;
-			background: var(--bg-raised);
-			box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.15);
+			background: var(--bg-sunken);
+			border-right: 1px solid var(--line);
 		}
 
-		.data-table td:first-child {
-			background: var(--bg-base);
-		}
-
-		.data-table tr.striped td:first-child {
-			background: var(--bg-surface-alt, var(--bg-base));
-		}
-
-		.data-table tr:hover td:first-child {
+		.data-table tbody tr:hover td:first-child {
 			background: var(--bg-hover);
 		}
 
@@ -601,15 +473,9 @@
 		}
 	}
 
-	/* Per dispositivi touch indipendentemente dalla larghezza del contenitore */
 	@media (pointer: coarse) {
 		.search-input {
 			font-size: 16px;
-		}
-
-		.tool-btn {
-			min-height: 40px;
-			min-width: 40px;
 		}
 
 		.page-nav-btn {
@@ -617,9 +483,8 @@
 			min-height: 40px;
 		}
 
-		.th-sortable {
-			min-height: 40px;
-			padding: 10px 12px;
+		.data-table th {
+			height: 40px;
 		}
 	}
 </style>

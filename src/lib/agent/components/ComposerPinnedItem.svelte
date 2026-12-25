@@ -135,9 +135,9 @@
 	}
 
 	.pinned-btn.in-toolbar.is-active {
-		background: var(--bg-hover);
 		color: var(--brand-ink);
-		border-color: var(--line);
+		border-radius: var(--radius-sm);
+		box-shadow: inset 0 -2px var(--brand-ink);
 	}
 
 	/* Zona StatusLine: riprende lo stile leggero e monospazio di ComposerStatusLine */

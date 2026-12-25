@@ -1962,8 +1962,7 @@
 
 	.composer-editable :global(.chat-badge--attachment:hover),
 	.composer-editable :global(.chat-badge--ref:not(.chat-badge--reference):hover) {
-		border-color: var(--brand-ink);
-		background: color-mix(in oklch, var(--brand) 8%, var(--chip, var(--bg-hover)));
+		background: var(--bg-active);
 	}
 
 	.composer-editable :global(.chat-badge-thumb) {
@@ -1975,9 +1974,9 @@
 		height: 1.5em;
 		box-sizing: border-box;
 		overflow: hidden;
-		border-radius: 50%;
-		background: color-mix(in oklch, var(--brand) 12%, transparent);
-		color: var(--brand-ink);
+		border-radius: var(--radius-sm);
+		background: var(--bg-active);
+		color: var(--ink-muted);
 	}
 
 	.composer-editable :global(.chat-badge-thumb img) {
@@ -1994,9 +1993,9 @@
 	}
 
 	.composer-editable :global(.chat-badge-thumb--add) {
-		border: 1px dashed color-mix(in oklch, var(--brand) 48%, var(--line));
+		border: 1px dashed var(--line-strong);
 		background: transparent;
-		color: var(--brand-ink);
+		color: var(--ink-muted);
 	}
 
 	.composer-editable :global(.chat-badge--ref.is-unresolved),
@@ -2018,10 +2017,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	.composer-editable :global(.chat-badge--quote) {
-		background: color-mix(in oklch, var(--brand) 9%, var(--chip, var(--bg-hover)));
 	}
 
 	/* Citazione lunga: blocco piu' piccolo, sopra il commento, due righe

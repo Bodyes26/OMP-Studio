@@ -6,7 +6,11 @@
 	// Il codice scorre con il transcript (nessun tetto di altezza interno).
 	import { colorizeCode, getCachedColorizedCode, detectFilePathBlock, type FilePathItem } from '../markdown';
 	import { agentUiHooks, hasAgentUiHooks } from '../ui-context';
-	import { IconChevronRight, IconCheck, IconFile, IconCopy } from '#lib/icons.ts';
+	import { IconChevronRight, IconCheck, IconFile, IconCopy, IconViewCode, IconFileImage } from '#lib/icons.ts';
+	import { i18n } from '#lib/i18n/i18n.svelte.ts';
+	import SvgPreview from '#lib/editor/SvgPreview.svelte';
+	import ContentCard from './ContentCard.svelte';
+	import { parseSvgBlock } from './svgBlock.ts';
 	import { Lingering } from '../motionState.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import MermaidCard from './MermaidCard.svelte';
@@ -57,6 +61,16 @@
 	// I blocchi ```mermaid si mostrano come diagramma. Finche' la sorgente non
 	// si disegna (streaming in corso o sintassi errata) resta visibile il codice.
 	const isMermaid = $derived(normalizedLang === 'mermaid' || normalizedLang === 'mmd');
+	// Un SVG intero e valido si vede disegnato (GRA-017); incompleto o errato resta codice.
+	const svg = $derived(normalizedLang === 'svg' ? parseSvgBlock(text) : null);
+	let showSource = $state(false);
+	const svgMeta = $derived.by(() => {
+		if (!svg) return '';
+		const bytes = new TextEncoder().encode(text).length;
+		const size = bytes < 1024 ? `${bytes} B` : `${i18n.formatNumber(Math.round(bytes / 102.4) / 10)} kB`;
+		return svg.width && svg.height ? `${Math.round(svg.width)} × ${Math.round(svg.height)} · ${size}` : size;
+	});
+
 	// Evidenziazione asincrona tramite Monaco:
 	// - se gia' in cache LRU, applica immediatamente senza attese;
 	// - altrimenti applica throttle trailing (~250ms) per non ricolorare
@@ -130,27 +144,57 @@
 	}
 </script>
 
+{#snippet copyButton()}
+	<button type="button" class="cc-act" onclick={handleCopy} title={m.ui_codeblock_copia_codice_negli_appunti_d9e1()}>
+		{#if copied}
+			<span class="copied-indicator"><IconCheck aria-hidden="true" />{m.browser_copied()}</span>
+		{:else}
+			{m.context_menu_item_copy()}
+		{/if}
+	</button>
+{/snippet}
+
+{#snippet source()}
+	{#if colorizedHtml}
+		<pre class="code-pre colorized">{@html colorizedHtml}</pre>
+	{:else}
+		<pre class="code-pre">{text}</pre>
+	{/if}
+{/snippet}
+
 {#if isMermaid}
 	<MermaidCard {text} />
+{:else if svg}
+	<ContentCard icon={showSource ? IconViewCode : IconFileImage} title="SVG" meta={svgMeta}>
+		{#snippet actions()}
+			<button type="button" class="cc-act" aria-pressed={showSource} onclick={() => (showSource = !showSource)}>
+				{showSource ? m.content_card_drawing() : m.code_block_show_code()}
+			</button>
+			{@render copyButton()}
+		{/snippet}
+		{#if showSource}
+			{@render source()}
+		{:else}
+			<!-- L'iframe sandbox non si misura: le proporzioni vengono dal sorgente. -->
+			<div class="svg-stage" style:aspect-ratio={svg.width && svg.height ? `${svg.width} / ${svg.height}` : undefined} style:max-width={svg.width ? `${Math.max(svg.width, 160)}px` : undefined}>
+				<SvgPreview content={text} title="SVG" />
+			</div>
+		{/if}
+	</ContentCard>
 {:else if filePathItems}
 	<div class="file-chips-block">
 		{#each filePathItems as item, idx}
 			<div class="file-chip-row">
 				<button
 					type="button"
-					class="file-chip-btn"
+					class="chat-badge chat-badge--file file-chip-btn"
 					title={m.l10n_agentcmp_open_in_editor({
 						file: item.line ? `${item.path}:${item.line}` : item.path
 					})}
 					onclick={() => onOpenFile ? onOpenFile(item.path) : hooks.openFile(item.path, item.line)}
 				>
-					<span class="file-chip-icon" aria-hidden="true"><IconFile /></span>
-					<span class="file-chip-path">
-						{item.path}
-					</span>
-					{#if item.line}
-						<span class="file-chip-line">:{item.line}</span>
-					{/if}
+					<span class="chat-badge-glyph" aria-hidden="true"><IconFile /></span>
+					<span class="chat-badge-name">{item.path}{item.line ? `:${item.line}` : ''}</span>
 				</button>
 				<Tooltip text={m.ui_codeblock_copia_percorso_negli_appunti_d113()}>
 					<button
@@ -170,8 +214,10 @@
 		{/each}
 	</div>
 {:else}
-	<div class="code-block" class:collapsed={openLinger.shown === undefined}>
-		<div class="code-header">
+	<!-- `.code-block` resta il gancio per chi lo addensa (coda dei task). -->
+	<div class="code-block">
+	<ContentCard>
+		{#snippet heading()}
 			<button
 				type="button"
 				class="header-toggle"
@@ -185,52 +231,35 @@
 					<span class="line-badge">{lineLabel}</span>
 				{/if}
 			</button>
-
-			<div class="header-right">
-				<button
-					type="button"
-					class="copy-btn"
-					onclick={handleCopy}
-					title={m.ui_codeblock_copia_codice_negli_appunti_d9e1()}
-				>
-					{#if copied}
-						<span class="copied-indicator"><IconCheck aria-hidden="true" />{m.browser_copied()}</span>
-					{:else}
-						<span>{m.context_menu_item_copy()}</span>
-					{/if}
-				</button>
-			</div>
-		</div>
-
+		{/snippet}
+		{#snippet actions()}
+			{@render copyButton()}
+		{/snippet}
 		{#if openLinger.shown !== undefined}
 			<div class={!hasToggled ? undefined : (openLinger.leaving ? 'tray-out' : 'tray-in')}>
 				<div class="tray-fold-inner">
-					<div class="code-body-wrap">
-						{#if colorizedHtml}
-							<pre class="code-pre colorized">{@html colorizedHtml}</pre>
-						{:else}
-							<pre class="code-pre">{text}</pre>
-						{/if}
-					</div>
+					{@render source()}
 				</div>
 			</div>
 		{/if}
+	</ContentCard>
 	</div>
 {/if}
 
 <style>
 	.code-block {
 		margin: var(--space-2) 0;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		background: var(--bg-sunken);
-		overflow: hidden;
-		transition: border-color var(--dur-fast) var(--ease-out);
 	}
+
+	.code-block > :global(.content-card) {
+		margin: 0;
+	}
+
 	.file-chips-block {
 		margin: var(--space-2) 0;
 		display: flex;
 		flex-direction: column;
+		align-items: flex-start;
 		gap: var(--space-1);
 		max-width: 100%;
 	}
@@ -240,53 +269,21 @@
 		align-items: center;
 		gap: var(--space-1);
 		max-width: 100%;
+		min-width: 0;
 	}
 
 	.file-chip-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: 2px var(--space-2);
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		color: var(--ink);
-		font-family: var(--font-mono);
-		font-size: var(--text-mono);
+		min-width: 0;
 		cursor: pointer;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		max-width: 100%;
-		transition: var(--transition-control);
 	}
 
 	.file-chip-btn:hover {
-		border-color: var(--brand);
-		color: var(--brand-ink);
-		background: var(--bg-hover);
+		background: var(--bg-active);
 	}
 
-	.file-chip-icon {
-		--icon-size: 14px;
-		display: inline-flex;
-		align-items: center;
-		color: var(--ink-faint);
-		flex-shrink: 0;
-	}
-
-	.file-chip-btn:hover .file-chip-icon {
-		color: var(--brand-ink);
-	}
-	.file-chip-path {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.file-chip-line {
-		color: var(--ink-faint);
-		flex-shrink: 0;
+	.file-chip-btn:focus-visible {
+		outline: 2px solid var(--brand-ink);
+		outline-offset: 1px;
 	}
 
 	.file-chip-copy {
@@ -310,50 +307,20 @@
 		border-color: var(--line);
 	}
 
-	.file-chip-copy .copied-indicator {
-		--icon-size: 13px;
-		color: var(--brand-ink);
-		display: inline-flex;
-		align-items: center;
-	}
-
-	.code-block:hover {
-		border-color: var(--line-strong);
-	}
-
-	.code-header {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		width: 100%;
-		background: var(--bg-hover);
-		border-bottom: 1px solid var(--line);
-		user-select: none;
-		transition: background-color var(--dur-fast) var(--ease-out);
-	}
-
-	.code-block.collapsed .code-header {
-		border-bottom: none;
-	}
-
-	.code-header:hover,
-	.code-header:focus-within {
-		background: var(--bg-active);
-	}
-
 	.header-toggle {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
 		flex: 1;
 		min-width: 0;
-		padding: 4px var(--space-2);
+		padding: 4px 0;
 		background: transparent;
 		border: none;
 		cursor: pointer;
 		text-align: left;
 		color: var(--ink-faint);
 		font-size: var(--text-caption);
+		user-select: none;
 	}
 	.header-toggle:hover {
 		color: var(--ink);
@@ -361,8 +328,6 @@
 
 	.chevron {
 		--icon-size: 12px;
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -377,10 +342,10 @@
 
 	.code-lang {
 		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		font-weight: 500;
+		font-size: var(--text-mono);
+		font-weight: 550;
 		text-transform: lowercase;
-		color: var(--ink-muted);
+		color: var(--ink);
 		/* Un nome di linguaggio lungo non deve spingere fuori la copia. */
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -389,35 +354,9 @@
 	}
 
 	.line-badge {
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
+		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 		flex-shrink: 0;
-	}
-	.header-right {
-		display: flex;
-		align-items: center;
-		flex-shrink: 0;
-	}
-
-	.copy-btn {
-		background: transparent;
-		border: 1px solid transparent;
-		padding: 1px var(--space-1);
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		cursor: pointer;
-		border-radius: var(--radius-sm);
-		display: inline-flex;
-		align-items: center;
-		transition: var(--transition-control);
-	}
-
-	.copy-btn:hover {
-		color: var(--ink);
-		background: var(--bg-hover);
-		border-color: var(--line);
 	}
 
 	.copied-indicator {
@@ -429,18 +368,26 @@
 		font-weight: 500;
 	}
 
-	.code-body-wrap {
-		position: relative;
-		min-width: 0;
-		background: var(--bg-sunken);
+	.svg-stage {
+		width: 100%;
+		min-height: 80px;
+		max-height: 360px;
+		height: 240px;
+		margin: 0 auto;
+		padding: var(--space-3);
+		box-sizing: border-box;
+	}
+
+	.svg-stage[style*='aspect-ratio'] {
+		height: auto;
 	}
 
 	.code-pre {
 		margin: 0;
-		padding: var(--space-2);
+		padding: 11px 12px;
 		font-family: var(--font-mono);
 		font-size: var(--text-mono);
-		line-height: 1.5;
+		line-height: 1.6;
 		overflow-x: auto;
 		/* Il gesto orizzontale resta nel blocco e non naviga la cronologia. */
 		overscroll-behavior-x: contain;

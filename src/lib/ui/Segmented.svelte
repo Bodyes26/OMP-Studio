@@ -172,10 +172,7 @@
 	.segmented-group {
 		display: inline-flex;
 		align-items: center;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-sunken);
-		overflow: hidden;
+		gap: 2px;
 		box-sizing: border-box;
 		user-select: none;
 	}
@@ -198,9 +195,11 @@
 		justify-content: center;
 		gap: 6px;
 		height: 26px;
-		padding: 0 var(--space-3, 12px);
+		padding: 0 var(--space-2, 8px);
 		border: none;
-		background: var(--bg-sunken);
+		border-radius: var(--radius-sm);
+		background: transparent;
+		position: relative;
 		color: var(--ink-muted);
 		font-size: var(--text-xs, 12px);
 		font-family: var(--font-ui, inherit);
@@ -215,13 +214,7 @@
 		padding-inline: var(--space-2);
 	}
 
-	/* I divisori stanno sul figlio diretto: il pulsante, oppure l'involucro
-	   del Tooltip quando l'opzione e' iconica. */
-	.segmented-group > :global(:not(:first-child)) {
-		border-left: 1px solid var(--line);
-	}
-
-	/* Opzione iconica: 28 px con il bordo del gruppo, la misura dei trigger. */
+	/* Opzione iconica: 28 px, la misura dei trigger. */
 	.segmented-button.icon {
 		width: 28px;
 		height: 26px;
@@ -229,8 +222,6 @@
 		--icon-size: 14px;
 	}
 
-	/* L'hover non deve schiarire la scelta: --bg-hover (10%) e' piu' tenue di
-	   --bg-active (15%) e il pulsante scelto sembrava deselezionarsi. */
 	.segmented-button:hover:not(:disabled):not(.active) {
 		background: var(--bg-hover);
 		color: var(--ink);
@@ -241,10 +232,28 @@
 		color: var(--ink);
 	}
 
+	/* La scelta e' una linea sotto l'etichetta (GRA-020), non un fondo. */
+	.segmented-button::after {
+		content: '';
+		position: absolute;
+		inset: auto var(--space-2, 8px) 0;
+		height: 2px;
+		background: var(--brand-ink);
+		transform: scaleX(0);
+		transition: transform var(--dur-gesture, 150ms) var(--ease-out);
+	}
+
+	.segmented-button.icon::after {
+		inset-inline: 6px;
+	}
+
 	.segmented-button.active {
-		background: var(--bg-active);
 		color: var(--ink);
 		font-weight: 600;
+	}
+
+	.segmented-button.active::after {
+		transform: scaleX(1);
 	}
 
 	.segmented-button:focus-visible {

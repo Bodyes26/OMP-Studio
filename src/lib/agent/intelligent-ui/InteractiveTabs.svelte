@@ -55,9 +55,9 @@
 
 <style>
 	.interactive-tabs-card {
-		margin: var(--space-3) 0;
+		margin: var(--space-2) 0;
 		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
+		border-radius: calc(var(--radius) - 4px);
 		background: var(--bg-base);
 		overflow: hidden;
 		/* Container query per adattare i pulsanti e lo scorrimento dei tab */
@@ -66,13 +66,10 @@
 
 	.tabs-header {
 		display: flex;
-		align-items: center;
-		gap: 2px;
-		padding: 4px 6px 0;
-		background: var(--bg-raised);
+		gap: 18px;
+		padding: 0 12px;
 		border-bottom: 1px solid var(--line);
 		overflow-x: auto;
-		/* Scorrimento orizzontale fluido con snap per non troncare o mandare a capo i tab */
 		scroll-snap-type: x mandatory;
 		-webkit-overflow-scrolling: touch;
 		scrollbar-width: thin;
@@ -81,12 +78,13 @@
 	.tab-btn {
 		flex-shrink: 0;
 		scroll-snap-align: start;
-		padding: 6px 12px;
+		height: 34px;
+		padding: 0;
 		background: transparent;
 		border: none;
 		border-bottom: 2px solid transparent;
-		font-size: var(--text-label);
-		font-weight: 500;
+		font-size: var(--text-trace);
+		font-weight: 550;
 		color: var(--ink-muted);
 		cursor: pointer;
 		white-space: nowrap;
@@ -95,43 +93,41 @@
 
 	.tab-btn:hover {
 		color: var(--ink);
-		background: var(--bg-hover);
-		border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 	}
 
 	.tab-btn.active {
-		color: var(--brand-ink);
-		font-weight: 600;
-		border-bottom-color: var(--brand);
-		background: var(--bg-base);
-		border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+		color: var(--ink);
+		border-bottom-color: var(--brand-ink);
 	}
 
 	.tab-panel {
-		padding: var(--space-2);
-		background: var(--bg-base);
+		background: var(--bg-sunken);
+	}
+
+	/* Il codice e' gia' dentro la card delle schede: niente riquadro annidato. */
+	.tab-panel :global(.content-card) {
+		margin: 0;
+		border: 0;
+		border-radius: 0;
 	}
 
 	.tab-prose {
-		padding: var(--space-2);
+		padding: 11px 12px;
 		font-size: var(--text-body);
 		line-height: 1.5;
 		color: var(--ink);
 		white-space: pre-wrap;
 	}
 
-	/* Su touch screen e contenitori stretti altezza tocco >=40px */
 	@media (pointer: coarse) {
 		.tab-btn {
-			min-height: 40px;
-			padding: 8px 14px;
+			height: 40px;
 		}
 	}
 
 	@container (max-width: 480px) {
 		.tab-btn {
-			min-height: 40px;
-			padding: 8px 12px;
+			height: 40px;
 		}
 	}
 </style>

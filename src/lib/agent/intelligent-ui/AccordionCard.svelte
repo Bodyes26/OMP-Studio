@@ -54,44 +54,34 @@
 
 <style>
 	.accordion-card {
-		margin: var(--space-2) 0;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-base);
-		overflow: hidden;
-		transition: border-color var(--dur-fast) var(--ease-out);
+		margin: var(--space-1) 0;
 		/* Container query per adattare le dimensioni di tocco dell'intestazione */
 		container-type: inline-size;
 	}
 
-	.accordion-card:hover {
-		border-color: var(--line-strong);
-	}
-
 	.accordion-trigger {
 		width: 100%;
+		min-height: 32px;
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
-		padding: 8px 12px;
-		background: var(--bg-raised);
+		gap: 9px;
+		padding: 0;
+		background: transparent;
 		border: none;
 		cursor: pointer;
 		color: var(--ink);
-		font-size: var(--text-label);
-		font-weight: 500;
+		font-size: var(--text-md);
 		text-align: left;
-		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
-	.accordion-trigger:hover {
-		background: var(--bg-hover);
+	.accordion-trigger:hover .chevron {
+		color: var(--ink);
 	}
 
 	.chevron {
 		display: inline-grid;
 		place-items: center;
-		--icon-size: 13px;
+		--icon-size: 12px;
 		color: var(--ink-muted);
 		transition: transform var(--dur-fast) var(--ease-out);
 	}
@@ -108,34 +98,26 @@
 
 	.accordion-badge {
 		font-family: var(--font-mono);
-		font-size: 10px;
-		color: var(--ink-muted);
-		background: var(--bg-overlay);
-		padding: 1px 6px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
 	}
 
 	.accordion-content {
-		padding: var(--space-3);
-		background: var(--bg-base);
-		border-top: 1px solid var(--line);
-		font-size: var(--text-body);
-		line-height: 1.5;
+		padding: 2px 0 8px 21px;
+		font-size: var(--text-md);
+		line-height: 22px;
+		color: var(--ink-muted);
 	}
 
-	/* Intestazione >=44px su schermi touch o colonne strette per accessibilita' tocco */
 	@media (pointer: coarse) {
 		.accordion-trigger {
 			min-height: 44px;
-			padding: 10px 12px;
 		}
 	}
 
 	@container (max-width: 520px) {
 		.accordion-trigger {
 			min-height: 44px;
-			padding: 10px 12px;
 		}
 	}
 </style>

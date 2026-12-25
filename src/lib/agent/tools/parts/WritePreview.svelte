@@ -10,6 +10,8 @@
 	import SvgPreview from '#lib/editor/SvgPreview.svelte';
 	import MermaidDiagram from '#lib/agent/components/MermaidDiagram.svelte';
 	import ToolFileHeader from './ToolFileHeader.svelte';
+	import ContentCard from '../../components/ContentCard.svelte';
+	import { IconFileImage, IconRoute } from '#lib/icons.ts';
 
 	let {
 		path,
@@ -26,32 +28,37 @@
 	const name = $derived(path.split(/[\\/]/).pop() ?? path);
 
 	let mermaidError = $state<string | null>(null);
+	const errorLine = $derived(mermaidError ? /line (\d+)/i.exec(mermaidError)?.[1] : undefined);
 </script>
 
-<figure class="write-preview">
-	<figcaption><ToolFileHeader {path} {origin} /></figcaption>
+<ContentCard icon={kind === 'svg' ? IconFileImage : IconRoute}>
+	{#snippet heading()}
+		<span class="file"><ToolFileHeader {path} {origin} /></span>
+	{/snippet}
 	{#if kind === 'svg'}
 		<div class="svg-frame">
 			<SvgPreview {content} title={name} />
 		</div>
 	{:else}
-		<MermaidDiagram source={content} bind:error={mermaidError} />
+		<div class="stage">
+			<MermaidDiagram source={content} bind:error={mermaidError} />
+		</div>
 		{#if mermaidError}
-			<div class="mermaid-error" role="alert">{m.ui_diagramviewer_errore_mermaid_d820()} {mermaidError}</div>
+			<div class="mermaid-error" role="alert">
+				<b aria-hidden="true">×</b>
+				<span>
+					{errorLine ? m.diagram_error_line({ title: name, line: errorLine }) : m.diagram_error({ title: name })}
+					{mermaidError}
+				</span>
+			</div>
 		{/if}
 	{/if}
-</figure>
+</ContentCard>
 
 <style>
-	.write-preview {
+	.file {
 		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-		margin: var(--space-2) 0 0;
-		padding: var(--space-2) var(--space-3);
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
+		flex: 1 1 160px;
 		min-width: 0;
 	}
 
@@ -59,12 +66,25 @@
 	   l'SVG si adatta dentro mantenendo le proporzioni. */
 	.svg-frame {
 		height: 240px;
+		padding: var(--space-2);
+	}
+
+	.stage:not(:empty) {
+		padding: var(--space-3);
 	}
 
 	.mermaid-error {
+		display: flex;
+		gap: 10px;
+		padding: 8px 12px;
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
-		color: var(--danger);
+		color: var(--ink);
 		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.mermaid-error b {
+		color: var(--danger);
 	}
 </style>

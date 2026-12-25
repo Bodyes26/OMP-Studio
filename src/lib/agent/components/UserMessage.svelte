@@ -553,10 +553,10 @@
 
 	.plan-badge-inline {
 		font-size: 0.84em;
-		background: var(--ink);
-		color: var(--bg-base);
-		border-radius: var(--radius-md);
-		padding: 1px 6px;
+		border: 1px dashed var(--line-strong);
+		color: var(--ink);
+		border-radius: var(--radius-sm);
+		padding: 0 5px;
 		margin-right: 4px;
 	}
 
@@ -638,7 +638,7 @@
 	}
 
 	.file-chip-wrap.active-file {
-		border-color: color-mix(in oklch, var(--brand) 40%, var(--line));
+		border-color: var(--line-strong);
 	}
 
 	.file-chip {
@@ -848,7 +848,7 @@
 	}
 
 	.file-chip-wrap.selected-file {
-		border-color: color-mix(in oklch, var(--brand) 30%, var(--line));
+		border-color: var(--line-strong);
 		padding: 1px;
 	}
 

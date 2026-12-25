@@ -17,6 +17,7 @@
 	import ThinkingBlock from './ThinkingBlock.svelte';
 	import { RevealScheduler } from '../revealScheduler.svelte';
 	import RowBoundary from './RowBoundary.svelte';
+	import GhostText from '#lib/ui/GhostText.svelte';
 	import { contextMenu } from '#lib/contextMenu.svelte.ts';
 	import { IconPhone } from '#lib/icons.ts';
 	import OriginSeal from '#lib/ui/OriginSeal.svelte';
@@ -480,7 +481,7 @@
 									{#if showGhost}
 										<div class="ghost-wrap" aria-hidden="true">
 											{#each scheduler.ghostLines as line, li (li)}
-												<div class="ghost-line" style="width: {line.width}%;"></div>
+												<GhostText width="{line.width}%" seed={li} />
 											{/each}
 										</div>
 									{/if}
@@ -651,7 +652,7 @@
 	.ghost-wrap {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-2);
+		gap: var(--space-3);
 		margin-top: var(--space-2);
 	}
 

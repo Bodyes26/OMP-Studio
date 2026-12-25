@@ -19,9 +19,26 @@
 		IconFile
 	} from '#lib/icons.ts';
 
+	import ContentCard from './ContentCard.svelte';
+
 	let { entry }: { entry: LaneLandingEntry } = $props();
 
 	const record = $derived(laneLanding.records[entry.landingId]);
+
+	const statusIcon = $derived.by(() => {
+		switch (record?.kind) {
+			case 'undone':
+				return IconUndo;
+			case 'conflicts':
+			case 'awaiting_confirm':
+			case 'error':
+				return IconWarning;
+			case 'queued':
+				return IconQueue;
+			default:
+				return IconCheck;
+		}
+	});
 
 	let showFiles = $state(false);
 	let isAskingAgent = $state(false);
@@ -61,35 +78,13 @@
 	<div
 		class="landing-card"
 		class:kind-integrated={record.kind === 'integrated'}
-		class:kind-undone={record.kind === 'undone'}
 		class:kind-conflicts={record.kind === 'conflicts'}
-		class:kind-queued={record.kind === 'queued'}
 		class:kind-awaiting={record.kind === 'awaiting_confirm'}
 		class:kind-error={record.kind === 'error'}
-		role="region"
-		aria-label={m.lanelanding_card_aria()}
 	>
-		<div class="card-header">
-			<div class="header-left">
-				<span class="status-icon" aria-hidden="true">
-					{#if record.kind === 'integrated'}
-						<IconCheck />
-					{:else if record.kind === 'undone'}
-						<IconUndo />
-					{:else if record.kind === 'conflicts'}
-						<IconWarning />
-					{:else if record.kind === 'queued'}
-						<IconQueue />
-					{:else if record.kind === 'awaiting_confirm'}
-						<IconWarning />
-					{:else if record.kind === 'error'}
-						<IconWarning />
-					{:else}
-						<IconCheck />
-					{/if}
-				</span>
-
-				<span class="status-title ui-card-title">
+		<ContentCard icon={statusIcon} label={m.lanelanding_card_aria()}>
+			{#snippet heading()}
+				<span class="status-title">
 					{#if record.kind === 'integrated'}
 						{m.lanelanding_card_title_integrated()}
 					{:else if record.kind === 'undone'}
@@ -108,44 +103,48 @@
 						{m.lanelanding_card_title_nothing()}
 					{/if}
 				</span>
-			</div>
-
-			<div class="header-right">
-				<span class="ui-badge badge-lane" title={m.lanelanding_card_lane_title({ lane: record.laneTitle })}>
-					<IconGitBranch />
+				<span class="lane" title={m.lanelanding_card_lane_title({ lane: record.laneTitle })}>
+					<IconGitBranch aria-hidden="true" />
 					<span>{record.laneTitle}</span>
 				</span>
 				{#if record.targetBranch}
-					<span class="ui-badge badge-target" title={m.lanelanding_card_target_title({ branch: record.targetBranch })}>
+					<span class="lane" title={m.lanelanding_card_target_title({ branch: record.targetBranch })}>
 						<span>&rarr; {record.targetBranch}</span>
 					</span>
 				{/if}
-			</div>
-		</div>
-
-		<div class="card-body">
-			{#if record.kind === 'integrated'}
-				<div class="summary-row">
+			{/snippet}
+			{#snippet actions()}
+				{#if record.kind === 'integrated'}
 					{#if shortCommit}
-						<span class="meta-pill">
-							<code>{shortCommit}</code>
-						</span>
+						<code class="commit">{shortCommit}</code>
 					{/if}
-					{#if record.files && record.files.length > 0}
-						<button
-							type="button"
-							class="files-toggle-btn"
-							onclick={() => (showFiles = !showFiles)}
-						>
-							{#if showFiles}
-								<IconChevronDown />
-							{:else}
-								<IconChevronRight />
-							{/if}
-							<span>{m.lanelanding_files_changed({ count: record.files.length })}</span>
-						</button>
-					{/if}
-				</div>
+					<button type="button" class="cc-act" disabled={record.isUndoing} onclick={handleUndo}>
+						{#if record.isUndoing}
+							<span class="btn-spinner"><IconRefresh /></span>
+							{m.lanelanding_undoing()}
+						{:else}
+							{m.lanelanding_undo()}
+						{/if}
+					</button>
+				{/if}
+			{/snippet}
+
+			{#if record.kind === 'integrated'}
+				{#if record.files && record.files.length > 0}
+					<button
+						type="button"
+						class="files-toggle-btn"
+						aria-expanded={showFiles}
+						onclick={() => (showFiles = !showFiles)}
+					>
+						{#if showFiles}
+							<IconChevronDown />
+						{:else}
+							<IconChevronRight />
+						{/if}
+						<span>{m.lanelanding_files_changed({ count: record.files.length })}</span>
+					</button>
+				{/if}
 
 				{#if showFiles && record.files && record.files.length > 0}
 					<ul class="file-list" role="list">
@@ -157,23 +156,6 @@
 						{/each}
 					</ul>
 				{/if}
-
-				<div class="card-actions">
-					<button
-						type="button"
-						class="ui-button ui-button-secondary"
-						disabled={record.isUndoing}
-						onclick={handleUndo}
-					>
-						{#if record.isUndoing}
-							<span class="btn-spinner"><IconRefresh /></span>
-							<span>{m.lanelanding_undoing()}</span>
-						{:else}
-							<IconUndo />
-							<span>{m.lanelanding_undo()}</span>
-						{/if}
-					</button>
-				</div>
 
 				{#if record.undoError}
 					<div class="undo-error" role="alert">
@@ -274,166 +256,104 @@
 					{/if}
 				</div>
 			{/if}
-		</div>
+		</ContentCard>
 	</div>
 {/if}
 
 <style>
 	.landing-card {
 		width: 100%;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
-		background: var(--bg-raised);
-		overflow: hidden;
 		font-size: var(--text-trace);
 		line-height: 1.5;
-		display: flex;
-		flex-direction: column;
-		margin: 10px 0;
+		margin: var(--space-1) 0;
 	}
 
-	.card-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 10px 14px;
-		background: var(--bg-overlay, var(--bg-raised));
-		border-bottom: 1px solid var(--line);
-		gap: 8px;
-		flex-wrap: wrap;
-	}
-
-	.header-left {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.header-right {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.status-icon {
-		--icon-size: 14px;
-		width: 14px;
-		height: 14px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-	}
-
-	.kind-integrated .status-icon {
+	.kind-integrated :global(.cc-icon) {
 		color: var(--success);
 	}
 
-	.kind-undone .status-icon {
-		color: var(--ink-muted);
-	}
-
-	.kind-conflicts .status-icon,
-	.kind-awaiting .status-icon {
+	.kind-conflicts :global(.cc-icon),
+	.kind-awaiting :global(.cc-icon) {
 		color: var(--warn);
 	}
 
-	.kind-error .status-icon {
+	.kind-error :global(.cc-icon) {
 		color: var(--danger);
 	}
 
-	.badge-lane,
-	.badge-target {
-		min-width: 0;
+	.status-title {
+		font-weight: 600;
 	}
 
-	.badge-lane span,
-	.badge-target span {
+	.lane {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+		max-width: 100%;
+		color: var(--ink-muted);
+		--icon-size: 12px;
+	}
+
+	.lane span {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		min-width: 0;
 	}
 
-	.card-body {
-		padding: 12px 14px;
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.summary-row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		flex-wrap: wrap;
-	}
-
-	.meta-pill code {
+	.commit {
 		font-family: var(--font-mono);
-		font-size: var(--text-meta);
-		padding: 2px 6px;
-		background: var(--bg-sunken);
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
-		color: var(--brand-ink);
+		font-size: var(--text-label);
+		color: var(--ink-faint);
 	}
 
 	.files-toggle-btn {
-		display: inline-flex;
+		display: flex;
 		align-items: center;
 		gap: 4px;
+		width: 100%;
 		background: transparent;
 		border: none;
-		padding: 0;
+		padding: 6px 12px;
 		color: var(--ink-muted);
 		font-size: var(--text-label);
 		cursor: pointer;
 		transition: color var(--dur-fast);
+		--icon-size: 12px;
 	}
 
 	.files-toggle-btn:hover {
 		color: var(--ink);
 	}
 
-	.files-toggle-btn :global(svg) {
-		--icon-size: 12px;
-		width: 12px;
-		height: 12px;
-	}
-
 	.file-list {
 		list-style: none;
 		margin: 0;
-		padding: 6px 10px;
-		background: var(--bg-base);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
+		padding: 0;
 		max-height: 150px;
 		overflow-y: auto;
 		scrollbar-gutter: stable;
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
 	}
 
 	.file-item {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 9px;
+		min-height: 30px;
+		padding: 0 12px;
+		border-top: 1px solid var(--line);
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		color: var(--ink-muted);
-		overflow: hidden;
-		text-overflow: ellipsis;
 		white-space: nowrap;
+		--icon-size: 12px;
 	}
 
-	.file-item :global(svg) {
-		--icon-size: 12px;
-		width: 12px;
-		height: 12px;
-		flex-shrink: 0;
+	.file-item span {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.file-item.conflict {
@@ -444,7 +364,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		margin-top: 2px;
+		padding: 8px 12px;
 	}
 
 	.btn-spinner {
@@ -452,59 +372,46 @@
 		animation: spin 1s linear infinite;
 	}
 
-
 	.undo-error {
 		display: flex;
-		flex-direction: column;
-		gap: 3px;
-		padding: 8px 10px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--danger);
-		border-radius: var(--radius-sm);
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		padding: 8px 12px;
+		border-top: 1px solid var(--line);
 		color: var(--danger);
 		font-size: var(--text-label);
+		--icon-size: 13px;
 	}
 
 	.detail-text {
+		flex-basis: 100%;
 		color: var(--ink-muted);
 		word-break: break-all;
 	}
 
-	.undone-msg {
+	.undone-msg,
+	.awaiting-text,
+	.queued-reason,
+	.error-msg {
 		margin: 0;
+		padding: 8px 12px;
 		color: var(--ink-muted);
-		font-size: var(--text-trace);
 	}
 
 	.conflicts-summary {
-		margin-bottom: 2px;
-	}
-
-	.awaiting-text {
-		margin: 0;
-		color: var(--ink-muted);
-		font-size: var(--text-trace);
-	}
-
-	.queued-reason {
-		margin: 0;
-		color: var(--ink-muted);
-		font-size: var(--text-trace);
+		padding: 6px 12px;
 	}
 
 	.error-msg {
-		margin: 0;
 		color: var(--danger);
 		font-weight: 500;
-		font-size: var(--text-trace);
 	}
 
 	.error-detail-block {
-		margin: 4px 0 0 0;
-		padding: 8px 10px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
+		margin: 0;
+		padding: 8px 12px;
+		border-top: 1px solid var(--line);
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		white-space: pre-wrap;

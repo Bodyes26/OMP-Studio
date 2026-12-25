@@ -21,6 +21,7 @@
 	import { createFormatters, share } from '#lib/stats/usageStats.ts';
 	import type { WrappedSummary } from '#lib/stats/wrapped.ts';
 	import WrappedPostcard from './WrappedPostcard.svelte';
+	import Meter from '#lib/ui/Meter.svelte';
 
 	interface Props {
 		onClose: () => void;
@@ -103,11 +104,6 @@
 
 	function monthHeight(value: number): string {
 		return `${(value / busiestValue) * 100}%`;
-	}
-
-	function modelWidth(requests: number): string {
-		if (topRequests <= 0) return '0%';
-		return `${(requests / topRequests) * 100}%`;
 	}
 
 	function yearOptionLabel(year: number): string {
@@ -348,7 +344,7 @@
 											{monthLong.format(monthDate(index))} · {m.wrapped_requests_count({ count: value })}
 										</span>
 										<span class="month-track" aria-hidden="true">
-											<span class="month-bar" style:--h={monthHeight(value)}></span>
+											<span class="month-bar" class:empty={value === 0} style:--h={monthHeight(value)}>{'%%%%%%%%\n'.repeat(16)}</span>
 										</span>
 										<span class="month-label" aria-hidden="true">
 											{monthShort.format(monthDate(index))}
@@ -394,7 +390,9 @@
 											<span>{m.wrapped_requests_count({ count: model.requests })}</span>
 											<span>{m.wrapped_model_share({ percent: f.percent(share(model.requests, data.requests)) })}</span>
 										</span>
-										<span class="model-bar" style:width={modelWidth(model.requests)} aria-hidden="true"></span>
+										<span class="model-meter">
+											<Meter value={topRequests > 0 ? model.requests / topRequests : 0} tone="brand" stretch />
+										</span>
 									</li>
 								{/each}
 							</ol>
@@ -838,16 +836,37 @@
 		border-bottom: 1px solid var(--line-strong);
 	}
 
+	/* Colonne a caratteri, oppure piene con la scelta «barre» (GRA-012). */
 	.month-bar {
+		--bar: color-mix(in oklab, var(--brand) 72%, var(--ink));
 		display: block;
 		width: 100%;
 		height: var(--h);
-		background: color-mix(in oklab, var(--brand) 72%, var(--ink));
-		border-radius: 1px;
+		min-height: 9px;
+		overflow: hidden;
+		white-space: pre;
+		font-family: var(--font-mono);
+		font-size: 9px;
+		font-weight: 700;
+		line-height: 9px;
+		text-align: center;
+		color: var(--bar);
+		user-select: none;
+	}
+
+	.month-bar.empty {
+		display: none;
 	}
 
 	.month.peak .month-bar {
-		background: var(--brand-ink);
+		--bar: var(--brand-ink);
+	}
+
+	:global(:root[data-meters='bars']) .month-bar {
+		min-height: 0;
+		background: var(--bar);
+		border-radius: 1px;
+		font-size: 0;
 	}
 
 	.month-label {
@@ -924,14 +943,12 @@
 	}
 
 	.model {
-		position: relative;
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
-		gap: var(--space-4);
+		gap: 6px var(--space-4);
 		padding: clamp(10px, 2vh, 16px) 0;
 		border-top: 1px solid var(--line);
-		overflow: hidden;
 	}
 
 	.model:last-child {
@@ -979,13 +996,9 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.model-bar {
-		position: absolute;
-		left: 0;
-		bottom: 0;
-		height: 2px;
-		background: var(--brand);
-		opacity: 0.72;
+	.model-meter {
+		display: flex;
+		grid-column: 1 / -1;
 	}
 
 	.postcard {

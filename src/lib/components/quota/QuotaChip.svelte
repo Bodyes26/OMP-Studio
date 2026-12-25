@@ -2,11 +2,14 @@
 	import type { QuotaSemanticStatus, QuotaLongWindowAlert } from '#lib/quota/projectQuota.ts';
 	import { IconWarning, IconQuota, IconSchedule } from '#lib/icons.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import Meter from '#lib/ui/Meter.svelte';
+	import ProviderLogo from '../models/ProviderLogo.svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 
 	let {
 		showProvider = true,
+		provider = undefined,
 		alwaysShowPct = false,
 		semanticColors = false,
 		status = 'ok',
@@ -22,6 +25,8 @@
 		scheduledCount = 0
 	} = $props<{
 		showProvider?: boolean;
+		/** Id del provider per il logo; senza, si deduce dal nome breve. */
+		provider?: string;
 		alwaysShowPct?: boolean;
 		semanticColors?: boolean;
 		status?: QuotaSemanticStatus;
@@ -38,13 +43,25 @@
 		scheduledCount?: number;
 	}>();
 
-	// Calcoli geometrici per l'anello circolare SVG (raggio = 6.5px, perimetro = ~40.84px).
-	// Semantica: pieno = quota disponibile (clampedRemaining).
-	const RING_RADIUS = 6.5;
-	const CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-
+	// Semantica: pieno = quota disponibile.
 	const clampedRemaining = $derived(Math.max(0, Math.min(100, remainingPct ?? 0)));
-	const strokeFilled = $derived((clampedRemaining / 100) * CIRCUMFERENCE);
+	const logoId = $derived(showProvider && status !== 'unconfigured' ? provider || shortName : '');
+	const hasMeter = $derived(
+		hasLimits && remainingPct !== null && status !== 'offline' && status !== 'unconfigured'
+	);
+	const meterTone = $derived(
+		status === 'critical' || status === 'exhausted'
+			? 'danger'
+			: status === 'warn'
+				? 'warn'
+				: semanticColors
+					? 'success'
+					: 'ink'
+	);
+	// Il «!» accompagna il colore: stato basso o finestra lunga critica.
+	const alert = $derived(
+		status === 'warn' || status === 'critical' ? status : (longWindowAlert?.status ?? null)
+	);
 
 	const showPct = $derived(
 		hasLimits && remainingPct !== null && (alwaysShowPct || status !== 'ok')
@@ -116,48 +133,29 @@
 		}}
 	>
 		{#if status === 'exhausted'}
-			<IconWarning />
-			<span class="chip-label">{m.quota_chip_exhausted()}</span>
-		{:else if status === 'offline'}
+			<span class="warn-icon"><IconWarning /></span>
+		{/if}
+		{#if logoId}
+			<ProviderLogo provider={logoId} size={13} />
+		{/if}
+		{#if hasMeter}
+			<Meter value={clampedRemaining / 100} cells={10} tone={meterTone} />
+		{:else if status !== 'exhausted'}
 			<IconQuota />
+		{/if}
+
+		{#if status === 'exhausted'}
+			<span class="chip-label">{m.quota_chip_exhausted_short()}</span>
+		{:else if status === 'offline'}
 			<span class="chip-label">{m.quota_chip_offline()}</span>
 		{:else if status === 'unconfigured'}
-			<IconQuota />
-			<span class="chip-label">{m.quota_chip_unconfigured()}</span>
-		{:else}
-			{#if hasLimits}
-				<svg class="ring-svg" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-					<circle
-						cx="8"
-						cy="8"
-						r={RING_RADIUS}
-						fill="none"
-						stroke-width="2.2"
-						class="ring-track"
-					/>
-					<circle
-						cx="8"
-						cy="8"
-						r={RING_RADIUS}
-						fill="none"
-						stroke-width="2.2"
-						stroke-linecap="round"
-						stroke-dasharray="{strokeFilled} {CIRCUMFERENCE}"
-						class="ring-indicator"
-					/>
-				</svg>
-			{:else}
-				<IconQuota />
-			{/if}
-			<span class="chip-label">{m.quota_chip_label()}</span>
-		{/if}
-
-		{#if showProvider && shortName && status !== 'unconfigured'}
-			<span class="provider-label">· {shortName}</span>
-		{/if}
-
-		{#if showPct && remainingPct !== null && status !== 'exhausted' && status !== 'offline' && status !== 'unconfigured'}
+			<span class="chip-label">{m.quota_chip_unconfigured_short()}</span>
+		{:else if showPct && remainingPct !== null}
 			<span class="pct-value">{remainingPct}%</span>
+		{/if}
+
+		{#if alert && status !== 'exhausted'}
+			<span class="alert-mark alert-{alert}" aria-hidden="true">!</span>
 		{/if}
 
 		{#if scheduledCount > 0}
@@ -165,10 +163,6 @@
 		{/if}
 
 		{#if longWindowAlert}
-			<span
-				class="secondary-alert-dot alert-{longWindowAlert.status}"
-				aria-hidden="true"
-			></span>
 			<span class="sr-only">{m.quota_chip_long_window_sr({ label: longWindowAlert.label, pct: longWindowAlert.remainingPct })}</span>
 		{/if}
 	</button>
@@ -177,29 +171,32 @@
 <style>
 	.quota-chip {
 		background: transparent;
-		border: 1px solid var(--line);
+		border: 0;
 		color: var(--ink-muted);
-		padding: 3px 8px;
-		font-size: var(--text-xs);
+		padding: 3px 6px;
+		font-size: var(--text-caption);
 		line-height: 1.2;
-		border-radius: var(--radius-md);
+		border-radius: var(--radius-sm);
 		cursor: pointer;
 		display: inline-flex;
 		align-items: center;
-		gap: 5px;
+		gap: 6px;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 		transition: color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
 			background var(--dur-fast) var(--ease-out);
 		user-select: none;
-		position: relative;
+		--icon-size: 13px;
 	}
 
 	.quota-chip:hover:not(:disabled) {
 		color: var(--ink);
-		border-color: var(--line-strong);
 		background: var(--bg-hover);
+	}
+
+	.quota-chip:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
 	}
 
 	.quota-chip:disabled {
@@ -210,9 +207,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 2px;
-		margin-left: 2px;
 		color: var(--ink-faint);
-		font-variant-numeric: tabular-nums;
 		--icon-size: 11px;
 	}
 
@@ -220,70 +215,22 @@
 		font-weight: 500;
 	}
 
-	.provider-label {
-		font-weight: 400;
-	}
-
 	.pct-value {
 		font-family: var(--font-mono);
 		font-weight: 600;
+		color: var(--quota-ok, var(--ink));
 	}
 
-	/* --- Stati semantici conformi alle regole token (C4) --- */
-
-	.status-ok {
-		color: var(--quota-ok, var(--ink-muted));
-	}
-
-	.status-ok .ring-indicator {
-		stroke: var(--quota-ok, var(--ink-muted));
-	}
-
-	.status-warn {
+	.status-warn .pct-value,
+	.alert-warn {
 		color: var(--warn);
-		border-color: var(--warn-dim);
 	}
 
-	.status-warn .ring-indicator {
-		stroke: var(--warn);
-	}
-
-	.status-warn:hover:not(:disabled) {
-		border-color: var(--warn);
-		background: color-mix(in srgb, var(--warn) 10%, transparent);
-	}
-
-	.status-critical {
+	.status-critical .pct-value,
+	.status-exhausted,
+	.alert-critical,
+	.alert-exhausted {
 		color: var(--danger);
-		border-color: var(--danger-dim);
-	}
-
-	.status-critical .ring-indicator {
-		stroke: var(--danger);
-	}
-
-	.status-critical:hover:not(:disabled) {
-		border-color: var(--danger);
-		background: color-mix(in srgb, var(--danger) 12%, transparent);
-	}
-
-	.status-exhausted {
-		color: var(--danger);
-		border-color: var(--danger-dim);
-		background: color-mix(in srgb, var(--danger) 10%, transparent);
-	}
-
-	.status-exhausted.is-breathing {
-		animation: quota-breathe 2.6s ease-in-out infinite;
-	}
-
-	.status-exhausted:hover:not(:disabled) {
-		background: color-mix(in srgb, var(--danger) 18%, transparent);
-	}
-	.status-offline {
-		color: var(--ink-muted);
-		border-color: var(--line);
-		background: transparent;
 	}
 
 	.status-offline :global(svg) {
@@ -291,59 +238,29 @@
 	}
 
 	.status-unconfigured {
-		border-color: var(--line);
-		border-style: dashed;
 		color: var(--ink-faint);
 	}
 
-	/* --- Anello Progressivo Singolo --- */
-
-	.ring-svg {
-		flex-shrink: 0;
-		transform: rotate(-90deg);
+	.alert-mark {
+		font-family: var(--font-mono);
+		font-weight: 700;
+		margin-left: -3px;
 	}
 
-	.ring-track {
-		stroke: var(--line-strong);
+	.warn-icon {
+		display: inline-flex;
 	}
 
-	.ring-indicator {
-		transition: stroke-dasharray var(--dur-fast) var(--ease-reveal);
-	}
-
-	/* --- Indicatore secondario finestra lunga (segnale statico senza pulse infinito) --- */
-
-	.secondary-alert-dot {
-		position: absolute;
-		top: 2px;
-		right: 4px;
-		width: 5px;
-		height: 5px;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--bg-overlay);
-		pointer-events: none;
-	}
-
-	.secondary-alert-dot.alert-warn {
-		background-color: var(--warn);
-	}
-
-	.secondary-alert-dot.alert-critical,
-	.secondary-alert-dot.alert-exhausted {
-		background-color: var(--danger);
+	.is-breathing .warn-icon {
+		animation: quota-breathe 2.6s ease-in-out infinite;
 	}
 
 	@keyframes quota-breathe {
-		0%, 100% {
-			border-color: var(--danger);
-			background-color: color-mix(in srgb, var(--danger) 10%, transparent);
-		}
 		50% {
-			border-color: var(--danger-dim);
-			background-color: color-mix(in srgb, var(--danger) 4%, transparent);
+			opacity: 0.4;
 		}
 	}
-	:global([data-animations='false']) .status-exhausted {
+	:global([data-animations='false']) .warn-icon {
 		animation: none !important;
 	}
 </style>

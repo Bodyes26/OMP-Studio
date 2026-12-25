@@ -13,6 +13,8 @@
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { contextMenu } from '#lib/contextMenu.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
+	import { badgeReveal } from '#lib/agent/motion.ts';
 	import MachinesPopover from './machines/MachinesPopover.svelte';
 	import FileToolsHost from './FileToolsHost.svelte';
 	import { IconPin, IconRemote, IconMonitor, IconTerminal, IconRefresh } from '#lib/icons.ts';
@@ -107,31 +109,38 @@
 		type="button"
 		class="statusbar-chip companion-chip"
 		class:active={companionStore.isPinned}
+		aria-pressed={companionStore.isPinned}
 		onclick={(e) => { e.stopPropagation(); void companionStore.toggleCompanion(); }}
 		aria-label={m.statusbar_companion_chip_aria()}
 	>
-		<IconPin size={13} /> Companion
+		{#if companionStore.isPinned}
+			<span class="pin" transition:badgeReveal><IconPin size={12} /></span>
+		{/if}
+		Companion
 	</button>
 </Tooltip>
 
 {#if taskStore.totalQueued > 0}
+	<span class="slot" transition:badgeReveal|global>
 	<Tooltip text={m.statusbar_queue_chip_title()} placement="top">
 		<button
 			type="button"
-			class="statusbar-chip brand queue-chip"
+			class="statusbar-chip queue-chip"
 			onclick={(e) => { e.stopPropagation(); onQueueClick?.(e.currentTarget); }}
 			aria-label={m.statusbar_queue_chip_aria({ count: taskStore.totalQueued })}
 		>
-			{m.statusbar_queue_chip_label({ count: taskStore.totalQueued })}
+			{m.statusbar_queue_chip_label()} <b class="count">{taskStore.totalQueued}</b>
 		</button>
 	</Tooltip>
+	</span>
 {/if}
 
 {#if summary.visible}
+	<span class="slot" transition:badgeReveal|global>
 	<Tooltip text={machinesTitle} placement="top">
 		<button
 			type="button"
-			class="statusbar-chip brand machines-chip"
+			class="statusbar-chip machines-chip"
 			class:all-off={!summary.anyOnline}
 			aria-expanded={machinesOpen}
 			aria-haspopup="dialog"
@@ -163,6 +172,7 @@
 			{/if}
 		</button>
 	</Tooltip>
+	</span>
 	<MachinesPopover open={machinesOpen} anchor={machinesAnchor} onClose={() => (machinesOpen = false)} />
 {/if}
 
@@ -171,10 +181,11 @@
 <FileToolsHost />
 
 {#if controlledMachine && projectMachine?.id !== controlledMachine.id}
+	<span class="slot" transition:badgeReveal|global>
 	<Tooltip text={m.statusbar_machine_chip_title({ name: controlledMachine.name })} placement="top">
 		<button
 			type="button"
-			class="statusbar-chip brand"
+			class="statusbar-chip"
 			class:offline={!controlledMachine.online}
 			onclick={(e) => { e.stopPropagation(); settingsStore.openDevice('computer', controlledMachine.id); }}
 			oncontextmenu={(e) => {
@@ -193,17 +204,23 @@
 			}}
 			aria-label={m.statusbar_machine_chip_aria({ name: controlledMachine.name })}
 		>
-			<IconMonitor size={13} />
+			{#if controlledMachine.online}
+				<IconMonitor size={13} />
+			{:else}
+				<MachineGlyph kind="offline" size={13} />
+			{/if}
 			<span class="chip-label">{controlledMachine.name}</span>
 		</button>
 	</Tooltip>
+	</span>
 {/if}
 
 {#if incomingJob}
+	<span class="slot" transition:badgeReveal|global>
 	<Tooltip text={m.statusbar_exec_chip_title({ name: incomingJob.machineName, command: incomingJob.command })} placement="top">
 		<button
 			type="button"
-			class="statusbar-chip brand"
+			class="statusbar-chip"
 			onclick={(e) => { e.stopPropagation(); settingsStore.openDevice('computer', incomingJob.machineId); }}
 			aria-label={m.statusbar_exec_chip_aria({ name: incomingJob.machineName })}
 		>
@@ -211,6 +228,7 @@
 			<span class="chip-label">{incomingJob.machineName}</span>
 		</button>
 	</Tooltip>
+	</span>
 {/if}
 
 {#if remoteStore.status.connection === 'connected' && remoteStore.status.clients.length > 0}
@@ -218,10 +236,11 @@
 		count: remoteStore.status.clients.length,
 		devices: remoteStore.status.clients.map((c) => c.name).join(', ')
 	})}
+	<span class="slot" transition:badgeReveal|global>
 	<Tooltip text={remoteLabel} placement="top">
 		<button
 			type="button"
-			class="statusbar-chip brand"
+			class="statusbar-chip"
 			onclick={(e) => { e.stopPropagation(); settingsStore.openSection('devices'); }}
 			oncontextmenu={(e) => {
 				e.preventDefault();
@@ -248,14 +267,18 @@
 			<span class="chip-label">{m.statusbar_remote_chip_label({ count: remoteStore.status.clients.length })}</span>
 		</button>
 	</Tooltip>
+	</span>
 {/if}
 
 <style>
-	/* Stessa sagoma dei pulsanti versione della barra di stato (20 px), ma in
-	   sans: sono comandi, non numeri da confrontare. */
+	.slot {
+		display: inline-flex;
+	}
+
+	/* Testo senza riquadri (GRA-018): sono comandi, non numeri da confrontare. */
 	.statusbar-chip {
 		background: transparent;
-		border: 1px solid transparent;
+		border: 0;
 		color: var(--ink-muted);
 		height: 20px;
 		max-width: 240px;
@@ -283,24 +306,16 @@
 	.statusbar-chip:hover {
 		color: var(--ink);
 		background: var(--bg-hover);
-		border-color: var(--line);
 	}
 
 	.statusbar-chip:focus-visible {
-		outline: none;
-		border-color: var(--brand);
-		box-shadow: 0 0 0 1px var(--brand);
+		outline: 2px solid var(--brand);
+		outline-offset: -2px;
 	}
 
-	/* Coda e macchine compaiono solo quando c'e' qualcosa: il colore del brand
-	   dice che sono uno stato, non un comando sempre presente. */
-	.statusbar-chip.brand {
-		color: var(--brand-ink);
-		border-color: var(--brand-dim);
-	}
-
-	.statusbar-chip.brand:hover {
-		border-color: var(--brand);
+	.count {
+		font-family: var(--font-mono);
+		font-weight: 600;
 		color: var(--ink);
 	}
 
@@ -312,16 +327,19 @@
 	}
 
 	/* Il progetto attivo vive su un'altra macchina: il chip resta visibile
-	   anche a collegamento caduto, perche' dice dove sta il lavoro. */
+	   anche a collegamento caduto, con il glifo barrato. */
 	.statusbar-chip.offline {
 		color: var(--ink-faint);
-		border-style: dashed;
 	}
 
+	/* Fissata: peso e puntina, non solo colore. */
 	.companion-chip.active {
+		color: var(--ink);
+		font-weight: 600;
+	}
+	.pin {
+		display: inline-flex;
 		color: var(--brand-ink);
-		border-color: color-mix(in srgb, var(--brand) 40%, var(--line-strong));
-		background: color-mix(in oklch, var(--brand) 12%, transparent);
 	}
 
 	/* Punti delle macchine: 5 px, in fila. Il colore e' l'unico segnale del
@@ -332,18 +350,26 @@
 		gap: 3px;
 		flex: none;
 	}
+	/* La forma dice lo stato, il colore lo ripete: pieno in linea, rombo in
+	   attesa o da aggiornare, anello spento. */
 	.machines-chip .dot {
-		width: 5px;
-		height: 5px;
+		box-sizing: border-box;
+		width: 6px;
+		height: 6px;
 		border-radius: var(--radius-full);
-		background: var(--ink-faint);
+		border: 1px solid var(--ink-faint);
 	}
-	.machines-chip .dot.online { background: var(--success); }
+	.machines-chip .dot.online { border: 0; background: var(--success); }
 	/* Collegata ma non ancora risposta (D8): ambra, non verde. */
-	.machines-chip .dot.waiting { background: var(--warn); }
-	.machines-chip .dot.relay { background: var(--warn); }
-	.machines-chip .dot.incompatible { background: var(--warn); }
-	.machines-chip.all-off { color: var(--ink-faint); border-style: dashed; }
+	.machines-chip .dot.waiting,
+	.machines-chip .dot.relay,
+	.machines-chip .dot.incompatible {
+		border: 0;
+		border-radius: 0;
+		background: var(--warn);
+		transform: rotate(45deg);
+	}
+	.machines-chip.all-off { color: var(--ink-faint); }
 
 	/* Giro di sincronizzazione in corso: una freccia che gira piano. Con il
 	   movimento ridotto resta ferma e il testo accessibile dice lo stesso. */

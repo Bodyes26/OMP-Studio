@@ -101,7 +101,13 @@
 		onAskAgent,
 		onFindUsages,
 		readOnly = false,
-		headerExtra
+		headerExtra,
+		surfaceTabs = [],
+		activeSurfaceKey = null,
+		surfaceBody,
+		onSelectSurface,
+		onCloseSurface,
+		onCloseOtherSurfaces
 	} = $props<{
 		projectPath: string;
 		filePaths: string[];
@@ -118,6 +124,15 @@
 		readOnly?: boolean;
 		/** Controlli extra nella testata (es. Fissa della colonna locale, R-MI-96). */
 		headerExtra?: Snippet;
+		/** Anteprime, design e diagrammi della corsia: schede dopo i file. */
+		surfaceTabs?: { key: string; label: string; hint: string; icon: typeof IconClose }[];
+		/** Scheda di superficie a video; `null` quando si vede il file. */
+		activeSurfaceKey?: string | null;
+		/** Contenuto delle superfici, disegnato sopra il file sotto la barra. */
+		surfaceBody?: Snippet;
+		onSelectSurface?: (key: string | null) => void;
+		onCloseSurface?: (key: string) => void;
+		onCloseOtherSurfaces?: (keep: string | null) => void;
 	}>();
 	function isSandboxPreviewable(path: string): boolean {
 		return ['html', 'htm', 'jsx', 'tsx'].includes(path.split('.').pop()?.toLowerCase() || '');
@@ -157,7 +172,8 @@
 	const activeShift = $derived(filePath ? (workspace.readingShifts[fileKey(projectPath, filePath)] ?? null) : null);
 
 	$effect(() => {
-		if (!activeShift || !filePath) return;
+		// Con un'anteprima davanti l'avviso aspetta che si torni sul file (EDC-002).
+		if (!activeShift || !filePath || activeSurfaceKey) return;
 		const ws = workspace;
 		const key = fileKey(projectPath, filePath);
 		const timer = setTimeout(() => {
@@ -906,7 +922,7 @@
 		if (!sw || sw.epoch === tabsSwitchHandled || !tabsTrackEl) return;
 		tabsSwitchHandled = sw.epoch;
 		const before = sw.kind === 'lane' ? switchSnapshot<EditorSwitchSnapshot>('editor')?.tabs : undefined;
-		const labels = [...tabsTrackEl.querySelectorAll<HTMLElement>('.editor-tab-file')]
+		const labels = [...tabsTrackEl.querySelectorAll<HTMLElement>('[data-tab-path] .editor-tab-file')]
 			.filter((tab) => !before?.includes(tab.title))
 			.map((tab) => tab.querySelector<HTMLElement>('.tab-label') ?? tab);
 		dissolve(labels);
@@ -1577,6 +1593,7 @@
 	});
 
 	function selectFile(path: string) {
+		onSelectSurface?.(null);
 		if (projectStore.activeId) projectStore.openFile(projectStore.activeId, path);
 	}
 
@@ -1585,6 +1602,8 @@
 		root: string;
 		paths: string[];
 		keep?: string;
+		/** Scheda di superficie risparmiata da «Chiudi gli altri». */
+		keepSurface: string | null;
 		all: boolean;
 	};
 	let closing = $state.raw<CloseRequest | null>(null);
@@ -1592,13 +1611,17 @@
 	const closingDirty = $derived(closing?.paths.filter(path => workspace.dirtyFiles[fileKey(projectPath, path)]) ?? []);
 	const closingBusy = $derived(closing?.paths.some(path => workspace.savingFiles[fileKey(projectPath, path)]) ?? false);
 
-	function requestClose(path?: string, keep?: string) {
+	/** Senza `path` chiude ogni scheda, superfici comprese, tranne quella indicata. */
+	function requestClose(path?: string, keep?: string, keepSurface: string | null = null) {
 		const projectId = projectStore.activeId;
 		if (!projectId || !projectPath || closing) return;
 		const paths: string[] = path ? [path] : filePaths.filter((p: string) => p !== keep);
-		if (!paths.length) return;
+		if (!paths.length) {
+			if (!path) onCloseOtherSurfaces?.(keepSurface);
+			return;
+		}
 		closeError = '';
-		const request = { projectId, root: projectPath, paths, keep, all: !path };
+		const request = { projectId, root: projectPath, paths, keep, keepSurface, all: !path };
 		if (paths.some(p => workspace.dirtyFiles[fileKey(projectPath, p)] || workspace.savingFiles[fileKey(projectPath, p)])) {
 			closing = request;
 		} else {
@@ -1608,7 +1631,7 @@
 
 	function finishClose(request: CloseRequest) {
 		closing = null;
-		const { projectId, root, paths, keep, all } = request;
+		const { projectId, root, paths, keep, keepSurface, all } = request;
 		// Un altro progetto o una scheda aperta durante la scrittura non
 		// facevano parte della richiesta confermata.
 		if (!editorRoot?.isConnected || projectStore.activeId !== projectId || projectPath !== root) return;
@@ -1640,6 +1663,7 @@
 		if (keep) projectStore.closeOtherFiles(projectId, keep);
 		else if (all) projectStore.closeAllFiles(projectId);
 		else projectStore.closeFile(projectId, paths[0]);
+		if (all) onCloseOtherSurfaces?.(keepSurface);
 	}
 
 	async function saveBeforeClose() {
@@ -1682,7 +1706,10 @@
 	function openDiff(path: string) {
 		if (isImageFile(path) || isPdfFile(path)) return;
 		if (path === filePath) {
-			toggleGitDiff();
+			// Da dietro un'anteprima si chiede di vedere il confronto, non di spegnerlo.
+			const covered = activeSurfaceKey !== null;
+			onSelectSurface?.(null);
+			if (!covered || !showDiff) toggleGitDiff();
 			return;
 		}
 		clearDiffOverrides();
@@ -1725,7 +1752,7 @@
 	function handleWindowKeydown(event: KeyboardEvent) {
 		// Shift+F12 di Monaco guarda solo i file gia' aperti: qui vale il progetto.
 		if (event.key === 'F12' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-			if (showDiff || !isInsideEditorSurface(event.target)) return;
+			if (activeSurfaceKey || showDiff || !isInsideEditorSurface(event.target)) return;
 			event.preventDefault();
 			event.stopPropagation();
 			findUsagesAtCursor();
@@ -1742,22 +1769,27 @@
 		}
 
 		if (key === 's' && !event.shiftKey) {
-			if (!filePath || isImage || activeFileError) return;
+			if (activeSurfaceKey || !filePath || isImage || activeFileError) return;
 			event.preventDefault();
 			void saveCurrentFile();
 			return;
 		}
 
 		if (key === 'v' && event.shiftKey) {
-			if (!previewCapable) return;
+			if (activeSurfaceKey || !previewCapable) return;
 			event.preventDefault();
 			cycleViewMode();
 			return;
 		}
 
-		// Ctrl+W e Ctrl+F4 chiudono la scheda; con nessun file aperto non
+		// Ctrl+W e Ctrl+F4 chiudono la scheda; con nessuna scheda non
 		// fanno nulla, mai chiudere la finestra dell'app.
 		if ((key === 'w' || event.key === 'F4') && !event.shiftKey) {
+			if (activeSurfaceKey) {
+				event.preventDefault();
+				closeSurfaceTab(activeSurfaceKey);
+				return;
+			}
 			if (!filePath) return;
 			event.preventDefault();
 			requestClose(filePath);
@@ -1765,7 +1797,7 @@
 		}
 
 		if (key === 'w' && event.shiftKey) {
-			if (filePaths.length === 0) return;
+			if (filePaths.length + surfaceTabs.length === 0) return;
 			event.preventDefault();
 			requestClose();
 		}
@@ -1796,12 +1828,16 @@
 	// La scheda attiva deve restare visibile anche quando la barra scorre, e
 	// le frecce vanno ricalcolate quando cambia il numero di schede.
 	$effect(() => {
-		const active = filePath;
-		const count = filePaths.length;
+		const selector = activeSurfaceKey
+			? `[data-surface-key="${CSS.escape(activeSurfaceKey)}"]`
+			: filePath
+				? `[data-tab-path="${CSS.escape(filePath)}"]`
+				: null;
+		const count = filePaths.length + surfaceTabs.length;
 		void count;
 		if (!tabsTrackEl) return;
-		if (active) {
-			const activeEl = tabsTrackEl.querySelector<HTMLElement>(`[data-tab-path="${CSS.escape(active)}"]`);
+		if (selector) {
+			const activeEl = tabsTrackEl.querySelector<HTMLElement>(selector);
 			activeEl?.scrollIntoView({
 				behavior: motionReduced() ? 'auto' : 'smooth',
 				block: 'nearest',
@@ -1942,8 +1978,8 @@
 				kind: 'item',
 				label: m.ui_editor_chiudi_gli_altri_f1f6(),
 				icon: IconCloseOthers,
-				disabled: filePaths.length <= 1,
-				hint: filePaths.length <= 1 ? m.ui_editor_nessun_altro_file_aperto_95c6() : undefined,
+				disabled: filePaths.length + surfaceTabs.length <= 1,
+				hint: filePaths.length + surfaceTabs.length <= 1 ? m.ui_editor_nessun_altro_file_aperto_95c6() : undefined,
 				run: () => requestClose(undefined, tabPath)
 			},
 			{
@@ -1958,6 +1994,55 @@
 
 		contextMenu.open(event, {
 			label: fileName(tabPath),
+			items,
+			invoker: (event.currentTarget as HTMLElement) ?? (event.target as HTMLElement)
+		});
+	}
+
+	/** La vicina di una superficie rimasta sola e' l'ultimo file. */
+	function closeSurfaceTab(key: string) {
+		if (key === activeSurfaceKey && surfaceTabs.length === 1 && filePaths.length > 0) {
+			selectFile(filePaths[filePaths.length - 1]);
+		}
+		onCloseSurface?.(key);
+	}
+
+	function handleSurfaceMouseDown(event: MouseEvent, key: string) {
+		if (event.button !== 1) return;
+		event.preventDefault();
+		closeSurfaceTab(key);
+	}
+
+	function handleSurfaceContextMenu(event: MouseEvent, key: string, label: string) {
+		event.preventDefault();
+		event.stopPropagation();
+		const alone = filePaths.length + surfaceTabs.length <= 1;
+		const items: ContextMenuEntry[] = [
+			{
+				kind: 'item',
+				label: m.common_close(),
+				icon: IconClose,
+				shortcut: IS_MAC ? 'Cmd+W' : 'Ctrl+W',
+				run: () => closeSurfaceTab(key)
+			},
+			{
+				kind: 'item',
+				label: m.ui_editor_chiudi_gli_altri_f1f6(),
+				icon: IconCloseOthers,
+				disabled: alone,
+				hint: alone ? m.ui_editor_nessun_altro_file_aperto_95c6() : undefined,
+				run: () => requestClose(undefined, undefined, key)
+			},
+			{
+				kind: 'item',
+				label: m.ui_editor_chiudi_tutti_c0bf(),
+				icon: IconCloseOthers,
+				shortcut: IS_MAC ? 'Cmd+Shift+W' : 'Ctrl+Shift+W',
+				run: () => requestClose()
+			}
+		];
+		contextMenu.open(event, {
+			label,
 			items,
 			invoker: (event.currentTarget as HTMLElement) ?? (event.target as HTMLElement)
 		});
@@ -2264,12 +2349,12 @@
 			role="group"
 			aria-label={m.editor_open_files_group()}
 			bind:this={tabsTrackEl}
-			use:selectionRail={filePath}
+			use:selectionRail={activeSurfaceKey ?? filePath}
 			onscroll={updateTabScrollState}
 			onwheel={handleTabsWheel}
 		>
 			{#each filePaths as path (path)}
-				{@const isActive = path === filePath}
+				{@const isActive = !activeSurfaceKey && path === filePath}
 				{@const isTabDirty = workspace.dirtyFiles[fileKey(projectPath, path)] === true}
 				{@const isTabSaving = workspace.savingFiles[fileKey(projectPath, path)] === true}
 				{@const justSaved = savedKey === fileKey(projectPath, path) && !isTabDirty}
@@ -2328,6 +2413,37 @@
 					</span>
 				</div>
 			{/each}
+			{#each surfaceTabs as tab (tab.key)}
+				{@const isActive = tab.key === activeSurfaceKey}
+				{@const TabIcon = tab.icon}
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div
+					class="editor-tab surface"
+					class:active={isActive}
+					data-surface-key={tab.key}
+					onmousedown={(event) => handleSurfaceMouseDown(event, tab.key)}
+					oncontextmenu={(event) => handleSurfaceContextMenu(event, tab.key, tab.label)}
+				>
+					<span class="selection-rail" data-selected-rail={isActive ? '' : undefined} aria-hidden="true"></span>
+					<button
+						class="editor-tab-file"
+						aria-pressed={isActive}
+						title={tab.hint}
+						onclick={() => onSelectSurface?.(tab.key)}
+					>
+						<span class="tab-icon" aria-hidden="true"><TabIcon /></span>
+						<span class="tab-label">{tab.label}</span>
+					</button>
+					<span class="tab-slot">
+						<button
+							type="button"
+							class="close-tab ui-press"
+							onclick={(event) => { event.stopPropagation(); closeSurfaceTab(tab.key); }}
+							aria-label={m.editor_close_tab({ name: tab.label })}
+						><IconClose /></button>
+					</span>
+				</div>
+			{/each}
 		</div>
 		{#if canScrollRight}
 			<Tooltip text={m.editor_scroll_tabs_right()} placement="bottom">
@@ -2340,7 +2456,7 @@
 			</Tooltip>
 		{/if}
 
-		{#if filePath}
+		{#if filePath && !activeSurfaceKey}
 			<div class="header-actions">
 				<OriginSeal machine={backend.machine} size={12} />
 				{@render headerExtra?.()}
@@ -2423,186 +2539,191 @@
 		{/if}
 	</div>
 
-	{#if filePath && activeFileUnverified && !activeFileError}
-		<div class="external-conflict-banner" role="status">
-			<span class="conflict-message">{m.editor_file_unverified()}</span>
-			<div class="conflict-actions">
-				<button type="button" class="ui-button ui-button-secondary" onclick={() => void retryUnverified()}>
-					{m.editor_external_reload()}
-				</button>
-			</div>
-		</div>
-	{/if}
-
-	{#if filePath && workspace.diskConflicts[fileKey(projectPath, filePath)]}
-		<div class="external-conflict-banner" role="alert">
-			<span class="conflict-message">{m.editor_external_conflict_banner()}</span>
-			<div class="conflict-actions">
-				<button
-					type="button"
-					class="ui-button ui-button-secondary"
-					onclick={() => void reloadConflictFromDisk(filePath!)}
-				>
-					{m.editor_external_reload()}
-				</button>
-				<button
-					type="button"
-					class="ui-button ui-button-secondary"
-					onclick={() => keepLocalConflict(filePath!)}
-				>
-					{m.editor_external_keep()}
-				</button>
-			</div>
-		</div>
-	{/if}
-
-	<div class="editor-body" bind:this={splitContainer}>
-		{#if activeShift && !showDiff && !loading}
-			<div class="shift-notice" role="status">
-				{activeShift.removed
-					? m.editor_shift_removed({ name: activeShift.removed })
-					: activeShift.delta > 0
-						? m.editor_shift_down({ count: activeShift.delta })
-						: m.editor_shift_up({ count: -activeShift.delta })}
-			</div>
-		{/if}
-		{#if loading}
-			<div class="loading-overlay">
-				<StatusMark status="running" />
-				<span>{m.ui_editor_caricamento_in_corso_5dfd()}</span>
-			</div>
-		{/if}
-
-		{#if !filePath}
-			<div class="empty-state">
-				<div class="empty-text">{m.ui_editor_seleziona_un_file_dall_albero_per_modificarlo_96fb()}</div>
-				<div class="empty-hint">{m.ui_editor_ctrl_s_salva_ctrl_w_chiude_la_5466()}</div>
-			</div>
-		{:else if activeFileError && !showDiff}
-			<div class="empty-state">
-				<div class="empty-text">
-					{#if activeFileError === 'too_large'}
-						{m.editor_file_too_large()}
-					{:else if activeFileError === 'binary'}
-						{m.editor_file_binary()}
-					{:else if activeFileError === 'deleted'}
-						{m.editor_file_deleted()}
-					{:else if activeFileError === 'unverified'}
-						{m.editor_file_unverified()}
-					{:else}
-						{m.editor_file_load_error()}
-					{/if}
-				</div>
-				<div class="empty-hint">
-					{#if activeFileError === 'too_large'}
-						{m.editor_file_too_large_hint()}
-					{:else if activeFileError === 'binary'}
-						{m.editor_file_binary_hint()}
-					{:else if activeFileError === 'deleted'}
-						{m.editor_file_deleted_hint()}
-					{:else if activeFileError === 'unverified'}
-						{m.editor_file_unverified_hint()}
-					{:else}
-						{m.editor_file_load_error_hint()}
-					{/if}
-				</div>
-			</div>
-		{:else if isPdf}
-			<PdfViewer {projectPath} {filePath} />
-		{:else if isImage}
-			<ImageViewer
-				bind:this={imageViewer}
-				bind:scale={imageScale}
-				bind:info={imageInfo}
-				{projectPath}
-				{filePath}
-			/>
-		{/if}
-		<!-- Un solo host Monaco, sempre nello stesso nodo: codice, split,
-		     anteprima, diff e cambio corsia non lo smontano (PERF-020). -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div
-			class="monaco-host"
-			class:is-hidden={monacoHidden}
-			class:in-split={monacoSplit}
-			bind:this={container}
-			style:height={monacoSplit ? `${splitPercent}%` : null}
-			oncontextmenu={(event) => handleEditorContextMenu(event, editor)}
-		></div>
-		{#if textFileView}
-			{#if showDiff}
-				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div
-					class="diff-wrapper"
-					bind:this={diffContainer}
-					oncontextmenu={(event) => handleEditorContextMenu(event, diffEditorInstance?.getModifiedEditor() ?? null)}
-				></div>
-			{:else if previewCapable && viewMode === 'preview'}
-				<div class="preview-only">
-					{#if isSvg}
-						<div class="svg-preview-viewport">
-							<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
-						</div>
-					{:else if isMermaid}
-						<div class="mermaid-preview-viewport">
-							{#if mermaidError}
-								<div class="mermaid-error" role="alert">{mermaidError}</div>
-							{:else if mermaidSvg}
-								<div class="mermaid-host">{@html mermaidSvg}</div>
-							{/if}
-						</div>
-					{:else}
-						<div class="markdown-preview-viewport">
-							<div class="markdown-column">
-								<Markdown tokens={markdownTokens} />
-							</div>
-						</div>
-					{/if}
-				</div>
-			{:else if previewCapable && viewMode === 'split'}
-				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-				<!-- Il separatore e' anche un controllo da tastiera: senza valore e
-				     tasti, chi non usa il puntatore non poteva ridimensionare la
-				     vista. Le frecce muovono del 2%, con Shift del 10%. -->
-				<div
-					class="splitter-bar"
-					class:dragging={isResizing}
-					role="separator"
-					tabindex="0"
-					aria-orientation="horizontal"
-					aria-valuemin={20}
-					aria-valuemax={80}
-					aria-valuenow={Math.round(splitPercent)}
-					aria-label={m.editor_resize_splitter_title()}
-					onpointerdown={startResize}
-					onpointermove={handleResize}
-					onpointerup={stopResize}
-					onpointercancel={stopResize}
-					onkeydown={handleSplitterKeydown}
-				></div>
-				<div class="split-bottom" style="height: {100 - splitPercent}%;">
-					{#if isSvg}
-						<div class="svg-preview-viewport">
-							<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
-						</div>
-					{:else if isMermaid}
-						<div class="mermaid-preview-viewport">
-							{#if mermaidError}
-								<div class="mermaid-error" role="alert">{mermaidError}</div>
-							{:else if mermaidSvg}
-								<div class="mermaid-host">{@html mermaidSvg}</div>
-							{/if}
-						</div>
-					{:else}
-						<div class="markdown-preview-viewport">
-							<div class="markdown-column">
-								<Markdown tokens={markdownTokens} />
-							</div>
-						</div>
-					{/if}
+	<div class="editor-stack">
+		<div class="editor-file-layer" class:covered={activeSurfaceKey !== null} inert={activeSurfaceKey !== null}>
+			{#if filePath && activeFileUnverified && !activeFileError}
+				<div class="external-conflict-banner" role="status">
+					<span class="conflict-message">{m.editor_file_unverified()}</span>
+					<div class="conflict-actions">
+						<button type="button" class="ui-button ui-button-secondary" onclick={() => void retryUnverified()}>
+							{m.editor_external_reload()}
+						</button>
+					</div>
 				</div>
 			{/if}
-		{/if}
+
+			{#if filePath && workspace.diskConflicts[fileKey(projectPath, filePath)]}
+				<div class="external-conflict-banner" role="alert">
+					<span class="conflict-message">{m.editor_external_conflict_banner()}</span>
+					<div class="conflict-actions">
+						<button
+							type="button"
+							class="ui-button ui-button-secondary"
+							onclick={() => void reloadConflictFromDisk(filePath!)}
+						>
+							{m.editor_external_reload()}
+						</button>
+						<button
+							type="button"
+							class="ui-button ui-button-secondary"
+							onclick={() => keepLocalConflict(filePath!)}
+						>
+							{m.editor_external_keep()}
+						</button>
+					</div>
+				</div>
+			{/if}
+
+			<div class="editor-body" bind:this={splitContainer}>
+				{#if activeShift && !showDiff && !loading}
+					<div class="shift-notice" role="status">
+						{activeShift.removed
+							? m.editor_shift_removed({ name: activeShift.removed })
+							: activeShift.delta > 0
+								? m.editor_shift_down({ count: activeShift.delta })
+								: m.editor_shift_up({ count: -activeShift.delta })}
+					</div>
+				{/if}
+				{#if loading}
+					<div class="loading-overlay">
+						<StatusMark status="running" />
+						<span>{m.ui_editor_caricamento_in_corso_5dfd()}</span>
+					</div>
+				{/if}
+
+				{#if !filePath}
+					<div class="empty-state">
+						<div class="empty-text">{m.ui_editor_seleziona_un_file_dall_albero_per_modificarlo_96fb()}</div>
+						<div class="empty-hint">{m.ui_editor_ctrl_s_salva_ctrl_w_chiude_la_5466()}</div>
+					</div>
+				{:else if activeFileError && !showDiff}
+					<div class="empty-state">
+						<div class="empty-text">
+							{#if activeFileError === 'too_large'}
+								{m.editor_file_too_large()}
+							{:else if activeFileError === 'binary'}
+								{m.editor_file_binary()}
+							{:else if activeFileError === 'deleted'}
+								{m.editor_file_deleted()}
+							{:else if activeFileError === 'unverified'}
+								{m.editor_file_unverified()}
+							{:else}
+								{m.editor_file_load_error()}
+							{/if}
+						</div>
+						<div class="empty-hint">
+							{#if activeFileError === 'too_large'}
+								{m.editor_file_too_large_hint()}
+							{:else if activeFileError === 'binary'}
+								{m.editor_file_binary_hint()}
+							{:else if activeFileError === 'deleted'}
+								{m.editor_file_deleted_hint()}
+							{:else if activeFileError === 'unverified'}
+								{m.editor_file_unverified_hint()}
+							{:else}
+								{m.editor_file_load_error_hint()}
+							{/if}
+						</div>
+					</div>
+				{:else if isPdf}
+					<PdfViewer {projectPath} {filePath} />
+				{:else if isImage}
+					<ImageViewer
+						bind:this={imageViewer}
+						bind:scale={imageScale}
+						bind:info={imageInfo}
+						{projectPath}
+						{filePath}
+					/>
+				{/if}
+				<!-- Un solo host Monaco, sempre nello stesso nodo: codice, split,
+				     anteprima, diff e cambio corsia non lo smontano (PERF-020). -->
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div
+					class="monaco-host"
+					class:is-hidden={monacoHidden}
+					class:in-split={monacoSplit}
+					bind:this={container}
+					style:height={monacoSplit ? `${splitPercent}%` : null}
+					oncontextmenu={(event) => handleEditorContextMenu(event, editor)}
+				></div>
+				{#if textFileView}
+					{#if showDiff}
+						<!-- svelte-ignore a11y_no_static_element_interactions -->
+						<div
+							class="diff-wrapper"
+							bind:this={diffContainer}
+							oncontextmenu={(event) => handleEditorContextMenu(event, diffEditorInstance?.getModifiedEditor() ?? null)}
+						></div>
+					{:else if previewCapable && viewMode === 'preview'}
+						<div class="preview-only">
+							{#if isSvg}
+								<div class="svg-preview-viewport">
+									<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
+								</div>
+							{:else if isMermaid}
+								<div class="mermaid-preview-viewport">
+									{#if mermaidError}
+										<div class="mermaid-error" role="alert">{mermaidError}</div>
+									{:else if mermaidSvg}
+										<div class="mermaid-host">{@html mermaidSvg}</div>
+									{/if}
+								</div>
+							{:else}
+								<div class="markdown-preview-viewport">
+									<div class="markdown-column">
+										<Markdown tokens={markdownTokens} />
+									</div>
+								</div>
+							{/if}
+						</div>
+					{:else if previewCapable && viewMode === 'split'}
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+						<!-- Il separatore e' anche un controllo da tastiera: senza valore e
+						     tasti, chi non usa il puntatore non poteva ridimensionare la
+						     vista. Le frecce muovono del 2%, con Shift del 10%. -->
+						<div
+							class="splitter-bar"
+							class:dragging={isResizing}
+							role="separator"
+							tabindex="0"
+							aria-orientation="horizontal"
+							aria-valuemin={20}
+							aria-valuemax={80}
+							aria-valuenow={Math.round(splitPercent)}
+							aria-label={m.editor_resize_splitter_title()}
+							onpointerdown={startResize}
+							onpointermove={handleResize}
+							onpointerup={stopResize}
+							onpointercancel={stopResize}
+							onkeydown={handleSplitterKeydown}
+						></div>
+						<div class="split-bottom" style="height: {100 - splitPercent}%;">
+							{#if isSvg}
+								<div class="svg-preview-viewport">
+									<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
+								</div>
+							{:else if isMermaid}
+								<div class="mermaid-preview-viewport">
+									{#if mermaidError}
+										<div class="mermaid-error" role="alert">{mermaidError}</div>
+									{:else if mermaidSvg}
+										<div class="mermaid-host">{@html mermaidSvg}</div>
+									{/if}
+								</div>
+							{:else}
+								<div class="markdown-preview-viewport">
+									<div class="markdown-column">
+										<Markdown tokens={markdownTokens} />
+									</div>
+								</div>
+							{/if}
+						</div>
+					{/if}
+				{/if}
+			</div>
+		</div>
+		{@render surfaceBody?.()}
 	</div>
 </div>
 
@@ -2938,6 +3059,33 @@
 		min-width: 40px;
 		text-align: center;
 		color: var(--ink-muted);
+	}
+
+	/* Il file resta montato, con la sua misura, sotto anteprime e design:
+	   Monaco, bozze e diff non si perdono passando da una scheda all'altra. */
+	.editor-stack {
+		flex: 1;
+		min-height: 0;
+		position: relative;
+	}
+
+	.editor-file-layer {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.editor-file-layer.covered {
+		visibility: hidden;
+		isolation: isolate;
+		z-index: 0;
+	}
+
+	.tab-icon {
+		display: inline-flex;
+		flex: none;
+		--icon-size: 12px;
 	}
 
 	.editor-body {

@@ -13,6 +13,8 @@
 	// griglia deve restare intatta.
 
 	import OriginSeal from '#lib/ui/OriginSeal.svelte';
+	import ContentCard from '../../components/ContentCard.svelte';
+	import { IconDiff } from '#lib/icons.ts';
 
 	let { diff, maxLines = 400, origin = null } = $props<{
 		diff: string;
@@ -70,22 +72,28 @@
 	}
 </script>
 
-<div class="diff">
-	<div class="tally">
-		{#if added > 0}<span class="plus">+{added}</span>{/if}
-		{#if removed > 0}<span class="minus">−{removed}</span>{/if}
-		<OriginSeal machine={origin} size={11} />
+{#snippet line(row: DiffRow)}
+	<div class="row {row.sign === '+' ? 'add' : row.sign === '-' ? 'del' : 'ctx'}">
+		<span class="num">{row.line ?? ''}</span>
+		<span class="sign">{row.sign === ' ' ? '' : row.sign === '-' ? '−' : row.sign}</span>
+		<span class="text">{row.text}</span>
 	</div>
+{/snippet}
+
+<ContentCard icon={IconDiff} title={m.content_card_changes()}>
+	{#snippet actions()}
+		<span class="tally">
+			{#if added > 0}<span class="plus">+{added}</span>{/if}
+			{#if removed > 0}<span class="minus">−{removed}</span>{/if}
+			<OriginSeal machine={origin} size={11} />
+		</span>
+	{/snippet}
 	<div class="body">
 		{#each head as row, index (index)}
 			{#if gapBefore(head, index)}
 				<div class="gap"></div>
 			{/if}
-			<div class="row {row.sign === '+' ? 'add' : row.sign === '-' ? 'del' : 'ctx'}">
-				<span class="num">{row.line ?? ''}</span>
-				<span class="sign">{row.sign === ' ' ? '' : row.sign}</span>
-				<span class="text">{row.text}</span>
-			</div>
+			{@render line(row)}
 		{/each}
 		{#if clipped}
 			<button type="button" class="omitted" onclick={() => (expanded = true)}>
@@ -95,27 +103,17 @@
 				{#if gapBefore(tail, index)}
 					<div class="gap"></div>
 				{/if}
-				<div class="row {row.sign === '+' ? 'add' : row.sign === '-' ? 'del' : 'ctx'}">
-					<span class="num">{row.line ?? ''}</span>
-					<span class="sign">{row.sign === ' ' ? '' : row.sign}</span>
-					<span class="text">{row.text}</span>
-				</div>
+				{@render line(row)}
 			{/each}
 		{/if}
 	</div>
-</div>
+</ContentCard>
 
 <style>
-	.diff {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		min-width: 0;
-	}
-
 	.tally {
-		display: flex;
-		gap: var(--space-2);
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		font-variant-numeric: tabular-nums;
@@ -132,22 +130,23 @@
 	.body {
 		display: flex;
 		flex-direction: column;
+		padding: 6px 0;
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
-		line-height: 1.5;
+		line-height: 1.6;
 		user-select: text;
 	}
 
 	.row {
 		display: grid;
-		grid-template-columns: 44px 10px minmax(0, 1fr);
-		gap: var(--space-1);
+		grid-template-columns: 34px 8px minmax(0, 1fr);
+		gap: 8px;
+		padding: 0 12px 0 6px;
 	}
 
 	.num {
 		text-align: right;
 		color: var(--ink-faint);
-		opacity: 0.7;
 		user-select: none;
 		font-variant-numeric: tabular-nums;
 	}
@@ -162,26 +161,25 @@
 	}
 
 	.ctx .text {
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 	}
 
 	.add {
-		background: color-mix(in srgb, var(--success) 10%, transparent);
+		background: color-mix(in oklab, var(--success) 11%, transparent);
 	}
 
-	.add .sign,
-	.add .text {
+	.add .sign {
 		color: var(--success);
 	}
 
 	.del {
-		background: color-mix(in srgb, var(--danger) 10%, transparent);
+		background: color-mix(in oklab, var(--danger) 11%, transparent);
 	}
 
-	.del .sign,
-	.del .text {
+	.del .sign {
 		color: var(--danger);
 	}
+
 	.gap {
 		height: 1px;
 		margin: var(--space-1) 0;
@@ -190,18 +188,15 @@
 
 	.omitted {
 		align-self: flex-start;
-		margin: var(--space-1) 0;
+		margin: var(--space-1) 12px;
 		background: transparent;
 		border: none;
 		padding: 0;
-		color: var(--ink-faint);
+		color: var(--ink-muted);
 		font-size: var(--text-caption);
 		font-family: var(--font-ui);
 		font-variant-numeric: tabular-nums;
 		cursor: pointer;
-	}
-
-	.omitted {
 		transition: color var(--dur-fast) var(--ease-out);
 	}
 

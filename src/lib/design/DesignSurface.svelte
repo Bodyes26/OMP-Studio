@@ -10,12 +10,13 @@
   mentre e' visibile, controlla le cime ogni pochi secondi.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { invoke as invokeLocal } from '#lib/backend/ipc.ts';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import { IconClose, IconExternalLink } from '#lib/icons.ts';
+	import { IconExternalLink } from '#lib/icons.ts';
 	import DesignCanvas, { type CanvasView } from './DesignCanvas.svelte';
 	import {
 		designAt,
@@ -33,7 +34,8 @@
 		designId = null,
 		revision = 0,
 		detached = false,
-		onClose,
+		active = true,
+		onDetached,
 		onDesignChange
 	}: {
 		projectPath: string;
@@ -41,9 +43,12 @@
 		/** Cresce quando l'agente annuncia una versione nuova. */
 		revision?: number;
 		detached?: boolean;
-		onClose?: () => void;
-		/** La scelta del design resta alla corsia: tornandoci si ritrova. */
-		onDesignChange?: (id: string) => void;
+		/** Falso quando la scheda e' nascosta: l'archivio non si interroga. */
+		active?: boolean;
+		/** La finestra staccata si e' aperta: la scheda si chiude. */
+		onDetached?: () => void;
+		/** La scelta del design (e il suo nome) resta alla scheda: tornandoci si ritrova. */
+		onDesignChange?: (id: string, name?: string) => void;
 	} = $props();
 
 	const backend = useProjectBackend();
@@ -205,7 +210,7 @@
 			await invokeLocal('design_window_open', {
 				args: { projectPath, machine: backend.machine, designId: selected, title: current?.name ?? 'Studio Design' }
 			});
-			onClose?.();
+			onDetached?.();
 		} catch (err) {
 			error = describe(err);
 		}
@@ -255,11 +260,14 @@
 		else if (event.key === 'ArrowRight') split = Math.min(0.85, split + 0.05);
 	}
 
-	// Una notifica dell'agente (o il cambio di progetto) rilegge subito.
+	// Il nome del design mostrato va sulla scheda. Se la corsia ne chiede un
+	// altro non ancora letto, quello vecchio non la riporta indietro.
 	$effect(() => {
-		void revision;
-		void projectPath;
-		void refresh();
+		const shown = current;
+		if (!shown) return;
+		untrack(() => {
+			if (!designId || designId === shown.id) onDesignChange?.(shown.id, shown.name);
+		});
 	});
 
 	// Un design chiesto dalla corsia (notifica dell'agente) prende il posto di quello mostrato.
@@ -269,8 +277,14 @@
 	});
 
 	// Mentre la superficie e' visibile si controllano le cime: un salvataggio
-	// arrivato dall'altra macchina o da un'altra chat compare da solo.
+	// arrivato dall'altra macchina o da un'altra chat compare da solo. Una
+	// notifica dell'agente, il cambio di progetto o il ritorno sulla scheda
+	// rileggono subito.
 	$effect(() => {
+		void revision;
+		void projectPath;
+		if (!active) return;
+		void refresh();
 		const timer = setInterval(() => {
 			if (document.visibilityState === 'visible') void refresh();
 		}, POLL_MS);
@@ -280,7 +294,10 @@
 
 <div class="design-surface">
 	<div class="design-toolbar">
-		<span class="design-title">{m.design_title()}</span>
+		<!-- Nella colonna centrale il titolo sta sulla scheda. -->
+		{#if detached}
+			<span class="design-title">{m.design_title()}</span>
+		{/if}
 		{#if overview && overview.designs.length > 0}
 			<select class="ui-select design-pick" aria-label={m.design_pick()} value={selected} onchange={(e) => void pickDesign(e.currentTarget.value)}>
 				{#each overview.designs as design (design.id)}
@@ -307,9 +324,6 @@
 					<IconExternalLink />
 				</button>
 			</Tooltip>
-		{/if}
-		{#if onClose}
-			<button type="button" class="icon-btn" onclick={() => onClose?.()} aria-label={m.design_close()}><IconClose /></button>
 		{/if}
 	</div>
 
@@ -478,26 +492,6 @@
 
 	.toolbar-spacer {
 		flex: 1;
-	}
-
-	.icon-btn {
-		width: 28px;
-		height: 28px;
-		display: inline-grid;
-		place-items: center;
-		padding: 0;
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-md);
-		color: var(--ink-muted);
-		cursor: pointer;
-		--icon-size: 14px;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-	}
-
-	.icon-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
 	}
 
 	.storage-panel {

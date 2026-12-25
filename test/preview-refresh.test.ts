@@ -2,9 +2,17 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	LaneSurfaceManager,
+	activeSurfaceTab,
 	type LanePreviewPayload
 } from '../src/lib/agent/laneSurfaces.ts';
 import type { LaneResolutionContext } from '../src/lib/agent/laneRouting.ts';
+
+/** La scheda a video di una corsia senza file, che deve essere un'anteprima. */
+function shownPreview(store: LaneSurfaceManager, projectId: string, laneId: string) {
+	const tab = activeSurfaceTab(store.getLaneSurface(projectId, laneId), true);
+	assert.ok(tab?.kind === 'preview');
+	return tab;
+}
 
 describe('Ciclo di aggiornamento anteprima: refresh automatico, revisioni e robustezza sorgenti', () => {
 	let surfaceStore: LaneSurfaceManager;
@@ -13,7 +21,7 @@ describe('Ciclo di aggiornamento anteprima: refresh automatico, revisioni e robu
 		surfaceStore = new LaneSurfaceManager();
 	});
 
-	describe('1. Tracciamento reattivo di previewRevision in laneSurfaces', () => {
+	describe('1. Tracciamento reattivo di della revisione in laneSurfaces', () => {
 		const context: LaneResolutionContext = {
 			projects: [
 				{
@@ -33,22 +41,20 @@ describe('Ciclo di aggiornamento anteprima: refresh automatico, revisioni e robu
 			activeLaneId: 'main'
 		};
 
-		it('setLanePreview incrementa previewRevision a ogni invocazione, anche per lo stesso file', () => {
+		it('setLanePreview incrementa la revisione a ogni invocazione, anche per lo stesso file', () => {
 			surfaceStore.setLanePreview('proj-1', 'main', 'proto/card.html');
-			const state1 = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.equal(state1.surface, 'preview');
-			assert.equal(state1.previewFile, 'proto/card.html');
-			assert.equal(state1.previewRevision, 1);
+			const state1 = shownPreview(surfaceStore, 'proj-1', 'main');
+			assert.equal(state1.filePath, 'proto/card.html');
+			assert.equal(state1.revision, 1);
 
 			// Seconda invocazione con lo stesso identico percorso (es. agente che reitera studio_preview)
 			surfaceStore.setLanePreview('proj-1', 'main', 'proto/card.html');
-			const state2 = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.equal(state2.surface, 'preview');
-			assert.equal(state2.previewFile, 'proto/card.html');
-			assert.equal(state2.previewRevision, 2);
+			const state2 = shownPreview(surfaceStore, 'proj-1', 'main');
+			assert.equal(state2.filePath, 'proto/card.html');
+			assert.equal(state2.revision, 2);
 		});
 
-		it('routePreviewEvent aggiorna previewRevision per chiamate consecutive', () => {
+		it('routePreviewEvent aggiorna la revisione per chiamate consecutive', () => {
 			const payload1: LanePreviewPayload = {
 				id: 'rev-1',
 				title: 'Card Prototipo',
@@ -58,8 +64,8 @@ describe('Ciclo di aggiornamento anteprima: refresh automatico, revisioni e robu
 			};
 			const res1 = surfaceStore.routePreviewEvent(payload1, context);
 			assert.equal(res1.handled, true);
-			const state1 = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.equal(state1.previewRevision, 1);
+			const state1 = shownPreview(surfaceStore, 'proj-1', 'main');
+			assert.equal(state1.revision, 1);
 
 			const payload2: LanePreviewPayload = {
 				id: 'rev-2',
@@ -70,18 +76,8 @@ describe('Ciclo di aggiornamento anteprima: refresh automatico, revisioni e robu
 			};
 			const res2 = surfaceStore.routePreviewEvent(payload2, context);
 			assert.equal(res2.handled, true);
-			const state2 = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.equal(state2.previewRevision, 2);
-		});
-
-		it('chiusura della superficie preserva l\'ultimo contatore revisione', () => {
-			surfaceStore.setLanePreview('proj-1', 'main', 'proto/card.html');
-			assert.equal(surfaceStore.getLaneSurface('proj-1', 'main').previewRevision, 1);
-
-			surfaceStore.closeLaneSurface('proj-1', 'main');
-			const closed = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.equal(closed.surface, 'editor');
-			assert.equal(closed.previewRevision, 1);
+			const state2 = shownPreview(surfaceStore, 'proj-1', 'main');
+			assert.equal(state2.revision, 2);
 		});
 	});
 

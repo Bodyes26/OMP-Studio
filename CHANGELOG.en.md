@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Settings: Meter style** — Choose whether quota, context and statistics appear as characters or solid bars (GRA-012). <!-- mostra: settings/appearance -->
+- **Chat: Drawn SVGs** — An SVG block in a reply appears as a drawing; “Code” shows the source (GRA-017).
 - **Settings: Studio usage** — See which Studio features you use and which you never do, over 7, 30 or 90 days: projects, several branches at once, files opened from the tree or mentioned by the agent, previews and prototypes, answers from the Companion and phone. Counts stay on the computer, without text or paths; you can turn them off or copy the summary for the agent (USO-001…009). <!-- mostra: settings/usage -->
 - **Chat: Follow a diagram's path** — On the whiteboard you can walk through a flowchart one step at a time, with the buttons or the arrow keys. At forks you pick the branch (ANT-015).
 - **Chat: The whiteboard never goes blank on an error** — If a new diagram has an error you see the wrong line and, in gray, the last valid diagram (ANT-013, ANT-014).
@@ -67,7 +69,15 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Agents: A branch for an agent** — `corsia_avvia` can assign an existing branch to a separate agent, even without GitHub. Switching branches in the same folder keeps the chat and moves the activity indicator to the checked-out branch (RAM-018, RAM-020, RAM-021).
 
 ### Changed
+
+- **Chat: New look** — Fewer boxes, more character: each turn opens with the time and a line that wears away, finished work folds into “Worked for…” and a wave of characters marks work in progress. Steps, incoming text and closings are animated (GRA-001…005, GRA-013).
+- **Chat: Consistent cards and tags** — Code, changes, tables, diagrams, images and plans share one card; mentioned files, commits and tasks share one neutral tag (GRA-015, GRA-016).
+- **Composer: Context on the edge** — Used context reads on the top edge, with the percentage; click it for details. Controls are plain text and Plan has a dashed tab (GRA-006…009).
+- **Composer: Subagents in one row** — One sign per subagent tells who is working, waiting, done or failed. The tray closes when the turn ends and stays open if a subagent failed (GRA-010, GRA-014).
+- **Projects: Quieter bar** — The active project is a tag in its own tint, the others have no borders. Quota shows the provider logo, meter and percentage (GRA-018, GRA-019).
+- **Settings: Refreshed controls** — Buttons, switches, choices, notices and queue share one style across the app; with no project open you find the stone π (GRA-011, GRA-020).
 - **Models: Commands from omp 19.8.14** — Settings › Commands and the `/` menu describe `/dose`, which adjusts neurons on compatible models, and `/text-tools`, with a warning about its risk.
+- **Editor: Previews and designs as tabs** — Previews, designs and diagrams open as tabs next to your files: the tab bar always stays, you switch between them without losing your draft, the demo state or the zoom, and closing a tab takes you to its neighbor (ANT-018…021, SD-016).
 - **Updates: Nightly numbers** — Nightlies have a readable progressive number: 1.12.0.1, 1.12.0.2 and so on (AGG-009).
 - **Agents: Final checks** — In new sessions the agent repeats its final check only if it fails or the code changes again, and checks more deeply only for risky changes.
 - **Agents: Subagent changes** — With omp 19.8.7 changes made by subagents appear immediately instead of waiting for the turn to finish (OMP-01).

@@ -2,7 +2,8 @@
   CompareSlider.svelte — Intelligent UI: Slider interattivo di comparazione Prima/Dopo.
 -->
 <script lang="ts">
-	import { IconChevronLeft, IconChevronRight } from '../../icons';
+	import { IconChevronLeft, IconChevronRight, IconColumns3 } from '../../icons';
+	import ContentCard from '../components/ContentCard.svelte';
 	import { m } from '../../paraglide/messages.js';
 
 	let {
@@ -60,11 +61,11 @@
 	}
 </script>
 
+<ContentCard icon={IconColumns3} title={m.l10n_intui_compare_title()}>
 <div class="compare-card" bind:this={containerEl}>
 	<div class="compare-header">
-		<span class="badge-before">{badgeBefore}</span>
-		<span class="compare-title">{m.l10n_intui_compare_title()}</span>
-		<span class="badge-after">{badgeAfter}</span>
+		<span>{badgeBefore}</span>
+		<span>{badgeAfter}</span>
 	</div>
 
 	<div class="compare-stage">
@@ -96,52 +97,22 @@
 		</div>
 	</div>
 </div>
+</ContentCard>
 
 <style>
 	.compare-card {
-		margin: var(--space-3) 0;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
-		background: var(--bg-base);
-		overflow: hidden;
-		/* Container query per maniglia e layout su colonna chat stretta */
+		/* Container query per la maniglia su colonna chat stretta */
 		container-type: inline-size;
 	}
 
 	.compare-header {
 		display: flex;
-		align-items: center;
 		justify-content: space-between;
-		padding: 6px 12px;
-		background: var(--bg-raised);
+		gap: var(--space-2);
+		padding: 4px 12px;
 		border-bottom: 1px solid var(--line);
-	}
-
-	.compare-title {
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink-muted);
-	}
-
-	.badge-before,
-	.badge-after {
-		font-size: 11px;
-		font-family: var(--font-mono);
-		font-weight: 600;
-		padding: 1px 8px;
-		border-radius: var(--radius-sm);
-	}
-
-	.badge-before {
-		background: rgba(239, 68, 68, 0.1);
-		color: var(--danger);
-		border: 1px solid var(--danger);
-	}
-
-	.badge-after {
-		background: rgba(16, 185, 129, 0.1);
-		color: var(--success);
-		border: 1px solid var(--success);
+		font-size: var(--text-caption);
+		color: var(--ink-faint);
 	}
 
 	.compare-stage {
@@ -149,7 +120,6 @@
 		display: flex;
 		min-height: 160px;
 		max-height: 400px;
-		background: var(--bg-sunken);
 		user-select: text;
 		touch-action: pan-y;
 	}
@@ -159,12 +129,8 @@
 		height: 100%;
 	}
 
-	.pane-before {
-		background: rgba(239, 68, 68, 0.02);
-	}
-
 	.pane-after {
-		background: rgba(16, 185, 129, 0.02);
+		background: var(--bg-base);
 	}
 
 	.content-pre {
@@ -181,8 +147,8 @@
 		position: absolute;
 		top: 0;
 		bottom: 0;
-		width: 4px;
-		background: var(--line-strong);
+		width: 2px;
+		background: var(--brand-ink);
 		cursor: col-resize;
 		transform: translateX(-50%);
 		z-index: 10;
@@ -213,7 +179,6 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
 		color: var(--ink);
 		--icon-size: 11px;
 		position: relative;

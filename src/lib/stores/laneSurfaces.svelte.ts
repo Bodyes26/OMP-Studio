@@ -1,4 +1,4 @@
-// Store reattivo delle superfici centrali per corsia (Editor, Diagrammi, Anteprime, Design).
+// Store reattivo delle schede di superficie per corsia (Diagrammi, Anteprime, Design).
 //
 // Invarianti del Gate R27 / PLAN W06:
 // 1. Lo stato della superficie centrale (quale pannello e' aperto e quali dati mostra)

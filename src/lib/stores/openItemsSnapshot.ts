@@ -42,8 +42,10 @@ export function collectLocalOpenItems(projects: Project[]): OpenItemsProject[] {
 			};
 		},
 		surfaceFor: (projectId, laneId) => {
-			const surface = laneSurfaceStore.getLaneSurface(projectId, laneId);
-			return { surface: surface.surface, previewFile: surface.previewFile };
+			const { tabs, active } = laneSurfaceStore.getLaneSurface(projectId, laneId);
+			const previews = tabs.filter((tab) => tab.kind === 'preview');
+			const shown = previews.find((tab) => tab.key === active) ?? previews.at(-1);
+			return { previewFile: shown?.filePath ?? null };
 		},
 		mainLaneTitle: m.companion_lane_main()
 	});

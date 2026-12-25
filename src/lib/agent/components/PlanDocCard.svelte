@@ -9,13 +9,14 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { tick } from 'svelte';
-	import { IconClose, IconComment, IconExternalLink, IconPencil, IconPlan, IconTrash, IconUndo } from '#lib/icons.ts';
+	import { IconClose, IconComment, IconPencil, IconPlan, IconTrash, IconUndo } from '#lib/icons.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { lexMarkdown } from '../markdown';
 	import { agentUiHooks } from '../ui-context';
 	import type { PlanController, PlanDocState } from '../planController.svelte';
 	import type { PlanSection } from '../planMode';
 	import Markdown from './Markdown.svelte';
+	import ContentCard from './ContentCard.svelte';
 
 	let { plan, doc } = $props<{ plan: PlanController; doc: PlanDocState }>();
 
@@ -79,20 +80,14 @@
 </script>
 
 <article class="plan-doc" aria-label={doc.request.title}>
-	<header class="pd-head">
-		<span class="pd-icon" aria-hidden="true"><IconPlan /></span>
-		<span class="pd-title ui-card-title" title={doc.request.title}>{doc.request.title}</span>
-		<span class="pd-path font-mono" title={doc.request.planFilePath}>{doc.request.planFilePath}</span>
-		<span class="pd-spacer"></span>
+<ContentCard icon={IconPlan} title={doc.request.title} meta={doc.request.planFilePath}>
+	{#snippet actions()}
 		{#if reviewing && doc.request.localPath}
-			<button type="button" class="ui-button ui-button-secondary pd-open" onclick={openInEditor}>
-				<IconExternalLink aria-hidden="true" />
-				{m.plan_doc_open_editor()}
-			</button>
+			<button type="button" class="cc-act" onclick={openInEditor}>{m.plan_doc_open_editor()}</button>
 		{:else if statusLabel}
-			<span class="ui-badge" class:ui-badge-success={doc.status === 'approved' || doc.status === 'saved'}>{statusLabel}</span>
+			<span class="pd-status" class:ok={doc.status === 'approved' || doc.status === 'saved'}>{statusLabel}</span>
 		{/if}
-	</header>
+	{/snippet}
 
 	<div class="pd-body">
 		{#if doc.doc.sections.length === 0}
@@ -217,68 +212,34 @@
 			</section>
 		{/each}
 	</div>
+</ContentCard>
 </article>
 
 <style>
 	.plan-doc {
-		background: var(--bg-raised);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-2xl);
-		overflow: hidden;
 		min-width: 0;
 	}
-	.pd-head {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: 10px 14px;
-		border-bottom: 1px solid var(--line);
-		min-width: 0;
-		--icon-size: 16px;
-	}
-	.pd-icon {
-		display: inline-flex;
+	.pd-status {
+		font-size: var(--text-label);
 		color: var(--ink-muted);
 	}
-	.pd-title {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		min-width: 0;
-	}
-	.pd-path {
-		font-size: var(--text-xs);
-		color: var(--ink-faint);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		min-width: 0;
-		flex-shrink: 1;
-	}
-	.pd-spacer {
-		flex: 1;
-	}
-	.pd-open {
-		--icon-size: 12px;
-		padding: 4px 10px;
-		white-space: nowrap;
-	}
-	.pd-body {
-		padding: 6px 6px 10px;
+	.pd-status.ok {
+		color: var(--success);
 	}
 	.pd-sec {
 		position: relative;
-		padding: 8px 10px 8px 12px;
-		border-radius: var(--radius-lg);
-		border: 1px solid transparent;
+		padding: 8px 12px;
 		transition: var(--transition-control);
+	}
+	.pd-sec + .pd-sec {
+		border-top: 1px solid var(--line);
 	}
 	.pd-sec.interactive:hover,
 	.pd-sec.interactive:focus-within {
 		background: color-mix(in srgb, var(--ink) 4%, transparent);
 	}
 	.pd-sec.sel {
-		border-color: var(--line-strong);
+		box-shadow: inset 2px 0 0 var(--brand-ink);
 		background: color-mix(in srgb, var(--ink) 4%, transparent);
 	}
 	.pd-sec.deleted {
@@ -348,10 +309,8 @@
 		align-items: flex-start;
 		font-size: 12.5px;
 		color: var(--ink);
-		background: var(--bg-base);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		padding: 6px 8px;
+		border-left: 2px solid var(--line-strong);
+		padding: 2px 8px;
 		--icon-size: 13px;
 	}
 	.pd-cmt-icon {

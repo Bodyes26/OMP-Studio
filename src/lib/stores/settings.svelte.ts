@@ -140,7 +140,11 @@ export type QueueViewVariant = 'compact' | 'cards';
 /** Come si chiude la companion in modalita Spotlight. */
 export type CompanionSpotlightDismiss = 'esc-only' | 'esc-and-blur';
 
+/** Grafica delle misure (quota, contesto, avanzamenti): caratteri o barre piene (GRA-012). */
+export type MeterStyle = 'characters' | 'bars';
+
 export interface AppearanceSettings {
+	meterStyle: MeterStyle;
 	quotaChip: QuotaChipSettings;
 	quotaPopover: QuotaPopoverSettings;
 	queueView: QueueViewVariant;
@@ -343,9 +347,10 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		animations: true
 	},
 	appearance: {
+		meterStyle: 'characters',
 		quotaChip: {
 			showProvider: true,
-			alwaysShowPct: false,
+			alwaysShowPct: true,
 			semanticColors: false
 		},
 		quotaPopover: {
@@ -540,12 +545,14 @@ export function parseSettings(value: unknown): StudioSettings {
 		appearance: {
 			quotaChip: {
 				showProvider: bool(quotaChip.showProvider, d.appearance.quotaChip.showProvider),
-				alwaysShowPct: bool(quotaChip.alwaysShowPct, d.appearance.quotaChip.alwaysShowPct),
+				// Prima della grafica 2.0 il valore salvato era quasi sempre il vecchio default: la percentuale fa parte della nuova quota (GRA-019).
+				alwaysShowPct: 'meterStyle' in appearance ? bool(quotaChip.alwaysShowPct, d.appearance.quotaChip.alwaysShowPct) : true,
 				semanticColors: bool(quotaChip.semanticColors, d.appearance.quotaChip.semanticColors)
 			},
 			quotaPopover: {
 				semanticColors: bool(quotaPopover.semanticColors, d.appearance.quotaPopover.semanticColors)
 			},
+			meterStyle: pick(appearance.meterStyle, ['characters', 'bars'] as const, d.appearance.meterStyle),
 			queueView: pick(appearance.queueView, ['compact', 'cards'] as const, d.appearance.queueView),
 			companionSpotlightDismiss: pick(
 				appearance.companionSpotlightDismiss,
@@ -610,6 +617,7 @@ class SettingsStore {
 	notifications = $state<NotificationSettings>({ ...DEFAULT_SETTINGS.notifications });
 	accessibility = $state<AccessibilitySettings>({ ...DEFAULT_SETTINGS.accessibility });
 	appearance = $state<AppearanceSettings>({
+		meterStyle: DEFAULT_SETTINGS.appearance.meterStyle,
 		quotaChip: { ...DEFAULT_SETTINGS.appearance.quotaChip },
 		quotaPopover: { ...DEFAULT_SETTINGS.appearance.quotaPopover },
 		queueView: DEFAULT_SETTINGS.appearance.queueView,
@@ -869,6 +877,11 @@ class SettingsStore {
 
 	patchQuotaPopover(patch: Partial<QuotaPopoverSettings>) {
 		Object.assign(this.appearance.quotaPopover, patch);
+		this.save();
+	}
+
+	patchMeterStyle(meterStyle: MeterStyle) {
+		this.appearance.meterStyle = meterStyle;
 		this.save();
 	}
 
@@ -1169,6 +1182,7 @@ class SettingsStore {
 		if (!section || section === 'accessibility') this.accessibility = { ...DEFAULT_SETTINGS.accessibility };
 		if (!section || section === 'appearance') {
 			this.appearance = {
+				meterStyle: DEFAULT_SETTINGS.appearance.meterStyle,
 				quotaChip: { ...DEFAULT_SETTINGS.appearance.quotaChip },
 				quotaPopover: { ...DEFAULT_SETTINGS.appearance.quotaPopover },
 				queueView: DEFAULT_SETTINGS.appearance.queueView,

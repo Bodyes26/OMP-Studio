@@ -1,9 +1,10 @@
 <!--
   ComposerTray.svelte (Gate R32 — C13/C14, Conversazione III).
 
-  Stato vivo del turno integrato nel composer: una barra compatta con le sole
-  superfici popolate (obiettivo, todo, subagenti, coda) e un pannello espandibile
-  che mostra i contenuti reali e le azioni esistenti. Quando il composer ospita una
+  Stato vivo del turno integrato nel composer: una riga sola con le sole superfici
+  popolate (todo, subagenti come segni, coda) e un pannello espandibile che mostra
+  i contenuti reali e le azioni esistenti. A turno finito todo e subagenti si
+  chiudono da soli, salvo un subagente fallito. Quando il composer ospita una
   scheda domanda, le superfici si riducono a una riga di traccia non interattiva.
   Apertura e chiusura in altezza (Lingering + .tray-in/.tray-out); gli annunci
   aria-live restano una regione per sezione.
@@ -18,6 +19,8 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
+	import FleetSign, { type FleetState } from '#lib/ui/FleetSign.svelte';
+	import { chatReveal } from '../motion';
 	import { flip } from 'svelte/animate';
 	import { scale } from 'svelte/transition';
 	import {
@@ -26,9 +29,7 @@
 		IconChevronRight,
 		IconClose,
 		IconLoop,
-		IconQueue,
 		IconSchedule,
-		IconSubagents,
 		IconStop
 	} from '#lib/icons.ts';
 
@@ -72,7 +73,8 @@
 		onCancelSubagent,
 		quota,
 		btw,
-		visible = true
+		visible = true,
+		working = true
 	} = $props<{
 		phases?: TodoPhase[];
 		reminder?: { attempt: number; max: number } | null;
@@ -87,11 +89,21 @@
 		btw?: BtwTrayInfo;
 		/** Il composer ospite e' nascosto: niente aggiornamenti finche' non torna. */
 		visible?: boolean;
+		/** Turno o lavoro in background in corso: a lavoro finito il vassoio si chiude. */
+		working?: boolean;
 	}>();
 
 	const dockId = $props.id();
 
-	const allTasks = $derived(phases.flatMap((p: TodoPhase) => p.tasks ?? []));
+	// Lingering per uscita con chiusura in altezza: la riga legge da qui, cosi'
+	// mentre si piega ha ancora il suo contenuto.
+	const todoLinger = new Lingering<TodoPhase[]>();
+	const subsLinger = new Lingering<AgentProgress[]>();
+	const queueLinger = new Lingering<number>();
+	const shownPhases = $derived<TodoPhase[]>(todoLinger.shown ?? phases);
+	const shownSubagents = $derived<AgentProgress[]>(subsLinger.shown ?? subagents);
+
+	const allTasks = $derived(shownPhases.flatMap((p: TodoPhase) => p.tasks ?? []));
 	const completedCount = $derived(allTasks.filter((t: TodoItem) => t.status === 'completed').length);
 	const totalCount = $derived(allTasks.length);
 	const currentTodo = $derived.by(() => {
@@ -117,13 +129,15 @@
 		let completed = 0;
 		let failed = 0;
 		let pending = 0;
-		for (const sub of subagents as AgentProgress[]) {
+		let aborted = 0;
+		for (const sub of shownSubagents) {
 			if (sub.status === 'running') running += 1;
 			else if (sub.status === 'completed') completed += 1;
-			else if (sub.status === 'failed' || sub.status === 'aborted') failed += 1;
-			if (sub.status === 'pending') pending += 1;
+			else if (sub.status === 'failed') failed += 1;
+			else if (sub.status === 'aborted') aborted += 1;
+			else pending += 1;
 		}
-		return { running, completed, failed, pending };
+		return { running, completed, failed, pending, aborted };
 	});
 	const runningCount = $derived(subagentStats.running);
 	const subDoneCount = $derived(subagentStats.completed);
@@ -134,9 +148,39 @@
 		m.task_row_aggregate_subagents({
 			running: runningCount,
 			completed: subDoneCount,
-			failed: failedCount,
-			total: subagents.length
+			failed: failedCount + subagentStats.aborted,
+			total: shownSubagents.length
 		})
+	);
+
+	// Falliti per primi: restano visibili anche quando i segni non stanno tutti.
+	const SIGN_ORDER: Record<FleetState, number> = { failed: 0, running: 1, pending: 2, completed: 3, aborted: 4 };
+	const sortedSubagents = $derived(
+		[...shownSubagents].sort(
+			(a, b) => SIGN_ORDER[a.status ?? 'pending'] - SIGN_ORDER[b.status ?? 'pending']
+		)
+	);
+	const fleetWords = $derived.by(() => {
+		const { failed, running, pending, completed, aborted } = subagentStats;
+		return [
+			{ state: 'failed', count: failed, text: failed === 1 ? m.tray_fleet_failed_one() : m.tray_fleet_failed_many({ count: failed }) },
+			{ state: 'running', count: running, text: m.tray_fleet_running({ count: running }) },
+			{ state: 'pending', count: pending, text: m.tray_fleet_pending({ count: pending }) },
+			{ state: 'completed', count: completed, text: completed === 1 ? m.tray_fleet_done_one() : m.tray_fleet_done_many({ count: completed }) },
+			{ state: 'aborted', count: aborted, text: aborted === 1 ? m.tray_fleet_stopped_one() : m.tray_fleet_stopped_many({ count: aborted }) }
+		].filter((word) => word.count > 0);
+	});
+	function fleetWord(status: FleetState): string {
+		switch (status) {
+			case 'failed': return m.tray_fleet_failed_one();
+			case 'running': return m.tray_fleet_running({ count: 1 });
+			case 'completed': return m.tray_fleet_done_one();
+			case 'aborted': return m.tray_fleet_stopped_one();
+			default: return m.tray_fleet_pending({ count: 1 });
+		}
+	}
+	const subsTitle = $derived(
+		subLive ? m.chat_v2_tray_subagents_running() : m.chat_v2_tray_subagents_completed()
 	);
 
 	function fmtDuration(ms: number | undefined): string {
@@ -150,8 +194,26 @@
 		return { tool: described.tool, args: described.args, running: described.running };
 	}
 
-	const hasTodo = $derived(phases.length > 0 && totalCount > 0);
-	const hasSubs = $derived(subagents.length > 0);
+	// Una sola superficie aperta alla volta. Todo e subagenti partono chiusi; la
+	// coda si apre da sola solo se e' l'unica superficie e non c'e' una domanda
+	// aperta, cosi' resta visibile lo stato del turno.
+	type DockPanel = 'todo' | 'subs' | 'queue';
+	let manualPanel = $state<Exclude<DockPanel, 'queue'> | null>(null);
+	const queueOpen = new AutoOpen(false);
+
+	// Turno finito (GRA-014): il vassoio si chiude, salvo un fallimento da vedere
+	// o un elenco che l'utente sta leggendo.
+	const settled = $derived(
+		!working &&
+			manualPanel === null &&
+			!(subagents as AgentProgress[]).some(
+				(s) => s.status === 'running' || s.status === 'pending' || s.status === 'failed'
+			)
+	);
+	const hasTodo = $derived(
+		!settled && (phases as TodoPhase[]).some((phase) => (phase.tasks?.length ?? 0) > 0)
+	);
+	const hasSubs = $derived(!settled && subagents.length > 0);
 	const hasQueue = $derived(queue !== undefined && queueCount > 0);
 	const asking = $derived(questionOpen || questionMinimized !== undefined);
 	let quotaDetailsOpen = $state(false);
@@ -174,13 +236,6 @@
 		}
 		return parts.join(' · ');
 	});
-
-	// Una sola superficie aperta alla volta. Todo, subagenti e obiettivo partono
-	// chiusi; la coda si apre da sola solo se e' l'unica superficie e non c'e'
-	// una domanda aperta, cosi' resta visibile lo stato del turno.
-	type DockPanel = 'todo' | 'subs' | 'queue';
-	let manualPanel = $state<Exclude<DockPanel, 'queue'> | null>(null);
-	const queueOpen = new AutoOpen(false);
 
 	const activePanel = $derived.by((): DockPanel | null => {
 		if (manualPanel === 'todo' && hasTodo) return 'todo';
@@ -217,30 +272,17 @@
 		}
 	}
 
-	// Voci della barra: compaiono solo se la superficie ha dati reali.
+	// Voci della riga: compaiono solo se la superficie ha dati reali.
 	const dockTabs = $derived.by(() => {
-		const tabs: { id: DockPanel; label: string; count: string }[] = [];
-		if (hasTodo) {
-			tabs.push({
-				id: 'todo',
-				label: m.chat_v2_tray_todo_title(),
-				count: `${completedCount}/${totalCount}`
-			});
-		}
-		if (hasSubs) {
-			tabs.push({
-				id: 'subs',
-				label: subLive ? m.chat_v2_tray_subagents_running() : m.chat_v2_tray_subagents_completed(),
-				count: `${subDoneCount}/${subagents.length}`
-			});
-		}
-		if (hasQueue) tabs.push({ id: 'queue', label: m.chat_v2_tray_queue_title(), count: String(queueCount) });
+		const tabs: DockPanel[] = [];
+		if (todoLinger.shown !== undefined) tabs.push('todo');
+		if (subsLinger.shown !== undefined) tabs.push('subs');
+		if (queueLinger.shown !== undefined) tabs.push('queue');
 		return tabs;
 	});
 
-	// Statistica in linea accanto alle linguette: attenzione all'attivita' in
-	// corso senza duplicare il pannello aperto. Se non c'e' nulla da dire, la
-	// riga non viene disegnata (stato integrato solo se popolato).
+	// Attivita' in corso accanto alle voci, quando la riga ha spazio; altrimenti
+	// resta nel suggerimento del pulsante che apre il suo elenco.
 	const runningSubStatus = $derived.by(() => {
 		const running = (subagents as AgentProgress[]).find((s) => s.status === 'running');
 		if (!running) return '';
@@ -262,10 +304,6 @@
 		return '';
 	});
 
-	// Lingering per uscita con chiusura in altezza.
-	const todoLinger = new Lingering<TodoPhase[]>();
-	const subsLinger = new Lingering<AgentProgress[]>();
-	const queueLinger = new Lingering<number>();
 	const askLinger = new Lingering<QuestionMinimized>();
 	const btwLinger = new Lingering<BtwTrayInfo>();
 	const panelLinger = new Lingering<DockPanel>();
@@ -505,24 +543,26 @@
 						{/if}
 					</div>
 				{:else}
-					{#if hasSurfaces}
-						<div class="dock-block dock-bar">
-							<div class="dock-tabs" role="group" aria-label={m.chat_v2_tray_aria_label()}>
-								{#each dockTabs as tab (tab.id)}
+					{#if dockTabs.length > 0}
+						<div class="dock-block dock-bar" role="group" aria-label={m.chat_v2_tray_aria_label()}>
+							{#each dockTabs as tab (tab)}
 								<button
 									type="button"
-									id={`${dockId}-tab-${tab.id}`}
-									data-tab={tab.id}
+									id={`${dockId}-tab-${tab}`}
+									data-tab={tab}
 									class="dock-tab"
-									title={tab.label}
-									aria-expanded={activePanel === tab.id}
-									aria-controls={activePanel === tab.id ? `${dockId}-panel` : undefined}
-									onclick={() => togglePanel(tab.id)}
+									title={tab === 'todo' ? currentTodo : tab === 'subs' ? runningSubStatus || subsTitle : undefined}
+									aria-label={tab === 'subs'
+										? `${subsTitle}: ${fleetWords.map((word) => word.text).join(', ')}`
+										: undefined}
+									aria-expanded={activePanel === tab}
+									aria-controls={activePanel === tab ? `${dockId}-panel` : undefined}
+									onclick={() => togglePanel(tab)}
 									animate:flip={{ duration: motionReduced() ? 0 : 180 }}
 									in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
 									out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 								>
-									{#if tab.id === 'todo'}
+									{#if tab === 'todo'}
 										<svg viewBox="0 0 18 18" class="dock-ring" aria-hidden="true">
 											<circle cx="9" cy="9" r="7" class="dock-ring-bg" />
 											<circle
@@ -534,44 +574,54 @@
 												stroke-dashoffset={ringCircumference * (1 - ringValue)}
 											/>
 										</svg>
-									{:else if tab.id === 'subs'}
-										<span class="dock-tab-icon" aria-hidden="true"><IconSubagents /></span>
-									{:else if tab.id === 'queue'}
-										<span class="dock-tab-icon" aria-hidden="true"><IconQueue /></span>
-									{/if}
-									<span class="dock-tab-title">{tab.label}</span>
-									{#if tab.count}
-										<span class="dock-tab-count">{tab.count}</span>
-									{/if}
-									{#if tab.id === 'todo' && reminder}
-										<span
-											class="dock-badge-reminder"
-											class:stalled={reminder.attempt >= reminder.max}
-											title={m.chat_v2_tray_reminder_title({ attempt: reminder.attempt, max: reminder.max })}
-										>
-											<span class="dock-reminder-icon" aria-hidden="true"><IconLoop /></span>
-											{reminder.attempt}/{reminder.max}
+										<span>{m.chat_v2_tray_todo_title()}</span>
+										<span class="dock-tab-count">{completedCount}/{totalCount}</span>
+										{#if reminder}
+											<span
+												class="dock-badge-reminder"
+												class:stalled={reminder.attempt >= reminder.max}
+												title={m.chat_v2_tray_reminder_title({ attempt: reminder.attempt, max: reminder.max })}
+											>
+												<span class="dock-reminder-icon" aria-hidden="true"><IconLoop /></span>
+												{reminder.attempt}/{reminder.max}
+											</span>
+										{/if}
+									{:else if tab === 'subs'}
+										<span class="fleet-signs" aria-hidden="true">
+											{#each sortedSubagents as sub, idx (sub.id ?? sub.index ?? idx)}
+												<span
+													class="fleet-sign"
+													title={sub.id ?? sub.agent}
+													animate:flip={{ duration: motionReduced() ? 0 : 230 }}
+													in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.3 }}
+												>
+													{#key sub.status}
+														<span class="fleet-pop"><FleetSign status={sub.status ?? 'pending'} size={11} /></span>
+													{/key}
+												</span>
+											{/each}
 										</span>
-									{/if}
-									{#if tab.id === 'subs' && waitingCount > 0}
-										<span class="dock-badge-waiting">
-											{m.chat_v2_tray_subagents_waiting({ count: waitingCount })}
+										<span class="fleet-words" class:many={sortedSubagents.length > 6}>
+											{#each fleetWords as word (word.state)}
+												<span class="fleet-word {word.state}">{word.text}</span>
+											{/each}
 										</span>
+										<span class="dock-chevron" class:open={activePanel === tab} aria-hidden="true">
+											<IconChevronDown />
+										</span>
+									{:else}
+										<span>{m.chat_v2_tray_queue_title()}</span>
+										<span class="dock-tab-count">{queueLinger.shown}</span>
 									{/if}
-									<span class="dock-chevron" class:open={activePanel === tab.id} aria-hidden="true">
-										<IconChevronDown />
-									</span>
 								</button>
-								{/each}
-							</div>
-				{#if dockStatusText}
-					<Tooltip text={dockStatusText} placement="top" offset={6}>
-						<span class="dock-status">
-							<span class="dock-status-dot" aria-hidden="true"></span>
-							<span class="dock-status-text">{dockStatusText}</span>
-						</span>
-					</Tooltip>
-				{/if}
+							{/each}
+							<span class="dock-status-slot">
+								{#if dockStatusText}
+									<Tooltip text={dockStatusText} placement="top" offset={6}>
+										<span class="dock-status">{dockStatusText}</span>
+									</Tooltip>
+								{/if}
+							</span>
 						</div>
 					{/if}
 
@@ -607,14 +657,16 @@
 										{/each}
 									{:else if panelLinger.shown === 'subs' && subsLinger.shown}
 										<div class="dock-agents">
-											{#each subsLinger.shown as sub, idx (sub.id ?? sub.index ?? idx)}
+											{#each sortedSubagents as sub, idx (sub.id ?? sub.index ?? idx)}
 												{@const activity = currentActivity(sub)}
-												<div class="agent-row" class:finished={sub.status === 'completed'}>
-													<span class="agent-mark" aria-hidden="true">
-														<StatusMark
-															status={sub.status ?? 'pending'}
-															active={!subsLinger.leaving && !allLeaving && !panelLinger.leaving}
-														/>
+												<div
+													class="agent-row"
+													class:finished={sub.status === 'completed'}
+													animate:flip={{ duration: motionReduced() ? 0 : 230 }}
+													in:chatReveal={{ duration: 210 }}
+												>
+													<span class="agent-mark">
+														<FleetSign status={sub.status ?? 'pending'} label={fleetWord(sub.status ?? 'pending')} />
 													</span>
 													{#if sub.id && onOpenSubagent}
 														<button
@@ -773,90 +825,104 @@
 		align-items: center;
 		/* Una sola riga sempre: la barra non cambia altezza durante il turno. */
 		flex-wrap: nowrap;
-		gap: var(--space-2);
+		gap: var(--space-3);
 		min-width: 0;
 		min-height: 34px;
 		padding: 5px var(--space-3);
 	}
-	.dock-tabs {
-		display: flex;
-		align-items: center;
-		flex: 1 1 auto;
-		flex-wrap: nowrap;
-		gap: var(--space-1);
-		min-width: 0;
-		overflow-x: auto;
-		scrollbar-width: none;
-	}
-	.dock-tabs::-webkit-scrollbar {
-		display: none;
-	}
 	.dock-tab {
 		display: inline-flex;
 		align-items: center;
-		gap: 5px;
+		gap: 6px;
 		flex: none;
-		box-sizing: border-box;
 		height: 24px;
-		max-width: 100%;
-		padding: 0 var(--space-2);
-		/* Bordo e fondo a riposo: le linguette si leggono come pulsanti anche
-		   senza hover, invece di sembrare testo accanto allo stato. */
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-base);
+		padding: 0 2px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: transparent;
 		color: var(--ink-muted);
 		font-family: var(--font-ui);
 		font-size: var(--text-label);
-		font-weight: 600;
 		white-space: nowrap;
 		cursor: pointer;
-		min-width: 0;
 		--icon-size: 14px;
-		transition:
-			background-color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
 	}
 	.dock-tab:hover {
 		background: var(--bg-hover);
-		border-color: var(--line-strong);
 		color: var(--ink);
 	}
 	.dock-tab[aria-expanded='true'] {
-		background: color-mix(in oklch, var(--brand) 12%, transparent);
-		border-color: color-mix(in oklch, var(--brand) 45%, var(--line));
 		color: var(--ink);
+		box-shadow: inset 0 -2px var(--brand-ink);
 	}
-	.dock-tab[aria-expanded='true'] .dock-tab-icon,
 	.dock-tab[aria-expanded='true'] .dock-ring-fg {
 		color: var(--brand-ink);
 	}
-	.dock-tab-icon {
-		display: inline-grid;
-		place-items: center;
-		flex-shrink: 0;
-		color: var(--ink-muted);
-	}
-	.dock-tab-title {
+	/* Solo i subagenti cedono spazio: i segni si tagliano in coda, falliti in testa. */
+	.dock-tab[data-tab='subs'] {
+		flex: 0 1 auto;
 		min-width: 0;
-		max-width: 170px;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
-	/* «Subagenti al lavoro» e «Subagenti completati» si alternano: lo slot
-	   resta largo per il piu' lungo cosi' la linguetta non cambia misura. */
-	.dock-tab[data-tab='subs'] .dock-tab-title {
-		min-width: 20ch;
+	/* La coda chiude la riga, dopo lo spazio dell'attivita' in corso. */
+	.dock-tab[data-tab='queue'] {
+		order: 2;
 	}
 	.dock-tab-count {
 		flex-shrink: 0;
-		min-width: 5ch;
-		text-align: right;
+		min-width: 3ch;
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
+	}
+	.fleet-signs {
+		display: flex;
+		gap: 3px;
+		min-width: 12px;
+		overflow: hidden;
+	}
+	.fleet-sign,
+	.fleet-pop {
+		display: flex;
+		flex: none;
+	}
+	.fleet-pop {
+		animation: fleet-pop var(--dur-move, 230ms) var(--ease-out);
+	}
+	@keyframes fleet-pop {
+		from { opacity: 0; transform: scale(0.3); }
+		60% { opacity: 1; transform: scale(1.25); }
+	}
+	.fleet-words {
+		display: flex;
+		flex: none;
+		gap: 6px;
+	}
+	.fleet-word + .fleet-word::before {
+		content: '·';
+		margin-right: 6px;
+		color: var(--ink-faint);
+	}
+	.fleet-word.failed {
+		color: var(--danger);
+	}
+	.fleet-words.many .fleet-word:nth-child(n + 3) {
+		display: none;
+	}
+	@container (max-width: 700px) {
+		.fleet-word:nth-child(n + 3) {
+			display: none;
+		}
+	}
+	@container (max-width: 520px) {
+		.fleet-word:nth-child(n + 2) {
+			display: none;
+		}
+	}
+	@container (max-width: 340px) {
+		.dock-bar {
+			gap: var(--space-2);
+		}
 	}
 	.dock-ring {
 		width: 14px;
@@ -917,51 +983,30 @@
 		color: var(--warn);
 		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 32%, transparent);
 	}
-	.dock-badge-waiting {
-		flex-shrink: 0;
-		padding: 1px 6px;
-		border-radius: var(--radius-md);
-		background: color-mix(in oklch, var(--warn) 16%, transparent);
-		color: var(--warn);
-		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--warn) 32%, transparent);
-		font-size: var(--text-caption);
-		font-weight: 600;
-		white-space: nowrap;
-	}
-	/* Etichetta di stato distinta dai tab: fascia a larghezza fissa, tipografia
-	   meta, filetto verticale e punto; il testo completo vive nel Tooltip. */
-	.dock-bar :global(.tooltip-wrapper) {
-		flex: 0 0 clamp(8ch, 34%, 24ch);
-		min-width: 0;
+	.dock-status-slot {
+		order: 1;
 		display: flex;
-		font-size: var(--text-meta);
+		justify-content: flex-end;
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	.dock-status-slot :global(.tooltip-wrapper) {
+		display: flex;
+		min-width: 0;
 	}
 	.dock-status {
-		width: 100%;
-		min-width: 0;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding-left: var(--space-2);
-		border-left: 1px solid var(--line);
-		overflow: hidden;
-		font-family: var(--font-ui);
-		font-size: var(--text-meta);
-		color: var(--ink-muted);
-	}
-	.dock-status-dot {
-		width: 6px;
-		height: 6px;
-		flex: none;
-		border-radius: var(--radius-full);
-		background: var(--brand-ink);
-	}
-	.dock-status-text {
-		flex: 1;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		font-family: var(--font-ui);
+		font-size: var(--text-meta);
+		color: var(--ink-muted);
+	}
+	@container (max-width: 560px) {
+		.dock-status {
+			display: none;
+		}
 	}
 	.dock-panel {
 		max-height: min(23vh, 12rem);
@@ -1045,8 +1090,9 @@
 		flex-shrink: 0;
 	}
 	.agent-name {
-		width: 8rem;
-		flex-shrink: 0;
+		flex: 0 1 auto;
+		min-width: 6rem;
+		max-width: 60%;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -1105,9 +1151,9 @@
 		width: 18px;
 		height: 18px;
 		padding: 0;
-		background: color-mix(in srgb, var(--danger) 10%, transparent);
+		background: transparent;
 		color: var(--danger);
-		border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
+		border: none;
 		border-radius: var(--radius-sm);
 		cursor: pointer;
 		flex-shrink: 0;
@@ -1115,7 +1161,6 @@
 	}
 	.agent-stop-btn:hover {
 		background: color-mix(in srgb, var(--danger) 20%, transparent);
-		border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 	}
 	.quota-attention-row {
 		padding: var(--space-2) var(--space-3);
@@ -1363,6 +1408,9 @@
 	@media (prefers-reduced-motion: reduce) {
 		.dock-ring-fg {
 			transition: none;
+		}
+		.fleet-pop {
+			animation: none;
 		}
 	}
 	:root[data-animations='false'] .dock-ring-fg {

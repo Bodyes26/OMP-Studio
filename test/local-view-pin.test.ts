@@ -150,10 +150,13 @@ test('R-MI-96: la superficie ricorda l origine dell evento e non la inventa per 
 		MAC
 	);
 	assert.equal(routed.handled, true);
-	const state = surfaces.getLaneSurface(`${MAC}::p1`, 'main');
-	assert.equal(state.previewOrigin, MAC);
-	assert.equal(state.previewTitle, 'Card');
+	const [card] = surfaces.getLaneSurface(`${MAC}::p1`, 'main').tabs;
+	assert.ok(card?.kind === 'preview');
+	assert.equal(card.origin, MAC);
+	assert.equal(card.title, 'Card');
 	// Un'anteprima riaperta dallo storico non porta origine: nessun badge falso.
 	surfaces.setLanePreview(`${MAC}::p1`, 'main', 'proto/old.html');
-	assert.equal(surfaces.getLaneSurface(`${MAC}::p1`, 'main').previewOrigin, null);
+	const old = surfaces.getLaneSurface(`${MAC}::p1`, 'main').tabs.at(-1);
+	assert.ok(old?.kind === 'preview');
+	assert.equal(old.origin, null);
 });

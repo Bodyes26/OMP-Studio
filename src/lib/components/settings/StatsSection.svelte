@@ -23,6 +23,7 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import AlertBanner from '#lib/components/AlertBanner.svelte';
 	import BrandMark from '#lib/ui/BrandMark.svelte';
+	import Meter from '#lib/ui/Meter.svelte';
 	import StatsSparkline from './stats/StatsSparkline.svelte';
 	import StatsActivityChart from './stats/StatsActivityChart.svelte';
 	import AnimatedNumber from './stats/AnimatedNumber.svelte';
@@ -294,6 +295,12 @@
 	const buckets = $derived(summary ? bucketize(summary.hours, range) : []);
 	const spark = (pick: (b: (typeof buckets)[number]) => number) => buckets.map(pick);
 
+	// Con la grafica a caratteri ogni serie ha il suo segno, oltre al colore.
+	const MODEL_GLYPHS = ['@', '%', '#', '*', '=', '+'];
+	const OTHER_GLYPH = '-';
+	const AGENT_GLYPHS: Record<string, string> = { main: '@', subagent: '%', advisor: '=' };
+	const fill = (glyph: string) => glyph.repeat(160);
+
 	const MAX_MODELS = 6;
 	const MAX_FOLDERS = 8;
 	const models = $derived(summary?.models.slice(0, MAX_MODELS) ?? []);
@@ -481,7 +488,7 @@
 							/>
 						</span>
 					{/if}
-					<div class="meter" aria-hidden="true"><span style:width={`${totals.cacheRate * 100}%`}></span></div>
+					<div class="kpi-meter"><Meter value={totals.cacheRate} tone="brand" stretch /></div>
 				</div>
 				<div class="kpi">
 					<span class="kpi-label">{m.settings_stats_kpi_errors()}</span>
@@ -522,8 +529,8 @@
 								{/if}
 							</span>
 							{#if machineTotals}
-								<span class="meter" aria-hidden="true">
-									<span style:width={`${share(machineTotals.requests, totals.requests) * 100}%`}></span>
+								<span class="machine-meter">
+									<Meter value={share(machineTotals.requests, totals.requests)} tone="brand" stretch />
 								</span>
 							{/if}
 						</li>
@@ -559,10 +566,10 @@
 			</div>
 			<div class="share-bar" aria-hidden="true">
 				{#each models as x, i (x.provider + x.model)}
-					<span class={`seg s${i}`} style:flex-grow={x.requests}></span>
+					<span class={`seg s${i}`} style:flex-grow={x.requests}>{fill(MODEL_GLYPHS[i])}</span>
 				{/each}
 				{#if otherModelRequests > 0}
-					<span class="seg s-other" style:flex-grow={otherModelRequests}></span>
+					<span class="seg s-other" style:flex-grow={otherModelRequests}>{fill(OTHER_GLYPH)}</span>
 				{/if}
 			</div>
 			<table class="table">
@@ -581,7 +588,7 @@
 						<tr>
 							<td>
 								<span class="name-cell">
-									<span class={`swatch s${i}`} aria-hidden="true"></span>
+									<span class={`swatch s${i}`} aria-hidden="true">{MODEL_GLYPHS[i]}</span>
 									<span class="name-stack">
 										<span class="mono name">{x.model}</span>
 										<span class="sub">{x.provider}</span>
@@ -634,8 +641,8 @@
 								<AnimatedNumber value={x.cost} format={f.cost} />
 								<span class="sub">· <AnimatedNumber inline value={x.requests} format={f.count} /> {m.settings_stats_requests_short()}</span>
 							</span>
-							<span class="rank-bar" aria-hidden="true">
-								<span style:width={`${share(x.cost, maxFolderCost) * 100}%`}></span>
+							<span class="rank-meter">
+								<Meter value={share(x.cost, maxFolderCost)} tone={active ? 'brand' : 'muted'} stretch />
 							</span>
 						</li>
 					{/each}
@@ -654,13 +661,13 @@
 				</div>
 				<div class="share-bar tall" aria-hidden="true">
 					{#each agents as x (x.agentType)}
-						<span class={`seg a-${x.agentType}`} style:flex-grow={x.requests}></span>
+						<span class={`seg a-${x.agentType}`} style:flex-grow={x.requests}>{fill(AGENT_GLYPHS[x.agentType] ?? OTHER_GLYPH)}</span>
 					{/each}
 				</div>
 				<ul class="legend">
 					{#each agents as x (x.agentType)}
 						<li>
-							<span class={`swatch a-${x.agentType}`} aria-hidden="true"></span>
+							<span class={`swatch a-${x.agentType}`} aria-hidden="true">{AGENT_GLYPHS[x.agentType] ?? OTHER_GLYPH}</span>
 							<span class="legend-name">{agentLabel(x.agentType)}</span>
 							<span class="legend-pct tabular">
 								<AnimatedNumber value={share(x.requests, totals.requests)} format={f.percent} />
@@ -871,20 +878,18 @@
 		color: var(--danger);
 	}
 
-	.meter {
-		margin-top: auto;
-		height: 4px;
-		border-radius: var(--radius-full);
-		background: var(--line);
-		overflow: hidden;
-		margin-bottom: 10px;
+	/* I contenitori riservano l'altezza: la misura cambia grafica senza spostare il resto. */
+	.kpi-meter,
+	.machine-meter,
+	.rank-meter {
+		display: flex;
+		align-items: center;
+		min-height: 9px;
 	}
 
-	.meter span {
-		display: block;
-		height: 100%;
-		background: var(--brand);
-		transition: width var(--dur-calm, 480ms) var(--ease-reveal);
+	.kpi-meter {
+		margin-top: auto;
+		margin-bottom: 7px;
 	}
 
 	/* Per macchina: una riga per macchina, il metro mostra il peso sul totale. */
@@ -918,9 +923,9 @@
 		color: var(--ink);
 	}
 
-	.machine-row .meter {
+	.machine-meter,
+	.rank-meter {
 		grid-column: 1 / -1;
-		margin: 2px 0 0;
 	}
 
 	.block {
@@ -1002,40 +1007,67 @@
 	}
 
 	/* Serie: rampa dell'accento del tema, niente palette parallela. */
-	.s0 { background: var(--brand); }
-	.s1 { background: color-mix(in oklch, var(--brand) 70%, var(--bg-raised)); }
-	.s2 { background: color-mix(in oklch, var(--brand) 45%, var(--bg-raised)); }
-	.s3 { background: var(--ink-muted); }
-	.s4 { background: color-mix(in oklch, var(--ink-muted) 55%, var(--bg-raised)); }
-	.s5 { background: color-mix(in oklch, var(--ink-muted) 30%, var(--bg-raised)); }
-	.s-other { background: var(--line-strong); }
-	.a-main { background: var(--ink-muted); }
-	.a-subagent { background: var(--brand); }
-	.a-advisor { background: color-mix(in oklch, var(--brand) 45%, var(--bg-raised)); }
+	.s0 { --series: var(--brand); }
+	.s1 { --series: color-mix(in oklch, var(--brand) 70%, var(--bg-raised)); }
+	.s2 { --series: color-mix(in oklch, var(--brand) 45%, var(--bg-raised)); }
+	.s3 { --series: var(--ink-muted); }
+	.s4 { --series: color-mix(in oklch, var(--ink-muted) 55%, var(--bg-raised)); }
+	.s5 { --series: color-mix(in oklch, var(--ink-muted) 30%, var(--bg-raised)); }
+	.s-other { --series: var(--line-strong); }
+	.a-main { --series: var(--ink-muted); }
+	.a-subagent { --series: var(--brand); }
+	.a-advisor { --series: color-mix(in oklch, var(--brand) 45%, var(--bg-raised)); }
 
 	.share-bar {
 		display: flex;
 		gap: 2px;
-		height: 6px;
-		border-radius: var(--radius-full);
+		height: 9px;
 		overflow: hidden;
-	}
-
-	.share-bar.tall {
-		height: 10px;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-size: 8px;
+		font-weight: 700;
+		line-height: 9px;
+		user-select: none;
 	}
 
 	.seg {
 		flex-basis: 0;
 		min-width: 2px;
+		overflow: hidden;
+		color: var(--series);
 		transition: flex-grow var(--dur-calm, 480ms) var(--ease-reveal);
 	}
 
 	.swatch {
 		width: 8px;
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 700;
+		line-height: 1;
+		color: var(--ink);
+	}
+
+	:global(:root[data-meters='bars']) .share-bar {
+		height: 6px;
+		border-radius: var(--radius-full);
+	}
+
+	:global(:root[data-meters='bars']) .share-bar.tall {
+		height: 10px;
+	}
+
+	:global(:root[data-meters='bars']) .seg {
+		background: var(--series);
+		font-size: 0;
+	}
+
+	:global(:root[data-meters='bars']) .swatch {
 		height: 8px;
 		border-radius: 2px;
-		flex-shrink: 0;
+		background: var(--series);
+		font-size: 0;
 	}
 
 	.table {
@@ -1126,7 +1158,6 @@
 	.rank-row {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-rows: auto 4px;
 		column-gap: var(--space-3);
 		row-gap: 4px;
 		font-size: var(--text-label);
@@ -1158,25 +1189,6 @@
 	.rank-value {
 		white-space: nowrap;
 		color: var(--ink);
-	}
-
-	.rank-bar {
-		grid-column: 1 / -1;
-		height: 4px;
-		border-radius: var(--radius-full);
-		background: var(--line);
-		overflow: hidden;
-	}
-
-	.rank-bar span {
-		display: block;
-		height: 100%;
-		background: color-mix(in oklch, var(--brand) 55%, var(--bg-raised));
-		transition: width var(--dur-calm, 480ms) var(--ease-reveal);
-	}
-
-	.rank-row.active .rank-bar span {
-		background: var(--brand);
 	}
 
 	.legend {

@@ -3,20 +3,20 @@
   Raggruppa una sequenza di chiamate tool e passaggi di ragionamento (thinking).
 
   Dal vivo:
-  - Intestazione 'Al lavoro · N chiamate · X,Y s' con shimmer sul testo.
-  - Ultime cinque attività in flusso, con riga '⋯ N attività precedenti' per espandere tutto.
+  - Intestazione con onda di caratteri, 'Al lavoro' e tempo (GRA-001, GRA-004).
+  - Ultime cinque attività in flusso; le precedenti si raccolgono in una riga di icone.
   - Nessuno scorrimento concorrente: l'elenco cresce nel transcript.
 
   A fine gruppo:
-  - Riga riepilogo '✓ N chiamate · X,Y s' + conteggi per categoria + totali +a −d + errori,
-    chiusa di default e senza altezza massima interna.
+  - Riga 'Ha lavorato per X,Y s' + totali +a −d + errori, chiusa di default. Chiamate e
+    conteggi per categoria stanno nel suggerimento.
   - Clic su qualsiasi riga (dal vivo o nel riepilogo) espande inline il corpo del renderer esistente.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AssistantEntry, ToolEntry } from '../session.svelte';
-	import { IconCheck, IconChevronRight, IconClose, IconQuote } from '#lib/icons.ts';
+	import { IconChevronRight, IconClose, IconQuote } from '#lib/icons.ts';
 	import { rendererFor } from './registry';
 	import { stopwatchNow, subscribeStopwatch } from './stopwatch.svelte';
 	import { chatReveal } from '../motion';
@@ -32,6 +32,7 @@
 		LIVE_WINDOW_SIZE,
 		type ToolGroupRow
 	} from './toolGroup';
+	import CharWave from '#lib/ui/CharWave.svelte';
 	import CategoryIcon from './parts/CategoryIcon.svelte';
 	import WritePreview from './parts/WritePreview.svelte';
 	import JsonBlock from './parts/JsonBlock.svelte';
@@ -165,6 +166,27 @@
 		}
 	}
 
+	const summaryTitle = $derived.by(() => {
+		const parts: string[] = [callsCountText];
+		for (const cat of categoryOrder) {
+			const count = summaryStats.counts[cat];
+			if (count) parts.push(`${count} ${categoryTooltip(cat, count)}`);
+		}
+		return `${parts.join(' · ')}\n${bodyOpen ? m.chat_v2_tools_collapse() : m.chat_v2_tools_expand()}`;
+	});
+	/** Prime categorie fra le righe raccolte: due icone bastano a dire cosa e' passato. */
+	const previousCategories = $derived.by(() => {
+		if (windowed.hiddenCount === 0) return [];
+		const seen = new Set<ToolCategory>();
+		for (const row of rowItems) {
+			seen.add(row.summary.category);
+			if (seen.size === 2) break;
+		}
+		return [...seen];
+	});
+	/** Le righe entrano ed escono animate solo mentre si guarda il turno dal vivo. */
+	const rowMotion = $derived(isLive && onScreen() ? 180 : 0);
+
 	function toggleOpen() {
 		manualExpanded = !bodyOpen;
 	}
@@ -202,6 +224,7 @@
 {#snippet renderRow(item: ToolGroupRow)}
 	{@const isExpanded = expandedRows.has(item.id)}
 	{@const isWait = item.summary.category === 'wait'}
+	{@const intent = !isWait && item.entry.kind === 'tool' ? item.entry.intent : undefined}
 	{@const citation = item.entry.kind === 'tool' && !item.running ? commandCitation(item.entry) : undefined}
 	<div class="row-container" class:compact={!isExpanded && !item.running} class:wait-row={isWait} class:waiting={isWait && item.running}>
 		<button
@@ -213,8 +236,6 @@
 			<span class="row-icon-slot">
 				{#if item.running && isWait}
 					<span class="wait-mark"><CategoryIcon category="wait" /></span>
-				{:else if item.running}
-					<span class="spinner" aria-label={m.chat_v2_tools_running_aria()}></span>
 				{:else if item.fail}
 					<span class="fail-icon"><IconClose /></span>
 				{:else}
@@ -222,7 +243,8 @@
 				{/if}
 			</span>
 
-			<span class="row-label" class:text-shimmer={item.running && !isWait} title={item.summary.label}>{item.summary.label}</span>
+			<span class="row-label" class:running={item.running} class:intent={intent} title={item.summary.label}>{intent || item.summary.label}</span>
+			{#if item.running && !isWait}<span class="sr-only">{m.chat_v2_tools_running_aria()}</span>{/if}
 
 			{#if item.summary.detail}
 				<span class="row-detail" title={item.summary.detail}>{item.summary.detail}</span>
@@ -261,7 +283,7 @@
 						<div class="trace-origin"><OriginSeal machine={item.entry.origin} size={11} /></div>
 					{/if}
 					{#if item.entry.intent}
-						<p class="tool-intent">{item.entry.intent}</p>
+						<p class="tool-intent">{item.summary.label}</p>
 					{/if}
 					{@const renderer = rendererFor(item.entry.toolName)}
 					<!-- Boundary sul solo corpo: un renderer che lancia non porta via
@@ -306,15 +328,17 @@
 
 {#snippet renderBatches(batches: ToolGroupRow[][])}
 	{#each batches as batch (batch[0].id)}
-		{#if batch.length > 1}
-			<div class="parallel-batch" title={m.chat_v2_tools_parallel_title()}>
-				{#each batch as item (item.id)}
-					{@render renderRow(item)}
-				{/each}
-			</div>
-		{:else}
-			{@render renderRow(batch[0])}
-		{/if}
+		<!-- L'involucro e' il figlio diretto dell'each: solo qui la transizione locale parte per riga. -->
+		<div
+			class="batch"
+			class:parallel-batch={batch.length > 1}
+			title={batch.length > 1 ? m.chat_v2_tools_parallel_title() : undefined}
+			transition:chatReveal={{ duration: rowMotion, blur: 3, distance: 2 }}
+		>
+			{#each batch as item (item.id)}
+				{@render renderRow(item)}
+			{/each}
+		</div>
 	{/each}
 {/snippet}
 
@@ -325,58 +349,26 @@
 		class:live={isLive}
 		aria-expanded={bodyOpen}
 		onclick={toggleOpen}
-		title={bodyOpen
-			? m.chat_v2_tools_collapse()
-			: m.chat_v2_tools_expand()}
+		title={summaryTitle}
 	>
 		{#if isLive}
-			<span class="summary-lead">
-				<span class="live-status" class:text-shimmer={!waitingOnly}>{liveLabel}</span>
-				<span class="summary-text tabular-nums">{callsCountText} · {durationLabel}</span>
-			</span>
-			{#if summaryStats.failedCount > 0}
-				<span
-					class="summary-failed"
-					title={summaryStats.failedReasons.join('\n')}
-				>
-					{m.chat_v2_tools_failed_count({ count: summaryStats.failedCount })}
+			{#if !waitingOnly}<CharWave active={onScreen()} />{/if}
+			<span class="live-status">{liveLabel}</span>
+			<span class="summary-time">{durationLabel}</span>
+		{:else}
+			<span class="summary-text">{totalCallsCount > 0
+				? m.chat_v2_tools_worked_for({ duration: durationLabel })
+				: m.chat_v2_tools_thought()}</span>
+			{#if summaryStats.totalAdd > 0 || summaryStats.totalDel > 0}
+				<span class="summary-diff">
+					<span class="diff-add">+{summaryStats.totalAdd}</span>
+					<span class="diff-del">−{summaryStats.totalDel}</span>
 				</span>
 			{/if}
-		{:else}
-			<span class="summary-lead">
-				{#if summaryStats.failedCount > 0}
-					<span class="fail-icon summary-fail-icon"><IconClose /></span>
-				{:else}
-					<span class="check-icon"><IconCheck /></span>
-				{/if}
-				<span class="summary-text tabular-nums">{callsCountText} · {durationLabel}</span>
-			</span>
-
-			<span class="summary-counts">
-				{#each categoryOrder as cat}
-					{#if summaryStats.counts[cat]}
-						<span class="cat-pill" title="{summaryStats.counts[cat]} {categoryTooltip(cat, summaryStats.counts[cat]!)}">
-							<CategoryIcon category={cat} />
-							<span class="tabular-nums">{summaryStats.counts[cat]}</span>
-						</span>
-					{/if}
-				{/each}
-
-				{#if summaryStats.totalAdd > 0 || summaryStats.totalDel > 0}
-					<span class="summary-diff font-mono tabular-nums">
-						<span class="diff-add">+{summaryStats.totalAdd}</span>
-						<span class="diff-del">−{summaryStats.totalDel}</span>
-					</span>
-				{/if}
-
-				{#if summaryStats.failedCount > 0}
-					<span
-						class="summary-failed"
-						title={summaryStats.failedReasons.join('\n')}
-					>
-						{m.chat_v2_tools_failed_count({ count: summaryStats.failedCount })}
-					</span>
-				{/if}
+		{/if}
+		{#if summaryStats.failedCount > 0}
+			<span class="summary-failed" title={summaryStats.failedReasons.join('\n')}>
+				{m.chat_v2_tools_failed_count({ count: summaryStats.failedCount })}
 			</span>
 		{/if}
 
@@ -386,22 +378,21 @@
 	</button>
 
 	{#if bodyOpen}
-		{#if isLive && !showAllLive && windowed.hiddenCount > 0}
-			<button type="button" class="previous-row ui-press" onclick={expandPrevious}>
-				<span class="previous-mark" aria-hidden="true">⋯</span>
-				<span>
-					{windowed.hiddenCount === 1
-						? m.chat_v2_tools_previous_activities_one()
-						: m.chat_v2_tools_previous_activities_many({ count: windowed.hiddenCount })}
-				</span>
-			</button>
-		{:else if isLive && showAllLive && rowItems.length > LIVE_WINDOW_SIZE}
-			<button type="button" class="previous-row ui-press" onclick={collapseToRecent}>
-				<span>{m.chat_v2_tools_show_recent()}</span>
-			</button>
-		{/if}
 		<!-- Elenco nel flusso del transcript: niente altezza massima né scroll interno. -->
-		<div class="group-list rv-blur" style="--dur: var(--dur-row, 210ms); --blur: 4px;">
+		<div class="group-list" transition:chatReveal={{ duration: onScreen() ? 210 : 0, blur: 3, distance: 2 }}>
+			{#if isLive && !showAllLive && windowed.hiddenCount > 0}
+				{@const previousLabel = windowed.hiddenCount === 1
+					? m.chat_v2_tools_previous_activities_one()
+					: m.chat_v2_tools_previous_activities_many({ count: windowed.hiddenCount })}
+				<button type="button" class="previous-row ui-press" onclick={expandPrevious} title={previousLabel} aria-label={previousLabel}>
+					{#each previousCategories as category (category)}<CategoryIcon {category} />{/each}
+					<span class="tabular-nums">+{windowed.hiddenCount}</span>
+				</button>
+			{:else if isLive && showAllLive && rowItems.length > LIVE_WINDOW_SIZE}
+				<button type="button" class="previous-row ui-press" onclick={collapseToRecent}>
+					<span>{m.chat_v2_tools_show_recent()}</span>
+				</button>
+			{/if}
 			{@render renderBatches(visibleBatches)}
 		</div>
 	{/if}
@@ -421,14 +412,17 @@
 	}
 
 	.live-status {
-		font-weight: 500;
-		color: var(--ink-muted);
+		color: var(--ink);
+	}
+
+	.summary-time {
+		color: var(--ink-faint);
 	}
 
 	.parallel-batch {
 		border-left: 2px solid var(--line-strong);
-		margin-left: -13px;
-		padding-left: 11px;
+		margin-left: -10px;
+		padding-left: 8px;
 	}
 
 	.row-container {
@@ -451,10 +445,10 @@
 		height: 26px;
 		min-width: 0;
 		align-items: center;
-		gap: 10px;
+		gap: 8px;
 		background: transparent;
 		border: none;
-		padding: 0 var(--space-1);
+		padding: 0;
 		border-radius: var(--radius-sm);
 		font-size: var(--text-trace);
 		color: inherit;
@@ -506,15 +500,18 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.wait-mark, .spinner { animation: none; }
+		.wait-mark { animation: none; }
 	}
 
 	.row-chevron {
 		display: inline-flex;
+		margin-left: auto;
 		color: var(--ink-faint);
 		--icon-size: 12px;
 		transition: transform var(--dur-gesture, 150ms) var(--ease-out);
 	}
+
+	.row-tail + .row-chevron { margin-left: 0; }
 
 	.row-chevron.expanded { transform: rotate(90deg); }
 
@@ -537,16 +534,6 @@
 
 	.technical-details summary { cursor: pointer; }
 
-	.spinner {
-		width: 12px;
-		height: 12px;
-		border-radius: var(--radius-full);
-		border: 1.5px solid var(--line-strong);
-		border-top-color: var(--ink);
-		animation: spin 0.8s linear infinite;
-	}
-
-
 	.fail-icon {
 		display: inline-flex;
 		align-items: center;
@@ -558,6 +545,24 @@
 		flex-shrink: 0;
 		color: var(--ink-muted);
 		font-weight: 400;
+	}
+
+	/* L'intenzione e' una frase: cede spazio dopo il dettaglio, mai fuori riga. */
+	.row-label.intent {
+		min-width: 0;
+		flex-shrink: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.row-label.intent + .row-detail,
+	.row-label.intent + .sr-only + .row-detail {
+		flex-shrink: 6;
+	}
+
+	.row-label.running {
+		color: var(--ink);
 	}
 
 	.row-detail {
@@ -688,22 +693,24 @@
 	.summary-btn {
 		display: inline-flex;
 		max-width: 100%;
+		align-self: flex-start;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-3);
-		padding: 2px 2px;
+		gap: 9px;
+		min-height: 26px;
+		padding: 0;
 		margin-left: 0;
 		border: none;
 		border-radius: var(--radius-sm);
 		background: transparent;
 		color: var(--ink-muted);
 		font-size: var(--text-trace);
+		font-variant-numeric: tabular-nums;
 		cursor: pointer;
 		text-align: left;
 	}
 
 	.summary-btn:hover {
-		background: var(--bg-hover);
 		color: var(--ink);
 	}
 
@@ -712,48 +719,17 @@
 		outline-offset: -2px;
 	}
 
-	.summary-lead {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		color: var(--ink-muted);
-		font-weight: 500;
-	}
-
-	.check-icon {
-		display: inline-flex;
-		align-items: center;
-		--icon-size: 14px;
-	}
-
-	.summary-counts {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		color: var(--ink-faint);
-	}
-
-	.cat-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		--icon-size: 14px;
-	}
-
 	.summary-diff {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
+		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 	}
 
 	.summary-failed {
 		color: var(--danger);
 		font-weight: 500;
-	}
-
-	.summary-fail-icon {
-		color: var(--danger);
 	}
 
 	.summary-chevron {
@@ -771,10 +747,12 @@
 	.previous-row {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		max-width: 100%;
+		height: 26px;
 		margin: 0;
-		padding: 2px 4px;
+		padding: 0;
+		--icon-size: 13px;
 		border: none;
 		border-radius: var(--radius-sm);
 		background: transparent;
@@ -795,14 +773,8 @@
 		outline-offset: -2px;
 	}
 
-	.previous-mark {
-		font-family: var(--font-mono);
-		letter-spacing: 2px;
-	}
-
+	.batch,
 	.group-list {
-		margin-top: var(--space-1);
-		border-left: 1px solid var(--line);
-		padding-left: var(--space-3);
+		min-width: 0;
 	}
 </style>

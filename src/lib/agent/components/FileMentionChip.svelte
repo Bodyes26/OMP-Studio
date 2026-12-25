@@ -1,7 +1,6 @@
 <script lang="ts">
 	// Menzione `@percorso` resa nel punto del testo in cui e' stata scritta.
-	// Stesso aspetto del chip "Editor" in fondo alla bolla, ma inline: sta
-	// dentro la riga e ne segue l'altezza.
+	// E' la targhetta neutra di `.chat-badge` (GRA-015), inline nella riga.
 	import { IconFile } from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { baseName } from '../tools/types';
@@ -41,21 +40,17 @@
 
 <style>
 	.file-mention-btn {
-		border: none;
 		cursor: pointer;
 		text-align: left;
-		transition:
-			box-shadow var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
 	.file-mention-btn:hover {
-		color: var(--brand-ink);
-		box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--brand) 45%, transparent);
+		background: var(--bg-active);
 	}
 
 	.file-mention-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		outline: 2px solid var(--brand-ink);
+		outline-offset: 1px;
 	}
 </style>

@@ -2,6 +2,8 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCircleAlert, IconFolderPlus, IconListTodo, IconWarning } from '#lib/icons.ts';
 	import BrandMark from '#lib/ui/BrandMark.svelte';
+	import ErodedLine from '#lib/ui/ErodedLine.svelte';
+	import StoneCanvas from './updates/StoneCanvas.svelte';
 	export interface EmptyStateAction {
 		label: string;
 		shortcut?: string;
@@ -71,6 +73,7 @@
 <div
 	class="empty-state-root"
 	class:compact
+	class:start={variant === 'no-projects' && !compact}
 	role="region"
 	aria-label={resolvedTitle}
 >
@@ -83,6 +86,8 @@
 				<span class="brand-glyph" aria-hidden="true"><BrandMark /></span>
 				<span class="brand-word">OMP Studio</span>
 			</span>
+		{:else if compact}
+			<span class="empty-line"><ErodedLine seed={71} length={40} /></span>
 		{:else}
 			<span class="empty-icon" aria-hidden="true">
 				{#if variant === 'no-projects'}
@@ -169,6 +174,11 @@
 			</div>
 		{/if}
 	</div>
+	{#if variant === 'no-projects' && !compact}
+		<div class="start-stone">
+			<StoneCanvas state={{ layout: 'start', text: '', from: '', accent: false, fill: 0, dim: false }} />
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -237,16 +247,59 @@
 		line-height: 1;
 	}
 
+	.empty-line {
+		display: flex;
+		width: 120px;
+	}
+
+	/* Avvio senza progetti (GRA-011): testo e azioni a sinistra, pietra a destra. */
+	.start {
+		container-type: size;
+		gap: var(--space-8);
+		padding-inline: clamp(var(--space-4), 5vw, 72px);
+	}
+
+	.start .empty-state-card {
+		flex: 0 1 480px;
+		min-width: 0;
+		align-items: flex-start;
+		text-align: left;
+	}
+
+	.start .actions-row,
+	.start .shortcuts-grid {
+		justify-content: flex-start;
+	}
+
+	.start .shortcuts-section {
+		align-items: flex-start;
+	}
+
+	.start .title {
+		font-size: 28px;
+	}
+
+	.start-stone {
+		position: relative;
+		flex: 1 1 0;
+		min-width: 0;
+		max-width: 620px;
+		height: min(100%, 560px);
+	}
+
+	/* Stretta la finestra, la pietra lascia tutto lo spazio al testo. */
+	@container (max-width: 760px) {
+		.start-stone {
+			display: none;
+		}
+	}
+
 	/* Icona neutra senza tessera: l'officina tace di colore, l'accento resta
 	   all'azione primaria. */
 	.empty-icon {
 		--icon-size: 24px;
 		display: inline-flex;
 		color: var(--ink-faint);
-	}
-
-	.compact .empty-icon {
-		--icon-size: 20px;
 	}
 
 	.text-group {
@@ -281,15 +334,13 @@
 		font-size: var(--text-xs);
 	}
 
-	/* Stesso schema della riga di attenzione del vassoio: ambra al 15%, testo
-	   --ink per restare leggibile su ogni tema, l'ambra solo nell'icona. */
+	/* Avviso come riga fra due linee; l'ambra resta nell'icona. */
 	.setup-notice {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-		border-radius: var(--radius-md);
-		background: color-mix(in oklch, var(--warn) 15%, transparent);
+		padding: var(--space-2) 0;
+		border-block: 1px solid var(--line);
 		color: var(--ink);
 		font-size: var(--text-caption);
 		max-width: 100%;
@@ -360,10 +411,10 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		padding: 3px 10px 3px 4px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-full);
+		padding: 3px 8px 3px 0;
+		background: transparent;
+		border: none;
+		border-radius: var(--radius-sm);
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 	}
@@ -372,23 +423,19 @@
 		cursor: pointer;
 		transition:
 			background-color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out),
 			color var(--dur-fast) var(--ease-out);
-		background: var(--bg-raised);
 	}
 
 	.shortcut-pill.interactive:hover {
 		color: var(--ink);
-		border-color: var(--line-strong);
 		background: var(--bg-hover);
 	}
 
 	.shortcut-key {
-		background: color-mix(in srgb, var(--ink) 8%, transparent);
 		color: var(--ink);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-full);
-		padding: 1px 6px;
+		padding: 1px 0;
+		background: none;
+		border: none;
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
 		font-weight: 600;

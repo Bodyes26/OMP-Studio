@@ -221,7 +221,7 @@
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: var(--space-2);
+		gap: 14px;
 		row-gap: var(--space-1);
 		margin-top: var(--space-2);
 		padding: var(--space-1) 0;
@@ -234,7 +234,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-1);
-		padding: 2px var(--space-2);
+		padding: 2px 0;
 		background: transparent;
 		border: none;
 		border-radius: var(--radius-sm);
@@ -245,8 +245,7 @@
 	}
 
 	.copy-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink-muted);
+		color: var(--ink);
 	}
 
 	.copy-btn:focus-visible {
@@ -260,7 +259,6 @@
 	}
 
 	.copy-btn.is-disabled:hover {
-		background: transparent;
 		color: var(--ink-faint);
 	}
 
@@ -280,24 +278,12 @@
 		align-items: center;
 		flex-wrap: wrap;
 		min-width: 0;
-		column-gap: var(--space-1);
+		column-gap: 14px;
 		row-gap: 2px;
 		font-family: var(--font-mono);
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		font-variant-numeric: tabular-nums;
-	}
-
-	/* Il separatore vive dentro la voce che segue: andando a capo non resta
-	   mai un punto orfano in testa alla riga (D137). */
-	.meta-item::before {
-		content: '·';
-		flex: none;
-		color: var(--line-strong);
-	}
-
-	.meta-row > .meta-item:first-child::before {
-		content: none;
 	}
 
 	.meta-item {

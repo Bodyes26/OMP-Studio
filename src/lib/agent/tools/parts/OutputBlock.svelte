@@ -5,6 +5,8 @@
 	// arbitrariamente lungo e la colonna e' larga ~820px su 1920.
 	// Evita text.split('\n') per non allocare array di stringhe enormi
 	// a ogni aggiornamento e protegge da freeze del layout su output giganti.
+	import ContentCard from '../../components/ContentCard.svelte';
+	import { IconFileTerminal } from '#lib/icons.ts';
 	let {
 		text,
 		maxLines = 24,
@@ -113,60 +115,41 @@
 </script>
 
 {#if text}
-	<div class="output">
+	<ContentCard icon={IconFileTerminal} title={labelText}>
+		{#snippet actions()}
+			{#if hasHidden}
+				<button type="button" class="cc-act" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+					{expanded ? m.output_block_collapse({ label: labelText }) : m.ui_outputblock_value1_righe_in_piu_d8e9({ value1: hiddenCount })}
+				</button>
+			{/if}
+		{/snippet}
 		<pre>{shown}</pre>
 		{#if isCapped}
 			<div class="output-truncated-note">
 				{m.output_block_truncated_note({ max: i18n.formatNumber(MAX_SAFE_LINES) })}
 			</div>
 		{/if}
-		{#if hasHidden}
-			<button type="button" onclick={() => (expanded = !expanded)}>
-				{expanded ? m.output_block_collapse({ label: labelText }) : m.ui_outputblock_value1_righe_in_piu_d8e9({ value1: hiddenCount })}
-			</button>
-		{/if}
-	</div>
+	</ContentCard>
 {/if}
 
 <style>
-	.output {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		min-width: 0;
-	}
-
 	pre {
 		margin: 0;
+		padding: 11px 12px;
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
-		line-height: 1.5;
+		line-height: 1.6;
 		color: var(--ink-muted);
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		user-select: text;
 	}
 	.output-truncated-note {
+		padding: 6px 12px;
+		border-top: 1px solid var(--line);
 		font-family: var(--font-ui);
 		font-size: var(--text-caption);
 		color: var(--warn);
 		font-style: italic;
-	}
-
-	button {
-		align-self: flex-start;
-		background: transparent;
-		border: none;
-		padding: 0;
-		color: var(--ink-faint);
-		font-family: var(--font-ui);
-		font-size: var(--text-caption);
-		cursor: pointer;
-		font-variant-numeric: tabular-nums;
-		transition: color var(--dur-fast) var(--ease-out);
-	}
-
-	button:hover {
-		color: var(--ink);
 	}
 </style>

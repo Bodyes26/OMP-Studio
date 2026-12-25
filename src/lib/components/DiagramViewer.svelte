@@ -13,7 +13,7 @@
 		type DiagramGraph,
 		type PathStep
 	} from '#lib/diagramPath.ts';
-	import { IconArrowLeft, IconArrowRight, IconClose, IconRoute, IconUndo, IconZoomIn, IconZoomOut, IconDownload, IconFileImage } from '#lib/icons.ts';
+	import { IconArrowLeft, IconArrowRight, IconRoute, IconUndo, IconZoomIn, IconZoomOut, IconDownload, IconFileImage } from '#lib/icons.ts';
 	import { onThemeChange, tokenHex } from '#lib/theme.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
@@ -32,7 +32,8 @@
 		onValid,
 		onClose,
 		origin = null,
-		headerExtra
+		headerExtra,
+		active = true
 	}: {
 		projectPath: string;
 		initialDiagram?: DiagramPayload | null;
@@ -45,6 +46,8 @@
 		/** Macchina che ha prodotto il diagramma (R-MI-96); `null` se non nota. */
 		origin?: string | null;
 		headerExtra?: Snippet;
+		/** Falso quando la scheda e' nascosta: le scorciatoie non valgono. */
+		active?: boolean;
 	} = $props();
 
 	interface DiagramPayload {
@@ -287,7 +290,7 @@
 	// venivano rubati anche quando l'utente lavorava altrove nell'app (es.
 	// nel composer), impedendo lo zoom-reset globale dell'applicazione.
 	function handleKeydown(e: KeyboardEvent) {
-		if (isTextEntryTarget(e.target)) return;
+		if (!active || isTextEntryTarget(e.target)) return;
 		const hasFocus = containerEl?.contains(document.activeElement) ?? false;
 		if (!hasFocus && !pointerOver) return;
 		if (trail) {
@@ -425,10 +428,8 @@
 	onpointerenter={() => (pointerOver = true)}
 	onpointerleave={() => (pointerOver = false)}
 >
-	<!-- Testata fusa da 32 px (D7): c'e' anche senza diagramma, cosi' la
-	     chiusura resta raggiungibile e la fascia superiore non salta. -->
+	<!-- Barra strumenti da 32 px sotto le schede: titolo e chiusura stanno sulla scheda. -->
 	<div class="diagram-toolbar">
-		<span class="diagram-title" title={diagram?.title}>{diagram?.title ?? m.diagram_default_title()}</span>
 		<span class="toolbar-spacer"></span>
 		<span class="save-note" role="status">{saveNote ?? ''}</span>
 		<OriginSeal machine={origin} size={12} />
@@ -488,12 +489,6 @@
 				><IconFileImage /></button>
 			</Tooltip>
 		{/if}
-		<button
-			type="button"
-			class="icon-btn"
-			onclick={() => onClose?.()}
-			aria-label={m.ui_diagramviewer_chiudi_visualizzatore_diagramma_esc_b2eb()}
-		><IconClose /></button>
 	</div>
 	{#if diagram}
 		{#if failure}
@@ -593,17 +588,6 @@
 
 	.diagram-toolbar::-webkit-scrollbar {
 		display: none;
-	}
-
-	.diagram-title {
-		min-width: 0;
-		max-width: 40ch;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		color: var(--ink);
-		font-size: var(--text-label);
-		font-weight: 500;
 	}
 
 	.save-note {

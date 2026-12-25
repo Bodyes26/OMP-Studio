@@ -420,6 +420,17 @@ non in mezzo al racconto.
 - Colore del tema per fuoco e selezione; verde, rosso e ambra solo per esiti e stati, sempre con testo o icona.
 - Si muove soltanto ciò che è vivo e visibile.
 
+### Grafica 2.0 (prevale sulle sezioni che la contraddicono)
+
+Fonte: `docs/requisiti/grafica-2.md`. Pochi riquadri, linee e caratteri al posto delle decorazioni.
+
+- **Misure:** `Meter` (`value`, `cells`, `tone`, `stretch`). Caratteri o barra piena secondo `data-meters` su `:root`; il valore è sempre scritto accanto.
+- **Lavoro in corso:** `CharWave` per la durata ignota, un solo movimento per riga (niente `text-shimmer` accanto). `GhostText` per il testo in arrivo. `ErodedLine` per separare i turni e per il vuoto.
+- **Subagenti:** `FleetSign`; la forma dice lo stato, il colore lo ripete.
+- **Contenuti in chat:** `ContentCard` con testata comune; riferimenti a targhetta neutra. Mai decorazioni dietro testo, codice o terminale.
+- **Controlli:** `--radius-md` 4 px, azione principale piena in `--brand-ink` con testo `--bg-sunken`, scelta segnata da una linea sotto l'etichetta, interruttori squadrati. Un solo pulsante pieno per superficie.
+- **Barre:** comandi e conteggi senza bordi; solo il progetto attivo ha un fondo, nella sua tinta.
+
 ### Grammatica del movimento
 
 **Una firma nei passaggi, non sul lavoro.** Il π di pietra del sito lega installazione, primo avvio e cambio macchina. Il fondo resta fermo a riposo. Nel cambio macchina il fronte ocra segue le fasi, non una percentuale stimata; origine e destinazione restano leggibili anche senza animazione. Nelle superfici operative l'identità passa per ritmo, tipografia e stati distinguibili: testo principale in inchiostro, dati tecnici in mono, selezione distinta dal passaggio del puntatore e dal focus. Niente grana sopra chat o codice.
@@ -698,7 +709,7 @@ costi, contatori) usa `tabular-nums`.
   quelle di `PRODUCT.md`. Il ritmo resta sulla scala a 4 px: righe `4px 8px`,
   pannelli 12 px, popover 16 px, gruppi in popover 24 px.
 - **Barra dei rami.** Sempre presente sotto la barra progetti, alta 34 px. Nome del ramo, non una sequenza di badge: cartella e macchina locale sono dettagli, le altre copie si distinguono quando servono. La X chiude senza eliminare; l’elenco completo permette di riaprire. Il confronto con la base vive in Git, non nell'albero dei file. Nessun confronto del ramo predefinito con sé stesso (RAM-019/020).
-**The Fused-Header Rule (D7).** Le testate delle viste della colonna centrale (Editor, TaskEditor, PreviewViewer, DiagramViewer) sono alte 32 px, sul pozzo (`--bg-sunken`), con bordo inferiore da 1 px (`--line`) e trigger/pulsanti a 28 px. Non si impilano sopra un `.col-header`: prendono il suo posto e allineano la fascia superiore dell'app alle colonne laterali (`ColumnTabs` e switch TERMINAL/GUI a 32 px). Nelle corsie Laboratorio resta una testata da 32 px dedicata allo switch Anteprima/Editor con `Segmented` in modalità `tablist`.
+**The Fused-Header Rule (D7).** La prima fascia della colonna centrale (la barra delle schede dell'editor, o la testata del TaskEditor) e le barre strumenti sotto le schede (PreviewViewer, DiagramViewer, Studio Design) sono alte 32 px, sul pozzo (`--bg-sunken`), con bordo inferiore da 1 px (`--line`) e trigger/pulsanti a 28 px. La prima fascia non si impila sopra un `.col-header`: prende il suo posto e allinea la fascia superiore dell'app alle colonne laterali (`ColumnTabs` e switch TERMINAL/GUI a 32 px). Nelle corsie Laboratorio resta una testata da 32 px dedicata allo switch Anteprima/Editor con `Segmented` in modalità `tablist`.
 **The Action-Point Rule.** Ciò che è vivo adesso sta dove l'utente agisce. Il racconto
 ne conserva una riga sola, espandibile su richiesta.
 
@@ -1130,14 +1141,15 @@ Pannello laterale a tutta altezza, aperto dal nome di un subagente nel vassoio o
 
 Superfici di officina per la consultazione e modifica del codice, delle immagini e degli schemi.
 
-- **Testata fusa (D7):** una sola barra da 32 px sul pozzo (`--bg-sunken`) con bordo inferiore `--line`, presente anche a editor vuoto per non far saltare la fascia superiore dell'app; controlli e trigger iconici a 28 px con `--radius-md`.
+- **Testata fusa (D7):** una sola barra delle schede da 32 px sul pozzo (`--bg-sunken`) con bordo inferiore `--line`, presente anche a editor vuoto per non far saltare la fascia superiore dell'app; controlli e trigger iconici a 28 px con `--radius-md`. La barra è quella dell'editor e resta anche quando si guarda un'anteprima, un design o un diagramma (ANT-018).
+- **Schede di superficie:** anteprime, design e diagramma sono schede dopo i file, nella stessa barra, con icona da `icons.ts` (occhio, penna, ampolla) e titolo leggibile; percorso o nome completo nel suggerimento. Attivazione, X, clic centrale, menu contestuale, frecce di scorrimento e Ctrl/Cmd+W valgono come per i file. Sotto le schede ogni superficie ha la propria barra strumenti da 32 px, senza titolo né chiusura. Il file resta montato sotto, e una superficie già mostrata resta montata e nascosta finché si guarda la stessa corsia.
 - **Schede dell'editor:** 12 px (`--text-label`), inattive `--ink-muted`, hover `--bg-hover`, attiva `--ink` con indicatore lineare singolo da 2 px `--brand` sul bordo superiore (D2). Pulsante di chiusura X da 12 px a comparsa con `Tooltip` e raggio 6 px.
 - **Modifiche non salvate:** punto pieno da 6 px in ambra (`--warn`) a raggio completo posizionato nella cella fissa della X (larghezza della scheda immutata) accompagnato da etichetta in corsivo e testo per screen reader (`.sr-only`), mai affidato al solo colore.
 - **Splitter dell'editor:** divisore orizzontale da 6 px invisibile a riposo con linea centrale da 1 px `--line`. In hover e durante il trascinamento (`isResizing`) si colora unicamente la linea interna da 1 px in `--brand`, mai tutta la fascia. Gestione pointer events con pointer capture nativo.
 - **Anteprima Markdown nell'editor:** lettura in voce di prosa a 15/28 px (`--text-prose`) in una colonna centrata da 720 px, come da Two Voices Rule, senza forzare scale dense d'officina.
 - **Visualizzatore immagini (`ImageViewer`):** solo tela interattiva; nome file, dimensioni, peso e zoom vivono nella barra dell'editor (32 px, azioni a destra). Sequenza controlli zoom unificata (`Adatta`, `−`, `%`, `+`) con cifre tabulari. Errore di caricamento su card `--radius-lg` con titolo `--danger`. Panning continuo senza transizione, zoom animato a `--dur-fast`.
-- **Anteprima sandbox (`PreviewViewer`):** barra fusa da 32 px con titolo in etichetta 12/500, commutatore vista (anteprima/codice) e dispositivo (desktop/tablet/mobile) su `Segmented`, pulsanti copia e ricarica fantasma, X con `Tooltip`. La vista codice adotta l'evidenziazione Monaco tramite `colorizeCode` in mono 12/1.5 (`--text-mono`) a piena altezza, senza l'accordion della chat.
-- **Whiteboard Mermaid (`DiagramViewer`):** toolbar fusa da 32 px con titolo, `Adatta` fantasma, zoom iconici e chiusura. I colori di Mermaid passano da `tokenHex()` di `theme.ts` per garantire esadecimali validi al parser `khroma` (sfondo trasparente, testi `--ink`, bordi `--brand`, nodi `--bg-raised`/`--bg-overlay`), eliminando ogni crash da `oklch()`. Re-render reattivo su `onThemeChange`. Etichette SVG pure con `htmlLabels: false` per superare la sanitizzazione DOMPurify. Stato di caricamento con `StatusMark` `running`. Errore in una fascia sopra la figura, con riga e testo; sotto, l'ultima figura valida in grigio. Il percorso passo passo usa una barra da 44 px in basso: nodo attuale con bordo `--brand-ink`, passi visti a piena opacità, resto al 35%.
+- **Anteprima sandbox (`PreviewViewer`):** barra strumenti da 32 px sotto le schede, con commutatore vista (anteprima/codice) e dispositivo (desktop/tablet/mobile) su `Segmented`, pulsanti copia, apri nel browser e ricarica fantasma. La vista codice adotta l'evidenziazione Monaco tramite `colorizeCode` in mono 12/1.5 (`--text-mono`) a piena altezza, senza l'accordion della chat.
+- **Whiteboard Mermaid (`DiagramViewer`):** barra strumenti da 32 px sotto le schede, con `Adatta` fantasma, zoom ed esportazioni iconici. I colori di Mermaid passano da `tokenHex()` di `theme.ts` per garantire esadecimali validi al parser `khroma` (sfondo trasparente, testi `--ink`, bordi `--brand`, nodi `--bg-raised`/`--bg-overlay`), eliminando ogni crash da `oklch()`. Re-render reattivo su `onThemeChange`. Etichette SVG pure con `htmlLabels: false` per superare la sanitizzazione DOMPurify. Stato di caricamento con `StatusMark` `running`. Errore in una fascia sopra la figura, con riga e testo; sotto, l'ultima figura valida in grigio. Il percorso passo passo usa una barra da 44 px in basso: nodo attuale con bordo `--brand-ink`, passi visti a piena opacità, resto al 35%.
 
 ### Browser Studio e Laboratorio
 

@@ -13,9 +13,8 @@
 
 import type { OpenItemsLane, OpenItemsProject } from '#lib/backend/host.ts';
 
-/** Superficie centrale di una corsia, come la conosce `laneSurfaceStore`. */
+/** Cio' che `laneSurfaceStore` sa di una corsia: l'anteprima aperta, scelta o no. */
 export interface OpenItemsSurface {
-	surface: 'editor' | 'diagram' | 'preview' | 'design';
 	previewFile: string | null;
 }
 
@@ -68,24 +67,22 @@ export function collectOpenItems(input: OpenItemsInput): OpenItemsProject[] {
 			if (!record.laneId) continue;
 			// La corsia mostrata vince sul registro, che è l'ultimo salvataggio.
 			if (active && active.laneId === record.laneId) continue;
-			const surface = input.surfaceFor(project.id, record.laneId);
 			byLane.set(record.laneId, {
 				laneId: record.laneId,
 				laneTitle: record.title || (record.laneId === 'main' ? input.mainLaneTitle : record.laneId),
 				openFiles: cleanFiles(record.openFiles, record.activeFile ?? null),
 				activeFile: record.activeFile ?? null,
-				previewFile: surface.surface === 'preview' ? surface.previewFile : null
+				previewFile: input.surfaceFor(project.id, record.laneId).previewFile
 			});
 		}
 		if (active) {
-			const surface = input.surfaceFor(project.id, active.laneId);
 			byLane.set(active.laneId, {
 				laneId: active.laneId,
 				laneTitle:
 					active.title || (active.laneId === 'main' ? input.mainLaneTitle : active.laneId),
 				openFiles: cleanFiles(active.openFiles, active.activeFile ?? null),
 				activeFile: active.activeFile ?? null,
-				previewFile: surface.surface === 'preview' ? surface.previewFile : null
+				previewFile: input.surfaceFor(project.id, active.laneId).previewFile
 			});
 		}
 		const lanes = [...byLane.values()].filter(laneHasSomething);

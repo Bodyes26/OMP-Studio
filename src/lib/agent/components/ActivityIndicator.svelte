@@ -1,8 +1,7 @@
 <script lang="ts">
-	// Indicatore di attivita dell'agente con StatusMark animato,
-	// label testuale con effetto shimmer e cronometro del tempo trascorso.
+	// Indicatore di attivita dell'agente: onda di caratteri, testo e tempo trascorso.
 	import { m } from '#lib/paraglide/messages.js';
-	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import CharWave from '#lib/ui/CharWave.svelte';
 	import { formatElapsed } from '../tools/types';
 	import { documentVisible } from './activityVisibility.svelte';
 	import { chatOnScreen } from '../ui-context';
@@ -57,8 +56,8 @@
 </script>
 
 <div class="activity" role="status" aria-live="polite">
-	<StatusMark status="running" />
-	<span class="label text-shimmer" title={label ?? m.ui_activity_sta_pensando()}>{label ?? m.ui_activity_sta_pensando()}</span>
+	<CharWave active={onScreen()} />
+	<span class="label" title={label ?? m.ui_activity_sta_pensando()}>{label ?? m.ui_activity_sta_pensando()}</span>
 	<!-- Lo slot del cronometro resta sempre nel layout: comparire dopo 1,5 s
 	     non deve ritroncare la label e cambiare la larghezza del tempo non
 	     deve spostare il testo. -->
@@ -79,8 +78,9 @@
 
 	/* La label e' l'unico testo parlato: cede spazio con i puntini quando
 	   la colonna e' stretta invece di spingere il cronometro fuori dal
-	   bordo. Il colore resta quello del gradiente globale .text-shimmer. */
+	   bordo. */
 	.label {
+		color: var(--ink);
 		/* Stessa taglia di «Sto pensando…» nel transcript (13,5 px). */
 		font-size: 13.5px;
 		font-weight: 500;

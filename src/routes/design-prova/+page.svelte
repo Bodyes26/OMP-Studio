@@ -113,7 +113,7 @@
 
 <main class="design-prova">
 	{#if ready}
-		<DesignSurface projectPath="/prova" detached onClose={() => {}} />
+		<DesignSurface projectPath="/prova" detached />
 	{:else}
 		<p class="empty">{error ?? 'Importazione dei prototipi…'}</p>
 	{/if}

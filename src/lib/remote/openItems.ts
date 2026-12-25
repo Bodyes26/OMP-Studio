@@ -100,7 +100,10 @@ export async function openRemoteFile(
 	enter: CopyEnter
 ): Promise<void> {
 	trackUsage('file_open', { detail: 'other_machine' });
-	await openHere(project, lane.laneId, filePath, () => projectStore.openFile(project.id, filePath), enter);
+	await openHere(project, lane.laneId, filePath, () => {
+		projectStore.openFile(project.id, filePath);
+		laneSurfaceStore.activateSurface(project.id, lane.laneId, null);
+	}, enter);
 }
 
 /**

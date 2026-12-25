@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Impostazioni: Grafica delle misure** — Scegli se quota, contesto e statistiche si vedono a caratteri o come barre piene (GRA-012). <!-- mostra: settings/appearance -->
+- **Chat: SVG disegnati** — Un blocco SVG nella risposta si vede come disegno; «Codice» mostra il sorgente (GRA-017).
 - **Impostazioni: Uso di Studio** — Vedi quali funzioni di Studio usi e quali mai, in 7, 30 o 90 giorni: progetti, più rami insieme, file aperti dall'albero o citati dall'agente, anteprime e prototipi, risposte da Companion e telefono. I conteggi restano sul computer, senza testi né percorsi; puoi spegnerli o copiarne il riepilogo per l'agente (USO-001…009). <!-- mostra: settings/usage -->
 - **Chat: Segui il percorso di un diagramma** — Nella Lavagna un diagramma di flusso si percorre un passo alla volta, con i pulsanti o con le frecce. Ai bivi scegli tu il ramo (ANT-015).
 - **Chat: Lavagna mai vuota per un errore** — Se un nuovo diagramma ha un errore vedi la riga sbagliata e, in grigio, l'ultimo diagramma valido (ANT-013, ANT-014).
@@ -67,7 +69,15 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Agenti: Un ramo a un agente** — `corsia_avvia` può affidare un ramo esistente a un agente separato, anche senza GitHub. Un cambio di ramo nella stessa cartella mantiene la chat e sposta l'indicatore di attività sul ramo effettivo (RAM-018, RAM-020, RAM-021).
 
 ### Changed
+
+- **Chat: Nuova grafica** — Meno riquadri e più carattere: ogni turno si apre con l'ora e una linea che si consuma, il lavoro finito si ripiega in «Ha lavorato per…» e un'onda di caratteri indica quello in corso. Passaggi, testo in arrivo e chiusure sono animati (GRA-001…005, GRA-013).
+- **Chat: Card e targhette uniformi** — Codice, modifiche, tabelle, diagrammi, immagini e piani hanno la stessa card; file, commit e task citati la stessa targhetta neutra (GRA-015, GRA-016).
+- **Composer: Contesto sul bordo** — Il contesto usato si legge sul bordo superiore, con la percentuale; un clic apre il dettaglio. I controlli sono testo e il Piano ha una linguetta tratteggiata (GRA-006…009).
+- **Composer: Subagenti in una riga** — Un segno per subagente dice chi lavora, aspetta, ha finito o è fallito. Il vassoio si chiude a fine turno e resta aperto se un subagente è fallito (GRA-010, GRA-014).
+- **Progetti: Barra più sobria** — Il progetto attivo è una targhetta nella sua tinta, gli altri sono senza bordi. La quota mostra logo del provider, misura e percentuale (GRA-018, GRA-019).
+- **Impostazioni: Controlli rinnovati** — Pulsanti, interruttori, scelte, avvisi e coda hanno lo stesso stile in tutta l'app; senza progetti aperti trovi il π di pietra (GRA-011, GRA-020).
 - **Modelli: Comandi di omp 19.8.14** — Impostazioni › Comandi e il menu `/` descrivono `/dose`, che regola i neuroni dei modelli compatibili, e `/text-tools`, con l'avviso sul rischio che comporta.
+- **Editor: Anteprime e design come schede** — Anteprime, design e diagrammi si aprono come schede accanto ai file: la barra resta sempre, passi dall'uno all'altro senza perdere bozza, stato della demo o zoom, e chiudendo una scheda vai alla vicina (ANT-018…021, SD-016).
 - **Aggiornamenti: Numero delle Nightly** — Le Nightly hanno un numero progressivo leggibile: 1.12.0.1, 1.12.0.2 e così via (AGG-009).
 - **Agenti: Verifiche finali** — Nelle nuove sessioni l'agente ripete la verifica finale solo se fallisce o se modifica ancora il codice, e approfondisce solo per le modifiche rischiose.
 - **Agenti: Modifiche dei subagenti** — Con omp 19.8.7 le modifiche dei subagenti compaiono subito, senza aspettare la fine del turno (OMP-01).

@@ -6,7 +6,7 @@
 	 * - Controlli con stato (`fast`, `slow`, `prewalk`, `ctl.limit`, `ctl.cost`):
 	 *   compaiono solo quando il loro stato/modello lo richiede (un pin non li fa comparire
 	 *   se non hanno nulla da dire, preservando spazio per colonne strette);
-	 * - Controlli contestuali (`ctl.context`, `ctl.mention`): anello di contesto con pannello
+	 * - Controlli contestuali (`ctl.context`, `ctl.mention`): misura del contesto con pannello
 	 *   ContextPanel e inserimento rapido `@` nell'editor;
 	 * - Comandi generici fissati dall'utente: resi tramite `ComposerPinnedItem`.
 	 * - Voci non configurabili, che compaiono solo quando c'e' qualcosa da dire:
@@ -36,7 +36,6 @@
 		IconRefresh,
 		IconWarning,
 		IconAt,
-		IconLock,
 		IconMic,
 		IconClose
 	} from '#lib/icons.ts';
@@ -45,6 +44,7 @@
 	import { DEFAULT_PREWALK_TARGETS, prewalkTargetRole } from '../prewalk';
 
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import Meter from '#lib/ui/Meter.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import ContextPanel from './ContextPanel.svelte';
 	import ComposerPinnedItem from './ComposerPinnedItem.svelte';
@@ -121,6 +121,13 @@
 		if (!visible || isLab || !session.isReady) return;
 		void session.ensurePrewalkTargets();
 	});
+	const contextMax = $derived(resolveContextWindow(session.contextUsage, session.model?.contextWindow));
+	const contextUsed = $derived((session.contextUsage?.tokens || 0) + draftTokens);
+	const contextPct = $derived(Math.min(1, contextUsed / contextMax));
+	// Il percorso del piano e' l'unica voce del Piano qui: lo stato sta sulla linguetta.
+	const showPlanFile = $derived(
+		session.plan.active && Boolean(session.plan.planFilePath) && !session.plan.nativeOnly
+	);
 	const limit = $derived(session.usageLimit);
 	const totalCost = $derived(session.totalCost);
 
@@ -394,8 +401,7 @@
 		[
 			activePins.map((pin) => `${pin.id}:${pin.form}`).join('|'),
 			visiblePins.map((pin) => pin.id).join('|'),
-			session.plan.active ? 'plan' : '',
-			session.plan.planFilePath && !session.plan.nativeOnly ? 'plan-file' : '',
+			showPlanFile ? 'plan-file' : '',
 			!session.isStreaming && session.plan.review === null ? 'plan-review' : ''
 		].join('~')
 	);
@@ -441,21 +447,23 @@
 	}
 </script>
 
-{#if hasItems || session.plan.active}
+{#snippet contextMeasure()}
+	<span class="context-meter-wrap">
+		<Meter value={contextPct} cells={6} tone={contextPct > 0.85 ? 'danger' : contextPct > 0.6 ? 'warn' : 'muted'} />
+		{#if session.cacheWarmingInFlight}
+			<span class="context-warming-dot" aria-hidden="true"></span>
+		{/if}
+	</span>
+{/snippet}
+
+{#if hasItems || showPlanFile}
 	<div
 		bind:this={lineEl}
 		class="status-line"
 		role="group"
 		aria-label={m.chat_v2_composer_status_label()}
 	>
-		{#if session.plan.active}
-			<!-- Modalita' Piano: prima voce, sempre visibile finche' e' accesa. -->
-			<span class="status-entry status-plan" data-pin-id="plan">
-				<span class="status-item on">
-					<span class="status-icon"><IconLock /></span>{session.plan.isLab ? m.plan_lab_status_readonly() : m.plan_status_readonly()}
-				</span>
-			</span>
-			{#if session.plan.planFilePath && !session.plan.nativeOnly}
+		{#if showPlanFile}
 				<span class="status-entry status-plan-file" data-pin-id="plan-file">
 					<!-- Il percorso puo' essere troncato: il tooltip lo mostra intero. -->
 					<Tooltip text={session.plan.planFilePath} placement="top" offset={6}>
@@ -477,7 +485,6 @@
 						</Tooltip>
 					</span>
 				{/if}
-			{/if}
 		{/if}
 		{#each visiblePins as pin (pin.id)}
 			<span
@@ -633,31 +640,9 @@
 						onClose={() => (contextMenuOpen = false)}
 					>
 						{#snippet trigger()}
-							{@const maxCtx = resolveContextWindow(session.contextUsage, session.model?.contextWindow)}
-							{@const used = (session.contextUsage?.tokens || 0) + draftTokens}
-							{@const pct = Math.min(1, used / maxCtx)}
-							{@const C = 2 * Math.PI * 7}
-							<span class="context-ring-wrap">
-								<svg viewBox="0 0 18 18" class="context-ring" aria-hidden="true">
-									<circle cx="9" cy="9" r="7" fill="none" stroke="var(--line)" stroke-width="2.2" />
-									<circle
-										cx="9"
-										cy="9"
-										r="7"
-										fill="none"
-										stroke={pct > 0.85 ? 'var(--danger)' : pct > 0.6 ? 'var(--warn)' : 'var(--ink)'}
-										stroke-width="2.2"
-										stroke-linecap="round"
-										stroke-dasharray={C}
-										stroke-dashoffset={C * (1 - pct)}
-									/>
-								</svg>
-								{#if session.cacheWarmingInFlight}
-									<span class="context-warming-dot" aria-hidden="true"></span>
-								{/if}
-							</span>
+							{@render contextMeasure()}
 							<span class="context-numbers font-mono tabular-nums">
-								{formatTokens(used)}<span class="context-max">/{formatTokens(maxCtx)}</span>
+								{formatTokens(contextUsed)}<span class="context-max">/{formatTokens(contextMax)}</span>
 							</span>
 						{/snippet}
 						{#snippet children()}
@@ -828,33 +813,11 @@
 								onClose={() => (overflowContextOpen = false)}
 							>
 								{#snippet trigger()}
-									{@const maxCtx = resolveContextWindow(session.contextUsage, session.model?.contextWindow)}
-									{@const used = (session.contextUsage?.tokens || 0) + draftTokens}
-									{@const pct = Math.min(1, used / maxCtx)}
-									{@const C = 2 * Math.PI * 7}
 									<span class="overflow-context-trigger">
-										<span class="context-ring-wrap">
-											<svg viewBox="0 0 18 18" class="context-ring" aria-hidden="true">
-												<circle cx="9" cy="9" r="7" fill="none" stroke="var(--line)" stroke-width="2.2" />
-												<circle
-													cx="9"
-													cy="9"
-													r="7"
-													fill="none"
-													stroke={pct > 0.85 ? 'var(--danger)' : pct > 0.6 ? 'var(--warn)' : 'var(--ink)'}
-													stroke-width="2.2"
-													stroke-linecap="round"
-													stroke-dasharray={C}
-													stroke-dashoffset={C * (1 - pct)}
-												/>
-											</svg>
-											{#if session.cacheWarmingInFlight}
-												<span class="context-warming-dot" aria-hidden="true"></span>
-											{/if}
-										</span>
+										{@render contextMeasure()}
 										<span class="overflow-context-label">{m.chat_v2_composer_context_title()}</span>
 										<span class="context-numbers font-mono tabular-nums">
-											{formatTokens(used)}<span class="context-max">/{formatTokens(maxCtx)}</span>
+											{formatTokens(contextUsed)}<span class="context-max">/{formatTokens(contextMax)}</span>
 										</span>
 									</span>
 								{/snippet}
@@ -942,9 +905,6 @@
 		flex-shrink: 0;
 	}
 
-	.status-plan::before {
-		content: none !important;
-	}
 	.status-plan-file .status-item {
 		max-width: 260px;
 		overflow: hidden;
@@ -1235,14 +1195,8 @@
 		white-space: nowrap;
 	}
 
-	/* Elementi SVG del contesto */
-	.context-ring {
-		width: 18px;
-		height: 18px;
-		transform: rotate(-90deg);
-	}
 
-	.context-ring-wrap {
+	.context-meter-wrap {
 		position: relative;
 		display: inline-flex;
 	}

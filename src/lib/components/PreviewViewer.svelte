@@ -21,7 +21,7 @@
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
-	import { IconCheck, IconClose, IconCopy, IconExternalLink } from '#lib/icons.ts';
+	import { IconCheck, IconCopy, IconExternalLink } from '#lib/icons.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
 	import { loadPreview } from './previewLoad';
 	import PreviewFrameStatus from './PreviewFrameStatus.svelte';
@@ -35,7 +35,8 @@
 		revision = 0,
 		onClose,
 		origin = null,
-		headerExtra
+		headerExtra,
+		active = true
 	}: {
 		projectPath: string;
 		filePath: string;
@@ -44,6 +45,8 @@
 		/** Macchina che ha prodotto l'anteprima (R-MI-96); `null` se non nota. */
 		origin?: string | null;
 		headerExtra?: Snippet;
+		/** Falso quando la scheda e' nascosta: niente riletture ne' conferme. */
+		active?: boolean;
 	} = $props();
 
 	let rawContent = $state('');
@@ -99,7 +102,6 @@
 	};
 	let device = $state<Device>('desktop');
 	let isCurrentSvg = $derived(isSvgFileName(filePath) || isSvgContent(rawContent));
-	let fileName = $derived(filePath.split('/').pop() ?? filePath);
 
 	const viewOptions = $derived([
 		{ value: 'preview' as const, label: m.preview_mode_preview() },
@@ -162,7 +164,20 @@
 	let lastLoadedKey = '';
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+	// Un cambio arrivato a scheda nascosta si legge quando la si guarda.
+	let staleWhileHidden = false;
+	$effect(() => {
+		if (active && staleWhileHidden) {
+			staleWhileHidden = false;
+			untrack(scheduleAutoRefresh);
+		}
+	});
+
 	function scheduleAutoRefresh() {
+		if (!active) {
+			staleWhileHidden = true;
+			return;
+		}
 		if (refreshTimer) clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(() => {
 			refreshTimer = null;
@@ -299,6 +314,10 @@
 	}
 
 	async function handleWindowFocus() {
+		if (!active) {
+			staleWhileHidden = true;
+			return;
+		}
 		// Un file gia' a video non si rilegge a ogni fuoco: su un progetto di
 		// un'altra macchina vorrebbe dire trasferirlo ogni volta (PF-P6).
 		let changed = true;
@@ -333,7 +352,7 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
+		if (active && e.key === 'Escape') {
 			const t = e.target as HTMLElement | null;
 			if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) {
 				return;
@@ -398,7 +417,7 @@
 	$effect(() => {
 		const pPath = projectPath;
 		const fPath = filePath;
-		const canRender = viewMode === 'preview';
+		const canRender = active && viewMode === 'preview';
 		if (!pPath || !fPath || !canRender) return;
 		const unregister = registerVisiblePreview({
 			machine: backend.machine,
@@ -508,10 +527,8 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="preview-viewer">
-	<!-- Testata fusa da 32 px: prende il posto di quella della colonna (D7). -->
+	<!-- Barra strumenti da 32 px sotto le schede: nome e chiusura stanno sulla scheda. -->
 	<div class="preview-toolbar">
-		<span class="preview-title" title={filePath}>{fileName}</span>
-
 		<Segmented
 			options={viewOptions}
 			value={viewMode}
@@ -560,12 +577,6 @@
 				{m.preview_reload()}
 			</button>
 		</Tooltip>
-		<button
-			type="button"
-			class="icon-btn"
-			onclick={() => onClose?.()}
-			aria-label={m.ui_previewviewer_chiudi_anteprima_d65a()}
-		><IconClose /></button>
 	</div>
 
 	{#if loading}
@@ -653,41 +664,8 @@
 		display: none;
 	}
 
-	.preview-title {
-		min-width: 0;
-		flex-shrink: 1;
-		max-width: 25ch;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		color: var(--ink);
-		font-size: var(--text-label);
-		font-weight: 500;
-	}
-
 	.toolbar-spacer {
 		flex: 1;
-	}
-
-	.icon-btn {
-		width: 28px;
-		height: 28px;
-		display: inline-grid;
-		place-items: center;
-		padding: 0;
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-md);
-		color: var(--ink-muted);
-		cursor: pointer;
-		--icon-size: 14px;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
-	}
-
-	.icon-btn:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
 	}
 
 	.preview-toolbar .ui-button {

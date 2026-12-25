@@ -46,6 +46,7 @@
 	$effect(() => {
 		if (typeof document !== 'undefined') {
 			document.documentElement.dataset.animations = settingsStore.accessibility.animations ? 'true' : 'false';
+			document.documentElement.dataset.meters = settingsStore.appearance.meterStyle;
 		}
 	});
 

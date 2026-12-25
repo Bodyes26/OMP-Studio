@@ -5,11 +5,10 @@
 	// turno, la X la segna come vista. Niente elenchi, niente pulsanti di
 	// azione: chi vuole agire risponde nel composer.
 	//
-	// Colore: superficie neutra; l'ambra sta solo nell'icona (Outcome-Only
-	// Color Rule). La provenienza (agente, smol, fatti) e' nel tooltip, cosi'
+	// Nota a margine (GRA-003): nessuna scatola, l'ambra sta solo nel segno. La provenienza (agente, smol, fatti) e' nel tooltip, cosi'
 	// una sintesi dedotta non si spaccia per un fatto (Principio 7).
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconClose, IconWarning } from '#lib/icons.ts';
+	import { IconClose } from '#lib/icons.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import type { TurnHeadsUp } from '../turnHeadsUp';
 
@@ -33,10 +32,10 @@
 </script>
 
 <aside class="turn-headsup rv-blur" style="--dur: 400ms; --blur: 4px;" aria-label={m.headsup_label()}>
-	<span class="hu-icon" aria-hidden="true"><IconWarning /></span>
+	<span class="hu-mark" aria-hidden="true">!</span>
 	<Tooltip text={`${sourceLabel} · ${m.headsup_goto_title()}`} placement="top">
 		<button type="button" class="hu-text" onclick={() => onGoto?.()} disabled={!onGoto}>
-			<span class="hu-label">{m.headsup_label()}</span>
+			<span class="sr-only">{m.headsup_label()}</span>
 			<span class="hu-sentence">{headsUp.text}</span>
 		</button>
 	</Tooltip>
@@ -51,23 +50,21 @@
 	.turn-headsup {
 		display: flex;
 		align-items: flex-start;
-		gap: var(--space-2);
+		gap: 10px;
 		margin-top: var(--space-3);
-		padding: 6px 6px 6px 10px;
-		max-width: 100%;
-		width: fit-content;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
 		font-size: var(--text-trace);
 		line-height: 1.45;
 	}
 
-	.hu-icon {
-		--icon-size: 14px;
-		display: inline-flex;
-		flex-shrink: 0;
-		margin-top: 2px;
+	.turn-headsup > :global(:nth-child(2)) {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.hu-mark {
+		flex: none;
+		font-family: var(--font-mono);
+		font-weight: 700;
 		color: var(--warn);
 	}
 
@@ -79,6 +76,7 @@
 		background: none;
 		color: var(--ink);
 		font: inherit;
+		font-weight: 600;
 		text-align: left;
 		cursor: pointer;
 	}
@@ -97,12 +95,6 @@
 		outline: 2px solid var(--focus);
 		outline-offset: -2px;
 		border-radius: var(--radius-sm);
-	}
-
-	.hu-label {
-		margin-right: 6px;
-		color: var(--ink-muted);
-		font-weight: 560;
 	}
 
 	.hu-close {

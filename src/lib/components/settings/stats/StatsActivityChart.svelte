@@ -2,6 +2,7 @@
 	import { fade } from 'svelte/transition';
 	import { m } from '#lib/paraglide/messages.js';
 	import { revealEase } from '#lib/agent/motion.ts';
+	import { GLYPH_RAMP } from '#lib/ui/glyphs.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import AnimatedNumber from './AnimatedNumber.svelte';
 	import {
@@ -27,6 +28,16 @@
 	const peakIndex = $derived(max > 0 ? values.indexOf(max) : -1);
 	// Ogni barra occupa uno slot da 10 unita': 7 di barra, 3 di respiro.
 	const width = $derived(Math.max(buckets.length, 1) * 10);
+
+	// Colonne a caratteri: dodici righe da 10 px, piu' dense alla base.
+	const ROWS = 12;
+	const column = (value: number) => {
+		const level = max > 0 && value > 0 ? Math.max(1, Math.round((value / max) * ROWS)) : 0;
+		return Array.from({ length: ROWS }, (_, row) => {
+			const height = ROWS - row;
+			return height > level ? '' : GLYPH_RAMP[7 - Math.floor((height - 1) / 2)].repeat(12);
+		}).join('\n');
+	};
 
 	const label = (b: StatsBucket) => (range === '24h' ? f.dayHour(b.start) : f.day(b.start));
 	const axisLabel = (b: StatsBucket) => (range === '24h' ? f.hour(b.start) : f.day(b.start));
@@ -99,6 +110,12 @@
 						/>
 					{/each}
 				</svg>
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div class="char-bars" aria-hidden="true" onmouseleave={() => (hovered = null)}>
+					{#each buckets as b, i (b.start)}
+						<span class="char-bar" class:active={focus === i} onmouseenter={() => (hovered = i)}>{column(values[i])}</span>
+					{/each}
+				</div>
 				<div class="axis tabular" aria-hidden="true">
 					{#each ticks as i (i)}
 						<span>{buckets[i] ? axisLabel(buckets[i]) : ''}</span>
@@ -159,10 +176,42 @@
 		width: 100%;
 	}
 
+	.char-bars {
+		display: flex;
+		gap: 2px;
+		height: 120px;
+		border-bottom: 1px solid var(--line-strong);
+	}
+
+	.char-bar {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		white-space: pre;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		line-height: 10px;
+		color: var(--ink-muted);
+		user-select: none;
+	}
+
+	.char-bar.active {
+		color: var(--brand-ink);
+	}
+
 	.bars {
-		display: block;
+		display: none;
 		width: 100%;
 		height: 120px;
+	}
+
+	:global(:root[data-meters='bars']) .char-bars {
+		display: none;
+	}
+
+	:global(:root[data-meters='bars']) .bars {
+		display: block;
 	}
 
 	.baseline {

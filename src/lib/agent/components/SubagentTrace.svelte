@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconChevronDown, IconSubagents } from '#lib/icons.ts';
-	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import { IconChevronRight, IconSubagents } from '#lib/icons.ts';
+	import FleetSign, { type FleetState } from '#lib/ui/FleetSign.svelte';
 	import { Lingering } from '../motionState.svelte';
 	import { agentUiHooks } from '../ui-context';
 	import type { ToolEntry } from '../session.svelte';
@@ -24,6 +24,12 @@
 		listLinger.dispose();
 	});
 	const trace = $derived(buildSubagentTrace(entry, subagents));
+	function stateOf(index: number): FleetState {
+		const status = trace.progress[index]?.status;
+		if (status === 'completed' || status === 'running' || status === 'failed' || status === 'aborted') return status;
+		return !status && !trace.live && trace.failed ? 'failed' : 'pending';
+	}
+	const states = $derived(Array.from({ length: trace.total }, (_, index) => stateOf(index)));
 </script>
 
 <div class="agents-trace" class:live={trace.live}>
@@ -40,7 +46,7 @@
 		</div>
 	{:else}
 	<button type="button" class="agents-header" aria-expanded={open} onclick={() => (open = !open)}>
-		<span class="trace-icon"><IconSubagents aria-hidden="true" /></span>
+		<span class="signs" aria-hidden="true">{#each states as state, index (index)}<FleetSign status={state} />{/each}</span>
 		{#if trace.live}
 			<span class="trace-title" title={m.chat_v2_trace_subagents_running({ total: trace.total })}>{m.chat_v2_trace_subagents_running({ total: trace.total })}</span>
 			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done: trace.done, total: trace.total })}</span>
@@ -52,7 +58,7 @@
 				<span class="trace-failed">{m.task_row_status_failed()}</span>
 			{/if}
 		{/if}
-		<span class="chevron" class:expanded={open} aria-hidden="true"><IconChevronDown /></span>
+		<span class="chevron" class:expanded={open} aria-hidden="true"><IconChevronRight /></span>
 	</button>
 	{/if}
 	{#if !trace.live && trace.failed && trace.errorReason}
@@ -67,21 +73,7 @@
 						{@const assignment = trace.assignments[index]}
 						{@const agentTask = agent?.task ?? agent?.description ?? (typeof assignment?.task === 'string' ? assignment.task : '')}
 						<div class="agent-row">
-							<StatusMark
-								status={agent?.status
-									? agent.status === 'completed'
-										? 'completed'
-										: agent.status === 'running'
-											? 'running'
-											: agent.status === 'failed'
-												? 'failed'
-												: agent.status === 'aborted'
-													? 'aborted'
-													: 'pending'
-									: !trace.live && trace.failed
-										? 'failed'
-										: 'pending'}
-							/>
+							<FleetSign status={states[index]} />
 							{#if agent?.id}
 								<button type="button" class="agent-name" onclick={() => hooks.openSubagent(agent.id!)}>{agent.id}</button>
 							{:else}<strong>{agent?.agent ?? (typeof assignment?.agent === 'string' ? assignment.agent : m.l10n_agentcmp_subagent_index({ n: index + 1 }))}</strong>{/if}
@@ -104,7 +96,8 @@
 </div>
 
 <style>
-	.agents-trace { padding:3px var(--space-3); color:var(--ink-muted); font-size:var(--text-trace); }
+	.signs { display:flex; flex-wrap:wrap; gap:3px; flex:0 1 auto; }
+	.agents-trace { color:var(--ink-muted); font-size:var(--text-trace); }
 	/* Il comando occupa tutta la riga ma conserva un bersaglio alto almeno
 	   quanto il testo: 2px di padding erano sotto la soglia del dito. */
 	.agents-header { width:100%; display:flex; align-items:center; gap:var(--space-2); background:none; border:0; color:inherit; cursor:pointer; padding:var(--space-1) 0; border-radius:var(--radius-sm); font:inherit; text-align:left; min-width:0; }
@@ -116,11 +109,11 @@
 	.agents-trace.live .trace-icon { color:var(--brand-ink); }
 	.trace-icon { --icon-size: 14px; display:inline-flex; align-items:center; flex-shrink:0; }
 	.trace-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-	.chevron { --icon-size: 13px; display:inline-flex; align-items:center; justify-content:center; transition:transform var(--dur-fast) var(--ease-out); flex-shrink:0; margin-left:auto; }
-	.chevron.expanded { transform:rotate(180deg); }
+	.chevron { --icon-size: 13px; display:inline-flex; align-items:center; justify-content:center; transition:transform var(--dur-fast) var(--ease-out); flex-shrink:0; }
+	.chevron.expanded { transform:rotate(90deg); }
 	.meta { color:var(--ink-faint); font-family:var(--font-mono); font-size:var(--text-meta); font-variant-numeric:tabular-nums; flex-shrink:0; }
 	.trace-failed { color:var(--danger); font-family:var(--font-mono); font-size:var(--text-meta); font-weight:500; flex-shrink:0; }
-	.agents-list { margin:var(--space-2) 0 0 6px; border-left:1px solid var(--line); padding-left:var(--space-3); display:grid; gap:var(--space-1); }
+	.agents-list { margin:var(--space-1) 0 0; display:grid; gap:var(--space-1); }
 	.agent-row { display:flex; flex-wrap:wrap; column-gap:var(--space-2); row-gap:2px; align-items:center; min-width:0; }
 	.agent-row :global(.agent-model) { flex-basis:100%; padding-left:calc(14px + var(--space-2)); }
 	.agent-name { background:none; border:0; color:var(--ink); padding:0; font:inherit; font-weight:600; cursor:pointer; border-radius:var(--radius-sm); }

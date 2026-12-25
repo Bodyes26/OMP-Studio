@@ -10,6 +10,7 @@
 		DEFAULT_SETTINGS,
 		type LayoutMode,
 		type QueueViewVariant,
+		type MeterStyle,
 	} from '#lib/stores/settings.svelte.ts';
 	import { activeQuotaStore } from '#lib/stores/activeQuota.svelte.ts';
 	import { filesOnRight, moveColumn, type ColumnRole } from '#lib/panelGeometry.ts';
@@ -17,6 +18,7 @@
 	import { IconCheck, IconSearch, IconClose, IconChevronLeft, IconChevronRight } from '#lib/icons.ts';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
+	import Meter from '#lib/ui/Meter.svelte';
 	import QuotaChip from '../quota/QuotaChip.svelte';
 	import QuotaLimitRow from '../quota/QuotaLimitRow.svelte';
 	import ProviderLogo from '../models/ProviderLogo.svelte';
@@ -248,6 +250,28 @@
 			{/each}
 		</ol>
 	</div>
+	<!-- BLOCCO: GRAFICA DELLE MISURE (GRA-012) -->
+	<div class="section-block">
+		<div class="block-head-row">
+			<div class="block-titles">
+				<h4>{m.settings_appearance_meters_title()}</h4>
+				<span class="block-desc">{m.settings_appearance_meters_desc()}</span>
+			</div>
+		</div>
+		<div class="meter-choice">
+			<Segmented
+				value={settingsStore.appearance.meterStyle}
+				options={[
+					{ value: 'characters', label: m.settings_appearance_meters_characters() },
+					{ value: 'bars', label: m.settings_appearance_meters_bars() }
+				]}
+				ariaLabel={m.settings_appearance_meters_title()}
+				onChange={(style) => settingsStore.patchMeterStyle(style as MeterStyle)}
+			/>
+			<Meter value={0.62} cells={20} />
+			<span class="meter-sample tabular-nums">62%</span>
+		</div>
+	</div>
 	<!-- BLOCCO: VISTA CODA TASK -->
 	<div class="section-block">
 		<div class="block-head-row">
@@ -428,13 +452,12 @@
 						<span class="mini-provider-email">user@example.com</span>
 					</div>
 					<div class="mini-limits-list">
-						{#each PREVIEW_LIMITS as limit, idx (limit.label)}
+						{#each PREVIEW_LIMITS as limit (limit.label)}
 							<QuotaLimitRow
 								label={limit.label}
 								remainingPercent={limit.remainingPercent}
 								tone={limit.tone}
 								resetCountdown={limit.resetCountdown}
-								delayIndex={idx}
 							/>
 						{/each}
 					</div>
@@ -567,6 +590,18 @@
 </div>
 
 <style>
+	.meter-choice {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-4);
+	}
+
+	.meter-sample {
+		font-family: var(--font-mono);
+		font-size: var(--text-mono);
+	}
+
 	.settings-section {
 		display: flex;
 		flex-direction: column;
