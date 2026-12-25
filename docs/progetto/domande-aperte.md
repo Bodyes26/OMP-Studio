@@ -172,3 +172,5 @@ Studio Design: come rappresentano e consegnano il design Figma, Paper e strument
 Browser: serve ancora un Chromium dentro Studio (BRW-001…005) ora che il pannello live è stato rimosso? Sostituisce la domanda del 2026-11-11 su browser-live-v1. [sessione 01a2a3ad]
 
 Sito di presentazione: serve un indirizzo dell'utente al posto di omp-studio.pages.dev, usato ancora in `site/astro.config.mjs`, `robots.txt` e `sitemap.xml`. L'elenco dei modelli gratuiti non ne dipende più. [sessione 01a2a84a]
+
+- Grafica 2.0: quale barra (sobria o marcata), quali proposte C1–C10 e K1–K8, e se creare il tema facoltativo Pietra. Da decidere prima delle immagini delle novità della 2.0.0 (task 7b14007d). Anteprima: proto/studio-2-0-grafica.html. [sessione 01a2aeb7]
