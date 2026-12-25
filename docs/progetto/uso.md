@@ -59,3 +59,5 @@ Git — Push e pull sono le uniche operazioni che Maurizio esegue personalmente 
 Editor: alla chiusura di schede modificate, Salva scrive le modifiche, Non salvare le scarta, Annulla lascia aperte le schede. Se la scrittura fallisce non viene chiusa nessuna delle schede richieste. Sui rami, Invio apre subito, il clic attende 400 ms per distinguere il doppio clic di rinomina. [sessione 01a2983d]
 
 Postazioni e Remote (S69–S75, in Unreleased): Fissa conserva la vista locale, il confronto legge i file su disco senza sincronizzarli e il vassoio conserva fino a 25 MB per 30 minuti. Se manca la conferma di un messaggio, verifica o recupera la bozza entro 24 ore: Studio non ripete l’invio. Il QR monouso per i telefoni abbinati dura due minuti e richiede il relay aggiornato. [sessione 01a299d7]
+
+In Impostazioni → Uso di Studio vedi quali funzioni usi e quali mai in 7, 30 o 90 giorni, da dove le usi e su quali progetti. «Copia riepilogo» prepara il testo da incollare in chat; l'interruttore ferma la raccolta. [richiesta di Maurizio 2026-12-25]
