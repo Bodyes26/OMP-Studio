@@ -169,3 +169,5 @@ Subagenti: Studio li mostra, omp li gestisce (2026-12-23, S87/S88). Maurizio: i 
 ## 2026-12-24 — Prestazioni del cambio di ramo (PERF-020)
 
 Le chat fuori schermo si nascondono con content-visibility e clip-path, non con visibility: le proprietà ereditate costringono WebKit a ricalcolare ogni discendente. Niente :has() strutturale sopra contenuti che cambiano in streaming: valeva metà della CPU. La vista si assesta per corsia: chat subito, albero ed editor un frame dopo; un gesto in quel frame assesta prima di agire. Le misure si prendono su WKWebView: Chromium sottostima di 3-4 volte. PreviewRenderHost resta a import statico: riemettere un evento Tauri globale poteva arrivare ad altre finestre. [sessione 01a2a781]
+
+Uso di Studio (2026-12-25): le statistiche delle funzioni servono a decidere cosa migliorare e restano sul computer, senza telemetria. Si salvano totali giornalieri e non singoli eventi; si contano i gesti riusciti e mai i controlli automatici; l'elenco delle funzioni è esplicito (src/lib/usage/catalog.ts) perché solo così si vedono anche le mai usate. Una funzione nuova va aggiunta al catalogo. [richiesta di Maurizio 2026-12-25]
